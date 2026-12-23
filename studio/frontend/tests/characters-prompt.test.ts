@@ -80,6 +80,7 @@ test("macros also cover the older angle-bracket names and CCv3 comment, hidden_k
   assert.equal(applyMacros("Hi{{comment: for the reader}} there{{ hidden_key: dragon }}.", ctx), "Hi there.");
   assert.equal(applyMacros("{{reverse:Hello}} {{REVERSE: a\u{1F600}b }}", ctx), "olleH b\u{1F600}a");
   assert.equal(applyNameMacros("Is Vec<char> Display, <USER>?", "Mira", "Pat"), "Is Vec<char> Display, Pat?");
+  assert.equal(applyNameMacros("Does List<User> or Option<bot> reach <BOT>?", "Mira", "Pat"), "Does List<User> or Option<bot> reach Mira?");
 });
 
 test("lorebook entries fire on whole-word keys, honor secondary logic, and keep to the budget", () => {
@@ -272,6 +273,12 @@ test("a group round plans once per user message and goes on until everyone plann
   });
   assert.deepEqual(resolveSpeaker({ scene, cast, messages: [user] }), { speakerId: "a", plan: ["a", "b"] });
   assert.equal(nextInRound([user, reply("r1", "a", ["a", "b"])], scene), "b");
+  const question = (result: string) => ({
+    ...reply("r1", "a", ["a", "b"]),
+    content: [{ type: "tool-call", toolName: "ask_user", result }],
+  });
+  assert.equal(nextInRound([user, question("Error: missing question")], scene), "b");
+  assert.equal(nextInRound([user, question("Asked the user: CSV or JSON?")], scene), null);
   // The marker names the speaker, so retrying Bo's reply keeps it Bo's.
   assert.deepEqual(
     resolveSpeaker({ scene, cast, messages: [user, reply("r1", "a", ["a", "b"]), marker("m", "b")] }),
@@ -742,6 +749,55 @@ test("a reply from before the chat had a cast keeps one author whoever speaks", 
   assert.deepEqual(as("b").texts.slice(0, 2), as("m").texts.slice(0, 2));
 });
 
+test("macros nested inside random, pick, reverse, roll and comments resolve inside out", () => {
+  const ctx = { char: "Mira", user: "Pat", group: ["Mira"], now: NOW, random: () => 0 };
+  const last = { ...ctx, random: () => 0.99 };
+  assert.equal(applyMacros("{{random:{{user}} waves,{{char}} nods}} and {{reverse:{{char}}}}", ctx), "Pat waves and ariM");
+  assert.equal(applyMacros("{{random:{{user}} waves,{{char}} nods}}", last), "Mira nods");
+  assert.equal(applyMacros("{{pick::{{char}} smiles::{{user}} sighs}}", last), "Pat sighs");
+  assert.equal(applyMacros("{{reverse:{{random::{{user}}::x}}}}!", ctx), "taP!");
+  assert.equal(applyMacros("{{random::{{pick::{{random::deep::no}}::no}}::no}}", ctx), "deep");
+  assert.equal(applyMacros("{{roll:{{random::2d1::d9}}}} {{random::<USER>::x}}", ctx), "2 Pat");
+  assert.equal(applyMacros("a{{comment: {{user}} }}b{{// {{char}} }}c", ctx), "abc");
+  assert.equal(applyMacros("{{ hi {{char}} {{{char}}} {{unknown:{{user}}}}", ctx), "{{ hi Mira {Mira} {{unknown:Pat}}");
+  const names = { ...ctx, char: "{{random::A::B}}", user: "x, {{trim}}" };
+  assert.equal(applyMacros("{{random:{{user}},z}} {{reverse:{{char}}}} {{pick::{{char}}::z}}", names), "x, {{trim}} }}B::A::modnar{{ {{random::A::B}}");
+  const card = character({
+    id: "m",
+    name: "Mira",
+    description: "{{random::{{char}} hums::{{char}} hums}}.",
+    mesExample: "<START>\n{{char}}: {{reverse:{{user}}}}",
+    systemPrompt: "You are {{pick::{{char}}, a {{random::{{reverse:dliw}}::wild}} fox::{{char}}, a wild fox}}. {{original}}",
+  });
+  const built = buildCharacterPrompt({
+    cast: [card], speakerId: "m", persona: { name: "Pat", description: "{{random::{{user}} is tired::{{user}} is tired}}" }, scene: {}, history: [], now: NOW,
+  });
+  assert.match(built.system, /^You are Mira, a wild fox\./);
+  for (const expected of ["Mira hums.", "Mira: taP", "Pat is tired"]) assert.ok(built.system.includes(expected), expected);
+  assert.doesNotMatch(built.system, /\{\{|\}\}/);
+  const started = Date.now();
+  applyMacros(`${"{{reverse:".repeat(16_000)}x${"}}".repeat(16_000)}`, ctx);
+  applyMacros("{{random:".repeat(20_000), ctx);
+  assert.ok(Date.now() - started < 2000);
+});
+
+test("nested macros stay within the limit and linear when left open or unknown", () => {
+  const ctx = { char: "Mira", user: "Pat", now: NOW, random: () => 0 };
+  assert.equal(applyMacros(`{{ ${"{{char}}".repeat(5)}`, { ...ctx, limit: 12 }), "{{ MiraMiraM");
+  const group = Array.from({ length: 16 }, (_, i) => `${"n".repeat(199)}${i}`);
+  assert.equal(applyMacros(`{{ ${"{{group}}".repeat(20_000)}`, { ...ctx, group, limit: 1_000 }).length, 1_000);
+  assert.equal(applyMacros("{{random::{{unknown:{{user}}}}::x}} {{roll:{{user}}}}", ctx), "{{unknown:Pat}} Pat");
+  const deep = `${"{{unknown:".repeat(16_000)}x${"}}".repeat(16_000)}`;
+  const started = Date.now();
+  assert.equal(applyMacros(deep, ctx), deep);
+  applyMacros(`${"{{roll:".repeat(4_000)}1${"}}".repeat(4_000)}`, { ...ctx, limit: 200_000 });
+  applyMacros(`${"{{reverse:".repeat(1_000)}${"a".repeat(80_000)}${"}}".repeat(1_000)}`, ctx);
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(applyMacros("{{reverse:abcdefgh}}", { ...ctx, limit: 4 }), "hgfe");
+  assert.equal(applyMacros(`{{roll:2d1${" ".repeat(260)}+3}}`, { ...ctx, limit: 200_000 }), "5");
+  assert.equal(applyMacros(`${"{{random::".repeat(10)}{{user}}${"}}".repeat(10)}`, ctx), "Pat");
+});
+
 test("names that read like macros are inserted as written", () => {
   const ctx = { char: "{{random::A::B}}", user: "{{trim}}", now: NOW, random: () => 0.9 };
   assert.equal(applyMacros("<BOT> waves", ctx), "{{random::A::B}} waves");
@@ -945,4 +1001,12 @@ test("swapping the name macros turns a card's self-description into a persona's"
     applyNameMacros("{{char}} guides {{user}}; <BOT> waves at <USER>.", "{{user}}", "{{char}}"),
     "{{user}} guides {{char}}; {{user}} waves at {{char}}.",
   );
+});
+
+test("assistant prompts fill in the model, the date and time together, and the language", () => {
+  const now = new Date(2026, 0, 2, 15, 4);
+  const ctx = { char: "Tutor", user: "Pat", now, model: "Qwen3-8B-GGUF" };
+  assert.equal(applyMacros("{{model}} / {{model_name}} / {{username}}", ctx), "Qwen3-8B-GGUF / Qwen3-8B-GGUF / Pat");
+  assert.equal(applyMacros("{{datetime}}", ctx), `${applyMacros("{{date}}", ctx)} ${applyMacros("{{time}}", ctx)}`);
+  assert.equal(applyMacros("[{{model}}]", { char: "Tutor", user: "Pat" }), "[]");
 });

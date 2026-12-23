@@ -660,3 +660,31 @@ test("the registered branch belongs to the active thread and must finish loading
   h.world.thread.isLoading = true;
   assert.equal(h.readBranch(), null);
 });
+
+test("a run that ends before its last text arrives is estimated from the whole reply", () => {
+  const h = harness();
+  const tip = (text: string, running: boolean) => ({
+    ...reply(usage(0)),
+    content: [{ type: "text", text }],
+    status: running ? { type: "running" } : { type: "complete", reason: "stop" },
+    metadata: { ...reply(usage(0)).metadata, custom: {} },
+  }) as ThreadMessage;
+  h.state.params.checkpoint = "external::provider::model";
+  h.state.contextUsage = { ...usage(7), estimated: true };
+  h.world.thread.messages = [tip("", true)];
+  h.render();
+  assert.equal(h.state.contextUsage?.totalTokens, 7, "the figure moved as the reply started");
+  h.state.runningByThreadId = { "thread-a": true };
+  h.render();
+  // The run is over, but the thread still holds what it had before the last publish.
+  h.state.runningByThreadId = {};
+  h.world.thread.messages = [tip("x".repeat(400), true)];
+  h.render();
+  h.world.thread.messages = [tip("x".repeat(800), false)];
+  h.render();
+  assert.equal(h.state.contextUsage?.totalTokens, 200);
+  assert.equal(h.state.contextUsage?.estimated, true);
+  const writes = h.writes.length;
+  h.render();
+  assert.equal(h.writes.length, writes, "nothing changed, so nothing is priced again");
+});

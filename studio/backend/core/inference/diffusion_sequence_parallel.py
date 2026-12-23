@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 SP_ENV = "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL"
+UNEVEN_TAIL_ENV = "UNSLOTH_DIFFUSION_SP_UNEVEN_REFERENCE"
 # Below this many tokens per call the two swaps per layer cost more than half the step saves (images, short clips).
 MIN_TOKENS = 4096
 # Min priced one-card step for a split to pay; 0.15 s measured on Kaggle 2x T4.
@@ -165,6 +166,19 @@ def mode() -> str:
     if raw in ("0", "off", "false", "no", "disable", "disabled"):
         return "off"
     return "force" if raw == "force" else "auto"
+
+
+def uneven_tail_enabled() -> bool:
+    raw = (os.environ.get(UNEVEN_TAIL_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no", "disable", "disabled")
+
+
+def uneven_tail(module: Any, kwargs: dict) -> Optional[tuple]:
+    tail = SP_JOINT_TAIL.get(type(module).__name__)
+    value = kwargs.get(tail[0]) if tail is not None else None
+    if not _torch().is_tensor(value) or value.dim() != 3 or int(value.shape[1]) % 2 == 0:
+        return None
+    return _split_sizes(int(value.shape[1]))
 
 
 def _torch():
@@ -479,7 +493,6 @@ def _zimage_call_refusal(kwargs: dict) -> Optional[str]:
 
 
 def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
-    """Why this call's inputs are not split, or None; joint calls need even token counts (equal card halves)."""
     torch = _torch()
     name = type(module).__name__
     for key in SP_UNSPLIT_INPUTS.get(name, ()):
@@ -505,8 +518,10 @@ def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
         value = kwargs.get(key)
         if not torch.is_tensor(value) or value.dim() != 3:
             return f"{key} is not a [B, S, C] tensor"
-        if int(value.shape[1]) % 2:
-            return f"odd {key} token count ({int(value.shape[1])})"
+        count = int(value.shape[1])
+        uneven_ok = len(keys) > 2 and key == keys[-1] and count > 1 and uneven_tail_enabled()
+        if count % 2 and not uneven_ok:
+            return f"odd {key} token count ({count})"
     if len(keys) > 2:
         ids = kwargs.get("image_cond_ids")
         n = int(kwargs[tail[0]].shape[1])

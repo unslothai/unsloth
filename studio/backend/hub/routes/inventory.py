@@ -36,9 +36,11 @@ from hub.utils.hf_tokens import HfTokenArg
 from hub.schemas.inventory import (
     AddScanFolderRequest,
     CachedGgufResponse,
+    CachedLoraAdaptersResponse,
     CachedModelsResponse,
     CheckpointUpdateResponse,
     DeleteCachedModelResponse,
+    DeleteEngramTableResponse,
     DeleteImpactResponse,
     GgufVariantsResponse,
     HiddenModelsResponse,
@@ -335,6 +337,18 @@ async def list_cached_gguf(
     )
 
 
+@router.get("/cached-lora-adapters", response_model = CachedLoraAdaptersResponse)
+async def list_cached_lora_adapters(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    # Owner only, like the --lora flag these paths are for.
+    account_access.require_installation_owner()
+    return redact_inventory_host_paths(
+        await cache_inventory.list_cached_lora_adapters_response(), via_api_key = via_api_key
+    )
+
+
 @router.get("/cached-models", response_model = CachedModelsResponse)
 async def list_cached_models(
     hf_token: HfTokenArg = Depends(get_request_hf_token),
@@ -441,3 +455,13 @@ async def delete_cached_model(
         resolve_host_path_reference(cache_path) or cache_path,
         only_if_orphan,
     )
+
+
+@router.delete("/engram-table", response_model = DeleteEngramTableResponse)
+async def delete_engram_table(
+    repo_id: str = Body(...),
+    precision: str = Body(...),
+    current_subject: str = Depends(get_current_subject),
+):
+    """Delete one downloaded standalone Engram table; a quant's built-in table is refused."""
+    return await deletion.delete_engram_table_response(repo_id, precision)

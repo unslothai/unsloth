@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export {
+  assetLabel,
+  formatDownloadBytes,
   clearDownloadTransportCapabilitiesCache,
   DOWNLOAD_KIND,
   DownloadProgressBar,
@@ -29,6 +31,7 @@ export {
   type HfSortKey,
   useHubModelSearch,
 } from "./hooks/use-hub-model-search";
+export { useCachedLoraAdapters } from "./hooks/use-cached-lora-adapters";
 export { useHubInfiniteScroll } from "./hooks/use-hub-infinite-scroll";
 export type { Capability, CapabilityKey } from "./lib/model-capabilities";
 export { detectCapabilities as detectHubCapabilities } from "./lib/model-capabilities";
@@ -84,6 +87,7 @@ export {
   deleteCachedDataset,
   DELETABLE_LOCAL_SOURCES,
   deleteCachedModel,
+  deleteEngramTable,
   deleteLocalModel,
   deleteUploadedDataset,
   revealLocalModel,

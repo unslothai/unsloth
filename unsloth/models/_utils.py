@@ -68,6 +68,7 @@ __all__ = [
     "apply_unsloth_gradient_checkpointing",
     "_unsloth_install_pretrain_detector",
     "_unsloth_reset_stray_compile_cache",
+    "UnsupportedBf16PlacementError",
     "patch_compiled_autograd",
     "process_vision_info",
     "unsloth_compile_transformers",
@@ -182,6 +183,7 @@ from ..device_type import (
     apply_gfx101x_triton_workaround,
     apply_pre_volta_compile_workaround,
     arch_breaks_compile,
+    arch_lacks_bf16,
     cuda_bf16_capability,
     distributed_launch,
     gfx101x_triton_workaround_applied,
@@ -666,10 +668,7 @@ def _unsloth_reset_stray_compile_cache(self):
     if model is None:
         return
     # The model may have moved (.to(), Trainer placement) since the load-time check.
-    try:
-        check_mixed_gpu_placement(model, live = True)
-    except Exception:
-        pass
+    _unsloth_check_live_placement(self)
     # The detector hook can sit on any wrapper in the chain, and the probe may have run on a different one than self.model, so walk the chain.
     markers = []
     seen = False
@@ -802,6 +801,21 @@ def _config_prefers_flex_attention(config):
 
 def _is_eager_only(model_type):
     return any(model_type.startswith(p) for p in _EAGER_ONLY_PREFIXES)
+
+
+def attention_used_in_training(model_type, attn_implementation):
+    """Attention a model resolved to "eager" really runs in training (memory estimates); other names pass through."""
+    if attn_implementation != "eager":
+        return attn_implementation
+    if (
+        model_type == "gpt_oss"
+        and os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") != "0"
+        and os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") not in ("1", "partial")
+    ):
+        return "flex_attention"
+    if model_type in _FLEX_PREFERRED_MODELS:
+        return "sdpa"
+    return attn_implementation
 
 
 # Ampere. Below it the flex HOP runs its eager sdpa_dense fallback, whose backward casts softmax_scores but not grad_out; such a card also forces fp16, so a Half query meets a Float grad and the matmul is refused.
@@ -1839,6 +1853,60 @@ def _flex_attn_impl_for(config, other_attn_implementation):
     return None
 
 
+def _flex_preferred_attn_impl(
+    config,
+    model_class,
+    decoder_impl = "flex_attention",
+):
+    """decoder_impl for the decoder, SDPA for SDPA-capable towers (UNSLOTH_VISION_TOWER_SDPA=0 turns that off)."""
+    if os.environ.get("UNSLOTH_VISION_TOWER_SDPA", "1").strip() == "0":
+        return decoder_impl
+    if not _transformers_supports_attn_impl_mapping():
+        return decoder_impl
+    text_config = _text_sub_config(config)
+    if text_config is None:
+        return decoder_impl
+    impl = {"": decoder_impl}
+    for field_name, child_class in _sub_config_model_classes(config, model_class):
+        child_config = _config_get(config, field_name, None)
+        if child_config is None:
+            continue
+        # Named explicitly: Transformers leaves a sub-config the mapping omits at its current value.
+        if _is_same_config(child_config, text_config):
+            impl[field_name] = decoder_impl
+        elif getattr(child_class, "_supports_sdpa", False) and not _is_sdpa_excluded(
+            _config_get(child_config, "model_type", "")
+        ):
+            impl[field_name] = "sdpa"
+    return impl if "sdpa" in impl.values() else decoder_impl
+
+
+def _pre_ampere_frozen_tower_keeps_eager(model, finetune_vision_layers):
+    """Frozen tower without flex goes back to eager for lower peak memory (Gemma 3 4B T4: 8.60 GiB eager vs 9.72 GiB SDPA). Returns whether it changed."""
+    if finetune_vision_layers or os.environ.get("UNSLOTH_VISION_TOWER_SDPA", "").strip() == "1":
+        return False
+    config = getattr(model, "config", None)
+    if (
+        config is None
+        or not _config_prefers_flex_attention(config)
+        or _flex_attention_gpu_is_supported()
+    ):
+        return False
+    text_config = _text_sub_config(config)
+    if text_config is None or _config_get(text_config, "_attn_implementation", None) != "eager":
+        return False
+    changed = False
+    for field_name in getattr(config, "sub_configs", None) or ("vision_config",):
+        child_config = _config_get(config, field_name, None)
+        if child_config is None or _is_same_config(child_config, text_config):
+            continue
+        if _config_get(child_config, "_attn_implementation", None) == "sdpa":
+            # Attention reads config._attn_implementation per call, so this applies to the built model.
+            child_config._attn_implementation = "eager"
+            changed = True
+    return changed
+
+
 def _sibling_model_class_for_config(model_class, child_config):
     """Sibling PreTrainedModel for a tower the Auto classes do not register (Apertus 1.5 vision tokenizer)."""
     import sys
@@ -2602,6 +2670,12 @@ def _placed_gpu_indices(model, live = False):
         indices = {i for i in (_cuda_index(v) for v in device_map.values()) if i is not None}
         if not live:
             return indices
+    return indices | _param_gpu_indices(model)
+
+
+def _param_gpu_indices(model):
+    """GPU indices the parameters sit on now (a stale hf_device_map entry is not one)."""
+    indices = set()
     try:
         devices = {p.device for p in model.parameters()}
     except Exception:
@@ -2620,8 +2694,6 @@ def _placed_gpu_indices(model, live = False):
 
 
 def _bf16_weights_on(model, indices):
-    """torch.bfloat16 when a parameter of that dtype sits on one of these GPU indices, else None. The
-    live check has no load-time dtype, and a Trainer may have placed a bf16 model on an older card."""
     try:
         current = None
         for p in model.parameters():
@@ -2632,27 +2704,71 @@ def _bf16_weights_on(model, indices):
                 if current is None:
                     current = torch.cuda.current_device()
                 index = current
-            if index in indices:
+            if indices is None or index in indices:
                 return torch.bfloat16
     except Exception:
         pass
     return None
 
 
+def _trainer_amp_bf16(trainer):
+    """True when the Trainer autocasts to bf16, even over fp32 weights."""
+    try:
+        if getattr(getattr(trainer, "args", None), "bf16", False) is True:
+            return True
+        return str(getattr(getattr(trainer, "accelerator", None), "mixed_precision", "")) == "bf16"
+    except Exception:
+        return False
+
+
+def _trainer_replicas(trainer):
+    """Cards DataParallel replicates onto (n_gpu > 1: every visible one); none for 8-bit models."""
+    try:
+        if getattr(getattr(trainer, "model", None), "is_loaded_in_8bit", False):
+            return ()
+        n_gpu = getattr(getattr(trainer, "args", None), "n_gpu", 1)
+        return tuple(range(n_gpu)) if type(n_gpu) is int and n_gpu > 1 else ()
+    except Exception:
+        return ()
+
+
+def _unsloth_check_live_placement(trainer):
+    model = getattr(trainer, "model", None)
+    if model is None:
+        return
+    try:
+        check_mixed_gpu_placement(
+            model,
+            live = True,
+            amp_bf16 = _trainer_amp_bf16(trainer),
+            replicas = _trainer_replicas(trainer),
+        )
+    except UnsupportedBf16PlacementError:
+        raise
+    except Exception:
+        pass
+
+
+class UnsupportedBf16PlacementError(RuntimeError):
+    """bf16 weights on a gfx10 card: train-start hooks re-raise it instead of swallowing it."""
+
+
 def check_mixed_gpu_placement(
     model,
     dtype = None,
     live = False,
+    amp_bf16 = False,
+    replicas = (),
 ):
     """bf16 and the compile switches answer for the current device; check where the load really
     put the weights. A card that cannot compile turns Dynamo off before the first forward, and
     bf16 weights on a card without bf16 get a warning. A sole current-device placement is checked
-    too: the current device may have changed since import. One-GPU hosts never walk anything; the
-    capability reads hit the per-device cache. live: called when training starts, after a later
-    .to() or Trainer placement, so the parameters are read too (see _placed_gpu_indices)."""
-    if DEVICE_TYPE not in ("cuda", "hip") or DEVICE_COUNT <= 1:
+    too: the current device may have changed since import; live=True also reads the parameters."""
+    single = DEVICE_COUNT <= 1
+    if DEVICE_TYPE not in ("cuda", "hip") or (single and DEVICE_TYPE != "hip"):
         return
-    indices = sorted(_placed_gpu_indices(model, live = live))
+    replicas = set(replicas) if DEVICE_TYPE == "hip" else set()
+    indices = sorted(_placed_gpu_indices(model, live = live) | replicas)
     if not indices:
         return
 
@@ -2664,14 +2780,15 @@ def check_mixed_gpu_placement(
 
     try:
         if DEVICE_TYPE == "hip":
-            no_compile = [
-                i
-                for i in indices
-                if arch_breaks_compile(
-                    getattr(torch.cuda.get_device_properties(i), "gcnArchName", "")
-                )
-            ]
-            no_bf16 = []
+            # Per card: one unreadable card must not hide a gfx10 beside it (#7922).
+            archs = {}
+            for i in indices:
+                try:
+                    archs[i] = getattr(torch.cuda.get_device_properties(i), "gcnArchName", "")
+                except Exception:
+                    archs[i] = ""
+            no_compile = [i for i in indices if arch_breaks_compile(archs[i])]
+            no_bf16 = [i for i in indices if arch_lacks_bf16(archs[i])]
         else:
             caps = {i: tuple(torch.cuda.get_device_capability(i)) for i in indices}
             no_compile = [i for i in indices if caps[i][0] < 7]
@@ -2680,13 +2797,31 @@ def check_mixed_gpu_placement(
         return
     import torch._dynamo as torch_dynamo
 
-    if no_compile and not torch_dynamo.config.disable and apply_pre_volta_compile_workaround(0):
+    if (
+        no_compile
+        and not single
+        and not torch_dynamo.config.disable
+        and apply_pre_volta_compile_workaround(0)
+    ):
         print(
             f"Unsloth: the model has layers on {', '.join(map(_name, no_compile))}, which cannot run "
             "torch.compile, so training runs without it."
         )
     if no_bf16 and dtype is None and live:
-        dtype = _bf16_weights_on(model, set(no_bf16))
+        # A replica holds every parameter, so any bf16 one counts.
+        dtype = _bf16_weights_on(model, None if replicas & set(no_bf16) else set(no_bf16))
+    if no_bf16 and live and amp_bf16 and DEVICE_TYPE == "hip":
+        running = replicas | _param_gpu_indices(model)
+        running = [i for i in no_bf16 if i in running]
+        if running:
+            no_bf16, dtype = running, torch.bfloat16
+    if no_bf16 and dtype == torch.bfloat16 and DEVICE_TYPE == "hip":
+        # gfx10 has no bf16 dot: Triton ends the process with no Python error (#7922), so stop here.
+        raise UnsupportedBf16PlacementError(
+            f"Unsloth: the model has bfloat16 layers on {', '.join(map(_name, no_bf16))}, which has "
+            "no bfloat16 and crashes in Triton. Load with dtype = torch.float16 and train with "
+            "fp16 = True, or hide that GPU with HIP_VISIBLE_DEVICES."
+        )
     if no_bf16 and dtype == torch.bfloat16:
         print(
             f"Unsloth: the model has bfloat16 layers on {', '.join(map(_name, no_bf16))}, which has "
@@ -3743,7 +3878,7 @@ def resolve_attention_implementation(
             attn_impl = _set_attn_impl(config, "eager")
         elif prefers_flex_attention and supports_flex_attention:
             # _FLEX_PREFERRED_MODELS (the gemma3 family) prefer flex_attention over flash; a caller can still override with requested_attn_implementation="sdpa".
-            attn_impl = _set_attn_impl(config, "flex_attention")
+            attn_impl = _set_attn_impl(config, _flex_preferred_attn_impl(config, model_class))
         elif (
             not flash_attention_disabled
             and HAS_FLASH_ATTENTION
@@ -3779,6 +3914,10 @@ def resolve_attention_implementation(
         elif supports_flex_attention:
             # Flex is only a fallback for models that do not support SDPA; without it such models would land on eager.
             attn_impl = _set_attn_impl(config, "flex_attention")
+        elif prefers_flex_attention:
+            attn_impl = _set_attn_impl(
+                config, _flex_preferred_attn_impl(config, model_class, "eager")
+            )
         else:
             attn_impl = _set_attn_impl(config, "eager")
 
@@ -5000,6 +5139,11 @@ def _patch_trainer_marks_models(Trainer):
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
 
+# Backport for transformers < 5.27.1 (UNSLOTH_GA_WINDOW_SYNC=0 disables).
+from ._ga_window_sync import patch_trainer_short_window_sync as _patch_trainer_short_window_sync
+
+_patch_trainer_short_window_sync(transformers.trainer.Trainer)
+
 
 def patch_mistral_nemo_config(config):
     if "head_dim (" not in config:
@@ -5214,6 +5358,7 @@ def _cache_device_capability(get_device_capability):
 SUPPORTS_BFLOAT16 = False
 # {device index: bf16} on a one-process host whose NVIDIA cards differ, else None (SUPPORTS_BFLOAT16 holds).
 _BF16_BY_DEVICE = None
+_BF16_LACKING_DEVICES = frozenset()
 HAS_FLASH_ATTENTION = False
 HAS_FLASH_ATTENTION_SOFTCAPPING = False
 
@@ -5289,6 +5434,17 @@ elif DEVICE_TYPE == "cuda":
         HAS_FLASH_ATTENTION = False
 elif DEVICE_TYPE == "hip":
     SUPPORTS_BFLOAT16 = torch.cuda.is_bf16_supported()
+    _lacking = set()
+    for _bf16_i in range(DEVICE_COUNT):
+        try:
+            if arch_lacks_bf16(
+                getattr(torch.cuda.get_device_properties(_bf16_i), "gcnArchName", "")
+            ):
+                _lacking.add(_bf16_i)
+        except Exception:
+            pass
+    _BF16_LACKING_DEVICES = frozenset(_lacking)
+    del _lacking
     if os.environ.get("UNSLOTH_ROCM_FLASH_ATTN_DIFFUSION_ONLY") == "1":
         # Studio's diffusion-only Triton flash-attn: keep LLM attention on SDPA.
         import transformers.utils.import_utils
@@ -6241,13 +6397,27 @@ transformers.utils.quantization_config.BitsAndBytesConfig.__init__ = _BitsAndByt
 import pickle
 
 
+def _offload_location(temporary_location, name_or_path):
+    name_or_path = str(name_or_path)
+    # Resolve local paths: os.path.join drops temporary_location for absolute names and ".." can escape it.
+    if os.path.isabs(name_or_path) or name_or_path.startswith(".") or os.path.exists(name_or_path):
+        name_or_path = os.path.abspath(name_or_path)
+    drive, name_or_path = os.path.splitdrive(name_or_path)
+    # Keep the drive as a folder; drop "?" and "." of \\?\ prefixes (invalid folder names).
+    parts = drive.replace(":", "").replace("/", "\\").split("\\")
+    drive = "\\".join(p for p in parts if p not in ("", "?", "."))
+    name_or_path = os.path.join(os.sep, drive, name_or_path.lstrip("\\/"))
+    name_or_path = os.path.normpath(name_or_path).lstrip(os.sep)
+    return os.path.join(temporary_location, name_or_path)
+
+
 def offload_to_disk(
     W,
     model,
     name,
     temporary_location: str = "_unsloth_temporary_saved_buffers",
 ):
-    file_location = os.path.join(temporary_location, model.config._name_or_path)
+    file_location = _offload_location(temporary_location, model.config._name_or_path)
     if not os.path.exists(file_location):
         os.makedirs(file_location)
 
@@ -6300,12 +6470,24 @@ def is_bfloat16_supported():
     # unsloth_zoo probe sees it. Cheap (device properties only).
     if DEVICE_TYPE == "xpu" and zoo_shares_xpu_bf16():
         return xpu_supports_native_bf16()
+    if DEVICE_TYPE == "hip":
+        return torch.cuda.is_bf16_supported()
     if _BF16_BY_DEVICE is None:
         return SUPPORTS_BFLOAT16
     try:
         return _BF16_BY_DEVICE.get(torch.cuda.current_device(), SUPPORTS_BFLOAT16)
     except Exception:
         return SUPPORTS_BFLOAT16
+
+
+def _gpu_lacks_bf16(device = None):
+    if DEVICE_TYPE != "hip" or getattr(device, "type", None) != "cuda":
+        return False
+    try:
+        index = device.index if device.index is not None else torch.cuda.current_device()
+    except Exception:
+        return False
+    return index in _BF16_LACKING_DEVICES
 
 
 def _requested_float32(dtype):
@@ -6676,6 +6858,33 @@ def _forward_takes_use_cache(model) -> bool:
     return takes
 
 
+def _install_bucket_dataloader_hook(Trainer):
+    """Block CUDA graph length buckets: the train dataloader's collator pads each padded micro batch
+    to a bucket length while graphs may engage (_block_compile.install_bucket_collator). Only the
+    train dataloader holds the wrapper; trainer.data_collator is restored for eval and type checks."""
+    original = Trainer.get_train_dataloader
+    if getattr(original, "_unsloth_buckets", False):
+        return
+
+    @functools.wraps(original)
+    def get_train_dataloader(self, *args, **kwargs):
+        import sys
+
+        block_compile = sys.modules.get("unsloth.models._block_compile")
+        collator = getattr(self, "data_collator", None)
+        if block_compile is None or not hasattr(block_compile, "install_bucket_collator"):
+            return original(self, *args, **kwargs)
+        if not block_compile.install_bucket_collator(self):
+            return original(self, *args, **kwargs)
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            self.data_collator = collator
+
+    get_train_dataloader._unsloth_buckets = True
+    Trainer.get_train_dataloader = get_train_dataloader
+
+
 def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
     num_items_in_batch = None
 
@@ -6746,6 +6955,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
                 inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
 
     _unsloth_fp16_amp_init_scale(self)
+    _unsloth_fp16_skip_watch(self)
     _unsloth_attach_accelerator_scaler(self, model)
     # QAT distillation: CE mixed with KD from the adapter-off, fake-quantizer-off base (models/_qat_distill.py).
     _qad = getattr(model, "_unsloth_qat_distill", None) or getattr(
@@ -6762,6 +6972,13 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
         return_outputs = kwargs.get("return_outputs", args[0] if args else False)
         return qat_distill_compute_loss(
             self, model, inputs, num_items_in_batch, return_outputs = return_outputs, config = _qad
+        )
+    if getattr(self, "label_smoother", None) is not None and "labels" in inputs:
+        # label_smoothing_factor: Trainer shifts only MODEL_FOR_CAUSAL_LM_MAPPING_NAMES, so causal VLMs
+        # (Qwen2.5-VL, Llama 4, ...) would score each token against itself.
+        from .fused_label_smoothing import shift_missed_label_smoothing
+        return shift_missed_label_smoothing(
+            self, model, lambda: self._old_compute_loss(model, inputs, *args, **kwargs)
         )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
@@ -6934,6 +7151,88 @@ def _unsloth_fp16_amp_init_scale(trainer):
     # The value is used as given on every rank, DDP included.
     scaler._init_scale = value
     return value
+
+
+_FP16_SKIP_WARN_AFTER = 3
+
+
+def _unsloth_fp16_skip_watch(trainer):
+    accelerator = getattr(trainer, "accelerator", None)
+    scaler = getattr(accelerator, "scaler", None)
+    if scaler is None or getattr(scaler, "_unsloth_fp16_skip_watch", False):
+        return None
+    if not callable(getattr(scaler, "update", None)):
+        return None
+    try:
+        scaler._unsloth_fp16_skip_watch = True
+    except Exception:
+        return None
+    if not getattr(scaler, "_enabled", True):
+        return None
+    original_update = scaler.update
+    state = {"last": None, "pending": None, "run": 0, "warned": False, "warned_low": False}
+
+    def judge(after, compare):
+        before, state["last"] = state["last"], after
+        if not compare or before is None:
+            return
+        # update() lowers the scale only after a step it skipped (found inf / NaN), and otherwise keeps or grows it.
+        if after >= before:
+            state["run"] = 0
+            return
+        state["run"] += 1
+        run = state["run"]
+        if run < _FP16_SKIP_WARN_AFTER:
+            return
+        if not state["warned"]:
+            state["warned"] = True
+            logger.warning(
+                f"Unsloth: float16 loss scaling skipped the last {run} optimizer steps (inf / NaN gradients at "
+                f"loss scale {before:g}), so those steps changed no weights. The scale halves after each skip "
+                "and training resumes once it fits. To start lower, set UNSLOTH_FP16_INIT_SCALE (e.g. 8192 or "
+                "1024) before importing Unsloth, or train in bfloat16 on a GPU that supports it."
+            )
+        if before <= 1.0 and not state["warned_low"]:
+            state["warned_low"] = True
+            logger.warning(
+                f"Unsloth: float16 gradients are still inf / NaN at loss scale {before:g} after {run} skipped "
+                "steps in a row, so the forward or backward most likely produces non-finite values that a lower "
+                "loss scale will not fix."
+            )
+
+    def update(new_scale = None):
+        if state["last"] is None:
+            # The scale the first step ran at: torch's or UNSLOTH_FP16_INIT_SCALE's start, or a resumed checkpoint's.
+            try:
+                state["last"] = float(scaler._init_scale)
+            except Exception:
+                pass
+        out = original_update(new_scale)
+        try:
+            pending, state["pending"] = state["pending"], None
+            if pending is not None:
+                snapshot, event, compare = pending
+                event.synchronize()
+                judge(float(snapshot.item()), compare)
+            scale = scaler._scale
+            if scale.is_cuda:
+                # No host sync in the step: judge it at the next update(), whose stream has long finished this one
+                # (fused AdamW never syncs inside GradScaler.step).
+                snapshot = scale.detach().to("cpu", non_blocking = True)
+                event = torch.cuda.Event()
+                event.record()
+                state["pending"] = (snapshot, event, new_scale is None)
+            else:
+                judge(float(scale.item()), new_scale is None)
+        except Exception:
+            pass
+        return out
+
+    try:
+        scaler.update = update
+    except Exception:
+        return None
+    return scaler
 
 
 def _unsloth_attach_accelerator_scaler(trainer, model):
@@ -7537,6 +7836,7 @@ def patch_gradient_accumulation_fix(Trainer):
                     Trainer.compute_loss = compute_loss
                 Trainer._old_compute_loss = Trainer.compute_loss
                 Trainer.compute_loss = _unsloth_pre_compute_loss
+                _install_bucket_dataloader_hook(Trainer)
     else:
         logger.warning_once(
             "Unsloth: We fixed a gradient accumulation bug, "
@@ -7629,7 +7929,8 @@ def patch_gradient_accumulation_fix(Trainer):
                 self.__dict__["_unsloth_int8_lora_auto_settled"] = True
                 inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
                 try:
-                    from .float8_training import settle_int8_lora_auto
+                    from .float8_training import note_longest_int8_batch, settle_int8_lora_auto
+                    note_longest_int8_batch(self)
                     settle_int8_lora_auto(getattr(self, "model", None), inputs)
                 except torch.cuda.OutOfMemoryError:
                     # Not swallowed: training must not continue on a half-switched base.
@@ -8027,6 +8328,7 @@ _TRAINER_INIT_ORDER = (
     "compute_metrics",
     "callbacks",
     "optimizers",
+    "optimizer_cls_and_kwargs",
 )
 
 
@@ -8276,7 +8578,15 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
             ep = ep,
         )
     backend = getattr(training_args, "context_parallel_backend", None) or layout.cp_backend
-    check_layout(layout, type(trainer), model, training_args, cp_backend = backend)
+    # The Trainer's optimizer_cls_and_kwargs overrides optim and optim_args.
+    optimizer_cls = None
+    if getattr(layout, "ep", 1) > 1:
+        override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
+        if isinstance(override, (tuple, list)) and override and isinstance(override[0], type):
+            optimizer_cls = override[0]
+    check_layout(
+        layout, type(trainer), model, training_args, cp_backend = backend, optimizer = optimizer_cls
+    )
     from ..parallel_capabilities import refuse_ep_shard_unaware_optimizer
 
     # A prebuilt Muon / Adafactor would step this rank's expert slices as whole parameters.
@@ -9852,6 +10162,14 @@ def unsloth_compile_transformers(
 
     supports_sdpa = [True]
 
+    # Restore the kernels GRPO's tree wrappers replaced: the compiler reads these modules' functions as their source.
+    import sys
+
+    rl = sys.modules.get(__name__.rsplit(".", 1)[0] + ".rl")
+    release = getattr(rl, "release_tree_namespace_patches", None)
+    if callable(release):
+        release()
+
     # Run patches BEFORE the compiler so class replacements (GptOssTopKRouter, GptOssExperts) are in place before it caches references to them.
     _run_temporary_patches("pre_compile")
 
@@ -10137,6 +10455,7 @@ def snapshot_residual_lora_init(model, init_lora_weights):
         return
     # The scale the base rewrite used: LoftQ fits B0 @ A0 to W - Q unscaled, the others subtract s * B0 @ A0.
     unscaled = init_lora_weights == "loftq"
+    seen = False
     for module in model.modules():
         initial = {
             k: (
@@ -10148,6 +10467,10 @@ def snapshot_residual_lora_init(model, init_lora_weights):
         }
         if initial:
             module._unsloth_initial_lora = initial
+            seen = True
+    if seen:
+        from ._initial_lora_reference import mark_snapshot
+        mark_snapshot()
     if init_lora_weights in CONVERT_ON_SAVE_LORA_WEIGHTS:
         save_lora_relative_to_original_base(model)
 
@@ -10417,7 +10740,10 @@ def _native_from_converted(model, adapter_name, folder):
 
 @contextlib.contextmanager
 def lora_relative_to_original_base(model):
-    # Merge reads the original W: s0 * [B * s / s0, -B0] @ [A; A0] (PEFT's path_initial_model_for_weight_conversion).
+    # Merge reads the original W: s0 * (B * s / s0 @ A - B0 @ A0), written as s0 * [B * s / s0 - B0, B0] @ [A; A - A0].
+    # PEFT's [B * s / s0, -B0] @ [A; A0] is the same product, but its two halves only cancel to the GEMM's rounding,
+    # which differs by CPU / BLAS kernel: an untrained export then moved near-zero weights by an ulp on some hosts.
+    # Both factor differences are exactly zero before training, so this form returns the checkpoint bit for bit.
     swapped = []
     try:
         for module in model.modules():
@@ -10432,17 +10758,22 @@ def lora_relative_to_original_base(model):
                     continue  # lora_alpha = 0: the base rewrite was a no-op
                 A, B = getattr(a, a_name), getattr(b, b_name)
                 swapped.append((module, k, module.scaling[k], a, a_name, A, b, b_name, B))
-                B_new = B.detach() * (module.scaling[k] / scaling0)
+                # At least float32: a bf16 / fp16 A - A0 or B - B0 rounds the trained difference itself.
+                # A0 / B0 go through the adapter's dtype first, so a cast after the snapshot still cancels.
+                work = torch.promote_types(torch.promote_types(A.dtype, B.dtype), torch.float32)
+                A_w, A0_w = A.detach().to(work), A0.to(A).to(work)
+                B_w, B0_w = B.detach().to(work), B0.to(B).to(work)
+                B_new = B_w * (module.scaling[k] / scaling0)
                 module.scaling[k] = scaling0
                 setattr(
                     a,
                     a_name,
-                    torch.nn.Parameter(torch.cat([A.detach(), A0.to(A)], 0), requires_grad = False),
+                    torch.nn.Parameter(torch.cat([A_w, A_w - A0_w], 0), requires_grad = False),
                 )
                 setattr(
                     b,
                     b_name,
-                    torch.nn.Parameter(torch.cat([B_new, -B0.to(B_new)], 1), requires_grad = False),
+                    torch.nn.Parameter(torch.cat([B_new - B0_w, B0_w], 1), requires_grad = False),
                 )
         yield
     finally:
@@ -11431,6 +11762,13 @@ def _convert_torchao_model(model):
     from torchao.quantization.qat import QATConfig
     from torchao.utils import TorchAOBaseTensor
 
+    from ._fp8_int4_export import savable_torchao_config
+
+    # First: if this raises, the model must stay untouched.
+    configs = [
+        (savable_torchao_config(base_config), filter_fn)
+        for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns
+    ]
     _materialize_offloaded_fake_quantized_embeddings(model)
     from .qat_expert_stacks import bake_trainable_expert_stacks
 
@@ -11439,7 +11777,7 @@ def _convert_torchao_model(model):
     )  # packed MoE expert stacks are saved as trained (on the QAT grid)
     module_to_fqn_dict = {}
     device = _TORCHAO_CONVERT_DEVICE[-1] if _TORCHAO_CONVERT_DEVICE else None
-    for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns:
+    for base_config, filter_fn in configs:
         filter_fn = _guard_grouped_filter(model, filter_fn)
         if device is not None:
             _convert_module_by_module(model, base_config, filter_fn, device)
@@ -12233,6 +12571,9 @@ def _prepare_model_for_qat(
                 from torchao.quantization import Float8DynamicActivationInt4WeightConfig
             except ImportError:
                 raise ImportError(TORCHAO_MSG)
+            from ._fp8_int4_export import warn_if_fp8_int4_is_not_savable
+
+            warn_if_fp8_int4_is_not_savable()
             group_size = 128
             base_config = Float8DynamicActivationInt4WeightConfig()
             filter_fn = _group_size_linear_filter(model, group_size, qat_scheme)
@@ -12569,7 +12910,14 @@ def _record_qat_engagement(
     name = "qat:" + (scheme if isinstance(scheme, str) else "custom")
     count = sum(1 for m in model.modules() if "FakeQuantized" in type(m).__name__) + expert_stacks
     record(model, name, count)
-    require(name, count, "no Linear / Embedding layer matched the scheme's filters")
+    why = "no Linear / Embedding layer matched the scheme's filters"
+    if not require(name, count, why):
+        warnings.warn(
+            f"Unsloth: qat_scheme = {scheme if isinstance(scheme, str) else 'custom'!r} fake-quantizes no layer "
+            f"of this model ({why}, e.g. in_features below the scheme's group size), so training runs without "
+            "QAT. UNSLOTH_STRICT_ENGAGE=1 raises instead.",
+            stacklevel = 3,
+        )
 
 
 def patch_hf_quantizer():
@@ -13201,25 +13549,7 @@ def _training_reserve_bytes(
     return reserve, seq_len
 
 
-from .._gc_kwargs import _skip_aware_flag
-
-
-def _gc_keep_layers_env():
-    """UNSLOTH_GC_KEEP_LAYERS: K, max, auto or 0 (off); None when unset (the default applies)."""
-    value = os.environ.get("UNSLOTH_GC_KEEP_LAYERS", "").strip().lower()
-    if value == "":
-        return None
-    if value == "0":
-        return 0
-    if value in ("auto", "max"):
-        return value
-    try:
-        return max(0, int(value))
-    except ValueError:
-        logger.warning(
-            f"Unsloth: UNSLOTH_GC_KEEP_LAYERS = {value!r} is not K, max or auto; ignored."
-        )
-        return 0
+from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
 
 
 def _gc_keep_max_bytes(device = None):
@@ -13306,6 +13636,11 @@ def _pipeline_stand_in(layer):
     return bool(getattr(layer, "_unsloth_pipeline_stand_in", False))
 
 
+def _stores_shared_kv(layer):
+    """Stores K/V for later layers (store_full_length_kv); must stay checkpointed or readers' reentrant recompute nests backward."""
+    return getattr(getattr(layer, "self_attn", None), "store_full_length_kv", False) is True
+
+
 def _fsdp2_sharded(model):
     try:
         from torch.distributed.fsdp import FSDPModule
@@ -13376,6 +13711,7 @@ class _AutoCheckpointSkip:
         self.optimizers = []
         self.fresh_grads = None
         self.grad_bytes = None
+        self.offloaded_bytes = None
         self.fsdp_params = {}
         self.pp_multi = None
 
@@ -13416,6 +13752,7 @@ class _AutoCheckpointSkip:
             if i not in swapped
             and hasattr(layer, "gradient_checkpointing")
             and not _pipeline_stand_in(layer)
+            and not _stores_shared_kv(layer)
         ]
         if not eligible:
             return None
@@ -13718,7 +14055,27 @@ class _AutoCheckpointSkip:
             self.grad_bytes = self._fresh_grad_bytes(device)
         if device is not None:
             self.step_peak = torch.cuda.max_memory_allocated(device)
+            self.offloaded_bytes = self._smart_offloaded_bytes(device)
         self.stepped = True
+
+    @staticmethod
+    def _smart_offloaded_bytes(device):
+        import sys
+
+        zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+        if zoo_gc is None or device is None:
+            return 0
+        try:
+            index = device.index if device.index is not None else torch.cuda.current_device()
+            generation = zoo_gc.OFFLOAD_GENERATION
+            # Zoo meta per offloaded input: (generation, device, slot, bytes, ...).
+            return sum(
+                int(meta[3])
+                for meta in list(zoo_gc.OFFLOAD_SLOT_META)
+                if meta is not None and meta[0] == generation and meta[1] == index
+            )
+        except Exception:
+            return 0
 
     def _fresh_grad_bytes(self, device):
         return sum(
@@ -13820,6 +14177,11 @@ class _AutoCheckpointSkip:
         scale = tokens * max(1.0, max_seq / rows) ** (self._seq_exponent() - 1)
         # Persistent grads from the first backward are in the peak too; only the rest grows with length.
         step_bytes = max(0, peak - allocated_start)
+        # Count offloaded checkpoint inputs as resident, or kept layers spend the saved bytes and the peak rises.
+        offloaded = self.offloaded_bytes
+        if offloaded is None:
+            offloaded = self._smart_offloaded_bytes(device)
+        step_bytes += offloaded
         grad_bytes = (
             self.grad_bytes if self.grad_bytes is not None else self._fresh_grad_bytes(device)
         )
@@ -14148,6 +14510,7 @@ class _AutoCheckpointSkip:
             if i not in swapped
             and hasattr(layer, "gradient_checkpointing")
             and not _pipeline_stand_in(layer)
+            and not _stores_shared_kv(layer)
         ]
 
     def _pp_step_rows(self):
@@ -14265,7 +14628,10 @@ class _AutoCheckpointSkip:
             [
                 i
                 for i in indices
-                if i in real and i not in swapped and hasattr(real[i], "gradient_checkpointing")
+                if i in real
+                and i not in swapped
+                and hasattr(real[i], "gradient_checkpointing")
+                and not _stores_shared_kv(real[i])
             ]
             for _, indices in multi["stages"]
         ]
@@ -14615,12 +14981,22 @@ def skip_checkpointing(model, layers = 0):
         if planner is not None:
             planner.remove()
             planner.unmark()
+    # Any new value, "auto" included, replaces an earlier keep count (UNSLOTH_GC_KEEP_LAYERS at load).
+    previous = getattr(model, "_unsloth_kept_layers", None)
+    if previous:
+        layer_list = find_decoder_layers(model)
+        for i in previous:
+            if 0 <= i < len(layer_list):
+                layer_list[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+        model._unsloth_kept_layers = []
     if not layers:
         return []
     if layers == "auto":
         _AutoCheckpointSkip.install(model, quiet = quiet)
         return []
-    return _mark_checkpoint_skips(model, layers)
+    chosen = _mark_checkpoint_skips(model, layers)
+    model._unsloth_kept_layers = list(chosen)
+    return chosen
 
 
 def _mark_checkpoint_skips(model, layers):
@@ -14634,6 +15010,7 @@ def _mark_checkpoint_skips(model, layers):
         if i not in swapped
         and hasattr(layer, "gradient_checkpointing")
         and not _pipeline_stand_in(layer)
+        and not _stores_shared_kv(layer)
     ]
     if layers == "max":
         chosen = eligible
@@ -14673,6 +15050,17 @@ def usable_cuda_bytes(device):
     if fraction < 1.0:
         usable = min(usable, int(total * fraction) - allocated)
     return max(0, int(usable))
+
+
+def capped_cuda_free_bytes(device):
+    """Free bytes on `device`, capped at set_per_process_memory_fraction's budget (`fraction * total - allocated`)."""
+    free, total = torch.cuda.mem_get_info(device)
+    fraction = _memory_fraction(device)
+    if 0.0 < fraction < 1.0:
+        free = max(
+            0, min(int(free), int(total * fraction) - int(torch.cuda.memory_allocated(device)))
+        )
+    return free
 
 
 def remember_offload_max_memory(model, planner_kwargs):
@@ -16302,11 +16690,21 @@ def replan_auto_offload_for_trainer(trainer):
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
     args = getattr(trainer, "args", None)
     options = _trainer_optim_options(trainer)
+    # A packed GGUF head priced at load that is no longer packed has since been densified.
+    head_decoded = any(
+        (getattr(m, "_unsloth_gguf_packed_census", None) or {}).get("packed_head")
+        for m in _wrapper_chain(model)
+    ) and not any(getattr(m, "_unsloth_packed_lm_head", False) for m in model.modules())
     if optim_only and not (
         _optimizer_outgrows_load_plan(model, optim, args, options)
         or _load_plan_left_out_expert_lora(model)
     ):
-        return getattr(model, "_unsloth_block_swap", None)
+        if not head_decoded:
+            return getattr(model, "_unsloth_block_swap", None)
+        # Make room for the head only: never plan for a larger batch than the load did.
+        planned_len = getattr(model, "max_seq_length", None) or 2048
+        if rows * (seq_len or planned_len) > _AUTO_OFFLOAD_BATCH_SIZE * planned_len:
+            rows, seq_len = _AUTO_OFFLOAD_BATCH_SIZE, planned_len
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = rows, optim = optim, args = args, options = options
     )
@@ -16334,7 +16732,7 @@ def replan_auto_offload_for_trainer(trainer):
                     home = home,
                     max_bytes = max((b.nbytes() for b in swapper.blocks), default = None),
                 )
-                if optim_only
+                if optim_only or head_decoded
                 else None
             )
             budget = (
@@ -16764,13 +17162,17 @@ def get_moe_target_parameters(
     target_modules = None,
     moe_module_targets = None,
     path_prefix: str = "",
+    module_targets = None,
 ) -> Optional[List[str]]:
     """target_parameters for MoE expert layers, or None for a non-MoE model. Returns the expert weight parameter paths (gate_up_proj, down_proj) for PEFT's ``target_parameters``, under whichever layout the model uses (``mlp.experts.*`` or ``experts.*``, fused or unfused). Only MoE parameters matching *target_modules* are included: "down_proj" gives "mlp.experts.down_proj", and "gate_proj" or "up_proj" gives "mlp.experts.gate_up_proj", or the unfused "mlp.experts.gate_proj" / "mlp.experts.up_proj" pair when the model has no fused Parameter.
 
     *moe_module_targets* is get_moe_target_modules(model, target_modules) when the caller has
     already computed it. It is only read to decide whether the no-experts-resolved warning
     applies, and passing it in is what keeps this function from walking named_modules a
-    second time right before the caller does."""
+    second time right before the caller does.
+
+    *module_targets* is what PEFT matches module names against when that is not *target_modules*
+    (the default targets' regex). Only the no-experts-resolved warning reads it."""
     if not is_moe_model(model):
         return None
 
@@ -16843,6 +17245,26 @@ def get_moe_target_parameters(
             moe_params.append(down_name)
 
     if moe_params:
+        if isinstance(target_modules, str) and parameter_names and "experts" in target_modules:
+            from ..import_fixes import _scope_moe_regex_parameters
+
+            # Explicit expert regexes can select different projections in different layers.
+            aliases = {
+                target: [
+                    target.rpartition(".")[0] + "." + leaf for leaf in ("gate_proj", "up_proj")
+                ]
+                if target.endswith(".gate_up_proj")
+                else []
+                for target in moe_params
+            }
+            moe_params = _scope_moe_regex_parameters(
+                target_modules,
+                moe_params,
+                parameter_names,
+                aliases,
+                path_prefix = path_prefix,
+                inferred = True,
+            )
         print(
             f"Unsloth: Detected MoE model with {num_experts = } and {target_modules = }. Enabling LoRA on MoE parameters: {moe_params}"
         )
@@ -16868,7 +17290,7 @@ def get_moe_target_parameters(
         if not moe_module_targets and not _moe_experts_reachable_by_module_name(
             model,
             target_set,
-            target_modules,
+            target_modules if module_targets is None else module_targets,
         ):
             logger.warning(
                 f"Unsloth: MoE model with {num_experts = } resolved no expert parameters for "
@@ -17374,6 +17796,42 @@ def _peft_targets(target_modules, name):
     if isinstance(target_modules, str):
         return target_modules != "all-linear" and re.fullmatch(target_modules, name) is not None
     return any(name == t or name.endswith("." + t) for t in target_modules or ())
+
+
+ADDED_ROWS_KEY = "unsloth_gguf_added_rows"
+
+
+def saved_tokenizer(model):
+    module = model
+    for _ in range(8):
+        if module is None:
+            return None
+        tokenizer = getattr(module, "__dict__", {}).get("_saved_temp_tokenizer")
+        if tokenizer is not None:
+            inner = getattr(tokenizer, "tokenizer", None)
+            return inner if hasattr(inner, "init_kwargs") else tokenizer
+        module = getattr(module, "__dict__", {}).get("_modules", {}).get("model")
+    return None
+
+
+def track_added_rows(model):
+    if isinstance(model, torch.nn.Module) and "_unsloth_added_rows" not in model.__dict__:
+        model._unsloth_added_rows = []
+
+
+def record_added_rows(peft_model, trainable_token_indices):
+    get_base = getattr(peft_model, "get_base_model", None)
+    base = get_base() if callable(get_base) else peft_model
+    history = getattr(base, "__dict__", {}).get("_unsloth_added_rows")
+    if history is None:
+        return
+    init_kwargs = getattr(saved_tokenizer(base), "init_kwargs", None)
+    if not isinstance(init_kwargs, dict):
+        return
+    if history and trainable_token_indices:
+        init_kwargs[ADDED_ROWS_KEY] = [list(entry) for entry in history]
+    else:
+        init_kwargs.pop(ADDED_ROWS_KEY, None)
 
 
 def _cover_untied_new_token_rows(

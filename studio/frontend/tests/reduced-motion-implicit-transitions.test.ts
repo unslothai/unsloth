@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Reduce motion `*` blankets in index.css must use transition-duration 0s: transition-property
+// The Reduce motion `*` blankets in index.css must use transition-duration initial (0s): transition-property
 // defaults to all, so a nonzero duration transitions every property of every element, and Chromium
 // starts a no-op scrollbar-color transition on each `* { scrollbar-color }` element per restyle
 // (2,550 per body-level restyle at 40 turns in Liquid Glass; thread scroll at 200 turns 0.6-1.2 s
 // of main-thread CPU against 0.17-0.21 s). Only class-declared transitions and the overlays
-// native-view.ts follows keep the 0.01ms that still fires transitionend.
+// native-view.ts follows keep the 0.01ms that still fires transitionend. `initial`, not a written 0s:
+// both compute to 0s, but WebKit restyles far slower with the written one.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -43,7 +44,7 @@ export function implicitTransitionBlankets(css: string): string[] {
     const blanket = rule.selectors.find((s) => BLANKETS.includes(s));
     if (!blanket) continue;
     const value = duration(rule.body);
-    if (value !== null && !/^0m?s$/.test(value)) bad.push(`${blanket} { transition-duration: ${value} }`);
+    if (value !== null && !/^(0m?s|initial)$/.test(value)) bad.push(`${blanket} { transition-duration: ${value} }`);
   }
   return bad;
 }
@@ -55,13 +56,15 @@ function exemptions(css: string): string[] {
     .map((r) => r.selectors.join(", "));
 }
 
-test("the checker flags a nonzero blanket duration and accepts 0s", () => {
+test("the checker flags a nonzero blanket duration and accepts 0s and initial", () => {
   const bad = "html.force-reduced-motion *,\nhtml.force-reduced-motion *::before { transition-duration: 0.01ms !important; }";
   assert.deepEqual(implicitTransitionBlankets(bad), ["html.force-reduced-motion * { transition-duration: 0.01ms }"]);
   const media = "@media (prefers-reduced-motion: reduce) { html:not(.force-motion) * { transition-duration: 1ms !important; } }";
   assert.deepEqual(implicitTransitionBlankets(media), ["html:not(.force-motion) * { transition-duration: 1ms }"]);
   const good = "html.force-reduced-motion * { transition-duration: 0s !important; }\n.x * { transition-duration: 1s; }";
   assert.deepEqual(implicitTransitionBlankets(good), []);
+  const initial = "html.force-reduced-motion * { transition-duration: initial !important; }";
+  assert.deepEqual(implicitTransitionBlankets(initial), []);
 });
 
 test("neither Reduce motion blanket turns on transitions for every element", () => {
@@ -70,6 +73,14 @@ test("neither Reduce motion blanket turns on transitions for every element", () 
     assert.ok(rules(css).some((r) => r.selectors.includes(blanket)), `${blanket} block not found`);
   }
   assert.deepEqual(implicitTransitionBlankets(css), []);
+});
+
+test("both blankets reset the duration with initial, which WebKit restyles much faster than 0s", () => {
+  const css = read("src/index.css");
+  for (const blanket of BLANKETS) {
+    const rule = rules(css).find((r) => r.selectors.includes(blanket));
+    assert.equal(rule && duration(rule.body), "initial", `${blanket} must use transition-duration: initial`);
+  }
 });
 
 test("both blocks keep 0.01ms for class-declared transitions and every overlay native-view.ts follows", () => {

@@ -363,6 +363,89 @@ class TestResidentFileGb:
         assert ri._gguf_resident_file_gb(config) is None
         assert ri._estimate_files_cache == {}
 
+    def test_tensor_parallel_subtraction_matches_required_gb_with_fa_and_ngl(
+        self, tmp_path, monkeypatch
+    ):
+        # TP keeps flash-attn on under -ngl; a TP-off subtraction dropped it and zeroed the weights.
+        model_path = _write_gguf(
+            tmp_path,
+            "llama",
+            {
+                "context_length": 262144,
+                "block_count": 40,
+                "attention.head_count": 16,
+                "attention.head_count_kv": 2,
+                "embedding_length": 2048,
+                "attention.key_length": 256,
+                "attention.value_length": 256,
+            },
+        )
+        weight_gb = 20.5
+        monkeypatch.setattr(
+            ri.LlamaCppBackend,
+            "_get_gguf_size_bytes",
+            staticmethod(lambda _p: int(round(weight_gb * _GIB))),
+        )
+        monkeypatch.setattr(
+            ri,
+            "_launch_required_ubatch_for_config",
+            lambda _cfg, _args, _disable_vision: 2048,
+        )
+        config = SimpleNamespace(
+            identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+            gguf_file = str(model_path),
+            is_gguf = True,
+            is_vision = True,
+            gguf_mmproj_file = None,
+        )
+        extra_args = [
+            "--fit",
+            "on",
+            "--ctx-checkpoints",
+            "26",
+            "-fa",
+            "on",
+            "-ngl",
+            "99",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+        ]
+        files_gb = ri._gguf_resident_file_gb(
+            config,
+            llama_extra_args = extra_args,
+            local_only = True,
+            tensor_parallel = True,
+        )
+        assert files_gb == pytest.approx(weight_gb, rel = 1e-4)
+
+    def test_remote_arm_forwards_tensor_parallel_to_compute_reserve(self, monkeypatch):
+        reserve_tp = ri._remote_gguf_compute_reserve_gb(
+            max_seq_length = 4096, n_devices = 2, tensor_parallel = True
+        )
+        reserve_layer = ri._remote_gguf_compute_reserve_gb(
+            max_seq_length = 4096, n_devices = 2, tensor_parallel = False
+        )
+        assert reserve_tp > 0
+        assert reserve_tp != reserve_layer
+
+        real_reserve = ri._remote_gguf_compute_reserve_gb
+        seen: list[bool] = []
+
+        def _spy_remote_reserve(*args, **kw):
+            seen.append(bool(kw.get("tensor_parallel", False)))
+            return real_reserve(*args, **kw)
+
+        monkeypatch.setattr(ri, "_remote_gguf_compute_reserve_gb", _spy_remote_reserve)
+        single_dev_reserve = real_reserve(max_seq_length = 0, tensor_parallel = True)
+        monkeypatch.setattr(
+            ri, "_estimate_gguf_required_gb", lambda cfg, **kw: 10.0 + single_dev_reserve
+        )
+        config = SimpleNamespace(identifier = "unsloth/remote-model", gguf_file = None, is_gguf = True)
+        assert ri._gguf_resident_file_gb(config, tensor_parallel = True) == pytest.approx(10.0)
+        assert seen == [True]
+
 
 class TestMemoryBreakdown:
     """Composition of files + runtime into the panel's itemization."""
@@ -2674,7 +2757,13 @@ class TestSpeculativeModeTerms:
         return _write_gguf(
             tmp_path,
             "deepseek2",
-            {**_GQA_FIELDS, "attention.kv_lora_rank": 512},
+            # Both MLA head lengths, as a real MLA GGUF carries: since #24377 a rank alone is plain K/V.
+            {
+                **_GQA_FIELDS,
+                "attention.kv_lora_rank": 512,
+                "attention.key_length_mla": 192,
+                "attention.value_length_mla": 128,
+            },
             name = "mla.gguf",
         )
 
@@ -5206,6 +5295,37 @@ class TestKvBytes:
         assert mm._declines_to_chunk(object, type("T", (), {"no_chunked_prefill": True})())
         assert not mm._declines_to_chunk(object, object())
 
+    def test_a_policy_that_prefills_image_prompts_whole_declines_to_chunk(self):
+        class Gemma3:
+            def chunked_prefill_policy(
+                self,
+                *,
+                input_ids = None,
+                draft_model = None,
+                prefill_kwargs = None,
+                **kwargs,
+            ):
+                return not prefill_kwargs["has_image_tokens"]
+
+        class Always:
+            def chunked_prefill_policy(self, **kwargs):
+                return True
+
+        class Broken:
+            def chunked_prefill_policy(self, **kwargs):
+                raise RuntimeError("needs input_ids")
+
+        assert mm._declines_to_chunk(object, Gemma3())
+        assert mm._declines_to_chunk(object, type("W", (), {"language_model": Gemma3()})())
+        assert not mm._declines_to_chunk(object, Always())
+        assert not mm._declines_to_chunk(object, Broken())
+        assert mm._declines_to_chunk(object, type("W", (Always,), {"language_model": Gemma3()})())
+        token = mm._DROPS_VISION.set(True)
+        try:
+            assert not mm._declines_to_chunk(object, Gemma3())
+        finally:
+            mm._DROPS_VISION.reset(token)
+
     def test_a_cache_converted_before_prefill_is_never_charged_at_full_width(self):
         plan = [_GROWING, _RECURRENT]
         quantized = mm._line_bytes(plan, 32768, 2048, quantized = True)
@@ -6146,6 +6266,22 @@ class TestPricingALoad:
                 return mm.mlx_weight_bytes(str(tmp_path), dict(config, model_type = "toy"))
 
         assert [price(off) // mm._runtime_dtype().size for off in (False, True)] == [6240, 4160]
+        assert price(True, quantization = {"bits": 4}) == os.path.getsize(path) - 2080 * 4
+
+        class Drops(nn.Module):
+            def sanitize(self, weights):
+                return {
+                    k: v
+                    for k, v in weights.items()
+                    if hasattr(self, "vision_tower") or "vision" not in k
+                }
+
+        def dropping(*_):
+            model = Drops()
+            model.language_model, model.vision_tower = nn.Linear(64, 64), nn.Linear(64, 32)
+            return model
+
+        monkeypatch.setattr(mm, "_whole_model", dropping)
         assert price(True, quantization = {"bits": 4}) == os.path.getsize(path) - 2080 * 4
 
     def test_shards_that_name_nothing_the_architecture_has_are_not_priced_from_it(self, tmp_path):

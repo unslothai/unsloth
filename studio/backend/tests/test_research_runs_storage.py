@@ -4842,3 +4842,124 @@ def test_insert_server_chat_message_indexes_entries_like_a_rebuild():
     finally:
         conn.close()
     assert _inventory_snapshot() == (0, rows)
+
+
+@pytest.mark.parametrize("generation", ["stale", None])
+def test_stale_handoff_cannot_reopen_cancelled_research(research_home, generation):
+    _create()
+    _cancel_run()
+    assert (
+        research_db.rebind_cancelled(
+            thread_id = "thread-1",
+            user_message_id = "user-1",
+            assistant_message_id = "assistant-1",
+            recovered_generation_id = generation,
+            config = {},
+        )
+        is None
+    )
+    assert research_db.get_run("run-1")["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("started", [True, False])
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+@pytest.mark.parametrize("recovered_id", ["gen-1", None], ids = ["recovery", "live-first"])
+def test_recovered_preamble_requires_the_generations_successful_handoff(
+    research_home, started, status, recovered_id
+):
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            """INSERT INTO chat_generation_runs
+               (id, owner_subject, thread_id, user_message_id, assistant_message_id,
+                request_hash, request_json, worker_token, status, last_event_seq, created_at, updated_at)
+               VALUES ('gen-1', 'alice', 'thread-1', 'user-1', 'assistant-1',
+                       'hash', '{}', 'token', ?, 3, 4, 4)""",
+            (status,),
+        )
+        event = {
+            "type": "tool_end",
+            "tool_name": "deep_research",
+            "result": "Deep Research has started on that question." if started else "Denied",
+        }
+        conn.execute(
+            """INSERT INTO chat_generation_events (run_id, seq, event_type, payload_json, created_at)
+               VALUES ('gen-1', 2, 'chunk', ?, 4)""",
+            (json.dumps({"_toolEvent": event}),),
+        )
+        conn.execute(
+            "UPDATE chat_messages SET metadata_json=?, content_json=? WHERE id='assistant-1'",
+            (
+                json.dumps({"generationRunId": "gen-1", "generationSettled": False}),
+                json.dumps(
+                    [
+                        {"type": "text", "text": "I'll research that."},
+                        {
+                            "type": "source",
+                            "id": "https://docs.example/",
+                            "url": "https://docs.example/",
+                        },
+                    ]
+                ),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    kwargs = dict(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        recovered_generation_id = recovered_id,
+        config = {},
+    )
+    if not started or status == "cancelled":
+        with pytest.raises(research_db.ResearchConflictError):
+            research_db.create_run(**kwargs)
+        assert not research_db.has_thread_claim("thread-1")
+        return
+    research_db.create_run(**kwargs)
+    metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    assert metadata["generationSettled"] is True
+    assert metadata["generationStatus"] == status
+    assert metadata["generationSeq"] == 3
+    assert metadata["researchRunId"] == "run-1"
+
+
+def test_delayed_stop_does_not_cancel_a_rebound_attempt(research_home):
+    from fastapi import HTTPException
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    _cancel_run()
+    current = _rebind(_new_user_message(), assistant_message_id = "assistant-2")
+    assert current["retryCount"] == 1
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    with pytest.raises(HTTPException) as stale:
+        cancel_research_run("run-1", request, "alice", expected_attempt = 0)
+    assert stale.value.status_code == 409
+    assert research_db.get_run("run-1")["status"] == "planning"
+    assert (
+        cancel_research_run("run-1", request, "alice", expected_attempt = 1)["status"] == "cancelling"
+    )
+
+
+def test_a_late_live_handoff_stop_cannot_target_an_adopted_retry(research_home):
+    from fastapi import HTTPException
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    _cancel_run()
+    research_db.retry("run-1")
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    with pytest.raises(HTTPException) as stale:
+        cancel_research_run(
+            "run-1", request, "alice", expected_attempt = 1, original_attempt_only = True
+        )
+    assert stale.value.status_code == 409
+    assert research_db.get_run("run-1")["status"] == "planning"
+    assert (
+        cancel_research_run("run-1", request, "alice", expected_attempt = 1)["status"] == "cancelling"
+    )

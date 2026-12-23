@@ -764,7 +764,7 @@ def test_collapsed_tauri_keeps_history_arrows_and_adds_new_chat_by_model_picker(
     assert 'aria-label={t("chatPage.newChat")}' in chat_page
     new_chat_tokens = _new_chat_button_class_tokens(chat_page)
     assert "!size-[30px]" in new_chat_tokens, new_chat_tokens
-    assert "rounded-[10px]" in new_chat_tokens, new_chat_tokens
+    assert "rounded-full" in new_chat_tokens, new_chat_tokens
     assert "text-muted-foreground" in new_chat_tokens, new_chat_tokens
     # The model picker moved into the composer; New chat leads the header's model controls.
     new_chat_click = chat_page.index("onClick={handleDesktopNewChat}")
@@ -2320,8 +2320,8 @@ _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
     (IMAGES_PAGE, "@[50rem]:", "pt", "60px", 1),
     (DIFFUSION_TRAIN_PANEL, "@[50rem]:", "pt", "42px", 1),
     (DIFFUSION_TRAIN_PANEL, "", "pt", "42px", 1),
-    # Hand-set sidebar row heights stay put as labels grow, so rows clip; this counts the eight 30px ones.
-    (APP_SIDEBAR, "", "h", "30px", 8),
+    (APP_SIDEBAR, "", "h", "30px", 7),
+    (APP_SIDEBAR, "", "min-h", "30px", 1),
     (APP_SIDEBAR, "", "gap", "8.5px", 6),
     (APP_SIDEBAR, "", "pl", "39px", 1),
     # The 34px pill controls in the media headers are checked in all three spellings, since a
@@ -2334,7 +2334,7 @@ _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
     (AUDIO_PAGE, "[&>button]:", "h", "34px", 1),
     (VIDEO_PAGE, "!", "h", "34px", 1),
     (CHAT_PAGE, "!", "size", "30px", 1),
-    (CHAT_PAGE, "", "size", "30px", 3),
+    (CHAT_PAGE, "", "size", "30px", 2),
     (CHAT_HEADER_MENU, "", "size", "30px", 2),
     (BROWSER_TOGGLE, "", "size", "30px", 1),
 )

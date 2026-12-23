@@ -235,3 +235,121 @@ def test_resume_refuses_merging_a_separate_embedding_lr(tmp_path):
         raise AssertionError(out.stdout[-4000:] + out.stderr[-4000:])
     result = json.loads(lines[-1][6:])
     assert isinstance(result, str) and "parameter groups" in result, result
+
+
+_LORAPLUS_PROBE = r"""
+import json, os, sys
+import unsloth
+assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(sys.argv[2]))
+import peft
+import torch
+from datasets import Dataset
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast, TrainerCallback
+
+out = sys.argv[1]
+vocab = {"<pad>": 0, "<eos>": 1, "<unk>": 2}
+tok = PreTrainedTokenizerFast(tokenizer_object = Tokenizer(WordLevel(vocab, unk_token = "<unk>")),
+                              pad_token = "<pad>", eos_token = "<eos>", unk_token = "<unk>")
+rows = Dataset.from_dict({"input_ids": [[3 + (i * 7 + j) % 120 for j in range(16)] for i in range(8)]})
+EMB = 128 * 64
+
+
+def kind(st):
+    return 4 if "m_codes" in st else 8 if "state1" in st else 32 if "exp_avg" in st else 0
+
+
+def make(output_dir, bits, steps, embedding_lr = None, callbacks = ()):
+    torch.manual_seed(0)
+    model = LlamaForCausalLM(LlamaConfig(
+        vocab_size = 128, hidden_size = 64, intermediate_size = 96, num_hidden_layers = 1,
+        num_attention_heads = 2, num_key_value_heads = 2, max_position_embeddings = 32,
+        tie_word_embeddings = False,
+    ))
+    model = peft.get_peft_model(model, peft.LoraConfig(
+        r = 8, lora_alpha = 16, target_modules = ["q_proj", "v_proj"], modules_to_save = ["lm_head"],
+        init_lora_weights = False,
+    ))
+    args = unsloth.UnslothTrainingArguments(
+        output_dir = output_dir, use_cpu = True, report_to = "none", weight_decay = 0.01, learning_rate = 2e-3,
+        loraplus_lr_ratio = 4.0, embedding_learning_rate = embedding_lr,
+        optim = "adamw_4bit_unsloth", optim_args = f"embedding_bits={bits}",
+        per_device_train_batch_size = 2, max_steps = steps, save_steps = 2, save_strategy = "steps",
+        lr_scheduler_type = "constant", disable_tqdm = True, dataloader_num_workers = 0,
+        dataset_kwargs = {"skip_prepare_dataset": True}, bf16 = False, fp16 = False,
+    )
+    return unsloth.UnslothTrainer(model = model, args = args, train_dataset = rows, processing_class = tok,
+                                  callbacks = list(callbacks))
+
+
+class Probe(TrainerCallback):
+    def __init__(self):
+        self.seen = {}
+
+    def on_train_begin(self, args, state, control, optimizer = None, model = None, **kw):
+        inner = getattr(optimizer, "optimizer", optimizer)
+        self.seen["kinds"] = sorted(kind(inner.state[p]) for g in inner.param_groups for p in g["params"]
+                                    if p.numel() == EMB and p.requires_grad)
+        self.seen["state"] = {n: {k: v.clone() for k, v in inner.state[p].items() if torch.is_tensor(v)}
+                              for n, p in model.named_parameters() if p in inner.state}
+
+    def on_step_end(self, args, state, control, model = None, **kw):
+        if state.global_step == 3:
+            self.seen["weights"] = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad}
+
+
+make(os.path.join(out, "w"), 32, 2).train()
+ckpt = os.path.join(out, "w", "checkpoint-2")
+result = {}
+for bits in (4, 8):
+    probes = {}
+    for mode, elr in (("plus", None), ("explicit", 2e-3)):
+        probes[mode] = Probe()
+        make(os.path.join(out, f"r{bits}{mode}"), bits, 3, elr, [probes[mode]]).train(resume_from_checkpoint = ckpt)
+    a, b = probes["plus"].seen, probes["explicit"].seen
+    same_state = a["state"].keys() == b["state"].keys() and all(
+        a["state"][n].keys() == b["state"][n].keys() and all(torch.equal(a["state"][n][k], b["state"][n][k]) for k in a["state"][n])
+        for n in a["state"])
+    same_weights = all(torch.equal(a["weights"][n], b["weights"][n]) for n in a["weights"])
+    result[bits] = dict(kinds = a["kinds"], reference_kinds = b["kinds"], same_state = same_state, same_weights = same_weights)
+print("PROBE " + json.dumps(result))
+"""
+
+
+def test_loraplus_resume_honors_lower_embedding_bits(tmp_path):
+    # Saved at 32 bits with loraplus_lr_ratio and no embedding_learning_rate, resumed at 4 / 8 bits. LoRA+ alone
+    # already groups the lm_head copy apart at the base LR, so the saved optim_bits=32 group override used to win
+    # and kept FP32 moments. The restore must match an explicit, equal embedding_learning_rate bit for bit.
+    pytest.importorskip("peft")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("UNSLOTH_TP_", "UNSLOTH_PP_", "UNSLOTH_EP_", "UNSLOTH_CP_"))
+        and k not in ("RANK", "WORLD_SIZE", "LOCAL_RANK", "UNSLOTH_DISABLE_CPU_FALLBACK")
+        and k != "UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS"
+    }
+    env.update(
+        UNSLOTH_FORCE_CPU = "1",
+        CUDA_VISIBLE_DEVICES = "",
+        WANDB_DISABLED = "true",
+        PYTHONPATH = os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", _LORAPLUS_PROBE, str(tmp_path), str(_ROOT)],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(tmp_path),
+        timeout = 1200,
+    )
+    lines = [l for l in out.stdout.splitlines() if l.startswith("PROBE ")]
+    if not lines:
+        if "No module named 'unsloth_zoo.cpu'" in out.stderr:
+            pytest.skip(reason = "installed unsloth_zoo predates the CPU backend")
+        raise AssertionError(out.stdout[-4000:] + out.stderr[-4000:])
+    result = json.loads(lines[-1][6:])
+    for bits in ("4", "8"):
+        seen = result[bits]
+        assert seen["kinds"] == seen["reference_kinds"] == [int(bits)], result
+        assert seen["same_state"] and seen["same_weights"], result

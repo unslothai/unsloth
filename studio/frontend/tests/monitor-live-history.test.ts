@@ -24,6 +24,8 @@ import {
   throughputAt,
 } from "../src/features/monitor/live-history.ts";
 import { monitorSummary } from "../src/features/monitor/monitor-summary.ts";
+import { setTemperatureUnit } from "../src/lib/temperature-unit.ts";
+import { installLocalStorageFake } from "./helpers/kit.ts";
 
 function entry(overrides: Partial<ApiMonitorEntry> = {}): ApiMonitorEntry {
   return {
@@ -93,7 +95,7 @@ test("history keeps the widest window, and a clock stepping back drops what it o
   );
 });
 
-test("throughput sums live streams and adds only the phases a finished reply was never seen in", () => {
+test("throughput sums live streams, a finished reply's final decode rate and the prefill no poll saw", () => {
   const previous = response(
     [
       entry({
@@ -156,7 +158,7 @@ test("throughput sums live streams and adds only the phases a finished reply was
     entry({ id: "failed", status: "error", finished_at: 150, tok_per_sec: 99 }),
     entry({ id: "load", kind: "lifecycle", event: "load", status: "running" }),
   ]);
-  assert.deepEqual(throughputAt(api, previous), { decode: 90, prefill: 2700 });
+  assert.deepEqual(throughputAt(api, previous), { decode: 140, prefill: 2700 });
   assert.deepEqual(throughputAt(api, null), { decode: 42, prefill: 2000 });
   assert.deepEqual(throughputAt(null, null), { decode: null, prefill: null });
 });
@@ -395,6 +397,8 @@ test("model rows group requests per model, busiest first", () => {
 });
 
 test("the copied summary names the model, the last reply and the hardware", () => {
+  installLocalStorageFake();
+  setTemperatureUnit("C");
   const text = monitorSummary({
     api: response([
       entry({
@@ -430,7 +434,7 @@ test("the copied summary names the model, the last reply and the hardware", () =
       "- Memory: 36.3 GiB / 64.0 GiB",
       "- GPU: Apple M3 Max, 87% load, 64°C",
       "- Platform: macOS-26.1-arm64, mlx",
-      "- Versions: Studio 2026.12.1, llama.cpp b9585",
+      "- Versions: Studio 2026.12.1, Unsloth optimized llama.cpp b9585",
     ].join("\n"),
   );
 });

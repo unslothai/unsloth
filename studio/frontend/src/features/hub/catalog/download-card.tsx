@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { TrashIcon } from "@/lib/hugeicons-derived";
+import { Settings01Icon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Refresh01Icon,
   Download01Icon,
@@ -42,6 +42,17 @@ import {
   downloadActionLabel,
 } from "./use-download-card-state";
 import { PlayIcon } from "@/lib/play-icon";
+
+export function useConfigureIntent(
+  intent: number | undefined,
+  configure: (() => void) | null,
+): void {
+  const ready = configure !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fires on a new intent or readiness, not each render's closure
+  useEffect(() => {
+    if (intent && configure) configure();
+  }, [intent, ready]);
+}
 
 export function DownloadCard({
   job,
@@ -96,10 +107,63 @@ export function ModelRunActionButton({
   label,
   onClick,
   loading = false,
+  onConfigure,
 }: {
   label: string;
   onClick: () => void;
   loading?: boolean;
+  onConfigure?: () => void;
+}) {
+  return (
+    <>
+      {onConfigure && (
+        <ModelConfigureActionButton disabled={loading} onClick={onConfigure} />
+      )}
+      <ModelRunButton label={label} onClick={onClick} loading={loading} />
+    </>
+  );
+}
+
+function ModelConfigureActionButton({
+  disabled,
+  onClick,
+}: {
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label="Edit default config"
+          disabled={disabled}
+          onClick={onClick}
+          data-hub-configure-action=""
+          className="ml-1 inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground disabled:cursor-wait disabled:opacity-60 dark:hover:bg-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]"
+        >
+          <HugeiconsIcon
+            icon={Settings01Icon}
+            strokeWidth={1.75}
+            className="size-[calc(18px*var(--ui-space-scale,1))]"
+          />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top" sideOffset={4}>
+        Edit default config
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function ModelRunButton({
+  label,
+  onClick,
+  loading,
+}: {
+  label: string;
+  onClick: () => void;
+  loading: boolean;
 }) {
   return (
     <button

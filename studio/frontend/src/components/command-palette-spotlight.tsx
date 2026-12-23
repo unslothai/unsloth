@@ -77,7 +77,7 @@ import {
 } from "./command-palette-helpers";
 
 const ROW_CLASS =
-  "gap-3 rounded-full px-3 py-2.5 text-ui-13 font-medium data-selected:bg-muted data-selected:text-foreground *:[svg]:text-muted-foreground data-selected:*:[svg]:text-muted-foreground";
+  "gap-3 rounded-xl px-3 py-2.5 text-ui-14 data-selected:bg-muted data-selected:text-foreground *:[svg]:text-muted-foreground data-selected:*:[svg]:text-muted-foreground";
 
 function SpotlightItem({
   className,
@@ -185,9 +185,6 @@ export function CommandPaletteSpotlight({
   const sortedTasks = useMemo(() => sortRunnableScheduledTasks(tasks), [tasks]);
 
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
-  const setMcpEnabledForChat = useChatRuntimeStore(
-    (s) => s.setMcpEnabledForChat,
-  );
   const permissionMode = useChatRuntimeStore((s) => s.permissionMode);
   const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
   const [skillsOn, setSkillsOn] = useSkillsSwitch();
@@ -261,9 +258,15 @@ export function CommandPaletteSpotlight({
     }
   });
 
-  const handleToggleMcp = runAndClose(() => {
-    const next = !mcpEnabledForChat;
-    setMcpEnabledForChat(next);
+  const handleToggleMcp = runAndClose(async () => {
+    const state = useChatRuntimeStore.getState();
+    const next = !state.mcpEnabledForChat;
+    const { setMcpEnabledForChat } = await import("@/features/chat/mcp-chat-selection");
+    const current = useChatRuntimeStore.getState();
+    if (current.mcpChatEpoch !== state.mcpChatEpoch ||
+        current.activeProjectId !== state.activeProjectId ||
+        current.mcpChatServerIds !== state.mcpChatServerIds ||
+        !(await setMcpEnabledForChat(next))) return;
     toast.success(
       t(
         next
@@ -413,7 +416,7 @@ export function CommandPaletteSpotlight({
             <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} />
             <span>{t("shell.commandPalette.switchChatModel")}</span>
             {modelPickerLabel && (
-              <CommandShortcut className="text-ui-11 font-normal">
+              <CommandShortcut className="inline-flex h-6 items-center rounded-full bg-muted px-2 text-ui-12 font-normal tracking-normal group-data-selected/command-item:bg-background">
                 {modelPickerLabel}
               </CommandShortcut>
             )}
@@ -438,7 +441,7 @@ export function CommandPaletteSpotlight({
           <HugeiconsIcon icon={McpServerIcon} strokeWidth={1.75} />
           <span>{t("shell.commandPalette.manageMcpServers")}</span>
           {mcpServersLabel && (
-            <CommandShortcut className="text-ui-11 font-normal">
+            <CommandShortcut className="inline-flex h-6 items-center rounded-full bg-muted px-2 text-ui-12 font-normal tracking-normal group-data-selected/command-item:bg-background">
               {mcpServersLabel}
             </CommandShortcut>
           )}

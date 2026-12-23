@@ -173,8 +173,8 @@ class TestGGUFParserNewFields:
             ("_kv_value_length", "attention.value_length", 128),
             ("_sliding_window", "attention.sliding_window", 1024),
             ("_full_attention_interval", "full_attention_interval", 4),
-            ("_kv_lora_rank", "attention.kv_lora_rank", 512),
             ("_key_length_mla", "attention.key_length_mla", 256),
+            ("_value_length_mla", "attention.value_length_mla", 256),
             ("_ssm_inner_size", "ssm.inner_size", 6144),
             ("_ssm_state_size", "ssm.state_size", 128),
             ("_ssm_group_count", "ssm.group_count", 16),
@@ -202,6 +202,7 @@ class TestGGUFParserNewFields:
             "_full_attention_interval",
             "_kv_lora_rank",
             "_key_length_mla",
+            "_value_length_mla",
             "_kv_key_length_swa",
             "_kv_value_length_swa",
             "_ssm_inner_size",
@@ -401,6 +402,7 @@ class TestArchSwaPatternDefaults:
             "full_attention_interval": 6,
             "attention.kv_lora_rank": 512,
             "attention.key_length_mla": 256,
+            "attention.value_length_mla": 256,
             "attention.key_length_swa": 64,
             "attention.value_length_swa": 64,
             "ssm.inner_size": 4096,
@@ -421,6 +423,7 @@ class TestArchSwaPatternDefaults:
         assert b._full_attention_interval == 6
         assert b._kv_lora_rank == 512
         assert b._key_length_mla == 256
+        assert b._value_length_mla == 256
         assert b._kv_key_length_swa == 64
         assert b._kv_value_length_swa == 64
         assert b._ssm_inner_size == 4096
@@ -784,6 +787,8 @@ class TestGGUFParserReset:
                 "block_count": 32,
                 "attention.key_length": 128,
                 "attention.kv_lora_rank": 512,
+                "attention.key_length_mla": 192,
+                "attention.value_length_mla": 128,
                 "attention.head_count_kv": [8, 2],
                 "attention.sliding_window_pattern": [True, False],
                 "attention.key_length_swa": 64,
@@ -812,6 +817,7 @@ class TestGGUFParserReset:
             os.unlink(path)
         assert b._kv_key_length is None
         assert b._kv_lora_rank is None
+        assert b._key_length_mla is None and b._value_length_mla is None
         assert b._n_kv_heads_by_layer is None
         assert b._sliding_window_pattern is None
         assert b._kv_key_length_swa is None
@@ -2280,6 +2286,7 @@ class TestLifecycle:
                 "attention.value_length": 512,
                 "attention.kv_lora_rank": 512,
                 "attention.key_length_mla": 192,
+                "attention.value_length_mla": 128,
             },
         )
         assert b._can_estimate_kv()

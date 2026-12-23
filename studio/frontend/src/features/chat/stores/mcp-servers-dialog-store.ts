@@ -15,3 +15,8 @@ export const useMcpServersDialogStore = create<McpServersDialogState>(
     setOpen: (open) => set({ open }),
   }),
 );
+
+export const useEnabledMcpServersStore = create<{ count: number; names: string[] }>(() => ({
+  count: 0,
+  names: [],
+}));

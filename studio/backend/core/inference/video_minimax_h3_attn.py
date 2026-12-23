@@ -9,7 +9,6 @@ reorders the wider GEMM's reduction from ~8192 tokens: 1 bf16 ulp, same fp64 err
 
 from __future__ import annotations
 
-import contextlib
 import itertools
 import logging
 import os
@@ -229,7 +228,7 @@ def _strided_processor_for(base: Any) -> Any:
 
     import torch
     import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .diffusion_sdpa_pin import CUDNN, EFFICIENT, FLASH, MATH, pinned_sdpa
 
     MiniMaxH3AttnProcessor = base
     _apply_rotary_emb = getattr(sys.modules.get(base.__module__), "_apply_rotary_emb", None)
@@ -253,10 +252,10 @@ def _strided_processor_for(base: Any) -> Any:
         return int(norm.weight.shape[-1])
 
     kernels = {
-        _CUDNN: SDPBackend.CUDNN_ATTENTION,
-        _FLASH: SDPBackend.FLASH_ATTENTION,
-        "_native_math": SDPBackend.MATH,
-        "_native_efficient": SDPBackend.EFFICIENT_ATTENTION,
+        _CUDNN: CUDNN,
+        _FLASH: FLASH,
+        "_native_math": MATH,
+        "_native_efficient": EFFICIENT,
     }
 
     class UnslothH3StridedAttnProcessor(MiniMaxH3AttnProcessor):
@@ -426,14 +425,12 @@ def _strided_processor_for(base: Any) -> Any:
             else:
                 # an INT8 route over a default SDPA pick has no kernel to pin
                 pin = kernel is not None and not self._unsloth_native_kernel
-                with sdpa_kernel(kernel) if pin else contextlib.nullcontext():
-                    out = F.scaled_dot_product_attention(
-                        query.permute(0, 2, 1, 3),
-                        key.permute(0, 2, 1, 3),
-                        value.permute(0, 2, 1, 3),
-                        dropout_p = 0.0,
-                        is_causal = False,
-                    )
+                q, k, v = (x.permute(0, 2, 1, 3) for x in (query, key, value))
+                out = (
+                    pinned_sdpa(kernel, q, k, v)
+                    if pin
+                    else F.scaled_dot_product_attention(q, k, v, dropout_p = 0.0, is_causal = False)
+                )
                 hidden_states = out.permute(0, 2, 1, 3).flatten(2, 3).type_as(query)
             hidden_states = attn.to_out[0](hidden_states)
             hidden_states = attn.to_out[1](hidden_states)
@@ -557,6 +554,8 @@ def install_strided_attention(
 # Use a ragged length so timing includes the last partial key tile.
 _GFX1151_VIDEO_ROWS = 15431
 GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
+GFX1151_WIN_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
+GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
 _GFX1151_VIDEO_RACES: dict = {}
 
 
@@ -577,12 +576,12 @@ _GFX1151_STOCK_ATTR = "_unsloth_gfx1151_stock_processors"
 def install_gfx1151_video_auto(
     transformer: Any, device: Any, dtype: Any, policy: Any, logger: Any
 ) -> int:
-    """Race only the resident, hosted Linux H3 video blocks. Leave the refiner alone."""
     import sys
     import torch
 
+    windows = sys.platform == "win32" and os.environ.get(GFX1151_WIN_RACE_ENV) == "1"
     if (
-        sys.platform != "linux"
+        (sys.platform != "linux" and not windows)
         or not _enabled(GFX1151_VIDEO_RACE_ENV)
         or dtype != torch.bfloat16
         or not is_rocm_torch(torch)
@@ -620,23 +619,29 @@ def install_gfx1151_video_auto(
             return 0
         flash = "flash" in backends
         native = None if None in backends else "native"
-        with torch.no_grad(), torch.cuda.device(dev):
-            check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
-            if not check.get("ok") or not (check.get("long") or {}).get("ok"):
-                return 0
-            key = (index, flash, native) + _video_race_layout(index)
-            if key not in _GFX1151_VIDEO_RACES:
-                q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
-                arms = {
-                    "native": lambda: _video_dispatch(q, k, v, native),
-                    "int8": lambda: _i8.int8_attention(q, k, v),
-                }
-                if flash:
-                    arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
-                ms = _i8._median_ms(arms)
-                del q, k, v, arms
-                _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
-                logger.info("video.h3_attn: gfx1151 video %d rows, ms=%s", _GFX1151_VIDEO_ROWS, ms)
+        key = (index, flash, native) + _video_race_layout(index)
+        deferred = windows and key not in _GFX1151_VIDEO_RACES
+        if deferred:
+            check = {"ok": True, "impl": "triton", "deferred": "to the first render"}
+        else:
+            with torch.no_grad(), torch.cuda.device(dev):
+                check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
+                if not check.get("ok") or not (check.get("long") or {}).get("ok"):
+                    return 0
+                if key not in _GFX1151_VIDEO_RACES:
+                    q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
+                    arms = {
+                        "native": lambda: _video_dispatch(q, k, v, native),
+                        "int8": lambda: _i8.int8_attention(q, k, v),
+                    }
+                    if flash:
+                        arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
+                    ms = _i8._median_ms(arms)
+                    del q, k, v, arms
+                    _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
+                    logger.info(
+                        "video.h3_attn: gfx1151 video %d rows, ms=%s", _GFX1151_VIDEO_ROWS, ms
+                    )
             if not _GFX1151_VIDEO_RACES[key]:
                 return 0
 
@@ -660,8 +665,9 @@ def install_gfx1151_video_auto(
             return 0
         for m in modules:
             m.processor._unsloth_gfx1151_video = True
-        # finish_h3_int8_auto puts these back if the exact start then fails
         transformer.__dict__[_GFX1151_STOCK_ATTR] = saved
+        if deferred:
+            transformer.__dict__[GFX1151_WIN_PROBE_ATTR] = (key, dev, dtype)
         installed = True
         return count
     except Exception as exc:  # noqa: BLE001 - an unavailable probe keeps the entire stock path
@@ -671,6 +677,44 @@ def install_gfx1151_video_auto(
         if not installed:
             for m, proc in saved.items():
                 m.set_processor(proc)
+
+
+def run_gfx1151_video_probe(transformer: Any, logger: Any = None) -> Optional[bool]:
+    """Run the deferred Windows INT8 check once. Untimed: a race flips on noise at INT8's ~15% margin."""
+    import torch
+
+    state = getattr(transformer, "__dict__", None)
+    pending = state.pop(GFX1151_WIN_PROBE_ATTR, None) if state is not None else None
+    if pending is None:
+        return None
+    key, dev, dtype = pending
+    log = logger if logger is not None else _i8._log()
+    try:
+        with torch.no_grad(), torch.cuda.device(dev):
+            check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
+            won = bool(check.get("ok")) and bool((check.get("long") or {}).get("ok"))
+            if won:
+                q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
+                first = _i8.int8_attention(q, k, v)
+                won = bool(torch.isfinite(first).all()) and torch.equal(
+                    first, _i8.int8_attention(q, k, v)
+                )
+                del q, k, v, first
+    except Exception as exc:  # noqa: BLE001
+        log.info("video.h3_attn: gfx1151 video Windows INT8 probe raised: %s", exc)
+        won = False
+    _GFX1151_VIDEO_RACES[key] = won
+    log.info("video.h3_attn: gfx1151 video Windows opt-in, race skipped, INT8 probe ok=%s", won)
+    stock = state.pop(_GFX1151_STOCK_ATTR, {})
+    if not won:
+        remove_int8_exact_start(transformer)
+        _i8.remove_int8_attention(transformer)
+        for m, proc in stock.items():
+            m.set_processor(proc)
+        log.warning(
+            "video.h3_attn: gfx1151 video Windows INT8 probe failed, INT8 attention off for this load"
+        )
+    return won
 
 
 def _video_dispatch(q: Any, k: Any, v: Any, backend: Optional[str]) -> Any:
@@ -724,7 +768,8 @@ def h3_int8_exact_kernel(backend: Any) -> str:
 def _exact_attention(q: Any, k: Any, v: Any, kernel: int) -> Any:
     """The strided processor's own 16-bit SDPA on ``[B, S, H, D]`` views, pinned to its kernel."""
     import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    from .diffusion_sdpa_pin import CUDNN, EFFICIENT, FLASH, MATH, pinned_sdpa
 
     name = _EXACT_KERNELS[kernel] if 0 <= kernel < len(_EXACT_KERNELS) else None
     if name == "rdna_default":
@@ -732,19 +777,17 @@ def _exact_attention(q: Any, k: Any, v: Any, kernel: int) -> Any:
     if name in ("rdna_native", "rdna_flash"):
         return _video_dispatch(q, k, v, name.removeprefix("rdna_"))
     backend = {
-        _CUDNN: SDPBackend.CUDNN_ATTENTION,
-        _FLASH: SDPBackend.FLASH_ATTENTION,
-        "_native_efficient": SDPBackend.EFFICIENT_ATTENTION,
-        "_native_math": SDPBackend.MATH,
+        _CUDNN: CUDNN,
+        _FLASH: FLASH,
+        "_native_efficient": EFFICIENT,
+        "_native_math": MATH,
     }.get(name)
-    with sdpa_kernel(backend) if backend is not None else contextlib.nullcontext():
-        out = F.scaled_dot_product_attention(
-            q.permute(0, 2, 1, 3),
-            k.permute(0, 2, 1, 3),
-            v.permute(0, 2, 1, 3),
-            dropout_p = 0.0,
-            is_causal = False,
-        )
+    q, k, v = (x.permute(0, 2, 1, 3) for x in (q, k, v))
+    out = (
+        pinned_sdpa(backend, q, k, v)
+        if backend is not None
+        else F.scaled_dot_product_attention(q, k, v, dropout_p = 0.0, is_causal = False)
+    )
     return out.permute(0, 2, 1, 3).contiguous()
 
 
@@ -938,7 +981,10 @@ def finish_h3_int8_auto(
         if not install_int8_exact_start(transformer, pipe, steps, logger = logger):
             raise RuntimeError("no INT8 attention processor took it")
         reason = f"{_i8.resolved_entry(policy, status_pipe)[2]}, the first {int(steps)} denoise steps on 16-bit attention"
-        getattr(transformer, "__dict__", {}).pop(_GFX1151_STOCK_ATTR, None)
+        state = getattr(transformer, "__dict__", {})
+        # keep the stock processors while a Windows probe is pending: it may take INT8 off
+        if GFX1151_WIN_PROBE_ATTR not in state:
+            state.pop(_GFX1151_STOCK_ATTR, None)
         return modules, reason
     except Exception as exc:  # noqa: BLE001 -- back to 16-bit attention
         try:

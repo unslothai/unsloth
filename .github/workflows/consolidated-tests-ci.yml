@@ -261,6 +261,12 @@ jobs:
             tests/version_compat/test_sft_assistant_mask_fallback_trainer.py \
             tests/version_compat/test_sft_end_of_turn_eos_trainer.py
 
+      - name: every RL trainer forwards vllm_sampling_params to VLLMGeneration (HARD GATE)
+        # Patches the installed TRL's trainers through unsloth on CPU, so it needs the real stack, not the bundle.
+        run: |
+          python -m pytest -v --tb=short \
+            tests/version_compat/test_vllm_generation_sampling_params_all_trainers.py
+
       - name: generation correctness guards (HARD GATE)
         run: |
           python -m pytest -v --tb=short \

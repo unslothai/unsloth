@@ -102,6 +102,48 @@ def test_native_mxc_python_output_cannot_forge_execution_records():
     assert record.policy_hash.startswith("sha256:")
 
 
+_STATUS_DLL_INIT_FAILED = 0xC0000142
+_SERVICE_SESSION_REASON = (
+    "this process runs on a non-interactive window station (a service session), where a contained "
+    "program that loads user32 fails its DLL initialization (STATUS_DLL_INIT_FAILED)"
+)
+
+
+def _window_station_is_interactive() -> bool:
+    """Whether this process runs on a visible window station (WSF_VISIBLE): a logged-on desktop, not a service's."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _ObjectFlags(ctypes.Structure):
+        _fields_ = [
+            ("fInherit", wintypes.BOOL),
+            ("fReserved", wintypes.BOOL),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    user32 = ctypes.WinDLL("user32", use_last_error = True)
+    user32.GetProcessWindowStation.restype = wintypes.HANDLE
+    user32.GetUserObjectInformationW.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    flags = _ObjectFlags()
+    needed = wintypes.DWORD()
+    # UOI_FLAGS
+    if not user32.GetUserObjectInformationW(
+        user32.GetProcessWindowStation(),
+        1,
+        ctypes.byref(flags),
+        ctypes.sizeof(flags),
+        ctypes.byref(needed),
+    ):
+        return True  # unknown: run the test
+    return bool(flags.dwFlags & 0x0001)  # WSF_VISIBLE
+
+
 @pytest.mark.native_mxc
 def test_native_mxc_ui_policy_allows_win32k_calls():
     _require_native_mxc()
@@ -127,7 +169,13 @@ def test_native_mxc_ui_policy_allows_win32k_calls():
         "__LOCALID_native_mxc_ui_policy",
         tool_execution_mode = "required",
     )
-    assert "UNSLOTH_MXC_UI_CALL_SUCCEEDED" in output
+    if (
+        "UNSLOTH_MXC_UI_CALL_SUCCEEDED" not in output
+        and "DLL load failed while importing" in output
+        and not _window_station_is_interactive()
+    ):
+        pytest.skip(_SERVICE_SESSION_REASON)
+    assert "UNSLOTH_MXC_UI_CALL_SUCCEEDED" in output, output
     record = tools._last_tool_execution_record
     assert record.backend == "mxc-processcontainer"
     assert record.backend_tier == "unknown"
@@ -136,18 +184,92 @@ def test_native_mxc_ui_policy_allows_win32k_calls():
     assert record.cleanup_status == "complete"
 
 
+def _app_execution_alias_target(path: str) -> str | None:
+    """The program a Store app execution alias (IO_REPARSE_TAG_APPEXECLINK) starts, or None."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.DeviceIoControl.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    # FILE_READ_ATTRIBUTES; FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS opens the link itself.
+    handle = kernel32.CreateFileW(path, 0x80, 0x7, None, 3, 0x00200000 | 0x02000000, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        return None
+    try:
+        buffer = ctypes.create_string_buffer(16 * 1024)
+        returned = wintypes.DWORD()
+        # FSCTL_GET_REPARSE_POINT
+        if not kernel32.DeviceIoControl(
+            handle, 0x000900A8, None, 0, buffer, len(buffer), ctypes.byref(returned), None
+        ):
+            return None
+    finally:
+        kernel32.CloseHandle(handle)
+    data = buffer.raw[: returned.value]
+    if len(data) < 12 or int.from_bytes(data[:4], "little") != 0x8000001B:
+        return None
+    # After the reparse header and a version word: package family, app id, target program, app type.
+    fields = data[12:].decode("utf-16-le", errors = "replace").split("\0")
+    target = fields[2] if len(fields) > 2 else ""
+    return target if os.path.isabs(target) else None
+
+
 @pytest.mark.native_mxc
 @pytest.mark.parametrize("shell_name", ["powershell.exe", "pwsh.exe"])
-def test_native_mxc_powershell_variants_pass_live_terminal_controls(shell_name):
+def test_native_mxc_powershell_variants_pass_live_terminal_controls(shell_name, monkeypatch):
     _require_native_mxc()
     selected = shutil.which(shell_name)
     if selected is None:
         pytest.skip(f"{shell_name} is not installed")
+    target = _app_execution_alias_target(selected)
+    if target is not None:
+        # A Store PowerShell alias is a reparse point the policy refuses by design; run its target.
+        alias_available, why = mxc_probe.probe(selected, execution_kind = "terminal", force = True)
+        assert not alias_available
+        assert "reparse point" in why, why
+        selected = target
+    exit_codes = []
+    completion_result = mxc_adapter.completion_result
+
+    def recording_completion_result(proc):
+        result = completion_result(proc)
+        exit_codes.append(result.get("exitCode"))
+        return result
+
+    monkeypatch.setattr(mxc_adapter, "completion_result", recording_completion_result)
     available, reason = mxc_probe.probe(
         selected,
         execution_kind = "terminal",
         force = True,
     )
+    if (
+        not available
+        and exit_codes
+        and isinstance(exit_codes[-1], int)
+        and exit_codes[-1] & 0xFFFFFFFF == _STATUS_DLL_INIT_FAILED
+        and not _window_station_is_interactive()
+    ):
+        pytest.skip(_SERVICE_SESSION_REASON)
     assert available, reason
 
 

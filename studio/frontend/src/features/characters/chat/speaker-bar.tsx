@@ -25,6 +25,7 @@ import { shortName } from "../prompt/speakers";
 import { writeMyReply } from "./write-my-reply";
 import { useAskToReply } from "./ask-bridge";
 import { useCharacterPreferences } from "../preferences-store";
+import { useAssistantPreferences } from "../assistant-preferences-store";
 import { useCharacterChat } from "./character-chat-context";
 
 // A foreground wash, not a theme fill, so the chips read on the plain, glass and wallpaper composers alike.
@@ -51,6 +52,8 @@ export function CharacterSpeakerBar() {
     return meta?.kind === "reply" ? meta.speakerId : null;
   });
   const suggestions = useCharacterPreferences((s) => s.replySuggestions);
+  const showStarters = useAssistantPreferences((s) => s.starters);
+  const showModelHint = useAssistantPreferences((s) => s.modelHint);
   const started = useAuiState(({ thread: state }) =>
     active && state.messages.some((m) => m.role === "user" && roleplayMetaOf(m) === null),
   );
@@ -62,12 +65,12 @@ export function CharacterSpeakerBar() {
   useEffect(() => () => abort.current?.abort(), [threadId]);
   if (thread?.soloAssistant) {
     const settings = thread.soloAssistant.assistant;
-    const starters = settings?.starters ?? [];
+    const starters = showStarters ? (settings?.starters ?? []) : [];
     // A model loaded beside the chat's answers on its own, so only suggest one not loaded at all.
     const chosen = speakerModelOf(thread.soloAssistant)?.model;
     const wanted = chosen && !isExternalModelId(chosen.id) ? { modelId: chosen.id, ggufVariant: chosen.variant ?? null } : null;
     const suggested =
-      wanted && !chatModelIsResident(wanted, checkpoint, variant ?? null) && !chatModelLoadedTarget(wanted, loadedModels)
+      showModelHint && wanted && !chatModelIsResident(wanted, checkpoint, variant ?? null) && !chatModelLoadedTarget(wanted, loadedModels)
         ? wanted.modelId
         : null;
     if (starters.length === 0 && !suggested) return null;

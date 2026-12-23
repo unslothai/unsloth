@@ -951,6 +951,10 @@ def _normalize_browse_request_path(path: Optional[str]) -> str:
         return os.path.normpath(str(Path.home()))
 
     expanded = os.path.expanduser(path.strip())
+    drive, tail = os.path.splitdrive(expanded)
+    if drive.endswith(":") and not tail:
+        # Windows reads a bare "C:" as the folder the server last used on that drive.
+        expanded = drive + os.sep
     if not os.path.isabs(expanded):
         expanded = os.path.join(str(Path.cwd()), expanded)
     return os.path.normpath(expanded)
@@ -1830,14 +1834,17 @@ async def get_model_config(
             selected_snapshot = prefer_local_cache and inspection_target != model_name
             bnb_4bit = False
             config_read = False
+            num_params = None
             # Raw config.json of the target the worker loads: declarative fields only, never a repo's auto_map.
             try:
+                from utils.models.training_defaults import language_model_params
                 from utils.transformers_version import _load_config_json
                 from types import SimpleNamespace
 
                 _cfg = _load_config_json(inspection_target, hf_token = hf_token)
                 if isinstance(_cfg, dict):
                     config_read = True
+                    num_params = language_model_params(_cfg)
                     quant = _cfg.get("quantization_config")
                     bnb_4bit = (
                         isinstance(quant, dict)
@@ -1883,6 +1890,7 @@ async def get_model_config(
                 is_audio = audio_type is not None,
                 is_embedding = is_embedding,
                 is_decision = is_decision,
+                num_params = num_params,
             )
             logger.info(
                 f"Model config result for {model_name}: is_vision={is_vision}, is_embedding={is_embedding}, audio_type={audio_type}, audio_type_known={audio_type_definitive}, is_lora={is_lora}, max_position_embeddings={max_position_embeddings}"
@@ -3590,6 +3598,7 @@ async def get_kv_cache_estimate(
                 "_ssm_inner_size",
                 "_full_attention_interval",
                 "_key_length_mla",
+                "_value_length_mla",
                 "_n_kv_heads_by_layer",
                 "_kv_key_length_swa",
                 "_kv_value_length_swa",
@@ -3881,6 +3890,7 @@ async def get_kv_cache_estimate(
                         _binary_lacks_mtp
                         or _auto_drops_mla
                         or _not_an_mtp_model
+                        or (_mode == "auto" and be._auto_mtp_crashes_prebuilt())
                         or _auto_mode_drops_mtp(
                             _mode,
                             _extract_model_size_b(repo_id),
@@ -4889,8 +4899,9 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                 is_partial = _cached_repo_partial(repo_id, Path(repo_info.repo_path), selected) or (
                     not artifact_checkpoint
                     and _repo_pipeline_missing_denoiser(repo_info, selected)
-                    # A Fast FP8/INT8 download: the cached prequant checkpoint is the denoiser, so the base loads.
-                    and not cached_prequant_stands_in(repo_id)
+                    # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
+                    # a pinned snapshot path is validated as a local pipeline and refused.
+                    and not (model_load_id is None and cached_prequant_stands_in(repo_id))
                 )
                 # Prefer the most COMPLETE snapshot, then largest: a partial copy in one cache root must not shadow a complete copy in another.
                 if existing is None or (not is_partial, total_size) > (

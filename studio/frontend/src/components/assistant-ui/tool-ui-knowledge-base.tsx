@@ -139,12 +139,14 @@ const KnowledgeBaseToolUIImpl: ToolCallMessagePartComponent = ({
 
   return (
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       open={open}
       onOpenChange={setOpen}
       awaitingApproval={awaitingApproval}
     >
       <ToolFallbackTrigger
         toolName={knowledgeBaseToolName({ isRunning, query })}
+        unapprovedName={query ? `Knowledge search · ${query}` : "Knowledge search"}
         status={status}
         icon={LibraryGlyph}
         singleLine={true}

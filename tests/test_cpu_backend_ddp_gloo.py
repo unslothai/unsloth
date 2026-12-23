@@ -60,6 +60,13 @@ if world > 1:
 if rank == 0:
     with open(result_file, "w") as f:
         json.dump(result, f)
+if world > 1:
+    dist.barrier()  # rank 0 has written the result before any rank starts tearing down
+    dist.destroy_process_group()
+sys.stdout.flush()
+sys.stderr.flush()
+# Teardown can still std::terminate on a joinable gloo thread (exit -6) after destroy_process_group (#17244).
+os._exit(0)
 """
 
 

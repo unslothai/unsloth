@@ -307,7 +307,10 @@ def _request(**overrides):
         drafter = None,
     )
     values.update(overrides)
-    return SimpleNamespace(**values)
+    # The real request model, so fields added later get their defaults (#24022).
+    from models.training import TrainingStartRequest
+
+    return TrainingStartRequest.model_construct(**values)
 
 
 def test_start_preflight_resolves_the_file_and_refuses_what_packed_cannot_do(tmp_path, monkeypatch):
@@ -325,6 +328,7 @@ def test_start_preflight_resolves_the_file_and_refuses_what_packed_cannot_do(tmp
         ({"training_type": "Full Finetuning"}, "full finetuning"),
         ({"is_dataset_image": True}, "image or audio"),
         ({"use_dora": True}, "DoRA"),
+        ({"use_pissa": True}, "PiSSA"),
     ):
         with pytest.raises(HTTPException) as caught:
             route._gguf_training_preflight(

@@ -2980,24 +2980,27 @@ def _ltx25_te_quant(cfg):
 
 
 def _ltx25_conditioning_key(cfg) -> str:
-    """Encoder key: int8 and bf16 Gemma 4 captions differ; hosted int8 is not at-load quant."""
+    """Encoder key: int8 and bf16 Gemma 4 captions differ; hosted int8 is not at-load quant. Captions encoded with
+    a leading ``<bos>`` (the worker's default) never reuse entries cached without it."""
     from core.inference.video_ltx25 import (
         LTX25_TE_HOSTED_FILE,
         LTX25_TE_HOSTED_FORMAT,
         LTX25_TE_HOSTED_REPO,
         ltx25_te_prequant_sources,
     )
+    from core.inference.video_ltx25_te_worker import _bos_enabled
     from core.training.diffusion_train_extras import source_revision
 
+    bos = "-bos" if _bos_enabled() else ""
     te_quant = _ltx25_te_quant(cfg)
     if te_quant is None:
-        return "te-bf16-pack"
+        return f"te-bf16-pack{bos}"
     if ltx25_te_prequant_sources(te_quant, str(cfg.base_model)):
         return (
             f"te-{te_quant}-{LTX25_TE_HOSTED_REPO}-{LTX25_TE_HOSTED_FILE}-{LTX25_TE_HOSTED_FORMAT}-"
-            f"{source_revision(LTX25_TE_HOSTED_REPO)}"
+            f"{source_revision(LTX25_TE_HOSTED_REPO)}{bos}"
         )
-    return f"te-{te_quant}-at-load-pack"
+    return f"te-{te_quant}-at-load-pack{bos}"
 
 
 def _ltx25_start_encoder(cfg, device):

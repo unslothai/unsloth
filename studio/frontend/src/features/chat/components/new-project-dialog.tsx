@@ -40,8 +40,10 @@ import {
   setChatProjectWorkingFolderPath,
 } from "../api/chat-api";
 import { createChatProject } from "../hooks/use-chat-projects";
+import { updateStoredChatProject } from "../utils/chat-history-storage";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
-import type { ProjectRecord } from "../types";
+import type { ProjectMemoryMode, ProjectRecord } from "../types";
+import { NewProjectMemory } from "./project-memory";
 import {
   imeOwnsInputKeydown,
   inputImeHandlers,
@@ -89,6 +91,7 @@ export function NewProjectDialog({
   // then would upload without the files the user just dropped.
   const [stagingDrop, setStagingDrop] = useState(false);
   const [pickingFolder, setPickingFolder] = useState(false);
+  const [memoryMode, setMemoryMode] = useState<ProjectMemoryMode>("default");
   const nameImeRef = useRef(newInputImeState());
   const nameImeHandlers = {
     onFocus: () => inputImeHandlers(nameImeRef.current).onFocus(),
@@ -138,6 +141,7 @@ export function NewProjectDialog({
     setFolders([]);
     setStagingDrop(false);
     setPickingFolder(false);
+    setMemoryMode("default");
     setWorkingFolder(null);
     setServerFolder(null);
     setPickingWorkingFolder(false);
@@ -173,7 +177,9 @@ export function NewProjectDialog({
     try {
       if (!project) {
         if (token) sentLeases.current.add(token);
-        project = await createChatProject(trimmed, token ?? undefined, projectId.current);
+        project = await createChatProject(trimmed, token ?? undefined, projectId.current, {
+          memoryMode,
+        });
         if (token && project.workingFolder) appliedLease.current = token;
         setCreatedProject(project);
       }
@@ -186,6 +192,11 @@ export function NewProjectDialog({
       } else if (!token && project.workingFolder) {
         project = await setChatProjectWorkingFolder(project.id, null);
         appliedLease.current = null;
+        setCreatedProject(project);
+      }
+      // Create sets the mode on insert only, so a retried or recovered draft keeps the first one.
+      if ((project.memoryMode ?? "default") !== memoryMode) {
+        project = await updateStoredChatProject(project.id, { memoryMode });
         setCreatedProject(project);
       }
       if (serverFolder) {
@@ -315,36 +326,43 @@ export function NewProjectDialog({
           disabled={busy}
           onPendingChange={setPickingFolder}
         />
-        <DialogFooter className="flex-wrap gap-2 sm:justify-end">
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={busy || pickingWorkingFolder}
-            onClick={close}
-          >
-            {t("common.cancel")}
-          </Button>
-          <Button
-            variant="dark"
-            type="button"
-            onClick={() => void commitCreate()}
-            disabled={
-              !name.trim() ||
-              busy ||
-              stagingDrop ||
-              pickingFolder ||
-              pickingWorkingFolder ||
-              needsReselect
-            }
-          >
-            {busy
-              ? t("projectDialog.create.creating")
-              : pickingWorkingFolder
-                ? t("projectDialog.create.choosingFolder")
-                : stagingDrop || pickingFolder
-                  ? t("projectDialog.create.addingSources")
-                  : (submitLabel ?? t("projectDialog.create.title"))}
-          </Button>
+        <DialogFooter className="flex-wrap items-start gap-2 sm:justify-between">
+          <NewProjectMemory
+            value={memoryMode}
+            onChange={setMemoryMode}
+            disabled={busy || !!createdProject}
+          />
+          <span className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy || pickingWorkingFolder}
+              onClick={close}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="dark"
+              type="button"
+              onClick={() => void commitCreate()}
+              disabled={
+                !name.trim() ||
+                busy ||
+                stagingDrop ||
+                pickingFolder ||
+                pickingWorkingFolder ||
+                needsReselect
+              }
+            >
+              {busy
+                ? t("projectDialog.create.creating")
+                : pickingWorkingFolder
+                  ? t("projectDialog.create.choosingFolder")
+                  : stagingDrop || pickingFolder
+                    ? t("projectDialog.create.addingSources")
+                    : (submitLabel ?? t("projectDialog.create.title"))}
+            </Button>
+          </span>
         </DialogFooter>
       </DialogContent>
     </Dialog>

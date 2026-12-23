@@ -42,16 +42,19 @@ import {
 } from "react";
 import {
   collapseCrumbs,
+  completeTyped,
   filterEntries,
   folderName,
   isPathLike,
   isWindowsPath,
   joinChild,
+  namedEntry,
   readRecentFolders,
   rememberRecentFolder,
   resolveTypedPath,
   splitBreadcrumb,
   splitTypedPath,
+  typedLookup,
 } from "./folder-browser-path";
 
 export interface FolderBrowserProps {
@@ -73,6 +76,8 @@ const PLACE_ICONS: Record<string, IconSvgElement> = {
   drive: HardDriveIcon,
   models: PackageIcon,
 };
+
+const TYPED_LOOKUP_MS = 150;
 
 const SIDE_ROW_CLASS =
   "flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-13 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50 data-[active=true]:bg-muted data-[active=true]:text-foreground";
@@ -188,13 +193,6 @@ export function FolderBrowser({
   }, [open]);
 
   const current = data?.current;
-  const handleConfirm = useCallback(() => {
-    if (!current) return;
-    setRecents(rememberRecentFolder(recentStore(), current));
-    onSelect(current);
-    onOpenChange(false);
-  }, [onSelect, onOpenChange, current]);
-
   const places = useMemo(
     () =>
       data?.places ??
@@ -206,19 +204,65 @@ export function FolderBrowser({
     [data],
   );
 
-  const crumbs = useMemo(
-    () => collapseCrumbs(current ? splitBreadcrumb(current) : []),
-    [current],
-  );
   const typedPath = isPathLike(query, isWindowsPath(current));
+  const [typed, setTyped] = useState<{
+    parent: string;
+    hidden: boolean;
+    data: BrowseFoldersResponse;
+  } | null>(null);
+  const lookup = useMemo(
+    () => (typedPath && current ? typedLookup(current, query) : null),
+    [typedPath, current, query],
+  );
+  const typedHidden = showHidden || Boolean(lookup?.leaf.startsWith("."));
+  const typedData =
+    lookup && typed?.parent === lookup.parent && typed.hidden === typedHidden
+      ? typed.data
+      : null;
+  const typedParent = lookup?.parent;
+  useEffect(() => {
+    if (!open || typedParent === undefined) return;
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => {
+      browseFolders(typedParent, typedHidden, ctrl.signal, showModelHints).then(
+        (res) => {
+          if (ctrl.signal.aborted) return;
+          setTyped({ parent: typedParent, hidden: typedHidden, data: res });
+          setActive(0);
+        },
+        () => undefined,
+      );
+    }, TYPED_LOOKUP_MS);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [open, typedParent, typedHidden, showModelHints]);
+  const listing = typedPath ? typedData : data;
   const visible = useMemo(
     () =>
-      data
-        ? typedPath
-          ? data.entries
-          : filterEntries(data.entries, query)
+      listing
+        ? filterEntries(listing.entries, lookup ? lookup.leaf : query)
         : [],
-    [data, query, typedPath],
+    [listing, lookup, query],
+  );
+  const newFolderName = (lookup ? lookup.leaf : query).trim();
+  let target: string | undefined = lookup ? undefined : current;
+  if (lookup && typedData) {
+    const named = namedEntry(typedData.entries, lookup.leaf);
+    if (!lookup.leaf) target = typedData.current;
+    else if (named) target = joinChild(typedData.current, named.name);
+  }
+  const handleConfirm = useCallback(() => {
+    if (!target) return;
+    setRecents(rememberRecentFolder(recentStore(), target));
+    onSelect(target);
+    onOpenChange(false);
+  }, [onSelect, onOpenChange, target]);
+  const shownFolder = typedData?.current ?? current;
+  const crumbs = useMemo(
+    () => collapseCrumbs(shownFolder ? splitBreadcrumb(shownFolder) : []),
+    [shownFolder],
   );
   const activeIndex = Math.min(active, Math.max(visible.length - 1, 0));
   const {
@@ -236,7 +280,11 @@ export function FolderBrowser({
   }, [activeIndex, listId, visible]);
 
   function openEntry(name: string) {
-    if (current) navigate(joinChild(current, name), showHidden);
+    if (listing)
+      navigate(
+        joinChild(listing.current, name),
+        typedPath ? typedHidden : showHidden,
+      );
   }
 
   // Handled keys stop here: React bubbles portal events, and a parent dialog saves on Cmd/Ctrl+Enter.
@@ -259,11 +307,25 @@ export function FolderBrowser({
       if (loading || !current) return;
       if (event.metaKey || event.ctrlKey) {
         handleConfirm();
+      } else if (visible[activeIndex] && (!lookup || lookup.leaf)) {
+        const named =
+          activeIndex === 0 && listing
+            ? namedEntry(listing.entries, newFolderName)
+            : undefined;
+        openEntry((named ?? visible[activeIndex]).name);
       } else if (typedPath) {
         navigate(resolveTypedPath(current, query), showHidden, { typed: true });
-      } else if (visible[activeIndex]) {
-        openEntry(visible[activeIndex].name);
       }
+      return;
+    }
+    if (event.key === "Tab" && !event.shiftKey && lookup && listing) {
+      const names = listing.entries.map((entry) => entry.name);
+      const completed = completeTyped(query, names, isWindowsPath(current));
+      if (completed === query) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setQuery(completed);
+      setActive(0);
       return;
     }
     if (event.key === "Backspace" && query === "" && data?.parent && !loading) {
@@ -273,9 +335,11 @@ export function FolderBrowser({
     }
   }
 
-  async function createFolder() {
-    const name = (newName ?? "").trim();
-    if (!name || !current || creating) return;
+  async function createFolder(
+    parent = shownFolder,
+    name = (newName ?? "").trim(),
+  ) {
+    if (!name || !parent || creating) return;
     setCreating(true);
     setError(null);
     // Shares navigation's controller: a later navigation wins over this response.
@@ -284,7 +348,7 @@ export function FolderBrowser({
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
-      const created = await createBrowseFolder(current, name);
+      const created = await createBrowseFolder(parent, name);
       if (ctrl.signal.aborted) return;
       setData(created);
       setQuery("");
@@ -339,7 +403,7 @@ export function FolderBrowser({
                   type="button"
                   title={place.path}
                   disabled={loading}
-                  data-active={place.path === current}
+                  data-active={place.path === shownFolder}
                   onClick={() => navigate(place.path, showHidden)}
                   className={SIDE_ROW_CLASS}
                 >
@@ -363,7 +427,7 @@ export function FolderBrowser({
                     type="button"
                     title={path}
                     disabled={loading}
-                    data-active={path === current}
+                    data-active={path === shownFolder}
                     onClick={() => navigate(path, showHidden)}
                     className={SIDE_ROW_CLASS}
                   >
@@ -384,9 +448,9 @@ export function FolderBrowser({
               <div
                 className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden text-ui-13 text-muted-foreground"
                 data-testid="folder-browser-crumbs"
-                title={current}
+                title={shownFolder}
               >
-                {!current ? (
+                {!shownFolder ? (
                   loading ? (
                     <Spinner className="size-3 text-muted-foreground" />
                   ) : (
@@ -523,11 +587,17 @@ export function FolderBrowser({
                   className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
                   data-testid="folder-browser-input"
                 />
-                {typedPath && (
-                  <span className="shrink-0 text-ui-11 text-muted-foreground">
-                    Enter to open
-                  </span>
-                )}
+                <span
+                  aria-hidden={!typedPath}
+                  className={cn(
+                    "min-w-24 shrink-0 text-end text-ui-11 text-muted-foreground",
+                    !typedPath && "invisible",
+                  )}
+                >
+                  {visible.length > 0 && lookup?.leaf
+                    ? "Tab to complete"
+                    : "Enter to open"}
+                </span>
               </div>
             </div>
 
@@ -626,9 +696,36 @@ export function FolderBrowser({
                           data.model_files_here && data.model_files_here > 0
                         )) && (
                         <div className="px-2.5 py-6 text-center text-ui-13 text-muted-foreground">
-                          {data.entries.length === 0
-                            ? "No folders in here."
-                            : `No folder matches "${query.trim()}".`}
+                          {!listing
+                            ? "Press Enter to open this path."
+                            : newFolderName
+                              ? `No folder matches "${newFolderName}".`
+                              : "No folders in here."}
+                          {listing && newFolderName ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="mx-auto mt-2 flex h-8 max-w-full gap-1.5 rounded-full px-3 text-ui-13 text-foreground"
+                              disabled={creating}
+                              onClick={() =>
+                                void createFolder(
+                                  listing.current,
+                                  newFolderName,
+                                )
+                              }
+                              data-testid="folder-browser-create-typed"
+                            >
+                              <HugeiconsIcon
+                                icon={FolderAddIcon}
+                                strokeWidth={1.75}
+                                className="size-4 shrink-0"
+                              />
+                              <span className="truncate">
+                                Create "{newFolderName}" here
+                              </span>
+                            </Button>
+                          ) : null}
                         </div>
                       )}
                     {showModelHints &&
@@ -714,7 +811,7 @@ export function FolderBrowser({
                   onCheckedChange={(checked) => {
                     const next = checked === true;
                     setShowHidden(next);
-                    navigate(current, next, { filter: typedPath ? "" : query });
+                    navigate(current, next, { filter: query });
                   }}
                 />
                 Show hidden
@@ -729,8 +826,8 @@ export function FolderBrowser({
                   type="button"
                   variant="dark"
                   onClick={handleConfirm}
-                  disabled={!current || loading}
-                  title={current}
+                  disabled={!target || loading}
+                  title={target}
                 >
                   {confirmLabel}
                 </Button>

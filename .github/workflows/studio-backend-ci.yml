@@ -126,7 +126,7 @@ jobs:
       matrix:
         # 3.13 runs the full suite, 3.11 only files with a pre-3.12 sys.version_info branch; shards
         # differ only in ignores (--ignore=FILE does not filter explicit arguments); rest catches
-        # new files (test_ci_backend_pytest_shards.py); ranges balanced vs 1500 s backstop;
+        # new files (test_ci_backend_pytest_shards.py); ranges balanced vs 1800 s backstop;
         # test_diffusion* split out.
         include:
           - python: '3.13'
@@ -284,7 +284,7 @@ jobs:
         #
         # Shared selection lives here so every shard inherits one list; shards differ only in matrix.selection.
         run: |
-          timeout --signal=INT --kill-after=60 1500 \
+          timeout --signal=INT --kill-after=60 1800 \
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             --ignore=tests/test_studio_api.py \
             --ignore=tests/test_streaming_stripper.py \
@@ -375,7 +375,8 @@ jobs:
             tests/test_diffusion_lm_studio.py \
             tests/test_drafter_training.py \
             tests/test_training_fp8_lora_gemm_stats.py \
-            tests/test_load_download_repos_mapper.py
+            tests/test_load_download_repos_mapper.py \
+            tests/test_vram_estimation_gpt_oss.py
 
       - name: Studio vs Core parity on tiny models
         # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).
@@ -423,10 +424,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py.
           - shard: studio-install
             selection: >-
               tests/studio/install
               tests/studio/studiobench
+              tests/test_ggu*[!o].py
+              tests/test_ggu*[!o]o.py
           # Named `studio`: the spoof and load_freeze steps below select on it.
           - shard: studio
             selection: >-
@@ -470,6 +474,10 @@ jobs:
               --ignore-glob=tests/test_lor*.py
               --ignore-glob=tests/test_pyt*.py
               --ignore-glob=tests/test_fsdp2*.py
+              --ignore-glob=tests/test_ggu*.py
+              --ignore-glob=tests/test_aut*.py
+              --ignore-glob=tests/test_fp8*.py
+              --ignore-glob=tests/test_ada*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
           # Split from rest at its 2100 s cap.
@@ -500,12 +508,15 @@ jobs:
               tests/test_d[!p]*.py
               tests/security
               tests/test_s[!h]*.py
+              tests/test_aut*[!o].py
+              tests/test_fp8*[!o].py
+              tests/test_ada*[!o].py
           # Split from rest and rest-2 (2026-12-10): rest reached 1941 s and rest-2 1810 s of the 2100 s
           # cap, and a slower runner timed rest-2 out at 94%. Measured on 4 workers, test_mu* was 1095
           # of rest-2's 2682 test-seconds, and these rest globs 1557 of rest's 4761. File roots only:
           # pytest merges a file root into an overlapping directory root, where --ignore-glob drops it.
           # So each glob here is free of *gloo* files (those are distributed-cpu-ci.yml's), and the
-          # Muon DDP / FSDP2 gloo files go first, as in rest-2 before.
+          # test_lor*[!o] skips the test_lor*_gloo.py files, which distributed-cpu-ci.yml's test_lo*gloo* runs.
           - shard: rest-4
             selection: >-
               tests/test_mu*.py
@@ -515,7 +526,7 @@ jobs:
               tests/test_fle*.py
               tests/test_off*.py
               tests/test_pef*.py
-              tests/test_lor*.py
+              tests/test_lor*[!o].py
               tests/test_pyt*.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
