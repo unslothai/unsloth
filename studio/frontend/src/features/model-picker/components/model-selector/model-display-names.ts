@@ -92,6 +92,10 @@ function confirm(names: ModelDisplayNames): void {
   }
 }
 
+function accountChanged(account: string): boolean {
+  return accountTransitionPending() || browserAccountKey() !== account;
+}
+
 type Answer = { names: ModelDisplayNames } | "failed" | "other-account";
 
 async function request(account: string, init?: RequestInit): Promise<Answer> {
@@ -99,8 +103,7 @@ async function request(account: string, init?: RequestInit): Promise<Answer> {
     // Imported on first use, so the store stays importable where there is no auth module to load.
     const { authFetch, getAuthSessionEpoch } = await import("@/features/auth");
     const epoch = getAuthSessionEpoch();
-    const switched = () =>
-      accountTransitionPending() || browserAccountKey() !== account || getAuthSessionEpoch() !== epoch;
+    const switched = () => accountChanged(account) || getAuthSessionEpoch() !== epoch;
     if (switched()) return "other-account";
     const res = await authFetch(URL, init);
     const body = res.ok ? await res.json() : null;
@@ -122,46 +125,56 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+const PULL_ATTEMPTS = 3;
+
+/** Takes the account's names from the server; false when it could not. */
+async function pull(account: string): Promise<boolean> {
+  for (let attempt = 0; attempt < PULL_ATTEMPTS; attempt += 1) {
+    const before = readRaw();
+    const answer = await request(account);
+    if (typeof answer !== "object") return false;
+    // Another tab saved a name meanwhile, which this list may predate: ask again.
+    if (readRaw() !== before) continue;
+    confirm(answer.names);
+    return true;
+  }
+  return false;
+}
+
 function save(key: string, name: string | null): Promise<boolean> {
   const account = browserAccountKey();
   pending = { ...pending, [key]: name };
   publish();
   return enqueue(async () => {
+    const before = readRaw();
     const answer = await request(account, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ names: { [key]: name } }),
     });
+    if (typeof answer === "object") {
+      if (readRaw() === before) {
+        confirm(withEdits(cacheStale || before === null ? confirmed : readCache(), { [key]: name }));
+      } else if (!(await pull(account)) && !accountChanged(account)) {
+        // Another tab saved too, perhaps this very model after us, and only the server knows the order. Without
+        // it, that tab's names stand and ours fills a gap.
+        confirm({ ...withEdits({}, { [key]: name }), ...readCache() });
+      }
+    }
     // A later rename of the same model stays pending.
     if (pending[key] === name) {
       pending = Object.fromEntries(Object.entries(pending).filter(([other]) => other !== key));
-    }
-    if (typeof answer === "object") {
-      // Only this name: the answer's list can predate one another tab saved, whose event may not be here yet.
-      const known = cacheStale || readRaw() === null ? confirmed : readCache();
-      confirm(withEdits(known, { [key]: name }));
     }
     publish();
     return answer !== "failed";
   });
 }
 
-const HYDRATE_ATTEMPTS = 3;
-
-/** Once per load after auth: takes the account's names from the server. */
+/** Once per load after auth. */
 export function hydrateModelDisplayNames(): Promise<void> {
   const account = browserAccountKey();
   return enqueue(async () => {
-    for (let attempt = 0; attempt < HYDRATE_ATTEMPTS; attempt += 1) {
-      const before = readRaw();
-      const answer = await request(account);
-      if (typeof answer !== "object") return;
-      // Another tab saved a name meanwhile, which this list may predate: ask again.
-      if (readRaw() !== before) continue;
-      confirm(answer.names);
-      publish();
-      return;
-    }
+    if (await pull(account)) publish();
   });
 }
 

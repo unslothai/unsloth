@@ -97,26 +97,47 @@ test("quick renames of one model end on the last", async () => {
   assert.deepEqual([server.names, cached(), state().names], Array(3).fill({ "org/a": "Two" }));
 });
 
-test("a late save answer does not drop a name another tab saved meanwhile", async () => {
+/** The save commits, another tab then saves `[id, name]`, and only then does this tab hear back. */
+async function overtakenSave(mine: string, id: string, name: string, serverUp = true) {
   const server = serve({});
+  let puts = 0;
   let release = () => {};
   setAuthFetchHandler(async (_url, init) => {
-    Object.assign(server.names, JSON.parse(String(init?.body)).names);
-    // Written before the other tab's save, delivered after it.
+    if (init?.method !== "PUT") {
+      return new Response(JSON.stringify({ names: server.names }), { status: serverUp ? 200 : 503 });
+    }
+    Object.assign(server.names, JSON.parse(String(init.body)).names);
     const answer = JSON.stringify({ names: server.names });
+    puts += 1;
     await new Promise<void>((resolve) => {
       release = resolve;
     });
     return new Response(answer, { status: 200 });
   });
-  const saving = state().setName("org/mine", "Mine");
-  while (!("org/mine" in server.names)) await tick();
-  otherTabSaved("org/other", "Other", server);
+  const saving = state().setName(mine, "Mine");
+  while (puts === 0) await tick();
+  otherTabSaved(id, name, server);
   release();
-  await saving;
-  assert.deepEqual(state().names, { "org/mine": "Mine", "org/other": "Other" });
+  assert.equal(await saving, true);
   assert.deepEqual(cached(), state().names);
+  assert.deepEqual(state().names, server.names);
+  return state().names;
+}
+
+test("a late save answer does not drop a name another tab saved meanwhile", async () => {
+  const both = { "org/mine": "Mine", "org/other": "Other" };
+  assert.deepEqual(await overtakenSave("org/mine", "org/other", "Other"), both);
 });
+
+test("a late save answer does not bring back a name another tab has replaced", async () => {
+  assert.deepEqual(await overtakenSave("org/a", "org/a", "Newer"), { "org/a": "Newer" });
+});
+
+for (const [id, name] of [["org/other", "Other"], ["org/mine", "Newer"]]) {
+  test(`an overtaken save settles without the server too: ${id}`, async () => {
+    await overtakenSave("org/mine", id, name, false);
+  });
+}
 
 test("a list fetched before another tab's rename is fetched again", async () => {
   const server = serve({ "org/a": "A" });
