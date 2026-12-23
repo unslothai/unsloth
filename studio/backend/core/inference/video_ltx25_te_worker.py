@@ -6,6 +6,7 @@ must import nothing heavy at module level"""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import traceback
@@ -944,6 +945,37 @@ def _in_spans(spans: list, address: int) -> bool:
     return i >= 0 and spans[i][0] <= address < spans[i][1]
 
 
+_FILE: dict = {"reader": None, "pace": None}
+
+
+def _host_tensors(model: Any) -> Any:
+    yield from _onload_host_tensors(model)
+
+
+@contextlib.contextmanager
+def _file_reads(model: Any, wanted: bool) -> Any:
+    """Cold mapped weights are read from the file during the encode; the pace it learns carries to the next one."""
+    reader = None
+    if wanted:
+        from core.inference.pinned_file_read import pinned_file_reader
+
+        # Through a generator: a model that cannot be listed encodes without the reader.
+        reader = pinned_file_reader(_host_tensors(model), _FILE["pace"])
+    _FILE["reader"] = reader
+    try:
+        yield
+    finally:
+        _FILE["reader"] = None
+        if reader is not None:
+            _FILE["pace"] = reader.pace
+            reader.close()
+
+
+def _file_copy(tensor: Any) -> Any:
+    reader = _FILE["reader"]
+    return reader.copy(tensor) if reader is not None else None
+
+
 def _bounced_to_device(tensor: Any, device: Any, bounce: Any) -> Any:
     import torch
 
@@ -954,7 +986,9 @@ def _bounced_to_device(tensor: Any, device: Any, bounce: Any) -> Any:
     for start in range(0, src.numel(), step):
         part = src[start : start + step]
         stage = bounce[: part.numel()]
-        stage.copy_(part)
+        reader = _FILE["reader"]
+        if reader is None or not reader.fill(stage, part):
+            stage.copy_(part)
         # Pageable source: the copy returns once the card has the bytes, so the buffer is reusable.
         dst[start : start + part.numel()].copy_(stage)
     _BOUNCED["bytes"] += src.numel()
@@ -1230,10 +1264,12 @@ def _own_host_copy(model: Any, server_anon_mib: Optional[int] = None) -> bool:
                         spent += size
                         if isinstance(tensor, torch.nn.Parameter):
                             done[id(tensor)] = tensor
-                            tensor.data = tensor.data.clone()
+                            fresh = _file_copy(tensor.data)
+                            tensor.data = tensor.data.clone() if fresh is None else fresh
                             owned[tensor.data_ptr()] = size
                             continue
-                        done[id(tensor)] = tensor.clone()
+                        fresh = _file_copy(tensor)
+                        done[id(tensor)] = tensor.clone() if fresh is None else fresh
                         owned[done[id(tensor)].data_ptr()] = size
                         table[key] = done[id(tensor)]
         return budget is None or all(t.data_ptr() in owned for t in _owned_tensors(model))
@@ -1375,7 +1411,9 @@ class _Onload:
         hit = self.ready.get(key)
         if hit is not None and hit[0] == tensor.data_ptr():
             return hit[1]
-        if self._mapped_source(tensor):
+        reader = _FILE["reader"]
+        # Bounded buffer: a whole second copy of an embedding does not fit a short host.
+        if self._mapped_source(tensor) or (reader is not None and reader.wants(tensor)):
             import torch
             if self._bounce is None:
                 self._bounce = torch.empty(_BOUNCE_BYTES, dtype = torch.uint8)
@@ -1856,6 +1894,13 @@ def _is_out_of_memory(exc: BaseException) -> bool:
 
 
 def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any) -> tuple[Any, Any]:
+    with _file_reads(model, not config.get("resident") and device != "cpu"):
+        return _run_encode_on(model, config, inputs, device, stream)
+
+
+def _run_encode_on(
+    model: Any, config: dict, inputs: Any, device: str, stream: Any
+) -> tuple[Any, Any]:
     import torch
 
     resident = bool(config.get("resident"))
