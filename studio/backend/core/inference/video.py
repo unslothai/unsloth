@@ -189,6 +189,7 @@ from .diffusion_memory import (
     raise_on_unified_memory_shortfall,
     scoped_allow_oversized_load,
     unified_memory_refusal_code,
+    unified_memory_shortfall_message,
     reclaim_host_memory,
     reclaim_offload_host_memory,
     refine_memory_plan_for_components,
@@ -200,6 +201,7 @@ from .diffusion_memory import (
     request_fast_pins,
     safetensors_prefix_mib,
     settled_snapshot_device_memory,
+    snapshot_device_memory,
     start_background_pins,
     stop_background_pins,
 )
@@ -400,6 +402,7 @@ from .video_minimax_h3_te import (
     h3_te_quant_source,
     h3_te_resident_gb,
 )
+from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .stop_pacing import record_device_event as _record_device_event
 from .stop_pacing import StopRequested, stop_before_calls
 from .video_encode import encode_x264
@@ -5808,6 +5811,108 @@ def _video_hosted_read_dit_gb(
         return None
 
 
+# "0" restores the refusal: auto on unified memory never switches to the hosted int8 DiT.
+VIDEO_UNIFIED_AUTO_INT8_ENV = "UNSLOTH_VIDEO_UNIFIED_AUTO_INT8"
+
+
+def _video_encoder_worker_mib(pipe: Any) -> int:
+    """MiB the pipeline's LTX-2.5 encoder process keeps on the device; the load stops it with the pipeline."""
+    info = getattr(getattr(pipe, "_unsloth_ltx25_encoder", None), "info", None) or {}
+    return int(info.get("weights_mib") or 0) if info.get("resident") else 0
+
+
+def _evictable_before_video_load_mib() -> int:
+    """MiB of the chat and image models a video load unloads first, still resident at download-plan time."""
+    from utils.multi_model_settings import get_multi_model_mode
+
+    if get_multi_model_mode() == "always":
+        return 0
+    from routes.inference import get_llama_cpp_backend
+
+    from .gpu_residency import media_owner_held_mib
+
+    chat = get_llama_cpp_backend().resident_memory_mib()
+    return int(chat or 0) + int(media_owner_held_mib("diffusion") or 0)
+
+
+def _video_unified_auto_int8(
+    fam: Any,
+    *,
+    target: Any,
+    kind: str,
+    base: Optional[str],
+    transformer_quant: Optional[str],
+    speed_mode: Optional[str],
+    memory_mode: Optional[str] = None,
+    text_encoder_quant: Optional[str] = None,
+    reclaimable_mib: int = 0,
+    hf_token: Optional[str] = None,
+    ltx25_dev: bool = False,
+) -> bool:
+    """Whether an auto load runs as an explicit int8 one: on unified memory the dense bf16 DiT would be refused (no
+    offload to fall back on), and the hosted int8 file, read without its dense shards, fits. Never raises."""
+    try:
+        raw = (os.environ.get(VIDEO_UNIFIED_AUTO_INT8_ENV) or "").strip().lower()
+        if raw in ("0", "off", "false", "no") or kind != "pipeline":
+            return False
+        requested = normalize_transformer_quant(
+            video_transformer_quant_request(transformer_quant, speed_mode)
+        )
+        if requested != TQ_AUTO:
+            return False
+        # None unless an explicit int8 pick here is read from, and priced at, the hosted file.
+        if (
+            _video_hosted_read_dit_gb(
+                fam,
+                target = target,
+                transformer_quant = TQ_INT8,
+                kind = kind,
+                native_hosted_planned = TQ_INT8,
+                source_dir = base,
+            )
+            is None
+        ):
+            return False
+        memory = snapshot_device_memory(target)
+        if getattr(memory, "memory_kind", None) != "unified_memory":
+            return False
+
+        def _shortfall(scheme: Optional[str]) -> Optional[str]:
+            plan = _video_seed_plan(
+                fam,
+                target = target,
+                scheme = scheme,
+                memory_mode = memory_mode,
+                text_encoder_quant = text_encoder_quant,
+                base_repo = base,
+                reclaimable_mib = reclaimable_mib,
+                hf_token = hf_token,
+                ltx25_dev = ltx25_dev,
+                device_memory_reader = lambda: memory,
+            )
+            if plan is None:
+                raise ValueError("no component sizes")
+            return unified_memory_shortfall_message(plan, family = getattr(fam, "name", None))
+
+        # An allowed oversized load reports no shortfall, so it keeps bf16.
+        if _shortfall(None) is None:
+            return False
+        memory = settled_snapshot_device_memory(
+            target
+        )  # the last load's memory may still be coming back
+        if _shortfall(None) is None or _shortfall(TQ_INT8) is not None:
+            return False
+        logger.info(
+            "video.transformer_quant: auto takes the hosted int8 DiT for %s: the bf16 DiT does not fit this "
+            "unified-memory device",
+            getattr(fam, "name", None),
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001 -- unanswerable: the bf16 load and its guard, as before
+        logger.debug("video.transformer_quant: unified auto int8 check skipped: %r", exc)
+        return False
+
+
 def _video_native_cache_spec(
     fam: Any,
     *,
@@ -9237,6 +9342,21 @@ class VideoBackend:
                 kwargs.get("gpu_ordinal"),
                 base = base,
             )
+            # Settled before the prefetch, so the plan, the download and the load all read an explicit int8 pick.
+            if not baking_loras and self._unified_auto_int8(
+                fam,
+                kind = kind,
+                base = base,
+                transformer_quant = kwargs.get("transformer_quant"),
+                speed_mode = kwargs.get("speed_mode"),
+                memory_mode = kwargs.get("memory_mode"),
+                text_encoder_quant = te_planned,
+                gpu_ordinal = kwargs.get("gpu_ordinal"),
+                hf_token = kwargs.get("hf_token"),
+                ltx25_dev = ltx25_dev,
+            ):
+                kwargs["transformer_quant"] = TQ_INT8
+                kwargs["_int8_auto"] = True
             # Verify the hosted denoiser here, or keep dense shards: it drops 66 GB unchecked.
             h3_auto_denoiser = (
                 self._h3_planned_auto_denoiser_scheme(
@@ -10997,6 +11117,35 @@ class VideoBackend:
         logger.info("video.ltx25_te: bf16 encoder %s (%s)", "kept" if fits else "not kept", why)
         return fits
 
+    def _unified_auto_int8(
+        self,
+        fam: Any,
+        *,
+        gpu_ordinal: Optional[int] = None,
+        before_eviction: bool = False,
+        **kwargs: Any,
+    ) -> bool:
+        """``_video_unified_auto_int8`` on this load's card, crediting what it will evict. Never raises."""
+        try:
+            pipe = getattr(self._state, "pipe", None)
+            # SCOPED, not pinned: this pooled to_thread worker must not keep this request's card.
+            with diffusion_device_scope(gpu_ordinal):
+                target = (
+                    resolve_diffusion_device_target()
+                    if gpu_ordinal is None
+                    else resolve_diffusion_device_target(ordinal = gpu_ordinal)
+                )
+                return _video_unified_auto_int8(
+                    fam,
+                    target = target,
+                    reclaimable_mib = _pipeline_device_mib(pipe, ordinal = _target_ordinal(target))
+                    + _video_encoder_worker_mib(pipe)
+                    + (_evictable_before_video_load_mib() if before_eviction else 0),
+                    **kwargs,
+                )
+        except Exception:  # noqa: BLE001 -- unanswerable: the bf16 load and its guard, as before
+            return False
+
     def _video_planned_auto_denoiser_scheme(
         self,
         fam: Any,
@@ -11982,6 +12131,25 @@ class VideoBackend:
         te_planned, _ = video_te_quant_request(
             fam, text_encoder_quant, base = base, speed_mode = load_kwargs.get("speed_mode")
         )
+        # The load's own decision, so the plan stages the hosted int8 file it reads instead of the dense shards.
+        if (
+            allow_device_probe
+            and not baking_loras
+            and self._unified_auto_int8(
+                fam,
+                before_eviction = True,
+                kind = kind,
+                base = base,
+                transformer_quant = transformer_quant,
+                speed_mode = load_kwargs.get("speed_mode"),
+                memory_mode = load_kwargs.get("memory_mode"),
+                text_encoder_quant = te_planned,
+                gpu_ordinal = load_kwargs.get("gpu_ordinal"),
+                hf_token = hf_token,
+                ltx25_dev = ltx25_dev,
+            )
+        ):
+            transformer_quant = TQ_INT8
         # Same resolution as the load: an H3 auto pick the loader serves from a hosted checkpoint is
         # not staged dense first (66.3 GB unopened), else the swap lands outside the plan.
         transformer_quant = (
@@ -12966,6 +13134,8 @@ class VideoBackend:
         _video_native_hosted_planned: Optional[str] = None,
         _denoiser_prequant_skipped: tuple[str, ...] = (),
         _te_bf16_auto: bool = False,
+        # auto runs this load as an int8 one: the status says so
+        _int8_auto: bool = False,
         loras: Any = None,
     ) -> dict[str, Any]:
         from .diffusion_int8_attention import Int8Policy, normalize_int8_attention, resolve_policy
@@ -13237,7 +13407,7 @@ class VideoBackend:
                 lora_specs = lora_specs,
             )
 
-        transformer_quant_requested = transformer_quant
+        transformer_quant_requested = None if _int8_auto else transformer_quant
         # Unset/auto: hardware ladder (dense bf16 under Speed "off"); none/off: dense bf16; a scheme pins it.
         transformer_quant = video_transformer_quant_request(transformer_quant, speed_mode)
 
@@ -20431,6 +20601,7 @@ class VideoBackend:
                 if bg_eager:
                     _settle_bg_compile(bg, i2v = _bg_i2v_render(first_pil, i2v_active))
                 reclaim_offload_host_memory(state.offload_policy, logger = logger)
+                log_h3_qknorm_choice(logger)
                 result = {
                     "mp4_bytes": mp4_bytes,
                     "seed": int(seed),
