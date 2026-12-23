@@ -1397,6 +1397,16 @@ async def unload_video_model(
             return MediaUnloadOutcome(unloaded = False, outcome = outcome)
     else:
         status_dict = await asyncio.to_thread(backend.unload, **unload_kwargs)
+    # Answer once the stopped load's memory is back, so "stopped" is true; bounded, as a read cannot be interrupted.
+    from core.inference.video import VIDEO_STOP_WAIT_S
+
+    stopped_load_running = getattr(backend, "stopped_load_running", None)
+    deadline = _time.monotonic() + VIDEO_STOP_WAIT_S
+    while stopped_load_running is not None and stopped_load_running():
+        if _time.monotonic() >= deadline:
+            logger.warning("video.load_stopped: still reading after %.0f s", VIDEO_STOP_WAIT_S)
+            break
+        await asyncio.sleep(0.1)
     # Release VIDEO only if nothing is resident or loading; release_if keeps the check atomic.
     await asyncio.to_thread(
         release_if,

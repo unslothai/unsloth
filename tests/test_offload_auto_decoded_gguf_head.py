@@ -110,7 +110,7 @@ def test_a_decoded_head_that_fits_moves_nothing(gguf_model):
     assert _start(ns, model) is loaded and not state.removed
 
 
-def test_only_the_head_is_made_up_for_not_a_larger_batch(gguf_model):
+def test_the_head_and_the_real_batch_are_priced_together(gguf_model):
     ns, state, model, loaded, reserve, dense = _loaded(gguf_model, 1, 0.05)
     priced = []
 
@@ -122,13 +122,20 @@ def test_only_the_head_is_made_up_for_not_a_larger_batch(gguf_model):
         flash_attention = None,
     ):
         priced.append(seq_len * batch_size)
-        return int(extra_bytes) + max(0, seq_len * batch_size - 2 * 64) * dense
+        return int(extra_bytes) + max(0, seq_len * batch_size - 2 * 64) * dense // 640
 
     ns["estimate_training_reserve_bytes"] = estimate
     _decode_for(model, "grpo_trainer")
     state.free -= dense
-    assert _start(ns, model, batch_size = 16) is loaded and not state.removed
-    assert _start(ns, model, batch_size = 1) is loaded and priced[-1] <= 64
+    # A smaller batch than the load priced is priced as it is.
+    assert _start(ns, model, batch_size = 1) is loaded and priced[0] == 64
+    # One row more takes a tenth of a head: the step gets room for the three rows it runs.
+    swapper = _start(ns, model, batch_size = 3)
+    assert (
+        3 * 64 in priced
+        and len(swapper.indices) > LOAD_SWAPPED
+        and state.free >= reserve + dense // 10
+    )
 
 
 def test_a_head_that_never_fits_warns_and_goes_on(gguf_model, capsys):

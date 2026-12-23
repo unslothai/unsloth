@@ -19,8 +19,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
-import { ArrowDown01Icon, PackageIcon } from "@hugeicons/core-free-icons";
+import { PackageIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   upgradeDialogActions,
@@ -144,7 +145,7 @@ export function TransformersUpgradeDialog() {
                     <Button variant="outline">
                       Other
                       <HugeiconsIcon
-                        icon={ArrowDown01Icon}
+                        icon={ChevronDownStandardIcon}
                         className="size-4"
                       />
                     </Button>
