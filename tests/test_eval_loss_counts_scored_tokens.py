@@ -134,6 +134,19 @@ def test_labels_on_padding_are_counted_as_the_loss_scores_them(tmp_path):
     assert torch.equal(batch["labels"], ids) and int(ids[0, 0]) == 5, "the batch was changed"
 
 
+def test_a_batch_that_scores_nothing_does_not_make_eval_loss_nan(tmp_path):
+    from unsloth.models._utils import eval_count_batch
+
+    trainer = _trainer(_causal_model(), tmp_path)
+    labels = torch.tensor([[5], [6]])
+    assert int(eval_count_batch(trainer, {"labels": labels})["labels"].ne(-100).sum()) == 2
+    masked = torch.tensor([[5, -100], [6, 7]])
+    assert eval_count_batch(trainer, {"labels": masked})["labels"].tolist() == [
+        [-100, -100],
+        [-100, 7],
+    ]
+
+
 def test_given_shift_labels_are_counted_as_they_are(tmp_path):
     from unsloth.models._utils import eval_count_batch
 

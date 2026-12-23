@@ -7851,10 +7851,8 @@ def _trains_shifted_causal_labels(trainer):
 
 
 def eval_count_batch(trainer, inputs):
-    """`inputs` as transformers' `_get_num_items_in_batch` must see an evaluation batch: a causal loss never scores
-    column 0, but 4.57 counts it, and so does 5.x once unsloth_zoo replaces `ForCausalLMLoss` (`_loss_shifts_labels` is
-    False then), so eval_loss came out one token per row too low. Losses that do not shift their labels (seq2seq,
-    token classification) keep the batch."""
+    """`inputs` as `_get_num_items_in_batch` must see an evaluation batch: a causal loss never scores column 0, but
+    transformers 4.57 counts it, and so does 5.x once unsloth_zoo replaces `ForCausalLMLoss`."""
     labels = inputs.get("labels")
     if not isinstance(labels, torch.Tensor) or labels.dim() not in (1, 2):
         return inputs
@@ -7873,9 +7871,10 @@ def eval_count_batch(trainer, inputs):
             return inputs
     except Exception:
         return inputs
-    # Right whether all columns or labels[..., 1:] are counted.
+    # Right whether all columns or labels[..., 1:] are counted. A batch that scores nothing keeps column 0: 0 / 0 is nan.
+    scores = (labels[..., 1:] != -100).any()
     labels = labels.clone()
-    labels[..., 0] = -100
+    labels[..., 0] = labels[..., 0].masked_fill(scores, -100)
     return {"labels": labels}
 
 
