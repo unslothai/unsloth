@@ -55,6 +55,7 @@ _SOURCES = (
     "diffusion_vae_winograd.py",
     "diffusion_vae_winograd_kernels.py",
     "diffusion_vae_fused.py",
+    "diffusion_race_timing.py",
 )
 # F(4x4, 3x3): L1 norm of each row of G (filter transform) and of B^T (input transform).
 _G_L1 = (0.25, 0.5, 0.5, 7.0 / 24.0, 7.0 / 24.0, 1.0)

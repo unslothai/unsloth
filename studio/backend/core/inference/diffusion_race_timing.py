@@ -20,6 +20,9 @@ GAP_S = 0.5
 BURST_S = 0.08
 # a race that is still unsteady or implausible after this much work is not stored
 DOUBT_S = 1.0
+# wall clock after which a race stops waiting and is not stored: a host that stalls longer than GAP_S between samples
+# restarts the count of unbroken work each time
+LIMIT_S = 3.0
 ROUNDS = 4
 # both halves of a race agree within this factor
 STEADY = 1.15
@@ -32,8 +35,8 @@ _WORK: dict = {}
 
 
 class Times(dict):
-    """Best ms per arm. ``steady``: both halves agree; ``awake_s``: unbroken work up to the last sample;
-    ``settled``: may be stored."""
+    """Best ms per arm. ``steady``: the card had worked for the asked time and both halves agree; ``awake_s``:
+    unbroken work up to the last sample; ``settled``: may be stored."""
 
     steady = True
     settled = True
@@ -85,10 +88,11 @@ def time_arms(
         _WORK[card] = (start, time.perf_counter())
         return a.elapsed_time(b) / calls
 
-    passes = 0
-    while passes < 2 or awake() < burst_s:
+    passes, limit = 0, time.perf_counter() + LIMIT_S
+    while passes < 2 or (awake() < burst_s and time.perf_counter() < limit):
         now = {name: once(fn, 1) for name, fn in fns.items()}
         passes += 1
+    waited = awake() >= burst_s
     calls = {
         name: max(1, min(MAX_REPS, math.ceil(MIN_SAMPLE_MS / max(ms, 1e-6))))
         for name, ms in now.items()
@@ -100,7 +104,7 @@ def time_arms(
         for name in names if r % 2 == 0 else names[::-1]:
             half[name] = min(half.get(name, math.inf), once(fns[name], calls[name]))
     out = Times({name: min(halves[0][name], halves[1][name]) for name in names})
-    out.steady, out.awake_s = _agree(*halves), awake()
+    out.steady, out.awake_s = waited and _agree(*halves), awake()
     return out
 
 
@@ -113,8 +117,8 @@ def settle(
 
     One steady race is enough when the new kernel wins everywhere (``wins``): low clocks slow it down more. A loss
     counts once the card has worked for ``AWAKE_S``. A result that is still implausible or unsteady after ``DOUBT_S``
-    of work is not settled: it decides for this process only."""
-    best = Times()
+    of work, or ``LIMIT_S`` of wall clock, is not settled: it decides for this process only."""
+    best, limit = Times(), time.perf_counter() + LIMIT_S
     while True:
         got = measure(not best)
         best = Times({name: min(ms, best.get(name, ms)) for name, ms in got.items()})
@@ -122,7 +126,7 @@ def settle(
         best.settled = (
             getattr(got, "steady", True) and plausible(best) and (wins(best) or awake >= AWAKE_S)
         )
-        if best.settled or awake >= DOUBT_S:
+        if best.settled or awake >= DOUBT_S or time.perf_counter() >= limit:
             return best
 
 

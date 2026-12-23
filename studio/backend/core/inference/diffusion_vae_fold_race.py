@@ -22,7 +22,12 @@ _FLOOR_MAX = 2.0
 # fp32 reference of a full 1024 px map would cost GiBs
 _CHECK_SIDE = 64
 _FREE_SLACK = 1.5
-_SOURCES = ("diffusion_vae_fold_race.py", "diffusion_vae_strips.py", "diffusion_vae_fused.py")
+_SOURCES = (
+    "diffusion_vae_fold_race.py",
+    "diffusion_vae_strips.py",
+    "diffusion_vae_fused.py",
+    "diffusion_race_timing.py",
+)
 
 _LOCK = threading.Lock()
 # report only: "card|store key" -> verdict applied at a load; decode reads the verdict bound to the conv itself

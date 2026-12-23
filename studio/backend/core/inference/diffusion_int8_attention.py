@@ -234,6 +234,7 @@ PERSIST_SOURCES = (
     "diffusion_int8_attention_triton.py",
     "diffusion_int8_attention_dispatch.py",
     "diffusion_qwenimage21_attn.py",
+    "diffusion_race_timing.py",
 )
 _PERSISTED: list = [None]
 WARM_TOKENS = 128
@@ -2305,7 +2306,7 @@ def _check(
         got, steady = Times(), True
         for tokens in RACE_TOKENS:
             with torch.no_grad():
-                ms = _race_ms(fns[tokens], burst = tokens == RACE_TOKENS[0])
+                ms = _race_ms(fns[tokens], burst = first and tokens == RACE_TOKENS[0])
             got.update({(tokens, name): value for name, value in ms.items()})
             steady = steady and getattr(ms, "steady", True)
             got.awake_s = getattr(ms, "awake_s", got.awake_s)

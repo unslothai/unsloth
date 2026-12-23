@@ -317,3 +317,87 @@ def test_a_race_can_be_given_up_between_two_calls(monkeypatch):
     with pytest.raises(InterruptedError):
         time_arms({"a": lambda: card.run("incumbent", torch.zeros(1, 4096))}, check = check)
     assert card.calls == 3
+
+
+@pytest.mark.parametrize("stall_ms", [600.0, 2000.0])
+@pytest.mark.parametrize("row", [NORMAL[4096] + NORMAL[1024], REAL[1]], ids = ["wins", "loses"])
+def test_a_host_that_keeps_stalling_ends_the_race_unstored(monkeypatch, disk, row, stall_ms):
+    """Every break restarts the count of unbroken work: only the wall clock ends the race."""
+    from core.inference import diffusion_race_timing as T
+
+    timed = _fixed(row)
+    card = Card(monkeypatch, timed)
+    event = torch.cuda.Event
+
+    class Stalling(event):
+        def record(self, stream = None):
+            super().record(stream)
+            assert card.now < 120_000.0, "the race never ends"
+
+        def elapsed_time(self, other):
+            ms = super().elapsed_time(other)
+            card.now += stall_ms
+            return ms
+
+    monkeypatch.setattr(torch.cuda, "Event", Stalling)
+    found = card.race()
+    assert found["ok"] and (found["min_tokens"] is not None) == (row[1] < row[0])
+    assert not _stored(found)
+    # the limit, then at most the samples every race takes: 12 per size
+    assert card.now < 1000.0 * T.LIMIT_S + 2 * 24 * (stall_ms + 10.0)
+
+    begin = card.now
+    fns = {name: (lambda name = name: card.run(name, torch.zeros(1, 4096))) for name in ("a", "int8")}
+    assert not T.time_arms(fns).steady
+    assert card.now - begin < 1000.0 * T.LIMIT_S + 14 * (stall_ms + 10.0)
+
+    args = (*KEY, lambda q, k, v: card.run("incumbent", q), NAME, 16384)
+    D._race_wins(*args)
+    disk()
+    calls = card.calls
+    D._race_wins(*args)
+    assert card.calls > calls
+
+
+def test_a_very_slow_card_stores_its_loss_past_the_limit(monkeypatch):
+    """0.9 s per call takes longer than the limit without any stall: still one race, still stored."""
+    card = Card(monkeypatch, _fixed((900.0, 950.0, 60.0, 70.0)))
+    found = card.race()
+    assert found["min_tokens"] is None and _stored(found)
+
+
+@pytest.mark.parametrize("load_ms", [0.0, 30.0])
+def test_a_real_loss_is_timed_once_for_all_later_starts(monkeypatch, disk, load_ms):
+    card = Card(monkeypatch, _fixed(REAL[1]))
+    card.now = load_ms
+    attention = lambda q, k, v: card.run("incumbent", q)  # noqa: E731
+    assert I.verdict(*KEY, attention, NAME)["min_tokens"] is None
+    assert not D._race_wins(*KEY, attention, NAME, 16384)
+    calls = card.calls
+    disk()
+    assert I.verdict(*KEY, attention, NAME)["persisted"]
+    assert not D._race_wins(*KEY, attention, NAME, 16384)
+    assert card.calls == calls
+
+
+@pytest.mark.parametrize("at", [1, 9, 40])
+def test_out_of_memory_in_the_longer_race_is_raised_and_not_stored(monkeypatch, disk, at):
+    def cost(name, tokens, now):
+        if card.calls == at:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return REAL[1][(0 if tokens == 4096 else 2) + (name == "int8")]
+
+    card = Card(monkeypatch, cost)
+    attention = lambda q, k, v: card.run("incumbent", q)  # noqa: E731
+    with pytest.raises(torch.OutOfMemoryError):
+        I.verdict(*KEY, attention, NAME)
+    assert I._RACE.path is None
+    calls = card.calls
+    assert not I.verdict(*KEY, attention, NAME).get("persisted") and card.calls > calls
+
+
+def test_the_stores_follow_the_shared_timer():
+    from core.inference import diffusion_vae_fold_race as fold
+    from core.inference import diffusion_vae_winograd as wino
+    for module in (I.PERSIST_SOURCES, fold._SOURCES, wino._SOURCES):
+        assert "diffusion_race_timing.py" in module
