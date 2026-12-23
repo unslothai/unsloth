@@ -11632,6 +11632,7 @@ def test_opencode_keeps_the_users_plan_agent(tmp_path, v2):
             {"docs/*": "allow"},
         ),
         (True, "file", "description: Mine: careful", {}),
+        (True, "file", "disable: false # default: enabled", {}),
         (True, "file", "description: Mine: careful\npermission:\n  bash: deny", {}),
     ],
 )

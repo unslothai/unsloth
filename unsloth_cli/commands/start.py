@@ -7402,12 +7402,14 @@ def _opencode_agent_files(root: Path, name: str) -> list[dict]:
         try:
             text = (root / directory / f"{name}.md").read_text(encoding = "utf-8-sig")
             head = re.match(r"---\s*\n(.*?)\n---", text, re.DOTALL)
-            # OpenCode also accepts unquoted colons in a value.
-            entry = yaml.safe_load(
-                re.sub(r"(?m)^(\w+):[ \t]+([^\s\"'\[{|>].*:.*)$", r"\1: |-\n  \2", head[1])
-                if head
-                else ""
-            )
+            head = head[1] if head else ""
+            try:
+                entry = yaml.safe_load(head)
+            except yaml.YAMLError:
+                # OpenCode also accepts unquoted colons in a value.
+                entry = yaml.safe_load(
+                    re.sub(r"(?m)^(\w+):[ \t]+([^\s\"'\[{|>].*:.*)$", r"\1: |-\n  \2", head)
+                )
         except (OSError, ValueError, yaml.YAMLError):
             continue
         if isinstance(entry, dict):
