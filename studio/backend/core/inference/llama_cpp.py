@@ -43768,6 +43768,112 @@ class LlamaCppBackend:
                             "that crashed ran without one."
                         )
 
+                    def _kv_can_step() -> bool:
+                        return bool(
+                            _kv_step_enabled()
+                            and not _kv_step_user_type
+                            and gpu_memory_mode != "manual"
+                            and not tensor_parallel
+                            and planned_flash_attn
+                            and _kv_offload_from_args(extra_args)
+                            and self._kv_step_head_dims_ok()
+                        )
+
+                    def _qwen4_spill_reach(
+                        resident_ctx: int,
+                        subsets,
+                        *,
+                        subset_bytes,
+                        frac: float,
+                        mtp_bytes,
+                        kv_type: Optional[str] = None,
+                    ) -> int:
+                        """The capped context Qwen4 spills its experts for, or 0 when ``resident_ctx`` stays resident."""
+                        if (
+                            explicit_ctx
+                            or not 0 < resident_ctx < _QWEN4_RESIDENT_MIN_CTX
+                            or _moe_switch(_QWEN4_CTX_POLICY_ENV) == "off"
+                            or gpu_memory_mode == "manual"
+                            or tensor_parallel
+                            or not self._moe_cache_on_any_spill(model_path)
+                        ):
+                            return 0
+                        try:
+                            reach = self._spilled_moe_context(
+                                model_path,
+                                min(_AUTO_OFFLOAD_CTX, resident_ctx),
+                                effective_ctx,
+                                subsets,
+                                subset_bytes = subset_bytes,
+                                budget_mib = lambda s: _pool_budget_mib(s, frac),
+                                kv_bytes = lambda c: _kv_bytes(c, kv_type = kv_type),
+                                mtp_bytes = mtp_bytes,
+                                cc_bytes = lambda c, n = 1: _cc_bytes(c, n, cache_type = kv_type),
+                                unloaded_expert_bytes = (
+                                    self._unloaded_nextn_bytes(model_path, experts_only = True)
+                                    if _nextn_unloaded
+                                    else 0
+                                ),
+                                launch_holds = lambda c: self._every_gpu_holds_reserve(
+                                    (_gpu_usable(g, frac) for g in gpus),
+                                    (_pipeline_overhead_bytes if len(gpus) > 1 else 0)
+                                    + _cc_bytes(c, len(gpus), cache_type = kv_type) // len(gpus),
+                                ),
+                            )
+                        except Exception:
+                            return 0
+                        reach = min(reach, _QWEN4_SPILL_CTX_CAP)
+                        return reach if reach >= resident_ctx * _QWEN4_SPILL_CTX_GAIN else 0
+
+                    def _auto_spills_experts(subset, base: int, frac: float, mtp_bytes) -> bool:
+                        """Whether the Auto walk will spill a MoE on ``subset``: at no KV type it can step to does a
+                        useful context stay resident beside the weights."""
+                        if explicit_ctx or gpu_memory_mode == "manual" or tensor_parallel:
+                            return False
+                        _n = len(subset)
+                        _budget = _pool_budget_mib(subset, frac)
+                        for _t in (None, *(_KV_STEP_TYPES if _kv_can_step() else ())):
+                            _ctx = self._fit_context_to_vram(
+                                effective_ctx,
+                                _budget,
+                                base,
+                                _t or cache_type_kv,
+                                swa_full = swa_full,
+                                n_parallel = n_parallel,
+                                kv_unified = planned_kv_unified,
+                                n_ubatch = _effective_ubatch,
+                                flash_attn = planned_flash_attn,
+                                mtp_overhead_fn = mtp_bytes,
+                                compute_ctx_bytes_fn = lambda c, t = _t: _cc_bytes(c, _n, cache_type = t),
+                                budget_frac = 1.0,
+                                pooled = True,
+                                total_mib = None,
+                                ctx_checkpoints = _subset_ckpts(subset),
+                            )
+                            _need = (
+                                base
+                                + _kv_bytes(_ctx, kv_type = _t)
+                                + mtp_bytes(_ctx)
+                                + _cc_bytes(_ctx, _n, cache_type = _t)
+                            )
+                            if _need > _budget * 1024 * 1024:
+                                continue
+                            # _kv_step_pick leaves a spill for a stepped resident plan from this context on.
+                            if _t and not (
+                                self._supports_reasoning and _ctx >= _REASONING_SLOT_CTX_FLOOR
+                            ):
+                                continue
+                            if not _qwen4_spill_reach(
+                                _ctx,
+                                [(_n, subset)],
+                                subset_bytes = lambda _k, _s: base,
+                                frac = frac,
+                                mtp_bytes = mtp_bytes,
+                                kv_type = _t,
+                            ):
+                                return False
+                        return True
+
                     # Auto drops the drafter rather than trade context or --fit offload for it, priced over
                     # the same subsets the placement loop walks. Skipped under tensor parallelism.
                     if (
@@ -43980,6 +44086,11 @@ class LlamaCppBackend:
                                 _foot_wo = (_base_wo + _shared) / (1024 * 1024)
                                 if _foot_wo > _budget_wo:
                                     return None
+                            if _auto_spills_experts(
+                                _subset, _base_wo, _probe_frac(False), lambda _c: 0
+                            ):
+                                # It spills either way, so the drafter costs no resident placement.
+                                return None
                             return _ctx_wo
 
                         _slots_reducible = (
@@ -44770,29 +44881,79 @@ class LlamaCppBackend:
                         + _soft_overhead
                         + _shared_pool_mmproj
                     )
-                    # Spilled experts keep today's plan: the indexer context would take VRAM from the expert cache.
-                    if (
-                        getattr(self, "_qsa_compact", False)
-                        and sum(
-                            max(0.0, _gpu_usable(g, _pin_fraction))
-                            for g in gpus
-                            if total_by_idx.get(g[0], 0) > 0
+
+                    def _subset_model_size(n_gpus: int) -> int:
+                        return model_size_fit + max(0, n_gpus - 1) * _pipeline_overhead_bytes
+
+                    def _discrete_host_only(subset = None) -> int:
+                        # A discrete tier drops the shared-pool projector charge only when all
+                        # totals are known and no iGPU is held; read by name so rebinds carry.
+                        if subset is not None and not _integrated_gpus.isdisjoint(
+                            i for i, _f in subset
+                        ):
+                            return 0
+                        if _integrated_gpus and all(
+                            (total_by_idx or {}).get(i, 0) > 0
+                            for i, _f in gpus
+                            if i not in _integrated_gpus
+                        ):
+                            return _shared_pool_mmproj + _discrete_host_input
+                        return _discrete_host_input
+
+                    def _auto_ranked() -> tuple[list, int]:
+                        pin_fraction = _pin_fraction
+                        # Rank by the active pin fraction so the order matches the fit budget.
+                        # Max _reserve_at ask: a short card must not hide an iGPU that fits.
+                        _rank_floor_mib = (
+                            _pipeline_overhead_bytes + _cc_bytes(effective_ctx, 2) // 2
+                        ) / (1024 * 1024)
+                        ranked = sorted(
+                            gpus,
+                            key = lambda g: _gpu_rank(g, pin_fraction, _rank_floor_mib),
+                            reverse = True,
                         )
-                        * 1024
-                        * 1024
-                        < model_size_fit
-                    ):
-                        self._qsa_compact = False
-                        self._moe_reduce_inplace = False
-                    # A MoE whose weights cannot all sit on the discrete GPUs spills its experts to
-                    # host RAM: a default count serves _MOE_SPILL_DEFAULT_SLOTS, cut before the context
-                    # walk so the plan is the one Studio makes for that count; a chosen count stays.
-                    _spill_slots = None
+                        # Skips _select_gpus, so apply its per-device overhead cap.
+                        _pipeline_overhead_mib = _pipeline_overhead_bytes / (1024 * 1024)
+                        _auto_min_gpus = max(
+                            1,
+                            min(
+                                _layer_min_gpus,
+                                sum(
+                                    1
+                                    for g in ranked
+                                    if _gpu_usable(g, pin_fraction) > _pipeline_overhead_mib
+                                )
+                                or 1,
+                            ),
+                        )
+                        return ranked, _auto_min_gpus
+
                     _spill_budget_mib = sum(
                         max(0.0, _gpu_usable(g, _pin_fraction))
                         for g in gpus
                         if total_by_idx.get(g[0], 0) > 0
                     )
+                    _experts_spill = _spill_budget_mib * 1024 * 1024 < model_size_fit or bool(
+                        self.n_moe_layers > 0
+                        and gpus
+                        and effective_ctx > 0
+                        and self._can_estimate_kv()
+                        and all(
+                            _auto_spills_experts(
+                                subset,
+                                _subset_model_size(n) - _discrete_host_only(subset),
+                                _pin_fraction,
+                                _mtp_bytes,
+                            )
+                            for n, subset in _tiered_subsets(*_auto_ranked())
+                        )
+                    )
+                    # Spilled experts keep today's plan: the indexer context would take VRAM from the expert cache.
+                    if getattr(self, "_qsa_compact", False) and _experts_spill:
+                        self._qsa_compact = False
+                        self._moe_reduce_inplace = False
+                    # Cut before the context walk, so the plan is the one Studio makes for that count.
+                    _spill_slots = None
                     if (
                         self.n_moe_layers > 0
                         and n_parallel > 1
@@ -44811,7 +44972,7 @@ class LlamaCppBackend:
                     ):
                         _spill_slots = _moe_spill_default_slots(
                             n_parallel,
-                            min(1.0, _spill_budget_mib * 1024 * 1024 / max(1, model_size_fit)),
+                            0.0 if _experts_spill else 1.0,
                             slots_from_default = True,
                         )
                     if _spill_slots is not None:
@@ -44852,24 +45013,6 @@ class LlamaCppBackend:
                             + _soft_overhead
                             + _shared_pool_mmproj
                         )
-
-                    def _subset_model_size(n_gpus: int) -> int:
-                        return model_size_fit + max(0, n_gpus - 1) * _pipeline_overhead_bytes
-
-                    def _discrete_host_only(subset = None) -> int:
-                        # A discrete tier drops the shared-pool projector charge only when all
-                        # totals are known and no iGPU is held; read by name so rebinds carry.
-                        if subset is not None and not _integrated_gpus.isdisjoint(
-                            i for i, _f in subset
-                        ):
-                            return 0
-                        if _integrated_gpus and all(
-                            (total_by_idx or {}).get(i, 0) > 0
-                            for i, _f in gpus
-                            if i not in _integrated_gpus
-                        ):
-                            return _shared_pool_mmproj + _discrete_host_input
-                        return _discrete_host_input
 
                     # Unified-memory budget (0 off Apple Silicon) for the no-GPU Metal cap below.
                     _apple_budget_mib = self._apple_metal_memory_budget_bytes() // (1024 * 1024)
@@ -45062,17 +45205,6 @@ class LlamaCppBackend:
                                 and spill_mib * 1024 * 1024 <= _SMALL_SPILL_MTP_FRAC * model_size
                             )
 
-                        def _kv_can_step() -> bool:
-                            return bool(
-                                _kv_step_enabled()
-                                and not _kv_step_user_type
-                                and gpu_memory_mode != "manual"
-                                and not tensor_parallel
-                                and planned_flash_attn
-                                and _kv_offload_from_args(extra_args)
-                                and self._kv_step_head_dims_ok()
-                            )
-
                         def _auto_walk(quiet: bool = False) -> None:
                             nonlocal \
                                 effective_ctx, \
@@ -45084,31 +45216,8 @@ class LlamaCppBackend:
                             nonlocal _ctx_before_fit, _spilled_moe_ctx_at, _walk_floor_spill_mib
                             _spilled_moe_ctx_at = None
                             _walk_floor_spill_mib = None
-                            # Rank by the active pin fraction so the order matches the fit budget.
                             pin_fraction = _pin_fraction
-                            # Max _reserve_at ask: a short card must not hide an iGPU that fits.
-                            _rank_floor_mib = (
-                                _pipeline_overhead_bytes + _cc_bytes(effective_ctx, 2) // 2
-                            ) / (1024 * 1024)
-                            ranked = sorted(
-                                gpus,
-                                key = lambda g: _gpu_rank(g, pin_fraction, _rank_floor_mib),
-                                reverse = True,
-                            )
-                            # Skips _select_gpus, so apply its per-device overhead cap.
-                            _pipeline_overhead_mib = _pipeline_overhead_bytes / (1024 * 1024)
-                            _auto_min_gpus = max(
-                                1,
-                                min(
-                                    _layer_min_gpus,
-                                    sum(
-                                        1
-                                        for g in ranked
-                                        if _gpu_usable(g, pin_fraction) > _pipeline_overhead_mib
-                                    )
-                                    or 1,
-                                ),
-                            )
+                            ranked, _auto_min_gpus = _auto_ranked()
                             _ctx_before_fit = effective_ctx
                             if _shared_gpus and _auto_min_gpus == 1 and effective_ctx > 0:
                                 # Sharing a card splits its compute between the models.
@@ -45207,48 +45316,17 @@ class LlamaCppBackend:
 
                             _subsets = _tiered_subsets(ranked, _auto_min_gpus, score_of = _auto_score)
 
-                            def _qwen4_spill_ctx(resident_ctx: int) -> int:
-                                try:
-                                    reach = self._spilled_moe_context(
-                                        model_path,
-                                        min(_AUTO_OFFLOAD_CTX, resident_ctx),
-                                        _ctx_before_fit,
-                                        _subsets,
-                                        subset_bytes = _subset_ms,
-                                        budget_mib = lambda s: _pool_budget_mib(s, pin_fraction),
-                                        kv_bytes = _kv_bytes,
-                                        mtp_bytes = _mtp_bytes,
-                                        cc_bytes = _cc_bytes,
-                                        unloaded_expert_bytes = (
-                                            self._unloaded_nextn_bytes(
-                                                model_path, experts_only = True
-                                            )
-                                            if _nextn_unloaded
-                                            else 0
-                                        ),
-                                        launch_holds = lambda c, _g = tuple(ranked): (
-                                            self._every_gpu_holds_reserve(
-                                                (_gpu_usable(g, pin_fraction) for g in _g),
-                                                (_pipeline_overhead_bytes if len(_g) > 1 else 0)
-                                                + _cc_bytes(c, len(_g)) // len(_g),
-                                            )
-                                        ),
-                                    )
-                                except Exception:
-                                    return 0
-                                return min(reach, _QWEN4_SPILL_CTX_CAP)
-
                             _qwen4_spills = False
                             for n_gpus, subset in _subsets:
                                 capped = _auto_fit(n_gpus, subset, effective_ctx)
                                 if capped is None:
                                     continue
-                                if (
-                                    _qwen4_ctx_policy
-                                    and not explicit_ctx
-                                    and capped < _QWEN4_RESIDENT_MIN_CTX
-                                    and (_spill_reach := _qwen4_spill_ctx(capped))
-                                    >= capped * _QWEN4_SPILL_CTX_GAIN
+                                if _spill_reach := _qwen4_spill_reach(
+                                    capped,
+                                    _subsets,
+                                    subset_bytes = _subset_ms,
+                                    frac = pin_fraction,
+                                    mtp_bytes = _mtp_bytes,
                                 ):
                                     if not quiet:
                                         logger.info(
