@@ -457,7 +457,7 @@ from . import diffusion_batch_idle_race as batch_idle_race
 from .diffusion_bnb_host_load import host_bnb_load, match_prompt_dtype
 from .diffusion_block_graph import compile_below_hooks_enabled, compile_pipe_below_offload_hooks
 from . import diffusion_render_thread as render_thread
-from .rocm_blas_handle import take_handle
+from . import rocm_card_room
 from .diffusion_postprocess import install as install_device_postprocess
 from .diffusion_reference_cache import install as install_reference_vae_cache
 from .diffusion_batched import (
@@ -20351,6 +20351,7 @@ class DiffusionBackend:
                     stance_rows, width, height, guidance, steps
                 ),
             ),
+            rocm_card_room.render_room(self._state, loras, logger),
             self._int8_defer_render(
                 cancel,
                 # every input that changes a render's work; a render conditioned on an image is not compared (its
@@ -20410,7 +20411,6 @@ class DiffusionBackend:
                     paused_bg.resume()
                 raise
             render_t0 = time.perf_counter()
-            take_handle(state.device, logger)
             # Inside the slot, so no render uses the tokenizers while they are copied.
             prime_coalesce_tokenizers_for(state)
             # Reset in the finally, so a failed or cancelled generation frees its reused outputs.
@@ -21911,6 +21911,26 @@ class DiffusionBackend:
                                 cuda_graph.reset_all(state.cuda_graphs)
                             from .diffusion_batched import oom_split_blocked
 
+                            if oom and not cancel.is_set() and rocm_card_room.give_up(state.device):
+                                # Once more at the same size, on the whole card; then as before.
+                                from .image_request_batching import _drop_tracebacks
+
+                                _drop_tracebacks(exc)
+                                # after the failed attempt's tensors are gone, before the next one fills the gaps
+                                empty_cache = getattr(
+                                    getattr(torch, "cuda", None), "empty_cache", None
+                                )
+                                if callable(empty_cache):
+                                    empty_cache()
+                                pending[:0] = [chunk]
+                                peak_probe = None
+                                gen.total_steps += max(0, gen.step - steps_done[0])
+                                steps_done[0] = max(steps_done[0], gen.step)
+                                note_rows = 0
+                                logger.warning(
+                                    "diffusion.rocm_room: out of memory; once more on the whole card"
+                                )
+                                continue
                             if not cancel.is_set() and _retry_single_after_graph_oom(
                                 oom,
                                 len(chunk),

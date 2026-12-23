@@ -211,7 +211,7 @@ from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
 from . import video_lora
 from . import diffusion_render_thread as render_thread
-from .rocm_blas_handle import take_handle
+from .rocm_card_room import render_room
 from .diffusion_fp16_guard import fp16_promotes_to_fp32
 from .diffusion_speed import (
     SPEED_DEFAULT,
@@ -19544,7 +19544,7 @@ class VideoBackend:
         # Riders sealed into this clip's denoise; empty renders exactly the single-clip path.
         riders: list = []
         row_seeds: list = []
-        with self._generate_lock:
+        with self._generate_lock, render_room(self._state, logger = logger):
             # Never render beside a background compile; wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
             if pending_bg is not None and pending_bg.compiling():
@@ -19565,7 +19565,6 @@ class VideoBackend:
                 self._active_generate_cancel = cancel
                 begin_attention_run(state)
             apply_cpu_render_threads(state.device)
-            take_handle(state.device, logger)
             # A still-building VAE prebuild child holds VRAM the admission below reads as taken.
             import sys
 

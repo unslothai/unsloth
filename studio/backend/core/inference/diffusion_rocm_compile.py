@@ -127,12 +127,12 @@ def probe_when_idle(
                     continue
                 try:
                     from .diffusion_compiling import install as install_thread_compiling
-                    from .rocm_blas_handle import take_handle
+                    from .rocm_card_room import card_room
 
                     install_thread_compiling()
                     if wanted():
-                        take_handle(f"cuda:{index}", logger)
-                        rocm_block_compile_probe(index)
+                        with card_room(f"cuda:{index}", logger = logger):
+                            rocm_block_compile_probe(index)
                 except Exception as exc:  # noqa: BLE001 - the third image asks again
                     logger.debug(f"diffusion.speed: idle ROCm compile probe skipped: {exc}")
                 finally:
