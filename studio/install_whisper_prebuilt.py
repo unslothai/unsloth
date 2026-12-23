@@ -139,6 +139,7 @@ SLIM_ROCM_REQUIRED_RUNTIME_DIRS = ("rocblas",)
 SLIM_RUNTIME_WIRING_VERSION = 3
 
 INSTALL_STAGING_ROOT_NAME = ".staging"
+MAX_FAILED_MANIFEST_FETCHES = 3
 
 # Off by default: GPU kernel JIT on the first forward pass stalls installs.
 _RUN_STAGED_PREBUILT_VALIDATION = False
@@ -1616,13 +1617,25 @@ def _release_plan_for_host(
         compatible_tags = _published_release_tags(published_repo)
     except (OSError, RuntimeError) as exc:
         raise PrebuiltFallback(f"could not list {published_repo} releases: {exc}") from exc
+    failed_fetches = 0
     for release_tag in compatible_tags:
         if first_bundle is not None and release_tag == first_bundle.release_tag:
             continue
         try:
             bundle = _fetch_release_candidate(published_repo, release_tag)
-        except PrebuiltFallback:
+        except PrebuiltFallback as exc:
+            # A 404 or a bad manifest is about that release; a retryable URL error is the connection.
+            cause = exc.__cause__
+            retryable = isinstance(cause, Exception) and core.is_retryable_url_error(cause)
+            failed_fetches = failed_fetches + 1 if retryable else 0
+            if failed_fetches >= MAX_FAILED_MANIFEST_FETCHES:
+                raise PrebuiltFallback(
+                    f"{failed_fetches} {COMPONENT} release manifests in a row could not be "
+                    "downloaded, so older releases are not tried. Check the internet connection, "
+                    f"then run the install again. Last error: {exc}"
+                ) from exc
             continue
+        failed_fetches = 0
         if not _bundle_matches_whisper_tag(bundle, whisper_tag):
             continue
         try:

@@ -8,6 +8,7 @@ import stat
 import os
 import sys
 import tarfile
+import urllib.error
 import zipfile
 from pathlib import Path
 
@@ -2018,6 +2019,32 @@ def test_whisper_tag_selects_matching_published_upstream(monkeypatch):
     assert payload["prebuilt_available"] is True
     assert payload["release_tag"] == pinned.release_tag
     assert payload["upstream_tag"] == "v1.9.0"
+
+
+@pytest.mark.parametrize("status, fetched", [(None, 3), (404, 20)])
+def test_a_dead_connection_ends_the_release_search_early(monkeypatch, status, fetched):
+    asked = []
+
+    def manifest(url):
+        asked.append(url)
+        if status is None:
+            raise urllib.error.URLError("connection refused")
+        raise urllib.error.HTTPError(url, status, "missing", None, None)
+
+    monkeypatch.setattr(
+        M, "_published_release_tags", lambda repo: [f"v1.9.0-unsloth.{n}" for n in range(20)]
+    )
+    monkeypatch.setattr(M, "_download_host_json", manifest)
+    with pytest.raises(M.PrebuiltFallback) as info:
+        M._release_plan_for_host(
+            _host("linux", "x64"),
+            published_repo = "unslothai/whisper.cpp",
+            published_release_tag = None,
+            whisper_tag = "v1.9.0",
+            requested_backend = "cpu",
+        )
+    assert len(asked) == fetched
+    assert ("internet connection" in str(info.value)) == (status is None)
 
 
 def test_macos_walks_back_to_newest_compatible_release(monkeypatch):
