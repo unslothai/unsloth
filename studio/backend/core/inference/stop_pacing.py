@@ -6,7 +6,7 @@ from __future__ import annotations
 import contextlib
 import os
 import time
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 
 class StopRequested(RuntimeError):
@@ -31,30 +31,49 @@ def record_device_event() -> Any:
         return None
 
 
+def paced_check(
+    check_cancel: Any,
+    record_event: Optional[Any] = None,
+    long_call_s: Optional[float] = None,
+) -> Callable[..., None]:
+    """To run before each call: call n waits for call n-2 to finish, so at most one earlier call is pending.
+
+    Once such a wait took ``long_call_s``, each call waits for all earlier ones: a Stop outlasts only the running call."""
+    record = record_event or record_device_event
+    pending: list = []
+    queued = 1
+
+    def before_call(*_args: Any) -> None:
+        nonlocal queued
+        check_cancel()
+        pending.append(record())
+        while len(pending) > queued:
+            event = pending.pop(0)
+            began = time.monotonic()
+            while event is not None:
+                check_cancel()
+                try:
+                    if event.query():
+                        break
+                except Exception:  # noqa: BLE001
+                    break
+                time.sleep(0.002)
+            if long_call_s is not None and time.monotonic() - began >= long_call_s:
+                queued = 0
+        check_cancel()
+
+    return before_call
+
+
 @contextlib.contextmanager
 def stop_before_calls(
     modules: Iterable[Any],
     check_cancel: Any,
     record_event: Optional[Any] = None,
+    long_call_s: Optional[float] = None,
 ):
-    """Call n waits for call n-2 to finish, so at most one earlier call is pending."""
-    record = record_event or record_device_event
+    before_call = paced_check(check_cancel, record_event, long_call_s)
     handles: list = []
-    previous: list = []
-
-    def before_call(_module: Any, _args: Any) -> None:
-        event = previous.pop() if previous else None
-        while event is not None:
-            check_cancel()
-            try:
-                if event.query():
-                    break
-            except Exception:  # noqa: BLE001
-                break
-            time.sleep(0.002)
-        check_cancel()
-        previous.append(record())
-
     for module in modules:
         register = getattr(module, "register_forward_pre_hook", None)
         if not callable(register):

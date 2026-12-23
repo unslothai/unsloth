@@ -24,7 +24,7 @@ def _n(
     return lc._dflash_default_draft_n_max("x.gguf", **kw)
 
 
-@pytest.mark.parametrize("backend", ["cuda", "rocm"])
+@pytest.mark.parametrize("backend", ["cuda", "rocm", "apu"])
 def test_muse_resident_drafts_seven(monkeypatch, backend):
     assert _n(monkeypatch, backend = backend, spilled = False, muse = True) == 7
 
@@ -38,5 +38,5 @@ def test_other_targets_and_placements_unchanged(monkeypatch):
     assert _n(monkeypatch, backend = "cuda", spilled = False) == 3
     assert _n(monkeypatch, backend = "cuda", spilled = True, muse = True) == 3
     assert _n(monkeypatch, backend = "cuda", spilled = False, split = True, muse = True) == 3
-    assert _n(monkeypatch, backend = "apu", spilled = False, muse = True) == 3
+    assert _n(monkeypatch, backend = "amd-vulkan", spilled = False, muse = True) == 3
     assert _n(monkeypatch, backend = "unified", spilled = False, muse = True) == 5

@@ -9,6 +9,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -17,7 +18,11 @@ register("./store-settings-resolver.mjs", import.meta.url);
 const { settingsHttp, deepMerge } = await import(
   "./helpers/store-stubs/settings-http.ts"
 );
-const { useChatRuntimeStore, beginThreadScopedPairing } = await import(
+const {
+  awaitStartedThreadScopedSettingsWrites,
+  beginThreadScopedPairing,
+  useChatRuntimeStore,
+} = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
 const {
@@ -94,9 +99,9 @@ function sampling() {
 
 const AUTOMATIC = { temperature: 1, topP: 0.9, topK: 64, systemPrompt: "" };
 
-async function settled(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 600));
-}
+// A chat's settings are written through an import, which no timer covers.
+const elapse = mockElapsedTime(awaitStartedThreadScopedSettingsWrites);
+const settled = () => elapse(600);
 
 test.before(async () => {
   settingsHttp.settings = {};

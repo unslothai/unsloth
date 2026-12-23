@@ -153,6 +153,7 @@ export interface VideoGenerateProgress {
 export interface VideoLoadProgress {
   phase:
     | "downloading"
+    | "waiting_for_previous_load"
     | "finalizing"
     | "saving_chat_context"
     | "ready"

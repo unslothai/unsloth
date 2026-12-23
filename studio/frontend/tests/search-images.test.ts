@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import {
   SEARCH_IMAGES_MARKER,
@@ -26,6 +26,7 @@ import {
   searchResultText,
   stripSearchImageTokens,
 } from "../src/features/chat/search-images/search-images.ts";
+import { replayTextWithoutClips } from "../src/features/chat/utils/audio-player-tag.ts";
 import { toolArgText } from "../src/components/assistant-ui/tool-arg-text.ts";
 import {
   markdownSandboxImageSrc,
@@ -784,8 +785,9 @@ const sanitizeAssistantReplayJs = ts.transpileModule(
 
 const sanitizeAssistantReplayText = new Function(
   "stripSearchImageTokens",
+  "replayTextWithoutClips",
   sanitizeAssistantReplayJs,
-)(stripSearchImageTokens) as (text: string) => string;
+)(stripSearchImageTokens, replayTextWithoutClips) as (text: string) => string;
 
 test("a token from an earlier turn is unresolvable in the message that repeats it", () => {
   const earlier = [

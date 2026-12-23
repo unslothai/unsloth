@@ -716,7 +716,7 @@ def _save_pretrained_gguf(
         except Exception as e:
             print(f"Unsloth: Upload failed: {e}")
             return result
-        from ..save import _refuse_private_push_to_public_repo
+        from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
 
         # Outside the try below: a refusal must stop the upload, not print as a failed one.
         _refuse_private_push_to_public_repo(repo_id, kwargs.get("private", False), api = api)
@@ -726,6 +726,7 @@ def _save_pretrained_gguf(
                 repo_id = repo_id,
                 commit_message = "Upload GGUF and SentenceTransformer model",
                 allow_patterns = _files_written_since(save_directory, before_export),
+                ignore_patterns = ["README.md"] if _keep_hub_model_card(api, repo_id) else None,
             )
             print(f"Unsloth: Uploaded to https://huggingface.co/{repo_id}")
         except Exception as e:
@@ -826,7 +827,11 @@ def _push_to_hub_gguf(
         )
     except Exception as e:
         print(f"Unsloth Warning: Could not create repo: {e}")
-    from ..save import _refuse_private_push_to_public_repo
+    from ..save import (
+        _hub_model_card_with,
+        _keep_hub_model_card,
+        _refuse_private_push_to_public_repo,
+    )
 
     _refuse_private_push_to_public_repo(full_repo_id, private, api = api)
 
@@ -931,19 +936,18 @@ This sentence-transformers model was finetuned and converted to GGUF format usin
             '[<img src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth%20made%20with%20love.png" width="200"/>](https://github.com/unslothai/unsloth)\n'
         )
 
-        readme_path = os.path.join(temp_dir, "README.md")
-        with open(readme_path, "w", encoding = "utf-8") as f:
-            f.write(readme_content)
-
-        api.upload_file(
-            path_or_fileobj = readme_path,
-            path_in_repo = "README.md",
-            repo_id = full_repo_id,
-            repo_type = "model",
-            commit_message = "Add README",
-            create_pr = create_pr,
-            revision = revision,
-        )
+        if _keep_hub_model_card(api, full_repo_id, revision):
+            readme_content = _hub_model_card_with(api, full_repo_id, revision, tags, None)
+        if readme_content is not None:
+            api.upload_file(
+                path_or_fileobj = readme_content.encode("utf-8"),
+                path_in_repo = "README.md",
+                repo_id = full_repo_id,
+                repo_type = "model",
+                commit_message = "Add README",
+                create_pr = create_pr,
+                revision = revision,
+            )
 
     print(f"Unsloth: Successfully uploaded GGUF to https://huggingface.co/{full_repo_id}")
     return full_repo_id
@@ -3032,7 +3036,7 @@ class FastSentenceTransformer(FastModel):
                     )
                 except:
                     pass
-                from ..save import _refuse_private_push_to_public_repo
+                from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
 
                 _refuse_private_push_to_public_repo(repo_id, push_kwargs.get("private"), api = api)
                 with tempfile.TemporaryDirectory() as temp_dir:
@@ -3041,6 +3045,9 @@ class FastSentenceTransformer(FastModel):
                         folder_path = temp_dir,
                         repo_id = repo_id,
                         commit_message = push_kwargs.get("commit_message", "Upload model"),
+                        ignore_patterns = (
+                            ["README.md"] if _keep_hub_model_card(api, repo_id) else None
+                        ),
                     )
                 print(f"Unsloth: Pushed to https://huggingface.co/{repo_id}")
 
@@ -3307,7 +3314,7 @@ class FastSentenceTransformer(FastModel):
                 )
             except:
                 pass
-            from ..save import _refuse_private_push_to_public_repo
+            from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
 
             _refuse_private_push_to_public_repo(repo_id, private, api = api)
 
@@ -3317,6 +3324,7 @@ class FastSentenceTransformer(FastModel):
                     folder_path = temp_dir,
                     repo_id = repo_id,
                     commit_message = commit_message,
+                    ignore_patterns = ["README.md"] if _keep_hub_model_card(api, repo_id) else None,
                 )
             print(f"Unsloth: Successfully pushed merged model to https://huggingface.co/{repo_id}")
 
