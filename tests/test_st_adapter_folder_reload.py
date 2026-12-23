@@ -241,6 +241,24 @@ def test_a_refused_get_peft_model_keeps_the_adapter(base_dir, tmp_path, other, e
     torch.testing.assert_close(_encode(_add_lora(model)), want, atol = 1e-5, rtol = 1e-5)
 
 
+def test_get_peft_model_refuses_several_adapters(base_dir):
+    model = _trained(base_dir)
+    encoder = model[0].auto_model
+    encoder.add_adapter("other", encoder.peft_config["default"])
+    want = _encode(model)
+    with pytest.raises(TypeError, match = "several adapters"):
+        _add_lora(model)
+    assert model[0].auto_model is encoder and list(encoder.peft_config) == ["default", "other"]
+    torch.testing.assert_close(_encode(model), want)
+
+
+def test_get_peft_model_continues_from_a_merged_adapter(base_dir):
+    model = _trained(base_dir)
+    want = _encode(model)
+    model[0].auto_model.merge_adapter()
+    torch.testing.assert_close(_encode(_add_lora(model)), want, atol = 1e-5, rtol = 1e-5)
+
+
 @pytest.mark.parametrize("refused", [False, True])
 def test_a_continued_pissa_adapter_reloads(base_dir, tmp_path, refused):
     options = dict(r = 4, target_modules = ["query", "value"], lora_alpha = 8)

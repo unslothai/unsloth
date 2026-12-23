@@ -738,6 +738,8 @@ def _continue_from_adapter(get_peft_model):
             return get_peft_model(*args, **kwargs)
 
         name = encoder.active_adapter
+        if len(encoder.peft_config) != 1:
+            _refuse_other_lora(f"it holds several adapters, {list(encoder.peft_config)}")
         config = copy.deepcopy(encoder.peft_config[name])
         for key in ("r", "lora_alpha", "lora_dropout", "bias", "use_rslora", "use_dora"):
             if (getattr(config, key, None) or None) != (wanted[key] or None):
@@ -746,6 +748,8 @@ def _continue_from_adapter(get_peft_model):
         state = {k: v.detach().clone() for k, v in state.items()}
         scaling = _lora_scaling(encoder, name)
         # The other initializers would rewrite the base again; saves still need the original one and its factors.
+        if any(getattr(m, "merged", False) is True for m in encoder.modules()):
+            encoder.unmerge_adapter()
         initializer = config.init_lora_weights
         initial = {
             n: m._unsloth_initial_lora
