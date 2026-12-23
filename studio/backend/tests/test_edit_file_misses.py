@@ -15,6 +15,7 @@ if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
 from core.inference import tools
+from core.inference.context_window import _completed_phrase_for
 from core.inference.nearest_text import nearest_text
 from core.inference.tools import execute_tool
 
@@ -67,6 +68,8 @@ def test_a_new_file_is_kept_when_the_same_call_edits_it_too(workdir):
         result.startswith("Created new.py") and (workdir / "new.py").read_text() == "a = 1\nb = 2\n"
     )
     assert "The other 1 edit(s) of this call were not made." in result
+    # Compacted later, the arguments must not claim that the left out edits are on disk.
+    assert "written" not in _completed_phrase_for("edit_file", result)
     # A file that is there already still stays as it is.
     result = _edit(("", "c = 3\n"), ("b = 2", "b = 4"), path = "new.py")
     assert "already exists" in result and (workdir / "new.py").read_text() == "a = 1\nb = 2\n"
@@ -107,6 +110,11 @@ def test_the_nearest_text_is_none_without_a_likeness():
     assert nearest_text("alpha beta", "alpha beta gamma") == (1, 1, "alpha beta")
 
 
+def test_a_long_line_above_does_not_hide_the_nearest_one():
+    text = "x" * 3000 + "\nreturn foo(bar, baz)\nend"
+    assert nearest_text(text, "return foo(bar, bax)") == (2, 3, "return foo(bar, baz)\nend")
+
+
 def test_the_nearest_text_is_the_best_of_several():
     text = "\n".join(f"value_{n} = compute(value_{n - 1}, step={n})" for n in range(1, 200))
     near = nearest_text(text, "value_77 = compute(value_76, 77)")
@@ -119,3 +127,7 @@ def test_the_search_takes_no_time_on_a_large_file():
     near = nearest_text(text, "def f777(a):\n    return a + b * 777")
     assert "f777" in near.text
     assert time.perf_counter() - started < 5
+    text = "\n".join(f"a{n} b{n % 7}" for n in range(60000))
+    started = time.perf_counter()
+    assert nearest_text(text, "\n".join(f"a{n} b" for n in range(30000))).first == 1
+    assert time.perf_counter() - started < 10

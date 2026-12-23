@@ -600,7 +600,12 @@ def compaction_receipt_field(
 _FAILED_REPLY_MARKERS = ("error", "failed", "not found", "no such file", "traceback")
 
 # `_fit_result_to_room` swaps even an `Error: ...` for a stub without the markers above.
-_INCONCLUSIVE_REPLY_MARKERS = ("no context room left", "chars for the model;")
+_INCONCLUSIVE_REPLY_MARKERS = (
+    "no context room left",
+    "chars for the model;",
+    # A creation whose other edits were left out.
+    "edit(s) of this call were not made",
+)
 
 
 def _reply_proves_a_write(name: str, content: object) -> bool:

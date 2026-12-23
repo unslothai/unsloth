@@ -201,7 +201,7 @@ export function describeCall(
       const edits = args.edits;
       const creates =
         Array.isArray(edits) &&
-        edits.length === 1 &&
+        edits.length > 0 &&
         !String((edits[0] as Args | undefined)?.old_string ?? "");
       return {
         kind: creates ? "create" : "edit",

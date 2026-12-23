@@ -78,7 +78,9 @@ def nearest_text(
     size = min(len(wanted_lines), len(lines))
     tokens = [Counter(_TOKEN.findall(line)) for line in lines]
     at = _place(tokens, want, size)
-    have = sum(tokens[at : at + size], Counter())
+    have: Counter = Counter()
+    for line in tokens[at : at + size]:
+        have.update(line)
     weights = [
         sum(_weight(token) * count for token, count in each.items())
         for each in (have & want, want, have)
@@ -88,7 +90,10 @@ def nearest_text(
     first, last = max(0, at - 1), min(len(lines), at + size + 1)
     if len("\n".join(lines[first:last])) > limit:
         known = set(wanted_lines)
-        first = max(0, next((n for n in range(at, last) if lines[n] not in known), at) - 1)
+        differs = next((n for n in range(at, last) if lines[n] not in known), at)
+        first = max(0, differs - 1)
+        if len("\n".join(lines[first : differs + 1])) > limit:
+            first = differs
         room, end = limit, first
         while end < last and (room := room - len(lines[end]) - 1) >= 0:
             end += 1

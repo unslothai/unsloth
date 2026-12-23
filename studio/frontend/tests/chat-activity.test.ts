@@ -24,6 +24,7 @@ test("each call reads as a verb and an object, and a failure in plain words; boo
     ["web_search", { url: "https://go.dev/blog" }, "Error handling in Go", "Read go.dev"],
     ["update_todos", { todos: [] }, "Task list updated", null],
     ["edit_file", { path: "src/app.py", edits }, "Edited ./src/app.py (1 replacement)", "Edited app.py (+2 −1)"],
+    ["edit_file", { path: "new.py", edits: [{ old_string: "", new_string: "a" }, ...edits] }, "Created new.py (1 lines)", "Created new.py"],
     ["python", {}, { text: "", files: [{ name: "chart.png" }] }, "Ran Python · made chart.png"],
     ["python", {}, "Exit code 1:\nTraceback", "Python stopped with an error"],
     ["python", {}, "Error: 0.02\nBlocked: 0", "Ran Python"],
