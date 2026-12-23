@@ -15103,6 +15103,34 @@ def _cache_fit_target_argv(
     return out
 
 
+# RX 9060 XT 16 GB, Qwen4-35B-A3B UD-Q4_K_XL with KV lending: 1120 leaves 329 to 348 MiB free at the lowest point, 512 left 10 and
+# 992 left 215. Not higher: at 1248 the draft context keeps its idle 626 MiB compute buffer and 14 MiB were left.
+_QWEN4_ROCM_LEND_FIT_TARGET = 1120
+
+
+def _rocm_lend_fit_target_argv(
+    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+) -> Optional[list[str]]:
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+        lends = int(env.get("LLAMA_KV_LEND") or 0) > 0
+    except ValueError:
+        return None
+    if (
+        arch not in _QWEN4_ARCHS
+        or not 0 < have < _QWEN4_ROCM_LEND_FIT_TARGET
+        or not lends
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    out[at] = str(_QWEN4_ROCM_LEND_FIT_TARGET)
+    return out
+
+
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
 _NEMOCHONK_ARCHS = frozenset({"nemochonk"})
 
@@ -15906,6 +15934,17 @@ _PIN_OPT_INS = (
             ("gate", frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K})),
             ("down", frozenset({_GGML_TYPE_Q5_K, _GGML_TYPE_Q6_K})),
         ),
+    ),
+    # Out of memory: free the idle work buffers of the other contexts on the card and try once more. After a long prompt the
+    # text model keeps its own, and the first picture stopped the server (RX 7900 XTX, Qwen3.8-27B). No effect otherwise.
+    _PinOptIn(
+        "GGML_CUDA_POOL_CROSS_FLUSH",
+        "UNSLOTH_POOL_CROSS_FLUSH",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        None,
+        backends = frozenset({"rocm"}),
+        single_gpu = False,
+        when = _argv_keeps_projector_on_gpu,
     ),
     # MULTI measured no gain on gfx1200 or gfx1151, so only gfx1201 takes it.
     _PinOptIn(
@@ -22163,8 +22202,11 @@ class LlamaCppBackend:
             if loaded:
                 own = getattr(self, "_planned_vram_mib", None) or {}
                 free = [(i, f + int(own.get(i, 0))) for i, f in free]
-            if gpu_ids is not None:
-                wanted = {int(i) for i in gpu_ids}
+            cards = self._cards_beside_igpu(binary) if len(free) > 1 else None
+            wanted = self._wanted_gpus(binary, cards, gpu_ids, extra_args)
+            if cards and not wanted <= cards:
+                return False  # the user's pick is the CPU's graphics, where nobody measured the drafter
+            if wanted:
                 free = [g for g in free if g[0] in wanted] or free
             free_bytes = sum(max(0, int(f)) for _i, f in free) * 1024 * 1024
             if not free:
@@ -22219,8 +22261,9 @@ class LlamaCppBackend:
             if callable(poll) and poll() is None:
                 own = getattr(self, "_planned_vram_mib", None) or {}
                 free = [(i, f + int(own.get(i, 0))) for i, f in free]
-            if gpu_ids is not None:
-                wanted = {int(i) for i in gpu_ids}
+            cards = self._cards_beside_igpu(binary) if len(free) > 1 else None
+            wanted = self._wanted_gpus(binary, cards, gpu_ids, extra_args)
+            if wanted:
                 free = [g for g in free if g[0] in wanted] or free
             free_bytes = sum(max(0, int(f)) for _i, f in free) * 1024 * 1024
             if free_bytes <= 0:
@@ -22250,11 +22293,38 @@ class LlamaCppBackend:
             logger.debug("Projector VRAM prediction failed: %s", exc)
             return False
 
+    def _cards_beside_igpu(self, binary: Optional[str]) -> Optional[set[int]]:
+        """The graphics cards of a PC whose CPU graphics is listed too: Auto launches on the cards, and the
+        other's memory is system RAM. None without such a mix."""
+        if self._is_vulkan_backend(binary):
+            rows = {r["index"]: not r.get("is_igpu") for r in self._run_vulkan_probe(binary)}
+        else:  # a shared pool has a total of 0
+            memory = self._get_gpu_memory(binary, for_llama_server = True)
+            rows = {idx: total > 0 for idx, _free, total in memory}
+        cards = {idx for idx, card in rows.items() if card}
+        return cards if cards and len(cards) < len(rows) else None
+
+    def _wanted_gpus(
+        self,
+        binary: Optional[str],
+        cards: Optional[set[int]],
+        gpu_ids: Optional[Iterable[int]],
+        extra_args: Optional[list[str]],
+    ) -> set[Optional[int]]:
+        """The user's pick, else ``cards``. Beside CPU graphics ``--device`` counts too; its "none" is a None."""
+        picked = {int(i) for i in gpu_ids or ()}
+        if not cards:
+            return picked
+        devices = self._effective_device_ids(extra_args, os.environ) or ()
+        ordinals = [self._device_ordinal(d) for d in devices]
+        named = self._physical_ordinals(ordinals, os.environ, self._is_vulkan_backend(binary))
+        return set(named) or picked or cards
+
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
         kind = self._mtp_draft_gpu_backend(binary)
         if kind == "vulkan" and (
             self._vulkan_targets_are_amd_igpus(binary)
-            or self._vulkan_targets_are_amd_discrete(binary)
+            or self._vulkan_targets_are_amd_discrete(binary, self._cards_beside_igpu(binary))
         ):
             return "amd-vulkan"
         return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
@@ -40484,13 +40554,14 @@ class LlamaCppBackend:
         cards: Optional[Sequence],
         user_args: Optional[Sequence[str]],
     ) -> list[str]:
-        if (
-            len(cards or ()) != 1
-            or fit_target_margin_in(user_args or (), os.environ) is not None
-            or self._mtp_draft_gpu_backend(cmd[0]) != "cuda"
-        ):
+        if len(cards or ()) != 1 or fit_target_margin_in(user_args or (), os.environ) is not None:
             return cmd
-        raised = _cache_fit_target_argv(cmd, env, getattr(self, "_architecture", None))
+        raise_target = {"cuda": _cache_fit_target_argv, "rocm": _rocm_lend_fit_target_argv}.get(
+            self._mtp_draft_gpu_backend(cmd[0])
+        )
+        if raise_target is None:
+            return cmd
+        raised = raise_target(cmd, env, getattr(self, "_architecture", None))
         if raised is None:
             return cmd
         logger.info(
