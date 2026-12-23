@@ -6232,6 +6232,7 @@ class _CompiledBlockCheck:
         if self.row == "packed":
             self.packed[block] = hidden_states, self.second(out)
         elif self.row == "crossed" and block in self.packed:
+            # The packed row's hidden states with the mask and positions of a row without a border.
             hidden_states, packed = self.packed[block]
             self.moved[block] = self.run(block, hidden_states, args, kwargs) - packed
         elif self.row == "compiled" and block in self.moved:

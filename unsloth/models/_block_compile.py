@@ -1323,6 +1323,7 @@ _QUIET_STOCK = [False]
 
 @contextlib.contextmanager
 def graphs_quiet(stock = False):
+    """stock: nothing runs compiled, except in a plain graphs_quiet() inside."""
     before = _QUIET_STOCK[0]
     _AUTO_QUIET[0] += 1
     _QUIET_STOCK[0] = stock
