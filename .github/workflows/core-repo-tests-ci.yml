@@ -34,6 +34,8 @@ on:
       - 'studio/launchd/**'
       - 'studio/systemd/**'
       - 'studio/backend/vendor/laya/**'
+      - 'studio/backend/utils/datasets/online_tokenization.py'
+      - 'studio/backend/utils/hardware/hardware.py'
       # Tests here read workflows, actions and their scripts.
       - '.github/**'
   push:
@@ -64,6 +66,8 @@ on:
       - 'studio/launchd/**'
       - 'studio/systemd/**'
       - 'studio/backend/vendor/laya/**'
+      - 'studio/backend/utils/datasets/online_tokenization.py'
+      - 'studio/backend/utils/hardware/hardware.py'
       # Tests here read workflows, actions and their scripts.
       - '.github/**'
   schedule:
