@@ -180,6 +180,19 @@ def test_overlapping_loads_restore_auto_model():
     assert transformers.AutoModel.from_pretrained == original
 
 
+def test_another_thread_keeps_its_own_load(base_dir, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from unsloth.models.sentence_transformer import _adapter_base_loader
+
+    folder, _ = _saved(base_dir, tmp_path)
+    transformers.AutoConfig.from_pretrained(base_dir).save_pretrained(folder)
+    with _adapter_base_loader(folder, trainable = True) as left_out, ThreadPoolExecutor(1) as pool:
+        error = pool.submit(transformers.AutoModel.from_pretrained, folder).exception()
+        assert left_out == [] and (error is not None) == NEW
+        transformers.AutoModel.from_pretrained(folder)
+        assert left_out == [folder]
+
+
 def test_a_merged_folder_keeps_its_config(base_dir, tmp_path):
     model = _trained(base_dir)
     folder = str(tmp_path / "merged")

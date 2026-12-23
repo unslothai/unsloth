@@ -622,9 +622,14 @@ def _adapter_base_loader(
         # These versions match no key of a PEFT adapter and leave it untrained, with only a load report.
         drops_adapter = Version("5.0.0") <= Version(transformers.__version__) < Version("5.6.0")
 
+        owner = threading.get_ident()
+
+        def ours(name):
+            return name == model_name and threading.get_ident() == owner
+
         def load(name, *args, **kwargs):
             config_file = None
-            if name == model_name:
+            if ours(name):
                 if os.path.isdir(name):
                     reads_folder = _reads_config_as_complete_model() and os.path.isfile(
                         os.path.join(name, "config.json")
@@ -654,7 +659,7 @@ def _adapter_base_loader(
             try:
                 return original_config(name, *args, **kwargs)
             except Exception:
-                base = _adapter_repo_base(name, **hub_kwargs) if name == model_name else None
+                base = _adapter_repo_base(name, **hub_kwargs) if ours(name) else None
                 if not base:
                     raise
                 kwargs.pop("revision", None)
@@ -747,9 +752,9 @@ def _continue_from_adapter(get_peft_model):
         state = get_peft_model_state_dict(encoder, adapter_name = name)
         state = {k: v.detach().clone() for k, v in state.items()}
         scaling = _lora_scaling(encoder, name)
-        # The other initializers would rewrite the base again; saves still need the original one and its factors.
         if any(getattr(m, "merged", False) is True for m in encoder.modules()):
             encoder.unmerge_adapter()
+        # The other initializers would rewrite the base again; saves still need the original one and its factors.
         initializer = config.init_lora_weights
         initial = {
             n: m._unsloth_initial_lora
