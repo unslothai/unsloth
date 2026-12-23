@@ -4874,7 +4874,7 @@ export function ChatRuntimeProvider({
             ActiveThreadSync is off while a nonce is present. ThreadScopedSettingsSync is NOT
             nonce-gated, so the chat came back detached, with no title or context usage. */}
         <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
-        <ThreadScopedSettingsSync enabled={ownsActiveChat} />
+        {detached ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
         <ActiveBranchRegistrar enabled={ownsActiveChat} />
         <ThreadContextUsageRecount enabled={ownsActiveChat} />
         {onCompactionCountChange ? (
