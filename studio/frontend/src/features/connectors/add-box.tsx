@@ -262,16 +262,24 @@ export function DraftCard({ draft, only, suggested, pick, app, onAdded, onSignIn
 
 function ServerReady({ server, checked, pick, onTry, onSettings }: {
   server: McpServerConfig;
-  checked: Promise<unknown>;
+  checked: Promise<boolean | void>;
   pick: ServerPick | null;
   onTry: (prompt: string) => void;
   onSettings: () => void;
 }) {
   const t = useT();
   const [tools, setTools] = useState<McpServerToolInfo[] | null>(null);
+  const openSettings = useRef(onSettings);
+  useEffect(() => { openSettings.current = onSettings; });
   useEffect(() => {
     let stopped = false;
-    checked.then(() => listMcpServerTools(server.id)).then((found) => !stopped && setTools(found), () => !stopped && setTools([]));
+    void checked.then(async (ok) => {
+      const found = ok === false ? null : await listMcpServerTools(server.id).catch(() => []);
+      if (stopped) return;
+      // Settings shows what went wrong and a way to retry.
+      if (found) setTools(found);
+      else openSettings.current();
+    });
     return () => { stopped = true; };
   }, [checked, server.id]);
   if (!tools) {
@@ -411,7 +419,7 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
   mode: AddBoxMode;
   pick?: ServerPick | null;
   lists: ServerLists;
-  onAdded: (server: McpServerConfig, toolCount: number | null, last: boolean) => Promise<unknown>;
+  onAdded: (server: McpServerConfig, toolCount: number | null, last: boolean) => Promise<boolean | void>;
   onSignIn: (draft: McpPasteServer) => void;
   onSkillsAdded: (skills: SkillRecord[]) => void;
   onByHand: () => void;
@@ -428,7 +436,7 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
   const left = useRef(0);
   const [pick, setPick] = useState<ServerPick | null>(firstPick ?? null);
   const [folder, setFolder] = useState("");
-  const [ready, setReady] = useState<{ server: McpServerConfig; checked: Promise<unknown> } | null>(null);
+  const [ready, setReady] = useState<{ server: McpServerConfig; checked: Promise<boolean | void> } | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const attempt = useRef(0);
   const query = mode === "server" && isSearch(text) ? text.trim() : "";

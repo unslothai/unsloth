@@ -540,7 +540,7 @@ export function ConnectorsPage() {
   }, [accounts, loadTools, resetConnection]);
 
   const check = useCallback(
-    async (server: McpServerConfig, { quiet = false } = {}) => {
+    async (server: McpServerConfig, { quiet = false } = {}): Promise<boolean | void> => {
       const currentRequest = beginCheck(server.id);
       try {
         const result = await refreshMcpServerTools(server.id);
@@ -563,12 +563,14 @@ export function ConnectorsPage() {
             description: result.error ?? undefined,
           });
         }
+        return result.ok;
       } catch (error) {
         if (!mounted.current || !currentRequest()) return;
         recordProbe(server.id, newProbe(false, 0, errorText(error), false));
         if (!quiet) {
           toast.error(`${server.display_name} · ${t("settings.connectors.failed")}`, { description: errorText(error) });
         }
+        return false;
       } finally {
         if (mounted.current && currentRequest()) clearCheck(server.id);
       }
