@@ -530,6 +530,77 @@ def test_a_call_after_the_handoff_leaves_what_ran_before_it_restorable(chat):
     assert not (workdir / "built.txt").exists()
 
 
+def _serve(chat_id = "chat-1"):
+    from core.inference import tool_tasks
+
+    execute_tool(
+        "terminal",
+        {"command": f'"{sys.executable}" -c "import time; time.sleep(60)"', "background": True},
+        session_id = "s",
+        thread_id = chat_id,
+        timeout = 60,
+        background_tasks = True,
+    )
+    [task] = [t for t in tool_tasks.thread_tasks(chat_id) if t.running()]
+
+    def stop():
+        task.stop("user")
+        assert task.done.wait(30)
+
+    return stop
+
+
+@pytest.mark.parametrize("by_hand", ["", "by hand\n"])
+def test_edits_beside_the_chats_own_server_are_rewound(chat, by_hand):
+    workdir, history = chat
+    page = workdir / "index.html"
+    page.write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    stop = _serve()
+    page.write_text("<h1>Hello</h1>\n" + by_hand, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("index.html", "Hello", "Goodbye")
+    _edit("style.css", "", "h1{color:red}\n")
+    stop()
+
+    report = _rewind(history, ["u2"])
+    assert (report.restored, report.deleted, report.conflicts) == (
+        ["index.html"],
+        ["style.css"],
+        [],
+    )
+    assert page.read_text(encoding = "utf-8") == "<h1>Hello</h1>\n" + by_hand
+    undo = _rewind(history, [report.undo_turn_id])
+    assert (undo.restored, undo.recreated) == (["index.html"], ["style.css"])
+
+
+def test_text_saved_after_an_edit_beside_a_server_is_kept(chat):
+    workdir, history = chat
+    page = workdir / "index.html"
+    page.write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    stop = _serve()
+    file_history.set_turn("chat-1", "u2")
+    _edit("index.html", "Hello", "Goodbye")
+    page.write_text("<h1>Goodbye</h1>\nby hand\n", encoding = "utf-8")
+    stop()
+
+    assert _rewind(history, ["u2"]).conflicts == ["index.html"]
+    assert page.read_text(encoding = "utf-8") == "<h1>Goodbye</h1>\nby hand\n"
+
+
+def test_edits_beside_another_chats_server_are_left_alone(chat):
+    workdir, history = chat
+    (workdir / "index.html").write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-2", "v1")
+    stop = _serve("chat-2")
+    file_history.set_turn("chat-1", "u1")
+    _edit("index.html", "Hello", "Goodbye")
+    stop()
+
+    assert _rewind(history, ["u1"]).conflicts == ["index.html"]
+
+
 def _route_rewind(monkeypatch, turn_ids, **body):
     from routes import chat_history
     from state import active_generations
@@ -1149,6 +1220,62 @@ def test_a_folder_the_chat_replaced_with_a_file_comes_back(chat, monkeypatch, na
     report = _rewind(history, ["u1"])
     assert report.errors == [] and report.recreated == ["config/settings.json"]
     assert (workdir / "config" / "settings.json").read_text(encoding = "utf-8") == "{}\n"
+
+
+def test_a_file_that_replaced_a_folder_comes_back_on_undo(chat):
+    workdir, history = chat
+    (workdir / "config" / "deep").mkdir(parents = True)
+    (workdir / "config" / "s.json").write_text("{}\n", encoding = "utf-8")
+    (workdir / "config" / "deep" / "t.json").write_text("[]\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = "import shutil; shutil.rmtree('config'); open('config', 'w').write('new')"
+    execute_tool("python", {"code": code}, session_id = "s")
+
+    report = _rewind(history, ["u1"])
+    undo = _rewind(history, [report.undo_turn_id])
+    assert undo.errors == [] and undo.conflicts == []
+    assert (workdir / "config").read_text(encoding = "utf-8") == "new"
+    again = _rewind(history, [undo.undo_turn_id])
+    assert again.errors == [] and again.conflicts == []
+    assert (workdir / "config" / "deep" / "t.json").read_text(encoding = "utf-8") == "[]\n"
+
+
+@pytest.mark.parametrize("inside", ["", "open('config/a/b.txt', 'w').write('two')"])
+def test_a_file_the_chat_replaced_with_a_folder_comes_back(chat, inside):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = f"import os; os.remove('config'); os.makedirs('config/a'); {inside}"
+    execute_tool("python", {"code": code}, session_id = "s")
+
+    preview = _rewind(history, ["u1"], dry_run = True)
+    report = _rewind(history, ["u1"])
+    assert report.errors == [] and report.conflicts == [] and report.recreated == ["config"]
+    assert preview.recreated == report.recreated and preview.deleted == report.deleted
+    assert (workdir / "config").read_text(encoding = "utf-8") == "mine\n"
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_folder_that_has_to_stay_keeps_all_its_files(chat, damaged):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('config'); os.mkdir('config'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    if damaged:
+        for blob in Path(history.objects).glob("??/*"):
+            blob.write_bytes(b"R" + b"garbage")
+    else:
+        (workdir / "config" / "by-hand.txt").write_text("mine too\n", encoding = "utf-8")
+
+    report = _rewind(history, ["u1"])
+    assert report.conflicts == ["a.md", "config", "config/b.txt"] and report.errors == []
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
 
 
 def test_an_original_line_moved_out_of_a_skipped_file_is_kept(chat):
