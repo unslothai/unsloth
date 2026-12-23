@@ -253,6 +253,10 @@ from .model_ids import hf_cache_repo_id
 from .host_pinning import rocm_is_integrated
 from .safetensors_pread import pread_available
 from .diffusion_memory import (
+    CARD_OOM_REASON,
+    MEMORY_MODE_FAST,
+    card_oom_offload_plan,
+    card_oom_retry_enabled,
     plan_memory_mode,
     pipe_small_host_int8,
     commit_load_budget_fraction,
@@ -461,6 +465,7 @@ from .diffusion_postprocess import install as install_device_postprocess
 from .diffusion_reference_cache import install as install_reference_vae_cache
 from .diffusion_batched import (
     HostMemoryLoadError,
+    card_memory_load_error,
     chunk_jobs,
     host_memory_load_error,
     is_oom_error,
@@ -517,6 +522,7 @@ from .diffusion_precision import (
     torchao_quantize_importable,
 )
 from .diffusion_te_prequant import (
+    _dense_component_cached,
     _is_fp8_te_name,
     cached_te_pick_scope,
     fp16_te_pick_scope,
@@ -653,6 +659,7 @@ from .diffusion_prequant import (
     prequant_unreadable_reason,
     resolve_prequant_source,
     scoped_local_files_only,
+    take_card_oom,
     take_damaged_file_notice,
     usable_prequant_source,
 )
@@ -12751,22 +12758,8 @@ class DiffusionBackend:
                         fetch_base = fetch_base,
                         text_encoder_quant = text_encoder_quant,
                     )
-                    seeded_placement = (
-                        None
-                        if seeded_plan is None
-                        else torchao_offload_plan(
-                            seeded_plan,
-                            pipeline_seed_scheme,
-                            # The int8 file is staged and the released shards are not: what the host cannot pin
-                            # stages through each onload, still less to move than the released bf16 blocks.
-                            streamed_mib = None
-                            if streamed_denoiser_mib(
-                                seeded_plan, getattr(fam, "name", None), speed_mode
-                            )
-                            is None
-                            else 0,
-                            staged = True,
-                        )
+                    seeded_placement = self._seeded_offload_placement(
+                        seeded_plan, pipeline_seed_scheme, fam, speed_mode
                     )
                     if (
                         seeded_placement is not None
@@ -13692,6 +13685,7 @@ class DiffusionBackend:
                 # Set when an fp16-only card read its int8 DiT from the hosted ConvRot file (no at-load quantise).
                 hosted_native_scheme = None
                 native_resident_hit = False
+                card_oom_retried = False
 
                 def supply_vae(pipe_kwargs: dict[str, Any]) -> None:
                     if "vae" not in pipe_kwargs:
@@ -14075,38 +14069,70 @@ class DiffusionBackend:
                                         denoiser_prequant_pipe_kwargs,
                                     )
 
-                                    # streamed plans int8 the seed's bf16 text stream / modulations, like an in-place build
-                                    _seed_scope = int8_text_stream_scope(
-                                        not plan_keeps_transformer_resident(plan)
-                                    )
-                                    with _seed_scope:
-                                        seeded = denoiser_prequant_pipe_kwargs(
-                                            fam,
-                                            fetch_base,
-                                            scheme = pipeline_seed_scheme,
-                                            dtype = dtype,
-                                            device = device,
-                                            # offloading plans seed it on the host: a GPU seed OOMed 8 GB cards
-                                            placement_device = prequant_seed_device(
-                                                plan, device, pipeline_seed_scheme
-                                            ),
-                                            # a RAM-short host keeps the file mapping instead of a read copy
-                                            host_copy_follows = plan_pins_streamed_part(plan),
-                                            hf_token = hf_token,
-                                            target = target,
-                                            path_override = transformer_prequant_path,
-                                            fast_accum = transformer_quant_fast_accum,
-                                            local_files_only = local_files_only,
-                                            cache_dir = hub_cache_dir(),
-                                            logger = logger,
-                                            on_host_memory_error = functools.partial(
-                                                unless_full_size_cached,
-                                                fam,
-                                                "denoiser",
-                                                _base_local_dir or fetch_base,
-                                                "transformer",
-                                            ),
+                                    def _seed_denoiser(plan: Any) -> dict[str, Any]:
+                                        # streamed plans int8 the seed's bf16 text stream / modulations, like an in-place build
+                                        _seed_scope = int8_text_stream_scope(
+                                            not plan_keeps_transformer_resident(plan)
                                         )
+                                        with _seed_scope:
+                                            seeded = denoiser_prequant_pipe_kwargs(
+                                                fam,
+                                                fetch_base,
+                                                scheme = pipeline_seed_scheme,
+                                                dtype = dtype,
+                                                device = device,
+                                                # offloading plans seed it on the host: a GPU seed OOMed 8 GB cards
+                                                placement_device = prequant_seed_device(
+                                                    plan, device, pipeline_seed_scheme
+                                                ),
+                                                # a RAM-short host keeps the file mapping instead of a read copy
+                                                host_copy_follows = plan_pins_streamed_part(plan),
+                                                hf_token = hf_token,
+                                                target = target,
+                                                path_override = transformer_prequant_path,
+                                                fast_accum = transformer_quant_fast_accum,
+                                                local_files_only = local_files_only,
+                                                cache_dir = hub_cache_dir(),
+                                                logger = logger,
+                                                on_host_memory_error = functools.partial(
+                                                    unless_full_size_cached,
+                                                    fam,
+                                                    "denoiser",
+                                                    _base_local_dir or fetch_base,
+                                                    "transformer",
+                                                ),
+                                            )
+                                        return seeded
+
+                                    take_card_oom()
+                                    seeded = _seed_denoiser(plan)
+                                    if not seeded and take_card_oom():
+                                        # The card was fuller than planned: once more from the same file, offloaded.
+                                        self._raise_if_load_cancelled(_load_token)
+                                        clear_gpu_cache()
+                                        offloaded = self._seed_plan_after_card_oom(
+                                            pipeline_seed_scheme,
+                                            target,
+                                            base,
+                                            fam,
+                                            memory_mode,
+                                            cpu_offload,
+                                            speed_mode = speed_mode,
+                                            repo_id = repo_id,
+                                            base_local_dir = _base_local_dir,
+                                            fetch_base = fetch_base,
+                                            text_encoder_quant = text_encoder_quant,
+                                        )
+                                        if offloaded is not None:
+                                            logger.warning(
+                                                "diffusion.denoiser_prequant: %s (%s)",
+                                                CARD_OOM_REASON,
+                                                offloaded.offload_policy,
+                                            )
+                                            seeded = _seed_denoiser(offloaded)
+                                            if seeded:
+                                                plan = offloaded
+                                                card_oom_retried = True
                                     pipe_kwargs.update(seeded)
                                     if seeded:
                                         transformer_quant_engaged = pipeline_seed_scheme
@@ -16478,7 +16504,9 @@ class DiffusionBackend:
                             "memory_mode": (
                                 memory_mode,
                                 effective_policy,
-                                "everything fits on the GPU, no offload needed"
+                                CARD_OOM_REASON
+                                if card_oom_retried and effective_policy != OFFLOAD_NONE
+                                else "everything fits on the GPU, no offload needed"
                                 if effective_policy == OFFLOAD_NONE
                                 else "a loaded component exceeds the device budget; "
                                 "streaming transformer blocks and text-encoder layers"
@@ -18255,6 +18283,56 @@ class DiffusionBackend:
             device_memory_override = device_memory_override,
             text_encoder_quant = text_encoder_quant,
         )
+
+    @staticmethod
+    def _seeded_offload_placement(
+        plan: Any, scheme: str, fam: Any, speed_mode: Optional[str]
+    ) -> Optional[Any]:
+        if plan is None:
+            return None
+        return torchao_offload_plan(
+            plan,
+            scheme,
+            # The int8 file is staged and the released shards are not: what the host cannot pin
+            # stages through each onload, still less to move than the released bf16 blocks.
+            streamed_mib = None
+            if streamed_denoiser_mib(plan, getattr(fam, "name", None), speed_mode) is None
+            else 0,
+            staged = True,
+        )
+
+    def _seed_plan_after_card_oom(
+        self,
+        scheme: str,
+        target: Any,
+        base: str,
+        fam: Any,
+        memory_mode: Optional[str],
+        *args: Any,
+        speed_mode: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Optional[Any]:
+        """The offloaded plan for the one retry of a hosted denoiser that did not fit on the card, or None (nothing here
+        can offload it). ``fast`` asked for no offloading: an error, unless the full-size denoiser is on disk."""
+        if not card_oom_retry_enabled() or not dense_transformer_supported(target):
+            return None  # the ROCm native read runs resident only
+        if normalize_memory_mode(memory_mode) == MEMORY_MODE_FAST:
+            source = kwargs.get("base_local_dir") or kwargs.get("fetch_base") or base
+            if _dense_component_cached(source, "transformer"):
+                return None
+            raise card_memory_load_error(fam, "denoiser")
+        try:
+            plan = card_oom_offload_plan(
+                self._seeded_pipeline_plan(scheme, target, base, fam, memory_mode, *args, **kwargs),
+                target,
+            )
+            placed = self._seeded_offload_placement(plan, scheme, fam, speed_mode)
+            if placed is None or prequant_seed_device(placed, "cuda", scheme) != "cpu":
+                return None
+            return placed
+        except Exception as exc:  # noqa: BLE001 - no offloaded plan: the full-size fallback, as before
+            logger.debug("diffusion.denoiser_prequant: no offloaded retry: %r", exc)
+            return None
 
     def _h3_image_te_bf16_auto(
         self,
