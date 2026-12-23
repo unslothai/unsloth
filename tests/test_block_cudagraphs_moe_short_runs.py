@@ -32,7 +32,8 @@ needs_hooks_stack = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch):
-    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE"):
+        monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
     monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 1.3)
