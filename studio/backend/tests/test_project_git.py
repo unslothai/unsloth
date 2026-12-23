@@ -175,6 +175,20 @@ def test_a_commit_of_everything_leaves_private_and_large_files(repo, monkeypatch
     refused("nothing", repo.record)
 
 
+def test_files_that_usually_hold_a_login_start_left_out(repo):
+    secret = [".npmrc", "credentials.json", "deep/token.json", "service-account.json"]
+    secret += ["serviceAccountKey.json", "client_secret_1.apps.json"]
+    kept = ["credentials.py", "package.json", "tokenizer.json", "tokenizer_config.json", "tokens.json"]
+    repo.write(dict.fromkeys([*secret, *kept], "x"))
+    assert repo.sees("secret") == [sorted(secret)]
+    repo.record()
+    committed = set(repo.git("ls-tree -r --name-only HEAD").split())
+    assert committed.issuperset(kept) and committed.isdisjoint(secret)
+    repo.record(".npmrc")
+    repo.write({".npmrc": "y"})
+    assert ".npmrc" not in repo.sees("secret")[0]
+
+
 def test_a_refused_commit_changes_nothing(repo):
     repo.write(new_txt = "new")
     refused("changed", repo.commit, "x", None, NOBODY)
