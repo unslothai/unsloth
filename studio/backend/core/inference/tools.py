@@ -16204,8 +16204,12 @@ def execute_tool(
             full_access = disable_sandbox,
         )
     if name == "create_skill":
+        from utils.account_context import via_api_key_context
+
         from .skills import SkillError, create_skill
 
+        if via_api_key_context():
+            return "Error: Agent Skills can only be created from the Unsloth UI."
         try:
             record = create_skill(
                 arguments.get("name", ""),
