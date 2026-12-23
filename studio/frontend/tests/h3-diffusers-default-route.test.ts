@@ -117,7 +117,8 @@ test("a 12 GB card takes the INT8 row once the backend reports its tier, unless 
   }
   assert.equal(curatedArtifactFitsDevice(H3, VIDEO_CATALOG, budget), true);
   const row = curatedPickerFit(H3, VIDEO_CATALOG, budget);
-  assert.deepEqual([row?.status, row?.ramGb], ["offload", 38]);
+  assert.equal(row?.status, "offload");
+  assert.equal(row && "ramGb" in row ? row.ramGb : undefined, 38);
   const before = { ...budget, extraOffloadFitTiers: EXTRA };
   assert.equal(curatedPickerFit(H3, VIDEO_CATALOG, before)?.status, "exceeds");
   const hasGguf = (id: string) => id === "unsloth/MiniMax-H3-GGUF";
