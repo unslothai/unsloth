@@ -287,7 +287,6 @@ function FileDiff({
     );
   return (
     <div data-edits-diff="">
-      {/* auto would pass for the panel's own scroller. */}
       <div className="overflow-x-auto overflow-y-hidden">
         <DiffView
           diff={diff}

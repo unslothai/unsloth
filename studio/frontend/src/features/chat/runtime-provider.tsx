@@ -845,7 +845,6 @@ class DocxAttachmentAdapter extends ReadDocumentAdapter {
   protected label = () => "DOCX";
 
   protected async read(file: File): Promise<string> {
-    // A small .docx can inflate past the cap.
     const refusal = await getDocxAttachmentError(file);
     if (refusal) throw new Error(await officeFileError(file, refusal));
     try {

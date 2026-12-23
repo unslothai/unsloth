@@ -22,7 +22,6 @@ const THUMBNAIL_CELLS = 6;
 const MAX_FRAME_HEIGHT = 512;
 const TEXT_OUTPUT = "max-h-[calc(32rem*var(--ui-space-scale,1))] overflow-auto whitespace-pre px-4 font-mono text-xs leading-relaxed select-text";
 
-/** Same-origin only to read its height; it runs no scripts. */
 function HtmlOutput({ html }: { html: string }) {
   const t = useT();
   const { resolved } = useTheme();
@@ -76,7 +75,6 @@ const CODE =
   "h-auto px-4 py-3 [&_[data-streamdown=code-block-header]]:hidden [&_[data-streamdown=code-block-body]_code>span]:before:hidden";
 const MARKDOWN = "max-h-none select-text overflow-visible rounded-none border-0 bg-transparent p-0 text-ui-15p5";
 
-// A longer cell freezes the page.
 const MAX_DRAWN = 50_000;
 
 function CellMarkdown({ text, pictures, thumbnail, className }: { text: string; pictures?: Record<string, string>; thumbnail: boolean; className?: string }) {

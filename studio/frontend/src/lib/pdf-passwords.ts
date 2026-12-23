@@ -3,7 +3,6 @@
 
 const passwords = new Map<string, string>();
 
-// The trailer's /ID differs per file, so a copy finds its password.
 async function keyOf(file: Blob): Promise<string> {
   return `${file.size}:${await file.slice(-1024).text()}`;
 }

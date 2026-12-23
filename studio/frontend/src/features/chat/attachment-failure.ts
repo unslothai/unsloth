@@ -15,7 +15,6 @@ export function failedAttachment(
   return { ...attachment, status: { type: "incomplete", reason: "error" }, failure };
 }
 
-// One object: a new one each time re-renders forever.
 const NO_REASON: AttachmentFailure = { message: "" };
 
 export function attachmentFailure(attachment: Attachment): AttachmentFailure | null {

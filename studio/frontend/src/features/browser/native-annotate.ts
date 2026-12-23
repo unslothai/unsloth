@@ -20,7 +20,6 @@ type NativeCommand =
 
 type Answer = { installed: boolean; events: unknown[] };
 
-// Under MAX_ANNOTATE_CODE in browser_webview.rs.
 const MAX_MARKS_CHARS = 150_000;
 
 function withMarks(code: string, numbers: MarkNumber[]): string {

@@ -38,7 +38,6 @@ export function PdfPasswordForm({
       value={password}
       onChange={(event) => setPassword(event.target.value)}
       onKeyDown={(event) => {
-        // Enter in the composer's form would send the message.
         if (compact && event.key === "Enter" && !event.nativeEvent.isComposing) submit(event);
       }}
       placeholder={t("auth.password")}

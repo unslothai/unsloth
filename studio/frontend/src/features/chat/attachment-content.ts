@@ -1863,7 +1863,6 @@ function pdfNoteLines(
   });
 }
 
-// AnnotationType: not Link (2), Popup (16) or Widget (20).
 const PDF_NOTE_TYPES = new Set(Array.from({ length: 26 }, (_, index) => index + 1).filter((type) => ![2, 16, 20].includes(type)));
 
 async function pdfNotePages(

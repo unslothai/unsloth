@@ -95,7 +95,6 @@ export function ImageView({
 
   useEffect(() => {
     if (!scroller || !onScale) return;
-    // React's onWheel is passive.
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();

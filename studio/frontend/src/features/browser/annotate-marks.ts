@@ -120,7 +120,7 @@ useAnnotateMarks.subscribe(({ documents }) => {
     if (next === null) globalThis.sessionStorage?.removeItem(STORAGE_KEY);
     else globalThis.sessionStorage?.setItem(STORAGE_KEY, next);
   } catch {
-    // Quota or private mode.
+    return;
   }
 });
 

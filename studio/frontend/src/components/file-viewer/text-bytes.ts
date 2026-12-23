@@ -35,7 +35,6 @@ function olderEncoding(bytes: Uint8Array): string {
   return "windows-1252";
 }
 
-// One stray byte is still UTF-8.
 function mostlyUtf8(bytes: Uint8Array): string | null {
   const text = new TextDecoder().decode(bytes);
   const letters = countOf(text, /[^\0-\x7f\ufffd]/g);

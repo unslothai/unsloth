@@ -13,7 +13,6 @@ export function useWindowFileDrop(enabled: boolean, accepts: () => boolean, onFi
   useEffect(() => {
     if (!enabled || isTauri) return;
     let depth = 0;
-    // An image or link dragged from the app also carries files.
     let own = false;
     const incoming = (event: DragEvent) => !own && Boolean(event.dataTransfer?.types.includes("Files"));
     const end = () => {

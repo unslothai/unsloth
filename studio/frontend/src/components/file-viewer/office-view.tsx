@@ -184,7 +184,6 @@ function DocxView({
     share.current = undefined;
   }, [container, available]);
   const [page, setPage] = useState<HTMLElement | null>(null);
-  // A new object makes React rewrite innerHTML.
   const markup = useMemo(() => ({ __html: html }), [html]);
   useFlowPlace(container, page, `${pageWidth}:${scale}`);
   const onClick = (event: MouseEvent<HTMLDivElement>) => {

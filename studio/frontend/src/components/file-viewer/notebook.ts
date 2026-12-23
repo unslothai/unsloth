@@ -116,7 +116,6 @@ function readOutputs(value: unknown): NotebookOutput[] {
   });
 }
 
-// Base64 left in the text is slow to parse, and sanitizing drops it.
 const PICTURE_URL = "/notebook-picture/";
 
 function withAttachments(source: string, attachments: Json): Pick<NotebookCell, "source" | "pictures"> {
@@ -126,7 +125,7 @@ function withAttachments(source: string, attachments: Json): Pick<NotebookCell, 
     try {
       key = decodeURIComponent(name);
     } catch {
-      // Not an encoded name.
+      key = name;
     }
     const forms = object(attachments[key] ?? attachments[name]);
     for (const type of IMAGE_TYPES) {
@@ -215,7 +214,6 @@ export function notebookText(text: string): string {
   return blocks.join("\n\n");
 }
 
-// First on purpose: a policy added later can only narrow it.
 const FRAME_POLICY =
   '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; media-src data:; font-src data:; style-src \'unsafe-inline\'">';
 

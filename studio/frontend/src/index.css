@@ -118,7 +118,6 @@
 		}
 	}
 
-	/* Or a frame takes the dropped file for its own page. */
 	:root[data-file-drag] iframe {
 		pointer-events: none;
 	}

@@ -39,7 +39,6 @@ export async function* addWhileReading<T>(
     const { message, password } = cause as AttachmentFailure;
     failure = { message, ...(password && { password }) };
   }
-  // Removed while reading: yielding again would put the card back.
   if (readings.get(attachment.id) !== reading) return;
   if (failure) {
     readings.delete(attachment.id);

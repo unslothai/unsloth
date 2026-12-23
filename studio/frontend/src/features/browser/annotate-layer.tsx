@@ -159,7 +159,6 @@ function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: stri
     const outgoing = marksOf(key)
       .map((mark, index) => ({ mark, number: index + 1 }))
       .filter(({ mark }) => !lost(mark));
-    // A second click would add them twice.
     if (outgoing.length === 0 || !sendAnnotations || sending) return [];
     setSending(true);
     try {
@@ -923,7 +922,6 @@ export function WebAnnotateLayer({
     exit();
   };
 
-  // A press in a native view keeps key focus there.
   const takeKeys = () => {
     if (native) void focusPanel(tabId).then(() => inputRef.current?.focus());
   };

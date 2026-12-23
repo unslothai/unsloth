@@ -67,7 +67,6 @@ export function showPasteInBox(
   const pastes: ShownPaste[] = [paste];
   watched.set(input, pastes);
   input.addEventListener("input", () => dropRedo(pastes));
-  // Not execCommand's undo: slow in Chromium, and WebKit joins it to earlier typing.
   input.addEventListener("keydown", (event) => {
     const { key, code, altKey, shiftKey } = event;
     const command = editHistoryCommand({ key, code, altKey, shiftKey, ctrlKey: event.ctrlKey || event.metaKey, metaKey: false });
