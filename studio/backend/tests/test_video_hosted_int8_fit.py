@@ -231,7 +231,9 @@ def test_convrot_off_takes_the_hosted_int8_read_off_rocm(monkeypatch):
     """UNSLOTH_DIFFUSION_INT8_CONVROT=0 resolves the unrotated hosted file: neither the native read nor its torchao-free
     commit applies, so the load keeps the dense shards and the runtime build, as before the hosted route."""
     _host(monkeypatch, rocm = True)
-    monkeypatch.setattr(tq, "_rdna_explicit_w8a8_arch_measured", lambda target: True, raising = False)
+    monkeypatch.setattr(
+        tq, "_rdna_explicit_w8a8_arch_measured", lambda target, family = None: True, raising = False
+    )
     assert V._video_rocm_hosted_scheme(_fam(), "int8", GPU_BF16) == "int8"
     assert V._video_native_hosted_reads_without_torchao(_fam(), "int8") is True
     monkeypatch.setenv(tq.INT8_CONVROT_ENV, "0")

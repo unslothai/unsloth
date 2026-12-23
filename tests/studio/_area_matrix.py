@@ -483,12 +483,11 @@ AREAS: dict[str, dict] = {
         "covers": ["dropdown-menu-trigger:Chat options"],
     },
     "chat_summary": {
-        # A real press moves focus off the composer, which would otherwise swallow Escape.
-        "open": ("pclick", 'button[aria-label="Summary"]'),
-        "ready": ("overlay",),
-        "close": ("key", "Escape"),
-        "gone": ("overlay_gone",),
-        "covers": ["popover-trigger:Summary"],
+        "open": ("pclick", "[data-chat-summary-trigger]"),
+        "ready": ("sel", '[data-slot="activity-sidebar"]'),
+        "close": ("pclick", "[data-chat-summary-trigger]"),
+        "gone": ("gone", '[data-slot="activity-sidebar"]'),
+        "covers": ["popover-trigger:Activity"],
     },
     "browser_pane": {
         "open": ("click", PANE_OPEN),

@@ -110,6 +110,8 @@ def _gemma2_flash_decode(Q, K_cache, V_cache, kv_seq_len, leftpad, scale, softca
 def _flash_decode_usable(config, hidden_states, attention_mask):
     if not _FLASH_DECODE or hidden_states.dtype not in (torch.float16, torch.bfloat16):
         return False
+    if hidden_states.is_cpu:
+        return False
     if attention_mask is not None and attention_mask.dim() != 2:
         return False
     head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
@@ -204,7 +206,7 @@ def Gemma2Attention_fast_forward(
         else isinstance(causal_mask, bool) and causal_mask is True
     )
 
-    use_flash = HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None
+    use_flash = HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None and not Q.is_cpu
 
     if use_flash:
         window = (-1, -1)
@@ -534,6 +536,7 @@ def Gemma2Model_fast_forward_inference(
         DEVICE_COUNT,
         # Shape only: under FSDP2 block streaming this is still a DTensor; empty_like would copy that.
         lambda device: torch.empty(norm_weight.shape, dtype = torch.float32, device = device),
+        self.model.layers,
     )
     input_ids = input_ids[:, : self.max_seq_length]
     hidden_states = self.model.embed_tokens(input_ids)
