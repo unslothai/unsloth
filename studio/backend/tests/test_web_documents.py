@@ -3,12 +3,14 @@
 
 """Office files and e-books opened by web address (web_search with a url)."""
 
+import functools
 import io
+import threading
 import zipfile
 
 import pytest
 
-from core.inference import tools
+from core.inference import tools, web_documents
 from core.inference.tools import is_unreadable_page
 from core.inference.web_documents import document_text, may_be_document
 from . import test_rag_office_formats as files
@@ -85,3 +87,33 @@ def test_a_long_document_is_cut_and_says_so(tmp_path):
     files.build_xlsx(path)
     text = document_text(path.read_bytes(), 60)
     assert len(text) <= 60 and text.endswith("(document text limited to 60 characters)")
+
+
+def test_word_files_saved_by_word_on_the_web_are_read(tmp_path):
+    path = tmp_path / "a.docx"
+    files.build_word(path)
+    data = io.BytesIO()
+    with zipfile.ZipFile(path) as old, zipfile.ZipFile(data, "w") as new:
+        for name in old.namelist():
+            body = old.read(name).replace(b"word/document.xml", b"word/document2.xml")
+            new.writestr(name.replace("word/document.xml", "word/document2.xml"), body)
+    assert document_text(data.getvalue(), 10_000) == document_text(path.read_bytes(), 10_000)
+
+
+def test_stop_ends_the_reading(monkeypatch, tmp_path):
+    path = tmp_path / "a.docx"
+    files.build_word(path)
+    stop, read = threading.Event(), tools.document_text
+    monkeypatch.setattr(tools, "document_text", lambda *args: stop.set() or read(*args))
+    fetch = functools.partial(tools._fetch_page_text, cancel_event = stop)
+    monkeypatch.setattr(tools, "_fetch_page_text", fetch)
+    out = _fetch_with(monkeypatch, path.read_bytes(), None)
+    assert out == "Failed to fetch URL: cancelled."
+
+
+def test_a_reader_that_takes_too_much_memory_is_ended(monkeypatch, tmp_path):
+    path = tmp_path / "a.docx"
+    files.build_word(path)
+    monkeypatch.setattr(web_documents, "_MAX_READER_BYTES", 0)
+    with pytest.raises(ValueError):
+        document_text(path.read_bytes(), 1000)

@@ -19100,10 +19100,19 @@ def _fetch_url_raw(
             if budget_error is not None:
                 return budget_error, "", content_type
             try:
-                document = document_text(raw_bytes, _MAX_FETCH_BYTES)
+                document = document_text(
+                    raw_bytes,
+                    _MAX_FETCH_BYTES,
+                    lambda: _fetch_budget_exceeded(deadline, cancel_event),
+                )
             except Exception as exc:
                 logger.debug("web document text extraction failed (%s)", type(exc).__name__)
-                return "(document could not be read; not readable as text)", "", content_type
+                unreadable = "(document could not be read; not readable as text)"
+                return (
+                    _fetch_budget_exceeded(deadline, cancel_event) or unreadable,
+                    "",
+                    content_type,
+                )
             if document is not None:
                 empty = "(document contains no text; not readable as text)"
                 return None, document or empty, "text/plain"
