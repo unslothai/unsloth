@@ -2200,6 +2200,30 @@ def test_discord_files_embeds_and_stickers_reach_the_model(provider_api, monkeyp
         "messages": [{**plain(sticker), "stickers": ["Wave"]}],
     }
 
+    alert = message(9, embeds = [{"type": "rich", "fields": [{"name": "Status", "value": "firing"}]}])
+    poll = message(8, poll = {"question": {"text": "Lunch?"}, "answers": []})
+    pages["page"] = [alert, poll, blank]
+    assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
+        "notice": "No text available.",
+        "message_count": 3,
+        "visible_attachments": 0,
+        "messages": [
+            {**plain(alert), "embeds": [{"fields": "Status: firing"}]},
+            {**plain(poll), "poll": "Lunch?"},
+        ],
+    }
+
+    sent = {"timestamp": "2026-12-20T10:00:00+00:00", "content": "see attached"}
+    forward = message(7, message_snapshots = [{"message": {**sent, "attachments": [report]}}])
+    hidden = message(6, message_snapshots = [{"message": {**sent, "content": ""}}])
+    pages["page"] = [forward, hidden]
+    raw = _chat(server, "read_messages", channel_id = "456")
+    assert "hm=" not in raw and "discordapp" not in raw
+    assert json.loads(raw) == [
+        {**plain(forward), "forwarded": [{**sent, "attachments": shown_files[:1]}]},
+        plain(hidden),
+    ]
+
     pages["page"] = [blank]
     assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
         "notice": "No text available. Check Message Content Intent and Read Message History.",
@@ -2265,6 +2289,16 @@ def test_telegram_files_and_media_reach_the_model(provider_api, monkeypatch):
             {"poll": {"id": "9", "question": "Lunch?", "options": [{"text": "Yes"}]}},
             {"type": "poll", "question": "Lunch?"},
         ),
+        (
+            {"checklist": {"title": "Launch", "tasks": [{"id": 1, "text": "Ship"}]}},
+            {"type": "checklist", "title": "Launch"},
+        ),
+        (
+            {"game": {"title": "Chess", "description": "d", "photo": sizes}},
+            {"type": "game", "title": "Chess"},
+        ),
+        ({"paid_media": {"star_count": 5, "paid_media": []}}, {"type": "paid_media"}),
+        ({"story": {"chat": {"id": 1, "type": "private"}, "id": 3}}, {"type": "story"}),
     ]
     chat = {"id": 4242, "type": "private", "first_name": "Ann", "username": "ann_l"}
     updates = [

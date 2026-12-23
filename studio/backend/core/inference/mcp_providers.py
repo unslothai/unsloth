@@ -329,19 +329,37 @@ def provider_server(url, headers, use_oauth, oauth):
     return server
 
 
-_DISCORD_MEDIA = {"attachments", "embeds", "stickers"}
+_DISCORD_MEDIA = {"attachments", "embeds", "stickers", "poll"}
 _DISCORD_LINK_PREVIEWS = ("link", "article", "image", "video", "gifv")
 
 
+def _discord_embed(embed):
+    shown = _pick(embed, "title description url")
+    # Alert and status bots often send only fields.
+    shown["fields"] = "; ".join(f"{f['name']}: {f['value']}" for f in embed.get("fields") or [])
+    return {k: v if k == "url" else str(v)[:300] for k, v in shown.items() if v}
+
+
 def _discord_media(row):
-    files = [_pick(a, "filename content_type size") for a in row.get("attachments") or []]
     embeds = [
-        {k: v if k == "url" else str(v)[:300] for k, v in _pick(e, "title description url").items()}
+        _discord_embed(e)
         for e in row.get("embeds") or []
         if e.get("type") not in _DISCORD_LINK_PREVIEWS
     ]
-    stickers = [s["name"] for s in row.get("sticker_items") or row.get("stickers") or []]
-    media = {"attachments": files, "embeds": [e for e in embeds if e], "stickers": stickers}
+    # A forward is blank itself: its text and files are in the snapshot.
+    forwards = [
+        {**_pick(s["message"], "timestamp content"), **_discord_media(s["message"])}
+        for s in row.get("message_snapshots") or []
+    ]
+    media = {
+        "attachments": [
+            _pick(a, "filename content_type size") for a in row.get("attachments") or []
+        ],
+        "embeds": [e for e in embeds if e],
+        "stickers": [s["name"] for s in row.get("sticker_items") or row.get("stickers") or []],
+        "poll": ((row.get("poll") or {}).get("question") or {}).get("text"),
+        "forwarded": [f for f in forwards if f.get("content") or _DISCORD_MEDIA & f.keys()],
+    }
     return {k: v for k, v in media.items() if v}
 
 
@@ -399,12 +417,12 @@ def _discord_tools(api, read):
             }
             for m in rows
         ]
-        if rows and not any(m.get("content") for m in rows):
+        if rows and not any(m.get("content") or "forwarded" in m for m in messages):
             # Attachment-only and content-restricted pages still have usable message IDs.
             attachments = sum(len(m.get("attachments") or []) for m in rows)
             media = [m for m in messages if _DISCORD_MEDIA & m.keys()]
             notice = "No text available."
-            if not attachments and not any("embeds" in m for m in media):
+            if not attachments and not any({"embeds", "poll"} & m.keys() for m in media):
                 notice += " Check Message Content Intent and Read Message History."
             return {
                 "notice": notice,
@@ -441,6 +459,10 @@ _TELEGRAM_MEDIA = {
     "location": "latitude longitude",
     "poll": "question",
     "dice": "emoji value",
+    "checklist": "title",
+    "game": "title",
+    "paid_media": "",
+    "story": "",
 }
 
 
