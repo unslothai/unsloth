@@ -29,7 +29,7 @@ const { resolveQwenThinkingParams } = await import(
 const { loadedContextFields } = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
-const { reasoningCapsFromLoad } = await import(
+const { engineParamsFrom, reasoningCapsFromLoad } = await import(
   "../src/features/chat/lib/apply-inference-status-to-store.ts"
 );
 const { useCompareReasoningStore, withComparePaneReasoning } = await import(
@@ -59,6 +59,7 @@ const commitPaneLoad = new Function(
   "sel",
   "targetIsGguf",
   "effectiveMaxSeqLength",
+  "engineParamsFrom",
   "loadedContextFields",
   "replayMaxTokensCap",
   "mergeBackendRecommendedInference",
@@ -68,6 +69,7 @@ const commitPaneLoad = new Function(
   "withComparePaneReasoning",
   "reasoningCapsFromLoad",
   "pane",
+  "paneEngineFields",
   `let upgradeUnloadedActive; ${composer.slice(start, end)}`,
 );
 
@@ -105,6 +107,7 @@ function compareLoad(model: string, gguf = true, variant = "Q4_K_M", loaded: obj
     { id: model, ggufVariant: gguf ? variant : null },
     gguf,
     gguf ? 0 : REQUESTED_CONTEXT,
+    engineParamsFrom,
     loadedContextFields,
     replayMaxTokensCap,
     mergeBackendRecommendedInference,
@@ -114,6 +117,7 @@ function compareLoad(model: string, gguf = true, variant = "Q4_K_M", loaded: obj
     withComparePaneReasoning,
     reasoningCapsFromLoad,
     "model1",
+    { load_in_4bit: true },
   );
 }
 
