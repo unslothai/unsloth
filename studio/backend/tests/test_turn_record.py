@@ -848,8 +848,8 @@ def test_without_a_reset_the_record_replaces_the_results_that_went():
         assert report is None or report["fits"]
         assert count(messages) <= 3072
 
-    assert sum(record.owns(message) for message in messages) == 2
-    assert "Harbour fee: 412 euros" in shown(record, messages)[0]
+    assert "Harbour fee: 412 euros" in left(record, messages)
+    assert [m["tool_call_id"] for m in results(record, messages)] == ["call_5", "call_6"]
     assert messages[-1] is branch[-1]
 
 

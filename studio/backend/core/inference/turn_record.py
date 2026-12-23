@@ -1015,6 +1015,7 @@ def fit_without_reset(
             left = prompt_target - prompt_target // 16 - tokens,
             free = hold_target - tokens,
         ),
+        most = room_for_every_call(prompt_target, tokens),
         count_tokens = count_tokens,
         searchable = searchable,
     )
