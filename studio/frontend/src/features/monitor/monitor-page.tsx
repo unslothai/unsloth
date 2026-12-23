@@ -136,8 +136,8 @@ function headerStatus(
       return { label: "Reading prompt", tone: "busy" };
     case "loading":
       return { label: "Loading model", tone: "warn" };
-    case "queued":
-      return { label: "Starting", tone: "busy" };
+    case "busy":
+      return { label: "In flight", tone: "busy" };
     case "ready":
       return { label: "Ready", tone: "live" };
     default:
@@ -231,9 +231,11 @@ function PhaseReadout({
         <div className="flex items-baseline justify-between gap-3 text-ui-12">
           <span className="flex items-center gap-2 text-foreground">
             <LiveDot tone="busy" />
-            {phase.streams > 1
-              ? `${phase.streams} replies streaming`
-              : "Streaming a reply"}
+            {phase.reporting < phase.inFlight
+              ? `${phase.reporting}/${phase.inFlight} reporting a rate`
+              : phase.streams > 1
+                ? `${phase.streams} replies streaming`
+                : "Streaming a reply"}
           </span>
           <span className="tabular-nums text-muted-foreground">
             {detail.join(" · ")}
@@ -261,8 +263,8 @@ function PhaseReadout({
       ? phase.progress != null
         ? `Loading ${Math.round(phase.progress)}%`
         : "Loading the model"
-      : phase.kind === "queued"
-        ? "Starting a request"
+      : phase.kind === "busy"
+        ? "In flight · no live rate"
         : phase.kind === "ready"
           ? (last ?? "Waiting for a request")
           : "Load a model to see it work";
@@ -358,6 +360,7 @@ function ModelCard({
     0,
   );
   const liveDecode = phase.kind === "generating" ? phase.rate : null;
+  const lastDecode = phase.kind === "ready" ? finished?.tok_per_sec : null;
   const livePrefill =
     phase.kind === "prefill" ? (latest(prefill) ?? null) : null;
   const queue = api?.queue;
@@ -443,10 +446,16 @@ function ModelCard({
         <StatTile
           label="Generation"
           accent={COLORS.primary}
-          value={formatTokPerSec(liveDecode ?? finished?.tok_per_sec)}
+          value={formatTokPerSec(liveDecode ?? lastDecode)}
           unit="tok/s"
           hint={
-            liveDecode != null ? "live" : finished ? "last reply" : undefined
+            phase.kind === "generating" && liveDecode != null
+              ? phase.reporting < phase.inFlight
+                ? `live · ${phase.reporting}/${phase.inFlight} reporting`
+                : "live"
+              : lastDecode != null
+                ? "last reply"
+                : undefined
           }
         />
         <StatTile
@@ -1140,7 +1149,7 @@ function ContextRing({
 }
 
 const STATUS_DOT: Record<RequestStatus, string> = {
-  Queued: "bg-muted-foreground/60 animate-pulse",
+  "In flight": "bg-muted-foreground/60 animate-pulse",
   Reading: "bg-cyan-500 animate-pulse",
   Generating: "bg-blue-500 animate-pulse",
   Done: "bg-emerald-500",
