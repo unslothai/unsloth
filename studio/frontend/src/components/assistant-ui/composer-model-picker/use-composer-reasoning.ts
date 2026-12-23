@@ -27,6 +27,7 @@ import {
   OFF_LEVEL,
   type SliderLevel,
   effortLabel,
+  isThinkingOffLevel,
   mayThinkWithTools,
   sliderLevels,
   sliderValue,
@@ -279,7 +280,7 @@ export function useComposerReasoning(
   const thinksWithTools =
     supports &&
     externalSelection === null &&
-    (isEffort ? value === OFF_LEVEL : !enabled) &&
+    (isEffort ? isThinkingOffLevel(value) : !enabled) &&
     mayThinkWithTools(checkpoint);
 
   // Not while loading: the store still holds the previous model's reasoning until the new one lands.

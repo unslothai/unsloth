@@ -720,6 +720,11 @@ export function quantUpdateCachePath(
   );
 }
 
+/** A local effort model has no Off stop: its lowest one is "none". */
+export function isThinkingOffLevel(level: string): boolean {
+  return level === OFF_LEVEL || level === "none";
+}
+
 export function mayThinkWithTools(checkpoint: string): boolean {
   return /inkling-2-mini/i.test(checkpoint);
 }
