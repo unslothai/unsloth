@@ -989,7 +989,7 @@ def test_a_seeded_denoiser_engages_the_quant_without_a_second_conversion(fake_ru
 def test_a_seeded_int8_denoiser_takes_its_loras_before_the_compile(
     fake_runtime, monkeypatch, policy
 ):
-    """No second quantize: a resident denoiser merges the adapters into its codes, a streamed one keeps them as layers."""
+    """No second quantize, and the adapters stay layers beside the int8 weights, resident or streamed."""
     backend, spy = _load_backend(monkeypatch, offload = policy)
     monkeypatch.setattr(dmod, "torchao_offload_plan", lambda plan, _scheme: plan)
     events: list = []
@@ -1011,10 +1011,9 @@ def test_a_seeded_int8_denoiser_takes_its_loras_before_the_compile(
     )
     status = _load(backend, _pipeline_prequant_planned = "int8", loras = [("styleA", 0.8)])
 
-    assert events[: 4 if policy == "none" else 3] == [
+    assert events == [
         ("attach", "/a.safetensors", "styleA", "z-image"),
         (["styleA"], [0.8]),
-        *(["merged"] if policy == "none" else []),
         "speed layer",
     ]
     assert spy.quantised == [] and spy.restored == []
