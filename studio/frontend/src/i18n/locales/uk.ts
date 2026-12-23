@@ -8327,7 +8327,6 @@ export const uk = {
       queueStoppedDescription:
         "Один із кроків порівняння завершився помилкою; решту запитів не надіслано.",
       queueProgress: "Запит {current} / {total}",
-      queuePaused: "Чергу призупинено",
       queuePausedDescription: "Не вдалося надіслати наступний запит. Відновіть чергу, щоб спробувати ще раз.",
       messageNotQueued: "Повідомлення не додано до черги",
       messageNotQueuedDescription: "Чат або налаштування змінилися. Надішліть його ще раз.",

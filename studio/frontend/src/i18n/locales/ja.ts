@@ -7804,7 +7804,6 @@ export const ja = {
       queueStopped: "メッセージキューを停止しました",
       queueStoppedDescription: "比較のステップが失敗したため、残りのプロンプトは送信されませんでした。",
       queueProgress: "プロンプト {current} / {total}",
-      queuePaused: "キューを一時停止しました",
       queuePausedDescription: "次のメッセージを送信できませんでした。キューを再開してもう一度お試しください。",
       messageNotQueued: "メッセージをキューに追加できませんでした",
       messageNotQueuedDescription: "チャットまたは設定が変更されました。もう一度送信してください。",

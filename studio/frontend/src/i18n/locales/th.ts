@@ -7995,7 +7995,6 @@ export const th = {
       queueStopped: "คิวพรอมต์หยุดแล้ว",
       queueStoppedDescription: "ขั้นตอนเปรียบเทียบล้มเหลว จึงไม่ได้ส่งพรอมต์ที่เหลือ",
       queueProgress: "พรอมต์ {current} / {total}",
-      queuePaused: "หยุดคิวชั่วคราวแล้ว",
       queuePausedDescription: "ส่งพรอมต์ถัดไปไม่ได้ ดำเนินการคิวต่อเพื่อลองอีกครั้ง",
       messageNotQueued: "ข้อความไม่ได้ถูกเพิ่มลงในคิว",
       messageNotQueuedDescription: "แชทหรือการตั้งค่ามีการเปลี่ยนแปลง โปรดส่งอีกครั้ง",

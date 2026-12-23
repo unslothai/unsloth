@@ -8280,7 +8280,6 @@ export const vi = {
       queueStopped: "Hàng đợi lời nhắc đã dừng",
       queueStoppedDescription: "Một bước so sánh thất bại; các lời nhắc còn lại chưa được gửi.",
       queueProgress: "Lời nhắc {current} / {total}",
-      queuePaused: "Hàng đợi đã tạm dừng",
       queuePausedDescription: "Không thể gửi lời nhắc tiếp theo. Tiếp tục hàng đợi để thử lại.",
       messageNotQueued: "Tin nhắn chưa được đưa vào hàng đợi",
       messageNotQueuedDescription: "Cuộc trò chuyện hoặc cài đặt đã thay đổi. Hãy gửi lại.",
