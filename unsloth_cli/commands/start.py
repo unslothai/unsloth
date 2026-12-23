@@ -9201,7 +9201,9 @@ def _release_desktop_key(record: dict) -> bool:
             )
         if released:
             return True
-    return _desktop_auth_storage().revoke_desktop_key(int(key_id), created_at)
+    return _desktop_auth_storage().revoke_desktop_key(
+        int(key_id), created_at, record.get("key_row_proof")
+    )
 
 
 def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry: dict) -> None:
@@ -9237,7 +9239,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
         key, key_id = answer["key"], answer["api_key"]["id"]
         created_at = answer["api_key"].get("created_at")
 
-    proof = None
+    proof = row_proof = None
 
     def revoke_session_key() -> None:
         if key_id is None or _revoke_app_key(base, key_id, expected_key = key, created_at = created_at):
@@ -9248,6 +9250,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
     try:
         if key_id is not None:
             proof = _desktop_auth_storage().desktop_key_proof(int(key_id), key)
+            row_proof = _desktop_auth_storage().desktop_key_proof(int(key_id), created_at)
         if not _quit_claude_desktop():
             _fail("Claude Desktop didn't quit. Quit it and re-run.")
         previous = _refuse_a_live_desktop_owner()
@@ -9263,6 +9266,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             key_id = key_id,
             key_created_at = created_at,
             key_proof = proof,
+            key_row_proof = row_proof,
             owner = _codex_app_owner(),
         )
         _claude_desktop.open_app(window)

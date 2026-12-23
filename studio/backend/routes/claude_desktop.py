@@ -122,7 +122,9 @@ def _revoke(record: dict) -> bool:
     key = desktop.profile_key(record)
     return bool(
         key and storage.revoke_matching_api_key(key_id, key, record.get("key_proof"))
-    ) or storage.revoke_desktop_key(key_id, record.get("key_created_at"))
+    ) or storage.revoke_desktop_key(
+        key_id, record.get("key_created_at"), record.get("key_row_proof")
+    )
 
 
 def _this_studio() -> dict:
@@ -231,6 +233,7 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             key_id = int(row["id"]),
             key_created_at = row.get("created_at"),
             key_proof = proof,
+            key_row_proof = storage.desktop_key_proof(int(row["id"]), row.get("created_at")),
             username = username,
             studio = _this_studio(),
         )
