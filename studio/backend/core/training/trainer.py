@@ -141,6 +141,7 @@ from .preference import (
     method_label,
     preference_config_kwargs,
     preference_metrics_from_logs,
+    skipped_rows,
     tool_call_rendering,
     total_preference_steps,
 )
@@ -6045,6 +6046,11 @@ class UnslothTrainer:
             return None
         if self.should_stop:
             return None
+        skipped = len(dataset) - len(mapped)
+        if skipped:
+            self._record_warning(
+                f"Skipped {skipped:,} of {len(dataset):,} rows: the prompt is empty."
+            )
         eval_mapped = None
         if eval_dataset is not None:
             try:
@@ -6056,6 +6062,11 @@ class UnslothTrainer:
                     system_prompt = grpo.get("system_prompt"),
                     rewards = grpo.get("rewards") or [],
                 )
+                skipped = len(eval_dataset) - len(eval_mapped)
+                if skipped:
+                    self._record_warning(
+                        f"Skipped {skipped:,} of {len(eval_dataset):,} eval rows: the prompt is empty."
+                    )
             except GRPOConfigError as exc:
                 self._record_warning(
                     f"The eval dataset cannot be used for GRPO, so this run has no evaluation: {exc}"
@@ -6259,6 +6270,11 @@ class UnslothTrainer:
             return None
         if self.should_stop:
             return None
+        skipped = skipped_rows(dataset, mapped, method, columns)
+        if skipped:
+            self._record_warning(
+                f"Skipped {skipped:,} of {len(dataset):,} rows: the prompt or a response is empty."
+            )
         n = len(mapped)
         detail = ", ".join(f"{role} column '{col}'" for role, col in columns.items() if col)
         logger.info(f"{label} dataset ready: {n:,} rows ({detail})\n")
