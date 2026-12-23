@@ -531,7 +531,27 @@ def test_responses_parallel_function_calls_get_distinct_indices(monkeypatch):
     assert indices == [0, 1], indices
 
 
-def test_responses_follow_up_tool_result_uses_function_call_output_items(monkeypatch):
+_TOOL_TEXT = {"type": "text", "text": "sunny"}
+_TOOL_IMAGE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+
+
+@pytest.mark.parametrize(
+    ("content", "output"),
+    [
+        ("sunny", "sunny"),
+        ([_TOOL_TEXT, _TOOL_TEXT], "sunnysunny"),
+        (
+            [_TOOL_TEXT, _TOOL_IMAGE],
+            [
+                {"type": "input_text", "text": "sunny"},
+                {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+            ],
+        ),
+    ],
+)
+def test_responses_follow_up_tool_result_uses_function_call_output_items(
+    monkeypatch, content, output
+):
     """A follow-up turn must send tool history as function_call and function_call_output input items."""
     captured: dict = {}
 
@@ -573,7 +593,7 @@ def test_responses_follow_up_tool_result_uses_function_call_output_items(monkeyp
                     {
                         "role": "tool",
                         "tool_call_id": "call_xyz",
-                        "content": "sunny",
+                        "content": content,
                     },
                     {"role": "user", "content": "thanks"},
                 ],
@@ -598,7 +618,7 @@ def test_responses_follow_up_tool_result_uses_function_call_output_items(monkeyp
     assert fc["arguments"] == '{"city":"SF"}'
     fco = next(it for it in items if it.get("type") == "function_call_output")
     assert fco["call_id"] == "call_xyz"
-    assert fco["output"] == "sunny"
+    assert fco["output"] == output
 
 
 def test_responses_response_incomplete_maps_to_length_finish_reason(monkeypatch):

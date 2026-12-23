@@ -76,11 +76,68 @@ def responses_function_call(call_id: str, name: str, arguments: str) -> dict[str
     }
 
 
-def responses_function_output(call_id: str, output: str) -> dict[str, Any]:
+def responses_function_output(call_id: str, content: Any) -> dict[str, Any]:
+    """Send a tool result as text, or as input parts when it carries images."""
+    output = content if isinstance(content, str) else ""
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if part.get("type") == "text" and part.get("text"):
+                parts.append({"type": "input_text", "text": part["text"]})
+            elif part.get("type") == "image_url" and (part.get("image_url") or {}).get("url"):
+                parts.append({"type": "input_image", "image_url": part["image_url"]["url"]})
+        has_image = any(part["type"] == "input_image" for part in parts)
+        output = parts if has_image else "".join(part["text"] for part in parts)
     return {
         "type": "function_call_output",
         "call_id": call_id,
         "output": output,
+    }
+
+
+def responses_function_tools(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    converted = []
+    for tool in tools or []:
+        if not isinstance(tool, dict) or tool.get("type") != "function":
+            continue
+        function = tool.get("function")
+        if not isinstance(function, dict) or not function.get("name"):
+            continue
+        entry: dict[str, Any] = {"type": "function", "name": function["name"]}
+        if function.get("description"):
+            entry["description"] = function["description"]
+        if isinstance(function.get("parameters"), dict):
+            entry["parameters"] = normalize_function_schema(function["parameters"])
+        if function.get("strict") is not None:
+            entry["strict"] = bool(function["strict"])
+        converted.append(entry)
+    return converted
+
+
+def responses_tool_choice(tool_choice: Any) -> str | dict[str, Any] | None:
+    if isinstance(tool_choice, str):
+        mode = tool_choice.strip().lower()
+        return mode if mode in ("auto", "none", "required") else None
+    if not isinstance(tool_choice, dict) or tool_choice.get("type") != "function":
+        return None
+    function = tool_choice.get("function")
+    name = function.get("name") if isinstance(function, dict) else None
+    return {"type": "function", "name": name} if isinstance(name, str) and name else None
+
+
+def responses_text_format(response_format: Any) -> dict[str, Any] | None:
+    """Responses uses text.format, not response_format, or JSON mode degrades to free prose."""
+    kind = response_format.get("type") if isinstance(response_format, dict) else None
+    if kind == "json_object":
+        return {"type": "json_object"}
+    schema = response_format.get("json_schema") if kind == "json_schema" else None
+    if not isinstance(schema, dict) or not isinstance(schema.get("schema"), dict):
+        return None
+    return {
+        "type": "json_schema",
+        "name": str(schema.get("name") or "response"),
+        "schema": schema["schema"],
+        "strict": bool(schema.get("strict", True)),
     }
 
 
