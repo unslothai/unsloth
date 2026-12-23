@@ -37,9 +37,17 @@ test("the Auto default is sent off wherever offload cannot run", () => {
     { trainingMethod: "full" as const },
     { isEmbeddingModel: true },
     { gradientCheckpointing: "none" as const },
+    { trainingMethod: "grpo" as const },
   ]) {
     assert.equal(offloadPayload({ ...base, ...unsupported }).offload_layers, 0, JSON.stringify(unsupported));
   }
+});
+
+test("DPO, ORPO and KTO offload layers like a normal run", () => {
+  const config = { ...base, trainingMethod: "preference" as const };
+  assert.equal(offloadSupported(config), true);
+  assert.equal(offloadPayload(config).offload_layers, "auto");
+  assert.equal(offloadPayload({ ...config, offloadLayers: 4 }).offload_layers, 4);
 });
 
 test("auto carries the budget and an auto depth", () => {

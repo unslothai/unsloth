@@ -1668,7 +1668,6 @@ def test_supervised_and_grpo_runs_carry_no_preference_settings():
         ({"eval_steps": 0.1}, {}, "do not evaluate yet"),
         ({"eval_split": "test"}, {}, "do not evaluate yet"),
         ({"early_stopping_patience": 2}, {}, "Early stopping"),
-        ({"offload_layers": 2}, {}, "offloading"),
         ({"parallel_mode": "ddp"}, {}, "one training process"),
         (
             {"training_type": "KTO", "batch_size": 1, "gradient_accumulation_steps": 8},
@@ -1686,6 +1685,23 @@ def test_route_refuses_unsupported_preference_runs_with_a_400(kwargs, start_kw, 
     label = kwargs.get("training_type", "DPO")
     if expected not in ("Apple Silicon",):
         assert label in detail or "KTO" in detail or "preference" in detail
+
+
+@pytest.mark.parametrize("training_type", ["DPO", "ORPO", "KTO"])
+@pytest.mark.parametrize("layers", ["auto", 2])
+def test_offloaded_layers_reach_a_preference_run(training_type, layers):
+    from core.training.training import _build_training_worker_config
+
+    captured = _start(_request(training_type = training_type, offload_layers = layers))
+    config = _build_training_worker_config({**captured, "model_name": "unsloth/test"})
+    assert config["offload_layers"] == layers
+
+
+def test_the_worker_turns_offload_off_for_grpo_only():
+    source = ast.unparse(_function(_tree(_WORKER), "run_training_process"))
+    grpo = source.index("if is_grpo:\n")
+    assert "config['offload_layers'] = 0" not in source[source.index("is_preference =") : grpo]
+    assert "config['offload_layers'] = 0" in source[grpo : grpo + 200]
 
 
 def test_kto_with_apo_zero_unpaired_takes_batch_size_one():
