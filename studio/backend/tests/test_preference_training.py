@@ -1308,6 +1308,70 @@ def test_bad_datasets_fail_clearly(method, rows, settings, message):
     assert message in str(info.value)
 
 
+@pytest.mark.parametrize("empty_first", [False, True])
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_rows_with_an_empty_reply_or_prompt_are_left_out(method, empty_first):
+    pref = _pref()
+    good = [{"prompt": f"q{i}", "chosen": f"good {i}", "rejected": f"bad {i}"} for i in range(3)]
+    empty = [
+        {"prompt": "q", "chosen": "a", "rejected": " "},
+        {"prompt": "q", "chosen": None, "rejected": "b"},
+        {"prompt": "", "chosen": "a", "rejected": "b"},
+    ]
+    if empty_first:
+        rows = empty * 400 + good  # a whole map batch without a usable row
+    else:
+        rows = good + empty
+    mapped, columns = pref.build_preference_dataset(_dataset(rows), method)
+    assert [r[-1]["content"] for r in mapped["prompt"]][:: 2 if method == "kto" else 1] == [
+        "q0",
+        "q1",
+        "q2",
+    ]
+    assert pref.skipped_rows(_dataset(rows), mapped, method, columns) == len(rows) - 3
+
+
+def test_empty_replies_in_conversations_and_kto_completions_are_left_out():
+    pref = _pref()
+
+    def chat(reply):
+        return [{"role": "user", "content": "q"}, {"role": "assistant", "content": reply}]
+
+    pairs = [
+        {"chosen": chat("a"), "rejected": chat("")},
+        {"chosen": chat("a"), "rejected": chat("b")},
+    ]
+    mapped, _ = pref.build_preference_dataset(_dataset(pairs), "dpo")
+    assert len(mapped) == 1 and mapped[0]["rejected"][0]["content"] == "b"
+
+    rows = [
+        {"prompt": "q", "completion": "", "label": True},
+        {"prompt": "q", "completion": "a", "label": False},
+    ]
+    mapped, columns = pref.build_preference_dataset(_dataset(rows), "kto")
+    assert mapped["label"] == [False]
+    assert pref.skipped_rows(_dataset(rows), mapped, "kto", columns) == 1
+
+
+def test_hh_transcripts_become_chat_pairs():
+    pref = _pref()
+    start = "\n\nHuman: Hi\n\nAssistant: Hello\n\nHuman: Name a color\n\nAssistant:"
+    row = {"chosen": f"{start} Blue.\n\nOr green.", "rejected": f"{start} No"}
+    mapped, _ = pref.build_preference_dataset(_dataset([row]), "dpo")
+    assert mapped[0] == {
+        "prompt": [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello"},
+            {"role": "user", "content": "Name a color"},
+        ],
+        "chosen": [{"role": "assistant", "content": "Blue.\n\nOr green."}],
+        "rejected": [{"role": "assistant", "content": "No"}],
+    }
+    # Next to a prompt column the text stays a plain reply.
+    mapped, _ = pref.build_preference_dataset(_dataset([{"prompt": "q", **row}]), "dpo")
+    assert mapped[0]["rejected"][0]["content"] == row["rejected"]
+
+
 def test_config_kwargs_follow_the_installed_trl_fields():
     pref = _pref()
     # TRL 0.23: DPOConfig has max_prompt_length; TRL 1.x dropped it.

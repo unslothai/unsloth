@@ -141,6 +141,7 @@ from .preference import (
     method_label,
     preference_config_kwargs,
     preference_metrics_from_logs,
+    skipped_rows,
     tool_call_rendering,
     total_preference_steps,
 )
@@ -6036,6 +6037,11 @@ class UnslothTrainer:
             return None
         if self.should_stop:
             return None
+        skipped = len(dataset) - len(mapped)
+        if skipped:
+            self._record_warning(
+                f"Skipped {skipped:,} of {len(dataset):,} rows: the prompt is empty."
+            )
         eval_mapped = None
         if eval_dataset is not None:
             try:
@@ -6250,6 +6256,11 @@ class UnslothTrainer:
             return None
         if self.should_stop:
             return None
+        skipped = skipped_rows(dataset, mapped, method, columns)
+        if skipped:
+            self._record_warning(
+                f"Skipped {skipped:,} of {len(dataset):,} rows: the prompt or a response is empty."
+            )
         n = len(mapped)
         detail = ", ".join(f"{role} column '{col}'" for role, col in columns.items() if col)
         logger.info(f"{label} dataset ready: {n:,} rows ({detail})\n")

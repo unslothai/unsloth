@@ -1598,6 +1598,18 @@ def _qa_rows(n, prefix = "q"):
     return [{"question": f"{prefix}{i}", "answer": "#### 4"} for i in range(n)]
 
 
+def test_grpo_rows_without_a_prompt_are_left_out():
+    rows = [{"question": " ", "answer": "#### 1"}] * 1200 + _qa_rows(2)
+    host = _prepare_harness()
+    info, _ = host._prepare_grpo_dataset(_dataset(rows), _grpo())
+    assert [p[-1]["content"] for p in info["dataset"]["prompt"]] == ["q0", "q1"]
+    assert {"warning": "Skipped 1,200 of 1,202 rows: the prompt is empty."} in host.progress
+
+    host = _prepare_harness()
+    assert host._prepare_grpo_dataset(_dataset(rows[:5]), _grpo()) is None
+    assert "empty in every row" in host.progress[-1]["error"]
+
+
 def test_prepare_grpo_dataset_keeps_qa_context():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     train = dataset(
