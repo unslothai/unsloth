@@ -7412,6 +7412,7 @@ export const en = {
       "Review the security scan below. Continue only if you trust the model source.",
     trustNote: "Continue only if you trust the model source.",
     flaggedIntro: "Our automatic scanner flagged issues including:",
+    filesIntro: "Python files that can run on your computer if you continue:",
     nothingFlagged:
       "Our automatic scanner did not flag any worrying files, but please double check.",
     unscannedTitle: "Model files could not be scanned",

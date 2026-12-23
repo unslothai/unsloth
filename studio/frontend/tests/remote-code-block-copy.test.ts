@@ -36,6 +36,12 @@ test("each cause names its source's way forward", () => {
   );
 });
 
+test("the consent dialog lists the Python files it is asking about", () => {
+  const dialog = readSrc("features/security/components/remote-code-consent-dialog.tsx");
+  assert.match(dialog, /!blocked && codeSources\.length > 0/);
+  assert.match(dialog, /t\("remoteCode\.filesIntro"\)/);
+});
+
 test("the dialog takes its blocked copy from the cause and the blocked repo", () => {
   const dialog = readSrc("features/security/components/remote-code-consent-dialog.tsx");
   assert.match(dialog, /blockCopy\(scan\?\.blockCause/);

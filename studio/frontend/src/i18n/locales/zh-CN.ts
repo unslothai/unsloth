@@ -7235,6 +7235,7 @@ export const zhCN = {
       "请查看下方的安全扫描结果。仅在你信任该模型来源时才继续。",
     trustNote: "仅在你信任该模型来源时才继续。",
     flaggedIntro: "我们的自动扫描器标记了以下问题：",
+    filesIntro: "继续后可能在您的计算机上运行的 Python 文件：",
     nothingFlagged:
       "我们的自动扫描器未标记任何可疑文件，但请再次确认。",
     unscannedTitle: "无法扫描模型文件",

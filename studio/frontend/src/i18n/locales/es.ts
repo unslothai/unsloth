@@ -7433,6 +7433,7 @@ export const es = {
       "Revisa el análisis de seguridad de abajo. Continúa solo si confías en el origen del modelo.",
     trustNote: "Continúa solo si confías en el origen del modelo.",
     flaggedIntro: "Nuestro analizador automático detectó problemas, entre ellos:",
+    filesIntro: "Archivos de Python que pueden ejecutarse en tu ordenador si continúas:",
     nothingFlagged:
       "Nuestro analizador automático no detectó archivos preocupantes, pero compruébalo tú también.",
     unscannedTitle: "No se pudieron analizar los archivos del modelo",

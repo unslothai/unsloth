@@ -7437,6 +7437,7 @@ export const de = {
       "Prüfen Sie den Sicherheitsscan unten. Fahren Sie nur fort, wenn Sie der Quelle des Modells vertrauen.",
     trustNote: "Fahren Sie nur fort, wenn Sie der Quelle des Modells vertrauen.",
     flaggedIntro: "Unser automatischer Scanner hat unter anderem folgende Probleme gefunden:",
+    filesIntro: "Python-Dateien, die auf Ihrem Computer ausgeführt werden können, wenn Sie fortfahren:",
     nothingFlagged:
       "Unser automatischer Scanner hat keine bedenklichen Dateien gefunden, aber bitte prüfen Sie es selbst noch einmal.",
     unscannedTitle: "Modelldateien konnten nicht geprüft werden",

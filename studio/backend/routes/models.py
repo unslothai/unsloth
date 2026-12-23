@@ -211,6 +211,7 @@ from hub.utils.hf_tokens import (
     normalize_token,
 )
 from hub.utils.host_paths import (
+    host_paths_visible,
     redact_host_paths,
     redact_inventory_host_paths,
     resolve_host_path_reference,
@@ -1969,6 +1970,7 @@ async def scan_model_remote_code(
     model_snapshot_repo_id: Optional[str] = Body(None, embed = True),
     allow_ambient_token: bool = Depends(allow_ambient_hf_token),
     current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Scan a model's ``auto_map`` custom code so the UI can show findings before
     the user enables ``trust_remote_code``. Code-free: reads ``config.json`` and
@@ -2008,8 +2010,19 @@ async def scan_model_remote_code(
             model_snapshot_repo_id = model_snapshot_repo_id,
             allow_ambient_token = allow_ambient_token,
             current_subject = current_subject,
+            show_host_paths = host_paths_visible(via_api_key),
         ),
     )
+
+
+def _named_code_sources(sources: list, *, show_host_paths: bool) -> list:
+    """The scanned files by source. An API key caller gets a local folder's name, not its path."""
+    if show_host_paths:
+        return sources
+    return [
+        {**entry, "source": Path(entry["source"]).name} if is_local_path(entry["source"]) else entry
+        for entry in sources
+    ]
 
 
 _remote_code_scan_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "remote-code-scan")
@@ -2025,6 +2038,7 @@ def _scan_model_remote_code_sync(
     model_snapshot_repo_id: Optional[str],
     allow_ambient_token: bool,
     current_subject: str,
+    show_host_paths: bool,
 ):
     # An absent token would read as ambient-authorized and leak private cached source.
     hf_token = hf_token_arg(hf_token, allow_ambient_token = allow_ambient_token)
@@ -2225,6 +2239,9 @@ def _scan_model_remote_code_sync(
             else []
         )
         payload["model_name"] = exact_snapshot_repo_id if exact_snapshot_path else model_name
+        payload["code_sources"] = _named_code_sources(
+            getattr(decision, "code_sources", []), show_host_paths = show_host_paths
+        )
         payload["requires_trust_remote_code"] = decision.has_remote_code
         # Prior approval lets the dialog be skipped; the scan still ran, so this is a real match.
         payload["already_approved"] = (

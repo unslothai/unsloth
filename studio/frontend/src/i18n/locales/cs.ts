@@ -7777,6 +7777,7 @@ export const cs = {
       "Projděte si níže výsledky bezpečnostní kontroly. Pokračujte, jen pokud zdroji modelu důvěřujete.",
     trustNote: "Pokračujte, jen pokud zdroji modelu důvěřujete.",
     flaggedIntro: "Náš automatický skener označil mimo jiné tyto problémy:",
+    filesIntro: "Soubory Pythonu, které se mohou na vašem počítači spustit, pokud budete pokračovat:",
     nothingFlagged:
       "Náš automatický skener neoznačil žádné znepokojivé soubory, přesto to prosím ověřte.",
     unscannedTitle: "Soubory modelu se nepodařilo zkontrolovat",

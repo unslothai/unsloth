@@ -189,6 +189,48 @@ class TestConsentGate:
         assert d.blocked is False
         assert d.fingerprint
 
+    def test_the_scanned_files_are_listed_by_source(self, tmp_path):
+        adapter, base = tmp_path / "adapter", tmp_path / "base"
+        for folder in (adapter, base):
+            folder.mkdir()
+            (folder / "config.json").write_text('{"auto_map":{"AutoModel":"modeling_ok.M"}}')
+            (folder / "modeling_ok.py").write_text(_BENIGN["modeling_ok.py"])
+        (base / "helpers.py").write_text("X = 1\n")
+        d = evaluate_remote_code_consent_for_targets(
+            [str(adapter), str(base)], trust_remote_code = True
+        )
+        assert d.blocked is False
+        assert d.code_sources == [
+            {"source": str(adapter), "files": ["modeling_ok.py"]},
+            {"source": str(base), "files": ["helpers.py", "modeling_ok.py"]},
+        ]
+
+    def test_findings_name_the_file_without_the_fingerprint_namespace(self):
+        a, b = _with_auto_map(_HIGH)
+        with a, b:
+            one = evaluate_remote_code_consent("Evil/Model", trust_remote_code = True)
+            two = evaluate_remote_code_consent_for_targets(
+                ["Evil/Model", "other/base"], trust_remote_code = True
+            )
+        assert {f["file"] for f in one.findings} == {"modeling_persist.py"}
+        assert {f["file"] for f in two.findings} == {
+            "Evil/Model/modeling_persist.py",
+            "other/base/modeling_persist.py",
+        }
+
+    def test_api_key_callers_get_the_folder_name_only(self, monkeypatch, tmp_path):
+        models_route = _load_models_route(monkeypatch)
+        sources = [
+            {"source": str(tmp_path / "my-model"), "files": ["a.py"]},
+            {"source": "org/base", "files": ["b.py"]},
+        ]
+        named = models_route._named_code_sources
+        assert named(sources, show_host_paths = True) == sources
+        assert named(sources, show_host_paths = False) == [
+            {"source": "my-model", "files": ["a.py"]},
+            {"source": "org/base", "files": ["b.py"]},
+        ]
+
     def test_high_third_party_blocked(self):
         a, b = _with_auto_map(_HIGH)
         with a, b:

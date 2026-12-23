@@ -61,6 +61,8 @@ class RemoteCodeDecision:
     findings: list = field(default_factory = list)
     approvable: bool = True  # False for a hard block (user cannot override)
     block_cause: Optional[str] = None
+    # Every Python file the scan read: [{"source": repo id or folder, "files": [...]}].
+    code_sources: list = field(default_factory = list)
 
     def blocked_message(self, subject: str = "Model") -> str:
         """Only a scan that ran can have flagged anything; other blocks state their own cause."""
@@ -277,6 +279,14 @@ def _managed_refusal(primary: str) -> RemoteCodeDecision:
     )
 
 
+def _readable_findings(findings: list, sources: dict) -> list:
+    """Drops the fingerprint namespace from each finding's file; the source is only named when there are several."""
+    for finding in findings:
+        key, _, filename = finding["file"].partition("\0")
+        finding["file"] = f"{sources[key]['source']}/{filename}" if len(sources) > 1 else filename
+    return findings
+
+
 _MAX_ADAPTER_CHAIN = 4
 
 
@@ -392,6 +402,7 @@ def evaluate_remote_code_consent_for_targets(
 
     # Gather executable .py from every target that ships auto_map. A definitively auto_map-free target contributes nothing, an unreadable config is scanned anyway, and if ANY target's code is present but unscannable the whole load fails closed.
     combined: dict = {}
+    sources: dict = {}
     has_remote_code = False
     load_subdirs_by_target = load_subdirs_by_target or {}
     for target in _with_adapter_chains(targets, hf_token):
@@ -444,6 +455,8 @@ def evaluate_remote_code_consent_for_targets(
         has_remote_code = True
         # Namespace filenames by (casing-normalized) target so two repos' same-named files stay distinct.
         target_key = _fingerprint_target_key(target)
+        if files:
+            sources[target_key] = {"source": target, "files": sorted(files)}
         for filename, body in files.items():
             combined[f"{target_key}\0{filename}"] = body
 
@@ -518,7 +531,8 @@ def evaluate_remote_code_consent_for_targets(
         sev,
         result.summary(),
         reason,
-        findings = result.findings_payload(),
+        findings = _readable_findings(result.findings_payload(), sources),
         approvable = approvable,
         block_cause = CRITICAL_FINDINGS if sev == CRITICAL else None,
+        code_sources = list(sources.values()),
     )

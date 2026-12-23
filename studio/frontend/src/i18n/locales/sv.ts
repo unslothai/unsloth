@@ -7599,6 +7599,7 @@ export const sv = {
       "Granska säkerhetsskanningen nedan. Fortsätt bara om du litar på modellens källa.",
     trustNote: "Fortsätt bara om du litar på modellens källa.",
     flaggedIntro: "Vår automatiska skanner flaggade problem, bland annat:",
+    filesIntro: "Python-filer som kan köras på din dator om du fortsätter:",
     nothingFlagged:
       "Vår automatiska skanner flaggade inga oroande filer, men dubbelkolla ändå.",
     unscannedTitle: "Modellfilerna kunde inte genomsökas",
