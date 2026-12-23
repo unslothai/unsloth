@@ -523,6 +523,12 @@ _QKV_CONVS = ("q_conv1d", "k_conv1d", "v_conv1d")
 # transformers >= 5.22: these pass **kwargs to causal_conv1d_fn instead of naming seq_idx.
 # By name, not shape: Inkling-2's and vision short convs look alike but have no boundary path.
 _KWARGS_SHORT_CONVS = ("Lfm2ShortConv", "Lfm2MoeShortConv", "Lfm3ShortConv")
+# Unsloth's compiled module has its own causal_conv1d_fn but not the class, so namespaces go by name.
+_KWARGS_SHORT_CONV_NAMESPACES = tuple(
+    f"{prefix}_{package}"
+    for prefix in ("modeling", "unsloth_compiled_module")
+    for package in ("lfm2", "lfm2_moe", "lfm3")
+)
 
 
 def _stateful_mixer_kind(module) -> Optional[str]:
@@ -1321,9 +1327,11 @@ def _kwargs_alias_namespace(namespace):
     return alias if isinstance(alias, dict) and alias is not namespace else None
 
 
-def _install_kwargs_probes(namespace, short_conv = False) -> None:
+def _install_kwargs_probes(namespace) -> None:
     if not isinstance(namespace, dict):
         return
+    leaf = str(namespace.get("__name__")).rpartition(".")[2]
+    short_conv = leaf in _KWARGS_SHORT_CONV_NAMESPACES
     for name, param in _KWARGS_KERNELS.items():
         fn = namespace.get(name)
         if not callable(fn) or getattr(fn, "_unsloth_varlen_probe_of", None) is not None:
@@ -2243,6 +2251,10 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
 
     hub_short_convs = [m for m in short_conv_modules if _uses_hub_conv(m)]
     probe_target = _probe_target(gated_delta_modules + kwargs_modules + hub_short_convs)
+    if probe_target is None and any(
+        type(m).__name__ in _KWARGS_SHORT_CONVS for m in hub_short_convs
+    ):
+        return _hybrid_reject("no short conv the exactness probe can run")
     if mode == "auto" and not torch_varlen_only:
         if probe_target is None:
             return _hybrid_reject("no gated-delta mixer the exactness probe can run")
@@ -2330,13 +2342,8 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 )
     for ns in mask_namespaces:
         _install_packed_mask_positions(ns, lambda: _PACKED[0])
-    short_conv_namespaces = {
-        id(vars(inspect.getmodule(type(m))))
-        for m in hub_short_convs
-        if type(m).__name__ in _KWARGS_SHORT_CONVS
-    }
     for ns in kwargs_namespaces:
-        _install_kwargs_probes(ns, short_conv = id(ns) in short_conv_namespaces)
+        _install_kwargs_probes(ns)
     for module in kwargs_modules:
         if not getattr(module, "_unsloth_varlen_wrapped", False):
             _wrap_kwargs_mixer_forward(module)

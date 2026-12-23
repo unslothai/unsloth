@@ -182,6 +182,56 @@ def test_conv_that_loses_the_boundaries_is_refused(monkeypatch):
     assert patch_hybrid_linear_attention_varlen(_build("Lfm2")) is False
 
 
+def test_unprobeable_conv_is_refused():
+    if not _hub_conv("Lfm2"):
+        pytest.skip("this transformers has no LFM2 with a hub conv")
+    assert patch_hybrid_linear_attention_varlen(_build("Lfm2", torch.float64)) is False
+
+
+def _run_on_cpu(code, cwd, *args, **extra_env):
+    here = os.path.dirname(os.path.abspath(__file__))
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": "-1", "UNSLOTH_FORCE_CPU": "1", **extra_env}
+    env.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)  # conftest's: it would refuse the CPU backend
+    root = os.path.dirname(os.path.dirname(here))
+    env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
+    return subprocess.run(
+        [sys.executable, "-c", code, here, *args],
+        env = env,
+        cwd = str(cwd),
+        capture_output = True,
+        text = True,
+        timeout = 600,
+    )
+
+
+_COMPILED_RUN = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import unsloth, torch
+import test_lfm2_hub_conv_packing as shared
+from unsloth_zoo.compiler import unsloth_compile_transformers
+kind, model_type = sys.argv[2:]
+unsloth_compile_transformers(model_type)
+assert hasattr(sys.modules["unsloth_compiled_module_" + model_type], "causal_conv1d_fn")
+model, documents = shared._build(kind).train(), shared._documents()
+_, logits, grads = shared._loss_and_grads(model, shared._separate, documents)
+assert shared.patch_hybrid_linear_attention_varlen(model), "refused"
+_, packed, packed_grads = shared._loss_and_grads(model, shared._packed, documents)
+assert (packed - logits).abs().max() < 2e-5 * logits.abs().max()
+assert all((packed_grads[n] - g).norm() <= 2e-4 * g.norm() for n, g in grads.items())
+print("COMPILED_PACKED")
+"""
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_packs_with_unsloths_compiled_module(kind, tmp_path):
+    model_type = {"Lfm2": "lfm2", "Lfm2Moe": "lfm2_moe", "Lfm3": "lfm3"}[kind]
+    run = _run_on_cpu(
+        _COMPILED_RUN, tmp_path, kind, model_type, UNSLOTH_COMPILE_LOCATION = str(tmp_path / "cache")
+    )
+    assert "COMPILED_PACKED" in run.stdout, run.stdout[-1500:] + run.stderr[-3000:]
+
+
 @pytest.mark.parametrize("folds", [False, True])
 def test_installed_causal_conv1d_keeps_its_kernel(monkeypatch, folds):
     ran = []
@@ -358,16 +408,5 @@ def test_cpu_backend_packs(tmp_path):
     # Regression: the CPU trainer's mixing probe used to turn packing off for LFM2.
     if not _hub_conv("Lfm2"):
         pytest.skip("this transformers has no LFM2 with a hub conv")
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    env = {**os.environ, "CUDA_VISIBLE_DEVICES": "-1", "UNSLOTH_FORCE_CPU": "1"}
-    env.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)  # conftest's: it would refuse the CPU backend
-    env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
-    run = subprocess.run(
-        [sys.executable, "-c", _CPU_RUN, os.path.dirname(os.path.abspath(__file__)), str(tmp_path)],
-        env = env,
-        cwd = str(tmp_path),
-        capture_output = True,
-        text = True,
-        timeout = 600,
-    )
+    run = _run_on_cpu(_CPU_RUN, tmp_path, str(tmp_path))
     assert "CPU_PACKED" in run.stdout, run.stdout[-1500:] + run.stderr[-3000:]
