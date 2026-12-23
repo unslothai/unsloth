@@ -201,9 +201,16 @@ def test_a_cache_llama_cpp_would_refuse_keeps_the_old_plan(plans):
 def test_the_smallest_cache_is_llama_cpps():
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._n_experts, backend._expert_used_count = 128, 8
+    backend._n_layers, backend._nextn_predict_layers = 5, 1
     backend._loop_start, backend._loop_end, backend._loop_count = 1, 3, 3
     down, wide = "ffn_down_exps.weight", "ffn_gate_up_exps.weight"
-    sizes = {0: (256, 128), 1: (128, 128), 2: (128, 128), 3: (128, 128)}  # MiB per layer
+    sizes = {
+        0: (256, 128),
+        1: (128, 128),
+        2: (128, 128),
+        3: (128, 128),
+        4: (64, 64),
+    }  # MiB per layer
     table = {
         f"blk.{i}.{name}": mib * MIB
         for i, pair in sizes.items()
@@ -212,6 +219,7 @@ def test_the_smallest_cache_is_llama_cpps():
     table["blk.0.ffn_down_exps.scale"] = 512
     backend._gguf_tensor_table = lambda _path: table
     # Layers 1 and 2 run three times: 384 + 7 * 256 MiB, and the first layer is a group of its own.
+    # The MTP block, the last one, is never cached.
     assert backend._moe_cache_min_bytes("m") == 2 * 384 * MIB * 9 * 2176 // (128 * 384)
     backend._gguf_tensor_table = lambda _path: None
     assert backend._moe_cache_min_bytes("m") == 0

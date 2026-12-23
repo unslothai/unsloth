@@ -388,7 +388,7 @@ except ImportError:  # its non_reentrant_offload_hooks takes no owner
 import torch.utils.checkpoint as torch_checkpoint
 import transformers.modeling_utils as hf_modeling_utils
 from peft import LoraConfig, TaskType, get_peft_model as _get_peft_model
-from peft import PeftModel, PeftModelForCausalLM, PeftModelForSeq2SeqLM
+from peft import PeftModel
 from transformers import set_seed as transformers_set_seed
 from unsloth_zoo.peft_utils import (
     get_peft_regex,
@@ -7141,10 +7141,7 @@ class FastBaseModel:
         if r <= 0:
             raise TypeError(f"Unsloth: Rank of {str(r)} must be larger than 0.")
 
-        if (
-            isinstance(model, (PeftModelForCausalLM, PeftModelForSeq2SeqLM))
-            or type(model) is PeftModel
-        ):
+        if isinstance(model, PeftModel):
             raise RuntimeError("Unsloth: You already added LoRA adapters to your model!")
         if task_type == TaskType.CAUSAL_LM and _is_seq2seq_lm_config(
             getattr(model, "config", None)

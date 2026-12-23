@@ -192,7 +192,9 @@ def test_more_free_vram_never_gives_a_spilled_moe_a_worse_plan(tmp_path):
     for model, by in cells.items():
         got = [_plan(plans[c][2]) for c in by.values()]
         assert [p["fit"] for p in got] == ["on"] * len(got), (model, got)
-        assert [p["np"] for p in got] == [2] * len(got), (model, got)
+        # Four slots only with the longer context of the four-slot plan (test_spill_edge_context).
+        slots = [p["np"] for p in got]
+        assert slots == sorted(slots) and slots[0] == 2 and set(slots) <= {2, 4}, (model, got)
         assert len({p["spec"] for p in got}) == 1, (model, got)
         for kv in {p["kv"] for p in got}:
             ctx = [p["ctx"] for p in got if p["kv"] == kv]
