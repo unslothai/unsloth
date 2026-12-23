@@ -20,7 +20,7 @@ import { useClawThread } from "../claw-thread-context";
 import { CLAW_COMMANDS } from "../commands";
 import { ClawAvatarImage } from "./claw-avatar";
 import { ClawCommandList } from "./claw-command-list";
-import { elapsedLabel } from "./claw-state";
+import { answeringInstead, elapsedLabel } from "./claw-state";
 import { useNow } from "../use-now";
 import { openApprovals } from "../events";
 import { useClawStore } from "../store";
@@ -90,7 +90,8 @@ export function ClawComposerTop(): ReactElement | null {
   );
   const waiting = waitingFor.length > 0;
   const inPanel = waiting && waitingFor.every((approval) => approval.kind === "browser");
-  if (cards.length === 0 && notices.length === 0 && !waiting) return null;
+  const answering = answeringInstead(status);
+  if (cards.length === 0 && notices.length === 0 && !waiting && !answering) return null;
   const dismissNotice = (id: string) => {
     useClawStore.setState((store) =>
       store.status
@@ -157,6 +158,14 @@ export function ClawComposerTop(): ReactElement | null {
                   ),
                 })}
           </span>
+        </p>
+      ) : null}
+      {answering ? (
+        <p
+          className="mx-auto max-w-full rounded-2xl bg-muted px-3 py-1 text-center text-ui-12 text-pretty wrap-anywhere text-foreground/80"
+          data-claw-model-instead=""
+        >
+          {t("claw.status.modelInstead", { model: answering })}
         </p>
       ) : null}
     </div>
