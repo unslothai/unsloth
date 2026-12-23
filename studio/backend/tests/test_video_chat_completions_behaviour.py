@@ -610,6 +610,39 @@ def test_the_tool_path_shrinks_a_clip_once(monkeypatch):
     assert sent[0]["messages"][-1]["content"][0]["input_video"] == {"data": "U01BTEw="}
 
 
+def test_the_thinking_budget_counts_a_clip_by_its_tokens(monkeypatch):
+    """By its base64 length, a 1 MB clip would fill the window and leave no room to think."""
+
+    class _ThinkingGguf(_ToolGguf):
+        supports_reasoning = True
+
+        def _request_reasoning_kwargs(self, *_args, **_kwargs):
+            return {"enable_thinking": True}
+
+        def count_chat_tokens(self, *_args, **_kwargs):
+            return 10
+
+        def video_tokens(self, _clip):
+            return 500
+
+        def _window_thinking_budget(
+            self,
+            *_args,
+            prompt_tokens = None,
+            **_kwargs,
+        ):
+            return prompt_tokens
+
+    sent = _capture_upstream(monkeypatch)
+    # A server that parks slots admits without the KV budget.
+    monkeypatch.setenv("UNSLOTH_LLAMA_ADMISSION_KV_BUDGET", "0")
+    clip = "data:video/mp4;base64," + "A" * 40_000
+    with _client(monkeypatch, _ThinkingGguf()) as client:
+        response = client.post("/v1/chat/completions", json = _part_body(clip, tools = [_CLIENT_TOOL]))
+    assert response.status_code == 200, response.text
+    assert sent[0]["thinking_budget_tokens"] == 510
+
+
 @pytest.mark.parametrize(
     "backend, clip, status, words",
     [

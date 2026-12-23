@@ -32880,10 +32880,15 @@ def _translate_video_parts(messages: list[dict]) -> None:
             )
 
 
-async def _price_video_parts(messages: list[dict], llama_backend) -> None:
+async def _price_video_parts(
+    messages: list[dict],
+    llama_backend,
+    *,
+    for_thought_budget: bool = False,
+) -> None:
     config = _llama_admission_config_for(llama_backend)
-    if not (config.enabled and config.kv_budget):
-        return  # Only the KV budget reads the price, and counting decodes the whole clip.
+    if not (for_thought_budget or (config.enabled and config.kv_budget)):
+        return  # Counting decodes the whole clip.
     for msg in messages:
         content = msg.get("content")
         if not isinstance(content, list):
@@ -56777,7 +56782,12 @@ async def _build_openai_passthrough_body_async(
             backend_ctx = backend_ctx,
             llama_backend = llama_backend,
         )
-        await _price_video_parts(body["messages"], llama_backend)
+        # Unpriced, a clip is charged by its base64 length and shrinks the thinking budget.
+        await _price_video_parts(
+            body["messages"],
+            llama_backend,
+            for_thought_budget = bool(getattr(llama_backend, "supports_reasoning", False)),
+        )
         return body
     if (
         _request_has_image(payload)
