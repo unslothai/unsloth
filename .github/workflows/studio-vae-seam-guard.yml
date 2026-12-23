@@ -92,7 +92,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11'
+            'torch>=2.4,<2.15'
           pip install -r studio/backend/requirements/studio.txt
           # As Studio installs it: the release, then the main commit only while that line is uncommented.
           pip install -r studio/backend/requirements/diffusers-pin.txt
@@ -201,7 +201,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11'
+            'torch>=2.4,<2.15'
           pip install -r studio/backend/requirements/studio.txt
           pip install -r studio/backend/requirements/diffusers-pin.txt
           if grep -Eq '^[[:space:]]*[^#[:space:]]' studio/backend/requirements/diffusers-main.txt; then

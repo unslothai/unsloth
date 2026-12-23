@@ -328,7 +328,7 @@ jobs:
           # pytest<9.2: see the first install step. pytest-timeout names a hung test instead of a `cancelled` job.
           # torchvision: unsloth_zoo.vision_utils imports it at module scope.
           uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
+            'torch>=2.4,<2.15' 'torchvision<0.30' 'torchaudio<2.12'
           uv pip install --system 'transformers>=4.51,<=5.27.1'
           # bitsandbytes: hard import in unsloth/models/_utils.py; recent versions import on CPU.
           uv pip install --system 'bitsandbytes>=0.45'
@@ -409,7 +409,7 @@ jobs:
             pyyaml jinja2 mammoth unpdf requests typer \
             'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx
           uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
+            'torch>=2.4,<2.15' 'torchvision<0.30' 'torchaudio<2.12'
           uv pip install --system 'bitsandbytes>=0.45'
           for attempt in 1 2 3; do
             if uv pip install --system "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo"; then
