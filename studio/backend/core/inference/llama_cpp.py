@@ -15379,7 +15379,7 @@ _PIN_OPT_INS = (
         _INKLING2_ARCHS,
         gpu_only = True,
     ),
-    # Gemma 4 expert-cache prompts +4.0% at 16 GB. LLAMA_MOE_PROMPT_STAGE_ANY stays off: it costs 1.3% and 40 MiB VRAM.
+    # Gemma 4 expert-cache prompts +4.0% at 16 GB. LLAMA_MOE_PROMPT_STAGE_ANY stays off: +1.3% for 40 MiB VRAM.
     _PinOptIn(
         "LLAMA_LM_HOST_FAST",
         "UNSLOTH_GEMMA_LM_HOST_FAST",
@@ -15388,13 +15388,14 @@ _PIN_OPT_INS = (
         when = _moe_cache_on,
         free_mib = _KV_LEND_FREE_MIB_16,
     ),
-    # RTX 4090 at 16 GB: prompts +5.9% at 128; 192 is too much: 191 MiB stay free and uploads stop after a few prompts.
+    # llama.cpp stops early weight uploads below 512 MiB free, which a spilled Qwen3.8 never has. RTX 4090 at 16 GB:
+    # prompts +5.9%, lowest free 254 -> 144 MiB. At 192 the uploads stop after a few prompts.
     _PinOptIn(
         "GGML_SCHED_PREFETCH_HEADROOM_MIB",
         "UNSLOTH_QWEN38_PREFETCH_HEADROOM",
         _GGML_BASE_LIB_GLOBS,
         frozenset({"qwen35"}),
-        requires = ("LLAMA_MTP_VERIFY_KV",),
+        requires = ("LLAMA_MTP_VERIFY_KV",),  # set for Qwen3.8 only
         when = _dense_fit_at_floor,
         value = "128",
         free_mib = _KV_LEND_FREE_MIB_16,
