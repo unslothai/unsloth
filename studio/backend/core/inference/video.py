@@ -5948,18 +5948,29 @@ def _video_encoder_worker_mib(pipe: Any) -> int:
     return int(info.get("weights_mib") or 0) if info.get("resident") else 0
 
 
-def _evictable_before_video_load_mib() -> int:
-    """MiB of the chat and image models a video load unloads first, still resident at download-plan time."""
+def _evictable_before_video_load_mib(target: Any) -> int:
+    """MiB of the chat and image models a video load unloads first, still on its card at download-plan time."""
     from utils.multi_model_settings import get_multi_model_mode
 
     if get_multi_model_mode() == "always":
         return 0
     from routes.inference import get_llama_cpp_backend
 
+    from .gpu_arbiter import DIFFUSION, physical_gpu_ids
     from .gpu_residency import media_owner_held_mib
+    from .media_keepwarm import engine_if_imported
 
-    chat = get_llama_cpp_backend().resident_memory_mib()
-    return int(chat or 0) + int(media_owner_held_mib("diffusion") or 0)
+    llama, ordinal = get_llama_cpp_backend(), _target_ordinal(target)
+    if snapshot_device_memory(target).memory_kind == "unified_memory":
+        chat = llama.resident_memory_mib() or 0
+    else:
+        # A chat model in RAM or on another card frees nothing on this one.
+        cards = physical_gpu_ids([ordinal or 0]) or ()
+        chat = sum((llama.gpu_footprint_gb() or {}).get(card, 0) for card in cards) * 1024
+    # Image loads are priced only while several models may stay loaded: by default nothing is on record, so measure.
+    pipe = getattr(getattr(engine_if_imported(DIFFUSION), "_state", None), "pipe", None)
+    image = media_owner_held_mib(DIFFUSION) if pipe is None else _pipeline_device_mib(pipe, ordinal)
+    return int(chat) + int(image or 0)
 
 
 def _video_unified_auto_int8(
@@ -11189,6 +11200,13 @@ class VideoBackend:
         except Exception:  # noqa: BLE001 -- an unanswerable probe keeps the dense shards
             return None
 
+    def _outgoing_device_mib(self, target: Any, before_eviction: bool) -> int:
+        """MiB on ``target`` of the models this load replaces; ``before_eviction``: chat and images are still loaded."""
+        pipe = getattr(self._state, "pipe", None)
+        held = _pipeline_device_mib(pipe, ordinal = _target_ordinal(target))
+        held += _video_encoder_worker_mib(pipe)
+        return held + (_evictable_before_video_load_mib(target) if before_eviction else 0)
+
     def _ltx25_te_bf16_auto(
         self,
         fam: Any,
@@ -11201,6 +11219,7 @@ class VideoBackend:
         gpu_ordinal: Optional[int] = None,
         hf_token: Optional[str] = None,
         ltx25_dev: bool = False,
+        before_eviction: bool = False,
     ) -> bool:
         """Priced with the bf16 DiT (the largest the load can pick), so a fit also holds for quantised DiTs."""
         if getattr(fam, "name", None) != "ltx-2.5" or kind != "pipeline":
@@ -11233,9 +11252,7 @@ class VideoBackend:
                     memory_mode = memory_mode,
                     text_encoder_quant = "none",
                     base_repo = base,
-                    reclaimable_mib = _pipeline_device_mib(
-                        getattr(self._state, "pipe", None), ordinal = _target_ordinal(target)
-                    ),
+                    reclaimable_mib = self._outgoing_device_mib(target, before_eviction),
                     hf_token = hf_token,
                     ltx25_dev = ltx25_dev,
                 )
@@ -11256,7 +11273,6 @@ class VideoBackend:
     ) -> bool:
         """``_video_unified_auto_int8`` on this load's card, crediting what it will evict. Never raises."""
         try:
-            pipe = getattr(self._state, "pipe", None)
             # SCOPED, not pinned: this pooled to_thread worker must not keep this request's card.
             with diffusion_device_scope(gpu_ordinal):
                 target = (
@@ -11267,9 +11283,7 @@ class VideoBackend:
                 return _video_unified_auto_int8(
                     fam,
                     target = target,
-                    reclaimable_mib = _pipeline_device_mib(pipe, ordinal = _target_ordinal(target))
-                    + _video_encoder_worker_mib(pipe)
-                    + (_evictable_before_video_load_mib() if before_eviction else 0),
+                    reclaimable_mib = self._outgoing_device_mib(target, before_eviction),
                     **kwargs,
                 )
         except Exception:  # noqa: BLE001 -- unanswerable: the bf16 load and its guard, as before
@@ -11290,6 +11304,7 @@ class VideoBackend:
         ltx25_dev: bool = False,
         native_hosted: Optional[list] = None,
         local_files_only: bool = False,
+        before_eviction: bool = False,
     ) -> Optional[str]:
         """The pre-download auto denoiser scheme, None, or ``DENOISER_SEED_DECLINED`` if the plan would offload.
 
@@ -11369,10 +11384,7 @@ class VideoBackend:
                         )
                         == TQ_INT8
                     ):
-                        reclaimable = _pipeline_device_mib(
-                            getattr(self._state, "pipe", None),
-                            ordinal = _target_ordinal(target),
-                        )
+                        reclaimable = self._outgoing_device_mib(target, before_eviction)
                         bf16_seed_plan = _video_seed_plan(
                             fam,
                             target = target,
@@ -11406,11 +11418,7 @@ class VideoBackend:
                             )
                         return DENOISER_SEED_DECLINED
                     return None
-                resident = self._state
-                reclaimable = _pipeline_device_mib(
-                    getattr(resident, "pipe", None),
-                    ordinal = _target_ordinal(target),
-                )
+                reclaimable = self._outgoing_device_mib(target, before_eviction)
                 settled: list[Any] = []
 
                 def _settled_once() -> Any:
@@ -12291,6 +12299,7 @@ class VideoBackend:
             gpu_ordinal = load_kwargs.get("gpu_ordinal"),
             hf_token = hf_token,
             ltx25_dev = ltx25_dev,
+            before_eviction = True,
         ):
             text_encoder_quant = "none"
         # The family default the loader applies to an unset encoder request, so the plan stages the hosted encoder
@@ -12346,6 +12355,7 @@ class VideoBackend:
             hf_token = hf_token,
             ltx25_dev = ltx25_dev,
             native_hosted = native_hosted_out,
+            before_eviction = True,
         )
         if baking_loras:
             video_planned = None
