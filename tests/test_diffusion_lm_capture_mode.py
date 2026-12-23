@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Recording a diffusion LM forward as a CUDA graph must not stop other threads. In torch's default capture mode CUDA
-refuses allocations and copies of every thread until the recording ends, so another request on the same GPU failed."""
-
 import contextlib
 import threading
 
@@ -15,7 +12,6 @@ from unsloth.models import diffusion_infer, diffusion_infer_block
 
 @pytest.fixture
 def modes(monkeypatch):
-    """torch.cuda replaced by stand-ins; returns the capture mode of every graph recorded."""
     seen = []
 
     class Stream:
@@ -56,8 +52,6 @@ def test_whole_forward(modes):
 
 def test_block_forward(modes):
     class Everything:
-        """Any attribute, any call: only the recording around the forward matters here."""
-
         def __getattr__(self, name):
             return self if name != "layers" else []
 
