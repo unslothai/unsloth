@@ -7,6 +7,7 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 from core.inference import external_provider as ep_mod
 from core.inference.external_provider import ExternalProviderClient
@@ -264,10 +265,11 @@ def test_shell_call_emits_tool_start_and_end(monkeypatch):
     assert "total 24" in ends[0]["result"]
 
 
-def test_container_ready_emitted_when_new_id_surfaces(monkeypatch):
+@pytest.mark.parametrize("end_event", ["response.completed", "response.incomplete"])
+def test_container_ready_emitted_when_new_id_surfaces(monkeypatch, end_event):
     sse_events = [
         {
-            "type": "response.completed",
+            "type": end_event,
             "response": {"container_id": "cntr_new_456"},
         },
     ]

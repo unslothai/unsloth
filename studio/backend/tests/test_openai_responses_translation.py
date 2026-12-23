@@ -601,11 +601,18 @@ def test_responses_follow_up_tool_result_uses_function_call_output_items(monkeyp
     assert fco["output"] == "sunny"
 
 
-def test_responses_response_incomplete_maps_to_length_finish_reason(monkeypatch):
+@pytest.mark.parametrize(
+    "end_event",
+    [
+        {"type": "response.incomplete", "response": {}},
+        {"type": "response.completed", "response": {"status": "incomplete"}},
+    ],
+)
+def test_responses_response_incomplete_maps_to_length_finish_reason(monkeypatch, end_event):
     def handler(request: httpx.Request) -> httpx.Response:
         events = [
             {"type": "response.output_text.delta", "delta": "partial"},
-            {"type": "response.incomplete", "response": {}},
+            end_event,
         ]
         return httpx.Response(
             200,
