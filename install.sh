@@ -4438,8 +4438,25 @@ _uv_venv_arm64() {  # label
         --python "cpython-${PYTHON_VERSION}-macos-aarch64-none"
 }
 
+# uv takes a distro's Python of the right version before it downloads its own, and that one has no Python.h without its
+# -dev package: Triton then builds no GPU kernel (Debian 13, openSUSE Leap 16). Ask for uv's own, which ships it.
+# Not over a choice made in the environment. One retry: a dead network costs seconds before the usual request runs.
+_uv_venv_managed_linux() {  # label
+    [ "$OS" != "macos" ] && [ -z "$_USER_PYTHON" ] || return 1
+    [ -z "${UV_PYTHON_PREFERENCE:-}${UV_MANAGED_PYTHON:-}${UV_NO_MANAGED_PYTHON:-}" ] || return 1
+    _uvml_retries="${UV_HTTP_RETRIES:-}"
+    [ -n "$_uvml_retries" ] || export UV_HTTP_RETRIES=1
+    _uvml_req="$(_python_request "$PYTHON_VERSION")"
+    _uvml_rc=0
+    _run_uv_venv "$1" "$VENV_DIR" --python-preference only-managed --python "$_uvml_req" || _uvml_rc=$?
+    [ -n "$_uvml_retries" ] || unset UV_HTTP_RETRIES
+    [ "$_uvml_rc" -eq 0 ] || substep "uv could not set up its own Python; trying one from this system" "$C_WARN"
+    return "$_uvml_rc"
+}
+
 # Fedora sets python-downloads = "manual"; install the interpreter explicitly, then retry.
 _uv_venv_requested() {  # label
+    _uv_venv_managed_linux "$1" && return 0
     _uvvr_label="$1"
     _uvvr_req="$(_python_request "$PYTHON_VERSION")"
     _UV_VENV_CAPTURE_DIR=""
