@@ -84,6 +84,11 @@ def _rank_via_conftest(
 ):
     """The harness pattern: rank variables and the test's env, then the conftest by path, then unsloth."""
     os.environ.update(RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank))
+    # The harnesses hide the GPUs in their ranks in two ways, and both must reuse the zygote's import:
+    # CUDA_VISIBLE_DEVICES alone, or hide_accelerators(), which also sets ZE_AFFINITY_MASK=-1.
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    if rank == 1:
+        os.environ["ZE_AFFINITY_MASK"] = "-1"
     os.environ.update(env)
     if group_first:
         # As test_ep_moe_families_gloo's _worker: the group exists before the rank's first own import.
