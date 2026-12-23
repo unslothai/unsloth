@@ -157,6 +157,8 @@ def waits_for_check(pipe: Any) -> bool:
 
 
 IDLE_CHECK_S = 3.0
+# A kernel that is compiling when Generate is clicked compiles to its end beside the picture: few at a time.
+IDLE_BUILD_THREADS = 2
 
 
 def check_on_idle(
@@ -221,7 +223,7 @@ def _check(
     from . import diffusion_gguf_w8a8 as w8a8
     from . import diffusion_native_w8a8_cuda as cuda_rotq
     from .diffusion_cuda_graph import hold_device_off_capture
-    from .diffusion_triton_build import CheckStopped, stop_point
+    from .diffusion_triton_build import CheckStopped, KernelsFirst, stop_point
 
     start, index, longest = time.perf_counter(), w8a8._card_index(target), [0.0]
     marks = getattr(held(), "__dict__", {}).get(_HELD_ATTR) or []
@@ -230,6 +232,14 @@ def _check(
     linears = [module for module, _mark in marks]
 
     def locked(step: Callable[[], Any]) -> Any:
+        while True:
+            try:
+                return under_lock(step)
+            except KernelsFirst as first:
+                jobs = first.jobs
+            cuda_rotq.build_first(index, jobs, stopped, IDLE_BUILD_THREADS)
+
+    def under_lock(step: Callable[[], Any]) -> Any:
         if stopped() or not lock.acquire(blocking = False):
             raise CheckStopped
         try:
@@ -259,12 +269,12 @@ def _check(
 
     try:
         # compiled beside whatever comes, on their own threads: a request only keeps the rest from starting
-        cuda_rotq._prebuild(index, stopped)
-        builds = gguf_rotq.start_builds(linears, index, stopped)
+        cuda_rotq._prebuild(index, stopped, IDLE_BUILD_THREADS)
+        builds = gguf_rotq.start_builds(linears, index, stopped, IDLE_BUILD_THREADS)
         if builds is not None:
             builds.shutdown(wait = True)
         if not locked(lambda: cuda_rotq.eager_route_ready(index)):
-            cuda_rotq.build_eager_tile(index, stopped)
+            cuda_rotq.build_eager_tile(index, stopped, IDLE_BUILD_THREADS)
         why = locked(convert_and_engage)
     except CheckStopped:
         if logger is not None:

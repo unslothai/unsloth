@@ -363,7 +363,7 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.3)
     monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
     monkeypatch.setattr(w8, "_multiply_refusal", kernels)
-    monkeypatch.setattr(native, "_prebuild", lambda i, stopped: built.append(lock.locked()))
+    monkeypatch.setattr(native, "_prebuild", lambda i, *a: built.append(lock.locked()))
     monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
     monkeypatch.setattr(rotq, "start_builds", lambda *a: None)
     monkeypatch.setattr(rotq, "prepare", lambda *a: ())
@@ -509,3 +509,39 @@ def test_a_stopped_check_leaves_the_card_undecided(monkeypatch):
             if isinstance(state, dict):
                 state.pop(91, None)
     stop_point()  # outside a check: nothing
+
+
+def test_kernels_a_check_needs_next_compile_without_the_render_lock(monkeypatch):
+    """An unlisted card's tile is known only after its race, inside the check."""
+    from core.inference import diffusion_convrot_quant, diffusion_cuda_graph
+    from core.inference import diffusion_native_w8a8_cuda as native
+
+    lock, built, ran = threading.Lock(), [], []
+
+    def kernels(index):
+        ran.append("race")
+        native._build(index, {("native", n): (n,) for n in range(3)})
+        ran.append("check")
+
+    monkeypatch.setattr(gi8, "_CHECKED", set())
+    monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.3)
+    monkeypatch.setattr(native, "_BUILT", {})
+    monkeypatch.setattr(diffusion_convrot_quant, "probe_prewarm_enabled", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device", lambda i: contextlib.nullcontext())
+    monkeypatch.setattr(native, "_build_gemm", lambda i, n: built.append((n, lock.locked())))
+    monkeypatch.setattr(w8, "_card_index", lambda *a: 92)
+    monkeypatch.setattr(w8, "_multiply_refusal", kernels)
+    monkeypatch.setattr(native, "_prebuild", lambda *a: None)
+    monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
+    monkeypatch.setattr(rotq, "start_builds", lambda *a: None)
+    monkeypatch.setattr(rotq, "prepare", lambda *a: ())
+    monkeypatch.setattr(
+        diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
+    )
+    pipe, engaged = torch.nn.Identity(), []
+    pipe.__dict__[gi8._HELD_ATTR] = [(torch.nn.Linear(4, 4), 1)]
+    gi8.check_on_idle(pipe, None, lock, renders = lambda: 1, engaged = lambda: engaged.append(1)).join(
+        10
+    )
+    assert sorted(built) == [(0, False), (1, False), (2, False)]
+    assert ran == ["race", "race", "check"] and engaged == [1] and not lock.locked()

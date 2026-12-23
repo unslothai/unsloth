@@ -3553,6 +3553,7 @@ def _graph_latency(
     g = torch.Generator(device = "cpu").manual_seed(5)
     ops = []
     for m, n, k in shapes:
+        stop_point()
         a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
         w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
         xs = torch.full((m,), 1e-3, device = dev, dtype = torch.bfloat16)

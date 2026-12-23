@@ -392,6 +392,7 @@ def start_builds(
     linears: list,
     index: int,
     stopped: Any = None,
+    threads: int = 8,
 ) -> Any:
     """Compile the kernels ``prepare`` will check, several at a time and outside the GIL, while the caller goes on. No
     launch: nothing else on the card is disturbed. ``stopped()`` true skips what has not started. Returns the pool to
@@ -423,7 +424,7 @@ def start_builds(
         except Exception:  # noqa: BLE001 - ``prepare`` launches it and decides
             pass
 
-    workers = max(1, min(8, os.cpu_count() or 1, len(jobs)))
+    workers = max(1, min(threads, os.cpu_count() or 1, len(jobs)))
     pool = ThreadPoolExecutor(max_workers = workers, thread_name_prefix = "unsloth-gguf-rotq")
     for job in jobs:
         pool.submit(build, job)

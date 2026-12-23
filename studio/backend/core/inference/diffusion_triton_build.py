@@ -20,6 +20,14 @@ class CheckStopped(BaseException):
     """A request came: the check ends at a ``stop_point``. No ``Exception``, which the checks read as a failed kernel."""
 
 
+class KernelsFirst(CheckStopped):
+    """The check now knows which kernels it launches next: ``jobs``, to compile without the render lock before it goes on."""
+
+    def __init__(self, jobs: dict) -> None:
+        super().__init__()
+        self.jobs = jobs
+
+
 @contextlib.contextmanager
 def stoppable(stopped: Callable[[], bool]):
     """The checks of this thread raise ``CheckStopped`` at their next ``stop_point`` once ``stopped()``. Yields a dict

@@ -264,7 +264,23 @@ def eager_check(index: int, stopped: Any, check: Any) -> Any:
         raise
 
 
-def build_eager_tile(index: int, stopped: Any) -> None:
+def build_first(
+    index: int,
+    jobs: dict,
+    stopped: Any,
+    threads: Optional[int] = None,
+) -> None:
+    """Compile the ``jobs`` of a ``KernelsFirst``; no launch. One that does not build here is left to its check."""
+    _build(index, jobs, stopped, threads)
+    if not stopped():
+        _BUILT.setdefault(index, set()).update(jobs)
+
+
+def build_eager_tile(
+    index: int,
+    stopped: Any,
+    threads: Optional[int] = None,
+) -> None:
     """Compile what ``eager_gemm_tile`` launches first on card ``index``, after its race; no launch. Never raises."""
     try:
         import torch
@@ -278,7 +294,7 @@ def build_eager_tile(index: int, stopped: Any) -> None:
             and not gemm_enabled_for(index)
         ):
             jobs = _gemm_build_jobs(index, g8._unlisted_tile(index), None)
-            _build(index, {k: j for k, j in jobs.items() if j[-1] != "res"}, stopped)
+            _build(index, {k: j for k, j in jobs.items() if j[-1] != "res"}, stopped, threads)
     except Exception:  # noqa: BLE001 - the check builds them
         pass
 
@@ -792,10 +808,12 @@ def _build(
     index: int,
     jobs: dict,
     stopped: Any = None,
+    threads: Optional[int] = None,
 ) -> None:
     """Compile ``jobs`` this process has not built yet on several threads; the checks' launches then find them in
     Triton's cache. Runs no kernel and decides nothing: one that does not build here is built, and judged, by its check.
-    ``stopped()`` true skips what has not started. Never raises."""
+    ``stopped()`` true skips what has not started. Inside a check that gives way to requests it compiles nothing and
+    raises ``KernelsFirst``: that check holds the render lock. Never raises otherwise."""
     try:
         import time
         from concurrent.futures import ThreadPoolExecutor
@@ -803,12 +821,16 @@ def _build(
         import torch
 
         from .diffusion_convrot_quant import _PREWARM_MAX_WORKERS, probe_prewarm_enabled
-        from .diffusion_triton_build import stop_point
+        from .diffusion_triton_build import KernelsFirst, current_stop
 
         done = _BUILT.setdefault(index, set())
         todo = [(key, job) for key, job in jobs.items() if key not in done]
-        workers = min(_PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(todo))
-        if workers < 2 or not probe_prewarm_enabled():
+        workers = min(threads or _PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(todo))
+        if not todo or not probe_prewarm_enabled():
+            return
+        if current_stop() is not None:
+            raise KernelsFirst(dict(todo))
+        if workers < 2 and threads is None:
             return
         t0 = time.perf_counter()
 
@@ -827,7 +849,6 @@ def _build(
 
         with ThreadPoolExecutor(workers, thread_name_prefix = "unsloth-native-build") as pool:
             built = sum(pool.map(one, todo))
-        stop_point()
         _log().info(
             "diffusion.native_rotq: compiled %d of %d INT8 check kernels on cuda:%d in %.1f s on %d threads (first "
             "start with this card, driver and PyTorch)",
@@ -841,7 +862,11 @@ def _build(
         pass
 
 
-def _prebuild(index: int, stopped: Any = None) -> None:
+def _prebuild(
+    index: int,
+    stopped: Any = None,
+    threads: Optional[int] = None,
+) -> None:
     """``_build`` every kernel a first ``prepare`` checks on card ``index``; nothing once its verdicts are stored."""
     try:
         import torch
@@ -860,7 +885,7 @@ def _prebuild(index: int, stopped: Any = None) -> None:
         cfg = None if g8.unlisted_arch(cap) else g8.arch_config(cap)
         tma = g8.tma_config(cap) if g8._tensor_descriptor() is not None else None
         jobs.update(_gemm_build_jobs(index, cfg, tma))
-        _build(index, jobs, stopped)
+        _build(index, jobs, stopped, threads)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1392,6 +1417,7 @@ def _gemm_probe_cases(index: int, tile: Optional[tuple] = None) -> Any:
     g = torch.Generator(device = "cpu").manual_seed(9)
     cases = []
     for m, n, k, bias in _GEMM_PROBE_SHAPES:
+        stop_point()
         a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8)
         w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8)
         b = (torch.randn(n, generator = g) * 0.1).to(torch.bfloat16) if bias else None
