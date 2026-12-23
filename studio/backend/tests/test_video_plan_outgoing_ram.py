@@ -133,6 +133,7 @@ def _image(pc, pipe):
 @pytest.fixture
 def client(pc, monkeypatch):
     """The real routes, arbiter and video backend; only the worker's loading itself is left out."""
+    pytest.importorskip("diffusers")
     import routes.video as video_routes
 
     backend = v.VideoBackend()
