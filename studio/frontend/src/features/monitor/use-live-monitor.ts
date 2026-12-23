@@ -53,7 +53,11 @@ export function displayedGpu(
 }
 
 export function gpuKey(device: GpuDevice, position: number): string {
-  return String(device.visible_ordinal ?? device.index ?? position);
+  const ordinal = String(device.visible_ordinal ?? device.index ?? position);
+  // A backend can assign the same visible slot to a different physical card.
+  if (!device.name && device.index_kind == null && device.memory_total_gb == null &&
+      (device.index == null || device.index === Number(ordinal))) return ordinal;
+  return JSON.stringify([ordinal, device.index_kind, device.index, device.name, device.memory_total_gb]);
 }
 
 function finite(value: number | null | undefined): number | null {
@@ -108,6 +112,15 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
   let measured = Date.now();
   const started = performance.now();
   let mono = started, apiReceived = measured, latency = 0;
+  // Only time the request carrying the server clock. System setup and
+  // counter collection may perform synchronous work before the API call.
+  const readApi = async () => {
+    const sent = performance.now();
+    const info = await withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS);
+    apiReceived = Date.now();
+    latency = performance.now() - sent;
+    return info;
+  };
   const [systemResult, countersResult, apiResult] = await Promise.allSettled([
     fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs, powerHistory: true }).then(info => {
       measured = Date.now();
@@ -115,11 +128,7 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
       return info;
     }),
     fetchCounters(),
-    withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS).then(info => {
-      apiReceived = Date.now();
-      latency = performance.now() - started;
-      return info;
-    }),
+    readApi(),
   ]);
   if (!active()) return;
   const system = settled(systemResult);
@@ -141,7 +150,7 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     const jump = observation?.jump ?? false;
     const sync = observation ?? prior;
     const gpuOffset = sync?.offset;
-    const clock = sensorClock(measured, stamp, age, reset || jump ? undefined : previous?.cpuOffset);
+    const clock = sensorClock(measured, stamp, age, reset || jump ? undefined : previous?.cpuOffset, sync);
     const sample: MonitorSample = {
       gpuOffset, mono, sync,
       cpuTrace: stamp != null ? system?.cpu?.power_history : undefined,
@@ -201,14 +210,14 @@ export function useLiveMonitorPolling(
         return;
       }
       inFlight = true;
-      const started = Date.now();
+      const started = performance.now();
       const token = generation;
       const active = () => !cancelled && !document.hidden && token === generation;
       void poll(intervalMs, active, continuous).finally(() => {
         continuous = active();
         inFlight = false;
         if (!(cancelled || document.hidden)) {
-          timer = window.setTimeout(tick, Math.max(100, intervalMs - (Date.now() - started)));
+          timer = window.setTimeout(tick, Math.max(100, intervalMs - (performance.now() - started)));
         }
       });
     };

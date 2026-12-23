@@ -177,6 +177,31 @@ function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number]
   return { key: y.key, previous: a.t, from, through, wh, points: packed };
 }
 
+// Keep the package chart on the same timeline as its integral. Only expand
+// the CPU series, so a package publication never creates a GPU or RAM sample.
+export function packageChart(samples: readonly MonitorSample[]): MonitorSample[] {
+  const points: MonitorSample[] = [];
+  const noDevices: GpuSample[] = [];
+  for (const row of samples) {
+    const at = row.cpuTime ?? row.t;
+    const seriesBreak = row.breakBefore || row.seriesBreaks?.includes("cpuPowerW");
+    const previous = points.at(-1);
+    if (!seriesBreak && previous && previous.cpuPowerW != null && row.cpuPowerW != null && row.cpuTrace?.length) {
+      const curve = packagePoints({at:previous.t,watts:previous.cpuPowerW},
+        {at,watts:row.cpuPowerW},row.cpuTrace,row.cpuOffset);
+      for (let i=1; i<curve.length-1; i++) {
+        points.push({...row, gpus:noDevices, t:curve[i].at, cpuPowerW:curve[i].watts});
+      }
+    }
+    if (previous && at <= previous.t) {
+      if (!seriesBreak && row.cpuPowerW != null && previous.cpuPowerW != null) continue;
+      while (points.length && points[points.length - 1].t >= at) points.pop();
+    }
+    points.push({...row, gpus:noDevices, t:at});
+  }
+  return points;
+}
+
 export function samplesInWindow(
   samples: readonly MonitorSample[],
   now: number,

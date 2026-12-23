@@ -686,3 +686,12 @@ test("dense GPU intervals keep bounded numeric storage and exact fractional clip
   assert.ok(ArrayBuffer.isView(points) && points.byteLength <= trace.length * 16);
   assert.ok(Math.abs(windowEnergy(rows,500).energyTotals["0"]*3600-38.75)<1e-8);
 });
+
+test("package chart includes interior peaks and respects pauses", async () => {
+  const { packageChart } = await import("../src/features/monitor/live-history.ts");
+  const x = {...sample(0,40),cpuTime:0,cpuPowerW:40};
+  const y = {...sample(4000,40),cpuTime:4000,cpuPowerW:40,
+    cpuTrace:[[2000,140]] as [number,number][]};
+  assert.deepEqual(packageChart([x,y]).map(s=>[s.t,s.cpuPowerW]),[[0,40],[2000,140],[4000,40]]);
+  assert.equal(packageChart([x,{...y,breakBefore:true}]).length,2);
+});

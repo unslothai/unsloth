@@ -38,3 +38,9 @@ test("a faster clock observation repairs a slow initial response without a false
   assert.equal(syncClock(fixed, 6000, 1200, 6000).offset, 0);
   assert.equal(syncClock(fixed, 9000, 10, 4000).jump, true);
 });
+
+test("a delayed /system response cannot shift CPU publications by 1200 ms", async () => {
+  const {sensorClock} = await import("../src/features/monitor/sensor-energy.ts");
+  assert.equal(sensorClock(11200,9000,1000,undefined,{offset:0,latency:8}).time,9000);
+  assert.equal(sensorClock(11200,9000,1000).time,10200);
+});

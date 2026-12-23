@@ -9,17 +9,20 @@ import { windowCpuWh, windowEnergy } from "../src/features/monitor/live-history.
 test("polling drops late results and never bridges failures or hidden time", async (t) => {
   let cleanup: () => void;
   let tick: () => void;
-  let now = 1000;
-  let fail = false;
+  let now = 1000, rollback = false, delay = 0;
+  let fail = false, setupDelay = 0;
   let countersFail = false;
   const doc = Object.assign(new EventTarget(), { hidden: false });
   let requested = false;
   const fixtures = {
     useEffect(effect: () => () => void) { cleanup = effect(); },
     async fetchSystemInfo(opts: { powerHistory?: boolean }) {
+      const stamp = now + 60000;
+      now += setupDelay;
+      if (rollback) now -= 3600000;
       requested = opts.powerHistory === true;
       if (fail) throw Error("offline");
-      return { cpu: { temperature_c: 41, power_draw_w: 100 },
+      return { cpu: { sampled_at_ms: setupDelay ? stamp : undefined, temperature_c: 41, power_draw_w: 100 },
         gpu: {available:true,devices:[{index:0,power_draw_w:40}]},
         gpu_power_history:Array.from({length:10},(_,i)=>[now+60000-3600+400*i,200]) };
     },
@@ -32,12 +35,12 @@ test("polling drops late results and never bridges failures or hidden time", asy
   Object.assign(globalThis, {
     document: doc, fixtures,
     window: {
-      setTimeout(fn: () => void, ms: number) { if (ms === 1000) tick = fn; return 1; },
+      setTimeout(fn: () => void, ms: number) { delay = ms; if (ms === 1000) tick = fn; return 1; },
       clearTimeout() {},
     },
   });
   t.mock.method(Date, "now", () => now);
-  t.mock.method(performance, "now", () => now);
+  t.mock.method(performance, "now", () => rollback ? 100000 : now);
   const stubs = new Set(["@/features/auth", "@/features/chat/api/chat-api",
     "@/hooks/use-system", "./window-store", "react"]);
   const source = `
@@ -102,4 +105,25 @@ test("polling drops late results and never bridges failures or hidden time", asy
   assert.equal(state().samples.length, 5);
   assert.ok(requested);
   assert.ok(Math.abs(windowEnergy(state().samples, 0).energyTotals["0"]-0.2)<1e-10);
+  const {gpuKey} = await import("../src/features/monitor/use-live-monitor.ts");
+  await t.test("different physical GPUs do not share an ordinal history",()=>{
+    assert.notEqual(gpuKey({visible_ordinal:0,index:0,name:"A"},0),gpuKey({visible_ordinal:0,index:1,name:"B"},0));
+  });
+  await t.test("preparing system data does not inflate API clock latency",async()=>{
+    setupDelay = 1200;
+    const at = now;
+    useLiveMonitorPolling(1000,false);
+    await flush();
+    assert.equal(state().samples.at(-1)?.cpuTime,at);
+    cleanup!();
+    setupDelay = 0;
+  });
+  await t.test("wall rollback during fetch does not stall the timer",async()=>{
+    useLiveMonitorPolling(1000,false);
+    await flush();
+    rollback=true;
+    tick!();
+    await flush();
+    assert.ok(delay <= 1000);
+  });
 });

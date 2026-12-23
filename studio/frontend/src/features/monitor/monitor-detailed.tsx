@@ -62,6 +62,7 @@ function temperatureTone(celsius: number | null): string | undefined {
 }
 
 export function sensorWidgets({
+  packageRows,
   energy: energyTotals,
   cpuWh,
   powerLabel,
@@ -73,6 +74,7 @@ export function sensorWidgets({
   windowMs,
   temperatureUnit,
 }: {
+  packageRows: readonly MonitorSample[];
   cpuWh: number | null;
   powerLabel: string;
   temperatureLabel: string;
@@ -131,9 +133,9 @@ export function sensorWidgets({
       ),
     });
   }
-  const cpuWatts = samples.map((sample) => sample.cpuPowerW ?? null);
+  const cpuWatts = packageRows.map((sample) => sample.cpuPowerW ?? null);
   if (cpuWatts.some((value) => value != null)) {
-    const draw = cpuWatts.at(-1);
+    const draw = samples.at(-1)?.cpuPowerW;
     const peak = Math.max(0, cpuWatts.reduce<number>((max, value) => Math.max(max, value ?? 0), 0));
     cards.push({
       id: "cpu-power",
@@ -150,7 +152,7 @@ export function sensorWidgets({
           chart={
             <CardChart
               label={powerLabel}
-              samples={samples}
+              samples={packageRows}
               windowMs={windowMs}
               max={Math.max(10, Math.ceil(peak))}
               series={[{ label: powerLabel, color: COLORS.tertiary, sensor: "cpuPowerW", values: cpuWatts }]}
@@ -163,6 +165,7 @@ export function sensorWidgets({
   }
   devices.forEach((device, position) => {
     const key = gpuKey(device, position);
+    const slot = device.visible_ordinal ?? device.index ?? position;
     const name = many ? gpuLabel(device, position) : "GPU";
     const temperature = device.temperature_c ?? null;
     const power = device.power_draw_w ?? null;
@@ -171,7 +174,7 @@ export function sensorWidgets({
     const watts = gpuSeries(samples, key, (gpu) => gpu.powerW);
     if (temperature != null || temps.some((value) => value != null)) {
       cards.push({
-        id: `${key}-temp`,
+        id: `${slot}-temp`,
         title: `${name} temperature`,
         span: 1,
         element: (
@@ -212,7 +215,7 @@ export function sensorWidgets({
       const energy = energyTotals[key] ?? null;
       const peak = Math.max(0, ...watts.map((value) => value ?? 0));
       cards.push({
-        id: `${key}-power`,
+        id: `${slot}-power`,
         title: `${name} power`,
         span: 1,
         element: (
@@ -254,7 +257,7 @@ export function sensorWidgets({
     if (!unified && total > 0) {
       const used = device.vram_used_gb ?? null;
       cards.push({
-        id: `${key}-vram`,
+        id: `${slot}-vram`,
         title: `${name} VRAM`,
         span: 1,
         element: (

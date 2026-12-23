@@ -63,6 +63,7 @@ import {
   samplesInWindow,
   windowEnergy,
   thinSamples,
+  packageChart,
 } from "./live-history";
 import {
   ModelsTable,
@@ -1463,10 +1464,14 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     failures,
   } = useLiveMonitorStore();
   const now = latest(allSamples)?.t ?? Date.now();
-  const { samples, cpuWh, energyTotals } = useMemo(() => {
+  const { samples, packageRows, cpuWh, energyTotals } = useMemo(() => {
     const raw = samplesInWindow(allSamples, now, windowMs);
-    return { samples: thinSamples(raw, MAX_CHART_POINTS), ...windowEnergy(allSamples, now - windowMs) };
-  }, [allSamples, now, windowMs]);
+    return {
+      samples: thinSamples(raw, MAX_CHART_POINTS),
+      packageRows: detailed ? thinSamples(packageChart(raw), MAX_CHART_POINTS) : [],
+      ...windowEnergy(allSamples, now - windowMs),
+    };
+  }, [allSamples, now, windowMs, detailed]);
   const phase = modelPhase(api);
   const status = headerStatus(phase, failures, paused);
   const gpu = displayedGpu(system);
@@ -1540,7 +1545,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       const key = gpuKey(device, position);
       const label = devices.length > 1 ? gpuLabel(device, position) : undefined;
       widgets.push({
-        id: `gpu-${key}`,
+        id: `gpu-${device.visible_ordinal ?? device.index ?? position}`,
         title: label ?? device.name ?? "GPU",
         span: 1,
         element: (
@@ -1580,6 +1585,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
   if (detailed) {
     widgets.push(
       ...sensorWidgets({
+        packageRows,
         energy: energyTotals,
         cpuWh,
         powerLabel: "CPU " + t("settings.resources.liveMonitor.power"),
