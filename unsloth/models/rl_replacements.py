@@ -12508,6 +12508,25 @@ def dpo_trainer_chunked_logprobs(function_name, function):
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_chunked_logprobs)
 
 
+_ALL_HIDDEN_STATES = re.compile(
+    r"""(\["output_hidden_states"\] = |\boutput_hidden_states=)True\b"""
+)
+_READS_ALL_HIDDEN_STATES = re.compile(r"""\.hidden_states\b|\[["']hidden_states["']\]""")
+
+
+def rl_trainer_last_hidden_state_only(function_name, function):
+    """TRL < 0.29 asks DPO's forward (and its Liger DPO / GKD losses) for every layer's hidden states and reads only
+    the last output. Each layer's output then stays on the GPU until the forward returns, is copied to padded rows and
+    again to fp32: 3 GiB for Qwen3-8B at 4 rows of 864 tokens. A body that reads them keeps the request."""
+    if "output_hidden_states" not in function or _READS_ALL_HIDDEN_STATES.search(function):
+        return function
+    return _ALL_HIDDEN_STATES.sub(r"\1False", function)
+
+
+RL_FUNCTIONS["dpo_trainer"].append(rl_trainer_last_hidden_state_only)
+RL_FUNCTIONS["gkd_trainer"].append(rl_trainer_last_hidden_state_only)
+
+
 # DPO (TRL 0.29 - 1.14, _compute_loss): log-probs, entropy, logits/* means and token accuracy from hidden states.
 try:
     from unsloth_zoo.fused_losses.fused_linear import (
