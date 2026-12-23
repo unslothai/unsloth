@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 import json
+import os
 from importlib.metadata import PathDistribution
 from pathlib import Path
 
 import pytest
 
-from utils import update_status
+from utils import docker_data, update_status
 
 
 def _write(path: Path, text: str) -> None:
@@ -102,3 +103,106 @@ def test_pypi_install_without_image_provenance_stays_pypi(tmp_path, monkeypatch)
     update_status.reset_install_source_cache()
     assert status["install_source"] == "pypi"
     assert "docker_image" not in status
+
+
+CONTAINER_ROOT = "308 68 0:46 / / rw,relatime - overlay overlay rw,lowerdir=/l,upperdir=/u"
+UNNAMED = "ab7e206f51c7bda7214303a936bc83f61f7dacc6a87e1bc1d9387cc967b19979"
+PODS = "/var/lib/kubelet/pods/0c1d/volumes"
+
+
+def _mount(
+    root: str,
+    point: str,
+    fs_type: str = "ext4",
+) -> str:
+    point = point.replace(" ", "\\040")
+    return f"351 308 8:1 {root} {point} rw,relatime master:1 - {fs_type} /dev/sda1 rw"
+
+
+@pytest.fixture
+def ephemeral_home(docker_studio, monkeypatch):
+    home = docker_studio / "studio home"
+    home.mkdir()
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(home))
+    _write(docker_studio / "etc/unsloth-studio-image", "unsloth/unsloth\n")
+    mountinfo = docker_studio / "mountinfo"
+    monkeypatch.setattr(docker_data, "MOUNTINFO", str(mountinfo))
+
+    def read(*mounts: str) -> str | None:
+        mountinfo.write_text("\n".join([CONTAINER_ROOT, *mounts]) + "\n", encoding = "utf-8")
+        status = update_status.get_studio_install_source_status("2026.12.1")
+        return status["docker_ephemeral_home"]
+
+    read.home = os.path.realpath(home)
+    return read
+
+
+linux_paths = pytest.mark.skipif(os.name == "nt", reason = "mountinfo holds POSIX paths")
+
+
+@linux_paths
+@pytest.mark.parametrize(
+    "root, fs_type",
+    [
+        (f"/var/lib/docker/volumes/{UNNAMED}/_data", "ext4"),
+        (f"/volumes/{UNNAMED}/_data", "btrfs"),
+        (f"/home/u/.local/share/containers/storage/volumes/{UNNAMED}/_data", "ext4"),
+        (f"/var/lib/nerdctl/1935db59/volumes/default/{UNNAMED}/_data", "xfs"),
+        (f"{PODS}/kubernetes.io~empty-dir/studio", "ext4"),
+        ("/", "tmpfs"),
+    ],
+)
+def test_a_throwaway_mount_is_reported_with_the_folder_to_rescue(ephemeral_home, root, fs_type):
+    assert ephemeral_home(_mount(root, ephemeral_home.home, fs_type)) == ephemeral_home.home
+
+
+@linux_paths
+def test_no_mount_on_the_home_is_reported(ephemeral_home):
+    assert ephemeral_home() == ephemeral_home.home
+    home = ephemeral_home.home
+    beside = [_mount("/srv/a", f"{home}/outputs"), _mount("/srv/b", f"{home}-app")]
+    assert ephemeral_home(*beside) == home
+
+
+@linux_paths
+@pytest.mark.parametrize(
+    "root, fs_type",
+    [
+        ("/var/lib/docker/volumes/unsloth-studio/_data", "ext4"),
+        ("/volumes/deadbeef/_data", "btrfs"),
+        ("/home/u/unsloth", "ext4"),
+        (f"/docker-desktop-bind-mounts/Ubuntu/{UNNAMED}", "ext4"),
+        ("/Users/u/unsloth", "fakeowner"),
+        ("/appdata/unsloth", "fuse.shfs"),
+        ("/", "ext4"),
+        ("/", "nfs4"),
+        (f"{PODS}/kubernetes.io~local-volume/pv", "xfs"),
+    ],
+)
+def test_a_named_volume_or_a_host_folder_is_not_reported(ephemeral_home, root, fs_type):
+    assert ephemeral_home(_mount(root, ephemeral_home.home, fs_type)) is None
+
+
+@linux_paths
+def test_the_closest_mount_above_the_home_decides(ephemeral_home):
+    parent = os.path.dirname(ephemeral_home.home)
+    lasting = _mount("/srv/unsloth", parent)
+    assert ephemeral_home(lasting) is None
+    unnamed = _mount(f"/var/lib/docker/volumes/{UNNAMED}/_data", ephemeral_home.home)
+    assert ephemeral_home(unnamed, lasting) == ephemeral_home.home
+
+
+@linux_paths
+def test_a_linked_home_is_followed_to_its_volume(ephemeral_home, monkeypatch):
+    link = Path(ephemeral_home.home).with_name("link")
+    link.symlink_to(ephemeral_home.home)
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(link))
+    assert ephemeral_home(_mount("/srv/unsloth", ephemeral_home.home)) is None
+
+
+@linux_paths
+def test_an_unreadable_mount_table_gives_no_warning(ephemeral_home, monkeypatch, tmp_path):
+    assert ephemeral_home("351 308 8:1 / / rw") is None
+    monkeypatch.setattr(docker_data, "MOUNTINFO", str(tmp_path / "missing"))
+    status = update_status.get_studio_install_source_status("2026.12.1")
+    assert status["docker_ephemeral_home"] is None

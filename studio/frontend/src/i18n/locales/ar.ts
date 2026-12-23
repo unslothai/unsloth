@@ -4895,6 +4895,11 @@ export const ar = {
         dockerUpdateCommand: "أمر تحديث Docker",
         dockerPullThenRecreate: "للانتقال إلى أحدث صورة، اسحبها، ثم احذف الحاوية وشغّلها مجددًا بأمر docker run نفسه والمجلدات (volumes) نفسها. تحتفظ المجلدات ببيانات Unsloth:",
         dockerPullCommand: "أمر docker pull",
+        dockerDataNotKept: "بيانات Unsloth ليست على volume له اسم ولا في مجلد على المضيف، لذلك ستفقد حسابك ومحادثاتك ومشاريعك ونماذجك المُدرَّبة عند حذف هذه الحاوية.",
+        dockerCopyData: "للاحتفاظ بها، انسخها إلى volume جديد قبل الانتقال إلى أحدث صورة. يوقف الأمر Unsloth أولًا. على Windows، شغّله في موجه الأوامر (cmd)، لأن PowerShell قد يُتلف النسخة:",
+        dockerCopyDataCommand: "أمر النسخ في Docker",
+        dockerPullThenAddVolume: "ثم اسحب أحدث صورة، واحذف الحاوية وشغّلها مجددًا بأمر docker run نفسه، مع إضافة خيار الـ volume أدناه:",
+        dockerVolumeOption: "خيار الـ volume لأمر docker run",
         desktopReady: "تحديثات تطبيق سطح المكتب",
         desktopReadyDescription:
           "تحقق مما إذا كان يتوفر إصدار أحدث من تطبيق سطح المكتب.",

@@ -20,6 +20,8 @@ from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
+from utils.docker_data import lost_with_container
+
 PACKAGE_NAME = "unsloth"
 PYPI_JSON_URL = "https://pypi.org/pypi/unsloth/json"
 PYPI_TIMEOUT_SECONDS = 3
@@ -161,6 +163,10 @@ def get_studio_install_source_status(current_version: str) -> dict[str, Any]:
     if install_source == "docker":
         status["docker_image"] = _docker_image()
         status["docker_updater"] = shutil.which(DOCKER_UPDATER) is not None
+        from utils.paths import studio_root
+
+        home = str(studio_root())
+        status["docker_ephemeral_home"] = home if lost_with_container(home) else None
     return status
 
 

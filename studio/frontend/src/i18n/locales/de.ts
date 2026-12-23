@@ -4950,6 +4950,11 @@ export const de = {
         dockerUpdateCommand: "Docker-Update-Befehl",
         dockerPullThenRecreate: "Um auf das neueste Image zu wechseln, laden Sie es herunter, entfernen Sie dann den Container und starten Sie ihn mit demselben docker run-Befehl und denselben Volumes neu. Die Volumes behalten die Daten von Unsloth:",
         dockerPullCommand: "docker pull-Befehl",
+        dockerDataNotKept: "Die Daten von Unsloth liegen weder auf einem benannten Volume noch in einem Ordner des Hosts. Wenn dieser Container entfernt wird, gehen Ihr Konto, Ihre Chats, Projekte und trainierten Modelle verloren.",
+        dockerCopyData: "Um sie zu behalten, kopieren Sie sie in ein neues Volume, bevor Sie auf das neueste Image wechseln. Der Befehl stoppt Unsloth zuerst. Führen Sie ihn unter Windows in der Eingabeaufforderung (cmd) aus, weil PowerShell die Kopie beschädigen kann:",
+        dockerCopyDataCommand: "Docker-Kopierbefehl",
+        dockerPullThenAddVolume: "Laden Sie dann das neueste Image herunter, entfernen Sie den Container und starten Sie ihn mit demselben docker run-Befehl neu, ergänzt um die folgende Volume-Option:",
+        dockerVolumeOption: "Volume-Option für docker run",
         desktopReady: "Updates für die Desktop-App",
         desktopReadyDescription:
           "Prüfen Sie, ob eine neuere Version der Desktop-App verfügbar ist.",

@@ -5239,6 +5239,11 @@ export const nl = {
         dockerUpdateCommand: "Docker-updateopdracht",
         dockerPullThenRecreate: "Om naar de nieuwste image te gaan: haal hem op, verwijder dan de container en start hem opnieuw met dezelfde docker run-opdracht en dezelfde volumes. De volumes bewaren de gegevens van Unsloth:",
         dockerPullCommand: "docker pull-opdracht",
+        dockerDataNotKept: "De gegevens van Unsloth staan niet op een volume met een naam of in een map op de host, dus je account, chats, projecten en getrainde modellen gaan verloren wanneer deze container wordt verwijderd.",
+        dockerCopyData: "Kopieer ze naar een nieuw volume voordat je naar de nieuwste image gaat om ze te behouden. De opdracht stopt Unsloth eerst. Voer hem in Windows uit in de Opdrachtprompt (cmd), omdat PowerShell de kopie kan beschadigen:",
+        dockerCopyDataCommand: "Docker-kopieeropdracht",
+        dockerPullThenAddVolume: "Haal daarna de nieuwste image op, verwijder de container en start hem opnieuw met dezelfde docker run-opdracht, aangevuld met de volume-optie hieronder:",
+        dockerVolumeOption: "Volume-optie voor docker run",
         desktopReady: "Updates van de desktop-app",
         desktopReadyDescription:
           "Controleren of er een nieuwere versie van de desktop-app beschikbaar is.",

@@ -45,15 +45,27 @@ const { UpdateStudioInstructions } = loadWithStubs<
 
 type Props = React.ComponentProps<typeof UpdateStudioInstructions>;
 
-function commands(props: Partial<Props>): string[] {
-  const html = renderToStaticMarkup(
+function render(props: Partial<Props>): string {
+  return renderToStaticMarkup(
     React.createElement(UpdateStudioInstructions, {
       defaultShell: "unix",
       ...props,
     } as Props),
   );
-  return [...html.matchAll(/<input[^>]*value="([^"]*)"/g)].map((m) =>
-    m[1].replaceAll("&lt;", "<").replaceAll("&gt;", ">"),
+}
+
+function unescapeHtml(html: string): string {
+  return html
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&amp;", "&");
+}
+
+function commands(props: Partial<Props>): string[] {
+  return [...render(props).matchAll(/<input[^>]*value="([^"]*)"/g)].map((m) =>
+    unescapeHtml(m[1]),
   );
 }
 
@@ -74,6 +86,28 @@ test("the ROCm image, which has no updater, offers a pull of its own tag", () =>
     docker: { image: "unsloth/unsloth-rocm:gfx906-studio", updater: false },
   });
   assert.deepEqual(shown, ["docker pull unsloth/unsloth-rocm:gfx906-studio"]);
+});
+
+test("data that goes with the container gets a warning and a copy command, not the promise", () => {
+  const texts = en.settings.about.update;
+  const docker = { image: "unsloth/unsloth", updater: true };
+  const kept = unescapeHtml(render({ installSource: "docker", docker }));
+  assert.ok(kept.includes(texts.dockerPullThenRecreate));
+  assert.ok(!kept.includes(texts.dockerDataNotKept));
+
+  const props = {
+    installSource: "docker",
+    docker: { ...docker, ephemeralHome: "/data/studio" },
+  } as const;
+  const lost = unescapeHtml(render(props));
+  assert.ok(lost.includes(texts.dockerDataNotKept));
+  assert.ok(!lost.includes(texts.dockerPullThenRecreate));
+  assert.deepEqual(commands(props), [
+    "docker exec <container> unsloth-studio-update",
+    'docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C /data/studio ." | docker run --rm -i -v unsloth-studio:/data --entrypoint tar unsloth/unsloth -xk -C /data',
+    "docker pull unsloth/unsloth",
+    "-v unsloth-studio:/data/studio",
+  ]);
 });
 
 test("a real source checkout still pulls and reruns the local installer", () => {

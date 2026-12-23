@@ -24,6 +24,13 @@ const STUDIO_LOCAL_INSTALL_WINDOWS_CMD = ".\\install.ps1 --local";
 const STUDIO_DOCKER_UPDATE_CMD =
   "docker exec <container> unsloth-studio-update";
 
+const STUDIO_DOCKER_VOLUME = "unsloth-studio";
+
+// exec, not docker cp after a stop: a --rm container is gone once stopped, and cp skips a tmpfs.
+function dockerCopyDataCommand(image: string, home: string): string {
+  return `docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C ${home} ." | docker run --rm -i -v ${STUDIO_DOCKER_VOLUME}:/data --entrypoint tar ${image} -xk -C /data`;
+}
+
 const DOCS_INSTALL_URL = "https://unsloth.ai/docs/get-started/install";
 const DOCS_UPDATING_URL =
   "https://unsloth.ai/docs/get-started/install/updating";
@@ -43,7 +50,11 @@ export type UpdateInstallSource =
   | "local_repo"
   | "docker"
   | "unknown";
-export type DockerInstall = { image: string; updater: boolean };
+export type DockerInstall = {
+  image: string;
+  updater: boolean;
+  ephemeralHome?: string;
+};
 type UpdateInstallSourceState = UpdateInstallSource | "loading";
 
 function isLocalInstallSource(
@@ -264,13 +275,40 @@ export function UpdateStudioInstructions({
             />
           </>
         ) : null}
+        {docker.ephemeralHome ? (
+          <>
+            <p className="text-xs text-amber-600 dark:text-amber-400 leading-relaxed">
+              {t("settings.about.update.dockerDataNotKept")}
+            </p>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              {t("settings.about.update.dockerCopyData")}
+            </p>
+            <CopyableCommand
+              command={dockerCopyDataCommand(
+                docker.image,
+                docker.ephemeralHome,
+              )}
+              copyLabel={t("settings.about.update.dockerCopyDataCommand")}
+            />
+          </>
+        ) : null}
         <p className="text-xs text-muted-foreground leading-relaxed">
-          {t("settings.about.update.dockerPullThenRecreate")}
+          {t(
+            docker.ephemeralHome
+              ? "settings.about.update.dockerPullThenAddVolume"
+              : "settings.about.update.dockerPullThenRecreate",
+          )}
         </p>
         <CopyableCommand
           command={`docker pull ${docker.image}`}
           copyLabel={t("settings.about.update.dockerPullCommand")}
         />
+        {docker.ephemeralHome ? (
+          <CopyableCommand
+            command={`-v ${STUDIO_DOCKER_VOLUME}:${docker.ephemeralHome}`}
+            copyLabel={t("settings.about.update.dockerVolumeOption")}
+          />
+        ) : null}
         <UpdateDocsLinks />
       </div>
     );

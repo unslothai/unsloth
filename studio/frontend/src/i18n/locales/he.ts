@@ -4971,6 +4971,11 @@ export const he = {
         dockerUpdateCommand: "פקודת עדכון Docker",
         dockerPullThenRecreate: "כדי לעבור לאימג' החדש ביותר, משכו אותו, ואז מחקו את הקונטיינר והפעילו אותו שוב עם אותה פקודת docker run ואותם volumes. ה-volumes שומרים את הנתונים של Unsloth:",
         dockerPullCommand: "פקודת docker pull",
+        dockerDataNotKept: "הנתונים של Unsloth אינם נמצאים ב-volume בעל שם או בתיקייה במארח, ולכן החשבון, הצ'אטים, הפרויקטים והמודלים המאומנים שלכם יאבדו כשהקונטיינר הזה יימחק.",
+        dockerCopyData: "כדי לשמור אותם, העתיקו אותם ל-volume חדש לפני המעבר לאימג' החדש ביותר. הפקודה עוצרת תחילה את Unsloth. ב-Windows הריצו אותה בשורת הפקודה (cmd), כי PowerShell עלול לפגום בעותק:",
+        dockerCopyDataCommand: "פקודת ההעתקה של Docker",
+        dockerPullThenAddVolume: "לאחר מכן משכו את האימג' החדש ביותר, מחקו את הקונטיינר והפעילו אותו שוב עם אותה פקודת docker run, בתוספת אפשרות ה-volume שלמטה:",
+        dockerVolumeOption: "אפשרות ה-volume של docker run",
         desktopReady: "עדכוני אפליקציית שולחן עבודה",
         desktopReadyDescription:
           "בדוק האם קיימת גרסה חדשה יותר של אפליקציית שולחן העבודה.",
