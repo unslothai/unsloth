@@ -94,7 +94,8 @@ def _launches(plan):
 
 
 def _spilled(plan, cell):
-    if not cell["vram_gb"]:
+    # A "-cpubuild" / "-static" group is a build that cannot use its card: nothing to spill from.
+    if not cell["vram_gb"] or cell["group"].count("-") > 1:
         return False
     return plan["facts"][cell["model"]]["weight_bytes"] > cell["vram_gb"] * GIB
 

@@ -1816,7 +1816,7 @@ def test_pre_download_plan_threads_the_dev_flag():
     seed = inspect.getsource(video._video_seed_stays_resident)
     assert "dev = ltx25_dev" in seed
     planned = inspect.getsource(video.VideoBackend._video_planned_auto_denoiser_scheme)
-    assert planned.count("ltx25_dev = ltx25_dev,") == 2  # both seed checks
+    assert planned.count("ltx25_dev = ltx25_dev,") == 3  # every seed check
     for caller in (video.VideoBackend._run_load, video.VideoBackend.download_plan):
         src = inspect.getsource(caller)
         call = src[src.index("_video_planned_auto_denoiser_scheme(") :]

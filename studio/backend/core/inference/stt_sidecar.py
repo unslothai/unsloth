@@ -22,9 +22,10 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from loggers import get_logger
+from utils.audio_resampler import AudioResampler
 
 logger = get_logger(__name__)
 
@@ -761,12 +762,17 @@ def _remember_completed_download(
     return True
 
 
-class _SnapshotDownloadState:
-    """Tracks one background snapshot_download of a dictation repository.
+class _SttDownloadCancelled(Exception):
+    """Unwinds a run whose attempt is already marked cancelled."""
 
-    Like stt_ggml_sidecar's tracker, but a Transformers checkpoint is a whole
-    repo, so progress is the byte count of its cache blobs.
-    """
+
+class _SttDownloadState:
+    """Tracks one background download of a dictation model; each engine's ``_run`` picks the files."""
+
+    _label = "STT"
+    _progress_after_completion = False
+    # Refuse a file of unknown size; an engine that accepts one reports no total.
+    _needs_size = True
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -787,7 +793,7 @@ class _SnapshotDownloadState:
     def status(self) -> dict:
         with self._lock:
             downloading = self._thread is not None and self._thread.is_alive()
-            show_progress = downloading or self._complete
+            show_progress = downloading or (self._complete and self._progress_after_completion)
             snapshot = {
                 "downloading": downloading,
                 "model": self._model_id if downloading else None,
@@ -810,6 +816,9 @@ class _SnapshotDownloadState:
         snapshot["bytes_done"] = self._downloaded_bytes(*captured) if show_progress else None
         return snapshot
 
+    def _is_target(self, model_id: str) -> bool:
+        return self._model_id == model_id
+
     def cancel(
         self,
         model_id: Optional[str] = None,
@@ -824,7 +833,7 @@ class _SnapshotDownloadState:
             if download_id is not None:
                 if self._download_id != download_id:
                     return False
-            elif model_id is not None and self._model_id != model_id:
+            elif model_id is not None and not self._is_target(model_id):
                 return False
             self._cancelled = True
             process = self._process
@@ -833,23 +842,19 @@ class _SnapshotDownloadState:
             terminate_download(process)
         return True
 
+    @staticmethod
     def _downloaded_bytes(
-        self,
-        repo: Optional[str] = None,
-        revision: Optional[str] = None,
-        hub_cache: Optional[Path] = None,
-        selected_files: Optional[tuple[_SelectedHubFile, ...]] = None,
-        total: Optional[int] = None,
+        repo: Optional[str],
+        revision: Optional[str],
+        hub_cache: Optional[Path],
+        selected_files: tuple[_SelectedHubFile, ...],
+        total: Optional[int],
     ) -> Optional[int]:
         """Values come from status() under the lock, so a run starting mid-probe cannot mix totals."""
         try:
-            repo = repo if repo is not None else self._repo
-            revision = revision if revision is not None else self._revision
-            hub_cache = hub_cache or self._hub_cache or _active_hf_hub_cache()
-            selected_files = selected_files if selected_files is not None else self._selected_files
-            total = total if total is not None else self._total_bytes
-            if not repo or hub_cache is None or not selected_files:
+            if not repo or not selected_files:
                 return None
+            hub_cache = hub_cache or _active_hf_hub_cache()
             done = sum(
                 _downloaded_file_bytes(
                     hub_cache = hub_cache,
@@ -865,41 +870,7 @@ class _SnapshotDownloadState:
         except Exception:
             return None
 
-    def _run_worker(
-        self, args: list[str], hf_token: Optional[str], hub_cache: Path
-    ) -> tuple[bool, bytes]:
-        from core.inference.stt_download_worker import (
-            reap_download,
-            spawn_download,
-            terminate_download,
-        )
-
-        process = spawn_download(args, hf_token = normalize_token(hf_token), hub_cache = hub_cache)
-        with self._lock:
-            if self._cancelled:
-                terminate_download(process)
-            self._process = process
-        stderr = reap_download(process)
-        with self._lock:
-            if self._process is process:
-                self._process = None
-            cancelled = self._cancelled
-        if process.returncode == 0 and not cancelled:
-            return True, stderr
-        if cancelled or process.returncode < 0:
-            with self._lock:
-                self._cancelled = True
-            return False, stderr
-        detail = stderr.decode("utf-8", "replace").strip()
-        raise SttModelCompatibilityError(f"Download worker failed for '{self._repo}': {detail}")
-
-    def start(
-        self,
-        model_id: str,
-        hf_token: Optional[str] = None,
-        revision: Optional[str] = None,
-    ) -> str:
-        model_id = resolve_model_id(model_id)
+    def _start(self, model_id: str, *run_args) -> str:
         hub_cache = _capture_stt_hub_cache()
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
@@ -915,7 +886,7 @@ class _SnapshotDownloadState:
                 )
             self._model_id = model_id
             self._download_id = uuid.uuid4().hex
-            self._repo = resolve_model_repo(model_id)
+            self._repo = None
             self._revision = None
             self._hub_cache = hub_cache
             self._error = None
@@ -924,14 +895,156 @@ class _SnapshotDownloadState:
             self._complete = False
             self._cancelled = False
             self._process = None
-            thread = threading.Thread(
-                target = self._run,
-                args = (self._repo, hf_token, revision),
-                daemon = True,
-            )
+            thread = threading.Thread(target = self._run, args = run_args, daemon = True)
             self._thread = thread
             thread.start()
             return str(self._download_id)
+
+    def _run(self, *args) -> None:
+        raise NotImplementedError
+
+    def _cache_root(self, hub_cache: Optional[Path]) -> Path:
+        return hub_cache or self._hub_cache or _active_hf_hub_cache()
+
+    def _raise_if_cancelled(self) -> None:
+        with self._lock:
+            if self._cancelled:
+                raise _SttDownloadCancelled
+
+    def _resolve_files(
+        self,
+        repo: str,
+        filenames: Iterable[str],
+        hf_token: Optional[str],
+        revision: Optional[str] = None,
+    ) -> tuple[str, tuple[_SelectedHubFile, ...]]:
+        """Look up every file at one immutable commit: *revision*, else the newest one."""
+        from huggingface_hub import get_hf_file_metadata, hf_hub_url
+
+        selected: list[_SelectedHubFile] = []
+        for filename in filenames:
+            # Each lookup can block for its whole timeout, so a cancel must not start another.
+            self._raise_if_cancelled()
+            meta = get_hf_file_metadata(
+                hf_hub_url(repo, filename, revision = revision), token = normalize_token(hf_token)
+            )
+            if revision is None:
+                revision = meta.commit_hash
+                if not isinstance(revision, str) or not _HF_COMMIT_SHA.fullmatch(revision):
+                    raise RuntimeError(f"could not resolve an immutable revision of {repo}")
+            if meta.commit_hash != revision:
+                raise RuntimeError(f"could not pin the files of {repo} to one revision")
+            if not isinstance(meta.etag, str) or not meta.etag:
+                raise RuntimeError(f"could not resolve the blob identity of {filename}")
+            size = max(0, int(meta.size or 0))
+            if self._needs_size and not size:
+                raise RuntimeError(f"could not resolve the size of {filename}")
+            selected.append(_SelectedHubFile(filename, size, meta.etag))
+        return revision, tuple(selected)
+
+    @contextlib.contextmanager
+    def _reserved(self, repo: str, hub_cache: Path, claim, prepare):
+        """Hold *repo* against the Model Hub, with its cache ready for HTTP."""
+        registry = owner = None
+        try:
+            # A cancel during metadata has no child to stop; mark it so the run does not rewrite the cache.
+            self._raise_if_cancelled()
+            registry, owner = claim(repo)
+            self._raise_if_cancelled()
+            prepare(repo, hub_cache)
+            yield
+        finally:
+            if registry is not None and owner is not None:
+                registry.release_repository_owner(repo, owner)
+
+    def _download_files(
+        self,
+        repo: str,
+        revision: str,
+        selected_files: tuple[_SelectedHubFile, ...],
+        hf_token: Optional[str],
+        hub_cache: Path,
+    ) -> None:
+        with self._lock:
+            self._repo = repo
+            self._revision = revision
+            self._selected_files = selected_files
+            sizes = [selected.size for selected in selected_files]
+            self._total_bytes = sum(sizes) if all(sizes) else None
+        self._run_worker(
+            repo, revision, [selected.path for selected in selected_files], hf_token, hub_cache
+        )
+
+    def _run_worker(
+        self,
+        repo: str,
+        revision: str,
+        filenames: Iterable[str],
+        hf_token: Optional[str],
+        hub_cache: Path,
+    ) -> None:
+        # out of process so cancel() can terminate it; a thread blocked in hf_hub_download could not be interrupted
+        from core.inference.stt_download_worker import (
+            reap_download,
+            spawn_download,
+            terminate_download,
+        )
+
+        args = ["--repo-id", repo, "--revision", revision]
+        for filename in filenames:
+            args += ["--filename", filename]
+        process = spawn_download(args, hf_token = normalize_token(hf_token), hub_cache = hub_cache)
+        with self._lock:
+            if self._cancelled:
+                terminate_download(process)
+            self._process = process
+        # Use reap_download(), not communicate(): only it drops the adopted PID, so terminate_all cannot signal a reused PID.
+        stderr = reap_download(process)
+        with self._lock:
+            if self._process is process:
+                self._process = None
+            if self._cancelled or process.returncode < 0:
+                self._cancelled = True
+                raise _SttDownloadCancelled
+        if process.returncode != 0:
+            detail = (stderr or b"").decode("utf-8", "replace").strip()
+            raise RuntimeError(f"download worker failed: {detail}")
+
+    def _mark_completed(self) -> None:
+        with self._lock:
+            self._complete = _remember_completed_download(
+                self._completed_download_ids,
+                self._download_id,
+                cancelled = self._cancelled,
+            )
+
+    def _describe_error(self, name: str, exc: Exception) -> Optional[str]:
+        """Only messages written for the UI; any other exception may carry internals."""
+        if isinstance(exc, (SttDownloadCacheError, SttModelIdError, SttModelCompatibilityError)):
+            return str(exc)
+        return modelscope_missing(exc)
+
+    def _fail(self, name: str, exc: Exception) -> None:
+        with self._lock:
+            if not self._cancelled:
+                logger.warning("%s download failed for %s: %s", self._label, name, exc)
+                self._error = self._describe_error(name, exc) or f"Download failed for '{name}'."
+
+
+class _SnapshotDownloadState(_SttDownloadState):
+    """Downloads a Transformers checkpoint: the files its repo listing and shard index select."""
+
+    _label = "STT snapshot"
+    _progress_after_completion = True
+
+    def start(
+        self,
+        model_id: str,
+        hf_token: Optional[str] = None,
+        revision: Optional[str] = None,
+    ) -> str:
+        model_id = resolve_model_id(model_id)
+        return self._start(model_id, resolve_model_repo(model_id), hf_token, revision)
 
     def _run(
         self,
@@ -940,9 +1053,7 @@ class _SnapshotDownloadState:
         revision: Optional[str] = None,
         hub_cache: Optional[Path] = None,
     ) -> None:
-        hub_cache = hub_cache or self._hub_cache or _active_hf_hub_cache()
-        registry = None
-        owner = None
+        hub_cache = self._cache_root(hub_cache)
         try:
             from huggingface_hub import HfApi, hf_hub_download
 
@@ -959,26 +1070,8 @@ class _SnapshotDownloadState:
                     f"Could not resolve an immutable revision for STT model '{repo}'."
                 )
 
-            # A cancel during metadata has no child to stop; mark it so the run does not rewrite the cache.
-            with self._lock:
-                if self._cancelled:
-                    return
-            registry, owner = _claim_stt_repository(repo)
-            with self._lock:
-                if self._cancelled:
-                    return
-            _prepare_stt_cache_for_http(repo, hub_cache)
-            with self._lock:
-                self._revision = revision
-
             def load_index(filename: str) -> dict:
-                completed, _stderr = self._run_worker(
-                    ["--repo-id", repo, "--revision", revision, "--filename", filename],
-                    hf_token,
-                    hub_cache,
-                )
-                if not completed:
-                    return {}
+                self._run_worker(repo, revision, [filename], hf_token, hub_cache)
                 path = hf_hub_download(
                     repo_id = repo,
                     filename = filename,
@@ -988,37 +1081,20 @@ class _SnapshotDownloadState:
                 )
                 return _read_json_object(Path(path))
 
-            selected_files = _select_snapshot_files(info, load_index)
-            total = sum(selected.size for selected in selected_files)
-            with self._lock:
-                self._selected_files = selected_files
-                self._total_bytes = total or None
-            args = ["--repo-id", repo, "--revision", revision]
-            for selected in selected_files:
-                args += ["--filename", selected.path]
-            completed, _stderr = self._run_worker(args, hf_token, hub_cache)
-            if not completed:
-                return
-            snapshot = _repo_cache_dir(repo, hub_cache = hub_cache) / "snapshots" / revision
-            if not _snapshot_is_complete(snapshot):
-                raise SttModelCompatibilityError(
-                    f"Downloaded STT snapshot for '{repo}' is incomplete."
-                )
-            _write_revision_record(repo, revision)
-            with self._lock:
-                self._complete = _remember_completed_download(
-                    self._completed_download_ids,
-                    self._download_id,
-                    cancelled = self._cancelled,
-                )
+            with self._reserved(
+                repo, hub_cache, _claim_stt_repository, _prepare_stt_cache_for_http
+            ):
+                selected_files = _select_snapshot_files(info, load_index)
+                self._download_files(repo, revision, selected_files, hf_token, hub_cache)
+                snapshot = _repo_cache_dir(repo, hub_cache = hub_cache) / "snapshots" / revision
+                if not _snapshot_is_complete(snapshot):
+                    raise SttModelCompatibilityError(
+                        f"Downloaded STT snapshot for '{repo}' is incomplete."
+                    )
+                _write_revision_record(repo, revision)
+                self._mark_completed()
         except Exception as exc:
-            with self._lock:
-                if not self._cancelled:
-                    logger.warning("STT snapshot download failed for %s: %s", repo, exc)
-                    self._error = modelscope_missing(exc) or f"Download failed for '{repo}'."
-        finally:
-            if registry is not None and owner is not None:
-                registry.release_repository_owner(repo, owner)
+            self._fail(repo, exc)
 
 
 _download_state = _SnapshotDownloadState()
@@ -1193,7 +1269,7 @@ def _close_engine(engine) -> bool:
         return not _engine_is_alive(engine)
 
 
-# An upload probed as a concat playlist would otherwise decode the files it names.
+# protocol_whitelist alone is not enough before PyAV 15 (FFmpeg's DASH reader ignores it): refuse_playlist runs first.
 NO_PROTOCOLS = {"protocol_whitelist": "none"}
 
 
@@ -1221,6 +1297,7 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             "Run `unsloth studio update` to install it."
         ) from exc
     from core.inference.audio_inputs import default_audio_stream
+    from utils.media_playlist import refuse_playlist
 
     max_samples = _MAX_AUDIO_SECONDS * _TARGET_SAMPLE_RATE
     sample_count = 0
@@ -1245,6 +1322,7 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             write_frame(resampled)
 
     try:
+        refuse_playlist(audio)
         with _av_open(av, io.BytesIO(audio), container_options = NO_PROTOCOLS) as container:
             if not container.streams.audio:
                 raise SttAudioDecodeError("Could not decode the audio.")
@@ -1262,7 +1340,8 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
                             if fifo is not None:
                                 drain()
                             source = (frame.format.name, frame.layout.name, frame.sample_rate)
-                            resampler = av.audio.resampler.AudioResampler(
+                            resampler = AudioResampler(
+                                av,
                                 format = "s16",
                                 layout = "mono",
                                 rate = _TARGET_SAMPLE_RATE,

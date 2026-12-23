@@ -7,6 +7,10 @@ export const useRunSettingsDock = create<{ slot: HTMLElement | null }>(() => ({
   slot: null,
 }));
 
+export const useInstructionsRequest = create<{ asked: boolean }>(() => ({
+  asked: false,
+}));
+
 export function claimRunSettingsDock(slot: HTMLElement): () => void {
   useRunSettingsDock.setState({ slot });
   return () => {
