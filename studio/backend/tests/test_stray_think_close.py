@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
 import json
 
 import pytest
@@ -165,3 +166,44 @@ def test_text_before_a_tool_call_stays_before_it_for_codex(said):
         if event.startswith("event: response.output_item.added")
     ]
     assert added == ["reasoning", "message", "function_call"]
+
+
+def test_text_between_two_thoughts_is_never_joined_across_them():
+    deltas = [
+        {"reasoning_content": THOUGHT},
+        {"content": "<"},
+        {"reasoning_content": "Check."},
+        {"content": "/think>Answer"},
+    ]
+    emitter = AnthropicPassthroughEmitter()
+    events = []
+    for delta in deltas:
+        events += emitter.feed_chunk({"choices": [{"delta": delta}]})
+    assert _blocks(events + emitter.finish()) == [
+        ["thinking", THOUGHT],
+        ["text", "<"],
+        ["thinking", "Check."],
+        ["text", "/think>Answer"],
+    ]
+    extractor = inference._ResponsesReasoningExtractor(single_block = True)
+    parts = [extractor.feed(d.get("content", ""), d.get("reasoning_content")) for d in deltas]
+    assert "".join(p[1] for p in [*parts, extractor.finish()]) == "</think>Answer"
+
+
+def test_a_connection_chat_sends_text_before_the_tool_call_that_follows_it():
+    call = {"index": 0, "id": "a", "function": {"name": "Read", "arguments": "{}"}}
+
+    async def upstream():
+        for delta in ({"reasoning_content": THOUGHT}, {"content": "</thi"}, {"tool_calls": [call]}):
+            yield "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]}) + "\n\n"
+        yield "data: [DONE]\n\n"
+
+    async def relayed():
+        return [line async for line in inference._relay_split_thinking(upstream())]
+
+    seen = []
+    for line in asyncio.run(relayed()):
+        if line.startswith("data: {"):
+            delta = json.loads(line[6:])["choices"][0]["delta"]
+            seen += [key for key in ("content", "tool_calls") if delta.get(key)]
+    assert seen == ["content", "tool_calls"]

@@ -38117,6 +38117,8 @@ async def _relay_split_thinking(
                             delta.get("content") if isinstance(delta.get("content"), str) else "",
                             delta.get("reasoning_content"),
                         )
+                        if delta.get("tool_calls"):
+                            text += think.release()
                         if choice.get("finish_reason"):
                             tail_reasoning, tail_text = think.finish()
                             reasoning, text = reasoning + tail_reasoning, text + tail_text
@@ -47795,6 +47797,7 @@ class _ResponsesReasoningExtractor:
 
         def think(part: str) -> None:
             if part:
+                visible_parts.append(self._stray_close.flush())
                 reasoning_parts.append(part)
                 self._stray_close.arm()
 

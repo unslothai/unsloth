@@ -1276,6 +1276,7 @@ class AnthropicPassthroughEmitter:
                 self._reasoning_text_open = True
                 events.extend(self._emit_text_delta(prefix + reasoning))
             else:
+                events.extend(self._emit_content(self._stray_close.flush()))
                 if self._current_block_type != "thinking":
                     if self._current_block_type is not None:
                         events.append(self._close_current_block())
