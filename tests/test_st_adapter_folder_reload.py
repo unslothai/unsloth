@@ -19,7 +19,8 @@ from sentence_transformers import SentenceTransformer  # noqa: E402
 
 from unsloth import FastSentenceTransformer  # noqa: E402
 
-NEW = Version(transformers.__version__) >= Version("5.4.0")
+TRANSFORMERS = Version(transformers.__version__)
+NEW = TRANSFORMERS >= Version("5.4.0")
 TEXTS = ["a red square", "square a a red", "red"]
 
 
@@ -113,9 +114,35 @@ def test_a_saved_lora_folder_loads_in_sentence_transformers(base_dir, tmp_path):
     folder, want = _saved(base_dir, tmp_path)
     # Older Transformers still needs the base config there (its AutoProcessor falls back to AutoConfig).
     assert os.path.isfile(os.path.join(folder, "config.json")) == (not NEW)
+    if Version("5.0.0") <= TRANSFORMERS < Version("5.6.0"):
+        pytest.skip("this Transformers drops the weights of a PEFT adapter in AutoModel")
     torch.testing.assert_close(
         _encode(SentenceTransformer(folder, device = "cpu")), want, atol = 1e-5, rtol = 1e-5
     )
+
+
+@pytest.mark.parametrize("for_inference", [False, True])
+def test_a_folder_without_a_config_loads(base_dir, tmp_path, for_inference):
+    """Saved on a newer Transformers than the one that loads it."""
+    folder, want = _saved(base_dir, tmp_path)
+    config = os.path.join(folder, "config.json")
+    if os.path.isfile(config):
+        os.remove(config)
+    original = transformers.AutoConfig.from_pretrained
+    model = _load(folder, for_inference = for_inference)
+    torch.testing.assert_close(_encode(model), want, atol = 1e-5, rtol = 1e-5)
+    assert getattr(model, "_unsloth_fast_encoder", False) == (not for_inference)
+    assert transformers.AutoConfig.from_pretrained == original
+
+
+def test_reloaded_float16_modules_to_save_train_in_float32(base_dir, tmp_path):
+    options = dict(r = 4, target_modules = ["query"], modules_to_save = ["pooler"])
+    folder = str(tmp_path / "lora")
+    FastSentenceTransformer.get_peft_model(_load(base_dir), **options).save_pretrained(folder)
+    model = FastSentenceTransformer.from_pretrained(folder, dtype = torch.float16, device_map = "cpu")
+    trainable = {name: p.dtype for name, p in model.named_parameters() if p.requires_grad}
+    assert any("pooler" in name for name in trainable)
+    assert set(trainable.values()) == {torch.float32}
 
 
 @pytest.mark.parametrize("for_inference", [False, True])
@@ -171,11 +198,22 @@ def test_get_peft_model_keeps_a_reloaded_adapter(base_dir, tmp_path):
     torch.testing.assert_close(_encode(_load(again)), want, atol = 1e-5, rtol = 1e-5)
 
 
-@pytest.mark.parametrize("other", [dict(r = 2), dict(target_modules = ("query", "key"))])
-def test_get_peft_model_refuses_other_settings_on_a_reloaded_adapter(base_dir, tmp_path, other):
-    folder, _ = _saved(base_dir, tmp_path)
-    with pytest.raises(TypeError, match = "already has LoRA adapters"):
-        _add_lora(_load(folder), **other)
+@pytest.mark.parametrize(
+    "other, error, message",
+    [
+        (dict(r = 2), TypeError, "already has LoRA adapters"),
+        (dict(target_modules = ("query", "key")), TypeError, "already has LoRA adapters"),
+        (dict(target_modules = ("missing",)), ValueError, "missing"),
+    ],
+)
+def test_a_refused_get_peft_model_keeps_the_adapter(base_dir, tmp_path, other, error, message):
+    folder, want = _saved(base_dir, tmp_path)
+    model = _load(folder)
+    with pytest.raises(error, match = message):
+        _add_lora(model, **other)
+    torch.testing.assert_close(_encode(model), want, atol = 1e-5, rtol = 1e-5)
+    assert sum(param.requires_grad for param in model.parameters()) == 4
+    torch.testing.assert_close(_encode(_add_lora(model)), want, atol = 1e-5, rtol = 1e-5)
 
 
 def test_get_peft_model_keeps_the_adapter_on_the_decoder_route(base_dir, monkeypatch):
@@ -205,12 +243,14 @@ def test_get_peft_model_keeps_the_adapter_on_the_decoder_route(base_dir, monkeyp
     assert model[0].auto_model.peft_config["default"].base_model_name_or_path == base_dir
 
 
-def test_fast_model_refuses_a_second_lora_on_a_classifier(monkeypatch):
-    """The same loss for classifiers, which FastModel wraps itself."""
+@pytest.mark.parametrize("task_type", ["SEQ_CLS", "FEATURE_EXTRACTION"])
+@pytest.mark.parametrize("loader", ["FastModel", "FastLanguageModel"])
+def test_a_second_lora_is_refused(monkeypatch, loader, task_type):
+    """The same loss for models these loaders wrap themselves."""
     import peft
     from transformers import BertConfig, BertForSequenceClassification
     from transformers.trainer import Trainer
-    from unsloth import FastModel
+    import unsloth
 
     def _fast_inner_training_loop(*args, **kwargs):
         raise AssertionError("nothing trains here")
@@ -227,9 +267,11 @@ def test_fast_model_refuses_a_second_lora_on_a_classifier(monkeypatch):
         )
     )
     model.max_seq_length = 32
-    options = dict(r = 4, target_modules = ["query", "value"], lora_alpha = 8, task_type = "SEQ_CLS")
+    options = dict(r = 4, target_modules = ["query", "value"], lora_alpha = 8, task_type = task_type)
     model = _fill(peft.get_peft_model(model, peft.LoraConfig(**options)))
+    if (loader, task_type) == ("FastLanguageModel", "SEQ_CLS"):
+        pytest.skip("continues from the adapter instead")
     with pytest.raises(RuntimeError, match = "already added LoRA adapters"):
-        FastModel.get_peft_model(model, **options)
+        getattr(unsloth, loader).get_peft_model(model, **options)
     weights = [param for name, param in model.named_parameters() if "lora_B" in name]
     assert weights and all((weight == 0.3).all() for weight in weights)

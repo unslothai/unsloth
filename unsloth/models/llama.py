@@ -241,7 +241,7 @@ from transformers import (
 from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING
 from transformers import set_seed as transformers_set_seed
 from peft import LoraConfig, TaskType, get_peft_model as _get_peft_model
-from peft import PeftModelForCausalLM, PeftModelForSequenceClassification
+from peft import PeftModel, PeftModelForCausalLM, PeftModelForSequenceClassification
 # Deferred to first call: a module-scope bind out of `unsloth.save` closes an import cycle.
 
 
@@ -5778,6 +5778,8 @@ class FastLlamaModel:
                 raise TypeError(
                     "Unsloth: Your model already has LoRA adapters. Your new parameters are different."
                 )
+        if isinstance(model, PeftModel):
+            raise RuntimeError("Unsloth: You already added LoRA adapters to your model!")
 
         if loftq_config is None:
             loftq_config = {}

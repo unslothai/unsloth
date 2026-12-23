@@ -41,7 +41,6 @@ from ._utils import (
     _trainer_replicas,
     _gpu_lacks_bf16,
 )
-import contextlib
 import inspect
 import json
 import os
@@ -598,45 +597,78 @@ def _adapter_base(config_file):
         return json.load(f).get("base_model_name_or_path")
 
 
+def _adapter_repo_base(model_name, **hub_kwargs):
+    """The base a LoRA folder or repo names, or None."""
+    from transformers.utils import find_adapter_config_file
+
+    if os.path.isdir(model_name) and not _is_adapter_only_folder(model_name):
+        return None
+    _refuse_network_share_raw_adapter_base(model_name, **hub_kwargs)
+    config_file = find_adapter_config_file(model_name, **hub_kwargs)
+    return _adapter_base(config_file) if config_file else None
+
+
 @contextlib.contextmanager
 def _adapter_base_loader(
     model_name,
     trainable = False,
     **hub_kwargs,
 ):
-    """Loads the base of a LoRA folder or repo where AutoModel does not, or not in a way that can train.
+    """Loads the base of a LoRA folder or repo where AutoModel fails, drops the adapter or cannot train it.
 
-    Folders this module saved with a config.json beside the adapter fail on Transformers >= 5.4 (see
-    `_save_base_config_for_processor_resume`). With `trainable` the adapter is left out and its name yielded in a list, for
-    `_attach_adapter`: AutoModel injects it frozen into the bare encoder, so nothing trains, a merged save writes the
-    adapter again and get_peft_model starts from zero."""
+    With `trainable` the adapter is left out and its name yielded in a list, for `_attach_adapter`: AutoModel injects it
+    frozen into the bare encoder, so nothing trains and a merged save writes the adapter again."""
+    from peft import PeftModel
     from transformers.utils import find_adapter_config_file
 
     original, left_out = AutoModel.from_pretrained, []
+    # These versions match no key of a PEFT adapter and leave it untrained, with only a load report.
+    drops_adapter = Version("5.0.0") <= Version(transformers.__version__) < Version("5.6.0")
 
     def load(name, *args, **kwargs):
         config_file = None
-        if name == model_name and (not os.path.isdir(name) or _is_adapter_only_folder(name)):
-            config_file = find_adapter_config_file(name, **hub_kwargs)
+        if name == model_name:
+            if os.path.isdir(name):
+                reads_folder = _reads_config_as_complete_model() and os.path.isfile(
+                    os.path.join(name, "config.json")
+                )
+                wanted = _is_adapter_only_folder(name) and (
+                    trainable or drops_adapter or reads_folder
+                )
+            else:
+                wanted = trainable or drops_adapter
+            config_file = find_adapter_config_file(name, **hub_kwargs) if wanted else None
         base = _adapter_base(config_file) if config_file else None
-        reads_folder = _reads_config_as_complete_model() and os.path.isfile(
-            os.path.join(name, "config.json")
-        )
-        if not base or not (trainable or reads_folder):
+        if not base:
             return original(name, *args, **kwargs)
         kwargs.pop("revision", None)  # the adapter's, not the base's
         model = original(base, *args, **kwargs)
         if trainable:
             left_out.append(name)
         else:
-            model.load_adapter(name)
+            # Injects in place; the encoder stays unwrapped, as AutoModel leaves it.
+            PeftModel.from_pretrained(model, name, autocast_adapter_dtype = False, **hub_kwargs)
+            model._hf_peft_config_loaded = True
         return model
 
-    AutoModel.from_pretrained = load
+    original_config = AutoConfig.from_pretrained
+
+    def load_config(name, *args, **kwargs):
+        try:
+            return original_config(name, *args, **kwargs)
+        except Exception:
+            # Our LoRA folders and repos hold no config.json, which AutoProcessor asks for on Transformers < 5.4.
+            base = _adapter_repo_base(name, **hub_kwargs) if name == model_name else None
+            if not base:
+                raise
+            kwargs.pop("revision", None)
+            return original_config(base, *args, **kwargs)
+
+    AutoModel.from_pretrained, AutoConfig.from_pretrained = load, load_config
     try:
         yield left_out
     finally:
-        AutoModel.from_pretrained = original
+        AutoModel.from_pretrained, AutoConfig.from_pretrained = original, original_config
 
 
 def _set_encoder(transformer_module, model):
@@ -647,54 +679,92 @@ def _set_encoder(transformer_module, model):
         transformer_module.auto_model = model
 
 
-def _attach_adapter(st_model, model_name, **hub_kwargs):
-    from peft import PeftModel
-
-    peft_model = PeftModel.from_pretrained(
-        st_model[0].auto_model, model_name, is_trainable = True, **hub_kwargs
-    )
-    _apply_lean_lora(peft_model)
-    _set_encoder(st_model[0], peft_model)
-
-
 def _apply_lean_lora(peft_model):
     if os.environ.get("UNSLOTH_ST_LEAN_LORA", "1") != "0":
         from ._lean_lora import apply_lean_lora
         apply_lean_lora(peft_model)
 
 
-def _take_adapter(transformer_module, **wanted):
-    """Leaves the bare encoder of a model that already has LoRA and returns the trained adapter for `_restore_adapter`.
-    None without one. A second LoRA on top would silently start from zero."""
-    from peft import PeftModel, get_peft_model_state_dict
+def _prepare_encoder_lora(peft_model):
+    from ._utils import _mark_unsloth_disable_data_parallel
+    from .llama import _unfreeze_modules_to_save
 
-    peft_model = getattr(transformer_module.auto_model, "_orig_mod", transformer_module.auto_model)
-    if not isinstance(peft_model, PeftModel):
-        return None
-    name = peft_model.active_adapter
-    config = peft_model.peft_config[name]
-    for key, value in wanted.items():
-        if (getattr(config, key, None) or None) != (value or None):
-            _refuse_other_lora(f"{key} is {getattr(config, key, None)}, not {value}")
-    state = get_peft_model_state_dict(peft_model, adapter_name = name)
-    state = {k: v.detach().clone() for k, v in state.items()}
-    _set_encoder(transformer_module, peft_model.unload())
-    return state
+    _apply_lean_lora(peft_model)
+    # float16 modules_to_save copies must train in float32 or GradScaler refuses to unscale them (#1200).
+    _unfreeze_modules_to_save(peft_model)
+    _mark_unsloth_disable_data_parallel(peft_model)
 
 
-def _restore_adapter(peft_model, state):
-    from peft import get_peft_model_state_dict, set_peft_model_state_dict
+def _attach_adapter(st_model, model_name, **hub_kwargs):
+    from peft import PeftModel
 
-    if state is None:
-        return
-    shapes = lambda x: {k: tuple(v.shape) for k, v in x.items()}
-    fresh = get_peft_model_state_dict(peft_model)
-    if shapes(fresh) != shapes(state):
-        _refuse_other_lora(
-            f"other modules are targeted, for example {sorted(set(fresh) ^ set(state))[:2]}"
-        )
-    set_peft_model_state_dict(peft_model, state)
-    print("Unsloth: Already have LoRA adapters! Training continues from them.")
+    peft_model = PeftModel.from_pretrained(
+        st_model[0].auto_model, model_name, is_trainable = True, **hub_kwargs
+    )
+    _prepare_encoder_lora(peft_model)
+    _set_encoder(st_model[0], peft_model)
+
+
+def _bare_encoder(transformer_module):
+    """Unloads the LoRA of an encoder, if any. A second LoRA on top would silently start from zero."""
+    from peft import PeftModel
+
+    encoder = getattr(transformer_module.auto_model, "_orig_mod", transformer_module.auto_model)
+    if isinstance(encoder, PeftModel):
+        encoder = encoder.unload()
+        encoder.__dict__.pop("peft_config", None)
+        _set_encoder(transformer_module, encoder)
+    return encoder
+
+
+def _continue_from_adapter(get_peft_model):
+    """Keeps the trained adapter when get_peft_model runs on a SentenceTransformer that already has one, also if it raises."""
+    signature = inspect.signature(get_peft_model)
+
+    @functools.wraps(get_peft_model)
+    def wrapper(*args, **kwargs):
+        from peft import PeftModel, get_peft_model_state_dict, set_peft_model_state_dict
+        from peft import get_peft_model as peft_get_peft_model
+        from sentence_transformers import SentenceTransformer
+
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        wanted = bound.arguments
+        model = wanted["model"]
+        encoder = model[0].auto_model if isinstance(model, SentenceTransformer) else None
+        encoder = getattr(encoder, "_orig_mod", encoder)
+        if not isinstance(encoder, PeftModel):
+            return get_peft_model(*args, **kwargs)
+
+        name = encoder.active_adapter
+        config = copy.deepcopy(encoder.peft_config[name])
+        for key in ("r", "lora_alpha", "bias", "use_rslora", "use_dora"):
+            if (getattr(config, key, None) or None) != (wanted[key] or None):
+                _refuse_other_lora(f"{key} is {getattr(config, key, None)}, not {wanted[key]}")
+        state = get_peft_model_state_dict(encoder, adapter_name = name)
+        state = {k: v.detach().clone() for k, v in state.items()}
+        # The other initializers also rewrite the base.
+        wanted["init_lora_weights"] = config.init_lora_weights = True
+        _bare_encoder(model[0])
+        try:
+            result = get_peft_model(*bound.args, **bound.kwargs)
+            fresh = get_peft_model_state_dict(model[0].auto_model)
+            if {k: v.shape for k, v in fresh.items()} != {k: v.shape for k, v in state.items()}:
+                _refuse_other_lora(
+                    f"other modules are targeted, for example {sorted(set(fresh) ^ set(state))[:2]}"
+                )
+            set_peft_model_state_dict(model[0].auto_model, state)
+        except BaseException:
+            old = peft_get_peft_model(_bare_encoder(model[0]), config, adapter_name = name)
+            set_peft_model_state_dict(old, state, adapter_name = name)
+            if getattr(model, "_unsloth_fast_encoder", False):
+                _prepare_encoder_lora(old)
+            _set_encoder(model[0], old)
+            raise
+        print("Unsloth: Already have LoRA adapters! Training continues from them.")
+        return result
+
+    return wrapper
 
 
 def _refuse_other_lora(reason):
@@ -2930,15 +3000,15 @@ class FastSentenceTransformer(FastModel):
             # pin the validated commit so a moving branch cannot change between checking and loading.
             if _validated:
                 st_kwargs["revision"] = _validated
-            _refuse_network_share_raw_adapter_base(
-                model_name,
-                token = token,
-                revision = st_kwargs.get("revision"),
+            _adapter_kwargs = {
+                "token": token,
+                "revision": st_kwargs.get("revision"),
                 # hf_hub_download ignores SENTENCE_TRANSFORMERS_HOME; SentenceTransformer reads it.
-                cache_dir = st_kwargs.get("cache_folder")
+                "cache_dir": st_kwargs.get("cache_folder")
                 or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
-            )
-            with _adapter_base_loader(model_name):
+            }
+            _refuse_network_share_raw_adapter_base(model_name, **_adapter_kwargs)
+            with _adapter_base_loader(model_name, **_adapter_kwargs):
                 st_model = SentenceTransformer(model_name, **st_kwargs)
                 check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
             # unsupported GPUs emulate bfloat16 slowly; float16 can yield non-finite activations.
@@ -2982,19 +3052,13 @@ class FastSentenceTransformer(FastModel):
                 "local_files_only": kwargs.get("local_files_only", False),
                 **config_kwargs,
             }
-            _config_name = model_name
-            if (
-                _reads_config_as_complete_model()
-                and _is_adapter_only_folder(model_name)
-                and not os.path.isfile(os.path.join(model_name, "config.json"))
-            ):
-                # Our LoRA folders hold no config.json there: the base model picks the route below.
-                _config_name = (
-                    _adapter_base(os.path.join(model_name, "adapter_config.json")) or model_name
-                )
-                _config_load_kwargs["revision"] = None
             try:
-                config = AutoConfig.from_pretrained(_config_name, **_config_load_kwargs)
+                # A LoRA folder without a config.json takes the route of its base model.
+                _hub_keys = ("token", "revision", "cache_dir", "local_files_only")
+                with _adapter_base_loader(
+                    model_name, **{k: _config_load_kwargs[k] for k in _hub_keys}
+                ):
+                    config = AutoConfig.from_pretrained(model_name, **_config_load_kwargs)
                 model_type = getattr(config, "model_type", "")
             except:
                 if config_kwargs:
@@ -3092,15 +3156,6 @@ class FastSentenceTransformer(FastModel):
                 cache_dir = kwargs.get("cache_dir") or kwargs.get("cache_folder"),
                 revision = revision,
             )
-            _refuse_network_share_raw_adapter_base(
-                model_name,
-                token = token,
-                revision = _validated or revision,
-                cache_dir = kwargs.get("cache_dir")
-                or kwargs.get("cache_folder")
-                or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
-            )
-            # the delegated route has the same race and revision pin.
             _adapter_kwargs = {
                 "token": token,
                 "revision": _validated or revision,
@@ -3108,7 +3163,8 @@ class FastSentenceTransformer(FastModel):
                 or kwargs.get("cache_folder")
                 or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
             }
-            _adapter_kwargs = {k: v for k, v in _adapter_kwargs.items() if v is not None}
+            _refuse_network_share_raw_adapter_base(model_name, **_adapter_kwargs)
+            # the delegated route has the same race and revision pin.
             with _adapter_base_loader(model_name, trainable = True, **_adapter_kwargs) as _adapter:
                 st_model = SentenceTransformer(
                     model_name,
@@ -3493,6 +3549,7 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     @seed_default_lora_init
+    @_continue_from_adapter
     def get_peft_model(
         model,
         r = 16,
@@ -3529,16 +3586,6 @@ class FastSentenceTransformer(FastModel):
 
         if isinstance(model, SentenceTransformer):
             is_fast_encoder = getattr(model, "_unsloth_fast_encoder", False)
-            trained_adapter = _take_adapter(
-                model[0],
-                r = r,
-                lora_alpha = lora_alpha,
-                bias = bias,
-                use_rslora = use_rslora,
-                use_dora = use_dora,
-            )
-            if trained_adapter is not None:
-                init_lora_weights = True  # the other initializers also rewrite the base
 
             if is_fast_encoder:
                 transformer_module = model[0]
@@ -3638,14 +3685,7 @@ class FastSentenceTransformer(FastModel):
                 )
 
                 peft_model = peft_get_peft_model(inner_model, lora_config)
-                _restore_adapter(peft_model, trained_adapter)
-                _apply_lean_lora(peft_model)
-                from ._utils import _mark_unsloth_disable_data_parallel
-                from .llama import _unfreeze_modules_to_save
-
-                # float16 modules_to_save copies must train in float32 or GradScaler refuses to unscale them (#1200).
-                _unfreeze_modules_to_save(peft_model)
-                _mark_unsloth_disable_data_parallel(peft_model)
+                _prepare_encoder_lora(peft_model)
 
                 qat_scheme = kwargs.get("qat_scheme", None)
                 if qat_scheme is not None:
@@ -3713,7 +3753,6 @@ class FastSentenceTransformer(FastModel):
                 **kwargs,
             )
 
-            _restore_adapter(peft_model, trained_adapter)
             _set_encoder(transformer_module, peft_model)
             FastSentenceTransformer._patch_transformer_module_save_config(
                 transformer_module, getattr(inner_model, "config", None)
