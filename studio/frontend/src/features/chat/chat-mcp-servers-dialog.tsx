@@ -802,7 +802,7 @@ export function ChatMcpServersDialog({
           headers: headers,
           ...oauthPayload(form, stdio),
         });
-        await addMcpServersToChat([created.id], chatEpoch);
+        void addMcpServersToChat([created.id], chatEpoch);
         if (formGenerationRef.current !== generation) return;
         toast.success("MCP server added");
       }
@@ -840,7 +840,7 @@ export function ChatMcpServersDialog({
         return;
       const chatEpoch = useChatRuntimeStore.getState().mcpChatEpoch;
       const result = await importMcpServers(config);
-      await addMcpServersToChat(
+      void addMcpServersToChat(
         result.created.filter((server) => server.is_enabled).map((server) => server.id),
         chatEpoch,
       );
@@ -917,7 +917,7 @@ export function ChatMcpServersDialog({
     try {
       const chatEpoch = useChatRuntimeStore.getState().mcpChatEpoch;
       await updateMcpServer(server.id, { isEnabled: next });
-      if (next) await addMcpServersToChat([server.id], chatEpoch);
+      if (next) void addMcpServersToChat([server.id], chatEpoch);
     } catch (err) {
       if (actionGenerationRef.current !== generation || !openRef.current)
         return;

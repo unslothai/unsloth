@@ -443,7 +443,7 @@ test("leaving an incognito chat without stored settings restores the app default
 
 async function chatSelection(
   store: RuntimeModule["useChatRuntimeStore"],
-  limits: { project?: string[]; assistant?: string[]; onProjectRead?: () => void } = {},
+  limits: { project?: string[]; assistant?: string[]; onProjectRead?: () => void; off?: string[] } = {},
 ) {
   const { loadWithStubs } = await import("./helpers/module-stubs.ts");
   return loadWithStubs<typeof import("../src/features/chat/mcp-chat-selection.ts")>(
@@ -461,7 +461,10 @@ async function chatSelection(
         resolveProjectId: async () => (limits.project ? "project" : null),
         mcpServerScope: () => (limits.assistant ? { mcp_server_ids: limits.assistant } : {}),
       },
-      "./api/mcp-servers-api": {},
+      "./api/mcp-servers-api": {
+        listMcpServers: async () =>
+          ["notion", "fs", "weather", "elsewhere"].map((id) => ({ id, is_enabled: !limits.off?.includes(id) })),
+      },
     },
   );
 }
@@ -507,6 +510,21 @@ test("a server switched on elsewhere or for a chat since left is not added", asy
   });
   await leaving.addMcpServersToChat(["fs"], state().mcpChatEpoch);
   assert.deepEqual(state().mcpChatServerIds, ["notion"]);
+});
+
+test("a server switched off again while the chat's project loads is not added", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const off: string[] = [];
+  const { addMcpServersToChat } = await chatSelection(store, {
+    project: ["notion", "fs"],
+    off,
+    onProjectRead: () => void off.push("fs"),
+  });
+  await addMcpServersToChat(["fs"], store.getState().mcpChatEpoch);
+  assert.equal(store.getState().mcpEnabledForChat, false);
+  assert.equal(store.getState().mcpChatServerIds, undefined);
+  await addMcpServersToChat(["notion", "fs"], store.getState().mcpChatEpoch);
+  assert.deepEqual(store.getState().mcpChatServerIds, ["notion"]);
 });
 
 test("an app unchecked while the chat's project loads stays unchecked", async (t) => {
