@@ -28,8 +28,8 @@ if rl.unsloth_chunked_logprobs is None:
 
 
 def _trl_class(kind):
-    """TRL's own class and the source of its concatenated_forward, read from the file (importing unsloth may
-    already have rebound the class to the patched one)."""
+    """TRL's own class and the source of its concatenated_forward, both from TRL's file: importing unsloth may
+    already have rebound the name in TRL's module to Unsloth's class."""
     for name in (f"trl.experimental.{kind}.{kind}_trainer", f"trl.trainer.{kind}_trainer"):
         try:
             spec = importlib.util.find_spec(name)
@@ -48,7 +48,9 @@ def _trl_class(kind):
         )
         if node is None:
             continue
-        module = importlib.import_module(name)
+        importlib.import_module(name)  # its package, for the relative imports
+        module = importlib.util.module_from_spec(spec)  # a private copy, never rebound
+        spec.loader.exec_module(module)
         cls = getattr(module, "ORPOTrainer" if kind == "orpo" else "CPOTrainer")
         return cls, ast.get_source_segment(text, node, padded = True)
     # Skip because this TRL ships no such trainer (CPO / ORPO left trl.trainer in 0.29).
