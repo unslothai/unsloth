@@ -23,6 +23,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
+import { looksLikeText } from "@/components/file-viewer";
 import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { SegmentedControl } from "@/components/segmented-control";
@@ -40,8 +41,10 @@ import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { isTouchClick } from "@/components/ui/touch-click";
 
 import {
+  canShowFile,
   filesOpenInPanel,
   openFileInBrowser,
+  rereadFileWith,
   openHtmlInBrowser,
   panelViewsAvailable,
   useBrowserStore,
@@ -108,6 +111,7 @@ import {
   settledMessageCount,
 } from "../lib/chat-files";
 import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
+import { decodeHtmlAttachmentBytes } from "../attachment-content";
 import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
 import { isAttachmentCopy, summaryOutputs } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
@@ -269,6 +273,7 @@ export async function openChatFile(
   options: {
     view?: "preview" | "changes";
     load?: () => Promise<Blob>;
+    wanted?: () => boolean;
   } = {},
 ): Promise<boolean> {
   if (!filesOpenInPanel()) return false;
@@ -290,20 +295,25 @@ export async function openChatFile(
   } else {
     return false;
   }
+  if (options.wanted?.() === false) return false;
+  if (options.load || file.sandbox) {
+    rereadFileWith(html ? `html:${key}` : key, (wanted) => openChatFile(file, { ...options, wanted }));
+  }
   const diff = file.edits?.length ? file.edits.join("\n") : undefined;
   if (html) {
     openHtmlInBrowser({
       sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
       key,
       name: file.name,
-      code: await blob.text(),
+      code: decodeHtmlAttachmentBytes(new Uint8Array(await blob.arrayBuffer())),
       diff,
       view: diff ? (options.view ?? "changes") : "preview",
     });
     return true;
   }
-  const contentType =
-    blob.type && blob.type !== "application/octet-stream" ? blob.type : undefined;
+  const opaque = !blob.type || blob.type === "application/octet-stream";
+  const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
+  const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
   openFileInBrowser({ blob, name: file.name, contentType, key, diff });
   const tabId = useBrowserStore.getState().activeTabId;
   if (diff && tabId) {
