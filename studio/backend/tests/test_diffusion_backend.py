@@ -8981,6 +8981,7 @@ def test_download_plan_decides_the_widening_from_the_base_listing(monkeypatch):
         *,
         companion_files = None,
         transformer_files = None,
+        **_,
     ):
         seen.append((tuple(companion_files or ()), tuple(transformer_files or ())))
         return bool(transformer_files)
@@ -16093,15 +16094,67 @@ def test_weights_already_on_disk_are_still_used(pick_hub):
     assert pick_hub.inline == [(_PICK_REPO, "transformer")]
 
 
-@pytest.mark.parametrize("sized", [True, False])
-def test_a_named_precision_still_stages_the_weights_first(pick_hub, monkeypatch, sized):
+def _unsized_family(monkeypatch):
     from core.inference import diffusion as dmod
 
-    if not sized:  # Chroma has no entry in the size table
-        monkeypatch.setattr(dmod, "resolve_dense_quant_candidate", lambda **kw: None)
-        monkeypatch.setattr(dmod, "estimate_dense_quant", lambda *a, **k: None)
+    # Chroma has no entry in the size table
+    monkeypatch.setattr(dmod, "resolve_dense_quant_candidate", lambda **kw: None)
+    monkeypatch.setattr(dmod, "family_bf16_components_gb", lambda *a, **k: None)
+
+
+@pytest.mark.parametrize("sized", [True, False])
+def test_a_named_precision_still_stages_the_weights_first(pick_hub, monkeypatch, sized):
+    if not sized:
+        _unsized_family(monkeypatch)
     pick_hub.load(ok = False, transformer_quant = "int8")  # the stand-in ends the build at the weights
     assert set(_PICK_SHARDS) <= set(pick_hub.staged)
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+def test_a_first_load_of_an_unsized_family_is_not_refused_for_its_size(pick_hub, monkeypatch):
+    # before the weights were staged up front this check read 0 bytes and never judged such a load
+    _unsized_family(monkeypatch)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_dense_transformer_resident_bytes",
+        staticmethod(lambda base, staged_dir = None: 23 * GB),
+    )
+    pick_hub.load(ok = False, transformer_quant = "int8")
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+def test_weights_larger_than_the_card_are_not_staged(pick_hub, monkeypatch):
+    from core.inference import diffusion_memory as dmem
+
+    _unsized_family(monkeypatch)
+    monkeypatch.setattr(dmem, "total_capacity_budget_mib", lambda memory: 11 * 1024)
+    pick_hub.load(ok = False, transformer_quant = "int8")
+    assert not set(_PICK_SHARDS) & set(pick_hub.staged)
+
+
+def test_an_own_int8_file_of_an_unsized_family_stages_no_16_bit_weights(pick_hub, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    _unsized_family(monkeypatch)
+    for name in ("usable_prequant_source", "resolve_prequant_source"):
+        monkeypatch.setattr(
+            dmod, name, lambda *a, **k: types.SimpleNamespace(kind = "path", location = "/x.pt")
+        )
+    monkeypatch.setattr(dmod, "load_prequantized_transformer", lambda *a, **k: None)
+    pick_hub.load(ok = False, transformer_quant = "int8")
+    assert not set(_PICK_SHARDS) & set(pick_hub.staged)
+
+
+@pytest.mark.parametrize("asked", [{"transformer_quant": "int8"}, {"loras": [("adapter", 0.8)]}])
+def test_a_named_precision_or_lora_that_was_not_staged_still_gets_its_weights(
+    pick_hub, monkeypatch, asked
+):
+    # the size check before the download can be wrong; only plain Auto has the GGUF to go back to
+    monkeypatch.setattr(
+        DiffusionBackend, "_dense_quant_prefetch_needed", lambda self, *a, **k: False
+    )
+    pick_hub.load(ok = False, **asked)
+    assert not set(_PICK_SHARDS) & set(pick_hub.staged)
     assert pick_hub.inline == [(_PICK_REPO, "transformer")]
 
 
@@ -16124,10 +16177,23 @@ def test_an_unreadable_int8_file_does_not_fetch_the_16_bit_weights(
     assert status["loaded"] is True and status["transformer_quant"] is None
 
 
-def test_the_download_plan_names_what_the_load_fetches(pick_hub):
+@pytest.mark.parametrize("left", [[], [_PICK_SHARDS[0]]])
+def test_the_download_plan_names_what_the_load_fetches(pick_hub, left):
+    pick_hub.cached |= set(left)
     backend = DiffusionBackend()
     pick_hub.on_card(backend)
     plan = backend.download_plan(_PICK_REPO, gguf_filename = "z-image-Q4_K_M.gguf", model_kind = "gguf")
     planned = {f for entry in plan["entries"] for f in entry["files"]}
     pick_hub.load()
     assert planned == set(pick_hub.staged) and pick_hub.inline == []
+
+
+def test_the_download_plan_counts_the_weights_of_an_unsized_family(pick_hub, monkeypatch):
+    _unsized_family(monkeypatch)
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+    pick = dict(gguf_filename = "z-image-Q4_K_M.gguf", model_kind = "gguf", transformer_quant = "int8")
+    plan = backend.download_plan(_PICK_REPO, **pick)
+    planned = {f for entry in plan["entries"] for f in entry["files"]}
+    pick_hub.load(ok = False, transformer_quant = "int8")
+    assert set(_PICK_SHARDS) <= planned == set(pick_hub.staged)
