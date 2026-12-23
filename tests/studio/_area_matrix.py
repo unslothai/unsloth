@@ -361,6 +361,27 @@ DESKTOP_FRAME = """() => { const c = document.querySelector('[data-slot="sidebar
 
 LAST = "last|"
 CODE_COPY = "js|(() => { const a = [...document.querySelectorAll('[data-role=\"assistant\"]')].pop(); const pre = a && a.querySelector('pre'); let n = pre; while (n && n !== a && !n.querySelector('button')) n = n.parentElement; return n && n !== a ? n.querySelector('button') : null; })()"
+PANE = '[aria-label="Browser tabs"]'
+# Pre-#24570 builds say "New tab"; long_thread_ab.py still compares against them.
+PANE_OPEN = 'button[aria-label="Open side panel"], button[aria-label="New tab"]'
+PANE_CLOSE = 'button[aria-label="Close side panel"], button[aria-label="Close browser"]'
+
+
+def pane_tab(name: str) -> dict:
+    return {
+        "setup": ("click", PANE_OPEN),
+        "open": (
+            "click",
+            f"js|[...document.querySelectorAll('section button')].find((b) => b.textContent.trim() === '{name}')",
+        ),
+        "ready": ("sel", f'{PANE} [role="tab"][title="{name}"]'),
+        "close": ("click", f'{PANE} button[aria-label="Close tab"]'),
+        "gone": ("gone", f'{PANE} [role="tab"][title="{name}"]'),
+        "teardown": ("click", PANE_CLOSE),
+        "covers": [],
+    }
+
+
 AREAS: dict[str, dict] = {
     "type": {
         "open": ("type", "abcd"),
@@ -461,13 +482,24 @@ AREAS: dict[str, dict] = {
         "gone": ("overlay_gone",),
         "covers": ["dropdown-menu-trigger:Chat options"],
     },
-    "browser_pane": {
-        "open": ("click", 'button[aria-label="New tab"]'),
-        "ready": ("sel", '[aria-label="Browser tabs"]'),
-        "close": ("click", 'button[aria-label="Close browser"]'),
-        "gone": ("gone", '[aria-label="Browser tabs"]'),
-        "covers": ["dropdown-menu-trigger:New tab"],
+    "chat_summary": {
+        # A real press moves focus off the composer, which would otherwise swallow Escape.
+        "open": ("pclick", 'button[aria-label="Summary"]'),
+        "ready": ("overlay",),
+        "close": ("key", "Escape"),
+        "gone": ("overlay_gone",),
+        "covers": ["popover-trigger:Summary"],
     },
+    "browser_pane": {
+        "open": ("click", PANE_OPEN),
+        "ready": ("sel", PANE),
+        "close": ("click", PANE_CLOSE),
+        "gone": ("gone", PANE),
+        "covers": ["dropdown-menu-trigger:Open side panel"],
+    },
+    "pane_activity": pane_tab("Activity"),
+    "pane_files": pane_tab("Files"),
+    "pane_side_chat": pane_tab("Side chat"),
     "account_menu": {
         "open": ("click", 'button[aria-label="Unsloth account menu"]'),
         "ready": ("overlay",),
@@ -622,7 +654,6 @@ NOT_AREAS = {
     "dropdown-menu-trigger:Run settings for this model": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
     "select-trigger:Inference engine": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
     "message-timing-trigger:Message timing": "a hover readout on the reply the stream area streamed; the seeded turns carry no timing",
-    "popover-trigger:Files in this chat": "new in #19172, so the base arm has no control to open; its inventory is built in the chat render every area already measures",
 }
 
 # Keyboard shortcuts (features/settings/lib/keyboard-shortcuts.ts): the area that measures what it
@@ -637,7 +668,14 @@ SHORTCUT_AREAS = {
     "toggleApiMonitor": "api_monitor",
     "renameChat": "rename_chat",
     "openKeyboardShortcuts": "shortcuts_dialog",
+    "openChatFiles": "chat_summary",
     "newBrowserTab": "browser_pane",
+    "reopenBrowserTab": "browser_pane",
+    "openSidePanelActivity": "pane_activity",
+    # The to-do list is the top of the Activity tab.
+    "openSidePanelPlan": "pane_activity",
+    "openSidePanelFiles": "pane_files",
+    "openSidePanelSideChat": "pane_side_chat",
     # The editor preview opens as a browser tab (#22785): the same pane, on its internal editor page.
     "toggleEditorPreview": "browser_pane",
 }
@@ -702,9 +740,6 @@ SHORTCUT_NOT_AREAS = {
         "toggleBrowserFullView",
         "openMcpServers",
         "openProjectPicker",
-        # Opens the "Files in this chat" popover (#23076), whose trigger NOT_AREAS already exempts: its
-        # inventory is built in the chat render every area measures.
-        "openChatFiles",
     ],
 }
 
@@ -867,10 +902,13 @@ class _SpaHandler(http.server.SimpleHTTPRequestHandler):
         return super().send_head()
 
 
+class AppServer(http.server.ThreadingHTTPServer):
+    # The default of 5 is fewer than a page asks for at once; Windows refuses the rest and the page stays blank.
+    request_queue_size = 128
+
+
 def serve_app(dist: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), functools.partial(_SpaHandler, directory = str(dist))
-    )
+    server = AppServer(("127.0.0.1", 0), functools.partial(_SpaHandler, directory = str(dist)))
     threading.Thread(target = server.serve_forever, daemon = True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 

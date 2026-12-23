@@ -18,7 +18,7 @@ const CLIP_B64 = Buffer.from(CLIP).toString("base64");
 
 function load() {
   const fetched: string[] = [];
-  const opened: { blob: Blob; name: string }[] = [];
+  const opened: { blob: Blob; name: string; plainText?: boolean }[] = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = ((input: unknown) => {
     fetched.push(String(input));
@@ -35,7 +35,14 @@ function load() {
       "react/jsx-runtime": stubJsxRuntime(),
       react: { useCallback: (fn: unknown) => fn, useLayoutEffect: () => {}, useRef: (v: unknown) => ({ current: v }) },
       "@/features/auth": { authFetch: () => Promise.reject(new Error("authFetch")) },
-      "@/features/chat": {},
+      "@/i18n/en/surfaces": {},
+      "@/i18n": {},
+      "@/features/chat": {
+        isPastedTextFile: () => false,
+        isPastedTextContent: () => false,
+        parseAttachmentText: () => ({ label: null }),
+        attachmentBodyText: (text: string) => text,
+      },
       "@/features/browser": { openFileInBrowser: (o: { blob: Blob; name: string }) => opened.push(o) },
       "@/lib/api-base": { isStudioUrl: () => false },
       "@/lib/data-uri": dataUri,
@@ -81,6 +88,27 @@ for (const data of [CLIP_B64, `data:video/mp4;base64,${CLIP_B64}`]) {
       assert.equal(opened[0].name, "clip.mp4");
       assert.equal(opened[0].blob.type, "video/mp4");
       assert.deepEqual(new Uint8Array(await opened[0].blob.arrayBuffer()), CLIP);
+    } finally {
+      restore();
+    }
+  });
+}
+
+for (const [text, name] of [
+  ["# Title\n\nprint(1)", "train.txt"],
+  [`{"cells": [${" ".repeat(300_000)}]}`, "train.ipynb"],
+]) {
+  test(`a sent notebook kept only as text opens whole, as ${name}`, async () => {
+    const { mod, opened, restore } = load();
+    try {
+      const element = mod.AttachmentBrowserOpenProvider({
+        source: source({ kind: "text", name: "train.ipynb", contentType: "", text }),
+        children: null,
+      }) as unknown as StubElement;
+      (element.props.open as () => void)();
+      await flush();
+      assert.deepEqual(opened.map((o) => [o.name, o.plainText]), [[name, name.endsWith(".txt")]]);
+      assert.equal(await opened[0].blob.text(), text);
     } finally {
       restore();
     }
