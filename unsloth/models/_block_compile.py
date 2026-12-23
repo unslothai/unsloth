@@ -5290,20 +5290,21 @@ def _segment_mask(layer, hidden_states, kwargs):
         and mask.shape[-1] <= window
     ):
         return kwargs
-    key = (mask._version, window, hidden_states.dtype, attn.head_dim)
-    cached = getattr(mask, _SEGMENTS_CACHE, None)
-    if cached is None or cached[0] != key:
-        segments = None
-        if _segments_supported(attn, mask, window, hidden_states.dtype):
+    segments = None
+    # Checked on every call: the mask outlives a change of the caller's SDPA policy; only its scan is shared.
+    if _segments_supported(attn, mask, window, hidden_states.dtype):
+        key = (mask._version, window)
+        cached = getattr(mask, _SEGMENTS_CACHE, None)
+        if cached is None or cached[0] != key:
             try:
-                segments = _padded_segments(mask, window)
+                scanned = _padded_segments(mask, window)
             except torch.OutOfMemoryError:
                 return kwargs
-        if segments is not None:
-            torch._dynamo.maybe_mark_dynamic(segments, 0)
-        cached = (key, segments)
-        setattr(mask, _SEGMENTS_CACHE, cached)
-    segments = cached[1]
+            if scanned is not None:
+                torch._dynamo.maybe_mark_dynamic(scanned, 0)
+            cached = (key, scanned)
+            setattr(mask, _SEGMENTS_CACHE, cached)
+        segments = cached[1]
     if not materialised:
         layer.__dict__[_SEGMENTS_SEEN] = segments is not None
     if segments is None:

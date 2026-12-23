@@ -2167,6 +2167,12 @@ def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
         assert M._segment_mask(layer, hidden, kwargs) is kwargs
     padded = _tagged(M, _window_mask(20, 8, (0, 20), (0, 9)))
     assert M._segment_mask(layer, hidden.float(), padded) is padded
+    # A policy change (math-only SDPA, deterministic mode) also counts for a mask already scanned.
+    for used in (padded, rebuilt(6)):
+        for allowed in (True, False, True):
+            monkeypatch.setattr(M, "_segments_supported", lambda *args: allowed)
+            layer.__dict__[M._SEGMENTS_SEEN] = True
+            assert (M._segment_mask(layer, hidden, used) is not used) is allowed
     attn.is_sliding = False
     assert M._segment_mask(layer, hidden, padded) is padded
 
