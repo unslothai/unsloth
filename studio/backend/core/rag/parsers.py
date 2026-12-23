@@ -924,6 +924,7 @@ def _pdf(
     source: str | bytes,
     want_images: bool,
     max_pages: int | None = None,
+    first_page: int = 0,
 ) -> tuple[list[Page], list[ParsedImage], int]:
     import fitz
 
@@ -936,14 +937,14 @@ def _pdf(
         if doc.needs_pass:
             raise ValueError("encrypted PDF requires a password")
         total_pages = doc.page_count
-        page_numbers = range(total_pages if max_pages is None else min(total_pages, max_pages))
+        page_numbers = range(total_pages)[first_page:][:max_pages]
         # Read before pymupdf4llm, which bakes the widgets into page content.
         form_fields = (
             {n: _pdf_form_field_lines(doc[n]) for n in page_numbers} if doc.is_form_pdf else {}
         )
         if not config.PDF_MARKDOWN:
             md = None
-        elif max_pages is None:
+        elif max_pages is None and not first_page:
             md = _pdf_markdown(doc)
         else:
             md = _pdf_markdown(doc, page_numbers)
@@ -1003,9 +1004,16 @@ def _pdf(
     return pages, images, total_pages
 
 
-def parse_pdf_bytes(data: bytes, *, max_pages: int | None = None) -> tuple[list[Page], int]:
+def parse_pdf_bytes(
+    data: bytes,
+    *,
+    max_pages: int | None = None,
+    first_page: int = 0,
+) -> tuple[list[Page], int]:
     """Returns capped pages plus the full page count, so a max_pages cut differs from a short PDF."""
-    pages, _images, total_pages = _pdf(data, want_images = False, max_pages = max_pages)
+    pages, _images, total_pages = _pdf(
+        data, want_images = False, max_pages = max_pages, first_page = first_page
+    )
     return pages, total_pages
 
 

@@ -2098,8 +2098,13 @@ def _LlamaModel_fast_forward_inference(
         hd = self.config.hidden_size
         mlp_size = self.config.intermediate_size
 
-        X = self.model.embed_tokens(input_ids)
-        X = X.to(_get_dtype(dtype_from_config(self.config)))
+        static = _decode_graphs.static()
+        dtype = _get_dtype(dtype_from_config(self.config))
+        if static is not None and static.embeds is not None:
+            # Copy: X is the step's scratch and must not alias static.embeds.
+            X = static.embeds.to(dtype, copy = True)
+        else:
+            X = self.model.embed_tokens(input_ids).to(dtype)
         bsz, q_len, hd = X.shape
         assert q_len == 1
         # Not device 0: a cross-device copy per step cannot be graph captured.
@@ -2114,7 +2119,6 @@ def _LlamaModel_fast_forward_inference(
 
         seq_len = past_key_values[0][0].shape[-2]
         kv_seq_len = seq_len + 1
-        static = _decode_graphs.static()
         if static is not None:
             # Captured step: the runner builds this mask per step (_decode_step_mask), outside the graph.
             attention_mask = None

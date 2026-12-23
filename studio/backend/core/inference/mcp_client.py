@@ -1933,10 +1933,33 @@ async def _call_tool_with_param_headers(
     return await client.call_tool(name, args, raise_on_error = False)
 
 
+def _stream_closed(client) -> Optional[bool]:
+    # mcp 2.x flags its dispatcher once the read stream ends (a dropped SSE connection); None if the SDK hides it.
+    try:
+        closed = client.session._dispatcher._closed
+    except Exception:  # noqa: BLE001
+        return None
+    return closed if isinstance(closed, bool) else None
+
+
+def _connection_lost(session, exc: BaseException) -> bool:
+    # The SDK raises its own MCPError -32000 "Connection closed" for a dropped stream, which reads like a server reply.
+    closed = _stream_closed(session.client)
+    if closed is not None:
+        return closed
+    error = getattr(exc, "error", None)
+    return (
+        getattr(error, "code", None) == -32000
+        and getattr(error, "message", None) == "Connection closed"
+    )
+
+
 def _transport_dead(session) -> bool:
-    """Only stdio can prove a transport dead; HTTP always reads unknown, so this returns False there."""
+    """stdio and a closed stream can prove a transport dead; otherwise HTTP reads unknown, so this returns False there."""
     client = getattr(session, "client", None)
     if client is None:
+        return True
+    if _stream_closed(client):
         return True
     transport = getattr(client, "transport", None)
     probe = getattr(transport, "_is_session_dead", None)
@@ -1990,7 +2013,11 @@ def _session_responsive(
         return not timeout_is_fatal
     except Exception as exc:  # noqa: BLE001
         # A JSON-RPC error means the transport works; reconnecting would lose session state.
-        if _is_session_terminated(exc) or not _is_protocol_error(exc):
+        if (
+            _is_session_terminated(exc)
+            or not _is_protocol_error(exc)
+            or _connection_lost(session, exc)
+        ):
             return False
     session.dirty = False
     session.proved_at = time.monotonic()
@@ -3718,7 +3745,7 @@ def _call_session_tool(
                 discard_session = True
                 retry = attempt == 0
             # Protocol error = server alive, keep session. Transport error: evict but DO NOT replay.
-            elif _is_protocol_error(exc):
+            elif _is_protocol_error(exc) and not _connection_lost(session, exc):
                 # A protocol error means the server replied, so keep the session but probe it before the next call.
                 session.dirty = True
             elif not _is_tool_error(exc):

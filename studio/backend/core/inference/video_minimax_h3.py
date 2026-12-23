@@ -838,7 +838,7 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
     import numpy as np
     from PIL import Image
 
-    from .video_color import tagged_rgb_kwargs
+    from .video_color import filter_graph, tagged_rgb_kwargs
 
     name = frame.format.name
     color = tagged_rgb_kwargs(frame)
@@ -855,23 +855,22 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
         cached = alignment.get(key) if alignment is not None else None
         if cached is None:
             pad_w, pad_h = -(-frame.width // 32) * 32, -(-frame.height // 32) * 32
-            graph = av.filter.Graph()
-            src = graph.add_buffer(
-                width = frame.width,
-                height = frame.height,
-                format = name,
-                time_base = frame.time_base or Fraction(1, H3_FPS),
-            )
-            pad = graph.add("pad", f"{pad_w}:{pad_h}:0:0")
-            fill = graph.add(
-                "fillborders",
-                f"left=0:right={pad_w - frame.width}:top=0:bottom={pad_h - frame.height}:mode=smear",
-            )
-            sink = graph.add("buffersink")
-            src.link_to(pad)
-            pad.link_to(fill)
-            fill.link_to(sink)
-            graph.configure()
+            with filter_graph() as graph:
+                src = graph.add_buffer(
+                    width = frame.width,
+                    height = frame.height,
+                    format = name,
+                    time_base = frame.time_base or Fraction(1, H3_FPS),
+                )
+                pad = graph.add("pad", f"{pad_w}:{pad_h}:0:0")
+                fill = graph.add(
+                    "fillborders",
+                    f"left=0:right={pad_w - frame.width}:top=0:bottom={pad_h - frame.height}:mode=smear",
+                )
+                sink = graph.add("buffersink")
+                src.link_to(pad)
+                pad.link_to(fill)
+                fill.link_to(sink)
             if alignment is not None:
                 alignment.clear()
                 alignment[key] = (graph, src, sink)

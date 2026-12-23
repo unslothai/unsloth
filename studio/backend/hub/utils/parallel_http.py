@@ -17,9 +17,12 @@ from __future__ import annotations
 import copy
 import inspect
 import logging
+import math
 import os
+import statistics
 import threading
 import time
+from collections import deque
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +35,9 @@ SLOW_LINK_BPS = (
 SLOW_LINK_WINDOW = 10.0
 READ_TIMEOUT = 15.0
 HEDGE_SCAN = 3
-HEDGE_AFTER = 5.0  # a chunk near the write head this old and slower than HEDGE_BPS is raced on another connection
+HEDGE_AFTER = 5.0  # a chunk near the write head this old, under HEDGE_BPS and silent or behind its peers is raced on another connection
 HEDGE_BPS = 1 << 20
+HEDGE_SHARE = 0.5  # of its peers' speed: on a slow line every chunk is under HEDGE_BPS
 MAX_HEAD_FETCHERS = 3
 NO_PROGRESS_LIMIT = 180.0
 CDN_URL_TTL = 1800.0
@@ -289,6 +293,8 @@ def _parallel(
     inflight: dict[int, int] = {}
     attempt_at: dict[int, float] = {}
     received: dict[int, int] = {}
+    heard_at: dict[int, float] = {}
+    speeds: deque[float] = deque(maxlen = 3)  # few, so a line that speeds up shows at once
     cond = threading.Condition()
     state = {"next": 0, "head": 0, "abort": None, "retry": set(), "bytes": 0}
     link = {"at": time.monotonic(), "bytes": 0}
@@ -325,6 +331,7 @@ def _parallel(
             r.raise_for_status()
             for b in r.iter_bytes(256 << 10):
                 buf += b
+                heard_at[i] = time.monotonic()
                 if len(buf) > received.get(i, 0):
                     received[i] = len(buf)
                 if beat["fn"] is not None:
@@ -342,11 +349,26 @@ def _parallel(
         attempt_at[i] = time.monotonic()
         return i
 
+    def peer_speed(j, now):
+        # The faster of finished and live chunks: the lagging one can be the only one in flight, and
+        # finished ones can predate a faster line.
+        live = [
+            received.get(k, 0) / age
+            for k, count in inflight.items()
+            if count and k != j and (age := now - attempt_at[k]) > HEDGE_AFTER / 2
+        ]
+        return max((statistics.median(s) for s in (speeds, live) if s), default = math.inf)
+
     def lagging(j, now):
         if j in done or inflight.get(j, 0) >= MAX_HEAD_FETCHERS:
             return False
-        age = now - attempt_at.get(j, now)
-        return age > HEDGE_AFTER and received.get(j, 0) < HEDGE_BPS * age
+        began = attempt_at.get(j, now)
+        age = now - began
+        rate = received.get(j, 0) / max(age, 0.001)
+        if age <= HEDGE_AFTER or rate >= HEDGE_BPS:
+            return False
+        silent = now - heard_at.get(j, began) > HEDGE_AFTER
+        return silent or rate < HEDGE_SHARE * peer_speed(j, now)
 
     def take():
         # Failed chunks first, then lagging chunks right after the write head, then new ones.
@@ -370,9 +392,12 @@ def _parallel(
                 cond.wait(0.25)
 
     def run(i):
+        started = time.monotonic()
         try:
             data = fetch(i)
             with cond:
+                if len(data) == CHUNK:  # a short last chunk times the request, not the line
+                    speeds.append(len(data) / max(time.monotonic() - started, 0.001))
                 if data and i not in done and i >= state["head"]:
                     done[i] = data
                 cond.notify_all()
