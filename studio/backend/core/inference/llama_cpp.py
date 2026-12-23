@@ -1407,6 +1407,8 @@ _GPU_DEVICE_PREFIXES = (
 _MODEL_BUFFER_RE = re.compile(
     r"\b([A-Za-z][^\s=]*)\s+model buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
 )
+# A lookup table read from the file row by row; it still counts in the CPU_Mapped buffer. Dry runs do not log it.
+_LAZY_TENSOR_RE = re.compile(r"\btensor \S+ \(size = (?P<mib>\d+) MiB\) lazy read enabled")
 # --fit's verdict per device, e.g. "- CUDA0 (NVIDIA GeForce RTX 3090): 31 layers ( 8 overflowing), 22815 MiB used".
 # An overflowing layer keeps its MoE experts (or part of a layer) out of that device's memory.
 _FIT_DEVICE_RE = re.compile(
@@ -1456,7 +1458,8 @@ def parse_weight_placement(
     lines; the last device's count includes the output layer, which spills nothing (a 3090 gemma-4-26B
     load printing "8 overflowing" holds exactly seven layers' worth in CUDA_Host). None without --fit.
     A ``*_Mapped`` buffer logs its mmap span, first to last host tensor, which covers GPU tensors in
-    between when experts spill; ``model_bytes`` (the main GGUF set) caps host at the file minus the GPU side."""
+    between when experts spill; ``model_bytes`` (the main GGUF set) caps host at the file minus the GPU side.
+    ``disk_table_mib`` is the part of ``host_mib`` that is a lazily read lookup table."""
     blocks: list[list] = []
     current: Optional[list] = None
     # A build without GPU offload logs no "offloaded N/M layers" line, only the buffers: each run of them is a block.
@@ -1468,7 +1471,14 @@ def parse_weight_placement(
     dense_only_order: list[str] = []
     extra_layer_on: set[int] = set()
     expert_cache_mib: Optional[float] = None
+    lazy_mib = 0.0
     for line in lines:
+        lazy = _LAZY_TENSOR_RE.search(line)
+        if lazy is not None:
+            # Logged before its model's buffers; a drafter's come after the main block.
+            if not any(block[1] + block[2] > 0 for block in blocks):
+                lazy_mib += float(lazy.group("mib"))
+            continue
         if _FIT_DENSE_ONLY_MARK in line:
             moe = True
             continue
@@ -1546,6 +1556,7 @@ def parse_weight_placement(
     return {
         "gpu_mib": round(main[1], 1),
         "host_mib": round(host_mib, 1),
+        "disk_table_mib": round(min(lazy_mib, host_mib), 1),
         "overflow_layers": overflow,
         "all_experts_in_ram": expert_cache_mib is not None,
         "expert_cache_mib": expert_cache_mib,
@@ -14834,7 +14845,15 @@ def _gguf_weight_types(model_path: str) -> "tuple[frozenset, frozenset]":
     return frozenset().union(*(p[0] for p in parts)), frozenset().union(*(p[1] for p in parts))
 
 
-_LOOP_ARCH = "inkling2_loop"
+# Both looped layouts store each repeated layer once, under its physical index.
+_LOOP_KEYS = {
+    "loop.start": "start",
+    "loop.end": "end",
+    "loop.count": "count",
+    "loop.core_start": "start",
+    "loop.core_end": "end",
+    "num_loops": "count",
+}
 # Not the fix itself: an env read by the looped expert copies, which need the fix and ship with it.
 _MOE_CACHE_LOOP_FIX_MARKER = b"LLAMA_MOE_CACHE_LOOP_COPY"
 
@@ -14854,9 +14873,9 @@ def _gguf_lone_loop_layers(shards: tuple) -> tuple:
             for _ in range(n_kv):
                 key = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
                 vtype = struct.unpack("<I", f.read(4))[0]
-                name = key.removeprefix(f"{_LOOP_ARCH}.loop.")
-                if name != key and name in loop and vtype == 4:  # UINT32
-                    loop[name] = struct.unpack("<I", f.read(4))[0]
+                arch, _, field = key.partition(".")
+                if arch in _INKLING2_ARCHS and field in _LOOP_KEYS and vtype == 4:  # UINT32
+                    loop[_LOOP_KEYS[field]] = struct.unpack("<I", f.read(4))[0]
                 else:
                     LlamaCppBackend._gguf_skip_value(f, vtype)
             for _ in range(n_tensors):
@@ -14873,7 +14892,9 @@ def _gguf_lone_loop_layers(shards: tuple) -> tuple:
     if loop["count"] < 2:
         return ()
     looped = {
-        il: frozenset(layouts[il]) for il in range(loop["start"], loop["end"]) if il in layouts
+        il: frozenset(layout)
+        for il, layout in sorted(layouts.items())
+        if loop["start"] <= il < loop["end"]
     }
     seen = list(looped.values())
     return tuple(il for il, layout in looped.items() if seen.count(layout) == 1)
@@ -15548,7 +15569,7 @@ _PIN_OPT_INS = (
         "LLAMA_MOE_CACHE_SEED",
         "UNSLOTH_INKLING_CACHE_REFILL_GUARD",
         _LLAMA_LIB_GLOBS,
-        frozenset({_LOOP_ARCH}),
+        _INKLING2_ARCHS,
         backends = frozenset(),
         single_gpu = False,
         when = _moe_cache_lone_loop_layer,
@@ -18653,6 +18674,10 @@ class LlamaCppBackend:
     @property
     def host_weights_mib(self) -> Optional[float]:
         return self._placement_value("host_mib")
+
+    @property
+    def disk_table_mib(self) -> Optional[float]:
+        return self._placement_value("disk_table_mib")
 
     @property
     def overflow_layers(self) -> Optional[int]:
@@ -44243,14 +44268,12 @@ class LlamaCppBackend:
                                             )
                                         )
                                     break
+                            # Qwen4 only: Inkling 2 would give up two or three of four slots for a slightly longer context.
                             if (
                                 not _slot_cands
                                 and _qwen4_ctx_shrink
                                 and not explicit_ctx
-                                and (
-                                    getattr(self, "_qsa_compact", False)
-                                    or getattr(self, "_inkling2_seqs", False)
-                                )
+                                and getattr(self, "_qsa_compact", False)
                                 and _target_placements
                             ):
                                 _n, _ctx_c, _budget_c, _ckpts_c = _target_placements[0]

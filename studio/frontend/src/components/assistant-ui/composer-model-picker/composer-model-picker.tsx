@@ -56,6 +56,7 @@ import {
   HubFailureHint,
   TrainIcon,
   TransportConflictDialog,
+  type CachedCopyInfo,
   deleteCachedModel,
   deleteLocalModel,
   detectHubCapabilities,
@@ -4866,12 +4867,14 @@ export function ComposerModelPicker({
         model: `${repo.repo_id} ${variant.quant}`,
       }),
       disabled: inMemory || source?.deleteDisabled,
-      onConfirm: async () => {
+      onConfirm: async (together: CachedCopyInfo[]) => {
         await deleteCachedModel(
           repo.repo_id,
           variant.quant,
           useHfTokenStore.getState().token || undefined,
           variant.cache_ref ?? variant.cache_path ?? undefined,
+          false,
+          together,
         );
       },
       onDeleted: () => {
@@ -4995,13 +4998,15 @@ export function ComposerModelPicker({
       ),
       successMessage: t("composerModelPicker.dialogs.deleted", { model: repo.repo_id }),
       disabled: row.loaded || source?.deleteDisabled,
-      onConfirm: async () => {
+      onConfirm: async (together: CachedCopyInfo[]) => {
         const token = useHfTokenStore.getState().token || undefined;
         await deleteCachedModel(
           repo.repo_id,
           undefined,
           token,
           repo.cache_path || undefined,
+          false,
+          together,
         );
         // As the header picker: another remembered folder may still hold a pinned quant.
         if (row.gguf && isChatGgufTask(row.gguf.task)) {

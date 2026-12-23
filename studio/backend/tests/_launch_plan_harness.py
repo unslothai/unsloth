@@ -729,6 +729,10 @@ def cells(full = None):
         add(group, ink_ds, 24, 4, 32)
     for group in ("rocm-linux", "cuda-linux"):
         add(group, ink_ds, 24, 4, 32, "mainline_off")
+    # A build with the Inkling slot keys must not trade serving slots for a little more context.
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (24, 32):
+            add(group, ink_ds, vram, 4, 32, "bigub_rows")
     # Muse Glimmer 1.5 (dense iSWA + mmproj) and NemoChonk (hybrid MoE, MTP sidecar) over the card sizes.
     for model in ("muse_glimmer_q4kxl", "nemochonk_95b_a7b_q4kxl"):
         for group in ("cuda-linux", "cuda-win"):
