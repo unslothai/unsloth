@@ -47,6 +47,19 @@ function Bubble({ children }: { children: ReactNode }): ReactElement {
   );
 }
 
+/** Studio's own welcome title (ThreadWelcome in thread.tsx), and the text under it. */
+function Title({ children }: { children: ReactNode }): ReactElement {
+  return (
+    <h1 className="unsloth-welcome-title fade-in slide-in-from-bottom-1 max-w-full animate-in text-center text-2xl tracking-[-0.02em] text-balance duration-200 [overflow-wrap:anywhere] @min-[28rem]:text-3xl">
+      {children}
+    </h1>
+  );
+}
+
+function Note({ children }: { children: ReactNode }): ReactElement {
+  return <p className="text-center text-sm text-balance text-muted-foreground">{children}</p>;
+}
+
 export function ClawGreeting({
   running,
   intro,
@@ -55,24 +68,34 @@ export function ClawGreeting({
   const nickname = useUserProfileStore((state) => state.nickname);
   const displayName = useUserProfileStore((state) => state.displayName);
   const agent = useClawStore((state) => state.status?.name);
-  const user = addressName({ nickname, displayName }, "");
+  const bubbles = useClawStore((state) => state.status?.chat_view !== "advanced");
+  const address = addressName({ nickname, displayName }, "");
+  const user = !bubbles && address.length > 20 ? `${address.slice(0, 20)}…` : address;
+  const Opening = bubbles ? Bubble : Title;
+  const Line = bubbles ? Bubble : Note;
   return (
     <div
-      className="mx-auto flex w-full max-w-xl flex-col items-start gap-1.5"
+      className={cn(
+        "mx-auto flex w-full max-w-xl flex-col",
+        bubbles ? "items-start gap-1.5" : "@container items-center gap-2",
+        // Measured from the top, so it holds still while the message box grows or the apps load:
+        // the greeting sits where Chat's does, the introduction where the setup card was.
+        !bubbles && (intro ? "mt-[6vh]" : "mt-[max(0px,calc(50svh-10.5rem))]"),
+      )}
       data-claw-greeting=""
     >
-      <Bubble>
+      <Opening>
         {user ? t("claw.empty.hi", { name: user }) : t("claw.empty.hiNoName")}
-      </Bubble>
+      </Opening>
       {intro ? (
         <>
-          <Bubble>
+          <Line>
             {t("claw.empty.about", { name: agent || t("claw.defaultName") })}
-          </Bubble>
-          <Bubble>{t("claw.empty.can")}</Bubble>
+          </Line>
+          <Line>{t("claw.empty.can")}</Line>
           {running ? (
             <AppSuggestions
-              before={<Bubble>{t("claw.empty.apps")}</Bubble>}
+              before={<Line>{t("claw.empty.apps")}</Line>}
             />
           ) : null}
         </>
