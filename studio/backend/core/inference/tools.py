@@ -12216,9 +12216,9 @@ def _get_project_workdir(session_id: str) -> str | None:
     if not project:
         # The project is gone but a forked chat still shows cards for this sandbox.
         return _orphaned_project_workdir(project_id)
-    from storage.studio_db import available_project_working_folder, require_project_directory
+    from storage.studio_db import require_project_directory, require_project_working_folder
 
-    working_folder = available_project_working_folder(project)
+    working_folder = require_project_working_folder(project)
     if working_folder:
         return working_folder
     root_path = project.get("rootPath")
@@ -16876,6 +16876,13 @@ def execute_tool(
                 host_access_approved = host_access_approved,
                 use_host_gh_config = arguments.get("use_host_gh_config") is True,
             )
+    if name in ("view_image", "edit_file") or name in MEDIA_CHAT_TOOLS:
+        from storage.studio_db import ProjectWorkspaceUnavailableError
+        try:
+            with _session_in_flight(session_id):
+                _get_workdir(session_id)
+        except ProjectWorkspaceUnavailableError as exc:
+            return f"Error: {exc}"
     if name == "view_image":
         from .view_image import view_image
         with _session_in_flight(session_id):

@@ -487,6 +487,8 @@ export type LoadedPlacement = {
   overflowLayers: number | null;
   gpuWeightsMib: number | null;
   hostWeightsMib: number | null;
+  /** Part of hostWeightsMib: a lookup table read from disk row by row. */
+  diskTableMib?: number | null;
   /** Set when every routed expert is in RAM with a GPU cache of the busiest (--moe-cache-mib auto). */
   expertCacheMib: number | null;
 };

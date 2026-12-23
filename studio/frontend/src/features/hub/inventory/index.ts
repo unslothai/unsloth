@@ -35,6 +35,7 @@ export {
   type CachedGgufRepo,
   type CachedModelRepo,
   type BaseModelSource,
+  type CachedCopyInfo,
   type CompanionAssetInfo,
   type DeleteImpact,
   type EngramTableDetail,
@@ -45,7 +46,6 @@ export {
   type LocalModelListResponse,
   type ModelInventoryFormat,
   type ModelInventoryRuntime,
-  type OrphanCompanion,
   type ScanFolderInfo,
 } from "./api";
 export {
