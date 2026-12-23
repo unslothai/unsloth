@@ -6732,7 +6732,8 @@ const Composer: FC<{
       pendingFollowUpBehaviorRef.current = behavior;
       if (clawSubmit) {
         event.preventDefault();
-        clawSubmit();
+        // Sending now would leave out files still being restored to the draft.
+        if (!hasRunningAttachments) clawSubmit();
         return;
       }
       // Later rewrite chunks would refill the cleared composer.
@@ -7029,6 +7030,7 @@ const Composer: FC<{
       hasPendingQueueStart,
       threadIsRunning,
       clawSubmit,
+      hasRunningAttachments,
     ],
   );
 
@@ -7201,7 +7203,7 @@ const Composer: FC<{
   const rightControls = useMemo(
     () => inClawThread ? (
       <ClawComposerActions
-        disabled={rightControlsDisabled}
+        disabled={rightControlsDisabled || hasRunningAttachments}
         dictationDisabled={dictationEntryDisabled}
         onSendClick={onRightControlsSend}
         onDictateClick={onRightControlsDictate}
@@ -7228,6 +7230,7 @@ const Composer: FC<{
     [
       inClawThread,
       rightControlsDisabled,
+      hasRunningAttachments,
       dictationEntryDisabled,
       rightControlsQueueDisabled,
       onRightControlsQueue,

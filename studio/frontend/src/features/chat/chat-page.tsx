@@ -3387,6 +3387,7 @@ export function ChatPage({
     !search.thread && !search.compare && !search.new && !search.project;
   useEffect(() => {
     if (backToBlankChat) {
+      applyTemporaryChatDefault();
       navigate({ to: "/chat", search: { new: crypto.randomUUID() }, replace: true });
     }
   }, [backToBlankChat, navigate]);
