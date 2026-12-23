@@ -837,6 +837,11 @@ class H3Residency:
             n += 1
         return top, n
 
+    def planned_release_bytes(self, budget_bytes: int) -> int:
+        if not getattr(self, "released_bytes", 0) or not h3_resident_unpin_enabled():
+            return 0
+        return sum(self.block_bytes[: self.plan(budget_bytes)[1]])
+
     def apply(self, top: bool, n: int) -> None:
         """Demote first (frees the device), then promote."""
         import torch

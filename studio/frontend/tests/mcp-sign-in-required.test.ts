@@ -12,12 +12,12 @@ test("the backend's sign-in errors name the connector to sign in to", () => {
   assert.deepEqual(
     mcpSignInRequired(
       TOOL,
-      "Error: MCP tool 'whoami' did not run: Sign in to this connector first: open Settings > Connectors and choose Sign in. Tell the user.",
+      "Error: MCP tool 'whoami' did not run: Sign in to this connector first: open Settings > Apps & Skills and choose Sign in. Tell the user.",
     ),
     {
       serverId: "0123456789abcdef",
       message:
-        "Sign in to this connector first: open Settings > Connectors and choose Sign in.",
+        "Sign in to this connector first: open Settings > Apps & Skills and choose Sign in.",
     },
   );
   assert.deepEqual(

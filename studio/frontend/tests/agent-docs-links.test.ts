@@ -67,7 +67,7 @@ test("every API example section has a platform toggle that follows the user's ma
   // copy stays put over the code area, on its first line
   assert.match(
     parts,
-    /<button\s*type="button"\s*onClick=\{handleCopy\}\s*className="absolute top-2\.5 right-3 [^"]*"[\s\S]*?<\/button>\s*<HighlightedCode/,
+    /<button\s*type="button"\s*onClick=\{\(\) => void copy\(code\)\}\s*className="absolute top-2\.5 right-3 [^"]*"[\s\S]*?<\/button>\s*<HighlightedCode/,
   );
   // code scrolling up fades out under the header row
   assert.match(

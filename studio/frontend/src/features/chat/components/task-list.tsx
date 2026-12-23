@@ -9,8 +9,8 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { SurfaceHeader } from "@/features/browser/surface-tab";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useT } from "@/i18n";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
@@ -29,7 +29,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import { create } from "zustand";
 import { useChatActive } from "../runtime-provider";
 import {
@@ -38,6 +38,7 @@ import {
   parseTaskList,
   taskListMarkdown,
   taskProgress,
+  updatesTaskList,
 } from "../lib/task-list";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
 
@@ -55,7 +56,9 @@ export function useTaskListRunning(): boolean {
 }
 
 export function TaskListBridge() {
-  const running = useAuiState(({ thread }) => thread.isRunning);
+  const running = useAuiState(
+    ({ thread }) => thread.isRunning && updatesTaskList(thread.messages.at(-1)),
+  );
   const serialized = useAuiState(({ thread }) => {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
     return JSON.stringify(latestTaskList(thread.messages, live));
@@ -158,21 +161,8 @@ function HeaderAction({
 
 function PlanActions({ items }: { items: readonly TaskItem[] }) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
-  const reset = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (reset.current) clearTimeout(reset.current);
-    },
-    [],
-  );
+  const { copied, copy } = useCopyFeedback();
   const markdown = () => taskListMarkdown(items, t("browser.surfaces.plan"));
-  const copy = async () => {
-    if (!(await copyToClipboard(markdown()))) return;
-    setCopied(true);
-    if (reset.current) clearTimeout(reset.current);
-    reset.current = setTimeout(() => setCopied(false), 1500);
-  };
   const save = () =>
     downloadFile(markdown(), "to-dos.md", "text/markdown;charset=utf-8").catch(
       (error) => {
@@ -192,7 +182,7 @@ function PlanActions({ items }: { items: readonly TaskItem[] }) {
             ? t("browser.file.copied")
             : t("browser.surfaces.planCopy")
         }
-        onClick={() => void copy()}
+        onClick={() => void copy(markdown())}
       />
       <HeaderAction
         icon={Download01Icon}

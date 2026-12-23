@@ -1151,3 +1151,23 @@ def test_a_walk_back_is_recorded_with_the_host_version_that_decided_it():
         "walked_back_on_macos": None,
     }
     assert core.walk_back_patch({}, None) == {}
+
+
+def test_an_install_removes_what_a_killed_one_left(component, tmp_path):
+    install_dir = tmp_path / "component"
+    stale = tmp_path / ".staging" / "component.staging-ylpvo_h0"
+    other = tmp_path / ".staging" / "another.staging-ylpvo_h0"
+    for path in (stale, other):
+        path.mkdir(parents = True)
+        (path / "half.zip").write_bytes(b"x")
+
+    def no_url(bundle, asset):
+        raise RuntimeError("stop before the download")
+
+    component.namespace["asset_download_url"] = no_url
+    with pytest.raises(RuntimeError, match = "stop before the download"):
+        core.install_from_bundle(
+            component.ops, install_dir, None, None, SimpleNamespace(asset = "a.zip")
+        )
+    assert not stale.exists()
+    assert other.exists()

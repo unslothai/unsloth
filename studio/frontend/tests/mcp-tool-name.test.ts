@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  autoMatchedMcpTools,
   formatMcpToolName,
   mcpServerFromProvenance,
   mcpToolFromProvenance,
@@ -94,4 +95,12 @@ test("adversarial display names are passed through verbatim for React to escape"
     assert.ok(out?.startsWith(name), `display name mangled: ${JSON.stringify(out)}`);
     assert.ok(out?.endsWith(" · tool"));
   }
+});
+
+test("only a search Unsloth ran by itself is shown as Unsloth's", () => {
+  const result = "Loaded 2 MCP tools.\n- mcp__ab12__get_issue: Get an issue\n  schema: {}\n- mcp__ab12__list_issues: List issues\n  schema: {}";
+  assert.equal(autoMatchedMcpTools({ source: "local", auto: true }, result), "get_issue, list_issues");
+  assert.equal(autoMatchedMcpTools({ source: "local" }, result), null);
+  assert.equal(autoMatchedMcpTools({ auto: true }, undefined), null);
+  assert.equal(autoMatchedMcpTools(undefined, result), null);
 });

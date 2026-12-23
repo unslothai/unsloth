@@ -394,6 +394,10 @@ def hide_xformers_built_for_another_torch() -> None:
     except Exception:  # noqa: BLE001 -- a check that cannot answer leaves xformers alone
         return
     sys.modules["xformers"] = None
+    # A diffusers loaded before this has already found xformers: its next lazy import would end in "import halted".
+    found = sys.modules.get("diffusers.utils.import_utils")
+    if getattr(found, "_xformers_available", False):
+        found._xformers_available = False
     if mismatch is None:
         # Silent: PyPI leaves every install here.
         _xformers_hidden_reason = _XFORMERS_NEEDS_MSLK

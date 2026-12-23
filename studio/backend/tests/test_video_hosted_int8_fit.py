@@ -231,7 +231,9 @@ def test_convrot_off_takes_the_hosted_int8_read_off_rocm(monkeypatch):
     """UNSLOTH_DIFFUSION_INT8_CONVROT=0 resolves the unrotated hosted file: neither the native read nor its torchao-free
     commit applies, so the load keeps the dense shards and the runtime build, as before the hosted route."""
     _host(monkeypatch, rocm = True)
-    monkeypatch.setattr(tq, "_rdna_explicit_w8a8_arch_measured", lambda target: True, raising = False)
+    monkeypatch.setattr(
+        tq, "_rdna_explicit_w8a8_arch_measured", lambda target, family = None: True, raising = False
+    )
     assert V._video_rocm_hosted_scheme(_fam(), "int8", GPU_BF16) == "int8"
     assert V._video_native_hosted_reads_without_torchao(_fam(), "int8") is True
     monkeypatch.setenv(tq.INT8_CONVROT_ENV, "0")
@@ -354,3 +356,387 @@ def test_windows_gfx1151_dense_is_refused_and_the_hosted_int8_dit_fits():
     assert "needs about 73 GB" in unified_memory_shortfall_message(dense, family = "ltx-2.5")
     assert unified_memory_shortfall_message(dense, family = "ltx-2.5") is not None
     assert unified_memory_shortfall_message(hosted, family = "ltx-2.5") is None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Auto on that host: the refusal had no offload to fall back on, although the hosted int8 DiT fits.
+
+
+def _unified_host(
+    monkeypatch,
+    *,
+    free_gib = 77,
+    total_gib = 80,
+    kind = "unified_memory",
+):
+    _host(monkeypatch, rocm = True)
+    target = DiffusionDeviceTarget(
+        device = "cuda",
+        dtype = torch.bfloat16,
+        backend = "cuda",
+        vendor = "amd",
+        supports_model_cpu_offload = True,
+        supports_default_torch_compile = True,
+        supports_pinned_transfer = True,
+    )
+    memory = DeviceMemory("cuda", "cuda", kind, free_mib = free_gib * GIB, total_mib = total_gib * GIB)
+    monkeypatch.setattr(V, "resolve_diffusion_device_target", lambda **_k: target)
+    monkeypatch.setattr(V, "snapshot_device_memory", lambda _target: memory, raising = False)
+    monkeypatch.setattr(V, "settled_snapshot_device_memory", lambda _target: memory)
+    monkeypatch.setattr(V, "_pipeline_device_mib", lambda pipe, ordinal = None: 0)
+    monkeypatch.setattr(V, "_assert_pick_is_not_speech", lambda *a, **k: None)
+    monkeypatch.setattr(V, "te_bf16_auto_can_fetch", lambda _offline: False)
+    monkeypatch.setattr(
+        "core.inference.diffusion_component_sizes.video_components_gb",
+        lambda fam, base, **kw: tuple(fam.bf16_components_gb),
+    )
+
+
+def _planned_quant(
+    monkeypatch,
+    requested = None,
+    speed_mode = None,
+):
+    """The transformer_quant ``_run_load`` hands its download planner (and so the prefetch and the load)."""
+    seen = []
+
+    class _Stop(Exception):
+        pass
+
+    def _planner(self, fam, **kw):
+        seen.append(kw["transformer_quant"])
+        raise _Stop
+
+    monkeypatch.setattr(V.VideoBackend, "_video_planned_auto_denoiser_scheme", _planner)
+    V.VideoBackend()._run_load(
+        repo_id = LTX[0],
+        family_override = LTX[1],
+        model_kind = "pipeline",
+        transformer_quant = requested,
+        speed_mode = speed_mode,
+        _load_token = 7,
+    )
+    assert len(seen) == 1
+    return seen[0]
+
+
+@pytest.mark.parametrize("requested", [None, "auto"])
+def test_auto_takes_the_hosted_int8_dit_where_unified_memory_refuses_bf16(monkeypatch, requested):
+    _unified_host(monkeypatch)
+    assert _planned_quant(monkeypatch, requested) == "int8"
+
+
+@pytest.mark.parametrize(
+    "host, requested, speed_mode",
+    [
+        ({"free_gib": 118, "total_gib": 120}, None, None),  # bf16 fits
+        (
+            {"free_gib": 30, "total_gib": 80},
+            None,
+            None,
+        ),  # int8 does not fit either: the guard answers
+        ({"kind": "discrete_vram"}, None, None),  # offload is the fallback there
+        ({}, "off", None),
+        ({}, "fp8", None),
+        ({}, None, "off"),  # Speed "off" is dense and bit-exact
+    ],
+)
+def test_other_loads_keep_their_request(monkeypatch, host, requested, speed_mode):
+    _unified_host(monkeypatch, **host)
+    assert _planned_quant(monkeypatch, requested, speed_mode) == requested
+
+
+@pytest.mark.parametrize("requested", [None, "int8"])
+def test_the_load_is_told_who_picked_int8(monkeypatch, requested):
+    _unified_host(monkeypatch)
+    b, seen = V.VideoBackend(), []
+    for name in ("_predownload_base", "_estimate_download_bytes", "_fetch_denoiser_prequant"):
+        monkeypatch.setattr(b, name, lambda *_a, **_k: None)
+    monkeypatch.setattr(b, "load_pipeline", lambda **kw: seen.append(kw))
+    b._load_token = 7
+    b._run_load(
+        repo_id = LTX[0],
+        family_override = LTX[1],
+        model_kind = "pipeline",
+        transformer_quant = requested,
+        _load_token = 7,
+    )
+    assert [(kw["transformer_quant"], kw.get("_int8_auto", False)) for kw in seen] == [
+        ("int8", requested is None)
+    ]
+
+
+def test_auto_keeps_bf16_off_rocm_under_load_anyway_and_with_the_kill_switch(monkeypatch):
+    from core.inference.diffusion_memory import UNIFIED_OVERSIZE_ENV
+
+    _unified_host(monkeypatch)
+    with monkeypatch.context() as m:
+        m.setenv(UNIFIED_OVERSIZE_ENV, "1")
+        assert _planned_quant(m) is None
+    with monkeypatch.context() as m:
+        m.setenv(V.VIDEO_UNIFIED_AUTO_INT8_ENV, "0")
+        assert _planned_quant(m) is None
+    monkeypatch.setattr(tq, "torch_is_rocm", lambda: False)
+    assert _planned_quant(monkeypatch) is None
+
+
+def test_auto_keeps_bf16_when_the_last_load_is_still_giving_memory_back(monkeypatch):
+    _unified_host(monkeypatch)
+    settled = DeviceMemory(
+        "cuda", "cuda", "unified_memory", free_mib = 118 * GIB, total_mib = 120 * GIB
+    )
+    monkeypatch.setattr(V, "settled_snapshot_device_memory", lambda _target: settled)
+    assert _planned_quant(monkeypatch) is None
+
+
+def test_auto_never_settles_the_card_when_bf16_fits(monkeypatch):
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120)
+
+    def _settle(_target):
+        raise AssertionError("a settle can sleep")
+
+    monkeypatch.setattr(V, "settled_snapshot_device_memory", _settle)
+    seen = []
+    monkeypatch.setattr(V.logger, "debug", lambda msg, *a: seen.append(msg))
+    assert _planned_quant(monkeypatch) is None
+    assert not [m for m in seen if "unified auto int8 check skipped" in m]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# /video/download-plan stages files before the load runs, so it has to make the same choice.
+
+DENSE = "transformer/diffusion_pytorch_model-00001-of-00002.safetensors"
+_LTX_FILES = [
+    (CONVROT, 25_000_000_000),
+    ("model_index.json", 1000),
+    ("transformer/config.json", 1000),
+    ("transformer/diffusion_pytorch_model.safetensors.index.json", 1000),
+    (DENSE, 20_000_000_000),
+    ("transformer/diffusion_pytorch_model-00002-of-00002.safetensors", 20_000_000_000),
+    ("text_encoder/config.json", 1000),
+    ("text_encoder/model.safetensors", 25_000_000_000),
+    ("vae/config.json", 1000),
+    ("vae/diffusion_pytorch_model.safetensors", 2_000_000_000),
+    ("scheduler/scheduler_config.json", 1000),
+    ("tokenizer/tokenizer.json", 1000),
+]
+
+
+def _staged(monkeypatch, **request):
+    """Files the /video/download-plan route asks the frontend to download."""
+    import asyncio
+
+    from core.inference.diffusion import DiffusionBackend
+    from models.inference import VideoLoadRequest
+    from routes import inference as inference_routes
+    from routes import video as video_routes
+
+    class _Hub:
+        token = None
+
+        def model_info(self, repo, **_kwargs):
+            return types.SimpleNamespace(sha = "0" * 40, siblings = [_Sibling(*f) for f in _LTX_FILES])
+
+    async def _as_is(request, *_args, **_kwargs):
+        return request, None
+
+    async def _card(*_args, **_kwargs):
+        return 0
+
+    monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Hub())
+    monkeypatch.setattr(
+        DiffusionBackend, "_hub_file_is_cached", staticmethod(lambda *a, **k: False)
+    )
+    monkeypatch.setattr(
+        "core.inference.video_denoiser_prequant.hosted_denoiser_refused", lambda *a, **k: False
+    )
+    monkeypatch.setattr(inference_routes, "_route_nvfp4_request", _as_is)
+    monkeypatch.setattr(video_routes, "_selected_gpu_ordinal", _card)
+    monkeypatch.setattr(video_routes, "_training_is_active", lambda: False)
+    monkeypatch.setattr(V, "assert_video_precision_available", lambda *a, **k: None)
+    monkeypatch.setattr(V, "get_video_backend", V.VideoBackend)
+    plan = asyncio.run(
+        video_routes.video_download_plan(
+            VideoLoadRequest(
+                model_path = LTX[0], family_override = LTX[1], model_kind = "pipeline", **request
+            ),
+            current_subject = "u",
+        )
+    )
+    assert not plan.plan_failed
+    return {name for entry in plan.entries for name in entry.files}
+
+
+def test_the_download_plan_stages_the_hosted_int8_dit_for_auto_there(monkeypatch):
+    _unified_host(monkeypatch)
+    auto = _staged(monkeypatch)
+    assert CONVROT in auto and "transformer/config.json" in auto
+    assert not [f for f in auto if f.startswith("transformer/") and f.endswith(".safetensors")]
+    assert auto == _staged(monkeypatch, transformer_quant = "int8")
+
+
+@pytest.mark.parametrize(
+    "host, request_fields",
+    [
+        ({"free_gib": 118, "total_gib": 120}, {}),  # bf16 fits
+        ({"kind": "discrete_vram"}, {}),
+        ({}, {"transformer_quant": "off"}),
+        ({}, {"allow_oversized_load": True}),  # "Load anyway" loads bf16
+    ],
+)
+def test_the_download_plan_keeps_the_dense_dit_for_other_loads(monkeypatch, host, request_fields):
+    _unified_host(monkeypatch, **host)
+    staged = _staged(monkeypatch, **request_fields)
+    assert DENSE in staged and CONVROT not in staged
+
+
+@pytest.mark.parametrize(
+    "free_gib, total_gib, mode, staged_int8",
+    [
+        (85, 120, "off", False),  # Linux Strix Halo: bf16 fits once the load unloads the chat model
+        (85, 120, "fit", False),
+        (85, 120, "always", True),  # the chat model stays loaded
+        (47, 80, "off", True),  # Windows: only int8 fits, and only then
+    ],
+)
+@pytest.mark.parametrize("resident", ["chat", "image", "unpriced image"])
+def test_the_download_plan_counts_the_models_the_load_unloads(
+    monkeypatch, free_gib, total_gib, mode, staged_int8, resident
+):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    _unified_host(monkeypatch, free_gib = free_gib, total_gib = total_gib)
+    held = 30 * GIB
+    if resident == "chat":
+        monkeypatch.setattr(LlamaCppBackend, "resident_memory_mib", lambda self: held)
+    elif resident == "unpriced image":
+        # One model at a time, the default: the arbiter keeps no price of a loaded image model.
+        _loaded_image(monkeypatch, held)
+    else:
+        monkeypatch.setattr("core.inference.gpu_residency.media_owner_held_mib", lambda _o: held)
+    monkeypatch.setattr("utils.multi_model_settings.get_multi_model_mode", lambda: mode)
+    assert (CONVROT in _staged(monkeypatch)) is staged_int8
+
+
+def _loaded_image(monkeypatch, held_mib):
+    pipe = object()
+    engine = types.SimpleNamespace(_state = types.SimpleNamespace(pipe = pipe))
+    monkeypatch.setattr("core.inference.media_keepwarm.engine_if_imported", lambda _owner: engine)
+    monkeypatch.setattr(
+        V, "_pipeline_device_mib", lambda p, ordinal = None: held_mib if p is pipe else 0
+    )
+
+
+@pytest.mark.parametrize(
+    "chat_gb, image_gib, mode, expect",
+    [
+        ({}, 0, "off", "declined"),  # 12 GiB free without anything to unload
+        ({0: 12.0}, 0, "off", None),
+        ({}, 12, "off", None),
+        ({0: 12.0}, 12, "always", "declined"),  # both stay loaded
+        ({1: 12.0}, 0, "off", "declined"),  # a chat model on the other card
+        (None, 0, "off", "declined"),  # a chat model in RAM
+    ],
+)
+def test_a_24_gb_card_plans_for_the_room_the_unload_leaves(
+    monkeypatch, chat_gb, image_gib, mode, expect
+):
+    """Wan 2.2 5B on auto keeps its bf16 denoiser (None) when the whole card is free."""
+    from core.inference import gpu_arbiter
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    _unified_host(monkeypatch, free_gib = 12, total_gib = 24, kind = "discrete_vram")
+    monkeypatch.setattr(tq, "torch_is_rocm", lambda: False)
+    for name in ("_capability", "_target_capability"):
+        monkeypatch.setattr(tq, name, lambda *_a, **_k: (8, 9))
+    monkeypatch.setattr(tq, "_scheme_supported", lambda s, *_a, **_k: s in ("fp8", "int8"))
+    for module in (tq, V):
+        monkeypatch.setattr(module, "dense_transformer_supported", lambda _t: True)
+    monkeypatch.setattr(PQ, "restricted_prequant_load_supported", lambda *_a, **_k: True)
+    monkeypatch.setattr("utils.multi_model_settings.get_multi_model_mode", lambda: mode)
+    monkeypatch.setattr(gpu_arbiter, "physical_gpu_ids", frozenset)
+    monkeypatch.setattr(LlamaCppBackend, "gpu_footprint_gb", lambda self: chat_gb)
+    monkeypatch.setattr(LlamaCppBackend, "resident_memory_mib", lambda self: 12 * GIB)
+    if image_gib:
+        _loaded_image(monkeypatch, image_gib * GIB)
+    pair = ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "wan2.2-ti2v-5b")
+    picked = V.VideoBackend()._video_planned_auto_denoiser_scheme(
+        _fam(pair),
+        base = pair[0],
+        kind = "pipeline",
+        transformer_quant = "auto",
+        speed_mode = None,
+        text_encoder_quant = "fp8",
+        gpu_ordinal = 0,
+        before_eviction = True,
+    )
+    assert picked == (V.DENOISER_SEED_DECLINED if expect else None)
+
+
+def test_the_download_plan_asks_every_question_before_the_unload(monkeypatch):
+    _unified_host(monkeypatch)
+    asked = {}
+    for name in (
+        "_ltx25_te_bf16_auto",
+        "_unified_auto_int8",
+        "_video_planned_auto_denoiser_scheme",
+    ):
+
+        def spy(
+            self,
+            *args,
+            _name = name,
+            _real = getattr(V.VideoBackend, name),
+            **kwargs,
+        ):
+            asked[_name] = kwargs.get("before_eviction")
+            return _real(self, *args, **kwargs)
+
+        monkeypatch.setattr(V.VideoBackend, name, spy)
+    _staged(monkeypatch)
+    assert len(asked) == 3 and all(asked.values())
+
+
+@pytest.mark.parametrize("resident, scheme", [(True, None), (False, "int8")])
+def test_a_reload_counts_the_encoder_process_it_stops(monkeypatch, resident, scheme):
+    _unified_host(monkeypatch, free_gib = 90, total_gib = 120)
+    client = types.SimpleNamespace(info = {"weights_mib": 26 * GIB, "resident": resident})
+    pipe = types.SimpleNamespace(_unsloth_ltx25_encoder = client)
+    b = V.VideoBackend()
+    b._state = types.SimpleNamespace(pipe = pipe)
+    fam = V._detect_load_family(LTX[0], None, LTX[1], None, "pipeline")
+    picked = b._unified_auto_int8(
+        fam, kind = "pipeline", base = LTX[0], transformer_quant = None, speed_mode = None
+    )
+    assert picked is (scheme == "int8")
+
+
+@pytest.mark.parametrize("device, held", [("cuda:0", 26), ("cuda", 26), ("cuda:1", 0)])
+def test_the_encoder_process_counts_on_its_own_card(monkeypatch, device, held):
+    _unified_host(monkeypatch, free_gib = 12, total_gib = 24, kind = "discrete_vram")
+    client = types.SimpleNamespace(
+        info = {"weights_mib": 26 * GIB, "resident": True}, config = {"device": device}
+    )
+    b = V.VideoBackend()
+    b._state = types.SimpleNamespace(pipe = types.SimpleNamespace(_unsloth_ltx25_encoder = client))
+    target = types.SimpleNamespace(device = "cuda", ordinal = 0)
+    assert b._outgoing_device_mib(target, before_eviction = False) == held * GIB
+
+
+@pytest.mark.parametrize("kind, held", [("discrete_vram", 9), ("unified_memory", 16)])
+def test_every_kept_chat_model_counts(monkeypatch, kind, held):
+    """The primary is split over two cards; the second one sits on the video model's card."""
+    from core.inference import gpu_arbiter, model_slots
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    _unified_host(monkeypatch, free_gib = 4, total_gib = 24, kind = kind)
+    second = types.SimpleNamespace(
+        gpu_footprint_gb = lambda: {0: 5.0}, resident_memory_mib = lambda: 5 * GIB
+    )
+    monkeypatch.setattr(model_slots, "slots", [types.SimpleNamespace(llama = second)])
+    monkeypatch.setattr(gpu_arbiter, "physical_gpu_ids", frozenset)
+    monkeypatch.setattr(LlamaCppBackend, "gpu_footprint_gb", lambda self: {0: 4.0, 1: 7.0})
+    monkeypatch.setattr(LlamaCppBackend, "resident_memory_mib", lambda self: 11 * GIB)
+    monkeypatch.setattr("utils.multi_model_settings.get_multi_model_mode", lambda: "fit")
+    target = types.SimpleNamespace(device = "cuda", ordinal = 0)
+    assert V._evictable_before_video_load_mib(target) == held * GIB

@@ -126,11 +126,15 @@ def _dedupe_dirs(paths: Iterable[Path]) -> tuple[Path, ...]:
     return tuple(out)
 
 
-def _allowed(path: Path) -> bool:
+def _allowed(path: Path, install: Path) -> bool:
     """Yaml paths are user input: same system-folder denylist as scan folders."""
     try:
-        from hub.storage.scan_folders import is_denied_system_path
-        return not is_denied_system_path(os.path.realpath(path))
+        from hub.storage.scan_folders import is_denied_system_path, is_within_any
+        real, root = os.path.realpath(path), os.path.realpath(install)
+        # An install registered before its location was denied keeps the folders inside it.
+        return not is_denied_system_path(real) or (
+            is_denied_system_path(root) and is_within_any(real, [root])
+        )
     except Exception:  # noqa: BLE001
         return True
 
@@ -159,7 +163,7 @@ def comfy_layout(folder: Path) -> Optional[ComfyLayout]:
 
     def _role(names: tuple[str, ...]) -> tuple[Path, ...]:
         local = [models_dir / name for name in names] if models_dir is not None else []
-        listed = [p for name in names for p in extra.get(name, ()) if _allowed(p)]
+        listed = [p for name in names for p in extra.get(name, ()) if _allowed(p, yaml_path.parent)]
         return _dedupe_dirs([*local, *listed])
 
     layout = ComfyLayout(

@@ -608,6 +608,11 @@ def inference_running():
     return _busy(restart = True)
 
 
+def inference_holders() -> int:
+    """Generations under way in this process, a chat run that outlived its request included."""
+    return _inference_depth
+
+
 def prewarm_running() -> bool:
     worker = _prewarm_worker
     return worker is not None and worker.is_alive()

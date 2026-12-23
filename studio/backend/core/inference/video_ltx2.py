@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import os
 import threading
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any, Iterator, Optional
 
 from loggers import get_logger
 
+from .diffusion_batched import host_memory_load_error, raise_if_host_memory_error
 from .diffusion_bg_compile import eager_forced as _bg_eager_forced, yield_point as _bg_yield_point
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -1083,7 +1085,7 @@ def load_ltx23_prequant_transformer(
     logger: Any = None,
 ) -> Optional[tuple[Any, Any]]:
     """``(transformer, source)`` from the hosted pre-quantized 2.3 distilled DiT, or None (the
-    caller keeps the dense DiT). Never raises."""
+    caller keeps the dense DiT). Raises only ``HostMemoryLoadError`` (the dense DiT needs more)."""
     try:
         if not ltx23_source_file_verified(checkpoint_path):
             if logger is not None:
@@ -1110,9 +1112,11 @@ def load_ltx23_prequant_transformer(
             cache_dir = cache_dir,
             local_files_only = local_files_only,
             logger = logger,
+            on_host_memory_error = functools.partial(host_memory_load_error, "LTX-2.3", "denoiser"),
         )
         return None if module is None else (module, source)
     except Exception as exc:  # noqa: BLE001 -- a hosted checkpoint is an optimisation, never a blocker
+        raise_if_host_memory_error(exc, "LTX-2.3", "denoiser")
         if logger is not None:
             logger.warning(
                 "video.ltx23_prequant: %s failed, keeping the dense DiT: %s", scheme, exc
