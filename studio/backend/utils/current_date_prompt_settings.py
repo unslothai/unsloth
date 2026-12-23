@@ -281,5 +281,66 @@ def template_system_turn(
     return not renders_chat, ("" if not renders_chat else None)
 
 
+@lru_cache(maxsize = 16)
+def template_system_text(
+    chat_template: str | None,
+    today: date,
+    tools: bool = False,
+    controls: tuple = (),
+) -> tuple[bool, bool]:
+    """(the template writes today's date itself, it puts the system text into the user's turn)."""
+    if not chat_template:
+        return False, False
+    catalog = PROBE_TOOLS if tools else None
+    try:
+        days = [_compile_probe(chat_template, d) for d in (today, today + timedelta(days = 1))]
+    except Exception:
+        return False, False
+    for content in (lambda text: text, lambda text: [{"type": "text", "text": text}]):
+        turns = [
+            {"role": "system", "content": content(_PROBE_SYSTEM)},
+            {"role": "user", "content": content(_PROBE_USER)},
+        ]
+        try:
+            rendered, tomorrow = (_render_probe(t, turns, catalog, dict(controls)) for t in days)
+            between, _ = rendered.split(_PROBE_SYSTEM, 1)[1].split(_PROBE_USER, 1)
+        except Exception:
+            continue
+        return rendered != tomorrow, not between.strip()
+    return False, False
+
+
+def date_as_own_turns(messages: list, chat_template: str | None) -> list:
+    """Gemma 3 answers about a date it finds in the user's turn, so a system turn that is only the date line
+    becomes a short exchange before the chat when the template would fold it into that turn."""
+    if len(messages) < 2 or not isinstance(chat_template, str):
+        return messages
+    system, user = messages[0], messages[1]
+    if system.get("role") != "system" or user.get("role") != "user":
+        return messages
+    content = system.get("content")
+    parts = isinstance(content, list)
+    if parts:
+        content = content[0].get("text") if len(content) == 1 else None
+    if not isinstance(content, str) or not CURRENT_DATE_PROMPT_LINE_RE.fullmatch(content):
+        return messages
+    iso = content[len(CURRENT_DATE_PROMPT_PREFIX) : -1]
+    try:
+        in_user_turn = template_system_text(chat_template, date.fromisoformat(iso))[1]
+    except ValueError:
+        return messages
+    if not in_user_turn:
+        return messages
+    said, answer = (
+        [{"type": "text", "text": text}] if parts else text
+        for text in (f"Today's date is {iso}.", "Understood.")
+    )
+    return [
+        {"role": "user", "content": said},
+        {"role": "assistant", "content": answer},
+        *messages[1:],
+    ]
+
+
 def strip_current_date_update_note(text: str) -> str:
     return CURRENT_DATE_UPDATE_NOTE_RE.sub("", text)

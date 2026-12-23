@@ -4369,6 +4369,8 @@ from utils.current_date_prompt_settings import (
     PROBE_TOOLS,
     contains_current_date_prompt_line,
     current_date_prompt_line,
+    date_as_own_turns,
+    template_system_text,
     template_system_turn,
     replace_current_date_prompt_lines,
 )
@@ -7650,6 +7652,12 @@ def _local_template_system_turn(
     return template_system_turn(_local_chat_template(image, tools), today, tools, controls)
 
 
+def _local_template_dates_itself(today: Any, image: bool, tools: bool, controls: tuple) -> bool:
+    if _local_managed_engine() or _local_extra_args_pick_the_template():
+        return False
+    return template_system_text(_local_chat_template(image, tools), today, tools, controls)[0]
+
+
 def _template_controls(payload: Any) -> tuple:
     """The template kwargs this request's chat template is rendered with."""
     names = ("enable_thinking", "reasoning_effort", "preserve_thinking")
@@ -7690,10 +7698,12 @@ def _apply_current_date_prompt(
     refreshed_prompt, stated, _ = _refresh_stated_date(system_prompt, date_line)
     if stated:
         return refreshed_prompt
-    if not system_prompt:
-        from datetime import date
+    from datetime import date
 
-        today = date.fromisoformat(date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1])
+    today = date.fromisoformat(date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1])
+    if _local_template_dates_itself(today, image, tools, controls):
+        return system_prompt
+    if not system_prompt:
         takes_turn, default = _local_template_system_turn(today, image, tools, controls)
         if not takes_turn or (template_default and default is None):
             # No system turn renders here as the template's own would; the date never goes into user turns.
@@ -7785,9 +7795,11 @@ def _prepend_current_date_to_messages(
         takes_turn, default = template_system_turn(served_template, today, tools, controls)
         if not takes_turn or default is None:
             return messages
+        if template_system_text(served_template, today, tools, controls)[0]:
+            return messages
         if default:
             date_line = f"{date_line}\n\n{default}"
-    return [{"role": "system", "content": date_line}, *copied]
+    return date_as_own_turns([{"role": "system", "content": date_line}, *copied], served_template)
 
 
 def _date_a_fitted_system_turn(

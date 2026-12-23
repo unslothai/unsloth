@@ -5,6 +5,7 @@
 
 from datetime import date, datetime, timezone
 from pathlib import Path
+import json
 import sys
 import types as _types
 
@@ -852,3 +853,144 @@ class TestDateStaysInTheSystemTurn:
     def test_a_disabled_setting_adds_nothing(self, monkeypatch):
         monkeypatch.setattr(self.inference, "current_date_prompt_line", lambda **_kwargs: "")
         assert self.inference._apply_current_date_prompt("", object()) == ""
+
+
+_LINE = "The current date is 2026-10-04."
+_FAMILIES = json.loads(
+    (Path(__file__).parent / "fixtures" / "chat_template_families.json").read_text(encoding = "utf-8")
+)
+_GEMMA3, _LLAMA32, _QWEN3 = (
+    _FAMILIES[f"unsloth/{name}"]["chat_template"]
+    for name in ("gemma-3-270m-it", "Llama-3.2-1B-Instruct", "Qwen3-0.6B")
+)
+_HELLO = {"role": "user", "content": "HELLO"}
+_EXCHANGE = [
+    {"role": "user", "content": "Today's date is 2026-10-04."},
+    {"role": "assistant", "content": "Understood."},
+]
+
+
+def _render(template, messages):
+    return current_date_settings._render_probe(
+        current_date_settings._compile_probe(template, _DAY), messages, None, {}
+    )
+
+
+class _Tokenizer:
+    """Renders like transformers, with the template of a real model."""
+
+    def __init__(self, template):
+        self.chat_template = template
+
+    def apply_chat_template(self, messages, **_kwargs):
+        return _render(self.chat_template, messages)
+
+
+class TestDateLineWithRealTemplates:
+    @pytest.fixture(autouse = True)
+    def _setup(self, monkeypatch):
+        from routes import inference
+
+        self.inference = inference
+        self.enabled = True
+        monkeypatch.setattr(
+            current_date_settings, "get_current_date_prompt_enabled", lambda: self.enabled
+        )
+        monkeypatch.setattr(current_date_settings, "_request_local_date", lambda _request: _DAY)
+        monkeypatch.setattr(inference, "_request_has_api_key", lambda _request: False)
+        monkeypatch.setattr(inference, "_local_managed_engine", lambda: False)
+        monkeypatch.setattr(inference, "_local_extra_args_pick_the_template", lambda: False)
+        monkeypatch.setattr(inference, "_local_chat_template", lambda *_a: self.template)
+
+    def _prompt(
+        self,
+        template,
+        system = "",
+    ):
+        """What the model reads for one user message, through the shared prompt builder."""
+        from core.inference.chat_template_helpers import apply_chat_template_for_generation
+
+        self.template = template
+        system = self.inference._apply_current_date_prompt(system, object())
+        turns = [{"role": "system", "content": system}] if system else []
+        return apply_chat_template_for_generation(_Tokenizer(template), [*turns, _HELLO])
+
+    def test_gemma3_reads_the_date_as_an_exchange_before_the_chat(self):
+        assert self._prompt(_GEMMA3).endswith(
+            "<start_of_turn>user\nToday's date is 2026-10-04.<end_of_turn>\n"
+            "<start_of_turn>model\nUnderstood.<end_of_turn>\n"
+            "<start_of_turn>user\nHELLO<end_of_turn>\n"
+        )
+
+    def test_a_system_prompt_keeps_the_date_line_beside_it(self):
+        assert f"user\n{_LINE}\n\nBe terse.\n\nHELLO" in self._prompt(_GEMMA3, "Be terse.")
+
+    @pytest.mark.parametrize("system", ["", "Be terse."])
+    def test_llama32_states_the_date_once(self, system):
+        prompt = self._prompt(_LLAMA32, system)
+        assert "Today Date: 04 Oct 2026" in prompt and system in prompt
+        assert "2026-10-04" not in prompt
+
+    def test_qwen3_keeps_the_date_line_byte_for_byte(self):
+        assert self._prompt(_QWEN3).startswith(
+            f"<|im_start|>system\n{_LINE}<|im_end|>\n<|im_start|>user\nHELLO<|im_end|>"
+        )
+
+    @pytest.mark.parametrize("template", [_GEMMA3, _LLAMA32, _QWEN3])
+    def test_the_setting_switched_off_adds_nothing(self, template):
+        self.enabled = False
+        assert self._prompt(template) == _render(template, [_HELLO])
+
+    def test_llama_server_is_sent_and_counted_the_same_exchange(self, monkeypatch):
+        from core.inference import llama_cpp
+
+        backend = llama_cpp.LlamaCppBackend.__new__(llama_cpp.LlamaCppBackend)
+        backend._chat_template, backend._chat_template_override = _GEMMA3, None
+        dated = [{"role": "system", "content": _LINE}, _HELLO]
+        assert backend._countable_messages(dated) == [*_EXCHANGE, _HELLO]
+        sent = {}
+
+        class _Stop(Exception):
+            pass
+
+        def _client(*_a, **_k):
+            raise _Stop
+
+        monkeypatch.setattr(llama_cpp.httpx, "Timeout", _client)
+        real = llama_cpp.date_as_own_turns
+        monkeypatch.setattr(
+            llama_cpp,
+            "date_as_own_turns",
+            lambda messages, template: sent.setdefault("messages", real(messages, template)),
+        )
+        with pytest.raises(_Stop):
+            with backend._open_stream("http://x", {"messages": dated}, None):
+                pass
+        assert sent["messages"] == [*_EXCHANGE, _HELLO]
+
+    def test_only_a_turn_that_is_just_the_date_becomes_an_exchange(self):
+        move = current_date_settings.date_as_own_turns
+        dated = {"role": "system", "content": _LINE}
+        parts = [{"role": "system", "content": [{"type": "text", "text": _LINE}]}, _HELLO]
+        assert move(parts, _GEMMA3)[0]["content"] == [
+            {"type": "text", "text": "Today's date is 2026-10-04."}
+        ]
+        for messages in (
+            [_HELLO],
+            [dated],
+            [dated, {"role": "assistant", "content": "Hi"}, _HELLO],
+            [{"role": "system", "content": f"{_LINE}\n\nBe terse."}, _HELLO],
+        ):
+            assert move(messages, _GEMMA3) is messages
+        for template in (_QWEN3, _GEMMA4_LIKE, None, "{% if %}"):
+            assert move([dated, _HELLO], template) == [dated, _HELLO]
+
+    def test_a_llama_server_connection_follows_the_same_rule(self):
+        def sent(template):
+            return self.inference._prepend_current_date_to_messages(
+                [_HELLO], object(), provider_type = "llama_cpp", served_template = template
+            )
+
+        assert sent(_GEMMA3) == [*_EXCHANGE, _HELLO]
+        assert sent(_LLAMA32) == [_HELLO]
+        assert sent(_QWEN3) == [{"role": "system", "content": _LINE}, _HELLO]
