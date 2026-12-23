@@ -101,6 +101,8 @@ def test_the_commit_rule_charges_what_the_kit_measured(monkeypatch):
     """RTX 5090, Windows: the server committed 46,045 MiB (Qwen4 Q4, table in RAM) and 27,830 MiB (Gemma 4)
     before any chat was cached, then 1 MiB per MiB of cache. The sizing keeps that and 1 GB more."""
     backend = lc.LlamaCppBackend()
+    # Commit is under test: the machine's own free RAM, which bounds the cache too, must not decide.
+    monkeypatch.setattr(backend, "_host_ram_budget_mib", lambda: 256 * 1024)
     for footprint, measured in ((44_910, 46_045), (27_977, 27_830)):
         need = footprint + lc._LLAMA_SERVER_HOST_MIB + lc._HOST_RAM_HEADROOM_MIB
         assert need >= measured + lc._WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB
