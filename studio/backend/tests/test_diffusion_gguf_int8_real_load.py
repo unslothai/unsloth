@@ -4,6 +4,7 @@
 """A tiny real Z-Image GGUF through the real load and render on the CPU: as INT8, then as stored once a LoRA comes; and
 with its packed weights turned into INT8 at every multiply, where a LoRA needs no reload."""
 
+import contextlib
 import dataclasses
 import json
 
@@ -276,6 +277,11 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
         assert _packed(backend)[1] == 0 and lora_calls == calls
         assert np.array_equal(reloaded, with_lora)
 
+        # picked before the load: the stored file from the start, no bake on the full model
+        backend.load_pipeline(str(picks), loras = [("style", 1.0)], **load)
+        assert _packed(backend)[1] == 0 and backend.status()["transformer_quant"] is None
+        assert np.array_equal(picture(loras = [("style", 1.0)])[0], with_lora)
+
         monkeypatch.setenv(gi8.GGUF_INT8_ENV, "step")
         backend.load_pipeline(str(picks), **load)
         assert np.array_equal(picture()[0], plain)
@@ -285,3 +291,53 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
         assert calls == 0 and np.array_equal(off, stored)
     finally:
         gc.uninstall_all()
+
+
+def test_a_lora_picked_before_the_load_stages_no_full_transformer(monkeypatch):
+    class _Card:
+        device = backend = "cuda"
+        dtype = torch.bfloat16
+
+    from core.inference.diffusion_families import detect_family
+
+    fam = detect_family("unsloth/Z-Image-Turbo-GGUF")
+    monkeypatch.setattr(d.DiffusionBackend, "_target_for_ordinal", lambda *a, **k: _Card)
+    asked = []
+    monkeypatch.setattr(d, "resolve_dense_quant_candidate", lambda **k: asked.append(k))
+    decide = lambda name, auto: d.DiffusionBackend()._dense_quant_prefetch_decision(  # noqa: E731
+        fam,
+        dict(gguf_filename = name, loras = [("style", 1.0)], base_repo = "Tongyi-MAI/Z-Image-Turbo"),
+        auto = auto,
+        mode = "auto" if auto else "int8",
+    )
+    assert decide("z-image-turbo-Q4_K_M.gguf", True) is False and not asked
+    decide("z-image-turbo-Q4_K_M.gguf", False)
+    decide("z-image-turbo-Q8_0.gguf", True)
+    assert len(asked) == 2
+
+
+def test_the_multiply_is_checked_on_idle_time_and_not_under_a_render(monkeypatch):
+    import threading
+
+    from core.inference import diffusion_cuda_graph, diffusion_vae_fold_race
+
+    ran, busy = [], [False]
+    monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.3)
+    monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
+    monkeypatch.setattr(w8, "_multiply_refusal", lambda index: ran.append(lock.locked()))
+    monkeypatch.setattr(diffusion_vae_fold_race, "studio_busy", lambda: busy[0])
+    monkeypatch.setattr(
+        diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
+    )
+    lock, pipe = threading.Lock(), torch.nn.Identity()
+    gi8.check_multiply_on_idle(pipe, None, lock).join(10)
+    assert ran == [True] and not lock.locked()
+    with lock:
+        gi8.check_multiply_on_idle(pipe, None, lock).join(10)
+    busy[0] = True
+    waiting = gi8.check_multiply_on_idle(pipe, None, lock)
+    waiting.join(1)
+    assert waiting.is_alive() and len(ran) == 1
+    del pipe
+    waiting.join(10)
+    assert not waiting.is_alive() and len(ran) == 1

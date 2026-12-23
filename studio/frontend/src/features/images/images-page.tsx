@@ -2646,13 +2646,14 @@ export function ImagesPage({
     const engaged = status?.resolved?.transformer_quant?.value;
     // MiniMax-H3-Image merges adapters into its weights at load at every precision.
     if (engaged !== "int8" && engaged !== "fp8" && status?.family !== H3_IMAGE_FAMILY) return;
-    if (bakedLorasOnLoad.current || loras.length === 0) return;
+    // A GGUF file run as INT8 takes the LoRA with the next Generate.
+    if (bakedLorasOnLoad.current || loras.length === 0 || status?.gguf_int8) return;
     setLoras([]);
     toast.info("LoRA selection cleared", {
       description:
         "This quantized build takes LoRAs only when it loads. Pick them again and Generate reloads the model with them.",
     });
-  }, [loraCapable, residentBuildKey, status?.resolved, loras]);
+  }, [loraCapable, residentBuildKey, status?.resolved, status?.gguf_int8, loras]);
 
   // Refresh the ControlNet options when the loaded family changes, and clear a stale selection.
   const controlnetSupported = Boolean(status?.loaded && status?.supports_controlnet);

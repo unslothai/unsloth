@@ -7325,6 +7325,12 @@ class DiffusionBackend:
     ) -> bool:
         """``_dense_quant_prefetch_needed``'s body, run with the selected card current."""
         target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+        if (
+            auto
+            and _has_active_lora(kwargs.get("loras"))
+            and gguf_int8.takes(fam, TQ_INT8, target, kwargs.get("gguf_filename"))
+        ):
+            return False  # load_pipeline puts the LoRA on the stored GGUF
         # Auto pick with an uncached hosted prequant keeps the GGUF, so skip base transformer/ shards; cached shards and explicit transformer_quant still stage.
         if (
             auto
@@ -12652,6 +12658,15 @@ class DiffusionBackend:
                         if _has_active_lora(loras):
                             raise ValueError(_WHOLE_PIPELINE_GGUF_LORA_MSG)
                         transformer_quant = "off"
+                if (
+                    kind == "gguf"
+                    and transformer_quant_auto
+                    and _has_active_lora(loras)
+                    and normalize_transformer_quant(transformer_quant) is not None
+                    and gguf_int8.takes(fam, TQ_INT8, target, gguf_filename)
+                ):
+                    # The render brings the adapters; the stored file takes them at once, never the full model.
+                    loras, _gguf_as_stored = None, True
                 # Named scheme must fail closed; normalized so FP8 and fp8 refuse identically.
                 transformer_quant_pinned = (
                     None
@@ -16456,6 +16471,9 @@ class DiffusionBackend:
                         te_residency.maybe_install(pipe, plan, logger = logger)
                     if gguf_int8_plan is not None:
                         gguf_int8.mark(pipe)
+                        gguf_int8.check_multiply_on_idle(
+                            pipe, target, self._generate_lock, logger = logger
+                        )
                     state = _LoadState(
                         pipe = pipe,
                         family = family_for_checkpoint(

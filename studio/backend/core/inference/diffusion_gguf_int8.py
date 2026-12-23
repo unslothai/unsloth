@@ -15,6 +15,9 @@ from __future__ import annotations
 import contextvars
 import functools
 import os
+import threading
+import time
+import weakref
 from typing import Any, Callable, Optional
 
 GGUF_INT8_ENV = "UNSLOTH_DIFFUSION_GGUF_INT8"
@@ -111,6 +114,57 @@ def multiply_in_int8(
     if marked:
         speed_applied[w8a8.SPEED_OPTIM] = True
     return bool(marked)
+
+
+IDLE_CHECK_S = 10.0
+
+
+def check_multiply_on_idle(
+    pipe: Any,
+    target: Any,
+    lock: Any,
+    *,
+    logger: Any = None,
+) -> Any:
+    """A model converted at the load needs the per-multiply kernels only once a LoRA comes, and their check takes 12 s
+    the first time on an install. It runs here once nothing was asked of Studio for ``IDLE_CHECK_S``, under the render
+    ``lock``, so that LoRA does not wait for it. Returns the thread."""
+    held = weakref.ref(pipe)
+
+    def run() -> None:
+        from . import diffusion_gguf_w8a8 as w8a8
+        from .diffusion_cuda_graph import hold_device_off_capture
+        from .diffusion_vae_fold_race import _last_request, studio_busy
+
+        quiet = time.monotonic()
+        while time.monotonic() - max(quiet, _last_request()) < IDLE_CHECK_S:
+            time.sleep(0.25)
+            if held() is None:
+                return
+            if studio_busy():
+                quiet = time.monotonic()
+        if not lock.acquire(blocking = False):
+            return
+        try:
+            index, start = w8a8._card_index(target), time.perf_counter()
+            with hold_device_off_capture(index) as safe:
+                if safe and held() is not None:
+                    w8a8._multiply_refusal(index)
+                    if logger is not None:
+                        logger.info(
+                            "diffusion.gguf_w8a8: INT8 multiply checked on idle time in %.1f s, ready for a LoRA",
+                            time.perf_counter() - start,
+                        )
+        except Exception:  # noqa: BLE001 - the load that needs it checks again
+            pass
+        finally:
+            lock.release()
+
+    if not enabled():
+        return None
+    thread = threading.Thread(target = run, name = "unsloth-gguf-int8-check", daemon = True)
+    thread.start()
+    return thread
 
 
 LOAD_CALL_ATTR = "_unsloth_gguf_int8_load_call"
