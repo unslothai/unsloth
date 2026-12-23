@@ -40,17 +40,14 @@ import { encryptProviderApiKey } from "../api/providers-api";
 import { getExternalProviderApiKey } from "../external-providers";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { startDictationLevelMeter } from "./dictation-level";
-import { createDictationProgress } from "./dictation-progress";
+import { createDictationEvents, createDictationProgress } from "./dictation-progress";
 import { type SegmentRecorder, createAudioRecorder } from "./pcm-recorder";
 import { SttModelNotDownloadedError, sttRequestError } from "./stt-errors";
 // re-export preserves the public dictation entry point
 export { SttModelNotDownloadedError } from "./stt-errors";
 import {
   beginDictationSession,
-  clearDictationFailed,
   focusDictationOutcome,
-  markDictationFailed,
-  markDictationTranscript,
 } from "./dictation-outcome";
 import {
   type StudioDictationSession,
@@ -58,6 +55,7 @@ import {
   onMicrophoneLost,
   openDictationMicrophone,
   resolveDictationChatId,
+  stopStream,
 } from "./studio-web-speech-dictation-adapter";
 
 // Fine timeslice so the buffer is ready the moment a segment is cut or stopped.
@@ -84,12 +82,6 @@ function pickMimeType(): string | undefined {
   }
   return undefined;
 }
-
-const stopStream = (stream: MediaStream | null) => {
-  for (const track of stream?.getTracks() ?? []) {
-    track.stop();
-  }
-};
 
 /** Decided by the model: Whisper ids on whisper.cpp, mtmd on llama.cpp, GGUF audio runtime ids
  *  on audiocpp, a custom HF repo on Transformers. */
@@ -621,35 +613,18 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     const hasRecordingBar = this.chatId !== null;
     const sessionVocabulary = settings.dictionary;
     const progress = createDictationProgress();
-
-    const speechStartCallbacks = new Set<() => void>();
-    const speechEndCallbacks = new Set<
-      (result: DictationAdapter.Result) => void
-    >();
-    const speechCallbacks = new Set<
-      (result: DictationAdapter.Result) => void
-    >();
-    const endCallbacks = new Set<() => void>();
+    const events = createDictationEvents();
 
     let stream: MediaStream | null = null;
     let ended = false;
     let cancelled = false;
     let finalizing = false;
-    // Bumped by a pause, so a microphone granted late is released.
     let opening = 0;
     const abortController = new AbortController();
     const mimeType = pickMimeType();
-    let stopLevelMeter = () => {
-      // Replaced after microphone access succeeds.
-    };
+    let stopLevelMeter = () => {};
     let onAudioFrame: (rawRms: number, now: number) => void = () => {};
 
-    let resolveEnded: (() => void) | null = null;
-    const endedPromise = new Promise<void>((resolve) => {
-      resolveEnded = resolve;
-    });
-
-    // Segments are transcribed independently and stored by index to keep order.
     type Segment = {
       index: number;
       chunks: Blob[];
@@ -718,7 +693,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         try {
           currentSeg.recorder.stop();
         } catch {
-          // ignore
+          // Already stopping.
         }
       }
       session.status = { type: "ended", reason };
@@ -729,20 +704,13 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       stream = null;
       const corrected = transcript ? applyDictationDictionary(transcript) : "";
       if (reason !== "cancelled" && corrected) {
-        markDictationTranscript(outcome);
-        for (const callback of speechCallbacks) {
-          callback({ transcript: corrected, isFinal: true });
-        }
+        outcome.transcript = true;
+        events.spoke(corrected);
         recordRecentDictation(corrected, sessionChatId);
       }
-      for (const callback of speechEndCallbacks) {
-        callback({ transcript: corrected });
-      }
-      for (const callback of endCallbacks) callback();
-      resolveEnded?.();
+      events.finish(corrected);
     };
 
-    // Finish once the final segment has been cut and the queue has drained.
     const maybeComplete = () => {
       if (ended || cancelled || !finalizing || !finalCutDone) return;
       if (pendingRecorders > 0 || queue.length > 0 || worker) return;
@@ -762,7 +730,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       queue.push(...failedSegments.sort((a, b) => a.index - b.index));
       failedSegments = [];
       reportedTranscriptionError = false;
-      clearDictationFailed(outcome);
+      outcome.failed = false;
       progress.setPhase("transcribing");
       processQueue();
     };
@@ -785,7 +753,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       );
     };
 
-    // serialize segment transcription to avoid flooding the backend
+    // One upload at a time, so the backend is not flooded.
     const processQueue = () => {
       if (worker || cancelled || ended) return;
       const item = queue.shift();
@@ -809,7 +777,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         } catch (error) {
           if (!cancelled && !abortController.signal.aborted) {
             failedSegments.push(item);
-            markDictationFailed(outcome);
+            outcome.failed = true;
             reportTranscriptionError(error);
           }
         } finally {
@@ -865,7 +833,6 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       }
     };
 
-    // Cut at a pause so recording stays continuous while each clip decodes independently.
     const cutSegment = () => {
       const seg = currentSeg;
       if (cutting || !seg || finalizing) return;
@@ -914,6 +881,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     const session: StudioDictationSession = {
       status: { type: "starting" },
       progress,
+      ...events.subscriptions,
       retry: retryFailedSegments,
       pause: () => {
         if (ended || finalizing || progress.get().phase !== "recording") return;
@@ -937,10 +905,8 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         if (!ended && !finalizing) {
           finalizing = true;
           progress.setPhase("transcribing");
-          // Stop publishing zero-valued frames at once so the UI can switch to its transcription shimmer.
           stopLevelMeter();
           const seg = currentSeg;
-          // Cut the final segment so only the short tail remains, then release the mic now.
           if (seg && seg.recorder.state !== "inactive") {
             seg.recorder.addEventListener(
               "stop",
@@ -963,7 +929,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           stopStream(stream);
           stream = null;
         }
-        await endedPromise;
+        await events.ended;
       },
       cancel: () => {
         if (ended) return;
@@ -976,30 +942,6 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         abortController.abort();
         finishSession("cancelled");
       },
-      onSpeechStart: (callback) => {
-        speechStartCallbacks.add(callback);
-        return () => {
-          speechStartCallbacks.delete(callback);
-        };
-      },
-      onSpeechEnd: (callback) => {
-        speechEndCallbacks.add(callback);
-        return () => {
-          speechEndCallbacks.delete(callback);
-        };
-      },
-      onSpeech: (callback) => {
-        speechCallbacks.add(callback);
-        return () => {
-          speechCallbacks.delete(callback);
-        };
-      },
-      onEnd: (callback: () => void) => {
-        endCallbacks.add(callback);
-        return () => {
-          endCallbacks.delete(callback);
-        };
-      },
     };
 
     const begin = async () => {
@@ -1009,10 +951,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         const opened = await openDictationMicrophone(
           () => !ended && !finalizing && attempt === opening,
         );
-        if (ended || finalizing || attempt !== opening) {
-          stopStream(opened);
-          return;
-        }
+        if (!opened) return;
         stream = opened;
         onMicrophoneLost(stream, () => {
           if (ended || finalizing) return;
@@ -1020,7 +959,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           void session.stop();
         });
         if (!usesExternalEndpoint && sessionEngine) {
-          // warm the model only after mic access; the backend never downloads here
+          // The backend never downloads here.
           void loadSttModel(
             sessionModel,
             sessionEngine,
@@ -1037,7 +976,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         startSegment();
         session.status = { type: "running" };
         progress.start();
-        for (const callback of speechStartCallbacks) callback();
+        events.speechStarted();
       } catch (error) {
         if (ended || attempt !== opening) return;
         console.error("STT microphone error:", error);

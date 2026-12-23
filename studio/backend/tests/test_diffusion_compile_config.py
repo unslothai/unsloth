@@ -28,6 +28,8 @@ _LIMIT = "recompile_limit" if hasattr(_DYNAMO, "recompile_limit") else "cache_si
 def _clean_knobs():
     before = (getattr(_DYNAMO, _LIMIT), _INDUCTOR.emulate_precision_casts)
     cc._reset_for_tests()
+    # Tests that compile on the real torch leave this on.
+    _INDUCTOR.emulate_precision_casts = False
     yield
     cc._reset_for_tests()
     setattr(_DYNAMO, _LIMIT, before[0])
