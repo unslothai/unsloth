@@ -45,7 +45,9 @@ def _writable_view(path: Path) -> Path:
         (view / folder).mkdir(parents = True, exist_ok = True)
         for file in (source / folder).iterdir():
             link = view / folder / file.name
-            if file.is_file() and not link.exists():
+            # A link out of the folder is not part of the dataset: _require_manifest_inside refuses those.
+            inside = source in file.resolve().parents
+            if inside and file.is_file() and not link.exists():
                 _link_or_copy(file, link)
     return view
 

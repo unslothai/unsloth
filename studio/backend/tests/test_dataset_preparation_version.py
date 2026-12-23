@@ -125,6 +125,18 @@ def test_a_copied_saved_folder_follows_a_new_save(monkeypatch, load, tmp_path):
     assert load("saved")["text"][0] == "3+3?"
 
 
+def test_a_link_out_of_a_saved_folder_is_not_copied(monkeypatch, load, tmp_path):
+    (tmp_path / "other.txt").write_text("not part of the dataset", encoding = "utf-8")
+    try:
+        (tmp_path / "saved" / "notes.txt").symlink_to(tmp_path / "other.txt")
+    except OSError:
+        pytest.skip("links are not allowed here")
+    monkeypatch.setattr(saved, "_can_write", lambda folder: False)
+    monkeypatch.setattr(Path, "symlink_to", _refuse_link)
+    assert load("saved")["text"][0] == "2+2?"
+    assert not list((tmp_path / "studio").rglob("notes.txt"))
+
+
 def test_only_the_folders_of_a_saved_dataset_are_checked(monkeypatch, load, tmp_path):
     other = tmp_path / "saved" / "lost+found"
     other.mkdir()
