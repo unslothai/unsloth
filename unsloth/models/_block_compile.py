@@ -5184,14 +5184,12 @@ def _global_interval_mask(layer, hidden_states, kwargs):
     return {**kwargs, _MASK_KWARG: prepared}
 
 
-# Right / left padded sliding layers: cu_seqlens of the batch laid out as one row, for torch's flash op.
 _SEGMENTS_ATTR = "_unsloth_block_segments"
 _SEGMENTS_SEEN = "_unsloth_block_segments_seen"
 _SEGMENTS_CACHE = "_unsloth_block_segments_cache"
 
 
 def _segment_attention(query, key, value, segments, window, scaling):
-    """[B, H, S, D] rows as one row of B * S tokens: every segment is causal inside the window."""
     batch, _, length, head_dim = query.shape
     query, key, value = (
         x.transpose(1, 2).flatten(0, 1).transpose(0, 1).unsqueeze(0) for x in (query, key, value)
@@ -5208,14 +5206,12 @@ def _padded_segments(
     window,
     _rows = 1024,
 ):
-    """cu_seqlens of a bool mask that is exactly the causal window over the real tokens, one run of them
-    per row, else None. A padding token may also keep its own key: import_fixes gives it to rows that would
-    keep none. Right padding stays in its row (no real token looks ahead, and nobody reads its output):
-    the segment count is then the same for every batch. One host sync."""
+    """cu_seqlens of a bool mask that is the causal window over each row's real tokens, else None.
+    A padding token may keep its own key; right padding stays in its row, which no real token reads."""
     batch, heads, length, width = mask.shape
     if mask.dtype != torch.bool or heads != 1 or length != width or length < 2 or window < 2:
         return None
-    # Every row still reads the token before it if that one is real; the last token has no such reader.
+    # A real token is read by the token after it; the last token has none, so its own key decides.
     before = mask.diagonal(offset = -1, dim1 = -2, dim2 = -1)[:, 0]
     own = mask[:, 0, -1, -1]
     real = torch.cat([before, (own & (before[:, -1] | ~before.any(-1)))[:, None]], dim = -1)
@@ -5230,20 +5226,17 @@ def _padded_segments(
     wrong, *first = torch.cat([wrong[None].to(first.dtype), first]).tolist()
     if wrong:
         return None
-    # Left padding is a segment of its own.
     cuts = {row * length + offset for row, start in enumerate(first) for offset in (0, start)}
     with torch.inference_mode(False):
         return torch.tensor(sorted(cuts | {batch * length}), dtype = torch.int32, device = mask.device)
 
 
 def _segments_supported(attn, mask, window, dtype):
-    """torch's flash op runs this layer's shape here, and nothing asks for another SDPA kernel."""
     forced = os.environ.get(_BAND_KERNEL_ENV, "")
     device = mask.device
     if forced == "0" or not mask.is_cuda or is_rocm_torch(torch):
         return False
-    # sm8x / sm12x run a masked head_dim 256 on the slow memory-efficient kernel. sm90 / sm100 may take
-    # cuDNN there, which was not timed against this route.
+    # sm8x / sm12x: masked head_dim 256 runs the slow memory-efficient kernel; sm90 / sm100 may use cuDNN, untimed.
     if forced != "1" and torch.cuda.get_device_capability(device)[0] not in (8, 12):
         return False
     try:
@@ -5268,15 +5261,12 @@ def _segments_supported(attn, mask, window, dtype):
 
 
 def _segment_mask(layer, hidden_states, kwargs):
-    """Padded batch of a Gemma-4 sliding layer: a per-call view of the mask carries the segments into the
-    graph. Rows shorter and longer than the window share it, as they share masked SDPA without it."""
     mask = kwargs.get(_MASK_KWARG)
     attn = getattr(layer, "self_attn", None)
     if (
         mask is None
         or not getattr(attn, "is_sliding", False)
         or not type(attn).__name__.startswith("Gemma4")
-        # Batches without padding have their own routes; without the zoo router nobody reads the segments.
         or getattr(mask, "_unsloth_block_band", None) is not False
         or getattr(mask, _LONG_BAND_ATTR, None) is not False
         or getattr(getattr(attn, "config", None), "_attn_implementation", None)
@@ -5296,11 +5286,10 @@ def _segment_mask(layer, hidden_states, kwargs):
     if materialised and not (
         layer.__dict__.get(_SEGMENTS_SEEN, False)
         and _layer_is_causal(layer) is True
-        # The rebuilt mask is plain causal: transformers never drops one longer than the window.
+        # Transformers drops the window only when the sequence fits in it, so a rebuilt mask is causal only then.
         and mask.shape[-1] <= window
     ):
         return kwargs
-    # The layers of a step share the mask, so they share its one scan.
     key = (mask._version, window, hidden_states.dtype, attn.head_dim)
     cached = getattr(mask, _SEGMENTS_CACHE, None)
     if cached is None or cached[0] != key:

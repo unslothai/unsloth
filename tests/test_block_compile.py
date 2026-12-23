@@ -2020,8 +2020,7 @@ def _window_mask(
     *real,
     own_key = True,
 ):
-    """What transformers builds: the causal window over each row's real tokens [start, end). own_key:
-    with import_fixes' correction, which only the GPU import installs."""
+    """Causal window over each row's real [start, end) tokens; own_key adds import_fixes' correction."""
     i = torch.arange(length)
     band = (i <= i[:, None]) & (i > i[:, None] - window)
     mask = torch.stack([band & (i >= start) & (i < end) for start, end in real])[:, None]
@@ -2035,12 +2034,12 @@ def _window_mask(
 @pytest.mark.parametrize("own_key", [True, False])
 def test_padded_segments_of_every_padding_side(own_key):
     M = _load()
-    for length in (6, 8, 20, 40):  # shorter than, as long as and longer than the window
+    for length in (6, 8, 20, 40):
         full, right, left = (0, length), (0, length - 2), (3, length)
         for rows, cuts in (
             ((full, right), []),
             ((right, right), []),
-            ((full, (0, 1)), []),  # more padding than the window: those rows keep no real key
+            ((full, (0, 1)), []),
             (((0, 2), (0, 3)), []),
             ((left, full), [3]),
             ((left, (1, length)), [3, length + 1]),
@@ -2055,8 +2054,6 @@ def test_padded_segments_of_every_padding_side(own_key):
 
 
 def test_padded_segments_read_the_masks_a_gpu_import_leaves(monkeypatch):
-    """transformers' own mask builder with import_fixes' patch on it: the GPU import installs that, a CPU
-    import does not. Rows with more padding than the window then keep their own key."""
     import inspect
     from transformers import Gemma3TextConfig, masking_utils
     from unsloth import import_fixes
@@ -2097,7 +2094,7 @@ def test_padded_segments_read_the_masks_a_gpu_import_leaves(monkeypatch):
             got = M._padded_segments(mask, 8)
             assert got is not None, (length, rows)
             assert got.tolist() == sorted([0, length, 2 * length, *cuts])
-        assert own_keys  # the patch really changed these masks
+        assert own_keys
     finally:
         registry.register("sdpa", before)
 
@@ -2105,13 +2102,13 @@ def test_padded_segments_read_the_masks_a_gpu_import_leaves(monkeypatch):
 def test_padded_segments_refuse_other_masks():
     M = _load()
     mask = _window_mask(20, 8, (0, 20), (0, 15))
-    assert M._padded_segments(mask, 9) is None  # another window
+    assert M._padded_segments(mask, 9) is None
     assert M._padded_segments(mask.float(), 8) is None
     holes = mask.clone()
-    holes[1, 0, 10, 9] = False  # not a window over real tokens
+    holes[1, 0, 10, 9] = False
     assert M._padded_segments(holes, 8) is None
     i = torch.arange(20)
-    gap = _window_mask(20, 8, (0, 20), (0, 20)) & (i != 5)  # two runs of real tokens in a row
+    gap = _window_mask(20, 8, (0, 20), (0, 20)) & (i != 5)
     assert M._padded_segments(gap, 8) is None
     assert M._padded_segments(mask.expand(2, 3, 20, 20), 8) is None
 
@@ -2145,18 +2142,18 @@ def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
     hidden = torch.zeros(2, 20, 4, dtype = torch.bfloat16)
     rebuilt = lambda n: _tagged(M, _window_mask(n, n, (0, n), (0, n)), rebuilt = True)
     kwargs = rebuilt(6)
-    assert M._segment_mask(layer, hidden, kwargs) is kwargs  # no padded batch seen yet
+    assert M._segment_mask(layer, hidden, kwargs) is kwargs
     scans, scan = [], M._padded_segments
     monkeypatch.setattr(M, "_padded_segments", lambda *a: scans.append(1) or scan(*a))
     for length in (5, 8, 20):
         kwargs = _tagged(M, _window_mask(length, 8, (0, length), (0, length - 2)))
-        for _ in range(3):  # layers of one step share the scan
+        for _ in range(3):
             view = M._segment_mask(layer, hidden, kwargs)["attention_mask"]
         assert view._unsloth_block_segments.tolist() == [0, length, 2 * length]
         assert view.data_ptr() == kwargs["attention_mask"].data_ptr()
         assert not hasattr(kwargs["attention_mask"], "_unsloth_block_segments")
     assert len(scans) == 3
-    # A batch without padding that lost its mask joins the padded graph, within the window only.
+    # An unpadded batch whose mask was rebuilt joins the padded route, but only within the window.
     view = M._segment_mask(layer, hidden, rebuilt(6))["attention_mask"]
     assert view._unsloth_block_segments.tolist() == [0, 6, 12]
     kept = (
@@ -2164,7 +2161,7 @@ def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
         _tagged(M, _window_mask(5, 8, (0, 5), (0, 5)), band = True),
         _tagged(M, _window_mask(20, 8, (0, 20), (0, 20)), long = True),
         {**_tagged(M, _window_mask(20, 8, (0, 20), (0, 9))), "packed_seq_lengths": torch.ones(2)},
-        _tagged(M, _window_mask(20, 8, (0, 9))),  # one mask row for both rows of the batch
+        _tagged(M, _window_mask(20, 8, (0, 9))),
     )
     for kwargs in kept:
         assert M._segment_mask(layer, hidden, kwargs) is kwargs
@@ -2212,7 +2209,6 @@ def test_gemma4_padded_batches_short_and_long_share_one_graph(monkeypatch):
     layer, attn = _segment_layer(M, monkeypatch, window)
 
     def varlen(query, key, value, cu_seqlens, max_seqlen, scale, window):
-        # The flash op's contract in plain torch: causal in the window inside each segment.
         total = query.shape[2]
         i = torch.arange(total)
         row = torch.searchsorted(cu_seqlens.long(), i, right = True)
@@ -2259,7 +2255,7 @@ def test_gemma4_padded_batches_short_and_long_share_one_graph(monkeypatch):
     finally:
         M._IN_BLOCK[0] = M._OFF
         torch._dynamo.reset()
-        # torch 2.6 keeps the traced module's alias here; the next test loads another copy of it.
+        # torch 2.6 keeps the traced module's alias; pop it so the next test loads a fresh copy.
         globals().pop(f"__import_{M.__name__}", None)
     assert counter.frame_count == 1 and not calls["plain"]
 
@@ -2298,7 +2294,7 @@ def test_gemma4_padded_segments_match_sdpa_gradients_on_gpu():
         got = compiled(*inputs, cuts) * real
         refs = [x.detach().double().requires_grad_() for x in inputs]
         q, k, v = refs[0], *(x.repeat_interleave(4, 1) for x in refs[1:])
-        # Padding rows keep themselves, else their empty softmax is NaN; their output is dropped.
+        # Padding rows keep themselves, else their empty softmax is NaN.
         seen = mask | torch.eye(length, dtype = torch.bool, device = device)
         want = torch.nn.functional.scaled_dot_product_attention(
             q, k, v, attn_mask = seen, scale = 1 / 16
