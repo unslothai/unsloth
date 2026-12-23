@@ -403,6 +403,7 @@ def test_mtmd_rejects_a_revision_that_is_not_an_immutable_commit(monkeypatch, tm
     [
         (snapshot_mod.SttDownloadCacheError("'org/repo' is already active"), True),
         (snapshot_mod.SttModelIdError("needs a newer audio runtime"), True),
+        (snapshot_mod.SttModelCompatibilityError("has no safetensors model weights"), True),
         (RuntimeError("/home/someone/.cache is locked"), False),
     ],
 )

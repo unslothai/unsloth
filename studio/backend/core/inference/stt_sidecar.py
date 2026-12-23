@@ -1019,7 +1019,7 @@ class _SttDownloadState:
 
     def _describe_error(self, name: str, exc: Exception) -> Optional[str]:
         """Only messages written for the UI; any other exception may carry internals."""
-        if isinstance(exc, (SttDownloadCacheError, SttModelIdError)):
+        if isinstance(exc, (SttDownloadCacheError, SttModelIdError, SttModelCompatibilityError)):
             return str(exc)
         return modelscope_missing(exc)
 
