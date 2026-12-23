@@ -899,6 +899,22 @@ def _media_stack_installed() -> bool:
     return all(importlib.util.find_spec(name) for name in ("torch", "diffusers"))
 
 
+def _warm_first_load_imports() -> None:
+    """The rest of what a first load imports, in the same window. A load that arrives waits for one step, not for all."""
+    with background_media_import() as window_open:
+        if not window_open:
+            return
+        from core.inference.diffusion_bg_compile import warm_first_load_imports  # noqa: PLC0415
+
+        started = time.perf_counter()
+        done = warm_first_load_imports(lambda: _media_load_started or _media_import_claimed, logger)
+    logger.info(
+        "media page: %d import steps of a first load done in %.0fms",
+        done,
+        (time.perf_counter() - started) * 1000,
+    )
+
+
 def _warm_media_page() -> None:
     try:
         if not _media_stack_installed():
@@ -917,8 +933,11 @@ def _warm_media_page() -> None:
         install_lean_media_imports()
         if _media_load_started or not gate_torch_stack_import("media page", logger):
             return
-        if not _media_load_started:
-            prewarm_diffusers_if_image_models_exist(warm_quantization = False)
+        if _media_load_started or not prewarm_diffusers_if_image_models_exist(
+            warm_quantization = False
+        ):
+            return
+        _warm_first_load_imports()
     except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
         logger.debug("media page warm skipped: %r", exc)
 

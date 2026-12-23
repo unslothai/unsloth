@@ -41,6 +41,7 @@ def warm(monkeypatch):
 
     monkeypatch.setattr(torch_warmup, "gate_torch_stack_import", gate)
     monkeypatch.setattr(torch_warmup, "prewarm_diffusers_if_image_models_exist", prewarm)
+    monkeypatch.setattr(torch_warmup, "_warm_first_load_imports", lambda: None)
     return calls
 
 
@@ -225,3 +226,66 @@ def test_every_in_process_load_hands_over_first(module, cls):
         and getattr(n.func, "id", "") in ("hand_media_imports_to_load", "gate_torch_stack_import")
     ]
     assert min(calls)[1] == "hand_media_imports_to_load"
+
+
+@pytest.fixture
+def steps(warm, monkeypatch):
+    """The real second half of the page's warm-up over three counted steps, on a host with a card."""
+    import torch
+    from core.inference import diffusion_bg_compile as bg
+
+    ran: list = []
+    monkeypatch.undo()  # back to the real functions, then the same clean state as ``warm``
+    monkeypatch.setattr(torch_warmup, "_media_import_claimed", False)
+    monkeypatch.setattr(torch_warmup, "_media_load_started", False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        bg, "_first_load_imports", lambda: [lambda n = n: ran.append(n) for n in range(3)]
+    )
+    return ran
+
+
+def test_the_page_also_does_what_a_first_load_imports_later(warm, monkeypatch):
+    monkeypatch.setattr(torch_warmup, "_warm_first_load_imports", lambda: warm.append("rest"))
+    torch_warmup.warm_media_imports_on_page_open()
+    _join()
+    assert [c if isinstance(c, str) else c[0] for c in warm] == ["dynamo", "diffusers", "rest"]
+
+
+def test_the_rest_runs_off_the_render_path_and_stops_for_a_load(steps, monkeypatch):
+    from core.inference import diffusion_bg_compile as bg
+
+    torch_warmup._warm_first_load_imports()
+    assert steps == [0, 1, 2]
+    steps.clear()
+
+    def load_arrives():
+        steps.append("first")
+        torch_warmup._media_load_started = True
+
+    monkeypatch.setattr(bg, "_first_load_imports", lambda: [load_arrives, lambda: steps.append(1)])
+    torch_warmup._warm_first_load_imports()
+    assert steps == ["first"]
+    monkeypatch.setattr(torch_warmup, "_media_load_started", False)
+    monkeypatch.setattr(torch_warmup, "_media_import_claimed", True)
+    torch_warmup._warm_first_load_imports()
+    assert steps == ["first"]
+
+
+def test_the_rest_needs_a_card_and_survives_a_failing_step(steps, monkeypatch):
+    import torch
+    from core.inference import diffusion_bg_compile as bg
+
+    def broken():
+        raise ImportError("no triton")
+
+    monkeypatch.setattr(bg, "_first_load_imports", lambda: [broken, lambda: steps.append(1)])
+    assert bg.warm_first_load_imports(lambda: False) == 1 and steps == [1]
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert bg.warm_first_load_imports(lambda: False) == 0 and steps == [1]
+
+
+def test_the_named_modules_and_functions_exist():
+    pytest.importorskip("torch")
+    from core.inference import diffusion_bg_compile as bg
+    assert all(callable(step) for step in bg._first_load_imports())
