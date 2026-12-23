@@ -101,6 +101,14 @@ def test_both_jobs_apply_the_plan_and_the_kept_leg_checks_it():
     assert steps.index(check) == setup[0] + 1
 
 
+def test_the_setup_replaces_the_older_transformers_that_peft_pulls_in():
+    # Without -U the legs called default and latest kept 5.24.1 while the plan compared 5.27.1.
+    action = (plan.REPO / ".github" / "actions" / "core-cpu-setup" / "action.yml").read_text()
+    lines = [l.strip() for l in action.splitlines() if "pip install" in l]
+    (wanted,) = [l for l in lines if "$RESOLVED_TRANSFORMERS_SPEC" in l]
+    assert wanted == 'pip install -U "$RESOLVED_TRANSFORMERS_SPEC"'
+
+
 @pytest.mark.parametrize(
     "changed, runs",
     [
