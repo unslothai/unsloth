@@ -424,6 +424,39 @@ def _offload_frozen_module_for_training(
     module.original_module.requires_grad_(False)
 
 
+def _cast_inputs_to_weight_dtype(module, args):
+    if not args or torch.is_autocast_enabled():
+        return None
+    x, weight = args[0], next(module.parameters(), None)
+    if (
+        weight is None
+        or not isinstance(x, torch.Tensor)
+        or not x.is_floating_point()
+        or not weight.is_floating_point()
+        or x.dtype == weight.dtype
+    ):
+        return None
+    return (x.to(weight.dtype), *args[1:])
+
+
+def _match_promoted_copies(model) -> None:
+    """Promoted float32 copies need an input cast that autocast hides; the fused losses decline a hooked lm_head."""
+    get_output_head = getattr(model, "get_output_embeddings", None)
+    output_head = get_output_head() if callable(get_output_head) else None
+    for module in model.modules():
+        if not isinstance(module, ModulesToSaveWrapper) or module is output_head:
+            continue
+        if not any(p.dtype == torch.float16 for p in module.original_module.parameters()):
+            continue
+        for copy in module.modules_to_save.values():
+            if (
+                not isinstance(copy, torch.nn.Embedding)
+                and any(p.dtype == torch.float32 for p in copy.parameters())
+                and _cast_inputs_to_weight_dtype not in copy._forward_pre_hooks.values()
+            ):
+                copy.register_forward_pre_hook(_cast_inputs_to_weight_dtype)
+
+
 def _unfreeze_modules_to_save(model) -> None:
     """Re-train each ModulesToSaveWrapper's active copy, as PEFT and FastModel do: kbit prep
     froze it, so a reloaded adapter dropped embed_tokens / lm_head and resume_from_checkpoint
@@ -447,6 +480,7 @@ def _unfreeze_modules_to_save(model) -> None:
                 trainable.to(dtype = torch.float32)
             trainable.requires_grad_(True)
         module.original_module.requires_grad_(False)
+    _match_promoted_copies(model)
 
 
 def _norm_modules_to_save(model, name) -> bool:
