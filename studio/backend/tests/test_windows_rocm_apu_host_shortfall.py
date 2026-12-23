@@ -34,7 +34,7 @@ def apu_preflight(tmp_path, monkeypatch):
     backend.probe_server_capabilities = lambda _binary: {}
     backend._host_offload_warning_opted_out = lambda: False
     backend._host_offload_shortfall_message = (
-        lambda offload, _avail: "host shortfall" if offload > 18 * _GiB else None
+        lambda offload, _avail, **_kw: "host shortfall" if offload > 18 * _GiB else None
     )
     backend._available_system_memory_mib = lambda: 20_000
     backend._cgroup_available_memory_mib = lambda: None
