@@ -14319,9 +14319,9 @@ def _hip_hc_prompt_fuse_env(
 
 
 # ROCm polls for the GPU with a full CPU core; a smaller cgroup CPU quota throttles that thread, so blocking waits decode
-# faster there. They cost a little speed once the quota covers the poller.
+# faster there. Once the quota covers the poller (1.05-1.13 cores on gfx1151) they cost up to 7%.
 _CUDA_HOST_SYNC_ENV = "GGML_CUDA_HOST_SYNC"
-_HIP_HOST_SYNC_MAX_CPUS = 1.2
+_HIP_HOST_SYNC_MAX_CPUS = 1.0
 
 
 def _hip_host_sync_env(
@@ -14330,14 +14330,14 @@ def _hip_host_sync_env(
     lib_dir: Optional[Path] = None,
     cpu_quota: Union[Optional[float], Callable[[], Optional[float]]] = None,
 ) -> Optional[dict]:
-    """``env`` plus GGML_CUDA_HOST_SYNC=block when the HIP library reads it and the CPU quota is below
+    """``env`` plus GGML_CUDA_HOST_SYNC=block when the HIP library reads it and the CPU quota is at most
     ``_HIP_HOST_SYNC_MAX_CPUS``, else None (also when the user set it: "default" keeps polling)."""
     if _CUDA_HOST_SYNC_ENV in env or not _lib_reads_env(
         lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _CUDA_HOST_SYNC_ENV
     ):
         return None
     quota = cpu_quota() if callable(cpu_quota) else cpu_quota
-    if quota is None or not 0 < quota < _HIP_HOST_SYNC_MAX_CPUS:
+    if quota is None or not 0 < quota <= _HIP_HOST_SYNC_MAX_CPUS:
         return None
     return {**env, _CUDA_HOST_SYNC_ENV: "block"}
 
@@ -56321,7 +56321,7 @@ class LlamaCppBackend:
                         if _hs_env is not None:
                             _attempt_env = _hs_env
                             logger.info(
-                                "ROCm: blocking host waits, the CPU quota is below %g CPUs (%s=block; set it to default to keep polling).",
+                                "ROCm: blocking host waits, the CPU quota is at most %g CPUs (%s=block; set it to default to keep polling).",
                                 _HIP_HOST_SYNC_MAX_CPUS,
                                 _CUDA_HOST_SYNC_ENV,
                             )

@@ -35,13 +35,13 @@ def _sync(
     return lc._hip_host_sync_env(env or {}, lib_dir = tmp_path, cpu_quota = quota)
 
 
-@pytest.mark.parametrize("quota", [0.1, 0.5, 0.7, 1.0, LIMIT - 0.01])
+@pytest.mark.parametrize("quota", [0.1, 0.5, 0.7, LIMIT])
 def test_small_quota_blocks(tmp_path, quota):
     assert _sync(tmp_path, quota) == {HS: "block"}
     assert _sync(tmp_path, lambda: quota, env = {"A": "1"}) == {"A": "1", HS: "block"}
 
 
-@pytest.mark.parametrize("quota", [None, 0.0, LIMIT, 2.0, 4.0, 30.6])
+@pytest.mark.parametrize("quota", [None, 0.0, LIMIT + 0.01, 1.15, 2.0, 4.0, 30.6])
 def test_uncapped_or_large_quota_unchanged(tmp_path, quota):
     assert _sync(tmp_path, quota) is None
 
