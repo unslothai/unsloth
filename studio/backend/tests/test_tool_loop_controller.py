@@ -255,6 +255,16 @@ def test_a_page_read_again_for_the_same_thing_is_a_duplicate():
     assert again("ticket prices").action == "execute"
 
 
+def test_reading_on_from_the_same_place_is_a_duplicate_whatever_is_looked_for():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    page = {"url": "https://example.com/page", "start": 4000}
+    first = controller.prepare_call(_call("web_search", {**page, "query": "hours"}, "call_a"))
+    assert first.arguments == page
+    controller.record_result(first, "the rest of the page")
+    again = controller.prepare_call(_call("web_search", {**page, "query": "prices"}, "call_b"))
+    assert again.action == "duplicate"
+
+
 def test_repeated_successful_duplicate_becomes_terminal_after_one_recovery_nudge():
     controller = ToolLoopController(tools = [_tool("web_search"), _tool("python")])
     first = controller.prepare_call(_call("web_search", {"query": "gpu prices"}, "call_a"))

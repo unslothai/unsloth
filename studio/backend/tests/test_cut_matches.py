@@ -112,6 +112,14 @@ def test_each_thing_a_request_lists_gets_its_passage(monkeypatch):
     assert all(fact in result for fact in facts)
 
 
+@pytest.mark.parametrize("between", [", ", "; ", ". ", "? ", "\n", " and "])
+def test_the_things_asked_for_may_be_sentences_or_a_list(between):
+    shown = "The mooring fee, a yearly mooring fee, is 412 euros.\n\n" + FILLER[:3000]
+    page = shown + "\n\nThe ferry crew has nine sailors."
+    found = cut_matches.matches(page, len(shown), f"mooring fee{between}ferry crew", 400)
+    assert [text for _, text in found] == ["The ferry crew has nine sailors."]
+
+
 def test_what_the_model_looks_for_on_the_page_counts_too(monkeypatch):
     result = _read(monkeypatch, request = "Tell me about ports", query = "lighthouse keeper retire")
     assert FACT in result

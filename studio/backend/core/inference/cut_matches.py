@@ -11,9 +11,10 @@ cost little and say whether, and where, to read on.
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 
-from core.inference.turn_record import _ITEMS, _URL, _blocks, _words
+from core.inference.turn_record import _URL, _blocks, _words
 
 MAX_CHARS = 2000
 # Of the room a cut result has, when there is none beside it.
@@ -22,6 +23,8 @@ _LEAST_CHARS = 60
 _SCAN_CHARS = 400_000
 _REQUEST_CHARS = 8000
 _MAX_ITEMS = 24
+# What separates the things one request asks for.
+_ITEMS = re.compile(r"[,;\n、，；]|[.?!。？！](?=\s|$)|\b(?:and|or|then)\b", re.IGNORECASE)
 # BM25's usual saturation, with less weight on length: passages are short already.
 _K1, _B = 1.2, 0.4
 # What two words of the request side by side are worth next to the rarer of the two.
