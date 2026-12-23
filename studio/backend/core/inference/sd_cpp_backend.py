@@ -3173,6 +3173,8 @@ class _SdState:
     multi_gpu: Optional[dict[str, Any]] = None
     split_physical_gpu_id: Optional[int] = None
     vram_budget: Optional[str] = None
+    # sd_cpp_weights_prompt for this load's build, read at load time so status polls never spawn a --help.
+    weights_prompt: bool = True
 
     def spawn_env(self) -> Optional[dict[str, str]]:
         return dict(self.child_env) or None
@@ -4006,12 +4008,8 @@ class SdCppDiffusionBackend:
     @property
     def parses_prompt_attention(self) -> bool:
         """Whether the loaded model's prompts go through sd.cpp's A1111 attention syntax, which has no off switch per
-        request. True with nothing loaded: older builds do so for every model."""
-        state = getattr(self, "_state", None)
-        if state is None:
-            return True
-        binary = getattr(state.server, "binary", None) or getattr(self._engine, "binary", None)
-        return sd_cpp_weights_prompt(state.family, binary)
+        request. True with nothing loaded."""
+        return getattr(getattr(self, "_state", None), "weights_prompt", True)
 
     def _resolve_engine(self) -> SdCppEngine:
         """The SdCppEngine, installing the binary on first use. Raises if unusable."""
@@ -4789,6 +4787,10 @@ class SdCppDiffusionBackend:
                     off_torch_device = off_torch.label if off_torch is not None else None,
                     child_env = tuple(sorted((spawn_env or {}).items())),
                     gpu_explicit = gpu_explicit,
+                    weights_prompt = sd_cpp_weights_prompt(
+                        fam,
+                        server_binary if mode == "server" else getattr(engine, "binary", None),
+                    ),
                 )
                 superseded = False
                 orphan: Optional[SdCppServer] = None

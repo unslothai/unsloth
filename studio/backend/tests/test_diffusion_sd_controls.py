@@ -684,15 +684,16 @@ def test_native_prompt_weighting_follows_the_model_and_the_engine_build(
     )
     monkeypatch.delenv("SD_LLM_PROMPT_WEIGHTS", raising = False)
     native = bk.SdCppDiffusionBackend.__new__(bk.SdCppDiffusionBackend)
-    native._engine = SimpleNamespace(binary = "sd-cli")
-    native._state = SimpleNamespace(family = fam, server = None)
+    native._state = None
+    assert native.parses_prompt_attention is True
     for help_text, weights in (
         ("--prompt  the prompt to render", old),
         (None, old),
         (_NEW_HELP, new),
     ):
         monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *a, _t = help_text: _t)
-        assert native.parses_prompt_attention is weights
+        assert bk.sd_cpp_weights_prompt(fam, "/m/sd-cli") is weights
+        native._state = SimpleNamespace(weights_prompt = weights)
         if weights:
             with pytest.raises(ValueError, match = "for this model"):
                 _sd_controls_kwargs(native.generate, off)
@@ -700,7 +701,7 @@ def test_native_prompt_weighting_follows_the_model_and_the_engine_build(
             assert _sd_controls_kwargs(native.generate, off) == {}
     # The engine's own switch brings the weights back, except where it never had them.
     monkeypatch.setenv("SD_LLM_PROMPT_WEIGHTS", "1")
-    assert native.parses_prompt_attention is old
+    assert bk.sd_cpp_weights_prompt(fam, "/m/sd-cli") is old
 
 
 def test_infotext_names_follow_webui():
