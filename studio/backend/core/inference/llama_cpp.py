@@ -15664,13 +15664,11 @@ def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return int(str(raw or "0").strip()) >= 2 * _KV_LEND_CELLS
 
 
-# "0": a spilled Gemma 4 on an 8 GB NVIDIA card keeps the --fit split without the expert cache.
 _GEMMA_SMALL_CARD_CACHE_ENV = "UNSLOTH_GEMMA_8GB_CACHE"
-# Smallest resident expert share, KV priced at the lent start, that takes the cache there (the measured plans).
+# Resident expert share with the KV priced at _KV_LEND_CELLS, not the smaller 8192 start.
 _GEMMA_SMALL_CARD_MIN_SHARE = 0.15
-# PCIe 3 x16 / 4 x8, the slowest link measured: every cache miss is an upload.
+# PCIe 3 x16 / 4 x8: the slowest link measured.
 _GEMMA_SMALL_CARD_MIN_LINK_GBPS = 15.0
-# Smallest --cache-ram a pinned load must leave room for (the 10 GB plan's on a 32 GB PC).
 _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
 # --fit-target: 640 left 175 MiB free at the lowest on an RTX 3070 Ti, 768 left 303.
 _GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
@@ -15683,8 +15681,7 @@ def _gemma_small_card_lends(
     ctx: int,
     link_gbps: Union[Optional[float], Callable[[], Optional[float]]],
 ) -> bool:
-    """Whether this launch on one 8 GB CUDA card can start its KV cache small and lend the rest to an expert cache
-    (LLAMA_KV_LEND): below the cache's usual share floor the cache pays only with that."""
+    """Whether an 8 GB CUDA launch can lend its unused KV to the expert cache, which pays there only with that."""
     if (
         architecture not in _GEMMA4_ARCHS
         or not binary
@@ -15933,7 +15930,7 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
-    # Gemma 4 on 8 GB: only with this does the expert cache pay there (_gemma_small_card_lends).
+    # Gemma 4 on 8 GB.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -42486,7 +42483,6 @@ class LlamaCppBackend:
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_share: Optional[float] = None
-                # The same share with the KV cache at LLAMA_KV_LEND's start (_gemma_small_card_lends), else None.
                 _lent_share: Optional[float] = None
                 _moe_cache_ram_ok = False
                 _moe_table_bytes = 0
@@ -54610,8 +54606,7 @@ class LlamaCppBackend:
                     self._moe_cache_flags += _cpu_share
                     _group_ub = n_ubatch or _DEFAULT_LLAMA_N_UBATCH
                     if _lent_share and not _user_named_batch and _DEFAULT_LLAMA_N_BATCH % _group_ub:
-                        # Images need -ub 1120, which does not divide the default batch: llama.cpp then drops layer-major
-                        # prompts (RTX 3070, 16K prompt: 996 tok/s, 1402 with two micro-batches per batch).
+                        # llama.cpp reads prompts layer-major only when -ub divides -b.
                         self._moe_cache_flags += ["--batch-size", str(2 * _group_ub)]
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
