@@ -153,3 +153,68 @@ def test_a_smaller_output_cap_still_bounds_the_result(monkeypatch):
     budget, _, _ = _run(monkeypatch, spent = spent, output = "ok", max_tokens = 4096)
 
     assert budget == int((_CTX - 4096) * 0.99) - spent
+
+
+def test_a_checkpoint_reset_compacts_instead_of_eliding_arguments(monkeypatch):
+    # Where the next fit can reset, the reset prices the room; main elided the finished call first.
+    from core.inference import llama_cpp
+
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [
+            [_call(_PYTHON_TOOL, {"code": "print(len(rows))"}, "call_new"), _done()],
+            [_sse({"content": "Done."}), _done()],
+        ],
+        payloads,
+    )
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda messages, *_a, **_k: dict(conversation = messages, counts = {}, recalled = False),
+    )
+
+    def count(messages, *_a, **_k):
+        return sum(
+            len(str(message.get("content") or ""))
+            + sum(len(call["function"]["arguments"]) for call in message.get("tool_calls") or ())
+            for message in messages
+        )
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "75")
+    old_call = {"name": _PYTHON_TOOL, "arguments": json.dumps({"code": _CODE})}
+    history = [
+        {"role": "user", "content": "Build the table"},
+        {"role": "assistant", "content": "x" * 1240},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_old", "type": "function", "function": old_call}],
+        },
+        {"role": "tool", "tool_call_id": "call_old", "content": "table built"},
+        {"role": "user", "content": "Now count the rows"},
+    ]
+    # Just under the 3072-token threshold of the default 4096 window.
+    assert 2950 < count(history) < 3072
+
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = history,
+            tools = [_WEB_SEARCH_TOOL, _tool(_PYTHON_TOOL)],
+            thread_id = "threshold",
+            max_tool_iterations = 3,
+            context_overflow = "truncate_oldest",
+            context_policy = "checkpoint",
+        )
+    )
+
+    sent = payloads[-1]["messages"]
+    assert "elided to save room" not in json.dumps(sent)
+    assert any(
+        call["function"]["arguments"] == old_call["arguments"]
+        for message in sent
+        for call in message.get("tool_calls") or ()
+    )
