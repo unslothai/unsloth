@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { gpuInterval, integral, joinPoints, sensorClock, tail, type Point } from "./sensor-energy.ts";
+import { gpuInterval, integral, joinPoints, packagePoints, sensorClock, tail, type Point } from "./sensor-energy.ts";
 
 export type Mode = "both" | "gpu" | "cpu";
 export type Slot = { start: string; zone: number };
@@ -169,7 +169,7 @@ export function price(p: Plan, t: number) {
   const r = p.rates[z];
   return r === "" ? null : Number(r.replace(",", "."));
 }
-export type Sample = { gpuTrace?: [number, number][]; t: number; cpuStamp?: number; cpuAge?: number; mono?: number; zone?: number; cpu: number | null; gpu: number | null };
+export type Sample = { cpuTrace?: [number, number][]; gpuSet?: string; gpuTrace?: [number, number][]; t: number; cpuStamp?: number; cpuAge?: number; mono?: number; zone?: number; cpu: number | null; gpu: number | null };
 export type RequestWindow = {
   start: number;
   end: number;
@@ -220,6 +220,7 @@ type PlanChange = { at: number; before: Plan };
 export const deferred = Symbol("unsettled sensor interval");
 type Deferred = {
   through: number;
+  cpuThrough?: number;
   cpu: Point[];
   gpu: Point[];
   requests: RequestWindow[];
@@ -410,8 +411,17 @@ export function record(
     at: stamped && v.cpuStamp != null ? v.cpuStamp + anchor.offset! : v.t, watts: v.cpu,
   });
   const sequence = held && held.t > a.t && held.t < z.t ? [a, held, z] : [a, z];
-  const cpu = joinPoints(carry?.cpu, sequence.map(observeCpu));
-  const { points: gpu, through } = gpuInterval(sequence, from, carry?.gpu);
+  let cpu = joinPoints(carry?.cpu, [observeCpu(a)]);
+  for (let i = 1; i < sequence.length; i++) {
+    const next = sequence[i];
+    cpu = joinPoints(cpu, packagePoints(observeCpu(sequence[i-1]), observeCpu(next),
+      stamped ? next.cpuTrace : undefined, anchor.offset));
+  }
+  // An aggregate with a different set of contributors cannot be interpolated.
+  const changedGpu = sequence.some(s => s.gpuSet !== a.gpuSet);
+  const { points: gpu, through } = changedGpu
+    ? {points: [], through: z.t}
+    : gpuInterval(sequence, from, carry?.gpu);
   const gpuScan = {index: 1};
   if (carry) {
     edits = [...carry.edits, ...edits];
@@ -429,9 +439,13 @@ export function record(
   delete b[deferred];
   if (sameEpoch && dt <= 15000 && elapsed <= 15000) {
     b.cpuOffset = stamped ? anchor.offset : undefined;
-    if (cut < z.t || (validCpu && cpuTo > cut)) {
+    // GPU-only pricing need not wait for a slower package sample. Preserve
+    // the separate CPU boundary for the informational component of the card.
+    const cpuThrough = !usesCpu && stamped && freshCpu && a.cpu != null && z.cpu != null &&
+      cpuTo < cut && cpuTo >= z.t - 8000 ? Math.max(carry?.cpuThrough ?? from, cpuTo) : undefined;
+    if (cut < z.t || (validCpu && cpuTo > cut) || cpuThrough != null) {
       b[deferred] = {
-        through: z.t, cpu: tail(cpu, cut), gpu: tail(gpu, cut),
+        through: z.t, cpuThrough, cpu: tail(cpu, cut), gpu: tail(gpu, cut),
         requests: requests.filter(q => q.done && q.end > cut),
         edits: edits.filter(edit => edit.at > cut),
       };
@@ -445,8 +459,31 @@ export function record(
   }
   b.session = session;
   b.paused = false;
+  // The completion cursor advances after a successful write even across a
+  // measurement gap. Keep known tokens, but never invent a price for them.
+  function unmeasuredCompletions() {
+    let latest: RequestWindow | undefined;
+    const seen = new Set<string>();
+    for (const q of requests) {
+      if (!q.done || q.end > z.t || q.end < q.start || (q.id && seen.has(q.id))) continue;
+      if (q.id) seen.add(q.id);
+      if (sameEpoch && !q.recovered && q.end <= a.t) continue;
+      const row = dayRow(q.end);
+      for (const s of [row.sum, row.run]) {
+        credit(s, Math.max(0, q.tokens));
+        s.partialTokens = true;
+      }
+      if (!latest || q.end >= latest.end) latest = q;
+    }
+    if (latest) {
+      b.start = Math.floor(latest.start);
+      b.end = Math.ceil(latest.end);
+      b.generation = { ...empty(), tokens: Math.max(0, latest.tokens), incomplete: true, partialTokens: true };
+    }
+  }
   // Do not assign power to a skipped or repeated wall-clock interval.
   if (!sameEpoch) {
+    unmeasuredCompletions();
     delete b[deferred];
     b.cpuOffset = undefined;
     if (b.pending) b.generation.incomplete = true;
@@ -464,7 +501,8 @@ export function record(
   if (elapsed > 15000 || dt > 15000) {
     delete b[deferred];
     // Only observed baselines can establish a gap. The collector seeds its first one.
-    if (!b.last && !b.pending) return;
+    if (!b.last && !b.pending && !requests.length) return;
+    unmeasuredCompletions();
     if (b.pending) b.generation.incomplete = true;
     b.pending = false;
     b.running = [];
@@ -505,6 +543,25 @@ export function record(
     // Migrate old summaries before adding any unpriceable completions.
     target.pricedTokens ??= target.incomplete ? 0 : target.tokens;
     target.tokens += tokens;
+  }
+  // Complete only the part of the preceding GPU-only window for which a
+  // CPU reading has now arrived. Never add it to billed kWh or seconds.
+  if (carry?.cpuThrough != null && freshCpu && stamped) {
+    const end = Math.min(a.t, cpuTo);
+    for (let l = carry.cpuThrough; l < end;) {
+      const midnight = new Date(l);
+      midnight.setHours(24,0,0,0);
+      const r = Math.min(midnight.getTime(), end);
+      const wh = integral(cpu, l, r);
+      if (wh != null) {
+        const row = dayRow(l);
+        row.sum.cpu += wh / 1000;
+        row.run.cpu += wh / 1000;
+        const x = Math.max(l, b.start), y = Math.min(r, b.end);
+        if (x < y) b.generation.cpu += (integral(cpu, x, y) ?? 0) / 1000;
+      }
+      l = r;
+    }
   }
   const cuts = new Set([a.t, z.t]);
   for (const edit of edits) if (edit.at > a.t && edit.at < z.t) cuts.add(edit.at);
@@ -564,9 +621,10 @@ export function record(
     const signature = meterKey(plan);
     const rate = price(plan, l);
     const gpuWh = integral(gpu,l,r,gpuScan);
-    const cpuWh = freshCpu ? integral(cpu,l,r) : null;
+    const cpuEnd = plan.mode === "gpu" ? Math.min(cpuTo, r) : r;
+    const cpuWh = freshCpu && cpuEnd > l ? integral(cpu,l,cpuEnd) : null;
     const gpuKwh = gpuWh == null ? null : gpuWh * (elapsed / dt) / 1000;
-    const cpuKwh = cpuWh == null ? null : cpuWh * (stamped ? 1 : elapsed / dt) / 1000;
+    const cpuKwh = cpuWh == null ? null : cpuWh * (elapsed / dt) / 1000;
     const kwh = (plan.mode !== "gpu" && cpuKwh == null) ||
         (plan.mode !== "cpu" && gpuKwh == null) ? null :
       ((plan.mode === "gpu" ? 0 : cpuKwh!) + (plan.mode === "cpu" ? 0 : gpuKwh!) +

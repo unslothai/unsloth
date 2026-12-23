@@ -421,4 +421,38 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
       assert.ok(Math.abs(state().history.generation.gpu - 340/3600000)<1e-12);
     } finally {fixtures.fetchSystemInfo=old;fixtures.getEnergyMonitor=api;}
   });
+  await t.test("the collector invalidates a price if a second GPU disappears",async()=>{
+    const old=fixtures.fetchSystemInfo;
+    try {
+      let count=2;
+      fixtures.fetchSystemInfo=async opts=>{
+        const s=await old(opts);
+        return {...s,gpu:{available:true,devices:Array.from({length:count},(_,index)=>
+          ({index,power_draw_w:index?360:40}))}};
+      };
+      await reset(now,"gpu");
+      count=1;
+      entries=[{...reply,id:"changed",completion_tokens:50,started_at:now/1000+0.1,finished_at:now/1000+2.9}];
+      await advance();
+      assert.equal(state().history.generation.incomplete,true);
+      assert.equal(state().history.generation.cost,0);
+    } finally {fixtures.fetchSystemInfo=old;}
+  });
+  await t.test("an initially delayed clock cannot suppress GPU pulses permanently",async()=>{
+    const old=fixtures.fetchSystemInfo,api=fixtures.getEnergyMonitor;
+    try {
+      let first=true;
+      fixtures.getEnergyMonitor=async()=>{
+        if(first){now+=1200;first=false;}
+        return api();
+      };
+      fixtures.fetchSystemInfo=async opts=>({...await old(opts),
+        gpu_power_history:Array.from({length:25},(_,i)=>[now-6000+250*i,i===18?340:40])});
+      await reset(now,"gpu");
+      await advance();
+      entries=[{...reply,id:"after",completion_tokens:50,started_at:now/1000+1,finished_at:now/1000+2}];
+      await advance();
+      assert.ok(Math.abs(state().history.generation.gpu*3600000-115)<1e-6);
+    } finally {fixtures.fetchSystemInfo=old;fixtures.getEnergyMonitor=api;}
+  });
 });

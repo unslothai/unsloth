@@ -142,6 +142,7 @@ let systemFetchPromise: Promise<SystemInfoResponse | null> | null = null;
 let systemFetchGpuMaxAgeMs: number | undefined;
 let systemFetchProbesMedia = false;
 let systemFetchPowerHistory = false;
+let systemFetchCpuHistory = false;
 const systemSubscribers = new Set<(data: SystemInfoResponse) => void>();
 let vulkanRetrySubscribers = 0;
 let vulkanRetryId: number | null = null;
@@ -239,10 +240,12 @@ export function systemUrl(
   gpuMaxAgeMs?: number,
   probeMedia = false,
   powerHistory = false,
+  cpuHistory = false,
 ): string {
   const params = new URLSearchParams();
   if (refreshMemory) params.set("refresh_memory", "true");
   if (powerHistory) params.set("gpu_power_history", "true");
+  else if (cpuHistory) params.set("cpu_power_history", "true");
   if (probeMedia) params.set("probe_media", "true");
   if (gpuMaxAgeMs !== undefined && Number.isFinite(gpuMaxAgeMs) && gpuMaxAgeMs > 0) {
     params.set("gpu_max_age", String(gpuMaxAgeMs / 1000));
@@ -257,6 +260,7 @@ export async function fetchSystemInfo({
   gpuMaxAgeMs,
   probeMedia = false,
   powerHistory = false,
+  cpuHistory = false,
 }: {
   force?: boolean;
   refreshMemory?: boolean;
@@ -264,6 +268,7 @@ export async function fetchSystemInfo({
   gpuMaxAgeMs?: number;
   probeMedia?: boolean;
   powerHistory?: boolean;
+  cpuHistory?: boolean;
 } = {}): Promise<SystemInfoResponse | null> {
   if (systemFetchPromise) {
     // A pending fetch with a looser GPU bound would hand a fast poll the 10 s cache.
@@ -271,12 +276,12 @@ export async function fetchSystemInfo({
       gpuMaxAgeMs !== undefined &&
       (systemFetchGpuMaxAgeMs === undefined || systemFetchGpuMaxAgeMs > gpuMaxAgeMs);
     if (!refreshMemory && !looser && (!probeMedia || systemFetchProbesMedia) &&
-        (!powerHistory || systemFetchPowerHistory)) {
+        (!powerHistory || systemFetchPowerHistory) && (!cpuHistory || systemFetchCpuHistory)) {
       return systemFetchPromise;
     }
     // A resident-memory refresh, fresher GPU read or media probe needs more than an ordinary snapshot.
     await systemFetchPromise;
-    return fetchSystemInfo({ force, refreshMemory, gpuMaxAgeMs, probeMedia, powerHistory });
+    return fetchSystemInfo({ force, refreshMemory, gpuMaxAgeMs, probeMedia, powerHistory, cpuHistory });
   }
   if (!force && !refreshMemory && !probeMedia && !powerHistory && cachedSystem) {
     refreshDeviceTypeAfterSystemInfo({ detectHardware: true });
@@ -286,10 +291,11 @@ export async function fetchSystemInfo({
   systemFetchGpuMaxAgeMs = gpuMaxAgeMs;
   systemFetchProbesMedia = probeMedia;
   systemFetchPowerHistory = powerHistory;
+  systemFetchCpuHistory = cpuHistory || powerHistory;
   systemFetchPromise = (async () => {
     const timeout = disposableTimeoutSignal(SYSTEM_FETCH_TIMEOUT_MS);
     try {
-      const res = await authFetch(systemUrl(refreshMemory, gpuMaxAgeMs, probeMedia, powerHistory), {
+      const res = await authFetch(systemUrl(refreshMemory, gpuMaxAgeMs, probeMedia, powerHistory, cpuHistory), {
         signal: timeout.signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);

@@ -883,3 +883,64 @@ test("the meter settles an overlapping GPU trace exactly once across polls", () 
     assert.ok(Math.abs(b.days[day(t)].sum.gpu*3600000-joules)<1e-4);
   }
 });
+
+test("late metadata preserves known completions without pricing an unmeasured gap", () => {
+  const h=book();
+  record(h,p,sample(t),sample(t+3000),"s",[
+    {id:"first",start:t+500,end:t+2000,tokens:50,done:true}]);
+  record(h,p,sample(t+3000),sample(t+20000),"s",[
+    {id:"second",start:t+5000,end:t+15000,tokens:750,done:true}]);
+  const s=total(h,"Today","s",t);
+  assert.equal(s.tokens,800);
+  assert.equal(s.pricedTokens,50);
+  assert.equal(s.missing,17);
+  assert.equal(h.generation.tokens,750);
+  assert.equal(perThousand(h.generation),null);
+});
+test("an unpriced completion after a wall clock jump is counted once",()=>{
+  const h=book();
+  record(h,p,{...sample(t),mono:0},{...sample(t+13000),mono:3000},"s",[
+    {id:"new",start:t+10000,end:t+12000,tokens:38,done:true}]);
+  assert.equal(h.generation.tokens,38);
+  assert.equal(total(h,"Today","s",t).tokens,38);
+  assert.equal(total(h,"Today","s",t).kwh,0);
+});
+test("both stamped devices use the same elapsed duration after small drift",()=>{
+  const h=book();
+  record(h,p,{...sample(t),cpuStamp:t,mono:0},{...sample(t+3500),cpuStamp:t+3500,mono:3000},"s",[]);
+  const s=total(h,"Today","s",t);
+  assert.ok(Math.abs(s.cpu*3600000-300)<1e-8);
+  assert.ok(Math.abs(s.gpu*3600000-600)<1e-8);
+});
+test("intermediate CPU publications affect the request and price between browser polls",()=>{
+  const h=book();
+  const a={...sample(t),cpuStamp:t,cpu:40};
+  const z={...sample(t+5000),cpuStamp:t+4000,cpu:40,
+    cpuTrace:[[t,40],[t+2000,140],[t+4000,40]] as [number,number][]};
+  record(h,p,a,z,"s",[{id:"peak",start:t+1000,end:t+3000,tokens:25,done:true}]);
+  assert.ok(Math.abs(h.generation.cpu*3600000-230)<1e-8);
+  assert.ok(Math.abs(h.generation.cost*3600000-630*9.5)<1e-7);
+});
+test("GPU billing preserves independent CPU energy with and without request cuts",()=>{
+  for (const active of [true,false]) {
+    const h=book(),plan={...p,mode:"gpu" as const};
+    const at=(i:number)=>({...sample(t+3000*i),cpuStamp:t+3000*i-100-1000*(i%2),cpuAge:100+1000*(i%2)});
+    for(let i=1;i<=6;i++){
+      const now=at(i);
+      record(h,plan,at(i-1),now,"s",active?[
+        {id:String(i),start:now.t-2800,end:now.t-1500,tokens:50,done:true}]:[]);
+    }
+    const s=total(h,"Today","s",t);
+    assert.ok(Math.abs(s.cpu*3600000-1790)<1e-7);
+    assert.ok(Math.abs(s.kwh*3600000-3600)<1e-7);
+    assert.equal(s.missing,0);
+  }
+});
+test("a change of GPU set cannot become a trusted price",()=>{
+  const h=book(),a={...sample(t),gpu:400,gpuSet:"a,b"},z={...sample(t+3000),gpu:40,gpuSet:"a"};
+  record(h,p,a,z,"s",[{id:"g",start:t+100,end:t+2900,tokens:50,done:true}]);
+  assert.ok(Math.abs(h.generation.missing-2.8)<1e-10);
+  assert.equal(perThousand(h.generation),null);
+  record(h,p,z,{...z,t:t+6000},"s",[]);
+  assert.ok(Math.abs(total(h,"Today","s",t).gpu*3600000-120)<1e-8);
+});

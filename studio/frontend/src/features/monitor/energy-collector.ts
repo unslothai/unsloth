@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect } from "react";
 import { create } from "zustand";
-import { translateGpuTrace } from "./sensor-energy.ts";
+import { syncClock, translateGpuTrace, type ClockSync } from "./sensor-energy.ts";
 import { fetchSystemInfo } from "@/hooks/use-system";
 import { getEnergyMonitor } from "@/features/chat/api/chat-api";
 import {
@@ -155,7 +155,7 @@ function collect() {
       usePower.setState({ session, tracking: true });
       let starting = true;
       let lastServer = 0;
-      let serverOffset: number | undefined;
+      let sync: ClockSync | undefined;
       let held: Sample | undefined;
       let tail: RequestWindow[] = [];
       let cursor: string | undefined;
@@ -171,7 +171,7 @@ function collect() {
           const d = usePower.getState();
           if (!d.plan.enabled) return;
           const system = await fetchSystemInfo({
-            force: true, gpuMaxAgeMs: 1000, powerHistory: d.plan.mode !== "cpu",
+            force: true, gpuMaxAgeMs: 1000, powerHistory: d.plan.mode !== "cpu", cpuHistory: true,
           });
           const measured = Date.now(), mono = performance.now();
           if (cancelled) return;
@@ -194,11 +194,15 @@ function collect() {
             power_draw_w?: number;
             sampled_at_ms?: number;
             sample_age_ms?: number;
+            power_history?: [number, number][];
           } | undefined;
           const age = cpu?.sample_age_ms ?? 0;
           const sample: Sample = {
             t: measured, mono, zone: new Date(measured).getTimezoneOffset(),
-            cpuStamp: cpu?.sampled_at_ms, cpuAge: age,
+            cpuStamp: cpu?.sampled_at_ms, cpuAge: age, cpuTrace: cpu?.power_history,
+            gpuSet: JSON.stringify([gpu?.backend, gpu?.backend_cuda_visible_devices,
+              devices.map((device, i) => JSON.stringify([device.index_kind, device.index,
+                device.visible_ordinal ?? device.index ?? i, device.name, device.memory_total_gb])).sort()]),
             cpu: age >= 0 && age <= 8000 ? sensor(cpu?.power_draw_w) : null,
             gpu:
               draws.length && draws.every((x) => x != null)
@@ -220,9 +224,12 @@ function collect() {
           // Translation only. Stretching a server interval by the ratio of
           // polling delays changes the price of an otherwise identical request.
           const serverNow = api?.server_time ? api.server_time * 1000 : measured;
-          const offset = measured + (performance.now() - mono) / 2 - serverNow;
-          const jump = serverOffset != null && Math.abs(offset - serverOffset) > 2000;
-          if (api && (serverOffset == null || jump)) serverOffset = offset;
+          const latency = performance.now() - mono;
+          const observation = api?.server_time
+            ? syncClock(sync, measured + latency, latency, serverNow) : undefined;
+          const jump = observation?.jump ?? false;
+          if (observation) sync = observation;
+          const serverOffset = sync?.offset;
           if (!jump && devices.length === 1 && d.plan.mode !== "cpu") {
             sample.gpuTrace = translateGpuTrace(system?.gpu_power_history, serverOffset);
           }
@@ -304,7 +311,8 @@ function collect() {
             let retry = false;
             await write(() => {
               if (cancelled) return;
-              const recoveredDay = requests.some(q => q.recovered && day(q.end) !== day(sample.t));
+              const recoveredDay = requests.some(q => q.done && day(q.end) !== day(sample.t)) ||
+                (pending?.cpuThrough != null && day(pending.cpuThrough) !== day(sample.t));
               const latest = recoveredDay ? db().read() : db().read(false, day(sample.t));
               if (latest.revision !== d.revision || !latest.plan.enabled) {
                 publish(latest);
