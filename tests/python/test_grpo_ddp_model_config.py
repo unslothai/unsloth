@@ -15,8 +15,7 @@ def _read_source() -> str:
         return fh.read()
 
 
-# The bare name only: `model` is the DDP wrapper a trainer method is called with. `self.model` is the model
-# inside it, so reading its config is right.
+# Bare `model` is the DDP wrapper (no `.config`); `self.model` is the model inside it, whose config is fine to read.
 _BARE_MODEL_CONFIG = re.compile(r"(?<![\w.])model\.config\b")
 
 
