@@ -1121,8 +1121,7 @@ def _wrap_ppo_train(trainer_cls):
 
 
 def _wrap_nonfinite_loss_log(trainer_cls):
-    """transformers clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN: clear it for real, and
-    make train_loss the mean of the finite windows (NaN if the last one is not). UNSLOTH_CLEAR_NAN_LOSS=0: off."""
+    """transformers' `tr_loss -= tr_loss` keeps a NaN, so clear it for real and average over finite windows."""
     original = getattr(trainer_cls, "_maybe_log_save_evaluate", None)
     if (
         original is None
@@ -1133,7 +1132,6 @@ def _wrap_nonfinite_loss_log(trainer_cls):
 
     @functools.wraps(original)
     def wrapped(self, *args, **kwargs):
-        # TRL's IterativeSFTTrainer passes nothing and keeps the running loss on itself.
         tr_loss = args[0] if args else kwargs.get("tr_loss", getattr(self, "tr_loss", None))
         logged = self._globalstep_last_logged
         total = getattr(self, "_total_loss_scalar", 0.0)
@@ -1143,7 +1141,6 @@ def _wrap_nonfinite_loss_log(trainer_cls):
             return original(self, *args, **kwargs)
         finally:
             last = self._globalstep_last_logged
-            # [finite sum, finite steps, non-finite steps] on the state, which each train() makes anew.
             seen = vars(self.state).setdefault("_unsloth_finite_loss", [0.0, 0, 0])
             if last != logged:
                 tr_loss.zero_()
@@ -1159,7 +1156,7 @@ def _wrap_nonfinite_loss_log(trainer_cls):
                 self._total_loss_scalar = total
                 rest_steps = self.state.global_step - last
                 if seen[2] and rest_steps and self.control.should_training_stop:
-                    # transformers adds the steps after the last log line itself, then divides by every step.
+                    # transformers re-adds the unlogged tail itself, so pre-subtract it.
                     rest, finite = tr_loss.item(), seen[1] + rest_steps
                     self._total_loss_scalar = (seen[0] + rest) * (finite + seen[2]) / finite - rest
 
