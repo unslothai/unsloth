@@ -6,7 +6,6 @@
 
 import os
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -19,32 +18,11 @@ from core.inference import file_history, tools
 from core.inference.tools import execute_tool
 
 
-def _wait_for_a_later_file_time(folder):
-    """File times can step by 4 ms or more, and a same-size write within one step looks unchanged."""
-    probe = folder / "clock"
-
-    def now():
-        probe.write_bytes(b"x")
-        return probe.stat().st_mtime_ns
-
-    start = now()
-    while now() <= start:
-        time.sleep(0.001)
-
-
 @pytest.fixture
 def chat(tmp_path, monkeypatch):
     workdir = tmp_path / "sandbox"
     workdir.mkdir()
     history = file_history.FileHistory(str(tmp_path / "file_history"))
-    sync = history._sync
-
-    def sync_then_wait(*args, **kwargs):
-        changes = sync(*args, **kwargs)
-        _wait_for_a_later_file_time(tmp_path)
-        return changes
-
-    monkeypatch.setattr(history, "_sync", sync_then_wait)
     monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
     monkeypatch.setattr(file_history, "store", lambda: history)
     yield workdir, history
@@ -145,6 +123,39 @@ def test_a_rewind_can_be_undone(chat):
     undo = _rewind(history, [report.undo_turn_id])
     assert undo.restored == ["a.txt"]
     assert (workdir / "a.txt").read_text(encoding = "utf-8") == "two\n"
+
+
+def _same_time_write(path, text):
+    before = path.stat()
+    path.write_text(text, encoding = "utf-8")
+    os.utime(path, ns = (before.st_atime_ns, before.st_mtime_ns))
+    assert path.stat().st_mtime_ns == before.st_mtime_ns and path.stat().st_size == before.st_size
+
+
+def test_a_same_size_edit_within_one_file_time_step_is_seen(chat):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "", "one\n")
+    _same_time_write(workdir / "a.txt", "two\n")
+    assert _rewind(history, ["u1"]).conflicts == ["a.txt"]
+    assert (workdir / "a.txt").read_text(encoding = "utf-8") == "two\n"
+
+
+def test_only_a_freshly_written_file_is_read_again(chat, monkeypatch):
+    workdir, history = chat
+    root = os.path.realpath(workdir)
+    (workdir / "new.txt").write_text("new\n", encoding = "utf-8")
+    (workdir / "old.txt").write_text("old\n", encoding = "utf-8")
+    past = (workdir / "old.txt").stat().st_mtime_ns - 2 * file_history.FRESH_NS
+    os.utime(workdir / "old.txt", ns = (past, past))
+    history._walk_sync(root, _walk)
+    read = []
+    capture = history._capture
+    monkeypatch.setattr(
+        history, "_capture", lambda wd, rel, *rest: read.append(rel) or capture(wd, rel, *rest)
+    )
+    assert history._walk_sync(root, _walk) == {}
+    assert read == ["new.txt"]
 
 
 def test_nothing_is_recorded_outside_a_chat_turn(chat):
@@ -421,6 +432,7 @@ def test_one_call_stores_at_most_its_byte_budget(chat, monkeypatch):
 def test_an_upload_during_a_call_is_never_undone_with_it(chat):
     import contextvars
     import threading
+    import time
 
     workdir, history = chat
     file_history.set_turn("chat-1", "u1")
