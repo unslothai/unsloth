@@ -51965,7 +51965,7 @@ def _count_chat_context_tokens(
                 ),
                 retain_tool_receipts = bool(tools),
                 replay_only = True,
-                **_compaction_fit_kwargs(policy, ratio),
+                **_compaction_fit_kwargs(policy, ratio, _request_compaction_percent(payload)),
             )
             if truncation is not None and not payload.breakdown:
                 return int(truncation["prompt_tokens_after"]), None, None

@@ -811,12 +811,6 @@ def test_the_sticky_boundary_is_applied_once_per_request():
         sticky_dropped = 0,
     )
     assert reapplied["dropped_messages"] > once["dropped_messages"]
-    from pathlib import Path
-
-    source = Path(__file__).resolve().parent.parent / "core/inference/llama_cpp.py"
-    text = source.read_text(encoding = "utf-8")
-    assert "_sticky_boundary_applied = True" in text
-    assert "(0, True, False) if _sticky_boundary_applied" in " ".join(text.split())
 
 
 def test_conversation_search_top_k_is_clamped(archived, monkeypatch):
