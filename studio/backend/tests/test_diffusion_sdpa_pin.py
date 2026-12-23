@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -441,3 +443,18 @@ def test_a_compile_is_not_frozen_while_it_holds_the_lock(monkeypatch, where):
         monkeypatch.setattr(torch.backends.cuda, "can_use_cudnn_attention", probe)
         pin._torch_takes(pin.CUDNN, q, q, q, None, False)
         assert refused[0] is None and refused[1]
+
+
+def test_a_rocm_build_named_only_in_its_version_gets_no_pin(monkeypatch):
+    # AMD SDK / Radeon wheels leave torch.version.hip unset.
+    monkeypatch.setattr(pin, "_KNOWN", {})
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch, "__version__", "2.10.0+rocm7.1")
+    assert not any(pin._known(kind) for kind in pin._OPERATORS)
+
+
+def test_a_torch_without_a_compiler_is_not_remembered(monkeypatch):
+    monkeypatch.setattr(pin, "_KNOWN", {})
+    monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
+    pin.install()
+    assert pin._KNOWN == {}

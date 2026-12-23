@@ -57,6 +57,7 @@ export function ConnectedModelInfoDialog({
   modelId,
   displayName,
   providerName,
+  providerId,
   providerType,
   apiType,
   baseUrl,
@@ -68,6 +69,7 @@ export function ConnectedModelInfoDialog({
   modelId: string;
   displayName: string;
   providerName: string;
+  providerId?: string;
   providerType: string;
   apiType?: ProviderApiType;
   baseUrl?: string | null;
@@ -85,6 +87,7 @@ export function ConnectedModelInfoDialog({
     apiType,
   });
   const reasoning = getExternalReasoningCapabilities(providerType, modelId, {
+    id: providerId,
     isReasoningProvider,
     reasoningConfig,
     baseUrl,

@@ -134,6 +134,7 @@ export { requestSttDownload } from "./stores/stt-download-prompt-store";
 export {
   applyDictationDictionary,
   recordRecentDictation,
+  resolveModelDictationLanguage,
   sttModelName,
   sttModelVariant,
   useVoiceSettingsStore,
