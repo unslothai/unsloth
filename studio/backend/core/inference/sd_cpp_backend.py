@@ -3405,6 +3405,25 @@ def _offload_host_spare_mib(files: Any) -> Optional[int]:
         return None
 
 
+def _with_mmap_when_ram_short(
+    offload: Any, files: Any, binary: Optional[str], device: Optional[str]
+) -> tuple[str, ...]:
+    """``offload`` plus --mmap when free RAM cannot hold the offloaded weights and the host reserve: they then stay
+    file pages the system can drop, where a plain offload is killed. Read once the old model is gone; unread RAM and a
+    host with room keep the flags."""
+    flags = tuple(offload or ())
+    if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
+        return flags
+    spare = _offload_host_spare_mib(files)
+    if spare is None or spare >= 0 or not sd_cpp_args_mod.gpu_offload_maps_weights(binary):
+        return flags
+    logger.info(
+        "sd_cpp.placement: free RAM is %s MiB short of the offloaded weights; mapping them from disk (--mmap)",
+        -spare,
+    )
+    return flags + ("--mmap",)
+
+
 def _cpu_vae_tile_size(
     files: Any,
     binary: Optional[str],
@@ -3523,8 +3542,9 @@ def _cpu_backend_offload(
     family: Optional[str] = None,
 ) -> list[str]:
     """``flags`` without the device pin, for a restart onto the CPU backend. A GPU VAE's tile was sized from the
-    card's free VRAM, so the decode there gets the CPU VAE flags and RAM-sized tile it had before that gate."""
-    flags = without_device_backend_flags(flags)
+    card's free VRAM, so the decode there gets the CPU VAE flags and RAM-sized tile it had before that gate. A GPU
+    load's --mmap goes too: on the CPU ``mmap_flags`` decides by build."""
+    flags = [f for f in without_device_backend_flags(flags) if f != "--mmap"]
     if "--offload-to-cpu" not in flags or "--vae-on-cpu" in flags or "--vae-tile-size" not in flags:
         return flags
     out: list[str] = []
@@ -4605,6 +4625,7 @@ class SdCppDiffusionBackend:
                     assert server is not None
                     # Clear started, not server (None on fallback); a started server stays published until _state takes it, or installs overwrite the live binary.
                     started_ok = False
+                    offload = _with_mmap_when_ram_short(offload, files, server_binary, device)
                     try:
                         server_offload = _offload_with_device_pin_impl(
                             offload, server_binary, _pin_ordinal(), *_split_arg()
@@ -4685,6 +4706,9 @@ class SdCppDiffusionBackend:
                     )
                 if mode == "oneshot":
                     _refuse_off_torch_build_mismatch(off_torch, getattr(engine, "binary", None))
+                    offload = _with_mmap_when_ram_short(
+                        offload, files, getattr(engine, "binary", None), device
+                    )
                 committed_offload_flags = tuple(
                     _offload_with_device_pin_impl(
                         offload,

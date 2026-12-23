@@ -814,15 +814,31 @@ def _cpu_mmap_repack_in_help(binary: str, size: int, mtime_ns: int) -> bool:
     return text is not None and CPU_MMAP_REPACK_HELP in text
 
 
+def gpu_offload_maps_weights(binary: Optional[str], *, to_install: bool = False) -> bool:
+    """True when an offloaded GPU render on ``binary`` can keep its weights as file pages the system may drop
+    (--mmap), for a host whose free RAM cannot hold them. Not on macOS (``mac_mmap_flags`` decides there) and not under
+    ``UNSLOTH_DIFFUSION_SD_CPP_MMAP`` = 0. ``to_install``: with no binary yet, answer for the build Studio installs."""
+    import sys
+
+    if sys.platform == "darwin":
+        return False
+    if os.environ.get(SD_CPP_MMAP_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    return (to_install and not binary) or sd_cpp_supports_flag(binary, "--mmap")
+
+
 def mmap_flags(
     binary: Optional[str],
     extra_args: Optional[Sequence[str]] = None,
     backend_args: Optional[Sequence[str]] = None,
 ) -> list[str]:
     """``--mmap`` on macOS Metal-mmap builds and on CPU renders whose --mmap still repacks CPU weights (keeps
-    unrepacked weights file-backed: ~4.6 GB vs 13.3 GB anonymous, pixel-identical). GPU renders are left alone."""
+    unrepacked weights file-backed: ~4.6 GB vs 13.3 GB anonymous, pixel-identical). GPU renders are left alone: a load
+    short of RAM already carries the flag in ``backend_args``."""
     import sys
 
+    if "--mmap" in (backend_args or ()):
+        return []
     if sys.platform == "darwin":
         return mac_mmap_flags(binary, extra_args)
     if "--mmap" in (extra_args or ()):

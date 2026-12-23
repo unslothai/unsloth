@@ -1766,7 +1766,7 @@ def h3_gguf_host_shortfall(
         from . import video_minimax_h3 as h3
         from .diffusion_engine_router import _install_accelerator_for
         from .gpu_residency import _cached_pick
-        from .sd_cpp_args import forces_cpu_backend, offload_flags
+        from .sd_cpp_args import forces_cpu_backend, gpu_offload_maps_weights, offload_flags
         from .sd_cpp_backend import (
             h3_gpu_build_expected,
             h3_install_accelerator,
@@ -1838,6 +1838,8 @@ def h3_gguf_host_shortfall(
                 accelerator = "cuda" if target.backend == "cuda" else "vulkan",
                 pinned_free_bytes = None if target.backend == "cuda" else 1 << 62,
                 pageable_offload = target.backend != "cuda",
+                mappable = target.backend == "cuda"
+                and gpu_offload_maps_weights(binary, to_install = True),
                 memory_mode = mode,
                 dit_bytes = dit,
                 te_bytes = te_bytes,
@@ -3480,8 +3482,10 @@ def _h3_launch_flags(
     if fit.note:
         logger.info("video.h3_native_memory_fit (launch): %s", fit.note)
     if mode != "auto":
-        # The placement is the mode's; only a UMA device's --max-vram reserve is applied.
+        # The placement is the mode's; only a UMA device's --max-vram reserve and --mmap are applied.
         out = h3_native_with_max_vram(render_flags, fit.max_vram)
+        if "--mmap" in fit.flags and "--mmap" not in out:
+            out.append("--mmap")
     else:
         flags = tuple(fit.flags)
         split = getattr(inputs, "split", None)
@@ -10785,6 +10789,8 @@ class VideoBackend:
                 uma = check_gtt
                 and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
                 pageable_offload = check_gtt and vulkan_pageable_offload(binary),
+                mappable = fit_accelerator == "cuda"
+                and sd_cpp_args_mod.gpu_offload_maps_weights(binary),
                 split = h3_split,
             )
             # The smallest clip's estimate: a load is refused only when even that is not expected to fit.
