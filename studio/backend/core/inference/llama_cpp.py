@@ -64794,18 +64794,20 @@ class LlamaCppBackend:
         from core.inference.cut_calls import (
             OpenReply,
             Refusal,
-            ReplyRoom,
             before_it_repeated,
             before_the_outline,
             cut_turn,
             ended_where_it_began_again,
-            half_the_room,
             is_whole,
             open_call,
             refusal_as_event,
-            thought_tail,
         )
-        from core.inference.cut_thought import with_newest_notes_alone
+        from core.inference.cut_thought import (
+            ReplyRoom,
+            half_the_room,
+            thought_tail,
+            with_newest_notes_alone,
+        )
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES
 
         _edit_draft = None

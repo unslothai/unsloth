@@ -13,7 +13,8 @@ import pytest
 from core.inference import cut_calls, llama_cpp, tools
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_cut_calls import _ANSWER, _QUESTION, _count, _reply, _run, _saved
+from test_cut_calls import _saved
+from test_cut_thoughts import _ANSWER, _QUESTION, _count, _reply, _run
 from test_length_truncated_reasoning_continuation import _done, _finish, _sse, _usage
 
 _PAGE = "".join(f'<p class="n{n}">row {n} \u2600 \\ done</p>\n' for n in range(600))

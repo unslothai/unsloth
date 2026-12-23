@@ -13,75 +13,11 @@ import pytest
 from core.inference import cut_calls, tools
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_cut_thoughts import _ANSWER, _QUESTION, _count, _reply, _run
 from test_length_truncated_reasoning_continuation import _done, _finish, _make_backend, _sse, _usage
 
 _BODY = "".join(f'<p>row {n} \u2600 "quoted" \\ done</p>\n' for n in range(120))
 _COMMAND = "cat > page.html <<'EOF'\n" + _BODY
-_QUESTION = {"role": "user", "content": "Write page.html."}
-
-
-def _reply(
-    name,
-    arguments,
-    stop,
-    call_id = "call_1",
-    thought = "",
-    tokens = 1948,
-):
-    call = {
-        "index": 0,
-        "id": call_id,
-        "type": "function",
-        "function": {"name": name, "arguments": arguments},
-    }
-    thinking = [_sse({"reasoning_content": thought})] if thought else []
-    return [*thinking, _sse({"tool_calls": [call]}), _finish(stop), _usage(tokens), _done()]
-
-
-_ANSWER = [_sse({"content": "Finished."}), _finish("stop"), _done()]
-
-
-def _count(
-    messages,
-    _system = None,
-    tools = None,
-    **_kwargs,
-):
-    return len(json.dumps([messages, tools], ensure_ascii = False)) // 4
-
-
-def _run(
-    monkeypatch,
-    tmp_path,
-    streams,
-    *,
-    window = 4096,
-    offered = (tools.TERMINAL_TOOL,),
-    ran = None,
-    **kwargs,
-):
-    payloads = []
-    monkeypatch.setattr(tools, "_get_workdir", lambda *_: str(tmp_path))
-    if ran is not None:
-        monkeypatch.setattr(
-            tools, "execute_tool", lambda name, arguments, **_: ran.append(arguments) or "ok"
-        )
-    backend = _make_backend(monkeypatch, streams, payloads)
-    backend._effective_context_length = window
-    monkeypatch.setattr(backend, "count_chat_tokens", _count)
-    kwargs.setdefault("messages", [dict(_QUESTION)])
-    events = list(
-        backend.generate_chat_completion_with_tools(
-            tools = list(offered),
-            context_overflow = "truncate_oldest",
-            session_id = "cut",
-            max_tool_iterations = 8,
-            permission_mode = "off",
-            sandbox_level = "low",
-            **kwargs,
-        )
-    )
-    return payloads, events
 
 
 def _saved(tmp_path, content):
@@ -166,19 +102,6 @@ def test_the_next_reply_gets_half_the_window(monkeypatch, tmp_path):
     assert 0 < room
 
 
-@pytest.mark.parametrize("window", [4096, 131072])
-def test_room_for_a_reply_changes_only_after_a_cut(window):
-    room = cut_calls.ReplyRoom(window)
-    room.replied(window)
-    assert room.tokens == window // 4 and room.percent(None) is None and room.percent(85) == 85
-    room.replied(window // 3, cut = True)
-    assert room.tokens == window // 2 and room.percent(None) == room.percent(85) == 50
-    assert room.percent(40) == 40
-    room.replied(100)
-    room.replied(100)
-    assert room.tokens == window // 4 and room.percent(None) is None
-
-
 def test_the_end_of_a_long_thought_stays_with_the_cut_call(monkeypatch, tmp_path):
     thought = " ".join(f"idea{n}" for n in range(1200))
     raw = json.dumps({"command": _COMMAND})[:900]
@@ -253,31 +176,3 @@ def test_a_project_folder_keeps_the_saved_text_out_of_git(monkeypatch, tmp_path)
     _run(monkeypatch, tmp_path, [_reply("terminal", raw, "length"), _ANSWER])
     folder = tmp_path / tools._SPILL_DIR
     assert (folder / ".gitignore").read_text() == "*\n" and len(list(folder.glob("*.txt"))) == 1
-
-
-def test_the_newest_exchange_alone_over_the_line_still_drops_the_older_ones():
-    from core.inference.checkpoint import fit_checkpoint_context
-    from core.inference.turn_record import TurnRecord
-
-    def exchange(n, size):
-        call = {"name": "terminal", "arguments": json.dumps({"command": f"step {n}"})}
-        return [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [{"id": f"c{n}", "type": "function", "function": call}],
-            },
-            {"role": "tool", "tool_call_id": f"c{n}", "name": "terminal", "content": "x" * size},
-        ]
-
-    messages = [dict(_QUESTION), *exchange(0, 1200), *exchange(1, 1200), *exchange(2, 12400)]
-    fitted, report = fit_checkpoint_context(
-        messages,
-        context_length = 4096,
-        max_tokens = None,
-        count_tokens = _count,
-        can_reset = True,
-        turn_record = TurnRecord(lambda: messages),
-    )
-    assert report["fits"] and report["prompt_tokens_after"] < report["prompt_tokens_before"]
-    assert fitted[-1] is messages[-1] and _count(fitted) < _count(messages) - 200

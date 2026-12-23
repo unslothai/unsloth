@@ -12,6 +12,7 @@ import re
 import sys
 import threading
 import time
+from collections import deque
 from typing import Callable, Optional
 
 # Own role, so recall tells it from live-branch turns; the branch filter never sees thoughts.
@@ -225,6 +226,59 @@ _NOT_FOR_NOTES = (
 )
 
 
+def thought_tail(thought: str, limit: int) -> str:
+    """The end of a thought, from the start of a word."""
+    thought = thought.strip()
+    if len(thought) <= limit:
+        return thought
+    tail = thought[-limit:]
+    return tail[re.match(r"\S*\s*", tail).end() :] or tail
+
+
+def half_the_room(
+    carried: int, *, written: int, spent: int, prompt_tokens: int, window: int
+) -> int:
+    """Characters that fill half the room a cut reply had, for what stays of it. ``written``
+    characters took ``spent`` tokens, and ``carried`` more stood in the prompt already."""
+    per_token = max(1, written) / max(1, spent)
+    room = window - max(0, prompt_tokens - int(carried / per_token))
+    return int(max(room, window // 4) // 2 * per_token)
+
+
+class ReplyRoom:
+    """Tokens to keep free for the reply once the window has cut one off in this request.
+
+    The usual share is a quarter of the window. After a cut it follows the size of the last two
+    replies, up to half the window, and falls back when they get short again."""
+
+    def __init__(self, window: int):
+        self.window = window or 0
+        self._sizes: deque = deque(maxlen = 2)
+        self._cut = False
+
+    def replied(
+        self,
+        tokens: int,
+        cut: bool = False,
+    ) -> None:
+        self._cut = self._cut or cut
+        self._sizes.append(max(0, tokens) * (2 if cut else 1.25))
+
+    @property
+    def tokens(self) -> int:
+        usual = self.window // 4
+        if not self._cut or not self._sizes:
+            return usual
+        return max(usual, min(self.window // 2, int(max(self._sizes))))
+
+    def percent(self, asked: Optional[int]) -> Optional[int]:
+        """The share of the window a prompt may fill, as the "Auto-compact at" setting has it."""
+        if self.window <= 1 or self.tokens <= self.window // 4:
+            return asked
+        ours = 100 * (self.window - self.tokens) // self.window
+        return min(asked, ours) if asked else ours
+
+
 @dataclasses.dataclass(frozen = True)
 class CutThought:
     """A thought the window cut. ``written`` characters of it took ``spent`` tokens, after a prompt
@@ -251,7 +305,6 @@ class CutThought:
         return min(NOTES_TOKENS, self._room // 4)
 
     def _last(self, tokens: int) -> str:
-        from core.inference.cut_calls import thought_tail
         return thought_tail(self.text, int(max(0, tokens) * self._per_token))
 
     def ask_for_notes(
