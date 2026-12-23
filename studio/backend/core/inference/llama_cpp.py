@@ -14447,6 +14447,78 @@ def _qwen4_plain_window_ok(
     )
 
 
+# KV lend (LLAMA_KV_LEND, unslothai/llama.cpp#796): the KV cache starts small and takes more from the expert cache as needed.
+_QWEN4_LONG_CTX_ENV = "UNSLOTH_QWEN4_LONG_CONTEXT"
+# (min MiB, max MiB, Auto context, start cells) of the measured 12 GB card. Smaller cards cannot hold old and new KV cache.
+_QWEN4_LONG_CTX_CARDS = ((11 * 1024, 12 * 1024 + 512, 131072, 20480),)
+_QWEN4_LONG_CTX_PICKED = 131072
+# Saved prompts grow with the context: a 120K chat held 31.5 GB, not 27.0 GB (64 GB PC); 32 GB PCs have no room.
+_QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
+# Measured down to 10,800 MiB free; a fuller card has no expert cache left for the KV cache to grow into.
+_QWEN4_LONG_CTX_MIN_FREE_MIB = 10 * 1024
+
+
+def _qwen4_lend_card(total_mib: Optional[int]) -> Optional[tuple]:
+    return next((c for c in _QWEN4_LONG_CTX_CARDS if c[0] <= (total_mib or 0) <= c[1]), None)
+
+
+def _qwen4_lends(
+    binary: Optional[str], total_mib: Optional[int], model_path: Optional[str]
+) -> bool:
+    if not binary or not sys.platform.startswith("linux") or _qwen4_lend_card(total_mib) is None:
+        return False
+    # Only the benchmarked quant, as for the 48K plan.
+    if not os.path.basename(model_path or "").lower().startswith("qwen4-35b-a3b-ud-q4_k_xl"):
+        return False
+    if any(_moe_switch(name) == "off" for name in (_QWEN4_LONG_CTX_ENV, "UNSLOTH_KV_LEND")):
+        return False
+    if any(name in os.environ for name in ("LLAMA_KV_LEND", *_KV_RESIDENT_USER_ENVS)):
+        return False
+    if os.environ.get(_SHARE_COMPUTE_BUFFERS_ENV) == "1":
+        return False
+    libs = _llama_lib_dir(binary)
+    return _lib_reads_env(libs, _LLAMA_LIB_GLOBS, "LLAMA_KV_LEND") and _lib_has_bytes(
+        libs, _LLAMA_LIB_GLOBS, _KV_LEND_FREE_KEEP_MARKER
+    )
+
+
+def _qwen4_long_context(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    explicit_ctx: bool,
+    total_mib: Optional[int],
+    free_mib: Optional[int],
+    available_mib: Optional[int],
+) -> Optional[tuple[int, int]]:
+    """(context, cells the KV cache starts with) for a spilled Qwen4's final argv, or None to launch it as it is."""
+    card = _qwen4_lend_card(total_mib)
+    if (
+        card is None
+        or (free_mib or 0) < _QWEN4_LONG_CTX_MIN_FREE_MIB
+        or not _argv_moe_cache_auto(cmd)
+        or _last_flag_value(cmd, frozenset({"--fit"})) != "on"
+        or not _kv_offload_from_args(cmd, env)
+        or _extra_args_set_any_flag(cmd, ("--kv-resident",))
+        or any(name in env for name in _KV_RESIDENT_USER_ENVS + _CTX_OVERRIDE_ENVS)
+        or "-c" not in cmd
+    ):
+        return None
+    # Slots without one shared stream keep a KV cache each, which llama.cpp does not lend.
+    if _extra_args_n_parallel(cmd, env) != 1 and "--kv-unified" not in cmd:
+        return None
+    try:
+        now = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+    except ValueError:
+        return None
+    want, start = card[2:]
+    if explicit_ctx:
+        return (now, start) if 3 * start <= now <= _QWEN4_LONG_CTX_PICKED else None
+    if (available_mib or 0) < _QWEN4_LONG_CTX_MIN_RAM_MIB:
+        return None
+    return (want, start) if start <= now < want else None
+
+
 def _kv_resident_flags(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -45917,6 +45989,15 @@ class LlamaCppBackend:
                                                     _GGML_GPU_LIB_GLOBS["cuda"],
                                                     "GGML_CUDA_KV_RESIDENT",
                                                 )
+                                                and not (
+                                                    (self._host_ram_budget_mib() or 0)
+                                                    >= _QWEN4_LONG_CTX_MIN_RAM_MIB
+                                                    and _qwen4_lends(
+                                                        binary,
+                                                        total_by_idx.get(ranked[0][0]),
+                                                        model_path,
+                                                    )
+                                                )
                                             )
 
                                             def _cache_capped(
@@ -53858,6 +53939,24 @@ class LlamaCppBackend:
                         _llama_lib_dir(binary), _GGML_GPU_LIB_GLOBS["cuda"], "GGML_CUDA_KV_RESIDENT"
                     )
                 )
+                _long_ctx = (
+                    _qwen4_long_context(
+                        cmd,
+                        os.environ,
+                        explicit_ctx = explicit_ctx,
+                        total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                        free_mib = _detected_gpus[0][1],
+                        available_mib = self._host_ram_budget_mib(),
+                    )
+                    if self._is_qwen4_model(model_path)
+                    and len(_detected_gpus or ()) == 1
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and (explicit_ctx or not extra_args)
+                    and _qwen4_lends(binary, total_by_idx.get(_detected_gpus[0][0]), model_path)
+                    else None
+                )
+                if _long_ctx and _long_ctx[0] > (self._context_length or 0):
+                    _long_ctx = None
                 if _plain_window:
                     self._host_peak_estimate_bytes += _QWEN4_PLAIN_WINDOW_HOST
                 if self._host_peak_estimate_bytes is not None:
@@ -54954,7 +55053,9 @@ class LlamaCppBackend:
                     _did_ubatch_retry = False
                     _did_keep_tail_retry = False
                     _ctx_halvings = 0
-                    for _spawn_attempt in range(5 + _CTX_HALVE_MAX + int(_plain_window)):
+                    for _spawn_attempt in range(
+                        5 + _CTX_HALVE_MAX + int(_plain_window or bool(_long_ctx))
+                    ):
                         if _spawn_attempt:
                             run_cmd = self._drop_managed_lazy_mode(run_cmd, "startup")
                         # Drops an orphan Popen a concurrent load may have stored before we
@@ -55319,7 +55420,11 @@ class LlamaCppBackend:
                             run_cmd = _without_subsequence(run_cmd, _kv_resident_pair)
                         _kv_resident_now = (
                             []
-                            if label or _spawn_attempt or _spawn_cpu_only or not _detected_gpus
+                            if label
+                            or _spawn_attempt
+                            or _spawn_cpu_only
+                            or not _detected_gpus
+                            or _long_ctx
                             else _kv_resident_flags(
                                 run_cmd,
                                 env,
@@ -55337,13 +55442,30 @@ class LlamaCppBackend:
                             "--kv-resident",
                             str(_QWEN4_PLAIN_WINDOW_CELLS),
                         ]
+                        _grow_ctx = _QWEN4_WINDOW_CTX
+                        _lend_now = (
+                            _long_ctx
+                            if not label and not _spawn_attempt and not _spawn_cpu_only
+                            else None
+                        )
                         if _grow_plain:
-                            _plain_base = run_cmd
-                            run_cmd = list(run_cmd)
-                            run_cmd[run_cmd.index("-c") + 1] = str(_QWEN4_WINDOW_CTX)
                             logger.info(
                                 "Auto MTP stood down. Growing the Qwen4 F16 slot from 32K to 48K."
                             )
+                        elif _lend_now and not explicit_ctx:
+                            _grow_ctx, _grow_plain = _lend_now[0], True
+                            logger.info(
+                                "Growing the Qwen4 context from %s to %d tokens. The KV cache starts at %d and takes the "
+                                "rest from the expert cache when a chat needs it (set %s=0 to keep the shorter context).",
+                                run_cmd[run_cmd.index("-c") + 1],
+                                _grow_ctx,
+                                _lend_now[1],
+                                _QWEN4_LONG_CTX_ENV,
+                            )
+                        if _grow_plain:
+                            _plain_base = run_cmd
+                            run_cmd = list(run_cmd)
+                            run_cmd[run_cmd.index("-c") + 1] = str(_grow_ctx)
                         if _kv_resident_now:
                             _kv_resident_pair = _kv_resident_now
                             run_cmd = [*run_cmd, *_kv_resident_now]
@@ -55356,6 +55478,12 @@ class LlamaCppBackend:
                                 _KV_RESIDENT_ENV,
                             )
                         _attempt_env = env
+                        if _lend_now:
+                            _attempt_env = {
+                                **env,
+                                "LLAMA_KV_LEND": str(_lend_now[1]),
+                                _SHARE_COMPUTE_BUFFERS_ENV: "0",
+                            }
                         if (
                             (_weak_link_cpu_experts or _thin_cache_cpu_experts)
                             and not label
@@ -56036,7 +56164,7 @@ class LlamaCppBackend:
                                 # prepend instead of crashing into it first.
                                 self._remember_bundle_only_rocm(binary)
                             if _grow_plain:
-                                effective_ctx = _QWEN4_WINDOW_CTX
+                                effective_ctx = _grow_ctx
                                 self._effective_context_length = effective_ctx
                                 self._max_context_length = max(
                                     self._max_context_length, effective_ctx
@@ -56052,7 +56180,8 @@ class LlamaCppBackend:
                         if _grow_plain:
                             run_cmd = _plain_base
                             _last_spawn_cmd = list(run_cmd)
-                            self._host_peak_estimate_bytes -= _QWEN4_PLAIN_WINDOW_HOST
+                            if _plain_window:
+                                self._host_peak_estimate_bytes -= _QWEN4_PLAIN_WINDOW_HOST
                         # Window open again: rungs below respawn from the SAME settings while a
                         # crashed child leaves is_active false; set here so no rung forgets.
                         self._memory_pending_launch = _mem_settings
@@ -56094,9 +56223,10 @@ class LlamaCppBackend:
                             and _crashed_proc.poll() is not None
                             and _crashed_proc.returncode != 0
                         )
-                        if _grow_plain and _startup_crashed:
+                        if (_grow_plain or _lend_now) and _startup_crashed:
                             logger.warning(
-                                "48K resident KV launch failed. Retrying the stock 32K plan."
+                                "The launch with the grown context failed. Retrying the stock plan. Crash log: %s",
+                                self._llama_log_path,
                             )
                             continue
                         # Split-axis aborts and old builds refusing tensor-mode quantized KV are not
