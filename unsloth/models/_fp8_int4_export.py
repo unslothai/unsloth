@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Plain int4 for fp8-int4 weights, quantized as QAT trained them (torchao's quantizer skips its rowwise fp8 step)."""
+"""Plain int4 for fp8-int4 weights: transformers 5 saves safetensors only, which torchao cannot write preshuffled int4
+to. Quantized as QAT trained them; torchao's own plain quantizer skips the rowwise fp8 step."""
 
 import dataclasses
 import functools
