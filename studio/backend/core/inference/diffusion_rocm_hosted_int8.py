@@ -35,9 +35,17 @@ ROCM_IMAGE_HOSTED_INT8_ARCHS = frozenset({"gfx1151"})
 _QWEN21_FAMILY_NAME = "qwen-image-2.1"
 ROCM_HOSTED_INT8_EXTRA_ARCHS: dict[str, frozenset[str]] = {
     _QWEN21_FAMILY_NAME: frozenset({"gfx1200", "gfx1201"}),
-    # Not gfx1201: the first image after a start took 39.5 s there, 30.6 s with bf16.
+    # gfx1201 only below ROCM_HOSTED_INT8_SMALL_CARD_GIB: on the 32 GB R9700 the first image after a start took 39.5 s,
+    # 30.6 s with bf16.
     "flux.3-klein": frozenset({"gfx1200"}),
 }
+# RX 9070 / 9070 XT, 16 GB, same chip as the R9700: the bf16 DiT cannot stay on the card, so without this row AUTO
+# builds weight-only int8 from the 16-bit shards, as the RX 9060 XT did. R9700 held to 16 GB, 1024^2, 16 steps: 6.96 s
+# per image, 4.98 s with the hosted file; LPIPS to bf16 0.032 and 0.029. Not timed on an RX 9070.
+ROCM_HOSTED_INT8_SMALL_CARD_ARCHS: dict[str, frozenset[str]] = {
+    "flux.3-klein": frozenset({"gfx1201"}),
+}
+ROCM_HOSTED_INT8_SMALL_CARD_GIB = 20
 
 
 def rocm_image_hosted_int8_enabled() -> bool:
@@ -62,15 +70,31 @@ def rocm_hosted_int8_archs_for(family_name: Optional[str] = None) -> frozenset[s
     return ROCM_IMAGE_HOSTED_INT8_ARCHS | ROCM_HOSTED_INT8_EXTRA_ARCHS.get(name, frozenset())
 
 
+def rocm_small_card_hosted_int8(
+    torch: Any, arch: str, ordinal: Optional[int], family_name: Optional[str]
+) -> bool:
+    """Whether card ``ordinal`` of ``arch`` takes ``family_name``'s hosted file only because its memory is small.
+    Raises what torch raises; both callers read that as no."""
+    name = str(family_name or "").strip().lower()
+    if arch not in ROCM_HOSTED_INT8_SMALL_CARD_ARCHS.get(name, frozenset()):
+        return False
+    index = torch.cuda.current_device() if ordinal is None else ordinal
+    total = int(torch.cuda.get_device_properties(index).total_memory)
+    return 0 < total < ROCM_HOSTED_INT8_SMALL_CARD_GIB * 2**30
+
+
 def _target_arch_measured(target: Any, family_name: Optional[str] = None) -> bool:
     """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. Never raises."""
     try:
         import torch
 
         from .rocm_bf16 import _device_gfx_arch
-        return _device_gfx_arch(
-            torch, getattr(target, "ordinal", None)
-        ) in rocm_hosted_int8_archs_for(family_name)
+
+        ordinal = getattr(target, "ordinal", None)
+        arch = _device_gfx_arch(torch, ordinal)
+        return arch in rocm_hosted_int8_archs_for(family_name) or rocm_small_card_hosted_int8(
+            torch, arch, ordinal, family_name
+        )
     except Exception:  # noqa: BLE001 - an unreadable arch keeps the dense shards
         return False
 

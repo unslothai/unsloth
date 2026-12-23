@@ -1779,7 +1779,8 @@ def _rocm_cuda(target: Any) -> bool:
 
 
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
-# AUTO W8A8 rows for measured archs only (gfx1151, FLUX.3 Klein also gfx1200): others keep bf16 (Qwen rows are arch-free).
+# AUTO W8A8 rows for measured archs only (gfx1151; FLUX.3 Klein also gfx1200 and small gfx1201 cards): others keep bf16
+# (Qwen rows are arch-free).
 # These read the hosted int8 ConvRot file, never a quantise at load.
 RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset(
     {"flux.3-klein", "moss-image", "moss-image-base", "z-image"}
@@ -1957,13 +1958,19 @@ def _rdna_explicit_w8a8_arch_measured(target: Any, family: Optional[str] = None)
         from .diffusion_rocm_hosted_int8 import (
             rocm_hosted_int8_archs_for,
             rocm_image_hosted_int8_enabled,
+            rocm_small_card_hosted_int8,
         )
         from .rocm_bf16 import _device_gfx_arch
 
-        archs = RDNA_EXPLICIT_W8A8_ARCHS
-        if family and rocm_image_hosted_int8_enabled():
-            archs = archs | rocm_hosted_int8_archs_for(family)
-        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in archs
+        ordinal = getattr(target, "ordinal", None)
+        arch = _device_gfx_arch(torch, ordinal)
+        if arch in RDNA_EXPLICIT_W8A8_ARCHS:
+            return True
+        if not family or not rocm_image_hosted_int8_enabled():
+            return False
+        return arch in rocm_hosted_int8_archs_for(family) or rocm_small_card_hosted_int8(
+            torch, arch, ordinal, family
+        )
     except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
         return False
 
