@@ -35,6 +35,7 @@ import sys
 import sysconfig
 import threading
 import functools
+import gc
 import inspect
 import types
 
@@ -10696,6 +10697,23 @@ def _audio_av_open(av, source):
         return av.open(source, mode = "r", format = None)
 
 
+class _AudioResampler:
+    """PyAV's resampler, freed with its last use, as Studio's utils/audio_resampler.py does it. From PyAV 18.1.1 its filter graph is a reference cycle, so a dropped one keeps one FFmpeg thread per CPU core until the garbage collector runs."""
+
+    def __init__(self, av, **options):
+        self._resampler = av.AudioResampler(**options)
+
+    def resample(self, frame):
+        return self._resampler.resample(frame)
+
+    def __del__(self):
+        for graph in gc.get_referents(self.__dict__.pop("_resampler", None)):
+            if type(graph).__name__ == "Graph":
+                for records in gc.get_referents(graph):
+                    if isinstance(records, (dict, list)):
+                        records.clear()
+
+
 def _audio_decode_with_av(source, stream_index = None):
     """Mono float32 at the native rate through PyAV's bundled FFmpeg: every container torchcodec would have read (m4a, aac, webm, wma, amr) without a system FFmpeg. Kept identical to studio/backend/utils/datasets/audio_decode.py; a test holds the two together."""
     import av
@@ -10726,7 +10744,7 @@ def _audio_decode_with_av(source, stream_index = None):
                 rate = int(frame.sample_rate or 0)
                 if rate <= 0:
                     raise ValueError("decoded audio has an invalid sample rate")
-                resampler = av.AudioResampler(format = "flt", layout = "mono", rate = rate)
+                resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = rate)
             for out in resampler.resample(frame):
                 chunks.append(out.to_ndarray().reshape(-1))
         if resampler is not None:
@@ -10781,7 +10799,7 @@ def _audio_resample(array, rate, target):
         np.ascontiguousarray(array, dtype = np.float32)[np.newaxis, :], format = "flt", layout = "mono"
     )
     frame.sample_rate = rate
-    resampler = av.AudioResampler(format = "flt", layout = "mono", rate = target)
+    resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = target)
     chunks = [out.to_ndarray().reshape(-1) for out in resampler.resample(frame)]
     chunks += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
     return np.concatenate(chunks)

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Optional
 
 from loggers import get_logger
+from utils.audio_resampler import AudioResampler
 
 logger = get_logger(__name__)
 
@@ -1262,7 +1263,8 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
                             if fifo is not None:
                                 drain()
                             source = (frame.format.name, frame.layout.name, frame.sample_rate)
-                            resampler = av.audio.resampler.AudioResampler(
+                            resampler = AudioResampler(
+                                av,
                                 format = "s16",
                                 layout = "mono",
                                 rate = _TARGET_SAMPLE_RATE,
