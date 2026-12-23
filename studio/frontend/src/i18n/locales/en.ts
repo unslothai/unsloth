@@ -1151,6 +1151,9 @@ export const en = {
   picker: {
     unifiedTightFit: "Tight fit",
     unifiedTightFitHint: "May load with a shorter context or run slower on this computer.",
+    unifiedTooLarge: "Too large for this computer",
+    unifiedTooLargeHint:
+      "Needs more memory than this computer has. Part of it would be read from the SSD, so replies would be slow. Pick a smaller version.",
     residentToRun: "to run",
     residentToRunHint: "GPU memory the load check needs while running",
     onDevice: "On Device",
