@@ -8,6 +8,7 @@ sm90+ GPU with Triton host descriptors the TMA kernel equal bit for bit to the p
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import inspect
 import sys
@@ -15,7 +16,11 @@ import types
 
 import pytest
 
-pytestmark = pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason = "needs torch")
+# One group, so one worker fills _REFERENCE for every test.
+pytestmark = [
+    pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason = "needs torch"),
+    pytest.mark.xdist_group("diffusion_native_w8a8_tma"),
+]
 
 _TILE = (128, 128, 64, 8, 4, 4)
 _PTR = (128, 128, 64, 8, 4, 3)
@@ -190,6 +195,28 @@ def test_tma_oom_propagates(cr, monkeypatch):
         cr._gemm_launch(*_ops(2048))
 
 
+# The probe operands are seeded, so each test asks for the same few products of up to 300 x 4096 x 16384.
+_REFERENCE: dict = {}
+
+
+def _memoized(reference):
+    """``reference_gemm`` computed once per distinct operands, keyed on their contents."""
+    import torch
+
+    def run(*operands):
+        digest = hashlib.sha1()
+        for x in operands:
+            digest.update(repr(None if x is None else (x.shape, x.dtype)).encode())
+            if x is not None:
+                digest.update(x.contiguous().reshape(-1).view(torch.uint8).numpy())
+        key = digest.digest()
+        if key not in _REFERENCE:
+            _REFERENCE[key] = reference(*operands)
+        return _REFERENCE[key].clone()
+
+    return run
+
+
 class _Probe:
     """``_gemm_probe`` / ``_tma_probe`` on fake CUDA: every launch is the reference, so the probes pass."""
 
@@ -206,6 +233,7 @@ class _Probe:
         from core.inference import diffusion_int8_gemm as g8
 
         self.tma_calls = []
+        monkeypatch.setattr(cr, "reference_gemm", _memoized(cr.reference_gemm))
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
         monkeypatch.setattr(torch.cuda, "synchronize", lambda dev = None: None)
         monkeypatch.setattr(torch, "device", lambda kind, index = None: "cpu")
