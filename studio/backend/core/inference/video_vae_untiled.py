@@ -643,12 +643,14 @@ def _plan_usable(
     vae: Any,
     free: Optional[int] = None,
     wide_need: Optional[int] = None,
+    untiled_need: Optional[int] = None,
 ) -> bool:
     """A kept plan this process can still run: its route is on, it has not run out of memory at this size, and its
-    estimate without the safety margin (it already decoded once) fits the free memory."""
+    estimate without the safety margin (it already decoded once) fits the free memory. ``untiled_need``: what an
+    untiled decode asks for instead, where that was measured."""
     raw = {
         "pair": None if need is None or extra is None else need + extra,
-        "untiled": need,
+        "untiled": need if untiled_need is None else untiled_need,
         "wide": wide_need,
     }
     if free is not None and raw.get(plan[0]) is not None and raw[plan[0]] > free:
@@ -801,6 +803,7 @@ def install_untiled_decode(
         need: Optional[int],
         extra: Optional[int],
         free: Optional[int],
+        device: Any,
     ) -> bool:
         return _plan_usable(
             plan,
@@ -819,6 +822,10 @@ def install_untiled_decode(
                 itemsize,
             )
             if plan[0] == "wide"
+            else None,
+            # checked against the memory free now, not only against the card the plan was picked for
+            _needed_bytes(family, need, itemsize, device)
+            if need is not None and _uses_measured_margin(family, itemsize, device)
             else None,
         )
 
@@ -890,7 +897,7 @@ def install_untiled_decode(
                     if want > free:
                         free, repin = _make_rocm_room(pipe, device, want, free, logger)
                         usable = repin is None or want <= free
-                if usable and _usable(known, shape, itemsize, need, extra, free):
+                if usable and _usable(known, shape, itemsize, need, extra, free, device):
                     kept = known
             if kept is not None:
                 natural = kept
@@ -918,7 +925,7 @@ def install_untiled_decode(
                 known
                 if known is not None
                 and _plan_rank(known) > _plan_rank(natural)
-                and _usable(known, shape, itemsize, need, extra, free)
+                and _usable(known, shape, itemsize, need, extra, free, device)
                 else None
             )
             plan = kept or natural
@@ -1064,6 +1071,13 @@ def install_untiled_decode(
         torch.cuda.empty_cache()
         if logger is not None:
             logger.warning("video.vae_untiled: untiled decode ran out of memory; decoding tiled")
+        shape, itemsize = tuple(z.shape), _decoder_itemsize(vae)
+        device = _decode_device(vae, z)
+        if _uses_measured_margin(family, itemsize, device):
+            # the wide tiles this card decoded in before the measured allowance, not the small stock ones
+            plan, _ = _natural(shape, itemsize, device, need, _free_bytes(device))
+            if plan[0] == "wide":
+                return _run(z, args, kwargs, plan, need, used)
         out = decode(z, *args, **kwargs)
         used.append(("stock",))
         return out

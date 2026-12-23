@@ -4,6 +4,7 @@
 """Resident video VAE decodes untiled when it fits, tiled otherwise, and falls back to tiled on OOM."""
 
 import types
+from pathlib import Path
 
 import pytest
 
@@ -457,3 +458,71 @@ def test_running_out_of_memory_under_the_measured_allowance_still_decodes_tiled(
     assert U.install_untiled_decode(_pipe(vae), WAN)
     assert vae.decode(Z, return_dict = False) == ("tiled",)
     assert vae.decode._unsloth_untiled_stats["oom_fallback"] == 1
+
+
+def test_the_measured_need_is_checked_against_the_memory_free_at_decode_time(monkeypatch, tmp_path):
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    _measured_room(monkeypatch)
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: "card|shape")
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 13151 * 2**20)
+    asked = U._needed_bytes(WAN, U.untiled_decode_bytes(WAN, tuple(Z.shape)), 2, CUDA)
+    free = [asked]
+    monkeypatch.setattr(U, "_free_bytes", lambda device: free[0])
+    vae = FakeVAE()
+    assert U.install_untiled_decode(_pipe(vae), WAN)
+    assert vae.decode(Z, return_dict = False) == ("untiled",)
+    free[0] = asked - 2**20  # another program took memory: the card size has not changed
+    assert vae.decode(Z, return_dict = False) == ("tiled",)
+    free[0] = asked  # and gave it back: the kept plan runs again
+    assert vae.decode(Z, return_dict = False) == ("untiled",)
+    assert vae.decode._unsloth_untiled_stats["oom_fallback"] == 0
+
+
+@pytest.mark.parametrize("fail_at", [1, 2, 4])
+def test_a_whole_decode_that_runs_out_midway_gives_the_tiled_frames(monkeypatch, fail_at):
+    """Another program takes the memory while the clip decodes in one piece: the clip comes out of the same tiles as
+    before the measured allowance, bit for bit, with nothing of the failed attempt left in the causal cache."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    from test_video_vae_wan_pair_frames import _tiny_wan
+
+    _measured_room(monkeypatch)
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: None)
+    monkeypatch.setattr(U, "_decoder_itemsize", lambda vae: 2)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "0")
+    z = torch.randn(1, 4, 5, 24, 40, generator = torch.Generator().manual_seed(1))
+    need = U.untiled_decode_bytes(WAN, tuple(z.shape), itemsize = 2)
+    generic = int(need * U._MARGIN + U._MARGIN_BYTES)
+    assert U._needed_bytes(WAN, need, 2, CUDA) < generic
+    monkeypatch.setattr(U, "_free_bytes", lambda device: generic - 2**20)
+
+    def decode(fail_at = None):
+        vae = _tiny_wan("wan2.2-5b")
+        vae.enable_tiling()
+        assert U.install_untiled_decode(_pipe(vae), WAN)
+        whole, forward = [0], vae.decoder.forward
+
+        def failing(*args, **kwargs):
+            if not vae.use_tiling:
+                whole[0] += 1
+                if whole[0] == fail_at:
+                    raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+            return forward(*args, **kwargs)
+
+        monkeypatch.setattr(vae.decoder, "forward", failing)
+        with torch.no_grad():
+            return vae.decode(z).sample, vae, whole[0]
+
+    monkeypatch.setenv(U.MEASURED_MARGIN_ENV, "0")
+    before, vae, whole = decode()
+    assert whole == 0 and vae._unsloth_untiled_stats["tiled"] == 1
+    wide = vae._unsloth_untiled_stats["wide"]
+    monkeypatch.delenv(U.MEASURED_MARGIN_ENV)
+    after, vae, whole = decode(fail_at)
+    stats = vae._unsloth_untiled_stats
+    assert whole == fail_at and stats["oom_fallback"] == 1 and stats["untiled"] == 0
+    assert stats["wide"] == wide == 1
+    assert torch.equal(after, before)
+    assert vae.use_tiling and all(c is None for c in vae._feat_map)
