@@ -278,14 +278,12 @@ def test_requests_outside_a_load_are_never_replayed(hub):
 
 
 def _minutes_later():
-    """As if every check so far were older than the time it holds."""
     past = hub_replay._CHECK_HOLDS_SECONDS + 1
     for key, (when, commit) in list(hub_replay._checked.items()):
         hub_replay._checked[key] = (when - past, commit)
 
 
 def _check_all(hub):
-    """Runs the checks still waiting, as their threads do 20 s after each load; returns the requests sent."""
     waiting, hub.checks[:] = list(hub.checks), []
     hub.seen.clear()
     threads = [
@@ -306,7 +304,7 @@ def test_plans_and_quick_reloads_share_one_check(hub, gated):
         _plan(hub)
         _load(hub)
     assert len(hub.checks) == 6
-    hub.slow = 0.05  # the checks overlap
+    hub.slow = 0.05
     asked = [f"GET /api/models/{REPO}/revision/main"]
     if gated:
         asked.append(f"GET /api/models/{REPO}/auth-check")
@@ -369,7 +367,7 @@ def test_an_answer_for_another_commit_is_not_reused(hub):
         _load(hub)
     _check_all(hub)
     hub.sha = NEW
-    hub.ref.write_text(NEW)  # the update is on disk, so the next load records the new commit
+    hub.ref.write_text(NEW)
     _load(hub)
     _load(hub)
     assert len(_check_all(hub)) == 2
