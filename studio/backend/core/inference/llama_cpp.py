@@ -15282,6 +15282,16 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
     ),
+    # MTP drafts of a dense Qwen read the frequent tokens' rows in place. The copy takes 394 MiB (Qwen3.8-27B): beside a long
+    # context on 24 GB cards b13559 leaves it out, every step reads the full head and takes 6% longer (RTX 3090, 4090).
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_VIEW",
+        "UNSLOTH_MTP_DRAFT_HEAD_VIEW",
+        _LLAMA_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        when = _extra_args_requests_mtp,
+        gpu_only = True,
+    ),
     _PinOptIn(
         "LLAMA_SERVER_LM_TAIL_MERGE",
         "UNSLOTH_SERVER_LM_TAIL_MERGE",

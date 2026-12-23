@@ -33,6 +33,7 @@ ALL = (
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_Q35_ORDER",
+    "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
     # 12 and 16 GB Gemma 4, 16 GB Qwen4 on ROCm, 24 GB NemoChonk
     "LLAMA_KV_LEND",
@@ -719,6 +720,23 @@ def test_nemochonk_rows_dormant_without_the_markers(tmp_path):
         CACHE,
         arch = "nemochonk",
     )[0] == [PAIR]
+
+
+def test_mtp_draft_head_in_place_for_a_dense_qwen(tmp_path, monkeypatch):
+    view = "LLAMA_MTP_DRAFT_HEAD_VIEW"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (view,)})
+    mtp = ["--spec-type", "draft-mtp"]
+    assert _run(binary, mtp, arch = "qwen35") == ([view], {view: "1"})
+    assert _run(binary, ["--spec-type", "ngram-mod,draft-mtp"], arch = "qwen35")[0] == [view]
+    assert _run(binary, [], arch = "qwen35") == ([], {})
+    assert _run(binary, ["--spec-type", "ngram-mod"], arch = "qwen35") == ([], {})
+    for arch in ("qwen35moe", "qwen4exp", "gemma4"):
+        assert _run(binary, mtp, arch = arch) == ([], {})
+    for backend in ("rocm", "vulkan", "metal", "cpu"):
+        assert _run(binary, mtp, arch = "qwen35", backend = backend) == ([], {})
+    assert _run(binary, mtp, env = {view: "0"}, arch = "qwen35") == ([], {view: "0"})
+    monkeypatch.setenv("UNSLOTH_MTP_DRAFT_HEAD_VIEW", "off")
+    assert _run(binary, mtp, arch = "qwen35") == ([], {})
 
 
 def test_q35_order_dense_qwen35_on_one_cuda_gpu(tmp_path, monkeypatch):
