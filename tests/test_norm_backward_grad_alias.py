@@ -110,6 +110,7 @@ def test_rms_layernorm_reuse_grad_matches_and_saves_a_buffer(
     x0 = torch.randn(shape, device = "cuda", dtype = dtype)
     grad0 = torch.randn(shape, device = "cuda", dtype = dtype)
 
+    # Not a matmul: torch 2.16 frees the cuBLAS workspace after each call, which would then be the peak.
     class Head(torch.autograd.Function):
         @staticmethod
         def forward(ctx, y):

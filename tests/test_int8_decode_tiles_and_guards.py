@@ -41,10 +41,10 @@ def test_tracing_modes_are_detected():
         assert int8_decode._tracing()
     with torch.autograd.forward_ad.dual_level():
         assert int8_decode._tracing()
-    if hasattr(torch.jit, "trace"):
+    if hasattr(torch.jit, "trace"):  # removed in torch 2.16
         seen = []
         torch.jit.trace(lambda x: seen.append(int8_decode._tracing()) or x * 2, torch.ones(2))
-        assert seen and seen[0]
+        assert seen and seen[0]  # the traced call (jit.trace reruns it to check the trace)
     assert not int8_decode._tracing()
 
 
