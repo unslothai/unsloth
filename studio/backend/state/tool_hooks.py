@@ -26,9 +26,9 @@ MAX_TEXT = 1000
 MAX_SUBJECT_CHARS = 200_000
 _RANK = {"allow": 0, "ask": 1, "deny": 2}
 
-DENIED_MESSAGE = "This tool call was blocked by the tool rule \"{name}\", so nothing ran."
+DENIED_MESSAGE = 'This tool call was blocked by the tool rule "{name}", so nothing ran.'
 UNANSWERABLE_MESSAGE = (
-    "The tool rule \"{name}\" needs your approval for this call, and this request can't show an "
+    'The tool rule "{name}" needs your approval for this call, and this request can\'t show an '
     "approval card, so nothing ran."
 )
 
@@ -56,7 +56,13 @@ _lock = threading.Lock()
 _cache: Optional[tuple[_Rule, ...]] = None
 
 
-def _text(value: Any, label: str, number: int, *, required: bool = False) -> str:
+def _text(
+    value: Any,
+    label: str,
+    number: int,
+    *,
+    required: bool = False,
+) -> str:
     if value is None:
         value = ""
     if not isinstance(value, str):
@@ -98,9 +104,13 @@ def normalize_rules(value: Any) -> list[dict[str, Any]]:
             try:
                 re.compile(pattern, re.IGNORECASE)
             except re.error as exc:
-                raise ValueError(f"Rule {number}: pattern is not a valid regular expression ({exc}).") from None
+                raise ValueError(
+                    f"Rule {number}: pattern is not a valid regular expression ({exc})."
+                ) from None
         scope = _choice(item.get("scope"), SCOPES, "scope", number, "global")
-        scope_value = _text(item.get("scope_value"), "scope value", number, required = scope != "global")
+        scope_value = _text(
+            item.get("scope_value"), "scope value", number, required = scope != "global"
+        )
         enabled = item.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ValueError(f"Rule {number}: enabled must be true or false.")
@@ -167,7 +177,8 @@ def _compile(rules: list[dict[str, Any]]) -> tuple[_Rule, ...]:
             _Rule(
                 id = rule["id"],
                 name = rule["name"] or rule["tool"],
-                tool = tuple(part.strip() for part in rule["tool"].split("|") if part.strip()) or ("*",),
+                tool = tuple(part.strip() for part in rule["tool"].split("|") if part.strip())
+                or ("*",),
                 field = rule["field"],
                 pattern = re.compile(rule["pattern"], re.IGNORECASE) if rule["pattern"] else None,
                 action = rule["action"],
@@ -238,7 +249,6 @@ def _scope_matches(
 
 def _owner_chat() -> bool:
     from utils.account_context import is_owner_context, via_api_key_context
-
     try:
         return is_owner_context() and not via_api_key_context()
     except Exception:  # noqa: BLE001 - no account context reads as not the owner

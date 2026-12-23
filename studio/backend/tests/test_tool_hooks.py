@@ -105,7 +105,9 @@ class TestEvaluate:
 
     def test_pattern_searches_nested_strings(self, rules, owner):
         rules([{"tool": "*", "pattern": "secrets\\.env", "action": "deny"}])
-        assert hooks.evaluate("write_file", {"files": [{"path": "/x/SECRETS.env"}]}).action == "deny"
+        assert (
+            hooks.evaluate("write_file", {"files": [{"path": "/x/SECRETS.env"}]}).action == "deny"
+        )
 
     def test_disabled_rules_do_nothing(self, rules, owner):
         rules([{"tool": "*", "action": "deny", "enabled": False}])
@@ -207,7 +209,14 @@ def _turns(*turns):
     return _gen
 
 
-def _run_loop(monkeypatch, *, confirm, bypass, command = "git push upstream unslothai", verdict = "allow"):
+def _run_loop(
+    monkeypatch,
+    *,
+    confirm,
+    bypass,
+    command = "git push upstream unslothai",
+    verdict = "allow",
+):
     ran = []
     waited = []
 
@@ -215,7 +224,12 @@ def _run_loop(monkeypatch, *, confirm, bypass, command = "git push upstream unsl
         ran.append((name, arguments))
         return "RAN"
 
-    def fake_wait(slot, approval_id, cancel_event = None, timeout = None):
+    def fake_wait(
+        slot,
+        approval_id,
+        cancel_event = None,
+        timeout = None,
+    ):
         waited.append(approval_id)
         return verdict
 

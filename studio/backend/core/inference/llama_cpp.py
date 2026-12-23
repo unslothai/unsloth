@@ -66523,7 +66523,9 @@ class LlamaCppBackend:
                         python_analyses = python_analyses,
                         model = hook_model,
                     )
-                    needs_confirm = (needs_confirm or image_share is not None) and hook_refusal is None
+                    needs_confirm = (
+                        needs_confirm or image_share is not None
+                    ) and hook_refusal is None
                     strict_isolation = requires_os_isolation(
                         confirm_tool_calls = bool(confirm_tool_calls),
                         bypass_permissions = bypass_permissions,

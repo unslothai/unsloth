@@ -2228,7 +2228,9 @@ async def _stream_with_studio_tools(
                 model = run.model,
             )
             # Sending the user's image always asks, whatever the permission mode.
-            needs_confirmation = (needs_confirmation or image_share is not None) and hook_refusal is None
+            needs_confirmation = (
+                needs_confirmation or image_share is not None
+            ) and hook_refusal is None
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
