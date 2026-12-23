@@ -5790,6 +5790,26 @@ def _video_hosted_read_dit_gb(
 VIDEO_UNIFIED_AUTO_INT8_ENV = "UNSLOTH_VIDEO_UNIFIED_AUTO_INT8"
 
 
+def _video_encoder_worker_mib(pipe: Any) -> int:
+    """MiB the pipeline's LTX-2.5 encoder process keeps on the device; the load stops it with the pipeline."""
+    info = getattr(getattr(pipe, "_unsloth_ltx25_encoder", None), "info", None) or {}
+    return int(info.get("weights_mib") or 0) if info.get("resident") else 0
+
+
+def _evictable_before_video_load_mib() -> int:
+    """MiB of the chat and image models a video load unloads first, still resident at download-plan time."""
+    from utils.multi_model_settings import get_multi_model_mode
+
+    if get_multi_model_mode() == "always":
+        return 0
+    from routes.inference import get_llama_cpp_backend
+
+    from .gpu_residency import media_owner_held_mib
+
+    chat = get_llama_cpp_backend().resident_memory_mib()
+    return int(chat or 0) + int(media_owner_held_mib("diffusion") or 0)
+
+
 def _video_unified_auto_int8(
     fam: Any,
     *,
@@ -11066,10 +11086,12 @@ class VideoBackend:
         fam: Any,
         *,
         gpu_ordinal: Optional[int] = None,
+        before_eviction: bool = False,
         **kwargs: Any,
     ) -> bool:
-        """``_video_unified_auto_int8`` on this load's card, crediting the pipeline it will evict. Never raises."""
+        """``_video_unified_auto_int8`` on this load's card, crediting what it will evict. Never raises."""
         try:
+            pipe = getattr(self._state, "pipe", None)
             # SCOPED, not pinned: this pooled to_thread worker must not keep this request's card.
             with diffusion_device_scope(gpu_ordinal):
                 target = (
@@ -11080,9 +11102,9 @@ class VideoBackend:
                 return _video_unified_auto_int8(
                     fam,
                     target = target,
-                    reclaimable_mib = _pipeline_device_mib(
-                        getattr(self._state, "pipe", None), ordinal = _target_ordinal(target)
-                    ),
+                    reclaimable_mib = _pipeline_device_mib(pipe, ordinal = _target_ordinal(target))
+                    + _video_encoder_worker_mib(pipe)
+                    + (_evictable_before_video_load_mib() if before_eviction else 0),
                     **kwargs,
                 )
         except Exception:  # noqa: BLE001 -- unanswerable: the bf16 load and its guard, as before
@@ -12079,6 +12101,7 @@ class VideoBackend:
             and not baking_loras
             and self._unified_auto_int8(
                 fam,
+                before_eviction = True,
                 kind = kind,
                 base = base,
                 transformer_quant = transformer_quant,

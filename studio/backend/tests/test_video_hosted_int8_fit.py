@@ -586,3 +586,42 @@ def test_the_download_plan_keeps_the_dense_dit_for_other_loads(monkeypatch, host
     _unified_host(monkeypatch, **host)
     staged = _staged(monkeypatch, **request_fields)
     assert DENSE in staged and CONVROT not in staged
+
+
+@pytest.mark.parametrize(
+    "free_gib, total_gib, mode, staged_int8",
+    [
+        (85, 120, "off", False),  # Linux Strix Halo: bf16 fits once the load unloads the chat model
+        (85, 120, "fit", False),
+        (85, 120, "always", True),  # the chat model stays loaded
+        (47, 80, "off", True),  # Windows: only int8 fits, and only then
+    ],
+)
+@pytest.mark.parametrize("resident", ["chat", "image"])
+def test_the_download_plan_counts_the_models_the_load_unloads(
+    monkeypatch, free_gib, total_gib, mode, staged_int8, resident
+):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    _unified_host(monkeypatch, free_gib = free_gib, total_gib = total_gib)
+    held = 30 * GIB
+    if resident == "chat":
+        monkeypatch.setattr(LlamaCppBackend, "resident_memory_mib", lambda self: held)
+    else:
+        monkeypatch.setattr("core.inference.gpu_residency.media_owner_held_mib", lambda _o: held)
+    monkeypatch.setattr("utils.multi_model_settings.get_multi_model_mode", lambda: mode)
+    assert (CONVROT in _staged(monkeypatch)) is staged_int8
+
+
+@pytest.mark.parametrize("resident, scheme", [(True, None), (False, "int8")])
+def test_a_reload_counts_the_encoder_process_it_stops(monkeypatch, resident, scheme):
+    _unified_host(monkeypatch, free_gib = 90, total_gib = 120)
+    client = types.SimpleNamespace(info = {"weights_mib": 26 * GIB, "resident": resident})
+    pipe = types.SimpleNamespace(_unsloth_ltx25_encoder = client)
+    b = V.VideoBackend()
+    b._state = types.SimpleNamespace(pipe = pipe)
+    fam = V._detect_load_family(LTX[0], None, LTX[1], None, "pipeline")
+    picked = b._unified_auto_int8(
+        fam, kind = "pipeline", base = LTX[0], transformer_quant = None, speed_mode = None
+    )
+    assert picked is (scheme == "int8")
