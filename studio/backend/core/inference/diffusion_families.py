@@ -227,8 +227,8 @@ class DiffusionFamily:
     supports_torch_compile: bool = True
     # True: list call batches rows in one forward (neighbour-invariance proven); False: never; None: default rules.
     batched_forward: Optional[bool] = None
-    # False keeps cudnn.benchmark off (as VideoFamily.cudnn_benchmark): its per-process conv pick changes pixels.
-    cudnn_benchmark: bool = True
+    # Off: cudnn.benchmark picks each VAE convolution by timing, so one seed decodes differently from process to process.
+    cudnn_benchmark: bool = False
     # Pin inductor's reduction-config filter on every arch (``filter_reduction_configs``) or only on the listed CUDA
     # (major, minor) archs / ROCm gfx names (``filter_reduction_configs_archs``); both unset = inductor's pick. Same two
     # fields on VideoFamily.
