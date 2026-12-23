@@ -63,6 +63,9 @@ def switch_off():
     sys.modules.update(
         dict.fromkeys(saved)
     )  # `import triton` raises ModuleNotFoundError from here on
+    if "torch.utils._triton" in sys.modules:  # its answers from before are cached
+        for asked in vars(torch.utils._triton).values():
+            getattr(asked, "cache_clear", int)()
     # Back at exit: Triton's library prints leak notices when Python cannot tear its modules down.
     atexit.register(sys.modules.update, saved)
     return True

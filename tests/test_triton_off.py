@@ -33,6 +33,8 @@ if real is not None:
 else:
     torch._C.__getattr__ = pretend
 from triton.runtime import driver
+from torch.utils import _triton as torch_triton
+torch_triton.has_triton_package()  # torch keeps the answer
 if %(works)r:
     driver.set_active(types.SimpleNamespace())
 import unsloth
@@ -43,7 +45,8 @@ import unsloth_zoo.fused_losses.fused_linear as fused_linear
 kernels = [llama.fast_rms_layernorm, llama.fast_rope_embedding, qwen3.fast_qk_norm_rope, fast_lora.swiglu_fg_kernel,
            fast_lora.geglu_exact_backward_kernel, cross_entropy_loss.Fast_CrossEntropyLoss]
 print("R " + json.dumps({"off": _triton_off.IS_OFF, "from": sorted({k.__module__ for k in kernels}),
-    "hidden": sys.modules["triton"] is None, "zoo": fused_linear._HAS_TRITON}))
+    "hidden": sys.modules["triton"] is None, "zoo": fused_linear._HAS_TRITON,
+    "torch": torch_triton.has_triton_package()}))
 """
 
 
@@ -68,7 +71,13 @@ def _import(tmp_path, works):
 def test_import_without_a_compiler(tmp_path):
     pytest.importorskip("triton")
     state, warnings = _import(tmp_path, works = False)
-    assert state == {"off": True, "from": ["unsloth._triton_off"], "hidden": True, "zoo": False}
+    assert state == {
+        "off": True,
+        "from": ["unsloth._triton_off"],
+        "hidden": True,
+        "zoo": False,
+        "torch": False,
+    }
     assert warnings == 1
 
 
@@ -76,7 +85,7 @@ def test_import_without_a_compiler(tmp_path):
 def test_import_with_a_working_driver_changes_nothing(tmp_path):
     pytest.importorskip("triton")
     state, warnings = _import(tmp_path, works = True)
-    assert not state["off"] and not state["hidden"] and state["zoo"]
+    assert not state["off"] and not state["hidden"] and state["zoo"] and state["torch"]
     assert "unsloth._triton_off" not in state["from"]
     assert warnings == 0
 
