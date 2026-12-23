@@ -271,14 +271,27 @@ def test_the_expert_copy_needs_available_ram_not_installed_ram(monkeypatch):
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._architecture = "nemochonk"
     fit = {"host_only_bytes": (816 + 3251) * mib, "mmproj_pinned_bytes": 3184 * mib}
+    env = {}
+    toolkit = None
+    monkeypatch.setattr(lc, "_llama_lib_dir", lambda *a: None)
+    monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a: toolkit)
 
-    def has_room(avail_mib):
+    def has_room(avail_mib, named = 0):
         monkeypatch.setattr(LlamaCppBackend, "_host_ram_budget_mib", lambda self: avail_mib)
-        return backend._mapped_expert_copy_has_room(None, False, fit, 45_696 * mib, 3251 * mib)
+        return backend._mapped_expert_copy_has_room(
+            None, False, fit, 45_696 * mib, 3251 * mib, named * mib, env
+        )
 
     assert has_room(int(55.9 * 1024))
     assert not has_room(int(55.8 * 1024))
     assert not has_room(None)
+    assert has_room(int(59.4 * 1024), 4096) and not has_room(int(59.3 * 1024), 4096)
+    env = {lc._MOE_CACHE_DEVICE_ENV: "0"}
+    assert not has_room(64 * 1024)
+    env, toolkit = {}, (12, 6)
+    assert not has_room(64 * 1024)
+    toolkit = (12, 8)
+    assert has_room(64 * 1024)
     monkeypatch.setattr(LlamaCppBackend, "_cuda_copies_mapped_experts", lambda *a: False)
     assert has_room(None)
 

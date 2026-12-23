@@ -31505,16 +31505,20 @@ class LlamaCppBackend:
         fit_kwargs: Mapping[str, Any],
         expert_bytes: int,
         ckpt_bytes: int,
+        named_cache_bytes: int = 0,
+        env: Optional[Mapping[str, str]] = None,
     ) -> bool:
-        """Whether the RAM available now holds llama.cpp's copy of every routed expert beside the
-        server and the smallest prompt cache. Without it the experts stay in the file and host lookups
-        serve the cache: never measured against the launch a band load has without the cache."""
+        """Whether llama.cpp copies the mapped experts at all (toolkit, mapping switches) and the RAM
+        available now holds them beside the server and the user's or the smallest prompt cache. Without
+        the copy the cache was never measured against the launch a band load has without it."""
+        if LlamaCppBackend._cuda_mapped_experts_stay_pageable(binary, 0, None, env):
+            return False
         if not self._cuda_copies_mapped_experts(binary, rocm):
             return True
         server = min(
             ckpt_bytes + _LLAMA_SERVER_HOST_MIB * 1024**2, _MOE_CACHE_COPY_SERVER_MIB * 1024**2
         )
-        extra_mib = _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB + _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(
+        extra_mib = _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(
             getattr(self, "_architecture", None) or "", 0
         )
         need = (
@@ -31522,6 +31526,7 @@ class LlamaCppBackend:
             + max(0, int(fit_kwargs.get("host_only_bytes") or 0) - ckpt_bytes)
             + max(0, int(fit_kwargs.get("mmproj_pinned_bytes") or 0))
             + server
+            + max(named_cache_bytes, _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB * 1024**2)
             + extra_mib * 1024**2
         )
         return self._rocm_expert_copy_fits(need, expert_bytes, self._host_ram_budget_mib())
@@ -50237,6 +50242,16 @@ class LlamaCppBackend:
                             _fit_env,
                             supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
                         )
+                        # Studio caps only a prompt cache nobody named; a named one is priced in full.
+                        _named_prompt_cache = (
+                            _moe_prompt_cache_bytes
+                            if (
+                                cache_ram is not None
+                                or _extra_args_set_any_flag(_fit_extras, _CACHE_RAM_FLAGS)
+                                or str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
+                            )
+                            else 0
+                        )
 
                         def _price_moe_cache_ram():
                             # The host pins only the experts the fit left on the CPU (its shortfall); measured families only.
@@ -50318,6 +50333,8 @@ class LlamaCppBackend:
                                 _fit_load_mode_kwargs,
                                 _moe_expert_bytes,
                                 _ckpt_host_bytes,
+                                _named_prompt_cache or 0,
+                                _fit_env,
                             )
                         ):
                             # Pinning every expert does not fit, so the band's plan has no cache at all:
@@ -50371,16 +50388,6 @@ class LlamaCppBackend:
                             _pin_refused = True
                         _cache_mmap_left = _moe_cache_dropped_by_mmap(
                             _fit_load_mode, load_mode, _fit_extras, _fit_env
-                        )
-                        # Studio caps only a prompt cache nobody named; a named one is priced in full.
-                        _named_prompt_cache = (
-                            _moe_prompt_cache_bytes
-                            if (
-                                cache_ram is not None
-                                or _extra_args_set_any_flag(_fit_extras, _CACHE_RAM_FLAGS)
-                                or str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
-                            )
-                            else 0
                         )
                         _cache_growth_floor = self._llama_server_growth_bytes(
                             _named_prompt_cache,
@@ -53628,20 +53635,29 @@ class LlamaCppBackend:
                                 _rocm_copy_ckpt
                                 + (_LLAMA_SERVER_HOST_MIB - _MOE_CACHE_COPY_SERVER_MIB) * 1024**2,
                             )
-                            - _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(
+                            if _moe_cache_copy_cuda
+                            else 0
+                        )
+                        # Shrinks the prompt cache down to its floor, but never costs a load its copy.
+                        _copy_extra = (
+                            _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(
                                 getattr(self, "_architecture", None) or "", 0
                             )
                             * 1024**2
                             if _moe_cache_copy_cuda
                             else 0
                         )
-                        _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
-                            _copy_peak + _copy_table - _copy_surplus,
-                            _moe_copied_bytes,
-                            _copy_budget,
-                            _copy_commit,
-                            _rocm_copy_growth,
-                        )
+
+                        def _copy_fits_with(extra: int) -> bool:
+                            return _copy_peak is not None and self._rocm_expert_copy_fits(
+                                _copy_peak + _copy_table - _copy_surplus + extra,
+                                _moe_copied_bytes,
+                                _copy_budget,
+                                _copy_commit,
+                                _rocm_copy_growth,
+                            )
+
+                        _copy_allowed = _copy_fits_with(_copy_extra)
                         _sized_cache = list(self._sized_cache_ram_flags or ())
                         if (
                             not _copy_allowed
@@ -53653,19 +53669,29 @@ class LlamaCppBackend:
                             and _sized_cache[0] in cmd
                         ):
                             _locked = _argv_locks_pages(cmd)
-                            _cache_mib = self._rocm_copy_cache_cap(
-                                _rocm_cache_fit,
-                                int(_sized_cache[1]),
-                                _rocm_cache_state,
-                                _moe_copied_bytes,
-                                locked = _locked,
-                                avail_mib = _copy_budget,
-                                commit_mib = _copy_commit,
-                                table_bytes = _copy_table - _copy_surplus,
-                                min_mib = _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB
-                                if _moe_cache_copy_cuda
-                                else 0,
-                            )
+
+                            def _cache_cap_with(extra: int) -> Optional[int]:
+                                return self._rocm_copy_cache_cap(
+                                    _rocm_cache_fit,
+                                    int(_sized_cache[1]),
+                                    _rocm_cache_state,
+                                    _moe_copied_bytes,
+                                    locked = _locked,
+                                    avail_mib = _copy_budget,
+                                    commit_mib = _copy_commit,
+                                    table_bytes = _copy_table - _copy_surplus + extra,
+                                    min_mib = _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB
+                                    if _moe_cache_copy_cuda
+                                    else 0,
+                                )
+
+                            _cache_mib = _cache_cap_with(_copy_extra)
+                            if (
+                                _cache_mib is None
+                                and _copy_extra
+                                and _cache_cap_with(0) is not None
+                            ):
+                                _cache_mib = _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB
                             if _cache_mib is not None:
                                 _at = len(cmd) - 1 - cmd[::-1].index(_sized_cache[0])
                                 cmd[_at + 1] = str(_cache_mib)
@@ -53697,6 +53723,8 @@ class LlamaCppBackend:
                                     _sized_cache[1],
                                     _cache_mib,
                                 )
+                        if not _copy_allowed and _copy_extra:
+                            _copy_allowed = _copy_fits_with(0)
                         if not _copy_allowed and _copy_table:
                             logger.info(
                                 "MoE cache: no copy of the routed experts; RAM cannot hold it beside "
