@@ -15740,49 +15740,25 @@ def test_h3_replacement_audio_full_selection_agrees_with_no_trim(monkeypatch):
     assert np.array_equal(resolve(), full)
 
 
-@pytest.mark.parametrize(
-    "filename, offered",
-    [
-        ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", True),
-        (
-            "ltx-2.5-22b-dev-UD-Q4_K_XL.gguf",
-            False,
-        ),  # the INT8 build was measured on the distilled DiT only
-    ],
-)
-def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
-    fake_runtime, tmp_path, monkeypatch, filename, offered
-):
+@pytest.mark.parametrize("model", ["distilled", "dev"])
+def test_an_ltx25_gguf_load_keeps_the_16_bit_multiply(fake_runtime, tmp_path, monkeypatch, model):
+    """The INT8 multiply is switched on for image models only (``diffusion_gguf_int8``)."""
     from core.inference import diffusion_autoopt as autoopt
     from core.inference import diffusion_gguf_w8a8, video_ltx25
 
     # the pin reads torch.compiler, which the fake torch lacks
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
-    seen: list = []
-
-    def _install(
-        transformer,
-        family,
-        target,
-        *,
-        requested = None,
-        logger = None,
-    ):
-        seen.append((family.name, requested))
-        return 288
-
-    monkeypatch.setattr(diffusion_gguf_w8a8, "install", _install)
+    asked: list = []
+    for name in ("install", "mark", "early_build_spec"):
+        monkeypatch.setattr(
+            diffusion_gguf_w8a8, name, lambda *_a, _name = name, **_kw: asked.append(_name)
+        )
     monkeypatch.setattr(
         video_ltx25, "load_ltx25_transformer", lambda *_a, **_kw: _FakeTransformer()
     )
     monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
+    filename = f"ltx-2.5-22b-{model}-UD-Q4_K_XL.gguf"
     (tmp_path / filename).write_bytes(b"weights")
-    early: list = []
-    monkeypatch.setattr(
-        diffusion_gguf_w8a8,
-        "early_build_spec",
-        lambda fam, target, requested: early.append(requested),
-    )
     backend = VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),
@@ -15792,6 +15768,4 @@ def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
         _load_token = backend._load_token,
     )
     assert status["loaded"] is True
-    assert seen == ([("ltx-2.5", None)] if offered else [])
-    assert early == ([None] if offered else [])  # its check kernels build beside the file reads
-    assert ("gguf_int8_matmul" in status["speed_optims"]) is offered
+    assert asked == [] and "gguf_int8_matmul" not in status["speed_optims"]
