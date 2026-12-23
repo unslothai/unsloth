@@ -691,7 +691,10 @@ def load_ideogram4_transformer(
             "torch_dtype": dtype,
             **_hub_kwargs(token, local_files_only),
         }
-        return _round_position_table(model_class.from_pretrained(repo_id, **model_kwargs))
+        model = model_class.from_pretrained(repo_id, **model_kwargs)
+        # Ideogram 4.6 shares this layout but expects the exact table.
+        is_ideogram4 = model_class is diffusers.Ideogram4Transformer2DModel
+        return _round_position_table(model) if is_ideogram4 else model
 
     check_cancelled()
     config.pop("quantization_config", None)
