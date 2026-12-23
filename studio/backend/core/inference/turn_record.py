@@ -22,7 +22,11 @@ from collections.abc import Callable, Sequence
 from itertools import zip_longest
 from typing import NamedTuple, Optional
 
-from core.inference.context_window import _reply_shows_execution, compact_completed_tool_arguments
+from core.inference.context_window import (
+    _reply_floor,
+    _reply_shows_execution,
+    compact_completed_tool_arguments,
+)
 from core.inference.cut_thought import notes_alone
 
 MAX_TOKENS = int(os.environ.get("UNSLOTH_TURN_RECORD_MAX_TOKENS", "8192"))
@@ -949,8 +953,14 @@ def fit_without_reset(
             kept, tokens, high = trial[0], trial[1], middle
         else:
             low = middle + 1
-    if tokens > prompt_target or len(kept) == len(messages):
+    if len(kept) == len(messages):
         return None
+    if tokens > prompt_target:
+        # As at a reset, the newest exchange can be over the line by itself. The older ones go when
+        # that gives the reply a good part more room.
+        room = context_length - before
+        if before - tokens < room // 4 or tokens + _reply_floor(context_length) > context_length:
+            return None
     if on_evict is not None:
         on_evict()
     projected, tokens = draft.attach(
@@ -959,7 +969,9 @@ def fit_without_reset(
         tokens,
         room = room_for(
             prompt_target,
-            left = prompt_target - prompt_target // 16 - tokens,
+            left = prompt_target - prompt_target // 16 - tokens
+            if tokens <= prompt_target
+            else min(context_length - tokens, before - tokens) // 4,
             free = hold_target - tokens,
         ),
         count_tokens = count_tokens,
