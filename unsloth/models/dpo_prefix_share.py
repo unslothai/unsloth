@@ -621,7 +621,7 @@ def _pre_hook(module, args, kwargs):
         if state.pair_share:
             DECLINED_COUNT += 1
         return _varlen_pre(module, state, kwargs)
-    # The reference pass gets the policy's very tensors: reading their lengths again would wait for the policy pass.
+    # TRL >= 1.0 gives the reference pass the policy's very tensors: reading lengths again waits for the policy pass.
     key = (id(input_ids), id(attention_mask))
     if key in state.shared_layouts:
         return _shared_kwargs(state, state.shared_layouts[key][0], kwargs)
