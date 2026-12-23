@@ -311,6 +311,7 @@ def test_other_bases_are_left_alone():
 
 
 def _moe_checkpoint(folder, kind):
+    """Qwen3-MoE as released (Qwen3-30B-A3B-FP8, Qwen3-30B-A3B-NVFP4, GLM-4.7-FP8): each expert is quantized on its own."""
     config = transformers.Qwen3MoeConfig(
         hidden_size = 128, intermediate_size = 128, moe_intermediate_size = 128, num_hidden_layers = 1, num_experts = 3,
         num_experts_per_tok = 2, num_attention_heads = 4, num_key_value_heads = 2, head_dim = 32, vocab_size = 96,

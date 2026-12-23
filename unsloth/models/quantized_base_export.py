@@ -225,6 +225,8 @@ def dense_state_dict(
 
 
 def _release_conversions(model):
+    """The load's weight conversions without the quantizer's decode step, which save_pretrained cannot undo, and with
+    the expert merge packed_expert_loader took out: experts are written one by one, as the checkpoint stores them."""
     conversions = vars(model).get("_weight_conversions")
 
     def targets(conversion):
@@ -258,6 +260,7 @@ def saved_as_dense(
     state_dict = None,
     save_directory = None,
 ):
+    """state_dict: what dense_state_dict decoded, so unsloth_zoo's save does not decode the packed experts again."""
     from unsloth_zoo.packed_experts import is_packed_expert_param
 
     from ..save import _detach_hf_quantizers
