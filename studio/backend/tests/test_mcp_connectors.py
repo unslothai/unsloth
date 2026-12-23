@@ -2121,6 +2121,257 @@ def test_discord_bot_chat_and_access(provider_api):
     assert "turned off" in _chat(row.id, "read_messages", channel_id = "456")
 
 
+def test_discord_files_embeds_and_stickers_reach_the_model(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import http
+
+    server = _add(
+        display_name = "Discord",
+        url = mcp_connectors.DISCORD_URL,
+        connector_id = "discord",
+        headers = {"Authorization": "Bot test-bot"},
+    ).id
+    cdn = "https://cdn.discordapp.com/attachments/456/9/q3-report.pdf?ex=6a&is=6b&hm=" + "c" * 64
+
+    def message(
+        i,
+        content = "",
+        **extra,
+    ):
+        return {
+            "id": str(i),
+            "timestamp": f"2026-12-21T10:0{i}:00+00:00",
+            "content": content,
+            "author": {"username": "bob"},
+            "attachments": [],
+            "embeds": [],
+            **extra,
+        }
+
+    report = {
+        "id": "9",
+        "filename": "q3-report.pdf",
+        "size": 182044,
+        "content_type": "application/pdf",
+        "url": cdn,
+        "proxy_url": cdn.replace("cdn.discordapp.com", "media.discordapp.net"),
+    }
+    files = message(6, attachments = [report, {**report, "id": "10", "filename": "chart.png"}])
+    build = "https://ci.example/1?sig=" + "a" * 400
+    embed = message(
+        5,
+        embeds = [
+            {
+                "type": "rich",
+                "title": "Build failed",
+                "description": "x" * 4000,
+                "url": build,
+                "color": 1,
+            }
+        ],
+    )
+    sticker = message(4, sticker_items = [{"id": "7", "name": "Wave", "format_type": 1}])
+    link = message(
+        3,
+        "see https://example.com",
+        embeds = [{"type": "link", "title": "Example", "url": "https://example.com"}],
+    )
+    text = message(2, "here is the report")
+    blank = message(1)
+    pages = {"page": [files, embed, sticker, link, text, blank]}
+    original = provider_api.handle
+
+    def handle(request):
+        if request.url.path == "/api/v10/channels/456/messages":
+            provider_api.requests.append(request)
+            return http.Response(200, json = pages["page"])
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+
+    def plain(row):
+        return {**{k: row[k] for k in ("id", "timestamp", "content")}, "author": "bob"}
+
+    shown_files = [
+        {"filename": name, "content_type": "application/pdf", "size": 182044}
+        for name in ("q3-report.pdf", "chart.png")
+    ]
+    shown_embed = {
+        "title": "Build failed",
+        "description": "x" * 300,
+        "url": build,
+    }
+    raw = _chat(server, "read_messages", channel_id = "456")
+    assert "hm=" not in raw and "discordapp" not in raw
+    assert json.loads(raw) == [
+        {**plain(files), "attachments": shown_files},
+        {**plain(embed), "embeds": [shown_embed]},
+        {**plain(sticker), "stickers": ["Wave"]},
+        plain(link),
+        plain(text),
+        plain(blank),
+    ]
+
+    pages["page"] = [files, embed, sticker, blank]
+    raw = _chat(server, "read_messages", channel_id = "456")
+    assert "hm=" not in raw and "discordapp" not in raw
+    assert json.loads(raw) == {
+        "notice": "No text available.",
+        "message_count": 4,
+        "visible_attachments": 2,
+        "messages": [
+            {**plain(files), "attachments": shown_files},
+            {**plain(embed), "embeds": [shown_embed]},
+            {**plain(sticker), "stickers": ["Wave"]},
+        ],
+    }
+
+    pages["page"] = [sticker, blank]
+    assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
+        "notice": "No text available. Check Message Content Intent and Read Message History.",
+        "message_count": 2,
+        "visible_attachments": 0,
+        "messages": [{**plain(sticker), "stickers": ["Wave"]}],
+    }
+
+    alert = message(9, embeds = [{"type": "rich", "fields": [{"name": "Status", "value": "firing"}]}])
+    poll = message(8, poll = {"question": {"text": "Lunch?"}, "answers": []})
+    chart = {"type": "rich", "image": {"url": cdn}}
+    picture = message(7, embeds = [chart, {"type": "rich", "footer": {"text": "v1"}}])
+    pages["page"] = [alert, poll, picture, blank]
+    assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
+        "notice": "No text available.",
+        "message_count": 4,
+        "visible_attachments": 0,
+        "messages": [
+            {**plain(alert), "embeds": [{"fields": "Status: firing"}]},
+            {**plain(poll), "poll": "Lunch?"},
+            {**plain(picture), "embeds": [{"type": "image"}, {"type": "rich"}]},
+        ],
+    }
+
+    sent = {"timestamp": "2026-12-20T10:00:00+00:00", "content": "see attached"}
+    forward = message(7, message_snapshots = [{"message": {**sent, "attachments": [report]}}])
+    hidden = message(6, message_snapshots = [{"message": {**sent, "content": ""}}])
+    pages["page"] = [forward, hidden]
+    raw = _chat(server, "read_messages", channel_id = "456")
+    assert "hm=" not in raw and "discordapp" not in raw
+    assert json.loads(raw) == [
+        {**plain(forward), "forwarded": [{**sent, "attachments": shown_files[:1]}]},
+        plain(hidden),
+    ]
+
+    pages["page"] = [blank]
+    assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
+        "notice": "No text available. Check Message Content Intent and Read Message History.",
+        "message_count": 1,
+        "visible_attachments": 0,
+        "before": "1",
+    }
+
+
+def test_telegram_files_and_media_reach_the_model(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN, http
+
+    server = _add(
+        display_name = "Telegram",
+        url = mcp_connectors.TELEGRAM_URL,
+        connector_id = "telegram",
+        headers = {"Authorization": "Bot " + TELEGRAM_TOKEN},
+    ).id
+    file = {"file_id": "BQACAgQAAxkBAAIBB2", "file_unique_id": "AgADdQ", "file_size": 48213}
+    pdf = {**file, "file_name": "invoice_march.pdf", "mime_type": "application/pdf"}
+    gif = {**file, "file_name": "cat.mp4", "mime_type": "video/mp4", "duration": 3}
+    song = {"duration": 201, "performer": "Nina", "title": "Song", "file_name": "s.mp3"}
+    sizes = [{**file, "width": 90, "height": 67}, {**file, "width": 1280, "height": 960}]
+    place = {"latitude": 52.52, "longitude": 13.4}
+    shown_pdf = {"type": "document", "file_name": "invoice_march.pdf"}
+    kinds = [
+        ({"text": "hi, sending the invoice now"}, None),
+        ({"document": pdf}, shown_pdf),
+        ({"document": pdf, "caption": "March"}, shown_pdf),
+        ({"photo": sizes}, {"type": "photo"}),
+        ({"photo": sizes, "caption": "the receipt"}, {"type": "photo"}),
+        ({"voice": {**file, "duration": 7}}, {"type": "voice", "duration": 7}),
+        (
+            {"video": {**file, "duration": 12, "width": 640, "file_name": "demo.mp4"}},
+            {"type": "video", "file_name": "demo.mp4", "duration": 12},
+        ),
+        (
+            {"video_note": {**file, "length": 240, "duration": 5}},
+            {"type": "video_note", "duration": 5},
+        ),
+        ({"audio": {**file, **song}}, {"type": "audio", **song}),
+        (
+            {"animation": {**gif, "width": 320}, "document": gif},
+            {"type": "animation", "file_name": "cat.mp4", "duration": 3},
+        ),
+        (
+            {"sticker": {**file, "type": "regular", "emoji": "👍"}},
+            {"type": "sticker", "emoji": "👍"},
+        ),
+        (
+            {"contact": {"phone_number": "+15550100", "first_name": "Cy", "user_id": 5}},
+            {"type": "contact", "first_name": "Cy", "phone_number": "+15550100"},
+        ),
+        ({"location": {**place, "horizontal_accuracy": 9.5}}, {"type": "location", **place}),
+        (
+            {
+                "venue": {"location": place, "title": "HQ", "address": "1 Main St"},
+                "location": place,
+            },
+            {"type": "venue", "title": "HQ", "address": "1 Main St"},
+        ),
+        (
+            {"poll": {"id": "9", "question": "Lunch?", "options": [{"text": "Yes"}]}},
+            {"type": "poll", "question": "Lunch?"},
+        ),
+        (
+            {"checklist": {"title": "Launch", "tasks": [{"id": 1, "text": "Ship"}]}},
+            {"type": "checklist", "title": "Launch"},
+        ),
+        (
+            {"game": {"title": "Chess", "description": "d", "photo": sizes}},
+            {"type": "game", "title": "Chess"},
+        ),
+        ({"paid_media": {"star_count": 5, "paid_media": []}}, {"type": "paid_media"}),
+        ({"story": {"chat": {"id": 1, "type": "private"}, "id": 3}}, {"type": "story"}),
+    ]
+    chat = {"id": 4242, "type": "private", "first_name": "Ann", "username": "ann_l"}
+    updates = [
+        {
+            "update_id": i,
+            "message": {"message_id": i, "date": i, "chat": chat, "from": chat, **body},
+        }
+        for i, (body, _) in enumerate(kinds, 1)
+    ]
+    original = provider_api.handle
+
+    def handle(request):
+        if request.url.path.endswith("/getUpdates"):
+            return http.Response(200, json = {"ok": True, "result": updates})
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+    raw = _chat(server, "read_messages", limit = 50)
+    assert "file_id" not in raw and "BQACAgQAAxkBAAIBB2" not in raw and TELEGRAM_TOKEN not in raw
+    rows = json.loads(raw)[::-1]
+    shown_chat = {k: chat[k] for k in ("id", "type", "username", "first_name")}
+    for i, (row, (body, attachment)) in enumerate(zip(rows, kinds, strict = True), 1):
+        expected = {
+            "message_id": i,
+            "date": i,
+            "chat": shown_chat,
+            "from": "ann_l",
+            "text": body.get("text") or body.get("caption") or "",
+        }
+        if attachment:
+            expected["attachments"] = [attachment]
+        assert row == expected
+    assert list(rows[0]) == ["message_id", "date", "chat", "from", "text"]
+
+
 @pytest.mark.parametrize("cancel_first", [False, True])
 def test_telegram_cancelling_one_reader_keeps_the_other_polling(monkeypatch, cancel_first):
     from core.inference.mcp_providers import _Telegram
