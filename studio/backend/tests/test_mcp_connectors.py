@@ -2122,6 +2122,7 @@ def test_discord_files_embeds_and_stickers_reach_the_model(provider_api, monkeyp
         "proxy_url": cdn.replace("cdn.discordapp.com", "media.discordapp.net"),
     }
     files = message(6, attachments = [report, {**report, "id": "10", "filename": "chart.png"}])
+    build = "https://ci.example/1?sig=" + "a" * 400
     embed = message(
         5,
         embeds = [
@@ -2129,7 +2130,7 @@ def test_discord_files_embeds_and_stickers_reach_the_model(provider_api, monkeyp
                 "type": "rich",
                 "title": "Build failed",
                 "description": "x" * 4000,
-                "url": "https://ci.example/1",
+                "url": build,
                 "color": 1,
             }
         ],
@@ -2164,7 +2165,7 @@ def test_discord_files_embeds_and_stickers_reach_the_model(provider_api, monkeyp
     shown_embed = {
         "title": "Build failed",
         "description": "x" * 300,
-        "url": "https://ci.example/1",
+        "url": build,
     }
     raw = _chat(server, "read_messages", channel_id = "456")
     assert "hm=" not in raw and "discordapp" not in raw

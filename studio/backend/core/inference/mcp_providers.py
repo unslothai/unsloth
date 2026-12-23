@@ -336,7 +336,7 @@ _DISCORD_LINK_PREVIEWS = ("link", "article", "image", "video", "gifv")
 def _discord_media(row):
     files = [_pick(a, "filename content_type size") for a in row.get("attachments") or []]
     embeds = [
-        {k: str(v)[:300] for k, v in _pick(e, "title description url").items()}
+        {k: v if k == "url" else str(v)[:300] for k, v in _pick(e, "title description url").items()}
         for e in row.get("embeds") or []
         if e.get("type") not in _DISCORD_LINK_PREVIEWS
     ]
