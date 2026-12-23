@@ -20359,7 +20359,6 @@ def _note_text_search_outcome(found: bool, error, timeout) -> None:
         _text_search_failed_at = None if empty else time.monotonic()
 
 
-# A page someone searched for instead of opening it: an address, or a host name with a path.
 _ADDRESS_IN_QUERY = re.compile(
     r"(?<!site:)(?:https?://|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|dev|ai|app)/)"
     r"[^\s\"'<>`“”，。；：！？、（）【】《》「」]+",
@@ -20373,15 +20372,12 @@ _SEARCH_NOTE = re.compile(rf"{_NOT_OPENED}|\n\n\S+{_NOT_READ}")
 
 
 def _not_opened(query: str, website_policy) -> str:
-    """How to open the address in ``query``. Without it, unrelated hits or none read as if the page
-    did not exist."""
     from .web_access_policy import check_url_access
 
     match = _ADDRESS_IN_QUERY.search(query)
     if match is None:
         return ""
     address = match.group()
-    # A closing bracket that belongs to the address stays: /wiki/Python_(programming_language)
     while address[-1] in ".,;:!?]}*" or (
         address[-1] == ")" and address.count(")") > address.count("(")
     ):
@@ -20393,7 +20389,6 @@ def _not_opened(query: str, website_policy) -> str:
     return f'{_NOT_OPENED}{address}. To open it, call web_search with {{"url": "{address}"}}.'
 
 
-# A file name as people write it, with its folders: words.py, src/app.js, "my-notes.md".
 _FILE_IN_QUERY = re.compile(
     r"(?<![\w@:/.-])(?:\.?/)?((?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.[a-z]\w{0,7})(?![\w/-])", re.I
 )
@@ -20405,8 +20400,6 @@ def _own_file(
     reader: str | None,
     is_url: bool = False,
 ) -> "tuple[str, str]":
-    """The file of this chat's own folder that ``text`` names, and the call that reads it with the
-    ``reader`` tool of this chat. Two empty texts when there is none."""
     if is_url:
         whole = _FILE_IN_QUERY.fullmatch(text.removeprefix("file://"))
         names = [whole[1]] if whole else []
