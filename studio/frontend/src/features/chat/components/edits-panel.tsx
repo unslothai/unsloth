@@ -686,11 +686,6 @@ export function EditsPanel() {
   const workingFolder = projects.find(
     ({ id }) => id === projectId,
   )?.workingFolder;
-  const [tickedIn, setTickedIn] = useState(workingFolder);
-  if (tickedIn !== workingFolder) {
-    setTickedIn(workingFolder);
-    setTicked({});
-  }
   const [question, setQuestion] = useState<GitQuestion | null>(null);
   const { busy, act } = useGitAction();
   const listRef = useRef<HTMLUListElement>(null);
@@ -708,6 +703,12 @@ export function EditsPanel() {
   const folder = useFolderChanges(projectId, wanted, refresh);
   const changes = folder?.data;
   const { state: git, refused } = useGitState(projectId, refresh);
+  const checkout = JSON.stringify([projectId, workingFolder, git?.branch]);
+  const [tickedIn, setTickedIn] = useState(checkout);
+  if (tickedIn !== checkout) {
+    setTickedIn(checkout);
+    setTicked({});
+  }
   const elsewhere = useReplyElsewhere(git?.replying);
   const running = useReplyRunning() || elsewhere;
 

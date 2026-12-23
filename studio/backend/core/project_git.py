@@ -1402,7 +1402,11 @@ def remove_worktree(repo: Repo, forget_branch: Optional[str] = None) -> None:
         pass
 
 
-def _read(root: str, *args: str) -> bytes:
+def _read(
+    root: str,
+    *args: str,
+    max_bytes: Optional[int] = None,
+) -> bytes:
     git = shutil.which("git")
     root = os.path.realpath(root)
     if not git or not os.path.lexists(os.path.join(root, ".git")):
@@ -1410,7 +1414,9 @@ def _read(root: str, *args: str) -> bytes:
     deadline = time.monotonic() + project_files.GIT_TIMEOUT_SECONDS
     config = ["log.showSignature=false", *project_files._disabled_filters(git, root, deadline)]
     try:
-        return project_files._run_git(git, root, [*_worktree_args(root), *args], config, deadline)
+        return project_files._run_git(
+            git, root, [*_worktree_args(root), *args], config, deadline, max_bytes
+        )
     except subprocess.CalledProcessError as exc:
         raise GitRefused("changed") from exc
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -1617,6 +1623,7 @@ def commit_file_diff(root: str, sha: str, path: str) -> dict:
         "--",
         *([old] if old else []),
         rel,
+        max_bytes = project_files.DIFF_MAX_BYTES,
     )
     text, truncated = project_files._capped_text(out)
     lines = "\n@@ " in text

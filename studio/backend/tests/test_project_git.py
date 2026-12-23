@@ -565,6 +565,12 @@ def test_a_commits_changes_and_a_draft_of_the_next(repo, monkeypatch):
     with pytest.raises(ProjectPathError):
         diff(repo.head, ".ssh/id")
     refused("changed", diff, "f" * 40, "a.txt")
+    sizes, files = [], project_git.project_files
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "DIFF_MAX_BYTES", 100)
+        patch.setattr(files, "_capped_text", lambda data: ("", sizes.append(len(data))))
+        diff(repo.head, "a.txt")
+    assert sizes == [101]
     monkeypatch.setattr(project_git, "DRAFT_MAX_BYTES", 4096)
     repo.write(a_txt = "x\n" * 5000, b_txt = "small change", c_txt = "c")
     text = project_git.draft(repo.path, ["a.txt", "b.txt", "c.txt"])
