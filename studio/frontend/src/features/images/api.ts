@@ -7,6 +7,7 @@ import { dropVramBudgetRetry, loadVramBudgetSettings, settleVramBudgetSave, setV
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { parseLoadJson } from "@/lib/multi-model-refusal";
+import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
 import { withAllowOversizedLoad } from "@/lib/unified-memory-load-refusal";
 import {
   isMemoryEstimateRefusal,
@@ -130,6 +131,8 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   // Provenance per Advanced control; set only with a loaded model, absent on older backends.
   resolved?: Record<string, DiffusionResolvedControl> | null;
+  // A damaged model file the load refused, for a warning toast; absent on older backends.
+  load_notice?: string | null;
   // Default steps / guidance the backend renders the loaded model with (file header before base repo).
   generation_defaults?: { steps?: number; guidance?: number } | null;
   // Prompt upsampler (FLUX.3), default-on flag; absent on older backend: no Enhance toggle.
@@ -633,12 +636,13 @@ export async function generateDiffusionImage(
   let response: Response;
   try {
     // No network retry: a re-sent POST re-runs the whole generation; a dropped reply surfaces below as lost.
-    response = await authFetch(
+    const reply = await authFetch(
       "/api/inference/images/generate",
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...PADDED_REPLY_HEADER,
           ...(sequence && { "X-Unsloth-Run-Sequence": sequence.id }),
           ...(sequence?.more && { "X-Unsloth-More-Runs": "1" }),
         },
@@ -646,6 +650,7 @@ export async function generateDiffusionImage(
       },
       { retryNetworkErrors: false },
     );
+    response = await readPaddedReply(reply);
   } catch (err) {
     throw new GenerateResponseLostError(
       err instanceof Error ? err.message : "Lost connection during image generation",

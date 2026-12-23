@@ -370,6 +370,16 @@ def test_same_build_compares_every_build_field():
         )
 
 
+def test_same_build_skips_engine_precision_tags_only_within_one_routed_load():
+    mlx = {"repo_id": "r", "gguf_filename": "a", "text_encoder_quant": "mlx_int8", "routed_load": 3}
+    crop = {**mlx, "text_encoder_quant": None}
+    assert det.same_build(mlx, crop)
+    assert not det.same_build(mlx, {**crop, "routed_load": 4})
+    assert not det.same_build(mlx, {**crop, "gguf_filename": "b"})
+    direct = {k: v for k, v in crop.items() if k != "routed_load"}
+    assert not det.same_build(mlx, {**direct, "transformer_quant": "int8"})
+
+
 def test_detection_holds_the_engine_generation_slot(monkeypatch):
     import threading
 
