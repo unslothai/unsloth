@@ -310,3 +310,36 @@ def test_a_truncated_turn_keeps_its_reason(loop_env):
 
     assert loop_env == [], "a truncated call must not run"
     assert _finish_reasons(lines) == ["length"]
+
+
+@pytest.mark.parametrize("turn", [_TEXT_FORM_TURN, _UNTERMINATED_TURN, _STRUCTURED_TURN])
+def test_text_after_a_tool_round_starts_its_own_paragraph(loop_env, turn):
+    turns = [turn, _ANSWER_TURN]
+    lead, answer = "Let me look that up. ", "The answer is 42."
+
+    assert _text(_relay(turns, ui_events = False)) == f"{lead}\n\n{answer}"
+    assert _text(_relay(turns, ui_events = True)) == f"{lead}{answer}"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        (["a"], ["b", " c"], "a\n\nb c"),
+        (["a\n\n"], ["b"], "a\n\nb"),
+        (["a\n"], ["\n", "b"], "a\n\nb"),
+        (["a"], ["\n\n", "- b"], "a\n\n- b"),
+        (["\n\n"], ["b"], "\n\nb"),
+        ([], ["b"], "b"),
+    ],
+)
+def test_a_round_break_counts_the_newlines_already_sent(before, after, expected):
+    stripper = ServerToolCallStripper()
+    call = _sse({"tool_calls": [{"index": 0, "id": "c1"}]})
+    lines = [
+        *(_sse({"content": text}) for text in before),
+        call,
+        call,
+        *(_sse({"content": text}) for text in after),
+    ]
+
+    assert _text([out for line in lines if (out := stripper.strip(line))]) == expected

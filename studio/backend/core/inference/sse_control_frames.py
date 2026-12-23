@@ -206,6 +206,32 @@ def _payload_offers_tool_call(payload: dict[str, Any] | None) -> bool:
     return False
 
 
+class ToolRoundTextBreak:
+    """A blank line between the text of two tool rounds, for clients that get no tool cards."""
+
+    def __init__(self, enabled: bool = True) -> None:
+        self._enabled = enabled
+        self._shown = self._due = False
+        self._gap = ""
+
+    def round_ended(self) -> None:
+        self._due = self._enabled and self._shown
+
+    def before(self, text: str) -> str:
+        if not self._enabled:
+            return text
+        body = text.lstrip()
+        gap = self._gap + text[: len(text) - len(body)]
+        if not body:
+            self._gap = gap
+            return text
+        if self._due:
+            text = "\n" * (2 - gap.count("\n")) + text
+        self._shown, self._due = True, False
+        self._gap = body[len(body.rstrip()) :]
+        return text
+
+
 class ServerToolCallStripper:
     """``strip_server_executed_tool_call`` plus turn state; one instance per request.
 
@@ -222,9 +248,11 @@ class ServerToolCallStripper:
         self._pending_call = False
         self._owes_finish = False
         self._last_envelope: dict[str, Any] | None = None
+        self._text_break = ToolRoundTextBreak()
 
     def arm(self) -> None:
         """Withholds the turn-ending reason for a text-healed tool call; the loop must call this before releasing the chunk that closes that turn."""
+        self._text_break.round_ended()
         self._pending_call = True
         self._owes_finish = True
 
@@ -234,7 +262,8 @@ class ServerToolCallStripper:
 
     def strip(self, line: str) -> str | None:
         payload = _sse_payload(line)
-        pending = self._pending_call or _payload_offers_tool_call(payload)
+        offers_call = _payload_offers_tool_call(payload)
+        pending = self._pending_call or offers_call
         out = _strip_payload_tool_call(line, payload, pending)
         ends_turn = _payload_ends_turn(payload)
         out_ends_turn = ends_turn if out is line else (out is not None and _line_ends_turn(out))
@@ -246,7 +275,26 @@ class ServerToolCallStripper:
         if out_ends_turn:
             self._owes_finish = False
         self._remember_payload_envelope(payload)
+        if out is not None:
+            out = self._separate_text(out, payload)
+        if offers_call:
+            self._text_break.round_ended()
         return out
+
+    def _separate_text(self, line: str, payload: dict[str, Any] | None) -> str:
+        """The strip never edits text, so the undecoded ``line`` is rewritten only where a break is due."""
+        try:
+            content = payload["choices"][0]["delta"]["content"]
+        except (KeyError, IndexError, TypeError):
+            return line
+        if not isinstance(content, str):
+            return line
+        text = self._text_break.before(content)
+        if text == content:
+            return line
+        payload = _sse_payload(line)
+        payload["choices"][0]["delta"]["content"] = text
+        return "data: " + json.dumps(payload, separators = (",", ":"))
 
     def _remember_payload_envelope(self, payload: dict[str, Any] | None) -> None:
         """Keep the last chunk's identity, so a minted finish matches the stream."""

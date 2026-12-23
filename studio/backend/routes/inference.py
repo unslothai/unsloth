@@ -4297,6 +4297,7 @@ from core.inference.sse_control_frames import (
     is_ui_control_sse_line,
     UI_EVENTS_HEADER,
     ServerToolCallStripper,
+    ToolRoundTextBreak,
 )
 from core.inference.studio_tool_loop import (
     ToolLoopPolicy,
@@ -37804,20 +37805,6 @@ def _external_cancel_event(request: Request) -> threading.Event:
     return event if getattr(event, "durable", False) else threading.Event()
 
 
-class _ToolRoundTextBreak:
-    def __init__(self, enabled: bool):
-        self._enabled = enabled
-        self._shown = self._due = False
-
-    def round_ended(self) -> None:
-        self._due = self._enabled and self._shown
-
-    def before(self, text: str) -> str:
-        text = f"\n\n{text}" if self._due else text
-        self._shown, self._due = True, False
-        return text
-
-
 def _ui_stream_events_enabled(request: Optional[Request]) -> bool:
     if request is None:
         return False
@@ -40331,7 +40318,7 @@ async def produce_openai_chat_completions(
                         enabled_tool_names = _gguf_display_tool_names,
                     )
                     reasoning_extractor = _new_chat_reasoning_extractor()
-                    text_break = _ToolRoundTextBreak(enabled = not _ui_events)
+                    text_break = ToolRoundTextBreak(enabled = not _ui_events)
                     _gguf_turn_raw = ""
                     _stream_usage = None
                     _stream_timings = None
@@ -42499,7 +42486,7 @@ async def produce_openai_chat_completions(
                     enabled_tool_names = _sf_display_tool_names,
                 )
                 reasoning_extractor = _new_sf_reasoning_extractor()
-                text_break = _ToolRoundTextBreak(enabled = not _ui_events)
+                text_break = ToolRoundTextBreak(enabled = not _ui_events)
                 approval_flush_pending = False
                 _sf_turn_raw = ""
                 _sf_client_calls = None
