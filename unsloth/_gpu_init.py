@@ -235,6 +235,8 @@ _TORCH_CUDA_INDEXES = {
     (2, 13): ((13, 2), (13, 0), (12, 6)),
     (2, 14): ((13, 2), (13, 0), (12, 6)),
     (2, 15): ((13, 4), (13, 2)),
+    # Not cu135: it has no torchaudio for torch 2.16, so the command would fail.
+    (2, 16): ((13, 4), (13, 2)),
 }
 
 
