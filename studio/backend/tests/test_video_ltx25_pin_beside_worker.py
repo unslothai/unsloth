@@ -84,6 +84,9 @@ def load(fake_runtime, monkeypatch):  # noqa: F811
     monkeypatch.delenv(SWITCH, raising = False)
     monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda: 64 << 10)
     _stub_apply_memory_plan(monkeypatch, video_mod, policy = "group")
+    monkeypatch.setenv(
+        "UNSLOTH_DIFFUSION_SDPA_PIN", "0"
+    )  # asks torch.compiler, which the stand-in torch lacks
     placed = video_mod.apply_memory_plan
 
     def run(
