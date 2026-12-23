@@ -262,6 +262,16 @@ def _check_pairs_render_apart(dataset, render) -> None:
             )
 
 
+def text_tokenizer(tokenizer):
+    """The tokenizer inside a vision model's processor, with the processor's chat template; else the tokenizer itself."""
+    inner = getattr(tokenizer, "tokenizer", None)
+    if not callable(inner):
+        return tokenizer
+    if getattr(tokenizer, "chat_template", None):
+        inner.chat_template = tokenizer.chat_template
+    return inner
+
+
 def _typed_text(turns):
     """One chat or a batch with plain text content written as [{"type": "text", "text": ...}]."""
     if turns and isinstance(turns[0], list):
@@ -276,7 +286,7 @@ def _typed_text(turns):
 
 def _typed_text_render(tokenizer):
     """The renderer for a vision model whose chat template skips plain text content (LLaVA, Granite Vision), else None."""
-    if not callable(getattr(tokenizer, "tokenizer", None)):
+    if "type" not in str(getattr(tokenizer, "chat_template", None)):
         return None
     render = tokenizer.apply_chat_template
 

@@ -1454,7 +1454,7 @@ class _Processor:
     """As a vision model's processor: images come first in a call, and the text tokenizer sits inside.
     With `typed_only` its chat template skips content that is plain text, as LLaVA's does."""
 
-    chat_template = "{{ messages }}"
+    chat_template = "{% if content['type'] == 'text' %}"
 
     def __init__(self, typed_only = False):
         self.tokenizer = _WordTokenizer()
