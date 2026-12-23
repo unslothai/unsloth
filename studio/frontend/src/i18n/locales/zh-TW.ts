@@ -1191,6 +1191,9 @@ export const zhTW = {
     unifiedTightFit: "勉強可容納",
     unifiedTightFitHint:
       "在這台電腦上可能會以較短的上下文載入，或執行速度較慢。",
+    unifiedTooLarge: "對這台電腦來說太大",
+    unifiedTooLargeHint:
+      "所需記憶體超過這台電腦的記憶體。一部分需要從 SSD 讀取，因此回覆會很慢。請選擇較小的版本。",
     residentToRun: "執行所需",
     residentToRunHint: "載入檢查要求的執行時 GPU 記憶體",
     onDevice: "裝置上",

@@ -235,6 +235,9 @@ class DiffusionFamily:
     filter_reduction_configs: bool = False
     # Eligible for the opt-in fp32 encode (diffusion_te_fp32, UNSLOTH_DIFFUSION_TE_FP32=1).
     te_fp32_compute: bool = False
+    # Encoders (by hidden size) whose dense weights are held as fp16 between fp32 kernels (diffusion_te_fp32): only those
+    # with measured pictures and activation range.
+    te_fp16_weights: tuple[int, ...] = ()
     filter_reduction_configs_archs: tuple[Union[tuple[int, int], str], ...] = field(
         default_factory = tuple
     )
@@ -730,6 +733,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         filter_reduction_configs = True,
         # Qwen3 hidden states 9 / 18 / 27 carry ~16k outlier channels: a bf16 encode moves the render off the reference.
         te_fp32_compute = True,
+        te_fp16_weights = (2560,),  # 4B; the 9B's encoder passed only the range check
         # FLUX.2-dev VAE; cudnn.benchmark's per-process conv pick split decodes, so it is off.
         cudnn_benchmark = False,
         uses_negative_prompt = False,

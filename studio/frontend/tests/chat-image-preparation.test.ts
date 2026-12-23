@@ -28,6 +28,7 @@ function adapter(overrides: Record<string, unknown> = {}) {
     useChatRuntimeStore: { getState: () => ({ params: {}, models: [] }) },
     parseExternalModelId: () => null,
     chatModelLoaded: () => false,
+    characterModelAnswers: () => false,
     mcpToolOnlyEnabled: async () => false,
     isMcpToolOnly: () => false,
     toast: {
