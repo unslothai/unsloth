@@ -19,6 +19,7 @@ export interface MultiGpuStatus {
 
 const CHOSEN_LABELS: Record<string, string> = {
   companion_split: "Text encoder / VAE on a second card",
+  encoder_card: "Text encoder on a second card",
   layer_split: "Denoiser split across cards",
   cfg_replica: "Guidance pass on a second card",
   tensor_parallel: "Denoiser tensor parallel across cards",

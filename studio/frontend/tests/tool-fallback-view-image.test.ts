@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { withTypeExtension } from "../src/features/browser/download-safety.ts";
 import { readSrc } from "./helpers/kit.ts";

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -44,6 +45,9 @@ from hub.schemas.inventory import (
     DeleteImpactResponse,
     GgufVariantsResponse,
     HiddenModelsResponse,
+    LocalGgufVariantsRequest,
+    LocalGgufVariantsResponse,
+    LocalGgufVariantsTarget,
     LocalModelListResponse,
     ModelsFolderResponse,
     OrphanCompanionsResponse,
@@ -60,7 +64,10 @@ from hub.services.models import (
     local_inventory,
     local_model_actions,
 )
+from loggers import get_logger
+from utils.scan_memo import scan_memo
 
+logger = get_logger(__name__)
 router = APIRouter()
 
 
@@ -205,6 +212,53 @@ async def get_gguf_variants(
         ),
         via_api_key = via_api_key,
     )
+
+
+_LOCAL_VARIANTS_CONCURRENCY = 4
+# A stalled folder (a dead network mount) must not hold back the listings that are ready.
+_LOCAL_VARIANTS_TIMEOUT_S = 5.0
+
+
+@router.post("/gguf-variants/local", response_model = LocalGgufVariantsResponse)
+async def get_local_gguf_variants(
+    body: LocalGgufVariantsRequest,
+    hf_token: HfTokenArg = Depends(get_request_hf_token),
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """``GET /gguf-variants`` with ``offline`` for many models at once, sharing one scan's lookups."""
+    slots = asyncio.Semaphore(_LOCAL_VARIANTS_CONCURRENCY)
+
+    async def _one(target: LocalGgufVariantsTarget) -> Optional[GgufVariantsResponse]:
+        async with slots:
+            try:
+                return await get_gguf_variants(
+                    repo_id = target.repo_id,
+                    prefer_local_cache = True,
+                    offline = True,
+                    local_path = target.local_path,
+                    include_cache_locations = True,
+                    hf_token = hf_token,
+                    current_subject = current_subject,
+                    via_api_key = via_api_key,
+                )
+            except HTTPException:
+                return None
+            except Exception as exc:  # noqa: BLE001 -- one bad folder must not fail the batch
+                logger.debug("Local GGUF listing failed: %s", exc)
+                return None
+
+    # Tasks copy the context, so every listing joins this scope.
+    with scan_memo():
+        tasks = [asyncio.create_task(_one(target)) for target in body.targets]
+        try:
+            if tasks:
+                await asyncio.wait(tasks, timeout = _LOCAL_VARIANTS_TIMEOUT_S)
+            results = [task.result() if task.done() else None for task in tasks]
+        finally:
+            for task in tasks:
+                task.cancel()
+    return LocalGgufVariantsResponse(results = results)
 
 
 @router.get("/checkpoint-update", response_model = CheckpointUpdateResponse)
