@@ -488,6 +488,11 @@ _FLUX2_KLEIN_TURING_AUTO_INT8 = (
     "T4: 9.71 -> 8.42 s/image against fp16 (1.15x), same placement and 13.4 GB peak, LPIPS 0.049"
 )
 _ZIMAGE_TURING_AUTO_INT8 = "T4: 29.4 -> 24.5 s/image against the streamed fp16 build (1.20x); resident int8 at 15.1 GB peak, LPIPS 0.076"
+# Only this model: Z-Image-Turbo, FLUX.2 klein 4B and FLUX.3 klein are no faster, and their first image and that of
+# Qwen-Image-2.1-Turbo (27 -> 24 s/image) take 2 to 6 s longer.
+_QWENIMAGE21_TURING_EAGER = (
+    "T4: 79 -> 69 s/image, first image 105 -> 99 s, peak 7.7 -> 5.8 GB, LPIPS 0.036 -> 0.026"
+)
 _FLUX3_KLEIN_TURING_AUTO_INT8 = (
     "T4: 42.6 -> 37.7 s/image against the fp16 build (1.13x), partly offloaded -> resident at 13.6 GB peak, "
     "LPIPS 0.011 (4 prompts)"
@@ -1242,6 +1247,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
                 default_on = True,
             ),
             auto_prefer = _GATED_AUTO_PREFER,
+            turing_int8_auto_eager = (("Qwen/Qwen-Image-2.1", _QWENIMAGE21_TURING_EAGER),),
             turing_auto_int8_variants = (
                 ("Qwen/Qwen-Image-2.1-Turbo", _QWENIMAGE21_TURBO_TURING_AUTO_INT8),
             ),

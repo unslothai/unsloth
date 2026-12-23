@@ -2592,7 +2592,7 @@ def test_the_content_part_extractor_keeps_marker_text_and_hops_the_split(monkeyp
     assert tool["content"] == "what the tool said"
 
     src = inspect.getsource(inference_route)
-    for fn in ("generate_audio", "_mlx_count_chat_tokens", "chat_count_tokens"):
+    for fn in ("_generate_audio", "_mlx_count_chat_tokens", "chat_count_tokens"):
         body = inspect.getsource(getattr(inference_route, fn))
         assert "await _extract_content_parts_async(" in body, fn
         assert "= _extract_content_parts(" not in body, fn

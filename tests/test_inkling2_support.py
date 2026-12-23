@@ -1074,6 +1074,8 @@ def _saved_bytes_and_grads(model, ids):
 def test_loop_message_input_is_checkpointed_under_gradient_checkpointing(monkeypatch):
     """The loop message residual runs between the checkpointed layers: without its own checkpoint everything its
     fp32 attention saves stays on the GPU for the whole step (1.4 GB on Inkling-2-Mini at 1024 tokens)."""
+    # The messages unfolded (an input of the next layer's checkpoint), as before folding: the residual's checkpoint.
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
     m = _inkling2()
     model = _tiny(loop = True)
     model.train()
@@ -1104,6 +1106,131 @@ def test_loop_message_input_is_checkpointed_under_gradient_checkpointing(monkeyp
     assert saved_off > saved0
 
 
+def _fold_steps(
+    model,
+    ids,
+    monkeypatch,
+    fold,
+    steps = 3,
+):
+    """``steps`` SGD steps: per step the loss, the bytes saved for backward and the gradients."""
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "1" if fold else "0")
+    torch.manual_seed(0)
+    optimizer = torch.optim.SGD(model.parameters(), lr = 0.1)
+    out = []
+    for _ in range(steps):
+        out.append(_saved_bytes_and_grads(model, ids))
+        optimizer.step()
+    return out
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_loop_messages_fold_into_the_consuming_layers_checkpoint(monkeypatch, reentrant):
+    """Mini's loop messages (4 fp32 hidden-size vectors per token and loop layer) were an input of the next layer's
+    checkpoint, so every later pass kept all of them until backward (36 MiB per loop layer at 1024 tokens). Folded,
+    the layer's checkpoint computes them from the block states it reads anyway: same losses and gradients, bit for
+    bit, over 3 optimizer steps, and none of the messages saved."""
+    import copy
+
+    m = _inkling2()
+    base = _tiny(loop = True)
+    base.train()
+    base.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
+    assert m.checkpoint_inkling2_message_inputs(base) == 1
+    folded = copy.deepcopy(base)
+    ids = torch.randint(0, 250, (2, 16), generator = torch.Generator().manual_seed(0))
+    stats = getattr(m, "FOLD_MESSAGES_STATS", {"folded": 0})
+    want = _fold_steps(base, ids, monkeypatch, fold = False)
+    before = stats["folded"]
+    got = _fold_steps(folded, ids, monkeypatch, fold = True)
+    hidden = base.config.text_config.hidden_size
+    message_bytes = ids.numel() * 4 * hidden * 4  # q / k / v / mlp messages, fp32
+    for (loss0, saved0, grads0), (loss1, saved1, grads1) in zip(want, got):
+        assert loss1 == loss0
+        assert grads1.keys() == grads0.keys()
+        for n in grads0:
+            assert torch.equal(grads0[n], grads1[n]), n
+        # 1 later pass x 6 loop layers: none of their messages is saved any more.
+        assert saved0 - saved1 >= 6 * message_bytes, (saved0, saved1)
+    # 3 steps x 1 later pass x 6 loop layers took the folded checkpoint.
+    assert stats["folded"] - before == 18
+    # Off (the kill switch) keeps the messages as the layer's input: nothing folds.
+    before = stats["folded"]
+    _fold_steps(folded, ids, monkeypatch, fold = False, steps = 1)
+    assert stats["folded"] == before
+
+
+def test_loop_messages_fold_only_under_the_layers_checkpoint(monkeypatch):
+    """Without checkpointing, in eval or without gradients the residual returns the messages as before; a layer that
+    receives deferred messages outside its checkpoint computes them on first use."""
+    m = _inkling2()
+    model = _tiny(loop = True)
+    assert m.checkpoint_inkling2_message_inputs(model) == 1
+    owner = model.model.language_model
+    states = torch.randn(2, 5, 1, 32, requires_grad = True)
+    partial = torch.randn(2, 5, 32, requires_grad = True)
+    model.train()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)  # checkpointing off
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    deferred = owner.message_input(states, partial, 1)
+    assert isinstance(deferred, m._DeferredMessages)
+    assert isinstance(owner.layers[7]._gradient_checkpointing_func, m._FoldedMessagesCheckpoint)
+    want = m._message_input_math(
+        owner.message_input.query,
+        m._message_norm(owner.message_input.norm),
+        32**-0.5,
+        states,
+        partial,
+        1,
+    )
+    assert torch.equal(torch.stack(deferred.unbind(-2), -2), want)
+    with torch.no_grad():
+        assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    model.eval()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    model.train()
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    monkeypatch.delenv("UNSLOTH_INKLING2_FOLD_MESSAGES")
+    # Block swap wraps the layers' checkpoints itself.
+    owner.layers._unsloth_block_swap = object()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    del owner.layers._unsloth_block_swap
+    # A second call before the layer ran does not stack another folding checkpoint.
+    func = owner.layers[7]._gradient_checkpointing_func
+    owner.message_input(states, partial, 1)
+    assert owner.layers[7]._gradient_checkpointing_func is func
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_folding_leaves_the_layers_checkpoint_function_in_place(reentrant):
+    """Routing replay wraps every layer's checkpoint function per forward unless it is already wrapped: a folding
+    checkpoint left on the layer hid that, so the layer was recorded twice, with message addresses that differ between
+    the forward and the recompute. Wrappers also read the layer call's keywords from the checkpointed function."""
+    m = _inkling2()
+    model = _tiny(loop = True)
+    model.train()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
+    assert m.checkpoint_inkling2_message_inputs(model) == 1
+    layer = model.model.language_model.layers[7]
+    inner, calls = layer._gradient_checkpointing_func, []
+
+    def recording(function, *args, **kwargs):
+        calls.append((set(function.keywords), all(isinstance(a, torch.Tensor) for a in args)))
+        return inner(function, *args, **kwargs)
+
+    layer._gradient_checkpointing_func = recording
+    ids = torch.randint(0, 250, (2, 16), generator = torch.Generator().manual_seed(0))
+    for _ in range(2):
+        calls.clear()
+        _saved_bytes_and_grads(model, ids)
+        assert layer._gradient_checkpointing_func is recording
+        (first, first_tensors), (later, later_tensors) = calls  # one call per pass
+        assert first_tensors and later_tensors
+        assert "attention_mask" in first and first <= later
+    assert m.FOLD_MESSAGES_STATS["folded"] == 12
+
+
 def test_message_input_checkpoint_skips_inkling2_small():
     m = _inkling2()
     assert m.checkpoint_inkling2_message_inputs(_tiny(loop = False)) == 0
@@ -1116,9 +1243,10 @@ def _message_grad(model, ids):
     return torch.autograd.grad(out.square().sum(), params)
 
 
-def test_message_checkpoint_follows_the_models_reentrant_setting():
+def test_message_checkpoint_follows_the_models_reentrant_setting(monkeypatch):
     # transformers 5.24 checkpoints the layers non-reentrant by default, where autograd.grad works; a reentrant message
     # checkpoint inside that forward raised "torch.utils.checkpoint is incompatible with .grad()".
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
     m = _inkling2()
     model = _tiny(loop = True)
     model.train()
@@ -1173,6 +1301,9 @@ def test_message_checkpoint_keeps_accelerate_offload_hook():
 
 def _residual_grads(model, monkeypatch, enabled):
     monkeypatch.setenv("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT", "1" if enabled else "0")
+    monkeypatch.setenv(
+        "UNSLOTH_INKLING2_FOLD_MESSAGES", "0"
+    )  # the residual's own checkpoint, not the layer's
     owner = model.model.language_model
     hidden = owner.config.hidden_size
     gen = torch.Generator().manual_seed(1)

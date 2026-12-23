@@ -48,7 +48,7 @@ test("sending waits for a running rewrite", () => {
   );
   const guard = submit.indexOf("usePromptEnhanceRun.getState().running");
   assert.ok(guard > 0 && guard < submit.indexOf("if (isResearchActive)"));
-  assert.match(THREAD, /hasPendingAttachments \|\|\n\s+enhanceRunning;/);
+  assert.match(THREAD, /isComposing \|\|\n\s+enhanceRunning;/);
 });
 
 test("dictation waits for a running rewrite", () => {

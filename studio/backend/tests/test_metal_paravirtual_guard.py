@@ -1201,6 +1201,7 @@ def test_a_forced_cpu_launch_records_no_effective_gpu_pin():
         "_paravirtual_cpu_forced": True,
         "is_vulkan_backend": False,
         "gpu_ids": [0],
+        "_auto_pool": [],
         "gpu_indices": [0],
         "_vulkan_pin_ids": None,
         "_vulkan_explicit_unmatched": False,
