@@ -434,6 +434,10 @@ jobs:
             -q -rs --tb=short -n 2 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e'
 
+      - name: How the ranks started (forked from the zygote, or spawned again and why)
+        if: always()
+        run: python tests/_shared/rank_zygote.py --summary /tmp/unsloth_rank_zygote_stats
+
       - name: Processes the kernel killed for memory
         if: failure()
         run: sudo dmesg -T | grep -iE "out of memory|oom-kill|killed process" | tail -20 || true

@@ -5,10 +5,12 @@ import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n";
 import { Folder02Icon } from "@/lib/folder-icons";
+import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   listChatProjects,
+  setChatProjectWorkingFolder,
   setChatProjectWorkingFolderPath,
 } from "../api/chat-api";
 import {
@@ -20,7 +22,8 @@ import { useActiveChatMenuStore } from "../stores/active-chat-menu-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ProjectRecord } from "../types";
 import { isQueryDraftId } from "../utils/composer-draft";
-import { useChatHasMessages } from "./chat-summary";
+import { carryDraftToProject } from "../utils/draft-project-pick";
+import { chatHasMessages, useChatHasMessages } from "./chat-summary";
 import {
   type WorkingFolderSelection,
   useCanChooseFolder,
@@ -62,17 +65,89 @@ export async function projectForFolder(
   }
 }
 
+export function MissingProjectFolder({ project }: { project: ProjectRecord }) {
+  const t = useT();
+  const { available, picking, change, browser } = useFolderChoice({
+    onChange: async (selection) => {
+      if (selection && "serverPath" in selection)
+        await setChatProjectWorkingFolderPath(project.id, selection.serverPath);
+      else
+        await setChatProjectWorkingFolder(project.id, selection?.token ?? null);
+    },
+  });
+  return (
+    <div
+      role="alert"
+      data-folder-missing=""
+      className="flex flex-col items-center px-6 py-10 text-center"
+    >
+      <HugeiconsIcon
+        icon={Folder02Icon}
+        strokeWidth={1.5}
+        className="size-7 text-amber-600 dark:text-amber-400"
+      />
+      <p className="mt-4 text-sm text-foreground">
+        {t("chatComposer.workspace.folderMissing")}
+      </p>
+      <p
+        dir="ltr"
+        className="mt-1 max-w-full truncate font-mono text-ui-12 text-muted-foreground"
+        title={project.workingFolder ?? undefined}
+      >
+        {project.workingFolderDisplay ?? project.workingFolder}
+      </p>
+      <p className="mt-1.5 max-w-[calc(280px*var(--ui-space-scale,1))] text-balance text-ui-13 text-muted-foreground">
+        {t("projectDialog.workingFolder.missingHint")}
+      </p>
+      <div className="mt-4 flex flex-wrap justify-center gap-2">
+        {available ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={picking}
+            onClick={() => void change(true)}
+          >
+            {t("projectDialog.workingFolder.choose")}
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={picking}
+          onClick={() => void change(false)}
+        >
+          {t("projectDialog.workingFolder.useManaged")}
+        </Button>
+      </div>
+      {browser}
+    </div>
+  );
+}
+
+/** Keeps an unsent chat's files when its composer moves it to a project. */
+export function keepDraftForProject(id: string): void {
+  const here = new URLSearchParams(window.location.search);
+  if (chatHasMessages() || here.has("thread")) return;
+  if (here.get("project") === id && !here.has("new")) return;
+  carryDraftToProject(id);
+}
+
 export function useStartInProject(): (id: string | null) => Promise<void> {
   const navigate = useNavigate();
   return (id) => {
+    // A link's prompt is filed under its nonce, so its unsent chat stays the same chat.
+    const here = new URLSearchParams(window.location.search);
+    const keepsNonce = isQueryDraftId(here.get("new")) && !chatHasMessages();
+    if (id && !keepsNonce) keepDraftForProject(id);
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(id);
-    // A link's prompt is filed under its nonce.
     return navigate({
       to: "/chat",
       search: ({ new: draft }: { new?: string }) => ({
-        ...(isQueryDraftId(draft) ? { new: draft } : {}),
+        ...(keepsNonce ? { new: draft } : {}),
         ...(id ? { project: id } : {}),
       }),
     });
@@ -105,10 +180,12 @@ export function ChooseFolder({
         menu.moveToProject(id);
       } else {
         // Without `new` this opens the project's page.
+        const nonce = createNavigationNonce();
+        carryDraftToProject(id, nonce);
         await navigate({
           to: "/chat",
           search: ({ new: draft }: { new?: string }) => ({
-            new: draft ?? crypto.randomUUID(),
+            new: draft ?? nonce,
             project: id,
           }),
           replace: true,

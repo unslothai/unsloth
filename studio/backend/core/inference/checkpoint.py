@@ -1093,7 +1093,7 @@ def fit_checkpoint_context(
     if is_new_epoch:
         receipt_limit = hold_target if ratio is not None else prompt_target - prompt_target // 16
         if draft is not None:
-            from core.inference.turn_record import room_for
+            from core.inference.turn_record import room_for, room_for_every_call
             projected, current_tokens = draft.attach(
                 fitted,
                 projected,
@@ -1106,6 +1106,7 @@ def fit_checkpoint_context(
                     else (context_length - current_tokens) // 4,
                     free = hold_target - current_tokens,
                 ),
+                most = room_for_every_call(prompt_target, current_tokens),
                 count_tokens = count_tokens,
                 searchable = _resolved(searchable),
             )
