@@ -436,8 +436,13 @@ def test_automatic_cleanup_revokes_then_waits_without_quitting(client, monkeypat
     assert not desktop.connected()
 
 
-def _stop_studio_with_claude_open(client, monkeypatch):
+def _stop_studio_with_claude_open(
+    client,
+    monkeypatch,
+    base = BASE,
+):
     http, calls = client
+    http.base_url = base
     assert http.post("/claude-desktop/connect").status_code == 200
     calls["running"] = [4242]
     spawned = []
@@ -450,10 +455,11 @@ def _stop_studio_with_claude_open(client, monkeypatch):
     return calls, spawned
 
 
-def test_an_open_claude_keeps_its_key_across_a_studio_restart(client, monkeypatch):
-    calls, spawned = _stop_studio_with_claude_open(client, monkeypatch)
+@pytest.mark.parametrize("base, port", [(BASE, 8888), ("http://127.0.0.1", 80)])
+def test_an_open_claude_keeps_its_key_across_a_studio_restart(client, monkeypatch, base, port):
+    calls, spawned = _stop_studio_with_claude_open(client, monkeypatch, base)
 
-    route.recover(8888)
+    route.recover(port)
 
     assert calls["revoked"] == [] and desktop.connected()
     assert desktop.profile_key() == "sk-unsloth-new"

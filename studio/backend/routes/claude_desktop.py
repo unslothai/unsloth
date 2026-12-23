@@ -144,10 +144,10 @@ def _still_serves(record: dict, port: Optional[int]) -> bool:
     if not (record.get("studio") and desktop.connected() and _running()):
         return False
     key = desktop.profile_key(record)
+    base = urlsplit(record.get("base", ""))
     return bool(
         key
-        and port
-        and port == urlsplit(record.get("base", "")).port
+        and port == (base.port or (443 if base.scheme == "https" else 80))
         and storage.validate_api_key_account(key, touch = False)
     )
 
