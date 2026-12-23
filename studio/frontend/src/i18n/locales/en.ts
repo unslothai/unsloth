@@ -8855,6 +8855,7 @@ export const en = {
       include: "Include {name} in the commit",
       includeAll: "Include every file",
       largeFile: "Over 50 MB, so it's left out unless you tick it",
+      secretFile: "It may hold a password or key, so it's left out unless you tick it",
       privateFiles: "Private files left out: {count}",
       hooks: "Commit hooks don't run here",
       identityHint: "Git needs a name and email for your commits. They are saved for this repository only.",
@@ -8927,6 +8928,7 @@ export const en = {
         noRemote: "This branch has no remote yet",
         shared: "Only a commit that isn't pushed can be undone",
         rejected: "The remote has commits you don't have. Bring them in first.",
+        loose: "The latest commits here aren't on any branch. Create one first, so they aren't lost.",
         mergeConflicts:
           "Both sides changed the same lines, so nothing was merged. Merge them in a terminal.",
         overwrite: "This would overwrite your changes. Commit or discard them first.",

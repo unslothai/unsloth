@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { GitState } from "../src/features/chat/api/project-git-api.ts";
-import { commitBlock, draftedMessage, gitErrorText, pullRequestUrl, syncStep } from "../src/features/chat/lib/git-actions.ts";
+import { commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, syncStep } from "../src/features/chat/lib/git-actions.ts";
 
 const PUSHED = {
   branch: "topic",
@@ -49,6 +49,19 @@ test("a pushed branch links to GitHub's new pull request page, and nothing else 
     [{ ahead: 1 }, null],
   ] as const)
     assert.equal(pullRequestUrl(state(over)), url, JSON.stringify(over));
+});
+
+test("a commit past the end of the list leaves out what nobody ticked", () => {
+  const files = [{ path: "a" }, { path: "b", oldPath: "old" }, { path: ".env" }];
+  const git = state({ changed: 600, hidden: 1, large: ["z.bin"], secret: [".env"], leftOut: 2 });
+  const pick = (ticked: Record<string, boolean>, truncated: boolean) => {
+    const { count, paths, privateCount } = commitChoice(git, files, ticked, truncated);
+    return [count, paths, privateCount];
+  };
+  assert.deepEqual(pick({}, false), [2, ["a", "b", "old"], 2]);
+  assert.deepEqual(pick({}, true), [598, null, 2]);
+  assert.deepEqual(pick({ ".env": true }, true), [3, ["a", "b", "old", ".env"], 1]);
+  assert.deepEqual(pick({ a: false }, true), [1, ["b", "old"], 2]);
 });
 
 test("a commit says what it waits for", () => {

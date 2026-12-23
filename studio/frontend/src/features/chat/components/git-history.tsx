@@ -3,6 +3,7 @@
 
 import "@/i18n/en/surfaces";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -349,9 +350,13 @@ export function GitHistory({
   const [typed, setTyped] = useState("");
   const query = useDebouncedValue(typed.trim(), 200);
   const of = JSON.stringify([projectId, every, query]);
-  const [log, setLog] = useState<(GitLog & { of: string }) | null>(null);
+  const [log, setLog] = useState<
+    (GitLog & { of: string; failed?: boolean }) | null
+  >(null);
   const shown = useRef(log);
   shown.current = log;
+  const shownHead = useRef(state?.head);
+  shownHead.current = state?.head;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh only asks again
   useEffect(() => {
@@ -361,9 +366,11 @@ export function GitHistory({
     const limit = Math.min(MOST_AT_ONCE, Math.max(PAGE, loaded));
     gitLog(projectId, { skip: 0, limit, query, every }, controller.signal).then(
       (read) => setLog({ ...read, of }),
-      () => {
-        if (controller.signal.aborted) return;
+      (error) => {
+        if (controller.signal.aborted || loaded) return;
         setLog({
+          // Git also refuses to read a repository that has no commit.
+          failed: Boolean(shownHead.current) || error?.code !== "changed",
           commits: [],
           more: false,
           total: null,
@@ -524,7 +531,22 @@ export function GitHistory({
         </ul>
       ) : (
         <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
-          {commits ? (
+          {log?.failed ? (
+            <div
+              data-history-failed=""
+              className="flex flex-col items-center gap-2"
+            >
+              {t("auth.loadFailed")}
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={rereadProject}
+              >
+                {t("browser.reload")}
+              </Button>
+            </div>
+          ) : commits ? (
             t(
               searched
                 ? "chatExtras.git.noneFound"

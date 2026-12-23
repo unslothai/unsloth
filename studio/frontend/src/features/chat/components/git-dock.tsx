@@ -70,6 +70,7 @@ export type CommitChoice = {
   count: number;
   paths: string[] | null;
   listed: string[];
+  privateCount: number;
 };
 
 const FIELD =
@@ -456,8 +457,8 @@ export function GitDock({
   const [question, setQuestion] = useState<GitQuestion | null>(null);
   const notes = choice
     ? [
-        state.hidden
-          ? t("chatExtras.git.privateFiles", { count: state.hidden })
+        choice.privateCount
+          ? t("chatExtras.git.privateFiles", { count: choice.privateCount })
           : null,
         state.hooks ? t("chatExtras.git.hooks") : null,
       ].filter(Boolean)

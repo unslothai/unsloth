@@ -63,7 +63,7 @@ import {
   editsOfMessage,
   unifiedDiff,
 } from "../lib/chat-edits";
-import { gitErrorText } from "../lib/git-actions";
+import { commitChoice, gitErrorText } from "../lib/git-actions";
 import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
 import { splitProjectPath } from "../utils/project-files";
@@ -767,17 +767,13 @@ export function EditsPanel() {
   };
 
   const committing = scope === "uncommitted" && git !== null && projectId !== null;
-  const isTicked = (file: ChangedFile) =>
-    ticked[file.path] ?? !git?.large.includes(file.path);
-  const chosen = committing ? files.filter(isTicked) : [];
-  const everything = Boolean(changes?.truncated) && chosen.length === files.length;
+  const commits = committing
+    ? commitChoice(git, files, ticked, Boolean(changes?.truncated))
+    : null;
+  const chosen = commits?.chosen ?? [];
   const choice: CommitChoice | null =
-    committing && files.length > 0
-      ? {
-          count: everything ? git.changed : chosen.length,
-          paths: everything ? null : chosen.flatMap(pathsOf),
-          listed: chosen.map(({ path }) => path),
-        }
+    commits && files.length > 0
+      ? { ...commits, listed: chosen.map(({ path }) => path) }
       : null;
   const askDiscard = (only: ChangedFile | null) => {
     if (!git || !projectId) return;
@@ -1004,11 +1000,13 @@ export function EditsPanel() {
                       data-tick={file.path}
                       aria-label={t("chatExtras.git.include", { name: file.name })}
                       title={
-                        git.large.includes(file.path)
-                          ? t("chatExtras.git.largeFile")
-                          : undefined
+                        git.secret.includes(file.path)
+                          ? t("chatExtras.git.secretFile")
+                          : git.large.includes(file.path)
+                            ? t("chatExtras.git.largeFile")
+                            : undefined
                       }
-                      checked={isTicked(file)}
+                      checked={chosen.includes(file)}
                       onCheckedChange={(on) =>
                         setTicked({ ...ticked, [file.path]: on === true })
                       }

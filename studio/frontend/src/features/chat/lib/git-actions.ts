@@ -34,6 +34,39 @@ export function pullRequestUrl(state: GitState): string | null {
   return `https://github.com/${repository[1]}/${repository[2]}/pull/new/${name}`;
 }
 
+/** Which listed files are ticked, and what that commits. `paths` null is every change. */
+export function commitChoice<File extends { path: string; oldPath?: string }>(
+  state: GitState,
+  files: readonly File[],
+  ticked: Readonly<Record<string, boolean>>,
+  truncated: boolean,
+): {
+  chosen: File[];
+  count: number;
+  paths: string[] | null;
+  privateCount: number;
+} {
+  const leftOut = new Set([...state.large, ...state.secret]);
+  const isTicked = ({ path }: File) => ticked[path] ?? !leftOut.has(path);
+  const chosen = files.filter(isTicked);
+  // Ticks left as they were also cover the files past the end of the list.
+  const everything =
+    truncated &&
+    files.every((file) => isTicked(file) !== leftOut.has(file.path));
+  return {
+    chosen,
+    count: everything ? state.changed - state.leftOut : chosen.length,
+    // A rename is two changes to Git: the new file and the missing old one.
+    paths: everything
+      ? null
+      : chosen.flatMap(({ path, oldPath }) =>
+          oldPath ? [path, oldPath] : [path],
+        ),
+    privateCount:
+      state.hidden + state.secret.filter((path) => !ticked[path]).length,
+  };
+}
+
 export function commitBlock(
   state: GitState,
   running: boolean,
@@ -59,6 +92,7 @@ const ERRORS: Record<string, TranslationKey> = {
   identity: "chatExtras.git.errors.identity",
   lfs: "chatExtras.git.errors.lfs",
   lfs_push: "chatExtras.git.errors.lfsPush",
+  loose: "chatExtras.git.errors.loose",
   merge_conflicts: "chatExtras.git.errors.mergeConflicts",
   network: "chatExtras.git.errors.network",
   no_remote: "chatExtras.git.errors.noRemote",

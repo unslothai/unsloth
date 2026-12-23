@@ -566,6 +566,178 @@ def test_history_labels_searches_and_pages(repo, clone):
     refused("no_remote", repo.do, "fetch")
 
 
+def test_a_discard_leaves_what_stands_in_a_files_way(repo):
+    repo.save("Add", {"build": "script\n", "data/x.txt": "x\n", ".gitignore": "*.log\n"})
+    (repo.root / "build").unlink()
+    (repo.root / "data" / "x.txt").unlink()
+    (repo.root / "data").rmdir()
+    repo.write({"build/run.log": "ignored\n", "build/notes.txt": "notes\n", "data": "mine\n"})
+    repo.write({"a.txt": "changed\n"})
+    # Only the deleted files are picked; nothing said the others would go.
+    done = repo.do("discard", ["build", "data/x.txt"], repo.head)
+    assert sorted(done["failed"]) == ["build", "data/x.txt"]
+    assert (repo.read("build/notes.txt"), repo.read("data")) == ("notes\n", "mine\n")
+    done = repo.do("discard", None, repo.head)
+    assert done["failed"] == ["build"] and repo.read("build/run.log") == "ignored\n"
+    # What could be discarded still comes back.
+    (repo.root / "data" / "x.txt").unlink()
+    (repo.root / "data").rmdir()
+    repo.do("restore", done["saved"])
+    assert (repo.read("a.txt"), repo.read("build/notes.txt")) == ("changed\n", "notes\n")
+    assert repo.read("data") == "mine\n"
+
+
+def test_undoing_a_discard_on_another_branch_overwrites_nothing(repo):
+    repo.git("switch", "-qc", "topic")
+    repo.save("Topic", {"t.txt": "1\n", "u.txt": "1\n"})
+    repo.write({"t.txt": "edited\n", "u.txt": "edited\n"})
+    done = repo.do("discard", None, repo.head)
+    repo.do("switch", "main")
+    repo.write({".git/info/exclude": "t.txt\n", "t.txt": "ignored\n"})
+    assert refused("changed", repo.do, "restore", done["saved"]).paths == ["t.txt"]
+    assert repo.read("t.txt") == "ignored\n"
+    (repo.root / "t.txt").unlink()
+    assert repo.do("restore", done["saved"]) == {"files": 2} and repo.read("t.txt") == "edited\n"
+
+
+def test_an_empty_folder_does_not_stop_a_discard(repo):
+    (repo.root / "a.txt").unlink()
+    (repo.root / "a.txt").mkdir()
+    assert repo.do("discard", None, repo.head)["failed"] == [] and repo.read("a.txt") == "one\n"
+
+
+def test_a_discard_keeps_what_was_staged(repo):
+    repo.write({"a.txt": "staged\n", "gone.txt": "only staged\n"})
+    repo.git("add", "a.txt", "gone.txt")
+    repo.git("rm", "-q", "--cached", "b.txt")
+    repo.write({"a.txt": "in the folder\n"})
+    (repo.root / "gone.txt").unlink()
+    before = repo.dirty
+    done = repo.do("discard", None, repo.head)
+    assert done["failed"] == [] and repo.dirty == "" and repo.read("b.txt") == "two\n"
+    repo.do("restore", done["saved"])
+    assert repo.dirty == before and repo.read("a.txt") == "in the folder\n"
+    assert (repo.git("show", ":a.txt"), repo.git("show", ":gone.txt")) == ("staged", "only staged")
+
+
+def test_a_rename_in_capitals_only_can_be_discarded_and_undone(repo):
+    repo.git("mv", "a.txt", "A.txt")
+    repo.write({"A.txt": "edited\n"})
+    before = repo.dirty
+    done = repo.do("discard", ["A.txt", "a.txt"], repo.head)
+    assert done["failed"] == [] and repo.dirty == "" and repo.read("a.txt") == "one\n"
+    repo.do("restore", done["saved"])
+    assert repo.dirty == before and repo.read("A.txt") == "edited\n"
+    assert "A.txt" in os.listdir(repo.root) and "a.txt" not in os.listdir(repo.root)
+
+
+def test_commits_on_no_branch_are_not_left_behind(repo):
+    folder = repo.at(repo.do("add_worktree", "topic")["path"])
+    for checkout in (repo, folder):
+        checkout.git("checkout", "-q", "--detach")
+        checkout.save("Loose in " + checkout.root.name)
+    refused("loose", repo.do, "switch", "main")
+    refused("loose", folder.do, "remove_worktree")
+    repo.do("switch", "kept", create = True)
+    repo.do("switch", "main")
+    folder.git("tag", "kept-too")
+    folder.do("remove_worktree")
+
+
+def test_a_worktree_with_new_files_stays_whatever_the_users_settings(repo):
+    repo.git("config", "--global", "status.showUntrackedFiles", "no")
+    folder = repo.at(repo.do("add_worktree", "topic")["path"])
+    folder.write({"notes.txt": "notes\n"})
+    refused("worktree_dirty", folder.do, "remove_worktree")
+    assert folder.read("notes.txt") == "notes\n"
+
+
+def test_secrets_and_large_files_wait_to_be_picked(repo, monkeypatch):
+    monkeypatch.setattr(project_git, "LARGE_FILE_BYTES", 100)
+    secret = [".env", ".env.local", "deep/id_rsa", "server.pem"]
+    repo.write({name: "x\n" for name in [*secret, ".env.example", "id_rsa.pub", "c.txt"]})
+    repo.write({"big.bin": "x" * 101, "a.txt": "x" * 101})
+    state = repo.state
+    assert (state["secret"], state["large"], state["leftOut"]) == (secret, ["big.bin"], 5)
+    assert repo.commit()["files"] == state["changed"] - state["leftOut"] == 4
+    assert repo.state["changed"] == 5
+    refused("nothing", repo.commit)
+    repo.commit([".env", "big.bin"])
+    # Once it is in the project, a change to it is like any other.
+    repo.write({".env": "y\n"})
+    assert repo.commit()["files"] == 1
+
+
+def test_a_commit_does_not_read_unchanged_files_again(repo):
+    old = 1_000_000_000
+    os.utime(repo.root / "b.txt", (old, old))
+    repo.git("status")
+    with project_git._own_index(open_repo(str(repo.root)), repo.head) as (_, env):
+        done = subprocess.run(
+            ["git", "ls-files", "--debug", "b.txt"],
+            cwd = repo.root,
+            env = {**os.environ, **env},
+            capture_output = True,
+            text = True,
+        )
+    assert f"mtime: {old}:" in done.stdout
+    # The same size within the same second is still seen as a change.
+    for text in "345":
+        repo.write({"a.txt": f"{text}\n"})
+        repo.commit()
+        assert repo.git("show", "HEAD:a.txt") == text
+
+
+def test_a_push_sends_only_the_users_own_options(repo):
+    repo.git("config", "--global", "push.pushOption", "mine")
+    repo.git("config", "push.pushOption", "merge")
+    config = open_repo(str(repo.root)).config
+    # Git drops the options before the empty one.
+    assert config[config.index("push.pushOption=") + 1] == "push.pushoption=mine"
+    assert "push.pushoption=merge" not in config
+
+
+def test_a_clone_of_one_branch_knows_what_it_pushed(repo, remote):
+    one = repo.at(repo.root.with_name("one"))
+    repo.git("clone", "-q", "--single-branch", str(remote.root), str(one.root))
+    one.do("switch", "topic", create = True)
+    for message in ("One", "Two"):
+        one.save(message)
+        one.push("topic")
+        state = one.state
+        assert (state["published"], state["ahead"], state["last"]["undoable"]) == (True, 0, False)
+    other = repo.at(repo.root.with_name("other"))
+    repo.git("clone", "-q", "-b", "topic", str(remote.root), str(other.root))
+    other.publish("Theirs", {"a.txt": "theirs\n"})
+    one.do("fetch")
+    assert (one.state["behind"], one.do("pull", "topic")) == (1, {"commits": 1})
+    assert one.read("a.txt") == "theirs\n"
+
+
+def test_a_branch_from_a_forks_address_is_not_sent_to_origin(repo, remote):
+    fork = str(repo.root.with_name("fork.git"))
+    repo.git("switch", "-qc", "patch")
+    for key in ("remote", "pushRemote"):
+        repo.git("config", f"branch.patch.{key}", fork)
+    repo.save("Fix")
+    assert (repo.state["remote"], repo.state["published"]) == (None, False)
+    refused("no_remote", repo.do, "push", "patch", repo.head, "")
+    assert remote.git("branch", "--list", "patch") == ""
+
+
+def test_history_reads_odd_names_and_a_long_history(repo, monkeypatch):
+    repo.git("branch", "feat\u2028x")
+    repo.git("config", "user.name", "A\x1fB")
+    repo.save("Two")
+    found = project_git.log(str(repo.root))
+    assert (found["total"], found["commits"][0]["author"]) == (2, "A\x1fB")
+    names = {entry["name"] for entry in project_git.branches(str(repo.root))["branches"]}
+    assert names == {"main", "feat\u2028x"}
+    monkeypatch.setattr(project_git, "LOG_SORTED_MAX", 1)
+    found = project_git.log(str(repo.root))
+    assert (found["total"], len(found["commits"])) == (None, 2)
+
+
 def test_a_draft_covers_every_file_within_its_budget(repo, monkeypatch):
     monkeypatch.setattr(project_git, "DRAFT_MAX_BYTES", 4096)
     repo.write({"a.txt": "x\n" * 5000, "b.txt": "small change\n", "c.txt": "c\n"})

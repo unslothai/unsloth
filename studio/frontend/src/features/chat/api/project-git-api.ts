@@ -22,6 +22,10 @@ export type GitState = {
   changed: number;
   hidden: number;
   large: string[];
+  /** New files that may hold a password or key. */
+  secret: string[];
+  /** Every new file, listed or not, that a commit takes only when it is picked. */
+  leftOut: number;
   hooks: boolean;
   identity: boolean;
   worktree: boolean;
