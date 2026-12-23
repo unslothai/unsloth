@@ -38117,7 +38117,7 @@ async def _relay_split_thinking(
                             delta.get("content") if isinstance(delta.get("content"), str) else "",
                             delta.get("reasoning_content"),
                         )
-                        if delta.get("tool_calls"):
+                        if delta.get("tool_calls") or delta.get("refusal"):
                             text += think.release()
                         if choice.get("finish_reason"):
                             tail_reasoning, tail_text = think.finish()

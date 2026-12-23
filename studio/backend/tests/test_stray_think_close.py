@@ -193,11 +193,13 @@ def test_text_between_two_thoughts_is_never_joined_across_them():
     assert "".join(p[1] for p in [*parts, extractor.finish()]) == "</think>Answer"
 
 
-def test_a_connection_chat_sends_text_before_the_tool_call_that_follows_it():
+@pytest.mark.parametrize("then", ["tool_calls", "refusal"])
+def test_a_connection_chat_sends_text_before_what_follows_it(then):
     call = {"index": 0, "id": "a", "function": {"name": "Read", "arguments": "{}"}}
+    last = {"tool_calls": [call], "refusal": "No."}[then]
 
     async def upstream():
-        for delta in ({"reasoning_content": THOUGHT}, {"content": "</thi"}, {"tool_calls": [call]}):
+        for delta in ({"reasoning_content": THOUGHT}, {"content": "</thi"}, {then: last}):
             yield "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]}) + "\n\n"
         yield "data: [DONE]\n\n"
 
@@ -208,5 +210,5 @@ def test_a_connection_chat_sends_text_before_the_tool_call_that_follows_it():
     for line in asyncio.run(relayed()):
         if line.startswith("data: {"):
             delta = json.loads(line[6:])["choices"][0]["delta"]
-            seen += [key for key in ("content", "tool_calls") if delta.get(key)]
-    assert seen == ["content", "tool_calls"]
+            seen += [key for key in ("content", then) if delta.get(key)]
+    assert seen == ["content", then]
