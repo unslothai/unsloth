@@ -1323,7 +1323,6 @@ _QUIET_STOCK = [False]
 
 @contextlib.contextmanager
 def graphs_quiet(stock = False):
-    """stock: nothing runs compiled, except in a plain graphs_quiet() inside."""
     before = _QUIET_STOCK[0]
     _AUTO_QUIET[0] += 1
     _QUIET_STOCK[0] = stock
@@ -1340,7 +1339,6 @@ def graphs_quiet(stock = False):
 
 
 def compiled_block_kinds(model):
-    """The first compiled block of every kind (attention type, window, ...): what holds for it holds for its peers."""
     kinds = {}
     for module in model.modules():
         if type(module) in _WRAPPED_CLASSES and module.__dict__.get("_unsloth_block_mode") != _OFF:

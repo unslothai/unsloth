@@ -6203,8 +6203,7 @@ def _text_prepended_position_ids(position_ids):
 
 
 class _CompiledBlockCheck:
-    """_packing_honored runs the model uncompiled; this compares one compiled block of every kind with it. Hooks, so
-    the block runs inside the model's forward: hybrid mixers know the document borders only until that returns."""
+    """Hooks run each block inside the model's forward, where hybrid mixers still know the document borders."""
 
     def __init__(self, blocks, first, compiled):
         self.first, self.compiled, self.honored = first, compiled, True
@@ -6233,7 +6232,6 @@ class _CompiledBlockCheck:
         if self.row == "packed":
             self.packed[block] = hidden_states, self.second(out)
         elif self.row == "crossed" and block in self.packed:
-            # The packed row's hidden states with the mask and positions of a row without a border.
             hidden_states, packed = self.packed[block]
             self.moved[block] = self.run(block, hidden_states, args, kwargs) - packed
         elif self.row == "compiled" and block in self.moved:
@@ -6306,8 +6304,7 @@ def _packing_honored(
 
     block_compile = sys.modules.get("unsloth.models._block_compile")
     quiet = getattr(block_compile, "graphs_quiet", contextlib.nullcontext)
-    # Compiling every block for these short rows took minutes (Gemma 3 4B on an RTX 3090: 112 s on a new machine,
-    # 46 s after that), so the model runs uncompiled and only one block of every kind compiled.
+    # Compiling every block for these short rows took minutes: the model runs uncompiled, one block per kind compiles.
     blocks = getattr(block_compile, "compiled_block_kinds", lambda model: [])(backbone)
     stock = functools.partial(quiet, stock = True) if blocks else quiet
     check = _CompiledBlockCheck(blocks, first, quiet) if blocks else None

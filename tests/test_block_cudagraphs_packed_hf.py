@@ -390,7 +390,6 @@ def test_packing_self_check_runs_quiet(monkeypatch):
 
 @pytest.fixture
 def compiled_backbone(monkeypatch):
-    """A tiny Qwen3 backbone with compiled blocks (eager backend) and one more compiled region; compiles counted."""
     from torch._dynamo.testing import CompileCounter
 
     transformers = pytest.importorskip("transformers")
@@ -414,7 +413,6 @@ def compiled_backbone(monkeypatch):
     layer = type(backbone.layers[0])
     monkeypatch.setattr(layer, "forward", layer.forward)
     bc._wrap(layer, dict(bc._COMPILE_OPTIONS))
-    # Another compiled region of the model, as flex attention or a fused norm would be.
     norm = real(backbone.norm.forward, backend = counter)
     monkeypatch.setattr(backbone.norm, "forward", norm)
     yield backbone, counter
@@ -431,7 +429,6 @@ def test_packing_self_check_compiles_one_block_per_kind(compiled_backbone):
     assert counter.frame_count == 1
     assert not any(block._forward_hooks for block in backbone.layers)
     assert not bc._QUIET_STOCK[0] and not bc._AUTO_QUIET[0]
-    # Training compiles as before.
     backbone.train()
     backbone(input_ids = torch.randint(10, 90, (1, 44)), use_cache = False)
     assert counter.frame_count > 1
@@ -463,7 +460,6 @@ def test_packing_self_check_finds_an_attention_that_ignores_documents(
 def test_packing_self_check_reads_borders_the_model_keeps_only_during_its_forward(
     compiled_backbone, monkeypatch
 ):
-    """As the mixers of packed hybrid models do (Qwen3.5, LFM2): no block argument names the borders."""
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
     from unsloth.models import rl
 
@@ -489,7 +485,6 @@ def test_packing_self_check_reads_borders_the_model_keeps_only_during_its_forwar
 
 
 def test_packing_self_check_reads_gemma3n_blocks(monkeypatch):
-    """Their output has four dimensions: [4, batch, tokens, width]."""
     transformers = pytest.importorskip("transformers")
     from unsloth.models import rl
 
