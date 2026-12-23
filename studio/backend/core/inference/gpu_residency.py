@@ -178,6 +178,22 @@ def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> in
         return 0
 
 
+def media_load_frees_host_mib() -> int:
+    """Host RAM an image or video load picked now gives back before it loads, for the model list. Nothing while several
+    models may stay loaded. Never raises; imports no engine."""
+    try:
+        own = _media_pipe(arb.DIFFUSION) if arb.DIFFUSION in arb.residents() else None
+        others = outgoing_host_mib(own)
+        if own is None or current_policy() != "off":
+            return others
+        from core.inference.diffusion_memory import pipeline_host_mib
+
+        return others + pipeline_host_mib(own)
+    except Exception as exc:  # noqa: BLE001 - unsized: the list judges by what is free now, as before
+        logger.debug("gpu_residency: could not size what a media load frees: %s", exc)
+        return 0
+
+
 def outgoing_server_host_bytes() -> int:
     """Bytes a video load gives back first that this process's RSS does not show: its server processes'. Several models
     at a time: only the loaded video model is sure to go. Never raises. Page-locked RAM of an image model is not

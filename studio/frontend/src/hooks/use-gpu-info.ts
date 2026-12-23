@@ -82,6 +82,8 @@ export interface GpuInfo {
   /** Host RAM free minus the host-backed shared GPU pool. */
   systemRamAvailableGb: number;
   systemRamAvailableHostGb: number;
+  /** RAM the loaded models give back before an image or video load; `withMediaLoadRam` adds it. */
+  mediaLoadFreesGb?: number;
   /** Whether host available memory was reported, including a real zero. */
   systemRamAvailableKnown?: boolean;
   systemRamTotalGb: number;
@@ -218,6 +220,7 @@ function toGpuInfo(
     cpuThread: data?.cpu?.logical_count ?? 0,
     systemRamAvailableGb: data?.memory?.available_gb ?? 0,
     systemRamAvailableHostGb: data?.memory?.available_gb ?? 0,
+    mediaLoadFreesGb: finitePositive(data?.memory?.media_load_frees_gb) ?? 0,
     systemRamAvailableKnown:
       Number.isFinite(data?.memory?.available_gb) &&
       (data?.memory?.available_gb as number) >= 0,
@@ -410,12 +413,14 @@ export function nextGpuInfo(current: GpuInfo, next: GpuInfo): GpuInfo {
   const ramDrift = Math.max(
     Math.abs(current.systemRamAvailableGb - next.systemRamAvailableGb),
     Math.abs(current.systemRamAvailableHostGb - next.systemRamAvailableHostGb),
+    Math.abs((current.mediaLoadFreesGb ?? 0) - (next.mediaLoadFreesGb ?? 0)),
   );
   const withoutLiveRam = (info: GpuInfo) =>
     JSON.stringify({
       ...info,
       systemRamAvailableGb: 0,
       systemRamAvailableHostGb: 0,
+      mediaLoadFreesGb: 0,
     });
   if (
     ramDrift < RAM_DRIFT_TOLERANCE_GB &&
