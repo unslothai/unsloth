@@ -81,6 +81,7 @@ def _engine(
     backend_name = "rocm",
     *,
     slow_compile = 0.0,
+    hold_compile = None,
 ):
     """An engine whose loaded model defers its compile to the third image, on a card of ``backend_name``."""
     log: list = []
@@ -103,6 +104,8 @@ def _engine(
     def compiler(gm, inputs):
         log.append(("compile", threading.current_thread().name, None))
         time.sleep(slow_compile)
+        if hold_compile is not None:
+            hold_compile.wait(60)
 
         def run(*args):
             log.append(("compiled", threading.current_thread().name, None))
@@ -159,7 +162,7 @@ def _threads(log, what) -> set:
 def test_the_third_image_neither_checks_nor_compiles(monkeypatch):
     engine, log = _engine(monkeypatch)
     first = _render(engine)
-    _wait(lambda: _threads(log, "probe"), 3.0)  # the user looks at the first image
+    assert _wait(lambda: _threads(log, "probe"))  # the user looks at the first image
     _render(engine)
     before = len(log)
     third = _render(engine)
@@ -268,7 +271,9 @@ def test_an_out_of_memory_answer_leaves_the_check_to_the_third_image(monkeypatch
 def test_an_unload_right_after_an_image_frees_the_model(monkeypatch):
     # The idle check still sleeps then: a pipeline it held would keep its memory reserved past the unload.
     engine, _log = _engine(monkeypatch)
-    monkeypatch.setattr(rc, "_IDLE_S", 1.5)
+    wake = threading.Event()
+    idle = types.SimpleNamespace(sleep = lambda _s: wake.wait(60), perf_counter = time.perf_counter)
+    monkeypatch.setattr(rc, "time", idle)
     _render(engine)
     thread = rc._IDLE_THREADS[0]
     pipe = weakref.ref(engine._state.pipe)
@@ -276,6 +281,7 @@ def test_an_unload_right_after_an_image_frees_the_model(monkeypatch):
     assert thread.is_alive()
     gc.collect()
     assert pipe() is None
+    wake.set()
     thread.join(10)
     assert not thread.is_alive()
 
@@ -292,7 +298,8 @@ def test_every_place_that_arms_a_compile_makes_a_radeon_wait():
 
 
 def test_stop_and_unload_during_the_compile_end_cleanly(monkeypatch):
-    engine, log = _engine(monkeypatch, slow_compile = 1.0)
+    release = threading.Event()
+    engine, _log = _engine(monkeypatch, hold_compile = release)
     for _ in range(3):
         _render(engine)
     job = engine._state.bg_compile
@@ -310,10 +317,11 @@ def test_stop_and_unload_during_the_compile_end_cleanly(monkeypatch):
     waiting.start()
     assert _wait(lambda: engine._active_generate_cancel is not None)
     engine.cancel_generate()
-    waiting.join(10)
+    waiting.join(60)
     assert errors == [dmod.DIFFUSION_CANCELLED_MSG]
     assert job.compiling() and len(engine._state.pipe.outputs) == renders
     pipe = weakref.ref(engine._state.pipe)
+    threading.Timer(0.3, release.set).start()
     engine.unload()
     assert not job._thread.is_alive() and engine._state is None
     gc.collect()
