@@ -128,6 +128,7 @@ def _model_on_checkpoint(
         )
     model.config._name_or_path = folder
     model.config.quantization_config = _quant_config(kind)
+    model.config._pre_quantization_dtype = torch.bfloat16
     return model, decoded
 
 
@@ -226,12 +227,55 @@ def test_a_local_fp8_checkpoint_is_still_converted_in_place(tmp_path):
     assert save._gguf_reused_checkpoint_dir(model) == str(tmp_path / "base")
 
 
-def test_weights_no_decoder_reads_are_refused(tmp_path):
-    model, _ = _model_on_checkpoint(str(tmp_path / "base"), "nvfp4")
-    layer = model.model.layers[0].mlp.up_proj
-    layer.weight_packed = torch.nn.Parameter(
-        torch.zeros(64, 8, dtype = torch.int32), requires_grad = False
+def _hub(monkeypatch, model, head):
+    import huggingface_hub
+
+    model.config._name_or_path = "unsloth-tests/repo"
+    model.config._commit_hash = "a" * 40
+    monkeypatch.setattr(
+        huggingface_hub, "hf_hub_download", lambda name, file, **kwargs: f"/hub/{head}/{file}"
     )
+
+
+def test_only_the_checkpoint_that_was_loaded_is_read_from_disk(tmp_path, monkeypatch):
+    from unsloth.models.quantized_base_export import _unchanged_checkpoint_folder
+
+    model, _ = _model_on_checkpoint(str(tmp_path / "base"), "nvfp4")
+    assert _unchanged_checkpoint_folder(model) == str(tmp_path / "base")
+    model._unsloth_hub_subfolder = "sub"
+    assert _unchanged_checkpoint_folder(model) is None
+    del model._unsloth_hub_subfolder
+    _hub(monkeypatch, model, head = "a" * 40)
+    assert _unchanged_checkpoint_folder(model) == "/hub/" + "a" * 40
+    # Loaded with `revision = ...`, or the repo changed since: the default branch holds other weights.
+    _hub(monkeypatch, model, head = "b" * 40)
+    assert _unchanged_checkpoint_folder(model) is None
+
+
+def test_a_layout_unsloth_zoo_refuses_is_written_from_memory(tmp_path):
+    model, decoded = _model_on_checkpoint(str(tmp_path / "base"), "nvfp4", dense_in_memory = True)
+    path = tmp_path / "base" / "config.json"
+    config = json.loads(path.read_text())
+    group = config["quantization_config"]["config_groups"]["nvfp4"]
+    group["output_activations"] = {"num_bits": 8, "type": "float"}
+    path.write_text(json.dumps(config))
+    out = str(tmp_path / "out")
+    save.unsloth_generic_save(model, None, out, save_method = "merged_16bit")
+    _assert_dense(out, decoded)
+
+
+@pytest.mark.parametrize(
+    "kind, name, value",
+    [
+        ("nvfp4", "weight_packed", torch.zeros(64, 8, dtype = torch.int32)),
+        ("nvfp4", "weight_g_idx", torch.zeros(32, dtype = torch.int32)),
+        ("fp8", "weight", torch.ones(64, 32, dtype = torch.int8)),
+    ],
+)
+def test_weights_no_decoder_reads_are_refused(kind, name, value, tmp_path):
+    model, _ = _model_on_checkpoint(str(tmp_path / "base"), kind)
+    layer = model.model.layers[0].mlp.up_proj
+    layer.register_parameter(name, torch.nn.Parameter(value, requires_grad = False))
     model._unsloth_peft_unloaded = True
     out = tmp_path / "out"
     with pytest.raises(RuntimeError, match = "Nothing was written"):

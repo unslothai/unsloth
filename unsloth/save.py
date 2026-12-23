@@ -946,22 +946,10 @@ def _gguf_dense_load_saveable(model):
     if not is_gguf_dense_load(model):
         yield
         return
-    detached = _detach_hf_quantizers(model)
-    config = model.config
-    popped = []
-    for cfg in {
-        id(config): config,
-        id(config.get_text_config()): config.get_text_config(),
-    }.values():
-        if "quantization_config" in vars(cfg):
-            popped.append((cfg, vars(cfg).pop("quantization_config")))
-    try:
+    from unsloth.models.quantized_base_export import saved_as_dense
+
+    with saved_as_dense(model):
         yield
-    finally:
-        for cfg, value in popped:
-            cfg.quantization_config = value
-        for owner, quantizer in detached:
-            owner.hf_quantizer = quantizer
 
 
 def _merge_needs_cache_purge(model, *directories):

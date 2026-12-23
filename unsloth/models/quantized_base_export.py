@@ -80,32 +80,56 @@ def refuse_merged_4bit(model):
     )
 
 
-def _holds_the_checkpoint_weights(model):
-    """Whether the loaded checkpoint still is the model: nothing trained in place, merged, pruned or resized."""
+def _unchanged_checkpoint_folder(model, token = None):
+    """Local folder with the loaded checkpoint's config.json, or None if the export would not read the model's own
+    weights from it: trained in place, merged, pruned, resized, or loaded from another revision, subfolder or variant."""
     from ..save import _attached_mtp_head, _vocab_resized_since_load
 
     if getattr(model, "_unsloth_full_finetuning", False) or getattr(
         model, "_unsloth_peft_unloaded", False
     ):
-        return False
+        return None
     if getattr(model, "_unsloth_reap_report", None) or _attached_mtp_head(model) is not None:
-        return False
+        return None
+    if getattr(model, "_unsloth_hub_subfolder", None) or getattr(
+        model, "_unsloth_hub_variant", None
+    ):
+        return None
     name = getattr(model.config, "_name_or_path", None)
     if not name:
-        return False
+        return None
     try:
         if os.path.isdir(name):
             folder = name
         else:
             from huggingface_hub import hf_hub_download
+
+            cache_dir = getattr(model, "_unsloth_hub_cache_dir", None)
             folder = os.path.dirname(
-                hf_hub_download(
-                    name, "config.json", revision = getattr(model.config, "_commit_hash", None)
-                )
+                hf_hub_download(name, "config.json", token = token, cache_dir = cache_dir)
             )
+            # unsloth_zoo reads the default branch.
+            if os.path.basename(folder) != getattr(model.config, "_commit_hash", None):
+                return None
     except Exception:
+        return None
+    return None if _vocab_resized_since_load(model, folder) else folder
+
+
+def _zoo_decodes(folder):
+    """False if unsloth_zoo refuses this checkpoint's layout; the weights in memory may still be dense."""
+    from unsloth_zoo import saving_utils
+
+    fmt = saving_utils._compressed_packed_format(folder)
+    if fmt is None:
+        return True
+    if fmt != "pack-quantized":
+        return saving_utils._inspect_compressed_nvfp4(folder)[0] is None
+    try:
+        saving_utils._compressed_int_pack_schemes(folder)
+    except RuntimeError:
         return False
-    return not _vocab_resized_since_load(model, folder)
+    return True
 
 
 def write_base_checkpoint_16bit(
@@ -117,11 +141,14 @@ def write_base_checkpoint_16bit(
 ):
     """Stream the loaded checkpoint to 16-bit shard by shard, as a LoRA merge does. False if this model or the
     installed unsloth_zoo cannot: the caller then writes the weights held in memory."""
-    if dtype is not None or not _holds_the_checkpoint_weights(model):
+    if dtype is not None:
         return False
     from unsloth_zoo.saving_utils import merge_and_overwrite_lora
 
     if "without_adapter" not in inspect.signature(merge_and_overwrite_lora).parameters:
+        return False
+    folder = _unchanged_checkpoint_folder(model, token)
+    if folder is None or not _zoo_decodes(folder):
         return False
     from ..save import _merge_base_resolver
     from .modelopt_nvfp4 import _source_is_modelopt_nvfp4
@@ -163,12 +190,17 @@ def _dense_state_dict(state_dict, quant, dtype):
             quant.get("kv_cache_scheme") and _KV_CACHE_SCALE.search(key)
         ):
             continue
-        if leaf == "weight_packed":
-            if value.dtype != torch.uint8:
-                raise RuntimeError(
-                    f"Unsloth: `{key}` is still packed as {value.dtype}, which this export cannot decode. Nothing was "
-                    "written. Export with the LoRA adapter attached, before `merge_and_unload()`."
-                )
+        packed = leaf == "weight_packed"
+        if (packed and (value.dtype != torch.uint8 or f"{base}.weight_g_idx" in state_dict)) or (
+            leaf == "weight"
+            and f"{base}.weight_scale" in state_dict
+            and not value.is_floating_point()
+        ):
+            raise RuntimeError(
+                f"Unsloth: `{key}` is still quantized as {value.dtype}, which this export cannot decode. Nothing was "
+                "written. Export with the LoRA adapter attached, before `merge_and_unload()`."
+            )
+        if packed:
             parts = [
                 state_dict[f"{base}.{s}"].cpu() for s in ("weight_scale", "weight_global_scale")
             ]
@@ -209,12 +241,14 @@ def saved_as_dense(model):
     detached = _detach_hf_quantizers(model)
     popped = []
     for config in (model.config, getattr(model.config, "text_config", None)):
-        if config is not None and "quantization_config" in vars(config):
-            popped.append((config, vars(config).pop("quantization_config")))
+        # transformers 4 drops the dtype, which is not JSON, only beside a quantization_config.
+        for name in ("quantization_config", "_pre_quantization_dtype"):
+            if config is not None and name in vars(config):
+                popped.append((config, name, vars(config).pop(name)))
     try:
         yield
     finally:
-        for config, value in popped:
-            config.quantization_config = value
+        for config, name, value in popped:
+            setattr(config, name, value)
         for owner, quantizer in detached:
             owner.hf_quantizer = quantizer
