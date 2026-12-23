@@ -28,6 +28,7 @@ from typing import Optional, Tuple
 import torch
 import torch.nn.functional as F
 
+from ...fake_tensors import dispatch_modes_active
 from ...rocm_build import is_rocm_torch
 
 __all__ = [
@@ -50,10 +51,9 @@ def _tracing():
     """True under torch.compile or any trace (dispatch mode active): Triton launches and host branches go unseen."""
     if torch.compiler.is_compiling() or _jit_tracing():
         return True
-    return _dispatch_stack_len() > 0 or _pre_dispatch_stack_len() > 0
+    return dispatch_modes_active() > 0 or _pre_dispatch_stack_len() > 0
 
 
-_dispatch_stack_len = getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)
 _jit_tracing = getattr(torch._C, "_is_tracing", lambda: False)
 try:
     from torch._ops import _len_torch_dispatch_stack_pre_dispatch as _pre_dispatch_stack_len
