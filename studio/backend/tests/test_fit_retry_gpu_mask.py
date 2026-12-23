@@ -297,3 +297,69 @@ def test_the_widened_attempt_records_no_scheduler_abort(monkeypatch, tmp_path):
     assert error is not None
     assert [_mask(launch) for launch in launches[:3]] == ["0", "0,1", "0"]
     assert recorded == []
+
+
+@pytest.fixture
+def one_card(monkeypatch):
+    planned = []
+    ask = LlamaCppBackend._one_card_for_whole_model
+
+    def record(self, *args, **kwargs):
+        planned.append(ask(self, *args, **kwargs))
+        return planned[-1]
+
+    monkeypatch.setattr(LlamaCppBackend, "_one_card_for_whole_model", record)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda _b = None: {"cuda"})
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_nvidia_card_speeds", staticmethod(lambda: {}))
+    monkeypatch.setattr(LlamaCppBackend, "_other_planned_vram_mib", lambda _self: {})
+    return planned
+
+
+@pytest.mark.parametrize(
+    ("outputs", "masks", "fit"),
+    [
+        ([_OOM], ["0", "0,1"], ["off", "on"]),
+        ([_OOM, _OOM], ["0", "0,1", "0"], ["off", "on", "on"]),
+        ([_NO_KERNELS], ["0", "1"], ["off", "off"]),
+    ],
+    ids = ["out-of-memory", "out-of-memory-twice", "no-kernels"],
+)
+def test_a_card_planned_alone_still_recovers_on_the_others(
+    monkeypatch, tmp_path, one_card, outputs, masks, fit
+):
+    backend, launches, error = _load(
+        monkeypatch, tmp_path, returncodes = [1] * len(outputs) + [None], outputs = outputs
+    )
+    assert one_card == [0]
+    assert error is None
+    assert [_mask(launch) for launch in launches] == masks
+    assert [_fit_mode(launch[0]) for launch in launches] == fit
+    assert backend._child_gpu_physical_ids == tuple(int(i) for i in masks[-1].split(","))
+    if _NO_KERNELS not in outputs:
+        assert set(backend._planned_vram_mib) == set(backend._child_gpu_physical_ids)
+    assert backend.gpu_ids is None and backend._requested_gpu_ids is None
+
+
+@pytest.mark.parametrize("flag", ["--mmproj-device", "-devd"])
+def test_a_companion_on_another_card_keeps_that_card(monkeypatch, tmp_path, one_card, flag):
+    _backend, launches, error = _load(
+        monkeypatch, tmp_path, returncodes = [None], extra_args = [flag, "CUDA1"]
+    )
+    assert one_card == [None] and error is None
+    assert [_mask(launch) for launch in launches] == ["0,1"]
+
+
+def test_a_cancel_between_the_passes_stops_the_load(monkeypatch, tmp_path, one_card):
+    adopt = LlamaCppBackend.adopt_load_intent_if_matched
+
+    def cancel_in_second_pass(self, intent):
+        if one_card:
+            self._cancel_event.set()
+        return adopt(self, intent)
+
+    monkeypatch.setattr(LlamaCppBackend, "adopt_load_intent_if_matched", cancel_in_second_pass)
+    backend, launches, error = _load(monkeypatch, tmp_path, returncodes = [None])
+    assert one_card == [0] and error is None
+    assert not launches and not backend._healthy

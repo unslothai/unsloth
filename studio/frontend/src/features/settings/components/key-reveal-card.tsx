@@ -3,6 +3,7 @@
 
 import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import {
   Tooltip,
   TooltipContent,
@@ -17,7 +18,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ApiKeyAccess } from "../api/api-keys";
 
-const ACCESS_OPTIONS: ApiKeyAccess[] = ["full", "inference"];
+const ACCESS_OPTIONS = ["full", "inference"] as const;
 
 function selectToken(input: HTMLInputElement | null) {
   if (!input) return;
@@ -40,6 +41,8 @@ export function KeyRevealCard({
 }) {
   const t = useT();
   const pillId = useId();
+  const switchId = useId();
+  const shownAccess = access === "full" ? "full" : "inference";
   const [saving, setSaving] = useState(false);
   const pickAccess = async (option: ApiKeyAccess) => {
     if (!onAccessChange || saving || option === access) return;
@@ -119,13 +122,15 @@ export function KeyRevealCard({
           {access && onAccessChange ? (
             <div className="hub-tab-toggle inline-flex h-control items-center rounded-full">
               {ACCESS_OPTIONS.map((option) => {
-                const active = access === option;
+                const active = shownAccess === option;
                 return (
                   <Tooltip key={option}>
                     <TooltipTrigger asChild={true}>
                       <button
                         type="button"
-                        onClick={() => void pickAccess(option)}
+                        onClick={() => {
+                          if (!active) void pickAccess(option);
+                        }}
                         aria-pressed={active}
                         disabled={saving}
                         className={cn(
@@ -162,6 +167,26 @@ export function KeyRevealCard({
           </Button>
         </div>
       </div>
+      {access && access !== "full" && onAccessChange ? (
+        <div className="flex items-center justify-between gap-3">
+          <label htmlFor={switchId} className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-ui-12 font-medium text-foreground">
+              {t("settings.apiKeys.accessSwitchAllow")}
+            </span>
+            <span className="text-ui-11 text-muted-foreground">
+              {t("settings.apiKeys.accessSwitchHint")}
+            </span>
+          </label>
+          <Switch
+            id={switchId}
+            checked={access === "inference_switch"}
+            disabled={saving}
+            onCheckedChange={(on) =>
+              void pickAccess(on ? "inference_switch" : "inference")
+            }
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

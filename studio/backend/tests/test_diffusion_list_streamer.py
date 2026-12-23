@@ -168,6 +168,27 @@ def test_streamed_stack_is_bit_identical_and_prefetches(resident):
         assert torch.equal(stack(x), want)
 
 
+@cuda
+def test_a_list_that_ends_early_streams_its_first_members_and_leaves_the_rest():
+    ref = _Stack().cuda().eval()
+    stack = _Stack().eval()
+    stack.inp.cuda()
+    asked = []
+    streamer = op.stream_module_list(
+        stack, stack.layers, "cuda", 1, keep_going = lambda b: asked.append(b) or len(asked) < 3
+    )
+    assert streamer.streamed == 2
+    assert not any(p.is_pinned() for layer in stack.layers[3:] for p in layer.parameters())
+    for layer in stack.layers[3:]:
+        layer.cuda()
+    x = torch.randn(8, 64, device = "cuda")
+    with torch.no_grad():
+        want = ref(x)
+        for _ in range(3):
+            assert torch.equal(stack(x), want)
+    streamer.remove()
+
+
 def test_a_stream_over_the_callers_host_cap_is_refused_before_pinning(monkeypatch):
     import core.inference.diffusion_memory as dm
 

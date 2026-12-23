@@ -25,6 +25,7 @@ test("a rendered React file registers its artifact iframe and returns the cleanu
   const TextFile = component(source.slice(source.indexOf("function TextFile("), source.indexOf("export function FileView(")), {
     useState: (initial: unknown) => [initial === null ? "demo" : initial],
     useBrowserStore: (select: (state: unknown) => unknown) => select({ fileViews: { tab1: { mode: "preview" } } }),
+    useT: () => () => "",
     textFileKind: () => "react",
     useCallback: (callback: unknown) => callback,
     useMemo: (callback: () => unknown) => callback(),

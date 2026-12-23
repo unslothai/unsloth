@@ -217,3 +217,26 @@ def test_cuda_first_forward_is_bit_identical_and_prefetched(monkeypatch, seed):
     assert streamer.stats()["prefetched"] - first["prefetched"] == 5
     assert streamer.prefetcher.inflight_bytes == 0 and not streamer.prefetcher.ready
     streamer.remove()
+
+
+def test_the_list_ends_where_the_caller_runs_out_of_room(stub):
+    stack = _Stack()
+    want = _Stack()(torch.ones(1, 8))
+    asked = []
+
+    def two(block):
+        asked.append(block)
+        return len(asked) < 3
+
+    streamer = op.stream_module_list(stack, stack.layers, "cpu", 1, keep_going = two)
+    assert streamer.streamed == 2 and len(streamer.groups) == 2 and asked == list(stack.layers)[1:4]
+    assert streamer.streamed_indices == [1, 2]
+    assert streamer.pinned_bytes == sum(op._group_nbytes(g) for g in streamer.groups)
+    hooked = [bool(layer._forward_pre_hooks) for layer in stack.layers]
+    assert hooked == [False, True, True, False, False, False]
+    assert torch.equal(_run(stack, stub), want)
+    streamer.remove()
+    # no room at all, or an error (a cancelled load): the caller's own streamer takes the members
+    assert op.stream_module_list(stack, stack.layers, "cpu", 1, keep_going = lambda b: False) is None
+    assert op.stream_module_list(stack, stack.layers, "cpu", 1, keep_going = lambda b: 1 / 0) is None
+    assert not any(layer._forward_pre_hooks for layer in stack.layers)

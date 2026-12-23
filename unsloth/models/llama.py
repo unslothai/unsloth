@@ -1567,6 +1567,12 @@ def _split_layer_rope_tables(model, device, position_embeddings, rope_len, rows)
         return None
 
     def device_of(layer):
+        # A layer with no published device would be answered with cuda:0, the wrong card for every rank but the first.
+        if (
+            "_per_layer_device" not in layer.__dict__
+            and "_per_layer_device_index" not in layer.__dict__
+        ):
+            return device
         return per_layer_device(layer)[0]
 
     try:
@@ -5436,10 +5442,8 @@ class FastLlamaModel:
             cast_host_read_tables(model, False, correct_dtype)
         except Exception:
             pass
-        model, tokenizer = patch_model_and_tokenizer(
-            model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype
-        )
-        return model, tokenizer
+        from .fsdp2_load import patch_loaded_model
+        return patch_loaded_model(model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype)
 
     @staticmethod
     @seed_default_lora_init

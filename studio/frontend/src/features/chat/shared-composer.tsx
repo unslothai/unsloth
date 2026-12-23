@@ -25,6 +25,7 @@ import {
   committedServerTuningState,
 } from "./lib/server-tuning-fields";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
+import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { PlusAddSkillRow, PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { useExpandedComposerFill } from "@/components/assistant-ui/use-expanded-composer-fill";
@@ -807,7 +808,7 @@ export function SharedComposer({
     pendingImagesRef.current = pendingImages;
     pendingAudioRef.current = pendingAudio;
   }, [text, pendingImages, pendingAudio]);
-  const [dragging, setDragging] = useState(false);
+  const [overBox, setOverBox] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [skillsOn, setSkillsOn] = useSkillsSwitch();
@@ -1363,6 +1364,9 @@ export function SharedComposer({
       trackAttaching(() => addFilesUntracked(input)),
     [trackAttaching, addFilesUntracked],
   );
+
+  const overWindow = useWindowFileDrop(chatActive, () => isSurfaceInForeground(COMPOSER_INPUT_SELECTOR), (files) => void addFiles(files));
+  const dragging = overBox || overWindow;
 
   // Plain paste: a paste event carries no modifiers, so the chord is read from the keydown before it.
   const plainPasteAtRef = useRef(0);
@@ -2948,15 +2952,15 @@ export function SharedComposer({
         onDragOver={(e) => {
           if (isTauri || isPortaledDrop(e)) return;
           e.preventDefault();
-          setDragging(true);
+          setOverBox(true);
         }}
-        onDragLeave={() => setDragging(false)}
+        onDragLeave={() => setOverBox(false)}
         onDrop={(e) => {
           // Phase 1 native model drops own Tauri local-path drops. Restore browser attachment drops in
           // Tauri once Phase 1d adds token bridging.
           if (isTauri || isPortaledDrop(e)) return;
           e.preventDefault();
-          setDragging(false);
+          setOverBox(false);
           void addFiles(e.dataTransfer.files);
         }}
       >
@@ -3296,7 +3300,7 @@ export function SharedComposer({
                 }
                 aria-expanded={isWritingExpanded}
                 aria-controls={inputId}
-                className="unsloth-composer-expand absolute -right-1 top-0 size-8 rounded-full bg-transparent text-muted-foreground hover:bg-transparent hover:text-muted-foreground dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
+                className="unsloth-composer-expand absolute right-1.5 top-0 size-8 rounded-full bg-transparent text-muted-foreground hover:bg-transparent hover:text-muted-foreground dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={toggleWritingExpanded}
               >
