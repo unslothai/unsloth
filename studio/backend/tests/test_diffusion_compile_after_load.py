@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
+import types
 
 import pytest
 
@@ -408,7 +410,7 @@ def test_a_request_stops_the_pass_between_two_blocks(engine):
         thread.start()
         thread.join()
 
-    handle = engine.dit.blocks[2].register_forward_pre_hook(request, prepend = True)
+    handle = engine.dit.blocks[1].register_forward_hook(request)
     assert b.after_load_pass(state) is False
     handle.remove()
     assert engine.dit.ran == 2
@@ -501,6 +503,37 @@ def test_a_request_stops_a_compiling_pass_between_two_blocks_and_keeps_what_it_c
     assert b.after_load_pass(state) is True
 
 
+def test_a_request_stops_the_pass_between_two_streamed_blocks(engine, compiles):
+    """Streamed blocks compile below their offload hook and have no compiled call of their own: the pass ran on to the
+    end of its step, about 3 s in which a request, Stop or an unload waited (FLUX.3 klein int8, RTX 4090)."""
+    b, state = engine.b, engine.state
+    state.after_load = "compile"
+    count, backend = compiles
+
+    def request_while_compiling(gm, example):
+        if not count:
+            thread = threading.Thread(target = idle.activity)
+            thread.start()
+            thread.join()
+        return backend(gm, example)
+
+    blocks = engine.dit.blocks
+    for block in blocks:
+        compiled = torch.compile(block.forward, backend = request_while_compiling, dynamic = False)
+        block.forward = compiled
+        block._compiled_call_impl = None
+        block._unsloth_below_hook_ref = object()
+    assert b.after_load_pass(state) is False
+    assert len(count) == 1 and b.log[-1] == 0  # the second block of the first step never ran
+    assert all(not m._forward_pre_hooks for m in blocks)
+    assert b.after_load_pass(state) is True  # a later idle spell does the rest
+    done = len(count)
+    with torch.no_grad():
+        engine.dit(engine.x, engine.t[0])
+        engine.dit(engine.x, engine.t)
+    assert len(count) == done, "the hooks were no part of a graph"
+
+
 @pytest.mark.parametrize("after_load", ["compile", "warm"])
 def test_the_pass_renders_with_the_adapters_baked_in_at_load(engine, after_load):
     import core.inference.diffusion as d
@@ -549,6 +582,22 @@ def test_a_wrapped_compiled_call_never_stops_a_later_image():
     restore()
     module(2)
     assert calls == [1, 2] and halts == [1]
+
+
+def test_a_stopped_block_has_not_copied_its_weights_to_the_card():
+    module, ran = torch.nn.Identity(), []
+    module.register_forward_pre_hook(lambda *_a: ran.append("onload"))
+
+    def halt(*_a):
+        raise idle.Preempted()
+
+    restore = bg.stop_between([module], halt)
+    with pytest.raises(idle.Preempted):
+        module(1)
+    assert not ran
+    restore()
+    module(1)
+    assert ran == ["onload"]
 
 
 def test_it_waits_for_renders_loads_and_kernel_checks(engine, monkeypatch):
@@ -622,8 +671,8 @@ def test_a_chat_that_outlived_its_request_keeps_the_card(engine):
             return render(**kw)
 
     b.generate = generate
-    handle = engine.dit.blocks[2].register_forward_pre_hook(
-        lambda *_a: held or held.append(archive.hold_inference()), prepend = True
+    handle = engine.dit.blocks[1].register_forward_hook(
+        lambda *_a: held or held.append(archive.hold_inference())
     )
     try:
         assert b.after_load_pass(state) is False
@@ -632,6 +681,42 @@ def test_a_chat_that_outlived_its_request_keeps_the_card(engine):
         handle.remove()
         held.pop()()
     assert b.after_load_pass(state) is True
+
+
+def test_the_pass_and_the_kernel_timing_never_run_together(engine, monkeypatch):
+    import core.inference.diffusion_int8_cutlass_defer as defer
+
+    defer._reset_for_tests()
+    monkeypatch.setenv(defer.IDLE_ENV, "0.05")
+    b, state, ran = engine.b, engine.state, []
+    render = b.generate
+
+    def unit() -> int:
+        ran.append((engine.dit.ran, b.after_load_ready(state)))
+        return 1
+
+    def generate(**kw):
+        with b._int8_defer_render():
+            defer.schedule(0, [unit], None, lambda: 0, lambda: None)
+            with defer._COND:
+                defer._ensure_worker()  # as if an earlier job had left its worker running
+            time.sleep(0.3)  # well past the idle delay
+            assert not ran and not defer.status()["running"]
+            render(**kw)
+
+    with b._int8_defer_render():
+        pass  # nothing is timed before the first render has ended
+    monkeypatch.setattr(b, "generate", generate)
+    try:
+        assert b.after_load_pass(state) is True
+        end = time.monotonic() + 10
+        while (defer.pending() or defer.status()["running"]) and time.monotonic() < end:
+            time.sleep(0.02)
+        # it began after the last step of the pass, and no pass may begin beside it
+        assert ran == [(engine.dit.ran, False)]
+        assert b.after_load_ready(state) is True
+    finally:
+        defer._reset_for_tests()
 
 
 def test_a_users_image_makes_the_pass_needless(engine):
@@ -667,4 +752,166 @@ def test_strix_halo_int8_compiles_after_the_load(monkeypatch, arch, engaged, fac
     assert d._after_load_mode(*asked, **facts) is None
     monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE")
     monkeypatch.setattr(tq, "_rocm_cuda", lambda target: False)
+    assert tq.rdna_compiles_after_load(target, engaged) is False
+
+
+@pytest.mark.parametrize(
+    "device, engaged, facts, mode",
+    [
+        ("cuda", "int8", {}, "compile"),
+        (
+            "cuda",
+            "fp8",
+            {"resident": False},
+            "compile",
+        ),  # 8 and 12 GB cards stream part of the model
+        ("cuda", None, {}, None),  # a dense model compiles in the background already
+        ("cuda", "int8", {"compiled": False}, None),
+        ("cuda", "int8", {"background": True}, None),
+        ("mps", "int8", {}, None),
+    ],
+)
+def test_a_quantised_nvidia_load_traces_after_the_load(monkeypatch, device, engaged, facts, mode):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as d
+    from core.inference import diffusion_transformer_quant as tq
+
+    monkeypatch.setattr(tq, "_rocm_cuda", lambda target: False)
+    facts = {"compiled": True, "resident": True, "background": False, **facts}
+    asked = (SimpleNamespace(device = device), engaged)
+    assert d._after_load_mode(*asked, **facts) == mode
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_BG_COMPILE", "0")
     assert d._after_load_mode(*asked, **facts) is None
+
+
+@pytest.mark.parametrize("split", ["", "tensor", "layer", "cfg", "replicas"])
+def test_a_load_on_two_cards_is_left_alone(engine, monkeypatch, split):
+    from core.inference import diffusion_multigpu as mg, diffusion_tp2
+
+    class Pipe:
+        transformer = engine.dit
+
+    started, pipe = [], Pipe()
+    state = types.SimpleNamespace(pipe = pipe, after_load = "compile")
+    monkeypatch.setattr(bg, "after_load", lambda *a: started.append(a))
+    monkeypatch.setattr(diffusion_tp2, "is_installed", lambda module: split == "tensor")
+    monkeypatch.setattr(mg, "is_split", lambda p: split == "layer")
+    monkeypatch.setattr(engine.b, "card_replicas_serving", lambda: split == "replicas")
+    monkeypatch.setattr(mg, "_CFG_ROUTERS", {pipe: object()} if split == "cfg" else {})
+    engine.b._arm_after_load(state)
+    assert len(started) == (0 if split else 1)
+    assert state.after_load == (None if split else "compile")
+
+
+def test_a_stopped_pass_leaves_no_traceback_in_the_log(caplog):
+    from core.inference import diffusion_batch_idle_race as race, diffusion_bg_compile as bg
+
+    log = logging.getLogger("diffusers.modular_pipelines.modular_pipeline")
+    log.propagate, before = True, log.propagate
+    try:
+        with caplog.at_level(logging.ERROR, logger = log.name):
+            with bg.quiet_block_errors():
+                with race.idle_render([2]) as stopped:
+                    assert stopped is not None
+                    log.error("the pass")
+                other = threading.Thread(target = log.error, args = ("an image",))
+                other.start()
+                other.join()
+            log.error("later")
+    finally:
+        log.propagate = before
+    assert [r.getMessage() for r in caplog.records] == ["an image", "later"]
+
+
+@pytest.mark.parametrize("in_the_pass", [False, True])
+def test_an_unload_does_not_wait_for_a_second_collection(monkeypatch, in_the_pass):
+    import types
+
+    from core.inference import diffusion as d, diffusion_batch_idle_race as race
+
+    cleared = []
+    monkeypatch.setattr(d, "clear_gpu_cache", lambda: cleared.append(1))
+    backend = types.SimpleNamespace(_load_token = 1, _teardown_epoch = 0)
+
+    @d._release_render_on_unload
+    def render(self):
+        self._load_token += 1  # an unload meanwhile
+        raise race.Preempted()
+
+    with race.idle_render([2]) if in_the_pass else contextlib.nullcontext():
+        with pytest.raises(race.Preempted):
+            render(backend)
+    assert len(cleared) == (0 if in_the_pass else 1)
+
+
+def _as_compiled(engine):
+    """As compiled, without a compiler."""
+    engine.state.after_load = "compile"
+    for block in engine.dit.blocks:
+        block._compiled_call_impl = block._call_impl
+
+
+def _stopped_image(
+    engine,
+    stop_at,
+    steps = 2,
+):
+    """An image of a fresh load whose Stop comes while block ``stop_at`` (counted over the image) runs."""
+    import core.inference.diffusion as d
+
+    cancel, stepped, ran = threading.Event(), [], []
+
+    def note(_module, _args, _out):
+        ran.append(1)
+        if len(ran) == stop_at:
+            cancel.set()
+
+    handles = [block.register_forward_hook(note) for block in engine.dit.blocks]
+    try:
+        with d._stops_in_the_first_step(engine.state, cancel, stepped), torch.no_grad():
+            for _ in range(steps):
+                engine.dit(engine.x, engine.t)
+                stepped.append(True)
+    except d.StopRequested as exc:
+        return len(ran), str(exc)
+    finally:
+        for handle in handles:
+            handle.remove()
+    return len(ran), None
+
+
+def test_stop_ends_the_first_step_of_a_load_between_two_blocks(engine):
+    import core.inference.diffusion as d
+
+    _as_compiled(engine)
+    n = len(engine.dit.blocks)
+    before = [b._compiled_call_impl for b in engine.dit.blocks]
+    assert n > 1
+    assert _stopped_image(engine, 1) == (1, d.DIFFUSION_CANCELLED_MSG)
+    # from the second step on it waits for the step's end, as before
+    assert _stopped_image(engine, n + 1) == (2 * n, None)
+    assert [b._compiled_call_impl for b in engine.dit.blocks] == before
+
+
+@pytest.mark.parametrize("case", ["a later image", "another load", "switched off", "the pass"])
+def test_nothing_else_stops_inside_a_step(engine, monkeypatch, case):
+    _as_compiled(engine)
+    n = len(engine.dit.blocks)
+    if case == "a later image":
+        engine.state.generation_count = 1
+    elif case == "another load":
+        engine.state.after_load = None
+    elif case == "switched off":
+        monkeypatch.setenv(bg.AFTER_LOAD_ENV, "0")
+    with idle.idle_render([2]) if case == "the pass" else contextlib.nullcontext():
+        assert _stopped_image(engine, 1) == (2 * n, None)
+
+
+def test_stop_waits_while_a_step_is_recorded(engine):
+    """Raised inside a recording, it would count as a failed one and turn the load's CUDA graphs off."""
+    from core.inference import diffusion_cuda_graph as cg
+
+    _as_compiled(engine)
+    with cg._recording_step():
+        assert _stopped_image(engine, 1) == (2 * len(engine.dit.blocks), None)

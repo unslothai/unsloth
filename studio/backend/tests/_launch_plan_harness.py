@@ -135,6 +135,34 @@ PROFILES = {
         "avail_mib": 22600,
     },
     "c112k_kvr": {"ctx": 114688, "help_extra": "kv_resident"},
+    # An 80K context on one slot, on a build that reads LLAMA_SERVER_CACHE_HYBRID_KEEP and on one that does not.
+    "c80k": {"ctx": 81920, "n_parallel": 1, "hybrid_keep_lib": True},
+    "c80k_old": {"ctx": 81920, "n_parallel": 1},
+    "c80k_off": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "env": {"UNSLOTH_SERVER_CACHE_HYBRID_KEEP": "off"},
+    },
+    "c80k_user_cache": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--cache-ram", "900"],
+    },
+    "c80k_user_ckpt": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--ctx-checkpoints", "26"],
+    },
+    "c80k_np2": {"ctx": 81920, "n_parallel": 2, "hybrid_keep_lib": True},
+    "c80k_user_np2": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--parallel", "2"],
+    },
     "txt16_kvr": {
         "cpus": 16,
         "phys": 16,
@@ -621,6 +649,10 @@ def cells(full = None):
     ):
         add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
+    # Qwen4 on a 12 GB card gets 128K once llama.cpp carries the KV growth fix.
+    for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
+        for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+            add("cuda-linux", model, 12, 4, 64, profile)
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_nomark", "pin_oi_lib_off"):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
@@ -1854,6 +1886,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     OL.layout_from_gguf = _layout_memo(OL.layout_from_gguf)
     L._linux_math_core_count = lambda *x, **k: phys
+    # The cells are x86 PCs without AMX, whatever machine plans them.
+    L._cpu_repack_types = lambda env = None: L._REPACK_TYPES_X86
     CQ._cgroup_cpu_limit = lambda *x, **k: None
     if hasattr(B, "_get_gpu_memory_nvml"):
         B._get_gpu_memory_nvml = staticmethod(lambda *x, **k: [])
@@ -1965,6 +1999,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
         L._llama_lib_has_banded_pos = lambda *a, **k: True
+    if prof.get("lib_names"):
+        _names_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in prof["lib_names"] or _names_reads(
+            d, g, name, *a, **k
+        )
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
         _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)
@@ -1986,6 +2025,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
         L._cpu_has_avx512_vnni = lambda: True
+    if prof.get("hybrid_keep_lib") and hasattr(L, "_HYBRID_KEEP_ENV"):
+        _hk_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
+            d, g, name, *a, **k
+        )
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
@@ -2234,6 +2278,8 @@ def summary(row, models_dir = None):
         "load=%s" % (flag(a, "--load-mode") or "-"),
         "mmproj=%s" % (os.path.basename(mmproj) if isinstance(mmproj, str) else "-"),
     ]
+    if "--no-repack" in a:
+        parts.append("repack=off")
     if flag(a, "--image-max-tokens"):
         parts.append("img=%s" % flag(a, "--image-max-tokens"))
     if flag(a, "--kv-resident"):

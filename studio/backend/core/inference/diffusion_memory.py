@@ -2515,7 +2515,7 @@ def torchao_offload_plan(
     """Placement a torchao ``scheme`` denoiser survives under ``plan``, or None (sequential offload: never measured).
     ``reclaimable_host_mib``: host RAM the outgoing pipeline frees before this one pins. ``streamed_mib``: what of the
     denoiser streams (``streamed_denoiser_mib``), so a host too small to pin it whole pins that part only. ``staged``:
-    the caller also takes a stream with no up-front pin where ``torchao_stream_staged`` runs one (WSL2)."""
+    a caller that reads the hosted file also takes a stream with no up-front pin."""
     if plan_keeps_transformer_resident(plan):
         return plan
     policy = getattr(plan, "offload_policy", OFFLOAD_NONE)
@@ -2532,13 +2532,17 @@ def torchao_offload_plan(
     ):
         # low_vram streams by default; a scheme that cannot stream keeps the whole-module tier it had before.
         whole = _low_vram_whole_module(plan)
-        return whole if whole is not None and _model_offload_fits_quantised(whole) else None
+        if whole is not None and _model_offload_fits_quantised(whole):
+            return whole
+        if not (streams and staged and _plan_on_discrete_cuda(plan) and torchao_stream_unpinned()):
+            return None
+        return _partial_pin_plan(plan if policy != OFFLOAD_MODEL else torchao_streaming_plan(plan))
     if policy != OFFLOAD_MODEL:
         return plan
     return torchao_streaming_plan(plan)
 
 
-# "0": a torchao denoiser streams only from an up-front pinned copy, on WSL2 too.
+# "0": torchao denoisers stream only from pinned blocks; a host that cannot pin them loads the bf16 shards.
 STAGED_TORCHAO_STREAM_ENV = "UNSLOTH_DIFFUSION_STAGED_TORCHAO_STREAM"
 
 
@@ -2558,6 +2562,28 @@ def torchao_stream_staged() -> bool:
     return async_prefetch_enabled() and _is_wsl2_nvidia()
 
 
+def torchao_stream_unpinned(device: Any = None) -> bool:
+    if (
+        _is_wsl2()
+        or _env_off(STAGED_TORCHAO_STREAM_ENV)
+        or _env_off(PARTIAL_DENOISER_PIN_ENV)
+        or (os.environ.get(GROUP_OFFLOAD_PIN_ENV) or "").strip()
+        or _pinned_memory_capped()
+        or not _streaming_prefetch_enabled()
+        or not host_pinning_allowed(device)
+    ):
+        return False
+    from .diffusion_offload_prefetch import async_prefetch_enabled
+
+    torch = sys.modules.get("torch")
+    return async_prefetch_enabled() and not (torch is not None and is_rocm_torch(torch))
+
+
+def _plan_on_discrete_cuda(plan: Any) -> bool:
+    memory = getattr(plan, "device_memory", None)
+    return getattr(memory, "device", None) == "cuda" and not getattr(memory, "is_unified", False)
+
+
 def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
     """Lazy pinning refuses torchao and the stream-free fallback ran ~35x slower, so require an up-front pin."""
     forced = str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower()
@@ -2572,8 +2598,8 @@ def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
         denoiser = int(est["model_dense_mib"]) - int(est["companion_dense_mib"])
     except Exception:  # noqa: BLE001 - an unsized plan cannot prove the pin fits
         return False
-    budget = _pin_budget_mib()
-    return budget is not None and 0 <= denoiser <= budget + max(0, int(reclaimable_host_mib))
+    budget = _pin_budget_after_unload_mib(reclaimable_host_mib)
+    return budget is not None and 0 <= denoiser <= budget
 
 
 def _torchao_stream_stageable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
@@ -2585,8 +2611,8 @@ def _torchao_stream_stageable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
         denoiser = int(est["model_dense_mib"]) - int(est["companion_dense_mib"])
     except Exception:  # noqa: BLE001 - an unsized plan cannot prove the copy fits
         return False
-    budget = _pin_budget_mib(pageable = True)
-    return budget is not None and 0 <= denoiser <= budget + max(0, int(reclaimable_host_mib))
+    budget = _pin_budget_after_unload_mib(reclaimable_host_mib, pageable = True)
+    return budget is not None and 0 <= denoiser <= budget
 
 
 # "0": a torchao denoiser streams only when host RAM holds a pinned copy of all of it, resident blocks included.
@@ -2655,8 +2681,8 @@ def _partial_denoiser_pin_supported(device: Any = None) -> bool:
 def _streamed_part_pinnable(streamed_mib: Optional[int], reclaimable_host_mib: int = 0) -> bool:
     if streamed_mib is None or not _partial_denoiser_pin_supported():
         return False
-    budget = _pin_budget_mib()
-    return budget is not None and int(streamed_mib) <= budget + max(0, int(reclaimable_host_mib))
+    budget = _pin_budget_after_unload_mib(reclaimable_host_mib)
+    return budget is not None and int(streamed_mib) <= budget
 
 
 def _partial_pin_plan(plan: Any) -> Any:
@@ -2665,7 +2691,7 @@ def _partial_pin_plan(plan: Any) -> Any:
         estimates = {**plan.estimates, _PARTIAL_PIN_ESTIMATE: True},
         reasons = tuple(plan.reasons)
         + (
-            "host RAM pins only the transformer blocks that stream; the resident ones stay file-mapped",
+            "host RAM pins at most the transformer blocks that stream; the others stay file-mapped",
         ),
     )
 
@@ -2682,7 +2708,7 @@ def _mark_partial_denoiser_pins(pipe: Any, modules: Iterable[Any], device: Any) 
     if (
         not getattr(pipe, _PARTIAL_PIN_ATTR, False)
         or not modules
-        or not _partial_denoiser_pin_supported(device)
+        or not (_partial_denoiser_pin_supported(device) or torchao_stream_unpinned(device))
     ):
         return False
     if not all(
@@ -4038,13 +4064,19 @@ def _stream_companion_unpinned(
     return True
 
 
+# Set on a weight that is widened on the card for its call: the bytes it takes there, which every fit check prices.
+CARD_BYTES_ATTR = "_unsloth_card_bytes"
+
+
 def _module_storage_bytes(module: Any, seen: set[int]) -> int:
     storage_bytes = 0
     for tensor in list(module.parameters(recurse = True)) + list(module.buffers(recurse = True)):
         if id(tensor) in seen:
             continue
         seen.add(id(tensor))
-        storage_bytes += int(tensor.numel()) * int(tensor.element_size())
+        storage_bytes += int(
+            getattr(tensor, CARD_BYTES_ATTR, 0) or tensor.numel() * tensor.element_size()
+        )
     return storage_bytes
 
 
@@ -4978,8 +5010,8 @@ def _quant_variant_tag(dits: list) -> str:
 
 
 def _loaded_component_mib(pipe: Any) -> Optional[dict[str, tuple[int, str]]]:
-    """name -> (MiB, role in 'dit' / 'text_encoder' / 'other') from storage bytes (a torchao int8 weight counts its
-    int8 data + scales); None when unreadable."""
+    """name -> (MiB, role in 'dit' / 'text_encoder' / 'other') from the bytes on the card (a torchao int8 weight
+    counts its int8 data + scales); None when unreadable."""
     try:
         import torch
 
@@ -4993,7 +5025,7 @@ def _loaded_component_mib(pipe: Any) -> Optional[dict[str, tuple[int, str]]]:
                 if id(tensor) in seen:
                     continue
                 seen.add(id(tensor))
-                nbytes += sum(_storage_nbytes(tensor))
+                nbytes += getattr(tensor, CARD_BYTES_ATTR, 0) or sum(_storage_nbytes(tensor))
             name = str(name)
             role = (
                 "dit"
@@ -9742,24 +9774,34 @@ def _pin_reserve_mib(total_mib: int) -> int:
     return max(_PIN_RESERVE_MIN_MIB, int(total_mib * _PIN_RESERVE_FRACTION))
 
 
-def _pin_budget_mib(pageable: bool = False) -> Optional[int]:
+def _pin_budget_after_unload_mib(reclaimable_mib: int, **kwargs: Any) -> Optional[int]:
+    """``_pin_budget_mib`` as it reads once the outgoing models gave ``reclaimable_mib`` back. Added to the free RAM,
+    not to the budget: that is floored at 0 under the reserve and capped on WSL2."""
+    credit = max(0, int(reclaimable_mib))
+    return (
+        _pin_budget_mib(**kwargs, reclaimable_mib = credit) if credit else _pin_budget_mib(**kwargs)
+    )
+
+
+def _pin_budget_mib(pageable: bool = False, reclaimable_mib: int = 0) -> Optional[int]:
     """Pinnable host MiB leaving ``max(4 GiB, 15%)`` of the cgroup-capped total free, or None if unreadable.
     ``pageable``: the same share for a copy that is not pinned (WSL2 bounds the pinned one further)."""
     total = _host_ram_capacity_mib()
     available = _available_system_memory_mib()
     if total is None or available is None:
         return None
-    available = _pin_available_mib(int(available))
+    available = _pin_available_mib(int(available)) + reclaimable_mib
     reserve = _pin_reserve_mib(int(total))
     if sys.platform == "win32":
         # page-locked pages are charged to the commit limit; physical availability alone does not see it (#13432)
         headroom = _windows_commit_headroom_mib()
         if headroom is None:
             return None
-        available = min(available, int(headroom))
+        available = min(available, int(headroom) + reclaimable_mib)
     elif not pageable and _is_wsl2_nvidia() and not _WSL2_VIDEO_LOAD.is_set():
         reserve = max(reserve, int(int(total) * _WSL2_PIN_FREE_SHARE))
-        share = int(int(total) * _WSL2_PIN_SHARE) - _locked_host_mib()
+        locked = max(0, _locked_host_mib() - reclaimable_mib)
+        share = int(int(total) * _WSL2_PIN_SHARE) - locked
         available = min(available, reserve + max(0, share))
     return max(0, available - reserve)
 
@@ -12330,7 +12372,9 @@ def _apply_group_offload(
         pin_streamed = (True, True)
         dit_pin_mib = 0
         partial_dits = False
-        if stream_text_encoders and "low_cpu_mem_usage" in _params:
+        if (stream_text_encoders or getattr(pipe, _PARTIAL_PIN_ATTR, False)) and (
+            "low_cpu_mem_usage" in _params
+        ):
             # The streamed path PINS every offloaded parameter in host RAM when a copy stream is in use (diffusers
             # group_offloading `_init_cpu_param_dict`), which is a fine trade when group offload was already the plan.
             # Pin only what host RAM covers (unbounded pinning hurt #8188); unpinned re-pins on every onload.
