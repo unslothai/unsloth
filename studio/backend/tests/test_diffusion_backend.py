@@ -843,8 +843,6 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     )
 
     monkeypatch.setitem(sys.modules, "torch", torch)
-    # the pin reads torch.compiler and torch.version on every load; this torch has neither
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.diffusion.clear_gpu_cache", lambda: None)
     # The fake torch is a CUDA build: host or earlier-test ROCm detection must not leak in.
