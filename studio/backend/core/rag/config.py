@@ -45,7 +45,7 @@ SOURCE_TEXT_EXTS = frozenset(
     .srt .vtt .sbv .ass .ssa .sub .lrc
     .csv .tsv .psv .json .jsonl .ndjson .jsonc .json5 .geojson .kml .gpx .har .avsc .xml .yaml .yml .toml .ini
     .cfg .conf .cnf .env .properties .plist .edn .ron .cue .lock .mod .sum .reg .desktop .service
-    .po .pot .strings .resx .xliff .xlf .ics .vcf .eml .mbox .m3u8 .pls
+    .po .pot .strings .resx .xliff .xlf .ics .vcf .mbox .m3u8 .pls
     .css .scss .sass .less .styl .svg .vue .svelte .astro .pug .jade .haml .slim .ejs .erb .hbs
     .handlebars .mustache .njk .jinja .jinja2 .j2 .twig .liquid .cshtml .razor .aspx .jsp .tpl .qml
     .js .jsx .mjs .cjs .ts .tsx .mts .cts .py .pyi .pyx .pxd .ipynb
