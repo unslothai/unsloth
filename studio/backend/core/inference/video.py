@@ -10784,14 +10784,14 @@ class VideoBackend:
             native_ordinal = h3_split.primary
             native_device_name = h3_split.primary_device
         if h3_sage:
-            # Only the denoiser's card counts: a split puts the encoder alone on the other one, and unpinned is CUDA0.
-            # native_cuda_cc is the lowest card's when unpinned.
+            # The denoiser's card: a split moves only the encoder, and unpinned runs on CUDA0, not on the lowest card.
             sage_cc = sd_cpp_cuda_compute_capability(
                 binary, native_device_name or "CUDA0", probe = False
             )
             h3_sage = sage_cuda_card_ok(native_class, sage_cc or native_cuda_cc)
         if h3_sage:
             native_offload += ("--sage-attn",)
+        h3_max_declined = h3_sage_asked and not h3_sage
         # Before the pin, so a CPU-moved text encoder is pinned there; Auto commits nothing (a render may go resident).
         native_fit_note: Optional[str] = None
         native_fit_flags: Optional[tuple[str, ...]] = None
@@ -11013,17 +11013,14 @@ class VideoBackend:
                                 "speed_mode": (
                                     speed_mode,
                                     SPEED_MAX if h3_sage else SPEED_OFF,
-                                    {
+                                    (f"{H3_SAGE_UNAVAILABLE}; " if h3_max_declined else "")
+                                    + {
                                         (True, True): "sd.cpp SageAttention + BF16 cuBLAS",
                                         (True, False): "sd.cpp SageAttention",
                                         (False, True): "sd.cpp BF16 cuBLAS matmuls",
                                         (False, False): "sd.cpp exact kernels",
-                                    }[(bool(h3_sage), bool(h3_quant_cublas))]
-                                    + (
-                                        f"; {H3_SAGE_UNAVAILABLE}"
-                                        if h3_sage_asked and not h3_sage
-                                        else ""
-                                    ),
+                                    }[(bool(h3_sage), bool(h3_quant_cublas))],
+                                    RESOLVED_FELL_BACK if h3_max_declined else None,
                                 ),
                                 "attention_backend": (
                                     None,
@@ -11031,7 +11028,7 @@ class VideoBackend:
                                     "sd.cpp SageAttention (speed_mode=max)"
                                     if h3_sage
                                     else "sd.cpp diffusion flash attention"
-                                    + (f"; {H3_SAGE_UNAVAILABLE}" if h3_sage_asked else ""),
+                                    + (f"; {H3_SAGE_UNAVAILABLE}" if h3_max_declined else ""),
                                 ),
                                 **(
                                     {

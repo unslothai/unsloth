@@ -5323,6 +5323,7 @@ def test_h3_native_sage_attention_only_where_the_build_has_it(
         assert state.attention_backend == ("sage" if wanted else "flash")
         assert state.speed_mode == ("max" if wanted else "off")
         assert ("not available" in state.resolved["attention_backend"]["reason"]) is not wanted
+        assert state.resolved["speed_mode"]["status"] == ("applied" if wanted else "fell_back")
 
 
 def test_sage_attention_help_entry_reads_only_its_own_lines(monkeypatch):
@@ -5556,9 +5557,8 @@ def test_h3_native_status_names_the_matmul_route(monkeypatch, tmp_path):
         == "sd.cpp SageAttention + BF16 cuBLAS"
     )
     assert reason(devices = _cuda_devices("7.5")) == "sd.cpp exact kernels"
-    assert reason(devices = _cuda_devices("7.5"), speed_mode = "max").startswith(
-        "sd.cpp exact kernels; SageAttention"
-    )
+    declined = reason(devices = _cuda_devices("7.5"), speed_mode = "max")
+    assert declined.startswith("SageAttention") and declined.endswith("sd.cpp exact kernels")
     assert reason(accelerator = False) == "sd.cpp exact kernels"
     monkeypatch.setenv("GGML_CUDA_QUANT_CUBLAS_MIN_BATCH", "0")
     assert reason(devices = _cuda_devices("10.0"), speed_mode = "max") == "sd.cpp SageAttention"
