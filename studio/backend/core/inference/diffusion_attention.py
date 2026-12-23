@@ -2704,16 +2704,41 @@ def _run_rocm_flash_probe(device: str, dtype: Any) -> bool:
     return bool(torch.isfinite(err).item() and err.item() <= _ROCM_FLASH_PROBE_TOL)
 
 
+_ROCM_FLASH_ENV_PREFIXES = ("HSA_", "HIP_", "ROCR_", "ROCM_", "TRITON_", "FLASH_ATTENTION_")
+
+
+def _rocm_flash_check_context(device: str, dtype: Any) -> Optional[str]:
+    """What the check depends on beyond the toolchain key: the check itself, this very card, the kernel, torch's commit
+    and the ROCm / Triton overrides. None where the driver is the Windows one, whose updates cannot be seen."""
+    import hashlib
+    import inspect
+    import platform
+
+    import torch
+
+    if os.name == "nt" or os.path.exists("/dev/dxg"):  # WSL runs on the Windows driver
+        return None
+    props = torch.cuda.get_device_properties(device)
+    card = [str(getattr(props, n, "")) for n in ("uuid", "pci_domain_id", "pci_bus_id")]
+    env = sorted(kv for kv in os.environ.items() if kv[0].startswith(_ROCM_FLASH_ENV_PREFIXES))
+    check = hashlib.sha1(inspect.getsource(_run_rocm_flash_probe).encode("utf-8")).hexdigest()
+    parts = (device, str(dtype), card, platform.release(), torch.version.git_version, env)
+    return repr((*parts, check, _ROCM_FLASH_PROBE_TOL))
+
+
 def _rocm_flash_runs_note(device: str, dtype: Any) -> tuple[Optional[str], Optional[str]]:
-    """``(path, content)`` of the note that flash_attn ran and matched on this card, driver and build; Nones when
-    nothing may be stored."""
-    toolchain = _rocm_flash_toolchain_key(device)
-    path = _rocm_flash_cache_path(toolchain)
-    if path is None:
+    """``(path, content)`` of the note that flash_attn ran and matched here; Nones when nothing may be stored."""
+    try:
+        toolchain = _rocm_flash_toolchain_key(device)
+        path = _rocm_flash_cache_path(toolchain)
+        context = None if path is None else _rocm_flash_check_context(device, dtype)
+        if context is None:
+            return None, None
+        folder, name = os.path.split(path)
+        slot = f"{device}_{dtype}".replace("torch.", "").replace(":", "")
+        return os.path.join(folder, f"runs_{slot}_{name}"), f"{toolchain}|{context}"
+    except Exception:  # noqa: BLE001 - unidentifiable: checked at every start
         return None, None
-    folder, name = os.path.split(path)
-    slot = f"{device}_{dtype}".replace("torch.", "").replace(":", "")
-    return os.path.join(folder, f"runs_{slot}_{name}"), toolchain
 
 
 def _rocm_flash_known_to_run(path: Optional[str], content: Optional[str]) -> bool:
