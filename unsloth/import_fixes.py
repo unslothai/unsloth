@@ -10462,6 +10462,10 @@ def _shell_env_ref(name: str) -> str:
     return f'"${name}"'
 
 
+# PyTorch publishes no torchcodec for cu135; the cu134 build has the same CUDA major.
+_TORCHCODEC_INDEX_TAGS = {"cu135": "cu134"}
+
+
 def _torch_index_url_for_remedy(local_tag: str) -> str:
     """The index a torchcodec remedy should name for a `+local_tag` torch.
 
@@ -10474,9 +10478,8 @@ def _torch_index_url_for_remedy(local_tag: str) -> str:
     if os.environ.get("UNSLOTH_TORCH_INDEX_URL", "").strip():
         # The variable, not its value: mirror URLs may carry credentials and this lands in logs.
         return _shell_env_ref("UNSLOTH_TORCH_INDEX_URL")
-    # There is no torchcodec index for cu135; cu134 has the same CUDA major version.
-    local_tag = "cu134" if local_tag == "cu135" else local_tag
     leaf = os.environ.get("UNSLOTH_TORCH_INDEX_FAMILY", "").strip().strip("/") or local_tag
+    leaf = _TORCHCODEC_INDEX_TAGS.get(leaf, leaf)
     if os.environ.get("UNSLOTH_PYTORCH_MIRROR", "").strip():
         # UNSLOTH_PYTORCH_MIRROR replaces the base of every install_python_stack index, so naming the public site fails on an air-gapped host.
         return f"{_shell_env_ref('UNSLOTH_PYTORCH_MIRROR')}/{leaf}"
@@ -10596,7 +10599,7 @@ def _torchcodec_provenance_hint() -> "str | None":
         return None
     torch_local = str(getattr(torch, "__version__", "")).partition("+")[2].strip().lower()
     codec_local = codec_version.partition("+")[2].strip().lower()
-    if torch_local == codec_local:
+    if codec_local in (torch_local, _TORCHCODEC_INDEX_TAGS.get(torch_local, torch_local)):
         return None  # same provenance, so the failure is something this cannot name
     if not (torch_local == "cpu" or re.fullmatch(r"cu\d+", torch_local or "")):
         return None  # rocm and xpu publish no torchcodec under this name
