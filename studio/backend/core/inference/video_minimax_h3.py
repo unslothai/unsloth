@@ -2663,6 +2663,8 @@ class MiniMaxH3NativeRuntime:
     vram_free_probe: Optional[Callable[[], Any]] = None
     vram_reserve_probe: Optional[Callable[[], Optional[int]]] = None
     multi_gpu: Optional[dict] = field(default = None, compare = False, hash = False)
+    # Set once the engine refused --sage-attn on this device: later launches leave it out.
+    sage_refused: bool = field(default = False, compare = False, hash = False)
 
 
 # 0 / false / off: every render on a fresh one-shot sd-cli.
