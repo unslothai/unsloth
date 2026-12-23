@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO with TRL >= 1.18 and vLLM >= 0.28: vLLM returns the candidates each token was sampled from (sampling_mask) and
-normalises its log-probs over them, so the trainer must too. A reference sampler stands in for vLLM (CPU)."""
+"""GRPO with TRL >= 1.18 and vLLM >= 0.28: vLLM returns the candidates each token was sampled from (sampling_mask). A
+server and structured outputs give log-probs normalised over them, so the trainer must too. A colocated engine patched by
+Unsloth gives log-probs from before top_k / top_p, which must stay scored over the vocabulary. A reference sampler with
+both conventions stands in for vLLM (CPU)."""
 
 import os
 import subprocess
@@ -41,6 +43,7 @@ SCRIPT = textwrap.dedent(
         sys.exit(77)
     try:
         import unsloth_zoo.rl_replacements as zoo
+        import unsloth_zoo.vllm_utils as vllm_utils
         zoo.grpo_sampling_mask_support
         tok = AutoTokenizer.from_pretrained("trl-internal-testing/tiny-Qwen3ForCausalLM")
     except (OSError, AttributeError) as exc:  # checkpoint not cached and no network, or an older unsloth_zoo
@@ -60,6 +63,9 @@ SCRIPT = textwrap.dedent(
         m.for_training = lambda *a, **k: (model.train(), model)[1]
         m.for_inference = lambda *a, **k: (model.eval(), model)[1]
     grammar = "vllm_structured_outputs_regex" in extra
+    # No vLLM here: the sampler below follows the switch as the patched engine does.
+    untruncated = vllm_utils.UNSLOTH_VLLM_UNTRUNCATED_LOGPROBS
+    untruncated["installed"] = True
 
     def init(self, **kw):
         self.model, self.sampler = kw["model"], copy.deepcopy(kw["model"]).eval()
@@ -82,12 +88,13 @@ SCRIPT = textwrap.dedent(
                     z = self.sampler(input_ids = torch.tensor([ids])).logits[0, -1].float()
                 if grammar:
                     z[100:].fill_(-math.inf)
+                before = z.log_softmax(-1)
                 z[z < z.topk(self.top_k).values[-1]] = -math.inf
                 values, order = z.sort()
                 values[values.softmax(-1).cumsum(-1) <= 1 - self.top_p] = -math.inf
                 logp = z.scatter(0, order, values).log_softmax(-1)
                 ids.append(int(torch.multinomial(logp.exp(), 1, generator = rng)))
-                logps.append([float(logp[ids[-1]])])
+                logps.append([float((before if untruncated["on"] and mode == "colocate" else logp)[ids[-1]])])
                 sets.append(torch.isfinite(logp).nonzero()[:, 0].tolist())
             completions.append(ids[len(prompt):]); logprobs.append(logps); masks.append(sets)
         return prompts, completions, logprobs, None, masks
@@ -115,7 +122,8 @@ SCRIPT = textwrap.dedent(
     logs = next(entry for entry in trainer.state.log_history if "loss" in entry)
     # The scored weights are the sampler's on the first step: every importance ratio is 1.
     ratio = {k: v for k, v in logs.items() if "importance_sampling_ratio/m" in k}
-    print("RATIO", ratio)
+    print("RATIO", ratio, "UNTRUNCATED", untruncated["on"])
+    assert untruncated["on"] == (mode == "colocate" and not grammar)
     assert ratio and all(abs(value - 1.0) < 1e-3 for value in ratio.values()), ratio
     """
 )

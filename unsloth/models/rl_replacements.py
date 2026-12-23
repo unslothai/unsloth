@@ -4502,11 +4502,14 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         _setter = (
             "try:\n"
             "    from unsloth_zoo.vllm_utils import set_vllm_untruncated_logprobs as _unsloth_untruncated\n"
+            "    import unsloth_zoo.rl_replacements as _unsloth_zoo_rl\n"
+            "    _unsloth_needs_mask = getattr(_unsloth_zoo_rl, 'grpo_rollouts_need_sampling_mask', None)\n"
             "    _unsloth_llm = getattr(self, 'llm', None) or getattr(getattr(self, 'vllm_generation', None), 'llm', None)\n"
             "    self._unsloth_vllm_untruncated_logprobs = bool(_unsloth_untruncated(\n"
             "        bool(getattr(self, 'use_vllm', False))\n"
             "        and bool(getattr(self, 'vllm_importance_sampling_correction', False))\n"
-            "        and _unsloth_llm is not None,\n"
+            "        and _unsloth_llm is not None\n"
+            "        and not (_unsloth_needs_mask is not None and _unsloth_needs_mask(self)),\n"
             "        _unsloth_llm,\n"
             "    ))\n"
             "except Exception:\n"
@@ -6769,7 +6772,8 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
 
             # UNSLOTH_GRPO_TRUNCATED_SUPPORT=1 or zoo's grpo_truncated_support_automatic: score over the kept set
             # like vLLM's processed_logprobs. The zoo loss refuses mixed normalisations without this marker.
-            # TRL >= 1.18 with vLLM >= 0.28 has the sampler's own candidate sets: nothing to rebuild or refuse then.
+            # TRL >= 1.18 with vLLM >= 0.28 has the sampler's own candidate sets: nothing to rebuild or refuse where
+            # the rollout logprobs are normalised over them (the zoo decides).
             _sampling_support = None
             if kwargs.get("sampling_mask", None) is not None:
                 try:
@@ -9781,11 +9785,14 @@ def grpo_trainer_compute_loss(function_name, function):
             )
         )  # logps
 
-        # vLLM's candidate set per token (TRL >= 1.18, vLLM >= 0.28), scored by the zoo loss. An older zoo has no scorer.
+        # vLLM's candidate set per token (TRL >= 1.18, vLLM >= 0.28), scored by the zoo loss where the rollout logprobs
+        # are normalised over it. An older zoo has no scorer.
         _sampling_mask = inputs.get("sampling_mask", None)
         if _sampling_mask is not None:
             try:
                 from unsloth_zoo.rl_replacements import grpo_sampling_mask_support
+                if grpo_sampling_mask_support(self, _sampling_mask) is None:
+                    _sampling_mask = None
             except ImportError:
                 _sampling_mask = None
         self._unsloth_grpo_sampling_mask = _sampling_mask is not None
