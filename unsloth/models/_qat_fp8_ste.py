@@ -218,9 +218,7 @@ setattr(_int4_fp8_activations_forward, _MARK, True)
 
 
 def keep_qat_dtype_tables_traceable():
-    """Every torchao fake quantizer reads a dict whose keys include TorchAODType. That enum's metaclass overrides
-    __getattribute__ only to print a deprecation warning, and torch 2.16's Dynamo refuses to hash such a key ("Custom
-    metaclass metadata access"): each QAT layer broke its compiled graph, and fullgraph raised. Drop the override."""
+    """Drop TorchAODType's metaclass __getattribute__ (it only warns); torch 2.16's Dynamo can't hash it as a key."""
     try:
         from torchao.quantization.quant_primitives import TorchAODType
 

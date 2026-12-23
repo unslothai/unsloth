@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torch 2.16's Dynamo cannot hash torchao's TorchAODType (its metaclass overrides __getattribute__), a key of the
-dtype tables every fake quantizer reads: each QAT layer broke its compiled graph."""
+"""Regression tests: torch 2.16's Dynamo can't hash torchao's TorchAODType, which broke every compiled QAT layer."""
 
 import copy
 
@@ -41,6 +40,6 @@ def test_only_the_warning_goes_away():
     changed = "__getattribute__" in type(TorchAODType).__dict__
     first = ste.keep_qat_dtype_tables_traceable()
     assert first == (TORCH_216 and changed)
-    assert ste.keep_qat_dtype_tables_traceable() is False  # idempotent
+    assert ste.keep_qat_dtype_tables_traceable() is False
     assert _DTYPE_TO_BIT_WIDTH[TorchAODType.INT4] == 4
     assert TorchAODType["INT4"] is TorchAODType.INT4 and len(list(TorchAODType)) == 7
