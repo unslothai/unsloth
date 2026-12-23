@@ -270,6 +270,13 @@ def _plan(
     device = getattr(z, "device", None)
     if free is None:
         free = _free_bytes(device)
+        if free is not None and _is_mps(device):
+            plan = _plan_shape(vae, batch, latent_frames, height, width, free, device = device)
+            if plan == ((height, width), True):
+                return plan
+            from .video_vae_untiled import flushed_mps_free_bytes
+
+            free = flushed_mps_free_bytes(device)
     return _plan_shape(vae, batch, latent_frames, height, width, free, device = device)
 
 

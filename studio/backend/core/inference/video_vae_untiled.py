@@ -289,6 +289,15 @@ def _mps_free_bytes() -> Optional[int]:
     return None if free is None else max(0, int(free))
 
 
+def flushed_mps_free_bytes(device: Any) -> Optional[int]:
+    """``_free_bytes`` after torch's cached Metal blocks went back: they read as used, and torch keeps them until its
+    own limit, past free RAM. Asked before a decode settles for less, so a repeated clip keeps its tiles."""
+    from .diffusion_vae_oom import _empty_cache
+
+    _empty_cache(device)
+    return _free_bytes(device)
+
+
 def _free_bytes(device: Any) -> Optional[int]:
     """Free device memory + torch's reusable cache (not graph pools) minus the VRAM Budget reserve; CPU: cgroup-capped MemAvailable; MPS: ``_mps_free_bytes``."""
     kind = str(getattr(device, "type", device) or "").split(":", 1)[0]

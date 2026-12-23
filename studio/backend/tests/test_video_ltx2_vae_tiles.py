@@ -560,11 +560,13 @@ class _Mac:
         import psutil
 
         self.free, self.ram, self.shared, self.budget = free, ram, shared, 96
+        self.cached = self.flushes = 0
         for name in (U.MPS_FREE_PROBE_ENV, "PYTORCH_MPS_HIGH_WATERMARK_RATIO", U.UNTILED_ENV):
             monkeypatch.delenv(name, raising = False)
         mps = types.SimpleNamespace(
             recommended_max_memory = lambda: self.budget * GIB,
-            driver_allocated_memory = lambda: int((96 - self.free) * GIB),
+            driver_allocated_memory = lambda: int((96 - self.free + self.cached) * GIB),
+            empty_cache = self._flush,
         )
         monkeypatch.setattr(torch, "mps", mps)
         monkeypatch.setattr(torch.backends, "mps", types.SimpleNamespace(is_available = lambda: True))
@@ -579,6 +581,9 @@ class _Mac:
             "shared_metal_headroom_bytes",
             lambda: None if self.shared is None else self.shared * GIB,
         )
+
+    def _flush(self):
+        self.cached, self.flushes = 0, self.flushes + 1
 
 
 class _MpsLatent:
@@ -622,6 +627,20 @@ def test_ltx2_tiles_grow_with_a_macs_free_memory(monkeypatch):
     assert plan(20) == ((22, 40), True)
     monkeypatch.setenv(U.MPS_FREE_PROBE_ENV, "0")
     assert plan(60) == ((16, 16), False)
+
+
+def test_ltx2_repeat_clip_keeps_its_tiles_when_torch_holds_cached_metal_memory(monkeypatch):
+    vae = _ltx_vae().to(torch.bfloat16)
+    mac = _Mac(monkeypatch, free = 60)
+    clip = _MpsLatent(1, 128, 16, 22, 40)
+    assert vt._plan(vae, clip) == ((22, 40), True)
+    assert mac.flushes == 0  # one pass fits as it is: the cache stays for the decode
+    mac.cached = 50
+    assert vt._plan(vae, clip) == ((22, 40), True)
+    assert mac.flushes == 1
+    monkeypatch.setenv(U.MPS_FREE_PROBE_ENV, "0")
+    assert vt._plan(vae, clip) == ((16, 16), False)
+    assert mac.flushes == 1
 
 
 def test_ltx2_tile_that_ran_out_of_metal_memory_is_not_tried_again(monkeypatch):
@@ -680,6 +699,9 @@ def test_hunyuanvideo15_floor_tile_is_priced_on_a_mac(monkeypatch):
     assert W.floor_tile_cannot_fit(vae, clip)
     mac.free = 40
     assert not W.floor_tile_cannot_fit(vae, clip)
+    mac.cached = 28
+    assert not W.floor_tile_cannot_fit(vae, clip)
+    assert mac.cached == 0
 
 
 def test_ltx25_te_worker_hands_back_its_metal_cache(monkeypatch):
