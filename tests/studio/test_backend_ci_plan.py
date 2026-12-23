@@ -109,22 +109,36 @@ def test_the_lists_name_files_that_exist():
     assert set(plan.UNNAMED) == set(plan.AREAS)
     listed = {f"studio/backend/{path}" for paths in plan.UNNAMED.values() for path in paths}
     gone = [
-        path for path in sorted(listed | plan.LOADED_BY_THE_BACKEND) if not (REPO / path).is_file()
+        path for path in sorted(listed | plan.LOADED_THROUGH_OTHERS) if not (REPO / path).is_file()
     ]
     assert not gone, f"renamed or deleted, update .github/scripts/backend_ci_plan.py: {gone}"
 
 
-def test_unsloth_files_the_backend_names_by_path_run_every_shard():
-    found = set()
-    for path in plan.BACKEND.rglob("*.py"):
-        if "tests" in path.relative_to(plan.BACKEND).parts:
-            continue
-        text = path.read_text(encoding = "utf-8")
-        if re.search(r"spec\w*\(\s*[\"']unsloth[\"']", text):
-            named = re.findall(r"[\"']((?:\w+/)*\w+\.py)[\"']", text)
-            found |= {f"unsloth/{n}" for n in named if (REPO / "unsloth" / n).is_file()}
-    assert {"unsloth/import_fixes.py", "unsloth/nccl_env.py"} <= found, "the scan is wrong"
-    assert found <= plan.LOADED_BY_THE_BACKEND, found - plan.LOADED_BY_THE_BACKEND
+def test_unsloth_files_the_backend_names_by_path_run_every_shard(tmp_path, monkeypatch):
+    found = plan.loaded_by_the_backend()
+    by_path = {"unsloth/import_fixes.py", "unsloth/nccl_env.py", "unsloth/torch_native_fallback.py"}
+    assert by_path <= found - plan.LOADED_THROUGH_OTHERS, "the scan is wrong"
+    assert all(plan.areas([path]) is None for path in found)
+    for name in (
+        "unsloth/new.py",
+        "unsloth/other.py",
+        "backend/utils/new.py",
+        "backend/tests/test_a.py",
+    ):
+        (tmp_path / name).parent.mkdir(parents = True, exist_ok = True)
+        (tmp_path / name).touch()
+    (tmp_path / "backend/utils/new.py").write_text(
+        'find_spec("unsloth")\nos.path.join(root, "new.py")\n"gone.py"'
+    )
+    (tmp_path / "backend/tests/test_a.py").write_text('find_spec("unsloth")\n"other.py"')
+    monkeypatch.setattr(plan, "REPO", tmp_path)
+    monkeypatch.setattr(plan, "BACKEND", tmp_path / "backend")
+    assert plan.loaded_by_the_backend() - plan.LOADED_THROUGH_OTHERS == {
+        "unsloth/new.py",
+        "unsloth/gone.py",
+    }
+    assert plan.areas(["unsloth/new.py"]) is None and plan.areas(["unsloth/gone.py"]) is None
+    assert plan.areas(["unsloth/other.py"]) == {"unsloth"}
 
 
 def test_a_test_that_names_an_area_is_picked_up_by_itself(tmp_path, monkeypatch):
