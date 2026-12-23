@@ -385,8 +385,9 @@ def test_gemma_does_not_lend_on_16gb_when_a_growth_empties_the_cache(tmp_path):
     assert _run(binary, I16, arch = "inkling2", free = FREE16)[1] == {ENV: "20480", SHARE: "0"}
 
 
-def test_a_user_who_turns_keep_off_does_not_lend_on_16gb_gemma(tmp_path):
-    off = {f"{ENV}_KEEP": "0"}
+@pytest.mark.parametrize("value", ["0", " 0 ", ""])
+def test_a_user_who_turns_keep_off_does_not_lend_on_16gb_gemma(tmp_path, value):
+    off = {f"{ENV}_KEEP": value}
     assert _run(_build(tmp_path, kept = True), G16, env = dict(off), free = FREE16) == ([], off)
 
 
@@ -469,3 +470,15 @@ def test_kv_lend_status_lines_are_recognised(line):
 )
 def test_other_lines_are_not_kv_lend_status(line):
     assert not lc._kv_lend_status_line(line)
+
+
+def test_forced_lending_prefers_the_row_measured_on_this_card(tmp_path, monkeypatch):
+    monkeypatch.setenv(SWITCH, "on")
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    old, new = _build(old), _build(new, kept = True)
+    for free, cells in ((FREE16, "8192"), (FREE12, "20480"), (FREE24, "20480")):
+        env = _run(new, G16, free = free)[1]
+        assert (env[ENV], f"{ENV}_KEEP" in env) == (cells, cells == "8192")
+        assert _run(old, G16, free = free)[1] == {ENV: "20480", SHARE: "0"}

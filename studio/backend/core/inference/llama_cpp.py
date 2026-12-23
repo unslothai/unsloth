@@ -15123,7 +15123,7 @@ def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _kv_lend_keep_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """A KV lend launch, unless the user turned LLAMA_KV_LEND_KEEP off."""
-    return str(env.get(_KV_LEND_KEEP_ENV) or "1").strip() != "0" and _kv_lend_launch(cmd, env)
+    return env.get(_KV_LEND_KEEP_ENV, "2").strip() not in ("", "0") and _kv_lend_launch(cmd, env)
 
 
 def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -15597,7 +15597,18 @@ def _pin_opt_in_env(
             on_cpu.append(bool(weights_on_cpu() if callable(weights_on_cpu) else weights_on_cpu))
         return on_cpu[0]
 
-    for row in rows:
+    def _card_fits(row: _PinOptIn) -> bool:
+        return row.free_mib is None or (
+            gpu_free_mib is not None
+            and len(gpu_free_mib) == 1
+            and row.free_mib[0] < gpu_free_mib[0] <= row.free_mib[1]
+        )
+
+    # =on lifts the card class, so of the rows for one switch the one measured on this card goes first.
+    first = {}
+    for i, row in enumerate(rows):
+        first.setdefault(row.env, i)
+    for row in sorted(rows, key = lambda r: (first[r.env], not _card_fits(r))):
         switch = _moe_switch(row.switch)
         if switch == "off" or row.env in env:
             continue
@@ -15607,15 +15618,7 @@ def _pin_opt_in_env(
             continue
         if switch != "on" and row.single_gpu and n_gpus is not None and n_gpus > 1:
             continue
-        if (
-            switch != "on"
-            and row.free_mib is not None
-            and not (
-                gpu_free_mib is not None
-                and len(gpu_free_mib) == 1
-                and row.free_mib[0] < gpu_free_mib[0] <= row.free_mib[1]
-            )
-        ):
+        if switch != "on" and not _card_fits(row):
             continue
         try:
             if row.when is not None and not row.when(cmd, env):
