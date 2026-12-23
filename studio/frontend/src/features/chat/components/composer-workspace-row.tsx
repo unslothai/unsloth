@@ -582,7 +582,13 @@ export function ComposerWorkspaceRow() {
       ) : null}
       {browser}
       {newProjectOpen ? (
-        <NewProjectDialog open={true} onOpenChange={setNewProjectOpen} />
+        <NewProjectDialog
+          open={true}
+          onOpenChange={setNewProjectOpen}
+          onCreated={(created, { stayedOnRoute }) =>
+            stayedOnRoute ? start(created.id) : undefined
+          }
+        />
       ) : null}
     </div>
   );
