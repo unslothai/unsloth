@@ -281,7 +281,7 @@ def ready_int_mm(index: int) -> bool:
                 return False
             with torch.cuda.device(index), torch.cuda.stream(torch.cuda.Stream(index)):
                 x = torch.ones((32, 32), device = torch.device("cuda", index), dtype = torch.int8)
-                torch._int_mm(x, x).sum().item()
+                torch._int_mm(x, x.t()).sum().item()  # RTX 30 takes only a transposed weight
     except Exception:  # noqa: BLE001 - the check loads them
         pass
     _INT_MM_READY.add(index)

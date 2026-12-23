@@ -576,9 +576,9 @@ def test_the_first_int8_product_runs_once_and_never_beside_a_capture(monkeypatch
     monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "Stream", lambda i: None)
     monkeypatch.setattr(torch, "ones", lambda shape, device, dtype: real(shape, dtype = dtype))
-    monkeypatch.setattr(torch, "_int_mm", lambda a, b: products.append(1) or a)
+    monkeypatch.setattr(torch, "_int_mm", lambda a, b: products.append(b._is_view()) or a)
     assert (
         not native.ready_int_mm(0) and not products
     )  # a graph is recorded: the check comes back later
     safe[0] = True
-    assert native.ready_int_mm(0) and native.ready_int_mm(0) and products == [1]
+    assert native.ready_int_mm(0) and native.ready_int_mm(0) and products == [True]
