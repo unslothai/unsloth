@@ -604,6 +604,7 @@ from core.tool_healing import (
 
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
+from utils.cpu_threads import _cpu_quota
 from utils.download_capacity import download_free_bytes
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
@@ -5668,7 +5669,7 @@ def _plan_again_on_one_card(load: Callable):
 
 
 class _InklingMaskPlan(Exception):
-    """Plan again without _inkling2_one_slot_causal: only plans with an expert cache on pinned experts were measured."""
+    """Plan again without _inkling2_one_slot_causal: only an expert cache on pinned experts pays for it."""
 
 
 _INKLING_MASK_PLAN = threading.local()
@@ -8199,6 +8200,8 @@ _INKLING2_CAUSAL_ENV = "LLAMA_INKLING_BANDED_CAUSAL"
 _INKLING_ONE_SLOT_FIT_ENV = "UNSLOTH_INKLING_ONE_SLOT_FIT"
 # At 128 an RTX 3060 Ti and an RTX 3060 had 247 MiB free at the lowest (-ub 2048).
 _INKLING_ONE_SLOT_REGROWTH_MIB = 160
+# Over llama.cpp's minimum cache, for Studio's estimate of the buffers beside it.
+_INKLING_CACHE_MIN_MARGIN = 1.1
 # Largest card class measured with that reserve (12 GB), in free MiB.
 _INKLING_ONE_SLOT_FREE_MIB = 13 * 1024
 _MOE_CACHE_BORROW_RE = re.compile(rb"moved %zu layers \(%s\) to the compute buffer")
@@ -14399,6 +14402,30 @@ def _hip_hc_prompt_fuse_env(
     if str(gfx or "").split(":")[0].strip().lower() not in _HIP_HC_PROMPT_FUSE_ARCHS:
         return None
     return {**env, _HIP_HC_PROMPT_FUSE_ENV: "1"}
+
+
+# ROCm polls for the GPU with a full CPU core; a smaller cgroup CPU quota throttles that thread, so blocking waits decode
+# faster there. Once the quota covers the poller (1.05-1.13 cores on gfx1151) they cost up to 7%.
+_CUDA_HOST_SYNC_ENV = "GGML_CUDA_HOST_SYNC"
+_HIP_HOST_SYNC_MAX_CPUS = 1.0
+
+
+def _hip_host_sync_env(
+    env: Mapping[str, str],
+    *,
+    lib_dir: Optional[Path] = None,
+    cpu_quota: Union[Optional[float], Callable[[], Optional[float]]] = None,
+) -> Optional[dict]:
+    """``env`` plus GGML_CUDA_HOST_SYNC=block when the HIP library reads it and the CPU quota is at most
+    ``_HIP_HOST_SYNC_MAX_CPUS``, else None (also when the user set it: "default" keeps polling)."""
+    if _CUDA_HOST_SYNC_ENV in env or not _lib_reads_env(
+        lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _CUDA_HOST_SYNC_ENV
+    ):
+        return None
+    quota = cpu_quota() if callable(cpu_quota) else cpu_quota
+    if quota is None or not 0 < quota <= _HIP_HOST_SYNC_MAX_CPUS:
+        return None
+    return {**env, _CUDA_HOST_SYNC_ENV: "block"}
 
 
 def _qwen4_prompt_group_batch(
@@ -32151,6 +32178,36 @@ class LlamaCppBackend:
             return 1.0
         token_sets = _MOE_CACHE_ALL_MIN_TOKEN_SETS * min(n_used, n_experts) / n_experts
         return min(1.0, max(token_sets, _MOE_CACHE_ALL_MIN_MIB * 1024 * 1024 / expert_bytes))
+
+    def _moe_cache_min_bytes(self, model_path: Optional[str]) -> int:
+        """Smallest expert cache llama.cpp's --moe-cache-mib auto starts (llama_model_moe_cache_min_size, twice): each group
+        of layers with equal expert tensors needs a token's experts and one more slot, and the cache is split by group
+        size. Looped layers count once per pass, as b13559 counts them. 0 when unpriced."""
+        n_experts = getattr(self, "_n_experts", None) or 0
+        n_used = getattr(self, "_expert_used_count", None) or 0
+        table = self._gguf_tensor_table(model_path)
+        if n_experts <= 1 or n_used <= 0 or not table:
+            return 0
+        layers: dict[int, list[tuple[str, int]]] = {}
+        for name, size in table.items():
+            match = re.fullmatch(r"blk\.(\d+)\.(ffn_\w+_exps\.weight)", name)
+            if match:
+                layers.setdefault(int(match.group(1)), []).append((match.group(2), size))
+        start, end = getattr(self, "_loop_start", None), getattr(self, "_loop_end", None)
+        count = getattr(self, "_loop_count", None) or 1
+        groups: dict[tuple, int] = {}
+        for layer, tensors in layers.items():
+            passes = count if None not in (start, end) and start <= layer < end else 1
+            key = tuple(sorted(tensors))
+            groups[key] = groups.get(key, 0) + passes * sum(size for _, size in tensors)
+        total = sum(groups.values())
+        return max(
+            (
+                2 * sum(size for _, size in key) * (n_used + 1) * total // (n_experts * grouped)
+                for key, grouped in groups.items()
+            ),
+            default = 0,
+        )
 
     def _spilled_mtp_scratch_mib(
         self,
@@ -53071,6 +53128,13 @@ class LlamaCppBackend:
                             and _moe_cache_ram_ok
                             and _placed_by_fitter
                             and not _moe_cache_on_mmap
+                            # llama.cpp fits the cache before the compute buffer lends it anything.
+                            and (
+                                _moe_share is None
+                                or (_moe_share - (_raise_borrows if _raise_rides_cache else 0.0))
+                                * _moe_expert_bytes
+                                >= _INKLING_CACHE_MIN_MARGIN * self._moe_cache_min_bytes(model_path)
+                            )
                         )
                     ):
                         raise _InklingMaskPlan()
@@ -56678,6 +56742,22 @@ class LlamaCppBackend:
                                 "Qwen4: ROCm prompt hyper-connection fusion on (%s=1; %s=0 keeps the library default).",
                                 _HIP_HC_PROMPT_FUSE_ENV,
                                 _HIP_HC_PROMPT_FUSE_SWITCH,
+                            )
+                        _hs_env = (
+                            None
+                            if _spawn_cpu_only
+                            else _hip_host_sync_env(
+                                _attempt_env,
+                                lib_dir = _llama_lib_dir(binary) if binary else None,
+                                cpu_quota = _cpu_quota,
+                            )
+                        )
+                        if _hs_env is not None:
+                            _attempt_env = _hs_env
+                            logger.info(
+                                "ROCm: blocking host waits, the CPU quota is at most %g CPUs (%s=block; set it to default to keep polling).",
+                                _HIP_HOST_SYNC_MAX_CPUS,
+                                _CUDA_HOST_SYNC_ENV,
                             )
                         _ka_env = (
                             None
@@ -71134,6 +71214,7 @@ _binary_scan.register(
     _env_marker(_CUDA_INPUT_BATCH_ENV),
     _env_marker(_CUDA_MOE_SCALE_REDUCE_ENV),
     _env_marker(_HIP_HC_PROMPT_FUSE_ENV),
+    _env_marker(_CUDA_HOST_SYNC_ENV),
     *(_env_marker(name) for name in _ROCM_CPU_MISS_HIP_STRINGS),
 )
 _binary_scan.register(
