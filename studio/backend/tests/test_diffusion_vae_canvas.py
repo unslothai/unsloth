@@ -525,16 +525,21 @@ def test_video_clip_canvas(monkeypatch, batch):
     torch.testing.assert_close(got.double(), oracle, rtol = 1e-5, atol = 1e-5)
 
 
+@pytest.mark.parametrize("route", ["cuda", "no_cuda"])
 @pytest.mark.parametrize("shape", [(30, 54), (54, 30), (30, 30)])
-def test_h3_480p_composites_the_intersecting_ramps(monkeypatch, shape):
+def test_h3_480p_composites_the_intersecting_ramps(monkeypatch, shape, route):
     from core.inference import video_minimax_h3_vae as H
 
     vae = _tiny_video_vae()
     # Same 16 latent cells per tile and 4 minimum overlap as the released 16x VAE.
     vae.tile_sample_min_height = vae.tile_sample_min_width = 64
     vae.tile_sample_min_overlap_height = vae.tile_sample_min_overlap_width = 16
-    assert H._install_tile_batch(vae)
-    monkeypatch.setenv(H.H3_VAE_TILE_BATCH_ENV, "1")
+    if route == "cuda":
+        assert H._install_tile_batch(vae)
+        monkeypatch.setenv(H.H3_VAE_TILE_BATCH_ENV, "1")
+    else:  # Mac, CPU or no Triton: the load takes the canvas alone
+        monkeypatch.setattr(H, "cuda_fast_path_available", lambda *_a: False)
+        assert H.LEVER_CANVAS in H.apply_h3_vae_speedups(vae, speed_mode = "default")
     z = torch.randn(1, 8, 3, *shape, generator = torch.Generator().manual_seed(5))
     ratio = vae.spatial_compression_ratio
     y, x = (vae._split_tiles(n * ratio, 64, 16) for n in shape)
@@ -560,6 +565,18 @@ def test_h3_480p_composites_the_intersecting_ramps(monkeypatch, shape):
     torch.testing.assert_close(got, expected, rtol = 0, atol = 0)
     assert torch.equal(stock, vae._stitch_tiles(tiles, y[2], x[2]))
     assert not torch.equal(stock, got)
+
+
+@pytest.mark.parametrize("off", ["canvas", "speed"])
+def test_h3_canvas_alone_stays_off_when_asked(monkeypatch, off):
+    from core.inference import video_minimax_h3_vae as H
+
+    vae = _tiny_video_vae()
+    monkeypatch.setattr(H, "cuda_fast_path_available", lambda *_a: False)
+    if off == "canvas":
+        monkeypatch.setenv(C.CANVAS_ENV, "0")
+    got = H.apply_h3_vae_speedups(vae, speed_mode = "off" if off == "speed" else "default")
+    assert H.LEVER_CANVAS not in got and "_decode_clip" not in vae.__dict__
 
 
 def test_pipeline_release_drops_the_tile_graphs_while_the_vae_is_still_referenced():
