@@ -1361,7 +1361,9 @@ def LlamaAttention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
-    backend = SDPA if attention_mask is not None else select_attention_backend(use_varlen)
+    backend = (
+        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+    )
 
     # Should dropout be hardcoded to 0.0?
     config = AttentionConfig(
@@ -1756,6 +1758,7 @@ def LlamaModel_fast_forward(
             # No padding: keep the flash path, which windows each layer itself.
             if (
                 HAS_FLASH_ATTENTION_SOFTCAPPING
+                and not inputs_embeds.is_cpu
                 and attention_mask.dim() == 2
                 and bool(attention_mask.all())
             ):
@@ -1829,7 +1832,7 @@ def LlamaModel_fast_forward(
             and attention_mask.dim() == 2
             and bool(attention_mask.all())
         )
-        if HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None:
+        if HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None and not inputs_embeds.is_cpu:
             self.SWA_mask = True
             self.GA_mask = False
         elif attention_mask is not None and not unpadded_prefill:

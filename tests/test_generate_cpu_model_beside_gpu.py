@@ -73,6 +73,19 @@ def save(arch, folder):
     ).save_pretrained(folder)
 
 from unsloth.kernels import utils as kernels
+from unsloth.models import gemma2, llama
+from unsloth.utils import attention_dispatch
+
+def gpu_attention(*args, **kwargs):
+    raise RuntimeError("attention for a GPU got a host tensor")
+installed = os.environ.get("FAKE_ATTENTION")
+if installed == "flash_attn":
+    attention_dispatch.HAS_FLASH_ATTENTION = True
+    llama.HAS_FLASH_ATTENTION_SOFTCAPPING = gemma2.HAS_FLASH_ATTENTION_SOFTCAPPING = True
+    attention_dispatch.flash_attn_func = attention_dispatch.flash_attn_varlen_func = gpu_attention
+elif installed == "xformers":
+    attention_dispatch.HAS_XFORMERS = True
+    attention_dispatch.xformers_attention = gpu_attention
 
 def run(folder, kind):
     fused = kernels._USE_NF4_KERNELS
@@ -221,3 +234,10 @@ def test_fsdp_shards_kept_on_the_cpu_still_generate_on_the_gpu(tmp_path):
         timeout = 300,
     )
     assert done.returncode == 0, done.stderr[-3000:]
+
+
+@pytest.mark.parametrize("installed", ["flash_attn", "xformers"])
+def test_attention_packages_for_the_gpu_are_not_used(tmp_path, installed):
+    result = _generate(tmp_path, ARCHS, ("16bit",), FAKE_ATTENTION = installed)
+    for arch in ARCHS:
+        _check(result[f"{arch}-16bit"], "16bit")
