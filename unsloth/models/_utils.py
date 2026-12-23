@@ -11762,6 +11762,13 @@ def _convert_torchao_model(model):
     from torchao.quantization.qat import QATConfig
     from torchao.utils import TorchAOBaseTensor
 
+    from ._fp8_int4_export import savable_torchao_config
+
+    # First: if this raises, the model must stay untouched.
+    configs = [
+        (savable_torchao_config(base_config), filter_fn)
+        for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns
+    ]
     _materialize_offloaded_fake_quantized_embeddings(model)
     from .qat_expert_stacks import bake_trainable_expert_stacks
 
@@ -11770,7 +11777,7 @@ def _convert_torchao_model(model):
     )  # packed MoE expert stacks are saved as trained (on the QAT grid)
     module_to_fqn_dict = {}
     device = _TORCHAO_CONVERT_DEVICE[-1] if _TORCHAO_CONVERT_DEVICE else None
-    for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns:
+    for base_config, filter_fn in configs:
         filter_fn = _guard_grouped_filter(model, filter_fn)
         if device is not None:
             _convert_module_by_module(model, base_config, filter_fn, device)
@@ -12564,6 +12571,9 @@ def _prepare_model_for_qat(
                 from torchao.quantization import Float8DynamicActivationInt4WeightConfig
             except ImportError:
                 raise ImportError(TORCHAO_MSG)
+            from ._fp8_int4_export import warn_if_fp8_int4_is_not_savable
+
+            warn_if_fp8_int4_is_not_savable()
             group_size = 128
             base_config = Float8DynamicActivationInt4WeightConfig()
             filter_fn = _group_size_linear_filter(model, group_size, qat_scheme)
