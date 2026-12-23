@@ -1,17 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool descriptions for a small window: the same tools in fewer words."""
-
 from __future__ import annotations
 
 import copy
 import json
 from collections.abc import Iterator
 
-# The share of the window Studio's own tools may take before they are described in fewer words.
 TOOLS_SHARE = 0.2
-# Each says what a tool is for, when to call it and what its less obvious parameters mean.
 SHORT = {
     "web_search": (
         "Search the web with query, or read one page with url. To read on in a page that was cut, "
@@ -57,12 +53,11 @@ SHORT = {
     ),
 }
 BACKGROUND = " background is only for a server or a job that takes minutes."
-# Only some chats have these parameters and no text above explains them.
+# Their descriptions stay: no short text explains these, so short texts must explain every other parameter.
 ADDED = {"image_queries", "lookup", "use_host_gh_config"}
 
 
 def _described(schema: object) -> Iterator[dict]:
-    """Every parameter below ``schema`` that a short text explains, nested ones included."""
     if not isinstance(schema, dict):
         return
     for name, parameter in (schema.get("properties") or {}).items():
@@ -74,7 +69,6 @@ def _described(schema: object) -> Iterator[dict]:
 
 
 def _short(tool: dict) -> dict:
-    """``tool`` in few words. One without a text of its own stays as it is: its rules are in there."""
     name = (tool.get("function") or {}).get("name")
     if name not in SHORT:
         return tool
@@ -93,8 +87,7 @@ def _short(tool: dict) -> dict:
 
 
 def brief_tools(tools: list[dict], room: float, tokens: float) -> list[dict]:
-    """``tools``, which cost ``tokens``, as they are when that fits ``room``, else in few words, except
-    for as many as still fit in full. Names, parameters, types and allowed values always stay."""
+    """Fit ``tools`` to ``room``, keeping as many in full as fit. Names, parameters, types and allowed values stay."""
     if not tools or tokens <= room:
         return tools
 
@@ -113,7 +106,6 @@ def brief_tools(tools: list[dict], room: float, tokens: float) -> list[dict]:
 
 
 def in_few_words(tools: list[dict]) -> bool:
-    """Whether the window was too small for some of these tools to be described in full."""
     functions = [tool.get("function") or {} for tool in tools if isinstance(tool, dict)]
     return any(
         f.get("name") in SHORT and str(f.get("description")).startswith(SHORT[f["name"]])
@@ -122,7 +114,6 @@ def in_few_words(tools: list[dict]) -> bool:
 
 
 def fit_tool_descriptions(tools: list[dict], window: int) -> list[dict]:
-    """``tools`` for a model with this window. MCP tools have their own share and stay as they are."""
     from .tool_loop_controller import MCP_TOOL_SEARCH_NAME
     from .tools import MCP_TOOL_PREFIX
 
@@ -131,7 +122,6 @@ def fit_tool_descriptions(tools: list[dict], window: int) -> list[dict]:
         return name != MCP_TOOL_SEARCH_NAME and not name.startswith(MCP_TOOL_PREFIX)
 
     own = [tool for tool in tools if is_own(tool)]
-    # About four characters of these texts make a token.
     tokens = len(json.dumps(own, ensure_ascii = False)) / 4
     if tokens <= window * TOOLS_SHARE:
         return tools

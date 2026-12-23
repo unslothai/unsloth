@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool descriptions for a small window."""
-
 import asyncio
 import copy
 import json
@@ -34,7 +32,6 @@ def _tokens(tools):
 
 
 def _bare(value):
-    """The schema without its descriptions."""
     if isinstance(value, dict):
         return {
             key: _bare(item)
@@ -168,7 +165,6 @@ def test_a_local_model_gets_tools_sized_for_its_window(monkeypatch):
     large = _selected(monkeypatch, 131_072, engine = engine)
     assert _tokens(small) < _tokens(large)
     assert _bare(small) == _bare(large)
-    # A connected provider is not described by the model that happens to be loaded here.
     assert _selected(monkeypatch, 2048) == large
     assert _selected(monkeypatch, None, window = 2048) == small
 
