@@ -2154,6 +2154,8 @@ IGPU_DEVICE = {"name": "AMD Radeon Graphics", "unified_memory": True}
             [0],
             "0",
         ),
+        # A same-named card hidden below this one: its row is unknown, unchanged.
+        ([{"index": 1, "name": R9700}], [R9700, IGPU, R9700], [1], "1"),
         # No row carries the card's name, one adapter, or no answer from Windows: unchanged.
         ([{"index": 0, "name": R9700}], [IGPU, "AMD Radeon RX 9070 XT"], [0], "0"),
         ([{"index": 0, "name": R9700}], [R9700], [0], "0"),

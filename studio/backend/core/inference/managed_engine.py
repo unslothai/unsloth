@@ -199,6 +199,7 @@ def _windows_adapter_rows(gpu_ids: list[int]) -> list[int]:
 
     try:
         devices = hardware.get_backend_visible_gpu_info().get("devices") or []
+        visible = {int(d["index"]) for d in devices}
         discrete = {
             int(d["index"]): _adapter_key(d.get("name")) for d in devices if _is_discrete(d)
         }
@@ -214,11 +215,13 @@ def _windows_adapter_rows(gpu_ids: list[int]) -> list[int]:
     mapped = []
     for gpu_id in gpu_ids:
         card = discrete.get(gpu_id)
+        # A card hidden below this one may share its name: its place among them is unknown.
+        if card is None or not visible.issuperset(range(gpu_id)):
+            mapped.append(gpu_id)
+            continue
         # Same-named cards keep their order on both sides.
-        rank = (
-            sorted(i for i, other in discrete.items() if other == card).index(gpu_id) if card else 0
-        )
-        same = [row for row, name in enumerate(rows) if card and name == card]
+        rank = sorted(i for i, other in discrete.items() if other == card).index(gpu_id)
+        same = [row for row, name in enumerate(rows) if name == card]
         mapped.append(same[rank] if rank < len(same) else gpu_id)
     return mapped if len(set(mapped)) == len(mapped) else list(gpu_ids)
 
