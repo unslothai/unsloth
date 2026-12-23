@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""torch 2.16 removed torch.jit.script. transformers < 5.23 decorates functions with it at import, so models such as
-DeBERTa-v2 could not be loaded. CPU only."""
+"""torch 2.16 removed torch.jit.script, which transformers < 5.23 applies at import (DeBERTa-v2 and others)."""
 
 import ast
 import os
@@ -17,7 +16,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _fix(monkeypatch, removed):
-    """The function alone, so the test needs no GPU."""
     tree = ast.parse((ROOT / "unsloth" / "import_fixes.py").read_text(encoding = "utf-8"))
     tree.body = [
         node
@@ -30,11 +28,29 @@ def _fix(monkeypatch, removed):
     scope = {"logger": logging.getLogger(__name__)}
     exec(compile(tree, "import_fixes", "exec"), scope)
     if removed:
-        monkeypatch.setattr(
-            torch.jit, "script", None, raising = False
-        )  # restores the old state at the end
+        # Set before deleting, so monkeypatch restores the old state.
+        monkeypatch.setattr(torch.jit, "script", None, raising = False)
         del torch.jit.script
     scope["fix_torch_jit_script_removed"]()
+
+
+def _run(code, *paths):
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [*map(str, paths), str(ROOT), os.environ.get("PYTHONPATH", "")]
+        ),
+    }
+    env.update(CUDA_VISIBLE_DEVICES = "", UNSLOTH_ALLOW_CPU = "1")
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        env = env,
+        cwd = ROOT,
+        capture_output = True,
+        text = True,
+        encoding = "utf-8",
+        timeout = 600,
+    )
 
 
 def test_restored_script_leaves_a_function_as_it_is(monkeypatch):
@@ -61,6 +77,21 @@ def test_nothing_changes_where_torch_has_it(monkeypatch):
     assert torch.jit.script is marker
 
 
+def test_studio_document_search_restores_it_without_importing_unsloth():
+    code = """
+import sys, torch
+if hasattr(torch.jit, "script"):
+    del torch.jit.script
+from utils.transformers_backports import restore_torch_jit_script
+restore_torch_jit_script()
+from transformers.models.deberta_v2 import modeling_deberta_v2
+assert torch.jit.script._unsloth_restored and "unsloth" not in sys.modules
+print("LOADED")
+"""
+    out = _run(code, ROOT / "studio" / "backend")
+    assert "LOADED" in out.stdout, out.stdout[-1500:] + out.stderr[-3000:]
+
+
 def test_deberta_v2_trains_after_import_unsloth():
     code = """
 import unsloth, torch
@@ -74,18 +105,5 @@ loss.backward()
 assert torch.isfinite(loss) and all(p.grad is None or torch.isfinite(p.grad).all() for p in model.parameters())
 print("TRAINED")
 """
-    env = {
-        **os.environ,
-        "PYTHONPATH": os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]),
-    }
-    env.update(CUDA_VISIBLE_DEVICES = "", UNSLOTH_ALLOW_CPU = "1")
-    out = subprocess.run(
-        [sys.executable, "-c", code],
-        env = env,
-        cwd = ROOT,
-        capture_output = True,
-        text = True,
-        encoding = "utf-8",
-        timeout = 600,
-    )
+    out = _run(code)
     assert "TRAINED" in out.stdout, out.stdout[-1500:] + out.stderr[-3000:]
