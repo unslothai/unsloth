@@ -107,7 +107,8 @@ def _run(
     monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", True)
     ad._VARLEN_INT32_WARNED[0] = False
 
-    q = torch.zeros((1, 16, 4, 128), requires_grad = requires_grad)
+    # Half precision: an fp32 model runs in SDPA whatever the backend.
+    q = torch.zeros((1, 16, 4, 128), dtype = torch.bfloat16, requires_grad = requires_grad)
     kwargs = {"softcap": softcap} if softcap is not None else None
     config = ad.AttentionConfig(
         backend = backend,
@@ -122,6 +123,8 @@ def _run(
 
 @pytest.mark.parametrize("backend", [ad.XFORMERS, ad.FLASH_VARLEN])
 def test_oversized_partition_falls_back_to_sdpa(monkeypatch, backend):
+    # Flash varlen normally splits the row first (test_varlen_int32_split.py); without the split it falls back too.
+    monkeypatch.setattr(ad, "_VARLEN_INT32_SPLIT_DISABLED", True)
     assert _run(monkeypatch, backend, n_docs = 20000, requires_grad = True) == ad.SDPA
 
 
