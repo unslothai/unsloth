@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -82,6 +83,30 @@ def test_only_a_raised_version_prepares_a_dataset_again(monkeypatch, load, route
     after = prepared()
     assert after[0] == "fixed"
     assert all(Path(name).is_file() for name in before[1] + after[1])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "os.access does not see a read-only folder")
+@pytest.mark.parametrize("route", ["saved", "saved_dict"])
+def test_a_read_only_saved_folder_is_prepared_in_the_studio_cache(
+    monkeypatch, load, tmp_path, route
+):
+    def prepared():
+        mapped = load(route).map(lambda row: {"text": _clean(row["text"])})
+        return mapped["text"][0], [Path(entry["filename"]) for entry in mapped.cache_files]
+
+    def files():
+        return sorted((tmp_path / route).rglob("*"))
+
+    earlier, before = prepared()[1], files()
+    monkeypatch.setattr(os, "access", lambda path, mode, **kwargs: False)
+    # Rows prepared while the folder was writable are still used.
+    assert [path.resolve() for path in prepared()[1]] == earlier
+
+    monkeypatch.setattr(cache_safe, "PREPARATION_VERSION", 1_000, raising = False)
+    text, written = prepared()
+    assert text == "2+2?" and files() == before
+    assert all(tmp_path / "studio" in path.parents for path in written)
+    assert prepared() == (text, written)
 
 
 def test_a_raised_version_reads_the_json_rows_again(monkeypatch, load):

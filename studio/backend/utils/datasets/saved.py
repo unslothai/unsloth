@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import contextlib
+import hashlib
 import json
+import os
 from pathlib import Path
 
 
@@ -14,10 +17,32 @@ def load_saved_dataset(path):
     from datasets import DatasetDict, load_from_disk
     from utils.datasets.cache_safe import with_preparation_version
 
-    dataset = load_from_disk(str(path))
+    dataset = load_from_disk(str(_writable_view(path)))
     if isinstance(dataset, DatasetDict):
         dataset = dataset["train"] if "train" in dataset else next(iter(dataset.values()))
     return with_preparation_version(dataset)
+
+
+def _writable_view(path: Path) -> Path:
+    """datasets saves prepared rows beside the data, so a read-only folder is loaded through links in Studio's cache."""
+    folders = [path, *(entry for entry in path.iterdir() if entry.is_dir())]
+    if all(os.access(folder, os.W_OK) for folder in folders):
+        return path
+    from utils.datasets.cache_safe import studio_datasets_cache
+
+    source = path.resolve()
+    name = hashlib.sha256(os.fsencode(source)).hexdigest()[:16]
+    view = Path(studio_datasets_cache()) / "saved" / name
+    for folder in folders:
+        target = view / folder.relative_to(path)
+        target.mkdir(parents = True, exist_ok = True)
+        for file in folder.iterdir():
+            link = target / file.name
+            if file.is_file() and not link.exists():
+                # Another run may have just made the same link.
+                with contextlib.suppress(FileExistsError):
+                    link.symlink_to(file.resolve())
+    return view
 
 
 def _is_saved_dataset(path: Path) -> bool:
