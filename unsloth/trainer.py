@@ -2142,6 +2142,18 @@ def _backwards_compatible_trainer(trainer_class, config_class):
 
     @wraps(original_init)
     def new_init(self, *args, **kwargs):
+        names = list(inspect.signature(original_init).parameters)[1:]
+        index = names.index("args") if "args" in names else len(args)
+        if len(args) > index:
+            from transformers import TrainingArguments
+
+            # Rebuilt below like a keyword one: trl does it after the length is set and cuts SFT rows to 1024 tokens.
+            if isinstance(args[index], TrainingArguments) and not isinstance(
+                args[index], _config_family(config_class)
+            ):
+                kwargs = dict(**dict(zip(names, args)), **kwargs)
+                args = ()
+
         # tokenizer is now processing_class.
         trainer_params = _resolve_trainer_params(trainer_class, original_init)
 
