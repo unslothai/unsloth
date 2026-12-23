@@ -369,12 +369,9 @@ def test_the_lora_as_columns_of_the_int8_multiply(monkeypatch, size):
         assert (got - want).norm() <= 0.02 * want.norm() + 0.05 * rounding, strength
         # the weight is still the file's, in the same memory, for every path that does not know the columns
         assert p.holds(linear.weight.qdata) and torch.equal(linear.weight.qdata, codes)
-        entry = {4096: 2}
-        monkeypatch.setattr(
-            gemm, "_CUT_PLAN", {0: {gemm._cut_key(rows, cols, "a", "b", False): entry}}
+        assert gemm._cut_key(rows, cols + p.columns, 0, 0, False) == gemm._cut_key(
+            rows, cols, 0, 0, False
         )
-        gemm._columns_tiles(0, rows, cols, cols + p.columns)
-        assert gemm._CUT_PLAN[0][gemm._cut_key(rows, cols + p.columns, "a", "b", False)] is entry
     linear.weight.qdata = codes.clone()  # moved: the wide copy is not this weight any more
     assert not p.holds(linear.weight.qdata)
     assert not columns.install(linear, None, None) and columns.installed(linear) is None
