@@ -43,6 +43,10 @@ def _view(name):
 
 def test_worker_thread_hash_follows_mirrored_write():
     _apply_fix()
+    # Below torch 2.14 Unsloth's import sets a pass object here, and each thread's copy has its own address in the hash.
+    marker = inductor_config.post_grad_custom_post_pass
+    if marker is not None:
+        inductor_config.post_grad_custom_post_pass = None
     name = "max_autotune"
     before = getattr(inductor_config, name)
     first, second, seen = threading.Event(), threading.Event(), {}
@@ -73,4 +77,6 @@ def test_worker_thread_hash_follows_mirrored_write():
         second.set()
         thread.join()
         setattr(inductor_config, name, before)
+        if marker is not None:
+            inductor_config.post_grad_custom_post_pass = marker
     assert inductor_config.get_hash() != main_hash
