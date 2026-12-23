@@ -2926,13 +2926,16 @@ def _remember_gguf_load(
     subfolder = None,
     name = None,
     where = None,
+    tokenizer_name = None,
 ):
     """Keep the `gguf_file` (and whether it loaded packed) on `model`, so adapter saves record it for the reload."""
     try:
         packed = bool(is_gguf_packed_model(model))
         gguf_file = os.fspath(gguf_file)
         if name is not None:
-            _remember_gguf_tokenizer_source(model, name, gguf_file, where or {})
+            _remember_gguf_tokenizer_source(
+                model, name, gguf_file, where or {}, tokenizer_name or name
+            )
         if subfolder:
             # Base-relative: a `subfolder` reload kwarg would also move where PEFT reads the adapter.
             gguf_file = f"{os.fspath(subfolder).replace(os.sep, '/').strip('/')}/{gguf_file}"
@@ -2945,10 +2948,15 @@ def _remember_gguf_load(
     _install_adapter_gguf_record()
 
 
-def _remember_gguf_tokenizer_source(model, name, gguf_file, where):
+def _remember_gguf_tokenizer_source(model, name, gguf_file, where, tokenizer_name):
     try:
         path = _gguf_model_paths(name, gguf_file, {**where, "local_files_only": True})[0]
         model._unsloth_gguf_tokenizer_source = os.path.abspath(os.fspath(path))
+        # The tokenizer may come from an adapter folder saved before tokenizer.model was: its next save then writes the file.
+        _GGUF_SENTENCEPIECE_SOURCES.setdefault(
+            os.fspath(tokenizer_name), model._unsloth_gguf_tokenizer_source
+        )
+        _save_gguf_sentencepiece_models()
     except Exception:
         pass
 
@@ -3487,7 +3495,9 @@ def write_gguf_sentencepiece_model(tokenizer, path):
     tokens, scores, kinds = (
         metadata.get(f"tokenizer.ggml.{key}") for key in ("tokens", "scores", "token_type")
     )
-    if not all(isinstance(x, (list, tuple)) for x in (tokens, scores, kinds)):
+    if metadata.get("tokenizer.ggml.model") != "llama" or not all(
+        isinstance(x, (list, tuple)) for x in (tokens, scores, kinds)
+    ):
         return False
     space_prefix = metadata.get("tokenizer.ggml.add_space_prefix") is not False
     if not space_prefix and not _converter_keeps_source_tokenizer():

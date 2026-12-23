@@ -175,10 +175,28 @@ def test_the_export_names_the_source_file(tmp_path, monkeypatch):
     _write(tmp_path / "m.gguf", {"general.architecture": "llama"})
     model = types.SimpleNamespace()
     where = {"token": None, "revision": None, "cache_dir": None, "subfolder": None}
-    gp._remember_gguf_tokenizer_source(model, str(tmp_path), "m.gguf", where)
+    gp._remember_gguf_tokenizer_source(model, str(tmp_path), "m.gguf", where, str(tmp_path))
     assert model._unsloth_gguf_tokenizer_source == str(tmp_path / "m.gguf")
     with gp.gguf_source_tokenizer_for_export(model):
         assert os.environ[gp.GGUF_SOURCE_TOKENIZER_ENV] == str(tmp_path / "m.gguf")
     assert gp.GGUF_SOURCE_TOKENIZER_ENV not in os.environ
     with gp.gguf_source_tokenizer_for_export(types.SimpleNamespace()):
         assert gp.GGUF_SOURCE_TOKENIZER_ENV not in os.environ
+
+
+@pytest.mark.parametrize("old_adapter", [False, True])
+def test_a_reloaded_adapter_names_the_gguf_of_its_base(tmp_path, old_adapter):
+    from transformers import AutoTokenizer
+
+    _, saved = _save_sentencepiece(tmp_path)
+    adapter = saved.parent
+    if old_adapter:
+        saved.unlink()  # saved before tokenizer.model was written
+    config = {"base_model_name_or_path": str(tmp_path), "peft_type": "LORA"}
+    (adapter / "adapter_config.json").write_text(json.dumps(config))
+    model = types.SimpleNamespace()
+    where = {"token": None, "revision": None, "cache_dir": None, "subfolder": None}
+    gp._remember_gguf_tokenizer_source(model, str(adapter), "tok.gguf", where, str(adapter))
+    assert model._unsloth_gguf_tokenizer_source == str(tmp_path / "tok.gguf")
+    AutoTokenizer.from_pretrained(str(adapter)).save_pretrained(str(tmp_path / "again"))
+    assert (tmp_path / "again" / "tokenizer.model").exists()
