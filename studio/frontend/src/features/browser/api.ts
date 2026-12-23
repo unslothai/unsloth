@@ -128,10 +128,12 @@ export function mirrorSiteCookies(url: string, cookies: SiteCookies | undefined,
 
 export class BrowserFetchError extends Error {
   readonly botCheck: boolean;
+  readonly sizeLimit: number | null;
 
-  constructor(message: string, botCheck: boolean) {
+  constructor(message: string, botCheck: boolean, sizeLimit: number | null = null) {
     super(message);
     this.botCheck = botCheck;
+    this.sizeLimit = sizeLimit;
   }
 }
 
@@ -157,9 +159,9 @@ export async function fetchBrowserPage(request: BrowserRequest, signal: AbortSig
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as { detail?: unknown } | null;
     const detail = payload?.detail;
-    const botCheck = typeof detail === "object" && detail !== null && (detail as { botCheck?: unknown }).botCheck === true;
+    const { botCheck, sizeLimit } = (typeof detail === "object" && detail !== null ? detail : {}) as { botCheck?: unknown; sizeLimit?: unknown };
     const message = formatApiErrorBody(payload) ?? `HTTP ${response.status}`;
-    throw new BrowserFetchError(message.replace(/^Failed to fetch URL:\s*/, ""), botCheck);
+    throw new BrowserFetchError(message.replace(/^Failed to fetch URL:\s*/, ""), botCheck === true, typeof sizeLimit === "number" ? sizeLimit : null);
   }
   if (response.headers.get("X-Unsloth-Browser-Kind") === "html") {
     const page = (await response.json()) as Omit<Extract<BrowserPage, { kind: "html" }>, "kind">;

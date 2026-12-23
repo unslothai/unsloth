@@ -878,6 +878,7 @@ _MISTRAL_THINKING_SPECS = (
     ),
 )
 
+_OPENROUTER_MISTRAL_5 = re.compile(r"^~?mistralai/mistral-5-(?:nano|flash)(?:-[0-9]{8})?(?::|$)")
 _OPENROUTER_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max"})
 _OPENROUTER_MANDATORY_REASONING_MODELS = frozenset(
     {
@@ -2510,7 +2511,13 @@ class ExternalProviderClient:
         # OpenRouter's `reasoning` gates thinking; `*_MANDATORY_REASONING_MODELS` routes 400 on explicit off.
         if self.provider_type == "openrouter":
             normalized_or_model = model.strip().lower()
-            if reasoning_effort in _OPENROUTER_REASONING_EFFORTS:
+            if _OPENROUTER_MISTRAL_5.match(normalized_or_model):
+                # Mandatory reasoning, fixed temperature: a saved chat's stale controls 400 here.
+                for field in ("temperature", "top_k", "min_p", "repetition_penalty"):
+                    body.pop(field, None)
+                if reasoning_effort in ("low", "high", "max"):
+                    body["reasoning"] = {"effort": reasoning_effort}
+            elif reasoning_effort in _OPENROUTER_REASONING_EFFORTS:
                 body["reasoning"] = {"effort": reasoning_effort}
             elif reasoning_effort == "none" or enable_thinking is False:
                 if normalized_or_model in _OPENROUTER_MANDATORY_REASONING_MODELS:

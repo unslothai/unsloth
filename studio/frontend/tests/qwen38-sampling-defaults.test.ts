@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
 
@@ -13,7 +14,7 @@ register("./store-settings-resolver.mjs", import.meta.url);
 const { applyQwenThinkingParams } = await import(
   "../src/features/chat/utils/qwen-params.ts"
 );
-const { resolveQwenThinkingParams } = await import(
+const { MODEL_FAMILIES, isPresenceBumpQwen, resolveQwenThinkingParams } = await import(
   "../src/features/chat/utils/qwen-sampling-table.ts"
 );
 const { useChatRuntimeStore } = await import(
@@ -102,4 +103,25 @@ test("Qwen4 toggles live sampling and retains small-quant overrides", () => {
       ]);
     }
   }
+});
+
+test("the file name outranks the folders it sits in", () => {
+  for (const path of [
+    "/data/qwen3.5/Muse-Glimmer-30B-UD-Q4_K_XL.gguf",
+    "C:\\models\\qwen3.5\\Muse-Glimmer-30B-UD-Q4_K_XL.gguf",
+    "/data/qwen4/Muse-Glimmer-30B-GGUF/model.gguf",
+  ]) {
+    assert.equal(resolveQwenThinkingParams(path, true), null);
+    assert.equal(isPresenceBumpQwen(path), false);
+  }
+  assert.deepEqual(
+    resolveQwenThinkingParams("/data/Qwen3.5-9B-GGUF/model.gguf", false),
+    resolveQwenThinkingParams("unsloth/Qwen3.5-9B-GGUF", false),
+  );
+  assert.equal(resolveQwenThinkingParams("/data/UD-IQ1_S-quants/Qwen4.gguf", true)?.minP, 0.01);
+});
+
+test("the family list matches the backend's", () => {
+  const defaults = new URL("../../backend/assets/configs/inference_defaults.json", import.meta.url);
+  assert.deepEqual(MODEL_FAMILIES, JSON.parse(readFileSync(defaults, "utf8")).patterns);
 });
