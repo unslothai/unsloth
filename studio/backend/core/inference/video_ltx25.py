@@ -2196,9 +2196,8 @@ def wait_encoder_while_pinning(
     pipe: Any,
     cancel: Optional[threading.Event] = None,
 ) -> dict:
-    """``client.wait_ready``, with the pins the load deferred running meanwhile instead of after it: the first render
-    waits for both. A resident encoder's worker is busy reading its weights onto the card, so its load pins afterwards.
-    A load that ends before its commit stops the pins: a failed wait here, anything later through ``stop_early_pins``."""
+    """``client.wait_ready`` with the load's deferred pins running meanwhile, except beside a resident encoder, which is
+    reading its weights onto the card. A later failure before the commit stops them through ``stop_early_pins``."""
     from .diffusion_memory import background_pins_fit, start_background_pins
 
     off = str(os.environ.get(PIN_BESIDE_WORKER_ENV) or "").strip().lower()
@@ -2222,7 +2221,7 @@ def wait_encoder_while_pinning(
 
 
 def stop_early_pins(client: Any) -> None:
-    """Stop the pins started beside this worker by a load that never committed; harmless when there are none."""
+    """Stop the pins a load that never committed started beside this worker."""
     ref, client.early_pins = getattr(client, "early_pins", None), None
     pipe = ref() if ref is not None else None
     if pipe is not None:

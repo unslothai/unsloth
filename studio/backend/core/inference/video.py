@@ -2784,7 +2784,6 @@ def _stop_ltx25_encoder(client: Any) -> None:
         return
     from .video_ltx25 import stop_early_pins
 
-    # A load that ends before its commit: also when a step after the encoder wait failed, or on Stop.
     stop_early_pins(client)
     try:
         client.close()
