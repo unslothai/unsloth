@@ -681,7 +681,11 @@ from core.inference.mcp_images import (
 )
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
-from core.inference.turn_record import TurnRecord, request_text, token_budget as turn_record_budget
+from core.inference.turn_record import (
+    TurnRecord,
+    recall_budget as later_recall_budget,
+    request_text,
+)
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
     RagSearchProgress,
@@ -65018,7 +65022,7 @@ class LlamaCppBackend:
                                 ),
                                 _fit_recall_cap,
                                 # Later recalls are budgeted, or each would bring on the next reset.
-                                turn_record_budget(
+                                later_recall_budget(
                                     prompt_budget(
                                         self._effective_context_length, _iteration_max_tokens
                                     )
