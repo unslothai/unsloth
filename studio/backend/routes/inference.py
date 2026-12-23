@@ -6612,8 +6612,11 @@ def _agent_skills_cache_key() -> Optional[str]:
 
 
 def _invalidate_agent_skills_cache() -> None:
+    from core.inference.tool_path_approval import forget_silent_roots
+
     with _AGENT_SKILLS_CACHE_LOCK:
         _AGENT_SKILLS_CACHE.clear()
+    forget_silent_roots()
 
 
 def _enabled_agent_skills() -> list[dict]:
@@ -6633,6 +6636,27 @@ def _enabled_agent_skills() -> list[dict]:
     return [skill for skill in cached if skill_in_scope(skill["name"])]
 
 
+_SKILL_WORD_RE = _re.compile(r"\bskills?\b", _re.IGNORECASE)
+
+
+def _names_a_skill(messages) -> bool:
+    """Any user turn, not only the last: a tool that came and went would re-read the whole chat."""
+    from core.inference.skill_mentions import _text
+
+    return any(
+        _SKILL_WORD_RE.search(_text({"content": _plain_content(message)}))
+        for message in messages or ()
+        if getattr(message, "role", None) == "user"
+    )
+
+
+def _plain_content(message):
+    content = message.content
+    if isinstance(content, list):
+        return [part if isinstance(part, dict) else part.model_dump() for part in content]
+    return content
+
+
 def _skill_tool_tip(
     *,
     can_create: bool,
@@ -6650,7 +6674,9 @@ def _skill_tool_tip(
     if not catalog:
         return ""
     create_tip = (
-        " To create a skill, read skill-creator and then call create_skill." if can_create else ""
+        " To save a workflow as a skill, or change one you saved, call create_skill."
+        if can_create
+        else ""
     )
     # tools-off mentions and hosted Tools can read skills but cannot run bundled local scripts
     scripts_tip = (
@@ -7201,11 +7227,17 @@ async def _select_request_tools(
     ]
     # Inline on purpose: an await here escapes the api_monitor cancel handling; the cache bounds it.
     enabled_skills = _enabled_agent_skills() if tools_on else []
-    if enabled_skills:
+    # A fresh install has no skill on, yet "save this as a skill" must still work when named.
+    can_create = any(skill["name"] == "skill-creator" for skill in enabled_skills) or (
+        tools_on
+        and "create_skill" in (payload.enabled_tools or ())
+        and _names_a_skill(payload.messages)
+    )
+    if enabled_skills or can_create:
         from core.inference.tools import CREATE_SKILL_TOOL, READ_SKILL_TOOL
 
-        skill_tools = (READ_SKILL_TOOL,)
-        if any(skill["name"] == "skill-creator" for skill in enabled_skills):
+        skill_tools = (READ_SKILL_TOOL,) if enabled_skills else ()
+        if can_create:
             skill_tools += (CREATE_SKILL_TOOL,)
         if payload.enabled_tools is not None:
             skill_tools = tuple(

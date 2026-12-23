@@ -14491,8 +14491,8 @@ CREATE_SKILL_TOOL = {
     "function": {
         "name": "create_skill",
         "description": (
-            "Create a new Agent Skill in ~/.agents/skills. Use the skill-creator instructions "
-            "first. Existing skills are never overwritten."
+            "Save a reusable workflow as an Agent Skill, when the user asks for one. Leave out "
+            "secrets and one-off details. An existing skill is only changed with replace."
         ),
         "parameters": {
             "type": "object",
@@ -14507,7 +14507,11 @@ CREATE_SKILL_TOOL = {
                 },
                 "instructions": {
                     "type": "string",
-                    "description": "Complete Markdown instructions for the skill body.",
+                    "description": "Complete Markdown instructions: ordered steps, limits, and how to tell it is done.",
+                },
+                "replace": {
+                    "type": "boolean",
+                    "description": "True to update the saved skill of this name; its other files stay.",
                 },
             },
             "required": ["name", "description", "instructions"],
@@ -16204,20 +16208,26 @@ def execute_tool(
             full_access = disable_sandbox,
         )
     if name == "create_skill":
-        from .skills import SkillError, create_skill
+        from .skills import SkillError, SkillExistsError, create_skill, update_skill
 
+        draft = [arguments.get(key, "") for key in ("name", "description", "instructions")]
         try:
-            record = create_skill(
-                arguments.get("name", ""),
-                arguments.get("description", ""),
-                arguments.get("instructions", ""),
-            )
+            record = create_skill(*draft)
+        except SkillExistsError as exc:
+            if arguments.get("replace") is not True:
+                return f"Error: {exc} Call create_skill with replace=true to update it."
+            try:
+                record = update_skill(*draft)
+            except SkillError as failed:
+                return f"Error: {failed}"
         except SkillError as exc:
             return f"Error: {exc}"
         # The next turn must see the new skill, not the 1 s catalog snapshot.
         from routes.inference import _invalidate_agent_skills_cache
 
         _invalidate_agent_skills_cache()
+        if "path" not in record:
+            return f"Updated Agent Skill '{record['name']}'."
         return (
             f"Created Agent Skill '{record['name']}' at {record['path']}. "
             f"It is enabled and ready to use."
@@ -25347,6 +25357,24 @@ def _full_access_missing_path_hint(
     )
 
 
+_SCRIPT_RUNNERS = {".py": "python", ".sh": "bash", ".js": "node", ".mjs": "node", ".cjs": "node"}
+
+
+def _with_script_runner(command: str) -> str:
+    """Small models leave out `python` before a skill script's full path. Without its executable bit
+    the script can only fail, so it runs as the executable one would. Skill and trusted folders only."""
+    target = command.strip().split(None, 1)[0] if command.strip() else ""
+    runner = _SCRIPT_RUNNERS.get(os.path.splitext(target)[1].lower())
+    if runner is None or not os.path.isabs(target) or os.access(target, os.X_OK):
+        return command
+    real = os.path.realpath(target)
+    if not os.path.isfile(real) or not any(
+        os_sandbox._is_within(real, root) for root in os_sandbox.trusted_tool_folder_roots()
+    ):
+        return command
+    return f"{runner} {command.strip()}"
+
+
 def _missing_path_hint(
     output: str,
     workdir: str | None = None,
@@ -26391,6 +26419,7 @@ def _bash_exec(
 
     if not command or not command.strip():
         return "No command provided."
+    command = _with_script_runner(command)
     gh_config_dir = None
     if use_host_gh_config:
         if not disable_sandbox:

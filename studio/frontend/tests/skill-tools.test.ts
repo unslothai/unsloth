@@ -50,6 +50,12 @@ test("an agent-only skill keeps read_skill with Code on, but its @name opens not
   ]);
 });
 
+test("naming a skill offers create_skill before any skill exists", () => {
+  assert.deepEqual(skillToolNames([], true, ["Save this as a skill", "thanks"]), ["create_skill"]);
+  assert.deepEqual(skillToolNames([], true, ["he is skillful"]), []);
+  assert.deepEqual(skillToolNames([], false, ["save this as a skill"]), []);
+});
+
 test("Code alone offers nothing without a usable skill", () => {
   assert.deepEqual(skillToolNames([], true, ["@guided"]), []);
   assert.deepEqual(skillToolNames([{ ...enabled, enabled: false }], true, []), []);

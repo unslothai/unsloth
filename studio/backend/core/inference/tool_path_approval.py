@@ -388,6 +388,12 @@ _SILENT_ROOT_ENV_KEYS = (
 )
 
 
+def forget_silent_roots() -> None:
+    """A skill switched on or off changes the folders tools may read, without touching studio.db."""
+    global _silent_roots_cache
+    _silent_roots_cache = None
+
+
 def _silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
     global _silent_roots_cache
     try:

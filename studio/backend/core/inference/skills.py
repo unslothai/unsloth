@@ -1591,6 +1591,58 @@ def skill_in_scope(name: str) -> bool:
     return scope is None or name in scope
 
 
+def enabled_skill_folders() -> tuple[str, ...]:
+    """Folders of the owner's enabled skills, which Python and Terminal may read and run.
+    An API key or a managed account gets none, as with the folders trusted in Settings."""
+    from utils.account_context import via_api_key_context
+
+    if not is_owner_context() or via_api_key_context():
+        return ()
+    with _LOCK:
+        return tuple(
+            str(skill_dir)
+            for record, skill_dir, _ in _discover(None)
+            if skill_dir is not None
+            and record["enabled"]
+            and record["source"] != "bundled"
+            and skill_in_scope(record["name"])
+        )
+
+
+# Placeholders Claude Code and OpenClaw fill with the skill's own folder.
+_SKILL_FOLDER_PLACEHOLDER = re.compile(r"\$\{CLAUDE_SKILL_DIR\}|\{baseDir\}")
+_CODE_SPAN = re.compile(r"^(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^(?P=fence)[ \t]*$|`[^`\n]+`", re.M | re.S)
+
+
+def _with_skill_folder(content: str, skill_dir: Path, identity) -> str:
+    """SKILL.md as the model needs it: small models run a relative script path exactly as written,
+    from the chat's own folder, so commands name the script's real path."""
+    files = [name for name in _list_skill_files(skill_dir, identity) if name != "SKILL.md"]
+    if not files:
+        return content
+    from core.inference.os_sandbox import trusted_tool_folder_roots
+
+    listing = f"Files in this skill: {', '.join(files)}."
+    folder = str(skill_dir)
+    if folder not in trusted_tool_folder_roots():
+        return f"{listing} Read them with read_skill.\n\n{content}"
+    content = _SKILL_FOLDER_PLACEHOLDER.sub(lambda _: folder, content)
+    scripts = [name for name in files if _is_script(name)]
+    if scripts and not re.search(r"\s", folder):
+        script = re.compile(
+            r"(?<![\w./\\-])(?:\./)?("
+            + "|".join(re.escape(name) for name in sorted(scripts, key = len, reverse = True))
+            + r")(?![\w/\\-])"
+        )
+        content = _CODE_SPAN.sub(
+            lambda span: script.sub(lambda m: str(skill_dir.joinpath(m[1])), span[0]), content
+        )
+    return (
+        f"Skill folder: {folder}\n{listing} Read them with read_skill; run scripts by their full "
+        f"path.\n\n{content}"
+    )
+
+
 def _read_enabled_skill_text(
     name: str,
     resource: str,
@@ -1640,6 +1692,8 @@ def _read_enabled_skill_text(
             raise SkillError("Skill resources must be UTF-8 text.") from exc
         if "\x00" in content:
             raise SkillError("Skill resources must be UTF-8 text, not binary data.")
+        if path.as_posix() == "SKILL.md":
+            content = _with_skill_folder(content, skill_dir, identity)
         return record, path.as_posix(), content
 
 

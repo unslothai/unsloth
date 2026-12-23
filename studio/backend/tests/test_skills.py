@@ -2027,3 +2027,64 @@ def test_a_long_description_loads_shortened_and_survives_an_edit(isolated_skills
 
     saved, body = skills._split_skill_markdown((root / "SKILL.md").read_bytes())
     assert saved["description"] == long.strip() and body.strip() == "New"
+
+
+def _skill_with_script(home, name = "report"):
+    root = _write_skill(home, "agents", name, body = "Run `python scripts/run.py`.")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "run.py").write_text("print('ran')\n", encoding = "utf-8")
+    return root
+
+
+def test_skill_instructions_name_the_folder_and_the_real_script_path(isolated_skills, monkeypatch):
+    from core.inference import os_sandbox
+
+    home, _ = isolated_skills
+    root = _skill_with_script(home).resolve()
+    monkeypatch.setattr(os_sandbox, "trusted_tool_folder_roots", lambda: (str(root),))
+
+    text = skills.read_skill_instructions("report", home = home)
+
+    assert f"Skill folder: {root}" in text and "Files in this skill: scripts/run.py." in text
+    if " " not in str(root):
+        assert f"`python {root / 'scripts' / 'run.py'}`" in text
+
+
+def test_a_skill_the_sandbox_may_not_read_does_not_reveal_its_path(isolated_skills, monkeypatch):
+    from core.inference import os_sandbox
+
+    home, _ = isolated_skills
+    root = _skill_with_script(home)
+    monkeypatch.setattr(os_sandbox, "trusted_tool_folder_roots", lambda: ())
+
+    text = skills.read_skill_instructions("report", home = home)
+
+    assert str(root) not in text and "`python scripts/run.py`" in text
+
+
+def test_only_the_owners_enabled_skills_are_readable_by_tools(isolated_skills, monkeypatch):
+    from utils import account_context
+
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "used")
+    _write_skill(home, "agents", "unused")
+    roots = (("agents", home / ".agents" / "skills"),)
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+    skills.set_skill_enabled("unused", False)
+
+    assert [Path(folder).name for folder in skills.enabled_skill_folders()] == ["used"]
+    monkeypatch.setattr(account_context, "via_api_key_context", lambda: True)
+    assert skills.enabled_skill_folders() == ()
+
+
+def test_create_skill_updates_only_when_asked(isolated_skills, monkeypatch):
+    from core.inference import tools
+
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_owner_home", lambda: home)
+    draft = {"name": "tone", "description": "Team tone.", "instructions": "Be brief."}
+    assert "Created" in tools.execute_tool("create_skill", draft)
+    again = {**draft, "instructions": "Be warm."}
+    assert "replace=true" in tools.execute_tool("create_skill", again)
+    assert "Updated" in tools.execute_tool("create_skill", {**again, "replace": True})
+    assert skills.read_skill_manifest("tone")["instructions"] == "Be warm."

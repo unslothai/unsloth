@@ -22,8 +22,12 @@ export function skillToolNames(
   const usableSkills = skills.filter(
     (skill) => skill.valid && !skill.shadowed && skill.enabled,
   );
+  if (codeToolsOn) {
+    if (usableSkills.length > 0) return ["read_skill", "create_skill"];
+    // "Save this as a skill" works before any skill exists.
+    return userTexts.some((text) => /\bskills?\b/i.test(text)) ? ["create_skill"] : [];
+  }
   if (usableSkills.length === 0) return [];
-  if (codeToolsOn) return ["read_skill", "create_skill"];
   // Code off: the backend reads an agent-only @name as plain text, so no read_skill.
   const usable = new Set(
     usableSkills
