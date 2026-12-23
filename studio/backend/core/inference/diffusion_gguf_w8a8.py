@@ -30,7 +30,7 @@ _STATE: dict = {"calls": 0, "shared": 0, "gelu": 0}
 # card index -> (GEMM tile, GELU in it) this route launches itself where compiled layers keep cuBLAS (RTX 30)
 _TILES: dict = {}
 _NO_TILE = (None, False)
-_SLOT = threading.local()  # .codes: (weak ref to an input, its INT8 rows and scales)
+_SLOT = threading.local()  # .codes: (weak ref to an input, [its INT8 rows and scales])
 
 
 def enabled() -> bool:
@@ -329,12 +329,16 @@ def _input_codes(module: Any, inputs: Any) -> tuple:
 
     held = getattr(_SLOT, "codes", None)
     if held is not None and held[0]() is inputs:
-        codes = held[1]
+        codes = held[1][0]
         _STATE["shared"] += 1
     else:
         _SLOT.codes = held = None  # freed before the next one is allocated
         codes = convert_rows(inputs.reshape(-1, inputs.shape[-1]))
-    _SLOT.codes = (weakref.ref(inputs), codes) if getattr(module, _KEEP, False) else None
+    _SLOT.codes = None
+    if getattr(module, _KEEP, False):
+        kept = [codes]
+        # a clip that ends before the last of Q / K / V frees them with its input
+        _SLOT.codes = (weakref.ref(inputs, lambda _ref: kept.clear()), kept)
     return codes
 
 

@@ -182,6 +182,13 @@ def test_q_k_v_round_one_input_once_and_let_it_go(w8, processor, order):
     assert all(torch.equal(a, b) for a, b in zip(alone, together))
     assert not torch.equal(crossed, together[1])
     assert w8._STATE["shared"] == 3 and w8._SLOT.codes is None
+    # a clip that ends after the first of the three
+    with torch.no_grad():
+        getattr(attn, order[0])(x)
+    kept = w8._SLOT.codes[1]
+    assert len(kept) == 1
+    del x
+    assert kept == []
 
 
 def test_the_gelu_moves_into_the_multiply_only_when_the_card_does_it(w8, monkeypatch):

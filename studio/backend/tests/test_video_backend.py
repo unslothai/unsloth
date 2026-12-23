@@ -15741,17 +15741,21 @@ def test_h3_replacement_audio_full_selection_agrees_with_no_trim(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "filename, offered",
+    "filename, speed, offered, prebuilt",
     [
-        ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", True),
+        ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", None, True, True),
+        # max compiles the blocks: its load builds no INT8 checks
+        ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", "max", True, False),
         (
             "ltx-2.5-22b-dev-UD-Q4_K_XL.gguf",
+            None,
+            False,
             False,
         ),  # the INT8 build was measured on the distilled DiT only
     ],
 )
 def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
-    fake_runtime, tmp_path, monkeypatch, filename, offered
+    fake_runtime, tmp_path, monkeypatch, filename, speed, offered, prebuilt
 ):
     from core.inference import diffusion_autoopt as autoopt
     from core.inference import diffusion_gguf_w8a8, video_ltx25
@@ -15789,9 +15793,10 @@ def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
         gguf_filename = filename,
         base_repo = "Lightricks/LTX-2.5-Diffusers",
         family_override = "ltx-2.5",
+        speed_mode = speed,
         _load_token = backend._load_token,
     )
     assert status["loaded"] is True
     assert seen == ([("ltx-2.5", None)] if offered else [])
-    assert early == ([None] if offered else [])  # its check kernels build beside the file reads
+    assert early == ([None] if prebuilt else [])  # its check kernels build beside the file reads
     assert ("gguf_int8_matmul" in status["speed_optims"]) is offered

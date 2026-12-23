@@ -13776,7 +13776,7 @@ class VideoBackend:
         elif (
             _load_token is not None
             and kind == "gguf"
-            and str(speed_mode or "").strip().lower() != SPEED_OFF
+            and str(speed_mode or "").strip().lower() not in (SPEED_OFF, SPEED_MAX)
             and not _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
         ):
             from . import diffusion_gguf_w8a8
