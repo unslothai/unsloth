@@ -2192,3 +2192,184 @@ def test_cross_device_move_cleans_up_readonly_backup_without_following_symlinks(
         for f in (external_secret, external_file):
             if f.exists() and not f.is_symlink():
                 f.chmod(0o644)
+
+
+def test_publish_file_no_replace_hardlink_fallback_is_atomic_against_existing_dst(
+    tmp_path, monkeypatch
+):
+    def fail_hardlink(*_args, **_kwargs):
+        raise OSError(errno.EOPNOTSUPP, "hardlinks unsupported")
+
+    monkeypatch.setattr(move_storage.os, "link", fail_hardlink)
+    if os.name != "nt":
+
+        def forbid_plain_rename(*_args, **_kwargs):
+            raise AssertionError("POSIX must not fall back to overwriting os.rename")
+
+        monkeypatch.setattr(move_storage.os, "rename", forbid_plain_rename)
+
+    # Unused destination succeeds and preserves inode.
+    src_ok = tmp_path / "src-ok.gguf"
+    src_ok.write_bytes(b"ok-payload")
+    orig_ino = src_ok.lstat().st_ino
+    dst_ok = tmp_path / "dst-ok.gguf"
+    move_storage._publish_file_no_replace(src_ok, dst_ok)
+    assert not src_ok.exists()
+    assert dst_ok.read_bytes() == b"ok-payload"
+    assert dst_ok.lstat().st_ino == orig_ino
+
+    # Existing regular file at destination raises 409 without overwriting.
+    src_conflict = tmp_path / "src-conflict.gguf"
+    src_conflict.write_bytes(b"moving-payload")
+    dst_conflict = tmp_path / "dst-conflict.gguf"
+    dst_conflict.write_bytes(b"competing-writer")
+    with pytest.raises(HTTPException) as exc:
+        move_storage._publish_file_no_replace(src_conflict, dst_conflict)
+    assert exc.value.status_code == 409
+    assert src_conflict.read_bytes() == b"moving-payload"
+    assert dst_conflict.read_bytes() == b"competing-writer"
+
+    if os.name != "nt":
+        # Existing dangling symlink at destination raises 409 without overwriting.
+        dst_dangling = tmp_path / "dst-dangling.gguf"
+        dst_dangling.symlink_to(tmp_path / "missing-target")
+        with pytest.raises(HTTPException) as exc_dangling:
+            move_storage._publish_file_no_replace(src_conflict, dst_dangling)
+        assert exc_dangling.value.status_code == 409
+        assert dst_dangling.is_symlink()
+        assert os.readlink(dst_dangling) == str(tmp_path / "missing-target")
+
+        # Moving a symlink onto an existing destination raises 409 without overwriting.
+        src_link = tmp_path / "src-link.gguf"
+        src_link.symlink_to(dst_ok)
+        with pytest.raises(HTTPException) as exc_link:
+            move_storage._publish_file_no_replace(src_link, dst_conflict)
+        assert exc_link.value.status_code == 409
+        assert src_link.is_symlink()
+        assert dst_conflict.read_bytes() == b"competing-writer"
+
+
+def test_publish_dir_no_replace_refuses_existing_empty_and_nonempty_dir_atomically(
+    tmp_path, monkeypatch
+):
+    if os.name != "nt":
+
+        def forbid_plain_rename(*_args, **_kwargs):
+            raise AssertionError("POSIX must not fall back to overwriting os.rename")
+
+        monkeypatch.setattr(move_storage.os, "rename", forbid_plain_rename)
+
+    src_dir = tmp_path / "src-model"
+    src_dir.mkdir()
+    (src_dir / "weights.bin").write_bytes(b"model-data")
+
+    # Existing EMPTY directory must raise 409 (plain POSIX os.rename would replace it).
+    empty_dst = tmp_path / "empty-dst"
+    empty_dst.mkdir()
+    with pytest.raises(HTTPException) as exc_empty:
+        move_storage._publish_dir_no_replace(src_dir, empty_dst)
+    assert exc_empty.value.status_code == 409
+    assert (src_dir / "weights.bin").read_bytes() == b"model-data"
+    assert list(empty_dst.iterdir()) == []
+
+    # Existing non-empty directory and file also raise 409.
+    nonempty_dst = tmp_path / "nonempty-dst"
+    nonempty_dst.mkdir()
+    (nonempty_dst / "other.bin").write_bytes(b"other")
+    with pytest.raises(HTTPException) as exc_nonempty:
+        move_storage._publish_dir_no_replace(src_dir, nonempty_dst)
+    assert exc_nonempty.value.status_code == 409
+    assert (nonempty_dst / "other.bin").read_bytes() == b"other"
+
+    file_dst = tmp_path / "file-dst"
+    file_dst.write_bytes(b"file")
+    with pytest.raises(HTTPException) as exc_file:
+        move_storage._publish_dir_no_replace(src_dir, file_dst)
+    assert exc_file.value.status_code == 409
+    assert file_dst.read_bytes() == b"file"
+
+    # Unused destination succeeds.
+    ok_dst = tmp_path / "ok-dst"
+    move_storage._publish_dir_no_replace(src_dir, ok_dst)
+    assert not src_dir.exists()
+    assert (ok_dst / "weights.bin").read_bytes() == b"model-data"
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX no-replace unsupported errno handling")
+def test_publish_no_replace_fails_closed_when_atomic_rename_unsupported(tmp_path, monkeypatch):
+    def fail_hardlink(*_args, **_kwargs):
+        raise OSError(errno.EOPNOTSUPP, "hardlinks unsupported")
+
+    def fail_noreplace(*_args, **_kwargs):
+        raise OSError(errno.EOPNOTSUPP, "RENAME_NOREPLACE unsupported")
+
+    monkeypatch.setattr(move_storage.os, "link", fail_hardlink)
+    monkeypatch.setattr(move_storage, "rename_no_replace", fail_noreplace)
+
+    src_file = tmp_path / "model.gguf"
+    src_file.write_bytes(b"weights")
+    dst_file = tmp_path / "dst.gguf"
+    with pytest.raises(HTTPException) as exc_file:
+        move_storage._publish_file_no_replace(src_file, dst_file)
+    assert exc_file.value.status_code == 400
+    assert src_file.read_bytes() == b"weights"
+    assert not dst_file.exists()
+
+    src_dir = tmp_path / "model-dir"
+    src_dir.mkdir()
+    (src_dir / "config.json").write_text("{}")
+    dst_dir = tmp_path / "dst-dir"
+    with pytest.raises(HTTPException) as exc_dir:
+        move_storage._publish_dir_no_replace(src_dir, dst_dir)
+    assert exc_dir.value.status_code == 400
+    assert (src_dir / "config.json").read_text() == "{}"
+    assert not dst_dir.exists()
+
+
+@pytest.mark.parametrize("is_dir", [False, True])
+def test_rename_no_replace_concurrent_creation_race_never_overwrites(move_env, monkeypatch, is_dir):
+    folder_a, folder_b = move_env["folder_a"], move_env["folder_b"]
+    if is_dir:
+        src = folder_a / "race-model"
+        src.mkdir()
+        (src / "weights.bin").write_bytes(b"original-dir")
+    else:
+        src = folder_a / "race-model.gguf"
+        src.write_bytes(b"original-file")
+        monkeypatch.setattr(
+            move_storage.os,
+            "link",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                OSError(errno.EOPNOTSUPP, "no hardlinks")
+            ),
+        )
+    move_env["rows"].append(_row(src, "custom"))
+
+    real_rename_no_replace = move_storage.rename_no_replace
+    dst = folder_b / src.name
+    injected = False
+
+    def race_before_rename(src_arg: Path, dst_arg: Path) -> None:
+        nonlocal injected
+        if not injected and dst_arg == dst:
+            injected = True
+            # Simulate another process creating the destination after _validate() checked it.
+            if is_dir:
+                dst.mkdir()
+            else:
+                dst.write_bytes(b"competing-process-data")
+        real_rename_no_replace(src_arg, dst_arg)
+
+    monkeypatch.setattr(move_storage, "rename_no_replace", race_before_rename)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(src), str(folder_b)))
+    assert exc.value.status_code == 409
+    assert injected is True
+    if is_dir:
+        assert (src / "weights.bin").read_bytes() == b"original-dir"
+        assert dst.is_dir() and list(dst.iterdir()) == []
+    else:
+        assert src.read_bytes() == b"original-file"
+        assert dst.read_bytes() == b"competing-process-data"
+    assert not list((move_env["tmp_path"] / ".model-moves").glob("*.json"))
