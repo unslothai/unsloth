@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A one-slot Qwen4 MTP plan fully on one CUDA card reads its prompt at ub 2048 without losing context."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -83,7 +81,6 @@ def test_credit_is_the_draft_reserve_and_the_head_copy(_lib, change, credit):
     env: dict = {}
     got = backend._qwen4_wide_prompt_credit_bytes("/x/llama-server", CAPS, [], env)
     assert got == (want if credit else 0)
-    # A user's own draft micro-batch may be wider than the target's buffer.
     user = ["--spec-draft-n-ubatch", "4096"]
     assert backend._qwen4_wide_prompt_credit_bytes("/x", CAPS, user, env) == 0
     assert backend._qwen4_wide_prompt_credit_bytes("/x", {}, [], env) == 0

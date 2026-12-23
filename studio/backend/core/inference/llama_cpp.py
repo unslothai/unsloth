@@ -12398,13 +12398,10 @@ def _cuda_moe_reduce_inplace(
         return False
 
 
-# One-slot Qwen4 with every expert on one CUDA card: the MTP draft context computes in the target's buffers and reads
-# the draft head in place, so ub 2048 fits beside the context that ub 512 gets.
 _QWEN4_WIDE_PROMPT_ENV = "UNSLOTH_QWEN4_WIDE_PROMPT"
 _QWEN4_WIDE_PROMPT_SET = {"LLAMA_SHARE_COMPUTE_BUFFERS": "1", "LLAMA_MTP_DRAFT_HEAD_VIEW": "1"}
 # b13171 reads both variables too, but memory and speed were measured on b13559, the first build to read this one.
 _QWEN4_WIDE_PROMPT_MARKER = "LLAMA_MTP_DRAFT_HEAD_PRICED"
-# The Q6_K copy of the 98,304 draft head rows at 2,048 columns.
 _QWEN4_DRAFT_HEAD_COPY_BYTES = 157 * 1024 * 1024
 _QWEN4_DRAFT_HEAD_COPY_WIDTH = 2048
 
@@ -12412,7 +12409,6 @@ _QWEN4_DRAFT_HEAD_COPY_WIDTH = 2048
 def _qwen4_wide_prompt_supported(
     binary: Optional[str], env: Optional[Mapping[str, str]] = None
 ) -> bool:
-    """Not switched off, a build it was measured on, and neither variable named by the user; fails closed."""
     env = os.environ if env is None else env
     if _moe_switch(_QWEN4_WIDE_PROMPT_ENV, env) == "off" or any(
         name in env for name in _QWEN4_WIDE_PROMPT_SET
@@ -32962,13 +32958,10 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]],
         env: Optional[Mapping[str, str]] = None,
     ) -> int:
-        """Bytes today's launch holds for the embedded drafter that a shared-buffer, head-in-place launch does not: the
-        flat draft compute reserve and the head copy (unpriced, it sits in the margin). 0 unless the launch shares."""
         if (
             not getattr(self, "_moe_reduce_inplace", False)
             or getattr(self, "_embedding_length", None) != _QWEN4_DRAFT_HEAD_COPY_WIDTH
             or self._qwen4_pinned_draft_n_ubatch(caps, extra_args, env) is None
-            # The user's arguments may hand placement to the fitter or the KV to RAM.
             or not _argv_fully_gpu_resident(
                 ["--fit", "off", *(extra_args or ())], os.environ if env is None else env
             )
@@ -41424,7 +41417,6 @@ class LlamaCppBackend:
                 )
             except Exception:
                 self._moe_reduce_inplace = False
-            # A previous load's value must not reach another architecture's plan.
             self._inkling2_seqs = False
             self._qwen4_wide_prompt = False
             if self._architecture in _INKLING2_ARCHS:
