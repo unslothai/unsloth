@@ -205,29 +205,49 @@ def _run_on_cpu(code, cwd, *args, **extra_env):
 
 
 _COMPILED_RUN = """
-import sys
+import importlib.machinery, sys
 sys.path.insert(0, sys.argv[1])
+kind, model_type, has_kernels = sys.argv[2], sys.argv[3], sys.argv[4] == "kernels"
+if not has_kernels:
+    find_spec = importlib.machinery.PathFinder.find_spec
+    importlib.machinery.PathFinder.find_spec = staticmethod(
+        lambda name, *args: None if name.partition(".")[0] == "kernels" else find_spec(name, *args)
+    )
 import unsloth, torch
 import test_lfm2_hub_conv_packing as shared
 from unsloth_zoo.compiler import unsloth_compile_transformers
-kind, model_type = sys.argv[2:]
 unsloth_compile_transformers(model_type)
-assert hasattr(sys.modules["unsloth_compiled_module_" + model_type], "causal_conv1d_fn")
+# `kernels` turns the hub conv into an object the compiler cannot copy: the class then calls transformers' own.
+compiled = sys.modules["unsloth_compiled_module_" + model_type]
+assert hasattr(compiled, "causal_conv1d_fn") is not has_kernels, "the other case ran"
 model, documents = shared._build(kind).train(), shared._documents()
 _, logits, grads = shared._loss_and_grads(model, shared._separate, documents)
 assert shared.patch_hybrid_linear_attention_varlen(model), "refused"
 _, packed, packed_grads = shared._loss_and_grads(model, shared._packed, documents)
+convs = [m for m in model.modules() if "ShortConv" in type(m).__name__]
+assert convs and all(m._unsloth_varlen_conv_hit for m in convs), "a conv ran without the boundaries"
 assert (packed - logits).abs().max() < 2e-5 * logits.abs().max()
 assert all((packed_grads[n] - g).norm() <= 2e-4 * g.norm() for n, g in grads.items())
 print("COMPILED_PACKED")
 """
 
 
+@pytest.mark.parametrize("kernels", ["kernels", "no kernels"])
 @pytest.mark.parametrize("kind", KINDS)
-def test_packs_with_unsloths_compiled_module(kind, tmp_path):
+def test_packs_with_unsloths_compiled_module(kind, kernels, tmp_path):
+    from transformers.utils import is_kernels_available
+
+    # Newer transformers require `kernels`, so a normal install runs both cases there.
+    if kernels == "kernels" and not is_kernels_available():
+        pytest.skip("kernels is not installed")
     model_type = {"Lfm2": "lfm2", "Lfm2Moe": "lfm2_moe", "Lfm3": "lfm3"}[kind]
     run = _run_on_cpu(
-        _COMPILED_RUN, tmp_path, kind, model_type, UNSLOTH_COMPILE_LOCATION = str(tmp_path / "cache")
+        _COMPILED_RUN,
+        tmp_path,
+        kind,
+        model_type,
+        kernels,
+        UNSLOTH_COMPILE_LOCATION = str(tmp_path / "cache"),
     )
     assert "COMPILED_PACKED" in run.stdout, run.stdout[-1500:] + run.stderr[-3000:]
 
