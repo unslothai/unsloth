@@ -353,7 +353,7 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     back_to_list(page)
 
     step("a program that is not there says so and is not saved")
-    paste(page, "no-such-program-for-playwright --serve")
+    paste(page, "no_such_program serve")
     card = page.locator("[data-add-draft]")
     card.locator("[data-add-submit]").click()
     expect(card.get_by_role("alert")).to_contain_text("Could not find", timeout = 30_000)

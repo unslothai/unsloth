@@ -463,9 +463,9 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
       return { kind: "apps", drafts: servers, errors, asked };
     });
 
-  function submit(typed = text, asked = true) {
+  function submit(typed = text, asked = true, command = false) {
     const pasted = typed.trim();
-    if (!pasted || busy || (mode === "server" && isSearch(pasted))) return;
+    if (!pasted || busy || (mode === "server" && !command && isSearch(pasted))) return;
     const kind = looksLikeSkill(pasted) || (mode === "github" && "link");
     if (kind === "link") void readSkills(githubLink(pasted));
     else if (kind === "file") void readSkills(new File([pasted], "SKILL.md", { type: "text/markdown" }));
@@ -614,8 +614,12 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
             }}
             className="max-h-60 min-h-11 resize-none rounded-2xl px-4 py-2.5 text-sm"
           />
-          {text.trim() && !query && (
-            <Button type="submit" variant="primary" className="self-end" disabled={busy} data-add-read="">
+          {text.trim() && (
+            // A search can also be a command: Enter only searches, this button connects to it.
+            <Button
+              type="button" variant={query ? "outline" : "primary"} className="self-end" disabled={busy}
+              onClick={() => submit(text, true, true)} data-add-read=""
+            >
               {busy && <Spinner className="size-3.5" data-icon="inline-start" />}
               {t("settings.connectors.next")}
             </Button>
@@ -628,17 +632,15 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
           <div className="-mx-3 h-[min(30rem,52dvh)] overflow-y-auto">
             <ServerStart query={query} lists={lists} onPick={choose} />
           </div>
-          {!query && (
-            <div className="flex flex-wrap items-center gap-x-1 gap-y-2 border-t border-border/60 pt-3">
-              <Button type="button" variant="ghost" size="sm" className="-ms-2 text-muted-foreground" onClick={() => file.current?.click()}>
-                <HugeiconsIcon icon={Upload01Icon} data-icon="inline-start" />
-                {t("settings.connectors.dropConfig")}
-              </Button>
-              <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={onByHand} data-add-by-hand="">
-                {t("settings.connectors.byHand")}
-              </Button>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-x-1 gap-y-2 border-t border-border/60 pt-3">
+            <Button type="button" variant="ghost" size="sm" className="-ms-2 text-muted-foreground" onClick={() => file.current?.click()}>
+              <HugeiconsIcon icon={Upload01Icon} data-icon="inline-start" />
+              {t("settings.connectors.dropConfig")}
+            </Button>
+            <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={onByHand} data-add-by-hand="">
+              {t("settings.connectors.byHand")}
+            </Button>
+          </div>
         </>
       )}
       {found?.kind === "apps" && (
