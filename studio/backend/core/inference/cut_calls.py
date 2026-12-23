@@ -34,6 +34,7 @@ _SIBLING = (
     "This call did not run: another call in the same reply was cut off when the context window "
     "was full."
 )
+_FOLDED = "  […{} lines…]"
 _DANGLING_ESCAPE = re.compile(r"\\(?:u[0-9a-fA-F]{0,3})?\Z")
 # White space, or the first half of a character pair, as the end of a JSON string has it.
 _LOOSE_END = re.compile(r"(?:\s|\\(?:[nrt]|u[dD][89abAB][0-9a-fA-F]{2}))\Z")
@@ -119,7 +120,9 @@ def _from_line(text: str, limit: int) -> str:
 
 def _outline(text: str, limit: int) -> str:
     """Of a text laid out by indentation, as code is, the lines that open its blocks and those at its
-    left edge, outermost first: each level that fits ``limit`` characters as a whole."""
+    left edge, outermost first: each level that fits ``limit`` characters as a whole. A line that
+    others follow says how many, as an editor does with a folded block: a model that sees the bare
+    lines takes the blocks for empty and writes them again."""
     lines = text.split("\n")
     indents = [len(line) - len(line.lstrip()) if line.strip() else None for line in lines]
     levels: dict[tuple[int, bool], list[int]] = {}
@@ -133,11 +136,15 @@ def _outline(text: str, limit: int) -> str:
         below = indents[at]
     shown: list[int] = []
     for _, level in sorted(levels.items()):
-        size = sum(len(lines[at]) + 1 for at in level)
+        size = sum(len(lines[at]) + 1 + len(_FOLDED.format(999)) for at in level)
         if size <= limit:
             limit -= size
             shown += level
-    return "\n".join(lines[at] for at in sorted(shown))
+    shown.sort()
+    folded = [after - at - 1 for at, after in zip(shown, [*shown[1:], len(lines)])]
+    return "\n".join(
+        lines[at] + (_FOLDED.format(count) if count > 1 else "") for at, count in zip(shown, folded)
+    )
 
 
 def _in_short(text: str, limit: int) -> str:

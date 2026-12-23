@@ -367,7 +367,14 @@ def test_a_long_value_keeps_an_outline_of_its_start():
     assert len(short) <= 4000 and text.endswith(short[-2500:])
     # Every function written so far is there once, in order.
     names = [line for line in short.split("\n") if line.startswith("function ")]
-    assert names == [line for line in text.split("\n") if line.startswith("function ")]
+    whole = [line for line in text.split("\n") if line.startswith("function ")]
+    assert [name.split("  […")[0] for name in names] == whole
+    # What is left out below one is said, and nowhere in the part that is there word for word.
+    folded = [name for name in names if name.endswith(" lines…]")]
+    assert len(folded) > 15 and "lines…]" not in short[-2500:]
+    lines = text.split("\n")
+    below = lines.index(whole[1]) - lines.index(whole[0]) - 1
+    assert names[0] == f"{whole[0]}  […{below} lines…]"
 
 
 @pytest.mark.parametrize(
