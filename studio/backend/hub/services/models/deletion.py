@@ -1353,9 +1353,12 @@ async def delete_cached_model_response(
     guard_ids = (guard_id, mirror_id) if mirror_id else (guard_id,)
 
     # Fail closed with 503 rather than unlink weights under a running process.
+    # Covers the whole confirmed set, so a model in use refuses the first delete, not a later one.
+    scopes = [*((gid, variant) for gid in guard_ids), *((gid, None) for gid in also_deleting)]
+
     def _load_state_blocks_delete() -> Optional[str]:
-        for gid in guard_ids:
-            if _llama_cpp_blocks_delete(gid, variant) or _inference_backend_blocks_delete(gid):
+        for gid, scope in scopes:
+            if _llama_cpp_blocks_delete(gid, scope) or _inference_backend_blocks_delete(gid):
                 return "Unload the model before deleting"
             if _audio_cpp_blocks_delete(gid):
                 return "Unload the audio model before deleting"
@@ -1379,23 +1382,23 @@ async def delete_cached_model_response(
         )
 
     repo_key = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
-    reserved_keys = [repo_key]
-    if mirror_id:
-        reserved_keys.append(
-            await asyncio.to_thread(resolve_cached_repo_id_case, mirror_id, repo_type = "model")
-        )
-    reserved: list[str] = []
-    for key in reserved_keys:
-        if not downloads.registry.begin_delete(key, variant):
+    reserved_keys = [(repo_key, variant)]
+    for other, scope in [(mirror_id, variant), *((name, None) for name in also_deleting)]:
+        if other and other.lower() != repo_id.lower():
+            key = await asyncio.to_thread(resolve_cached_repo_id_case, other, repo_type = "model")
+            reserved_keys.append((key, scope))
+    reserved: list[tuple[str, Optional[str]]] = []
+    for key, scope in reserved_keys:
+        if not downloads.registry.begin_delete(key, scope):
             for held in reserved:
-                downloads.registry.end_delete(held, variant)
+                downloads.registry.end_delete(*held)
             detail = (
-                f"Cancel the {variant} download before deleting it."
-                if variant is not None
+                f"Cancel the {scope} download before deleting it."
+                if scope is not None
                 else "Cancel the active downloads before deleting."
             )
             raise HTTPException(status_code = 400, detail = detail)
-        reserved.append(key)
+        reserved.append((key, scope))
     try:
         # recheck after reserving the scope so a concurrent load claim is visible.
         try:
@@ -1450,8 +1453,8 @@ async def delete_cached_model_response(
         forget()
         return {**result, "repo_id": repo_id} if mirror_id else result
     finally:
-        for key in reserved:
-            downloads.registry.end_delete(key, variant)
+        for held in reserved:
+            downloads.registry.end_delete(*held)
         cache_inventory.invalidate_hf_cache_scans()
 
 

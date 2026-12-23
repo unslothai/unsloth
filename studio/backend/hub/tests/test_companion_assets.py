@@ -694,6 +694,61 @@ def test_delete_with_lists_only_installed_copies(monkeypatch):
     assert impact["blocked_by"] == [] and impact["delete_with"] == []
 
 
+@pytest.mark.parametrize("busy", ["loaded", "downloading"])
+def test_a_busy_model_in_the_set_refuses_the_first_delete(monkeypatch, busy):
+    """Checked before anything is unlinked, or the models ahead of it are lost for nothing."""
+    _install(monkeypatch, _gguf_repo(("Q4_K_M", Q4_K_M_BYTES)), _base_repo())
+    removed = []
+    monkeypatch.setattr(
+        deletion, "_delete_cached_model_blocking", lambda repo_id, *a, **k: removed.append(repo_id)
+    )
+    if busy == "loaded":
+        monkeypatch.setattr(
+            deletion, "_llama_cpp_blocks_delete", lambda repo_id, _variant: repo_id == BASE_REPO
+        )
+    else:
+        registry = deletion.downloads.registry
+        begin = registry.begin_delete
+        monkeypatch.setattr(
+            registry,
+            "begin_delete",
+            lambda key, variant = None: key.lower() != BASE_REPO.lower() and begin(key, variant),
+        )
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(
+            deletion.delete_cached_model_response(GGUF_REPO, also_deleting = [BASE_REPO, GGUF_REPO])
+        )
+    assert excinfo.value.status_code == 400
+    assert removed == []
+    assert not deletion.downloads.registry._deleting
+
+
+def test_a_duplicate_base_copy_never_offers_to_delete_its_models(monkeypatch):
+    old_copy = _repo(BASE_REPO, [("vae/diffusion_pytorch_model.safetensors", 5)], cache = "/old")
+    _install(monkeypatch, _gguf_repo(("Q4_K_M", Q4_K_M_BYTES)), _base_repo(), old_copy)
+    impact = asyncio.run(companion_cleanup.delete_impact_response(BASE_REPO))
+    assert impact["blocked_by"] == [GGUF_REPO]
+    assert impact["delete_with"] == []
+
+
+def test_a_base_stored_as_its_artifact_mirror_does_not_block_itself(monkeypatch):
+    mirror = "unsloth/Z-Image-GGUF"
+    _install(
+        monkeypatch,
+        _repo(
+            mirror,
+            [
+                ("model_index.json", 460),
+                ("transformer/diffusion_pytorch_model.safetensors", 12_000_000_000),
+                ("vae/diffusion_pytorch_model.safetensors", 900_000),
+            ],
+        ),
+    )
+    assert cache_inventory.artifact_mirror_delete_id("Tongyi-MAI/Z-Image", None) == mirror
+    impact = asyncio.run(companion_cleanup.delete_impact_response("Tongyi-MAI/Z-Image"))
+    assert impact["blocked_by"] == [] and impact["delete_with"] == []
+
+
 def test_the_hosted_table_names_every_denoiser_the_loader_requests(monkeypatch):
     """A name the table misses reads as a user's checkpoint. Switches off: a cached file outlives its switch."""
     from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source

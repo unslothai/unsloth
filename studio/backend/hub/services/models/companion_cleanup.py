@@ -166,6 +166,9 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
 
 def _delete_with(repo_id: str, blockers: list[str], scans, by_id: dict[str, list]) -> list[dict]:
     """The installed copies that must go with *repo_id*: its dependents and theirs, most dependent first."""
+    # One delete removes one copy, and the models can keep using another.
+    if len(by_id.get(repo_id.strip().lower(), [])) > 1:
+        return []
     order: list[str] = []
     seen = {repo_id.strip().lower()}
 
@@ -271,8 +274,12 @@ def _delete_impact_blocking(
 
         # A base only a recorded link names: the orphan endpoint is table-only by design, so advertising it here pointed the user at a Free up space list it will never appear in.
     # Same predicate the destructive path uses: the native Qwen-Image encoder is a named quant inside a chat GGUF repo, so previewing only whole-repo deletes left Delete enabled and the refusal arriving after the user confirmed.
+    # A base listed from its artifact mirror's copy is that copy, not a second model using it.
+    mirror_id = (
+        cache_inventory.artifact_mirror_delete_id(repo_id, cache_path) if variant is None else None
+    )
     blocked_by = (
-        companion_dependents(repo_id, scans, ignore_repo_ids = [repo_id])
+        companion_dependents(repo_id, scans, ignore_repo_ids = [repo_id, mirror_id or repo_id])
         if companion_assets.is_companion_base(repo_id)
         and (variant is None or _variant_is_a_required_companion_asset(repo_id, variant))
         else []
