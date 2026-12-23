@@ -247,7 +247,6 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   // Restoring the draft must not empty the query before the picked row's onSelect reads it.
   assert.match(parts, /picked\.current = \(opened \? typed\.slice\(1\) : typed\)\.trim\(\);\s*flushSync/);
   assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? untriggered : typed\)\.trim\(\)\)/);
-  // An @ opens the panel only at a word start, a / only as the first character; deleting it closes the panel.
   assert.match(parts, /if \(data !== "@" && data !== "\/"\) return;/);
   assert.match(parts, /const PASTE_SKILL = \/\(\?:\^\|\\s\)\(:\[a-z\]\{2\}\)\$\/;/);
   assert.match(parts, /if \(before && \(data === "\/" \|\| !\/\\s\$\/\.test\(before\)\)\) return;/);
