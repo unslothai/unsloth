@@ -6996,6 +6996,15 @@ class ExternalProviderClient:
                         rendered = re.sub(r"^cite\S*", "", rendered)
                         return rendered
 
+                    def _latch_container(*candidates: Any) -> None:
+                        """Keep the first container a shell_call environment or the response names."""
+                        nonlocal latched_container_id
+                        for candidate in candidates:
+                            if isinstance(candidate, dict):
+                                candidate = candidate.get("container_id") or candidate.get("id")
+                            if isinstance(candidate, str) and candidate.startswith("cntr_"):
+                                latched_container_id = latched_container_id or candidate
+
                     def _flush_held_text() -> str:
                         """Text still held for citations when the stream ends; unresolved markers drop."""
                         nonlocal pending_marker_tail
@@ -7274,15 +7283,7 @@ class ExternalProviderClient:
                                         item_id,
                                         {"commands": [], "output": None},
                                     )
-                                    env = item.get("environment")
-                                    if isinstance(env, dict):
-                                        probe = env.get("container_id") or env.get("id")
-                                        if (
-                                            isinstance(probe, str)
-                                            and probe.startswith("cntr_")
-                                            and latched_container_id is None
-                                        ):
-                                            latched_container_id = probe
+                                    _latch_container(item.get("environment"))
                                 if (
                                     isinstance(item, dict)
                                     and item.get("type") == "image_generation_call"
@@ -7389,6 +7390,7 @@ class ExternalProviderClient:
                                             "tool_end_emitted": False,
                                         },
                                     )
+                                    _latch_container(item.get("environment"))
                                     shell_calls[item_id]["commands"] = (
                                         list(commands) if isinstance(commands, list) else []
                                     )
@@ -7543,7 +7545,7 @@ class ExternalProviderClient:
                             elif event_type in ("response.completed", "response.incomplete"):
                                 response_obj = dict(event.get("response") or {})
                                 if event_type == "response.incomplete":
-                                    response_obj.setdefault("status", "incomplete")
+                                    response_obj["status"] = "incomplete"
                                 if isinstance(response_obj.get("usage"), dict):
                                     last_usage = response_obj["usage"]
                                 held_text = _flush_held_text()
@@ -7552,18 +7554,16 @@ class ExternalProviderClient:
                                     reasoning_open = False
                                 if held_text:
                                     yield _chunk_with_text(held_text)
-                                # Probe response.container_id and response.container.id, since the docs do not pin the field.
-                                probe_id = response_obj.get("container_id")
-                                if not probe_id:
-                                    container_field = response_obj.get("container")
-                                    if isinstance(container_field, dict):
-                                        probe_id = container_field.get("id")
-                                if (
-                                    isinstance(probe_id, str)
-                                    and probe_id.startswith("cntr_")
-                                    and latched_container_id is None
-                                ):
-                                    latched_container_id = probe_id
+                                # The docs do not pin the field, and an item event may omit the environment.
+                                _latch_container(
+                                    response_obj.get("container_id"),
+                                    response_obj.get("container"),
+                                    *(
+                                        item.get("environment")
+                                        for item in response_obj.get("output") or []
+                                        if isinstance(item, dict)
+                                    ),
+                                )
                                 if (
                                     latched_container_id
                                     and not container_id_emitted

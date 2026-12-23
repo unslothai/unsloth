@@ -266,12 +266,16 @@ def test_shell_call_emits_tool_start_and_end(monkeypatch):
 
 
 @pytest.mark.parametrize("end_event", ["response.completed", "response.incomplete"])
-def test_container_ready_emitted_when_new_id_surfaces(monkeypatch, end_event):
+@pytest.mark.parametrize("source", ["response", "output", "item_done"])
+def test_container_ready_emitted_when_new_id_surfaces(monkeypatch, end_event, source):
+    shell_call = {"type": "shell_call", "id": "sc_1", "action": {"commands": ["ls"]}}
+    named = {**shell_call, "environment": {"container_id": "cntr_new_456"}}
+    response = {"response": {"container_id": "cntr_new_456"}, "output": {"output": [named]}}
+    done = named if source == "item_done" else shell_call
     sse_events = [
-        {
-            "type": end_event,
-            "response": {"container_id": "cntr_new_456"},
-        },
+        {"type": "response.output_item.added", "item": shell_call},
+        {"type": "response.output_item.done", "item": done},
+        {"type": end_event, "response": response.get(source, {})},
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:

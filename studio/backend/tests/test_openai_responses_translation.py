@@ -605,6 +605,7 @@ def test_responses_follow_up_tool_result_uses_function_call_output_items(monkeyp
     "end_event",
     [
         {"type": "response.incomplete", "response": {}},
+        {"type": "response.incomplete", "response": {"status": None}},
         {"type": "response.completed", "response": {"status": "incomplete"}},
     ],
 )
