@@ -43,9 +43,17 @@ async function load(projectId: string): Promise<readonly SkillRecord[]> {
   return skills;
 }
 
-export function forgetProjectSkills(projectId: string): void {
+function forget(projectId: string): void {
   latest.set(projectId, (latest.get(projectId) ?? 0) + 1);
   useProjectSkillsStore.setState(({ [projectId]: _, ...rest }) => rest, true);
+}
+
+const otherTabs = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("unsloth-project-skills");
+otherTabs?.addEventListener("message", (event: MessageEvent<string>) => forget(event.data));
+
+export function forgetProjectSkills(projectId: string): void {
+  forget(projectId);
+  otherTabs?.postMessage(projectId);
 }
 
 export function useChatSkills(): { skills: readonly SkillRecord[]; loading: boolean; projectId: string | null } {
@@ -84,6 +92,7 @@ export async function setChatSkillEnabled(name: string, enabled: boolean, projec
   }
   const change = putSkillEnabled(name, enabled, projectId).then(async () => {
     notifyChatProjectsUpdated();
+    otherTabs?.postMessage(projectId);
     if (enabled) useSkillsSwitchStore.getState().setOn(true);
     await load(projectId).catch(() => forgetProjectSkills(projectId));
   });

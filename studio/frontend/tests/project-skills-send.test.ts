@@ -11,8 +11,22 @@ import { installLocalStorageFake } from "./helpers/kit.ts";
 installLocalStorageFake();
 register("./project-skills-resolver.mjs", import.meta.url);
 window.dispatchEvent = () => true;
-// An open channel would keep the process alive.
-Reflect.deleteProperty(globalThis, "BroadcastChannel");
+// A real channel would keep the process alive.
+class FakeChannel {
+  static open: Record<string, FakeChannel> = {};
+  sent: unknown[] = [];
+  heard: (event: { data: unknown }) => void = () => undefined;
+  constructor(name: string) {
+    FakeChannel.open[name] = this;
+  }
+  addEventListener(_type: string, listener: (event: { data: unknown }) => void) {
+    this.heard = listener;
+  }
+  postMessage(data: unknown) {
+    this.sent.push(data);
+  }
+}
+Object.assign(globalThis, { BroadcastChannel: FakeChannel });
 const { forgetProjectSkills, holdSendsFor, setChatSkillEnabled, settleChatSkills } = await import("../src/features/chat/api/project-skills.ts");
 const { getSkillManifest } = await import("../src/features/chat/api/skills-api.ts");
 
@@ -46,6 +60,24 @@ test("a send right after a change in project settings waits for the save", async
   assert.deepEqual(await enabled(), [true]);
   const panel = readFileSync(new URL("../src/features/chat/components/project-settings-panel.tsx", import.meta.url), "utf8");
   assert.match(panel, /onChange=\{\(next\) => holdSendsFor\(change\(next, skillsChanged\)\)\}/);
+});
+
+test("a skill turned on in another tab is in this tab's next send, and this tab tells the others", async () => {
+  let on = false;
+  globalThis.fetch = async (url, init) => {
+    const skill = { name: "release", valid: true, shadowed: false, enabled: on };
+    return Response.json(init?.method === "PUT" ? skill : String(url).includes("project_id=") ? [skill] : []);
+  };
+  const enabled = async () => (await settleChatSkills("p3", "hi")).map((skill) => skill.enabled);
+  const channel = FakeChannel.open["unsloth-project-skills"];
+  assert.deepEqual(await enabled(), [false]);
+  on = true;
+  channel.heard({ data: "p3" });
+  assert.deepEqual(await enabled(), [true]);
+  channel.sent.length = 0;
+  await setChatSkillEnabled("release", true, "p3");
+  forgetProjectSkills("p3");
+  assert.deepEqual(channel.sent, ["p3", "p3"]);
 });
 
 test("pasted skill text comes from the project the chat is in", async () => {
