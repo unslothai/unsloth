@@ -613,7 +613,8 @@ def install_gfx1151_video_auto(
     from .diffusion_int8_gemm import rdna_native_rotated
 
     saved = {}
-    installed = False
+    installed = rdna4 = False
+    q = k = v = arms = None
     try:
         dev = torch.device(device)
         if dev.type != "cuda":
@@ -664,14 +665,11 @@ def install_gfx1151_video_auto(
                     if flash:
                         arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
                     ms = _i8._median_ms(arms)
-                    del q, k, v, arms
+                    q = k = v = arms = None
                     _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
                     logger.info(
                         "video.h3_attn: %s video %d rows, ms=%s", arch, _GFX1151_VIDEO_ROWS, ms
                     )
-                if rdna4:
-                    # the resident block count is read from free VRAM after this
-                    torch.cuda.empty_cache()
             if not _GFX1151_VIDEO_RACES[key]:
                 return 0
 
@@ -707,6 +705,10 @@ def install_gfx1151_video_auto(
         if not installed:
             for m, proc in saved.items():
                 m.set_processor(proc)
+        if rdna4:
+            # the resident block count is read from free VRAM after this, also when the probe ran out of memory
+            q = k = v = arms = None
+            torch.cuda.empty_cache()
 
 
 def run_gfx1151_video_probe(transformer: Any, logger: Any = None) -> Optional[bool]:

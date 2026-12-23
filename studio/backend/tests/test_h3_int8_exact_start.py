@@ -790,6 +790,32 @@ def test_rdna4_video_takes_int8_over_a_streamed_denoiser(monkeypatch):
     assert all(m.processor is old for m, old in saved.items())
 
 
+def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):
+    """The resident block count is read from free VRAM next: the probe's tensors are gone before the cache is emptied."""
+    import weakref
+
+    model, install, saved, _ = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
+    monkeypatch.setattr(I8, "_gfx_arch", lambda idx: "gfx1201")
+    refs, alive = [], []
+
+    def probe(*a, **kw):
+        tensors = tuple(torch.zeros(1) for _ in range(3))
+        refs.extend(weakref.ref(t) for t in tensors)
+        return tensors
+
+    def out_of_memory(arms):
+        raise torch.OutOfMemoryError("probe")
+
+    monkeypatch.setattr(I8, "probe_inputs", probe)
+    monkeypatch.setattr(I8, "_median_ms", out_of_memory)
+    monkeypatch.setattr(
+        torch.cuda, "empty_cache", lambda: alive.append(sum(r() is not None for r in refs))
+    )
+    assert install(resident = False) == 0
+    assert len(refs) == 3 and alive == [0]
+    assert all(m.processor is old for m, old in saved.items())
+
+
 @pytest.mark.parametrize("arch, engaged", [("gfx1201", 50), ("gfx1151", 0)])
 def test_a_card_without_a_long_kernel_takes_its_only_one(monkeypatch, arch, engaged):
     """The R9700's config has no long variant, so its card check reports none. gfx1151 has one: it must have passed."""
