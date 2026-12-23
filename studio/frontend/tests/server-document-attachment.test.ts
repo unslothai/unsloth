@@ -59,7 +59,7 @@ test("a failed read cancels the send, and a textless tool-only type falls back t
     source.indexOf("class ServerDocumentAttachmentAdapter"),
     source.indexOf("class LargeDocumentFallbackAdapter"),
   );
-  assert.match(adapter, /text = await pending;\s*\} catch \(cause\) \{[\s\S]*?throw cause;/);
+  assert.match(adapter, /const text = await pending;/);
   assert.doesNotMatch(adapter, /pending\.catch\(/);
   assert.match(
     adapter,
@@ -69,7 +69,7 @@ test("a failed read cancels the send, and a textless tool-only type falls back t
   assert.doesNotMatch(adapter.slice(adapter.indexOf("private read(")), /\\\.pdf\$/);
   // Code can be turned off between attach and send; then the textless file is refused, not sent bare.
   assert.match(adapter, /if \(text === null && !pythonToolOpensAttachments\(\)\) \{[\s\S]*?throw new Error/);
-  assert.match(adapter, /only the python tool can read this file/);
+  assert.match(adapter, /toolOnlyPlaceholder\(attachment\.name\)/);
   const preview = readFileSync(
     new URL("../src/components/assistant-ui/attachment-preview.tsx", import.meta.url),
     "utf8",
