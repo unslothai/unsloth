@@ -39,6 +39,21 @@ def _real_card():
     return count is not None and count() > 0
 
 
+def _libcuda_is_linked_later():
+    """As root, `import unsloth` runs ldconfig further down if Triton cannot find libcuda. No compiler is missing then."""
+    if torch.version.cuda is None or getattr(os, "geteuid", lambda: 1)() != 0:
+        return False
+    try:
+        from triton.backends.nvidia.driver import libcuda_dirs
+    except Exception:
+        return False
+    try:
+        libcuda_dirs()
+    except Exception:
+        return True
+    return False
+
+
 def switch_off():
     """Call before unsloth_zoo is imported. True when Triton is off."""
     global IS_OFF
@@ -48,7 +63,7 @@ def switch_off():
         import triton  # noqa: F401
     except Exception:
         return False  # not installed or broken: handled, and said, by the rest of `import unsloth`
-    if _driver_ready():
+    if _libcuda_is_linked_later() or _driver_ready():
         return False
     IS_OFF = True
     os.environ.update(_SWITCHES)
@@ -97,10 +112,8 @@ def layernorm(module, X):
 
 
 def _rotate(x, cos, sin):
-    cos, sin = cos.to(x.device), sin.to(x.device)
     half = x.shape[-1] // 2
-    y = x.to(sin.dtype)
-    return (y * cos + torch.cat((-y[..., half:], y[..., :half]), dim = -1) * sin).to(x.dtype)
+    return x * cos + torch.cat((-x[..., half:], x[..., :half]), dim = -1) * sin
 
 
 def rope_embedding(
@@ -111,14 +124,18 @@ def rope_embedding(
     rope_embedding_indices = None,
 ):
     """Q, K: [batch, heads, seq, head_dim]; cos, sin: a [positions, head_dim] table, leading 1s allowed."""
-    cos, sin = cos.squeeze(), sin.squeeze()
-    seq_len = Q.shape[2]
+    cos, sin = (t.reshape(-1, t.shape[-1]).to(Q.device) for t in (cos, sin))
+    seq_len, q, k = Q.shape[2], Q, K
     if rope_embedding_indices is None:
         cos, sin = cos[:seq_len], sin[:seq_len]
+        q, k = (
+            Q.to(sin.dtype),
+            K.to(sin.dtype),
+        )  # like the kernel, which promotes instead with position ids
     else:
         index = rope_embedding_indices.reshape(-1, seq_len).to(cos.device, torch.long)
         cos, sin = cos[index].unsqueeze(1), sin[index].unsqueeze(1)
-    return _rotate(Q, cos, sin), _rotate(K, cos, sin)
+    return _rotate(q, cos, sin).to(Q.dtype), _rotate(k, cos, sin).to(K.dtype)
 
 
 def qk_norm_rope(

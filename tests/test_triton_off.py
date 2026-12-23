@@ -121,6 +121,24 @@ def test_out_of_memory_is_not_taken_for_a_missing_compiler(monkeypatch):
     assert not off.IS_OFF and sys.modules["triton"] is not None
 
 
+@pytest.mark.parametrize("root", [True, False])
+def test_an_unlinked_libcuda_is_left_to_the_ldconfig_repair(monkeypatch, root):
+    driver = pytest.importorskip("triton.backends.nvidia.driver")
+
+    def unlinked():
+        raise AssertionError("libcuda.so cannot found!")
+
+    monkeypatch.setattr(driver, "libcuda_dirs", unlinked)
+    monkeypatch.setattr(torch.version, "cuda", "13.0")
+    monkeypatch.setattr(os, "geteuid", lambda: 0 if root else 1000, raising = False)
+    assert off._libcuda_is_linked_later() is root
+    if root:
+        monkeypatch.setattr(off, "_real_card", lambda: True)
+        monkeypatch.setattr(off, "_driver_ready", lambda: pytest.fail("judged before the repair"))
+        monkeypatch.setenv("TRITON_INTERPRET", "0")
+        assert not off.switch_off()
+
+
 def _grads(out, *inputs):
     torch.manual_seed(3)
     return torch.autograd.grad((out.float() * torch.randn(out.shape)).sum(), inputs)
@@ -157,6 +175,19 @@ def test_rope(indexed):
     for a, b in zip(out, ref):
         torch.testing.assert_close(a, b)
     torch.testing.assert_close(_grads(out[0], q)[0], _grads(ref[0], q)[0])
+
+
+def test_rope_takes_a_table_of_one_position():
+    x, table = torch.randn(1, 2, 1, 8), torch.rand(1, 1, 1, 8)
+    out = off.rope_embedding(x, x, table, table)[0]
+    torch.testing.assert_close(out, x * table + torch.cat((-x[..., 4:], x[..., :4]), -1) * table)
+
+
+def test_rope_with_position_ids_keeps_full_precision():
+    x, table = torch.randn(1, 2, 6, 8), torch.rand(6, 8, dtype = torch.bfloat16)
+    out = off.rope_embedding(x, x, table, table, torch.arange(6)[None])[0]
+    y = table.float()
+    torch.testing.assert_close(out, x * y + torch.cat((-x[..., 4:], x[..., :4]), -1) * y)
 
 
 @pytest.mark.parametrize("activation", [F.silu, F.gelu, lambda x: F.gelu(x, approximate = "tanh")])
