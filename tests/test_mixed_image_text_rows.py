@@ -84,6 +84,9 @@ def test_trl_scoring_forwards_drop_empty_images(trainer, method):
         "image_grid_thw": torch.zeros(0, 3),
     }
     assert set(_unsloth_drop_empty_images(empty)) == {"input_ids"}
+    assert set(_unsloth_drop_empty_images(padded)) == {"input_ids", "token_type_ids"}
+    mixed = dict(padded, pixel_values = torch.eye(2).reshape(2, 1, 1, 1, 2))
+    assert _unsloth_drop_empty_images(mixed) is mixed
     text = {"input_ids": ids}
     assert _unsloth_drop_empty_images(text, None, 0) is text
 

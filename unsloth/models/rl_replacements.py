@@ -602,7 +602,8 @@ def _unsloth_drop_empty_images(
     if num_images is not None:
         if sum(num_images[start : start + model_inputs["input_ids"].shape[0]]) > 0:
             return model_inputs
-    elif len(pixel_values) > 0:
+    # Idefics / SmolVLM pad text rows with all-zero images, 5-D.
+    elif pixel_values.any() if pixel_values.ndim == 5 else len(pixel_values) > 0:
         return model_inputs
     image_keys = (
         "pixel_values",
