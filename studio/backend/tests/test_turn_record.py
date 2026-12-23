@@ -773,6 +773,16 @@ def test_pages_read_to_the_end_share_a_line():
     assert line.count(", …/page-") == last - first > 4
 
 
+def test_an_address_is_shortened_only_after_one_in_the_same_folder():
+    base = "https://example.org"
+    urls = [f"{base}/a/1", f"{base}/a/2", f"{base}/a/b/3", f"{base}/a/4", f"{base}/a/", base]
+    pages = [call(i, body = f"Entry {i} is short.", url = url) for i, url in enumerate(urls)]
+    exchanges = turn_record._exchanges([message for pair in pages for message in pair])
+    lines, _ = turn_record._progress(exchanges, [])
+    (line,) = turn_record._call_lines(lines, {i: lines[i].text for i in range(len(urls))})
+    assert line.endswith(": " + ", ".join([urls[0], "…/2", *urls[2:]]))
+
+
 def test_long_addresses_on_a_shared_line_stay_whole():
     urls = [f"https://example.org/{i}/{'archive/' * 20}{i}" for i in range(4)]
     pages = [call(i, body = f"Entry {i} is short.", url = url) for i, url in enumerate(urls)]

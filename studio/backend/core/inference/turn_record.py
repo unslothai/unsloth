@@ -348,7 +348,7 @@ def _progress(dropped: list[_Exchange], live: list[_Exchange]) -> tuple[list[_Li
     ]
     for index, (before, line) in enumerate(zip(lines, lines[1:]), 1):
         folder, _, name = line.page.rpartition("/")
-        if before.page and "://" in folder and before.page.startswith(f"{folder}/"):
+        if name and "://" in folder and before.page.rpartition("/")[0] == folder:
             lines[index] = line._replace(shared = f"…/{name}")
     at = {key: line for line, key in enumerate(groups)}
     return lines, [at[exchange.url or index] for index, exchange in enumerate(dropped)]
