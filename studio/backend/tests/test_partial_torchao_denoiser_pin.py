@@ -39,6 +39,7 @@ def host(monkeypatch):
         dm.LATE_DENOISER_PIN_ENV,
         dm.PARTIAL_ENCODER_PIN_ENV,
         dm.PARTIAL_RESIDENT_ENV,
+        dm.LATE_PARTIAL_PIN_ENV,
     ):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(dm, "_fast_pin_supported", lambda device = None: True)
@@ -157,6 +158,7 @@ def test_only_the_streamed_int8_blocks_get_a_pinned_copy(host, monkeypatch):
     setattr(pipe, dm._PARTIAL_PIN_ATTR, True)
     assert dm._mark_partial_denoiser_pins(pipe, [model], None) is False  # the whole pin fits
     monkeypatch.setattr(dm, "_module_pin_mib", lambda _m: 7_000)
+    monkeypatch.setenv(dm.LATE_PARTIAL_PIN_ENV, "0")
     assert dm._mark_partial_denoiser_pins(types.SimpleNamespace(), [model], None) is False
     assert dm._mark_partial_denoiser_pins(pipe, [model], None) is True
     # keeps the copy stream instead of the unstreamed fallback
@@ -192,9 +194,10 @@ class _NoMove(torch.nn.Linear):
 
 
 @needs_torchao
-@pytest.mark.parametrize("flagged", [True, False])
-@pytest.mark.parametrize("tier", ["group", "streaming"])
-def test_the_flagged_load_streams_and_pins_late(host, monkeypatch, tier, flagged):
+@pytest.mark.parametrize("why", ["planned", "less RAM than planned", "switch"])
+@pytest.mark.parametrize("tier", ["group", "group, encoders on the card", "streaming"])
+def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier, why):
+    """The plan promised a whole pin, then the int8 weights built during the load took that RAM themselves."""
     pytest.importorskip("diffusers")
     applied, deferred = [], []
     for name, value in {
@@ -214,19 +217,30 @@ def test_the_flagged_load_streams_and_pins_late(host, monkeypatch, tier, flagged
         },
     }.items():
         monkeypatch.setattr(dm, name, value)
-    dit, te = _int8_blocks(), torch.nn.Sequential(torch.nn.Linear(4, 4))
+    dit, te = _int8_blocks(), torch.nn.Sequential(_NoMove(4, 4))
+    te.to = lambda *_a, **_k: te
     pipe = types.SimpleNamespace(transformer = dit, text_encoder = te, vae = _NoMove(4, 4))
     pipe.components = {"transformer": dit, "text_encoder": te, "vae": pipe.vae}
-    setattr(pipe, dm._PARTIAL_PIN_ATTR, flagged)
-    if tier == "group":
+    setattr(pipe, dm._PARTIAL_PIN_ATTR, why == "planned")
+    if why == "switch":
+        monkeypatch.setenv(dm.LATE_PARTIAL_PIN_ENV, "0")
+    if tier.startswith("group"):
         assert dm._apply_group_offload(
-            pipe, "cuda", None, stream_text_encoders = True, resident_transformer_mib = 5_000
+            pipe,
+            "cuda",
+            None,
+            stream_text_encoders = tier == "group",
+            resident_transformer_mib = 5_000,
         )
     else:
         dm._apply_streaming_offload(pipe, "cuda", None, resident_transformer_mib = 5_000)
     kw = next(k for m, k in applied if m is dit)
-    # unflagged: today's fallback, no copy stream
-    assert kw["use_stream"] is flagged
-    assert [m for m, _k in deferred] == ([dit] if flagged else [])
-    if flagged:
+    streams = why != "switch"
+    if not streams and tier == "group, encoders on the card":
+        # before: page-locked whole, whatever RAM was free
+        assert kw["use_stream"] and not kw.get("low_cpu_mem_usage") and not deferred
+        return
+    assert kw["use_stream"] is streams
+    assert [m for m, _k in deferred] == ([dit] if streams else [])
+    if streams:
         assert kw["low_cpu_mem_usage"] and deferred[0][1]["skip_resident"]

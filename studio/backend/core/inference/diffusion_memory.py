@@ -2685,6 +2685,14 @@ def _streamed_part_pinnable(streamed_mib: Optional[int], reclaimable_host_mib: i
     return budget is not None and int(streamed_mib) <= budget
 
 
+# "0": only a load planned that way pins just the streamed part of a torchao denoiser.
+LATE_PARTIAL_PIN_ENV = "UNSLOTH_DIFFUSION_LATE_PARTIAL_DENOISER_PIN"
+
+
+def _late_partial_pin_enabled() -> bool:
+    return not _env_off(LATE_PARTIAL_PIN_ENV)
+
+
 def _partial_pin_plan(plan: Any) -> Any:
     return replace(
         plan,
@@ -2701,14 +2709,14 @@ def plan_pins_streamed_part(plan: Any) -> bool:
 
 
 def _mark_partial_denoiser_pins(pipe: Any, modules: Iterable[Any], device: Any) -> bool:
-    """Mark the torchao denoisers of a load planned that way (``plan_pins_streamed_part``) for a late pin of their
-    streamed groups, unless host RAM can pin them whole by now. Decided once per apply: the unstreamed fallback of
-    ``_torchao_group_offload_kwargs`` is ~35x slower."""
+    """Mark torchao denoisers that host RAM cannot pin whole by now for a late pin of their streamed groups. The plan
+    may have promised a whole pin: int8 weights built during the load then hold RAM themselves. Decided once per
+    apply: the unstreamed fallback of ``_torchao_group_offload_kwargs`` is ~35x slower."""
     modules = list(modules)
     if (
-        not getattr(pipe, _PARTIAL_PIN_ATTR, False)
-        or not modules
+        not modules
         or not (_partial_denoiser_pin_supported(device) or torchao_stream_unpinned(device))
+        or not (getattr(pipe, _PARTIAL_PIN_ATTR, False) or _late_partial_pin_enabled())
     ):
         return False
     if not all(
@@ -12422,18 +12430,19 @@ def _apply_group_offload(
         pin_streamed = (True, True)
         dit_pin_mib = 0
         partial_dits = False
-        if (stream_text_encoders or getattr(pipe, _PARTIAL_PIN_ATTR, False)) and (
+        if "low_cpu_mem_usage" in _params:
+            partial_dits = (
+                use_stream
+                and not defer
+                and _mark_partial_denoiser_pins(pipe, streamed.values(), onload)
+            )
+        if (stream_text_encoders or partial_dits or getattr(pipe, _PARTIAL_PIN_ATTR, False)) and (
             "low_cpu_mem_usage" in _params
         ):
             # The streamed path PINS every offloaded parameter in host RAM when a copy stream is in use (diffusers
             # group_offloading `_init_cpu_param_dict`), which is a fine trade when group offload was already the plan.
             # Pin only what host RAM covers (unbounded pinning hurt #8188); unpinned re-pins on every onload.
             dit_pin_mib = sum(pin_mib(m) for m in streamed.values())
-            partial_dits = (
-                use_stream
-                and not defer
-                and _mark_partial_denoiser_pins(pipe, streamed.values(), onload)
-            )
             if partial_dits:
                 dit_pin_mib = _partial_pin_share_mib(streamed.values(), resident_transformer_mib)
             pin_streamed = _streamed_pin_plan(
