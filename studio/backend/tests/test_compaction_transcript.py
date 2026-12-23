@@ -60,7 +60,7 @@ def test_the_block_names_the_transcript_beside_the_search(sandbox):
 
     system = linked[0]["content"]
     assert compaction_transcript.mention(path) in system
-    assert system.index("search_conversation") < system.index(path) < system.index("- Use the 2024")
+    assert system.index("search_conversation") < system.index(path) < system.index("Use the 2024")
 
 
 def test_the_link_is_not_carried_into_the_next_epoch_as_an_instruction(sandbox):

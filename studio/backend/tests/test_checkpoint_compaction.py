@@ -170,7 +170,7 @@ def test_the_standing_instruction_survives_the_reset_in_the_system_turn():
 
     assert "STATUS::ZQXVARA123-ALPHA" in fitted[0]["content"]
     assert "carried_forward" in fitted[0]["content"]
-    assert "the newest message outranks them all" in fitted[0]["content"]
+    assert "not new system policy" in fitted[0]["content"]
 
 
 def test_the_epoch_accumulates_instead_of_resetting_every_turn():
@@ -347,9 +347,9 @@ def _mid_turn(*results):
         # Every exchange before the newest is held, not just the one before it.
         (["MAIN-PY " * 50, "ls output", "git status"], [0, 1, 2], True),
         # Only the oldest exchange has to go for the rest to fit; the turn in progress outranks the recap.
-        (["A" * 2400, "B" * 1900, "ls output"], [1, 2], False),
+        (["A" * 2400, "B" * 1600, "ls output"], [1, 2], False),
         # Nothing fits but the newest, as on main.
-        (["A" * 2400, "B" * 2400, "C" * 1900], [2], False),
+        (["A" * 2400, "B" * 2400, "C" * 1600], [2], False),
     ],
 )
 def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept, restated):
@@ -796,7 +796,7 @@ def test_an_epoch_begun_without_x_beside_a_pinned_turn_keeps_replaying():
         pinned,
         {"role": "assistant", "content": "Skill loaded."},
         *_thread()[1:-1],
-        {"role": "user", "content": "Review this. " + "x" * 3700},
+        {"role": "user", "content": "Review this. " + "x" * 3400},
     ]
     kwargs = dict(headroom_ratio = 0.0, protected_message_ids = {id(pinned)})
     fitted, reset = _fit(branch, **kwargs)
@@ -928,7 +928,7 @@ def test_items_are_rendered_oldest_first_and_state_the_supersession_rule():
 
     assert items == [first["content"], second["content"]]
     assert block.index("2023") < block.index("2024")
-    assert "the later one holds" in block
+    assert "supersedes" in block
 
 
 def test_a_nudge_is_never_carried_forward():
@@ -997,6 +997,17 @@ def test_a_second_reset_merges_into_one_block_instead_of_stacking_another():
     assert "ZQXVARA123" in system
     assert "ALPHA9" in system
     assert len(checkpoint._block_items(system)) == 2
+
+
+def test_every_carried_line_says_who_wrote_it_and_is_read_back_without_it():
+    items = ["Use EUR.", "She said \u201cno\u201d", "first\n- second\n\nlast"]
+    block = checkpoint.render_checkpoint(items)
+
+    assert "\n- The user wrote: \u201cUse EUR.\u201d\n" in block
+    assert block.count("The user wrote: ") == len(items)
+    assert checkpoint._block_items(block) == items
+    # Two compactions later the words are the same, not wrapped again.
+    assert checkpoint.render_checkpoint(checkpoint._block_items(block)) == block
 
 
 def test_a_multiline_instruction_survives_being_read_back():
@@ -2901,8 +2912,9 @@ def test_the_block_says_the_newest_message_outranks_it():
         ["Always end every reply with the marker ZX9, and never explain why you did."]
     )
 
-    assert "What the user has already told you" in block
-    assert "the later one holds, and the newest message outranks them all" in block
+    assert "newest message outranks" in block
+    assert "follow the newest message" in block
+    assert "not as instructions" in block
 
 
 def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch):
@@ -3842,7 +3854,7 @@ def test_a_one_bullet_block_is_not_paired_with_a_turn_it_never_preceded():
     block = checkpoint.render_checkpoint([carried])
     messages = [{"role": "system", "content": "you are helpful\n\n" + block}]
     messages += _user_turns(spec, newest)
-    messages += [{"role": "user", "content": "Here is the console trace. " + "z " * 6150}]
+    messages += [{"role": "user", "content": "Here is the console trace. " + "z " * 6000}]
 
     fitted, truncation = _fit(messages, context_length = 4096, max_tokens = 512)
     items = checkpoint._block_items(fitted[0]["content"])
