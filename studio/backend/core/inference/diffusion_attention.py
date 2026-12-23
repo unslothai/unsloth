@@ -1730,7 +1730,6 @@ def _time_rocm_flash_block(
 
 
 def _rocm_flash_verdicts_known(pipe: Any, target: Any) -> bool:
-    """Whether every geometry's flash verdict is already stored, so asking for it times nothing. Never raises."""
     try:
         device = _indexed_cuda_device(
             str(getattr(target, "torch_device", None) or getattr(target, "device", None) or "")

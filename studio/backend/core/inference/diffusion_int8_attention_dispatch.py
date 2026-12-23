@@ -818,9 +818,7 @@ def settles_without_flash(
     speed_active: bool = True,
     speed_unset_only: bool = False,
 ) -> bool:
-    """Whether Auto's INT8 race against native SDPA already decides this load, so flash attention need not be timed:
-    every DiT races here and the kernel takes at most ``FLASH_SETTLED_RATIO`` of native's time at each geometry. The
-    race's verdict is cached, so ``_install`` does not run it again. Never raises."""
+    """Whether Auto's INT8-vs-native race settles this load without timing flash; the verdict is cached for install."""
     try:
         import torch
 
@@ -870,7 +868,7 @@ def settles_without_flash(
             if float(ms["int8"]) > FLASH_SETTLED_RATIO * float(ms["incumbent"]):
                 return False
         return True
-    except Exception:  # noqa: BLE001 - flash is timed as before
+    except Exception:  # noqa: BLE001
         return False
 
 

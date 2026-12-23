@@ -889,7 +889,6 @@ def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
 
 
 def test_a_clear_int8_win_settles_the_load_without_flash(monkeypatch):
-    """gfx1151 Auto: INT8 at 0.6 of native or less needs no flash timing, and the install reuses that verdict."""
     pipe = _Pipe(_wan_dit())
 
     def ms(int8):

@@ -1418,9 +1418,7 @@ def _dits_merge_streams(dits: list) -> bool:
 
 @contextmanager
 def _once_per_prompt_blocks_eager(transformer: Any, logger: Any, *, offloaded: bool) -> Any:
-    """Inside, ``_repeated_blocks`` leaves out the classes in ``_once_per_prompt_blocks``: a few text blocks whose output
-    is reused for every step take longer to compile than all their calls take. An offloaded denoiser runs them in
-    every step, so there they compile."""
+    """Leaves ``_once_per_prompt_blocks`` uncompiled, unless offloaded: those run every step, so they compile there."""
     once = set(getattr(transformer, "_once_per_prompt_blocks", None) or ())
     names = list(getattr(transformer, "_repeated_blocks", None) or ())
     kept = [name for name in names if name not in once]
