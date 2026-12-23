@@ -30,6 +30,7 @@ NAMES = {
         r"tests/(?:studio|sh|python|_zoo)|[\"']tests[\"']\s*/\s*[\"'](?!_shared)|_zoo_aggressive|_en_catalog"
     ),
 }
+# Tests that read an area without naming it; the nightly run (tests/_shared/backend_reads.py) finds new ones.
 UNNAMED = {
     "frontend": ("tests/test_studio_core_option_wiring.py", "tests/test_vendored_truststore.py"),
     "unsloth": (),
@@ -112,6 +113,7 @@ def changed_files() -> list[str]:
 def plan(shard: str, found: set[str] | None) -> dict[str, str]:
     if found is None:
         return {}
+    # Every shard works out the list, so a failure runs all of them, not only the one that uses it.
     selected, serial = [p for p in readers(found) if p not in NOWHERE], serial_files()
     if not all(re.fullmatch(r"[\w./-]+", path) for path in selected):
         raise ValueError("a test file name the shell would split")
