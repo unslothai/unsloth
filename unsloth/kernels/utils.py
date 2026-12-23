@@ -1057,6 +1057,8 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
         use_global_buffer = False,
     ):
         # bitsandbytes ctypes kernels, used when the NF4 kernels are unavailable or disabled.
+        if W.is_cpu:
+            return _host_dequantize_4bit(W, quant_state, out)
         absmax, shape, dtype, blocksize, _, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
         )
@@ -1403,6 +1405,8 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
         out = None,
     ):
         # Fast X @ W where seq_len == 1, from bitsandbytes functional.py#L1469 and TimDettmers/bitsandbytes#763.
+        if W.is_cpu:
+            return _host_matmul_4bit(X, W, quant_state, out)
         _, q_len, hd = X.shape
         absmax, shape, dtype, blocksize, stats, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
@@ -2055,7 +2059,7 @@ def _gemv_rows(
     M = X.shape[0]
     # First, so rows above the cap cost the dequantize path nothing.
     if max_rows is None:
-        if not 2 <= M <= _gemv_rows_cap(X.device) or W.device != X.device:
+        if not 2 <= M <= _gemv_rows_cap(X.device) or W.is_cpu or W.device != X.device:
             return None
         if not _is_compiling() and _shim_rows_declined(X, W):
             return None

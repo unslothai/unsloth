@@ -72,7 +72,10 @@ def save(arch, folder):
         tokenizer_object = words, unk_token = "<unk>", bos_token = "<s>", eos_token = "</s>", pad_token = "<unk>"
     ).save_pretrained(folder)
 
+from unsloth.kernels import utils as kernels
+
 def run(folder, kind):
+    fused = kernels._USE_NF4_KERNELS
     model, _ = FastLanguageModel.from_pretrained(
         folder, max_seq_length = 128, dtype = torch.bfloat16, load_in_4bit = "4bit" in kind, device_map = "cpu"
     )
@@ -98,7 +101,11 @@ def run(folder, kind):
     ids = ids.to("cuda")  # where the notebooks put the inputs
     assert ids.is_cuda
     moved = model.generate(input_ids = ids, attention_mask = torch.ones_like(ids), **new)
+    pair = torch.tensor(prompt * 2)
+    pair = model.generate(input_ids = pair, attention_mask = torch.ones_like(pair), **new)
     return dict(
+        fused_kept = kernels._USE_NF4_KERNELS == fused,  # a failed launch turns them off for the process
+        pair = pair[0].tolist() == pair[1].tolist() and pair.shape == (2, out.sequences.shape[1]),
         logit_error = error, same = moved.tolist() == out.sequences.tolist(), device = str(moved.device),
         quantized = quantized, spread = full.float().std().item(),
     )
@@ -112,18 +119,31 @@ with FakeGPU():
                 result[f"{arch}-{kind}"] = run(folder, kind)
             except Exception as error:
                 result[f"{arch}-{kind}"] = dict(error = f"{type(error).__name__}: {error}"[:300])
+if bnb_functional is not None:
+    # Outside FakeGPU: the batched kernel declines any call under a function mode.
+    weight = torch.randn(64, 128)
+    packed, state = bnb_functional.quantize_4bit(weight, quant_type = "nf4", compress_statistics = True)
+    state.dtype = torch.bfloat16
+    fused = kernels._USE_NF4_KERNELS
+    x = torch.randn(2, 1, 128, dtype = torch.bfloat16)
+    rows = kernels._gemv_rows(x, packed, state, None)
+    result["rows"] = dict(declined = rows is None, fused_kept = kernels._USE_NF4_KERNELS == fused)
 with open(sys.argv[2] + "/result.json", "w") as file:
     json.dump(result, file)
 os._exit(0)
 """
 
 
-@pytest.fixture(scope = "module")
-def result(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("cpu_model")
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", TORCHDYNAMO_DISABLE = "1", HF_HUB_OFFLINE = "1")
+def _generate(folder, archs, kinds, **switches):
+    env = dict(
+        os.environ,
+        CUDA_VISIBLE_DEVICES = "",
+        TORCHDYNAMO_DISABLE = "1",
+        HF_HUB_OFFLINE = "1",
+        **switches,
+    )
     done = subprocess.run(
-        [sys.executable, "-c", SCRIPT, str(TESTS), str(folder), ",".join(ARCHS), ",".join(KINDS)],
+        [sys.executable, "-c", SCRIPT, str(TESTS), str(folder), ",".join(archs), ",".join(kinds)],
         env = env,
         capture_output = True,
         text = True,
@@ -134,14 +154,42 @@ def result(tmp_path_factory):
     return json.loads(path.read_text())
 
 
-@pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("arch", ARCHS)
-def test_generate_runs_on_the_cpu(result, arch, kind):
-    got = result[f"{arch}-{kind}"]
+def _check(got, kind):
     assert "error" not in got, got
     assert got["quantized"] == ("4bit" in kind)
     assert got["logit_error"] < 0.1 * got["spread"], got  # bfloat16 rounding
-    assert got["same"] and got["device"] == "cpu"
+    assert got["fused_kept"]
+    assert got["same"] and got["pair"] and got["device"] == "cpu"
+
+
+@pytest.fixture(scope = "module")
+def result(tmp_path_factory):
+    return _generate(tmp_path_factory.mktemp("cpu_model"), ARCHS, KINDS)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("arch", ARCHS)
+def test_generate_runs_on_the_cpu(result, arch, kind):
+    _check(result[f"{arch}-{kind}"], kind)
+
+
+@pytest.mark.skipif("4bit" not in KINDS, reason = "needs bitsandbytes")
+@pytest.mark.parametrize(
+    "switch",
+    [
+        {"UNSLOTH_BNB_TRITON": "0"},  # also every GPU before Volta
+        {"UNSLOTH_TRITON_GEMV_EAGER": "0"},
+        {"UNSLOTH_GEMV_MAX_ROWS": "4"},
+        {"UNSLOTH_BNB_GEMM_4BIT": "1"},
+    ],
+    ids = lambda switch: next(iter(switch)),
+)
+def test_every_4bit_route_runs_on_the_cpu(tmp_path, switch):
+    kinds = ("4bit", "4bit_lora")
+    result = _generate(tmp_path, ("llama",), kinds, **switch)
+    for kind in kinds:
+        _check(result[f"llama-{kind}"], kind)
+    assert result["rows"] == dict(declined = True, fused_kept = True)
 
 
 FSDP_SCRIPT = r"""
