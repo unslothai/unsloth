@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+"""What a GGUF export needs again of the tokenizer in the GGUF a model was loaded from: sentencepiece scores, the
+pre-tokenizer name and the file itself."""
+
+import json
+import os
+import struct
+import types
+
+import pytest
+
+from unsloth import _gguf_load
+from unsloth.models import gguf_packed as gp
+
+pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
+if gp.gguf_packed_supported() is not None:
+    pytest.skip("packed GGUF loading needs a newer transformers", allow_module_level = True)
+
+
+def _alphabet():
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+    return list(bytes_to_unicode().values())
+
+
+def _kv(value):
+    if isinstance(value, bool):
+        return 7, struct.pack("<?", value)
+    if isinstance(value, str):
+        data = value.encode()
+        return 8, struct.pack("<Q", len(data)) + data
+    if isinstance(value, float):
+        return 6, struct.pack("<f", value)
+    if isinstance(value, int):
+        return 4, struct.pack("<I", value)
+    kinds = {_kv(v)[0] for v in value}
+    return 9, struct.pack("<IQ", kinds.pop(), len(value)) + b"".join(_kv(v)[1] for v in value)
+
+
+def _write(path, kv):
+    blob = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv))
+    for key, value in kv.items():
+        kind, data = _kv(value)
+        blob += struct.pack("<Q", len(key)) + key.encode() + struct.pack("<I", kind) + data
+    path.write_bytes(blob + b"\0" * ((-len(blob)) % 32))
+
+
+TOKENS = ["<unk>", "<s>", "</s>", "\u2581", "a", "b", "\u2581a", "ab", "  "]
+SCORES = [0.0, 0.0, 0.0, -9.0, -7.0, -8.0, -1.0, -2.0, -1000.0] + [0.0] * 256
+
+
+def _save_sentencepiece(
+    tmp_path,
+    unknown_kind = 2,
+    **extra,
+):
+    kv = {
+        "general.architecture": "llama",
+        "llama.context_length": 64,
+        "llama.embedding_length": 64,
+        "llama.block_count": 1,
+        "llama.feed_forward_length": 128,
+        "llama.attention.head_count": 4,
+        "tokenizer.ggml.model": "llama",
+        "tokenizer.ggml.tokens": TOKENS + [f"<0x{i:02X}>" for i in range(256)],
+        "tokenizer.ggml.scores": SCORES,
+        "tokenizer.ggml.token_type": [unknown_kind, 3, 3, 1, 1, 1, 1, 1, 4] + [6] * 256,
+        "tokenizer.ggml.bos_token_id": 1,
+        "tokenizer.ggml.eos_token_id": 2,
+        "tokenizer.ggml.unknown_token_id": 0,
+        **{f"tokenizer.ggml.{k}": v for k, v in extra.items()},
+    }
+    _write(tmp_path / "tok.gguf", kv)
+    tokenizer = _gguf_load.load_gguf_tokenizer_if_missing(str(tmp_path), "tok.gguf")
+    files = tokenizer.save_pretrained(str(tmp_path / "saved"))
+    return files, tmp_path / "saved" / "tokenizer.model"
+
+
+@pytest.mark.parametrize("unknown_kind", [2, 3])  # Phi-3 and Gemma GGUFs list <unk> as control
+def test_a_sentencepiece_gguf_keeps_its_scores_for_the_export(tmp_path, unknown_kind):
+    # tokenizer.json holds no scores, and llama.cpp's converter then gives every token -1000.
+    spm = pytest.importorskip("sentencepiece")
+    files, out = _save_sentencepiece(tmp_path, unknown_kind)
+    assert str(out) in files
+    model = spm.SentencePieceProcessor(model_file = str(out))
+    assert [model.IdToPiece(i) for i in range(8)] == TOKENS[:8]
+    assert model.IdToPiece(8) == "\u2581\u2581"
+    assert [model.GetScore(i) for i in range(len(SCORES))] == SCORES
+    assert model.IsUnknown(0) and model.IsControl(1) and model.IsByte(9)
+    assert model.EncodeAsPieces("ab") == ["\u2581a", "b"]
+
+
+@pytest.mark.parametrize(
+    "new_zoo, space_prefix, written",
+    [(True, False, True), (False, False, False), (False, True, True)],
+)
+def test_an_older_unsloth_zoo_cannot_carry_the_missing_space(
+    tmp_path, monkeypatch, new_zoo, space_prefix, written
+):
+    # Gemma 2 and 3 put no space in front of a text. From tokenizer.model alone the converter would add one.
+    from unsloth_zoo import llama_cpp
+
+    if new_zoo:
+        monkeypatch.setattr(llama_cpp, "_patch_source_tokenizer", lambda *a: a, raising = False)
+    else:
+        monkeypatch.delattr(llama_cpp, "_patch_source_tokenizer", raising = False)
+    _, out = _save_sentencepiece(tmp_path, add_space_prefix = space_prefix)
+    assert out.exists() is written
+
+
+def test_the_pre_tokenizer_name_is_saved(tmp_path):
+    # The converter cannot tell MiniMax-M2 from its tokenizer once a BOS is in front, and stopped.
+    alphabet = _alphabet() + ["~~"]
+    kv = {
+        "general.architecture": "llama",
+        "llama.context_length": 64,
+        "llama.embedding_length": 64,
+        "llama.block_count": 1,
+        "llama.feed_forward_length": 128,
+        "llama.attention.head_count": 4,
+        "tokenizer.ggml.model": "gpt2",
+        "tokenizer.ggml.pre": "minimax-m2",
+        "tokenizer.ggml.tokens": alphabet,
+        "tokenizer.ggml.token_type": [1] * len(alphabet),
+        "tokenizer.ggml.merges": ["~ ~"],
+        "tokenizer.ggml.eos_token_id": 0,
+    }
+    _write(tmp_path / "tok.gguf", kv)
+    tokenizer = _gguf_load.load_gguf_tokenizer_if_missing(str(tmp_path), "tok.gguf")
+    tokenizer.save_pretrained(str(tmp_path / "saved"))
+    config = json.loads((tmp_path / "saved" / "tokenizer_config.json").read_text(encoding = "utf-8"))
+    assert config["unsloth_gguf_pre"] == "minimax-m2"
+    assert not (tmp_path / "saved" / "tokenizer.model").exists()
+
+
+def test_an_unknown_token_the_gguf_cannot_spell_adds_no_token(tmp_path):
+    # Phi-4 and Phi-4-mini: "\ufffd" became a new token behind the vocabulary, so the embedding was resized.
+    alphabet = _alphabet()
+    replacement = "\u00ef\u00bf\u00bd"  # U+FFFD, byte by byte
+    kv = {
+        "general.architecture": "llama",
+        "llama.context_length": 64,
+        "llama.embedding_length": 64,
+        "llama.block_count": 1,
+        "llama.feed_forward_length": 128,
+        "llama.attention.head_count": 4,
+        "tokenizer.ggml.model": "gpt2",
+        "tokenizer.ggml.pre": "dbrx",
+        "tokenizer.ggml.tokens": [*alphabet, "\u00ef\u00bf", "\ufffd"],
+        "tokenizer.ggml.token_type": [1] * (len(alphabet) + 1) + [3],
+        "tokenizer.ggml.merges": ["\u00ef \u00bf", "\u00ef\u00bf \u00bd"],
+        "tokenizer.ggml.eos_token_id": 0,
+        "tokenizer.ggml.unknown_token_id": len(alphabet) + 1,
+    }
+    _write(tmp_path / "tok.gguf", kv)
+    tokenizer = _gguf_load.load_gguf_tokenizer_if_missing(str(tmp_path), "tok.gguf")
+    assert len(tokenizer) == len(alphabet) + 2
+    assert (tokenizer.unk_token, tokenizer.unk_token_id) == (replacement, len(alphabet) + 1)
+    assert tokenizer("\ufffd", add_special_tokens = False)["input_ids"] == [len(alphabet) + 1]
+
+
+def test_the_export_names_the_source_file(tmp_path, monkeypatch):
+    monkeypatch.delenv(gp.GGUF_SOURCE_TOKENIZER_ENV, raising = False)
+    _write(tmp_path / "m.gguf", {"general.architecture": "llama"})
+    model = types.SimpleNamespace()
+    where = {"token": None, "revision": None, "cache_dir": None, "subfolder": None}
+    gp._remember_gguf_tokenizer_source(model, str(tmp_path), "m.gguf", where)
+    assert model._unsloth_gguf_tokenizer_source == str(tmp_path / "m.gguf")
+    with gp.gguf_source_tokenizer_for_export(model):
+        assert os.environ[gp.GGUF_SOURCE_TOKENIZER_ENV] == str(tmp_path / "m.gguf")
+    assert gp.GGUF_SOURCE_TOKENIZER_ENV not in os.environ
+    with gp.gguf_source_tokenizer_for_export(types.SimpleNamespace()):
+        assert gp.GGUF_SOURCE_TOKENIZER_ENV not in os.environ

@@ -372,10 +372,12 @@ def load_gguf_tokenizer_if_missing(
     hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
     if local_files_only:
         hub_kwargs["local_files_only"] = True
+    tokenizer_scope = _gguf_tokenizer_scope(model_name, token, local_files_only)
     try:
-        tokenizer = AutoTokenizer.from_pretrained(
-            model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
-        )
+        with tokenizer_scope:
+            tokenizer = AutoTokenizer.from_pretrained(
+                model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+            )
     except Exception as error:
         # Packed-only architectures (qwen4exp) read only inside the packed loader's config scope; Studio asks first.
         # transformers' own reader also builds configs its model class refuses (Gemma 4 E2B: per-layer feed forward
@@ -385,7 +387,7 @@ def load_gguf_tokenizer_if_missing(
         if scope is None:
             raise
         try:
-            with scope:
+            with scope, _gguf_tokenizer_scope(model_name, token, local_files_only):
                 tokenizer = AutoTokenizer.from_pretrained(
                     model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
                 )
@@ -397,6 +399,20 @@ def load_gguf_tokenizer_if_missing(
         # Bare raise keeps the first error's cause chain (offline detection walks it).
         raise
     return _drop_tokens_outside_the_gguf(tokenizer)
+
+
+def _gguf_tokenizer_scope(repo, token, local_files_only):
+    """Scope in which transformers builds a GGUF's tokenizer with Unsloth's splits and keeps what an export needs."""
+    import contextlib
+
+    scope = contextlib.ExitStack()
+    try:
+        gguf_packed = _gguf_packed()
+        scope.enter_context(gguf_packed._gguf_tokenizer_hub(repo, token, local_files_only))
+        scope.enter_context(gguf_packed._extra_gguf_tokenizer_overrides())
+    except Exception:
+        pass
+    return scope
 
 
 def _gguf_packed():
@@ -438,6 +454,13 @@ def _drop_tokens_outside_the_gguf(tokenizer):
     try:
         backend = tokenizer.backend_tokenizer
         size = backend.get_vocab_size(with_added_tokens = False)
+        unknown = tokenizer.unk_token
+        if unknown is not None and tokenizer.unk_token_id >= size:
+            # Phi-4's GGUF spells its unknown token U+FFFD; the vocabulary holds it byte by byte.
+            from transformers.convert_slow_tokenizer import bytes_to_unicode
+            spelled = "".join(map(bytes_to_unicode().get, unknown.encode("utf-8")))
+            if backend.token_to_id(spelled) is not None:
+                tokenizer.unk_token = spelled
         state = json.loads(backend.to_str())
         special = set(getattr(tokenizer, "all_special_tokens", None) or ())
         drop = {t["content"] for t in state["added_tokens"] if t["id"] >= size} - special
