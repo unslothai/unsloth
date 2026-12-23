@@ -43550,8 +43550,7 @@ class LlamaCppBackend:
                         mtp_bytes,
                         kv_type: Optional[str] = None,
                     ) -> int:
-                        """The capped context Qwen4 spills its routed experts for instead of keeping
-                        ``resident_ctx`` tokens on the GPU, or 0 when it stays resident."""
+                        """The capped context Qwen4 spills its experts for, or 0 when ``resident_ctx`` stays resident."""
                         if (
                             explicit_ctx
                             or not 0 < resident_ctx < _QWEN4_RESIDENT_MIN_CTX
@@ -43589,9 +43588,8 @@ class LlamaCppBackend:
                         return reach if reach >= resident_ctx * _QWEN4_SPILL_CTX_GAIN else 0
 
                     def _auto_spills_experts(subset, base: int, frac: float, mtp_bytes) -> bool:
-                        """Whether Auto's placement spills a MoE on ``subset`` though its weights may fit: at
-                        no KV type it can step to does a context stay resident beside them. The drafter probe
-                        and the slot count ask before the walk decides, so they plan for its placement."""
+                        """Whether the Auto walk will spill a MoE on ``subset``: at no KV type it can step to does a
+                        useful context stay resident beside the weights."""
                         if explicit_ctx or gpu_memory_mode == "manual" or tensor_parallel:
                             return False
                         _n = len(subset)
@@ -44660,7 +44658,6 @@ class LlamaCppBackend:
                         return _discrete_host_input
 
                     def _auto_ranked() -> tuple[list, int]:
-                        """The cards in the Auto walk's order and the fewest it places on."""
                         # Rank by the active pin fraction so the order matches the fit budget.
                         # Max _reserve_at ask: a short card must not hide an iGPU that fits.
                         _rank_floor_mib = (
@@ -44710,10 +44707,7 @@ class LlamaCppBackend:
                     if getattr(self, "_qsa_compact", False) and _experts_spill:
                         self._qsa_compact = False
                         self._moe_reduce_inplace = False
-                    # A MoE that cannot stay on the discrete GPUs (its weights, or no useful context beside
-                    # them) spills its experts to host RAM: a default count serves _MOE_SPILL_DEFAULT_SLOTS,
-                    # cut before the context walk so the plan is the one Studio makes for that count; a
-                    # chosen count stays.
+                    # Cut before the context walk, so the plan is the one Studio makes for that count.
                     _spill_slots = None
                     if (
                         self.n_moe_layers > 0
