@@ -9277,11 +9277,28 @@ def fix_dynamo_config_thread_visibility():
             if isinstance(module_dict.get(attr, None), ContextVar):
                 original_setattr(module, attr, ContextVar(f"{module_name}.{attr}", default = default))
 
+    # A patch object made before this fix (torch decorates its own functions with config.patch(...) at import) is
+    # not wrapped above: recognise it by its caller. Mirrored, its exit replaced the default: with the old value up
+    # to torch 2.15, with the "unset" marker on torch 2.16, which reads as True. Every process then ran with
+    # nested_graph_breaks on, an experimental mode that can drop guards: compiled blocks reused the wrong graph and
+    # Gemma 3n style shared K/V layers lost gradients without an error.
+    _config_file = getattr(getattr(original_setattr, "__code__", None), "co_filename", None)
+    _scoped_callers = ("__enter__", "__exit__", "load_config")
+
+    def _from_scoped_caller(frame):
+        while frame is not None and frame.f_code.co_filename == _config_file:
+            if frame.f_code.co_name in _scoped_callers:
+                return True
+            frame = frame.f_back
+        return False
+
     @functools.wraps(original_setattr)
     def _patched_setattr(self, name, value):
         original_setattr(self, name, value)
-        if _in_scoped_write():
+        if _in_scoped_write() or (_unset is not None and value is _unset):
             return  # transient patch / load_config write: keep it thread-local
+        if _from_scoped_caller(sys._getframe(1)):
+            return
         # Aliases (cache_size_limit -> recompile_limit) re-enter with the real name.
         if self.__dict__.get("__name__", None) in mirrored_modules:
             try:
