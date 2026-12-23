@@ -591,6 +591,50 @@ def rloo_trainer_fused_logprobs(function_name, function):
     return dispatcher + stock
 
 
+def _unsloth_drop_empty_images(
+    model_inputs,
+    num_images = None,
+    start = 0,
+):
+    """Text rows only (a micro-batch of a mixed image / text batch): vision towers fail on empty image tensors."""
+    pixel_values = model_inputs.get("pixel_values", None)
+    if pixel_values is None:
+        return model_inputs
+    if num_images is not None:
+        if sum(num_images[start : start + model_inputs["input_ids"].shape[0]]) > 0:
+            return model_inputs
+    elif len(pixel_values) > 0:
+        return model_inputs
+    image_keys = (
+        "pixel_values",
+        "image_grid_thw",
+        "image_position_ids",
+        "pixel_position_ids",
+        "pixel_attention_mask",
+        "spatial_shapes",
+        "image_sizes",
+    )
+    return {key: value for key, value in model_inputs.items() if key not in image_keys}
+
+
+def rl_trainer_text_only_micro_batches(function_name, function):
+    """TRL's own scoring forwards (RLOO, distillation; GRPO has its own chunker) without empty image tensors."""
+    if function_name == "_get_per_token_logps_and_entropies" and "num_images" in function:
+        call, extra = "model(**model_inputs", ", num_images, start"
+    elif function_name == "_get_last_hidden_state":
+        call, extra = "backbone(**model_inputs", ""
+    else:
+        return function
+    return function.replace(
+        call, call.replace("model_inputs", f"_unsloth_drop_empty_images(model_inputs{extra})")
+    )
+
+
+# Before rloo_trainer_fused_logprobs, which renames TRL's body.
+RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_text_only_micro_batches)
+RL_FUNCTIONS["distillation_trainer"].append(rl_trainer_text_only_micro_batches)
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_drop_empty_images))
+RL_PRE_ITEMS["distillation_trainer"].append(inspect.getsource(_unsloth_drop_empty_images))
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_fused_logprobs)
 
 
@@ -3429,6 +3473,31 @@ def grpo_trainer__prepare_inputs(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__prepare_inputs)
 
 
+# TRL marks a row without images as None in a batch that also holds image rows; the image processors want [].
+_IMAGE_ROWS_ANCHOR = re.compile(
+    r"^([ \t]*)(?:if images is not None and all\(img_list == \[\] for img_list in images\):"
+    r"|num_images = \[len\(img_list\)(?: if img_list else 0)? for img_list in images\] if images is not None else None)$",
+    re.MULTILINE,
+)
+
+
+def rl_trainer_text_rows_in_image_batch(function_name, function):
+    """Pass text rows of a mixed image / text batch to the processor as []. Rewritten where TRL reads the columns and
+    where it counts the images, just before the processor call: vLLM in between still gets TRL's None."""
+    if function_name != "_generate_and_score_completions":
+        return function
+    return _IMAGE_ROWS_ANCHOR.sub(
+        lambda m: (
+            f"{m.group(1)}images = [img_list or [] for img_list in images] if images is not None else None\n{m.group(0)}"
+        ),
+        function,
+    )
+
+
+RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_text_rows_in_image_batch)
+RL_FUNCTIONS["distillation_trainer"].append(rl_trainer_text_rows_in_image_batch)
+
+
 _LENGTH_SORTED_GENERATION_ANCHOR = re.compile(
     r"\n([ \t]+)generation_batch = self\._generate_and_score_completions\(generation_batch\)\n"
 )
@@ -4330,7 +4399,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         ),
         (
             'kwargs = {"images": [[img] for img in images]}',
-            'kwargs = {"images": [_unsloth_grpo_image_cell(img) for img in images]}',
+            'kwargs = {"images": [_unsloth_grpo_image_cell(img) or [] for img in images]}',
         ),
     )
     _image_cell_normalised = False
@@ -4550,6 +4619,7 @@ def _unsloth_rank_consistent_image_log(function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions)
+RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_text_rows_in_image_batch)
 
 
 def rl_trainer_single_bos_prompts(function_name, function):
