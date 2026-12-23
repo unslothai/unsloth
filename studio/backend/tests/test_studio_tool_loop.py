@@ -247,19 +247,20 @@ def test_structured_call_executes_and_continues(executed):
     assert follow_up[-1]["content"] == "RESULT<web_search>"
 
 
-def test_a_wrong_tool_name_does_not_end_the_run(executed):
-    def asks(name):
-        call = {
-            "index": 0,
-            "id": f"c_{name}",
-            "function": {"name": name, "arguments": '{"query":"x"}'},
-        }
-        return [_sse({"tool_calls": [call]}), _sse(finish = "tool_calls"), _DONE]
+def _asks(name, query = "x"):
+    call = {
+        "index": 0,
+        "id": f"c_{name}_{query}",
+        "function": {"name": name, "arguments": json.dumps({"query": query})},
+    }
+    return [_sse({"tool_calls": [call]}), _sse(finish = "tool_calls"), _DONE]
 
+
+def test_a_wrong_tool_name_does_not_end_the_run(executed):
     transport = FakeTransport(
         [
-            asks("google_search"),
-            asks("web_search"),
+            _asks("google_search"),
+            _asks("web_search"),
             [_sse({"content": "Found it."}), _sse(finish = "stop"), _DONE],
         ]
     )
@@ -272,6 +273,37 @@ def test_a_wrong_tool_name_does_not_end_the_run(executed):
         second["tools"]
         and "The tools you have are: web_search." in second["messages"][-1]["content"]
     )
+
+
+@pytest.mark.parametrize("third", ["web_search", "grep"])
+def test_two_wrong_names_in_a_row_still_get_an_answer(executed, third):
+    transport = FakeTransport(
+        [
+            _asks("google_search"),
+            _asks("bash"),
+            _asks(third),
+            [_sse({"content": "Found it."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport)
+
+    assert "Found it." in _visible_text(lines)
+    assert transport.requests[2]["tools"]
+    assert bool(transport.requests[3]["tools"]) == (third == "web_search") == bool(executed)
+
+
+def test_wrong_tool_names_never_use_up_the_answer(executed):
+    class Alternates(FakeTransport):
+        def stream(self, *, tools, **kwargs):
+            turn = len(self.requests)
+            self.turns = [
+                _asks("web_search" if turn % 2 else "bash", str(turn))
+                if tools
+                else [_sse({"content": "Found it."}), _sse(finish = "stop"), _DONE]
+            ]
+            return super().stream(tools = tools, **kwargs)
+
+    assert "Found it." in _visible_text(_run(Alternates([])))
 
 
 @pytest.mark.parametrize(

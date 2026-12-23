@@ -3819,6 +3819,32 @@ class TestGuardrails:
         )
         assert [call[0] for call in exec_fn.calls] == ["terminal"]
 
+    @pytest.mark.parametrize("cap", [1, 2, 5, 25])
+    def test_wrong_tool_names_never_use_up_the_answer(self, cap):
+        passes = []
+
+        def fake_single_turn(_messages, active_tools = None):
+            passes.append(active_tools)
+            if not active_tools:
+                yield "There is one file."
+                return
+            name = "bash" if len(passes) % 3 else "terminal"
+            yield (
+                f'<tool_call>{{"name":"{name}","arguments":'
+                f'{{"command":"ls {len(passes)}"}}}}</tool_call>'
+            )
+
+        events = _collect_events(
+            run_safetensors_tool_loop(
+                single_turn = fake_single_turn,
+                messages = [{"role": "user", "content": "which files are here?"}],
+                tools = [{"type": "function", "function": {"name": "terminal"}}],
+                execute_tool = FakeExecuteTool(["a.py"] * cap),
+                max_tool_iterations = cap,
+            )
+        )
+        assert any("There is one file." in event.get("text", "") for event in events)
+
     def test_empty_tools_list_means_allow_all_in_core_loop(self):
         turns = iter(
             [

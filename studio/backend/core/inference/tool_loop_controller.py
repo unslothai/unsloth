@@ -1493,6 +1493,7 @@ class ToolLoopController:
         # Replies in a row that only asked for tools that do not exist, and the last one counted.
         self._wrong_name_replies = 0
         self._wrong_name_batch: int | None = -1
+        self._batch_names_a_tool = False
         self._force_final_answer = False
         self._awaiting_user = False
         self._asked_user = False
@@ -1506,9 +1507,19 @@ class ToolLoopController:
         """A result in the latest batch said only the user can unblock this turn."""
         return self._awaiting_user
 
-    def begin_batch(self) -> None:
+    @property
+    def retrying_wrong_name(self) -> bool:
+        """The latest batch asked for a missing tool and the model may still call the right one."""
+        return self._wrong_name_batch == self._batch_start and not self._force_final_answer
+
+    def begin_batch(self, tool_calls: Sequence[Mapping[str, Any]] | None = None) -> None:
         self._awaiting_user = False
         self._batch_start = len(self._history)
+        self._batch_names_a_tool = any(
+            self.resolved_tool_name((call.get("function") or {}).get("name"))
+            in self._allowed_tool_names
+            for call in tool_calls or ()
+        )
 
     def _drive_continuation(self, name: str, arguments: dict) -> str | None:
         # Only a placeholder for the preceding successful first page in this batch.
@@ -1890,7 +1901,7 @@ class ToolLoopController:
         """One wrong name is a slip: name the tools and go on. Only a model that keeps at it has to answer."""
         if self._wrong_name_batch != self._batch_start:
             self._wrong_name_batch = self._batch_start
-            self._wrong_name_replies += 1
+            self._wrong_name_replies += not self._batch_names_a_tool
         names = [
             name
             for tool in self._tools

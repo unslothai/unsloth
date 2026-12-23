@@ -661,6 +661,17 @@ def test_only_replies_that_keep_asking_for_missing_tools_end_the_run():
     assert "Provide the final answer now" in last.model_message()["content"]
 
 
+def test_a_reply_that_also_calls_a_real_tool_does_not_end_the_run():
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for _ in range(2):
+        _wrong_names(controller, "bash")
+    calls = [_call("bash", {"command": "ls"}), _call("terminal", {"command": "ls"})]
+    controller.begin_batch(calls)
+    controller.record_noop(controller.prepare_call(calls[0]))
+    controller.record_result(controller.prepare_call(calls[1]), "a.py")
+    assert not controller.force_final_answer
+
+
 def test_a_wrong_name_is_answered_with_a_bounded_list():
     controller = ToolLoopController(tools = [_tool(f"tool_{i}") for i in range(200)])
     text = _wrong_names(controller, "bash")[0].model_message()["content"]
