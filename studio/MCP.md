@@ -40,6 +40,19 @@ Choosing one app while none is on starts with that app alone. The project and
 assistant can further restrict the selection. Apps excluded by those settings appear
 as **Outside this chat**.
 
+### Skills in a project
+
+A project's **Settings** tab switches skills on or off for that project's chats only. A skill you
+leave alone follows its switch in Settings, including one you add later, and **Use default** puts
+it back. A skill that is off in Settings can be on in one project. In a project chat, the skill
+ticks in the composer change the project, not Settings.
+
+When the project's working folder has skills in `.agents/skills` or `.claude/skills`, the same
+place offers them. They stay out of chats until you turn them on, because they tell the model
+what to do and may come from someone else's repository. A folder skill is used before one of
+yours with the same name, links that lead out of the folder are refused, and choosing another
+folder turns them off again. API keys cannot change any of this.
+
 **Clear app data** in an app's **⋯** menu, or **Clear all app data** at the bottom of the page,
 deletes the saved list of tools, closes the open connection (a program on this computer stops, and
 starts again when next used) and sets tools on **Allow** back to asking. The app, its permission,

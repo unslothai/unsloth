@@ -107,6 +107,7 @@ on:
       - 'unsloth/parallel_auto.py'
       - 'unsloth/parallel_capabilities.py'
       - 'unsloth/parallel_env.py'
+      - 'unsloth/torch_native_fallback.py'
       - 'unsloth/utils/nvtx_ranges.py'
       - 'unsloth_cli/**'
       - '!unsloth_cli/tests/**'

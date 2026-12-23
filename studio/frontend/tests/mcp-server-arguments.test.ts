@@ -466,7 +466,7 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
   assert.deepEqual(listOccurrences, [
     "api/chat-adapter.ts",
     "api/mcp-servers-api.ts",
-    "components/edit-project-dialog.tsx",
+    "components/project-mcp-section.tsx",
     "mcp-chat-selection.ts",
     "mcp-chat-selection.ts",
     "mcp-tool-permission.ts",
@@ -512,7 +512,7 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
   );
   // Project edits need a settled list so a just-disabled server is never preselected.
   assert.match(
-    readFileSync(join(chatRoot, "components/edit-project-dialog.tsx"), "utf8"),
+    readFileSync(join(chatRoot, "components/project-mcp-section.tsx"), "utf8"),
     /\blistMcpServers\(\)/,
   );
   assert.match(
