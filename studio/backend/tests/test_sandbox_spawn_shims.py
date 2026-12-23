@@ -92,9 +92,14 @@ def _stat(pid):
 
 
 def _alive(pid, started = None):
-    """Running and not a zombie. With `started`, a reused pid (another start time) counts as gone."""
+    """Running, not a zombie (Z) and not one being reaped, which reads X for a moment after Z. With `started`, a
+    reused pid (another start time) counts as gone."""
     stat = _stat(pid)
-    return stat is not None and stat[0] != "Z" and (started is None or stat[1] == started)
+    return (
+        stat is not None
+        and stat[0] not in ("Z", "X", "x")
+        and (started is None or stat[1] == started)
+    )
 
 
 def _gone(
@@ -106,6 +111,12 @@ def _gone(
     while time.monotonic() < end and _alive(pid, started):
         time.sleep(0.05)
     return not _alive(pid, started)
+
+
+def test_a_process_that_is_reaped_between_two_reads_is_gone(monkeypatch):
+    reads = iter([("R", 7), ("Z", 7), ("X", 7)])
+    monkeypatch.setitem(globals(), "_stat", lambda _pid: next(reads, None))
+    assert _gone(4321, started = 7)
 
 
 def _describe(pid):
