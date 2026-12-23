@@ -43,6 +43,7 @@ LOADED_THROUGH_OTHERS = frozenset(
         "_cpu_allocator_env",
         "_gpu_init",
         "_import_gc",
+        "_triton_off",
         "_version",
         "bnb_shim/__init__",
         "fsdp2_launch",
