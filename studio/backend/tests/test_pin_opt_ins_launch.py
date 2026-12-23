@@ -318,11 +318,8 @@ def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
         assert "--moe-cache-mib" in plans[key]["argv"], key
         assert _env(plans[key], KV_LEND) == ("8192" if key == "g16" else "20480"), key
         assert _env(plans[key], SHARE) == "0", key
-        # The kept MoE cache, its way back and the steps come with the 16 GB Gemma 4 row alone.
         kept = [_env(plans[key], f"{KV_LEND}_{n}") for n in ("KEEP", "SHRINK", "STEP")]
         assert kept == (["2", "1", "8192"] if key == "g16" else [None] * 3), key
-    # Every other cell stays off: kill switch, a build without the growth fix, Gemma 4 on 16 GB on a build whose growth
-    # empties the MoE cache, no expert cache, other cards, Qwen4 on
     # CUDA, Inkling 2 on 12 GB, Gemma 4 on ROCm, CPU and stock builds.
     for key in CELLS:
         if key not in lending:

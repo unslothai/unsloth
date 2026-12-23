@@ -107,7 +107,6 @@ PROFILES = {
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
     # A build that reads every pin opt-in but predates the later fixes some rows ask for: no row marker bytes.
     "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
-    # llama.cpp v1.2.0: a KV lend growth empties the MoE cache.
     "pin_oi_lib_no_keep": {"pin_oi_lib": True, "pin_oi_no_keep": True},
     "pin_oi_lib_loop_fix": {"pin_oi_lib": True, "pin_oi_loop_fix": True},
     "pin_oi_lib_loop_off": {

@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """LLAMA_KV_LEND: KV-tail lending, set to the measured 20480 initial cells only for the spilled MoE cache launches whose
-decode gain earns the growth back: Gemma 4 on one 12 GB class CUDA card, or a 16 GB one when the growth keeps the MoE cache, Inkling 2 on one 16 GB class CUDA card,
+decode gain earns the growth back: Gemma 4 on one 12 GB class CUDA card, or 16 GB with the MoE cache kept, Inkling 2 on one 16 GB class CUDA card,
 NemoChonk on one 24 GB class CUDA card and Qwen4 UD-Q4_K_XL on one 16 GB class ROCm card, when libllama carries the log text of the last growth fix."""
 
 from __future__ import annotations
@@ -50,7 +50,6 @@ def _fresh(monkeypatch):
 # kv_lend_rebuild of the last growth fix; the build before it only has the failure text.
 KEEP = b"%s: KV lend: a MoE cache of %.2f MiB leaves only %.2f MiB of device memory free, %.2f MiB are kept"
 KEEP_OLD = b"%s: KV lend: growth failed: %u -> %u cells do not fit"
-# kv_lend_grow_keep: the growth takes memory from the MoE cache instead of emptying it.
 KEPT = b"%s: KV lend: MoE cache kept (LLAMA_KV_LEND_KEEP): %zu of %zu experts stay"
 
 
@@ -375,12 +374,10 @@ def test_gemma_lends_on_16gb_cuda_not_rocm(tmp_path, free, on):
 
 
 def test_gemma_does_not_lend_on_16gb_when_a_growth_empties_the_cache(tmp_path):
-    # llama.cpp v1.2.0. RTX 5060 Ti, 32K prompt: 1,921 tok/s lending, 2,507 without.
     binary = _build(tmp_path)
     shared = {SHARE: "1"}
     assert _run(binary, G16, free = FREE16) == ([], {})
     assert _run(binary, G16, env = dict(shared), free = FREE16) == ([], shared)
-    # 12 GB Gemma 4 and 16 GB Inkling 2 earn that growth back.
     assert _run(binary, G12)[1] == {ENV: "20480", SHARE: "0"}
     assert _run(binary, I16, arch = "inkling2", free = FREE16)[1] == {ENV: "20480", SHARE: "0"}
 

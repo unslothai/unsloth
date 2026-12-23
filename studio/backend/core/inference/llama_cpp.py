@@ -15095,7 +15095,6 @@ _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
 # unslothai/llama.cpp#796 with the LLAMA_KV_LEND_CARRY commit logs this when a growth refills the new MoE cache.
 _KV_LEND_CARRY_MARKER = b"carried into the new MoE cache"
-# llama.cpp logs this when a growth under LLAMA_KV_LEND_KEEP keeps the MoE cache. Without the switch a growth empties it.
 _KV_LEND_KEEP_ENV = "LLAMA_KV_LEND_KEEP"
 _KV_LEND_KEEP_MARKER = b"MoE cache kept (LLAMA_KV_LEND_KEEP)"
 _KV_LEND_KEEP_CELLS = 8192
@@ -15122,7 +15121,6 @@ def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _kv_lend_keep_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """A KV lend launch, unless the user turned LLAMA_KV_LEND_KEEP off."""
     return env.get(_KV_LEND_KEEP_ENV, "2").strip() not in ("", "0") and _kv_lend_launch(cmd, env)
 
 
@@ -15315,9 +15313,7 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
-    # Gemma 4 on 16 GB lends only on a build that keeps the MoE cache when the KV grows. A growth that empties it cost 1.4 to
-    # 3.8 s on a 32K prompt, 18 to 20 replies to earn back (RTX 5070 Ti, RTX 5060 Ti). Kept, with a start and steps of 8,192
-    # cells, that prompt is 9% faster than without lending and short replies 5 to 10% (RTX 5070 Ti).
+    # Gemma 4 on 16 GB lends only if growth keeps the MoE cache (emptying it cost 1.4-3.8 s on a 32K prompt); kept at 8,192 cells, that prompt is 9% faster.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -15604,7 +15600,7 @@ def _pin_opt_in_env(
             and row.free_mib[0] < gpu_free_mib[0] <= row.free_mib[1]
         )
 
-    # =on lifts the card class, so of the rows for one switch the one measured on this card goes first.
+    # =on lifts the card-class gate, so among one env's rows the one measured on this card goes first.
     first = {}
     for i, row in enumerate(rows):
         first.setdefault(row.env, i)
