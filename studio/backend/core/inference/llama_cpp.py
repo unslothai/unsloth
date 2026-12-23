@@ -29,6 +29,7 @@ import json
 import logging
 import math
 import os
+import platform
 import re
 import struct
 from core.inference.inference_gate import holds_inference
@@ -14925,6 +14926,129 @@ def _gguf_file_weight_types(
             if expert:
                 layers.add((int(block.group(1)), expert.group(1), ggml_type))
     return frozenset(experts), frozenset(other), frozenset(layers)
+
+
+# ggml types llama.cpp repacks for the CPU into private buffers (ggml-cpu/repack.cpp, amx/common.h):
+# Q4_0, Q2_K, Q4_K, IQ4_NL, MXFP4 on x86; with AMX also Q4_1, Q8_0, Q5_K, Q6_K, IQ4_XS; on ARM Q4_0, Q8_0,
+# Q4_K, Q5_K, Q6_K, IQ4_NL, MXFP4, Q1_0. IQ1 to IQ3 and BF16 stay mapped everywhere.
+_REPACK_TYPES_X86 = frozenset({2, 10, 12, 20, 39})
+_REPACK_TYPES_AMX = frozenset({3, 8, 13, 14, 23})
+_REPACK_TYPES_ARM = frozenset({2, 8, 12, 13, 14, 20, 39, 41})
+_REPACK_FLAGS = frozenset({"--repack", "-nr", "--no-repack"})
+
+
+@functools.lru_cache(maxsize = 1)
+def _cpu_has_amx() -> bool:
+    try:
+        with open("/proc/cpuinfo", encoding = "utf-8", errors = "replace") as f:
+            return any("amx_int8" in line for line in f if line.startswith("flags"))
+    except OSError:
+        return False
+
+
+def _cpu_repack_types(env: Optional[Mapping[str, str]] = None) -> frozenset:
+    if platform.machine().lower() in ("arm64", "aarch64"):
+        return _REPACK_TYPES_ARM
+    types = _REPACK_TYPES_X86 | (_REPACK_TYPES_AMX if _cpu_has_amx() else frozenset())
+    if str((env or {}).get("GGML_CPU_REPACK_Q51") or "") == "1":
+        types |= {_GGML_TYPE_Q5_1}
+    return types
+
+
+@functools.lru_cache(maxsize = 64)
+def _gguf_file_bytes_by_type(path: str, size: int, _mtime_ns: int) -> tuple:
+    """((ggml type, bytes), ...) of the weights; -1 for the input embeddings, which are never repacked.
+    Per-layer lookup tables are left out: they are read row by row from the file."""
+    rows: list = []
+    alignment = 32
+    with open(path, "rb") as f:
+        if f.read(4) != b"GGUF" or struct.unpack("<I", f.read(4))[0] < 2:
+            raise ValueError(f"not a GGUF v2+ file: {path}")
+        n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+        for _ in range(n_kv):
+            key = f.read(struct.unpack("<Q", f.read(8))[0])
+            vtype = struct.unpack("<I", f.read(4))[0]
+            if key == b"general.alignment" and vtype == 4:
+                alignment = max(1, struct.unpack("<I", f.read(4))[0])
+            else:
+                LlamaCppBackend._gguf_skip_value(f, vtype)
+        for _ in range(n_tensors):
+            name = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
+            f.seek(8 * struct.unpack("<I", f.read(4))[0], 1)
+            ggml_type, offset = struct.unpack("<IQ", f.read(12))
+            if _is_per_layer_embedding(name):
+                ggml_type = None
+            rows.append((offset, -1 if name == "token_embd.weight" else ggml_type))
+        end = max(0, size - -(-f.tell() // alignment) * alignment)
+    rows.sort(key = lambda row: row[0])
+    total: dict = {}
+    for (offset, ggml_type), following in zip(rows, [*rows[1:], (end,)]):
+        if ggml_type is not None:
+            total[ggml_type] = total.get(ggml_type, 0) + max(0, following[0] - offset)
+    return tuple(sorted(total.items()))
+
+
+def _repacked_weight_bytes(
+    model_path: str, env: Optional[Mapping[str, str]] = None
+) -> tuple[int, int]:
+    """(private copies, all weights) in bytes when llama.cpp keeps every layer on the CPU."""
+    types = _cpu_repack_types(env)
+    rows = [
+        row for shard in _gguf_shard_stats(model_path) for row in _gguf_file_bytes_by_type(*shard)
+    ]
+    return sum(size for t, size in rows if t in types), sum(size for _type, size in rows)
+
+
+def _igpu_own_memory_mib(gpu_free_mib: int, total_ram_mib: Optional[int]) -> int:
+    """What an integrated GPU has beyond the RAM the system sees, by llama.cpp's own rule
+    (common_fit_uma_dedicated): only a clear excess counts, rounding does not."""
+    if not total_ram_mib or total_ram_mib <= 0:
+        return 0
+    excess = int(gpu_free_mib) - int(total_ram_mib)
+    return excess if excess >= max(4096, total_ram_mib // 8) else 0
+
+
+def _repack_copies_exceed_ram(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    avail_mib: Optional[int],
+    other_bytes: int = 0,
+) -> bool:
+    """Whether a memory-mapped launch without a GPU host buffer must not repack its CPU weights.
+
+    llama.cpp copies them into private buffers (CPU_REPACK) even when the file is mapped, so a model
+    larger than RAM is OOM-killed or swaps instead of being paged in. A separate NVIDIA, AMD or
+    Vulkan card is not concerned: llama.cpp then picks the card's host buffer first, which a mapped
+    load replaces by the file mapping. ``other_bytes``: KV cache, compute buffers and other private
+    memory. An integrated GPU's layers take the same RAM, so the whole model counts either way.
+    UNSLOTH_REPACK_RAM_GUARD=0 turns it off."""
+    if str(os.environ.get("UNSLOTH_REPACK_RAM_GUARD", "1")).strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    args = [str(a) for a in cmd]
+    if (
+        avail_mib is None
+        or str(env.get("LLAMA_ARG_REPACK") or "").strip()
+        or any(_flag_name(a) in _REPACK_FLAGS for a in args)
+        # Allocated or locked weights are in RAM whole anyway, and priced as such.
+        or any(resolve_effective_memory_state(args, env))
+    ):
+        return False
+    model = _extra_args_device(args, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    if not model:
+        return False
+    try:
+        copies, weights = _repacked_weight_bytes(str(model), env)
+    except Exception as e:  # noqa: BLE001 -- an unreadable header leaves the launch as it was
+        logger.debug("Repack pricing skipped: %s", e)
+        return False
+    room = (int(avail_mib) - _HOST_RAM_HEADROOM_MIB) * 1024 * 1024
+    return copies > 0 and weights + max(0, int(other_bytes)) > room
 
 
 def _gguf_shard_weight_types(model_path: str) -> list:
@@ -39462,6 +39586,10 @@ class LlamaCppBackend:
             replay.append("--no-mmproj-offload")
         if has_draft:
             replay.extend([str(draft_ngl_flag), "0", "--device-draft", "none"])
+        if server_caps.get("supports_no_repack") and _repack_copies_exceed_ram(
+            replay, env, avail_mib = cls._available_system_memory_mib()
+        ):
+            replay.append("--no-repack")
 
         for name in (*cls._CPU_FALLBACK_MAIN_PLACEMENT_ENV_VARS, "GGML_BACKEND_PATH"):
             env.pop(name, None)
@@ -41859,6 +41987,8 @@ class LlamaCppBackend:
                 _metal_fit_target_floor_mib = 0.0
                 # Set by _metal_ram_guard: launch with --no-repack, and the notice if too large.
                 _metal_no_repack = False
+                # KV cache, drafter and compute bytes of the plan, for the repack guard.
+                _private_host_bytes = 0
                 _metal_too_large_notice: Optional[str] = None
                 # --fit-target headroom for a DSpark/DFlash sidecar the child's fitter cannot size.
                 _sidecar_fit_reserve_mib = 0
@@ -50227,6 +50357,16 @@ class LlamaCppBackend:
                     )
                     if _ink_w1_host:
                         _fit_load_mode_kwargs["host_only_bytes"] += _ink_w1_host
+                    _private_host_bytes = sum(
+                        max(0, int(_fit_load_mode_kwargs.get(k) or 0))
+                        for k in (
+                            "kv_cache_bytes",
+                            "mtp_bytes",
+                            "host_only_bytes",
+                            "compute_buffer_flat",
+                            "compute_buffer_ctx",
+                        )
+                    )
                     _resident_inputs = max(0, _host_input_embd - _fit_lazy_bytes)
                     if _resident_inputs and _fit_load_mode_kwargs["model_size"]:
                         _fit_load_mode_kwargs["model_size"] = max(
@@ -54788,6 +54928,32 @@ class LlamaCppBackend:
                     self._record_memory_state(cmd, env)
                     _mem_policy_for_cmd = _snapshot_policy_for_cmd()
                 self._record_load_warning(_offload_msg)
+
+                if server_caps.get("supports_no_repack") and (
+                    _child_has_no_gpu
+                    or (
+                        _reachable_gpus
+                        and all(row[0] in _vulkan_igpu_ids for row in _reachable_gpus)
+                    )
+                ):
+                    _repack_room = self._available_system_memory_mib()
+                    if _repack_room is not None and not _child_has_no_gpu:
+                        # Memory an integrated GPU owns (a BIOS carve-out) is not part of this RAM.
+                        _repack_room += _igpu_own_memory_mib(
+                            sum(int(row[1]) for row in _reachable_gpus),
+                            self._total_system_memory_mib(),
+                        )
+                    if _repack_copies_exceed_ram(
+                        cmd,
+                        env,
+                        avail_mib = _repack_room,
+                        other_bytes = _private_host_bytes,
+                    ):
+                        cmd = [*cmd, "--no-repack"]
+                        logger.info(
+                            "The weights kept on the CPU stay mapped from the file instead of being "
+                            "copied for faster kernels (--no-repack): the model would not fit in RAM."
+                        )
 
                 # Windows: the host-RAM advisory above loads anyway, but private host memory past
                 # the commit limit fails mid-load with no clean error, so refuse before the spawn.
