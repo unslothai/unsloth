@@ -246,7 +246,7 @@ import {
   mediaGgufPickerStatus,
   type PickerFitStatus,
 } from "./media-picker-fit";
-import { AMBER, isOverBudget, VRAM_VERDICT } from "./fit-verdict";
+import { AMBER, fitVerdict, isOverBudget } from "./fit-verdict";
 import { ModelDeleteAction } from "./model-delete-action";
 import { ModelLoadSettingsAction } from "./model-load-settings-action";
 import { ModelRowMenu } from "./model-row-menu";
@@ -921,7 +921,9 @@ function VramBadge({
 }) {
   const t = useT();
   const unifiedLoadBudgetGb = useContext(UnifiedLoadBudget);
-  const fitVerdict = status ? VRAM_VERDICT[status] : null;
+  const statusVerdict = status
+    ? fitVerdict(status, unifiedLoadBudgetGb !== null)
+    : null;
   const verdict =
     status === "marginal" && unifiedLoadBudgetGb !== null
       ? {
@@ -929,11 +931,11 @@ function VramBadge({
           tone: AMBER,
           hint: t("picker.unifiedTightFitHint"),
         }
-      : fitVerdict
+      : statusVerdict
         ? {
-            label: t(fitVerdict.labelKey),
-            tone: fitVerdict.tone,
-            hint: t(fitVerdict.hintKey),
+            label: t(statusVerdict.labelKey),
+            tone: statusVerdict.tone,
+            hint: t(statusVerdict.hintKey),
           }
         : null;
   if (!verdict) return null;
@@ -3029,6 +3031,7 @@ function GgufVariantExpander({
         cardGb,
         hostQuantLadder,
         repoId,
+        tablesStream: !diffusionLoad && unifiedLoadBudgetGb !== null,
       }),
     [
       variantGroups,
@@ -3039,6 +3042,8 @@ function GgufVariantExpander({
       cardGb,
       hostQuantLadder,
       repoId,
+      diffusionLoad,
+      unifiedLoadBudgetGb,
     ],
   );
   // Keyed by presentation group while footprints bucket by dependency_key, so ask via the variant.

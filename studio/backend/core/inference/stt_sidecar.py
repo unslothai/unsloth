@@ -1269,7 +1269,7 @@ def _close_engine(engine) -> bool:
         return not _engine_is_alive(engine)
 
 
-# An upload probed as a concat playlist would otherwise decode the files it names.
+# protocol_whitelist alone is not enough before PyAV 15 (FFmpeg's DASH reader ignores it): refuse_playlist runs first.
 NO_PROTOCOLS = {"protocol_whitelist": "none"}
 
 
@@ -1297,6 +1297,7 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             "Run `unsloth studio update` to install it."
         ) from exc
     from core.inference.audio_inputs import default_audio_stream
+    from utils.media_playlist import refuse_playlist
 
     max_samples = _MAX_AUDIO_SECONDS * _TARGET_SAMPLE_RATE
     sample_count = 0
@@ -1321,6 +1322,7 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             write_frame(resampled)
 
     try:
+        refuse_playlist(audio)
         with _av_open(av, io.BytesIO(audio), container_options = NO_PROTOCOLS) as container:
             if not container.streams.audio:
                 raise SttAudioDecodeError("Could not decode the audio.")

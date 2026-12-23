@@ -483,6 +483,7 @@ jobs:
               tests/test_cli_export_unpacking.py
               tests/test_compressed_export_gpu_release.py
               tests/test_cpu_backend_init.py
+              tests/test_dataset_audio_playlists.py
               tests/test_datasets_audio_fallback.py
               tests/test_decision_gguf.py
               tests/test_deliberate_crashes_suppress_cores.py
