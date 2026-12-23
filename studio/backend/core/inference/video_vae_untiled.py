@@ -657,8 +657,11 @@ def _rocm_room_applies(plan: Optional[tuple], device: Any) -> bool:
     try:
         import torch
 
+        from .host_pinning import rocm_is_integrated
         from .rocm_bf16 import is_rocm_torch
-        return bool(is_rocm_torch(torch))
+
+        # an integrated GPU's memory is host RAM: streaming a group makes no room there
+        return bool(is_rocm_torch(torch)) and not rocm_is_integrated(device)
     except Exception:  # noqa: BLE001 - unreadable: decode as before
         return False
 
@@ -666,6 +669,7 @@ def _rocm_room_applies(plan: Optional[tuple], device: Any) -> bool:
 def _make_rocm_room(pipe: Any, device: Any, want: int, free: int, logger: Any) -> tuple:
     """``(free bytes, restore)``: stream resident denoiser groups until ``want`` is free. A ROCm decode short of its
     margin does not run out cleanly: it crawls (290 s instead of 6 s) or leaves no memory for the audio decode."""
+    repin = None
     try:
         import torch
 
@@ -681,15 +685,14 @@ def _make_rocm_room(pipe: Any, device: Any, want: int, free: int, logger: Any) -
         )
         if restore is None:
             return free, None
+        repin = _free_decode_cache_before_repin(restore, device, logger)
         torch.cuda.empty_cache()  # whole segments back, so the decode's largest allocation maps
         now = _free_bytes(device)
-        return free if now is None else now, _free_decode_cache_before_repin(
-            restore, device, logger
-        )
+        return free if now is None else now, repin
     except Exception as exc:  # noqa: BLE001 - the decode picks a plan for what is free
         if logger is not None:
             logger.warning("video.vae_untiled: making room for the decode failed (%s)", exc)
-        return free, None
+        return free, repin
 
 
 def install_untiled_decode(

@@ -70,6 +70,7 @@ def card(monkeypatch):
     monkeypatch.setattr(M, "_release_cache_for_repin", lambda *a: False)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr("core.inference.rocm_bf16.is_rocm_torch", lambda torch: True)
+    monkeypatch.setattr("core.inference.host_pinning.rocm_is_integrated", lambda device = None: False)
     return state
 
 
@@ -104,6 +105,15 @@ def test_a_failing_decode_still_pins_the_groups_again(card):
     assert card.repinned == 1
 
 
+def test_a_failure_after_the_release_still_pins_the_groups_again(card, monkeypatch):
+    def fail():
+        raise RuntimeError("driver")
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", fail)
+    _install(FakeVAE()).decode(Z)
+    assert card.repinned == 1 and card.resident == 17 * GIB
+
+
 def test_a_denoiser_too_small_to_cover_the_gap_decodes_tiled(card):
     card.resident = GIB
     assert _install(FakeVAE()).decode(Z) == ("tiled",)
@@ -116,12 +126,16 @@ def test_nothing_resident_to_stream_keeps_the_old_choice(card):
     assert card.repinned == 0
 
 
-@pytest.mark.parametrize("why", ["enough", "switch", "nvidia"])
+@pytest.mark.parametrize("why", ["enough", "switch", "nvidia", "integrated"])
 def test_no_release_when_not_needed(card, monkeypatch, why):
     if why == "enough":
         card.free = _want()
     elif why == "switch":
         monkeypatch.setenv(U.ROCM_ROOM_ENV, "0")
+    elif why == "integrated":
+        monkeypatch.setattr(
+            "core.inference.host_pinning.rocm_is_integrated", lambda device = None: True
+        )
     else:
         monkeypatch.setattr("core.inference.rocm_bf16.is_rocm_torch", lambda torch: False)
     assert _install(FakeVAE()).decode(Z) == ("untiled",)
