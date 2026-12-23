@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Route isolation factories for a project's Git routes (#24966)."""
-
 from __future__ import annotations
 
 import os
@@ -22,7 +20,6 @@ _OWNER_ONLY = "owner-only route: a managed account gets 403 whether or not the p
 
 @seeder("project-git")
 def seed_project_git(account) -> dict[str, str]:
-    """The project-files repository plus a commit whose message and file hold the sentinel, and one more change."""
     from core.inference.tools import _get_workdir, project_session_id
 
     params = seed_project_files(account)
@@ -54,8 +51,7 @@ def _read(query: dict | None = None, body: dict | None = None) -> Factory:
 
 
 def _owner_only(body: dict | None = None, own: int = 200) -> Factory:
-    """``own``: what the owner gets on their own project; 409 where the request names a stale commit or the
-    seeded repository has nothing to act on."""
+    """``own``: the owner's status on their own project; 409 means a stale commit or nothing to act on."""
     return Factory(
         "project-git",
         body,
