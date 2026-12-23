@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 # The Repo tests (CPU) shards for unsloth itself. Root tests that read studio/ or scan the whole repository belong
-# in studio-cross-tests-ci.yml (tests/test_core_repo_tests_scope.py).
+# in studio-cross-tests-ci.yml (tests/test_core_repo_tests_scope.py). The nightly run catches unsloth_zoo drift no
+# path can see.
 
 name: Core repo tests CI
 
@@ -93,6 +94,7 @@ jobs:
       matrix:
         include:
           # test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py.
+          # The smallest shard, so it also takes the tests/python files that read unsloth/.
           - shard: gguf
             selection: >-
               tests/test_ggu*[!o].py

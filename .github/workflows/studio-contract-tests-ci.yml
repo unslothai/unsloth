@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+# tests/studio outside install/, minus the files other workflows name (scripts/ci_run_elsewhere.py).
+
 name: Studio contract tests CI
 
 on:
@@ -117,7 +119,7 @@ jobs:
             python-multipart aiofiles sqlalchemy cryptography psutil \
             pyyaml jinja2 mammoth unpdf requests typer \
             'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx
-          # pytest<9.2: pytest-timeout names a hung test instead of a `cancelled` job.
+          # pytest 9.2.0 breaks later torch config reads after a monkeypatch undo.
           # torchvision: unsloth_zoo.vision_utils imports it at module scope.
           uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+# The Studio backend's own tests; its files that also read unsloth/ broadly run in studio-cross-tests-ci.yml.
+
 name: Backend CI
 
 on:
@@ -319,7 +321,7 @@ jobs:
         # the log) dumps the stacks 30 s earlier. --max-worker-restart=0: a loadgroup/loadfile replacement worker is
         # handed one work unit and never runs it (xdist 3.8), so a crash wedged the shard; now it fails, naming the test.
         #
-        # Ignored here from test_account_tool_confinement on: they read unsloth/ or unsloth_cli/ broadly, so studio-cross-tests-ci.yml runs them.
+        # The ignores from test_account_tool_confinement on read unsloth/ or unsloth_cli/; studio-cross-tests-ci.yml runs them.
         # Shared selection lives here so every shard inherits one list; shards differ only in matrix.selection.
         run: |
           timeout --signal=INT --kill-after=60 1800 \
