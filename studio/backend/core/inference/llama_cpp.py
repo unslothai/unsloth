@@ -6180,6 +6180,32 @@ _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB = 2048
 # Commit a discrete GPU load leaves free on Windows: Auto sizes to it, and the notices warn under it.
 _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 1024
 _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB = _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
+# A load that ends without an error text counts as short of commit below this. Studio reads commit
+# about twice a second, and a load took 6.6 GB of it per second on an RTX 5090.
+_WINDOWS_LOAD_COMMIT_LOW_MIB = 4096
+# STATUS_NO_MEMORY, STATUS_COMMITMENT_LIMIT, STATUS_INSUFFICIENT_RESOURCES.
+_WINDOWS_NO_MEMORY_EXIT_CODES = frozenset({0xC0000017, 0xC000012D, 0xC000009A})
+# ERROR_COMMITMENT_LIMIT (1455) and ERROR_NOT_ENOUGH_MEMORY (8) as Windows words them in English.
+_WINDOWS_COMMIT_TEXT_RE = re.compile(
+    r"paging file is too small|not enough memory resources are available", re.IGNORECASE
+)
+_CPP_BAD_ALLOC_RE = re.compile(r"\bstd::bad_alloc\b|\bbad allocation\b", re.IGNORECASE)
+# Host buffer types: CPU, CUDA_Host, ROCm_Host, Vulkan_Host.
+_HOST_ALLOC_FAILURE_RE = re.compile(
+    r"cpu_buffer_type_alloc_buffer: failed to allocate buffer"
+    r"|(?:unable|failed) to allocate (?:CPU|\w+_Host) buffer",
+    re.IGNORECASE,
+)
+_ALLOC_SIZE_RE = re.compile(r"allocating ([\d.]+) MiB|buffer of size (\d+)", re.IGNORECASE)
+
+
+def _failed_alloc_mib(output: str) -> float:
+    """The largest allocation the output names, in MiB; 0 when it names none."""
+    sizes = [
+        float(mib) if mib else int(size) / 1024**2
+        for mib, size in _ALLOC_SIZE_RE.findall(output or "")
+    ]
+    return max(sizes, default = 0.0)
 
 
 def _windows_host_commit_headroom_mib() -> Optional[int]:
@@ -37976,6 +38002,7 @@ class LlamaCppBackend:
         log_path: "Optional[Path | str]" = None,
         secrets: Sequence[Optional[str]] = (),
         extra_args: Optional[Sequence[str]] = None,
+        commit_low_mib: Optional[int] = None,
     ) -> str:
         """Redacts every classified message, since each branch quotes untrusted child output."""
         return LlamaCppBackend._scrub_secret_values(
@@ -37988,8 +38015,48 @@ class LlamaCppBackend:
                 log_path,
                 secrets,
                 extra_args,
+                commit_low_mib,
             ),
             secrets,
+        )
+
+    _WINDOWS_VIRTUAL_MEMORY_ADVICE = (
+        "Set the page file to automatic or make it larger "
+        "(System > About > Advanced system settings > Performance > Advanced > Virtual memory), "
+        "close other programs, or choose a smaller model."
+    )
+
+    @staticmethod
+    def _windows_ran_out_of_commit(
+        output: str, returncode: Optional[int], commit_low_mib: Optional[int]
+    ) -> bool:
+        """Whether a failed load on Windows shows that commit (RAM plus page file) ran out.
+        ``commit_low_mib``: the lowest free commit Studio read during the load, None when unread."""
+        if sys.platform != "win32":
+            return False
+        if returncode is not None and returncode & 0xFFFFFFFF in _WINDOWS_NO_MEMORY_EXIT_CODES:
+            return True
+        if _WINDOWS_COMMIT_TEXT_RE.search(output):
+            return True
+        room = commit_low_mib
+        if room is not None:
+            pagefile = _windows_pagefile_state()
+            room += pagefile.growth_mib if pagefile is not None else 0
+        # Host memory is refused only for lack of commit; a damaged file can also ask for too much.
+        if _HOST_ALLOC_FAILURE_RE.search(output):
+            return room is None or room < max(
+                _WINDOWS_LOAD_COMMIT_LOW_MIB, _failed_alloc_mib(output)
+            )
+        if _CPP_BAD_ALLOC_RE.search(output):
+            return commit_low_mib is None or commit_low_mib < _WINDOWS_LOAD_COMMIT_LOW_MIB
+        # WDDM charges GPU memory to commit too, but a card can also simply be full.
+        return (
+            commit_low_mib is not None
+            and LlamaCppBackend._is_gpu_memory_start_failure(output)
+            and (
+                commit_low_mib < _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
+                or room < _failed_alloc_mib(output)
+            )
         )
 
     @staticmethod
@@ -38002,6 +38069,7 @@ class LlamaCppBackend:
         log_path: "Optional[Path | str]" = None,
         secrets: Sequence[Optional[str]] = (),
         extra_args: Optional[Sequence[str]] = None,
+        commit_low_mib: Optional[int] = None,
     ) -> str:
         """Classifies the child's output, which is never trusted, even when it mimics Unsloth's own
         framing."""
@@ -38183,6 +38251,15 @@ class LlamaCppBackend:
         if "failed to open gguf file" in lowered:
             return LlamaCppBackend._with_startup_diagnostics(
                 "Couldn't open a model file. Check it exists and Unsloth has permission to read it.",
+                output,
+                log_path,
+                secrets,
+            )
+
+        if LlamaCppBackend._windows_ran_out_of_commit(scan_tail, returncode, commit_low_mib):
+            return LlamaCppBackend._with_startup_diagnostics(
+                "Windows ran out of virtual memory while loading the model. "
+                + LlamaCppBackend._WINDOWS_VIRTUAL_MEMORY_ADVICE,
                 output,
                 log_path,
                 secrets,
@@ -38471,6 +38548,23 @@ class LlamaCppBackend:
                 "healthy on its local /health endpoint. Try a smaller context length or a more "
                 "quantized GGUF, and if you use a VPN or HTTP proxy make sure "
                 "localhost bypasses it (NO_PROXY=127.0.0.1,localhost)."
+            )
+
+        # No error text, but commit was nearly gone while it loaded: name that before the file.
+        if (
+            sys.platform == "win32"
+            and commit_low_mib is not None
+            and commit_low_mib < _WINDOWS_LOAD_COMMIT_LOW_MIB
+            and not re.search(r"\berror\b", scan_tail, re.IGNORECASE)
+        ):
+            return LlamaCppBackend._with_startup_diagnostics(
+                f"llama-server stopped with only {max(0, commit_low_mib) / 1024:.1f} GB of virtual "
+                "memory free, so Windows probably ran out of it. "
+                f"{LlamaCppBackend._WINDOWS_VIRTUAL_MEMORY_ADVICE} "
+                "If that does not help, check that the GGUF file is valid.",
+                output,
+                log_path,
+                secrets,
             )
 
         # Fallback: carry the output tail and log path so the report is actionable.
@@ -54336,6 +54430,7 @@ class LlamaCppBackend:
                 self._moe_cache_ubatch_swap = None
                 self._moe_cache_cache_ram_swap = None
                 self._moe_cache_no_copy_env = None
+                self._load_commit_low_mib = None
                 if (
                     _moe_switch(_INKLING_LOOP_FIT_ENV) != "off"
                     and _moe_cache_candidate
@@ -57681,6 +57776,7 @@ class LlamaCppBackend:
                             self._llama_log_path,
                             (self._api_key,),
                             _without_studio_lora(extra_args, gguf_lora_path),
+                            commit_low_mib = self._load_commit_low_mib,
                         )
                         if _sched_abort_seen:
                             LlamaCppBackend._record_sched_reserve_abort(binary, _abort_memo_model)
@@ -58508,6 +58604,7 @@ class LlamaCppBackend:
                                 self._llama_log_path,
                                 (self._api_key,),
                                 _without_studio_lora(extra_args, gguf_lora_path),
+                                commit_low_mib = self._load_commit_low_mib,
                             )
                         )
 
@@ -59114,6 +59211,7 @@ class LlamaCppBackend:
                                             self._llama_log_path,
                                             (self._api_key,),
                                             _without_studio_lora(extra_args, gguf_lora_path),
+                                            commit_low_mib = self._load_commit_low_mib,
                                         )
                                     )
                         elif _projector_memory and _paravirtual_mmproj_pinnable(server_caps):
@@ -59128,6 +59226,7 @@ class LlamaCppBackend:
                                     self._llama_log_path,
                                     (self._api_key,),
                                     _without_studio_lora(extra_args, gguf_lora_path),
+                                    commit_low_mib = self._load_commit_low_mib,
                                 )
                             )
 
@@ -59402,6 +59501,7 @@ class LlamaCppBackend:
                                         self._llama_log_path,
                                         (self._api_key,),
                                         _without_studio_lora(extra_args, gguf_lora_path),
+                                        commit_low_mib = self._load_commit_low_mib,
                                     )
                                     if _finish_cancelled_health_wait(
                                         "Load cancelled during the text-only recovery"
@@ -59443,6 +59543,7 @@ class LlamaCppBackend:
                                     self._llama_log_path,
                                     (self._api_key,),
                                     _without_studio_lora(extra_args, gguf_lora_path),
+                                    commit_low_mib = self._load_commit_low_mib,
                                 )
                             )
 
@@ -62971,6 +63072,20 @@ class LlamaCppBackend:
             )
         )
 
+    # Lowest free Windows commit (MiB) read while the current load waited; None elsewhere.
+    _load_commit_low_mib: Optional[int] = None
+
+    def _note_load_commit(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            free = _windows_host_commit_headroom_mib()
+        except Exception:  # noqa: BLE001 -- an unread commit must not end the wait
+            return
+        if free is not None:
+            low = self._load_commit_low_mib
+            self._load_commit_low_mib = free if low is None else min(low, free)
+
     def _wait_for_health(
         self,
         timeout: float = 120.0,
@@ -63019,6 +63134,7 @@ class LlamaCppBackend:
                 logger.info("llama-server startup cancelled before it became healthy")
                 self._health_wait_cancelled = True
                 return False
+            self._note_load_commit()
             # Cleared before probing so request output stays latched for the fallback wait.
             health_probe_event.clear()
             # Read once: shutdown clears the reference from another thread (#10353).
