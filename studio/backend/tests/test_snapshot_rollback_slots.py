@@ -52,13 +52,19 @@ def test_no_limit_without_a_model_drafter(tmp_path, mode):
     assert _cap(_binary(tmp_path, False), mode = mode) is None
 
 
-def test_auto_counts_an_mtp_head(tmp_path):
-    assert _cap(_binary(tmp_path, False), "nemotron_h", "auto", auto_mtp = True) == 2
+@pytest.mark.parametrize("mode", ["dspark", "dflash", "eagle3", "mtp", "mtp+ngram"])
+def test_every_model_drafter_mode_is_limited(tmp_path, mode):
+    assert _cap(_binary(tmp_path, False), mode = mode) == 2
+
+
+def test_auto_counts_its_own_drafter(tmp_path):
+    assert _cap(_binary(tmp_path, False), "nemotron_h", "auto", auto_drafter = True) == 2
 
 
 def test_the_custom_arguments_name_the_drafter(tmp_path):
     binary = _binary(tmp_path, False)
-    assert _cap(binary, mode = "off", extra_args = ["--spec-type", "draft-dspark"]) == 2
+    for kind in sorted(lc._RS_SEQ_SPEC_TYPES):
+        assert _cap(binary, mode = "off", extra_args = ["--spec-type", kind]) == 2, kind
     # they replace Studio's choice, so a lookup alone needs no limit
     assert _cap(binary, mode = "dspark", extra_args = ["--spec-type", "ngram-mod"]) is None
 

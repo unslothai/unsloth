@@ -8809,10 +8809,9 @@ _TARGET_ROLLBACK_SPEC_TYPES = frozenset(
 )
 
 
-# These keep rollback snapshots per slot (Qwen, Kimi and NemoChonk replay instead). With three or more slots llama.cpp can lose
-# the snapshots of a rejected draft while another chat's prompt is read, and the server ends with "failed to remove sequence":
-# Inkling 2 Mini with DSpark and four slots ended after 35 short replies. Two slots cannot hit it. Builds that read the variable
-# keep the snapshots.
+# These keep rollback snapshots per slot (Qwen, Kimi and NemoChonk replay instead). From three slots, reading two prompts
+# in one step can drop a replying slot's snapshots, and llama-server aborts with "failed to remove sequence".
+# Builds that read the variable keep them.
 _SNAPSHOT_ROLLBACK_ARCHS = frozenset(
     {
         "inkling2",
@@ -8833,7 +8832,7 @@ def _snapshot_rollback_slot_cap(
     architecture: Optional[str],
     spec_canon: Optional[str],
     *,
-    auto_mtp: bool = False,
+    auto_drafter: bool = False,
     extra_args: Optional[Iterable[str]] = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> Optional[int]:
@@ -8842,10 +8841,10 @@ def _snapshot_rollback_slot_cap(
         return None
     env = os.environ if env is None else env
     if _extra_args_set_spec_type(extra_args):
-        drafter = bool(_accumulated_spec_types(extra_args, env) & _TARGET_ROLLBACK_SPEC_TYPES)
+        drafter = bool(_accumulated_spec_types(extra_args, env) & _RS_SEQ_SPEC_TYPES)
     else:
-        drafter = spec_canon in ("dspark", "dflash", "mtp", "mtp+ngram") or (
-            spec_canon == "auto" and auto_mtp
+        drafter = spec_canon in ("dspark", "dflash", "eagle3", "mtp", "mtp+ngram") or (
+            spec_canon == "auto" and auto_drafter
         )
     if not drafter:
         return None
@@ -41463,7 +41462,8 @@ class LlamaCppBackend:
                     binary,
                     self._architecture,
                     _spec_canon,
-                    auto_mtp = self._architecture in _SNAPSHOT_ROLLBACK_ARCHS and _auto_has_mtp(),
+                    auto_drafter = self._architecture in _SNAPSHOT_ROLLBACK_ARCHS
+                    and (_auto_has_mtp() or bool(_trained_drafter_sidecar(model_path)[0])),
                     extra_args = extra_args,
                 )
                 if _snapshot_slots is not None and n_parallel > _snapshot_slots:
