@@ -25,6 +25,7 @@ if not hasattr(diffusers, "ZImagePipeline"):
 
 import core.inference.diffusion as d
 from core.inference import diffusion_autoopt as autoopt
+from core.inference import diffusion_eager_patches
 from core.inference import diffusion_gguf_compile as gc
 from core.inference import diffusion_gguf_rotq_triton as rotq
 from core.inference import diffusion_gguf_w8a8 as w8
@@ -264,6 +265,12 @@ def test_a_lora_picked_before_the_load_stages_no_full_transformer(monkeypatch):
 
 
 _OLDER: set = set()  # threads of earlier tests, whose fake models still wait for a picture
+
+
+@pytest.fixture(autouse = True)
+def _drop_the_layer_patches_of_a_real_load():
+    yield
+    diffusion_eager_patches.uninstall_patches()
 
 
 @pytest.fixture(autouse = True)
