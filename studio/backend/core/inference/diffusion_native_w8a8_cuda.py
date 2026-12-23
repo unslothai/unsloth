@@ -564,11 +564,286 @@ def _probe(index: int, cfg: tuple, rules: tuple) -> tuple:
         return None, ()
     good = []
     for k_lo, k_hi, tile in rules:
-        shapes = tuple((m, k) for m, k in _PROBE_SHAPES if k_lo <= k <= k_hi) or ((33, k_lo),)
-        if tile == cfg or tile_ok(tile, shapes):
+        if tile == cfg or tile_ok(tile, _rule_shapes((k_lo, k_hi, tile))):
             good.append((k_lo, k_hi, tile))
     torch.cuda.synchronize(dev)
     return cfg, tuple(good)
+
+
+# card index -> (thread building its check kernels ahead of a load, that load's "was stopped" callable, its thread)
+_PREBUILD: dict = {}
+_PREBUILD_LOCK = threading.Lock()
+# card index -> the check kernels built (or tried) in this process
+_BUILT: dict = {}
+
+
+def _rotq_plan(cap: tuple) -> tuple:
+    """(default tile, per-K rules) ``prepare`` checks on this arch."""
+    from . import diffusion_convrot_quant as cq
+    return cq._ROTQ_CONFIG.get(cap, cq._ROTQ_FALLBACK), cq.rotq_k_tiles(cap)
+
+
+def _rotq_slot(cfg: tuple, rules: tuple) -> str:
+    return f"rotq|{_jsonable(cfg)}|{_jsonable(rules)}"
+
+
+def _stored(index: int, slot: str) -> bool:
+    try:
+        view = _persist_view(index)
+        found = None if view is None else view.get(f"cuda:{int(index)}", slot)
+        return isinstance(found, dict) and "v" in found
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _rule_shapes(rule: tuple) -> tuple:
+    k_lo, k_hi, _tile_ = rule
+    return tuple((m, k) for m, k in _PROBE_SHAPES if k_lo <= k <= k_hi) or ((33, k_lo),)
+
+
+def _rotq_build_jobs(cap: tuple) -> dict:
+    """{key: (tile, K)}: every rotation + act quant binary ``_probe`` launches, once."""
+    from .diffusion_convrot_quant import _rotq_rows
+
+    cfg, rules = _rotq_plan(cap)
+    jobs: dict = {}
+    for tile, shapes in ((cfg, _PROBE_SHAPES), *((rule[2], _rule_shapes(rule)) for rule in rules)):
+        for _m, k in shapes:
+            if _rotq_rows(k, _GROUP, tile) >= 1:
+                jobs.setdefault(("rotq", tile, k), (tile, k))
+    return jobs
+
+
+def _gemm_build_jobs(index: int, cfg: Optional[tuple], tma: Optional[tuple]) -> dict:
+    """{key: (tile, TMA, K, bias, fold)}: the native-epilogue binaries of ``_gemm_probe`` and the fold probes on tile
+    ``cfg`` (and ``tma``)."""
+    if cfg is None or gemm_disabled():
+        return {}
+    folds = [None] + [
+        fold for fold, kind in (("res", "residual"), ("act", "gelu")) if fold_enabled(kind)
+    ]
+    jobs: dict = {}
+    for tile, on_tma in ((cfg, False), (tma, True)):
+        for fold in folds:
+            for bias in (True, False):
+                if tile is None or (fold == "res" and not bias and tma is None):
+                    continue  # the bias-free residual is only compared with the TMA kernel's
+                jobs[("native", tile, on_tma, bias, fold)] = (tile, on_tma, 512, bias, fold)
+    return jobs
+
+
+def _build_rotq(index: int, tile: tuple, k: int) -> None:
+    import torch
+
+    from . import diffusion_convrot_quant as cq
+    from .diffusion_triton_build import compile_only
+
+    x = torch.empty((2, k), device = torch.device("cuda", index), dtype = torch.bfloat16)
+    compile_only(cq._rotq_launch, cq._kernels())(x, _GROUP, "native", tile)
+
+
+def _build_gemm(
+    index: int,
+    tile: tuple,
+    tma: bool,
+    k: int,
+    bias: bool,
+    fold: Optional[str] = None,
+    native: bool = True,
+    xs_dtype: Any = None,
+    ws_dtype: Any = None,
+) -> None:
+    """One GEMM binary, from operands of 2 rows and 16 columns: Triton's cache key reads none of the probes' sizes
+    beyond what these share (multiples of 16; the row count is not specialised)."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+    from .diffusion_triton_build import compile_only
+
+    dev, n = torch.device("cuda", index), 16
+    a = torch.empty((2, k), device = dev, dtype = torch.int8)
+    w = torch.empty((n, k), device = dev, dtype = torch.int8)
+    xs = torch.empty((2,), device = dev, dtype = xs_dtype or torch.float32)
+    ws = torch.empty((n,), device = dev, dtype = ws_dtype or torch.float32)
+    b = torch.empty((n,), device = dev, dtype = torch.bfloat16) if bias else None
+    kw: dict = {"native": native}
+    if fold == "act":
+        kw["act"] = 1
+    elif fold == "res":
+        kw["residual"] = torch.empty((2, n), device = dev, dtype = torch.bfloat16)
+        kw["gate"] = torch.empty((1, 1, n), device = dev, dtype = torch.bfloat16)
+        kw["tokens"] = 3
+    launch = compile_only(g8._launch_tma if tma else g8._launch, g8._kernels())
+    launch(a, w, xs, ws, b, tile, **kw)
+
+
+def _tile_probe_jobs(index: int) -> dict:
+    """{key: job}: the binaries of the GEMM tile probes ``native_config`` runs first (``g8._probe``)."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    if g8.int8_gemm_mode() == "off" or gemm_disabled():
+        return {}
+    bf16, f16, f32 = torch.bfloat16, torch.float16, torch.float32
+    jobs: dict = {}
+    for probe in g8._gemm_probe_jobs(index):
+        tile, tma = probe.args[1], bool(probe.keywords.get("tma"))
+        for _m, _n, k, bias, xs32 in g8._PROBE_SHAPES:
+            dt = f32 if xs32 else bf16
+            jobs[("tile", tile, tma, k, bias, xs32)] = (tile, tma, k, bias, None, False, dt, dt)
+        k = g8._PROBE_SHAPES[0][2]
+        jobs[("tile", tile, tma, k, "f16")] = (tile, tma, k, True, None, False, bf16, f16)
+    return jobs
+
+
+def _build(
+    index: int,
+    jobs: dict,
+    stopped: Any = None,
+) -> None:
+    """Compile ``jobs`` this process has not built yet on several threads; the checks' launches then find them in
+    Triton's cache. Runs no kernel and decides nothing: one that does not build here is built, and judged, by its check.
+    ``stopped()`` true skips what has not started. Never raises."""
+    try:
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        import torch
+
+        from .diffusion_convrot_quant import _PREWARM_MAX_WORKERS, probe_prewarm_enabled
+
+        done = _BUILT.setdefault(index, set())
+        todo = [(key, job) for key, job in jobs.items() if key not in done]
+        workers = min(_PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(todo))
+        if workers < 2 or not probe_prewarm_enabled():
+            return
+        t0 = time.perf_counter()
+
+        def one(item: tuple) -> bool:
+            key, job = item
+            if stopped is not None and stopped():
+                return False
+            try:
+                with torch.cuda.device(index):
+                    (_build_rotq if key[0] == "rotq" else _build_gemm)(index, *job)
+                return True
+            except Exception:  # noqa: BLE001 - the check builds it again and reports it
+                return False
+            finally:
+                done.add(key)
+
+        with ThreadPoolExecutor(workers, thread_name_prefix = "unsloth-native-build") as pool:
+            built = sum(pool.map(one, todo))
+        _log().info(
+            "diffusion.native_rotq: compiled %d of %d INT8 check kernels on cuda:%d in %.1f s on %d threads (first "
+            "start with this card, driver and PyTorch)",
+            built,
+            len(todo),
+            index,
+            time.perf_counter() - t0,
+            workers,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _prebuild(index: int, stopped: Any = None) -> None:
+    """``_build`` every kernel a first ``prepare`` checks on card ``index``; nothing once its verdicts are stored."""
+    try:
+        import torch
+
+        from . import diffusion_convrot_quant as cq
+        from . import diffusion_int8_gemm as g8
+
+        cap = tuple(torch.cuda.get_device_capability(index))
+        if cap < (8, 0) or not cq._triton_ok() or _stored(index, _rotq_slot(*_rotq_plan(cap))):
+            return
+        if cq._kernels() is None or g8._kernels() is None:
+            return
+        jobs = _rotq_build_jobs(cap)
+        jobs.update(_tile_probe_jobs(index))
+        # An unlisted card's tile is only known after its race: ``_gemm_probe`` builds that one's kernels.
+        cfg = None if g8.unlisted_arch(cap) else g8.arch_config(cap)
+        tma = g8.tma_config(cap) if g8._tensor_descriptor() is not None else None
+        jobs.update(_gemm_build_jobs(index, cfg, tma))
+        _build(index, jobs, stopped)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _stopped(index: int) -> bool:
+    """The calling thread's own load was stopped (another load on the card still checks)."""
+    entry = _PREBUILD.get(index)
+    try:
+        return entry is not None and entry[2] is threading.current_thread() and bool(entry[1]())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def start_prebuild(device: Any, stopped: Any) -> bool:
+    """A load that will build native W8A8 ConvRot Linears on ``device``: on a first start, compile its check kernels
+    beside the load's reads. ``prepare`` waits for them. ``stopped()`` tells whether the load was stopped: what has not
+    started is then skipped. End with ``end_prebuild``. Never raises."""
+    if disabled():
+        return False
+    try:
+        import torch
+
+        from .diffusion_convrot_quant import probe_prewarm_enabled
+        from .rocm_bf16 import is_rocm_torch
+
+        # Here, not first on the thread: the load goes on importing beside it.
+        from . import diffusion_int8_gemm, diffusion_probe_cache  # noqa: F401
+
+        if not probe_prewarm_enabled() or is_rocm_torch(torch) or not torch.cuda.is_available():
+            return False
+        device = torch.device(device)
+        if device.type != "cuda":
+            return False
+        index = int(torch.cuda.current_device() if device.index is None else device.index)
+        if index in _STATE["devices"]:
+            return False
+
+        def run(before: Any) -> None:
+            if before is not None:
+                before[0].join()  # a stopped load's builds end first
+            _prebuild(index, stopped)
+
+        with _PREBUILD_LOCK:
+            thread = threading.Thread(
+                target = run,
+                args = (_PREBUILD.get(index),),
+                name = "unsloth-native-prebuild",
+                daemon = True,
+            )
+            thread.start()
+            _PREBUILD[index] = (thread, stopped, threading.current_thread())
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def join_prebuild(index: Optional[int] = None) -> None:
+    """Wait for card ``index``'s builds (every card's when None), so no timed check runs beside them. Never raises."""
+    if not _PREBUILD or _thread_compiling():
+        return
+    with _PREBUILD_LOCK:
+        threads = [e[0] for i, e in _PREBUILD.items() if index is None or i == index]
+    for thread in threads:
+        if thread is not threading.current_thread():
+            thread.join()
+
+
+def end_prebuild(stopped: Any) -> None:
+    """The load that passed ``stopped`` is over: wait for its builds and forget them."""
+    with _PREBUILD_LOCK:
+        mine = [i for i, e in _PREBUILD.items() if e[1] is stopped]
+    for index in mine:
+        join_prebuild(index)
+        with _PREBUILD_LOCK:
+            if index in _PREBUILD and _PREBUILD[index][1] is stopped:
+                del _PREBUILD[index]
 
 
 def prepare(device: Any = None) -> bool:
@@ -595,9 +870,13 @@ def prepare(device: Any = None) -> bool:
             return bool(_STATE["on"].get(index, False))
     except Exception:  # noqa: BLE001
         return False
+    if index not in _STATE["devices"]:
+        join_prebuild(index)
     with _LOCK:
         if index in _STATE["devices"]:
             return _STATE["devices"][index] is None
+        if _stopped(index):
+            return False  # nothing decided or stored: the next load checks
         why: Optional[str] = None
         try:
             from . import diffusion_convrot_quant as cq
@@ -611,11 +890,11 @@ def prepare(device: Any = None) -> bool:
             elif cq.rotquant_mode() == "off":
                 why = "int8 rotation kernels switched off"
             else:
-                cfg = cq._ROTQ_CONFIG.get(cap, cq._ROTQ_FALLBACK)
-                rules = cq.rotq_k_tiles(cap)
+                cfg, rules = _rotq_plan(cap)
+                _prebuild(index)
                 cfg, rules = _persisted(
                     index,
-                    f"rotq|{_jsonable(cfg)}|{_jsonable(rules)}",
+                    _rotq_slot(cfg, rules),
                     lambda cfg = cfg, rules = rules: _probe(index, cfg, rules),
                     _tuples,
                 )
@@ -966,7 +1245,12 @@ def _gemm_probe(index: int) -> Optional[str]:
     # _gemm_tile reads it; reset by the caller on a miss. Uncompiled forwards wait for the verdict (``gemm_probing``).
     _STATE.setdefault("gemm_probing", set()).add(index)
     _STATE["gemm"][index] = True
-    why = _persisted(index, f"gemm|{_routes(index)}", lambda: _gemm_cases_probe(index))
+    slot = f"gemm|{_routes(index)}"
+    if not _stored(index, slot):
+        cap = tuple(torch.cuda.get_device_capability(index))
+        tma = g8.tma_config(cap) if g8._tensor_descriptor() is not None else None
+        _build(index, _gemm_build_jobs(index, cfg, tma))
+    why = _persisted(index, slot, lambda: _gemm_cases_probe(index))
     if why is not None:
         return why
     _tma_verdict(index, "tma", lambda: _stored_tma(index))
