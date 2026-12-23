@@ -510,6 +510,7 @@ from .import_fixes import (
     fix_transformers5_remote_code_legacy_defaults,
     fix_transformers_config_only_remote_code,
     fix_transformers_remote_rope_scaling_none,
+    fix_torch_jit_script_removed,
     fix_transformers_is_torch_fx_available,
     fix_transformers5_remote_code_model_api,
     fix_xformers_performance_issue,
@@ -606,6 +607,7 @@ fix_transformers_config_only_remote_code()
 fix_transformers_longcat_lsa_config()
 # Remote code written for 4.x reads plain RoPE as rope_scaling None and imports is_torch_fx_available.
 fix_transformers_remote_rope_scaling_none()
+fix_torch_jit_script_removed()
 fix_transformers_is_torch_fx_available()
 # Probe-gated and lazy: only wraps get_class_in_module.
 fix_transformers5_image_processing_reexports()
@@ -635,6 +637,9 @@ fix_rocm_windows_fused_sdpa()
 # Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256 (Gemma 4 global layers).
 fix_rocm_wide_head_sdpa()
 fix_triton_compiled_kernel_missing_attrs()
+from .torch_native_fallback import fix_torch_native_triton_fallback
+
+fix_torch_native_triton_fallback()
 # Must run before unsloth_zoo's patch_torch_compile and the gpt-oss patches raise the dynamo
 # recompile limits, so those settings reach the autograd worker threads on torch >= 2.12.
 fix_dynamo_config_thread_visibility()
@@ -696,6 +701,7 @@ del fix_transformers_quantizer_unquantized_converters
 del fix_transformers_validate_rope_ignore_keys
 del fix_transformers_longcat_lsa_config
 del fix_transformers_remote_rope_scaling_none
+del fix_torch_jit_script_removed
 del fix_transformers_is_torch_fx_available
 del fix_transformers5_remote_code_model_api
 del fix_xformers_performance_issue

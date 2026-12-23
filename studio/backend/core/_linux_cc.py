@@ -175,7 +175,8 @@ def _clear_triton_compiler_cache() -> None:
             clear()
 
 
-def ensure_linux_c_compiler(log: logging.Logger | None = None) -> str | None:
+def ensure_linux_c_compiler(log: logging.Logger | None = None, warn: bool = True) -> str | None:
+    """``warn = False``: the caller reports a missing compiler or header itself."""
     log = log or logger
     if not sys.platform.startswith("linux"):
         return None
@@ -198,11 +199,12 @@ def ensure_linux_c_compiler(log: logging.Logger | None = None) -> str | None:
             os.environ["CC"] = shim
             _clear_triton_compiler_cache()
             log.info("No system C compiler; Triton will build with the user-level zig cc (%s)", zig)
-            if not python_headers_present():
+            if warn and not python_headers_present():
                 import sysconfig  # noqa: PLC0415
                 log.warning(MISSING_PYTHON_HEADERS_HINT, sysconfig.get_paths().get("include"))
             return shim
-    log.warning(MISSING_COMPILER_HINT)
+    if warn:
+        log.warning(MISSING_COMPILER_HINT)
     return None
 
 

@@ -31,10 +31,11 @@ _FORMAT = 3
 _MAX_RECORDS = 200
 _MAX_BODY_BYTES = 16 << 20
 _AGENT_PATH = "/api/agent-harnesses"
-_LISTING = re.compile(r"^/api/models/([^/]+/[^/]+)$")
-_RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/[^/]+/.+$")
+_LISTING = re.compile(r"^/api/models/([^/]+/[^/]+)(?:/revision/([^/]+))?$")
+_PATHS_INFO = re.compile(r"^/api/models/([^/]+/[^/]+)/paths-info/([^/]+)$")
+_RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/([^/]+)/.+$")
 _RESOLVE_CACHE = re.compile(r"^/api/resolve-cache/models/([^/]+/[^/]+)/([0-9a-f]{40})/.+$")
-_FIXED_REVISION = re.compile(r"/(?:resolve|resolve-cache/models/[^/]+/[^/]+)/[0-9a-f]{40}/")
+_FIXED_REVISION = re.compile(r"[0-9a-f]{40}")
 # The body is stored decoded; the rest names a connection or a session.
 _DROPPED_HEADERS = frozenset(
     ("content-encoding", "transfer-encoding", "connection", "set-cookie", "authorization")
@@ -68,11 +69,16 @@ def enabled() -> bool:
     return (os.environ.get(ENV) or "").strip().lower() not in ("0", "false", "no", "off")
 
 
-def _repo_of(method: str, path: str) -> Optional[str]:
-    match = _LISTING.match(path) if method == "GET" else None
-    if match is None and method == "HEAD":
+def _asked_for(method: str, path: str) -> Optional[tuple[str, str]]:
+    if method == "GET":
+        match = _LISTING.match(path)
+    elif method == "POST":
+        match = _PATHS_INFO.match(path)
+    elif method == "HEAD":
         match = _RESOLVE.match(path) or _RESOLVE_CACHE.match(path)
-    return unquote(match.group(1)) if match else None
+    else:
+        match = None
+    return (unquote(match.group(1)), unquote(match.group(2) or "main")) if match else None
 
 
 def _endpoint() -> Any:
@@ -89,15 +95,18 @@ def _hub_path(url: Any) -> str:
 
 
 def _request_key(request: Any) -> Optional[str]:
-    if _repo_of(request.method, _hub_path(request.url)) is None:
+    if _asked_for(request.method, _hub_path(request.url)) is None:
         return None
     sent = request.headers.get("authorization") or ""
     who = hashlib.sha256(sent.encode()).hexdigest() if sent else "-"
+    if request.method == "POST":
+        # The body names the files asked for; ``read`` leaves it in place for the sending.
+        return f"{request.method} {request.url} {who} {hashlib.sha256(request.read()).hexdigest()}"
     return f"{request.method} {request.url} {who}"
 
 
 def _split_key(key: str) -> tuple[str, str]:
-    method, url, _who = key.split(" ")
+    method, url, *_ = key.split(" ")
     return method, url
 
 
@@ -125,7 +134,7 @@ def always_live() -> Iterator[None]:
 def _pack(response: Any) -> Optional[dict]:
     if response.status_code not in (200, 302, 307):
         return None
-    body = response.content if response.request.method == "GET" else b""
+    body = response.content if response.request.method in ("GET", "POST") else b""
     if len(body) > _MAX_BODY_BYTES:
         return None
     drop = _DROPPED_HEADERS | ({"content-length"} if body else set())
@@ -280,12 +289,23 @@ def _forget(key: str) -> None:
 
 def _write(session: _Session) -> None:
     answers = dict(session.answers)
-    repos = {}
-    for key in answers:
+    commits = _recorded_commits(answers)
+    repos: dict[str, list[dict]] = {}
+    for key, answer in list(answers.items()):
         method, url = _split_key(key)
-        repo = _repo_of(method, _hub_path(url))
-        if repo and repo not in repos:
+        repo, revision = asked = _asked_for(method, _hub_path(url))
+        if repo not in repos:
             repos[repo] = _repo_state(repo)
+        if _FIXED_REVISION.fullmatch(revision) or _commit_of(method, answer):
+            continue
+        # paths-info names no commit: pin the one known now, else drop it; no later check could see its update.
+        on_disk = [state["ref"] for state in repos[repo] if state["ref"] and revision == "main"]
+        if known := [*commits[asked], *on_disk]:
+            answer["commit"] = known[0]
+        else:
+            del answers[key]
+    if not answers:
+        return
     folder = _records_dir()
     folder.mkdir(parents = True, exist_ok = True)
     # mkstemp keeps it private to the user: a listing may name a private repo's files.
@@ -421,21 +441,22 @@ def carry(run: Callable[..., None]) -> Callable[..., None]:
     return wrapper
 
 
-def _recorded_commits(session: _Session) -> dict[str, Optional[str]]:
-    """The main revision each repo was recorded at; None when only fixed revisions of it were read."""
-    commits: dict[str, Optional[str]] = {}
-    for key, answer in session.answers.items():
+def _commit_of(method: str, answer: dict) -> Optional[str]:
+    if answer.get("commit"):
+        return answer["commit"]
+    if method == "GET":
+        return json.loads(base64.b64decode(answer["body"])).get("sha")
+    return dict(answer["headers"]).get("x-repo-commit")
+
+
+def _recorded_commits(answers: dict) -> dict[tuple[str, str], set[str]]:
+    commits: dict[tuple[str, str], set[str]] = {}
+    for key, answer in answers.items():
         method, url = _split_key(key)
-        path = _hub_path(url)
-        repo = _repo_of(method, path)
-        if not repo:
-            continue
-        if method == "GET":
-            commits[repo] = json.loads(base64.b64decode(answer["body"])).get("sha")
-        elif _FIXED_REVISION.search(path):
-            commits.setdefault(repo, None)
-        elif commits.get(repo) is None:
-            commits[repo] = dict(answer["headers"]).get("x-repo-commit")
+        asked = _asked_for(method, _hub_path(url))
+        seen = commits.setdefault(asked, set())
+        if not _FIXED_REVISION.fullmatch(asked[1]) and (commit := _commit_of(method, answer)):
+            seen.add(commit)
     return commits
 
 
@@ -454,9 +475,10 @@ def check_for_updates(session: _Session) -> None:
 
     api = HfApi(token = session.token or False)
     with always_live():
-        for repo, commit in _recorded_commits(session).items():
+        for (repo, revision), commits in _recorded_commits(session.answers).items():
+            branch = None if _FIXED_REVISION.fullmatch(revision) else revision
             try:
-                current = api.model_info(repo, timeout = _CHECK_TIMEOUT_SECONDS).sha
+                current = api.model_info(repo, revision = branch, timeout = _CHECK_TIMEOUT_SECONDS).sha
             except HfHubHTTPError as exc:
                 if getattr(exc.response, "status_code", None) not in (401, 403, 404):
                     raise
@@ -472,7 +494,7 @@ def check_for_updates(session: _Session) -> None:
             if not readable:
                 logger.info("diffusion.hub_replay: %s can no longer be read", repo)
                 return _forget(session.key)
-            if commit and current != commit:
+            if commits - {current}:
                 logger.info(
                     "diffusion.hub_replay: %s has an update; the next load fetches it", repo
                 )

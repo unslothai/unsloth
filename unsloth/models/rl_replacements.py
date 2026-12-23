@@ -2900,7 +2900,9 @@ def _unsloth_grpo_refuse_unscored_support(self):
     its own kept set against vLLM's logprobs. When that set cannot be the sampler's (an unsynced
     vLLM sampler, a reference model, reused rollouts), mark the trainer refused, which the zoo loss
     honours by scoring the full vocabulary."""
-    if getattr(self, "_unsloth_truncated_support_refused", False):
+    if getattr(self, "_unsloth_truncated_support_refused", False) or getattr(
+        self, "_unsloth_grpo_sampling_mask", False
+    ):
         return
     try:
         from unsloth_zoo.rl_replacements import grpo_truncated_support_kwargs
@@ -4586,11 +4588,14 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         _setter = (
             "try:\n"
             "    from unsloth_zoo.vllm_utils import set_vllm_untruncated_logprobs as _unsloth_untruncated\n"
+            "    import unsloth_zoo.rl_replacements as _unsloth_zoo_rl\n"
+            "    _unsloth_needs_mask = getattr(_unsloth_zoo_rl, 'grpo_rollouts_need_sampling_mask', None)\n"
             "    _unsloth_llm = getattr(self, 'llm', None) or getattr(getattr(self, 'vllm_generation', None), 'llm', None)\n"
             "    self._unsloth_vllm_untruncated_logprobs = bool(_unsloth_untruncated(\n"
             "        bool(getattr(self, 'use_vllm', False))\n"
             "        and bool(getattr(self, 'vllm_importance_sampling_correction', False))\n"
-            "        and _unsloth_llm is not None,\n"
+            "        and _unsloth_llm is not None\n"
+            "        and not (_unsloth_needs_mask is not None and _unsloth_needs_mask(self)),\n"
             "        _unsloth_llm,\n"
             "    ))\n"
             "except Exception:\n"
@@ -6860,9 +6865,22 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
 
             # UNSLOTH_GRPO_TRUNCATED_SUPPORT=1 or zoo's grpo_truncated_support_automatic: score over the kept set
             # like vLLM's processed_logprobs. The zoo loss refuses mixed normalisations without this marker.
+            # sampling_mask (TRL >= 1.18, vLLM >= 0.28) holds the sampler's own sets: nothing to rebuild or refuse.
+            _sampling_support = None
+            if kwargs.get("sampling_mask", None) is not None:
+                try:
+                    from unsloth_zoo.rl_replacements import grpo_sampling_mask_support
+                    _sampling_support = grpo_sampling_mask_support(self, kwargs["sampling_mask"])
+                except ImportError:
+                    pass
+            if _sampling_support is not None:
+                _head_log_softmax = _sampling_support.hidden_logps
+                chunked_selective_log_softmax = _sampling_support.raw_logps
             try:
                 from unsloth_zoo.rl_replacements import grpo_truncated_support_kwargs
-                _support_kwargs = grpo_truncated_support_kwargs(self)
+                _support_kwargs = (
+                    grpo_truncated_support_kwargs(self) if _sampling_support is None else {}
+                )
             except Exception:
                 _support_kwargs = {}
             _support_mismatch = _unsloth_grpo_support_mismatch(self) if _support_kwargs else []
@@ -7003,6 +7021,8 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 _batch_left_pad = getattr(self, "_unsloth_grpo_micro_batch_left_pad", None)
                 if _batch_left_pad is not None:
                     max_left_pad = max(int(max_left_pad), int(_batch_left_pad))
+                if _sampling_support is not None:
+                    _sampling_support.starts = max_left_pad - left_pad_tokens_per_prompt
                 if _real is None:
                     input_ids = left_pack_padding(input_ids, self.processing_class.pad_token_id)
                     attention_mask = input_ids != self.processing_class.pad_token_id
@@ -7195,6 +7215,12 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                         prefix_seg_info = _pg_layout.prefix_seg_info,
                                         use_cache = False,
                                     ).logits
+                                    if _sampling_support is not None:
+                                        _sampling_support.at(
+                                            _pg_layout.tgt_rows,
+                                            _pg_layout.tgt_cols
+                                            - (_pg_layout.L - logits_to_keep - max_left_pad),
+                                        )
                                     _pg_r = _pg_layout.extract_logps(
                                         _pg_hidden,
                                         lm_head,
@@ -7416,6 +7442,12 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                     _pk_out = _pk_hidden[0, :-1, :][_pk_bctgt].unsqueeze(0)
                                     _pk_ids = _pk_bflat[0, 1:][_pk_bctgt].unsqueeze(0)
                                     _pk_chunks = max(1, (_pk_hi - _pk_lo) * multiplier)
+                                    if _sampling_support is not None:
+                                        _sampling_support.at(
+                                            _pk_nz_idx[_pk_s + 1 : _pk_e, 0][_pk_bctgt],
+                                            _pk_nz_idx[_pk_s + 1 : _pk_e, 1][_pk_bctgt]
+                                            - (_pk_L - _pk_W),
+                                        )
                                     # Hidden states or logits? Logits mean the forward already applied scaling/softcapping.
                                     if _unsloth_grpo_returns_hidden_states(
                                         unwrapped_model, _pk_out, lm_head
@@ -7502,6 +7534,11 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                             use_cache = False,
                                         ).logits
                                         _pk_rout = _pk_rh[:, :-1, :]
+                                        _pk_rcols = _pk_rmask.nonzero(as_tuple = False).squeeze(1)[
+                                            1:
+                                        ] - (_pk_L - _pk_W)
+                                        if _sampling_support is not None:
+                                            _sampling_support.at(_pk_i, _pk_rcols)
                                         # Hidden states or logits? Logits mean the forward already applied scaling/softcapping.
                                         if _unsloth_grpo_returns_hidden_states(
                                             unwrapped_model, _pk_rout, lm_head
@@ -7524,9 +7561,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                                 temperature,
                                                 1,
                                             )[0]
-                                        _pk_rcols = _pk_rmask.nonzero(as_tuple = False).squeeze(1)[
-                                            1:
-                                        ] - (_pk_L - _pk_W)
                                         _pk_rkeep = _pk_rcols >= 0
                                         _pk_ref[_pk_i, _pk_rcols[_pk_rkeep]] = _pk_rsel[
                                             _pk_rkeep
@@ -7742,6 +7776,11 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 :, -(logits_to_keep + max_left_pad + 1) :, :
                             ]
                             logits_chunk = logits_chunk[:, :-1, :]
+                            if _sampling_support is not None:
+                                _sampling_support.grid(
+                                    sum(_x.shape[0] for _x in all_logprobs_list),
+                                    completion_input_ids_chunk.shape,
+                                )
                             # Hidden states or logits? Logits mean the forward already applied scaling/softcapping.
                             if _unsloth_grpo_returns_hidden_states(
                                 unwrapped_model, logits_chunk, lm_head
@@ -7778,6 +7817,11 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
 
                             logits_chunk = logits_chunk[:, :-1, :]
                             completion_input_ids_chunk = input_ids_chunk[:, -logits_to_keep:]
+                            if _sampling_support is not None:
+                                _sampling_support.grid(
+                                    sum(_x.shape[0] for _x in all_logprobs_list),
+                                    completion_input_ids_chunk.shape,
+                                )
                             # Hidden states or logits? Logits mean the forward already applied scaling/softcapping.
                             if _unsloth_grpo_returns_hidden_states(
                                 unwrapped_model, logits_chunk, lm_head
@@ -9833,6 +9877,16 @@ def grpo_trainer_compute_loss(function_name, function):
             )
         )  # logps
 
+        # Dropped when the rollout logprobs are not normalised over the sets, or the zoo is too old to score them.
+        _sampling_mask = inputs.get("sampling_mask", None)
+        if _sampling_mask is not None:
+            try:
+                from unsloth_zoo.rl_replacements import grpo_sampling_mask_support
+                if grpo_sampling_mask_support(self, _sampling_mask) is None:
+                    _sampling_mask = None
+            except ImportError:
+                _sampling_mask = None
+        self._unsloth_grpo_sampling_mask = _sampling_mask is not None
         per_token_logps = get_logps_func(
             model, input_ids, attention_mask, logits_to_keep, compute_efficient = True
         )
@@ -10021,6 +10075,8 @@ def grpo_trainer_compute_loss(function_name, function):
                 _grpo_accumulated_loss_kwargs["sample_weight"] = _sample_weight
             if tool_mask is not None:
                 _grpo_accumulated_loss_kwargs["tool_mask"] = tool_mask
+            if _sampling_mask is not None:
+                _grpo_accumulated_loss_kwargs["sampling_mask"] = _sampling_mask
             if _rollout_logps_as_old:
                 _grpo_accumulated_loss_kwargs["rollout_logps_as_old"] = True
             if _old_logps_from_new:
