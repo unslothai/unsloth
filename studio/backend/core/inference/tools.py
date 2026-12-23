@@ -15256,11 +15256,10 @@ def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
         for key, value in props.items()
     )
     # Names are word-split so notion-create-pages and createJiraIssue match "create pages" and "create issue".
-    words = []
-    for word in re.split(r"[_\-.]+", function["name"]):
-        parts = _MCP_NAME_CASE_RE.sub(" ", word)
-        words.append(word if parts == word else f"{parts} {word}")
-    return " ".join(words), function.get("description") or "", param_text
+    # The unsplit words stay together, as a quoted or punctuated full name is matched as one phrase.
+    words = [word for word in re.split(r"[_\-.]+", function["name"]) if word]
+    split = [parts for word in words if (parts := _MCP_NAME_CASE_RE.sub(" ", word)) != word]
+    return " ".join([*words, *split]), function.get("description") or "", param_text
 
 
 def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:

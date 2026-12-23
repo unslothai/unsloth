@@ -3488,7 +3488,8 @@ def test_mcp_tool_search_splits_mixed_case_names_into_words(
     )
     search = tools_mod.mcp_tool_search_specs
     assert _names(search({"query": query}))[0] == f"mcp__srv1__{name}"
-    assert _names(search({"query": f"{name}."}))[0] == f"mcp__srv1__{name}"
+    for quoted in (f"{name}.", f"`{name}`", f"mcp__srv1__{name}.", f"`mcp__srv1__{name}`"):
+        assert _names(search({"query": quoted}))[0] == f"mcp__srv1__{name}", quoted
 
 
 def test_controller_loads_searched_and_named_mcp_tools(tmp_path, monkeypatch, searching):
