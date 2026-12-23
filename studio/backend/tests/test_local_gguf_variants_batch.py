@@ -63,7 +63,10 @@ def test_batch_matches_the_single_listing_and_keeps_order(client, tmp_path):
     assert [r["variants"][0]["quant"] for r in singles] == ["Q4_K_M", "Q8_0"]
 
 
-def test_one_failed_listing_does_not_fail_the_batch(client, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "error", [inventory_route.HTTPException(status_code = 500, detail = "boom"), OSError("stale")]
+)
+def test_one_failed_listing_does_not_fail_the_batch(client, tmp_path, monkeypatch, error):
     good = str(tmp_path / "good")
     _gguf(tmp_path / "good" / "model-Q4_K_M.gguf")
     real = inventory_route.get_gguf_variants
@@ -71,7 +74,7 @@ def test_one_failed_listing_does_not_fail_the_batch(client, tmp_path, monkeypatc
     async def flaky(repo_id, **kwargs):
         assert kwargs["offline"] is True and kwargs["prefer_local_cache"] is True
         if repo_id == "org/bad":
-            raise inventory_route.HTTPException(status_code = 500, detail = "boom")
+            raise error
         return await real(repo_id = repo_id, **kwargs)
 
     monkeypatch.setattr(inventory_route, "get_gguf_variants", flaky)
@@ -172,6 +175,17 @@ def test_unusable_saved_headers_are_read_again(tmp_path, saved_headers, monkeypa
     assert glt.local_lookup_info(str(model)) == ("gemma4", 0)
     assert len(scans) == 1
     assert json.loads(path.read_text())["entries"]
+
+
+def test_a_new_size_threshold_drops_saved_headers(tmp_path, saved_headers, monkeypatch):
+    _path, restart = saved_headers
+    model = _gguf(tmp_path / "m.gguf", "gemma4")
+    glt.local_lookup_info(str(model))
+    restart()
+    monkeypatch.setattr(glt, "LAZY_READ_AUTO_MIN_BYTES", 1)
+    scans = _count_scans(monkeypatch)
+    glt.local_lookup_info(str(model))
+    assert len(scans) == 1
 
 
 def test_cheap_architectures_are_not_saved(tmp_path, saved_headers):

@@ -17,7 +17,12 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Optional
 
-from core.inference.lookup_tables import LAZY_READ_TENSORS, PLE_TABLE_TENSOR, lazy_read_bytes
+from core.inference.lookup_tables import (
+    LAZY_READ_AUTO_MIN_BYTES,
+    LAZY_READ_TENSORS,
+    PLE_TABLE_TENSOR,
+    lazy_read_bytes,
+)
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -247,6 +252,8 @@ def _remember(cache: OrderedDict, key, value) -> None:
 
 # Answers for lazily read architectures, whose whole header is parsed: kept across restarts.
 _SAVED_FILENAME = "gguf-lookup-headers.json"
+# Bump when parse_header reads a file differently.
+_SAVED_VERSION = 1
 _saved: Optional[dict[str, list]] = None
 _saved_path: Optional[str] = None
 
@@ -257,8 +264,9 @@ def _saved_file() -> str:
 
 
 def _saved_schema() -> str:
-    """Changes when the tables looked for do, which drops every saved answer."""
-    return repr(sorted((arch, tuple(names)) for arch, names in LAZY_READ_TENSORS.items()))
+    """Changes when the rules behind an answer do, which drops every saved answer."""
+    tables = sorted((arch, tuple(names)) for arch, names in LAZY_READ_TENSORS.items())
+    return repr((_SAVED_VERSION, LAZY_READ_AUTO_MIN_BYTES, tables))
 
 
 def _saved_key(key: tuple) -> str:

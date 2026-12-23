@@ -63,8 +63,10 @@ from hub.services.models import (
     local_inventory,
     local_model_actions,
 )
+from loggers import get_logger
 from utils.scan_memo import scan_memo
 
+logger = get_logger(__name__)
 router = APIRouter()
 
 
@@ -240,6 +242,9 @@ async def get_local_gguf_variants(
                     via_api_key = via_api_key,
                 )
             except HTTPException:
+                return None
+            except Exception as exc:  # noqa: BLE001 -- one bad folder must not fail the batch
+                logger.debug("Local GGUF listing failed: %s", exc)
                 return None
 
     # Tasks copy the context, so every listing joins this scope.
