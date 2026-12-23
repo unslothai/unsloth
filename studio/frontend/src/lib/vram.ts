@@ -57,15 +57,19 @@ export interface ModelVramMapInput {
   totalParams?: number;
 }
 
+export type TrainFitStatus = VramFitStatus | "offload";
+
 export interface ModelVramMapEntry {
   est: number;
-  status: VramFitStatus | null;
+  status: TrainFitStatus | null;
 }
 
 export function buildModelVramMap(
   models: ModelVramMapInput[],
   method: TrainingMethod,
   gpu: { available: boolean; memoryTotalGb: number },
+  /** System RAM the layers that do not fit can wait in; 0 when the run cannot offload layers. */
+  offloadRamGb = 0,
 ): Map<string, ModelVramMapEntry> {
   const map = new Map<string, ModelVramMapEntry>();
   for (const model of models) {
@@ -75,7 +79,9 @@ export function buildModelVramMap(
     }
 
     const est = estimateLoadingVram(model.totalParams, method, model.id);
-    const status = gpu.available ? checkVramFit(est, gpu.memoryTotalGb) : null;
+    const fit = gpu.available ? checkVramFit(est, gpu.memoryTotalGb) : null;
+    const status =
+      fit === "exceeds" && est <= gpu.memoryTotalGb + offloadRamGb ? "offload" : fit;
     map.set(model.id, { est, status });
   }
   return map;

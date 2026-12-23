@@ -50,6 +50,7 @@ import {
   isTrainingModelTypeSupportedOnDevice,
   trainingModelMatchesTypeConstraint,
   trainingModelTypeFlagsFromMetadata,
+  useAutoOffload,
   useTrainingConfigStore,
   validateTrainingModelCandidate,
 } from "@/features/training";
@@ -115,6 +116,7 @@ function buildTrainModelVramViews(
   resultsById: ReadonlyMap<string, HfModelResult>,
   trainingMethod: TrainingMethod,
   gpu: { available: boolean; memoryTotalGb: number },
+  offloadRamGb: number,
 ): Map<string, TrainModelVramView> {
   const models = ids.map((id) => {
     const result = resultsById.get(id.toLowerCase());
@@ -126,7 +128,7 @@ function buildTrainModelVramViews(
         (parsedParamCount === null ? undefined : parsedParamCount * 1e9),
     };
   });
-  const fitMap = buildModelVramMap(models, trainingMethod, gpu);
+  const fitMap = buildModelVramMap(models, trainingMethod, gpu, offloadRamGb);
   const views = new Map<string, TrainModelVramView>();
   for (const model of models) {
     const result = resultsById.get(model.id.toLowerCase());
@@ -587,10 +589,17 @@ export function TrainModelSelector({
     return map;
   }, [hfResults]);
 
+  const offloadRamGb = useAutoOffload() ? gpu.systemRamTotalGb : 0;
   const vramMap = useMemo(
     () =>
-      buildTrainModelVramViews(hubResultIds, hfResultById, trainingMethod, gpu),
-    [gpu, hfResultById, hubResultIds, trainingMethod],
+      buildTrainModelVramViews(
+        hubResultIds,
+        hfResultById,
+        trainingMethod,
+        gpu,
+        offloadRamGb,
+      ),
+    [gpu, hfResultById, hubResultIds, offloadRamGb, trainingMethod],
   );
 
   const hubPagination = usePickerHubPagination({
