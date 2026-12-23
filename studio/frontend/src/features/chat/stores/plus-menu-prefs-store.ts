@@ -25,7 +25,9 @@ export type PlusMenuItemId =
   | "exportChat"
   | "projects"
   | "characters"
-  | "assistants";
+  | "assistants"
+  | "connectedApps"
+  | "skillList";
 
 export type PlusMenuHeadingId = `heading:${string}`;
 export type PlusMenuEntry = PlusMenuItemId | PlusMenuHeadingId;
@@ -61,11 +63,11 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "heading:tools",
   "webSearch",
   "tools",
-  "createImage",
   "chatWithFiles",
   "skills",
   "browserUse",
   "mcp",
+  "createImage",
   "deepResearch",
   "computerUse",
   "heading:chat",
@@ -76,6 +78,8 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "assistants",
   "compareChat",
   "exportChat",
+  "connectedApps",
+  "skillList",
 ];
 
 // A menu still on the first headed default moves to the current one.
@@ -108,12 +112,18 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   exportChat: true,
   characters: true,
   assistants: true,
+  connectedApps: true,
+  skillList: true,
 };
 
 export function plusMenuAtDefaults(
   pins: Record<PlusMenuItemId, boolean>,
   order: readonly PlusMenuEntry[],
-  look: { showDescriptions?: boolean; widthPercent?: number; headingLabels?: Record<string, string> } = {},
+  look: {
+    showDescriptions?: boolean;
+    widthPercent?: number;
+    headingLabels?: Record<string, string>;
+  } = {},
 ): boolean {
   return (
     look.showDescriptions !== false &&
@@ -167,6 +177,21 @@ export function migrateV3Pins<T extends { pins?: Partial<Record<string, boolean>
   return { ...saved, pins: { ...DEFAULT_PINS } };
 }
 
+const V4_ORDER: PlusMenuEntry[] = [
+  "heading:add", "addFiles", "library", "projects",
+  "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp",
+  "deepResearch", "computerUse",
+  "heading:chat", "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat",
+  "connectedApps", "skillList",
+];
+
+export function migrateV4Order<T extends { order?: unknown }>(saved: T): T {
+  if (!Array.isArray(saved.order)) return saved;
+  const order = normalizePlusMenuOrder(saved.order);
+  if (order.length !== V4_ORDER.length || !order.every((id, i) => id === V4_ORDER[i])) return saved;
+  return { ...saved, order: [...PLUS_MENU_ORDER] };
+}
+
 export function migrateLayoutDefaults<T extends { pins?: Partial<Record<string, boolean>>; order?: unknown }>(
   saved: T,
 ): T {
@@ -174,7 +199,7 @@ export function migrateLayoutDefaults<T extends { pins?: Partial<Record<string, 
 }
 
 /** The default layout's generation, saved and synced with the menu so an old account record is upgraded once. */
-export const PLUS_MENU_LAYOUT = 4;
+export const PLUS_MENU_LAYOUT = 5;
 
 /** A removed heading stays removed; an order from before headings keeps its arrangement. */
 export function normalizePlusMenuOrder(saved: unknown): PlusMenuEntry[] {
@@ -284,7 +309,13 @@ export interface PlusMenuPrefsState {
   togglePinnedPrompt: (id: string) => void;
   pinnedListIds: string[];
   togglePinnedList: (id: string) => void;
+  /** Connected app server ids, most recently used first. */
+  recentConnectorIds: string[];
+  /** MCP examples this account has turned on, most recent first. */
+  usedMcpExamples: string[];
 }
+
+const RECENT_CONNECTORS_MAX = 30;
 
 export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
   persist(
@@ -332,9 +363,10 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
       layout: PLUS_MENU_LAYOUT,
       upgradeSyncedLayout: (remote) => {
         const saved = remote as { layout?: unknown } | null;
-        if (typeof saved?.layout === "number" && saved.layout >= PLUS_MENU_LAYOUT) return;
+        const layout = typeof saved?.layout === "number" ? saved.layout : 0;
+        if (layout >= PLUS_MENU_LAYOUT) return;
         const { pins, order } = get();
-        const next = migrateLayoutDefaults({ pins, order });
+        const next = migrateV4Order(layout >= 4 ? { pins, order } : migrateLayoutDefaults({ pins, order }));
         if (next.pins === pins && next.order === order) return;
         // Forced: the new stamp may already be here, and the account must get it with the layout.
         forcePending("plusMenu", ["pins", "order", "layout"], () =>
@@ -352,6 +384,8 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
             ? state.pinnedPromptIds.filter((x) => x !== id)
             : [...state.pinnedPromptIds, id],
         })),
+      recentConnectorIds: [],
+      usedMcpExamples: [],
       pinnedListIds: [],
       togglePinnedList: (id) =>
         set((state) => ({
@@ -362,12 +396,13 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
     }),
     {
       name: PLUS_MENU_PINS_STORAGE_KEY,
-      version: 4,
+      version: 5,
       // Saved pins hold every default, so older installs would keep the old layout without this.
       migrate: (persisted, version) => {
         let saved = (persisted ?? {}) as Partial<PlusMenuPrefsState>;
         if (version < 1 && saved.pins) saved = { ...saved, pins: { ...saved.pins, mcp: false } };
-        if (version < 4) saved = { ...migrateLayoutDefaults(saved), layout: PLUS_MENU_LAYOUT };
+        if (version < 4) saved = migrateLayoutDefaults(saved);
+        if (version < 5) saved = { ...migrateV4Order(saved), layout: PLUS_MENU_LAYOUT };
         return saved;
       },
       // Backfills ids added in a later release so older persisted state resolves every item; a
@@ -384,6 +419,12 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
           layout: typeof saved?.layout === "number" ? saved.layout : current.layout,
           pinnedPromptIds: saved?.pinnedPromptIds ?? [],
           pinnedListIds: saved?.pinnedListIds ?? [],
+          recentConnectorIds: Array.isArray(saved?.recentConnectorIds)
+            ? saved.recentConnectorIds.filter((id): id is string => typeof id === "string").slice(0, RECENT_CONNECTORS_MAX)
+            : [],
+          usedMcpExamples: Array.isArray(saved?.usedMcpExamples)
+            ? saved.usedMcpExamples.filter((id): id is string => typeof id === "string").slice(0, RECENT_CONNECTORS_MAX)
+            : [],
         };
       },
     },
@@ -391,3 +432,53 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
 );
 
 syncAcrossWindows(usePlusMenuPrefsStore);
+
+export function noteConnectorUse(serverId: string): void {
+  const recent = usePlusMenuPrefsStore.getState().recentConnectorIds;
+  if (recent[0] === serverId) return;
+  usePlusMenuPrefsStore.setState({
+    recentConnectorIds: [serverId, ...recent.filter((id) => id !== serverId)].slice(0, RECENT_CONNECTORS_MAX),
+  });
+}
+
+export function mcpToolServerId(toolName: unknown): string | null {
+  if (typeof toolName !== "string" || !toolName.startsWith("mcp__")) return null;
+  const id = toolName.slice(5).split("__")[0];
+  return id || null;
+}
+
+export function noteMcpToolUse(toolName: unknown): void {
+  const id = mcpToolServerId(toolName);
+  if (id) noteConnectorUse(id);
+}
+
+/** Connected apps and the skill list render as their own section wherever they sit in the order. */
+export const PLUS_MENU_SECTIONS: ReadonlySet<string> = new Set(["connectedApps", "skillList"]);
+
+export function plusRowSegments(rows: readonly string[]): { section: boolean; keys: string[] }[] {
+  const segments: { section: boolean; keys: string[] }[] = [];
+  for (const key of rows) {
+    const section = PLUS_MENU_SECTIONS.has(key);
+    const last = segments[segments.length - 1];
+    if (!section && last && !last.section) last.keys.push(key);
+    else segments.push({ section, keys: [key] });
+  }
+  return segments;
+}
+
+/** The ids now on move to the front, so the ones switched off keep the order they were last on in. */
+/** Examples turned on since `before`; with no `before` (first load) only ones never recorded, so a reload reorders nothing. */
+export function newlyEnabledExamples(
+  before: readonly string[] | null,
+  now: readonly string[],
+  used: readonly string[],
+): string[] {
+  return now.filter((id) => !(before ?? used).includes(id));
+}
+
+export function noteMcpExamples(ids: readonly string[]): void {
+  const used = usePlusMenuPrefsStore.getState().usedMcpExamples;
+  const next = [...ids, ...used.filter((id) => !ids.includes(id))].slice(0, RECENT_CONNECTORS_MAX);
+  if (next.length === used.length && next.every((id, i) => id === used[i])) return;
+  usePlusMenuPrefsStore.setState({ usedMcpExamples: next });
+}

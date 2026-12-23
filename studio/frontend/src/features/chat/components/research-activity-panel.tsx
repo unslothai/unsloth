@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { visibleInterval } from "@/lib/visible-interval";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
 import {
@@ -874,8 +875,8 @@ export function ResearchActivityPanel({
   variant = "panel",
 }: {
   runId: string;
-  onClose: () => void;
-  variant?: "panel" | "sheet";
+  onClose?: () => void;
+  variant?: "panel" | "sheet" | "tab";
 }): ReactElement {
   const session = useResearchRunStore((state) => state.sessions[runId]);
   const [elapsedNow, setElapsedNow] = useState<number | null>(null);
@@ -893,8 +894,7 @@ export function ResearchActivityPanel({
 
   useEffect(() => {
     if (!session || terminalStatuses.has(session.run.status)) return;
-    const timer = window.setInterval(() => setElapsedNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => setElapsedNow(Date.now()), 1000);
   }, [session?.run.status]);
 
   if (!session) {
@@ -927,7 +927,7 @@ export function ResearchActivityPanel({
       aria-label="Research activity"
       className={cn(
         "relative flex min-h-0 flex-col bg-background text-foreground",
-        variant === "sheet" && "h-full",
+        variant !== "panel" && "h-full",
         variant === "panel" && "side-pane-lock-cover",
       )}
       style={
@@ -983,14 +983,16 @@ export function ResearchActivityPanel({
               )}
             </p>
           </div>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            aria-label="Close research activity"
-          >
-            <HugeiconsIcon icon={Cancel01Icon} />
-          </Button>
+          {onClose ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={onClose}
+              aria-label="Close research activity"
+            >
+              <HugeiconsIcon icon={Cancel01Icon} />
+            </Button>
+          ) : null}
         </div>
         {session.connection === "reconnecting" ? (
           <div

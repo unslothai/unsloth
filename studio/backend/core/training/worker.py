@@ -4092,6 +4092,9 @@ def _run_mlx_training(
         mlx_config_kwargs["dataset_order"] = "sequential" if dataset_streaming else "torch_randperm"
     if "max_grad_leaf_norm" in _supported_fields:
         mlx_config_kwargs["max_grad_leaf_norm"] = max_grad_leaf_norm
+    for key in ("adam_beta1", "adam_beta2"):
+        if key in _supported_fields and config.get(key) is not None:
+            mlx_config_kwargs[key] = float(config[key])
     if "save_total_limit" in _supported_fields:
         mlx_config_kwargs["save_total_limit"] = int(config.get("save_total_limit", 2) or 0)
     if "report_grad_norm" in _supported_fields:
@@ -4520,6 +4523,26 @@ _TRAINING_ENV_TOGGLES = (
 )
 
 
+# "auto" sets nothing, so a user-set UNSLOTH_BLOCK_CUDAGRAPHS or Unsloth's auto mode applies.
+_BLOCK_CUDA_GRAPHS_ENV = {"on": "1", "off": "0"}
+
+
+def _apply_block_cuda_graphs(config: dict) -> None:
+    choice = str(config.get("block_cuda_graphs") or "auto").strip().lower()
+    value = _BLOCK_CUDA_GRAPHS_ENV.get(choice)
+    if value is not None:
+        os.environ["UNSLOTH_BLOCK_CUDAGRAPHS"] = value
+
+
+def _apply_grpo_kl_cap(config: dict) -> None:
+    """GRPO only; unset leaves a user-set UNSLOTH_GRPO_KL_CAP or Unsloth's default (clamp) alone."""
+    if config.get("rl_method") != "grpo":
+        return
+    kl_cap = (config.get("grpo") or {}).get("kl_cap")
+    if kl_cap:
+        os.environ["UNSLOTH_GRPO_KL_CAP"] = str(kl_cap)
+
+
 def _apply_training_env_toggles(config: dict) -> None:
     for key, env in _TRAINING_ENV_TOGGLES:
         if config.get(key) is True:
@@ -4574,6 +4597,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     os.environ.setdefault("UNSLOTH_NF4_DEQUANT_CACHE", "0")
     _apply_gguf_int8_base(config)
     _apply_training_env_toggles(config)
+    _apply_block_cuda_graphs(config)
+    _apply_grpo_kl_cap(config)
     # Until unsloth is imported below; transformers is first imported well before that.
     metadata_scan_cache = _install_metadata_scan_cache()
 
@@ -5411,6 +5436,15 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     trainer.gguf_file = config.get("gguf_file") or None
     is_grpo = config.get("rl_method") == "grpo"
     grpo_settings = dict(config.get("grpo") or {}) if is_grpo else None
+    is_preference = config.get("rl_method") in ("dpo", "orpo", "kto")
+    preference_settings = (
+        {**dict(config.get("preference") or {}), "method": config.get("rl_method")}
+        if is_preference
+        else None
+    )
+    if is_preference:
+        # Not planned for paired forwards yet; the route refuses it, this keeps a stale config safe.
+        config["offload_layers"] = 0
     if is_grpo:
         # Layer offload is not planned for generation, and vLLM must be loaded with the model.
         config["offload_layers"] = 0
@@ -5483,6 +5517,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 max_train_rows = max_train_rows,
                 max_train_rows_seed = max_train_rows_seed,
                 grpo = grpo_settings,
+                preference = preference_settings,
             )
             if isinstance(result, tuple):
                 loaded_dataset, loaded_eval_dataset = result
@@ -5539,8 +5574,12 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         if trainer.should_stop:
             event_queue.put({"type": "complete", "output_dir": None, "ts": time.time()})
             return
-        if is_grpo:
-            grpo_error = _grpo_model_error(trainer)
+        if is_grpo or is_preference:
+            grpo_error = (
+                _grpo_model_error(trainer)
+                if is_grpo
+                else _grpo_model_error(trainer, str(config.get("rl_method")).upper())
+            )
             if grpo_error:
                 event_queue.put(
                     {"type": "error", "error": grpo_error, "stack": "", "ts": time.time()}
@@ -5970,6 +6009,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         trainer._train_worker(
             dataset,
             grpo = grpo_settings,
+            preference = preference_settings,
             output_dir = output_dir,
             num_epochs = config.get("num_epochs", 3),
             learning_rate = lr_value,
@@ -5998,6 +6038,11 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             vision_image_size = config.get("vision_image_size"),
             optim = config.get("optim", "adamw_8bit"),
             lr_scheduler_type = config.get("lr_scheduler_type", "linear"),
+            max_grad_norm = config.get("max_grad_norm"),
+            adam_beta1 = config.get("adam_beta1"),
+            adam_beta2 = config.get("adam_beta2"),
+            label_smoothing_factor = config.get("label_smoothing_factor"),
+            neftune_noise_alpha = config.get("neftune_noise_alpha"),
             is_cpt = is_cpt,
             resume_from_checkpoint = resume_from_checkpoint,
         )
@@ -6096,16 +6141,14 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             )
 
 
-def _grpo_model_error(trainer) -> Optional[str]:
-    """GRPO phase 1 trains text causal LMs; the probe has already classified the model."""
+def _grpo_model_error(trainer, label: str = "GRPO") -> Optional[str]:
+    """GRPO and DPO / ORPO / KTO train text causal LMs; the probe has already classified the model."""
     if getattr(trainer, "is_vlm", False) or getattr(trainer, "is_audio_vlm", False):
-        return (
-            "GRPO in Studio trains text-only models for now; this is a vision / multimodal model."
-        )
+        return f"{label} in Studio trains text-only models for now; this is a vision / multimodal model."
     if getattr(trainer, "_audio_type", None) or getattr(trainer, "is_audio", False):
-        return "GRPO in Studio trains text-only models for now; this is an audio model."
+        return f"{label} in Studio trains text-only models for now; this is an audio model."
     if getattr(trainer, "diffusion_lm_profile", None):
-        return "GRPO is not available for text-diffusion models."
+        return f"{label} is not available for text-diffusion models."
     return None
 
 
@@ -6860,7 +6903,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
 
     from core.training.early_stopping import attach_early_stopping, early_stopping_summary
     from core.training.trainer import _drop_hf_stdout_callbacks, _hf_stdout_progress_disabled
-    from core.training.training import apply_save_strategy
+    from core.training.training import _optimizer_overrides, apply_save_strategy
 
     training_args_kwargs = {
         "output_dir": output_dir,
@@ -6879,6 +6922,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         # No terminal (stdout goes to the server log); embedding progress callback already publishes the bar.
         "disable_tqdm": _hf_stdout_progress_disabled(),
     }
+    training_args_kwargs.update(_optimizer_overrides(config))
 
     if max_steps_val and max_steps_val > 0:
         training_args_kwargs["max_steps"] = max_steps_val

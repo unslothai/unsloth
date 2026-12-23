@@ -2,7 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { takeSseFrame } from "../../../lib/sse-framing.ts";
-import type { RlMetrics, TrainingProgressPayload } from "../types/runtime";
+import type {
+  RlMetricPoint,
+  RlMetrics,
+  TrainingProgressPayload,
+} from "../types/runtime";
 
 export type TrainingProgressEventName =
   | "progress"
@@ -99,7 +103,7 @@ function parseTrainingProgressPayload(
   };
 }
 
-/** Keeps the finite numbers of a GRPO metrics record; null when there are none. */
+/** Keeps the finite numbers of a GRPO or DPO / ORPO / KTO metrics record; null when there are none. */
 export function parseRlMetrics(value: unknown): RlMetrics | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return null;
@@ -112,23 +116,62 @@ export function parseRlMetrics(value: unknown): RlMetrics | null {
     "kl",
     "completion_length",
     "clipped_ratio",
+    "eval_reward",
+    "eval_reward_std",
+    "eval_kl",
+    "eval_completion_length",
+    "chosen_reward",
+    "rejected_reward",
+    "reward_margin",
+    "reward_accuracy",
+    "log_odds_ratio",
+    "nll_loss",
   ] as const) {
     if (isFiniteNumber(raw[key])) {
       out[key] = raw[key];
     }
   }
-  if (typeof raw.rewards === "object" && raw.rewards !== null) {
-    const rewards: Record<string, number> = {};
-    for (const [name, mean] of Object.entries(raw.rewards)) {
-      if (isFiniteNumber(mean)) {
-        rewards[name] = mean;
-      }
-    }
-    if (Object.keys(rewards).length > 0) {
-      out.rewards = rewards;
+  for (const key of ["rewards", "eval_rewards"] as const) {
+    const rewards = finiteRewardMeans(raw[key]);
+    if (rewards) {
+      out[key] = rewards;
     }
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+/** The finite per-reward means of a `rewards` / `eval_rewards` record; null when there are none. */
+function finiteRewardMeans(group: unknown): Record<string, number> | null {
+  if (typeof group !== "object" || group === null) {
+    return null;
+  }
+  const rewards: Record<string, number> = {};
+  for (const [name, mean] of Object.entries(group)) {
+    if (isFiniteNumber(mean)) {
+      rewards[name] = mean;
+    }
+  }
+  return Object.keys(rewards).length > 0 ? rewards : null;
+}
+
+/** A finished run's persisted GRPO history (`metrics.rl_history`): points with a positive step and metrics, by step. */
+export function parseRlHistory(value: unknown): RlMetricPoint[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const byStep = new Map<number, RlMetricPoint>();
+  for (const item of value) {
+    const step =
+      typeof item === "object" && item !== null
+        ? (item as { step?: unknown }).step
+        : undefined;
+    const metrics =
+      isFiniteNumber(step) && step > 0 ? parseRlMetrics(item) : null;
+    if (metrics && isFiniteNumber(step)) {
+      byStep.set(step, { step, ...metrics });
+    }
+  }
+  return [...byStep.values()].sort((a, b) => a.step - b.step);
 }
 
 function parseTrainingProgressData(

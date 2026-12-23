@@ -214,7 +214,7 @@ def sft_trainer_fix_untrained_tokens(call_args, extra_args):
     if "model" in call_args and "train_dataset" in call_args:
         fix_tokenizer = (
             "IGNORED_TOKENIZER_NAMES = os.environ.get('UNSLOTH_IGNORED_TOKENIZER_NAMES', '').split('\\n')\n"
-            "from unsloth_zoo.tokenizer_utils import fix_untrained_tokens\n"
+            "from unsloth.tokenizer_utils import fix_untrained_tokens\n"
             "from unsloth_zoo.training_utils  import fix_zero_training_loss\n"
             "if 'tokenizer' not in locals(): tokenizer = processing_class\n"
             "fix_untrained_tokens(model, tokenizer, train_dataset, IGNORED_TOKENIZER_NAMES, eps = 1e-16)\n"
@@ -852,10 +852,29 @@ def _dpo_trainer_extend_vision_model_kwargs(function):
     )
 
 
+def _unsloth_dpo_set_token_types(config, model_kwargs, input_ids, loss_mask):
+    # Gemma 3 (1 = image) and PaliGemma (0 = prefix, 1 = completion) build their attention mask from token_type_ids.
+    # TRL < 0.24 drops them and TRL 0.24 - 0.28 marks PaliGemma's completion as prefix, so label the final ids here.
+    if "pixel_values" not in model_kwargs:
+        return
+    model_type = getattr(config, "model_type", None)
+    if model_type == "gemma3":
+        model_kwargs["token_type_ids"] = (input_ids == config.image_token_id).to(input_ids.dtype)
+    elif model_type == "paligemma":
+        model_kwargs["token_type_ids"] = loss_mask.to(input_ids.dtype)
+
+
 def dpo_trainer_concatenated_forward(function_name, function):
     if function_name != "concatenated_forward":
         return function
-    return _dpo_trainer_extend_vision_model_kwargs(function)
+    function = _dpo_trainer_extend_vision_model_kwargs(function)
+    anchor = '                model_kwargs["attention_mask"] = attention_mask\n'
+    return function.replace(
+        anchor,
+        anchor
+        + "                _unsloth_dpo_set_token_types(self.model.config, model_kwargs, input_ids, loss_mask)\n",
+        1,
+    )
 
 
 def dpo_trainer_compute_loss_liger(function_name, function):
@@ -1291,6 +1310,7 @@ RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_vision_signature_columns)
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_concatenated_inputs)
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_concatenated_forward)
 RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_align_mm_token_type_ids))
+RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_set_token_types))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_compute_loss_liger)
 RL_EXTRA_ARGS["dpo_trainer"].append(dpo_trainer_data_collator_vision_keys)
 
@@ -3565,6 +3585,104 @@ def grpo_trainer__generate_single_turn(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_single_turn)
 
 
+def _unsloth_prompt_no_padding_kwargs(
+    processing_class,
+    chat_template_kwargs = None,
+    needs_padding_workaround = False,
+):
+    """TRL 1.1 to 1.20: keep processor pad tokens (Gemma 4) out of prompt_mask; transformers 5 processors take
+    padding inside processor_kwargs, merged with the user's own (a user's padding wins)."""
+    import inspect as _inspect
+
+    kwargs = dict(chat_template_kwargs or {})
+    if needs_padding_workaround:
+        return {"padding": True, **kwargs}
+    processor_kwargs = kwargs.get("processor_kwargs")
+    if "padding" in kwargs or (
+        isinstance(processor_kwargs, dict) and "padding" in processor_kwargs
+    ):
+        return kwargs
+    try:
+        from transformers import ProcessorMixin as _ProcessorMixin
+    except Exception:
+        _ProcessorMixin = ()
+    if isinstance(processing_class, _ProcessorMixin):
+        try:
+            if (
+                "processor_kwargs"
+                in _inspect.signature(type(processing_class).apply_chat_template).parameters
+            ):
+                kwargs["processor_kwargs"] = {**(processor_kwargs or {}), "padding": False}
+                return kwargs
+        except (TypeError, ValueError):
+            pass
+    kwargs["padding"] = False
+    return kwargs
+
+
+def grpo_trainer__tokenize_prompts(function_name, function):
+    """TRL 1.0 to 1.20 `_tokenize_prompts` edit; a no-op on TRL versions without these exact lines."""
+    if function_name != "_tokenize_prompts":
+        return function
+    function = re.sub(
+        r'\*\*\(\{"padding": True\} if needs_padding_workaround else \{\}\),\s*\*\*self\.chat_template_kwargs,',
+        r"**_unsloth_prompt_no_padding_kwargs(self.processing_class, self.chat_template_kwargs, needs_padding_workaround),",
+        function,
+    )
+    function = function.replace(
+        'self.processing_class(text=prompts, return_tensors=None)["input_ids"]',
+        'self.processing_class(text=prompts, return_tensors=None, padding=False)["input_ids"]',
+    )
+    function = function.replace(
+        'self.processing_class(text=prompts)["input_ids"]',
+        'self.processing_class(text=prompts, return_tensors=None, padding=False)["input_ids"]',
+    )
+    return function
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tokenize_prompts)
+RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+RL_FUNCTIONS["distillation_trainer"].append(grpo_trainer__tokenize_prompts)
+RL_PRE_ITEMS["distillation_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+
+
+def _unsloth_vision_prompt_kwargs(processing_class, prompts_text):
+    """Lay the second processor call out like prompt_ids: left padded, and a BOS only where apply_chat_template adds one."""
+    bos = getattr(getattr(processing_class, "tokenizer", processing_class), "bos_token", None)
+    return {
+        "padding_side": "left",
+        "add_special_tokens": not (bos is not None and prompts_text[0].startswith(bos)),
+    }
+
+
+def rl_trainer_align_vision_prompts(function_name, function):
+    """TRL >= 0.24 takes token_type_ids (Gemma 3's image attention) and mm_token_type_ids (RLOO's M-RoPE positions) from a
+    second processor call that pads on the tokenizer's side, right under Unsloth, so shorter rows marked the wrong tokens."""
+    if function_name == "_generate_single_turn":
+        # TRL 0.24 only. Its own generate call sets the BOS rule; vLLM and paged generation use the tokenizer's default.
+        layout = 'padding_side="left", '
+        if "add_special_tokens=False" in function:
+            layout += "add_special_tokens=self.use_vllm or self.use_transformers_paged, "
+    elif function_name == "_generate_and_score_completions":
+        layout = "**_unsloth_vision_prompt_kwargs(self.processing_class, prompts_text), "
+    else:
+        return function
+    # TRL after 1.20 spreads the call over lines and passes its own add_special_tokens.
+    return re.sub(
+        r"(prompt_inputs = self\.processing_class\(\s*(?:images=images,\s*)?text=prompts_text,\s*padding=True,\s*)"
+        r"(return_tensors=\"pt\")(?:,\s*add_special_tokens=add_special_tokens)?",
+        rf"\1{layout}\2",
+        function,
+    )
+
+
+for _vision_prompt_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
+    RL_FUNCTIONS[_vision_prompt_trainer].append(rl_trainer_align_vision_prompts)
+    RL_PRE_ITEMS[_vision_prompt_trainer].append(inspect.getsource(_unsloth_vision_prompt_kwargs))
+
+
 def _unsloth_grpo_completion_limit(trainer):
     """Name and value of the length limit used for clipping and the corresponding warning."""
     args = getattr(trainer, "args", None)
@@ -3718,6 +3836,12 @@ def _unsloth_rollout_scope(trainer):
     return vllm_rollout_scope(llm)
 
 
+def _unsloth_rollout_sleep_scope(trainer):
+    """TRL <= 1.20 sleeps a standby engine after every turn of a tool-calling rollout: sleep once per rollout instead."""
+    from unsloth.models._grpo_tool_loop import rollout_sleep_scope
+    return rollout_sleep_scope(trainer)
+
+
 def _unsloth_tail_cut_scope(trainer):
     import contextlib
     import os
@@ -3746,7 +3870,7 @@ def _unsloth_wrap_generate_in_rollout_scope(function):
     indent = match.group("indent")
     wrapper = (
         f"{indent}def _generate(self, *args, **kwargs):\n"
-        f"{indent}    with _unsloth_rollout_scope(self), _unsloth_tail_cut_scope(self):\n"
+        f"{indent}    with _unsloth_rollout_sleep_scope(self), _unsloth_rollout_scope(self), _unsloth_tail_cut_scope(self):\n"
         f"{indent}        return self._unsloth_generate_in_scope(*args, **kwargs)\n\n"
     )
     start = match.start()
@@ -4448,6 +4572,24 @@ def _unsloth_rank_consistent_image_log(function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions)
 
 
+def rl_trainer_single_bos_prompts(function_name, function):
+    """Rewrite TRL's text-prompt call so rendered prompts keep one BOS; TRL 0.26 (RLOO: 0.27) and newer add another."""
+    if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
+        return function
+    return re.sub(
+        r"self\.processing_class\((\s*)text=prompts(?=\)|, (?:padding|return_tensors)=)",
+        r"_unsloth_tokenize_prompts(\1self.processing_class, prompts",
+        function,
+    )
+
+
+for _single_bos_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
+    RL_FUNCTIONS[_single_bos_trainer].append(rl_trainer_single_bos_prompts)
+    RL_PRE_ITEMS[_single_bos_trainer].append(
+        "from unsloth.utils.single_bos import tokenize_prompts as _unsloth_tokenize_prompts\n"
+    )
+
+
 def _unsloth_rollout_copies(self):
     rollout = getattr(self, "rollout_func", None)
     if getattr(self, "use_vllm", False) or (
@@ -4535,7 +4677,13 @@ def grpo_trainer_fix_maybe_apply_chat_template(function_name, function):
                 for _bk_, _bv_ in _batch_chat_kwargs_[_idx_].items():
                     if _bk_ not in _tokenizer_kwargs_:
                         _tokenizer_kwargs_[_bk_] = _bv_
-            _x_ = maybe_apply_chat_template(_example_, self.processing_class, **_tokenizer_kwargs_)["prompt"]
+            # TRL before 0.26 refuses a prompt that ends on a tool result; later TRL answers it like a user turn.
+            if is_conversational(_example_) and _example_["prompt"][-1]["role"] == "tool":
+                _x_ = self.processing_class.apply_chat_template(
+                    _example_["prompt"], tokenize=False, add_generation_prompt=True, **_tokenizer_kwargs_
+                )
+            else:
+                _x_ = maybe_apply_chat_template(_example_, self.processing_class, **_tokenizer_kwargs_)["prompt"]
             prompts_text.append(_x_)
     """
     replacement = textwrap.dedent(replacement).strip()
@@ -9391,6 +9539,7 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_rollout_scope))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_tail_cut_scope))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_rollout_sleep_scope))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_accumulation_steps))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_metric_values))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_sequence_level))
@@ -10817,7 +10966,9 @@ def _unsloth_gkd_head_hooks(head):
 
 def _unsloth_gkd_dense_head(model):
     """The output head when it is a plain dense ``[vocab, hidden]`` projection the chunked loss can read directly.
-    Rejects bnb heads (``nn.Linear`` subclasses with packed weights), PEFT heads and ZeRO-3 partitioned weights.
+    Rejects bnb heads (``nn.Linear`` subclasses with packed weights), PEFT tuner heads and ZeRO-3 partitioned weights;
+    unwraps an unhooked PEFT ``ModulesToSaveWrapper`` to its currently active ``nn.Linear`` (or ``original_module``
+    when adapters are disabled / on ``AdapterOffTeacher``).
     """
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     if not callable(get_output_embeddings):
@@ -10829,6 +10980,40 @@ def _unsloth_gkd_dense_head(model):
         head = get_output_embeddings()
     except Exception:
         return None
+    _force_base = bool(getattr(model, "_unsloth_adapter_off_teacher", False))
+
+    def _unwrap_saved(mod):
+        saved = getattr(mod, "modules_to_save", None)
+        orig = getattr(mod, "original_module", None)
+        if not isinstance(saved, torch.nn.ModuleDict) or not isinstance(orig, torch.nn.Module):
+            return mod
+        if (
+            hasattr(mod, "_hf_hook")
+            or "forward" in vars(mod)
+            or mod._forward_hooks
+            or mod._forward_pre_hooks
+            or mod._backward_hooks
+            or getattr(mod, "_backward_pre_hooks", None)
+        ):
+            return None
+        if _force_base or getattr(mod, "disable_adapters", False):
+            return orig
+        active = getattr(mod, "active_adapters", None)
+        if active is None:
+            active = getattr(mod, "active_adapter", ())
+        if isinstance(active, str):
+            active = (active,)
+        active = list(active or ())
+        names = getattr(mod, "_adapters", None)
+        names = saved if names is None else names
+        # PEFT runs original_module unless every active adapter has a saved copy, then copy [0].
+        if not active or any(name not in names or name not in saved for name in active):
+            return orig
+        return saved[active[0]] if len(active) == 1 else None
+
+    head = _unwrap_saved(head)
+    if head is None:
+        return None
     head_bases = type(head).__bases__
     # FSDP2 turns a head sharded as its own unit into FSDP<cls>(FSDPModule, cls); its weight is checked below.
     if type(head) is not torch.nn.Linear and not (
@@ -10839,8 +11024,10 @@ def _unsloth_gkd_dense_head(model):
         return None
     # An lm_head that is not the output embeddings runs before them (ModernBERT decoder, RoBERTa-style heads).
     lm_head = getattr(model, "lm_head", None)
-    if isinstance(lm_head, torch.nn.Module) and lm_head is not head:
-        return None
+    if isinstance(lm_head, torch.nn.Module):
+        lm_head = _unwrap_saved(lm_head)
+        if lm_head is not head:
+            return None
     weight = getattr(head, "weight", None)
     if not isinstance(weight, torch.Tensor) or weight.dim() != 2 or weight.numel() == 0:
         return None

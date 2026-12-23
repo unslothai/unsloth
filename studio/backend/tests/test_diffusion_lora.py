@@ -1460,6 +1460,11 @@ def test_every_diffusers_pipeline_family_has_a_lora_loader_or_is_gated_off():
             cls = getattr(diffusers, name, None)
         except Exception as exc:  # noqa: BLE001 - the pipeline's own imports fail in this environment
             pytest.skip(f"cannot import diffusers.{name}: {exc}")
+        if cls is None and fam.name == "ideogram-4.6":
+            from core.inference.diffusion_ideogram4_6 import pipeline_class
+            cls = (
+                pipeline_class()
+            )  # diffusers releases without the 4.6 pipeline run the vendored copy
         if cls is None:
             if fam.name not in _LORA_LOADER_CHECK_EXCEPTIONS:
                 unchecked.append(f"{fam.name} ({name})")
@@ -1468,6 +1473,34 @@ def test_every_diffusers_pipeline_family_has_a_lora_loader_or_is_gated_off():
             missing.append(fam.name)
     assert unchecked == [], "pipeline class missing from diffusers and not an allowed exception"
     assert missing == []
+
+
+def test_ideogram46_lora_gated_on_the_resolved_pipeline_loader(monkeypatch):
+    """Ideogram 4.6's LoRA support follows the pipeline class it actually runs: the vendored copy has no loader on
+    diffusers releases without Ideogram46LoraLoaderMixin, so an active adapter is refused before load."""
+    pytest.importorskip("diffusers")
+    from core.inference import diffusion as dmod
+    from core.inference.diffusion_ideogram4_6 import pipeline_class
+
+    has_loader = callable(getattr(pipeline_class(), "load_lora_weights", None))
+    assert dl.diffusers_lora_family_supported("ideogram-4.6") is has_loader
+    assert dl.diffusers_lora_family_supported("Ideogram-4.6") is has_loader
+    fam = types.SimpleNamespace(name = "ideogram-4.6", label = "Ideogram 4.6")
+    loras = [{"path": "style.safetensors", "weight": 1.0}]
+    if has_loader:
+        dmod._refuse_lora_without_loader(fam, loras)
+    else:
+        with pytest.raises(ValueError, match = "no LoRA loader"):
+            dmod._refuse_lora_without_loader(fam, loras)
+    # Both answers, independent of the installed diffusers.
+    monkeypatch.setattr(dl, "_in_tree_pipeline_has_lora_loader", lambda fam: False)
+    assert not dl.diffusers_lora_family_supported("ideogram-4.6")
+    assert dl.lora_unavailable_reason(
+        engine = "diffusers", family = "ideogram-4.6", model_kind = None, transformer_quant = None
+    )
+    monkeypatch.setattr(dl, "_in_tree_pipeline_has_lora_loader", lambda fam: True)
+    assert dl.diffusers_lora_family_supported("ideogram-4.6")
+    assert dl.diffusers_lora_family_supported("flux.1-dev")
 
 
 def test_lora_loader_check_exceptions_hold():

@@ -185,9 +185,6 @@ export function CommandPaletteSpotlight({
   const sortedTasks = useMemo(() => sortRunnableScheduledTasks(tasks), [tasks]);
 
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
-  const setMcpEnabledForChat = useChatRuntimeStore(
-    (s) => s.setMcpEnabledForChat,
-  );
   const permissionMode = useChatRuntimeStore((s) => s.permissionMode);
   const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
   const [skillsOn, setSkillsOn] = useSkillsSwitch();
@@ -261,9 +258,15 @@ export function CommandPaletteSpotlight({
     }
   });
 
-  const handleToggleMcp = runAndClose(() => {
-    const next = !mcpEnabledForChat;
-    setMcpEnabledForChat(next);
+  const handleToggleMcp = runAndClose(async () => {
+    const state = useChatRuntimeStore.getState();
+    const next = !state.mcpEnabledForChat;
+    const { setMcpEnabledForChat } = await import("@/features/chat/mcp-chat-selection");
+    const current = useChatRuntimeStore.getState();
+    if (current.mcpChatEpoch !== state.mcpChatEpoch ||
+        current.activeProjectId !== state.activeProjectId ||
+        current.mcpChatServerIds !== state.mcpChatServerIds ||
+        !(await setMcpEnabledForChat(next))) return;
     toast.success(
       t(
         next

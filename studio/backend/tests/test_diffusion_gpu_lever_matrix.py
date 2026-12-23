@@ -3043,8 +3043,12 @@ INT8_ATTENTION_AUTO_TABLES = {
         {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel", "ZImageTransformer2DModel"}
     ),
     "ROCM_AUTO_DITS": {
-        ("gfx1100", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
-        ("gfx1200", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
+        ("gfx1100", "linux"): frozenset(
+            {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}
+        ),
+        ("gfx1200", "linux"): frozenset(
+            {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}
+        ),
         ("gfx1151", "linux"): frozenset({"QwenImage21Transformer2DModel", "WanTransformer3DModel"}),
         ("gfx1151", "win32"): frozenset({"QwenImage21Transformer2DModel"}),
         ("gfx1201", "linux"): frozenset(

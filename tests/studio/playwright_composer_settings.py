@@ -73,6 +73,8 @@ def check_settings(page):
     option = page.get_by_role("option", name = re.compile(r"^(⌘|Ctrl) \+ Enter always$"))
     modified_label = option.inner_text()
     option.click()
+    # A closing picker takes the focus back a moment later, along with whatever is being typed.
+    expect(select).to_be_focused()
     editor.fill("First line")
     editor.press("End")
     editor.press("Enter")
@@ -96,6 +98,7 @@ def check_settings(page):
     )
     select.click()
     page.get_by_role("option", name = "Enter", exact = True).click()
+    expect(select).to_be_focused()
     editor.fill("Line one")
     editor.press("End")
     editor.press("Shift+Enter")

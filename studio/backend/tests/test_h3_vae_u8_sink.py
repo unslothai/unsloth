@@ -293,3 +293,50 @@ def test_a_refused_pin_keeps_the_pixel_constants(monkeypatch):
     assert mean.flatten().tolist() == pytest.approx(list(_PIXEL[0]))
     assert std.flatten().tolist() == pytest.approx(list(_PIXEL[1]))
     session.close()
+
+
+@pytest.mark.parametrize("stream", ["sink", "passive", "none"])
+@pytest.mark.parametrize("at", ["first", "last"])
+def test_a_stop_between_chunks_ends_the_decode(monkeypatch, stream, at):
+    import contextlib
+    import os
+
+    from core.inference.video import _h3_decode_stop
+
+    if stream != "sink":
+        monkeypatch.setenv(SINK_ENV, "0")
+    pipe = _Pipe(_vae())
+    vae = pipe.vae
+    z = _latents(20)
+    reference = _reference(pipe, z)
+    calls = []
+    vae.decoder.register_forward_pre_hook(lambda *_: calls.append(1))
+    seen = []
+    with torch.inference_mode(), uint8_video_frames(pipe), _open(pipe).hooks():
+        with _h3_decode_stop(pipe, lambda: seen.append(len(calls))):
+            pipe(z)
+    boundaries = sorted(set(seen))
+    assert boundaries[0] == 0 and len(boundaries) > 3
+    stop_at = boundaries[1] if at == "first" else boundaries[-1]
+
+    class _Stopped(Exception):
+        pass
+
+    def check_cancel():
+        if len(calls) >= stop_at:
+            raise _Stopped()
+
+    calls.clear()
+    session = _open(pipe)
+    hooks = session.hooks() if stream != "none" else contextlib.nullcontext()
+    with pytest.raises(_Stopped):
+        with torch.inference_mode(), uint8_video_frames(pipe), hooks:
+            with _h3_decode_stop(pipe, check_cancel):
+                pipe(z)
+    assert len(calls) == stop_at
+    if stream != "none":
+        assert not os.path.exists(session.path)
+    else:
+        session.close()
+    assert "_decode_clip" not in vars(vae) and "_decode" not in vars(vae)
+    assert torch.equal(_render(pipe, _open(pipe), z), reference)

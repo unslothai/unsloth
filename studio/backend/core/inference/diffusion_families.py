@@ -59,6 +59,23 @@ def load_identity(repo_id, base_repo, family) -> LoadIdentity:
     return LoadIdentity(str(repo_id or ""), str(base_repo or ""), str(family or ""))
 
 
+def normalize_load_lora_specs(loras) -> tuple[tuple[str, float], ...]:
+    specs = []
+    for entry in loras or ():
+        try:
+            lora_id, weight = entry
+            weight = float(weight)
+        except Exception:  # noqa: BLE001 - an unrecognised entry names no adapter
+            continue
+        if lora_id and weight:
+            specs.append((str(lora_id), weight))
+    return tuple(specs)
+
+
+def format_load_lora_specs(specs) -> list[dict]:
+    return [{"id": lora_id, "weight": weight} for (lora_id, weight) in specs or ()]
+
+
 def load_lora_signature(specs) -> tuple:
     """Comparable form of a load's ``load_lora_specs``: a same-model reload with other adapters differs."""
     out = []
@@ -210,8 +227,8 @@ class DiffusionFamily:
     supports_torch_compile: bool = True
     # True: list call batches rows in one forward (neighbour-invariance proven); False: never; None: default rules.
     batched_forward: Optional[bool] = None
-    # False keeps cudnn.benchmark off (as VideoFamily.cudnn_benchmark): its per-process conv pick changes pixels.
-    cudnn_benchmark: bool = True
+    # Off: cudnn.benchmark picks each VAE convolution by timing, so one seed decodes differently from process to process.
+    cudnn_benchmark: bool = False
     # Pin inductor's reduction-config filter on every arch (``filter_reduction_configs``) or only on the listed CUDA
     # (major, minor) archs / ROCm gfx names (``filter_reduction_configs_archs``); both unset = inductor's pick. Same two
     # fields on VideoFamily.
@@ -380,16 +397,26 @@ _KREA2_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 measured 52.1 -> 32.9 s/image (Windows) and 51.1 -> 34.9 (Linux) against compiled "
     "weight-only int8 on gfx1151 (1024^2, 8 steps), LPIPS vs bf16 no worse"
 )
+# Krea-2 AUTO W8A8: gfx1151 only, gated on the resident build cache (RDNA_AUTO_W8A8_CACHED_BUILD).
+_KREA2_RDNA_AUTO_W8A8 = (
+    "compiled int8 W8A8 measured 33.1 vs 38.6 s/image (Linux) and 31.7 vs 39.5 (Windows) against compiled bf16 on "
+    "gfx1151 (1024^2, 8 steps), build served from the resident cache after the first load"
+)
 _ZIMAGE_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 ConvRot g256 (hosted file) measured 19.9 -> 18.0 s/image (Windows) and 19.5 -> 17.1 "
     "(Linux) against compiled weight-only int8 on gfx1151 (1024^2, 8 steps)"
+)
+# rdna_auto_w8a8 for Z-Image: gfx1151 only, reads the hosted INT8-ConvRot file as an explicit int8 pick does (AMD CI
+# runs 49960221774 Linux, 49960277416 Windows); the undistilled base has no hosted file and keeps bf16.
+_ZIMAGE_RDNA_AUTO_W8A8 = (
+    "compiled int8 W8A8 ConvRot g256 (hosted file) measured 16.97 vs 17.30 s/image (Linux) and 17.91 vs 18.61 "
+    "(Windows) against compiled bf16 on gfx1151 (1024^2, 8 steps), peak VRAM 6-10 GiB lower"
 )
 # rdna_auto_w8a8 for FLUX.3 Klein: gfx1151 only (RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY), ROCm 7.13, 1024^2 edit, compiled,
 # AMD CI Dec 13 (runs 49145791700 Linux, 49145796052 Windows): AUTO reads the hosted INT8-ConvRot file, and cold start
 # (load + first image) is no slower than bf16 AUTO (Linux median 82.8 vs 86.1 s, Windows 95.9 vs 97.5 s), LPIPS 0.005.
 # Page-cache-dropped fresh-home Linux rerun (run 49176164120, 4 cells per arm): 85.4 vs 92.4 s cold, every int8 cell
 # faster than the fastest bf16 cell; peak VRAM 20.0 vs 24.1 GiB.
-# Krea-2 has no hosted file: its W8A8 build quantises at load and stays 3-8 s slower cold, so AUTO keeps bf16 there.
 _FLUX3_KLEIN_RDNA_AUTO_W8A8 = (
     "compiled int8 W8A8 with one shared act quant per block measured 52.3 vs 57.5 s/image (Linux) and 52.3 vs 57.8 "
     "(Windows) against compiled bf16 on gfx1151 (1024^2 edit, 16 steps)"
@@ -461,11 +488,19 @@ _FLUX2_KLEIN_TURING_AUTO_INT8 = (
     "T4: 9.71 -> 8.42 s/image against fp16 (1.15x), same placement and 13.4 GB peak, LPIPS 0.049"
 )
 _ZIMAGE_TURING_AUTO_INT8 = "T4: 29.4 -> 24.5 s/image against the streamed fp16 build (1.20x); resident int8 at 15.1 GB peak, LPIPS 0.076"
+# Only this model: Z-Image-Turbo, FLUX.2 klein 4B and FLUX.3 klein are no faster, and their first image and that of
+# Qwen-Image-2.1-Turbo (27 -> 24 s/image) take 2 to 6 s longer.
+_QWENIMAGE21_TURING_EAGER = (
+    "T4: 79 -> 69 s/image, first image 105 -> 99 s, peak 7.7 -> 5.8 GB, LPIPS 0.036 -> 0.026"
+)
 _FLUX3_KLEIN_TURING_AUTO_INT8 = (
     "T4: 42.6 -> 37.7 s/image against the fp16 build (1.13x), partly offloaded -> resident at 13.6 GB peak, "
     "LPIPS 0.011 (4 prompts)"
 )
-# Turbo only: the undistilled Qwen-Image-2.1 stays fp16 (r29 T4 re-gate kept it out on a 0.01 paired LPIPS line).
+_QWENIMAGE21_TURING_AUTO_INT8 = (
+    "T4: 126 -> 86 s/image against the streamed fp16 build (1.47x), LPIPS 0.025 to its images (12 prompts, same "
+    "starting noise)"
+)
 _QWENIMAGE21_TURBO_TURING_AUTO_INT8 = (
     "T4: 34.2 -> 25.5 s/image against fp16 (1.34x, 3.71 -> 2.67 s/step), same partial offload and 11.8 GB torch "
     "peak, LPIPS 0.048 (4 prompts)"
@@ -1215,7 +1250,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
                 default_on = True,
             ),
             auto_prefer = _GATED_AUTO_PREFER,
+            turing_int8_auto_eager = (("Qwen/Qwen-Image-2.1", _QWENIMAGE21_TURING_EAGER),),
             turing_auto_int8_variants = (
+                ("Qwen/Qwen-Image-2.1", _QWENIMAGE21_TURING_AUTO_INT8),
                 ("Qwen/Qwen-Image-2.1-Turbo", _QWENIMAGE21_TURBO_TURING_AUTO_INT8),
             ),
             preview_factors = "qwen_image_21",
@@ -1347,6 +1384,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             auto_prefer = _GATED_AUTO_PREFER,
             turing_auto_int8 = _ZIMAGE_TURING_AUTO_INT8,
             rdna_explicit_w8a8 = _ZIMAGE_RDNA_EXPLICIT_W8A8,
+            rdna_auto_w8a8 = _ZIMAGE_RDNA_AUTO_W8A8,
             preview_factors = "zimage",
         ),
         # B200 too: 1 of 4 fresh servers picked R0_BLOCK 1024 (others 4096) and rendered other latents. gfx1151: the
@@ -1404,7 +1442,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         name = "krea-2",
         comfy_shift_node = "flux",
         label = "Krea 2",
-        profile = FamilyProfile(rdna_explicit_w8a8 = _KREA2_RDNA_EXPLICIT_W8A8),
+        profile = FamilyProfile(
+            rdna_explicit_w8a8 = _KREA2_RDNA_EXPLICIT_W8A8,
+            rdna_auto_w8a8 = _KREA2_RDNA_AUTO_W8A8,
+        ),
         pipeline_class = "Krea2Pipeline",
         # Every arch: a cold compile cache benchmarks near-tied reduction configs and keeps the winner, so fresh Studio
         # homes rendered one seed two ways (A100 INT8 1024 px, 12 prompts, LPIPS 0.146 mean); the filter pins one.
@@ -1518,6 +1559,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         cfg_kwarg = "distilled_guidance_scale",
         aliases = ("hunyuanimage-2.1-diffusers", "hunyuanimage2.1"),
         fp16_incompatible = True,
+        # Off costs its VAE 0.6 to 1.2% per decode on an RTX 4090 (3 processes per side), where on repeated exactly.
+        cudnn_benchmark = True,
         # Distilled MeanFlow files: two extra embedders, shift 4. The catch-all row marks the base as another variant.
         transformer_config_variants = (
             ("distilled", (("guidance_embeds", True), ("use_meanflow", True))),

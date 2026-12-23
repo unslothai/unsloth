@@ -676,6 +676,18 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
     ]
 
 
+def test_odt_skips_inline_image_data_but_keeps_text(tmp_path):
+    path = _odf(
+        tmp_path / "image.odt",
+        "<office:text><text:p>Status: "
+        '<draw:frame text:anchor-type="as-char"><draw:image>'
+        "<office:binary-data>iVBORw0KGgo=</office:binary-data>"
+        "<text:p>Approved</text:p></draw:image></draw:frame>"
+        " until March.</text:p></office:text>",
+    )
+    assert _text(path) == "Status: Approved until March."
+
+
 def test_odt_keeps_ruby_base_and_surrounding_text(tmp_path):
     path = _odf(
         tmp_path / "ruby.odt",
@@ -1128,6 +1140,24 @@ def test_epub_follows_the_spine_and_skips_navigation(tmp_path):
     text = _text(build_epub(tmp_path / "book.epub"))
     assert "navmarker" not in text
     assert text.index("Revenue increased") < text.index("Zebramarker ends the book")
+
+
+@pytest.mark.parametrize("extension", [".xhtml", ".epub"])
+def test_print_page_markers_stay_out_of_document_text(tmp_path, extension):
+    chapter = (
+        '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+        '<body><p>The quick <span epub:type="pagebreak">12</span>brown fox.</p>'
+        '<p>inter<span role="doc-pagebreak">13</span>rupted</p></body></html>'
+    )
+    path = tmp_path / ("chapter" + extension)
+    if extension == ".epub":
+        with zipfile.ZipFile(build_epub(tmp_path / "original.epub")) as book:
+            members = {name: book.read(name) for name in book.namelist()}
+        members["OEBPS/text/c2.xhtml"] = chapter
+        _zip(path, members)
+    else:
+        path.write_text(chapter, encoding = "utf-8")
+    assert "The quick brown fox.\ninterrupted" in _text(path)
 
 
 def test_epub_uses_the_html_fallback_for_unsupported_spine_items(tmp_path):

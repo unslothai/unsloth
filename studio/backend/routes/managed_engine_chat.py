@@ -217,6 +217,7 @@ def _message_fitter(
 
     # Recall uses the original branch, even on later tool-loop passes.
     branch: list = []
+    refits: dict = {}
     tool_loop = studio_loop and not api._tool_calls_are_disabled(payload)
 
     # A deferred MCP search loads schemas mid-turn, so each pass is fitted with the tools it sends.
@@ -232,6 +233,7 @@ def _message_fitter(
             count_tokens = counter(sent_tools),
             branch = branch,
             tool_loop = tool_loop,
+            refits = refits,
         )
         line = None
         if truncation and truncation.get("dropped_messages"):

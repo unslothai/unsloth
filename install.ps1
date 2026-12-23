@@ -269,6 +269,9 @@ function Install-UnslothStudio {
         )
     }
     $script:WoaTorchAudio = $false
+    # Newest torch minor (exclusive) with a win_arm64 flash-attn build. Raise with NVIDIA_WOA_FLASH_ATTN_RELEASES
+    # in wheel_utils.py and $WoaTorchCeiling in setup.ps1. dev0 sorts below every 2.16 build.
+    $script:WoaTorchCeiling = "2.16.0.dev0"
 
     # Wheels PyPI lacks for win_arm64 (pyarrow, sqlite-vec), built and signed by
     # .github/workflows/woa-wheelhouse.yml. UNSLOTH_WOA_WHEELHOUSE overrides.
@@ -1531,7 +1534,11 @@ function Install-UnslothStudio {
         $_woaMaxCuda = if ($_woaDriverCap) { "$($_woaDriverCap[0]).$($_woaDriverCap[1])" } else { "" }
         foreach ($candidate in $candidates) {
             if (-not (Test-WoaCudaWheel -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -Project "torch")) { continue }
-            $_woaTorchVersion = Get-WoaCudaWheelVersion -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -MaxCuda $_woaMaxCuda
+            $_woaTorchVersion = Get-WoaCudaWheelVersion -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -Below $script:WoaTorchCeiling -MaxCuda $_woaMaxCuda
+            # The nightly index keeps old 2.15 dev builds: only a release is worth stopping at, else take the newest.
+            if (-not $_woaTorchVersion -or $_woaTorchVersion -match '(?i)\d(a|b|rc)\d|\.dev\d') {
+                $_woaTorchVersion = Get-WoaCudaWheelVersion -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -MaxCuda $_woaMaxCuda
+            }
             # An index qualifies only with a torchvision build PAIRED to that torch, or a lagging nightly or partial mirror leaves torchvision resolving against a torch it was not built for.
             # The newest torch is not the only candidate: a nightly torchvision lags by days, so the newest COMPLETE pair is searched for, a few versions deep.
             $_woaVisionVersion = $null
@@ -4771,7 +4778,8 @@ function Install-UnslothStudio {
     function Repair-UvDamagedWheels {
         param([string]$Output, [hashtable]$Cleaned)
         $patterns = @(
-            '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): (?:The wheel is invalid|[Ff]ailed to (?:open file|read directory)[^\r\n]*archive-v0)'
+            # Not cache damage: uv 0.14+ rejects AMD's "amdclang++" console script (#24546), so no cache clean or retry helps.
+            '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): (?:The wheel is invalid(?![^\r\n]*Invalid entry point name)|[Ff]ailed to (?:open file|read directory)[^\r\n]*archive-v0)'
         )
         $names = @(foreach ($pattern in $patterns) {
             foreach ($m in [regex]::Matches("$Output", $pattern)) {
@@ -4814,6 +4822,10 @@ function Install-UnslothStudio {
             $script:LastInstallOutput = ""
             $code = Invoke-InstallCommand -Command $Command -Label $Label -NoMirror:($attempt -lt $maxAttempts)
             if ($code -eq 0) { return 0 }
+            if ($script:LastInstallOutput -match 'Invalid entry point name') {
+                substep "uv rejected a wheel's console script (Invalid entry point name): uv 0.14.0 and newer refuse AMD's ROCm wheels. Re-run with network access so Studio can fetch its own pinned uv, or put a uv 0.13.x first on PATH." "Yellow"
+                return $code
+            }
             # Not an attempt: uv names one damaged package per run.
             if (Repair-UvDamagedWheels -Output $script:LastInstallOutput -Cleaned $cleaned) { continue }
             if ($attempt -ge $maxAttempts) { return $code }
@@ -6478,6 +6490,7 @@ exit 0
     # The floor before that. A host that cannot download keeps a uv between the two, as install.sh
     # does with UV_OFFLINE_MIN_VERSION: an offline install makes no TLS connections.
     $UvOfflineMinVersion = "0.8.16"
+    $UvCapVersion = "0.14.0"
 
     # Profile aliases/functions outrank PATH, so resolve a real executable. $null means none.
     function Resolve-UvExecutable {
@@ -6522,15 +6535,15 @@ exit 0
     function Test-UvVersionOk {
         # EVERY candidate, not just the first, so an alias pointing at a stale uv cannot hide a
         # current uv on PATH. Alias first still, so a passing alias keeps winning.
-        param([string]$Minimum = $UvMinVersion)
+        param([string]$Minimum = $UvMinVersion, [string]$Below = $UvCapVersion)
         foreach ($exe in Get-UvExecutableCandidates) {
-            if (Test-UvCandidateVersion $exe $Minimum) { return $true }
+            if (Test-UvCandidateVersion $exe $Minimum -Below $Below) { return $true }
         }
         return $false
     }
 
     function Test-UvCandidateVersion {
-        param([string]$exe, [string]$Minimum = $UvMinVersion)
+        param([string]$exe, [string]$Minimum = $UvMinVersion, [string]$Below = $UvCapVersion)
         if (-not $exe) { return $false }
         try {
             $raw = (& $exe --version 2>$null | Select-Object -First 1)
@@ -6541,6 +6554,7 @@ exit 0
         $found = $Matches[1]
         $pre = if ($Matches.ContainsKey(2)) { $Matches[2] } else { "" }
         try {
+            if ($Below -and [version]$found -ge [version]$Below) { return $false }
             if ([version]$found -gt [version]$Minimum -or
                 ([version]$found -eq [version]$Minimum -and -not $pre)) {
                 # Pin the executable that actually answered: every install command below runs
@@ -6773,6 +6787,26 @@ exit 0
         }
     }
 
+    # A uv at or above the cap stays the user's (#24546): never upgraded by winget, replaced or put on the user PATH.
+    $script:UvPathTooNew = $null
+    if (-not (Test-UvVersionOk) -and (Test-UvVersionOk -Below '')) {
+        $script:UvPathTooNew = $script:UvExe
+        if (-not $script:StudioPrivateUvDir) {
+            $script:StudioPrivateUvDir = Join-Path $StudioHome "uv"
+            $privateUv = Join-Path $script:StudioPrivateUvDir "uv.exe"
+            if (Test-Path -LiteralPath $privateUv -PathType Leaf) {
+                if (Test-UvCandidateVersion $privateUv) {
+                    $env:PATH = "$($script:StudioPrivateUvDir);$env:PATH"
+                } else {
+                    $script:StudioPrivateUvStale = $true
+                }
+            }
+        }
+        if (-not (Test-UvVersionOk)) {
+            substep "uv at $($script:UvPathTooNew) is $UvCapVersion or newer, which rejects AMD ROCm wheels; Studio uses its own uv $UvPinnedVersion and leaves it alone" "Yellow"
+        }
+    }
+
     if ($script:StudioPrivateUvStale -or -not (Test-UvVersionOk)) {
         # Resolve-UvExecutable, not a bare Get-Command: a profile alias named uv would
         # otherwise report "updating" on what is in fact a first install.
@@ -6823,11 +6857,11 @@ exit 0
         # Offline: the download failed, so keep the uv this host already had, as install.sh does.
         $keptUv = $false
         if ($script:StudioPrivateUvStale -and
-            (Test-UvCandidateVersion (Join-Path $script:StudioPrivateUvDir "uv.exe") $UvOfflineMinVersion)) {
+            (Test-UvCandidateVersion (Join-Path $script:StudioPrivateUvDir "uv.exe") $UvOfflineMinVersion -Below '')) {
             $env:PATH = "$($script:StudioPrivateUvDir);$env:PATH"
             $keptUv = $true
         }
-        if (-not $keptUv) { $keptUv = Test-UvVersionOk $UvOfflineMinVersion }
+        if (-not $keptUv) { $keptUv = Test-UvVersionOk $UvOfflineMinVersion -Below '' }
         if (-not $keptUv) {
             step "uv" "could not be installed" "Red"
             substep "Install it from https://docs.astral.sh/uv/" "Yellow"
@@ -10501,8 +10535,8 @@ main()
 
     $_desktopMinVer = if ($env:UNSLOTH_DESKTOP_BACKEND_VERSION) { $env:UNSLOTH_DESKTOP_BACKEND_VERSION.Trim() } else { "" }
     $_unslothDesktopInstallSpec = if ($_desktopMinVer) { "unsloth>=$_desktopMinVer" } else { $null }
-    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.9" }
-    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.7"
+    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.14" }
+    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.11"
     # typer 0.29 imports pydantic, so `unsloth studio setup` would hold pydantic_core's .pyd open while
     # the Studio requirements re-pin pydantic, and Windows refuses to replace a loaded .pyd.
     $_typerCapSpec = "typer<0.29"

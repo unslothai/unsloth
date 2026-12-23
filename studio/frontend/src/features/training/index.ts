@@ -28,6 +28,12 @@ export {
   trainingTakesContextLength,
 } from "./lib/training-methods";
 export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
+export { parseRlHistory } from "./lib/training-sse-stream";
+export {
+  preferenceLossTypes,
+  preferenceRequestFrom,
+  preferenceValidationError,
+} from "./lib/preference-config";
 export { useTrainingHistorySidebarItems } from "./hooks/use-training-history-sidebar";
 export { useTrainingRuntimeLifecycle } from "./hooks/use-training-runtime-lifecycle";
 export { useTrainingCompletionWatch } from "./hooks/use-training-completion-watch";
@@ -64,6 +70,7 @@ export type {
 } from "./types/config";
 export { getModelConfig, listLocalModels } from "./api/models-api";
 export { trainerHooksSupported, trainsOnGguf } from "./api/mappers";
+export { useAutoOffload } from "./hooks/use-auto-offload";
 export type {
   DecisionCheckpoint,
   LocalModelInfo,

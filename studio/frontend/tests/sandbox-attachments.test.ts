@@ -144,7 +144,8 @@ test("a document outside the kept types is uploaded only for the python tool", a
   assert.ok("file" in (await send("a.pdf", false, true)));
   assert.ok("file" in (await send("a.pdf", true, true)));
   await send("t.parquet", true, false, { original });
-  assert.deepEqual(uploads, ["data.csv"]);
+  assert.deepEqual((await send("train.ipynb", false) as { original?: unknown }).original, original);
+  assert.deepEqual(uploads, ["data.csv", "train.ipynb"]);
 });
 
 test("a queued text file is uploaded before the python sandbox request", async () => {

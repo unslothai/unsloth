@@ -1639,14 +1639,34 @@ _FAMILY_TURING_AUTO_INT8_VARIANTS: dict[str, tuple[tuple[str, str], ...]] = _pro
 )
 
 
-def _turing_auto_int8_variant_reason(family_key: str, base: Optional[str]) -> Optional[str]:
+_FAMILY_TURING_INT8_AUTO_EAGER: dict[str, tuple[tuple[str, str], ...]] = _profile_table(
+    "turing_int8_auto_eager", quant = True
+)
+
+
+def _variant_reason(variants: tuple[tuple[str, str], ...], base: Optional[str]) -> Optional[str]:
     tail = str(base or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].strip().lower()
     if not tail:
         return None
-    for variant, reason in _FAMILY_TURING_AUTO_INT8_VARIANTS.get(family_key, ()):
+    for variant, reason in variants:
         if variant.rsplit("/", 1)[-1].strip().lower() == tail:
             return reason
     return None
+
+
+# The variants match by name alone; these need the released repo or Studio's mirror, as a fine-tune can keep the name.
+_TURING_AUTO_INT8_RELEASE_ONLY = frozenset({"qwen/qwen-image-2.1"})
+
+
+def _only_named_like_a_release(base: Optional[str]) -> bool:
+    from .diffusion_families import canonical_base
+
+    path = str(base or "").replace("\\", "/").strip().rstrip("/").lower()
+    names = {repo.rsplit("/", 1)[-1] for repo in _TURING_AUTO_INT8_RELEASE_ONLY}
+    return (
+        path.rsplit("/", 1)[-1] in names
+        and canonical_base(path).lower() not in _TURING_AUTO_INT8_RELEASE_ONLY
+    )
 
 
 def turing_auto_int8_reason(
@@ -1655,10 +1675,24 @@ def turing_auto_int8_reason(
     base: Optional[str] = None,
 ) -> Optional[str]:
     key = str(family or "").strip().lower()
-    reason = _FAMILY_TURING_AUTO_INT8.get(key) or _turing_auto_int8_variant_reason(key, base)
+    reason = _FAMILY_TURING_AUTO_INT8.get(key) or _variant_reason(
+        _FAMILY_TURING_AUTO_INT8_VARIANTS.get(key, ()), base
+    )
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
+    if _only_named_like_a_release(base):
+        return None
     return reason
+
+
+def turing_int8_auto_eager_reason(
+    target: Any, family: Optional[str], base: Optional[str], engaged: Optional[str]
+) -> Optional[str]:
+    """Why an int8 load whose speed is unset runs at `eager` on a Turing card, else None (it stays at `off`)."""
+    if engaged != TQ_INT8 or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
+        return None
+    key = str(family or "").strip().lower()
+    return _variant_reason(_FAMILY_TURING_INT8_AUTO_EAGER.get(key, ()), base)
 
 
 def fp16_card_native_host(target: Any, requested: Optional[str]) -> bool:
@@ -1746,7 +1780,35 @@ def _rocm_cuda(target: Any) -> bool:
 
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
 # AUTO W8A8 rows measured on gfx1151 only: other RDNA archs keep bf16 for these families (Qwen rows are arch-free).
-RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein"})
+# These read the hosted int8 ConvRot file, never a quantise at load.
+RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein", "z-image"})
+# =0 keeps that family's AUTO on bf16.
+RDNA_AUTO_W8A8_ROW_SWITCHES = {"z-image": "UNSLOTH_DIFFUSION_RDNA_AUTO_ZIMAGE_W8A8"}
+# No hosted int8 file: the load-time build loses the cold start unless the resident build cache serves it back.
+RDNA_AUTO_W8A8_CACHED_BUILD = frozenset({"krea-2"})
+RDNA_AUTO_CACHED_BUILD_ENV = "UNSLOTH_DIFFUSION_RDNA_AUTO_CACHED_BUILD"
+
+
+def _rdna_auto_cached_build_ok() -> bool:
+    """Whether AUTO may take a cached-build W8A8 row: its switch is on and the resident build cache can serve it."""
+    if (_os.environ.get(RDNA_AUTO_CACHED_BUILD_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return False
+    try:
+        from . import diffusion_prequant_cache
+        from .diffusion_native_cache import resident_cache_enabled
+        return bool(resident_cache_enabled() and diffusion_prequant_cache.enabled())
+    except Exception:  # noqa: BLE001 - an unreadable cache state keeps bf16
+        return False
+
+
+def _rdna_auto_row_switched_off(name: str) -> bool:
+    env = RDNA_AUTO_W8A8_ROW_SWITCHES.get(name)
+    return bool(env) and (_os.environ.get(env) or "").strip().lower() in ("0", "off", "false", "no")
 
 
 def _rdna_compile_tier_proven(target: Any) -> bool:
@@ -1762,23 +1824,31 @@ def _rdna_compile_tier_proven(target: Any) -> bool:
         return False
 
 
-def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
-    reason = _FAMILY_RDNA_AUTO_W8A8.get(str(family or "").strip().lower())
+def rdna_auto_w8a8_row(target: Any, family: Optional[str]) -> Optional[str]:
+    """``rdna_auto_w8a8_reason`` before its compile probe."""
+    name = str(family or "").strip().lower()
+    reason = _FAMILY_RDNA_AUTO_W8A8.get(name)
     if reason is None or not _rocm_cuda(target) or not native_quant_host(target):
         return None
+    if _rdna_auto_row_switched_off(name):
+        return None
+    if name in RDNA_AUTO_W8A8_CACHED_BUILD and not _rdna_auto_cached_build_ok():
+        return None
     if (
-        str(family or "").strip().lower() in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
-        and not _rdna_explicit_w8a8_arch_measured(target)
-    ):
+        name in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY or name in RDNA_AUTO_W8A8_CACHED_BUILD
+    ) and not _rdna_explicit_w8a8_arch_measured(target):
         return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
         return None
     if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
         return None
-    if not _rdna_compile_tier_proven(target):
-        return None
     return reason
+
+
+def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
+    reason = rdna_auto_w8a8_row(target, family)
+    return reason if reason is not None and _rdna_compile_tier_proven(target) else None
 
 
 _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8", quant = True)
@@ -1799,6 +1869,30 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
     if not act_int8 or str(family or "").strip().lower() not in RDNA_W8A8_QUANT_ON_CARD:
         return None
     if not _rocm_cuda(target) or not _rdna_explicit_w8a8_arch_measured(target):
+        return None
+    try:
+        import torch
+
+        from .diffusion_native_quant import native_quant_on_device_enabled
+
+        if not torch.cuda.is_available() or not native_quant_on_device_enabled():
+            return None
+        return torch.device(getattr(target, "torch_device", None) or "cuda")
+    except Exception:  # noqa: BLE001 - the host build is slower, never wrong
+        return None
+
+
+CUDA_W8A8_HOST_QUANT_ON_CARD_ENV = "UNSLOTH_CUDA_W8A8_HOST_QUANT_ON_CARD"
+
+
+def cuda_w8a8_host_quant_device(target: Any, scheme: Optional[str], act_int8: Any) -> Any:
+    """CUDA device for NVIDIA BF16 W8A8 host quant, else None. Opt-in: on-card rounding moves pixels."""
+    if not act_int8 or normalize_transformer_quant(scheme) != TQ_INT8:
+        return None
+    if not native_offload_host(target):
+        return None
+    raw = (_os.environ.get(CUDA_W8A8_HOST_QUANT_ON_CARD_ENV) or "").strip().lower()
+    if raw not in ("1", "true", "yes", "on"):
         return None
     try:
         import torch
@@ -2520,6 +2614,11 @@ def _select_probe_card(device: str) -> None:
 
 def _child_probe_entry(device: str, schemes: tuple[str, ...], out: Any) -> None:
     """Probes every scheme even after one fails: verdicts are independent, and CUDA setup is paid once."""
+    try:
+        from . import diffusion_fp8_unit_scale
+        diffusion_fp8_unit_scale._PROBE_CHILD = True
+    except Exception:  # noqa: BLE001
+        pass
     _select_probe_card(device)
     table: dict[str, Optional[bool]] = {}
     for scheme in schemes:

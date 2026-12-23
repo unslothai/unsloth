@@ -105,7 +105,7 @@ def _open_video(av, path: str):
         demuxers = demuxers[::-1]
     for i, demuxer in enumerate(demuxers):
         try:
-            return av.open(path, format = demuxer, options = {"protocol_whitelist": "file"})
+            return av.open(path, format = demuxer, container_options = {"protocol_whitelist": "file"})
         except av.error.InvalidDataError:
             if i == len(demuxers) - 1:
                 raise ValueError("The file is not an MP4, MOV, WebM or MKV video.") from None
@@ -119,6 +119,8 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
 
     from PIL import Image
 
+    from core.inference.video_color import sdr_image, tagged_rgb_kwargs
+    from core.inference.video_frames import square_pixels
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     items: list[MediaItem] = []
@@ -154,8 +156,11 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
                 break
             # Phone clips store portrait as a display matrix that to_image() ignores.
             image = apply_display_rotation(
-                frame.to_image(), display_rotation_degrees(frame, stream), Image
+                square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)), stream),
+                display_rotation_degrees(frame, stream),
+                Image,
             )
+            image = sdr_image(image, stream)
             timestamp = t
             if frame.pts is not None and frame.time_base:
                 timestamp = max(0.0, float(frame.pts * frame.time_base - start))

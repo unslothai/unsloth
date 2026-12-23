@@ -468,6 +468,7 @@ try:
         cuda_bf16_capability,
         cuda_order_mismatch_names,
         distributed_launch,
+        hip_current_arch,
         hip_visible_archs,
         xpu_supports_native_bf16,
         zoo_shares_xpu_bf16,
@@ -557,6 +558,7 @@ from .import_fixes import (
     patch_peft_lora_only_bias,
     fix_peft_stale_torchao_import_error,
     fix_peft_torchao_missing_tensor_subclass,
+    fix_transformers_torchao_buffer_init,
     patch_accelerate_recursively_apply,
 )
 
@@ -672,6 +674,7 @@ patch_peft_lora_only_bias()
 fix_peft_stale_torchao_import_error()
 # peft.tuners.lora.model imported dispatch_torchao by value, so both copies must be replaced.
 fix_peft_torchao_missing_tensor_subclass()
+fix_transformers_torchao_buffer_init()
 # After the PEFT import shims above: on an import failure the guard would silently not install.
 patch_peft_bin_load_old_torch()
 patch_accelerate_recursively_apply()
@@ -738,6 +741,7 @@ del patch_peft_shared_active_adapter
 del patch_peft_lora_only_bias
 del fix_peft_stale_torchao_import_error
 del fix_peft_torchao_missing_tensor_subclass
+del fix_transformers_torchao_buffer_init
 del patch_accelerate_recursively_apply
 
 # Torch 2.4 has including_emulation
@@ -785,18 +789,16 @@ elif DEVICE_TYPE == "cuda":
         del _order_hint
     del _mixed_names
 elif DEVICE_TYPE == "hip":
-    old_is_bf16_supported = torch.cuda.is_bf16_supported
+    _hip_torch_bf16 = torch.cuda.is_bf16_supported()
 
-    # SUPPORTS_BFLOAT16 is process-wide, so one gfx10 in the visible set must disable it for all.
-    SUPPORTS_BFLOAT16 = (
-        not any(arch_lacks_bf16(arch) for arch in hip_visible_archs()) and old_is_bf16_supported()
-    )
-
+    # Current card, so set_device is followed; all visible cards when distributed (ranks agree).
     def is_bf16_supported(*args, **kwargs):
-        return SUPPORTS_BFLOAT16
+        arch = "" if distributed_launch() else hip_current_arch()
+        archs = [arch] if arch else hip_visible_archs()
+        return not any(arch_lacks_bf16(a) for a in archs) and _hip_torch_bf16
 
+    SUPPORTS_BFLOAT16 = is_bf16_supported()
     torch.cuda.is_bf16_supported = is_bf16_supported
-    del old_is_bf16_supported
 elif DEVICE_TYPE == "xpu":
     # Don't patch torch.xpu.is_bf16_supported: Studio reads its strict answer.
     SUPPORTS_BFLOAT16 = (

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Spilled Gemma 4 26B + MTP on a 12 GB card: 1792 / 896 target passes and a one-row assistant, same context."""
+"""Gemma 4 26B MTP assistant reservations on spilled and resident plans."""
 
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ import _launch_plan_harness as H  # noqa: E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
 import utils.models.gguf_metadata as gm  # noqa: E402
+
+pytestmark = pytest.mark.xdist_group("gemma_prefill_pair")
 
 ON = {"supports_spec_draft_n_ubatch": True}
 
@@ -62,6 +64,17 @@ def test_unreadable_draft_is_not_shared(monkeypatch):
 
 
 CELLS = {
+    "resident": "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|g26_ctx_off",
+    "extended": "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|auto",
+    "override": "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|g26_ctx_user",
+    "explicit": "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|c112k",
+    "spill16": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|auto",
+    "win": "cuda-win|gemma4_26b_a4b_q4kxl|v24|g4|r32|auto",
+    "win_on": "cuda-win|gemma4_26b_a4b_q4kxl|v24|g4|r32|g26_ctx",
+    "rocm": "rocm-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|auto",
+    "rocm_on": "rocm-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|g26_ctx",
+    "rocm_win": "rocm-win|gemma4_26b_a4b_q4kxl|v24|g4|r32|auto",
+    "rocm_win_on": "rocm-win|gemma4_26b_a4b_q4kxl|v24|g4|r32|g26_ctx",
     "pair": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|txt32",
     "off": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|txt32_pair_off",
     "10gb": "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|txt32",
@@ -88,7 +101,12 @@ def plans(tmp_path_factory):
         capture_output = True,
         text = True,
         timeout = 900,
-        env = {**os.environ, "LAUNCH_PLAN_FILTER": pat},
+        env = {
+            **os.environ,
+            "LAUNCH_PLAN_FILTER": pat,
+            # These rules read "no draft ubatch" as "stood down"; the slot-sized one has its own tests.
+            "LAUNCH_PLAN_ENV": json.dumps({"UNSLOTH_GEMMA_SHARED_MTP_UBATCH": "0"}),
+        },
     )
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
@@ -120,7 +138,43 @@ def test_kill_switch_restores_the_stock_launch(plans):
     assert (off["b"], off["ub"], off["dnub"]) == (None, None, None)
 
 
-@pytest.mark.parametrize("cell", ["10gb", "vision"])
+@pytest.mark.parametrize(
+    "cell", ["10gb", "vision", "resident", "explicit", "spill16", "win", "rocm", "rocm_win"]
+)
 def test_other_gemma_launches_untouched(plans, cell):
     assert H.flag(plans[cell], "--spec-draft-n-ubatch") is None
     assert H.flag(plans[cell], "-ub", "--ubatch-size") != "896"
+
+
+def test_resident_vision_prices_only_the_assistant_at_64(plans):
+    stock, extended = plans["resident"], plans["extended"]
+    before, after = _flags(stock), _flags(extended)
+    assert before["dnub"] is None and after["dnub"] == "64"
+    assert int(after["c"]) > int(before["c"])
+    assert int(after["c"]) % 256 == 0
+    assert before["ub"] == after["ub"] == "1120"
+    assert before["spec"] == after["spec"] == "draft-mtp"
+    assert H.flag(extended, "--fit") == "off" and after["moe"] is None
+    assert H.flag(extended, "--parallel") == "1"
+
+
+def test_resident_vision_respects_draft_override(plans):
+    argv = plans["override"]
+    assert argv.count("--spec-draft-n-ubatch") == 1
+    assert _flags(argv)["dnub"] == "256"
+
+
+@pytest.mark.parametrize(
+    "default, opted",
+    [("win", "win_on"), ("rocm", "rocm_on"), ("rocm_win", "rocm_win_on")],
+)
+def test_windows_and_rocm_only_on_opt_in(plans, default, opted):
+    before, after = _flags(plans[default]), _flags(plans[opted])
+    assert before["dnub"] is None and after["dnub"] == "64"
+    assert int(after["c"]) > int(before["c"])
+    assert before["ub"] == after["ub"] == "1120"
+
+
+def test_explicit_context_keeps_the_target_width(plans):
+    f = _flags(plans["explicit"])
+    assert f["c"] == "114688" and f["dnub"] is None
