@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What the part of a tool result that did not fit says about the request.
-
-A page longer than its room used to be shown from the top and nothing else, so in a small window the
-model saw the introduction and answered from that. Exact passages from the rest, with where they are,
-cost little and say whether, and where, to read on.
-"""
+"""What the part of a tool result that did not fit says about the request, quoted with where it is."""
 
 from __future__ import annotations
 
@@ -17,13 +12,11 @@ from collections import Counter
 from core.inference.turn_record import _URL, _blocks, _words
 
 MAX_CHARS = 2000
-# Of the room a cut result has, when there is none beside it.
 SHARE = 0.25
 _LEAST_CHARS = 60
 _SCAN_CHARS = 400_000
 _REQUEST_CHARS = 8000
 _MAX_ITEMS = 24
-# What separates the things one request asks for.
 _ITEMS = re.compile(r"[,;\n、，；]|[.?!。？！](?=\s|$)|\b(?:and|or|then)\b", re.IGNORECASE)
 # BM25's usual saturation, with less weight on length: passages are short already.
 _K1, _B = 1.2, 0.4

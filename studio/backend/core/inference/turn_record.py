@@ -186,7 +186,6 @@ def _page_read(exchange: _Exchange) -> Optional[tuple[int, Optional[int], Option
 
 
 def _further(exchange: _Exchange) -> list[tuple[int, str]]:
-    """(character, passage) for the matches a cut page read quotes from the part it left out."""
     from core.inference.tools import _PAGE_READ_ON_RE
 
     notice = _PAGE_READ_ON_RE.search(exchange.body)

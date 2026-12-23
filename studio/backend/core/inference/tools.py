@@ -78,7 +78,6 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
     default = None,
 )
 
-# What the user asked for, so a result that must be cut can keep what bears on it.
 _REQUEST_TEXT: ContextVar = ContextVar("unsloth_request_text", default = "")
 
 import uuid

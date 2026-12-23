@@ -36,7 +36,6 @@ def _read(
     **arguments,
 ):
     monkeypatch.setattr(tools, "_download_page", lambda url, **kwargs: ("text", url, page))
-    # As the tool loops send it on.
     arguments = {"url": "https://example.com/harbour", **arguments}
     # In a context of its own: the budget it sets would size the results of the tests that follow.
     return contextvars.copy_context().run(
