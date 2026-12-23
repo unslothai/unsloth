@@ -68,8 +68,7 @@ _DEVICE_MASKS = (
     "ROCR_VISIBLE_DEVICES",
     "ZE_AFFINITY_MASK",
 )
-# Values that mean the same on a host with no GPU, besides unset and empty: hide_accelerators() (real_accelerator.py)
-# sets -1 in the ranks of some harnesses only, and the zygote's environment has the variable unset.
+# Equal on a host with no GPU: hide_accelerators() sets -1 in some harnesses' ranks, the zygote has it unset.
 _HIDES_ALL = {"ZE_AFFINITY_MASK": (None, "", "-1")}
 # Environment scans during the import that only look at names with a prefix: (scanning function) -> prefix.
 _PREFIX_SCANS = {
@@ -1460,7 +1459,7 @@ if __name__ == "__main__":
         found = summary(sys.argv[2])
         print(json.dumps(found, indent = 2))
         if found["counts"]["respawn"] and not found["counts"]["hit"]:
-            # The tests still pass then, only slower: every rank imports unsloth again (2026-12-17 to 22).
+            # The tests still pass then, only slower, so nothing else shows it.
             print(
                 "::warning title=Rank zygote unused::every forked rank that ran the conftest started again"
             )
