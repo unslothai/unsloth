@@ -23,6 +23,7 @@ from core.inference.context_window import (
     _reply_floor,
     _reply_shows_execution,
     compact_completed_tool_arguments,
+    compact_refused_tool_arguments,
 )
 from core.inference.cut_thought import notes_alone
 from core.inference.instruction_pin import _FUNCTION_WORDS
@@ -752,7 +753,12 @@ def _standins(exchange: _Exchange) -> tuple[dict, dict]:
     reply = {"role": "tool", "tool_call_id": call["id"], **({"name": name} if name else {})}
     host = {"role": "assistant", "content": "", "tool_calls": [call]}
     # A message of its own, not a copy that stands for one of the turn's.
-    host = compact_completed_tool_arguments([host, {**reply, "content": exchange.body}])[0][0]
+    pair = [host, {**reply, "content": exchange.body}]
+    if _reply_shows_execution(exchange.body):
+        host = compact_completed_tool_arguments(pair)[0][0]
+    else:
+        # The turn holds a declined call whole; the loop shows it like this.
+        host = compact_refused_tool_arguments(pair, call["id"])[0]
     return dict(host), reply
 
 
