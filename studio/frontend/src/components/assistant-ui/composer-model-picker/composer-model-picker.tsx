@@ -46,6 +46,7 @@ import {
 import { DROP_CUE_CLASS } from "@/features/chat/hooks/use-sidebar-drag";
 import {} from "@/features/chat/model-catalog";
 import { providerLogoPath } from "@/features/chat/provider-logo-path";
+import { ensureServedModelControls } from "@/features/chat/served-model-catalog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import {
@@ -951,6 +952,15 @@ function hasRowMark(row?: RowMarkRow): boolean {
   return row?.kind === "external"
     ? Boolean(row.providerType)
     : rowMaker(row) !== null || rowMarkName(row) !== undefined;
+}
+
+export function LoadedModelMark({
+  modelId,
+  label,
+  fallback,
+}: { modelId: string; label: string; fallback: ReactNode }) {
+  const row: RowMarkRow = { kind: "loaded", id: modelId, label };
+  return hasRowMark(row) ? <RowMark row={row} /> : fallback;
 }
 
 export function RecordedModelMark({
@@ -1997,6 +2007,7 @@ export function ComposerModelPicker({
       setLocalOpen(next);
     }
   };
+  useEffect(() => ensureServedModelControls(checkpoint), [checkpoint, open]);
   const [configTarget, setConfigTarget] = useState<ModelPickTarget | null>(
     null,
   );
@@ -3515,20 +3526,21 @@ export function ComposerModelPicker({
     },
   });
   // No thinking controls: nothing to collapse to, whatever the quants.
+  const ownsReasoning = !pane || pane.reasoningPane !== undefined;
   const noThinking =
-    !(pane || modelLoading) &&
-    !(
-      reasoning.supportsReasoning ||
-      reasoning.supportsPreserve ||
-      reasoning.supportsFast
-    );
+    !modelLoading &&
+    !(pane
+      ? ownsReasoning && reasoning.supportsReasoning
+      : reasoning.supportsReasoning ||
+        reasoning.supportsPreserve ||
+        reasoning.supportsFast);
   const isExpanded = expanded || !chosenName || noThinking || smallScreen;
-  // Stored, so the next pick does not load into the collapsed view.
+  // Stored, so the next pick does not load into the collapsed view. Chat's own choice only.
   useEffect(() => {
-    if (noThinking && !expanded) {
+    if (!pane && noThinking && !expanded) {
       setExpanded(true);
     }
-  }, [noThinking, expanded, setExpanded]);
+  }, [pane, noThinking, expanded, setExpanded]);
   useAnimatedListHeight(listEl);
 
   const resetView = useCallback(() => {
@@ -3559,7 +3571,7 @@ export function ComposerModelPicker({
   // Runs once the load settles, when the store holds the new model's reasoning.
   const closeIfNoThinking = useRef(() => {});
   closeIfNoThinking.current = () => {
-    if (noThinking) {
+    if (!pane && noThinking) {
       setOpen(false);
     }
   };
@@ -4359,7 +4371,6 @@ export function ComposerModelPicker({
     requestAnimationFrame(() => searchRef.current?.focus());
   };
 
-  const ownsReasoning = !pane || pane.reasoningPane !== undefined;
   const showEffort =
     ownsReasoning && reasoning.isEffort && reasoning.levels.length > 1;
   const showThinkingSwitch =
@@ -5925,6 +5936,7 @@ export function ComposerModelPicker({
               setConnectedSettings(null);
             }
           }}
+          providerId={parsed?.providerId}
           modelId={parsed?.modelId ?? row.label}
           displayName={row.label}
           providerName={row.providerName ?? provider?.name ?? ""}

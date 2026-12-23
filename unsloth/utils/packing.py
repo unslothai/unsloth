@@ -18,6 +18,7 @@ import copy
 import inspect
 import types
 import logging
+import math
 import os
 import sys
 import threading
@@ -1736,6 +1737,43 @@ def _install_packed_forward_no_cache(model) -> None:
         logging.getLogger(__name__).info(
             f"Unsloth: packed forward cache guard not installed ({exc})"
         )
+
+
+def _raise_packed_neftune_alpha(module, args, kwargs):
+    # NEFTune scales noise by 1/sqrt(row length); packed rows are longer than the padded rows they replace.
+    lengths, input_ids = kwargs.get("packed_seq_lengths"), kwargs.get("input_ids")
+    if lengths is None or input_ids is None or not module.training or _is_compiling():
+        return
+    embeddings = module.get_input_embeddings()
+    alpha = getattr(embeddings, "neftune_noise_alpha", None)
+    # A PEFT wrapper around this module already raised alpha for this forward.
+    if alpha is None or hasattr(embeddings, "_unsloth_neftune_raised"):
+        return
+    lengths = _host_segment_lengths(lengths)
+    longest = max(lengths)
+    blocks = sys.modules.get("unsloth.models._block_compile")
+    if blocks is not None and lengths in blocks.ROWS_LONGEST_IS_PADDING:
+        longest = max(lengths[:-1])
+
+    def restore(*_):
+        for handle in handles:
+            handle.remove()
+        embeddings.neftune_noise_alpha = alpha
+        del embeddings._unsloth_neftune_raised
+
+    embeddings._unsloth_neftune_raised = True
+    embeddings.neftune_noise_alpha = alpha * math.sqrt(input_ids.shape[1] / longest)
+    # Registered last: runs after the noise, before the layers, where a layer-major window starts its next micro-batch.
+    # The module hook covers a forward that fails before the embeddings.
+    handles = [m.register_forward_hook(restore, always_call = True) for m in (embeddings, module)]
+
+
+def install_packed_neftune_alpha(model) -> None:
+    """Install on the model the trainer calls: PEFT can run its base model's forward directly, skipping its hooks."""
+    # vars, not getattr: on a PEFT wrapper, getattr finds the base model's mark.
+    if "_unsloth_packed_neftune" not in vars(model):
+        model._unsloth_packed_neftune = True
+        model.register_forward_pre_hook(_raise_packed_neftune_alpha, with_kwargs = True)
 
 
 def _wrap_qkv_conv_forward(conv, owner) -> None:

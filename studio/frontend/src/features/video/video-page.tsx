@@ -285,7 +285,7 @@ import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
 import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
-import { watchSavingPhase } from "@/lib/swap-save-phase";
+import { WAITING_FOR_PREVIOUS_LOAD, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { loadGalleryUntil } from "@/lib/gallery-deep-link";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
@@ -636,12 +636,23 @@ function loadFraction(p: VideoLoadProgress): number | null {
   return Math.min(1, p.downloaded_bytes / p.expected_bytes);
 }
 
+const LOAD_BUTTON_CLASS = "!h-[calc(34px*var(--ui-space-scale,1))] rounded-full text-xs";
+
 function loadStatus(p: VideoLoadProgress) {
   if (p.phase === "saving_chat_context") {
     return {
       title: "Saving chat context…",
       brief: "Saving chat context",
       message: "Saving the chat model's context so it can resume after this load.",
+      progressPercent: null,
+      progressLabel: null,
+    };
+  }
+  if (p.phase === WAITING_FOR_PREVIOUS_LOAD) {
+    return {
+      title: "Waiting for the previous load to stop…",
+      brief: "Waiting for the previous load",
+      message: "The load you stopped is still giving its memory back. This model loads right after that.",
       progressPercent: null,
       progressLabel: null,
     };
@@ -3007,6 +3018,12 @@ function VideoGenerator({
         pendingEvicted.current = [];
         dismissLoadFailureToasts();
         toast.success("Model loaded", evictedToastOptions(evicted));
+        if (loaded.load_notice) {
+          toast.warning("Damaged model file", {
+            description: loaded.load_notice,
+            duration: 15000,
+          });
+        }
         setBusy(null);
         quantRevert.current?.commitRecipeClaim?.();
         quantRevert.current = null;
@@ -3218,7 +3235,7 @@ function VideoGenerator({
       try {
         const p = await readAfterUnload(pendingUnload, () => getVideoLoadProgress(signal));
         if (signal.aborted) return;
-        if (p.phase === "downloading" || p.phase === "finalizing") {
+        if (p.phase === "downloading" || p.phase === "finalizing" || p.phase === WAITING_FOR_PREVIOUS_LOAD) {
           setBusy("loading");
           dismissLoadToast();
           lastLoadSig.current = null;
@@ -4199,6 +4216,7 @@ function VideoGenerator({
     if (request) handleDeployVideoAdapter(request);
   }, [active, deployRequest, handleDeployVideoAdapter]);
 
+  const [stoppingLoad, setStoppingLoad] = useState(false);
   // True only when the backend accepted the unload.
   const handleUnload = useCallback((): Promise<boolean> => {
     if (pendingUnload.current) return pendingUnload.current;
@@ -4229,6 +4247,7 @@ function VideoGenerator({
     };
     pendingUnload.current = unload().finally(() => {
       pendingUnload.current = null;
+      setStoppingLoad(false);
       // A restore during the wait set "loading" deliberately; keep its Cancel controls.
       setBusy((prev) => (prev === "unloading" ? null : prev));
     });
@@ -4241,6 +4260,7 @@ function VideoGenerator({
   // Cancelling a load IS the unload; only cache remains, so reloading resumes.
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
+    setStoppingLoad(true);
     if (await handleUnload()) {
       toast.info("Stopped loading the model", {
         description: "Anything already downloaded stays cached, so loading it again resumes.",
@@ -4802,6 +4822,17 @@ function VideoGenerator({
             {/* The load's own cancel, beside the selector rather than inside it: the selector's eject needs
                 a resident model, so it is hidden for exactly the span a first load runs. A real button,
                 so it is keyboard reachable. Says "load", never "download": that Cancel stops another job. */}
+            {pageMode !== "train" && stoppingLoad && busy === "unloading" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={true}
+                className={LOAD_BUTTON_CLASS}
+              >
+                Stopping load…
+              </Button>
+            )}
             {pageMode !== "train" && busy === "loading" && (
               <Tooltip>
                 <TooltipTrigger asChild={true}>
@@ -4810,7 +4841,7 @@ function VideoGenerator({
                     variant="outline"
                     size="sm"
                     aria-label="Cancel load"
-                    className="!h-[calc(34px*var(--ui-space-scale,1))] rounded-full text-xs"
+                    className={LOAD_BUTTON_CLASS}
                     onClick={() => void handleCancelLoad()}
                   >
                     Cancel load

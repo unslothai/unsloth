@@ -6,6 +6,7 @@ import { TTS_MAX_TOKENS } from "@/features/audio/audio-workspace-constants";
 import { authFetch } from "@/features/auth";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
+import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
 import { toast } from "@/lib/toast";
 import type { SpeechSynthesisAdapter } from "@assistant-ui/react";
 import {
@@ -379,9 +380,9 @@ export async function generateStudioTtsAudio(
       builtinVoice = builtinVoiceFor(voices, await soleLoadedSpeechModelId(signal));
     }
   }
-  const response = await authFetch("/api/inference/audio/generate", {
+  const reply = await authFetch("/api/inference/audio/generate", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify({
       messages: [{ role: "user", content: text }],
       stream: false,
@@ -394,6 +395,7 @@ export async function generateStudioTtsAudio(
     }),
     signal,
   });
+  const response = await readPaddedReply(reply);
   if (!response.ok) {
     // Some refusals nest the message ({detail: {error: {message}}}), so read it like other routes.
     const body: unknown = await response.json().catch(() => null);

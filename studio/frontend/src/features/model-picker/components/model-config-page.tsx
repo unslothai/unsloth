@@ -183,6 +183,7 @@ import {
 } from "../model-config/llama-extra-args";
 import {
   attachedLoraAdapters,
+  downloadedLoraRows,
   loraAdapterChoices,
   loraAdapterLabel,
   loraAdapterPathPlaceholder,
@@ -275,6 +276,7 @@ import {
   deleteEngramTable,
   formatBytes,
   listGgufVariants,
+  useCachedLoraAdapters,
   useGgufVariantsCacheVersion,
 } from "@/features/hub";
 import { TrashIcon } from "@/lib/hugeicons-derived";
@@ -2891,7 +2893,11 @@ function LoraAdapterRow({
   const t = useT();
   const loras = useChatRuntimeStore((s) => s.loras);
   const deviceType = usePlatformStore((s) => s.deviceType);
-  const choices = useMemo(() => loraAdapterChoices(loras), [loras]);
+  const downloaded = useCachedLoraAdapters();
+  const choices = useMemo(
+    () => loraAdapterChoices([...loras, ...downloadedLoraRows(downloaded)]),
+    [loras, downloaded],
+  );
   const attached = attachedLoraAdapters(config.llamaExtraArgs);
   const attachedPaths = new Set(attached.map((a) => a.path));
   const available = choices.filter((c) => !attachedPaths.has(c.path));
@@ -2920,11 +2926,11 @@ function LoraAdapterRow({
   return (
     <div className="space-y-2" data-lora-adapter-row="">
       <div className={`${ROW_CLASS} gap-2`}>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <span className={LABEL_CLASS_WRAP}>{t("modelConfigPage.lora.label")}</span>
           <InfoHint>{t("modelConfigPage.lora.hint")}</InfoHint>
         </div>
-        <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+        <div className={`flex items-center justify-end gap-2 ${pathMode ? "min-w-0 flex-1" : "shrink-0"}`}>
           {pathMode ? (
             <>
               <input
@@ -2937,6 +2943,8 @@ function LoraAdapterRow({
                 title={loraAdapterPathPlaceholder(deviceType)}
                 aria-label={t("modelConfigPage.lora.pathAria")}
                 onChange={(event) => setPathDraft(event.target.value)}
+                // A download listed while this field is in use must not swap it for the dropdown.
+                onFocus={() => setOtherOpen(true)}
                 onBlur={() => {
                   if (!pathDraft.trim()) {
                     setOtherOpen(false);

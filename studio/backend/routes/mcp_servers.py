@@ -63,6 +63,7 @@ from core.inference.mcp_client import (
     is_studio_tools,
     join_stdio_command,
     list_tools_async,
+    offers_sign_in,
     oauth_client_kwargs,
     oauth_probe_error,
     parse_server_headers,
@@ -80,7 +81,7 @@ from core.inference.mcp_client import (
     until_signin,
 )
 from core.inference import mcp_connectors, mcp_local_configs
-from core.inference.mcp_config_import import parse_mcp_config
+from core.inference.mcp_config_import import parse_mcp_config, split_saved_command
 from core.inference.mcp_image import image_input_mappings, image_mapping
 from models.mcp_servers import (
     BlenderTest,
@@ -669,7 +670,9 @@ def list_mcp_servers(
     if via_api_key or no_credential:
         # url/headers hold argv/env secrets; blanking url allows bogus commands on update.
         rows = [row for row in rows if not is_stdio(row["url"])]
-    return [_row_to_response(row, include_headers = not no_credential) for row in rows]
+    return [
+        _row_to_response(row, include_headers = not (via_api_key or no_credential)) for row in rows
+    ]
 
 
 @router.get("/research-tools")
@@ -993,7 +996,9 @@ async def _apply_server_update(old, payload, via_api_key, no_credential):
     if changed:
         # Narrowed by env: another row sharing the command with a different env keeps its sessions.
         await _close_server_sessions(old)
-    return _row_to_response(mcp_servers_db.get_server(server_id), include_headers = not no_credential)
+    return _row_to_response(
+        mcp_servers_db.get_server(server_id), include_headers = not (via_api_key or no_credential)
+    )
 
 
 @router.delete("/{server_id}", status_code = 204)
@@ -1168,7 +1173,40 @@ async def import_mcp_servers(
     One bad entry never 400s the whole batch -- failures are reported per
     entry."""
     env = os.environ if _may_read_this_computer(via_api_key, no_credential) else None
-    return _import_config(payload.config, via_api_key, no_credential, env)
+    entries, errors = parse_mcp_config(payload.config, env)
+    asked = await asyncio.gather(*map(_asks_for_sign_in, entries))
+    return _import_config(
+        payload.config,
+        via_api_key,
+        no_credential,
+        env,
+        resolved = (entries, errors),
+        sign_in = [entry for entry, asks in zip(entries, asked) if asks],
+    )
+
+
+async def _asks_for_sign_in(entry) -> bool:
+    url = entry.url
+    if entry.use_oauth or not mcp_local_configs.uses_oauth(entry):
+        return False
+    # A "url" that is really a command must never run here.
+    if is_stdio(url) or is_studio_tools(url) or mcp_local_configs.url_has_credential(url):
+        return False
+    # GitHub answers 401 but has no client registration, so its sign-in cannot succeed.
+    if mcp_local_configs.is_token_app(url):
+        return False
+    # Google lists its tools without a login, so a probe cannot tell.
+    if mcp_local_configs.connector(entry):
+        return True
+    timeout = probe_timeout(url, False)
+    try:
+        headers = _normalize_headers(entry.headers)
+        await list_tools_async(url = url, headers = headers, timeout = timeout)
+    except McpAccessRefused as exc:
+        return await offers_sign_in(url, exc, timeout)
+    except Exception:  # noqa: BLE001
+        return False
+    return False
 
 
 def _may_read_this_computer(via_api_key: bool, no_credential: bool) -> bool:
@@ -1193,6 +1231,8 @@ def _saved_identities(
         oauth = bool(row.get("use_oauth")) and not is_stdio(row["url"])
         credential = None if visible is None else _credential(row["url"], visible, oauth)
         seen.append((row["display_name"], row["url"], credential))
+        if split := split_saved_command(row["url"]):
+            seen.append((row["display_name"], split, credential))
     return seen
 
 
@@ -1225,6 +1265,7 @@ def _import_config(
     web_sign_in: bool = False,
     selection: McpLocalImportRequest | None = None,
     resolved = None,
+    sign_in = (),
 ) -> McpServerImportResult:
     entries, errors = resolved if resolved is not None else parse_mcp_config(config, env)
     created: list[McpServerResponse] = []
@@ -1244,8 +1285,9 @@ def _import_config(
         except HTTPException as exc:
             errors.append(f"{entry.display_name}: {exc.detail}")
             continue
-        use_oauth = mcp_local_configs.uses_oauth(entry) if web_sign_in else entry.use_oauth
-        provider = mcp_local_configs.connector(entry) if web_sign_in else None
+        asks_sign_in = web_sign_in or entry in sign_in
+        use_oauth = mcp_local_configs.uses_oauth(entry) if asks_sign_in else entry.use_oauth
+        provider = mcp_local_configs.connector(entry) if asks_sign_in else None
         if provider:
             url = provider.url
         credential = _credential(url, headers, use_oauth)
@@ -1284,7 +1326,7 @@ def _import_config(
             allowed_tools_json = json.dumps(entry.allowed_tools)
             if entry.allowed_tools is not None
             else None,
-            oauth_flow = OAUTH_FLOW_WEB if web_sign_in and use_oauth else None,
+            oauth_flow = OAUTH_FLOW_WEB if asks_sign_in and use_oauth else None,
         )
         seen.append((name, url, None if no_credential else credential))
         created.append(_row_to_response(mcp_servers_db.get_server(server_id)))
@@ -1332,7 +1374,7 @@ def _token_target(rows, name, url, entry, provider):
     if [k for k, _ in before] != [k for k, _ in after] or len(dict(after)) != len(after):
         return None
     if any(
-        k not in mcp_local_configs.CREDENTIAL_HEADERS and v != new
+        not mcp_local_configs.is_credential_header(k) and v != new
         for (k, v), (_, new) in zip(before, after)
     ):
         return None
@@ -1762,6 +1804,7 @@ async def call_mcp_ui_tool(
         is_potentially_unsafe_tool_call,
         mcp_tool_definition,
     )
+    from state.tool_approvals import connection_token
     from state.tool_policy import get_tool_policy, tools_off_message
 
     if get_tool_policy() is False:
@@ -1793,7 +1836,9 @@ async def call_mcp_ui_tool(
         mode != "auto"
         or is_potentially_unsafe_tool_call(f"{MCP_TOOL_PREFIX}{server_id}__{tool_name}", arguments)
     )
-    if needs_approval and not payload.approved:
+    connection = connection_token(mcp_servers_db.approval_identity(server))
+    approved = payload.approved and payload.connection in (None, connection)
+    if needs_approval and not approved:
         raise HTTPException(status_code = 409, detail = UI_TOOL_APPROVAL_REQUIRED)
     try:
         result = await asyncio.to_thread(
@@ -1810,7 +1855,7 @@ async def call_mcp_ui_tool(
             event = "mcp_servers.ui_tool_call_failed",
             log = logger,
         )
-    return McpUiToolCallResult(**result)
+    return McpUiToolCallResult(**result, connection = connection)
 
 
 @router.get("/connectors", response_model = list[McpConnectorResponse])
@@ -2057,7 +2102,9 @@ async def sign_out_mcp_server(
     await _retire_oauth_grant(server)
     invalidate_tool_cache(server_id)
     await _close_server_sessions(server)
-    return _row_to_response(mcp_servers_db.get_server(server_id), include_headers = not no_credential)
+    return _row_to_response(
+        mcp_servers_db.get_server(server_id), include_headers = not (via_api_key or no_credential)
+    )
 
 
 @public_router.get("/oauth/callback", include_in_schema = False)
