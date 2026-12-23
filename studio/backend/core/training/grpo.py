@@ -1450,13 +1450,33 @@ def _tool_calls(calls: Any) -> list[dict]:
     return out
 
 
-def _messages(value: Any) -> Optional[list[dict]]:
+_DIRECT_ROLES = {"human": "user", "gpt": "assistant"}
+_INPUT_OUTPUT_ROLES = {"input": "user", "output": "assistant"}
+
+
+def _turn_roles(value: Any) -> Optional[list[str]]:
     if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
         return None
-    out = []
+    raw_roles = []
     for m in value:
-        role = str(m.get("role") or m.get("from") or "user").strip().lower()
-        role = {"human": "user", "gpt": "assistant"}.get(role, role)
+        raw = str(m.get("role") or "").strip() or str(m.get("from") or "").strip()
+        role = (raw or "user").lower()
+        raw_roles.append(_DIRECT_ROLES.get(role, role))
+    seen = set(raw_roles)
+    return [
+        mapped
+        if (mapped := _INPUT_OUTPUT_ROLES.get(role)) is not None and mapped not in seen
+        else role
+        for role in raw_roles
+    ]
+
+
+def _messages(value: Any) -> Optional[list[dict]]:
+    roles = _turn_roles(value)
+    if roles is None:
+        return None
+    out = []
+    for m, role in zip(value, roles):
         message = {"role": role, "content": _message_text(m)}
         reasoning = _reasoning(m, message["content"]) if role == "assistant" else None
         if reasoning:
@@ -1632,13 +1652,11 @@ def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
 
 
 def _final_assistant(value: Any) -> Optional[str]:
-    """An earlier assistant reply stays prompt history, not the answer."""
-    if isinstance(value, (list, tuple)) and value:
-        m = value[-1]
-        if isinstance(m, dict):
-            role = str(m.get("role") or m.get("from") or "").strip().lower()
-            if role in ("assistant", "gpt"):
-                return _message_text(m)
+    """The reference answer only when the conversation ends on an assistant turn; an earlier
+    assistant reply stays prompt history, not the answer."""
+    roles = _turn_roles(value)
+    if roles and roles[-1] == "assistant":
+        return _message_text(value[-1])
     return None
 
 
