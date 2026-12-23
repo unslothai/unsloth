@@ -3854,6 +3854,44 @@ def _refuse_private_push_to_public_repo(
         )
 
 
+def _keep_hub_model_card(
+    api,
+    repo_id,
+    revision = None,
+):
+    try:
+        keep = api.file_exists(repo_id, "README.md", revision = revision)
+        if keep:
+            print(f"Unsloth: {repo_id} already has a model card, so it is kept.")
+        return keep
+    except Exception as exc:
+        print(f"Unsloth: Could not check {repo_id} for a model card ({exc}), so none is uploaded.")
+        return True
+
+
+def _hub_model_card_with(api, repo_id, revision, tags, datasets):
+    # None: nothing to add, or the card cannot be read.
+    added = {"tags": tags, "datasets": datasets}
+    added = {key: [new] if isinstance(new, str) else new for key, new in added.items() if new}
+    if not added:
+        return None
+    from huggingface_hub import ModelCard
+
+    try:
+        # force_download: never fall back to an older cached card.
+        card = ModelCard.load(
+            api.hf_hub_download(repo_id, "README.md", revision = revision, force_download = True)
+        )
+        before = str(card)
+        for key, new in added.items():
+            old = card.data.get(key) or []
+            card.data[key] = list(dict.fromkeys([*([old] if isinstance(old, str) else old), *new]))
+        return str(card) if str(card) != before else None
+    except Exception as exc:
+        print(f"Unsloth: Could not add tags or datasets to the model card of {repo_id} ({exc}).")
+        return None
+
+
 def _determine_username(save_directory, old_username, token):
     username = ""
     save_directory = save_directory.lstrip("./")
@@ -6838,12 +6876,15 @@ This model was finetuned and converted to GGUF format using [Unsloth](https://gi
             '[<img src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth%20made%20with%20love.png" width="200"/>](https://github.com/unslothai/unsloth)\n'
         )
 
+        if _keep_hub_model_card(api, full_repo_id, revision):
+            readme_content = _hub_model_card_with(api, full_repo_id, revision, tags, datasets)
         # Uploaded from memory: for a non-PEFT model the save directory is the user's own checkpoint, whose README this must not overwrite.
-        operations.append(
-            CommitOperationAdd(
-                path_in_repo = "README.md", path_or_fileobj = readme_content.encode("utf-8")
+        if readme_content is not None:
+            operations.append(
+                CommitOperationAdd(
+                    path_in_repo = "README.md", path_or_fileobj = readme_content.encode("utf-8")
+                )
             )
-        )
 
         commit = api.create_commit(
             repo_id = full_repo_id,
