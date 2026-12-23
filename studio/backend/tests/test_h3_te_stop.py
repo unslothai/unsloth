@@ -195,6 +195,8 @@ def _attach_streamed_leaf_offload(monkeypatch, te: _TinyQwen3VL):
     def _cloned_staging(self):
         yield {param: tensor.clone() for param, tensor in self.cpu_param_dict.items()}
 
+    # Before the stand-in: the install sets this method too, and its real pinning needs an accelerator.
+    install_group_offload_buffer_restore()
     monkeypatch.setattr(go.ModuleGroup, "_pinned_memory_tensors", _cloned_staging)
     if _BufferInt8Linear not in go._GO_LC_SUPPORTED_PYTORCH_LAYERS:
         monkeypatch.setattr(
@@ -207,7 +209,6 @@ def _attach_streamed_leaf_offload(monkeypatch, te: _TinyQwen3VL):
     monkeypatch.setattr(go, "TorchDeviceBackend", lambda _dev: backend)
 
     te.requires_grad_(False)
-    install_group_offload_buffer_restore()
     cfg = go.GroupOffloadingConfig(
         onload_device = torch.device("cpu"),
         offload_device = torch.device("cpu"),
