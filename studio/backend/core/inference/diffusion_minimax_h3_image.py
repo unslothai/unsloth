@@ -8674,20 +8674,13 @@ def load_minimax_h3_image_pipeline(
         speed_levers = tuple(speed_levers) + (f"checkpoint_attention={int8_attention}",)
     if side_loras:
         from .diffusion_minimax_h3_image_lora import attach
-
-        side = attach(
-            transformer,
-            side_loras,
-            [weight for _path, weight in loras],
-            device,
-            resident = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
+        stats["lora_merged_layers"] = attach(
+            transformer, side_loras, [weight for _path, weight in loras], device
         )
-        stats["lora_merged_layers"] = len(side.seats)
         logger.info(
-            "diffusion.minimax_h3_image: %d LoRA(s) beside %d int8 layers of the hosted DiT, %d in their int8 multiply",
+            "diffusion.minimax_h3_image: %d LoRA(s) beside %d int8 layers of the hosted DiT",
             len(loras),
-            len(side.seats),
-            side.columns,
+            stats["lora_merged_layers"],
         )
     parked_gb = park_session_pieces(pipe, device, plan)
     if parked_gb:

@@ -235,7 +235,7 @@ def test_a_load_puts_the_lora_beside_the_hosted_int8_weights(release, monkeypatc
         int(CFG["attention_head_dim"]),
     )
     side = side_loras(pipe.transformer)
-    assert pipe._unsloth_h3_lora_layers == len(deltas) == len(side.seats) == 4 and not side.columns
+    assert pipe._unsloth_h3_lora_layers == len(deltas) == len(side.seats) == 4
     for name, weight in dense.items():
         # the int8 weights are the file's: a merge would round them again
         layer = pipe.transformer.get_submodule(name)
@@ -315,91 +315,6 @@ def test_a_fused_qkv_layer_takes_the_three_parts(tmp_path):
     )
     assert want.any() and torch.equal(attn.to_qkv.add(x, zero(3 * ATTN)), want)
     assert attn.to_qkv._terms[0].shape[1] == 4  # the shared A is kept once
-
-
-def _wide_layer(
-    monkeypatch,
-    rows = 192,
-    cols = 512,
-    group = 256,
-):
-    """An int8 layer as the fused rotated multiply runs it, on the CPU."""
-    from core.inference import diffusion_int8_gemm as gemm
-    from core.inference.diffusion_convrot import quantize_convrot_int8_weight as quantize
-
-    gen = torch.Generator().manual_seed(3)
-    codes, scale = quantize(torch.randn(rows, cols, generator = gen) * 0.02, group)
-    linear = torch.nn.Linear(cols, rows, bias = False)
-    weight = cq._int8_tensor("x.weight", codes, scale, torch.bfloat16)
-    linear.weight = torch.nn.Parameter(weight, requires_grad = False)
-    rec = ("v2", group, True, linear.weight, True)
-    monkeypatch.setattr(gemm, "_swapped_rec", lambda m: rec if m is linear else None)
-    return gemm, linear, codes.clone()
-
-
-@needs_torchao
-@pytest.mark.parametrize("size", [1.0, 40.0])
-def test_the_lora_as_columns_of_the_int8_multiply(monkeypatch, size):
-    from core.inference import diffusion_int8_lora_columns as columns
-
-    gemm, linear, codes = _wide_layer(monkeypatch)
-    rows, cols = codes.shape
-    gen = torch.Generator().manual_seed(4)
-    a = torch.randn(cols, 16, generator = gen) * 0.01
-    b = torch.randn(16, rows, generator = gen) * 0.01 * size
-    x = torch.randn(300, cols, generator = gen)
-    h = build_convrot_hadamard(256, device = "cpu", dtype = torch.float32)
-    turned = (x.reshape(300, -1, 256) @ h).reshape(300, cols)
-    xs = turned.abs().amax(1, keepdim = True) / 127
-    xq = (turned / xs).round().to(torch.int8)
-    ws = linear.weight.scale.reshape(-1).float()
-
-    def product(p):
-        wide = columns.widened(xq, p)
-        assert torch.equal(wide[:, :cols], xq)
-        return (wide.int() @ p.wide.int().T).float() * xs * ws
-
-    plain = (xq.int() @ codes.int().T).float() * xs * ws
-    rounding = (plain - x @ (codes.float() * ws[:, None] @ torch.block_diag(h, h).T).T).norm()
-    for strength in (1.0, 0.3, -0.7):
-        assert columns.install(linear, a, b * strength)
-        p = columns.installed(linear)
-        want = xs * xq.float() @ torch.block_diag(h, h).T @ a @ b * strength
-        got = product(p) - plain
-        assert (got - want).norm() <= 0.02 * want.norm() + 0.05 * rounding, strength
-        # the weight is still the file's, in the same memory, for every path that does not know the columns
-        assert p.holds(linear.weight.qdata) and torch.equal(linear.weight.qdata, codes)
-        assert gemm._cut_key(rows, cols + p.columns, 0, 0, False) == gemm._cut_key(
-            rows, cols, 0, 0, False
-        )
-    linear.weight.qdata = codes.clone()  # moved: the wide copy is not this weight any more
-    assert not p.holds(linear.weight.qdata)
-    assert not columns.install(linear, None, None) and columns.installed(linear) is None
-    monkeypatch.setenv(columns.COLUMNS_ENV, "0")
-    assert not columns.install(linear, a, b)
-
-
-@needs_torchao
-def test_a_layer_whose_multiply_takes_no_columns_adds_the_lora_itself(monkeypatch):
-    from core.inference import diffusion_int8_lora_columns as columns
-    from core.inference.diffusion_minimax_h3_image_lora import _side_lora_class
-
-    gemm, linear, codes = _wide_layer(monkeypatch)
-    rows, cols = codes.shape
-    layer = _side_lora_class()(linear, torch.bfloat16)
-    a, b = torch.randn(cols, 4), torch.randn(4, rows) * 0.01
-    layer.set_terms((a, b))
-    x = torch.randn(2, 5, cols, dtype = torch.bfloat16)
-    monkeypatch.setattr(
-        linear, "forward", lambda x: torch.zeros(*x.shape[:-1], rows, dtype = x.dtype)
-    )
-    want = layer(x)
-    assert want.any() and columns.install(linear, a, b)
-    assert torch.equal(
-        layer(x), want
-    )  # on the CPU the fused multiply refuses, and the product is added
-    layer.set_terms(None)
-    assert layer.columns is None and not layer(x).any()
 
 
 @pytest.mark.parametrize("beside", [True, False])
