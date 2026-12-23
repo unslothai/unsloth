@@ -366,7 +366,9 @@ test("a chat whose character has its own model leaves the attachment check to th
       new URL("../src/features/chat/audio-attachment-adapter.ts", import.meta.url),
       {
         "@/features/characters/answering-model": { characterModelAnswers },
+        "@/i18n": { translate: (key: string) => key },
         "@/lib/audio-utils": audioUtils,
+        "./utils/recording-transcript": { recordingTranscriptTarget: () => null },
         sonner: { toast: { error: (message: string) => errors.push(message) } },
         "./adapters/mic-clip-state": { micClipRecording: () => false },
         "./lib/external-model-label": { externalModelLabel: () => null },
