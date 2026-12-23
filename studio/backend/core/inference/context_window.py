@@ -660,13 +660,31 @@ def compact_executed_call_arguments(messages: list[dict], call_id: str) -> list[
     return _compact_one_call(messages, call_id, None)
 
 
+# Of a thought that gives way to what its own call returned, how it ended stays.
+_THOUGHT_END_CHARS = 600
+
+
+def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
+    """One just-run call with its arguments compacted, and of a long thought before it only the end:
+    both give way to its result, which is what the model asked for."""
+    shortened = compact_executed_call_arguments(messages, call_id)
+    at = _last_index_with_call(shortened, call_id) if call_id else -1
+    thought = shortened[at].get("reasoning_content") if at >= 0 else None
+    if not isinstance(thought, str) or len(thought) <= 2 * _THOUGHT_END_CHARS:
+        return shortened
+    end = thought[-_THOUGHT_END_CHARS:]
+    end = end.partition(" ")[2] or end
+    return [*shortened[:at], {**shortened[at], "reasoning_content": end}, *shortened[at + 1 :]]
+
+
 def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[dict]:
     """Drop declined call's arguments, named as never sent; refusal replies still cost prompt."""
     return _compact_one_call(messages, call_id, _REFUSED_PHRASE)
 
 
 def original_of(message: dict, branch: list[dict]) -> Optional[dict]:
-    """The message of ``branch`` that ``message`` is a copy of with its call arguments elided."""
+    """The message of ``branch`` that ``message`` is a copy of, with its call arguments elided or
+    only the end of its thought."""
 
     def signature(candidate: dict) -> list[tuple]:
         return [
@@ -675,18 +693,27 @@ def original_of(message: dict, branch: list[dict]) -> Optional[dict]:
             if isinstance(call, dict)
         ]
 
-    if not any(
+    calls = signature(message)
+    if not calls:
+        return None
+    elided = any(
         _RECEIPT_LEAF.search(str((call.get("function") or {}).get("arguments") or ""))
         for call in message.get("tool_calls") or ()
         if isinstance(call, dict)
-    ):
-        return None
-    calls = signature(message)
+    )
+    end = str(message.get("reasoning_content") or "")
+
+    def thought_cut(earlier: dict) -> bool:
+        thought = str(earlier.get("reasoning_content") or "")
+        return bool(end) and len(thought) > len(end) and thought.endswith(end)
+
     return next(
         (
             earlier
             for earlier in reversed(branch)
-            if earlier.get("role") == "assistant" and signature(earlier) == calls
+            if earlier.get("role") == "assistant"
+            and signature(earlier) == calls
+            and (elided or thought_cut(earlier))
         ),
         None,
     )

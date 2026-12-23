@@ -26,6 +26,7 @@ def _count(messages, *_args, **_kwargs):
         20
         + (
             len(str(message.get("content") or ""))
+            + len(str(message.get("reasoning_content") or ""))
             + len(json.dumps(message.get("tool_calls") or ""))
         )
         // 4
@@ -33,9 +34,17 @@ def _count(messages, *_args, **_kwargs):
     )
 
 
-def _call(name, arguments):
+def _call(
+    name,
+    arguments,
+    thought = "",
+):
     function = {"name": name, "arguments": json.dumps(arguments)}
-    return [_sse({"tool_calls": [{"index": 0, "id": "c1", "function": function}]}), _done()]
+    return [
+        *([_sse({"reasoning_content": thought})] if thought else []),
+        _sse({"tool_calls": [{"index": 0, "id": "c1", "function": function}]}),
+        _done(),
+    ]
 
 
 def _run(
@@ -45,6 +54,7 @@ def _run(
     *,
     tool = "terminal",
     overflow = "truncate_oldest",
+    thought = "",
 ):
     rooms, payloads = [], []
 
@@ -59,7 +69,7 @@ def _run(
     key = "command" if tool == "terminal" else "code"
     backend = _make_backend(
         monkeypatch,
-        [_call(tool, {key: _LINE * lines}), [_sse({"content": "Done."}), _done()]],
+        [_call(tool, {key: _LINE * lines}, thought), [_sse({"content": "Done."}), _done()]],
         payloads,
     )
     backend._effective_context_length = _CTX
@@ -118,3 +128,50 @@ def test_a_small_call_in_a_full_window_has_nothing_to_give_up(monkeypatch):
 
     assert room > 2000
     assert json.loads(str(arguments))["command"] == _LINE
+
+
+def _thinks(words):
+    return " ".join(f"step{n}" for n in range(words)) + " so I run the tests."
+
+
+def _own_thought(sent):
+    return next(m for m in sent if m.get("tool_calls")).get("reasoning_content") or ""
+
+
+_LOG = "".join(f"FAILED test_{n}: expected {n * 7}, got {n * 7 + 1}\n" for n in range(24))
+
+
+def test_a_long_thought_gives_way_to_the_result_of_its_call(monkeypatch):
+    _, shown, arguments, sent = _run(monkeypatch, 2, _LOG, thought = _thinks(1350))
+
+    assert _LOG.strip() in shown
+    assert json.loads(str(arguments))["command"] == _LINE * 2
+    thought = _own_thought(sent)
+    assert thought.endswith("so I run the tests.") and 300 < len(thought) <= 600
+    assert _count(sent) < _CTX - _CTX // 4
+
+
+def test_a_thought_stays_whole_beside_a_result_that_fits(monkeypatch):
+    _, shown, _, sent = _run(monkeypatch, 2, "OK\n", thought = _thinks(1350))
+
+    assert "OK" in shown and _own_thought(sent) == _thinks(1350)
+
+
+def test_a_result_no_longer_than_what_would_be_said_instead_is_kept():
+    token = tools_module._REQUEST_RESULT_BUDGET.set(0)
+    try:
+        assert tools_module._fit_result_to_room(_ERROR, "terminal") == _ERROR
+        assert "no context room left" in tools_module._fit_result_to_room(_LOG, "terminal")
+    finally:
+        tools_module._REQUEST_RESULT_BUDGET.reset(token)
+
+
+def test_a_shortened_thought_is_known_as_a_copy():
+    from core.inference.context_window import original_of, without_own_text
+
+    call = {"id": "c1", "function": {"name": "terminal", "arguments": "{}"}}
+    message = {"role": "assistant", "reasoning_content": _thinks(900), "tool_calls": [call]}
+    copy = without_own_text([message], "c1")[0]
+    assert copy is not message and original_of(copy, [message]) is message
+    other = {**message, "reasoning_content": "Another thought."}
+    assert original_of(message, [message]) is None and original_of(other, [message]) is None

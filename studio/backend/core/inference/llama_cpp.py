@@ -80,7 +80,6 @@ from core.inference.context_window import (
     prompt_budget,
     prompt_trigger,
     compact_completed_tool_arguments,
-    compact_executed_call_arguments,
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     _last_index_with_call,
@@ -102,6 +101,7 @@ from core.inference.context_window import (
     tool_result_budget,
     turn_is_servable,
     turn_overflow_tokens,
+    without_own_text,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
 from core.inference.llama_video_input import video_tools
@@ -66446,9 +66446,7 @@ class LlamaCppBackend:
                             try:
                                 pending = [*conversation, probe]
                                 if shorten_call:
-                                    pending = compact_executed_call_arguments(
-                                        pending, decision.tool_call_id
-                                    )
+                                    pending = without_own_text(pending, decision.tool_call_id)
                                 if (
                                     not _iteration_can_reset
                                     or not _request_uses_checkpoint(context_policy)
@@ -66520,7 +66518,7 @@ class LlamaCppBackend:
                     def _room_without_own_text(probe, max_result_tokens, pending_tokens):
                         """(tokens for the result, prompt tokens) with this call's text shortened, or None."""
                         pending = [*conversation, probe]
-                        shortened = compact_executed_call_arguments(pending, decision.tool_call_id)
+                        shortened = without_own_text(pending, decision.tool_call_id)
                         if all(new is old for new, old in zip(shortened, pending)):
                             return None
                         try:
@@ -66630,7 +66628,7 @@ class LlamaCppBackend:
                                         continue
                                 # The refusal renders the call arguments, so compact them too or the next generation overflows the window; nothing ran, so nothing on disk reflects them.
                                 if decision.tool_call_id:
-                                    _as_if_run = compact_executed_call_arguments(
+                                    _as_if_run = without_own_text(
                                         [*conversation, _probe_message],
                                         decision.tool_call_id,
                                     )
@@ -67270,9 +67268,7 @@ class LlamaCppBackend:
                             _shorten_call = True
                     if _shorten_call and decision.tool_call_id:
                         _before_len = len(json.dumps(conversation, default = str))
-                        conversation[:] = compact_executed_call_arguments(
-                            conversation, decision.tool_call_id
-                        )
+                        conversation[:] = without_own_text(conversation, decision.tool_call_id)
                         logger.info(
                             "Compacted %s arguments after running it: %d -> %d chars",
                             decision.tool_name,
