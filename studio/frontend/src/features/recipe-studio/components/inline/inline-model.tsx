@@ -178,7 +178,7 @@ export function InlineModel(props: InlineModelProps): ReactElement {
             className="nodrag h-8 w-full text-xs"
             type="number"
             placeholder="0.7"
-            value={modelConfig.inference_temperature ?? ""}
+            value={modelConfig.inference_temperature?.replace(",", ".") ?? ""}
             onChange={(event) =>
               props.onUpdate({
                 // biome-ignore lint/style/useNamingConvention: api schema

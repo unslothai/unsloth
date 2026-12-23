@@ -32,6 +32,12 @@ def _load():
 bc = _load()
 
 
+needs_hooks_stack = pytest.mark.skipif(
+    not hasattr(torch._C._autograd, "_top_saved_tensors_default_hooks"),
+    reason = "torch < 2.8 cannot tell a non-reentrant checkpoint",
+)
+
+
 @pytest.fixture(autouse = True)
 def _block_env(monkeypatch):
     for key in (
@@ -43,6 +49,7 @@ def _block_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 0.0)
 
 
 @pytest.mark.parametrize(
@@ -335,6 +342,7 @@ def test_static_reason_full_finetuning(monkeypatch):
         is_cuda = True
 
     layer = torch.nn.Linear(4, 4)  # every weight trainable
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch, "__version__", "2.14.1")
     assert bc._auto_static_reason(layer, FakeCuda()) == "full finetuning"
@@ -489,6 +497,7 @@ def test_auto_waits_for_the_keep_plan_under_nonreentrant_checkpointing(monkeypat
     assert len(timed) == bc._AUTO_MEASURE_CALLS
 
 
+@needs_hooks_stack
 def test_auto_nonreentrant_after_the_plan_keeps_graphs_off(monkeypatch):
     layers, calls, _, timed = _harness(monkeypatch)
     _keep_planner(monkeypatch, pending = False)
@@ -499,6 +508,7 @@ def test_auto_nonreentrant_after_the_plan_keeps_graphs_off(monkeypatch):
     assert not timed
 
 
+@needs_hooks_stack
 def test_auto_nonreentrant_wait_for_the_plan_is_capped(monkeypatch):
     layers, calls, _, timed = _harness(monkeypatch)
     _keep_planner(monkeypatch, pending = True)

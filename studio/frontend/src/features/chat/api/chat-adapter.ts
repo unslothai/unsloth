@@ -78,10 +78,12 @@ import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/ll
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { resolveSpeculativeType } from "@/lib/speculative-modes";
 
-import { getSkillsSnapshot, settleSkillsForText } from "./skills-api";
+import { settleChatSkills } from "./project-skills";
 
-const skillsForTools = () =>
-  useSkillsSwitchStore.getState().on === false ? [] : getSkillsSnapshot().skills;
+const skillsForTools = async (projectId: string | null, messages: Parameters<typeof userTexts>[0]) => {
+  const skills = await settleChatSkills(projectId, userTexts(messages).join("\n"));
+  return useSkillsSwitchStore.getState().on === false ? [] : skills;
+};
 
 function messageText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -104,6 +106,7 @@ function userTexts(
 }
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
+import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
@@ -331,6 +334,7 @@ import {
   providerSupportsFastMode,
 } from "../provider-capabilities";
 import { selectCodeToolNames } from "./code-tool-placement";
+import { connectAppTool } from "../utils/connect-app";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { noteMcpToolUse } from "../stores/plus-menu-prefs-store";
@@ -474,6 +478,7 @@ import {
   markLiteralThinkTags,
   parseAssistantContent,
 } from "../utils/parse-assistant-content";
+import { audioPlayerTag, replayTextWithoutClips } from "../utils/audio-player-tag";
 import { createSegmentedAssistantText } from "../utils/incremental-assistant-content";
 import {
   createTrailingPlaceholderWatch,
@@ -490,6 +495,7 @@ import {
   createReasoningDurationTracker,
   lastReasoningGroupTextLength,
 } from "../utils/reasoning-duration";
+import { canSpeakReplyDirectly, readReplyAloud } from "../voice/spoken-reply";
 import { resolveLoadMaxSeqLength } from "../presets/preset-policy";
 import type { CachedGgufRepo, CachedModelRepo } from "./chat-api";
 import {
@@ -641,20 +647,20 @@ const EXTERNAL_ROUTING_REFUSALS: Record<
   { title: string; description: string; error: string }
 > = {
   "connections-disabled": {
-    title: "Connections are disabled.",
+    title: "Model providers are turned off.",
     description:
-      "Turn on Enable connections in Settings → Connections to use hosted models.",
-    error: "Connections disabled.",
+      "Turn on Enable model providers in Settings → Model providers to use hosted models.",
+    error: "Model providers are turned off.",
   },
   "connection-missing": {
-    title: "Connection not found.",
-    description: "Open Settings → Connections and add it again.",
-    error: "Connection not found.",
+    title: "Provider not found.",
+    description: "Open Settings → Model providers and add it again.",
+    error: "Provider not found.",
   },
   "missing-api-key": {
-    title: "Missing API key for selected connection.",
-    description: "Open Settings → Connections and set the API key again.",
-    error: "Missing connection API key.",
+    title: "Missing API key for selected provider.",
+    description: "Open Settings → Model providers and set the API key again.",
+    error: "Missing provider API key.",
   },
 };
 
@@ -751,6 +757,11 @@ type RunMessage = RunMessages[number];
 type OpenAIStreamAdapterOptions = {
   modelType?: ModelType;
   pairId?: string;
+  toolScope?: string;
+  side?: {
+    context: () => { role: "user" | "assistant"; content: string }[];
+    chat: () => string;
+  };
 };
 
 export const sentAudioNames = new Map<string, string>();
@@ -779,12 +790,17 @@ function isServerSideBuiltinToolPart(
 const FIRST_THREAD_SAVE_TIMEOUT_MS = 250;
 const rollingContextNoticeThreads = new Set<string>();
 
+type SaveRunningReply = (threadId: string) => Promise<void> | undefined;
+
 type ThreadAutosaveHandle = {
   registerFirstSave(threadId: string, promise: Promise<void>): Promise<void>;
   awaitFirstSave(threadId: string | undefined): Promise<void>;
+  registerReplySave(save: SaveRunningReply): () => void;
+  saveReply(threadId: string | undefined): Promise<void>;
 };
 
 const pendingFirstThreadSaves = new Map<string, Promise<void>>();
+const replySavers = new Set<SaveRunningReply>();
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -973,6 +989,20 @@ export const ThreadAutosaveHandle: ThreadAutosaveHandle = {
       return;
     }
     await Promise.race([pending, wait(FIRST_THREAD_SAVE_TIMEOUT_MS)]);
+  },
+
+  registerReplySave(save) {
+    replySavers.add(save);
+    return () => {
+      replySavers.delete(save);
+    };
+  },
+
+  async saveReply(threadId) {
+    if (!threadId) {
+      return;
+    }
+    await Promise.all([...replySavers].map((save) => save(threadId)));
   },
 };
 
@@ -1444,10 +1474,7 @@ function studioToolHistoryRequestFieldsAfterReplay(
 
 function sanitizeAssistantReplayText(text: string): string {
   // The tokens the model wrote last turn are renderer markup scoped to that message, not prose to repeat.
-  return stripSearchImageTokens(text).replace(
-    /data:audio\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g,
-    "[audio]",
-  );
+  return replayTextWithoutClips(stripSearchImageTokens(text));
 }
 
 function buildReplayContent(
@@ -2635,11 +2662,11 @@ export async function buildLocalTokenCountExtras(
   const sessionId = sandboxSessionIdFor(threadId, ragProjectId);
 
   // re-fetch for every counted user turn so skills created since page load match request pricing.
-  await settleSkillsForText(userTexts(messages).join("\n"));
   const skillTools = skillToolNames(
-    skillsForTools(),
+    await skillsForTools(ragProjectId, messages),
     codeToolsEnabled,
     userTexts(messages),
+    toolsEnabled || mcpEnabledForChat || ragOn,
   );
   const browserTools = browserAgentToolsForTurn();
   const computerTools = computerUseToolsForTurn();
@@ -2688,7 +2715,9 @@ export async function buildLocalTokenCountExtras(
       ...browserTools,
       ...computerTools,
       ...localMediaTools,
+      ...taskListTools(codeToolsEnabled || browserTools.length > 0),
       ...askUserTool(rawMessages),
+      ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(messages)),
     ],
     mcp_enabled: mcpEnabledForChat,
     ...mcpServerScope(threadId, state.mcpChatServerIds),
@@ -3201,6 +3230,7 @@ function restoreVisibleModelState(snapshot: VisibleModelStateSnapshot): void {
     trackQueuedSettings: false,
     // The model being stepped off is the one the background load put there.
     persist: false,
+    pickedInChat: true,
   });
   useChatRuntimeStore.setState({
     ...snapshot.runtime,
@@ -3934,6 +3964,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   /** A load failure was already toasted, so callers must not replace it with generic advice. */
   loadFailureReported?: boolean;
 }> {
+  const pickedInChat =
+    options?.preserveVisibleSettings === true || useChatRuntimeStore.getState().chatOwnsModel;
   options?.abortSignal?.throwIfAborted();
   if (!options?.skipAdoptServerModel) {
     const adoption = await adoptInFlightServerLoad(options?.abortSignal);
@@ -4366,6 +4398,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       useChatRuntimeStore
         .getState()
         .setCheckpoint(loadedModelId, candidate.ggufVariant ?? undefined, {
+          pickedInChat,
           trackQueuedSettings: !options?.preserveVisibleSettings,
         });
       const store = useChatRuntimeStore.getState();
@@ -4820,6 +4853,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore
           .getState()
           .setCheckpoint(DEFAULT_CHAT_MODEL_REPO, DEFAULT_CHAT_MODEL_VARIANT, {
+            pickedInChat,
             trackQueuedSettings: !options?.preserveVisibleSettings,
           });
         const store = useChatRuntimeStore.getState();
@@ -5089,7 +5123,7 @@ async function deepResearchRunSettings(
       ) !== true)
   ) {
     throw new Error(
-      "Deep research requires a selected local model or a connection whose provider supports Unsloth tools.",
+      "Deep research requires a selected local model or a provider that supports Unsloth tools.",
     );
   }
   const reasoningRequested =
@@ -5200,6 +5234,8 @@ export function createOpenAIStreamAdapter(
       // Before the first await: a pick made while this send is admitted is newer than its model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
       const authEpoch = getAuthSessionEpoch();
+      // Before any await: another chat may be on screen by then.
+      const sideContext = options.side?.context() ?? [];
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -5565,6 +5601,7 @@ export function createOpenAIStreamAdapter(
       let deepResearchArmed =
         runtime.deepResearchEnabled &&
         !options.pairId &&
+        !options.side &&
         (options.modelType === undefined || options.modelType === "base");
       const browserTools = browserAgentToolsForTurn();
       const computerTools = computerUseToolsForTurn();
@@ -5573,7 +5610,7 @@ export function createOpenAIStreamAdapter(
       // Local tool ids ("call_0") repeat across turns and panes, so scope by pane and thread
       // (unstable_threadId only, matching the reader's remoteId).
       const toolOutputPaneScope = toolThreadScope(
-        toolPaneScope(options.modelType, options.pairId),
+        options.toolScope ?? toolPaneScope(options.modelType, options.pairId),
         unstable_threadId,
       );
       const scopedToolOutputKey = (id: string) =>
@@ -6111,6 +6148,7 @@ export function createOpenAIStreamAdapter(
         .filter((message): message is NonNullable<typeof message> =>
           Boolean(message),
         );
+      if (sideContext.length > 0) outboundMessages = [...sideContext, ...outboundMessages];
       if (selectedImageEditReference) {
         const referenceMessage = toOpenAIImageEditReferenceMessage(
           selectedImageEditReference,
@@ -6398,7 +6436,9 @@ export function createOpenAIStreamAdapter(
       // A new chat's browser is the one on screen as it sends; a switch mid-run must not move it.
       const browserChat = options.pairId
         ? `compare:${options.pairId}`
-        : threadKey === "__default"
+        : options.side
+          ? options.side.chat()
+          : threadKey === "__default"
           ? shownBrowserChat()
           : undefined;
       // A first turn files its handles under "__default" and autosave re-keys them mid-run, so resolve per use.
@@ -6811,6 +6851,7 @@ export function createOpenAIStreamAdapter(
         backendToolCallId?: string;
         generationToolCallId?: string;
         toolApprovalId?: string;
+        mcpConnection?: string;
         textCursor?: number;
         _delta_index?: number;
         _has_stable_id?: boolean;
@@ -7075,6 +7116,7 @@ export function createOpenAIStreamAdapter(
             })) ?? []);
       // A spoken reply's audio, kept apart from the text so the player renders on its own.
       let spokenReplyPart: { type: "text"; text: string } | null = null;
+      let replyReader: string | null = null;
       // Previews cap parse cost at ~20% of main-thread time, lagging at most MAX_HELD_CHARS; final builds always parse.
       let livePreviewBuild = false;
       let nextLiveArgsParseAt = 0;
@@ -7181,6 +7223,7 @@ export function createOpenAIStreamAdapter(
               externalProvider.providerType,
               externalSelection.modelId,
               {
+                id: externalProvider.id,
                 isReasoningProvider: externalProvider.isReasoningModel === true,
                 baseUrl: externalProvider.baseUrl ?? null,
                 apiType: externalProvider.apiType,
@@ -7210,6 +7253,7 @@ export function createOpenAIStreamAdapter(
         clampReasoningEffortToLevels(
           reasoningEffort,
           externalReasoningCaps.reasoningEffortLevels,
+          externalReasoningCaps.fallbackEffort,
         ) as RequestReasoningEffort;
       // Clamp stale values to supported levels (gpt-oss low|medium|high, GLM high|max).
       const localReasoningEffort = clampReasoningEffortToLevels(
@@ -7515,14 +7559,17 @@ export function createOpenAIStreamAdapter(
         const buildRequestPayload = async (
           forceRefreshPublicKey = false,
         ): Promise<OpenAIChatCompletionsRequest> => {
-          if (supportsStudioToolsForThisTurn) {
-            // include every user turn because follow-ups still need skills mentioned earlier.
-            await settleSkillsForText(userTexts(outboundMessages).join("\n"));
-          }
           const skillTools = skillToolNames(
-            skillsForTools(),
+            // include every user turn because follow-ups still need skills mentioned earlier.
+            supportsStudioToolsForThisTurn
+              ? await skillsForTools(
+                  await resolveProjectId(resolvedThreadId, readThreadRecord),
+                  outboundMessages,
+                )
+              : [],
             codeToolsEnabled,
             userTexts(outboundMessages),
+            toolsEnabled || mcpEnabledForChat || ragEnabled || projectRagEnabled,
           );
           if (externalSelection && externalProvider) {
             // Per-thread container reuse; empty falls back to container_auto. Anthropic has its own key.
@@ -7704,6 +7751,7 @@ export function createOpenAIStreamAdapter(
                       ...browserTools,
                       ...computerTools,
                       ...localMediaTools,
+                      ...taskListTools(studioLocalCodeTools.length > 0 || browserTools.length > 0),
                       // Hosted tools with no local stand-in; their pills stay lit regardless, so listing only local
                       // names dropped Images/Fetch whenever another tool selected this branch. Search is excluded
                       // (Unsloth runs it above); Code rides along only when it resolved to the provider's sandbox.
@@ -7713,6 +7761,7 @@ export function createOpenAIStreamAdapter(
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
                       ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                      ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -7901,9 +7950,6 @@ export function createOpenAIStreamAdapter(
             // Turn-scoped: a stale screenshot here made the backend refuse every later text turn's durable run.
             image_base64: findLatestUserImageBase64(currentTurnMessages),
             audio_base64: turnAudioBase64,
-            ...(activeModel?.speaks && turnAudioBase64
-              ? { modalities: ["text", "audio"] }
-              : {}),
             extra_audio_base64:
               findLatestUserExtraAudioBase64(currentTurnMessages),
             video_base64: findLatestUserVideoBase64(currentTurnMessages),
@@ -7956,7 +8002,9 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
+                    ...taskListTools(codeToolsEnabled || browserTools.length > 0),
                     ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                    ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -8024,6 +8072,13 @@ export function createOpenAIStreamAdapter(
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.
               if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
+              }
+              if (activeModel?.speaks && requestPayload.audio_base64) {
+                if (canSpeakReplyDirectly(requestPayload, activeModel.chatAudio)) {
+                  requestPayload = { ...requestPayload, stop: undefined, modalities: ["text", "audio"] };
+                } else {
+                  replyReader = requestPayload.model;
+                }
               }
             } catch (error) {
               clearSelectedImageEditReference();
@@ -8159,6 +8214,7 @@ export function createOpenAIStreamAdapter(
                 if (!(error instanceof ChatGenerationStalledError)) throw error;
                 // End rather than rethrow to keep replayed output; a stalled run is non-terminal.
                 generationStalled = true;
+                notifyPromptQueueRunFailed(resolvedThreadId);
                 // Without `incomplete`, assistant-ui treats the partial reply as finished with no Continue.
                 incompleteReason = "interrupted";
               }
@@ -8750,6 +8806,8 @@ export function createOpenAIStreamAdapter(
                     toolEvent.arguments_text,
                     toolArgs,
                   );
+                  const mcpConnection =
+                    typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined;
                   const toolIdentity = {
                     backendToolCallId,
                     ...(generationRunId
@@ -8757,7 +8815,7 @@ export function createOpenAIStreamAdapter(
                           generationToolCallId: `${generationRunId}:${generationSeq}`,
                         }
                       : {}),
-                    ...(approvalId ? { toolApprovalId: approvalId } : {}),
+                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection } : {}),
                   };
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -8805,6 +8863,7 @@ export function createOpenAIStreamAdapter(
                         computerUseAsk(toolEvent.computer_use),
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
+                        mcpConnection,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
                       void applyRememberedToolApproval(id);
@@ -9069,7 +9128,7 @@ export function createOpenAIStreamAdapter(
               if (typeof spokenAudio === "string" && spokenAudio) {
                 spokenReplyPart = {
                   type: "text",
-                  text: `<audio-player src="data:audio/wav;base64,${spokenAudio}" />`,
+                  text: audioPlayerTag(spokenAudio),
                 };
                 replayStateChanged = true;
               }
@@ -9921,7 +9980,7 @@ export function createOpenAIStreamAdapter(
         ) {
           if (compactionFailure) {
             toast.warning("This chat was not compacted", {
-              description: `${COMPACTION_FAILURE_TEXT[compactionFailure]} Your message was sent with the full conversation. Try Compact again, or pick another compaction mode for this connection.`,
+              description: `${COMPACTION_FAILURE_TEXT[compactionFailure]} Your message was sent with the full conversation. Try Compact again, or pick another compaction mode for this provider.`,
               duration: 8000,
             });
           } else {
@@ -9929,7 +9988,7 @@ export function createOpenAIStreamAdapter(
               description: !isCloudForCompaction
                 ? "Compaction needs the conversation archive and the default checkpoint policy."
                 : externalProvider?.compactionMode === "rolling"
-                  ? "Drop oldest turns only drops turns once the chat is full. Pick Reset to latest turn or Summarize older turns for this connection to compact on demand."
+                  ? "Drop oldest turns only drops turns once the chat is full. Pick Reset to latest turn or Summarize older turns for this provider to compact on demand."
                   : externalProvider?.compactionMode === "checkpoint"
                     ? "Compaction needs the conversation archive and a model that can use Studio's tools."
                     : "There was nothing before your latest message to summarize.",
@@ -10020,6 +10079,20 @@ export function createOpenAIStreamAdapter(
             },
           },
         };
+        if (replyReader && !runSignal.aborted) {
+          runSignal.removeEventListener("abort", onAbortCancel);
+          await ThreadAutosaveHandle.saveReply(resolvedThreadId);
+          runtime.setToolStatus(
+            liveThreadKey(serverCancel),
+            translate("settings.voice.readAloud.sectionTitle"),
+            serverCancel,
+          );
+          const speaker = characterTurn?.cast.find((member) => member.id === characterTurn.speaker.speakerId);
+          const player = await readReplyAloud(finalContent, speaker, replyReader, runSignal);
+          if (player && !runSignal.aborted) {
+            yield { content: [...finalContent, { type: "text" as const, text: player }] };
+          }
+        }
       } catch (err) {
         settleFirstTokenErr(
           err instanceof Error ? err : new Error("Generation failed"),
@@ -10278,7 +10351,9 @@ export function createOpenAIStreamAdapter(
       } finally {
         if (
           reservationToken &&
-          releasePreStreamRunReservation(reservationToken)
+          releasePreStreamRunReservation(reservationToken) &&
+          // Stopped, not failed: pausing would hold a message sent since.
+          !args.abortSignal.aborted
         ) {
           notifyPromptQueueRunFailed(args.unstable_threadId ?? null);
         }

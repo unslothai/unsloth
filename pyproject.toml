@@ -33,8 +33,8 @@ dependencies = [
     "unsloth_zoo>=2026.12.11",
     "wheel>=0.42.0",
     "packaging",
-    # Ceiling tracks the newest torch an extra pins: the cu126/cu130-torch2140 leaves ask
-    # for 2.14.0, and Studio installs torch 2.13 on the cu130 route, which a <2.13.0 base
+    # Ceiling tracks the newest torch an extra pins: the cu126/cu130/cu132-torch2141 leaves
+    # ask for 2.14.1, and Studio installs torch 2.13 on the cu130 route, which a <2.13.0 base
     # would downgrade on the next `unsloth studio update`.
     "torch>=2.4.0,<2.15.0",
     "torchvision",
@@ -518,7 +518,7 @@ cu130onlytorch2121 = [
     "torchaudio==2.11.0+cu130",
     "xformers==0.0.35 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
 ]
-# torch 2.13 / 2.14 also ship on cu126/cu130 only; torchaudio stops at 2.11.0.
+# torch 2.13 / 2.14 on cu126/cu130: torchaudio stops at 2.11.0 there. cu132 follows below.
 cu126onlytorch2130 = [
     "torch==2.13.0+cu126",
     "torchvision==0.28.0+cu126",
@@ -542,6 +542,36 @@ cu130onlytorch2140 = [
     "torchvision==0.29.0+cu130",
     "torchaudio==2.11.0+cu130",
     "xformers==0.0.35 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
+cu126onlytorch2141 = [
+    "torch==2.14.1+cu126",
+    "torchvision==0.29.1+cu126",
+    "torchaudio==2.11.0+cu126",
+    "xformers==0.0.35 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
+cu130onlytorch2141 = [
+    "torch==2.14.1+cu130",
+    "torchvision==0.29.1+cu130",
+    "torchaudio==2.11.0+cu130",
+    "xformers==0.0.35 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
+# CUDA 13.2: torchaudio 2.11.1 is one build for every Python. The torch 2.15 / 2.16 extras on main are left out until
+# the torch ceiling above admits them. No xformers: PyPI's 0.0.35 is built for CUDA 12, 0.0.36 needs an mslk that PyPI
+# does not have, and PyPI refuses links to the PyTorch index.
+cu132onlytorch2130 = [
+    "torch==2.13.0+cu132",
+    "torchvision==0.28.0+cu132",
+    "torchaudio==2.11.1+cu132",
+]
+cu132onlytorch2140 = [
+    "torch==2.14.0+cu132",
+    "torchvision==0.29.0+cu132",
+    "torchaudio==2.11.1+cu132",
+]
+cu132onlytorch2141 = [
+    "torch==2.14.1+cu132",
+    "torchvision==0.29.1+cu132",
+    "torchaudio==2.11.1+cu132",
 ]
 cu118 = [
     "unsloth[huggingface]",
@@ -805,6 +835,31 @@ cu130-torch2140 = [
     "unsloth[huggingface]",
     "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
     "unsloth[cu130onlytorch2140]",
+]
+cu126-torch2141 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu126onlytorch2141]",
+]
+cu130-torch2141 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu130onlytorch2141]",
+]
+cu132-torch2130 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2130]",
+]
+cu132-torch2140 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2140]",
+]
+cu132-torch2141 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2141]",
 ]
 kaggle = [
     "unsloth[huggingface]",
@@ -1161,6 +1216,31 @@ cu130-ampere-torch2140 = [
     "unsloth[huggingface]",
     "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
     "unsloth[cu130onlytorch2140]",
+]
+cu126-ampere-torch2141 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu126onlytorch2141]",
+]
+cu130-ampere-torch2141 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu130onlytorch2141]",
+]
+cu132-ampere-torch2130 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2130]",
+]
+cu132-ampere-torch2140 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2140]",
+]
+cu132-ampere-torch2141 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2141]",
 ]
 
 [project.urls]

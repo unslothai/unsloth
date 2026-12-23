@@ -29,7 +29,7 @@ def _base_torch() -> Requirement:
     return torch[0]
 
 
-@pytest.mark.parametrize("release", ["2.4.0", "2.11.0", "2.12.1", "2.13.0", "2.14.0"])
+@pytest.mark.parametrize("release", ["2.4.0", "2.11.0", "2.12.1", "2.13.0", "2.14.0", "2.14.1"])
 def test_the_released_range_admits_every_supported_torch(release):
     assert Version(release) in _base_torch().specifier
 

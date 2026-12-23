@@ -1639,14 +1639,34 @@ _FAMILY_TURING_AUTO_INT8_VARIANTS: dict[str, tuple[tuple[str, str], ...]] = _pro
 )
 
 
-def _turing_auto_int8_variant_reason(family_key: str, base: Optional[str]) -> Optional[str]:
+_FAMILY_TURING_INT8_AUTO_EAGER: dict[str, tuple[tuple[str, str], ...]] = _profile_table(
+    "turing_int8_auto_eager", quant = True
+)
+
+
+def _variant_reason(variants: tuple[tuple[str, str], ...], base: Optional[str]) -> Optional[str]:
     tail = str(base or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].strip().lower()
     if not tail:
         return None
-    for variant, reason in _FAMILY_TURING_AUTO_INT8_VARIANTS.get(family_key, ()):
+    for variant, reason in variants:
         if variant.rsplit("/", 1)[-1].strip().lower() == tail:
             return reason
     return None
+
+
+# The variants match by name alone; these need the released repo or Studio's mirror, as a fine-tune can keep the name.
+_TURING_AUTO_INT8_RELEASE_ONLY = frozenset({"qwen/qwen-image-2.1"})
+
+
+def _only_named_like_a_release(base: Optional[str]) -> bool:
+    from .diffusion_families import canonical_base
+
+    path = str(base or "").replace("\\", "/").strip().rstrip("/").lower()
+    names = {repo.rsplit("/", 1)[-1] for repo in _TURING_AUTO_INT8_RELEASE_ONLY}
+    return (
+        path.rsplit("/", 1)[-1] in names
+        and canonical_base(path).lower() not in _TURING_AUTO_INT8_RELEASE_ONLY
+    )
 
 
 def turing_auto_int8_reason(
@@ -1655,10 +1675,24 @@ def turing_auto_int8_reason(
     base: Optional[str] = None,
 ) -> Optional[str]:
     key = str(family or "").strip().lower()
-    reason = _FAMILY_TURING_AUTO_INT8.get(key) or _turing_auto_int8_variant_reason(key, base)
+    reason = _FAMILY_TURING_AUTO_INT8.get(key) or _variant_reason(
+        _FAMILY_TURING_AUTO_INT8_VARIANTS.get(key, ()), base
+    )
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
+    if _only_named_like_a_release(base):
+        return None
     return reason
+
+
+def turing_int8_auto_eager_reason(
+    target: Any, family: Optional[str], base: Optional[str], engaged: Optional[str]
+) -> Optional[str]:
+    """Why an int8 load whose speed is unset runs at `eager` on a Turing card, else None (it stays at `off`)."""
+    if engaged != TQ_INT8 or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
+        return None
+    key = str(family or "").strip().lower()
+    return _variant_reason(_FAMILY_TURING_INT8_AUTO_EAGER.get(key, ()), base)
 
 
 def fp16_card_native_host(target: Any, requested: Optional[str]) -> bool:
@@ -1745,7 +1779,7 @@ def _rocm_cuda(target: Any) -> bool:
 
 
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
-# AUTO W8A8 rows measured on gfx1151 only: other RDNA archs keep bf16 for these families (Qwen rows are arch-free).
+# AUTO W8A8 rows for measured archs only (gfx1151, FLUX.3 Klein also gfx1200): others keep bf16 (Qwen rows are arch-free).
 # These read the hosted int8 ConvRot file, never a quantise at load.
 RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein", "z-image"})
 # =0 keeps that family's AUTO on bf16.
@@ -1790,8 +1824,8 @@ def _rdna_compile_tier_proven(target: Any) -> bool:
         return False
 
 
-def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
+def rdna_auto_w8a8_row(target: Any, family: Optional[str]) -> Optional[str]:
+    """``rdna_auto_w8a8_reason`` before its compile probe."""
     name = str(family or "").strip().lower()
     reason = _FAMILY_RDNA_AUTO_W8A8.get(name)
     if reason is None or not _rocm_cuda(target) or not native_quant_host(target):
@@ -1802,15 +1836,19 @@ def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
         return None
     if (
         name in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY or name in RDNA_AUTO_W8A8_CACHED_BUILD
-    ) and not _rdna_explicit_w8a8_arch_measured(target):
+    ) and not _rdna_explicit_w8a8_arch_measured(target, name):
         return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
         return None
     if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
         return None
-    if not _rdna_compile_tier_proven(target):
-        return None
     return reason
+
+
+def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
+    reason = rdna_auto_w8a8_row(target, family)
+    return reason if reason is not None and _rdna_compile_tier_proven(target) else None
 
 
 _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8", quant = True)
@@ -1908,24 +1946,34 @@ def fp16_card_w8a8_host_quant_device(
         return None
 
 
-def _rdna_explicit_w8a8_arch_measured(target: Any) -> bool:
-    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. Never raises."""
+def _rdna_explicit_w8a8_arch_measured(target: Any, family: Optional[str] = None) -> bool:
+    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. ``family`` adds the
+    archs measured with its hosted file, while that route is on. Never raises."""
     try:
         import torch
 
+        from .diffusion_rocm_hosted_int8 import (
+            rocm_hosted_int8_archs_for,
+            rocm_image_hosted_int8_enabled,
+        )
         from .rocm_bf16 import _device_gfx_arch
-        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in RDNA_EXPLICIT_W8A8_ARCHS
+
+        archs = RDNA_EXPLICIT_W8A8_ARCHS
+        if family and rocm_image_hosted_int8_enabled():
+            archs = archs | rocm_hosted_int8_archs_for(family)
+        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in archs
     except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
         return False
 
 
 def rdna_explicit_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
     """Measured reason an explicit int8 request runs W8A8 for ``family`` on ROCm RDNA, else None (weight-only).
-    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``)."""
+    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``, plus the family's own in
+    ``ROCM_HOSTED_INT8_EXTRA_ARCHS``)."""
     reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
     if reason is None or rdna_explicit_int8_reason(target, family) is None:
         return None
-    if not _rdna_explicit_w8a8_arch_measured(target):
+    if not _rdna_explicit_w8a8_arch_measured(target, family):
         return None
     return reason
 

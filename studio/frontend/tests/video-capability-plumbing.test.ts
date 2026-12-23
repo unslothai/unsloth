@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 // Only llama-server knows if a GGUF takes video, so every hop carrying the audio flag must
 // carry this one too; a dropped hop refuses video silently.
@@ -56,10 +57,38 @@ test("the direct status adoption carries the video capability", async () => {
 
 test("the video drain names video when a clip cannot be read", async () => {
   const source = await readFile(
-    new URL("components/assistant-ui/thread.tsx", SRC),
+    new URL("components/assistant-ui/use-native-attachment-drain.ts", SRC),
     "utf8",
   );
-  const drain = source.slice(source.indexOf("claimVideoAttachments"));
-  const title = drain.match(/toast\.error\(translate\("chatComposer\.toast\.dropped(\w+)Failed"\)/)?.[1];
+  const title = source.match(/Video: \{[^}]*"chatComposer\.toast\.dropped(\w+)Failed"/)?.[1];
   assert.equal(title, "Video");
+});
+
+test("a model without video refuses every dropped clip with one toast", async () => {
+  const ids: unknown[] = [];
+  const { VideoAttachmentAdapter } = loadWithStubs<
+    typeof import("../src/features/chat/video-attachment-adapter.ts")
+  >(new URL("features/chat/video-attachment-adapter.ts", SRC), {
+    "@/lib/audio-utils": {},
+    "@/lib/video-utils": { VIDEO_ACCEPT: ".mp4" },
+    sonner: {
+      toast: {
+        error: (_: string, options?: { id: string }) => ids.push(options?.id),
+      },
+    },
+    "./external-providers": { externalModelTakesVideo: () => false },
+    "./lib/external-model-label": { externalModelLabel: () => null },
+    "./stores/chat-runtime-store": {
+      useChatRuntimeStore: {
+        getState: () => ({ params: { checkpoint: "text-only" }, models: [] }),
+      },
+    },
+  });
+  const adapter = new VideoAttachmentAdapter();
+  for (const name of ["a.mp4", "b.mp4"]) {
+    await assert.rejects(adapter.add({ file: new File(["clip"], name) }), /text-only cannot accept video/);
+  }
+  assert.equal(ids.length, 2);
+  assert.ok(ids[0]);
+  assert.equal(ids[0], ids[1]);
 });

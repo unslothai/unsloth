@@ -643,6 +643,58 @@ def _plan_usable(
     return plan[0] == "stock"
 
 
+# "0": an untiled decode on ROCm starts with whatever the streamed denoiser left free.
+ROCM_ROOM_ENV = "UNSLOTH_VIDEO_VAE_ROCM_ROOM"
+
+
+def _rocm_room_applies(plan: Optional[tuple], device: Any) -> bool:
+    if plan is None or plan[0] not in ("untiled", "pair"):
+        return False
+    if getattr(device, "type", None) != "cuda":
+        return False
+    if os.environ.get(ROCM_ROOM_ENV, "").strip().lower() in _OFF_VALUES:
+        return False
+    try:
+        import torch
+
+        from .host_pinning import rocm_is_integrated
+        from .rocm_bf16 import is_rocm_torch
+
+        # an integrated GPU's memory is host RAM: streaming a group makes no room there
+        return bool(is_rocm_torch(torch)) and not rocm_is_integrated(device)
+    except Exception:  # noqa: BLE001 - unreadable: decode as before
+        return False
+
+
+def _make_rocm_room(pipe: Any, device: Any, want: int, free: int, logger: Any) -> tuple:
+    """``(free bytes, restore)``: stream resident denoiser groups until ``want`` is free. A ROCm decode short of its
+    margin does not run out cleanly: it crawls (290 s instead of 6 s) or leaves no memory for the audio decode."""
+    repin = None
+    try:
+        import torch
+
+        from .diffusion_memory import _free_decode_cache_before_repin, release_resident_groups
+
+        restore = release_resident_groups(
+            pipe,
+            ((want - free) >> 20) + 1,
+            logger,
+            denoisers_only = True,
+            reason = "the untiled VAE decode",
+            device = device,
+        )
+        if restore is None:
+            return free, None
+        repin = _free_decode_cache_before_repin(restore, device, logger)
+        torch.cuda.empty_cache()  # whole segments back, so the decode's largest allocation maps
+        now = _free_bytes(device)
+        return free if now is None else now, repin
+    except Exception as exc:  # noqa: BLE001 - the decode picks a plan for what is free
+        if logger is not None:
+            logger.warning("video.vae_untiled: making room for the decode failed (%s)", exc)
+        return free, repin
+
+
 def install_untiled_decode(
     pipe: Any,
     family: str,
@@ -762,6 +814,7 @@ def install_untiled_decode(
                 if card_budget is not None:
                     key = f"{key}|{card_budget >> 20}"
         known = None
+        repin = None
         if key is not None:
             known = plans.get(key) or _stored_plan(key)
         kept = None
@@ -796,7 +849,16 @@ def install_untiled_decode(
                         if known[0] == "pair" and _can_pair(shape, device)
                         else None
                     )
-                if _usable(known, shape, itemsize, need, extra, free):
+                usable = True
+                if need is not None and free is not None and _rocm_room_applies(known, device):
+                    want = int(
+                        (need + (extra if known[0] == "pair" and extra else 0)) * _MARGIN
+                        + _MARGIN_BYTES
+                    )
+                    if want > free:
+                        free, repin = _make_rocm_room(pipe, device, want, free, logger)
+                        usable = repin is None or want <= free
+                if usable and _usable(known, shape, itemsize, need, extra, free):
                     kept = known
             if kept is not None:
                 natural = kept
@@ -847,6 +909,8 @@ def install_untiled_decode(
         try:
             return _run(z, args, kwargs, plan, need, used)
         finally:
+            if repin is not None:
+                repin()
             if key is not None and used:
                 if not latching:
                     plans[key] = used[-1]

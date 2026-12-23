@@ -33,6 +33,7 @@ import type {
   MessageRecord,
   ModelType,
   ProjectMemoryMode,
+  ProjectPatch,
   ProjectRecord,
   ThreadRecord,
 } from "../types";
@@ -1018,7 +1019,7 @@ export async function createStoredChatProject(
 
 export async function updateStoredChatProject(
   projectId: string,
-  patch: Partial<ProjectRecord>,
+  patch: ProjectPatch,
 ): Promise<ProjectRecord> {
   return updateChatProject(projectId, {
     ...patch,
@@ -1156,6 +1157,7 @@ export async function syncStoredChatMessages(
     pruneMissing?: boolean;
     deletedMessageIds?: string[];
     echo?: boolean;
+    storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
   if (isThreadIncognito(threadId)) return messages;

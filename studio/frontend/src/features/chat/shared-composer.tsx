@@ -25,6 +25,7 @@ import {
   committedServerTuningState,
 } from "./lib/server-tuning-fields";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
+import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { PlusAddSkillRow, PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { useExpandedComposerFill } from "@/components/assistant-ui/use-expanded-composer-fill";
@@ -60,7 +61,7 @@ import {
   usePlusCloseOnNoResults,
   usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
-import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
+import { PlusAppsSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 import { HolidayComposerFrost } from "@/features/holiday";
 
 const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
@@ -200,9 +201,9 @@ import {
 } from "./api/prompts-api";
 import { PromptCountBadge } from "./prompt-storage/prompt-count-badge";
 import { insertSavedPrompt } from "./prompt-storage/insert-prompt";
-import { McpComposerButton, useMcpMenu } from "./mcp-composer-button";
-import { ChatSkillsDialog } from "./components/chat-skills-dialog";
-import { SkillsComposerButton, useSkillsSwitch } from "./skills-composer-button";
+import { openAppsPage } from "@/features/connectors";
+import { AppsSkillsComposerButton, useMcpMenu } from "./mcp-composer-button";
+import { useSkillsSwitch } from "./skills-menu-rows";
 import { PermissionModeComposerPill } from "./permission-mode-select";
 import { reasoningCapsFromLoad } from "./lib/apply-inference-status-to-store";
 import {
@@ -807,10 +808,9 @@ export function SharedComposer({
     pendingImagesRef.current = pendingImages;
     pendingAudioRef.current = pendingAudio;
   }, [text, pendingImages, pendingAudio]);
-  const [dragging, setDragging] = useState(false);
+  const [overBox, setOverBox] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  const [skillsOn, setSkillsOn] = useSkillsSwitch();
   const [promptStorageOpen, setPromptStorageOpen] = useState(false);
   const [recentPrompts, setRecentPrompts] = useState<PromptEntry[]>([]);
   const [recentLists, setRecentLists] = useState<PromptListEntry[]>([]);
@@ -1364,6 +1364,9 @@ export function SharedComposer({
     [trackAttaching, addFilesUntracked],
   );
 
+  const overWindow = useWindowFileDrop(chatActive, () => isSurfaceInForeground(COMPOSER_INPUT_SELECTOR), (files) => void addFiles(files));
+  const dragging = overBox || overWindow;
+
   // Plain paste: a paste event carries no modifiers, so the chord is read from the keydown before it.
   const plainPasteAtRef = useRef(0);
   const handleFilePaste = useCallback(
@@ -1656,7 +1659,8 @@ export function SharedComposer({
         const selectedId: string = sel.id;
         if (isExternalModelId(selectedId)) {
           const live = useChatRuntimeStore.getState();
-          if (live.params.checkpoint !== selectedId) live.setCheckpoint(selectedId, null);
+          if (live.params.checkpoint !== selectedId)
+            live.setCheckpoint(selectedId, null, { pickedInChat: true });
           return "connected";
         }
         const currentStore = useChatRuntimeStore.getState();
@@ -2029,7 +2033,7 @@ export function SharedComposer({
         store.setCheckpoint(
           resp.model,
           resp.is_gguf ? (sel.ggufVariant ?? undefined) : null,
-          { maxTokensCap: paneMaxTokensCap },
+          { maxTokensCap: paneMaxTokensCap, pickedInChat: true },
         );
         const paneState = useChatRuntimeStore.getState();
         const paneParams = paneState.params;
@@ -2531,11 +2535,8 @@ export function SharedComposer({
     () => setPlusMenuOpen(true),
   );
   const searchOn = (on: boolean) => search.query !== "" || !on;
-  // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const connectorsShown = supportsTools;
-  const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
-  const [skillsDialogNew, setSkillsDialogNew] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
@@ -2668,14 +2669,13 @@ export function SharedComposer({
       </DropdownMenuItem>
     ),
     mcp: (
-      <PlusMcpSubmenu
+      <PlusAppsSkillsSubmenu
         mcp={mcpMenu}
         onClose={() => setPlusMenuOpen(false)}
         disabled={!supportsTools}
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
-    skills: <PlusSkillsSubmenu onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
     // Two chats at once, so this is the account-wide switch only.
     memory: <MemoryMenuItem />,
     savedPrompts: (
@@ -2893,16 +2893,17 @@ export function SharedComposer({
     ...Object.keys(contextualRows).filter((key) => contextualRows[key].after === id),
   ];
   const connectors =
-    connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+    connectorsShown && !search.pasting ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
+    search.pasting,
   );
-  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const addSkillShown = !search.pasting && matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: true })
-    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
+    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter((key) => search.pasting ? key === "skillList" && skillMatches.length > 0 : rowShown(key)) }))
     .filter((group) => group.rows.length > 0);
   const sectionNode = (key: string) =>
     key === "connectedApps" ? (
@@ -2910,9 +2911,9 @@ export function SharedComposer({
     ) : (
       <>
         {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
-        <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />
+        <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} pasting={search.pasting} />
         {addSkillShown ? (
-          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => { setSkillsDialogNew(true); setSkillsDialogOpen(true); })} />
+          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => openAppsPage({ add: true, tab: "skills" }))} />
         ) : null}
       </>
     );
@@ -2947,15 +2948,15 @@ export function SharedComposer({
         onDragOver={(e) => {
           if (isTauri || isPortaledDrop(e)) return;
           e.preventDefault();
-          setDragging(true);
+          setOverBox(true);
         }}
-        onDragLeave={() => setDragging(false)}
+        onDragLeave={() => setOverBox(false)}
         onDrop={(e) => {
           // Phase 1 native model drops own Tauri local-path drops. Restore browser attachment drops in
           // Tauri once Phase 1d adds token bridging.
           if (isTauri || isPortaledDrop(e)) return;
           e.preventDefault();
-          setDragging(false);
+          setOverBox(false);
           void addFiles(e.dataTransfer.files);
         }}
       >
@@ -3051,14 +3052,6 @@ export function SharedComposer({
               onOpenChange={setNewProjectOpen}
             />
             {mcpMenu.dialogs}
-            <ChatSkillsDialog
-        open={skillsDialogOpen}
-        onOpenChange={(open) => {
-          setSkillsDialogOpen(open);
-          if (!open) setSkillsDialogNew(false);
-        }}
-        startNew={skillsDialogNew}
-      />
             {/* Same + menu as single-chat (ComposerToolsMenu), wired to the compare composer's own file/audio
                 inputs and tools. */}
             <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen} modal={false}>
@@ -3219,8 +3212,7 @@ export function SharedComposer({
                 <span>{t("chatComposer.fetchPill")}</span>
               </button>
             )}
-            {mcpEnabledForChat ? <McpComposerButton side="top" /> : null}
-            <SkillsComposerButton side="top" />
+            <AppsSkillsComposerButton side="top" />
           </div>
           <div
             ref={editorRef}
@@ -3295,7 +3287,7 @@ export function SharedComposer({
                 }
                 aria-expanded={isWritingExpanded}
                 aria-controls={inputId}
-                className="unsloth-composer-expand absolute -right-1 top-0 size-8 rounded-full bg-transparent text-muted-foreground hover:bg-transparent hover:text-muted-foreground dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
+                className="unsloth-composer-expand absolute right-1.5 top-0 size-8 rounded-full bg-transparent text-muted-foreground hover:bg-transparent hover:text-muted-foreground dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={toggleWritingExpanded}
               >
