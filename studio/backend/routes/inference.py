@@ -27409,7 +27409,8 @@ async def get_load_progress(current_subject: str = Depends(get_current_subject))
     exposes sampled progress so the UI can render a real bar plus rate/ETA.
 
     Returns an empty payload (``phase=null, bytes=0``) when no load is in
-    flight. The frontend should stop polling once ``phase`` becomes ``ready``.
+    flight. Poll until the load request returns: on a reload the previous model
+    can still answer ``ready`` while the new load downloads.
     """
     loading = model_slots.visible_loading()
     if loading is None and account_access.resident_hidden("chat"):

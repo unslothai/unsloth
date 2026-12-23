@@ -38,3 +38,12 @@ test("the toast says a projector or drafter is downloading, with or without a si
   assert.match(show, /"Downloading projector…"/);
   assert.match(show, /"Downloading drafter…"/);
 });
+
+test("the download bar does not stay up once the download has ended", () => {
+  const poll = between("const pollLoad = async", "const cacheMissDownloadStarted = async");
+  const ended = poll.indexOf('if (shownDownloadFile && prog?.phase !== "downloading") {');
+  assert.notEqual(ended, -1);
+  // Before the returns for "nothing to report" and for the previous model's "ready".
+  assert.ok(ended < poll.indexOf("prog.phase == null"));
+  assert.match(poll.slice(ended), /^[^}]*shownDownloadFile = null;\s*showStarting\("Download complete\./);
+});

@@ -3586,6 +3586,14 @@ export function useChatModelRuntime() {
           }
         };
 
+        const showStarting = (label: string) => {
+          if (loadToastDismissedRef.current) {
+            setLoadProgress({ percent: null, label, phase: "starting" });
+          } else {
+            toast(null, { id: toastId, ...modelLoadToastOptions(renderLoadDescription("Starting model…", label)) });
+          }
+        };
+
         let shownPrelaunchWarning: string | null = null;
         const pollLoad = async () => {
           if (abortCtrl.signal.aborted || !loadingModelRef.current) {
@@ -3595,6 +3603,11 @@ export function useChatModelRuntime() {
           try {
             const prog = await getLoadProgress();
             if (abortCtrl.signal.aborted || !loadingModelRef.current) return;
+            // The launch is planned next, with nothing to report: do not leave the download bar up.
+            if (shownDownloadFile && prog?.phase !== "downloading") {
+              shownDownloadFile = null;
+              showStarting("Download complete. Loading the model into memory.");
+            }
             if (prog?.warning && prog.warning !== shownPrelaunchWarning) {
               // Shown during the load; the load response replaces or dismisses it (same toast id).
               shownPrelaunchWarning = prog.warning;
@@ -3619,12 +3632,7 @@ export function useChatModelRuntime() {
             }
             if (prog.phase === "fit") {
               mmapSamples.length = 0;
-              const label = "Finding a GPU layer split that fits in memory.";
-              if (loadToastDismissedRef.current) {
-                setLoadProgress({ percent: null, label, phase: "starting" });
-              } else {
-                toast(null, { id: toastId, ...modelLoadToastOptions(renderLoadDescription("Starting model…", label)) });
-              }
+              showStarting("Finding a GPU layer split that fits in memory.");
               return;
             }
             if (prog.bytes_total <= 0) return;
