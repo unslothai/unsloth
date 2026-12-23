@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import inspect
 import logging
+import math
 import os
 import statistics
 import threading
@@ -34,7 +35,7 @@ SLOW_LINK_BPS = (
 SLOW_LINK_WINDOW = 10.0
 READ_TIMEOUT = 15.0
 HEDGE_SCAN = 3
-HEDGE_AFTER = 5.0  # a chunk near the write head this old and under both limits below is raced on another connection
+HEDGE_AFTER = 5.0  # a chunk near the write head this old, under HEDGE_BPS and silent or behind its peers is raced on another connection
 HEDGE_BPS = 1 << 20
 HEDGE_SHARE = 0.5  # of its peers' speed: on a slow line every chunk is under HEDGE_BPS
 MAX_HEAD_FETCHERS = 3
@@ -292,6 +293,7 @@ def _parallel(
     inflight: dict[int, int] = {}
     attempt_at: dict[int, float] = {}
     received: dict[int, int] = {}
+    heard_at: dict[int, float] = {}
     speeds: deque[float] = deque(maxlen = 8)
     cond = threading.Condition()
     state = {"next": 0, "head": 0, "abort": None, "retry": set(), "bytes": 0}
@@ -329,6 +331,7 @@ def _parallel(
             r.raise_for_status()
             for b in r.iter_bytes(256 << 10):
                 buf += b
+                heard_at[i] = time.monotonic()
                 if len(buf) > received.get(i, 0):
                     received[i] = len(buf)
                 if beat["fn"] is not None:
@@ -354,17 +357,18 @@ def _parallel(
             for k, count in inflight.items()
             if count and k != j and (age := now - attempt_at[k]) > HEDGE_AFTER / 2
         ]
-        speed = max((statistics.median(s) for s in (speeds, live) if s), default = 0)
-        # Nothing arriving anywhere says nothing about the line, so the head is raced as before.
-        return speed or HEDGE_BPS / HEDGE_SHARE
+        return max((statistics.median(s) for s in (speeds, live) if s), default = math.inf)
 
     def lagging(j, now):
         if j in done or inflight.get(j, 0) >= MAX_HEAD_FETCHERS:
             return False
-        age = now - attempt_at.get(j, now)
-        return age > HEDGE_AFTER and received.get(j, 0) < age * min(
-            HEDGE_BPS, HEDGE_SHARE * peer_speed(j, now)
-        )
+        began = attempt_at.get(j, now)
+        age = now - began
+        rate = received.get(j, 0) / max(age, 0.001)
+        if age <= HEDGE_AFTER or rate >= HEDGE_BPS:
+            return False
+        silent = now - heard_at.get(j, began) > HEDGE_AFTER
+        return silent or rate < HEDGE_SHARE * peer_speed(j, now)
 
     def take():
         # Failed chunks first, then lagging chunks right after the write head, then new ones.

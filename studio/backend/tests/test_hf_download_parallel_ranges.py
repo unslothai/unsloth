@@ -52,6 +52,7 @@ class _Server:
         connection_bps = None,
         first_bps = None,
         first_wait = 0,
+        first_sent = 0,
     ):
         self.payload = payload
         self.honour_range = honour_range
@@ -60,6 +61,7 @@ class _Server:
         self.connection_bps = connection_bps
         self.first_bps = first_bps or {}
         self.first_wait = first_wait
+        self.first_sent = first_sent
         self.events: list[tuple[str, int]] = []
         self.requests: list[tuple[str, str, object, bool]] = []
         self.lock = threading.Lock()
@@ -102,6 +104,8 @@ class _Server:
                     first = ("start", start) not in outer.events
                     outer.events.append(("start", start))
                     if first:
+                        self.wfile.write(body[: outer.first_sent])
+                        body = body[outer.first_sent :]
                         time.sleep(outer.first_wait)
                         outer.events.append(("end", start))
                 if outer.connection_bps:
@@ -218,8 +222,10 @@ def test_evenly_slow_chunks_are_fetched_once_and_a_stuck_one_is_raced(patched, m
     assert repeated == ({stuck} if stuck else set())
 
 
-def test_the_first_chunk_is_raced_when_every_connection_stalls(patched):
-    server = _Server(first_wait = 2)
+@pytest.mark.parametrize("sent", [0, 256 * 1024])
+def test_the_first_chunk_is_raced_when_every_connection_stalls(patched, monkeypatch, sent):
+    monkeypatch.setattr(parallel_http, "CHUNK", 512 * 1024)
+    server = _Server(first_wait = 2, first_sent = sent)
     try:
         data = _download(patched, server.url)
     finally:
