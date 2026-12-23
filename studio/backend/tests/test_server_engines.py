@@ -2154,8 +2154,9 @@ IGPU_DEVICE = {"name": "AMD Radeon Graphics", "unified_memory": True}
             [0],
             "0",
         ),
-        # A same-named card hidden below this one: its row is unknown, unchanged.
-        ([{"index": 1, "name": R9700}], [R9700, IGPU, R9700], [1], "1"),
+        # A same-named card may be hidden below this one: refused, unless its name has one row.
+        ([{"index": 1, "name": R9700}], [R9700, IGPU, R9700], [1], None),
+        ([{"index": 1, "name": R9700}], ["AMD Radeon RX 9070 XT", IGPU, R9700], [1], "2"),
         # No row carries the card's name, one adapter, or no answer from Windows: unchanged.
         ([{"index": 0, "name": R9700}], [IGPU, "AMD Radeon RX 9070 XT"], [0], "0"),
         ([{"index": 0, "name": R9700}], [R9700], [0], "0"),
@@ -2182,7 +2183,7 @@ def test_strata_on_windows_gets_the_adapter_row_of_a_card_behind_an_integrated_g
     )
     model = tmp_path / "m.gguf"
     model.write_bytes(b"gguf")
-    argv, _, _ = ManagedEngine("strata")._server_command(
+    launch = lambda: ManagedEngine("strata")._server_command(
         {"path": str(tmp_path / "engines" / "strata"), "platform": "rocm"},
         {"HF_HUB_CACHE": str(tmp_path / "hub")},
         picked,
@@ -2192,6 +2193,12 @@ def test_strata_on_windows_gets_the_adapter_row_of_a_card_behind_an_integrated_g
         8000,
         None,
     )
+    if gpu_arg is None:
+        for refused in (launch, lambda: managed_engine._windows_adapter_rows("Strata", picked)):
+            with pytest.raises(ValueError, match = "cannot tell which adapter GPU 1"):
+                refused()
+        return
+    argv, _, _ = launch()
     assert argv[argv.index("--gpu") + 1] == gpu_arg
 
 

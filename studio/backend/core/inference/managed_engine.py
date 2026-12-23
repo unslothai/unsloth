@@ -187,7 +187,7 @@ def _windows_rows_matching_hip() -> dict[int, bool] | None:
     return {gpu_id: gpu_id in discrete for gpu_id in usable}
 
 
-def _windows_adapter_rows(gpu_ids: list[int]) -> list[int]:
+def _windows_adapter_rows(name: str, gpu_ids: list[int]) -> list[int]:
     """Discrete GPU ids as Windows adapter rows, where a row names a card Unsloth cannot run on.
 
     The engine reads its GPU number as a Windows adapter row. With an integrated Radeon in row 0 and
@@ -205,7 +205,7 @@ def _windows_adapter_rows(gpu_ids: list[int]) -> list[int]:
         }
     except Exception:
         return list(gpu_ids)
-    rows = [_adapter_key(name) for name in names]
+    rows = [_adapter_key(row) for row in names]
     taken = set(discrete.values())
     if all(
         gpu_id not in discrete or not 0 <= gpu_id < len(rows) or rows[gpu_id] in taken
@@ -215,13 +215,18 @@ def _windows_adapter_rows(gpu_ids: list[int]) -> list[int]:
     mapped = []
     for gpu_id in gpu_ids:
         card = discrete.get(gpu_id)
-        # A card hidden below this one may share its name: its place among them is unknown.
-        if card is None or not visible.issuperset(range(gpu_id)):
+        same = [row for row, other in enumerate(rows) if other == card]
+        if not same:
             mapped.append(gpu_id)
             continue
+        # A card hidden below this one may share its name, so only a lone row is certain.
+        if len(same) > 1 and not visible.issuperset(range(gpu_id)):
+            raise ValueError(
+                f"{name} cannot tell which adapter GPU {gpu_id} is on this PC while a GPU mask "
+                "hides another GPU. Remove HIP_VISIBLE_DEVICES and select the GPU in Unsloth."
+            )
         # Same-named cards keep their order on both sides.
         rank = sorted(i for i, other in discrete.items() if other == card).index(gpu_id)
-        same = [row for row, name in enumerate(rows) if name == card]
         mapped.append(same[rank] if rank < len(same) else gpu_id)
     return mapped if len(set(mapped)) == len(mapped) else list(gpu_ids)
 
@@ -320,7 +325,9 @@ def validate_load(engine: str, request) -> list[int]:
             raise ValueError(f"GPU {gpu_id}: {reason}")
     if server is not None and server.sets_device_mask:
         # Refused here, before the resident model is unloaded.
-        _card_numbers(server.name, profile(engine)["platform"], gpu_ids)
+        if _card_numbers(server.name, profile(engine)["platform"], gpu_ids) == gpu_ids:
+            if profile(engine)["platform"] == "rocm":
+                _windows_adapter_rows(server.name, gpu_ids)
     info = installed(engine)
     if not info:
         raise ValueError(
@@ -1427,7 +1434,7 @@ class ManagedEngine:
         if own_mask:
             launch_gpus = _card_numbers(self.server.name, info.get("platform"), picked)
             if info.get("platform") == "rocm" and launch_gpus == picked:
-                launch_gpus = _windows_adapter_rows(picked)
+                launch_gpus = _windows_adapter_rows(self.server.name, picked)
         command = self.server.command(
             Launch(
                 env_path = Path(info["path"]),
