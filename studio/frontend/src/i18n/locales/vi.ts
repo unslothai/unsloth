@@ -3560,6 +3560,7 @@ export const vi = {
         },
         reset: "Đặt lại",
         resetAll: "Đặt lại tùy chỉnh",
+        resetDone: "Đã đặt lại tùy chỉnh",
         preferencesTitle: "Tùy chọn",
         colors: {
           accent: "Màu nhấn",

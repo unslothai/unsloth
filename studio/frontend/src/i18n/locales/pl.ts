@@ -3590,6 +3590,7 @@ export const pl = {
         },
         reset: "Resetuj",
         resetAll: "Resetuj dostosowania",
+        resetDone: "Zresetowano dostosowania",
         preferencesTitle: "Preferencje",
         colors: {
           accent: "Akcent",

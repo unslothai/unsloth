@@ -3556,6 +3556,7 @@ export const id = {
         },
         reset: "Atur ulang",
         resetAll: "Atur ulang kustomisasi",
+        resetDone: "Kustomisasi diatur ulang",
         preferencesTitle: "Preferensi",
         colors: {
           accent: "Aksen",

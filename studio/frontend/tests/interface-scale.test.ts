@@ -328,6 +328,14 @@ test("startup, live changes, and both resets use the local scale", async () => {
   );
   assert.match(tab, /settings\.appearance\.custom\.interfaceScale\.label/);
   assert.doesNotMatch(tab, /isTauri && \(/);
-  assert.match(controls, /resetAll\(\);\s*resetInterfaceScale\(\);/);
+  const reset = controls.slice(
+    controls.indexOf("export function ResetCustomizationButton"),
+  );
+  assert.match(reset, /background === null &&/);
+  assert.match(reset, /interfaceScale === INTERFACE_SCALE_RANGE\.default;/);
+  assert.match(
+    reset,
+    /void resetChatBackground\(\);\s*resetLook\(\);\s*resetInterfaceScale\(\);/,
+  );
   assert.match(general, /INTERFACE_SCALE_STORAGE_KEY/);
 });
