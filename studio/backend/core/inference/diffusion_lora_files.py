@@ -88,22 +88,27 @@ _METADATA_KEY = "lora_adapter_metadata"  # diffusers' LORA_ADAPTER_METADATA_KEY
 
 def read_lora_metadata(path: str) -> Optional[dict]:
     """The transformer's ``LoraConfig`` kwargs diffusers reads from the header on a path load, or None."""
-    import json
-
     from safetensors import safe_open
 
     try:
         with safe_open(str(path), framework = "pt") as handle:
-            raw = (handle.metadata() or {}).get(_METADATA_KEY)
-        metadata = json.loads(raw) if raw else None
+            metadata = handle.metadata()
     except Exception:  # noqa: BLE001 - unreadable header: no metadata, as diffusers treats it
         return None
-    if not isinstance(metadata, dict):
-        return None
     # Every normalised family loads under the "transformer" prefix, so diffusers keeps only those keys.
-    config = {
-        k[len("transformer.") :]: v for k, v in metadata.items() if k.startswith("transformer.")
-    }
+    return component_lora_config(metadata, "transformer.")
+
+
+def component_lora_config(metadata: Optional[dict], prefix: str) -> Optional[dict]:
+    import json
+
+    try:
+        saved = json.loads((metadata or {}).get(_METADATA_KEY) or "null")
+    except ValueError:
+        return None
+    if not isinstance(saved, dict):
+        return None
+    config = {k[len(prefix) :]: v for k, v in saved.items() if k.startswith(prefix)}
     return config if "lora_alpha" in config else None
 
 
