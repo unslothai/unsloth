@@ -520,8 +520,8 @@ def _names_param(
 
 
 _QKV_CONVS = ("q_conv1d", "k_conv1d", "v_conv1d")
-# transformers >= 5.22: these hand their **kwargs to the module-level causal_conv1d_fn instead of naming seq_idx.
-# By name: Inkling-2's per-token convs and the vision short convs share the shape but have no boundary path.
+# transformers >= 5.22: these pass **kwargs to causal_conv1d_fn instead of naming seq_idx.
+# By name, not shape: Inkling-2's and vision short convs look alike but have no boundary path.
 _KWARGS_SHORT_CONVS = ("Lfm2ShortConv", "Lfm2MoeShortConv", "Lfm3ShortConv")
 
 
@@ -1252,7 +1252,6 @@ def _is_unsloth_seq_idx_conv(fn) -> bool:
 
 
 def _zoo_seq_idx_conv():
-    """unsloth-zoo's causal conv that keeps documents apart on every path: Triton on CUDA, else torch."""
     try:
         from unsloth_zoo.temporary_patches.gdn_causal_conv1d import _causal_conv1d_any
         return _causal_conv1d_any
@@ -1261,13 +1260,11 @@ def _zoo_seq_idx_conv():
 
 
 def _seq_idx_short_conv(fn):
-    """LFM2's hub conv `fn`, with packed calls sent to a conv that takes seq_idx: the hub wrapper runs a torch
-    conv that raises on it or drops it, without the causal_conv1d package, off CUDA and while compiling."""
+    """Hub conv `fn`; packed calls go to unsloth-zoo's conv, as the hub's torch path raises on or drops seq_idx."""
     zoo_conv = _zoo_seq_idx_conv()
     if zoo_conv is None:
         return fn
-    # An installed causal_conv1d keeps its own kernel, except where Dynamo folds is_exporting(): traced calls
-    # then take the torch conv, which drops seq_idx.
+    # Installed causal_conv1d keeps its kernel, except traced calls under folded is_exporting(): torch drops seq_idx.
     closure = _hub_closure(fn)
     package = closure.get("implementation") is not closure.get(
         "torch_function"
@@ -1862,7 +1859,7 @@ def _wrap_short_conv_forward(module) -> None:
             out = forward_orig(*args, **kwargs)
         finally:
             trace, _KWARGS_TRACE[0] = _KWARGS_TRACE[0], outer
-        # A probed (hub) conv kernel must itself have run and received seq_idx; the torch fallback drops it.
+        # A hub conv must itself run and receive seq_idx; its torch fallback drops it.
         if (
             kwargs.get("seq_idx") is not None
             and (trace or not hub_conv)

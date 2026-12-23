@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LFM2 packs again when its short conv runs through the kernel hub: packed rows match separate documents."""
-
 import os
 import random
 import subprocess
@@ -115,7 +113,7 @@ def _loss_and_grads(model, run, documents):
 @pytest.mark.parametrize("kind", KINDS)
 def test_packed_row_matches_separate_documents(kind, dtype, checkpointing, compiled):
     if kind == "Lfm2Moe" and dtype != torch.float32:
-        # Random weights route near ties: bf16 rounding alone flips experts, on padded batches as well.
+        # Random weights route near ties, so bf16 rounding flips experts.
         pytest.skip("not comparable in bf16")
     model, documents = _build(kind, dtype).train(), _documents()
     loss, logits, grads = _loss_and_grads(model, _separate, documents)
@@ -173,7 +171,6 @@ def test_padded_batches_and_generation_are_unchanged(kind):
 def test_conv_that_loses_the_boundaries_is_refused(monkeypatch):
     if not _hub_conv("Lfm2"):
         pytest.skip("this transformers has no LFM2 with a hub conv")
-    # Same name, but its forward never hands the boundaries on: the exactness probe has to catch it.
     from transformers.models.lfm2 import modeling_lfm2
 
     forward = modeling_lfm2.Lfm2ShortConv.forward
@@ -230,7 +227,7 @@ def test_installed_causal_conv1d_keeps_its_kernel(monkeypatch, folds):
     on_cuda = x.as_subclass(OnCuda)
     conv(on_cuda, weight, seq_idx = seq_idx)
     conv(x, weight, seq_idx = seq_idx)  # the package has no CPU kernel
-    conv(x, weight)  # not packed: the hub call as it was
+    conv(x, weight)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     conv(on_cuda, weight, seq_idx = seq_idx)
     traced = ("unsloth", True) if folds else ("package", True)
@@ -238,7 +235,7 @@ def test_installed_causal_conv1d_keeps_its_kernel(monkeypatch, folds):
 
 
 def test_short_convs_without_a_boundary_path_stay_refused():
-    # Inkling-2's per-token kernels and the vision short conv share the name pattern and the **kwargs forward.
+    # Look-alikes: same name pattern and **kwargs forward, but no boundary path.
     for name in ("Inkling2DynamicShortConvolution", "Lfm3VlVisionShortConv"):
         cls = type(
             name,
@@ -316,7 +313,6 @@ def test_sft_trainer_packs(kind, flags, tmp_path):
     )
     if flags:
         assert all(getattr(trainer.args, name) for name in flags)
-    # Whatever layout the trainer fed: every document in it must read as if it were alone.
     fed = [k for k in seen if k["input_ids"].shape[-1] > 1 and k.get("position_ids") is not None]
     assert fed
     model.eval()
@@ -359,7 +355,7 @@ print("CPU_PACKED")
 
 
 def test_cpu_backend_packs(tmp_path):
-    # The CPU trainer probes the model for examples that mix, and used to turn packing off for LFM2.
+    # Regression: the CPU trainer's mixing probe used to turn packing off for LFM2.
     if not _hub_conv("Lfm2"):
         pytest.skip("this transformers has no LFM2 with a hub conv")
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

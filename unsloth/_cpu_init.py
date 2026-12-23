@@ -1572,7 +1572,7 @@ def _cpu_router_collate(collator, examples):
 
 
 def _cpu_pack_short_convs(args, kwargs):
-    # LFM2 before unsloth_zoo probes the model: its stock torch conv mixes packed examples, which turns packing off.
+    # Before unsloth_zoo's probe: stock LFM2 torch convs mix packed examples and would turn packing off.
     model = kwargs.get("model", args[0] if args else None)
     config = kwargs.get("args", args[1] if len(args) > 1 else None)
     if not (getattr(config, "packing", False) or getattr(config, "padding_free", False)):
