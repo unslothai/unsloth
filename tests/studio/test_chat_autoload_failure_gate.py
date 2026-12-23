@@ -129,6 +129,26 @@ def _is_served_by_mlx_source() -> str:
     return "\n".join(parts)
 
 
+# Inlined, not stubbed: what a load response leaves in the store.
+CHAT_LIB = _source_path("studio/frontend/src/features/chat/lib")
+
+
+def _loaded_model_state_source() -> str:
+    """loadedModelState, committedReasoningBudget and engineParamsFrom, as shipped, plus the engine helper they call."""
+    parts = []
+    for module, name in (
+        ("apply-inference-status-to-store.ts", "loadedModelState"),
+        ("apply-inference-status-to-store.ts", "committedReasoningBudget"),
+        ("apply-inference-status-to-store.ts", "engineParamsFrom"),
+        ("engine-launch-fields.ts", "engineLaunchFieldsFrom"),
+    ):
+        source = (CHAT_LIB / module).read_text(encoding = "utf-8")
+        match = re.search(rf"^export function {name}\(.*?^}}\n", source, re.S | re.M)
+        assert match, f"{name} is no longer a top-level function in {module}"
+        parts.append(match.group(0))
+    return "\n".join(parts)
+
+
 # Short so no scenario waits out the real 30s cap; the shipped value is asserted in
 # tests/studio/test_chat_mount_cli_load_adoption.py.
 PONYFILLS = """
@@ -1066,6 +1086,7 @@ def _build_harness(run_dir: Path):
         + _local_cache_snapshot_source()
         + _is_served_by_mlx_source()
         + _auto_load_remembered_source()
+        + _loaded_model_state_source()
     )
     missing = sorted(
         name
