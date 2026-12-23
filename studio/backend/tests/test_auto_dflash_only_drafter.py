@@ -74,7 +74,6 @@ def _glimmer_load(
         staticmethod(lambda _binary = None, **_kw: [(0, free_mib)]),
     )
     if backend_kind == "metal":
-        # A Mac enumerates no GPU; the budget is what the fit has.
         monkeypatch.setattr(
             LlamaCppBackend,
             "_get_gpu_free_memory",
@@ -436,7 +435,6 @@ def test_a_qwen4_target_keeps_the_old_dflash2_price(monkeypatch, tmp_path):
 def test_a_metal_reload_is_not_judged_by_what_the_old_server_holds(
     monkeypatch, tmp_path, real_apple_metal_budget, loaded, expected
 ):
-    """The verdict precedes the teardown, so the loaded model's own memory still reads as taken."""
     import psutil  # noqa: PLC0415
     import utils.hardware as hw  # noqa: PLC0415
     from utils.hardware import hardware  # noqa: PLC0415

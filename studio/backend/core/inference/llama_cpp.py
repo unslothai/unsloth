@@ -25179,7 +25179,6 @@ class LlamaCppBackend:
         explicit: bool,
         budget: Optional[int] = None,
     ) -> int:
-        """Largest context up to ``ctx`` that fits the Metal budget; 0 when none. An explicit one fits whole or not."""
         if budget is None:
             budget = cls._apple_metal_memory_budget_bytes()
             wired = cls._apple_metal_wired_headroom_bytes()
@@ -44532,7 +44531,6 @@ class LlamaCppBackend:
                         and self._can_estimate_kv()
                         and _dflash_chain_wanted_here()
                     ):
-                        # Metal has no GPU tiers: the chain may not cut the context this load gets without it.
                         _chain_target = (
                             effective_ctx
                             if explicit_ctx
@@ -46359,7 +46357,6 @@ class LlamaCppBackend:
                                     + _sc_host_embd_without_draft
                                     - _apple_host_embd
                                 ) / (1024 * 1024)
-                            # The only-drafter default may not cost Auto any context.
                             _sc_ctx_cut: Optional[tuple[int, int]] = None
                             if (
                                 _mtp_effective == "dflash"
@@ -46433,7 +46430,6 @@ class LlamaCppBackend:
                                         _apple_model_size_fit / (1024**3),
                                     )
 
-                        # Muse's deeper default may not cost context either: 3 drafts where 7 would.
                         if (
                             _mtp_will_engage
                             and _mtp_effective == "dflash"

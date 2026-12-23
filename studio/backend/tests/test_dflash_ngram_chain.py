@@ -216,7 +216,6 @@ def test_chain_predicate(raw, default, dense, spilled, split, expected):
         (True, "qwen3", "cuda", True, False),
         (True, "muse-glimmer", "rocm", True, True),
         (True, "muse-glimmer", "vulkan", True, False),
-        # Metal enumerates no GPU.
         (True, "muse-glimmer", "metal", False, True),
         (False, "muse-glimmer", "metal", False, False),
         (True, "qwen3", "metal", False, False),
@@ -332,7 +331,6 @@ def _metal_launch(
 
 @pytest.mark.parametrize("n_ctx", [0, 65536])
 def test_muse_auto_launches_the_chain_on_metal(monkeypatch, tmp_path, n_ctx):
-    """No GPU is enumerated on a Mac: the chain's context cost is checked against the unified memory budget."""
     backend, cmd = _metal_launch(monkeypatch, tmp_path, n_ctx = n_ctx)
     assert backend._dflash_ngram_chain_plan is True
     assert _spec_type(cmd) == "ngram-mod,draft-dflash"
@@ -348,7 +346,6 @@ def test_muse_auto_launches_the_chain_on_metal(monkeypatch, tmp_path, n_ctx):
 def test_auto_drops_a_metal_drafter_that_cuts_the_context(
     monkeypatch, tmp_path, budget_gib, wired_gib, kept, n_ctx
 ):
-    """17.5 GiB hold the full Auto context only without the drafter."""
     backend, cmd = _metal_launch(
         monkeypatch, tmp_path, n_ctx = n_ctx, budget_gib = budget_gib, wired_gib = wired_gib
     )
@@ -384,7 +381,6 @@ def test_a_chosen_dflash_stays_on_metal_at_the_depth_asked(monkeypatch, tmp_path
 def test_a_chosen_dflash_goes_deep_on_metal_only_when_the_context_fits(
     monkeypatch, tmp_path, budget_gib, wired_gib, n_ctx, asked, depth
 ):
-    """Draft tokens left empty: 7, or 3 where 7 would shorten the context. A typed number always stays."""
     _backend, cmd = _metal_launch(
         monkeypatch,
         tmp_path,
