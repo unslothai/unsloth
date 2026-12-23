@@ -52,7 +52,12 @@ def _fp16_by_request() -> bool:
 
 
 def _measured(encoder: Any, family: Any) -> bool:
-    """Whether ``fp16`` is this encoder's default: a family may ship several sizes, and only some are measured."""
+    """Whether ``fp16`` is this encoder's default: a family may ship several sizes, and only some are measured. Cards
+    without bf16 (T4, RTX 20) load fp16 weights and stay as they were."""
+    import torch
+
+    if getattr(encoder, "dtype", None) != torch.bfloat16:
+        return False
     cfg = getattr(encoder, "config", None)
     cfg = getattr(cfg, "text_config", None) or cfg
     return getattr(cfg, "hidden_size", None) in getattr(family, "te_fp16_weights", ())
@@ -211,7 +216,8 @@ def _fp16_upcast_hook(state: _Fp16State) -> Any:
 
 def _fp16_layer_hook(state: _Fp16State) -> Any:
     def hook(module: Any, args: Any, output: Any) -> None:
-        state.last = output[0] if isinstance(output, tuple) else output
+        if not state.as_stored():
+            state.last = output[0] if isinstance(output, tuple) else output
 
     return hook
 

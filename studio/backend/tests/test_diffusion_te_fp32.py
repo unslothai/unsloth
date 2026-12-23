@@ -5,12 +5,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import inspect
 import os
 import subprocess
 import sys
+import threading
 import types
 import weakref
 from pathlib import Path
@@ -529,7 +531,10 @@ def test_an_encoder_size_without_pictures_stays_as_it_was_unless_asked(fp16_gemm
 
 
 @pytest.mark.parametrize("stored", [torch.bfloat16, torch.float16])
-def test_fp16_weights_encode_closer_to_fp32(fp16_gemm, stored):
+def test_fp16_weights_encode_closer_to_fp32(fp16_gemm, monkeypatch, stored):
+    if stored == torch.float16:  # a T4: only when asked
+        assert "skipped" in _installed(_tiny_qwen3().to(stored))[1]
+        monkeypatch.setenv(te32.TE_FP32_ENV, "fp16")
     ids = torch.randint(0, 256, (1, 24))
     ref = _tiny_qwen3()
     stock, enc = copy.deepcopy(ref).to(stored), copy.deepcopy(ref).to(stored)
@@ -567,6 +572,43 @@ def test_kernels_that_fail_their_check_leave_the_stored_dtype(fp16_gemm, monkeyp
     ids = torch.randint(0, 256, (1, 12))
     assert torch.equal(_hidden(enc, ids), _hidden(ref, ids))
     assert te32.te_compute_tag(pipe) is None and enc._unsloth_te_fp16_state.fused == 0
+
+
+def test_the_kernel_check_runs_on_the_card_of_the_load(monkeypatch):
+    """A new thread's current card is card 0, and Triton launches there."""
+    current, seen = threading.local(), []
+    current.index = 1
+
+    @contextlib.contextmanager
+    def card(device):
+        before, current.index = getattr(current, "index", 0), device.index
+        yield
+        current.index = before
+
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: getattr(current, "index", 0))
+    monkeypatch.setattr(torch.cuda, "device", card)
+
+    def check(config, device):
+        seen.append((device, torch.cuda.current_device()))
+        return True
+
+    monkeypatch.setattr(te_fused, "check", check)
+    for device in ("cuda", "cuda:2"):
+        state = te32._Fp16State(torch.bfloat16, [])
+        te_fused.prepare(None, state, device)
+        assert te_fused.ready(state)
+    assert seen == [(torch.device("cuda:1"), 1), (torch.device("cuda:2"), 2)]
+
+
+def test_no_hidden_state_outlives_the_encode(fp16_gemm, monkeypatch):
+    enc = _tiny_qwen3().to(torch.bfloat16)
+    _installed(enc)
+    state, ids = enc._unsloth_te_fp16_state, torch.randint(0, 256, (1, 12))
+    _hidden(enc, ids)
+    assert state.fused and state.last is None and state.mask is None
+    monkeypatch.setattr(te32, "_split_supported", lambda device, dtype = None: False)
+    _hidden(enc, ids)
+    assert state.last is None and state.mask is None
 
 
 def test_padded_prompts_and_a_kv_cache(fp16_gemm):

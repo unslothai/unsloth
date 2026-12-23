@@ -10,6 +10,7 @@ PyTorch on the card before the first encode, which also compiles them."""
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from functools import lru_cache
 from typing import Any, Optional
@@ -72,6 +73,15 @@ def _kernels() -> Any:
         tl.store(q + HALF, (y2 * c + y1 * z).to(out.dtype.element_ty))
 
     return types.SimpleNamespace(add_norm = _te_add_norm, swiglu = _te_swiglu, norm_rope = _te_norm_rope)
+
+
+def on_card(device: Any) -> Any:
+    """Triton launches on the current card, whatever card its tensors are on."""
+    import torch
+
+    if device.type != "cuda" or device.index == torch.cuda.current_device():
+        return contextlib.nullcontext()
+    return torch.cuda.device(device)
 
 
 def add_norm(x: Any, a: Any, weight: Any, eps: float) -> tuple:
@@ -222,7 +232,14 @@ def _layer_forward(
             position_embeddings = position_embeddings,
             **kwargs,
         )
-    attn, mlp, dtype = self.self_attn, self.mlp, torch.float16
+    with on_card(x.device):
+        return _fused_layer(self, state, x, attention_mask, cos, sin)
+
+
+def _fused_layer(self: Any, state: Any, x: Any, attention_mask: Any, cos: Any, sin: Any) -> Any:
+    import torch
+
+    attn, mlp, dtype, seq = self.self_attn, self.mlp, torch.float16, x.shape[1]
     cos, sin = cos[0].contiguous().float(), sin[0].contiguous().float()
     x, h = self.input_layernorm(x.contiguous(), fused = ("add", None))
     q = attn.q_norm(attn.q_proj(h), fused = ("rope", cos, sin, dtype))
@@ -294,47 +311,22 @@ def check(config: Any, device: Any) -> bool:
     return True
 
 
-def _touch_library_kernels(
-    config: Any,
-    device: Any,
-    seq: int = 512,
-) -> None:
-    """One call of each fp16 matmul and attention shape of an encode, beside the load, so that the libraries load their
-    kernels before the first prompt."""
-    import torch
-    import torch.nn.functional as F
-
-    dim, head, kv = config.hidden_size, config.head_dim, config.num_key_value_heads
-    heads, wide = config.num_attention_heads, config.intermediate_size
-
-    def zeros(*shape: int) -> Any:
-        return torch.zeros(shape, dtype = torch.float16, device = device)
-
-    pairs = {(dim, heads * head), (dim, kv * head), (heads * head, dim), (dim, wide), (wide, dim)}
-    for width, out in sorted(pairs):
-        F.linear(zeros(1, seq, width), zeros(out, width))
-    k = zeros(1, kv, seq, head)
-    _attend(zeros(1, heads, seq, head), k, k, zeros(1, 1, seq, seq))
-
-
 def prepare(config: Any, state: Any, device: Any) -> None:
     """Runs ``check`` beside the rest of the load; ``ready`` waits for it."""
-
     import torch
+
+    device = torch.device(device or "cpu")
+    # The current card is per thread, and Triton launches on it: a new thread starts on card 0.
+    if device.type == "cuda" and device.index is None:
+        device = torch.device("cuda", torch.cuda.current_device())
 
     def work() -> None:
         try:
-            state.checked = check(config, device)
-            touch = state.checked
+            with on_card(device):
+                state.checked = check(config, device)
         except Exception as exc:  # noqa: BLE001 - no working Triton: the stored dtype
-            state.checked = touch = False
+            state.checked = False
             state.check_error = repr(exc)[:300]
-        if touch:
-            try:
-                with torch.no_grad():
-                    _touch_library_kernels(config, device)
-            except Exception:  # noqa: BLE001 - no room for it now: the first prompt loads them
-                pass
 
     state.worker = threading.Thread(target = work, daemon = True, name = "unsloth-te-kernels")
     state.worker.start()
