@@ -9,7 +9,6 @@ reorders the wider GEMM's reduction from ~8192 tokens: 1 bf16 ulp, same fp64 err
 
 from __future__ import annotations
 
-import contextlib
 import itertools
 import logging
 import os
@@ -229,7 +228,7 @@ def _strided_processor_for(base: Any) -> Any:
 
     import torch
     import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .diffusion_sdpa_pin import CUDNN, EFFICIENT, FLASH, MATH, pinned_sdpa
 
     MiniMaxH3AttnProcessor = base
     _apply_rotary_emb = getattr(sys.modules.get(base.__module__), "_apply_rotary_emb", None)
@@ -253,10 +252,10 @@ def _strided_processor_for(base: Any) -> Any:
         return int(norm.weight.shape[-1])
 
     kernels = {
-        _CUDNN: SDPBackend.CUDNN_ATTENTION,
-        _FLASH: SDPBackend.FLASH_ATTENTION,
-        "_native_math": SDPBackend.MATH,
-        "_native_efficient": SDPBackend.EFFICIENT_ATTENTION,
+        _CUDNN: CUDNN,
+        _FLASH: FLASH,
+        "_native_math": MATH,
+        "_native_efficient": EFFICIENT,
     }
 
     class UnslothH3StridedAttnProcessor(MiniMaxH3AttnProcessor):
@@ -426,14 +425,12 @@ def _strided_processor_for(base: Any) -> Any:
             else:
                 # an INT8 route over a default SDPA pick has no kernel to pin
                 pin = kernel is not None and not self._unsloth_native_kernel
-                with sdpa_kernel(kernel) if pin else contextlib.nullcontext():
-                    out = F.scaled_dot_product_attention(
-                        query.permute(0, 2, 1, 3),
-                        key.permute(0, 2, 1, 3),
-                        value.permute(0, 2, 1, 3),
-                        dropout_p = 0.0,
-                        is_causal = False,
-                    )
+                q, k, v = (x.permute(0, 2, 1, 3) for x in (query, key, value))
+                out = (
+                    pinned_sdpa(kernel, q, k, v)
+                    if pin
+                    else F.scaled_dot_product_attention(q, k, v, dropout_p = 0.0, is_causal = False)
+                )
                 hidden_states = out.permute(0, 2, 1, 3).flatten(2, 3).type_as(query)
             hidden_states = attn.to_out[0](hidden_states)
             hidden_states = attn.to_out[1](hidden_states)
@@ -771,7 +768,8 @@ def h3_int8_exact_kernel(backend: Any) -> str:
 def _exact_attention(q: Any, k: Any, v: Any, kernel: int) -> Any:
     """The strided processor's own 16-bit SDPA on ``[B, S, H, D]`` views, pinned to its kernel."""
     import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    from .diffusion_sdpa_pin import CUDNN, EFFICIENT, FLASH, MATH, pinned_sdpa
 
     name = _EXACT_KERNELS[kernel] if 0 <= kernel < len(_EXACT_KERNELS) else None
     if name == "rdna_default":
@@ -779,19 +777,17 @@ def _exact_attention(q: Any, k: Any, v: Any, kernel: int) -> Any:
     if name in ("rdna_native", "rdna_flash"):
         return _video_dispatch(q, k, v, name.removeprefix("rdna_"))
     backend = {
-        _CUDNN: SDPBackend.CUDNN_ATTENTION,
-        _FLASH: SDPBackend.FLASH_ATTENTION,
-        "_native_efficient": SDPBackend.EFFICIENT_ATTENTION,
-        "_native_math": SDPBackend.MATH,
+        _CUDNN: CUDNN,
+        _FLASH: FLASH,
+        "_native_efficient": EFFICIENT,
+        "_native_math": MATH,
     }.get(name)
-    with sdpa_kernel(backend) if backend is not None else contextlib.nullcontext():
-        out = F.scaled_dot_product_attention(
-            q.permute(0, 2, 1, 3),
-            k.permute(0, 2, 1, 3),
-            v.permute(0, 2, 1, 3),
-            dropout_p = 0.0,
-            is_causal = False,
-        )
+    q, k, v = (x.permute(0, 2, 1, 3) for x in (q, k, v))
+    out = (
+        pinned_sdpa(backend, q, k, v)
+        if backend is not None
+        else F.scaled_dot_product_attention(q, k, v, dropout_p = 0.0, is_causal = False)
+    )
     return out.permute(0, 2, 1, 3).contiguous()
 
 
