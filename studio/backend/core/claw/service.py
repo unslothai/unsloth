@@ -694,6 +694,7 @@ class ClawService:
     ) -> str:
         enabled = self.enabled_tools(kind, True, context)
         context.left_out, missing, tool_tokens = fit.choose(window, enabled, own_tools(context))
+        context.missing = tuple(missing)
         text, context.memory_shown = prompt.system_prompt(
             kind,
             "full" if context.full_access else "sandbox",
@@ -702,7 +703,7 @@ class ClawService:
             browser = "browser_navigate" in enabled and "browser_navigate" not in context.left_out,
             training_alerts = bool((self.config.get("training") or {}).get("notify", True)),
             studio = "studio" not in context.left_out,
-            missing = missing,
+            missing = context.missing,
             window = window,
             tool_tokens = tool_tokens,
         )
@@ -745,7 +746,7 @@ class ClawService:
             "run_tools_locally": True,
             "mcp_enabled": bool(context is not None and context.mcp),
             "nudge_tool_calls": nudge,
-            "background_tool_calls": True,
+            "background_tool_calls": "background_task" not in left_out,
             **({"rag_scope": {"kb_id": knowledge}} if knowledge else {}),
             **({"image_generator": images} if images else {}),
         }

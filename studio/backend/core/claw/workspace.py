@@ -175,7 +175,12 @@ def _capped(
     head = head[:line_end] if line_end > len(head) // 2 else head
     tail = tail[line_start:] if line_start < len(tail) // 2 else tail
     note = f"[... {name} is {_kb(len(raw))} and only {_kb(cap)} fit here: its middle is not shown.{advice} ...]"
-    return f"{head.strip()}\n\n{note}\n\n{tail.strip()}"
+    cut, whole = (
+        f"{head.strip()}\n\n{note}\n\n{tail.strip()}",
+        raw.decode("utf-8", "replace").strip(),
+    )
+    # The note may be longer than what it stands for.
+    return cut if len(cut) < len(whole) else whole
 
 
 def read_capped(path: Path, cap: int) -> str:
@@ -195,12 +200,13 @@ def _shares(sizes: dict[str, int], budget: int) -> dict[str, int]:
     if sum(wanted.values()) <= budget:
         return caps
     left, open_names, shares = budget, set(wanted), {}
+    least = min(MIN_FILE_SHARE, max(0, budget) // 4)
     while open_names:
         weight = sum(caps[name] for name in open_names)
         fits = {name for name in open_names if wanted[name] <= left * caps[name] // weight}
         if not fits:
             for name in open_names:
-                shares[name] = max(MIN_FILE_SHARE, left * caps[name] // weight)
+                shares[name] = max(least, left * caps[name] // weight)
             break
         for name in fits:
             shares[name] = caps[name]

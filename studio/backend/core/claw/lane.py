@@ -51,6 +51,7 @@ class ChatLane:
         self.before: list[dict] = []
         self.done: list[dict] = []
         self.cut: list[str] = []
+        self.told_window: Optional[int] = None
 
     def reset(self) -> None:
         self.wake = asyncio.Event()
@@ -386,6 +387,7 @@ class ChatLane:
         system = await asyncio.to_thread(
             claw.system_prompt, "chat", context, None, state.get("context")
         )
+        await self.tell_small_window(context, state.get("context"))
         history = await asyncio.to_thread(
             lambda: prompt.history_messages(thread_id, with_tools = with_tools)
         )
@@ -453,6 +455,21 @@ class ChatLane:
             ),
             confirmation_rule = claw.confirmation_rule(context),
             private_attrs = claw.mcp_attrs(context),
+        )
+
+    async def tell_small_window(self, context: "ClawContext", window: Optional[int]) -> None:
+        """Once per window: what the agent does without, when even its jobs had to go."""
+        if "job" not in context.left_out or window == self.told_window:
+            return
+        self.told_window = window
+        await self.claw.studio.clear("window")
+        await self.claw.delivery.notify(
+            f"[claw] The model's context length is only {window:,} tokens, so I work without "
+            f"{', '.join(context.missing)}. I see less of my memory and of earlier messages, and "
+            "little of what a command, a file or a web page returns. A longer context length in "
+            "the model's settings brings all of it back.",
+            origins = self.reach,
+            kind = "window",
         )
 
     def chat_tool_calls(self) -> int:

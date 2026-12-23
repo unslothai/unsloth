@@ -16,13 +16,18 @@ SHORT_INTRO_BELOW = 9216
 # What Studio adds to the system prompt itself: how to use its tools and to look up older turns.
 STUDIO_GUIDANCE_TOKENS = 320
 
-# Dropped in this order until the rest fits; no label: another tool does the same.
+# Dropped in this order until the rest fits; no label: another tool does the same. A job never loses
+# what it needs to finish: the first tool of a group decides whether the group is offered at all.
 _OPTIONAL: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("the browser", CLAW_BROWSER_TOOLS),
     ("Deep Research", ("start_research",)),
     ("skills", ("read_skill", "create_skill")),
     ("looking up Unsloth's training runs, models and Library", ("studio",)),
-    ("", ("claw_status", "python")),
+    ("", ("python", "claw_status")),
+    ("background commands", ("background_task",)),
+    ("looking at pictures", ("view_image",)),
+    ("scheduled jobs and the heartbeat", ("job", "heartbeat")),
+    ("sending files", ("send_file",)),
 )
 
 
@@ -75,7 +80,7 @@ def choose(
         if sum(cost.values()) <= room(window) * TOOL_SHARE:
             break
         found = cost.keys() & set(names)
-        if found:
+        if names[0] in cost:
             left_out |= found
             labels += [label] if label else []
             for name in found:

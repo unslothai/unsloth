@@ -48,6 +48,7 @@ class ClawContext:
     research: Optional[Callable[[str], str]] = None
     loaded_model: Optional[Callable[[], Optional[str]]] = None
     left_out: frozenset = frozenset()
+    missing: tuple[str, ...] = ()
     memory_shown: str = ""
     # The steps of the turn going now, kept if it is cut off.
     live: Any = None
