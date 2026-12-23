@@ -496,7 +496,7 @@ AREAS: dict[str, dict] = {
         "gone": ("gone", PANE),
         "covers": ["dropdown-menu-trigger:Open side panel"],
     },
-    "pane_activity": pane_tab("Activity"),
+    "pane_activity": pane_tab("Steps"),
     "pane_files": pane_tab("Files"),
     "pane_side_chat": pane_tab("Side chat"),
     "account_menu": {
@@ -671,7 +671,7 @@ SHORTCUT_AREAS = {
     "newBrowserTab": "browser_pane",
     "reopenBrowserTab": "browser_pane",
     "openSidePanelActivity": "pane_activity",
-    # The to-do list is the top of the Activity tab.
+    # The to-do list is the top of the Steps tab.
     "openSidePanelPlan": "pane_activity",
     "openSidePanelFiles": "pane_files",
     "openSidePanelSideChat": "pane_side_chat",
