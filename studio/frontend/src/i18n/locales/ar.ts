@@ -1145,6 +1145,9 @@ export const ar = {
   picker: {
     unifiedTightFit: "ملاءمة محدودة",
     unifiedTightFitHint: "قد يُحمَّل بسياق أقصر أو يعمل بشكل أبطأ على هذا الجهاز.",
+    unifiedTooLarge: "أكبر من سعة هذا الجهاز",
+    unifiedTooLargeHint:
+      "يحتاج إلى ذاكرة أكبر مما في هذا الجهاز. سيُقرأ جزء منه من قرص SSD، لذا ستكون الردود بطيئة. اختر نسخة أصغر.",
     residentToRun: "للتشغيل",
     residentToRunHint: "ذاكرة GPU التي يتطلبها فحص التحميل أثناء التشغيل",
     onDevice: "على الجهاز",

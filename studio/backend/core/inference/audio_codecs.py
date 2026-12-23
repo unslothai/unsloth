@@ -28,8 +28,12 @@ from utils.third_party_source import (
     import_outetts_module,
     import_sparktts_module,
 )
+from utils.transformers_backports import restore_torch_jit_script
 
 logger = get_logger(__name__)
+
+# SNAC and DAC apply torch.jit.script at import; torch 2.16 removed it.
+restore_torch_jit_script()
 _SPARK_TTS_REPO = SPARK_TTS_REPOSITORY
 _MAX_SPARK_EXPORT_METADATA_BYTES = 1_000_000
 
