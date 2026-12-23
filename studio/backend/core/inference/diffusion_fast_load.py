@@ -746,6 +746,60 @@ def _ring_copy(
     return targets
 
 
+def upload_mapped(
+    sources: Iterable[Any],
+    device: Any,
+    logger: Any = None,
+) -> dict:
+    """``{id(tensor): device copy}`` of those of ``sources`` that lie in a mapped file, read from it through the ring.
+    Windows only (``mapped_file_read``); empty when that does not apply or fails: the caller copies as before."""
+    import torch
+
+    from .mapped_file_read import mapped_file_read_enabled, mapped_file_reader
+
+    if not (mapped_file_read_enabled() and fast_upload_enabled()):
+        return {}
+    reader = None
+    try:
+        from .host_pinning import host_pinning_allowed
+
+        target = torch.device(device)
+        if not host_pinning_allowed(target):
+            return {}
+        unique = {
+            id(t): t
+            for t in sources
+            if type(t) in (torch.Tensor, torch.nn.Parameter)
+            and t.device.type == "cpu"
+            and t.is_contiguous()
+            and t.numel() * t.element_size() >= _UPLOAD_MIN_TENSOR_BYTES
+        }
+        reader = mapped_file_reader(unique.values())
+        if reader is None:
+            return {}
+        mapped = [t for t in unique.values() if reader.holds(t)]
+        total = sum(t.numel() * t.element_size() for t in mapped)
+        if total < _UPLOAD_MIN_TOTAL_BYTES:
+            return {}
+        with torch.no_grad():
+            copies = _ring_copy(mapped, target, reader)
+        if logger is not None:
+            logger.info(
+                "diffusion.fast_upload: %.1f GiB of resident groups onto %s, %.1f GiB read from the file",
+                total / 2**30,
+                target,
+                reader.read_bytes / 2**30,
+            )
+        return {id(src): dst for src, dst in zip(mapped, copies)}
+    except Exception as exc:  # noqa: BLE001 - each group still copies its own weights
+        if logger is not None:
+            logger.warning("diffusion.fast_upload: groups copy one by one (%s)", exc)
+        return {}
+    finally:
+        if reader is not None:
+            reader.close()
+
+
 def _same_device(a: Any, b: Any) -> bool:
     import torch
 

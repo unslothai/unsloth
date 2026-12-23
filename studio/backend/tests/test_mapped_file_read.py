@@ -208,3 +208,62 @@ def test_windows_untouched_pages_stay_out_of_the_process(tmp_path):
         assert reader.fill(view, address + at, 16 * MIB)
     assert working_set() - before < 32 * MIB
     reader.close()
+
+
+def test_resident_groups_of_a_mapped_file_go_up_together(mapped, ring, monkeypatch):
+    path, tensors, _ = mapped
+    want = path.read_bytes()
+    heap = torch.zeros(2 * MIB)
+    monkeypatch.setattr("core.inference.host_pinning.host_pinning_allowed", lambda *_a: True)
+    assert fl.upload_mapped([*tensors, heap], "cpu") == {}  # too little to be worth a ring
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TOTAL_BYTES", MIB)
+    got = fl.upload_mapped([*tensors, tensors[0], heap], "cpu")
+    assert set(got) == {id(t) for t in tensors}  # the heap weight is left to its group
+    assert bytes(got[id(tensors[1])].tolist()) == want[2 * MIB + 256 :]
+    monkeypatch.setattr(fl, "_ring_copy", lambda *a: 1 / 0)
+    assert fl.upload_mapped(tensors, "cpu") == {}
+    monkeypatch.setenv(fl.FAST_UPLOAD_ENV, "0")
+    assert fl.upload_mapped(tensors, "cpu") == {}
+
+
+def test_the_groups_take_the_uploaded_copies_and_copy_the_rest_themselves(monkeypatch):
+    hooks = pytest.importorskip("diffusers.hooks")
+    from core.inference import diffusion_cuda_graph, diffusion_memory as dm
+
+    model = torch.nn.Module()
+    model.blocks = torch.nn.ModuleList([torch.nn.Linear(16, 16) for _ in range(4)])
+    host = {name: p.data for name, p in model.named_parameters()}
+    hooks.apply_group_offloading(
+        model,
+        onload_device = torch.device("cpu"),
+        offload_device = torch.device("cpu"),
+        offload_type = "block_level",
+        num_blocks_per_group = 1,
+    )
+    uploads: list = []
+
+    def upload(
+        sources,
+        _device,
+        _logger = None,
+    ):
+        sources = list(sources)
+        # no bias: those are left to the group
+        uploads.append({id(t): t.detach().clone() for t in sources if t.dim() == 2})
+        return dict(uploads[-1])
+
+    alone: list = []
+    monkeypatch.setattr(fl, "upload_mapped", upload)
+    monkeypatch.setattr(dm, "_placed_on", lambda *a, **k: False)
+    monkeypatch.setattr(
+        dm, "_resident_device_copy", lambda src, _d: alone.append(src) or src.clone()
+    )
+    monkeypatch.setattr(diffusion_cuda_graph, "synchronize_outside_capture", lambda *_a: None)
+    assert dm._keep_groups_resident(model, 1 << 10, "cuda") >= 0
+    assert all(getattr(g, "_unsloth_resident", False) for g in dm._offload_groups(model))
+    (sent,) = uploads
+    copies = {t.data_ptr() for t in sent.values()}
+    for name, p in model.named_parameters():
+        assert torch.equal(p.data, host[name]), name
+        assert (p.data.data_ptr() in copies) is name.endswith("weight"), name
+    assert len(sent) == 4 and len(alone) == 4

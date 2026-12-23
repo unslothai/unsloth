@@ -125,6 +125,9 @@ class MappedFileReader:
         found = self._maps[at] if at >= 0 else None
         return found if found is not None and address < found.base + found.size else None
 
+    def holds(self, tensor: Any) -> bool:
+        return self._find(int(tensor.data_ptr())) is not None
+
     def _file(self, mapping: Mapping) -> Any:
         # One handle per thread: reads on one synchronous handle wait for each other.
         mine = self._local.__dict__.setdefault("files", {})
