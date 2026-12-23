@@ -854,6 +854,32 @@ for ordinal in range(count.value):
 """
 
 
+# Attributes only: no context, so it costs no VRAM.
+_CUDA_CARD_SPEED_SCRIPT = r"""
+import ctypes, sys
+try:
+    lib = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")
+except OSError:
+    sys.exit(2)
+count = ctypes.c_int(0)
+if lib.cuInit(0) != 0 or lib.cuDeviceGetCount(ctypes.byref(count)) != 0:
+    sys.exit(3)
+for ordinal in range(count.value):
+    dev = ctypes.c_int(0)
+    bus = ctypes.create_string_buffer(64)
+    if lib.cuDeviceGet(ctypes.byref(dev), ordinal) != 0 or lib.cuDeviceGetPCIBusId(bus, 64, dev) != 0:
+        continue
+    values = []
+    # CU_DEVICE_ATTRIBUTE_ GLOBAL_MEMORY_BUS_WIDTH (bits), MEMORY_CLOCK_RATE (kHz), MULTIPROCESSOR_COUNT, CLOCK_RATE (kHz)
+    for attribute in (37, 36, 16, 13):
+        value = ctypes.c_int(0)
+        if lib.cuDeviceGetAttribute(ctypes.byref(value), attribute, dev) != 0:
+            value.value = 0
+        values.append(value.value)
+    print(bus.value.decode(), *values)
+"""
+
+
 # Read in a child: this process must never hold a CUDA context.
 _CUDA_FREE_MIB_SCRIPT = r"""
 import ctypes, sys
@@ -1032,6 +1058,47 @@ def get_pci_bus_ids() -> dict[int, tuple[int, str]]:
         if index.isdigit() and key is not None:
             bus_ids[int(index)] = key
     return bus_ids
+
+
+_CUDA_CARD_SPEED_CACHE: dict[int, dict[tuple[int, str], tuple[float, float]]] = {}
+
+
+def get_cuda_card_speeds() -> dict[int, tuple[float, float]]:
+    """nvidia-smi index -> (memory GB/s, SM x GHz), only good for comparing cards; a card without an answer is left out."""
+    import sys
+
+    from utils.child_stdio import utf8_child_env
+
+    generation = gpu_query.static_generation()
+    speeds = _CUDA_CARD_SPEED_CACHE.get(generation)
+    if speeds is None:
+        try:
+            child = subprocess.run(
+                [sys.executable, "-c", _CUDA_CARD_SPEED_SCRIPT],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 15,
+                env = utf8_child_env(child_env_without_native_path_secret()),
+                **_windows_hidden_subprocess_kwargs(),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        if child.returncode != 0:
+            return {}
+        speeds = {}
+        for line in child.stdout.splitlines():
+            parts = line.split()
+            key = _normalize_bus_id(parts[0]) if len(parts) == 5 else None
+            if key is None or not all(p.isdigit() for p in parts[1:]):
+                continue
+            bits, mem_khz, units, khz = map(int, parts[1:])
+            if min(bits, mem_khz, units, khz) > 0:
+                speeds[key] = (bits / 8 * mem_khz * 2 / 1e6, units * khz / 1e6)
+        _CUDA_CARD_SPEED_CACHE.clear()
+        _CUDA_CARD_SPEED_CACHE[generation] = speeds
+    return {i: speeds[key] for i, key in get_pci_bus_ids().items() if key in speeds}
 
 
 _REMAP_FIELDS = (
