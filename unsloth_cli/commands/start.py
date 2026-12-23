@@ -9444,6 +9444,8 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             key_proof = proof,
             key_row_proof = row_proof,
             owner = _codex_app_owner(),
+            model = entry["id"],
+            window = window,
         )
         _claude_desktop.open_app(window)
     except BaseException as exc:

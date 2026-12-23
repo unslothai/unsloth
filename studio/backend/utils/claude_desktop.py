@@ -202,6 +202,17 @@ def adopt(expected: dict, studio: dict) -> bool:
 
 
 @_profile_lock()
+def set_model(expected: dict, label: str, window: int) -> None:
+    """For the next launch. The rest of the profile stays: the app may have sealed its key there."""
+    if state() != expected:
+        raise OSError("Claude Desktop session changed. Try again.")
+    profile, _, state_path = _paths()
+    models = [{"name": MODEL_NAME, "labelOverride": label}]
+    _write(profile, {**_read(profile), "inferenceModels": models})
+    _write(state_path, {**expected, "model": label, "window": window})
+
+
+@_profile_lock()
 def disconnect(expected_digest: Optional[str] = None, keep_key: bool = False) -> dict:
     profile, meta_path, state_path = _paths()
     record = state()

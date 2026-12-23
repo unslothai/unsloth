@@ -271,6 +271,7 @@ def test_connect_then_disconnect_from_the_agents_tab(client, library):
         "running": False,
         "model": "unsloth/model",
         "local": True,
+        "notice": None,
     }
     assert calls["minted"] == ("owner", "Claude Desktop", "inference")
     assert calls["opened"] == [131072]
@@ -352,6 +353,31 @@ def test_a_profile_for_another_studio_address_reads_as_not_connected(client):
     http, _ = client
     desktop.connect("http://127.0.0.1:8890", "key", "model")
     assert http.get("/claude-desktop").json()["connected"] is False
+
+
+@pytest.mark.parametrize(
+    "opened,model,window,told",
+    [
+        ("unsloth/model", "unsloth/model", 131072, False),
+        ("unsloth/model:Q4_K_M", "unsloth/model", 131072, False),
+        ("unsloth/model", "unsloth/model-2", 131072, True),
+        ("unsloth/model", "unsloth/model", 65536, True),
+    ],
+)
+def test_the_card_says_when_claude_still_uses_the_model_it_opened_with(
+    client, opened, model, window, told
+):
+    http, calls = client
+    desktop.connect(BASE, "key", opened, key_id = 9, model = opened, window = 131072)
+    calls["model"].update(id = model, context_length = window)
+    assert http.get("/claude-desktop").json()["notice"] is None
+    calls["running"] = [4242]
+
+    notice = http.get("/claude-desktop").json()["notice"]
+
+    assert bool(notice) is told
+    if told:
+        assert opened in notice and f"{model} ({window:,} tokens)" in notice
 
 
 @pytest.mark.parametrize(
@@ -828,7 +854,7 @@ def test_kept_only_listing_has_no_primary(monkeypatch):
     assert inference._openai_model_objects() == [{"id": "other"}]
 
 
-def test_open_relaunches_with_the_current_window_and_keeps_the_key(client, monkeypatch):
+def test_open_relaunches_with_the_current_model_and_keeps_the_key(client, library, monkeypatch):
     http, calls = client
     checked = []
     monkeypatch.setattr(
@@ -836,8 +862,9 @@ def test_open_relaunches_with_the_current_window_and_keeps_the_key(client, monke
     )
     assert http.post("/claude-desktop/connect").status_code == 200
     before = desktop.state()
+    profile = _json(library / f"{desktop.PROFILE_ID}.json")
     del calls["minted"]
-    calls["model"].update(context_length = 65536)
+    calls["model"].update(id = "unsloth/next", context_length = 65536)
 
     response = http.post("/claude-desktop/open")
 
@@ -846,7 +873,11 @@ def test_open_relaunches_with_the_current_window_and_keeps_the_key(client, monke
     assert calls["opened"] == [131072, 65536]
     assert checked == [(9, None)]
     assert "minted" not in calls and calls["revoked"] == []
-    assert desktop.state() == before
+    assert desktop.state() == {**before, "model": "unsloth/next", "window": 65536}
+    profile["inferenceModels"][0]["labelOverride"] = "unsloth/next"
+    assert _json(library / f"{desktop.PROFILE_ID}.json") == profile
+    calls["running"] = [4242]
+    assert http.get("/claude-desktop").json()["notice"] is None
 
 
 @pytest.mark.parametrize(
