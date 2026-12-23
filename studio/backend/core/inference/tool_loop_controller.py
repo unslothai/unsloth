@@ -1192,9 +1192,7 @@ _SOURCE_MAP_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
 _WORKSPACE_TOOLS = _SANDBOX_TOOLS | {"edit_file", "view_image", "background_task"}
 
 _WAITED_S = 5.0
-# A run goes on as long as it likes, but not on a call that failed the same way this many times more,
-# or on as many searches noted as finding nothing new, with nothing new in between: by then the model
-# has long been told that repeating it does not help.
+# Known failures, or searches noted as finding nothing new, that end a run when nothing new comes in between.
 _SAME_FAILURES = 10
 
 
