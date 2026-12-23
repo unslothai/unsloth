@@ -97,6 +97,7 @@ function openclawSnippet(url: string, apiKey: string | null): string {
           url,
           // url servers otherwise default to SSE.
           transport: "streamable-http",
+          requestTimeoutMs: 300000,
           headers: {
             Authorization: `Bearer ${apiKey ?? `\${${MCP_API_KEY_ENV}}`}`,
           },
@@ -114,6 +115,7 @@ function vibeSnippet(url: string): string {
     'name = "unsloth_studio"',
     'transport = "streamable-http"',
     `url = ${quoted(url)}`,
+    "tool_timeout_sec = 300",
     "",
     "[mcp_servers.auth]",
     'type = "static"',

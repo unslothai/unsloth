@@ -548,21 +548,8 @@ def planner_kwargs_with_max_memory(planner_kwargs, loader_kwargs):
 _BNB_CPU_SPILL_PREFIX = "Some modules are dispatched on the CPU or the disk"
 
 
-def raise_if_bnb_cpu_spill(
-    error,
-    model_name,
-    offload_layers = None,
-    device_map = None,
-    load_in_8bit = False,
-    quantization_config = None,
-    max_memory = None,
-):
-    """Replace transformers' bitsandbytes CPU-spill error with what to do in Unsloth (#1629). Its advice, `llm_int8_enable_fp32_cpu_offload`, keeps the spilled weights unquantized in fp32 on the CPU, which is no route to training; `offload_layers = "auto"` is. Returns for any other error, and for a caller's own dict or CPU map (that placement is a choice, and transformers' advice is the relevant one), so the caller re-raises it unchanged. `offload_layers`, `quantization_config` and `max_memory` are what the caller passed, before the loader added its own."""
-    if not isinstance(error, ValueError) or not str(error).startswith(_BNB_CPU_SPILL_PREFIX):
-        return
-    # On transformers 4.x an all-CPU map raises this too unless bitsandbytes' multi-backend is on.
-    if isinstance(device_map, dict) or str(device_map).split(":")[0] in ("cpu", "disk"):
-        return
+def _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory):
+    """(the free memory of the current card in brackets, what helps a bitsandbytes load that does not fit it)."""
     free = ""
     try:
         # The current card only: probing others would open a CUDA context on cards the caller may have withheld.
@@ -595,10 +582,107 @@ def raise_if_bnb_cpu_spill(
             "much free system RAM), "
             "load a smaller model, or free GPU memory held by other programs."
         )
+    return free, hint
+
+
+def raise_if_bnb_cpu_spill(
+    error,
+    model_name,
+    offload_layers = None,
+    device_map = None,
+    load_in_8bit = False,
+    quantization_config = None,
+    max_memory = None,
+):
+    """Replace transformers' bitsandbytes CPU-spill error with what to do in Unsloth (#1629). Its advice, `llm_int8_enable_fp32_cpu_offload`, keeps the spilled weights unquantized in fp32 on the CPU, which is no route to training; `offload_layers = "auto"` is. Returns for any other error, and for a caller's own dict or CPU map (that placement is a choice, and transformers' advice is the relevant one), so the caller re-raises it unchanged. `offload_layers`, `quantization_config` and `max_memory` are what the caller passed, before the loader added its own."""
+    if not isinstance(error, ValueError) or not str(error).startswith(_BNB_CPU_SPILL_PREFIX):
+        return
+    # On transformers 4.x an all-CPU map raises this too unless bitsandbytes' multi-backend is on.
+    if isinstance(device_map, dict) or str(device_map).split(":")[0] in ("cpu", "disk"):
+        return
+    free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
     raise ValueError(
         f"Unsloth: {model_name} does not fit in GPU memory{free}, so transformers placed "
         f"part of it on the CPU, which bitsandbytes cannot quantize. {hint}"
     ) from error
+
+
+def _is_on_cpu(model):
+    return all(parameter.device.type == "cpu" for parameter in model.parameters())
+
+
+def note_all_cpu_bnb_load(
+    model,
+    model_name,
+    offload_layers = None,
+    device_map = None,
+    load_in_8bit = False,
+    quantization_config = None,
+    max_memory = None,
+):
+    """transformers 5 refuses a bitsandbytes load that lands on the CPU in part, but not one that lands there as a
+    whole: no module fits beside the largest one. Such a model generates on the CPU, so say it once and let it load;
+    training would move it to the GPU and run out of memory, so refuse_training_all_cpu_load stops that. A device map
+    of the caller, or a max_memory without a GPU, is a choice."""
+    withheld = max_memory and not any(
+        str(device) not in ("cpu", "disk") and size not in (0, "0", None)
+        for device, size in max_memory.items()
+    )
+    if (
+        DEVICE_TYPE_TORCH != "cuda"
+        or withheld
+        or not isinstance(device_map, str)
+        or device_map not in AUTOMATIC_DEVICE_MAPS
+        or not (
+            getattr(model, "is_loaded_in_4bit", False) or getattr(model, "is_loaded_in_8bit", False)
+        )
+        or not _is_on_cpu(model)
+    ):
+        return
+    free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
+    model._unsloth_all_cpu_load = (
+        f"Unsloth: {model_name} does not fit in GPU memory{free}, so all of it is on the CPU. "
+        f"It can generate there, slowly, but it cannot be trained. {hint}"
+    )
+    print(model._unsloth_all_cpu_load)
+    _check_models_of_new_trainers()
+
+
+def refuse_training_all_cpu_load(model, args = None):
+    """Stop before training a model note_all_cpu_bnb_load marked, unless it has been moved to the GPU since, or the
+    trainer's `args` ask for the CPU."""
+    if not isinstance(model, torch.nn.Module):
+        return
+    for module in model.modules():
+        message = module.__dict__.get("_unsloth_all_cpu_load")
+        if message and _is_on_cpu(module):
+            # Read only here: it sets up the accelerator.
+            if getattr(getattr(args, "device", None), "type", None) == "cpu":
+                return
+            raise ValueError(message)
+
+
+def _check_models_of_new_trainers():
+    """A loaded adapter reaches its trainer without get_peft_model. Installed by the first model that needs it."""
+    from transformers import Trainer
+
+    original = Trainer.__init__
+    if getattr(original, "_unsloth_checks_all_cpu_load", False):
+        return
+
+    @functools.wraps(original)
+    def __init__(
+        self,
+        model = None,
+        args = None,
+        *rest,
+        **kwargs,
+    ):
+        refuse_training_all_cpu_load(model, args)
+        return original(self, model, args, *rest, **kwargs)
+
+    __init__._unsloth_checks_all_cpu_load = True
+    Trainer.__init__ = __init__
 
 
 def unmarked_device_map(device_map):
