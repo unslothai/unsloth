@@ -220,7 +220,6 @@ export function ClawMenuGroups({
   const groups = plusMenuGroups<AgentMenuItemId>(order)
     .map(({ heading, items }) => ({ heading, items: items.filter((id) => pins[id] && rows[id]) }))
     .filter(({ items }) => items.length > 0);
-  // Still loading is not "nothing found".
   const any = !settings || groups.length > 0;
   useEffect(() => onRows(any), [any, onRows]);
 

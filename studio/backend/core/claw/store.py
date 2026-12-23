@@ -74,7 +74,6 @@ _SCHEMA = (
         payload_json TEXT NOT NULL)""",
 )
 
-# Columns added after the tables first shipped: CREATE TABLE IF NOT EXISTS leaves an old table as it is.
 _ADDED_COLUMNS = (
     ("claw_inbound", "restarts", "INTEGER NOT NULL DEFAULT 0"),
     ("claw_job_runs", "restarts", "INTEGER NOT NULL DEFAULT 0"),
@@ -84,7 +83,6 @@ _ADDED_COLUMNS = (
 )
 
 RUN_HISTORY_LIMIT = 50
-# Given up after this many Studio deaths: the work may be what kills it.
 MAX_RESTARTS = 2
 
 _schema_lock = threading.Lock()
@@ -645,7 +643,6 @@ def interrupted_runs() -> list[dict]:
 def stop_run(
     job_id: str, running: bool, following: Callable[[dict], Optional[int]]
 ) -> Optional[dict]:
-    """The run it stopped, as it was before. ``running``: also one that has started."""
     with connect("BEGIN IMMEDIATE") as conn:
         row = conn.execute(
             "SELECT * FROM claw_job_runs WHERE job_id = ? AND status IN ('queued', ?)",
@@ -671,9 +668,7 @@ def stop_run(
 
 
 def start_run(run_id: str, thread_id: str) -> bool:
-    """False when the run was stopped while it waited."""
     from storage.studio_db import delete_chat_threads_in
-
     with connect() as conn:
         before = conn.execute(
             "SELECT thread_id FROM claw_job_runs WHERE id = ?", (run_id,)

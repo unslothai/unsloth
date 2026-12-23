@@ -24,7 +24,6 @@ export async function downloadClawFile(url: string, name: string): Promise<boole
   return true;
 }
 
-/** Shows a file in the side panel, or saves it where there is none. True once the panel shows it. */
 export async function openClawFile(url: string, name: string, mime?: string): Promise<boolean> {
   try {
     if (!filesOpenInPanel()) {

@@ -478,7 +478,6 @@
 	--studio-chat-control-height: calc(33px * var(--ui-space-scale, 1));
 	--studio-chat-header-padding-top: calc(8px * var(--ui-space-scale, 1));
 	--studio-media-header-left-inset: calc(0.5rem * var(--ui-space-scale, 1));
-	/* How far the agent's mascot and name (claw-header.tsx) hang below the chat header. */
 	--claw-identity-overhang: calc(24px * var(--ui-space-scale, 1));
 
 	/* Scales at the same rate as text and padding (12 -> 12px, 20 -> 20px). */
@@ -3761,8 +3760,6 @@ html[data-chat-font] .aui-root {
 		--composer-fade-bottom: calc(1rem * var(--ui-space-scale, 1));
 	}
 
-	/* Agent: one pill row, then text over the same toolbar row. Buttons stay on the bottom edge while
-	   the text's bottom margin eases open above them (useComposerPill). */
 	[data-composer-pill] .unsloth-composer-surface {
 		@apply p-2;
 	}

@@ -530,7 +530,6 @@ function preferenceBinding(
   const declaration = find(scope, (node) => {
     if (!ts.isVariableDeclaration(node) || !node.initializer) return false;
     const init = node.initializer;
-    // The agent's own setting is read around the store's.
     return (
       ts.isCallExpression(init) &&
       ts.isIdentifier(init.expression) &&

@@ -336,7 +336,6 @@ class ChatLane:
             history.pop()
         if not history:
             raise TurnFailed("empty", "Nothing to answer.")
-        # None is a connection nobody lists: send it, and answer() drops it if refused.
         if state.get("vision", False) is not False:
             images = [f for item in queued for f in item["files"] if f.get("kind") == "image"]
             if images:

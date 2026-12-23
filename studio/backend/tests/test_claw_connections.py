@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Turns on an API connection: approvals and Stop work as they do on a local model."""
-
 from __future__ import annotations
 
 import asyncio
@@ -36,7 +34,6 @@ _CALL = {
 
 
 def _frames(messages) -> list[str]:
-    """A terminal call, then its result as the reply."""
     results = [m["content"] for m in messages if m["role"] == "tool"]
     delta = {"content": results[-1]} if results else {"tool_calls": [_CALL]}
     choices = [
@@ -74,7 +71,6 @@ class _Provider(BaseHTTPRequestHandler):
         if server.mode == "streaming":
             chunk = {"choices": [{"index": 0, "delta": {"content": "half"}}]}
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
-        # Hangs until the client closes the connection.
         server.hung_up = bool(select.select([self.connection], [], [], 15)[0])
 
 
@@ -145,7 +141,6 @@ def _asked(events) -> str:
 async def test_a_connection_asks_as_the_settings_say(
     provider, monkeypatch, connection, answer, settings, reply
 ):
-    # The answer comes after the stall limit.
     monkeypatch.setattr(engine, "_PROGRESS_TIMEOUT_S", 1.2)
     monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *_a, **_kw: "3 files")
     model = _codex(monkeypatch) if connection == "codex" else MODEL

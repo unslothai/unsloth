@@ -6,7 +6,6 @@ import { isMobileViewport } from "@/hooks/use-mobile";
 import { useClawStore } from "../store";
 
 const FLASH_MS = 1800;
-/** A conversation just opened may still be loading. */
 const LOAD_MS = 8000;
 const CONTENT = ".aui-user-message-content, .aui-assistant-message-content";
 
@@ -26,12 +25,10 @@ function flash(message: HTMLElement): void {
   }
 }
 
-/** On a phone the panel covers the chat, so it has to go for the chat to be seen. */
 export function uncoverChat(): void {
   if (isMobileViewport()) useClawStore.setState({ panelOpen: false });
 }
 
-/** Jumps to a message and outlines it: one already on screen would not move. */
 export function showMessage(id: string): void {
   uncoverChat();
   requestJumpToMessage(id);

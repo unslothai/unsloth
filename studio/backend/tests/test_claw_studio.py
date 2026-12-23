@@ -123,7 +123,6 @@ def test_web_search_and_the_image_model_follow_the_settings(service, monkeypatch
 
 
 def _fixed_parts(service, kind: str, window: int) -> tuple[str, set[str], int]:
-    """What every request of ``kind`` carries: the prompt, the tools' names, the tokens of both."""
     context = service.context(kind)
     context.research = lambda _question: ""
     system = service.system_prompt(kind, context, None, window)
@@ -148,8 +147,6 @@ def _fill_memory_files(service) -> None:
 @pytest.mark.parametrize("window", [8192, 16384, 32768])
 @pytest.mark.parametrize("kind", ["chat", "job"])
 def test_a_tool_result_still_has_room_at_every_window(service, kind, window):
-    """At 8K the tools and full memory files used to take the whole prompt: every result was cut to
-    nothing, so the agent could not read a page or a file."""
     _fill_memory_files(service)
 
     _, _, used = _fixed_parts(service, kind, window)
@@ -185,7 +182,6 @@ def test_a_small_window_says_which_tools_it_left_out_and_offers_none_of_them(ser
 
 @pytest.mark.parametrize("kind", ["chat", "job", "heartbeat"])
 def test_the_prompt_and_the_tools_do_not_change_between_requests(service, kind):
-    """A prompt that changes is read again in full by the model on every message."""
     _fill_memory_files(service)
     assert _fixed_parts(service, kind, 8192) == _fixed_parts(service, kind, 8192)
 

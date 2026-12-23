@@ -1034,7 +1034,6 @@ class _ToolSteps:
         on_event: Optional[Callable[[dict], None]] = None,
         card_session: Optional[str] = None,
     ) -> None:
-        # Set, results are saved as Chat's cards read them; else as returned, for the agent to replay.
         self._card_session = card_session
         self._on_text = on_text
         self._on_event = on_event

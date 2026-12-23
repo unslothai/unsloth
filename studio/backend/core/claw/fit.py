@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps room for the conversation in a small context window. The tools, the introduction and the
-memory files are sent with every request: with all of them an 8K window has nothing left for a
-tool's result, so a small window gets fewer tools, a shorter introduction and less of the files."""
+"""Fits the prompt into a small context window, so a tool result still has room."""
 
 from __future__ import annotations
 
@@ -12,17 +10,13 @@ from typing import Iterable, Optional
 
 from core.claw.browser import CLAW_BROWSER_TOOLS
 
-# Of the prompt's room, the most the tools take before some are left out.
 TOOL_SHARE = 0.4
-# Of what the tools and the introduction leave, the most the memory files take.
 MEMORY_SHARE = 0.4
-# Under this many prompt tokens the short introduction is used.
 SHORT_INTRO_BELOW = 9216
 # What Studio adds to the system prompt itself: how to use its tools and to look up older turns.
 STUDIO_GUIDANCE_TOKENS = 320
 
-# Left out in this order until the rest fits. The label tells the owner what is missing; without one
-# another tool does the same.
+# Dropped in this order until the rest fits; no label: another tool does the same.
 _OPTIONAL: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("the browser", CLAW_BROWSER_TOOLS),
     ("Deep Research", ("start_research",)),
@@ -69,7 +63,6 @@ def _skill_list() -> str:
 def choose(
     window: Optional[int], enabled: Iterable[str], own: Iterable[dict]
 ) -> tuple[frozenset[str], list[str], int]:
-    """(tools to leave out, what the owner calls them, tokens of what stays)."""
     skill_list = _skill_list() if "read_skill" in enabled else ""
     cost = {
         _name(spec): tokens(json.dumps(spec)) for spec in _specs(enabled, own, bool(skill_list))

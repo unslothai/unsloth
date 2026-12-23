@@ -11,7 +11,6 @@ import { useClawStore } from "../store";
 const sidePanelDocked = (state: { open: boolean; floating: boolean }) => state.open && !state.floating;
 const summaryPops = () => !isMobileViewport() && sidePanelDocked(useBrowserStore.getState());
 
-/** Beside the side panel the summary is a popup over the chat, closed until asked for. */
 export function useSummaryPops(): boolean {
   const docked = useBrowserStore(sidePanelDocked);
   return !useIsMobile() && docked;

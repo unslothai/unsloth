@@ -49,11 +49,9 @@ type UseMenuPrefs = <T>(selector: (state: MenuPrefs<string>) => T) => T;
 interface MenuPrefsSource {
   usePrefs: UseMenuPrefs;
   headings?: Record<string, string>;
-  /** Set in a narrow panel: the boxes' look there. */
   card?: string;
 }
 
-/** Defaults to Chat's + menu. */
 export const MenuPrefsContext = createContext<MenuPrefsSource | null>(null);
 
 const useMenuPrefs: UseMenuPrefs = (selector) => {

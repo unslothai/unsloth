@@ -211,7 +211,6 @@ async def test_the_last_pick_wins_over_a_load_still_running(
         impl_kwargs = None,
         **_kwargs,
     ):
-        """Like Studio: the old model serves until the new one is downloaded."""
         cancel = (impl_kwargs or {}).get("load_cancel_event")
         studio.loads.append(request.model_path)
         studio.loading = True
@@ -227,7 +226,6 @@ async def test_the_last_pick_wins_over_a_load_still_running(
             studio.loading = False
 
     def turn_model(keeper, job_model = None):
-        # Slower than a cancelled load takes to end.
         time.sleep(0.1)
         return studio.model if keeper.claw.config.get("model") == studio.model else None
 

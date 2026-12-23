@@ -58,9 +58,7 @@ interface ClawStore extends ClawEventState {
   skillKey: string | null;
   libraryTab: ClawLibraryTab;
   chatThreadId: string | null;
-  /** The current chat has no messages yet. */
   emptyChat: boolean;
-  /** The past chat that was open when the Agent page was left. */
   leftChat: string | null;
   withdrawing: string[];
   setStatus: (status: ClawStatus) => void;
@@ -269,7 +267,6 @@ export async function followClawEvents(signal: AbortSignal): Promise<void> {
         }
       }
     } catch {
-      // Dropped, or the claw routes are gone: reconnect.
     }
     if (signal.aborted) return;
     store.setState({ connection: "lost" });

@@ -357,7 +357,6 @@ class ClawService:
             self.running = True
             self.events.follower_seen = time.monotonic()
             await self.refresh_telegram()
-            # Saved by an earlier process, whose load failed or was cut off; this start loads again.
             await self.studio.clear("model")
             self.starting = False
             self._tasks = [
@@ -645,7 +644,6 @@ class ClawService:
         tz: Optional[str] = None,
         window: Optional[int] = None,
     ) -> str:
-        """Also settles which tools ``context`` offers: a small window has no room for all of them."""
         enabled = self.enabled_tools(kind, True, context)
         context.left_out, missing, tool_tokens = fit.choose(window, enabled, own_tools(context))
         text, context.memory_shown = prompt.system_prompt(

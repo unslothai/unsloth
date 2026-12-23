@@ -114,7 +114,6 @@ def model_fields(model: Optional[str]) -> tuple[dict, Optional[dict]]:
 
 
 def connection_compaction(config: dict, model: str) -> dict:
-    """When a cloud conversation compacts, as Chat's apiCompactionRequestFields sends it."""
     from core.inference.context_window import prompt_trigger
     from routes.providers import cached_catalog_chat_context
 
@@ -182,7 +181,6 @@ async def run_turn(
         nonlocal progressed_at
         progressed_at = loop.time()
 
-    # Called while a tool call waits for the owner: only the model can stall.
     cancel_event.renew_lease = stamp_progress
 
     def time_left() -> float:
@@ -262,8 +260,7 @@ async def run_turn(
                 finally:
                     confirmation_override.reset(rule)
                     claw_tools.deactivate(token)
-                # On a connection only the tool loop polls the event: a model lookup or a reply without
-                # tools ends when its producer does.
+                # On a connection only the tool loop polls the event.
                 poll_s = _CANCEL_POLL_S if provider is not None else float("inf")
                 while not (
                     await asyncio.wait({producer}, timeout = min(poll_s, max(0.05, time_left())))

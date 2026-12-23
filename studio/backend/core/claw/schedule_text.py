@@ -265,7 +265,6 @@ def _window_time(text: str) -> str:
 
 
 def _extended(s: str, tz: str, zone, now_ms: int) -> Optional[dict]:
-    """The forms with an end date, a repeat count, or hours kept to a window or days; None for the rest."""
     until = _UNTIL.search(s)
     if until:
         schedule = parse_schedule_text(s[: until.start()], tz, now_ms)

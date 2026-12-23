@@ -65,7 +65,6 @@ export function AgentMenuSection(): ReactElement {
           pristine={pristine}
           label={t("settings.chat.menu.reset")}
           onReset={reset}
-          // As tall as the title line, so showing it doesn't move the settings below.
           className={
             plain
               ? undefined

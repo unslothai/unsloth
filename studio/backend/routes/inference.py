@@ -40259,7 +40259,6 @@ async def produce_openai_chat_completions(
                     perf_callback = _gguf_perf_callback,
                     on_conversation_grew = _gguf_recost,
                     chat_template_kwargs = _extra_chat_template_kwargs(payload),
-                    # Every streamed tool turn parks while its tools run, gate or not.
                     on_decode_slot = _gguf_record_decode_slot if payload.stream else None,
                     context_overflow = _rolling_context_policy(payload),
                     context_policy = _request_context_policy(payload),

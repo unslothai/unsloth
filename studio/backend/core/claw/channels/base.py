@@ -24,7 +24,7 @@ class Inbound:
 
 @dataclass(frozen = True)
 class Outgoing:
-    kind: str  # "reply" | "notice" | "delivery" | "owner" (the owner's message from `channel`)
+    kind: str
     text: str
     files: tuple[dict, ...] = ()
     source: str = "reply"

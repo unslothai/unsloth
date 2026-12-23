@@ -605,7 +605,6 @@ _WORD = re.compile(r"[-+\u2212]?\d+(?:[.,]\d+)*|\w+|[^\w\s]")
 
 
 def _words(text: Optional[str]) -> list[str]:
-    # Symbols count as words ("Deploy: ✅" then "Deploy: ❌" is news); punctuation does not.
     return [
         word
         for word in _WORD.findall((text or "").lower())

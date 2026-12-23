@@ -27,7 +27,6 @@ export const jobKey = (slug: string) => `job:${slug}`;
 
 export const HEARTBEAT = "heartbeat";
 
-/** The heartbeat as one more job; null while it is off and never ran. */
 export function heartbeatJob(beat: ClawJobs["heartbeat"]): ClawJob | null {
   if (!beat.enabled && !beat.running && !beat.last_run) return null;
   return {
@@ -87,7 +86,6 @@ export function buildTasks({
   const tasks: Task[] = [];
   for (const chat of chats) {
     const state = chatState(chat, live);
-    // A conversation nobody has written in yet is not a task.
     if (state === "open" && !chat.titled && !chat.opening) continue;
     const at = state === "done" ? chat.created_at : Math.max(chat.created_at, chat.updated_at ?? 0);
     tasks.push({ key: chatKey(chat.thread_id), at, state, chat });

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth claw`: setup and pairing against a local fake Bot API, status and run."""
-
 from __future__ import annotations
 
 import itertools
@@ -71,7 +69,7 @@ def telegram(tmp_path):
 
 
 def test_setup_pairs_only_the_right_code_from_a_private_chat(home, telegram):
-    telegram.allowed = ["callback_query"]  # an earlier poller's choice, which Telegram remembers
+    telegram.allowed = ["callback_query"]
     telegram.inject_text("hello there")
     telegram.inject_text("/pair 000000")
     telegram.inject_text(f"/pair {CODE}", from_id = STRANGER_ID, chat_id = -1001)

@@ -54,7 +54,7 @@ async function fetchClawFile(url: string): Promise<Blob> {
   return response.blob();
 }
 
-/** An <img> cannot send the session's credentials. Undefined while it loads, null if it can't be read. */
+/** An <img> cannot send the session's credentials. Null: it can't be read. */
 function useClawFileUrl(url: string, read?: ClawGallery["read"]): string | null | undefined {
   const [objectUrl, setObjectUrl] = useState<string | null>();
   useEffect(() => {
@@ -127,7 +127,6 @@ interface ClawImage {
   caption?: string;
 }
 
-/** One message's images in order, with the bytes its tiles have read so far (null: unreadable). */
 interface ClawGallery {
   images: ClawImage[];
   read: Map<string, Blob | null>;
@@ -150,7 +149,7 @@ function viewClawImage({ images, read }: ClawGallery, url: string, opener: HTMLE
     })),
     shown.findIndex((image) => image.url === url),
   );
-  // The viewer has no trigger to give the focus back to. The page stays hidden from screen readers until it is gone.
+  // The viewer has no trigger to return focus to, and the page stays aria-hidden until it is gone.
   const giveBack = () => {
     if (!opener.isConnected) return;
     if (opener.closest("[aria-hidden=true]")) requestAnimationFrame(giveBack);

@@ -391,7 +391,6 @@ async def test_job_on_finding_policy_and_repeats(claw):
     call, nudge = script.calls
     assert call["kind"] == "job" and "GOAL:\nsearch" in call["messages"][-1]["content"]
     assert "job" not in call["tools"]["enabled_tools"]
-    # "rolling" keeps every result of the run and cuts each new one to the room that is left.
     assert call["extra"]["context_overflow"] == "truncate_oldest"
     assert call["extra"].get("context_policy") != "rolling"
     assert "You did not call job_done" in nudge["messages"][-1]["content"]
@@ -740,7 +739,6 @@ async def test_stop_ends_a_run_in_every_phase_for_good(claw, monkeypatch, phase)
     waits = phase in ("retry", "slot")
     ready = lambda: last().get("status") == ("queued" if waits else "running")  # noqa: E731
     assert await _until(lambda: ready() and len(script.calls) == calls)
-    # Longer than the schedule's interval: the run that came due must not follow the Stop.
     store.update_job(job["id"], nextRunAt = store.now_ms() - 1)
     (text,) = await _say(fake, "/stop digest")
     assert text.startswith("Stopped the current run of 'digest'. Next run ")

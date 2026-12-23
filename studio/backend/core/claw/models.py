@@ -107,7 +107,6 @@ class ModelKeeper:
         deadline = time.monotonic() + wait_s
         told_blocked = False
         while True:
-            # Past the deadline a blocked pick no longer holds this up: the loaded model answers.
             if self.picked and not (self.pick_blocked and time.monotonic() > deadline):
                 if cancel.is_set() or not claw.running:
                     raise TurnFailed("cancelled")
@@ -209,7 +208,6 @@ class ModelKeeper:
                 self.pick_load = None
             if self.picked != model or cancel.is_set():
                 if not self.picked:
-                    # The model chosen meanwhile still counted as loaded; this load may have replaced it.
                     await self.pick()
                 if not self.picked:
                     claw.emit("model", model_state = "ready")
@@ -450,7 +448,6 @@ def _blocked_notice(model: str) -> str:
 
 
 def _generations_running() -> bool:
-    """The check that refuses a load, without the load."""
     from fastapi import HTTPException
 
     from routes.inference import _raise_or_cancel_active_generations
@@ -468,7 +465,6 @@ def model_label(model: str) -> str:
 
 
 def connection_vision(model: str) -> Optional[bool]:
-    """Whether a connection's model reads pictures; None when no list says so."""
     from core.inference.openai_codex_client import offered_subscription_model
     from core.inference.providers import get_provider_info
     from routes.inference import (

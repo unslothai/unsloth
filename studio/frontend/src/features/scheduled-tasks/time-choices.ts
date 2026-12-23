@@ -9,7 +9,6 @@ const HALF_HOURS = Array.from(
 
 const TYPED = /^(\d{1,2})(?:[:.h ]?(\d{1,2}))?$/;
 
-/** The "HH:MM" times that `text` ("9", "915", "9:15 pm", "21:15") can mean, likeliest first. */
 export function timeChoices(
   text: string,
   current: string,

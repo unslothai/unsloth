@@ -23,7 +23,6 @@ function cutAt(line: string): number {
   return space > TITLE_CHARS / 2 ? space : TITLE_CHARS;
 }
 
-/** A message as a short title and what is left of it. */
 export function headline(text: string | null | undefined): { title: string; rest: string } {
   const [first = "", ...more] = plain(text ?? "");
   const sentence = new RegExp(`^(.{8,${TITLE_CHARS}}?)(?:\\. |([!?]) |([。！？]))(.+)$`).exec(first);
@@ -47,7 +46,6 @@ export interface RunStep {
 
 const quiet = ({ status, outcome }: ClawRun) => status === "succeeded" && outcome !== "finding";
 
-/** Oldest first, with runs in a row that had nothing to tell as one step. */
 export function runSteps(newestFirst: readonly ClawRun[]): RunStep[] {
   const steps: RunStep[] = [];
   for (const run of [...newestFirst].reverse()) {

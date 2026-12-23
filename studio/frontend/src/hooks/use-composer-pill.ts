@@ -17,10 +17,7 @@ function inputWraps(el: HTMLTextAreaElement, height: number): boolean {
   return lines > (px(style.lineHeight) || 24) * 1.5;
 }
 
-/**
- * The composer as one row until the draft needs more. Latched until the draft is cleared, or it
- * would flip at the wrap boundary: the two-row input is wider, so the same text fits it again.
- */
+/** One row until the draft needs more, then latched until cleared, or it would flip at the wrap boundary. */
 export function useComposerPill({
   enabled,
   empty,
@@ -39,9 +36,7 @@ export function useComposerPill({
   const [wrapped, setWrapped] = useState(false);
   const pill = enabled && !wrapped && !needsRoom;
 
-  // Before paint, so a second line never shows inside the single row. Read off the input, which
-  // autosize has just sized: `height` can still be a wrapped placeholder's, and scrollHeight lags
-  // while the frame eases down.
+  // Read off the input: `height` can be a wrapped placeholder's, and scrollHeight lags while the frame eases.
   // biome-ignore lint/correctness/useExhaustiveDependencies: height is the trigger.
   useLayoutEffect(() => {
     const el = inputRef.current;
