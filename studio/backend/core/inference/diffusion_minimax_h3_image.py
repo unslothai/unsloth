@@ -31,6 +31,7 @@ import os
 import sys
 import time
 import types
+import zlib
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -4655,6 +4656,7 @@ def _cast(tensor: Any, key: str, dtype: Any) -> Any:
 
 def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
     """Quantize the six big Linears of one block in place on ``device`` (ConvRot-rotated for int8)."""
+    import torch
     from torch import nn
     from torchao.quantization import quantize_
 
@@ -4674,8 +4676,23 @@ def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
         modules = dict(block.named_modules())
         rotatable = [n for n in names if modules[n].in_features % CONVROT_GROUP == 0]
         rotate_linears_(block, rotatable, CONVROT_GROUP)
+    modules = dict(block.named_modules())
+    dtype = next((p.dtype for p in block.parameters() if p.dtype != torch.float32), torch.float32)
+    exact = {}  # merged LoRAs: float32 weights, quantized as they are, on a layer that computes in ``dtype``
+    for name in names:
+        weight = modules[name].weight
+        if weight.dtype == torch.float32 != dtype:
+            exact[name] = weight
+            modules[name].weight = nn.Parameter(weight.to(dtype), requires_grad = False)
     wanted = set(names)
     quantize_(block, _make_quant_config(scheme), filter_fn = lambda module, fqn: fqn in wanted)
+    for name, weight in exact.items():
+        layer = nn.Linear(weight.shape[1], weight.shape[0], bias = False, device = "meta")
+        layer.weight = weight
+        quantize_(layer, _make_quant_config(scheme))
+        for part in ("qdata", "scale"):
+            mine, full = (getattr(m.weight, part) for m in (modules[name], layer))
+            mine.copy_(full)
     wrap_row_multiple(block, names)
     return len(names)
 
@@ -6109,14 +6126,32 @@ def native_lora_deltas(deltas: dict, heads: int, head_dim: int) -> dict:
     return out
 
 
+def _round_at_random(w: Any, dtype: Any, seed: int) -> Any:
+    """Float32 ``w`` in ``dtype``, each value rounded to one of its two neighbours with the odds of their distance: the
+    mean stays ``w``. Rounding to the nearest returns the old weight for every change below half a step."""
+    import torch
+
+    near = w.to(dtype)
+    if near.dtype == w.dtype:
+        return near
+    toward = torch.where(near.float() > w, -math.inf, math.inf).to(dtype)
+    other = torch.nextafter(near, toward)
+    odds = (w - near.float()) / (other.float() - near.float())
+    generator = torch.Generator(device = w.device).manual_seed(seed)
+    draw = torch.rand(w.shape, device = w.device, generator = generator)
+    return torch.where(draw < odds, other, near)
+
+
 def merge_lora_deltas_(
     state: dict,
     deltas: dict,
     *,
     device: Any = None,
+    keep_float32: bool = False,
 ) -> set:
-    """Add ``scale * B @ A`` (float32, on ``device``) to every ``<module>.weight`` of ``state`` a delta names, cast back
-    to the weight's dtype; returns the merged module paths. Runs on the dense weights before any quantization."""
+    """Add ``scale * B @ A`` (float32, on ``device``) to every ``<module>.weight`` of ``state`` a delta names; returns the
+    merged module paths. Runs on the dense weights before any quantization. A LoRA's change is often smaller than the
+    16-bit step of the weight, so the sum stays float32 for a quantizer (``keep_float32``) and is else rounded at random."""
     import torch
 
     merged = set()
@@ -6136,7 +6171,9 @@ def merge_lora_deltas_(
                     f"LoRA for {module} is {tuple(b.shape[:1]) + tuple(a.shape[1:])}, the layer is {tuple(w.shape)}"
                 )
             w.addmm_(b.to(dev, torch.float32), a.to(dev, torch.float32), alpha = float(scale))
-        state[key] = w.to(weight.dtype).to(weight.device)
+        if not keep_float32:
+            w = _round_at_random(w, weight.dtype, seed = zlib.crc32(module.encode()))
+        state[key] = w.to(weight.device)
         merged.add(module)
     return merged
 
@@ -6162,9 +6199,16 @@ def load_h3_image_transformer(
     check = check_cancelled or (lambda: None)
     merged_loras: set = set()
 
-    def merge(state: dict) -> None:
+    def merge(state: dict, block: bool) -> None:
         if lora_deltas:
-            merged_loras.update(merge_lora_deltas_(state, lora_deltas, device = device))
+            merged_loras.update(
+                merge_lora_deltas_(
+                    state,
+                    lora_deltas,
+                    device = device,
+                    keep_float32 = scheme in QUANT_SCHEMES and block,
+                )
+            )
 
     native = _native_layout(root, "transformer", DIFFUSERS_TRANSFORMER_SUBFOLDER)
     tdir = root / ("transformer" if native else DIFFUSERS_TRANSFORMER_SUBFOLDER)
@@ -6199,7 +6243,7 @@ def load_h3_image_transformer(
             )
             for name, t in pairs:
                 out[name] = _cast(t, name, dtype)
-        merge(out)
+        merge(out, block = True)
         return out
 
     try:
@@ -6228,7 +6272,7 @@ def load_h3_image_transformer(
                 pdd = {k: f.get_tensor(k) for k in f.keys()}
             for name, t in split_pdd_heads(pdd, int(config["num_pdd_heads"])).items():
                 top[name] = t.to(torch.float32)
-        merge(top)
+        merge(top, block = False)
         blocks = model.transformer_blocks
         model.transformer_blocks = torch.nn.ModuleList()
         _assign(model, top, where = "transformer (top level)")
