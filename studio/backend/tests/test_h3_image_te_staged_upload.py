@@ -60,7 +60,7 @@ def test_large_tensors_go_through_one_buffer_and_keep_their_values(monkeypatch):
     for m in layers:
         ref = m(ref)
     streamer = h3i.ModuleListStreamer(layers, "cpu", 0)
-    streamer.staged_uploads = True
+    streamer.stager = h3i.StagedUploads("cpu")
     direct, buffers = _watch(monkeypatch)
     seen = []
     for m, (w, b, c) in zip(layers, want):
@@ -86,7 +86,7 @@ def test_large_tensors_go_through_one_buffer_and_keep_their_values(monkeypatch):
 def test_a_refused_pinned_buffer_falls_back_to_direct_copies(monkeypatch):
     layers = _layers(2)
     streamer = h3i.ModuleListStreamer(layers, "cpu", 0)
-    streamer.staged_uploads = True
+    streamer.stager = h3i.StagedUploads("cpu")
     direct, _ = _watch(monkeypatch)
 
     def refuse(size):
@@ -100,7 +100,7 @@ def test_a_refused_pinned_buffer_falls_back_to_direct_copies(monkeypatch):
     out = x
     for m in layers:
         out = m(out)
-    assert torch.equal(out, ref) and not streamer.staged_uploads and len(direct) == 6
+    assert torch.equal(out, ref) and streamer.stager.refused and len(direct) == 6
 
 
 @pytest.mark.parametrize(
@@ -111,10 +111,7 @@ def test_rocm_alone_stages_and_the_switch_turns_it_off(monkeypatch, rocm, env, w
     monkeypatch.delenv(h3i.TE_STAGED_UPLOAD_ENV, raising = False)
     if env is not None:
         monkeypatch.setenv(h3i.TE_STAGED_UPLOAD_ENV, env)
-    streamer = h3i.ModuleListStreamer(_layers(1), "cpu", 0)
-    assert streamer.staged_uploads is False
-    assert h3i._stage_encoder_uploads(streamer) is want and streamer.staged_uploads is want
-    assert h3i._stage_encoder_uploads(None) is False
+    assert (h3i._encoder_stager("cpu") is not None) is want
 
 
 def _place(
@@ -153,7 +150,7 @@ def _place(
 @pytest.mark.parametrize("drop", ["1", "0"])
 def test_an_encoder_read_from_its_file_stages_with_or_without_the_page_drop(monkeypatch, drop):
     monkeypatch.setenv(h3i.TE_TAIL_DROP_ENV, drop)
-    assert _place(monkeypatch, te_mapped = True).staged_uploads is True
+    assert _place(monkeypatch, te_mapped = True).stager is not None
 
 
 def test_a_host_that_keeps_the_encoder_in_ram_copies_as_before(monkeypatch):
@@ -162,7 +159,7 @@ def test_a_host_that_keeps_the_encoder_in_ram_copies_as_before(monkeypatch):
     x = torch.randn(1, 256)
     for layer in streamer._blocks.values():
         x = layer(x)
-    assert streamer.staged_uploads is False and buffers == [] and len(direct) == 6
+    assert streamer.stager is None and buffers == [] and len(direct) == 6
 
 
 def _mapped_pipe(monkeypatch, tmp_path):
@@ -232,7 +229,7 @@ def test_nothing_of_the_buffer_or_the_encoder_outlives_the_encode(monkeypatch, t
     finally:
         pipe.release() if how == "unload" else pipe._leave("text_encoder")
     streamer = placed[0]
-    assert len(buffers) == 1 and streamer._stage is None
+    assert len(buffers) == 1 and streamer.stager is None
     assert not streamer.handles and not streamer._host and not pipe._unsloth_h3_streamers
     assert pipe.text_encoder is None
     buffer = weakref.ref(buffers.pop())
@@ -244,3 +241,38 @@ def test_nothing_of_the_buffer_or_the_encoder_outlives_the_encode(monkeypatch, t
 def h3i_cancelled():
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
     return re.escape(DIFFUSION_CANCELLED_MSG)
+
+
+@pytest.mark.parametrize("te_mapped", [True, False])
+@pytest.mark.parametrize(
+    "placement, resident, staged",
+    [(h3i.PLACE_RESIDENT, 0, 3), (h3i.PLACE_SEQUENTIAL, 0, 3), (h3i.PLACE_DIT_RESIDENT, 2, 2)],
+)
+def test_layers_that_stay_on_the_card_are_staged_too(
+    monkeypatch, placement, resident, staged, te_mapped
+):
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: True)
+    monkeypatch.delenv(h3i.TE_STAGED_UPLOAD_ENV, raising = False)
+    encoder = torch.nn.Module()
+    encoder.model = torch.nn.Module()
+    encoder.model.language_model = torch.nn.Module()
+    layers = encoder.model.language_model.layers = _layers(3)
+    want = [(m.weight.clone(), m.bias.clone(), m.codes.clone()) for m in layers]
+    host = [m.weight.data_ptr() for m in layers]
+    plan = types.SimpleNamespace(
+        placement = placement,
+        parked = False,
+        vae_parked = False,
+        te_resident_layers = resident,
+        te_mapped = te_mapped,
+        te_kept_on_host = not te_mapped,
+        host_gb = 10.0,
+        host_need_gb = 7.0,
+    )
+    _, buffers = _watch(monkeypatch)
+    pipe = types.SimpleNamespace(_unsloth_h3_streamers = [])
+    h3i._place_text_encoder(pipe, encoder, plan, "cpu", per_prompt = True)
+    moved = [m.weight.data_ptr() != p for m, p in zip(layers, host)]
+    assert moved == [te_mapped and i < staged for i in range(3)] and bool(buffers) is te_mapped
+    for m, (w, b, c) in zip(layers, want):
+        assert torch.equal(m.weight, w) and torch.equal(m.bias, b) and torch.equal(m.codes, c)
