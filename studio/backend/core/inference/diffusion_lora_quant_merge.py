@@ -141,7 +141,14 @@ def _stochastic_fp8(x: Any, dtype: Any, generator: Any) -> Any:
     return rounded.clamp(-_FP8_MAX, _FP8_MAX).to(dtype)
 
 
-def _requant_(module: Any, kind: str, group: int, w: Any, seed: int, name: str) -> None:
+def _requant_(
+    module: Any,
+    kind: str,
+    group: int,
+    w: Any,
+    seed: int,
+    name: str = "",
+) -> None:
     """Writes ``w`` (float32) into the layer's own tensors: per-row scale recomputed, stochastic rounding seeded by
     ``seed`` (a dense layer: by its ``name``)."""
     import torch
