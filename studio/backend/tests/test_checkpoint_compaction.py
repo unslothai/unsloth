@@ -3496,7 +3496,6 @@ def test_a_remembered_fact_is_not_carried_without_its_change(opening, change, po
 
     assert items[-1] == said[-1]
     assert opening not in items or items.index(opening) < items.index(change)
-    # Again when this block is itself carried through a later reset.
     more = ["And why is the sea salty?", "Name three rivers.", "Is seven a prime?"]
     entry = [*items, *more]
     block = checkpoint._recap(entry, max_tokens = budget, max_items = 8, carried = len(items))
@@ -3549,6 +3548,47 @@ def test_adding_one_change_does_not_push_out_another(carried, budget, long):
     for fact, change in zip(facts, changes):
         if checkpoint.estimate_message_tokens({"role": "user", "content": change}) <= budget:
             assert fact not in items or change in items
+
+
+@pytest.mark.parametrize("carried", [0, 2])
+@pytest.mark.parametrize("asked", range(5))
+def test_a_question_about_a_fact_does_not_hide_its_change(carried, asked):
+    facts = ["Remember that my boat is called Marigold.", "Remember that my cat is called Alice."]
+    changes = ["The cat has a new name: Bob.", "The boat has a new name: Clementine."]
+    talk = _SMALL_TALK[:5]
+    talk[asked] = "What is the boat's current name?"
+    said = [*facts, *changes, *talk]
+
+    if carried:
+        items = checkpoint._recap(said, max_tokens = 1024, max_items = 8, carried = carried)
+    else:
+        items = carried_forward_items(_user_turns(*said))
+
+    assert facts[0] not in items or changes[1] in items
+    assert facts[1] not in items or changes[0] in items
+
+
+@pytest.mark.parametrize("budget", range(25, 60, 5))
+def test_a_change_inside_the_carried_block_is_not_pushed_out(budget):
+    costs = {
+        "Remember my boat is Marigold": 5,
+        "Remember my cat is Alice": 5,
+        "My cat is called Bob": 20,
+        "The boat became Clementine": 20,
+        "Why is the sky blue?": 5,
+    }
+    boat, cat, new_cat, new_boat, _ = said = list(costs)
+
+    block = checkpoint._recap(
+        said,
+        max_tokens = budget,
+        max_items = 8,
+        carried = 3,
+        estimate_message = lambda message: costs[message["content"]],
+    )
+
+    assert cat not in block or new_cat in block
+    assert boat not in block or new_boat in block
 
 
 def test_a_repeated_question_does_not_push_out_a_carried_change():

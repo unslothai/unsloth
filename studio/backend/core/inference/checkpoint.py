@@ -93,6 +93,7 @@ _TASK_UPDATE = re.compile(
     re.IGNORECASE,
 )
 _WORD = re.compile(r"[^\W\d_]+")
+_ASKS = re.compile("[?？؟]")
 _NO_SPACES = re.compile(r"[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
@@ -157,7 +158,6 @@ def _neutralise(text: str) -> str:
 
 
 def _subjects(text: str) -> list[str]:
-    """The words that can say what a request is about; pairs of characters where words have no spaces."""
     found: list[str] = []
     for word in _WORD.findall(text.casefold()):
         if _NO_SPACES.search(word):
@@ -167,21 +167,23 @@ def _subjects(text: str) -> list[str]:
     return found
 
 
-def _later_about(reserved: dict[int, str], later: dict[int, str]) -> dict[int, int]:
-    """For each reserved request the newest later one on its subject: "my boat is called X" alone is
-    wrong once the boat has a new name. ``later`` is newest first."""
-    subjects = {index: _subjects(text) for index, text in later.items()}
-    about = {index: _subjects(text) for index, text in reserved.items()}
-    uses = Counter(word for words in (*about.values(), *subjects.values()) for word in set(words))
-    most = max(3, (len(about) + len(subjects)) // 4)
-    found: dict[int, int] = {}
-    for request, words in about.items():
+def _later_about(reserved: list[int], texts: dict[int, str]) -> dict[int, list[int]]:
+    """For each reserved request the later ones on its subject, newest first."""
+    subjects = {index: _subjects(texts[index]) for index in sorted(texts, reverse = True)}
+    uses = Counter(word for words in subjects.values() for word in set(words))
+    most = max(3, len(subjects) // 4)
+    found: dict[int, list[int]] = {}
+    for request in reserved:
+        words = subjects[request]
+        found[request] = []
         for index, others in subjects.items():
+            # Said again: what came before that no longer changes it.
+            if index <= request or texts[index] == texts[request]:
+                break
             shared = {word for word in set(words) & set(others) if uses[word] <= most}
             # Two requests that only begin alike, "Add music" and "Add a menu", stand on their own.
             if shared.difference(words[:1] if words[:1] == others[:1] else ()):
-                found[request] = index
-                break
+                found[request].append(index)
     return found
 
 
@@ -317,7 +319,6 @@ def _pick(
     chosen = _walk(order)
 
     def _lacks(index: int, needed: list[int]) -> bool:
-        """The request is in without one it needs. One that can never fit is not waited for."""
         return _item(index)[0] in chosen and any(
             _takeable(i) and _item(i)[0] not in chosen for i in needed
         )
@@ -326,15 +327,19 @@ def _pick(
     if _lacks(unit[0], unit[1:]):
         order = _after(unit[0])
         chosen = _walk(order)
-    # Nor is a reserved request carried without the newest thing said about its subject.
-    later = _later_about({i: entries[i][0] for i in unit}, {i: entries[i][0] for i in recent})
-    # A request only said again is no change to it.
-    needs = {i: [newer] for i, newer in later.items() if entries[i][0] != entries[newer][0]}
-    owed = [newer for i, (newer,) in needs.items() if _item(i)[0] in chosen]
+    needs: dict[int, list[int]] = {}
+    owed: list[int] = []
+    for i, later in _later_about(unit, {i: entries[i][0] for i in unit + recent}).items():
+        # A question may only ask about the subject, so the newest other request counts too.
+        newest = later[:1] + [j for j in later if not _ASKS.search(entries[j][0])][:1]
+        if _item(i)[0] in chosen:
+            owed += newest
+        # Making room for these must not lose a change that was already in.
+        needs[i] = newest + [j for j in later if _item(j)[0] in chosen]
     if all(_item(i)[0] in chosen for i in owed):
         return chosen
     order = recent[:1] + owed + order
-    needs[unit[0]] = unit[1:] + needs.get(unit[0], [])
+    needs[unit[0]] += unit[1:]
     while True:
         chosen = _walk(order)
         stale = [i for i in needs if i in order and _lacks(i, needs[i])]
