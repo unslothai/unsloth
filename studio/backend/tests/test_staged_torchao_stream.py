@@ -232,11 +232,38 @@ def test_a_host_with_room_plans_as_before(host):
     assert dm.torchao_offload_plan(plan, "int8", staged = True) is plan
 
 
+@needs_torchao
+@pytest.mark.parametrize("available, pageable", [(8_500, True), (40_000, False)])
+@pytest.mark.parametrize("te_streams", [True, False])
+def test_group_offload_pins_no_more_than_the_host_holds(
+    host, monkeypatch, te_streams, available, pageable
+):
+    """Krea-2 on a 24 GB card keeps its encoders resident: that placement page-locked all 13.8 GB whatever the RAM."""
+    hooks = pytest.importorskip("diffusers.hooks")
+    host.update(available = available, total = 64_000 if available > 16_000 else 15_900)
+    net, te, asked = _int8_net(), _NoMove(4, 4), {}
+
+    def apply_group_offloading(module, **kwargs):
+        if module is net:
+            asked.update(kwargs)
+        raise RuntimeError("asked")
+
+    apply_group_offloading.__signature__ = inspect.signature(hooks.apply_group_offloading)
+    monkeypatch.setattr(hooks, "apply_group_offloading", apply_group_offloading)
+    monkeypatch.setattr(dm, "_module_pin_mib", lambda m: 13_794 if m is net else 100)
+    monkeypatch.setattr(dm, "_encoder_background_pin_wanted", lambda *_a, **_k: False)
+    pipe = types.SimpleNamespace(transformer = net, text_encoder = te)
+    pipe.components = {"transformer": net, "text_encoder": te}
+    setattr(pipe, dm._PARTIAL_PIN_ATTR, True)
+    dm._apply_group_offload(pipe, "cuda", None, stream_text_encoders = te_streams)
+    assert asked["use_stream"] and asked["low_cpu_mem_usage"] is pageable
+
+
 def _int8_net(blocks = 4, width = 64):
     from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
 
     if "version" not in inspect.signature(Int8DynamicActivationInt8WeightConfig).parameters:
-        pytest.skip("this torchao has no Int8Tensor weights")
+        pytest.skip(reason = "this torchao builds v1 int8 weights only, which have no Int8Tensor")
     torch.manual_seed(0)
 
     class Net(torch.nn.Module):
