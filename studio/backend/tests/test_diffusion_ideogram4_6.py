@@ -1089,6 +1089,28 @@ def test_only_cards_with_the_same_image_drop_the_mask(monkeypatch, name, drops):
         assert not m._same_image_without_mask(torch.device(other))
 
 
+@pytest.mark.parametrize("second, drops", [("Tesla T4", True), ("NVIDIA L4", False), (None, True)])
+def test_a_denoiser_split_over_two_cards_drops_the_mask_only_if_both_may(
+    monkeypatch, second, drops
+):
+    from core.inference import diffusion_ideogram4_6 as m
+
+    names = {0: "Tesla T4", 1: second}
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda device: names[device.index])
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
+    monkeypatch.setattr(m, "_single_segment", lambda *_: True)
+
+    def block(device):
+        weight = types.SimpleNamespace(device = torch.device(device))
+        return types.SimpleNamespace(parameters = lambda: iter([weight]))
+
+    # None: the other blocks wait in host memory (offload), which runs no attention.
+    module = types.SimpleNamespace(layers = [block("cuda:0"), block("cuda:1" if second else "cpu")])
+    ids = types.SimpleNamespace(device = torch.device("cuda:0"), dim = lambda: 2)
+    out = m._full_segment_pre_hook(module, (), {"segment_ids": ids})
+    assert (out == ((), {"segment_ids": None})) if drops else out is None
+
+
 def test_single_segment_memo_follows_the_tensor_and_keeps_none_alive():
     import copy
     import weakref

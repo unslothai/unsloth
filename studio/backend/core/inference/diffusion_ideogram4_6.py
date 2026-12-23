@@ -616,11 +616,23 @@ def _same_image_without_mask(device: Any) -> bool:
     return torch.cuda.get_device_name(device) in _SAME_IMAGE_WITHOUT_MASK
 
 
+def _call_devices(module: Any, device: Any) -> set:
+    """``device`` and every other card holding a block: a denoiser split over two cards runs attention on both."""
+    devices = {device}
+    for block in getattr(module, "layers", None) or ():
+        weight = next(block.parameters(), None)
+        if weight is not None and weight.device.type == "cuda":
+            devices.add(weight.device)
+    return devices
+
+
 def _full_segment_pre_hook(module: Any, args: Any, kwargs: dict) -> Any:
     segment_ids = kwargs.get("segment_ids")
     if segment_ids is None or segment_ids.dim() != 2:
         return None
-    if not _same_image_without_mask(segment_ids.device) or not _single_segment(module, segment_ids):
+    if not all(map(_same_image_without_mask, _call_devices(module, segment_ids.device))):
+        return None
+    if not _single_segment(module, segment_ids):
         return None
     return args, {**kwargs, "segment_ids": None}
 
