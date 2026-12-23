@@ -273,17 +273,21 @@ def test_the_worker_loads_and_scans_the_downloaded_copy(tmp_path):
     assert "pickle" in worker._model_load_security_error(config, snapshot, None)["error"]
 
 
-def test_a_vision_model_is_seen_as_one_from_its_copy(tmp_path):
+@pytest.mark.parametrize("folder", ["active", "previous"])
+def test_a_vision_model_is_seen_as_one_from_its_copy(monkeypatch, tmp_path, folder):
     from utils.models import model_config
 
     vlm = {"model_type": "qwen2_5_vl", "vision_config": {"depth": 2}}
-    _cache(tmp_path, VLM_BNB, config = vlm)
+    snapshot = _cache(tmp_path, VLM_BNB, config = vlm)
+    if folder == "previous":
+        monkeypatch.setattr(model_config, "active_hf_hub_cache", lambda: str(tmp_path / "new"))
+    monkeypatch.setattr(model_config, "_vision_detection_cache", {})
     with patch.object(model_config, "cache_reads_authorized", return_value = True):
         assert model_config.is_vision_model(VLM) is True
         # Online the picked repo itself answers.
-        assert model_config._offline_metadata_repo(VLM) == VLM_BNB
-        _cache(tmp_path, VLM, config = vlm)
-        assert model_config._offline_metadata_repo(VLM) == VLM
+        assert model_config._offline_metadata_target(VLM) == snapshot
+        _cache(tmp_path / "new" if folder == "previous" else tmp_path, VLM, config = vlm)
+        assert model_config._offline_metadata_target(VLM) == VLM
 
 
 @pytest.mark.parametrize("why", ["no access to the copy", "internet"])

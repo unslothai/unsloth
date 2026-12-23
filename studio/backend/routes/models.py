@@ -1768,7 +1768,10 @@ async def get_model_config(
                 model_name = resolved
 
             logger.info(f"Getting model config for: {model_name}")
-            from utils.models.model_config import _offline_metadata_repo, detect_audio_type_checked
+            from utils.models.model_config import (
+                _offline_metadata_target,
+                detect_audio_type_checked,
+            )
             from core.training.training import should_use_mlx_training_backend
             from utils.models.unsloth_mirror import unsloth_public_mirror
             from utils.utils import hf_env_offline
@@ -1782,7 +1785,7 @@ async def get_model_config(
             offline_copy = False
             if inspection_target == model_name and hf_env_offline():
                 # Only the copy Unsloth loads for this name is downloaded: describe the model from that one.
-                inspection_target = _offline_metadata_repo(model_name, hf_token)
+                inspection_target = _offline_metadata_target(model_name, hf_token)
                 offline_copy = inspection_target != model_name
             config_dict = load_model_defaults(model_name)
             training_gguf_file, training_gguf_quant = _training_gguf_choice(
