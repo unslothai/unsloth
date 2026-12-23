@@ -170,7 +170,7 @@ def test_linux_working_folder_survives_a_new_device_number(env, monkeypatch):
     monkeypatch.setattr(os, "lstat", lambda *a, **k: moved(lstat(*a, **k)))
     monkeypatch.setattr(os, "fstat", lambda *a, **k: moved(fstat(*a, **k)))
     monkeypatch.setattr(os, "fstatvfs", lambda fd: SimpleNamespace(f_fsid = fsid))
-    monkeypatch.setattr(project_folder_identity, "_overlay_birth", lambda fd: None)
+    monkeypatch.setattr(project_folder_identity, "_overlay_handle", lambda fd: None)
     studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
 
     shift = 1
@@ -196,7 +196,7 @@ def test_overlay_folder_survives_a_new_inode_but_not_a_replacement(env, monkeypa
 
     path = str(env.repo)
     device, inode = _identity(path)
-    shift, birth = 0, "100.5"
+    shift, handle = 0, "1.aa"
     lstat, fstat = os.lstat, os.fstat
 
     def moved(info):
@@ -213,17 +213,13 @@ def test_overlay_folder_survives_a_new_inode_but_not_a_replacement(env, monkeypa
     monkeypatch.setattr(os, "lstat", lambda *a, **k: moved(lstat(*a, **k)))
     monkeypatch.setattr(os, "fstat", lambda *a, **k: moved(fstat(*a, **k)))
     monkeypatch.setattr(os, "fstatvfs", lambda fd: SimpleNamespace(f_fsid = 0xABC))
-    monkeypatch.setattr(project_folder_identity, "_overlay_birth", lambda fd: None)
+    monkeypatch.setattr(project_folder_identity, "_overlay_handle", lambda fd: None)
     studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
-    monkeypatch.setattr(project_folder_identity, "_overlay_birth", lambda fd: birth)
-    assert status() == "ok"  # Saved by an older build: gains the creation time.
+    monkeypatch.setattr(project_folder_identity, "_overlay_handle", lambda fd: handle)
+    assert status() == "ok"  # Saved by an older build: gains the handle.
     shift = 1
     assert status() == "ok"
-    birth = "200.5"  # The first write copies an image's folder up: new time, same inode.
-    assert status() == "ok"
-    shift = 2
-    assert status() == "ok"
-    shift, birth = 3, "300.5"
+    shift, handle = 0, "1.bb"
     assert status() == "replaced"
 
 
@@ -249,27 +245,35 @@ def test_real_overlay_keeps_the_folder_when_its_inode_changes(env, repo_parent):
         # Layers on two filesystems are what make the inode numbers temporary.
         if sudo("mount", "-t", "tmpfs", "tmpfs", lower):
             pytest.skip("cannot mount here")
+        (lower / "image").mkdir()
         (upper / "up").mkdir()
         (upper / "work").mkdir()
         if mount():
             pytest.skip("cannot mount an overlay here")
-        folder = merged / "repo"
-        folder.mkdir()
-        for name in "abc":
-            (merged / name).mkdir()
-        before = _identity(folder)
-        studio_db.set_chat_project_working_folder(env.project["id"], str(folder), before)
+        repo, twin, image = (merged / name for name in ("repo", "twin", "image"))
+        repo.mkdir()
+        twin.mkdir()
+        inode = _identity(repo)[1]
+        for number, folder in enumerate((repo, image)):
+            project = {"id": f"p{number}", "name": folder.name, "createdAt": 1, "updatedAt": 1}
+            studio_db.upsert_chat_project(
+                project, working_folder = (str(folder), _identity(folder))
+            )
+
+        def status(id):
+            return studio_db.project_working_folder_status(studio_db.get_chat_project(id))
+
+        (image / "first.txt").write_text("x")
+        assert status("p1") == "ok"
         assert sudo("umount", merged) == 0 and mount() == 0
-        for name in "abc":
-            os.stat(merged / name)
-        if _identity(folder)[1] == before[1]:
+        for path in (twin, image, repo):
+            os.stat(path)
+        if _identity(repo)[1] == inode:
             pytest.skip("the inode number did not change")
-        project = studio_db.get_chat_project(env.project["id"])
-        assert studio_db.project_working_folder_status(project) == "ok"
-        folder.rmdir()
-        folder.mkdir()
-        project = studio_db.get_chat_project(env.project["id"])
-        assert studio_db.project_working_folder_status(project) == "replaced"
+        assert (status("p0"), status("p1")) == ("ok", "ok")
+        repo.rmdir()
+        twin.rename(repo)
+        assert status("p0") == "replaced"
     finally:
         sudo("umount", "-l", merged)
         sudo("umount", "-l", lower)

@@ -21,8 +21,8 @@ _FSTYPENAME_REFERENCE_OFFSET = _VOLUME_RESULT.size - 8
 
 _OVERLAYFS_MAGIC = 0x794C7630
 _AT_EMPTY_PATH = 0x1000
-_STATX_BTIME = 0x800
-_STATX_BTIME_OFFSET = 0x50
+_AT_HANDLE_FID = 0x200
+_MAX_HANDLE_SIZE = 128
 
 
 class _AttrList(ctypes.Structure):
@@ -72,30 +72,30 @@ def _apfs_volume_uuid(fd: int) -> bytes | None:
     return uuid
 
 
-def _overlay_birth(fd: int) -> str | None:
-    """Overlayfs (Docker, Colab) may renumber a directory's inode at any time, even while mounted."""
+def _overlay_handle(fd: int) -> str | None:
+    """Overlayfs (Docker, Colab) may renumber a directory's inode at any time. Its handle stays, from Linux 6.6."""
     libc = ctypes.CDLL(None)
     result = ctypes.create_string_buffer(4096)
     try:
         if (
             libc.fstatfs(fd, result) != 0
             or ctypes.c_long.from_buffer(result).value != _OVERLAYFS_MAGIC
-            or libc.statx(fd, b"", _AT_EMPTY_PATH, _STATX_BTIME, result) != 0
         ):
+            return None
+        struct.pack_into("=I", result, 0, _MAX_HANDLE_SIZE)
+        flags = _AT_EMPTY_PATH | _AT_HANDLE_FID
+        if libc.name_to_handle_at(fd, b"", result, ctypes.byref(ctypes.c_int()), flags) != 0:
             return None
     except AttributeError:
         return None
-    if not struct.unpack_from("=I", result)[0] & _STATX_BTIME:
-        return None
-    seconds, nanoseconds = struct.unpack_from("=qI", result, _STATX_BTIME_OFFSET)
-    return f"{seconds}.{nanoseconds}"
+    size, kind = struct.unpack_from("=Ii", result)
+    return f"{kind}.{result.raw[8 : 8 + size].hex()}"
 
 
 def same_working_folder(saved: str, current: str) -> bool:
-    saved_id, _, saved_birth = saved.partition("@")
-    current_id, _, birth = current.partition("@")
-    # The first write to a folder from the image changes its birth, not its inode.
-    return saved_id == current_id or bool(birth and birth == saved_birth)
+    saved_id, _, saved_handle = saved.partition("@")
+    current_id, _, handle = current.partition("@")
+    return handle == saved_handle if handle and saved_handle else current_id == saved_id
 
 
 def project_working_folder_stable_identity(path: str, device_inode: tuple[int, int]) -> str | None:
@@ -113,12 +113,12 @@ def project_working_folder_stable_identity(path: str, device_inode: tuple[int, i
                 uuid = _apfs_volume_uuid(fd)
                 return f"apfs:{uuid.hex()}:{st.st_ino}:{st.st_birthtime.hex()}" if uuid else None
             fsid = os.fstatvfs(fd).f_fsid
-            birth = _overlay_birth(fd)
+            handle = _overlay_handle(fd)
         finally:
             os.close(fd)
     except (AttributeError, OSError):
         return None
     # NFS reports no fsid: keep the st_dev check.
-    if not fsid and not birth:
+    if not fsid and not handle:
         return None
-    return f"fsid:{fsid:x}:{st.st_ino}" + (f"@{birth}" if birth else "")
+    return f"fsid:{fsid:x}:{st.st_ino}" + (f"@{handle}" if handle else "")
