@@ -140,6 +140,46 @@ def test_a_link_out_of_a_saved_folder_is_not_copied(monkeypatch, load, tmp_path)
     assert not list((tmp_path / "studio").rglob("notes.txt"))
 
 
+@pytest.mark.parametrize("entry", ["split", "file"])
+def test_a_manifest_cannot_reach_another_datasets_view(monkeypatch, load, tmp_path, entry):
+    monkeypatch.setattr(saved, "_can_write", lambda folder: False)
+    for name in ("one", "two"):
+        # Both views would resolve "../saved/..." to the same folder of Studio's cache.
+        path = tmp_path / name / "saved"
+        rows = datasets.Dataset.from_list([{"text": name}])
+        if entry == "split":
+            datasets.DatasetDict(train = rows).save_to_disk(str(path))
+            manifest, old, new = path / "dataset_dict.json", '"train"', '"../saved/train"'
+        else:
+            rows.save_to_disk(str(path))
+            manifest, old, new = path / "state.json", '"data-', '"../saved/data-'
+        manifest.write_text(
+            manifest.read_text(encoding = "utf-8").replace(old, new), encoding = "utf-8"
+        )
+        assert load_saved_dataset(path)["text"][:] == [name]
+    assert not list((tmp_path / "studio").rglob("*.arrow"))
+
+
+def test_json_rows_kept_in_memory_match_the_saved_ones(monkeypatch, tmp_path):
+    rows = [
+        {"text": "a", "meta": {"x": 1}, "turns": [{"role": "user"}]},
+        {"text": "b", "meta": {"y": "z"}, "turns": [{"role": "user", "content": "hi"}], "new": 1},
+        {"new": 2},
+    ]
+    files = [tmp_path / "rows.jsonl"]
+    files[0].write_text("\n".join(map(json.dumps, rows)), encoding = "utf-8")
+    row_chunks = json_rows._row_chunks
+    monkeypatch.setattr(json_rows, "_row_chunks", lambda path: row_chunks(path, 2))
+    kept = json_rows.json_rows_dataset(files, cache_dir = str(tmp_path / "cache"))
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(datasets.Dataset, "from_generator", full)
+    in_memory = json_rows.json_rows_dataset(files)
+    assert in_memory.features == kept.features and in_memory.to_list() == kept.to_list()
+
+
 def test_only_the_folders_of_a_saved_dataset_are_checked(monkeypatch, load, tmp_path):
     other = tmp_path / "saved" / "lost+found"
     other.mkdir()

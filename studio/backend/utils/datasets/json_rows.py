@@ -103,7 +103,7 @@ def _rows(files):
 
 def json_rows_dataset(files, cache_dir = None):
     """Every row of ``files`` as parsed by ``json``, so strings stay strings; None if no schema fits."""
-    from datasets import Dataset
+    from datasets import Dataset, concatenate_datasets
     from datasets.exceptions import DatasetGenerationError
     from utils.datasets.cache_safe import PREPARATION_VERSION
     from utils.datasets.memory_fallback import fits_in_memory, is_disk_full
@@ -129,4 +129,12 @@ def json_rows_dataset(files, cache_dir = None):
         full = is_disk_full(error) or is_disk_full(error.__cause__)
         if not full or not fits_in_memory(sum(size for _, size, *_ in stats)):
             raise
-        return Dataset.from_list(list(_rows(stats)), features = features)
+        chunks = (rows for path in files for rows in _row_chunks(path))
+        return concatenate_datasets(
+            [
+                Dataset.from_dict(
+                    {name: [row.get(name) for row in rows] for name in features}, features = features
+                )
+                for rows in chunks
+            ]
+        )
