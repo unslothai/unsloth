@@ -1305,8 +1305,7 @@ _FLEX_SMALL_SMEM_KERNEL_OPTIONS = {
 # Smallest shared memory per block the tiles above were measured to fit (sm86 / sm89).
 _FLEX_SMALL_SMEM_MIN_SHARED_MEMORY = 101376
 _FLEX_SMALL_SMEM_CAPABILITY_MAJOR = 8
-# RTX 50 / RTX PRO Blackwell (sm120, 101376 B too): the default tiles do not fit either and Gemma 3 went to eager.
-# Measured on an RTX 5090: 4.6x faster attention at 4096 tokens. DGX Spark (sm121) is not measured.
+# RTX 50 / RTX PRO Blackwell, also 101376 B. DGX Spark (sm121) is not measured.
 _FLEX_SMALL_SMEM_CAPABILITIES = ((12, 0),)
 _FLEX_SMALL_SMEM_ENV_VAR = "UNSLOTH_FLEX_SMALL_SMEM_TILES"
 # flex_decoding (no-grad query below 128) holds next_pow2(q_len * query heads per kv head) query rows
@@ -1387,7 +1386,7 @@ def _flex_small_smem_short_query_fits(query):
 
 
 def _flex_small_smem_kernel_options(head_dim, device_ok):
-    """fwd_* / bwd_* kernel_options that fit an sm86 / sm89 card at this head dim, else None."""
+    """fwd_* / bwd_* kernel_options that fit a small shared memory card at this head dim, else None."""
     low, high = _FLEX_TUNED_BWD_HEAD_DIM_RANGE
     if not device_ok or not isinstance(head_dim, int) or not (low < head_dim <= high):
         return None
