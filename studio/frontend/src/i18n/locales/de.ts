@@ -3389,6 +3389,7 @@ export const de = {
         },
         reset: "Zurücksetzen",
         resetAll: "Anpassungen zurücksetzen",
+        resetDone: "Anpassungen zurückgesetzt",
         preferencesTitle: "Weitere Optionen",
         colors: {
           accent: "Akzentfarbe",

@@ -3326,6 +3326,7 @@ export const zhCN = {
         },
         reset: "重置",
         resetAll: "重置自定义",
+        resetDone: "自定义已重置",
         preferencesTitle: "偏好设置",
         colors: {
           accent: "强调色",

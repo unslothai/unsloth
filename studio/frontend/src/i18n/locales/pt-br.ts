@@ -3371,6 +3371,7 @@ export const ptBR = {
         },
         reset: "Redefinir",
         resetAll: "Redefinir personalização",
+        resetDone: "Personalização redefinida",
         preferencesTitle: "Preferências",
         colors: {
           accent: "Destaque",

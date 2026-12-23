@@ -6,6 +6,8 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { ICONS, iconsModuleUrl } from "./helpers/icons-module.mjs";
+
 const SRC = fileURLToPath(new URL("../src/", import.meta.url));
 
 function firstExisting(base) {
@@ -18,6 +20,7 @@ function firstExisting(base) {
 }
 
 export function resolve(specifier, context, next) {
+  if (specifier === ICONS) return next(iconsModuleUrl(), context);
   if (specifier.startsWith("@/")) {
     const resolved = firstExisting(SRC + specifier.slice(2));
     return next(resolved ?? specifier, context);
