@@ -6798,8 +6798,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
 
             # UNSLOTH_GRPO_TRUNCATED_SUPPORT=1 or zoo's grpo_truncated_support_automatic: score over the kept set
             # like vLLM's processed_logprobs. The zoo loss refuses mixed normalisations without this marker.
-            # TRL >= 1.18 with vLLM >= 0.28 has the sampler's own candidate sets: nothing to rebuild or refuse where
-            # the rollout logprobs are normalised over them (the zoo decides).
+            # sampling_mask (TRL >= 1.18, vLLM >= 0.28) holds the sampler's own sets: nothing to rebuild or refuse.
             _sampling_support = None
             if kwargs.get("sampling_mask", None) is not None:
                 try:
@@ -9811,8 +9810,7 @@ def grpo_trainer_compute_loss(function_name, function):
             )
         )  # logps
 
-        # vLLM's candidate set per token (TRL >= 1.18, vLLM >= 0.28), scored by the zoo loss where the rollout logprobs
-        # are normalised over it. An older zoo has no scorer.
+        # Dropped when the rollout logprobs are not normalised over the sets, or the zoo is too old to score them.
         _sampling_mask = inputs.get("sampling_mask", None)
         if _sampling_mask is not None:
             try:

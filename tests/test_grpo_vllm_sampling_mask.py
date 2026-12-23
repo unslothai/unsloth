@@ -120,11 +120,12 @@ SCRIPT = textwrap.dedent(
     trainer._autocast_enabled, trainer._autocast_dtype, trainer._autocast_force_float32 = False, torch.bfloat16, False
     trainer.train()
     logs = next(entry for entry in trainer.state.log_history if "loss" in entry)
-    # The scored weights are the sampler's on the first step: every importance ratio is 1.
+    # First step: policy, reference and sampler share weights, so every ratio is 1 and the KL is 0.
     ratio = {k: v for k, v in logs.items() if "importance_sampling_ratio/m" in k}
     print("RATIO", ratio, "UNTRUNCATED", untruncated["on"])
     assert untruncated["on"] == (mode == "colocate" and not grammar)
     assert ratio and all(abs(value - 1.0) < 1e-3 for value in ratio.values()), ratio
+    assert abs(logs.get("kl", 0.0)) < 1e-6, logs["kl"]
     """
 )
 
@@ -132,7 +133,7 @@ SCRIPT = textwrap.dedent(
 @pytest.mark.parametrize(
     "mode, extra",
     [
-        ("server", {}),
+        ("server", {"beta": 0.04, "num_iterations": 2}),
         ("colocate", {"beta": 0.04, "num_iterations": 2}),
         ("colocate", {"vllm_structured_outputs_regex": "a"}),
     ],
