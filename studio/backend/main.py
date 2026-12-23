@@ -3402,6 +3402,7 @@ def get_system_info(
     gpu_max_age: Optional[float] = None,
     probe_media: bool = False,
     gpu_power_history: bool = False,
+    cpu_power_history: bool = False,
 ):
     """Get system information.
 
