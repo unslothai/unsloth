@@ -18,6 +18,12 @@ _BACKEND = pathlib.Path(__file__).resolve().parents[1]
 _CUDA = torch.cuda.is_available()
 
 
+@pytest.fixture(autouse = True)
+def _no_windows_slabs(monkeypatch):
+    """The slabs need a card; the tests about them switch them on."""
+    monkeypatch.setenv(dm.BACKGROUND_PIN_SLABS_ENV, "0")
+
+
 @pytest.fixture
 def budget(monkeypatch):
     for name in (

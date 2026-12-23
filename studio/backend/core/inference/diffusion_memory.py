@@ -10238,7 +10238,8 @@ class _BackgroundHostCopy:
             return False
         self.stage = f"register {total >> 20} MiB"
         slab = _registered_on(device, total)
-        if slab is None and slabs:
+        shared = slab is None and slabs
+        if shared:
             slab = self._arena_room(total)
         if slab is None:
             self._stopped(
@@ -10297,7 +10298,7 @@ class _BackgroundHostCopy:
             lives = hosts = None
             if installed:
                 box.clear()  # the installed views keep the slab alive: no finalizer runs here
-            elif self.arena is not None:
+            elif shared:
                 self.arena.give_back(box.pop())
             else:
                 self._drop_outside_capture(box)

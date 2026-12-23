@@ -16,6 +16,12 @@ torch = pytest.importorskip("torch")
 import core.inference.diffusion_memory as dm  # noqa: E402
 
 
+@pytest.fixture(autouse = True)
+def _no_windows_slabs(monkeypatch):
+    """The slabs need a card; the tests about them switch them on."""
+    monkeypatch.setenv(dm.BACKGROUND_PIN_SLABS_ENV, "0")
+
+
 class _Group:
     def __init__(
         self,

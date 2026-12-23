@@ -104,10 +104,11 @@ def test_a_real_checkpoint_is_unmapped(monkeypatch, tmp_path):
     group.cpu_param_dict.clear()
     del layer
     gc.collect()
-    with pytest.raises(OSError):
-        path.unlink()  # Windows refuses while the table keeps the file mapped
+    address = module.table.data_ptr()
+    file = dm._mapped_file_base(address)
+    assert file is not None  # the table alone keeps the file mapped
     for tensor, copy in dm.own_copies_of_mapped_leftovers(module):
         tensor.data = copy
     tensor = copy = None
-    path.unlink()
+    assert dm._mapped_file_base(address) != file
     assert module.table[-1].item() == (1 << 20) - 1

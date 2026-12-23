@@ -22,6 +22,12 @@ def test_this_tree_is_imported():
     assert pathlib.Path(dm.__file__).resolve().is_relative_to(_BACKEND)
 
 
+@pytest.fixture(autouse = True)
+def _no_windows_slabs(monkeypatch):
+    """The slabs need a card; the tests about them switch them on."""
+    monkeypatch.setenv(dm.BACKGROUND_PIN_SLABS_ENV, "0")
+
+
 class _Group:
     def __init__(
         self,
