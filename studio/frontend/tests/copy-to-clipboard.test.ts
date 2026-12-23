@@ -235,6 +235,17 @@ test("execCommand fallback reports failure when no copy event carried the text",
   assert.equal(recorder.copyListeners, 0);
 });
 
+test("execCommand fallback succeeds when WebKit returns false after the copy event wrote", async () => {
+  const { copyToClipboard, recorder } = await load({
+    tauri: false,
+    clipboard: "absent",
+    execCommandResult: false,
+  });
+
+  assert.equal(await copyToClipboard("hello"), true);
+  assert.deepEqual(recorder.clipboardData, ["hello"]);
+});
+
 test("Tauri build copies natively and never touches navigator.clipboard", async () => {
   const { copyToClipboard, recorder } = await load({ tauri: true });
 
@@ -276,6 +287,7 @@ test("copyToClipboard reports failure when every writer fails", async () => {
     tauri: false,
     clipboard: "reject",
     execCommandResult: false,
+    copyEvent: false,
   });
 
   assert.equal(await copyToClipboard("hello"), false);
