@@ -98,11 +98,35 @@ def test_exported_weight_is_the_trained_weight(dtype):
     assert torch.equal(_dense(stacked)[0].to(dtype), trained)
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+def test_compiled_weight_op_is_the_eager_quantizer(dtype):
+    from unsloth.models import _qat_fp8_ste as ste
+
+    torch.manual_seed(0)
+    w = torch.randn(64, 512) * 0.02
+    w[3] = 0
+    w[5, :128] = 0
+    w[7, 130] = 3.0  # clamped to 7
+    w[9, 256:384] = -0.01  # every element ties for the max
+    w[11] = 1e-7
+    grad = (torch.randn(64, 512) * 1e-3).to(dtype)
+    results = []
+    for quantize in (ste._fp8_int4_fake_quantize, ste._fp8_int4_op):
+        leaf = w.to(dtype).requires_grad_()
+        out = quantize(leaf, 128)
+        out.backward(grad)
+        results.append((out.detach(), leaf.grad))
+    (out, got), (want_out, want) = results[1], results[0]
+    assert torch.equal(out, want_out)
+    torch.testing.assert_close(got, want, rtol = 0, atol = 0, equal_nan = True)
+
+
+@pytest.mark.parametrize("fullgraph", [False, True])
 @pytest.mark.skipif(
     sys.platform != "linux" or shutil.which("g++") is None,
     reason = "Inductor's CPU backend needs g++",
 )
-def test_compiled_full_finetuning_trains_the_exported_weight():
+def test_compiled_full_finetuning_trains_the_exported_weight(fullgraph):
     class MLP(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -123,7 +147,7 @@ def test_compiled_full_finetuning_trains_the_exported_weight():
         forward(x).float().square().mean().backward()
         return [p.grad.float() for p in model.parameters()]
 
-    for got, want in zip(step(torch.compile(model)), step(model)):
+    for got, want in zip(step(torch.compile(model, fullgraph = fullgraph)), step(model)):
         assert torch.isfinite(got).all()
         assert (got - want).norm() <= 0.02 * want.norm()
 
