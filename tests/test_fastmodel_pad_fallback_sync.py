@@ -18,7 +18,7 @@
 
 An older unsloth_zoo fix_pad_token added a pad, grew the embedding, then raised; vision.py swallowed that, reloaded a
 fresh tokenizer without the added pad and left config.pad_token_id naming the dropped token. Offline: the helper is
-extracted from source and fsdp2_load.py is loaded from its file, so no unsloth import (and no GPU) is needed.
+extracted from source, not imported, so no unsloth import (and no GPU) is needed.
 """
 
 import ast
@@ -38,7 +38,7 @@ FSDP2_LOAD = os.path.join(ROOT, "unsloth", "models", "fsdp2_load.py")
 
 @pytest.fixture
 def fsdp2_load(monkeypatch):
-    """The real module under its real name: the helper imports `table_rows` from it when it runs."""
+    """Registered under its real name: the helper imports `table_rows` from it when it runs."""
     name = "unsloth.models.fsdp2_load"
     spec = importlib.util.spec_from_file_location(name, FSDP2_LOAD)
     module = importlib.util.module_from_spec(spec)
