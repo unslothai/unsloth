@@ -154,6 +154,15 @@ def _windows_amd_adapter_names() -> list[str] | None:
     return [line.strip() for line in done.stdout.splitlines() if line.strip()]
 
 
+def _adapter_key(name) -> str:
+    from utils.hardware import hardware
+    return hardware._normalize_adapter_name(str(name or "")).replace(" ", "")
+
+
+def _is_discrete(device: dict) -> bool:
+    return not device.get("unified_memory") and not device.get("shared_memory")
+
+
 def _windows_rows_matching_hip() -> dict[int, bool] | None:
     """{GPU id: is discrete} where Windows and HIP name the same card; None unless only some do."""
     names = _windows_amd_adapter_names()
@@ -161,28 +170,57 @@ def _windows_rows_matching_hip() -> dict[int, bool] | None:
         return None
     from utils.hardware import hardware
 
-    def key(name):
-        return hardware._normalize_adapter_name(str(name or "")).replace(" ", "")
-
     try:
         devices = hardware.get_backend_visible_gpu_info().get("devices") or []
         usable = {
             int(device["index"])
             for device in devices
             if not 0 <= int(device["index"]) < len(names)
-            or key(names[int(device["index"])]) == key(device.get("name"))
+            or _adapter_key(names[int(device["index"])]) == _adapter_key(device.get("name"))
         }
     except Exception:
         return None
-    discrete = {
-        int(d["index"])
-        for d in devices
-        if not d.get("unified_memory") and not d.get("shared_memory")
-    }
+    discrete = {int(d["index"]) for d in devices if _is_discrete(d)}
     # Only integrated ids left (or none): steering there turns a discrete default into a failing load.
     if not usable & discrete or len(usable) == len(devices):
         return None
     return {gpu_id: gpu_id in discrete for gpu_id in usable}
+
+
+def _windows_adapter_rows(gpu_ids: list[int]) -> list[int]:
+    """Discrete GPU ids as Windows adapter rows, where a row names a card Unsloth cannot run on.
+
+    The engine reads its GPU number as a Windows adapter row. With an integrated Radeon in row 0 and
+    one discrete card visible, GPU 0 would name the integrated one: send the card's own row."""
+    names = _windows_amd_adapter_names()
+    if not names or len(names) < 2:
+        return list(gpu_ids)
+    from utils.hardware import hardware
+
+    try:
+        devices = hardware.get_backend_visible_gpu_info().get("devices") or []
+        discrete = {
+            int(d["index"]): _adapter_key(d.get("name")) for d in devices if _is_discrete(d)
+        }
+    except Exception:
+        return list(gpu_ids)
+    rows = [_adapter_key(name) for name in names]
+    taken = set(discrete.values())
+    if all(
+        gpu_id not in discrete or not 0 <= gpu_id < len(rows) or rows[gpu_id] in taken
+        for gpu_id in gpu_ids
+    ):
+        return list(gpu_ids)
+    mapped = []
+    for gpu_id in gpu_ids:
+        card = discrete.get(gpu_id)
+        # Same-named cards keep their order on both sides.
+        rank = (
+            sorted(i for i, other in discrete.items() if other == card).index(gpu_id) if card else 0
+        )
+        same = [row for row, name in enumerate(rows) if card and name == card]
+        mapped.append(same[rank] if rank < len(same) else gpu_id)
+    return mapped if len(set(mapped)) == len(mapped) else list(gpu_ids)
 
 
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
@@ -1385,6 +1423,8 @@ class ManagedEngine:
         launch_gpus = list(range(len(picked)))
         if own_mask:
             launch_gpus = _card_numbers(self.server.name, info.get("platform"), picked)
+            if info.get("platform") == "rocm" and launch_gpus == picked:
+                launch_gpus = _windows_adapter_rows(picked)
         command = self.server.command(
             Launch(
                 env_path = Path(info["path"]),

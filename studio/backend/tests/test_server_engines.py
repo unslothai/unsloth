@@ -1932,6 +1932,7 @@ def test_only_engines_that_mask_themselves_get_card_numbers(
     from utils.hardware import hardware
 
     monkeypatch.setattr(engine_strata.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: None)
     for name in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
         monkeypatch.delenv(name, raising = False)
     for name, value in env_extra.items():
@@ -2122,6 +2123,74 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": pair})
     monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700])
     assert managed_engine._windows_rows_matching_hip() is None
+
+
+R9700, IGPU = "AMD Radeon AI PRO R9700", "AMD Radeon(TM) Graphics"
+IGPU_DEVICE = {"name": "AMD Radeon Graphics", "unified_memory": True}
+
+
+@pytest.mark.parametrize(
+    "devices, windows, picked, gpu_arg",
+    [
+        # HIP_VISIBLE_DEVICES=0 on 2x R9700 + an integrated Radeon: row 0 is the integrated one.
+        ([{"index": 0, "name": R9700}], [IGPU, R9700, R9700], [0], "1"),
+        # One discrete card next to an integrated Radeon, no mask.
+        ([{"index": 0, "name": R9700}, {"index": 1, **IGPU_DEVICE}], [IGPU, R9700], [0], "1"),
+        # Same-named cards keep their order.
+        (
+            [{"index": 0, "name": R9700}, {"index": 1, "name": R9700}],
+            [IGPU, R9700, R9700],
+            [0, 1],
+            "1,2",
+        ),
+        # The row already names this card, or another card Unsloth can run on: unchanged.
+        ([{"index": 1, "name": R9700}], [IGPU, R9700, R9700], [1], "1"),
+        (
+            [
+                {"index": 0, "name": "AMD Radeon RX 5700 XT"},
+                {"index": 1, "name": "AMD Radeon RX6500 XT"},
+            ],
+            ["AMD Radeon RX 6500 XT", "AMD Radeon RX 5700 XT"],
+            [0],
+            "0",
+        ),
+        # No row carries the card's name, one adapter, or no answer from Windows: unchanged.
+        ([{"index": 0, "name": R9700}], [IGPU, "AMD Radeon RX 9070 XT"], [0], "0"),
+        ([{"index": 0, "name": R9700}], [R9700], [0], "0"),
+        ([{"index": 0, "name": R9700}], None, [0], "0"),
+    ],
+)
+def test_strata_on_windows_gets_the_adapter_row_of_a_card_behind_an_integrated_gpu(
+    tmp_path, monkeypatch, devices, windows, picked, gpu_arg
+):
+    from core.inference import engine_install, managed_engine
+    from core.inference.managed_engine import ManagedEngine
+    from utils import hf_cache_settings
+    from utils.hardware import hardware
+
+    for name in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": devices})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: windows)
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path / "engines")
+    monkeypatch.setattr(
+        hf_cache_settings,
+        "get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = tmp_path / "hub", source = "default"),
+    )
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"gguf")
+    argv, _, _ = ManagedEngine("strata")._server_command(
+        {"path": str(tmp_path / "engines" / "strata"), "platform": "rocm"},
+        {"HF_HUB_CACHE": str(tmp_path / "hub")},
+        picked,
+        {},
+        "org/m-GGUF",
+        str(model),
+        8000,
+        None,
+    )
+    assert argv[argv.index("--gpu") + 1] == gpu_arg
 
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
