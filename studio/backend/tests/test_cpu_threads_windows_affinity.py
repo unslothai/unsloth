@@ -223,7 +223,7 @@ def test_every_cpu_embedding_batch_refits(monkeypatch):
     encode = next(
         node
         for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.FunctionDef) and node.name == "_st_encode"
+        if isinstance(node, ast.FunctionDef) and node.name == "_encode_with"
     )
     called = [
         node.func.id
