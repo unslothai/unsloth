@@ -9,7 +9,7 @@ import math
 import re
 from collections import Counter
 
-from core.inference.turn_record import _HEADING, _URL, _blocks, _words
+from core.inference.turn_record import _HEADING, _URL, _blocks, _headed, _words
 
 MAX_CHARS = 2000
 SHARE = 0.25
@@ -98,7 +98,8 @@ def matches(text: str, begin: int, request: str, chars: int) -> list[tuple[int, 
 
 
 def _joined(text: str, picked: dict[int, tuple[str, str]]) -> list[tuple[int, str]]:
-    """Passages that follow each other in ``text`` as one quote, with their heading once."""
+    """Passages that follow each other in ``text`` as one quote, with their heading once.
+    A quote is placed where what stands under its heading is, wherever the heading came from."""
     runs: list[list] = []
     for offset, (lead, passage) in sorted(picked.items()):
         start = text.index(passage, offset)
@@ -107,10 +108,14 @@ def _joined(text: str, picked: dict[int, tuple[str, str]]) -> list[tuple[int, st
             runs[-1][3] = start + len(passage)
         else:
             runs.append([lead or own, lead, start, start + len(passage)])
-    return [
-        (start, f"{lead}\n{text[start:end]}" if lead else text[start:end])
-        for _, lead, start, end in runs
-    ]
+    quotes = []
+    for _, lead, start, end in runs:
+        quote = text[start:end]
+        if lead:
+            quotes.append((start, f"{lead}\n{quote}"))
+        else:
+            quotes.append((end - len(_headed(quote)[1]), quote))
+    return quotes
 
 
 def quoted(found: list[tuple[int, str]], place: str) -> str:
