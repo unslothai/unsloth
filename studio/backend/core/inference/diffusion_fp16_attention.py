@@ -59,7 +59,6 @@ _LENGTHS = {
 def _modules(transformer: Any) -> tuple:
     """Every module; a denoiser split over two cards keeps its blocks outside the module tree."""
     from .diffusion_tp2 import shard_modules
-
     return (*transformer.modules(), *shard_modules(transformer))
 
 
@@ -136,6 +135,8 @@ def _attention(query: Any, key: Any, value: Any, *args: Any, **kwargs: Any) -> A
     scale = torch.exp2(torch.ceil(torch.log2(largest / LIMIT)))
     half = stock(query.half(), key.half(), (value / scale).half(), *args, **kwargs)
     CALLS[0] += 1
+    if half.shape[2] != scale.shape[2]:  # grouped queries: SDPA repeats each V head for its group
+        scale = scale.repeat_interleave(half.shape[2] // scale.shape[2], dim = 2)
     return half.float().mul_(scale)
 
 

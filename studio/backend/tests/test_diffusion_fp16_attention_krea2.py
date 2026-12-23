@@ -13,7 +13,7 @@ import pytest
 torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")
 if not hasattr(diffusers, "Krea2Transformer2DModel"):
-    pytest.skip("diffusers without Krea 2", allow_module_level = True)
+    pytest.skip(reason = "needs a diffusers release that ships Krea 2", allow_module_level = True)
 
 from core.inference import diffusion_flux3_half_attn as cards  # noqa: E402
 from core.inference import diffusion_fp16_attention as fp16  # noqa: E402
@@ -93,6 +93,21 @@ def test_krea2_attends_in_float16_close_to_float32(turing, prefix, two_cards):
     assert (half - exact).norm() / exact.norm() < 2e-3
     fp16.uninstall()
     assert torch.equal(_run(pipe), exact)
+
+
+def test_grouped_queries_scale_each_value_head_for_its_own_group(turing):
+    from core.inference.diffusion_int8_attention_dispatch import original_dispatch
+
+    stock, g = original_dispatch(), torch.Generator().manual_seed(2)
+    q = torch.randn(2, 9, 4, HEAD_DIM, generator = g)
+    k, v = torch.randn(2, 2, 9, 2, HEAD_DIM, generator = g).unbind(0)
+    v = v * torch.tensor([1.0, 1e9]).view(1, 1, 2, 1)
+    v[1, :, 0] = 0.0
+    exact = stock(q, k, v, enable_gqa = True)
+    half = fp16._attention(q, k, v, enable_gqa = True)
+    assert fp16.CALLS[0] == 1
+    error = (half - exact).norm(dim = (1, 3))
+    assert (error <= 5e-3 * exact.norm(dim = (1, 3))).all()
 
 
 @pytest.mark.parametrize("two_cards", [False, True])
