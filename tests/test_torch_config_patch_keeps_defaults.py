@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""config.patch objects torch builds while it is imported must not write through Unsloth's thread mirror: on torch
-2.16 their exit left the "unset" marker as the default, so nested_graph_breaks read as True in every process and
-compiled blocks could reuse the wrong graph (lost gradients in Gemma 3n style shared K/V layers)."""
+"""config.patch objects torch builds while importing must not write through Unsloth's thread mirror: on torch 2.16
+that turned nested_graph_breaks on for the whole process and compiled blocks could get wrong gradients."""
 
 import os
 import subprocess

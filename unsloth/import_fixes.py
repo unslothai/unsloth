@@ -9277,11 +9277,8 @@ def fix_dynamo_config_thread_visibility():
             if isinstance(module_dict.get(attr, None), ContextVar):
                 original_setattr(module, attr, ContextVar(f"{module_name}.{attr}", default = default))
 
-    # A patch object made before this fix (torch decorates its own functions with config.patch(...) at import) is
-    # not wrapped above: recognise it by its caller. Mirrored, its exit replaced the default: with the old value up
-    # to torch 2.15, with the "unset" marker on torch 2.16, which reads as True. Every process then ran with
-    # nested_graph_breaks on, an experimental mode that can drop guards: compiled blocks reused the wrong graph and
-    # Gemma 3n style shared K/V layers lost gradients without an error.
+    # Patch objects torch builds while importing predate the wrapper above: recognise them by caller. On torch 2.16
+    # their exit writes the "unset" marker, which as a default reads as True (nested_graph_breaks, wrong gradients).
     _config_file = getattr(getattr(original_setattr, "__code__", None), "co_filename", None)
     _scoped_callers = ("__enter__", "__exit__", "load_config")
 
