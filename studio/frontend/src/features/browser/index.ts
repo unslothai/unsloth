@@ -110,7 +110,7 @@ export function openHtmlInBrowser({
   code: string;
   view?: FileViewMode;
   sandbox?: SandboxHtmlTarget;
-  diff?: string;
+  diff?: string | null;
 }): void {
   const store = useBrowserStore.getState();
   const blob = new Blob([code], { type: "text/html" });

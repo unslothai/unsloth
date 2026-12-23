@@ -16,7 +16,7 @@ export type FileEdit = {
   swap: Swap | null;
 };
 
-/** The one replacement an edit made, and the line it starts at before and after. */
+/** The one replacement an edit made, and its first changed line before and after. */
 export type Swap = { old: string; new: string } & LineStart;
 
 type LineStart = { before: number; after: number };
@@ -193,24 +193,36 @@ function writtenPath(result: unknown, args: Args): string | null {
 
 const RECEIPT_HUNK = /^@@ -(\d+)(,0)?(?:,\d+)? \+(\d+)(,0)?(?:,\d+)? @@/;
 
-function firstStart(result: unknown, diff: readonly DiffLine[]): LineStart | null {
+/** The first changed line of a receipt and its number on each side. */
+function receiptChange(result: unknown): (LineStart & { line: string }) | null {
   const receipt = resultText(result).split("\n");
   const at = receipt.findIndex((line) => RECEIPT_HUNK.test(line));
   const hunk = RECEIPT_HUNK.exec(receipt[at] ?? "");
-  const first = diff.findIndex((line) => line.kind !== " ");
-  if (!hunk || first < 0) return null;
+  if (!hunk) return null;
   const rest = receipt.slice(at + 1);
   const context = rest.findIndex((line) => !line.startsWith(" "));
-  const changed = rest[context];
+  const line = rest[context];
+  if (line === undefined) return null;
+  return {
+    line,
+    before: Number(hunk[1]) + (hunk[2] ? 1 : 0) + context,
+    after: Number(hunk[3]) + (hunk[4] ? 1 : 0) + context,
+  };
+}
+
+function firstStart(result: unknown, diff: readonly DiffLine[]): LineStart | null {
+  const change = receiptChange(result);
+  const first = diff.findIndex((line) => line.kind !== " ");
+  if (!change || first < 0) return null;
   const own = diff[first] as DiffLine;
   // Else the numbers belong to another change.
   if (
-    changed?.[0] !== own.kind ||
-    !changed.includes(own.text.trim().slice(0, 40))
+    change.line[0] !== own.kind ||
+    !change.line.includes(own.text.trim().slice(0, 40))
   )
     return null;
-  const before = Number(hunk[1]) + (hunk[2] ? 1 : 0) + context - first;
-  const after = Number(hunk[3]) + (hunk[4] ? 1 : 0) + context - first;
+  const before = change.before - first;
+  const after = change.after - first;
   return before > 0 && after > 0 ? { before, after } : null;
 }
 
@@ -235,27 +247,24 @@ export function exactSwap(args: unknown, result: unknown): Swap | null {
   if (!edit || typeof edit !== "object" || edit.replace_all) return null;
   const pair = { old: str(edit, "old_string"), new: str(edit, "new_string") };
   if (!pair.old) return null;
-  const start = firstStart(result, lineDiff(lines(pair.old), lines(pair.new)));
-  return start && { ...pair, ...start };
+  const change = receiptChange(result);
+  return change && { ...pair, before: change.before, after: change.after };
 }
 
-/** Leaves out each edit that the next one exactly undid, and the one that undid it. */
-export function dropUndone<T extends { swap: Swap | null }>(
-  edits: readonly T[],
-): T[] {
-  const kept: T[] = [];
-  for (const edit of edits) {
-    const last = kept.at(-1)?.swap;
-    const undoes =
-      last &&
-      edit.swap &&
-      last.after === edit.swap.before &&
-      last.old === edit.swap.new &&
-      last.new === edit.swap.old;
-    if (undoes) kept.pop();
-    else kept.push(edit);
-  }
-  return kept;
+/** Adds an edit, or takes back the last one if this edit exactly undid it. */
+export function addOrUndo<T extends { swap: Swap | null }>(
+  kept: T[],
+  edit: T,
+): void {
+  const last = kept.at(-1)?.swap;
+  const undone =
+    last &&
+    edit.swap &&
+    last.after === edit.swap.before &&
+    last.old === edit.swap.new &&
+    last.new === edit.swap.old;
+  if (undone) kept.pop();
+  else kept.push(edit);
 }
 
 function resultSession(result: unknown): string | undefined {
@@ -429,7 +438,8 @@ export function chatEdits(
 /** Each file without its undone edits, and no file that has none left. */
 export function withoutUndone(files: readonly EditedFile[]): EditedFile[] {
   return files.flatMap((file) => {
-    const edits = dropUndone(file.edits);
+    const edits: FileEdit[] = [];
+    for (const edit of file.edits) addOrUndo(edits, edit);
     if (edits.length === file.edits.length) return [file];
     if (!edits.length) return [];
     return [

@@ -283,7 +283,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
       sandbox: { sessionId: "s", file: "game.html" },
       name: "game.html",
       code: "<p>hi</p>",
-      diff: undefined,
+      diff: null,
       view: "preview",
     },
   ]);

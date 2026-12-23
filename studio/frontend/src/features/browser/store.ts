@@ -126,7 +126,8 @@ export type OpenFileInput = {
   key?: string;
   /** 1-based PDF page to show; reopening the tab jumps to it. */
   page?: number;
-  diff?: string;
+  /** null: the file has no changes. Left out: not known, so an open tab keeps its diff. */
+  diff?: string | null;
   pasteTitle?: string;
 };
 
@@ -845,8 +846,8 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           }
           if (await sameBytes(files.get(shown.fileId), blob)) {
             files.delete(fileId);
-            // Same bytes can still bring a diff the open tab lacks.
-            if (entry.diff && shown.diff !== entry.diff) {
+            // Same bytes can still bring another diff, or none.
+            if (diff !== undefined && shown.diff !== entry.diff) {
               const withDiff = { ...shown, diff: entry.diff };
               set({
                 tabs: patchTab(get().tabs, tab.id, (current) => ({

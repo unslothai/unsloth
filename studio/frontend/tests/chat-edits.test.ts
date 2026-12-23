@@ -90,3 +90,13 @@ test("an edit the next one exactly undid is left out, and a file with none left 
   assert.deepEqual(kept([at(5, "x", "y", { replace_all: true }), at(5, "y", "x")]), [[2, 2, 2]]);
   assert.deepEqual(kept([call(edit("a.py", "x", "y")), call(edit("a.py", "y", "x"))]), [[2, 2, 2]]);
 });
+
+test("an undo is recognized when the receipt pairs up other lines than lineDiff does", () => {
+  const swap = (from: string, to: string, receipt: string) => call(edit("a.py", from, to), res(`Edited ./a.py (1 replacement)\n${receipt}`));
+  const [one, two] = ["import os\nimport sys", "import sys\nimport os"];
+  const files = editsIn([
+    swap(one, two, "@@ -1,4 +1,4 @@\n+import sys\n import os\n-import sys\n \n print(1)"),
+    swap(two, one, "@@ -1,4 +1,4 @@\n+import os\n import sys\n-import os\n \n print(1)"),
+  ]);
+  assert.deepEqual(withoutUndone(files), []);
+});

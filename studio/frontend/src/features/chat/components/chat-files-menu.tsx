@@ -319,7 +319,7 @@ export async function openChatFile(
   if (options.load || file.sandbox) {
     rereadFileWith(html ? `html:${key}` : key, (wanted) => openChatFile(file, { ...options, wanted }));
   }
-  const diff = file.edits?.length ? file.edits.join("\n") : undefined;
+  const diff = file.edits?.length ? file.edits.join("\n") : null;
   if (html) {
     openHtmlInBrowser({
       sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },

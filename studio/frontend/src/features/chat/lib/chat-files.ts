@@ -26,7 +26,7 @@ import {
 import { isRenderableRenderHtmlToolPart } from "../artifacts/html-fences.ts";
 import { getArtifactFilename } from "../artifacts/types.ts";
 import { userPromptText } from "../utils/rewind.ts";
-import { type Swap, dropUndone, exactSwap } from "./chat-edits.ts";
+import { type Swap, addOrUndo, exactSwap } from "./chat-edits.ts";
 
 export type ChatFileKind = "code" | "html" | "image" | "file";
 
@@ -465,11 +465,13 @@ export function collectChatFiles(
       files.delete(key);
     }
     const { receipt, ...rest } = file;
-    if (receipt) receipts.set(key, dropUndone([...(receipts.get(key) ?? []), receipt]));
-    const edits = (receipts.get(key) ?? []).flatMap(({ diff }) => diff ?? []);
+    if (receipt) {
+      const kept = receipts.get(key) ?? [];
+      addOrUndo(kept, receipt);
+      receipts.set(key, kept);
+    }
     const collected: ChatFile = {
       ...rest,
-      ...(edits.length ? { edits } : {}),
       id: previous?.id ?? file.id,
       // If the file came from the folder, assign its display name in folder order as usual.
       name: previous?.name || (
@@ -516,6 +518,11 @@ export function collectChatFiles(
         }
       }
     }
+  }
+  for (const [key, kept] of receipts) {
+    const file = files.get(key);
+    const edits = kept.flatMap(({ diff }) => diff ?? []);
+    if (file && edits.length) file.edits = edits;
   }
   for (const folder of folders) {
     for (const { name, size } of folder.files) {
