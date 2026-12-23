@@ -12,6 +12,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import torch
 
 _BACKEND = Path(__file__).resolve().parents[1]
 
@@ -26,17 +27,18 @@ class Keep(logging.Handler):
         if record.levelno >= logging.WARNING:
             records.append(record.getMessage())
 logging.getLogger().addHandler(Keep())
+CARD = torch.cuda.is_available()
 torch.cuda.is_available = lambda: True
 def out(**kw):
     print("RESULT " + json.dumps(kw))
 """
 
-# A CUDA driver on a host without a card: the C build is the real one, with whatever CC points at.
+# Without a card: Triton's CUDA driver. The C build is the real one, with whatever CC points at.
 _REAL_TRITON = """
 import triton
 import triton.backends.nvidia.driver as nv
 from triton.backends import backends
-for name, backend in backends.items():
+for name, backend in backends.items() if not CARD else ():
     backend.driver.is_active = staticmethod(lambda name = name: name == "nvidia")
 """
 
@@ -87,21 +89,8 @@ def _cc(tmp_path: Path, text: str) -> str:
     return str(path)
 
 
-@pytest.mark.skipif(
-    not sys.platform.startswith("linux"), reason = "runs a POSIX shell as the compiler"
-)
-@pytest.mark.parametrize("backend", ["image", "video"])
-def test_a_load_without_python_headers_leaves_no_kernel_to_fail(tmp_path, backend):
-    """Real Triton, real load entry, a compiler that fails as it does without Python.h, then a kernel of a render."""
-    pytest.importorskip("triton")
-    cc = _cc(
-        tmp_path,
-        'echo "driver.c:3:10: fatal error: Python.h: No such file or directory" >&2\nexit 1\n',
-    )
-    got = _run(
-        _REAL_TRITON
-        + f"""
-import subprocess
+_LOAD_THEN_RENDER = """
+import subprocess, threading
 from core.inference import diffusion_nvfp4_bias as bias
 if {backend!r} == "image":
     from core.inference import diffusion as mod
@@ -111,24 +100,61 @@ else:
     from core.inference import video as mod
     instance = mod.VideoBackend()
     mod._detect_load_family = lambda *a, **k: (_ for _ in ()).throw(ValueError("stop here"))
-instance._run_load(repo_id = "a/b", _load_token = instance._load_token)
-# the render: a CPU tensor stands in for the card's
-torch.cuda.device = lambda *a: contextlib.nullcontext()
+load = threading.Thread(target = instance._run_load, kwargs = dict(repo_id = "a/b", _load_token = instance._load_token))
+load.start()
+load.join()
+device = "cuda" if CARD else "cpu"
+if not CARD:
+    torch.cuda.device = lambda *a: contextlib.nullcontext()
 bias._eligible = lambda o, b: bias._HAVE_TRITON
-x = torch.ones(4, 8)
-try:
-    result = bias.fused_bias_add_(x, torch.ones(8)).sum().item()
-except subprocess.CalledProcessError as exc:
-    result = "CalledProcessError"
+x = torch.ones(4, 8, device = device)
+def render(run):
+    try:
+        return run()
+    except Exception as exc:
+        return type(exc).__name__
+add = render(lambda: bias.fused_bias_add_(x, torch.ones(8, device = device)).sum().item())
+compiled = render(lambda: torch.compile(lambda a: (a * 2 + 1).sum())(torch.ones(4, 8, device = device)).item())
+y = torch.ones(2, 3, 3, device = device)
+bmm = render(lambda: torch.bmm(y, y).sum().item())
 from core.inference.diffusion_speed import torch_compile_runtime_available
-out(result = result, compile = torch_compile_runtime_available())
-""",
+out(result = [add, compiled, bmm], have_triton = bias._HAVE_TRITON, compile = torch_compile_runtime_available())
+"""
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason = "runs a POSIX shell as the compiler"
+)
+@pytest.mark.parametrize("backend", ["image", "video"])
+def test_a_load_without_python_headers_leaves_no_kernel_to_fail(tmp_path, backend):
+    """Real Triton, real load entry, a compiler that fails as it does without Python.h, then what a render runs."""
+    pytest.importorskip("triton")
+    cc = _cc(
+        tmp_path,
+        'echo "driver.c:3:10: fatal error: Python.h: No such file or directory" >&2\nexit 1\n',
+    )
+    got = _run(
+        _REAL_TRITON + _LOAD_THEN_RENDER.format(backend = backend),
         {"CC": cc, "TRITON_CACHE_DIR": str(tmp_path / "cache")},
     )
-    assert got["result"] == 64.0
-    assert got["compile"] is False
+    assert got["result"] == [64.0, 96.0, 54.0]
+    assert got["compile"] is False and got["have_triton"] is False
     assert len(got["printed"]) == 1 and "restart Studio" in got["printed"][0]
     assert "Python.h" in got["printed"][0]
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason = "a kernel that launches needs a real card"
+)
+def test_a_card_with_a_working_compiler_keeps_its_kernels(tmp_path):
+    pytest.importorskip("triton")
+    got = _run(
+        _REAL_TRITON + _LOAD_THEN_RENDER.format(backend = "image"),
+        {"TRITON_CACHE_DIR": str(tmp_path / "cache")},
+    )
+    assert got["result"] == [64.0, 96.0, 54.0]
+    assert got["compile"] is True and got["have_triton"] is True
+    assert "printed" not in got
 
 
 def test_every_holder_of_triton_is_switched_off_and_the_reason_is_logged_once():
