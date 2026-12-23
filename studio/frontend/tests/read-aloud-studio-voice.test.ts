@@ -169,7 +169,7 @@ test("a chat reply is read by the model that wrote it, even with a saved voice o
 });
 
 test("read aloud warns only when the speech stops before the end of the reply", async () => {
-  const spoken = async (finishReason: string) => {
+  const spoken = async (finishReason: string, automatic: boolean) => {
     const { adapter, warnings } = load("", {
       status: 200,
       body: {
@@ -177,16 +177,22 @@ test("read aloud warns only when the speech stops before the end of the reply", 
         choices: [{ finish_reason: finishReason }],
       },
     });
+    if (automatic) {
+      await adapter.requestReplySpeech("a reply", KOKORO, new AbortController().signal);
+      return warnings;
+    }
     assert.equal(
       await adapter.generateStudioTtsAudio("a reply"),
       "data:audio/wav;base64,UklGRg==",
     );
     return warnings;
   };
-  const cut = await spoken("length");
-  assert.equal(cut.length, 1);
-  assert.match(cut[0], /before the end of the reply/);
-  assert.deepEqual(await spoken("stop"), []);
+  for (const automatic of [false, true]) {
+    const cut = await spoken("length", automatic);
+    assert.equal(cut.length, 1);
+    assert.match(cut[0], /before the end of the reply/);
+    assert.deepEqual(await spoken("stop", automatic), []);
+  }
 });
 
 test("read aloud sends the saved voice chosen in Settings", async () => {

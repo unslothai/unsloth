@@ -368,6 +368,22 @@ async function postSpeech(
   return readPaddedReply(reply);
 }
 
+async function speechClip(response: Response): Promise<string> {
+  const data = (await response.json()) as {
+    audio?: { data?: string };
+    choices?: { finish_reason?: string }[];
+  };
+  if (!data.audio?.data) {
+    throw new Error("The TTS model returned no audio.");
+  }
+  if (data.choices?.[0]?.finish_reason === "length") {
+    toast.warning(
+      "Read aloud stopped at the speech model's length limit before the end of the reply.",
+    );
+  }
+  return data.audio.data;
+}
+
 export async function requestReplySpeech(
   text: string,
   model: string,
@@ -375,11 +391,8 @@ export async function requestReplySpeech(
 ): Promise<string> {
   const voice = builtinVoiceFor(useVoiceSettingsStore.getState().ttsStudioBuiltinVoices, model);
   const response = await postSpeech(text, { model, ...(voice ? { voice } : {}) }, signal);
-  const data = response.ok
-    ? ((await response.json()) as { audio?: { data?: string } }).audio?.data
-    : undefined;
-  if (!data) throw new Error(`HTTP ${response.status}`);
-  return data;
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return speechClip(response);
 }
 
 export async function generateStudioTtsAudio(
@@ -434,19 +447,7 @@ export async function generateStudioTtsAudio(
       Boolean(voiceId),
     );
   }
-  const data = (await response.json()) as {
-    audio?: { data?: string };
-    choices?: { finish_reason?: string }[];
-  };
-  if (!data.audio?.data) {
-    throw new Error("The TTS model returned no audio.");
-  }
-  if (data.choices?.[0]?.finish_reason === "length") {
-    toast.warning(
-      "Read aloud stopped at the speech model's length limit before the end of the reply.",
-    );
-  }
-  return `data:audio/wav;base64,${data.audio.data}`;
+  return `data:audio/wav;base64,${await speechClip(response)}`;
 }
 
 type CustomTtsOverride = Pick<SpeechVoiceOverride, "providerId" | "providerModel" | "providerInstructions">;
