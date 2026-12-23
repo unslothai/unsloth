@@ -9996,6 +9996,7 @@ def validate_prebuilt_attempts(
     backend_request: str | None = None,
     rocm_gfx: str | None = None,
     walk_back: "_core.WalkBack | None" = None,
+    failed_downloads: int = 0,
 ) -> tuple[AssetChoice, Path, bool]:
     attempt_list = list(attempts)
     if not attempt_list:
@@ -10006,7 +10007,6 @@ def validate_prebuilt_attempts(
         probe = resolve_validation_model(probe)
 
     tried_fallback = initial_fallback_used
-    failed_downloads = 0
     for index, attempt in enumerate(attempt_list):
         if index > 0:
             tried_fallback = True
@@ -11867,6 +11867,7 @@ def install_prebuilt(
                             backend_request = persist_backend_request,
                             rocm_gfx = persist_rocm_gfx,
                             walk_back = plan.walk_back,
+                            failed_downloads = failed_downloads,
                         )
                     except ExistingInstallSatisfied as satisfied:
                         _record_reused_selection(plan, satisfied.choice, satisfied.used_fallback)
@@ -11874,11 +11875,7 @@ def install_prebuilt(
                     except PrebuiltFallback as exc:
                         if _environment_fatal_reason(exc):
                             raise
-                        failed_downloads = (
-                            failed_downloads + exc.count
-                            if isinstance(exc, BundleDownloadFailed)
-                            else 0
-                        )
+                        failed_downloads = exc.count if isinstance(exc, BundleDownloadFailed) else 0
                         if failed_downloads >= MAX_FAILED_BUNDLE_DOWNLOADS:
                             raise PrebuiltFallback(
                                 f"{failed_downloads} llama.cpp downloads in a row failed, so older "

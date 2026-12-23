@@ -56,7 +56,7 @@ def test_the_next_install_removes_what_a_killed_one_left(tmp_path, monkeypatch):
 def test_a_running_installer_keeps_its_staging_dir(tmp_path, monkeypatch):
     install_dir = tmp_path / "llama.cpp"
     left = leftovers(install_dir)
-    monkeypatch.setattr(ILP, "INSTALL_LOCK_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(ILP._core, "INSTALL_LOCK_TIMEOUT_SECONDS", 0.2)
     with ILP.install_lock(ILP.install_lock_path(install_dir)):
         with pytest.raises(SystemExit) as caught:
             ILP.install_prebuilt(install_dir, "latest", REPO, "")
@@ -133,10 +133,11 @@ def damaged_archive(_url):
 
 
 @pytest.mark.parametrize("download", [broken_connection, damaged_archive])
-@pytest.mark.parametrize("archives", [1, 4])
+@pytest.mark.parametrize("archives", [1, 2, 4])
 def test_a_bad_connection_stops_after_three_archives(tmp_path, monkeypatch, download, archives):
     asked, log = run_install(tmp_path, monkeypatch, release_plans(16, archives), download)
     assert len(asked) == 3, asked
+    assert "3 llama.cpp downloads in a row failed" in log
     assert "Check the internet connection" in log
 
 
@@ -163,4 +164,15 @@ def test_older_releases_are_still_tried_when_the_newest_is_broken(tmp_path, monk
 
     asked, log = run_install(tmp_path, monkeypatch, release_plans(6), download)
     assert len(asked) == 6
+    assert "Check the internet connection" not in log
+
+
+def test_a_download_that_worked_restarts_the_count(tmp_path, monkeypatch):
+    # In every release the first archive arrives and is unusable, and the second breaks off.
+    def download(url):
+        if url.endswith("-1.tar.gz"):
+            broken_connection(url)
+
+    asked, log = run_install(tmp_path, monkeypatch, release_plans(5, 2), download)
+    assert len(asked) == 10
     assert "Check the internet connection" not in log
