@@ -10,19 +10,20 @@ export interface PasteNode {
 }
 
 // white-space: collapse (normal/nowrap), line (pre-line: newlines only), pre (pre/pre-wrap/break-spaces).
-type Ctx = { space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean };
+// buttons: whose text is kept, a disclosure's (a FAQ question) outside a page's navigation, header and footer.
+type Ctx = { space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean; buttons: "disclosure" | "all" | "none" };
 
 // Everything convert() can turn into Markdown, styled spans included.
 const STRUCTURE =
   /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic/i;
 const SKIP = new Set([
   "SCRIPT", "STYLE", "HEAD", "TITLE", "META", "LINK", "NOSCRIPT", "TEMPLATE",
-  "SVG", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
+  "SVG", "INPUT", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
   "AUDIO", "IFRAME", "OBJECT", "CANVAS",
 ]);
 const BLOCK = new Set([
-  "P", "DIV", "SECTION", "ARTICLE", "HEADER", "FOOTER", "MAIN", "ASIDE",
-  "NAV", "FIGURE", "FIGCAPTION", "DL", "DT", "DD", "BODY", "HTML", "CAPTION",
+  "P", "DIV", "SECTION", "ARTICLE", "MAIN", "ASIDE",
+  "FIGURE", "FIGCAPTION", "DL", "DT", "DD", "BODY", "HTML", "CAPTION",
 ]);
 const INDENT = "\u0001";
 const FENCE_OPEN = "\u0002";
@@ -45,6 +46,13 @@ function children(node: PasteNode, ctx: Ctx): string {
   return Array.from(node.childNodes)
     .map((child) => convert(child, ctx))
     .join("");
+}
+
+// A heading or cell with no words but its button's is named by it; next to other words a button is only a control.
+function named(node: PasteNode, ctx: Ctx): string {
+  if (ctx.buttons === "all") return children(node, ctx);
+  const inner = children(node, { ...ctx, buttons: "none" });
+  return /[\p{L}\p{N}]/u.test(inner) ? inner : children(node, { ...ctx, buttons: "all" });
 }
 
 const FENCED = new RegExp(`${FENCE_OPEN}[\\s\\S]*?${FENCE_CLOSE}`, "g");
@@ -220,7 +228,7 @@ function table(node: PasteNode, ctx: Ctx): string {
     let c = 0;
     for (const cell of elements(row).filter((child) => /^T[DH]$/i.test(child.nodeName))) {
       while (rows[r][c] !== undefined) c++;
-      const text = flatten(clean(children(cell, resolve(cell, rowCtx))).replaceAll(INDENT, "")).replace(/\|/g, "\\|");
+      const text = flatten(clean(named(cell, resolve(cell, rowCtx))).replaceAll(INDENT, "")).replace(/\|/g, "\\|");
       const cols = span(cell, "colspan", 1000);
       const down = span(cell, "rowspan", physical.length - r);
       for (let dr = 0; dr < down; dr++)
@@ -263,6 +271,17 @@ function convert(node: PasteNode, parent: Ctx): string {
   switch (tag) {
     case "BR":
       return "\n";
+    case "BUTTON": {
+      const discloses = /^(?:true|false)$/.test(attr(node, "aria-expanded")) && /^(?:false)?$/.test(attr(node, "aria-haspopup"));
+      if (ctx.buttons === "none" || (ctx.buttons === "disclosure" && !discloses)) return "";
+      // A button lays out its parts apart, so the copied HTML has no space between them.
+      const parts = Array.from(node.childNodes);
+      return ` ${parts.map((part, i) => (part.nodeType === 1 && parts[i - 1]?.nodeType === 1 ? " " : "") + convert(part, ctx)).join("")} `;
+    }
+    case "NAV":
+    case "HEADER":
+    case "FOOTER":
+      return `\n\n${children(node, ctx.buttons === "disclosure" ? { ...ctx, buttons: "none" } : ctx)}\n\n`;
     case "HR":
       return "\n\n---\n\n";
     case "A": {
@@ -300,7 +319,7 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "H4":
     case "H5":
     case "H6":
-      return `\n\n${"#".repeat(Number(tag[1]))} ${clean(children(node, { ...ctx, bold: true })).replace(/\n+/g, " ")}\n\n`;
+      return `\n\n${"#".repeat(Number(tag[1]))} ${clean(named(node, { ...ctx, bold: true })).replace(/\n+/g, " ")}\n\n`;
     case "BLOCKQUOTE":
       return `\n\n${clean(children(node, ctx))
         .split("\n")
@@ -330,7 +349,7 @@ function convert(node: PasteNode, parent: Ctx): string {
 const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
 
 export function htmlNodeToMarkdown(root: PasteNode): string {
-  return clean(convert(root, { space: "collapse", bold: false, italic: false })).replace(
+  return clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure" })).replace(
     FINAL,
     (mark, fenced?: string) =>
       fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",

@@ -68,6 +68,61 @@ test("tables become GFM tables with escaped pipes and ragged rows padded", () =>
   );
 });
 
+test("a button that is all a heading or a table cell says keeps its words", () => {
+  const sort = (name: string) => el("th", el("div", el("button", name, el("svg", "arrow"))));
+  const body = el(
+    "body",
+    el("h3", el("button", "Can I cancel any time?")),
+    el("p", "Yes."),
+    el(
+      "table",
+      el("thead", el("tr", sort("Country"), sort("Population 2026"))),
+      el("tbody", el("tr", el("th", el("button", el("span", "India"), el("span", "Show details"))), el("td", el("button", "1,476,625,576")))),
+    ),
+  );
+  assert.equal(
+    htmlNodeToMarkdown(body),
+    [
+      "### Can I cancel any time?",
+      "",
+      "Yes.",
+      "",
+      "| Country | Population 2026 |",
+      "| --- | --- |",
+      "| India Show details | 1,476,625,576 |",
+    ].join("\n"),
+  );
+});
+
+test("a button that opens a section keeps its words, and other buttons are dropped", () => {
+  const expander = (name: string, more: Record<string, string> = {}) => el("button", { "aria-expanded": "false", ...more }, name);
+  const body = el(
+    "body",
+    el("nav", expander("Products"), el("a", { href: "https://x.com/docs" }, "Docs")),
+    el("header", el("div", expander("Theme"))),
+    el("div", el("b", "Plan"), expander("Do you offer refunds?"), "Within 30 days."),
+    el("div", "Code", el("button", "Copy"), el("button", "Share"), expander("More", { "aria-haspopup": "menu" })),
+    el("h2", "Results", el("button", "Copy link"), expander("hide")),
+    el("table", el("tr", el("th", "Pro", el("button", "Get started")), el("td", "$10"))),
+    el("footer", expander("English")),
+  );
+  assert.equal(
+    htmlNodeToMarkdown(body),
+    [
+      "[Docs](https://x.com/docs)",
+      "",
+      "**Plan** Do you offer refunds? Within 30 days.",
+      "",
+      "Code",
+      "",
+      "## Results",
+      "",
+      "| Pro | $10 |",
+      "| --- | --- |",
+    ].join("\n"),
+  );
+});
+
 test("merged cells keep the other values under their own headers", () => {
   const body = el(
     "body",
