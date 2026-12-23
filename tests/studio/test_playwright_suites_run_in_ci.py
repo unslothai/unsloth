@@ -133,7 +133,7 @@ def test_the_exemptions_are_still_exempt_and_still_exist():
     )
 
 
-def test_tool_activity_install_enforces_the_script_allowlist():
+def test_the_ui_smoke_npm_install_enforces_the_script_allowlist():
     document = yaml.safe_load(
         (REPO / ".github" / "workflows" / "studio-ui-smoke.yml").read_text(encoding = "utf-8")
     )
@@ -141,7 +141,7 @@ def test_tool_activity_install_enforces_the_script_allowlist():
     run = next(
         str(step["run"])
         for step in steps
-        if step.get("name") == "Tool activity collapse regression (Playwright)"
+        if step.get("name") == "Drive MTP companion download visibility"
     )
     upgrade = "npm install -g npm@^11"
     version_gate = "11.1[6-9].*|11.[2-9][0-9].*|1[2-9].*"
@@ -150,6 +150,13 @@ def test_tool_activity_install_enforces_the_script_allowlist():
     assert version_gate in run
     assert install in run
     assert run.index(upgrade) < run.index(version_gate) < run.index(install)
+    installs = [
+        line
+        for step in steps
+        for line in _uncommented(str(step.get("run", ""))).splitlines()
+        if re.search(r"\bnpm\b.*\bci\b", line)
+    ]
+    assert installs and all("--strict-allow-scripts" in line for line in installs), installs
 
 
 def test_the_linux_job_still_drives_all_three_browser_engines():
@@ -157,7 +164,7 @@ def test_the_linux_job_still_drives_all_three_browser_engines():
     document = yaml.safe_load(
         (REPO / ".github" / "workflows" / "studio-ui-smoke.yml").read_text(encoding = "utf-8")
     )
-    job = document["jobs"]["ui-indicator"]
+    job = document["jobs"]["ui-smoke"]
     # Uncommented lines of steps calling the helper; an install step names all three engines.
     runs = _uncommented(
         "\n".join(
@@ -167,18 +174,26 @@ def test_the_linux_job_still_drives_all_three_browser_engines():
             and "run-studio-indicator-browser.sh" in str(step.get("run", ""))
         )
     )
+    steps = [s for s in job["steps"] if "run-studio-indicator-browser.sh" in str(s.get("run", ""))]
+    # Beside the other suites, so its verdict only counts if a later step waits for it.
+    assert len(steps) == 1 and steps[0]["background"] is True
+    after = job["steps"][job["steps"].index(steps[0]) + 1 :]
+    waits = [s for s in after if steps[0]["id"] in (s.get("wait") or ())]
+    # GitHub rejects a workflow whose `wait:` step has an `if:`.
+    assert len(waits) == 1 and "if" not in waits[0]
+    assert "continue-on-error" not in steps[0] and "continue-on-error" not in waits[0]
     # Each engine must be a bare argument to the helper (they run from a port/engine loop).
     assert (
         "run-studio-indicator-browser.sh" in runs
-    ), "the ui-indicator job no longer invokes the cross-browser indicator helper at all"
+    ), "the ui-smoke job no longer invokes the cross-browser indicator helper at all"
     missing = [
         engine
         for engine in ("chromium", "firefox", "webkit")
         if not re.search(rf"(?<![\w-]){re.escape(engine)}(?![\w-])", runs)
     ]
     assert not missing, (
-        f"the ui-indicator job no longer drives {missing}. That is the cross-browser "
-        f"coverage this job was split out to keep, and the repo-wide check above cannot "
+        f"the ui-smoke job no longer drives {missing}. That is the cross-browser "
+        f"coverage this step exists to keep, and the repo-wide check above cannot "
         f"see it go: the Mac and Windows workflows name the same helper."
     )
     disabled = _uncommented(

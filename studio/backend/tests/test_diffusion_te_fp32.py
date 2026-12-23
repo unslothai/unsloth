@@ -511,7 +511,8 @@ def _installed(
 def test_fp16_weights_are_the_default_for_measured_families(monkeypatch):
     monkeypatch.delenv(te32.TE_FP32_ENV, raising = False)
     on = {f.name for f in families._FAMILIES if te32.te_compute_mode(f) == te32.MODE_FP16}
-    assert on == {"flux.2-klein"} and _family("flux.2-klein").te_fp16_weights == (2560,)
+    assert on == {"flux.2-klein", "z-image"}
+    assert all(_family(name).te_fp16_weights == (2560,) for name in on)
     assert all(f.te_fp32_compute for f in families._FAMILIES if f.te_fp16_weights)
     klein, moss = _family("flux.2-klein"), _family("moss-image")
     for value, want in (("0", (None, None)), ("1", ("fp32", "fp32")), ("fp16", ("fp16", "fp16"))):
@@ -651,6 +652,45 @@ def test_padded_prompts_and_a_kv_cache(fp16_gemm):
     )  # a cache: stock layers
     rows = torch.arange(16).repeat(3, 1)  # positions per row: stock layers without a cache
     assert _rel(last(enc, position_ids = rows), want) < 0.01 and state.fused == 4
+
+
+def test_zimage_pipeline_encodes_batches_and_the_negative_prompt_fused(fp16_gemm):
+    """The real pipeline call, under the wrapper that drops the K/V cache."""
+    pipeline = pytest.importorskip("diffusers").ZImagePipeline
+    from core.inference.diffusion_te_lean import lean_text_encode
+
+    class _Tokenizer:
+        def apply_chat_template(self, messages, **kwargs):
+            return "<" + messages[0]["content"] + ">"
+
+        def __call__(self, prompt, max_length, **kwargs):
+            ids, mask = (torch.zeros(len(prompt), max_length, dtype = torch.long) for _ in range(2))
+            for i, text in enumerate(prompt):
+                row = torch.tensor([ord(c) for c in text])
+                ids[i, : len(row)], mask[i, : len(row)] = row, 1
+            return types.SimpleNamespace(input_ids = ids, attention_mask = mask)
+
+    def encode(model):
+        pipe = object.__new__(pipeline)
+        pipe.__dict__.update(text_encoder = model, tokenizer = _Tokenizer())
+        assert lean_text_encode(pipe)
+        with torch.no_grad():
+            pos, neg = pipe.encode_prompt(
+                ["a sloth", "two sloths on a branch"],
+                device = "cpu",
+                negative_prompt = ["", "blurry"],
+                max_sequence_length = 32,
+            )
+        return [*pos, *neg]
+
+    ref = _tiny_qwen3().model
+    stock, enc = copy.deepcopy(ref).to(torch.bfloat16), copy.deepcopy(ref).to(torch.bfloat16)
+    assert _installed(enc, "z-image")[1]["applied"]
+    want, got, plain = encode(ref), encode(enc), encode(stock)
+    assert [len(x) for x in got] == [9, 24, 2, 8] and {x.dtype for x in got} == {torch.bfloat16}
+    assert enc._unsloth_te_fp16_state.fused == 2 * len(enc.layers)
+    for g, p, w in zip(got, plain, want):
+        assert _rel(g[..., 4:].float(), w[..., 4:]) < _rel(p[..., 4:].float(), w[..., 4:])
 
 
 def test_a_tied_head_leaves_the_embedding_alone(fp16_gemm):

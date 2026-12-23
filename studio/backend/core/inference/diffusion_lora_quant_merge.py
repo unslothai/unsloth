@@ -54,6 +54,7 @@ class _Term:
 class _Layer:
     module: Any
     group: int  # ConvRot group, 0 for none
+    name: str
     backup: dict = field(default_factory = dict)
     terms: list = field(default_factory = list)
 
@@ -140,13 +141,22 @@ def _stochastic_fp8(x: Any, dtype: Any, generator: Any) -> Any:
     return rounded.clamp(-_FP8_MAX, _FP8_MAX).to(dtype)
 
 
-def _requant_(module: Any, kind: str, group: int, w: Any, seed: int) -> None:
-    """Writes ``w`` (float32) into the layer's own tensors: per-row scale recomputed, seeded stochastic rounding."""
+def _requant_(
+    module: Any,
+    kind: str,
+    group: int,
+    w: Any,
+    seed: int,
+    name: str = "",
+) -> None:
+    """Writes ``w`` (float32) into the layer's own tensors: per-row scale recomputed, stochastic rounding seeded by
+    ``seed`` (a dense layer: by its ``name``)."""
     import torch
 
     weight = module.weight
     if kind == "dense":
-        weight.data.copy_(w.to(weight.dtype))
+        from .lora_rounding import round_merged
+        weight.data.copy_(round_merged(w, weight.data, weight.dtype, name))
         return
     if group:
         from .diffusion_convrot import build_convrot_hadamard
@@ -210,7 +220,7 @@ def plan(pipe: Any, denoisers: list) -> Optional[list]:
     layer outside the denoisers, a non-Linear or DoRA layer, or a weight format with no requantizer here."""
     from . import diffusion_lora_files as lora_files
 
-    ids = {id(m) for d in denoisers for m in d.modules()}
+    ids = {id(m): n.replace("_orig_mod.", "") for d in denoisers for n, m in d.named_modules()}
     layers: dict[int, _Layer] = {}
     for component in (getattr(pipe, "components", None) or {}).values():
         modules = getattr(component, "modules", None)
@@ -226,7 +236,7 @@ def plan(pipe: Any, denoisers: list) -> Optional[list]:
                 if not terms:
                     continue
                 base = m.get_base_layer()
-                entry = layers.setdefault(id(base), _Layer(base, _group(base)))
+                entry = layers.setdefault(id(base), _Layer(base, _group(base), ids[id(base)]))
                 entry.terms.extend(terms)
     for adapter_name, adapters in pipe.__dict__.get(lora_files.KRON_ATTR, {}).items():
         for adapter in adapters:
@@ -236,7 +246,7 @@ def plan(pipe: Any, denoisers: list) -> Optional[list]:
             w1 = getattr(adapter.wrapper, adapter.prefix + "_w1").detach()
             w2 = getattr(adapter.wrapper, adapter.prefix + "_w2").detach()
             rows = next((r for p, r in adapter.wrapper.slots if p == adapter.prefix), None)
-            entry = layers.setdefault(id(base), _Layer(base, _group(base)))
+            entry = layers.setdefault(id(base), _Layer(base, _group(base), ids[id(base)]))
             entry.terms.append(
                 _Term(adapter_name, "lokr", w1.cpu(), w2.cpu(), float(adapter.alpha_scale), rows)
             )
@@ -294,7 +304,7 @@ def _apply(
                 w = _dequant(module, kind, entry.group, device)
                 for term in live:
                     w.add_(_delta(term, device), alpha = term.scale * float(weights[term.adapter]))
-                _requant_(module, kind, entry.group, w, seed = index)
+                _requant_(module, kind, entry.group, w, seed = index, name = entry.name)
                 del w
     finally:
         setattr(matmul, name, tf32)
