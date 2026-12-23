@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Routing fla's gated delta net kernel to the op walks the heap a few times, not once per closure cell: each walk
-passes over every Python object, and about 100 of them took 9 seconds of a cached Qwen3.5 start."""
-
 import gc
 import importlib.util
 import os
@@ -30,8 +27,6 @@ def _load():
 
 
 def _hub_wrapper(implementation):
-    """transformers' `use_kernel_func_from_hub_with_fallback`: the kernel sits in a closure."""
-
     def torch_chunk_gated_delta_rule(*args, **kwargs):
         return implementation(*args, **kwargs)
 
@@ -39,8 +34,6 @@ def _hub_wrapper(implementation):
 
 
 def _create_func_module(func):
-    """kernels' function module: only its class' forward holds the function."""
-
     class Func(torch.nn.Module):
         def forward(self, *args, **kwargs):
             return func(*args, **kwargs)
@@ -49,8 +42,6 @@ def _create_func_module(func):
 
 
 class _CountingGC:
-    """The gc module, counting the calls that pass over the whole heap."""
-
     def __init__(self):
         self.walks = 0
 
@@ -68,8 +59,6 @@ class _CountingGC:
 
 @pytest.fixture
 def modeling(monkeypatch):
-    """A kernel module and `files` modeling modules that hold it in every way the routing knows."""
-
     def build(files):
         chunk = types.ModuleType("fake_walks.fla.ops.gated_delta_rule.chunk")
 
@@ -115,10 +104,8 @@ def test_every_reference_is_routed(modeling):
         assert _is_adapter(module.chunk_gated_delta_rule)
         assert _is_adapter(module.torch_chunk_gated_delta_rule)
         assert module.torch_chunk_gated_delta_rule is not module.chunk_gated_delta_rule
-        # The kernels function module has no name to repoint: its closure cell takes the adapter.
         assert _is_adapter(module.Func.forward.__closure__[0].cell_contents)
         assert _is_adapter(module.probe["_fn"])
-        # References under other names, and other probes, keep the raw kernel.
         assert module.unrelated_name is raw
         assert module.other["_fn"] is raw
     assert routed == 1 + 4 * len(files)

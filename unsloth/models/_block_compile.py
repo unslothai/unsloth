@@ -4142,8 +4142,7 @@ def _route_fla_callers(gc):
                 kernels.append(fn)
     if not kernels:
         return 0
-    # One pass over the heap for every closure: a get_referrers call per cell and closure tuple walked the
-    # whole heap 110 times (5 s of every Qwen3.5 start on an i9-11900K).
+    # One heap walk for all closures: a get_referrers call per cell walked the heap 110 times.
     closers = {}
     for fn in gc.get_objects():
         if type(fn) is not types.FunctionType or not fn.__closure__:
@@ -4151,7 +4150,7 @@ def _route_fla_callers(gc):
         for cell in fn.__closure__:
             try:
                 closers.setdefault(id(cell.cell_contents), []).append((fn, cell))
-            except ValueError:  # an empty cell
+            except ValueError:
                 pass
     callers, frontier = list(kernels), list(kernels)
     for _ in range(4):
@@ -4183,7 +4182,7 @@ def _route_fla_callers(gc):
             caller, adapter = adapters.get(id(value), (None, None))
             if caller is None or not isinstance(key, str):
                 continue
-            # A packing varlen probe keeps the kernel as its `_fn` keyword default; route under it.
+            # A packing varlen probe keeps the kernel as its `_fn` keyword default.
             if key.endswith("chunk_gated_delta_rule") or (
                 key == "_fn" and str(space.get("_name", "")).endswith("chunk_gated_delta_rule")
             ):
