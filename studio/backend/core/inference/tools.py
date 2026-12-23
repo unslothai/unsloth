@@ -19901,8 +19901,7 @@ def _exact_prefix_chars(
     if counter is None:
         return chars
     # Returns a measured fit, the estimate, or the floor, never an unmeasured shrink.
-    # Aims just under the budget: one token over it, a few characters less can cost the same, and
-    # the bisection below then gave up almost half the page.
+    # Aims just under the budget: a tiny cut can save no token, and the bisection then drops half the page.
     goal = token_budget - max(1.0, token_budget / 200)
     previous = None  # the last (chars, tokens) pair, for the secant step below
     for _ in range(_EXACT_FIT_PASSES):
