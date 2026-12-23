@@ -1318,26 +1318,32 @@ def free_graph_pool(why):
 # Block calls outside training steps (the trainer's packed-row self-check, 44 tokens, no bucket) never decide
 # CUDA graphs: they run compiled without graphs and leave auto mode probing (forced mode on).
 _AUTO_QUIET = [0]
-_QUIET_STOCK = [0]
+_QUIET_STOCK = [False]
 
 
 @contextlib.contextmanager
 def graphs_quiet(stock = False):
-    """stock: the blocks run their own uncompiled forward."""
+    """stock: nothing runs compiled, except in a plain graphs_quiet() inside."""
+    before = _QUIET_STOCK[0]
     _AUTO_QUIET[0] += 1
-    _QUIET_STOCK[0] += stock
+    _QUIET_STOCK[0] = stock
     try:
-        yield
+        with (
+            contextlib.nullcontext()
+            if stock == before
+            else torch.compiler.set_stance("force_eager" if stock else "default")
+        ):
+            yield
     finally:
         _AUTO_QUIET[0] -= 1
-        _QUIET_STOCK[0] -= stock
+        _QUIET_STOCK[0] = before
 
 
 def compiled_block_kinds(model):
     """The first compiled block of every kind (attention type, window, ...): what holds for it holds for its peers."""
     kinds = {}
     for module in model.modules():
-        if type(module) in _WRAPPED_CLASSES:
+        if type(module) in _WRAPPED_CLASSES and module.__dict__.get("_unsloth_block_mode") != _OFF:
             kinds.setdefault((type(module), _layer_kind(module)), module)
     return list(kinds.values())
 

@@ -6202,27 +6202,45 @@ def _text_prepended_position_ids(position_ids):
     return position_ids[None].expand(4, *position_ids.shape)
 
 
-def _compiled_blocks_honor_packing(packed, crossed, first, stock, compiled):
-    """Each block's compiled forward on the packed row against its uncompiled one: a compiled attention route that
-    ignores the document border moves the second document about as far as a row without a border does.
-    packed / crossed: block -> (args, kwargs, output) of the two whole-model forwards."""
-    tensor = lambda out: (out[0] if isinstance(out, (tuple, list)) else out)[0, first:].float()
-    for block, (args, kwargs, expected) in packed.items():
-        if block not in crossed:
-            continue
-        with compiled():
-            leak = tensor(block(*args, **kwargs)) - tensor(expected)
-        # The same hidden states with the borderless row's mask and positions.
-        other_args, other_kwargs = crossed[block][:2]
+class _CompiledBlockCheck:
+    """_packing_honored runs the model uncompiled; this compares one compiled block of every kind with it. Hooks, so
+    the block runs inside the model's forward: hybrid mixers know the document borders only until that returns."""
+
+    def __init__(self, blocks, first, compiled):
+        self.first, self.compiled, self.honored = first, compiled, True
+        self.row, self.packed, self.moved = None, {}, {}
+        self.hooks = [
+            block.register_forward_hook(self, with_kwargs = True, prepend = True) for block in blocks
+        ]
+
+    def second(self, out):
+        out = out[0] if isinstance(out, (tuple, list)) else out
+        return out[..., self.first :, :].float()
+
+    def run(self, block, hidden_states, args, kwargs):
+        shared = kwargs.get("shared_kv_states")
+        if shared is not None:
+            # Gemma 4 blocks write the keys and values of later blocks here.
+            kwargs = {**kwargs, "shared_kv_states": copy.copy(shared)}
         if args:
-            other_args = (args[0], *other_args[1:])
+            args = (hidden_states, *args[1:])
         else:
-            other_kwargs = {**other_kwargs, "hidden_states": kwargs["hidden_states"]}
-        with stock():
-            control = tensor(block(*other_args, **other_kwargs)) - tensor(expected)
-        if not bool(leak.abs().mean() <= 0.2 * control.abs().mean()):
-            return False
-    return True
+            kwargs = {**kwargs, "hidden_states": hidden_states}
+        return self.second(block.forward(*args, **kwargs))
+
+    def __call__(self, block, args, kwargs, out):
+        hidden_states = args[0] if args else kwargs["hidden_states"]
+        if self.row == "packed":
+            self.packed[block] = hidden_states, self.second(out)
+        elif self.row == "crossed" and block in self.packed:
+            # The packed row's hidden states with the mask and positions of a row without a border.
+            hidden_states, packed = self.packed[block]
+            self.moved[block] = self.run(block, hidden_states, args, kwargs) - packed
+        elif self.row == "compiled" and block in self.moved:
+            with self.compiled():
+                leak = self.run(block, hidden_states, args, kwargs) - self.second(out)
+            control = self.moved.pop(block).abs().mean()
+            self.honored &= bool(leak.abs().mean() <= 0.2 * control)
 
 
 @torch.no_grad()
@@ -6287,44 +6305,33 @@ def _packing_honored(
     import sys
 
     block_compile = sys.modules.get("unsloth.models._block_compile")
-    quiet = stock = getattr(block_compile, "graphs_quiet", contextlib.nullcontext)
-    # Compiling every kind of block for these short rows took minutes (Gemma 3 4B on an RTX 3090: 112 s on a new
-    # machine, 46 s after that). So the model runs uncompiled, then one block per kind compiled on the same input.
-    set_stance = getattr(torch.compiler, "set_stance", None)  # torch 2.6
-    blocks = (
-        []
-        if set_stance is None
-        else getattr(block_compile, "compiled_block_kinds", lambda m: [])(backbone)
-    )
-    if blocks:
-
-        @contextlib.contextmanager
-        def stock():
-            with quiet(stock = True), set_stance("force_eager"):
-                yield
-
-    seen, calls, hooks = {}, None, []
+    quiet = getattr(block_compile, "graphs_quiet", contextlib.nullcontext)
+    # Compiling every block for these short rows took minutes (Gemma 3 4B on an RTX 3090: 112 s on a new machine,
+    # 46 s after that), so the model runs uncompiled and only one block of every kind compiled.
+    blocks = getattr(block_compile, "compiled_block_kinds", lambda model: [])(backbone)
+    stock = functools.partial(quiet, stock = True) if blocks else quiet
+    check = _CompiledBlockCheck(blocks, first, quiet) if blocks else None
     try:
-        for block in blocks:
-            keep = lambda module, args, kwargs, out: calls.__setitem__(module, (args, kwargs, out))
-            hooks.append(block.register_forward_hook(keep, with_kwargs = True))
         arange = lambda n: torch.arange(n, device = device)[None]
-        with stock():
-            calls = seen["packed"] = {}
-            packed = hidden(ids, torch.cat([arange(first), arange(second)], dim = 1), [first, second])
-            packed = packed[0, first:]
-            calls = {}
-            alone = hidden(ids[:, first:], arange(second), [second])[0]
-            calls = seen["crossed"] = {}
-            crossed = hidden(ids, arange(first + second), [first + second])[0, first:]
-        while hooks:
-            hooks.pop().remove()
-        with torch.autocast(device.type, dtype = dtype, enabled = device.type in ("cuda", "xpu")):
-            compiled_ok = _compiled_blocks_honor_packing(
-                **seen, first = first, stock = stock, compiled = quiet
-            )
+        positions = torch.cat([arange(first), arange(second)], dim = 1)
+
+        def run(row, *inputs):
+            if check is not None:
+                check.row = row
+            with stock():
+                return hidden(*inputs)[0]
+
+        packed = run("packed", ids, positions, [first, second])[first:]
+        alone = run(None, ids[:, first:], arange(second), [second])
+        crossed = run("crossed", ids, arange(first + second), [first + second])[first:]
+        leak = (packed - alone).abs().mean()
+        control = (crossed - alone).abs().mean()
+        honored = bool(torch.isfinite(leak)) and bool(control > 0) and bool(leak <= 0.2 * control)
+        if honored and check is not None:
+            run("compiled", ids, positions, [first, second])
+            honored = check.honored
     finally:
-        for hook in hooks:
+        for hook in check.hooks if check is not None else ():
             hook.remove()
         # Through train(), not only the flag: Int4PackedLinear syncs its quant_state there and
         # PreTrainedModel re-kernelizes under use_kernels. modules() is parent-first, so the children's
@@ -6335,10 +6342,7 @@ def _packing_honored(
             module.training = mode
         for module, attr, value in rates:
             setattr(module, attr, value)
-    leak = (packed - alone).abs().mean()
-    control = (crossed - alone).abs().mean()
-    honored = bool(torch.isfinite(leak)) and bool(control > 0) and bool(leak <= 0.2 * control)
-    return honored and compiled_ok
+    return honored
 
 
 # Prefix-trie rows on fast backbones: "tree_attention" ran the trie as is, "unrolled" expanded it per sample.
