@@ -281,6 +281,18 @@ def _memory_file(path: str) -> str:
     return name if os.path.realpath(target) == os.path.join(os.path.realpath(root), name) else ""
 
 
+def memory_path(path: str) -> str:
+    """Where an edit of a memory file belongs. A model that looks for it in out/, or in a folder that
+    does not exist, would keep its notes where they are never shown."""
+    name, root = os.path.basename(str(path or "").strip()), workspace_dir()
+    if name not in (MEMORY_FILE, "USER.md") or not root:
+        return path
+    root = os.path.realpath(root)
+    folder = os.path.dirname(os.path.join(root, os.path.expanduser(str(path).strip())))
+    misplaced = os.path.realpath(folder) == os.path.join(root, "out") or not os.path.isdir(folder)
+    return name if misplaced else path
+
+
 def text_now(path: str) -> str:
     """What a memory file says, for an edit that did not match it: a model that is only told so
     sends the same guess again and again, and the fact is never saved."""

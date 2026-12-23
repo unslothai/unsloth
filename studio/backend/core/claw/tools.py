@@ -296,6 +296,17 @@ def execute(name: str, arguments: dict) -> Optional[str]:
     return None
 
 
+def before_edit(arguments: Any) -> Any:
+    if current() is None or not isinstance(arguments, dict):
+        return arguments
+    from core.claw import workspace
+
+    path = arguments.get("path")
+    return (
+        {**arguments, "path": workspace.memory_path(path)} if isinstance(path, str) else arguments
+    )
+
+
 def after_edit(arguments: Any, result: str) -> str:
     if current() is None or not isinstance(arguments, dict):
         return result

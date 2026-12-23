@@ -601,3 +601,29 @@ def test_an_edit_that_misses_a_memory_file_shows_what_it_says(ws, monkeypatch, o
 
     assert "MEMORY.md says now:\n# Memory\n\n## Inbox\n\n- Boat: Marigold" in edit("MEMORY.md")
     assert "says now" not in edit("notes.txt")
+
+
+def test_a_memory_edit_in_the_wrong_folder_lands_in_the_memory(ws, monkeypatch, tmp_path):
+    from core.inference import tools as studio_tools
+
+    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
+    memory = ws / workspace.MEMORY_FILE
+    memory.write_text("# Memory\n")
+    (ws / "out").mkdir(exist_ok = True)
+    (ws / "shop").mkdir()
+
+    def edit(path, old, new):
+        call = {"path": path, "edits": [{"old_string": old, "new_string": new}]}
+        with _claw(ws):
+            return studio_tools.execute_tool("edit_file", call, session_id = "agent")
+
+    assert edit("out/MEMORY.md", "# Memory\n", "# Memory\n- Boat: Marigold\n").startswith("Edited ")
+    gone = str(tmp_path / "not" / "there" / "MEMORY.md")
+    assert edit(gone, "- Boat: Marigold\n", "- Boat: Iris\n").startswith("Edited ")
+    assert memory.read_text() == "# Memory\n- Boat: Iris\n"
+    # Files of a project the owner has, and any other file, stay where they were asked for.
+    edit("shop/MEMORY.md", "", "for the shop\n")
+    edit("out/AGENTS.md", "", "a draft\n")
+    assert (ws / "shop" / "MEMORY.md").read_text() == "for the shop\n"
+    assert (ws / "out" / "AGENTS.md").read_text() == "a draft\n"
+    assert not (ws / "out" / "MEMORY.md").exists()
