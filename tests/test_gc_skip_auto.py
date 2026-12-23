@@ -817,6 +817,19 @@ def test_auto_after_out_of_memory_recomputes_one_step_then_keeps_fewer(monkeypat
     monkeypatch.undo()
 
 
+def test_a_retried_step_fed_embeddings_can_set_the_new_peak(monkeypatch):
+    """(batch, sequence, hidden) input: the forward after it corrects the plan from that peak."""
+    gib = 1 << 30
+    ns, _ = _load()
+    peak = [gib]
+    model, planner = _hybrid_planned(monkeypatch, ns, 9, 20, peak, 2)
+    assert planner.checkpoint_all()
+    model(torch.zeros(1, 16, 4))
+    peak[0] = 20 * gib - gib // 2  # inside the margin
+    _next_forward(model, planner)
+    monkeypatch.undo()
+
+
 @pytest.mark.parametrize(
     "name, accumulation, distributed, level",
     [

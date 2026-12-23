@@ -13871,9 +13871,9 @@ class _AutoCheckpointSkip:
         for key in ("input_ids", "inputs_embeds"):
             value = (kwargs or {}).get(key)
             if torch.is_tensor(value) and value.dim() >= 2:
-                return value.shape
+                return tuple(value.shape[:2])
         if args and torch.is_tensor(args[0]) and args[0].dim() >= 2:
-            return args[0].shape
+            return tuple(args[0].shape[:2])
         return None
 
     def _model_pre_hook(
