@@ -226,7 +226,10 @@ def test_overlay_folder_survives_a_new_inode_but_not_a_replacement(env, monkeypa
     assert status() == "replaced"
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "needs overlayfs")
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or shutil.which("sudo") is None,
+    reason = "needs overlayfs and sudo",
+)
 def test_real_overlay_keeps_the_folder_when_its_inode_changes(env, repo_parent):
     root = repo_parent.resolve() / "overlay"
     lower, upper, merged = (root / name for name in ("lower", "upper", "merged"))
@@ -243,7 +246,7 @@ def test_real_overlay_keeps_the_folder_when_its_inode_changes(env, repo_parent):
     upper.mkdir()
     try:
         # Layers on two filesystems are what make the inode numbers temporary.
-        if shutil.which("sudo") is None or sudo("mount", "-t", "tmpfs", "tmpfs", lower):
+        if sudo("mount", "-t", "tmpfs", "tmpfs", lower):
             pytest.skip("cannot mount here")
         (upper / "up").mkdir()
         (upper / "work").mkdir()
