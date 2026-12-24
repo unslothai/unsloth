@@ -5956,9 +5956,7 @@ _UNUSED_HEAD_PLAN = threading.local()
 
 
 class _SharedTablePlan(Exception):
-    """Plan again on a chip that shares its RAM: a lookup table that this RAM holds beside the GPU pool is not charged to
-    the pool. ``today`` charges it and stays unless the new plan is whole on the GPU and keeps all it has, the default
-    prompt cache (``cache_mib``) included."""
+    """Plan again with the table in RAM; ``today`` stands unless the new plan fits on the GPU and keeps all of it."""
 
     def __init__(
         self,
@@ -18377,15 +18375,13 @@ def _host_pinned_input_bytes(
     return total
 
 
-# Qwen4's 4-bit lookup table (11.5 GB) is in plain RAM on ROCm and Vulkan. Its 5- and 8-bit tables (15 and 22 GB) and the
-# tables of other models may be pinned, and pinned memory can come out of the GPU pool of a chip that shares its RAM.
+# The 4-bit table (11.5 GB) is plain RAM on ROCm and Vulkan; bigger ones may be pinned, taking from the GPU pool.
 _QWEN4_PLAIN_TABLE_MAX_BYTES = 12 * 1000**3
 
 
 def _plain_ram_tables(
     scan: "Optional[tuple[Optional[str], Mapping[str, int], int]]",
 ) -> "Optional[tuple[Optional[str], Mapping[str, int], int]]":
-    """``scan`` with only the input tables that llama.cpp keeps in RAM it does not pin."""
     if not scan or scan[0] not in _QWEN4_ARCHS:
         return None
     architecture, named, experts = scan
@@ -42875,7 +42871,6 @@ class LlamaCppBackend:
             _shared_table_plan = getattr(_SHARED_TABLE_PLAN, "plan", None)
             _table_in_ram = _shared_table_plan is not None and _shared_table_plan.on
             _shared_table_hits = False
-            # Slots that a second plan has to keep.
             _slots_floor = max(1, _shared_table_plan.today.slots) if _table_in_ram else 1
             # First pass only: a second pass must not undo a cancel.
             if (
@@ -46114,8 +46109,6 @@ class LlamaCppBackend:
                         )
 
                     def _shared_host_room_bytes(_ids: list) -> int:
-                        """RAM behind a chip that shares it, beyond its GPU pool, the default prompt cache and the
-                        server: a table that fits there takes nothing from the pool."""
                         rows = [g for g in gpus if g[0] in _ids]
                         if len(rows) != 1 or rows[0][0] not in _unified_margin_ids:
                             return 0

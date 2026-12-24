@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4's 4-bit lookup table stays in system RAM. A chip that shares its RAM charges it to the GPU pool only where the RAM cannot
-hold both, and the new plan has to keep the context, the slots and the drafter of the old one."""
-
 from __future__ import annotations
 
 import sys
@@ -25,7 +22,6 @@ pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux launch harness"),
 ]
 
-# A Radeon 8060S with 64 GB of RAM: Linux gives the GPU half of it.
 PC = {
     "card": "AMD Radeon(TM) 8060S Graphics",
     "total_mib": 31906,
@@ -82,7 +78,6 @@ def test_only_the_table_in_plain_ram_counts():
     table, words = "per_layer_token_embd.weight", {"token_embd.weight": 286 << 20}
     small = {table: 11520258048}
     assert lc._plain_ram_tables(("qwen4exp", {**small, **words}, 0)) == ("qwen4exp", small, 0)
-    # The 8-bit table and other models' input tables may be pinned.
     assert lc._plain_ram_tables(("qwen4exp", {table: 21760487424, **words}, 0))[1] == {}
     assert lc._plain_ram_tables(("inkling2", words, 0)) is None
 
