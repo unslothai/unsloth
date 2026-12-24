@@ -53,3 +53,17 @@ def test_pp2_default_run_matches_one_gpu(case, family, tmp_path):
     else:
         assert two[1]["driver"]["microbatches"] > two[1]["driver"]["forwards"], two[1]["driver"]
     same_training(two, one, limit = 3e-2, loss = 5e-3)
+
+
+@needs_two_gpus
+@pytest.mark.parametrize("family", ["qwen3_5", "gemma4_e2b"])
+@pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo"])
+def test_pp2_multimodal_checkpoint_on_text_matches_one_gpu(trainer, family, tmp_path):
+    pytest.importorskip("trl")
+    pytest.importorskip("transformers.models." + family.replace("_e2b", ""))
+    checkpoint(family, str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    kw = dict(trainer = trainer, args = GRPO if trainer == "grpo" else {}, rows = 40, gc = "default")
+    [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = two_cards(), **kw)
+    same_training(two, one, limit = 3e-2, loss = 5e-3)
