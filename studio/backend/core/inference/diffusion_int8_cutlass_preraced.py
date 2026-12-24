@@ -15,7 +15,8 @@ bit-exact probe), so a table raced on this card model and build replaces only th
 
 A table is used only on an exact match: card name, compute capability, memory (even GiB) and every other field of the
 race cache key (torch, CUDA, Triton, the CUTLASS library and race code digest, today's Triton tiles, the race
-switches), except the driver; the card's power limit must be within 10% of the one the table was raced at. It never
+switches), except the driver; the card's power limit must be within 10% of the one the table was raced at. A build
+without a table of its own takes the table of a build that races the same kernels (``_SAME_KERNELS``). It never
 replaces a shape the card has an entry for (raced, partial or skipped), and never writes the step / render-check
 tables, so a local verdict and a stored veto always win. ``UNSLOTH_DIFFUSION_INT8_CUTLASS_PRERACED=0`` seeds nothing,
 and drops the seeded shapes whose seeded points the card has not re-raced."""
@@ -28,6 +29,7 @@ import functools
 import json
 import math
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
@@ -39,6 +41,16 @@ _DIR = Path(__file__).resolve().parent / "int8_cutlass_preraced"
 # race cache key fields that differ between two units of one card model without moving its race winners
 _LOCAL_FIELDS = ("power_w=", "driver=")
 _MARKERS = ("skipped", "unseen")
+# Builds that race the same kernels as an older build with tables: (torch, CUDA, Triton, ``fix=``) as full-match
+# patterns -> the raced build's fields. The CUTLASS tiles are one library for every torch (its bytes stay in the key),
+# and Triton 3.8 with the sm_8x prefetch fix compiles the kernel they race without spills, as 3.7.1 did (#17669). Any
+# patch release: new installs take the newest. Add a build only after a real card timed that kernel on it.
+_SAME_KERNELS = (
+    (
+        (r"2\.14\.\d+\+cu130", r"13\.0", r"3\.8\.\d+", r"fix=True"),
+        ("2.13.0+cu130", "13.0", "3.7.1", "fix=False"),
+    ),
+)
 # a power cap (or raised limit) past this share of the table's raced limit races on the card instead
 _POWER_TOLERANCE = 0.10
 
@@ -173,6 +185,31 @@ def tables() -> dict:
     return out
 
 
+def raced_key(skey: str) -> Optional[str]:
+    """``skey`` as the build whose tables also hold for this one spells it (``_SAME_KERNELS``); None: no such build."""
+    fields = skey.split("|")
+    at = next((i for i, f in enumerate(fields) if f.startswith("today=") and "+fix=" in f), None)
+    if at is None or at < 6:
+        return None
+    today, fix = fields[at].rsplit("+", 1)
+    build = (*fields[3:6], fix)
+    for patterns, raced in _SAME_KERNELS:
+        if all(re.fullmatch(p, v) for p, v in zip(patterns, build)):
+            fields[3:6] = raced[:3]
+            fields[at] = f"{today}+{raced[3]}"
+            return "|".join(fields)
+    return None
+
+
+def find(skey: str) -> Optional[tuple]:
+    """(file name, table) for the seed key ``skey``: raced on this build, else on one that races the same kernels."""
+    found = tables().get(skey)
+    if found is None:
+        raced = raced_key(skey)
+        found = tables().get(raced) if raced else None
+    return found
+
+
 def _seeded_points(cur: Any, seeded: Any) -> set:
     """The points of a cache entry that still hold the tile a table seeded them with (markers never count): the
     card's own verdict is any point it raced since, a lent bucket or a new row bucket beside them included."""
@@ -291,7 +328,7 @@ def seed(
                         _forget(g8, i, touched)
             return 0
         mem = _mem_gib(index)
-        found = tables().get(seed_key(ckey, mem))
+        found = find(seed_key(ckey, mem))
         if found is not None and not _power_ok(ckey, found[1]):
             if logger is not None:
                 logger.info(
@@ -441,7 +478,6 @@ def export(
 def file_name(doc: dict) -> str:
     """``<card>_<GiB>g_<key hash>.json``: one file per card model and build."""
     import hashlib
-    import re
 
     name = re.sub(r"[^a-z0-9_-]+", "_", doc["card"]["name"].replace("NVIDIA ", "").lower()).strip(
         "_"
@@ -469,8 +505,8 @@ def key_code() -> str:
 
 def stale_reasons(doc: dict) -> list:
     """Why a shipped table can no longer match this code (CPU only): its race code digest, its key code, or the Triton
-    tiles its key names for a listed arch. [] = current. A card's library bytes, torch and Triton are checked only at
-    run time, by the exact key match."""
+    tiles its key names for a listed arch. [] = current. A card's library bytes, torch and Triton are checked at run time
+    (``find``); the tests check the torch and Triton that new installs get."""
     from . import diffusion_int8_gemm as g8
 
     out = []
