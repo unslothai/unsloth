@@ -883,7 +883,9 @@ def test_open_relaunches_with_the_current_model_and_keeps_the_key(client, librar
     assert http.get("/claude-desktop").json()["notice"] is None
 
 
-def test_open_repairs_a_profile_written_before_the_deployment_mode_fix(client, library, monkeypatch):
+def test_open_repairs_a_profile_written_before_the_deployment_mode_fix(
+    client, library, monkeypatch
+):
     http, _ = client
     monkeypatch.setattr(route.storage, "desktop_key_active", lambda *args: True)
     assert http.post("/claude-desktop/connect").status_code == 200
