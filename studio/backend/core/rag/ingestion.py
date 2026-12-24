@@ -380,8 +380,14 @@ def _mostly_unread(unread: int, pages: list) -> bool:
     return unread > 0 and 2 * unread > len(pages)
 
 
-def _ocr_readable(ocr_on: bool) -> bool:
-    return ocr_on and (captioner.vision_endpoint() is not None or pdf_ocr.local_ocr_configured())
+def _scan_readers(ocr: bool | None, caption: bool | None) -> set[str]:
+    """What can read scanned pages right now; captioning a scanned page also reads its text."""
+    ocr_on = config.OCR_SCANNED if ocr is None else ocr
+    caption_on = config.CAPTION_IMAGES if caption is None else caption
+    readers = {"tesseract"} if ocr_on and pdf_ocr.local_ocr_configured() else set()
+    if (ocr_on or caption_on) and captioner.vision_endpoint() is not None:
+        readers |= {name for name, on in (("vision", ocr_on), ("caption", caption_on)) if on}
+    return readers
 
 
 def can_reread(
@@ -389,18 +395,9 @@ def can_reread(
     ocr: bool | None = None,
     caption: bool | None = None,
 ) -> bool:
-    if not doc.get("unread_pages"):
-        return False
-    unread = json.loads(doc["unread_pages"])
-    if unread["ocr_tried"]:
-        return False
-    if _ocr_readable(config.OCR_SCANNED if ocr is None else ocr):
-        return True
-    # Captioning a scanned page also reads its text.
-    caption_on = config.CAPTION_IMAGES if caption is None else caption
-    return (
-        caption_on and not unread.get("caption_tried") and captioner.vision_endpoint() is not None
-    )
+    """Whether pages were left unread and something can read scans that has not tried this file."""
+    unread = json.loads(doc.get("unread_pages") or "null")
+    return bool(unread) and not _scan_readers(ocr, caption) <= set(unread.get("tried", ()))
 
 
 def _ocr_scanned_pages(
@@ -774,11 +771,7 @@ def _run(
                 raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
             raise pdf_ocr.unreadable_pages_error(unread)
         store.set_document_unread_pages(
-            conn,
-            document_id,
-            unread,
-            ocr_tried = _ocr_readable(ocr_on),
-            caption_tried = caption_on and captioner.vision_endpoint() is not None,
+            conn, document_id, unread, tried = _scan_readers(ocr_on, caption_on)
         )
 
         _progress(conn, job_id, "chunking", 0.6)

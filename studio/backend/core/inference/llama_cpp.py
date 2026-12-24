@@ -68928,6 +68928,7 @@ class LlamaCppBackend:
                                             )
                                         _auto = refreshed
                                         conversation = candidate
+                                        _rag_progress.count_from(refreshed["messages"])
                                         truncation["prompt_tokens_after"] = measured
                                         # A forced name stays forced: this fit priced and worded the prompt for that one tool.
                                         if tool_choice == "required":

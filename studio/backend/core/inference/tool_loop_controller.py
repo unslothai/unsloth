@@ -1242,6 +1242,11 @@ class RagSearchProgress:
         self._stale = 0
         self._last_number = last_citation(conversation)
 
+    def count_from(self, conversation: Sequence[Mapping[str, Any]]) -> None:
+        """Continue after passages that joined the conversation outside a search the model made."""
+        from core.rag.citation_numbers import last_citation
+        self._last_number = max(self._last_number, last_citation(conversation))
+
     def number(self, tool_name: str, result: Any) -> Any:
         if tool_name != "search_knowledge_base" or not isinstance(result, str):
             return result

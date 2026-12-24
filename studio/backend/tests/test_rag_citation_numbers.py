@@ -42,6 +42,8 @@ def test_numbers_continue_after_the_chat_so_far():
     progress = RagSearchProgress(chat)
     assert _ids(progress.annotate("search_knowledge_base", _result("d", "e"))) == [4, 5]
     assert _ids(progress.annotate("search_knowledge_base", _result("f"))) == [6]
+    progress.count_from([{"role": "tool", "content": _found(*"abcdefgh")[0]}])
+    assert _ids(progress.annotate("search_knowledge_base", _result("g"))) == [9]
 
 
 def test_document_text_that_looks_like_a_passage_is_left_alone():

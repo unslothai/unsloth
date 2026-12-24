@@ -352,11 +352,8 @@ def set_document_status(
     conn.commit()
 
 
-def set_document_unread_pages(
-    conn: sqlite3.Connection, document_id: str, pages, *, ocr_tried: bool, caption_tried: bool
-) -> None:
-    saved = {"pages": sorted(pages), "ocr_tried": ocr_tried, "caption_tried": caption_tried}
-    value = json.dumps(saved) if pages else None
+def set_document_unread_pages(conn: sqlite3.Connection, document_id: str, pages, *, tried) -> None:
+    value = json.dumps({"pages": sorted(pages), "tried": sorted(tried)}) if pages else None
     conn.execute(
         "UPDATE documents SET unread_pages=? WHERE id=? AND unread_pages IS NOT ?",
         (value, document_id, value),

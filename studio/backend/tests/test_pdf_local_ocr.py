@@ -130,7 +130,7 @@ def test_unread_scans_fail_a_pure_scan_and_are_listed_beside_readable_pages(
     if typed_page:
         assert doc["status"] == "completed", doc["error"]
         unread = json.loads(doc["unread_pages"])
-        assert (unread["pages"], unread["ocr_tried"]) == ([2], vision_failure)
+        assert unread["pages"] == [2] and ("vision" in unread["tried"]) is vision_failure
         assert store.search_lexical(rag_conn, store.thread_scope("t1"), "quokka", 5)
         return
     assert doc["status"] == "failed"
@@ -191,6 +191,24 @@ def test_a_partly_read_file_is_read_again_once_something_can_read_scans(
     monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
     monkeypatch.setattr(captioner, "_ocr_one", lambda *a: "Cover wombat")
     assert upload()["unread_pages"] is None
+
+
+def test_each_reader_gets_one_try_at_skipped_pages(monkeypatch):
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
+    monkeypatch.setattr(pdf_ocr, "local_ocr_configured", lambda: True)
+
+    def again(
+        *tried,
+        ocr = True,
+        caption = True,
+    ):
+        doc = {"unread_pages": json.dumps({"pages": [2], "tried": tried})}
+        return ingestion.can_reread(doc, ocr, caption)
+
+    assert again("tesseract") and again("tesseract", "vision") and again("caption")
+    assert not again("tesseract", "vision", "caption")
+    assert not again("tesseract", "vision", caption = False)
+    assert not again("caption", ocr = False)
 
 
 @pytest.mark.parametrize("readable", [True, False])
