@@ -50,7 +50,7 @@ function children(node: PasteNode, ctx: Ctx): string {
 
 // A heading or cell with no words but its button's is named by it; next to other words a button is only a control.
 function named(node: PasteNode, ctx: Ctx): string {
-  if (ctx.buttons === "all") return children(node, ctx);
+  if (ctx.buttons !== "disclosure") return children(node, ctx);
   const inner = children(node, { ...ctx, buttons: "none" });
   return /[\p{L}\p{N}]/u.test(inner) ? inner : children(node, { ...ctx, buttons: "all" });
 }
@@ -318,8 +318,10 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "H3":
     case "H4":
     case "H5":
-    case "H6":
-      return `\n\n${"#".repeat(Number(tag[1]))} ${clean(named(node, { ...ctx, bold: true })).replace(/\n+/g, " ")}\n\n`;
+    case "H6": {
+      const title = clean(named(node, { ...ctx, bold: true })).replace(/\n+/g, " ");
+      return title && `\n\n${"#".repeat(Number(tag[1]))} ${title}\n\n`;
+    }
     case "BLOCKQUOTE":
       return `\n\n${clean(children(node, ctx))
         .split("\n")

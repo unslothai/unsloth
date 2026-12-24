@@ -98,8 +98,8 @@ test("a button that opens a section keeps its words, and other buttons are dropp
   const expander = (name: string, more: Record<string, string> = {}) => el("button", { "aria-expanded": "false", ...more }, name);
   const body = el(
     "body",
-    el("nav", expander("Products"), el("a", { href: "https://x.com/docs" }, "Docs")),
-    el("header", el("div", expander("Theme"))),
+    el("nav", expander("Products"), el("h3", expander("Pricing")), el("a", { href: "https://x.com/docs" }, "Docs")),
+    el("header", el("div", expander("Theme")), el("table", el("tr", el("td", expander("Region")), el("td", "EU")))),
     el("div", el("b", "Plan"), expander("Do you offer refunds?"), "Within 30 days."),
     el("div", "Code", el("button", "Copy"), el("button", "Share"), expander("More", { "aria-haspopup": "menu" })),
     el("h2", "Results", el("button", "Copy link"), expander("hide")),
@@ -110,6 +110,9 @@ test("a button that opens a section keeps its words, and other buttons are dropp
     htmlNodeToMarkdown(body),
     [
       "[Docs](https://x.com/docs)",
+      "",
+      "|  | EU |",
+      "| --- | --- |",
       "",
       "**Plan** Do you offer refunds? Within 30 days.",
       "",
