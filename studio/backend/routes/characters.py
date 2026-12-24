@@ -56,6 +56,9 @@ class CharacterVoice(BaseModel):
     studioVoiceId: Optional[ShortText] = None
     systemVoiceURI: Optional[Annotated[str, Field(max_length = 1000)]] = None
     providerVoice: Optional[ShortText] = None
+    providerId: Optional[Id] = None
+    providerModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
+    providerInstructions: Optional[Annotated[str, Field(max_length = 2000)]] = None
     rate: Optional[float] = Field(default = None, ge = 0.5, le = 2)
     pitch: Optional[float] = Field(default = None, ge = 0, le = 2)
 
@@ -69,12 +72,21 @@ class AssistantConfig(BaseModel):
     )
     temperature: Optional[float] = Field(default = None, ge = 0, le = 2, allow_inf_nan = False)
     topP: Optional[float] = Field(default = None, ge = 0, le = 1, allow_inf_nan = False)
+    topK: Optional[int] = Field(default = None, ge = -1, le = 100)
+    minP: Optional[float] = Field(default = None, ge = 0, le = 1, allow_inf_nan = False)
+    repetitionPenalty: Optional[float] = Field(default = None, ge = 1, le = 2, allow_inf_nan = False)
+    presencePenalty: Optional[float] = Field(default = None, ge = 0, le = 2, allow_inf_nan = False)
     webSearch: Optional[bool] = None
+    webFetch: Optional[bool] = None
+    deepResearch: Optional[bool] = None
     codeTools: Optional[bool] = None
     knowledgeBaseId: Optional[Annotated[str, Field(max_length = 256)]] = None
     contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)
     replyLanguage: Optional[ShortText] = None
     mcpTools: Optional[bool] = None
+    mcpServers: Optional[list[Annotated[str, Field(max_length = 256), NotBlank]]] = Field(
+        default = None, max_length = 64
+    )
     thinking: Optional[bool] = None
     thinkingEffort: Optional[Literal["minimal", "low", "medium", "high", "xhigh", "max"]] = None
     preferredModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
@@ -179,6 +191,8 @@ class CharacterChatCreate(BaseModel):
     greetings: Optional[
         dict[Id, Annotated[list[LongText], Field(max_length = 2 * cards.MAX_GREETINGS + 1)]]
     ] = Field(default = None, max_length = db.MAX_CAST)
+    # Stores nothing: the reply carries the opening messages, scene and chat settings instead.
+    temporary: bool = False
 
 
 class SceneUpdate(BaseModel):
@@ -550,6 +564,7 @@ def create_character_chat(payload: CharacterChatCreate):
             settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None,
             greetings = payload.greetings,
             reasoning_levels = payload.reasoningLevels,
+            temporary = payload.temporary,
         )
     except db.PersonaNotFound:
         raise HTTPException(status_code = 400, detail = _PERSONA_NOT_FOUND) from None
@@ -557,6 +572,8 @@ def create_character_chat(payload: CharacterChatCreate):
         raise HTTPException(status_code = 404, detail = _NOT_FOUND) from None
     except db.CharacterLimitReached as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from None
+    if payload.temporary:
+        return created
     return {**created, "scene": db.get_chat_scene(created["threadId"])}
 
 

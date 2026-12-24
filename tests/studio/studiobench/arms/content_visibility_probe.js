@@ -13,7 +13,7 @@
   "use strict";
 
   // eslint-disable-next-line no-var -- the studiobench selftest pins this exact declaration
-var PREFIX = "CVPOT ";
+  var PREFIX = "CVPOT ";
   const MESSAGE_SELECTOR = "[data-message-id]";
   const VIEWPORT_SELECTOR = ".aui-thread-viewport";
   const SAMPLE_MS = 2000;

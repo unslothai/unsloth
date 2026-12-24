@@ -15,7 +15,7 @@ _FUNC_FILE=$(mktemp)
 {
     sed -n '/^run_install_cmd()/,/^}/p' "$INSTALL_SH"
     sed -n '/^run_install_cmd_retry()/,/^}/p' "$INSTALL_SH"
-    for _f in _ric_tee _ric_run _run_install_cmd_once _mirror_retry_install _mirror_failed_host _uv_damaged_wheels _repair_uv_damaged_wheels; do sed -n "/^$_f()/,/^}/p" "$INSTALL_SH"; done
+    for _f in _ric_tee _ric_run _run_install_cmd_once _mirror_retry_install _mirror_failed_host _uv_damaged_wheels _uv_entry_point_rejected _repair_uv_damaged_wheels; do sed -n "/^$_f()/,/^}/p" "$INSTALL_SH"; done
     sed -n '/^tauri_log()/,/^}/p' "$INSTALL_SH"
     sed -n '/^tauri_stream_log()/,/^}/p' "$INSTALL_SH"
     sed -n '/^tauri_clear_install_error()/,/^}/p' "$INSTALL_SH"
@@ -95,6 +95,11 @@ fi
 if grep -q '^\[TAURI:ERROR_CLEAR\]' "$_stdout_file" ||
     grep -q '^\[TAURI:ERROR_CLEAR\]' "$_stderr_file"; then
     echo "  FAIL: permanent failure cleared its failure context"
+    exit 1
+fi
+# A helper install.sh gained but the extraction list above lacks: name it instead of failing on the output order.
+if grep 'command not found' "$_stderr_file"; then
+    echo "  FAIL: add the missing install.sh function above to this test's extraction list"
     exit 1
 fi
 if ! grep -qxF '[TAURI:OUTPUT_CLEAR] install PyTorch' "$_stderr_file" ||

@@ -309,10 +309,15 @@
 
     // Chat's picker is the composer chip; Images and the other pages keep the header picker.
     modelTrigger() {
-      return q('button[data-tour="chat-model-selector"]') || q("button.unsloth-model-selector-trigger");
+      return (
+        q('button[data-tour="chat-model-selector"]') ||
+        q("button.unsloth-model-selector-trigger")
+      );
     },
     modelMenu() {
-      return q("[data-composer-model-picker]") || q(".unsloth-model-selector-menu");
+      return (
+        q("[data-composer-model-picker]") || q(".unsloth-model-selector-menu")
+      );
     },
     modelOptions() {
       const menu = D.modelMenu();
@@ -563,7 +568,9 @@
     reset() {
       try {
         window.sessionStorage.removeItem(FOLLOW_KEY);
-      } catch { /* ignore */ }
+      } catch {
+        /* ignore */
+      }
       F.samples = 0;
       F.running_samples = 0;
       F.running_pinned = 0;

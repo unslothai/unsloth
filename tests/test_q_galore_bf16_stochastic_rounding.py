@@ -56,8 +56,8 @@ def _run(env):
     for line in out.stdout.splitlines():
         if line.startswith("KEPT "):
             return [float(x) for x in line.split()[1:]]
-    if "No module named" in out.stderr or "bitsandbytes" in out.stderr:
-        pytest.skip(out.stderr[-400:])
+    if "No module named 'unsloth_zoo.cpu" in out.stderr:
+        pytest.skip("installed unsloth_zoo predates the CPU backend")
     pytest.fail(out.stdout[-2000:] + out.stderr[-3000:])
 
 

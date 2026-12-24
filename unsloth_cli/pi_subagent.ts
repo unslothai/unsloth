@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+﻿import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -244,6 +244,12 @@ async function runLocalAgent(
       if (event.type !== "message_end") return;
       const message = event.message;
       // Pi reports model/API failures as message_end events while still exiting 0.
+      if (message?.stopReason === "length") {
+        childError = boundedResult(
+          `The local Unsloth agent reached its token limit. Partial response:\n${finalText(message)}`,
+        );
+        return;
+      }
       if (
         message?.stopReason === "error" ||
         message?.stopReason === "aborted"

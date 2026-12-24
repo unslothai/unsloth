@@ -137,7 +137,10 @@
         // A chat run (/api/inference/chat-runs/{id}/events) wraps each OpenAI chunk as {seq, type: "chunk", payload};
         // its other event types (status, done, ...) carry no delta and are skipped like any frame without choices.
         const chunk =
-          frame && frame.type === "chunk" && frame.payload && typeof frame.payload === "object"
+          frame &&
+          frame.type === "chunk" &&
+          frame.payload &&
+          typeof frame.payload === "object"
             ? frame.payload
             : frame;
         const choices = chunk && chunk.choices;

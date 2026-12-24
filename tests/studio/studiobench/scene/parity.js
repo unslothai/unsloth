@@ -34,12 +34,18 @@
 
   // Other data-*-id names are volatile too (data-turn-id, #16300); presence is still compared.
   const ID_ATTR_RE = /^data-[a-z0-9-]+-id$/;
-  const isVolatile = (name) => VOLATILE_ATTRS.has(name) || ID_ATTR_RE.test(name);
+  const isVolatile = (name) =>
+    VOLATILE_ATTRS.has(name) || ID_ATTR_RE.test(name);
 
   // data-reply-paint and data-row-distant are containment hints toggled by IntersectionObservers on
   // messages far from the viewport: they carry no content and their presence depends on scroll
   // position, so they are not thread structure.
-  const IGNORED_ATTRS = new Set(["data-react-checksum", "data-reactroot", "data-reply-paint", "data-row-distant"]);
+  const IGNORED_ATTRS = new Set([
+    "data-react-checksum",
+    "data-reactroot",
+    "data-reply-paint",
+    "data-row-distant",
+  ]);
 
   // Dropped only from the visible-region digest; see parityVisible.capture().
   const VIRTUALIZATION_ATTRS = new Set(["aria-posinset", "aria-setsize"]);
@@ -70,7 +76,10 @@
   const normText = (s) =>
     (s || "")
       .replace(/\b\d+(?:[,.]\d+){0,4}\s?tok\/s\b/gi, "#R tok/s")
-      .replace(/\b\d+(\.\d+)?\s?(ms|s|sec|secs|second|seconds|min|mins|minute|minutes|hour|hours|day|days)\b/gi, "#T")
+      .replace(
+        /\b\d+(\.\d+)?\s?(ms|s|sec|secs|second|seconds|min|mins|minute|minutes|hour|hours|day|days)\b/gi,
+        "#T",
+      )
       .replace(/\b(just now|a few seconds ago|yesterday)\b/gi, "#T")
       .replace(/\b\d{1,2}:\d{2}(:\d{2})?\s?(am|pm)?\b/gi, "#T")
       .replace(ID_RE, "#ID")

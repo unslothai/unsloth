@@ -55,14 +55,30 @@ function run(command, args, options = {}) {
 }
 
 function stage(files) {
-  if (files.length > 0) git(["add", "--", ...files]);
+  // Windows command lines cap far below a large merge's staged file count; pass paths on stdin.
+  if (files.length === 0) return;
+  const result = spawnSync("git", ["add", "--pathspec-from-file=-"], {
+    cwd: ROOT,
+    input: `${files.join("\n")}\n`,
+    encoding: "utf8",
+  });
+  if (result.status !== 0) {
+    throw new Error(result.stderr || result.stdout || "git add failed");
+  }
 }
 
+// A merge stages the whole upstream tree; only check files that differ from upstream/main.
+const merging = existsSync(path.join(ROOT, ".git", "MERGE_HEAD"));
+const compareTo =
+  merging && git(["rev-parse", "--verify", "upstream/main"])
+    ? "upstream/main"
+    : "HEAD";
 const stagedFiles = git([
   "diff",
   "--cached",
   "--name-only",
   "--diff-filter=ACMR",
+  compareTo,
 ])
   .split(/\r?\n/)
   .filter(Boolean);
@@ -74,7 +90,7 @@ if (codeFiles.length === 0) {
 }
 
 const added = new Set(
-  git(["diff", "--cached", "--name-only", "--diff-filter=A"])
+  git(["diff", "--cached", "--name-only", "--diff-filter=A", compareTo])
     .split(/\r?\n/)
     .filter(Boolean),
 );
@@ -161,7 +177,17 @@ record(
 // Comment and file-size policy.
 // Only lines added by this commit are checked for trailing comments.
 const addedLines = new Map();
-const diffText = git(["diff", "--cached", "-U0", "--", ...codeFiles]);
+// git diff has no --pathspec-from-file, and one argv with every file overflows Windows.
+let diffText = "";
+for (let i = 0; i < codeFiles.length; i += 200) {
+  diffText += git([
+    "diff",
+    "--cached",
+    "-U0",
+    "--",
+    ...codeFiles.slice(i, i + 200),
+  ]);
+}
 let currentFile = null;
 let newLine = 0;
 for (const raw of diffText.split(/\r?\n/)) {

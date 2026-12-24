@@ -4,6 +4,7 @@
 import {
   PLUS_ITEM_DESCRIPTIONS,
   PlusItemText,
+  plusOffText,
 } from "@/components/assistant-ui/plus-menu-parts";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useT } from "@/i18n";
@@ -15,7 +16,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { SyntheticEvent } from "react";
 import "./create-image.css";
-import { ejectCreateImage } from "./create-image-ready";
+import { ejectCreateImage, turnOnCreateImage } from "./create-image-ready";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
   useCreateImagePickerStore,
@@ -24,7 +25,11 @@ import {
 
 function useCreateImageDisabled(): boolean {
   return useChatRuntimeStore(
-    (s) => !!s.params.checkpoint && !s.modelLoading && !s.supportsTools,
+    (s) =>
+      !!s.params.checkpoint &&
+      !s.modelLoading &&
+      !s.supportsTools &&
+      !s.supportsBuiltinImageGeneration,
   );
 }
 
@@ -63,14 +68,23 @@ export function CreateImageMenuItem() {
   const t = useT();
   const disabled = useCreateImageDisabled();
   const enabled = useCreateImageStore((s) => s.enabled);
+  const hosted = useChatRuntimeStore((s) => s.supportsBuiltinImageGeneration);
   const on = enabled && !disabled;
   return (
     <DropdownMenuItem
       disabled={disabled}
       className={on ? "text-primary font-medium" : undefined}
       onSelect={(event) => {
-        if (!enabled && useChatRuntimeStore.getState().localImageModelReady) {
-          useCreateImageStore.getState().setEnabled(true);
+        // A hosted image model brings its own image_generation: nothing to pick or load.
+        if (hosted) {
+          if (enabled) useCreateImageStore.getState().setEnabled(false);
+          else turnOnCreateImage();
+          return;
+        }
+        // A resident video model renders too (generate_video), with no image model to pick.
+        const runtime = useChatRuntimeStore.getState();
+        if (!enabled && (runtime.localImageModelReady || runtime.localVideoModelReady)) {
+          turnOnCreateImage();
           return;
         }
         event.preventDefault();
@@ -84,11 +98,13 @@ export function CreateImageMenuItem() {
           disabled
             ? "Needs a model with tool calling"
             : on
-              ? "Choose or switch the image model"
+              ? hosted
+                ? plusOffText("Create image")
+                : "Choose or switch the image model"
               : PLUS_ITEM_DESCRIPTIONS.createImage
         }
       />
-      {on ? (
+      {on && !hosted ? (
         <span className="ml-auto flex shrink-0">
           <CreateImageEject />
         </span>
@@ -100,22 +116,33 @@ export function CreateImageMenuItem() {
 export function CreateImagePill() {
   const disabled = useCreateImageDisabled();
   const enabled = useCreateImageStore((s) => s.enabled);
+  const hosted = useChatRuntimeStore((s) => s.supportsBuiltinImageGeneration);
   if (!enabled) return null;
+  const turnOff = () => {
+    if (hosted) useCreateImageStore.getState().setEnabled(false);
+    else void ejectCreateImage();
+  };
+  const offLabel = hosted
+    ? "Turn Create image off"
+    : "Turn Create image off and unload the image model";
   return (
     <button
       type="button"
       disabled={disabled}
-      onClick={() => useCreateImagePickerStore.getState().setOpen(true)}
+      onClick={() => {
+        if (hosted) turnOff();
+        else useCreateImagePickerStore.getState().setOpen(true);
+      }}
       className="composer-pill-btn"
-      data-pill-label="Create image"
+      data-pill-label="Image"
       data-active={disabled ? "false" : "true"}
-      aria-label="Choose the image model for Create image"
+      aria-label={hosted ? offLabel : "Choose the image model for Create image"}
     >
       <span
         role="button"
         tabIndex={-1}
-        title="Turn Create image off and unload the image model"
-        aria-label="Eject image model"
+        title={offLabel}
+        aria-label={hosted ? offLabel : "Eject image model"}
         className="composer-pill-glyph cursor-pointer"
         onPointerDown={(event) => {
           if (event.currentTarget.closest('[data-pill-compact="true"]')) return;
@@ -124,13 +151,13 @@ export function CreateImagePill() {
         onClick={(event) => {
           if (event.currentTarget.closest('[data-pill-compact="true"]')) return;
           event.stopPropagation();
-          void ejectCreateImage();
+          turnOff();
         }}
       >
-        <HugeiconsIcon icon={ImageIcon} className="size-3.5" strokeWidth={2} />
+        <HugeiconsIcon icon={ImageIcon} className="size-[calc(15px*var(--ui-space-scale,1))]" strokeWidth={2} />
         <HugeiconsIcon icon={Cancel01Icon} className="composer-pill-x" />
       </span>
-      <span>Create image</span>
+      <span>Image</span>
     </button>
   );
 }

@@ -113,7 +113,8 @@ def test_build_threads_follow_the_cpus_and_the_switch(monkeypatch):
     assert rdna.parallel_build_workers() == 8
 
 
-def test_the_pool_builds_exactly_what_the_probe_launches(fake_card):
+def test_the_pool_builds_exactly_what_the_probe_launches(fake_card, monkeypatch):
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "4")
     cpu = torch.device("cpu")
     stats = rdna._build_probe_kernels(cpu)
     built = [sig for kind, sig in fake_card if kind == "build"]
@@ -152,6 +153,7 @@ def test_a_failed_build_leaves_the_judging_to_the_probe(fake_card, monkeypatch):
         raise RuntimeError("no hsaco")
 
     monkeypatch.setattr(kern.rotq_rows_packed, "warmup", broken)
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "4")
     stats = rdna._build_probe_kernels(torch.device("cpu"))
     assert 0 < stats["built"] < stats["jobs"]
     # nothing a probe failure would set
@@ -163,6 +165,20 @@ def test_the_pool_is_off_with_the_switch(fake_card, monkeypatch):
     monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "0")
     assert rdna._build_probe_kernels(torch.device("cpu")) is None
     assert fake_card == []
+
+
+def test_a_stop_during_the_builds_decides_nothing(fake_card, monkeypatch):
+    stop = threading.Event()
+    kern = rdna._kernels()
+    monkeypatch.setattr(kern.w8a8_mm, "warmup", lambda *a, grid, **k: stop.set())
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "2")
+    stats = rdna._build_probe_kernels(torch.device("cpu"), stop)
+    assert 0 < stats["built"] <= 2 < stats["jobs"]
+    order = []
+    _ready(monkeypatch, order)
+    assert rdna.prepare(stop = stop) is False
+    assert [kind for kind, _ in order] == ["build"] and rdna.state() == {}
+    assert rdna.prepare() is True and order[-1][0] == "probe"
 
 
 def test_builds_run_on_the_pool_threads(fake_card, monkeypatch):
@@ -203,7 +219,7 @@ def _ready(
     monkeypatch.setattr(
         rdna,
         "_build_probe_kernels",
-        lambda key: order.append(("build", str(key)))
+        lambda key, stop = None: order.append(("build", str(key)))
         or {"built": 3, "jobs": 3, "threads": 2, "s": 0.5},
     )
     monkeypatch.setattr(rdna, "_probe", lambda key: order.append(("probe", str(key))))

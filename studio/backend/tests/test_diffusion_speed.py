@@ -648,24 +648,22 @@ def test_minimax_h3_video_holds_cudnn_benchmark_off(monkeypatch):
     assert torch.backends.cudnn.benchmark is False
 
 
-def test_cudnn_benchmark_opt_out_image_families():
-    from core.inference.diffusion_families import _FAMILIES
-    off = {fam.name for fam in _FAMILIES if not fam.cudnn_benchmark}
-    assert off == {
-        "qwen-image",
-        "qwen-image-edit",
-        "qwen-image-layered",
-        "flux.1",
-        "flux.1-kontext",
-        "flux.2-dev",
-        "flux.2-klein",
-        "flux.3-klein",
-        "flux.3-klein-base",
-        "z-image",
-        "sdxl",
-        "moss-image",
-        "krea-2",
-    }
+def test_only_hunyuanimage_turns_cudnn_benchmark_on(monkeypatch):
+    # Anima on an RTX Spark: 4 fresh servers with it on decoded one seed's latent several ways, 4 with it off one way.
+    from core.inference.diffusion_families import _FAMILIES, DiffusionFamily
+    assert DiffusionFamily.cudnn_benchmark is False
+    for fam in _FAMILIES:
+        torch = _stub_torch(monkeypatch)
+        applied = apply_speed_optims(
+            _Pipe(with_compile = True),
+            _target(),
+            is_gguf = False,
+            family = fam,
+            speed_mode = SPEED_DEFAULT,
+        )
+        on = fam.name == "hunyuanimage-2.1"  # its VAE decodes slower with it off
+        assert applied["cudnn_benchmark"] is on, fam.name
+        assert torch.backends.cudnn.benchmark is on, fam.name
 
 
 # Repos whose VAE decode of one latent split across fresh B200 processes with cudnn.benchmark on.
@@ -3433,7 +3431,8 @@ def test_the_load_races_int8_attention_by_the_unset_speed_rule():
     ]
     assert loads == ["int8_attention_speed_active(speed_mode, effective_speed, speed_deferred)"]
     unset = [ast.unparse(k.value) for c in calls for k in c.keywords if k.arg == "speed_unset_only"]
-    assert unset == ["effective_speed == SPEED_OFF"]
+    # taken before an int8 load on a T4 may turn the unset speed into `eager` (test_diffusion_fp16_card_auto_eager)
+    assert unset == ["unset_speed_only"]
 
 
 class WanRMS_norm:

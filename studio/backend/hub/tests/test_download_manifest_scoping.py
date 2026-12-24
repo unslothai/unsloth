@@ -563,6 +563,15 @@ def test_an_unreadable_cache_root_is_unknown_rather_than_absent(monkeypatch, tmp
     monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda scan_errors = None: [unreadable])
     monkeypatch.setattr(hf_cache_state, "hf_cache_root", lambda root = None, **kw: None)
     monkeypatch.setattr(type(unreadable), "iterdir", _explode)
+    # The repo-folder lookup lists names with os.listdir, not Path.iterdir.
+    real_listdir = os.listdir
+
+    def _listdir(path = "."):
+        if os.fspath(path) == os.fspath(unreadable):
+            raise PermissionError(13, "Permission denied")
+        return real_listdir(path)
+
+    monkeypatch.setattr(hf_cache_state.os, "listdir", _listdir)
 
     errors: list = []
     assert (

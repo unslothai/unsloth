@@ -20,10 +20,14 @@ import { refreshContextUsage } from "./utils/refresh-context-usage";
 export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
   const t = useT();
   const incognito = useChatRuntimeStore((state) => state.incognito);
+  const projectId = useChatRuntimeStore((state) => state.activeProjectId);
   const [memory, setMemory] = useState<LearnedMemory | null>(null);
+  // A new chat has no thread yet, so name its project to learn the project's memory mode.
   const query = threadId
     ? new URLSearchParams({ thread_id: threadId }).toString()
-    : "";
+    : projectId
+      ? new URLSearchParams({ project_id: projectId }).toString()
+      : "";
   useEffect(() => {
     if (incognito) return;
     let cancelled = false;
@@ -37,11 +41,16 @@ export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
       cancelled = true;
     };
   }, [query, incognito]);
-  const on = !incognito && Boolean(memory?.enabled && memory.thread_enabled);
+  // This switch is account-wide; it cannot turn memory on in a project that has it off.
+  const projectOff = memory?.project_mode === "off";
+  const on =
+    !incognito &&
+    !projectOff &&
+    Boolean(memory?.enabled && memory.thread_enabled);
   const toggle = usePlusToggle();
   return (
     <DropdownMenuItem
-      disabled={incognito || !memory}
+      disabled={incognito || !memory || projectOff}
       className={on ? "text-primary font-medium" : undefined}
       onSelect={() => {
         if (!memory || (on && toggle(on))) return;
@@ -70,7 +79,9 @@ export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
         description={
           incognito
             ? "Off in temporary chats"
-            : on
+            : projectOff
+              ? "Off for this project"
+              : on
               ? plusOffText("Memory")
               : PLUS_ITEM_DESCRIPTIONS.memory
         }

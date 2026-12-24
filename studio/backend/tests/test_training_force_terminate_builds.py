@@ -24,9 +24,13 @@ def _alive(pid: int) -> bool:
         return False
     try:
         with open(f"/proc/{pid}/stat") as stat:
-            return stat.read().split()[2] != "Z"
+            return stat.read().split()[2] not in ("Z", "X", "x")
+    except ProcessLookupError:
+        return False
     except OSError:
-        return True
+        return not os.path.isdir(
+            "/proc/self"
+        )  # reaped since the signal probe, unless there is no procfs
 
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX sessions")

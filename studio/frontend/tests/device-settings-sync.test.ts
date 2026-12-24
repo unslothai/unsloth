@@ -6,6 +6,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 register("./helpers/tauri-webview-resolver.mjs", import.meta.url);
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
@@ -63,12 +64,16 @@ const { getTimeFormat, setTimeFormat, TIME_FORMAT_STORAGE_KEY, watchTimeFormat }
   await import("../src/lib/time-format.ts");
 const { getSpellCheck, setSpellCheck, SPELLCHECK_STORAGE_KEY, watchSpellCheck } =
   await import("../src/lib/spellcheck.ts");
+const { useInterfaceScaleStore } = await import(
+  "../src/features/settings/stores/interface-scale-store.ts"
+);
 const { BROWSER_ACCOUNT_KEY } = await import("../src/lib/account-transition.ts");
-const { markPending, readPending } = await import(
+const { forcePending, markPending, readPending } = await import(
   "../src/features/settings/lib/client-prefs-pending.ts"
 );
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 1600));
+const elapse = mockElapsedTime();
+const settle = () => elapse(1600);
 
 function freshBrowser() {
   store.clear();
@@ -252,7 +257,7 @@ test("plus menu items hidden here stay hidden after a reload, here and in a new 
       const { pins } = usePlusMenuPrefsStore.getState();
       assert.equal(pins.mcp, false, `record ${JSON.stringify(record)}, new browser ${newBrowser}`);
       assert.equal(pins.exportChat, false);
-      assert.equal(pins.skills, true);
+      assert.equal(pins.memory, true);
     }
   }
 });
@@ -353,6 +358,8 @@ test("applying a theme sends every Glass field it sets, even ones that already m
     "@/lib/base64-bytes": {},
     "@/lib/image-fit": {},
     "@/lib/native-files": {},
+    "../../holiday/holiday-store.ts": { pickHolidayTheme: () => undefined },
+    "../lib/color-themes.ts": { isHolidayThemeId: () => false },
     "../lib/client-prefs-pending.ts": pending,
     "../stores/appearance-custom-store.ts": {
       useAppearanceCustomStore: { getState: () => ({ replaceAll: () => undefined }) },
@@ -373,6 +380,34 @@ test("applying a theme sends every Glass field it sets, even ones that already m
   await settle();
   stop();
   assert.deepEqual(puts, [{ material: glass }]);
+});
+
+test("resetting the scale and composer position sends both, even if they already matched here", async () => {
+  freshBrowser();
+  useInterfaceScaleStore.getState().reset();
+  store.clear();
+  const { newChatComposerPosition } = useChatPreferencesStore.getState();
+  account = {
+    ...empty,
+    saved: true,
+    interfaceScale: 100,
+    chat: { newChatComposerPosition },
+  };
+  const stop = startClientPreferencesSync();
+  await settle();
+  puts.length = 0;
+  // Another device changes both here; this window never hears of it.
+  forcePending("scale", ["scale"], useInterfaceScaleStore.getState().reset);
+  forcePending("chat", ["newChatComposerPosition"], () =>
+    useChatPreferencesStore
+      .getState()
+      .setNewChatComposerPosition(newChatComposerPosition),
+  );
+  await settle();
+  stop();
+  assert.deepEqual(puts, [
+    { interfaceScale: 100, chat: { newChatComposerPosition } },
+  ]);
 });
 
 test("choices made here before the account had any are uploaded once", async () => {

@@ -821,6 +821,12 @@
 }
 
 @layer utilities {
+  .hub-page .model-defaults-config [data-pinned-footer] {
+    bottom: 0;
+    margin-bottom: 0;
+    background-color: var(--background);
+  }
+
   .hub-tag-soft,
   .hub-tag-meta {
     @apply min-h-[calc(26px*var(--ui-space-scale,1))] rounded-full bg-muted/70 ring-1 ring-inset;

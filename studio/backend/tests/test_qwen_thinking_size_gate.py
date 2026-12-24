@@ -1,33 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Slices the inline Qwen thinking-size gate out of llama_cpp source, so control flow is tested too."""
-
-import re
-import textwrap
-from pathlib import Path
+"""Check the thinking default shared by model launch and folder reuse."""
 
 import pytest
 
-_SRC = Path(__file__).resolve().parent.parent / "core" / "inference" / "llama_cpp.py"
-_START = 'mid = (model_identifier or "").lower()'
-_END = "thinking_default = False"
-
-
-def _gate_source() -> str:
-    lines = _SRC.read_text(encoding = "utf-8").splitlines()
-    start = next(i for i, line in enumerate(lines) if line.strip() == _START)
-    end = next(i for i, line in enumerate(lines[start:], start) if line.strip() == _END)
-    return textwrap.dedent("\n".join(lines[start : end + 1]))
-
-
-_GATE = compile(_gate_source(), str(_SRC), "exec")
+from core.inference.llama_cpp import _default_thinking_for_identifier
 
 
 def _thinking_default_off(model_identifier: str) -> bool:
-    scope = {"re": re, "model_identifier": model_identifier, "thinking_default": True}
-    exec(_GATE, scope)
-    return scope["thinking_default"] is False
+    return not _default_thinking_for_identifier(model_identifier)
 
 
 @pytest.mark.parametrize(

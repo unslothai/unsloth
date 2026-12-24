@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { DEFAULT_HYPERPARAMS } from "@/config/training";
+import {
+  DEFAULT_GRPO_CONFIG,
+  DEFAULT_HYPERPARAMS,
+  DEFAULT_PREFERENCE_CONFIG,
+} from "@/config/training";
 import { getLocale, translate } from "@/i18n";
 import type { DatasetFormat } from "@/types/training";
 import { isRawTextDatasetFormat } from "../lib/training-methods";
@@ -113,7 +117,10 @@ export const initialTrainingConfigState: TrainingConfigState = {
   datasetCheckFailed: false,
   maxPositionEmbeddings: null,
   trainingGguf: null,
+  modelLoadRepos: null,
   drafterCapability: null,
+  grpo: DEFAULT_GRPO_CONFIG,
+  preference: DEFAULT_PREFERENCE_CONFIG,
   ...DEFAULT_HYPERPARAMS,
 };
 export function hasSeparateStreamingEvalSplit(

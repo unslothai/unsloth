@@ -259,6 +259,12 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_torch_jit_script_removed as _fix_jit_script
+        _fix_jit_script()
+        del _fix_jit_script
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_transformers_is_torch_fx_available as _fix_torch_fx
         _fix_torch_fx()
         del _fix_torch_fx
@@ -447,6 +453,12 @@ if _IS_MLX:
     _ebook_spec.loader.exec_module(_ebook)
     load_ebook_dataset = _ebook.load_ebook_dataset
     del _ebook, _ebook_spec, _ebook_path
+    _pretok_path = _Path(__file__).resolve().parent / "dataprep" / "pretokenized.py"
+    _pretok_spec = importlib.util.spec_from_file_location("unsloth._mlx_pretokenized", _pretok_path)
+    _pretok = importlib.util.module_from_spec(_pretok_spec)
+    _pretok_spec.loader.exec_module(_pretok)
+    load_pretokenized_dataset = _pretok.load_pretokenized_dataset
+    del _pretok, _pretok_spec, _pretok_path
     del _raw_text, _raw_text_spec, _raw_text_path, _Path
 
     def _mlx_from_pretrained(*args, **kwargs):
@@ -2421,6 +2433,12 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import patch_align_special_tokens_baked_eos as _patch_baked_eos
+        _patch_baked_eos()
+        del _patch_baked_eos
+    except Exception:
+        pass
+    try:
         from .import_fixes import patch_trainer_torchao_block_size as _patch_torchao_block_size
         _patch_torchao_block_size()
         del _patch_torchao_block_size
@@ -2432,6 +2450,14 @@ else:
         )
         _patch_resume_converted()
         del _patch_resume_converted
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_without_grad_scaler as _patch_resume_scaler,
+        )
+        _patch_resume_scaler()
+        del _patch_resume_scaler
     except Exception:
         pass
     try:
@@ -2535,6 +2561,13 @@ try:
     from .import_fixes import fix_dill_module_by_value_pickling as _fix_dill
     _fix_dill()
     del _fix_dill
+except Exception:
+    pass
+
+try:
+    from .import_fixes import fix_slow_tokenizer_pickling as _fix_tokenizer_pickling
+    _fix_tokenizer_pickling()
+    del _fix_tokenizer_pickling
 except Exception:
     pass
 

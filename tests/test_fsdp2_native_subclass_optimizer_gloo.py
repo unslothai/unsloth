@@ -40,19 +40,6 @@ from test_fsdp2_native_trainer_args_gloo import (  # noqa: E402
     _targs,
 )
 
-_HELPERS = (
-    "_create_unsloth_optimizer",
-    "_embedding_weight_ids",
-    "_super_create_optimizer_takes_model",
-)
-_CONSTANTS = (
-    "_LEGACY_ROLE_ORDER",
-    "_EMBEDDING_SPLIT_MARKER",
-    "_SUPER_CREATE_OPTIMIZER_TAKES_MODEL",
-    "_LORAPLUS_WITH_Q_GALORE",
-)
-
-
 _OPTIMIZERS = "unsloth.optimizers"
 
 
@@ -85,9 +72,11 @@ def _is_optimizer_import(node):
 
 def _unbound_names(body, defined):
     """Names the lifted code reads that it neither binds itself nor finds in `defined` or builtins."""
-    loaded, bound = set(), set()
+    loaded, bound, declared_global = set(), set(), set()
     for node in ast.walk(ast.Module(body = body, type_ignores = [])):
-        if isinstance(node, ast.Name):
+        if isinstance(node, ast.Global):
+            declared_global.update(node.names)
+        elif isinstance(node, ast.Name):
             (loaded if isinstance(node.ctx, ast.Load) else bound).add(node.id)
         elif isinstance(node, ast.arg):
             bound.add(node.arg)
@@ -97,6 +86,17 @@ def _unbound_names(body, defined):
             bound.update((a.asname or a.name).split(".")[0] for a in node.names)
         elif isinstance(node, ast.ExceptHandler) and node.name:
             bound.add(node.name)
+    # A `global` store inside a function does not define the module-level name it reads first;
+    # only a top-level assignment does.
+    top_level = {
+        t.id
+        for node in body
+        if isinstance(node, ast.Assign)
+        for t in node.targets
+        if isinstance(t, ast.Name)
+    }
+    bound -= declared_global - top_level
+    loaded |= declared_global
     return sorted(loaded - bound - set(defined) - set(dir(builtins)))
 
 
@@ -128,12 +128,6 @@ def _unsloth_trainer_class():
             if isinstance(node, ast.ImportFrom):
                 for alias in node.names:
                     ns[alias.asname or alias.name] = getattr(module, alias.name)
-        elif isinstance(node, ast.FunctionDef) and node.name in _HELPERS:
-            body.append(node)
-        elif isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id in _CONSTANTS for t in node.targets
-        ):
-            body.append(node)
         elif isinstance(node, ast.ClassDef) and node.name == "UnslothTrainer":
             method = next(
                 n
@@ -143,6 +137,28 @@ def _unsloth_trainer_class():
             node.body = [method]
             node.decorator_list = []
             body.append(node)
+    # Also lift top-level helpers and constants the lifted code reaches (new ones included), so a
+    # helper added beside create_optimizer is run from source instead of failing the name check.
+    top_level = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            top_level[node.name] = node
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    top_level[target.id] = node
+    while True:
+        reached = list(
+            dict.fromkeys(
+                top_level[name]
+                for name in _unbound_names(body, ns)
+                if name in top_level and top_level[name] not in body
+            )
+        )
+        if not reached:
+            break
+        body.extend(reached)
+    body.sort(key = lambda node: node.lineno)
     for node in ast.walk(ast.Module(body = body, type_ignores = [])):
         if _is_optimizer_import(node):
             _load_optimizer_module(
@@ -151,8 +167,8 @@ def _unsloth_trainer_class():
     unbound = _unbound_names(body, ns)
     assert not unbound, (
         f"unsloth/trainer.py code lifted here reads {unbound}, which this namespace does not define: "
-        "import them in trainer.py from unsloth.optimizers (bound automatically) or list the helper "
-        "or constant in _HELPERS / _CONSTANTS"
+        "import them in trainer.py from unsloth.optimizers (bound automatically); top-level "
+        "helpers and constants of trainer.py are lifted automatically"
     )
     exec(compile(ast.Module(body = body, type_ignores = []), path, "exec"), ns)
     return ns["UnslothTrainer"]
@@ -304,3 +320,6 @@ def test_unbound_name_check_names_the_missing_helper():
     body = ast.parse("def f(a):\n    b = a\n    return helper(b) + len(a)\n").body
     assert _unbound_names(body, {}) == ["helper"]
     assert _unbound_names(body, {"helper": None}) == []
+    cache = "def f():\n    global CACHE\n    if CACHE is None:\n        CACHE = 1\n"
+    assert _unbound_names(ast.parse(cache).body, {}) == ["CACHE"]
+    assert _unbound_names(ast.parse("CACHE = None\n" + cache).body, {}) == []

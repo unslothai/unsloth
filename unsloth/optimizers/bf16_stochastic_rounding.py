@@ -2244,6 +2244,80 @@ def _turned_off_in_optim_args(args):
     return False
 
 
+def _refresh_accelerate_saved_step(optimizer):
+    """Re-point accelerate's GradScaler-saved step at inner.step: step hooks added after prepare() would be dropped."""
+    seen = set()
+    while optimizer is not None and id(optimizer) not in seen:
+        seen.add(id(optimizer))
+        inner = getattr(optimizer, "optimizer", None)
+        if inner is None or not hasattr(inner, "param_groups"):
+            return
+        saved = optimizer.__dict__.get("_optimizer_original_step_method")
+        if saved is not None and "_optimizer_patched_step_method" in optimizer.__dict__:
+            current = inner.step
+            if saved != current:
+                try:
+                    from accelerate.optimizer import patch_optimizer_step
+                except Exception:
+                    return
+                optimizer._optimizer_original_step_method = current
+                optimizer._optimizer_patched_step_method = patch_optimizer_step(optimizer, current)
+        optimizer = inner
+
+
+def _innermost_optimizer(optimizer):
+    seen = set()
+    while (
+        hasattr(getattr(optimizer, "optimizer", None), "param_groups") and id(optimizer) not in seen
+    ):
+        seen.add(id(optimizer))
+        optimizer = optimizer.optimizer
+    return optimizer if hasattr(optimizer, "param_groups") else None
+
+
+def _auto_adapters(optimizer, dtype):
+    for group in optimizer.param_groups:
+        for p in group["params"]:
+            if getattr(p, "_unsloth_auto_bf16_lora", False) and p.dtype == dtype:
+                yield p
+
+
+def cast_auto_bf16_adapters_(optimizer):
+    """get_peft_model's automatic bfloat16 expert LoRA (lora_dtype unset) only tags the float32 adapters; the trainer
+    casts them here, before the rounding is enabled, so a custom training loop never sees bfloat16 adapters."""
+    optimizer = _innermost_optimizer(optimizer)
+    if optimizer is None:
+        return 0
+    cast = 0
+    for p in list(_auto_adapters(optimizer, torch.float32)):
+        p._unsloth_auto_fp32 = p.data  # restored bit for bit if this optimizer does not round it
+        p.data = p.data.to(torch.bfloat16)
+        cast += 1
+    return cast
+
+
+def restore_unrounded_auto_bf16_adapters_(optimizer):
+    """Automatic bfloat16 adapters this optimizer does not round (SGD, Adagrad, Adafactor, rounding turned off) go
+    back to float32 before the first step, which keeps the default float32 behavior. Returns how many it restored."""
+    optimizer = _innermost_optimizer(optimizer)
+    if optimizer is None:
+        return 0
+    covered = getattr(optimizer, "_unsloth_sr_index", None) or {}
+    own = bf16_stochastic_rounding_enabled() and getattr(optimizer, "_unsloth_rounds_bf16", False)
+    restored = 0
+    for p in list(_auto_adapters(optimizer, torch.bfloat16)):
+        original = p.__dict__.pop("_unsloth_auto_fp32", None)
+        if not own and id(p) not in covered:
+            p.data = original if original is not None else p.data.to(torch.float32)
+            restored += 1
+    if restored:
+        print(
+            f"Unsloth: this optimizer does not step bfloat16 weights with stochastic rounding, so {restored} LoRA "
+            "adapter tensors stay float32 instead of switching to bfloat16 to save memory."
+        )
+    return restored
+
+
 def patch_trainer_bf16_stochastic_rounding(Trainer):
     """create_scheduler: the optimizer exists and the LR scheduler has not yet wrapped its step."""
     original = Trainer.create_scheduler
@@ -2259,6 +2333,11 @@ def patch_trainer_bf16_stochastic_rounding(Trainer):
     ):
         target = optimizer if optimizer is not None else getattr(self, "optimizer", None)
         if getattr(self, "lr_scheduler", None) is None:
+            try:
+                # Before the optimizer patches below inspect the weights' dtypes.
+                cast_auto_bf16_adapters_(target)
+            except Exception as exc:
+                print(f"Unsloth: the automatic bfloat16 LoRA adapters were not cast ({exc}).")
             try:
                 # Before the rounding wraps its step: torchao low-bit Adam steps large weights in row chunks.
                 from .torchao_chunked_step import chunk_torchao_low_bit_step
@@ -2293,6 +2372,17 @@ def patch_trainer_bf16_stochastic_rounding(Trainer):
                 enable_bf16_stochastic_rounding(target, seed = getattr(self.args, "seed", 3407))
             except Exception as exc:  # never block training on this
                 print(f"Unsloth: bfloat16 stochastic rounding was not enabled ({exc}).")
+        if getattr(self, "lr_scheduler", None) is None:
+            try:
+                restore_unrounded_auto_bf16_adapters_(target)
+            except Exception as exc:
+                print(f"Unsloth: could not check the automatic bfloat16 LoRA adapters ({exc}).")
+            try:
+                _refresh_accelerate_saved_step(target)
+            except Exception as exc:
+                print(
+                    f"Unsloth: optimizer step hooks may not survive accelerate's GradScaler ({exc})."
+                )
         return original(self, num_training_steps, optimizer, *args, **kwargs)
 
     setattr(create_scheduler, _MARK, True)

@@ -22,11 +22,8 @@ const { ToolCodeCell } = loadWithStubs<typeof ToolCodeCellModule>(
   {
     react: React,
     "react/jsx-runtime": jsxRuntime,
-    "@/lib/copy-to-clipboard": {
-      copyToClipboard: async (text: string) => {
-        copied.push(text);
-        return false;
-      },
+    "@/hooks/use-copy-feedback": {
+      useCopyFeedback: () => ({ copied: false, copy: async (text: string) => copied.push(text) }),
     },
     "@/lib/escape-bidi-controls": escapeBidi,
     "@/lib/markdown-plugins": markdownPlugins,

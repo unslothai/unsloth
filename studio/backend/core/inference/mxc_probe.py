@@ -80,8 +80,7 @@ def host_prep_remediation() -> str | None:
         )
         advice = (
             f"MXC reports missing host preparation: {', '.join(steps)}{reboot}. "
-            f"Run {command} and approve the administrator prompt, or use Settings > Sandbox > "
-            "Prepare this PC."
+            f"Run {command} once in an administrator PowerShell."
         )
     with _lock:
         # None = wxc-exec could not tell: asked again next time rather than kept as "nothing missing".
