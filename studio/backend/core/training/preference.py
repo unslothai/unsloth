@@ -13,6 +13,7 @@ import json
 import math
 import re
 from contextlib import contextmanager
+from os.path import commonprefix
 from typing import Any, Iterable, Optional
 
 from .grpo import (
@@ -663,8 +664,6 @@ def fit_rows_with_tools(
     without a message, from the list of functions or from the answer. Older TRL also cuts a DPO prompt and answer at
     half the context each; those limits in `config` grow to what the kept rows need, unless the run sets
     `max_prompt_length`. Rows without functions are left as they are. Returns (dataset, rows left out)."""
-    from trl.data_utils import apply_chat_template
-
     limit = config["max_length"]
     longest = {"max_prompt_length": 0, "max_completion_length": 0}
     kept = []
@@ -672,14 +671,21 @@ def fit_rows_with_tools(
         if not row["tools"]:
             kept.append(index)
             continue
-        texts = apply_chat_template(row, tokenizer, **row_tools_kwargs(row))
+
+        def render(turns, **kwargs):
+            return tokenizer.apply_chat_template(
+                turns, tokenize = False, **row_tools_kwargs(row), **kwargs
+            )
+
+        ends_on_reply = row["prompt"][-1]["role"] == "assistant"
+        prompt_text = render(row["prompt"], add_generation_prompt = not ends_on_reply)
         # One token of room at each end: older TRL adds a BOS and an EOS.
-        prompt = text_token_count(tokenizer, texts["prompt"]) + 1
-        answer = 1 + max(
-            text_token_count(tokenizer, texts[key])
-            for key in ("chosen", "rejected", "completion")
-            if key in texts
-        )
+        prompt, answer = text_token_count(tokenizer, prompt_text) + 1, 0
+        for key in ("chosen", "rejected", "completion"):
+            if row.get(key):
+                text = render(row["prompt"] + row[key])
+                start = len(commonprefix([prompt_text, text]))
+                answer = max(answer, text_token_count(tokenizer, text[start:]) + 1)
         if prompt + answer > limit or prompt > (max_prompt_length or limit):
             continue
         kept.append(index)

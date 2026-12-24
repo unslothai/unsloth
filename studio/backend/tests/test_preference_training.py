@@ -560,7 +560,6 @@ class _WordTokenizer:
 
 
 def test_rows_whose_tools_do_not_fit_are_left_out_and_counted():
-    pytest.importorskip("trl")
     pref = _pref()
     about = {"short": "a b", "long": "w " * 60, "too long": "w " * 200}
     sizes = ["short", "long", "too long", None]
