@@ -345,7 +345,7 @@ jobs:
           # pytest<9.2: see the first install step. pytest-timeout names a hung test instead of a `cancelled` job.
           # torchvision: unsloth_zoo.vision_utils imports it at module scope.
           uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
+            'torch>=2.4,<2.15' 'torchvision<0.30' 'torchaudio<2.12'
           # sentence-transformers rides the transformers pin so it cannot raise the ceiling, and
           # makes tests/test_st_modules_json_trust_gate.py run instead of skip.
           uv pip install --system 'transformers>=4.51,<=5.27.1' sentence-transformers
