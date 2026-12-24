@@ -226,7 +226,6 @@ def _gguf(path, arch, n_embd, n_expert):
     return ["-m", str(path)]
 
 
-# arch: (experts, the switches whose kernels ran in the measurement)
 MOE = {
     "qwen35moe": (
         256,

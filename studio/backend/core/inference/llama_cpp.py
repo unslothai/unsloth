@@ -16168,9 +16168,7 @@ def _hip_prompt_kernels_f16_kv(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _hip_prompt_kernels_resident(cmd, env) and _cpu_fa_f16_kv_on(cmd, env)
 
 
-# Linux gfx1151, UD-Q4_K_XL, 4 slots, 8K / 32K prompts: Qwen3.6-35B-A3B 1,480 / 1,152 -> 1,740 / 1,276 tok/s, LFM2.5-24B-A2B
-# 2,482 / 2,022 -> 2,827 / 2,207, same memory, decode and KLD to fp32 within 1% or better. GLM-4.7-Flash gained nothing.
-# arch: (embedding_length, expert_count) measured, the kernels that run for it
+# Measured on gfx1151 (UD-Q4_K_XL, 4 slots) at exact sizes only; GLM-4.7-Flash gained nothing, so it is not listed.
 _HIP_PROMPT_GFX11_MOE = {
     "qwen35moe": (
         (2048, 256),
@@ -16186,7 +16184,6 @@ _HIP_PROMPT_GFX11_MOE = {
 
 
 def _hip_prompt_gfx11_moe(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The conditions of Qwen4, and only the measured size: larger models of the same architecture were not run."""
     model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
     if not model or not _hip_prompt_kernels_f16_kv(cmd, env):
         return False

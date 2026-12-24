@@ -395,7 +395,6 @@ def test_strix_halo_prompt_kernels_change_nothing_else(plan):
     linux = "rocm-linux|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_torch"
     assert added(linux + "_pk_off") - {"UNSLOTH_HIP_PROMPT_KERNELS"} == added(linux)
     assert not kernels & added("rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|gfx1151_torch_pk")
-    # Qwen3.6-35B-A3B gets the five that run for it.
     five = kernels - {"GGML_HIP_LI_WMMA", "GGML_HIP_HC_UPMIX"}
     for group, want in (("rocm-linux", five), ("rocm-win", set())):
         old = f"{group}|qwen36_35b_a3b_q4kxl|v100|g4|r128|gfx1151_torch"
