@@ -7,9 +7,16 @@
 // tool loop. No thread id is sent, so nothing lands in chat's history, memory or search.
 
 import type { ThreadMessage } from "@assistant-ui/react";
-import { parseAssistantContent, useChatRuntimeStore } from "@/features/chat";
+import {
+  type CarriedPart,
+  appendRecoveredDelta,
+  createGenerationToolRecovery,
+  requestParsesThinkTags,
+  restoreCarriedPartsFromRaw,
+  useChatRuntimeStore,
+} from "@/features/chat";
 import { modelReadsSamplingSeed } from "@/features/chat/types/runtime";
-import { type ChatFeatures, type SessionPart, sessionRequestBody } from "../lib/bench-math";
+import { type ChatFeatures, SESSION_THREADS, sessionRequestBody } from "../lib/bench-math";
 
 export function userMessage(id: string, text: string): ThreadMessage {
   return {
@@ -22,50 +29,72 @@ export function userMessage(id: string, text: string): ThreadMessage {
   } as unknown as ThreadMessage;
 }
 
-export function assistantMessage(id: string, parts: readonly SessionPart[]): ThreadMessage {
+export function assistantMessage(id: string, content: readonly unknown[]): ThreadMessage {
   return {
     id,
     role: "assistant",
     createdAt: new Date(0),
     status: { type: "complete", reason: "stop" },
     metadata: { custom: {} },
-    content: [
-      ...parts.flatMap((p): object[] => {
-        // Thinking can arrive as <think> markup in the text; chat splits it out the same way.
-        if (p.type === "text") return parseAssistantContent(p.text);
-        if (p.type === "reasoning") return [p];
-        const t = p.call;
-        return [
-          {
-            type: "tool-call",
-            toolCallId: t.id,
-            toolName: t.name,
-            args: t.args,
-            argsText: t.argsText,
-            ...(t.result !== undefined ? { result: t.result } : {}),
-            ...(t.provenance ? { provenance: t.provenance } : {}),
-          },
-        ];
-      }),
-    ],
+    content,
   } as unknown as ThreadMessage;
 }
 
-/** Chat's request for this history, minus what would tie it to a chat (thread id) or to chat's own
- *  Max Tokens, which the sweep sets. */
-export async function chatSessionFields(
-  history: readonly ThreadMessage[],
-): Promise<{ fields: Record<string, unknown>; features: ChatFeatures }> {
+let replies = 0;
+
+/** Folds a reply's stream into the message parts chat saves, with chat's own code for rebuilding a
+ *  reply from its events: tool calls, results, thinking and text come out as chat would replay them. */
+export function createReplyRecorder(fields: Record<string, unknown> = {}) {
+  const carried: CarriedPart[] = [];
+  const tools = createGenerationToolRecovery(carried, `bench-${++replies}`);
+  let reply = {
+    raw: "",
+    reasoningOpen: false,
+    parseThink: requestParsesThinkTags(fields),
+    splitReasoningSeen: false,
+  };
+  let seq = 0;
+  return {
+    add(chunk: Record<string, unknown>): void {
+      tools.apply(chunk, reply.raw.length, ++seq);
+      const choices = chunk.choices as { delta?: unknown }[] | undefined;
+      if (choices?.[0]) reply = appendRecoveredDelta(reply, choices[0].delta);
+    },
+    content: () =>
+      restoreCarriedPartsFromRaw(reply.reasoningOpen ? `${reply.raw}</think>` : reply.raw, carried, {
+        parseThink: reply.parseThink,
+      }),
+    toolNames: () =>
+      carried.flatMap(({ part }) => {
+        const { type, toolName } = part as { type?: string; toolName?: string };
+        return type === "tool-call" && toolName ? [toolName] : [];
+      }),
+  };
+}
+
+export type ReplyRecorder = ReturnType<typeof createReplyRecorder>;
+
+export interface ChatTurnSnapshot {
+  fields: Record<string, unknown>;
+  system: unknown;
+  features: ChatFeatures;
+}
+
+/** Everything chat would send besides the conversation, read once per sweep: a project opened or a
+ *  setting changed while it runs must not change what later rows measure. Minus what would tie it to a
+ *  chat (thread id) or to chat's own Max Tokens, which the sweep sets. */
+export async function snapshotChatTurn(): Promise<ChatTurnSnapshot> {
   const chat = await import("@/features/chat/api/chat-adapter");
-  const plain = history.map((m) => {
-    const content = (m.content as readonly { type: string; text?: string }[]) ?? [];
-    return { role: m.role, content: content.map((p) => p.text ?? "").join("\n") };
-  });
+  const first = SESSION_THREADS[0][0];
   const replay = await chat.buildLocalTokenCountHistory(
-    history as unknown as Parameters<typeof chat.buildLocalTokenCountHistory>[0],
+    [userMessage("snapshot", first)] as unknown as Parameters<typeof chat.buildLocalTokenCountHistory>[0],
     undefined,
   );
-  const extras = await chat.buildLocalTokenCountExtras(undefined, plain, replay.rolling);
+  const extras = await chat.buildLocalTokenCountExtras(
+    undefined,
+    [{ role: "user", content: first }],
+    replay.rolling,
+  );
   const state = useChatRuntimeStore.getState();
   const activeModel = state.models.find((m) => m.id === state.params.checkpoint);
   const seed = modelReadsSamplingSeed(activeModel, state.loadedEngine) ? state.params.seed : null;
@@ -76,8 +105,29 @@ export async function chatSessionFields(
     permissionMode: state.permissionMode,
     seed,
   });
-  const system = replay.messages[0]?.role === "system";
-  return { fields, features: chatFeatures(fields, system) };
+  const system = replay.messages[0]?.role === "system" ? replay.messages[0] : null;
+  return { fields, system, features: chatFeatures(fields, system !== null) };
+}
+
+/** One turn: the snapshot plus this conversation. `sandboxId` keeps its tools' files apart from other
+ *  conversations and out of the open project's folder. */
+export async function sessionTurnFields(
+  snapshot: ChatTurnSnapshot,
+  history: readonly ThreadMessage[],
+  sandboxId: string,
+): Promise<Record<string, unknown>> {
+  const chat = await import("@/features/chat/api/chat-adapter");
+  const { messages, rolling: _rolling, ...replay } = await chat.buildLocalTokenCountHistory(
+    history as unknown as Parameters<typeof chat.buildLocalTokenCountHistory>[0],
+    undefined,
+  );
+  const turns = messages.filter((m) => m.role !== "system");
+  return {
+    ...snapshot.fields,
+    ...replay,
+    ...(snapshot.fields.enable_tools === true ? { session_id: sandboxId } : {}),
+    messages: snapshot.system ? [snapshot.system, ...turns] : turns,
+  };
 }
 
 export function chatFeatures(fields: Record<string, unknown>, systemPrompt: boolean): ChatFeatures {

@@ -9,6 +9,7 @@ import type { ThreadMessage } from "@assistant-ui/react";
 import { authFetch } from "@/features/auth";
 import {
   type InferenceStatusResponse,
+  deleteChatThreads,
   getInferenceStatus,
   loadModel,
   unloadModel,
@@ -21,7 +22,10 @@ import { resolveGpuVramUsedGb } from "@/hooks/gpu-vram";
 import type { SystemInfoResponse } from "@/hooks/use-system";
 import {
   assistantMessage,
-  chatSessionFields,
+  createReplyRecorder,
+  type ReplyRecorder,
+  sessionTurnFields,
+  snapshotChatTurn,
   userMessage,
 } from "./chat-session";
 import { holdChatSettings } from "../lib/chat-hold";
@@ -39,21 +43,17 @@ import {
   type BenchRun,
   type RunMeta,
   type RunResult,
-  type SessionPart,
   type VariantLoad,
   type VariantOutcome,
   generationStop,
   lanePromptIndex,
   looksOutOfMemory,
   looksOutOfVram,
-  notePartText,
-  noteToolEvent,
   offloadDemand,
   canonicalSpec,
   completionTokens,
   repRate,
   spilled,
-  toolCallsOf,
   heldFromChat,
   pinFromServed,
   promptsFor,
@@ -198,8 +198,7 @@ interface Completion {
   usageTokens: number | null;
   timings: Record<string, unknown>;
   toolCalls: ToolCall[];
-  /** The reply's text, reasoning and server tool calls, in the order they streamed. */
-  parts: SessionPart[];
+  reply: ReplyRecorder;
 }
 
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -318,7 +317,7 @@ async function streamOnce(
   let usageTokens: number | null = null;
   let timings: Record<string, unknown> = {};
   const calls: ToolCall[] = [];
-  const parts: SessionPart[] = [];
+  const reply = createReplyRecorder(chatFields);
   // A stream cut before [DONE] or a finish_reason measured only a prefix.
   let finished = false;
   for (;;) {
@@ -350,13 +349,8 @@ async function streamOnce(
           throw new Error(
             "A tool call is waiting for approval because chat's tool permission is Ask. Set it to Auto or Full access, or turn the tools off, then run again",
           );
-        noteToolEvent(parts, chunk);
-        continue;
       }
-      if (chunk.type === "tool_end") {
-        noteToolEvent(parts, chunk);
-        continue;
-      }
+      reply.add(chunk);
       if (chunk.timings && typeof chunk.timings === "object")
         timings = chunk.timings as Record<string, unknown>;
       const usage = chunk.usage as { completion_tokens?: unknown } | undefined;
@@ -373,9 +367,6 @@ async function streamOnce(
           delta.reasoning_content,
           delta.reasoning,
         ].find((x) => typeof x === "string" && x.length > 0);
-        const think = delta.reasoning_content ?? delta.reasoning;
-        if (typeof think === "string") notePartText(parts, "reasoning", think);
-        if (typeof delta.content === "string") notePartText(parts, "text", delta.content);
         const callDeltas = Array.isArray(delta.tool_calls)
           ? (delta.tool_calls as Record<string, unknown>[])
           : [];
@@ -401,7 +392,7 @@ async function streamOnce(
     usageTokens,
     timings,
     toolCalls: calls.filter(Boolean),
-    parts,
+    reply,
   };
 }
 
@@ -447,6 +438,9 @@ export async function runBenchmark(
   // Setup lives inside the restore scope below: a Stop during it must still put chat back.
   let run: BenchRun | null = null;
   let swapped = false;
+  // One per conversation that could run tools, deleted with their files once the sweep ends.
+  const sandboxes: string[] = [];
+  let conversations = 0;
   const setOutcome = (o: VariantOutcome) => {
     if (!run) return;
     run.outcomes = run.outcomes.map((x) => (x.label === o.label ? o : x));
@@ -518,6 +512,7 @@ export async function runBenchmark(
     const benched = loadedModelKey(base.model_path, base.gguf_variant);
     const sampling = chatSampling(useChatRuntimeStore.getState());
     config = { ...config, temperature: sampling.temperature };
+    const chatTurn = session ? await snapshotChatTurn() : null;
     run = {
       id: `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       createdAt: Date.now(),
@@ -527,11 +522,12 @@ export async function runBenchmark(
       kv: status.cache_type_kv ?? null,
       context: status.context_length ?? null,
       config,
-      meta: await readMeta(signal),
+      meta: { ...(await readMeta(signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
       base: chatSettings(useChatRuntimeStore.getState()),
       outcomes: config.variants.map((v) => ({ label: v.label, state: "queued" })),
       results: [],
     };
+    const benchRun = run;
     events.onStart(run);
     const wantsDrafter = config.variants.some((v) => drafterKind(v.load.speculative_type) !== null);
     const caps =
@@ -667,7 +663,7 @@ export async function runBenchmark(
           withLimit(genLimitMs(config.maxTokens), lanes.signal, what, fn);
         const lane = async (k: number): Promise<Turn[]> => {
           const first = lanePromptIndex(config.rotatePrompts, rep, k, prompts.length);
-          if (!session)
+          if (!chatTurn)
             return [
               {
                 c: await limit("A generation", (s) =>
@@ -687,15 +683,16 @@ export async function runBenchmark(
           const thread = SESSION_THREADS[first % SESSION_THREADS.length];
           const turns: Turn[] = [];
           const history: ThreadMessage[] = [];
+          const sandboxId = `${benchRun.id}-${++conversations}`;
+          if (chatTurn.fields.enable_tools === true) sandboxes.push(sandboxId);
           for (let t = 0; t < Math.min(SESSION_TURNS, thread.length); t++) {
             history.push(userMessage(`bench-u${k}-${t}`, thread[t]));
-            const { fields, features } = await chatSessionFields(history);
-            if (run && !run.meta.chat) run.meta.chat = features;
+            const fields = await sessionTurnFields(chatTurn, history, sandboxId);
             const c = await limit("A session turn", (s) =>
               streamOnce(modelId, null, config, sampling, s, events.leaseHolder, fields),
             );
             turns.push({ c, promptIndex: first % SESSION_THREADS.length, turn: t });
-            history.push(assistantMessage(`bench-a${k}-${t}`, c.parts));
+            history.push(assistantMessage(`bench-a${k}-${t}`, c.reply.content()));
           }
           return turns;
         };
@@ -748,7 +745,7 @@ export async function runBenchmark(
               streams,
               stream: streams > 1 ? k : null,
               turn,
-              tools: toolCallsOf(c.parts).map((x) => x.name).join(",") || null,
+              tools: c.reply.toolNames().join(",") || null,
               cachedTokens: num(t.cache_n),
             };
             run.results.push(result);
@@ -827,6 +824,7 @@ export async function runBenchmark(
         ),
       );
     }
+    void deleteChatThreads(sandboxes, { deleteFiles: true }).catch(() => undefined);
     // Chat's status poll can still adopt the restore a few seconds later.
     window.setTimeout(chatHold.release, HOLD_AFTER_RESTORE_MS);
   }
