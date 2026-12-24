@@ -2,15 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton's C helper (cuda_utils, hip_utils) for Windows, built ahead of time so that it can be signed.
-
-Triton compiles it on every PC, and Smart App Control refuses that new, unsigned file. The sources come unchanged from
-the published triton-windows wheels. One py3-none wheel per platform holds every Triton and Python version:
-``unsloth_triton_helper/<sha256 of the source, 16 digits>/<name><EXT_SUFFIX>``; unsloth/_windows_refused_libraries.py
-picks the file and falls back to Triton's own build.
-
-pip install ziglang==0.17.1; python build.py --out dist   (any OS)
-"""
+"""Triton's C helper for Windows, built and signed ahead of time, since Smart App Control refuses the one Triton compiles per PC."""
 
 from __future__ import annotations
 
@@ -31,14 +23,12 @@ VERSION = "1.0.0"
 NAME = "unsloth_triton_helper"
 LIBHIP_ENV = "UNSLOTH_TRITON_LIBHIP"
 
-# triton-windows wheels the sources are taken from. 3.8.0.post28 and the ARM64 wheels have the same sources.
 TRITON = {
     "3.7.0.post26": "74f82c6b7c6a26d6c5bbdf93ce9204e972af34cc1d3b23173108cc0c2126be58",
     "3.7.1.post27": "e8ed215c02afc85a81f0097196f8bebdf6f68085f1bc0fe8771b9a74783f15ab",
     "3.8.0.post29": "afb9bdbfae16fd9ac1450d2250f25c2ef0511384bf5354eb32e23e706978bf1e",
     "3.9.0.post30": "a3d0034649de95a8bb19bd805b33d230c87af5a031fa26bddbb56b490acc2436",
 }
-# Headers and import library: nuget.org packages "python" (x64) and "pythonarm64".
 PYTHON = {
     "3.11.9": (
         "9283876d58c017e0e846f95b490da3bca0fc0a6ee1134b2870677cfb7eec3c67",
@@ -84,7 +74,6 @@ def key(source):
 
 
 def sources(cache, work):
-    """{(helper, key): (source file, include folder)} of every pinned Triton."""
     found = {}
     index = json.load(
         urllib.request.urlopen("https://pypi.org/pypi/triton-windows/json", timeout = 60)
@@ -104,7 +93,7 @@ def sources(cache, work):
                     wheel.extract(name, work / version)
             text = source.decode()
             if backend == "amd":
-                # Triton writes this PC's path of the HIP library into the source; ours is asked for when it loads.
+                # Triton writes this PC's HIP library path into the source; ours reads it from the environment instead.
                 if LIBHIP not in text or text.count("dlopen(hipLibSearchPaths[i],") != 1:
                     raise SystemExit(f"triton {version}: unknown hip driver.c")
                 text = text.replace(
@@ -179,7 +168,6 @@ def compile_all(platform, found, cache, work):
             )
             link = []
             if helper == "cuda_utils":
-                # The driver functions the source calls, imported from the driver's own nvcuda.dll.
                 calls = re.findall(
                     rb"(?<=\0)cu[A-Z]\w+(?=\0)",
                     Path(f"{stem}.o").read_bytes().replace(b"\0", b"\0\0"),

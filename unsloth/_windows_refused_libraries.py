@@ -225,7 +225,6 @@ def _check_hf_xet(runtime):
 
 
 def _signed_helper(name, source):
-    """The file in unsloth_triton_helper for this source and this Python, or None."""
     suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
     place = importlib.util.find_spec("unsloth_triton_helper")
     if place is None or not place.origin:
@@ -242,8 +241,7 @@ def _signed_helper(name, source):
 
 
 def _use_signed_triton_helper(build):
-    """Triton compiles its C helper on each PC, and Smart App Control refuses that new file. Ours is signed."""
-    # Triton 3.8 and later load every compiled module through _compile_so, 3.7 in compile_module_from_src.
+    # Triton 3.8 and later compile through _compile_so; 3.7 through compile_module_from_src.
     entry = "_compile_so" if hasattr(build, "_compile_so") else "compile_module_from_src"
     original = getattr(build, entry, None)
     if original is None or getattr(original, _MARK, False):

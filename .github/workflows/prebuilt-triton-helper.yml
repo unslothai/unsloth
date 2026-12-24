@@ -1,5 +1,3 @@
-# Triton's C helper for Windows (studio/native_kernels/triton_helper), built ahead of time and signed: Smart App
-# Control refuses the one Triton compiles on each PC. Dispatch only; `publish: false` builds and signs without uploading.
 name: Prebuilt Triton helper
 
 on:
@@ -37,7 +35,6 @@ jobs:
         with:
           python-version: '3.12'
 
-      # Zig cross-compiles both platforms here; build.py pins every source and header by checksum.
       - name: Build both wheels
         run: |
           set -euo pipefail

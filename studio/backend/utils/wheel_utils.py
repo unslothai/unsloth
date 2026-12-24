@@ -193,13 +193,11 @@ def int8_gemm_wheel_url(env: dict[str, str] | None) -> str | None:
     )
 
 
-# studio/native_kernels/triton_helper: the C helper Triton compiles on each Windows PC, prebuilt and signed.
 TRITON_HELPER_DISTRIBUTION = "unsloth-triton-helper"
 TRITON_HELPER_VERSION = "1.0.0"
 
 
 def triton_helper_wheel_url() -> str | None:
-    """The signed Triton helper for this Windows PC, else None."""
     platform = wheel_platform_tag()
     if platform not in ("win_amd64", "win_arm64"):
         return None

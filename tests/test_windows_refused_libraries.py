@@ -521,7 +521,6 @@ _ENTRIES = {
 
 
 def _triton_loads(tmp_path, monkeypatch, entry, sources):
-    """What Triton gets for each (helper, source) once Unsloth's import hook has seen triton.runtime.build."""
     module = _load()
     monkeypatch.setattr(importlib.machinery, "EXTENSION_SUFFIXES", [".py"])
     for folder, body in (("triton", ""), ("triton/runtime", ""), ("unsloth_triton_helper", "")):

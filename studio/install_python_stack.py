@@ -8124,7 +8124,6 @@ def _ensure_int8_gemm() -> None:
 
 
 def _ensure_triton_helper() -> None:
-    """Windows: the signed C helper, so that Triton compiles none here, which Smart App Control refuses. Only warns."""
     if not IS_WINDOWS or NO_TORCH or _installed_distribution_version("triton-windows") is None:
         return
     installed = _installed_distribution_version(TRITON_HELPER_DISTRIBUTION)
