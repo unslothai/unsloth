@@ -2177,12 +2177,14 @@ def test_an_llm_swap_is_refused_while_a_media_job_runs(world, llm, monkeypatch):
     assert "echo: hi" in _call(world, {**args, "unload_chat_model": "false"})
 
 
-@pytest.mark.parametrize("mode, busy", [("off", True), ("off", False), ("always", True)])
-def test_a_switch_request_checks_for_media_jobs_right_before_it_loads(monkeypatch, mode, busy):
+@pytest.mark.parametrize("mode", ["off", "always"])
+@pytest.mark.parametrize("why", [None, "media job", "seat taken"])
+def test_a_switch_request_is_checked_right_before_it_loads(monkeypatch, mode, why):
     from core.inference.chat_media_swap import ERR_MEDIA_BUSY
     from utils.multi_model_settings import multi_model_mode_for_request
 
-    monkeypatch.setattr(tool, "_any_media_job", lambda: busy)
+    monkeypatch.setattr(tool, "_any_media_job", lambda: why == "media job")
+    monkeypatch.setattr(tool, "_seat_taken", lambda: why == "seat taken")
 
     async def scenario():
         loads = []
@@ -2196,8 +2198,9 @@ def test_a_switch_request_checks_for_media_jobs_right_before_it_loads(monkeypatc
         return loads, None
 
     loads, refusal = asyncio.run(scenario())
-    if mode == "off" and busy:
-        assert loads == [] and refusal == ERR_MEDIA_BUSY
+    if mode == "off" and why:
+        assert loads == []
+        assert refusal == (ERR_MEDIA_BUSY if why == "media job" else tool.ERR_SEAT_TAKEN)
     else:
         assert loads == ["library-model-ask"] and refusal is None
 

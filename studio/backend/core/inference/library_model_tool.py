@@ -39,6 +39,7 @@ ERR_NON_GGUF_CHAT = (
     "Error: this model cannot run beside the chat model, and only a GGUF chat model can be "
     "unloaded and put back mid-chat. Run it from its own page instead."
 )
+ERR_SEAT_TAKEN = "Error: another chat model was loaded meanwhile, so this one was not."
 ERR_NEEDS_LYRICS = (
     "Error: {model} makes songs. Give the words in lyrics and describe the music in prompt."
 )
@@ -1013,8 +1014,8 @@ _LOADS: contextvars.ContextVar = contextvars.ContextVar("library_model_loads", d
 
 
 def _switch_request(label: str):
-    """An in-process request that may load its model. The load is refused while an image or video job
-    runs, unless it evicts nothing."""
+    """An in-process request that may load its model. Unless the load evicts nothing, it is refused
+    while an image or video job runs or once another request's model is in the chat seat."""
     from fastapi import HTTPException
 
     from core.inference.chat_media_swap import ERR_MEDIA_BUSY
@@ -1027,8 +1028,12 @@ def _switch_request(label: str):
     loads = _LOADS.get()
 
     def admit() -> None:
-        if get_multi_model_mode() != "always" and _any_media_job():
-            raise HTTPException(status_code = 409, detail = ERR_MEDIA_BUSY.removeprefix("Error: "))
+        if get_multi_model_mode() != "always":
+            refusal = (
+                ERR_MEDIA_BUSY if _any_media_job() else ERR_SEAT_TAKEN if _seat_taken() else ""
+            )
+            if refusal:
+                raise HTTPException(status_code = 409, detail = refusal.removeprefix("Error: "))
         if loads is not None:
             loads.append(label)
 

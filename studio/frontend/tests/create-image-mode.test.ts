@@ -553,7 +553,7 @@ test("clicking Create image or its pill while on reopens the picker; Eject turns
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
   assert.match(
     toggle,
-    /if \(!enabled && \(runtime\.localImageModelReady \|\| runtime\.localVideoModelReady\)\) \{\s*turnOnCreateImage\(\);/,
+    /if \(\s*!enabled &&\s*\(runtime\.localImageModelReady \|\|\s*runtime\.localVideoModelReady \|\|\s*runtime\.localImageSwapReady\)\s*\) \{\s*turnOnCreateImage\(\);/,
   );
   assert.match(
     toggle,
