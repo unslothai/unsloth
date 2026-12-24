@@ -3923,6 +3923,18 @@ def _cached_embedding_gguf(candidates: list[str], *, require_variant: bool) -> O
     return None
 
 
+def _cached_embedding_gguf_size(repo: str) -> Optional[int]:
+    from pathlib import Path
+    from core.rag.embed_llama_server import LlamaServerBackend
+    from utils.models.model_config import colocated_split_shards
+
+    try:
+        path = LlamaServerBackend._resolve_cached_gguf(repo, require_variant = False)
+        return sum(shard.stat().st_size for shard in colocated_split_shards(Path(path))[0])
+    except Exception:  # noqa: BLE001 - size is advisory, never a blocker
+        return None
+
+
 def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
     """Whether the exact resolved GGUF family is complete in ``repo``'s snapshot."""
     from pathlib import Path, PurePosixPath
@@ -4267,6 +4279,7 @@ def _resolve_embedding_model_plan(
             backend = backend,
             download_repo = cached_repo,
             cached = True,
+            size_bytes = _cached_embedding_gguf_size(cached_repo),
         )
     plan = _remote_embedding_gguf_plan(candidates, token) or _search_hub_for_gguf(resolved, token)
     if plan is None:
@@ -4280,6 +4293,7 @@ def _resolve_embedding_model_plan(
                 backend = backend,
                 download_repo = cached_repo,
                 cached = True,
+                size_bytes = _cached_embedding_gguf_size(cached_repo),
             )
         # use publisher safetensors only when this process can select ST
         st_allowed = _sentence_transformers_fallback_allowed(resolved)
@@ -4316,6 +4330,7 @@ def _resolve_embedding_model_plan(
             download_repo = repo,
             files = files,
             cached = True,
+            size_bytes = _cached_embedding_gguf_size(repo),
         )
     return EmbeddingModelResolveResponse(
         embedding_model = resolved,

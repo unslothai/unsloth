@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { MULTILINGUAL_EMBEDDING_MODEL } from "../lib/switch-embedding-model";
+import { useEmbeddingDownloadSizes } from "../lib/use-embedding-download-sizes";
 import { Input } from "@/components/ui/input";
 import {
   Popover,
@@ -127,6 +128,8 @@ export function EmbeddingModelPicker({
     return rows;
   }, [results, value, defaultModel, pinnedModels]);
 
+  const downloadSizes = useEmbeddingDownloadSizes(items, open && !disabled, accessToken);
+
   const pick = (model: string) => {
     setOpen(false);
     setQuery("");
@@ -237,6 +240,7 @@ export function EmbeddingModelPicker({
           ) : (
             items.map((item) => {
               const pinned = pinnedModels?.includes(item.id) ?? false;
+              const sizeBytes = downloadSizes.get(item.id);
               return (
                 <div
                   key={item.id}
@@ -276,9 +280,9 @@ export function EmbeddingModelPicker({
                         </span>
                       ) : null}
                     </span>
-                    {item.sizeBytes ? (
+                    {sizeBytes ? (
                       <span className="shrink-0 text-ui-10 tabular-nums text-muted-foreground">
-                        {formatBytes(item.sizeBytes)}
+                        {formatBytes(sizeBytes)}
                       </span>
                     ) : null}
                   </button>
