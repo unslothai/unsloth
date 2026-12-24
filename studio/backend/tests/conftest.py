@@ -290,6 +290,18 @@ def _no_leaked_missing_patch_helpers():
 
 
 @pytest.fixture
+def tool_clock(monkeypatch):
+    """The clock tool calls are timed with; a fake tool moves ``tool_clock[0]`` to be slow."""
+    from types import SimpleNamespace
+
+    from core.inference import tool_loop_controller
+
+    now = [0.0]
+    monkeypatch.setattr(tool_loop_controller, "time", SimpleNamespace(perf_counter = lambda: now[0]))
+    return now
+
+
+@pytest.fixture
 def safe_torch_swap():
     """Import the real torch first and stop compile prewarm, so the swap never leaves a half-imported torch."""
     try:
@@ -971,6 +983,12 @@ def _isolate_xet_health_state():
     hf_xet_health.clear_xet_health()
     yield
     hf_xet_health.clear_xet_health()
+
+
+@pytest.fixture(autouse = True)
+def _no_background_whisper_install(monkeypatch):
+    from utils import whisper_cpp_update
+    monkeypatch.setattr(whisper_cpp_update, "_heal_not_before", float("inf"), raising = False)
 
 
 @pytest.fixture(autouse = True)
