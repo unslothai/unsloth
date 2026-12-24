@@ -8522,6 +8522,32 @@ def test_later_trims_take_older_results_before_the_long_document(rag_conn, monke
         assert len(held) == 1
 
 
+@pytest.mark.parametrize("other, whole", [("ask_user", True), ("web_search", False)])
+def test_only_tools_that_return_pages_take_room_from_a_long_document(
+    rag_conn, monkeypatch, other, whole
+):
+    from .test_rag_whole_document import _add_orders, _passages
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend, "count_chat_tokens", lambda messages, *_a, **_kw: len(json.dumps(messages)) // 2
+    )
+    lines = _add_orders(rag_conn, 400)
+    _passages(monkeypatch)
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "How many orders are there?"}],
+        [
+            {"type": "function", "function": {"name": name}}
+            for name in ("search_knowledge_base", other)
+        ],
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    document = payloads[0]["messages"][-1]["content"]
+    assert (lines[-1] in document) is whole and (document == "PASSAGES") is not whole
+
+
 @pytest.mark.parametrize(
     "room, resumed",
     [
