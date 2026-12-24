@@ -344,6 +344,7 @@ def _fit_context(messages, **kwargs):
     sticky_is_checkpoint = bool(kwargs.pop("sticky_is_checkpoint", True))
     # Naming a tool the request lacks makes the model print the call as text.
     recall_offered = bool(kwargs.pop("recall_offered", True))
+    thread_id = kwargs.pop("thread_id", None)
     requested_policy = kwargs.pop("context_policy", None)
     if requested_policy not in ("checkpoint", "rolling"):
         requested_policy = None
@@ -392,7 +393,8 @@ def _fit_context(messages, **kwargs):
                 replay_only = True,
                 **kwargs,
             )
-        return fit_rolling_context(messages, replay_only = True, **kwargs)
+        fit = _rolling_fit(fit_rolling_context, requested_policy, thread_id)
+        return fit(messages, replay_only = True, **kwargs)
     try:
         from core.inference import checkpoint
 
@@ -447,30 +449,46 @@ def _fit_context(messages, **kwargs):
     except Exception:  # noqa: BLE001 -- a policy failure must never break a chat
         logger.warning("Checkpoint fit failed; falling back to the rolling window", exc_info = True)
     if turn_record is not None:
-        fitted = _fit_without_reset(
+        fitted = _rolling_fit(_fit_without_reset, requested_policy, thread_id)(
             messages,
-            turn_record,
+            turn_record = turn_record,
             source = checkpoint_source,
             searchable = can_reset and recall_offered and not _archive_write_failed(),
             **kwargs,
         )
         if fitted is not None:
             return fitted
-    return _fit_rolling_remembered(messages, kwargs)
+    fit = _rolling_fit(fit_rolling_context, requested_policy, thread_id)
+    return _fit_rolling_remembered(messages, kwargs, fit)
 
 
-def _fit_rolling_remembered(messages, kwargs):
+def _rolling_fit(fit, requested_policy, thread_id):
+    """``fit`` only drops turns; without an archive, what the user said in them stays."""
+    if not _request_uses_checkpoint(requested_policy):
+        return fit
+    from core.inference import checkpoint
+
+    try:
+        from core.rag import conversation_archive
+        if conversation_archive.can_archive(thread_id):
+            return fit
+    except Exception:  # noqa: BLE001
+        pass
+    return functools.partial(checkpoint.fit_keeping_requests, fit)
+
+
+def _fit_rolling_remembered(messages, kwargs, fit):
     """`fit_rolling_context`, remembering the cut in memory when the caller has no thread to save it on.
 
     A one-off request cuts as before; a returning one replays its cut and takes the usual headroom bite.
     """
     if kwargs.get("keeps_boundary") or int(kwargs.get("sticky_dropped") or 0) > 0:
-        return fit_rolling_context(messages, **kwargs)
+        return fit(messages, **kwargs)
     from core.inference import prefix_boundary
 
     scope = ("rolling", kwargs.get("context_length"))
     remembered = prefix_boundary.recall(messages, scope)
-    fitted, truncation = fit_rolling_context(
+    fitted, truncation = fit(
         messages,
         **{**kwargs, "keeps_boundary": remembered > 0, "sticky_dropped": remembered},
     )
@@ -67753,6 +67771,7 @@ class LlamaCppBackend:
                     **_recap,
                     force_reset = compact_context,
                     recovering_thought = recovering_thought,
+                    thread_id = thread_id,
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     archive_health = _archive_health,
@@ -68960,6 +68979,8 @@ class LlamaCppBackend:
                 _fitted, _truncation = _fit_with_instruction_pins(
                     list(candidate),
                     continue_final_message = continue_flag,
+                    thread_id = thread_id,
+                    context_policy = context_policy,
                     keeps_boundary = continue_flag and _keeps_compaction_boundary(thread_id),
                     context_length = self._effective_context_length,
                     # Room the continuation needs, not the caller's cap (a small cap overstates room).
@@ -69227,6 +69248,7 @@ class LlamaCppBackend:
                         turn_record = _turn_record,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
+                        thread_id = thread_id,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                         can_reset = _iteration_can_reset,
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
@@ -69561,6 +69583,7 @@ class LlamaCppBackend:
                         turn_record = _turn_record,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
+                        thread_id = thread_id,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                         can_reset = _can_reset,
                         **_unapplied_boundary(_can_reset),
@@ -71441,9 +71464,9 @@ class LlamaCppBackend:
                         )
 
                     def _drop_preview(pending, headroom):
-                        return _fit_without_reset(
+                        return _rolling_fit(_fit_without_reset, context_policy, thread_id)(
                             pending,
-                            _turn_record.preview(),
+                            turn_record = _turn_record.preview(),
                             source = _request_branch,
                             context_length = self._effective_context_length,
                             max_tokens = _iteration_max_tokens,
@@ -72603,6 +72626,7 @@ class LlamaCppBackend:
                     turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
+                    thread_id = thread_id,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _final_can_reset,
                     reserve_tokens = _conversation_recall_reserve(thread_id),
@@ -72772,6 +72796,7 @@ class LlamaCppBackend:
                     turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
+                    thread_id = thread_id,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     **_unapplied_boundary(_can_reset),

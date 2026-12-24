@@ -1240,7 +1240,7 @@ class _Draft:
 
 def fit_without_reset(
     messages: list[dict],
-    record: TurnRecord,
+    turn_record: TurnRecord,
     *,
     context_length: int,
     max_tokens: Optional[int],
@@ -1259,10 +1259,10 @@ def fit_without_reset(
     from core.inference import context_window
 
     prompt_target = context_window.prompt_budget(context_length, max_tokens)
-    draft = record.open(messages, source)
+    draft = turn_record.open(messages, source)
     if draft is None:
         return None
-    base = record.originals(messages)
+    base = turn_record.originals(messages)
     # Proves a long history too long from its newest part, without rendering all of it.
     proof = context_window._counted_overflow(
         base, prompt_target, count_tokens, estimate_message, protected_message_ids
