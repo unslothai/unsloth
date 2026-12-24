@@ -310,6 +310,12 @@ class TestReviewFindings:
         assert result.startswith("Error:") and "does not exist" not in result
         assert (mount / "README.md").read_text() == "# A\n"
 
+    def test_a_mounted_path_names_the_workdir_copy_without_editing_it(self, workdir, mount):
+        (workdir / "a.py").write_text("x = 1\n")
+        result = _edit(path = f"{mount}/a.py", old_string = "x = 1", new_string = "x = 2")
+        assert result.startswith("Error:") and result.endswith("own copy, use 'a.py'.")
+        assert (workdir / "a.py").read_text() == "x = 1\n"
+
     def test_a_concurrent_write_is_not_silently_reverted(self, workdir):
         target = workdir / "s.py"
         target.write_text("A = 1\nB = 2\n")

@@ -88,8 +88,12 @@ def test_code_interpreter_prefix_maps_to_workdir(workdir, path):
 def test_mounted_folder_is_not_mapped_to_workdir(workdir, tmp_path_factory, monkeypatch):
     mount = tmp_path_factory.mktemp("workspace")
     monkeypatch.setattr(tools, "_MISSING_PATH_PREFIXES", (str(mount),))
-    result = view_image(f"{mount}/image.png", str(workdir))
-    assert result == "Error: image is outside this conversation's working directory."
+    outside = "Error: image is outside this conversation's working directory."
+    assert view_image(f"{mount}/missing.png", str(workdir)) == outside
+    # Isolated python saved it here because the prefix is absent from its own filesystem.
+    assert view_image(f"{mount}/image.png", str(workdir)).startswith("Opened image.")
+    (mount / "image.png").write_bytes((workdir / "image.png").read_bytes())
+    assert view_image(f"{mount}/image.png", str(workdir)) == outside
 
 
 @pytest.mark.parametrize("bypass", [False, True])

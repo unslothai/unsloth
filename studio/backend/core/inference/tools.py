@@ -13376,9 +13376,10 @@ def _edit_file_resolve(
     if not disable_sandbox and not already_inside:
         for prefix in _MISSING_PATH_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
+                inner = candidate[len(prefix) :].lstrip("/")
                 mounted = os.path.exists(prefix)
                 if not mounted:
-                    candidate = candidate[len(prefix) :].lstrip("/")
+                    candidate = inner
                 break
     if not candidate:
         return None, "Error: 'path' is required."
@@ -13389,14 +13390,15 @@ def _edit_file_resolve(
         return None, f"Error: cannot resolve path '{raw}'."
     # Full access runs python/terminal unsandboxed already; confining this one only pushes models to cat.
     if not disable_sandbox and _is_outside_workdir(target, workdir):
+        advice = f"Use a relative path (for example '{os.path.basename(raw) or 'file.py'}')."
+        if mounted:
+            advice = "To write there, use python or terminal with that same path."
+            local = os.path.join(workdir, inner)
+            if os.path.isfile(local) and not _is_outside_workdir(local, workdir):
+                advice += f" To edit the working directory's own copy, use '{inner}'."
         return None, (
             f"Error: '{raw}' is outside this conversation's working directory, "
-            "which is the only place edit_file can write. "
-            + (
-                "To write there, use python or terminal with that same path."
-                if mounted
-                else f"Use a relative path (for example '{os.path.basename(raw) or 'file.py'}')."
-            )
+            f"which is the only place edit_file can write. {advice}"
         )
     return target, ""
 

@@ -40,8 +40,13 @@ def _strip_habit_prefix(path: str, root: str) -> str:
     except ValueError:
         pass
     for prefix in _MISSING_PATH_PREFIXES:
-        if (path == prefix or path.startswith(prefix + "/")) and not os.path.exists(prefix):
-            return path[len(prefix) :].lstrip("/") or "."
+        if path == prefix or path.startswith(prefix + "/"):
+            inner = path[len(prefix) :].lstrip("/") or "."
+            # Isolated python has a private /tmp, so its shim can remap a prefix that exists out here.
+            only_in_workdir = not os.path.lexists(path) and os.path.lexists(
+                os.path.join(root, inner)
+            )
+            return inner if only_in_workdir or not os.path.exists(prefix) else path
     return path
 
 
