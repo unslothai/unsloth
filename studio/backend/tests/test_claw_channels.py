@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import pytest
 
-from core.claw.commands import is_command
 from core.claw import config as claw_config
 from core.claw import delivery, history, store
 from core.claw.channels.telegram import TelegramError
@@ -71,6 +70,7 @@ async def test_a_revoked_token_no_longer_shows_as_connected(claw):
     assert await _until(lambda: not service.telegram.connected, 40)
     assert "Unauthorized" in service.telegram.status()["last_error"]
     fake.token = token
+    fake.inject_text("ends the next long poll")
     assert await _until(lambda: service.telegram.connected, 20)
 
 
@@ -79,6 +79,8 @@ async def test_a_message_that_starts_with_a_path_is_no_command(claw):
     fake.inject_text("/home/me/notes.txt what is in this?")
     assert await _until(lambda: len(script.calls) == 1 and not service.lane.turn_active)
     assert script.calls[0]["messages"][-1]["content"].endswith("notes.txt what is in this?")
+    from core.claw.commands import is_command
+
     known = ("/new", "/model qwen", "/start@my_bot", "/help\nnow", "/")
     assert all(map(is_command, known)) and not is_command("say /new")
 
