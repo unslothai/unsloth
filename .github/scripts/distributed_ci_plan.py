@@ -2,11 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Which multi-rank test files a pull request can affect, and the fewest jobs that run them.
-
-The nightly and main runs of distributed-cpu-ci.yml record which functions of unsloth/ every test file runs, in every
-rank (tests/_shared/ran_record.py). `merge` joins those records, `plan` compares a pull request with them. Anything
-the record does not cover, and any error here, runs the test file or everything."""
+"""The multi-rank test files a pull request can affect, from a full run's record; anything unknown runs everything."""
 
 from __future__ import annotations
 
@@ -32,7 +28,7 @@ WORKFLOW = ".github/workflows/distributed-cpu-ci.yml"
 LEGS = {"main": "distributed-cpu-tests", "floor": "cp-floor-pins"}
 FORMAT = 1
 OLDEST_DAYS = 4
-# They decide how every test runs. Shared helpers need no entry: what the conftest loads or reads counts for all.
+# Decide how every test runs. Other shared helpers need no entry: what conftest loads counts for all.
 EVERYTHING = (
     "pyproject.toml",
     "tests/conftest.py",
@@ -45,24 +41,20 @@ EVERYTHING = (
     WORKFLOW,
 )
 REQUIREMENTS = "studio/backend/requirements/"
-# These two write the source of the trainers in unsloth_compiled_cache/, whose functions the record lists too.
 TRAINER_WRITERS = ("unsloth/models/rl.py", "unsloth/models/rl_replacements.py")
 TRAINERS = r"unsloth_compiled_cache/Unsloth\w+Trainer\.py"
-# Packing: checkout and install of a job, the tests a job should hold, and what an unmeasured file counts.
 SETUP_MINUTES = 1.7
 JOB_MINUTES = 9
 UNKNOWN_SECONDS = 40
 SMALL_MINUTES = 5
 
-# How a test file takes another one, not a mention in a comment.
 LOADED = re.compile(
     r"^\s*(?:from\s+[\w.]+\s+import\s+(?:\([^)]*\)|.*)|import\s.*|from\s+[\w.]+)|['\"/.]test_\w+(?:\.py)?['\"]",
     re.M,
 )
 
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
-# Decorators that only wrap, and calls that cannot fail without arguments, as they must be written. Anything else at
-# module level can fail or act where the module loads.
+# Harmless where the module loads, as written: wrapping decorators, and calls that cannot fail without arguments.
 DECORATORS = set(
     "property staticmethod classmethod functools.cache functools.lru_cache functools.cached_property "
     "abc.abstractmethod contextlib.contextmanager torch.no_grad() torch.inference_mode()".split()
@@ -78,20 +70,15 @@ class Everything(Exception):
     """The change can affect any test."""
 
 
-# What a source file defines
-
-
 def units(source: str, layout = None) -> dict:
-    """{key: (hash, names it uses, names it binds)}; "f:" a function, "c:" a class body, "i:" an import, "s:" another
-    module statement ("s:!" one that binds no name). Comments, docstrings and positions do not count, and a nested
-    function is a unit of its own. Among the names, "!load" marks what can do more than bind a name where the module
-    loads and "!x.y" the module an import takes. `layout` gets (key, the if / try branches around it) in order."""
+    """{key: (hash, names it uses, names it binds)}; "f:" function, "c:" class body, "i:" import, "s:" statement.
+    Comments and positions do not count; "!load" marks a name that can act where the module loads."""
     out, place = {}, []
     ready = {
         *dir(builtins),
         "__file__",
         "__name__",
-    }  # what the rules for harmless code may name, so far
+    }
 
     def known(rule, n):
         used = {
@@ -106,7 +93,7 @@ def units(source: str, layout = None) -> dict:
         binds = (),
     ):
         digest = hashlib.sha256("\0".join(parts).encode("utf-8", "replace")).hexdigest()[:12]
-        if key in out:  # the same name twice, for example under if / else
+        if key in out:
             old = out[key]
             digest, names, binds = old[0] + digest, old[1] | names, (*old[2], *binds)
         out[key] = (digest, names, tuple(binds))
@@ -171,7 +158,6 @@ def units(source: str, layout = None) -> dict:
         for x in (*n.decorator_list, *n.bases, *n.keywords, *_without_docstring(n.body)):
             walk(x, parts, names, name + ".")
         put("c:" + name, parts, names)
-        # What the body does where the module loads, beyond making the class.
         parts, names = [], set()
         for x in (n, *(m for m in n.body if isinstance(m, FUNCTION))):
             for d in x.decorator_list:
@@ -181,7 +167,7 @@ def units(source: str, layout = None) -> dict:
                 walk(d, parts, names, name + ".")
         bases = (b for b in n.bases if isinstance(b, ast.Constant) or not known(_plain_type, b))
         for x in (*bases, *n.keywords, *_without_docstring(n.body)):
-            # A class decorator such as dataclass checks the fields.
+            # A class decorator such as dataclass reads the body, so its statements count.
             if not isinstance(x, (*FUNCTION, ast.ClassDef)) and (
                 n.decorator_list or not known(_pure, x)
             ):
@@ -207,7 +193,7 @@ def units(source: str, layout = None) -> dict:
                     parts, names = [], set()
                 for d in _evaluated(n, lazy):
                     walk(d, parts, names, "")
-                if names:  # what the definition needs, should it be gone
+                if names:
                     put("s:&" + n.name, parts, names)
                 parts, names = [], set()
                 if n.decorator_list:
@@ -292,7 +278,6 @@ def _without_docstring(body: list) -> list:
 
 
 def _pure(n) -> bool:
-    """Whether a statement or expression at module level is known to only make a value and not to fail."""
     if isinstance(n, ast.Assign):
         for t in n.targets:
             pairs = isinstance(t, ast.Tuple) and isinstance(n.value, ast.Tuple)
@@ -370,7 +355,6 @@ def _hashable(n) -> bool:
 
 
 def _text(n) -> bool:
-    """os.environ.get("NAME", "default"), also with .strip() and .lower()."""
     if not isinstance(n, ast.Call) or not isinstance(n.func, ast.Attribute):
         return False
     if ast.unparse(n.func) == "os.environ.get":
@@ -392,7 +376,6 @@ def _number(n) -> bool:
 
 
 def _in_stdlib(module: str, name: str) -> bool:
-    """Whether the standard library has a module and, unless empty, a name in it."""
     top = module.split(".")[0]
     if top not in sys.stdlib_module_names or top in ("this", "antigravity"):
         return False
@@ -406,7 +389,6 @@ def _in_stdlib(module: str, name: str) -> bool:
 
 
 def _evaluated(n, lazy: bool) -> list:
-    """The defaults and annotations that run where a function is defined."""
     a = n.args
     every = () if lazy else (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
     notes = [None if lazy else n.returns, *(x.annotation for x in every if x)]
@@ -414,14 +396,12 @@ def _evaluated(n, lazy: bool) -> list:
 
 
 def _signature(n, lazy: bool, known) -> list:
-    """Those that can fail or act."""
     values = {id(d) for d in (*n.args.defaults, *n.args.kw_defaults)}
     rules = ((x, _pure if id(x) in values else _plain_type) for x in _evaluated(n, lazy))
     return [x for x, rule in rules if not known(rule, x)]
 
 
 def _plain_type(n) -> bool:
-    """Whether an annotation or a base takes only built-in names, torch.Tensor and the like, or the standard library."""
     known = ("torch.Tensor", "torch.dtype", "torch.device", "torch.nn.Module", "nn.Module")
     if isinstance(n, ast.Attribute):
         return ast.unparse(n) in known or _pure(n)
@@ -477,9 +457,6 @@ def _binds(n) -> tuple:
     return (target.id,) if constant else ()
 
 
-# Two commits
-
-
 class Git:
     def __init__(self, repo = None):
         self.repo, self._units, self._names, self._trees = str(repo or REPO), {}, {}, {}
@@ -495,7 +472,6 @@ class Git:
         ).stdout
 
     def tree(self, commit: str) -> dict:
-        """{path: blob} of unsloth/ and tests/."""
         if commit not in self._trees:
             rows = self.run("ls-tree", "-r", "-z", commit, "unsloth/", "tests/").split("\0")
             self._trees[commit] = {row.split("\t", 1)[1]: row.split()[2] for row in rows if row}
@@ -517,7 +493,6 @@ class Git:
         return [x for x in old if x[0] in both] != [x for x in new if x[0] in both]
 
     def words(self, blob: str) -> set:
-        """The words of a file of tests/; another test file only where it is imported or a string."""
         if blob not in self._words:
             text = self.run("cat-file", "blob", blob)
             words = {word for word in re.findall(r"\w+", text) if not word.startswith("test_")}
@@ -525,14 +500,12 @@ class Git:
         return self._words[blob]
 
     def names(self, blob) -> set:
-        """Every name the file uses, and those of the modules it imports."""
         if blob not in self._names:
             names = set().union(*(unit[1] for unit in self.units(blob).values()))
             self._names[blob] = names.union(*(n[1:].split(".") for n in names if n[0] == "!"))
         return self._names[blob]
 
     def changed(self, base: str, head: str) -> list:
-        """(path, blob before or None, blob after or None)"""
         rows = self.run("diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, head).split(
             "\0"
         )
@@ -547,8 +520,7 @@ class Git:
 
 
 class Record:
-    """What each test file ran, turned around: function -> the test files that ran it. A test file of the floor pins
-    is "floor:tests/x.py"."""
+    """Function -> the test files that ran it; a file of the floor pins is "floor:tests/x.py"."""
 
     def __init__(self, data: dict, words: dict):
         self.units, self.blobs = data["units"], data["blobs"]
@@ -562,7 +534,6 @@ class Record:
         for kind in (*kinds, "imported"):
             setattr(self, kind, collections.defaultdict(set))
         for name, record in data["files"].items():
-            # "-": what ran before any test did, so for all of them.
             tests = self.files if name == "-" else {name}
             for kind in kinds:
                 for i in record[kind]:
@@ -571,9 +542,7 @@ class Record:
                 for j in data["imports"][str(i)]:
                     self.imported[table[j]] |= tests
         self.trainers = set()
-        self.copied = collections.defaultdict(
-            set
-        )  # name of a function in a generated trainer -> tests that ran it
+        self.copied = collections.defaultdict(set)
         self.of_module = collections.defaultdict(set)
         for name, tests in self.ran.items():
             path, function = name.split(":", 1)
@@ -595,16 +564,14 @@ class Record:
                 self.methods[f"{path}:{function}"].add(name)
 
     def named(self, name: str, path: str) -> set:
-        """The tests with a file, their own or a helper, that names both something of a module and the module."""
         module = _module(path)
         found = {i for i, words in self.texts.items() if name in words and module in words}
         tests = {test for test in self.files if not found.isdisjoint(self.takes.get(test, ()))}
-        if len(name) > 3:  # without its module: a class a test sees through what it patches
+        if len(name) > 3:
             tests |= {test for test in self.files if name in self.own.get(test, ())}
         return tests
 
     def sourced(self, path: str, name: str) -> set:
-        """The tests that read the source of a function, or of what it is in."""
         found = set()
         while name:
             found |= self.source.get(f"{path}:{name}", set())
@@ -613,20 +580,17 @@ class Record:
 
 
 def _bound(units: dict) -> set:
-    """The names a module has."""
     names = {name for unit in units.values() for name in unit[2]}
     return names | {key[2:] for key in units if key[0] in "fc" and "." not in key}
 
 
 def _module(path: str) -> str:
-    """The name an import has for a file."""
     return Path(path).parent.name if path.endswith("/__init__.py") else Path(path).stem
 
 
 def select(git: Git, base: str, head: str, record: Record) -> set:
-    """The recorded test files a change from base to head can affect."""
     changed, tests = git.changed(base, head), set()
-    queue = []  # (path, unit key, before, after)
+    queue = []
     _with_helpers(git, head, record)
     tree = {
         p: b for p, b in git.tree(head).items() if p.startswith("unsloth/") and p.endswith(".py")
@@ -634,15 +598,13 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
     modules = {_module(p) for p in tree}
 
     def loads(path):
-        """The tests for which the module loads: in `import unsloth`, or in a function that names it."""
         names[_module(path)].add(path)
         if path == TRAINER_WRITERS[1] and record.trainers:
             return record.trainers
         return record.imported.get(f"{path}:<module>", set()) | record.of_module.get(path, set())
 
     def safe_import(unit, others, added):
-        """Whether an import cannot fail or run anything: names the standard library has, or the end of an import from
-        a module of unsloth/ that `others`, the imports after the change, still take."""
+        """Whether an import cannot fail or act: stdlib names, or an unsloth/ module `others` still imports from."""
         for origin in (name[1:] for name in unit[1] if name[0] == "!"):
             top = origin.split(".")[0]
             if top and top != "unsloth":
@@ -658,14 +620,14 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
         return True
 
     def library(path, name):
-        """Whether a file has the name from another library: no test means this change by it."""
+        """Whether the name is imported from outside unsloth, so tests that name it say nothing about this change."""
         blobs = (tree.get(path), git.tree(base).get(path))
         unit = next(filter(None, (git.units(blob).get("i:" + name) for blob in blobs)), None)
         origins = [n[1:].split(".")[0] for n in unit[1] if n[0] == "!"] if unit else []
         return bool(origins) and not {"", "unsloth"} & set(origins)
 
-    gone = set()  # (path, name it no longer has)
-    names = collections.defaultdict(set)  # changed name -> the files that define it
+    gone = set()
+    names = collections.defaultdict(set)
     for path, before, after in changed:
         if path.startswith(EVERYTHING) or path in _requirements():
             raise Everything(path)
@@ -707,7 +669,7 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
     }
     needing = []
     done, defined, climbed = set(), collections.defaultdict(set), set()
-    users = collections.defaultdict(list)  # name -> the units that use it
+    users = collections.defaultdict(list)
     if newer:
         for path, blob in tree.items():
             for key, unit in git.units(blob).items():
@@ -715,14 +677,12 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
                     users[name].append((path, key, unit))
 
     def uses(name, paths):
-        """Queues every unit that uses a changed name, in its own file or in one that names that module."""
         package = any(path.endswith("/__init__.py") for path in paths)
         stems = {_module(path) for path in paths}
         lost = any((path, name) in gone for path in paths)
         imported = all("i:" + name in git.units(tree.get(path)) for path in paths)
 
         def taken(unit):
-            """Whether an import takes something from one of the changed files."""
             return package or any(stems & set(n[1:].split(".")) for n in unit[1] if n[0] == "!")
 
         for path, blob in tree.items():
@@ -731,7 +691,7 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
                 continue
             own = git.units(blob).get("i:" + name)
             if imported and path not in paths and own and not taken(own):
-                continue  # both import the name from somewhere else
+                continue
             for key, unit in git.units(blob).items():
                 if name in unit[1] and key[2:] != name or key == "i:" + name and path not in paths:
                     queue.append((path, key, unit, unit))
@@ -743,7 +703,6 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
                     names[name].add(path)  # from .module import *: the name is this file's too
 
     def climb(path, name):
-        """Queues the newer units that lead to a function, through any chain of callers."""
         todo = [(path, name)]
         while todo:
             path, name = todo.pop()
@@ -762,7 +721,7 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
                         todo.append((user, key[2:]))
 
     while queue or names:
-        while needing:  # modules that fail to load without a name that is gone
+        while needing:
             tests |= loads(needing.pop())
         if not queue:
             name, paths = names.popitem()
@@ -793,8 +752,7 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
             owner = name.rpartition(".")[0]
             if before is None or after is None:
                 if owner and not owner.endswith("<locals>"):
-                    # A new or removed method: the class, who names it, or when no test runs any of it, whatever
-                    # it overrides.
+                    # A new or removed method: the tests of its class, or else any test running this method name.
                     names[owner.rpartition(".")[2]].add(path)
                     of_class = set().union(
                         *(record.ran[n] for n in record.methods.get(f"{path}:{owner}", ()))
@@ -805,7 +763,7 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
                             *(t for n, t in record.ran.items() if n.endswith("." + last))
                         )
                 elif not owner:
-                    names[last].add(path)  # a new one can take the place of an import or a default
+                    names[last].add(path)
         elif kind == "c":
             tests |= record.ran.get(full, set())
             tests |= set().union(*(record.ran[n] for n in record.methods.get(full, ())))
@@ -826,7 +784,6 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
 
 
 def _with_helpers(git: Git, commit: str, record: Record) -> None:
-    """Adds to the words of each test file those of the files of tests/ it takes, and of the ones they take."""
     files, of = collections.defaultdict(list), git.tree(commit)
     for path, blob in of.items():
         if path.startswith("tests/") and path.endswith(".py"):
@@ -853,7 +810,6 @@ def _with_helpers(git: Git, commit: str, record: Record) -> None:
 
 
 def _loaders(changed: str, record: Record) -> set:
-    """The test files that name a changed file of tests/, themselves or through a helper that does."""
     name = set(re.findall(r"\w+", _module(changed)))
     if changed.endswith(".py") and name <= record.conftest:
         raise Everything(changed)
@@ -865,7 +821,6 @@ def _loaders(changed: str, record: Record) -> set:
 
 
 def _requirements() -> set:
-    """The requirement files the install step reads."""
     found, todo = set(), [REQUIREMENTS + "studio.txt"]
     while todo:
         path = todo.pop()
@@ -877,11 +832,7 @@ def _requirements() -> set:
     return found
 
 
-# The workflow's own shards
-
-
 def shards() -> dict:
-    """{leg: [matrix entry with its files]}"""
     import yaml
 
     jobs = yaml.safe_load((REPO / WORKFLOW).read_text(encoding = "utf-8"))["jobs"]
@@ -899,11 +850,7 @@ def shards() -> dict:
     return {"main": main, "floor": [{"files": found(run), "split": part} for part in parts]}
 
 
-# Jobs
-
-
 def pack(tests: set, entries: list, seconds: dict) -> list:
-    """Matrix entries of the affected job: the files of one kind of shard (workers, zygote) share jobs."""
     kinds = {}
     for entry in entries:
         for path in entry["files"]:
@@ -966,7 +913,6 @@ def plan(
         for path in set(current.values())
     }
     record = Record(data, {name: text[path] for name, path in current.items()})
-    # Not recorded, or changed since: the test file itself or a helper it loads.
     now = git.tree(head)
     moved = {
         path
@@ -1004,12 +950,7 @@ def plan(
     return {"all": "false", "jobs": json.dumps(jobs), "floor": json.dumps(pinned)}
 
 
-# The record of a full run
-
-
 def merge(folder: str, out: str) -> None:
-    """Joins the shards' records. A test file counts only when all of it ran and passed in every part, in jobs whose
-    recorder had no error."""
     packs = []
     for path in sorted(glob.glob(f"{folder}/**/*.json.gz", recursive = True)):
         with gzip.open(path, "rt", encoding = "utf-8") as f:
