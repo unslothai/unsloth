@@ -148,8 +148,11 @@ def test_a_layer_is_as_close_to_float32_as_one_by_one(monkeypatch):
     layer = bnb.nn.Linear4bit(
         1024, 1024, bias = False, compute_dtype = torch.bfloat16, quant_type = "nf4"
     )
-    layer = layer.cuda()
+    layer = layer.to(
+        torch.bfloat16
+    ).cuda()  # as a model is loaded: the old route reads the dtype it was packed from
     X, A, B = _tensors(1024, 1024, 16, 4, device = "cuda")
+    monkeypatch.setattr(L, "_ENV", "all")
     params = (layer.weight, layer.weight.quant_state, A, B, 1.0, None)
     monkeypatch.setattr(U, "get_lora_parameters_bias", lambda proj: params)
     monkeypatch.setattr(U, "_has_active_dora_adapter", lambda proj: False)
