@@ -16,9 +16,10 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { SyntheticEvent } from "react";
 import "./create-image.css";
-import { ejectCreateImage, turnOnCreateImage } from "./create-image-ready";
+import { connectedGeneratorForTurn, ejectCreateImage, turnOnCreateImage } from "./create-image-ready";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
+  connectedGeneratorName,
   useCreateImagePickerStore,
   useCreateImageStore,
 } from "./stores/create-image-store";
@@ -40,12 +41,13 @@ const stop = (event: SyntheticEvent) => {
 
 // A span, not a button: it sits inside a menu row.
 export function CreateImageEject() {
+  const connected = useCreateImageStore((s) => connectedGeneratorName(s) !== null);
   return (
     <span
       role="button"
       tabIndex={-1}
-      title="Turn Create image off and unload the image model"
-      aria-label="Eject image model"
+      title={connected ? "Turn Create image off" : "Turn Create image off and unload the image model"}
+      aria-label={connected ? "Turn Create image off" : "Eject image model"}
       className="create-image-eject inline-flex h-[calc(22px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2 text-ui-12 font-medium transition-colors hover:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
       onPointerDown={stop}
       onPointerUp={stop}
@@ -59,7 +61,7 @@ export function CreateImageEject() {
         strokeWidth={1.75}
         className="size-3.5"
       />
-      Eject
+      {connected ? "Turn off" : "Eject"}
     </span>
   );
 }
@@ -79,6 +81,10 @@ export function CreateImageMenuItem() {
         if (hosted) {
           if (enabled) useCreateImageStore.getState().setEnabled(false);
           else turnOnCreateImage();
+          return;
+        }
+        if (!enabled && connectedGeneratorForTurn()) {
+          turnOnCreateImage();
           return;
         }
         // A resident video model renders too (generate_video), with no image model to pick.
@@ -117,12 +123,13 @@ export function CreateImagePill() {
   const disabled = useCreateImageDisabled();
   const enabled = useCreateImageStore((s) => s.enabled);
   const hosted = useChatRuntimeStore((s) => s.supportsBuiltinImageGeneration);
+  const connected = useCreateImageStore(connectedGeneratorName);
   if (!enabled) return null;
   const turnOff = () => {
     if (hosted) useCreateImageStore.getState().setEnabled(false);
     else void ejectCreateImage();
   };
-  const offLabel = hosted
+  const offLabel = hosted || connected
     ? "Turn Create image off"
     : "Turn Create image off and unload the image model";
   return (
@@ -134,7 +141,7 @@ export function CreateImagePill() {
         else useCreateImagePickerStore.getState().setOpen(true);
       }}
       className="composer-pill-btn"
-      data-pill-label="Image"
+      data-pill-label={!hosted && connected ? `Image: ${connected}` : "Image"}
       data-active={disabled ? "false" : "true"}
       aria-label={hosted ? offLabel : "Choose the image model for Create image"}
     >
@@ -142,7 +149,7 @@ export function CreateImagePill() {
         role="button"
         tabIndex={-1}
         title={offLabel}
-        aria-label={hosted ? offLabel : "Eject image model"}
+        aria-label={hosted || connected ? offLabel : "Eject image model"}
         className="composer-pill-glyph cursor-pointer"
         onPointerDown={(event) => {
           if (event.currentTarget.closest('[data-pill-compact="true"]')) return;
@@ -157,7 +164,7 @@ export function CreateImagePill() {
         <HugeiconsIcon icon={ImageIcon} className="size-[calc(15px*var(--ui-space-scale,1))]" strokeWidth={2} />
         <HugeiconsIcon icon={Cancel01Icon} className="composer-pill-x" />
       </span>
-      <span>Image</span>
+      <span className="max-w-[calc(9rem*var(--ui-space-scale,1))] truncate">{(!hosted && connected) || "Image"}</span>
     </button>
   );
 }

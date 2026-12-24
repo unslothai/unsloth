@@ -446,6 +446,23 @@ def test_img_gen_abandons_when_cancel_not_honored(patched):
     assert not s.is_alive()
 
 
+def test_each_new_preview_is_delivered_once(patched):
+    jobs = [
+        {"status": "generating", "preview": {"step": step, "pass": 0, "b64_json": "QQ=="}}
+        for step in (1, 1, 2)
+    ]
+    done = {"images": [{"index": 0, "b64_json": _png_b64(9)}]}
+    jobs.append({"status": "completed", "result": done})
+    client = _FakeClient(
+        post = lambda url, json: _Resp(202, {"id": "jobP"}), get = lambda url: _Resp(200, jobs.pop(0))
+    )
+    seen = []
+    _server_with(_FakePopen(), client).img_gen(
+        {"prompt": "x"}, on_preview = lambda p: seen.append(p["step"]), poll_interval = 0.0
+    )
+    assert seen == [1, 2]
+
+
 def test_img_gen_non_dict_submit_json_raises(patched):
     popen = _FakePopen()
     s = _server_with(popen, _FakeClient(post = lambda url, json: _Resp(202, ["not", "a", "dict"])))

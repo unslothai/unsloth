@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import base64
+import io
+
+import pytest
+from PIL import Image, ImageDraw
+
+from core.inference import image_gallery, image_snapback, image_sources
+
+
+def _url(color):
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), color).save(buf, format = "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+@pytest.fixture
+def gallery(tmp_path, monkeypatch):
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: tmp_path)
+    return tmp_path
+
+
+def _save(created_at, sources = None):
+    meta = {"prompt": "p", "created_at": created_at, "width": 8, "height": 8}
+    meta.update(steps = 1, guidance = 1.0, seed = 0)
+    if sources:
+        meta["sources"] = sources
+    return image_gallery.save(Image.new("RGB", (8, 8)), meta)["id"]
+
+
+def test_uploads_are_kept_once_and_go_with_the_last_edit(gallery):
+    def record():
+        return image_sources.record(
+            gallery,
+            init_image = _url("red"),
+            mask_image = _url("white"),
+            reference_images = [_url("blue")],
+        )
+
+    assert set(record()["init"]) == {"key"}
+    first, second = _save(1.0, record()), _save(2.0, record())
+    stored = gallery / image_sources.SOURCES_DIR
+    for slot in ("init", "mask", "references-0"):
+        assert image_gallery.source_image(first, slot).is_file()
+    for slot in ("references-1", "../init"):
+        assert image_gallery.source_image(first, slot) is None
+    image_gallery.delete(first)
+    assert len(list(stored.iterdir())) == 3
+    image_gallery.delete(second)
+    assert list(stored.iterdir()) == []
+
+
+def test_clear_releases_uploads_but_spares_an_archived_edit(gallery):
+    keep = _save(1.0, image_sources.record(gallery, init_image = _url("red")))
+    _save(2.0, image_sources.record(gallery, init_image = _url("blue")))
+    image_gallery.set_flags(keep, archived = True)
+    image_gallery.clear()
+    assert len(list((gallery / image_sources.SOURCES_DIR).iterdir())) == 1
+    assert image_gallery.source_image(keep, "init").is_file()
+
+
+def test_a_padded_canvas_or_a_non_image_is_not_kept(gallery):
+    built = dict(init_image = _url("red"), mask_image = _url("white"), init_is_built = True)
+    assert image_sources.record(gallery, **built) is None
+    assert image_sources.record(gallery, **built, init_id = "abc") == {"init": {"id": "abc"}}
+    bad = "data:image/png;base64," + base64.b64encode(b"<svg onload=x>").decode()
+    assert image_sources.record(gallery, init_image = bad) is None
+    assert image_sources.path_for(gallery, "../../etc/passwd") is None
+
+
+def test_versions_keep_both_branches_of_an_image_edited_twice(gallery):
+    root = _save(1.0)
+    a = _save(2.0, {"init": {"id": root}})
+    b = _save(3.0, {"init": {"id": root}})
+    c = _save(4.0, {"init": {"id": a}})
+    _save(5.0)
+    tree = [(root, None), (a, root), (b, root), (c, a)]
+    for start in (root, a, b, c):
+        assert [(r["id"], r["parent_id"]) for r in image_gallery.versions(start)] == tree
+    image_gallery.delete(root)
+    assert [r["id"] for r in image_gallery.versions(c)] == [a, c]
+
+
+def test_snapback_restores_only_what_barely_changed():
+    source = Image.new("RGB", (512, 512), (90, 140, 200))
+    ImageDraw.Draw(source).rectangle((300, 300, 420, 420), fill = (40, 90, 40))
+    edited = Image.eval(source, lambda v: min(255, v + 6))
+    ImageDraw.Draw(edited).ellipse((60, 60, 160, 160), fill = (230, 40, 40))
+    out = image_snapback.apply(edited, source)
+    for spot in ((480, 480), (360, 360)):
+        assert out.getpixel(spot) == source.getpixel(spot)
+    r, g, b = out.getpixel((110, 110))
+    assert r > 200 and g < 70 and b < 70
+    everything = Image.new("RGB", (512, 512), (250, 240, 10))
+    for untouched in (everything, Image.new("RGB", (512, 256)), source.convert("RGBA")):
+        assert image_snapback.apply(untouched, source) is untouched

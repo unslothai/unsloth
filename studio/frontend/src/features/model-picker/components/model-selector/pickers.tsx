@@ -1285,6 +1285,7 @@ export function ModelRow({
   showVision,
   quantChip,
   tags,
+  note,
   alignMeta,
   showSize,
   memory,
@@ -1321,6 +1322,7 @@ export function ModelRow({
   quantChip?: string | null;
   /** Chips for the artifact format and, when variants differ only by it, resolution. */
   tags?: string[];
+  note?: string;
   /** Column layout (see META_COLUMN): "device" reserves the quant chip, "hub" the download and VRAM badges. */
   alignMeta?: "device" | "hub";
   /** Hold the size column open (MLX and Safetensors filters, one download per repo). */
@@ -1543,6 +1545,11 @@ export function ModelRow({
               {tags.map((tag) => (
                 <QuantChip key={tag} label={tag} />
               ))}
+            </span>
+          ) : null}
+          {note ? (
+            <span className="ml-2 min-w-0 shrink-[99] truncate text-ui-11 text-muted-foreground">
+              {note}
             </span>
           ) : null}
         </span>
@@ -3928,6 +3935,7 @@ export function HubModelPicker({
   opaqueKind,
   npu,
   rowFilter,
+  rowNote,
   moreModels,
   cpuLoad = false,
 }: {
@@ -3968,6 +3976,7 @@ export function HubModelPicker({
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   npu?: NpuPickerSource;
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => string | undefined;
   /** A second Recommended group under its own ListLabel; rows reuse the recommended renderer. */
   moreModels?: {
     label: string;
@@ -7469,11 +7478,11 @@ export function HubModelPicker({
             label={model.name}
             // The provider's own id, since labels can be rewritten or collide.
             tooltipText={
-              headless ? (
+              headless || model.description ? (
                 <>
                   {providerModelId}
                   <span className="block text-ui-10 mt-1">
-                    {model.providerName}
+                    {model.description ?? model.providerName}
                   </span>
                 </>
               ) : (
@@ -8838,6 +8847,7 @@ export function HubModelPicker({
                               <ModelRow
                                 label={more?.name ?? curatedRow(id).name}
                                 tags={curatedRow(id).tags}
+                                note={rowNote?.(id)}
                                 hubUrl={hubRepoUrl(id)}
                                 tooltipText={
                                   more?.description ? (

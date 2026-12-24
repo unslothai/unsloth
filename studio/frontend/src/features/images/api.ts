@@ -311,6 +311,11 @@ export interface DiffusionGenerateRequest {
   hires?: HiresRequest;
   // Upscale workflow: a model upscaler id from status.upscale_models; omitted = Lanczos.
   upscale_model?: string | null;
+  snapback?: boolean;
+  source_image_id?: string;
+  provider_id?: string;
+  model?: string;
+  connection_options?: Record<string, string>;
   // Server-side X/Y grid (API callers; the page's Compare grid builds its cells client-side).
   xy?: { x: XYAxisSpec; y?: XYAxisSpec };
 }
@@ -363,6 +368,11 @@ export interface DiffusionLoraInfo {
   expert_pair?: boolean;
 }
 
+export interface ImageSourceRef {
+  id?: string;
+  key?: string;
+}
+
 export interface GalleryImage {
   id: string;
   url: string;
@@ -397,7 +407,6 @@ export interface GalleryImage {
   baked_loras?: string[];
   loras?: string[];
   controlnet?: string | null;
-  // Source/mask/reference images are not persisted, only these settings.
   workflow?: string | null;
   strength?: number | null;
   upscale?: number | null;
@@ -435,6 +444,10 @@ export interface GalleryImage {
   hires_guidance?: number | null;
   hires_base_width?: number | null;
   hires_base_height?: number | null;
+  snapback?: boolean | null;
+  sources?: { init?: ImageSourceRef; mask?: ImageSourceRef; references?: ImageSourceRef[] } | null;
+  parent_id?: string | null;
+  connection_options?: Record<string, string> | null;
   created_at: number;
   xy_grid?: {
     x: { field: string; index: number | null; values: Array<number | string>; labels: string[] };

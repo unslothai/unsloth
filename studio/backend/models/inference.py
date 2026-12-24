@@ -6052,6 +6052,22 @@ class DiffusionGenerateRequest(BaseModel):
         None,
         description = "Localized edit layer for the edit workflow on a unified-edit model.",
     )
+    snapback: Optional[bool] = Field(
+        None,
+        description = "Edit workflow: put the original pixels back where the picture barely changed. Leave it off "
+        "for edits meant to change the whole picture's color or light.",
+    )
+    connection_options: Optional[Dict[str, str]] = Field(
+        None,
+        description = "Settings of a connected OpenAI or Gemini image model, as listed by "
+        "GET /images/connected-models (for example {'quality': 'high'}).",
+    )
+    source_image_id: Optional[str] = Field(
+        None,
+        max_length = 64,
+        description = "Gallery id of the image init_image came from, recorded so the edit's history can be "
+        "followed. Without it the uploaded input images are kept next to the gallery until the image is deleted.",
+    )
     loras: Optional[list[LoraSpec]] = Field(
         None,
         max_length = 8,
@@ -6441,6 +6457,21 @@ class GalleryImage(BaseModel):
     )
     localized_edit: Optional[str] = Field(
         None, description = "Localized edit convention used: annotate, paint or mask"
+    )
+    snapback: Optional[bool] = Field(
+        None, description = "True when unchanged areas were restored from the source image"
+    )
+    connection_options: Optional[Dict[str, str]] = Field(
+        None, description = "Settings a connected image model ran with, such as quality"
+    )
+    sources: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "Which input images were kept: init, mask and references, each a gallery id or a content "
+        "key. Fetch one from /images/gallery/{id}/source/{slot}.",
+    )
+    parent_id: Optional[str] = Field(
+        None,
+        description = "The gallery image this one was edited from; set by the versions route only",
     )
     sampler: Optional[str] = Field(
         None, description = "Sampler id the image ran with; null = the model's shipped scheduler"
@@ -6889,6 +6920,41 @@ class ChatImageModelRow(BaseModel):
     gguf_filename: Optional[str] = None
     quant: Optional[str] = None
     loaded: bool = False
+
+
+class ConnectedImageChoice(BaseModel):
+    field: str = Field(..., description = "Key in connection_options")
+    label: str
+    options: list[str]
+    default: str
+    hint: str = ""
+
+
+class ConnectedImageSizeLimits(BaseModel):
+    multiple: int
+    max_side: int
+    max_pixels: int
+
+
+class ConnectedImageModel(BaseModel):
+    """An image model of a saved OpenAI or Gemini connection, with the settings it takes."""
+
+    provider_id: str
+    provider_name: str
+    provider_type: str
+    id: str = Field(..., description = "Model id, sent as `model` with provider_id")
+    label: str
+    note: str
+    max_images: int = Field(..., description = "Most images one request may ask for")
+    max_inputs: int = Field(..., description = "Most input images an edit takes")
+    choices: list[ConnectedImageChoice] = Field(default_factory = list)
+    size_limits: Optional[ConnectedImageSizeLimits] = Field(
+        None, description = "Bounds for width and height; null when only their shape is used"
+    )
+
+
+class ConnectedImageModelsResponse(BaseModel):
+    models: list[ConnectedImageModel] = Field(default_factory = list)
 
 
 class ChatImageModelsResponse(BaseModel):

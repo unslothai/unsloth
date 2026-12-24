@@ -1,0 +1,188 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import threading
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from PIL import Image
+
+from core.inference import external_provider, hosted_images
+from core.inference.external_provider import ExternalProviderClient
+
+OPENAI = "https://api.openai.com/v1"
+GEMINI = "https://generativelanguage.googleapis.com/v1beta"
+
+
+def _png(color = "red"):
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), color).save(buf, format = "PNG")
+    return buf.getvalue()
+
+
+def _b64(data):
+    return base64.b64encode(data).decode()
+
+
+@pytest.fixture
+def wire(monkeypatch):
+    wire = SimpleNamespace(sent = [], reply = None)
+
+    def handler(request):
+        wire.sent.append(request)
+        return httpx.Response(200, json = wire.reply)
+
+    client = httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    monkeypatch.setattr(external_provider, "_client", lambda: client)
+    return wire
+
+
+def _run(
+    provider,
+    base_url,
+    model,
+    size,
+    choices,
+    images = (),
+    n = 1,
+):
+    spec = hosted_images.find(provider, base_url, model)
+    client = ExternalProviderClient(provider_type = provider, base_url = base_url, api_key = "k")
+    checked = hosted_images.checked_choices(spec, choices)
+    return asyncio.run(client.create_hosted_images(spec, "a fox", n, size, checked, list(images)))
+
+
+def test_gpt_image_requests(wire):
+    model = "gpt-image-2.6-flare"
+    wire.reply = {"data": [{"b64_json": _b64(_png())}] * 2}
+    assert len(_run("openai", OPENAI, model, (1024, 1024), {"quality": "high"}, n = 2)) == 2
+    assert str(wire.sent[0].url) == f"{OPENAI}/images/generations"
+    assert json.loads(wire.sent[0].content) == {
+        "model": model,
+        "prompt": "a fox",
+        "n": 2,
+        "quality": "high",
+        "size": "1024x1024",
+    }
+    _run("openai", OPENAI, model, None, None, [_png(), _png("blue")])
+    sent = wire.sent[1].content
+    assert str(wire.sent[1].url) == f"{OPENAI}/images/edits"
+    assert sent.count(b'name="image[]"') == 2
+    assert b"response_format" not in sent and b'name="size"' not in sent
+
+
+def test_a_custom_server_still_gets_response_format(wire):
+    wire.reply = {"data": [{"b64_json": "eA=="}]}
+    client = ExternalProviderClient(provider_type = "custom", base_url = "http://h/v1", api_key = "")
+    for model, expected in (("my-sdxl", True), ("openai/gpt-image-2.6-flare", False)):
+        asyncio.run(client.create_images("x", model, 1, "512x512"))
+        assert ("response_format" in json.loads(wire.sent[-1].content)) is expected
+
+
+@pytest.mark.parametrize("size", [(256, 256), (3840, 3840), (2048, 256), (1216, 832)])
+def test_gpt_size_always_satisfies_the_documented_bounds(size):
+    w, h = map(int, hosted_images.gpt_size(*size).split("x"))
+    assert w % 16 == h % 16 == 0 and max(w, h) <= 3840
+    assert 655_360 <= w * h <= 8_294_400 and max(w, h) <= 3 * min(w, h)
+
+
+def test_gemini_draws_one_picture_per_call_in_the_nearest_shape(wire):
+    parts = [
+        {"inlineData": {"data": "ZHJhZnQ="}, "thought": True},
+        {"text": "Here you go"},
+        {"inlineData": {"mimeType": "image/png", "data": _b64(_png())}},
+    ]
+    wire.reply = {"candidates": [{"content": {"parts": parts}, "finishReason": "STOP"}]}
+    model = "gemini-nano-banana-3"
+    out = _run("gemini", GEMINI, model, (1344, 768), {"resolution": "2K"}, [_png()], n = 3)
+    assert out == [_b64(_png())] * 3 and len(wire.sent) == 3
+    request = wire.sent[0]
+    assert str(request.url) == f"{GEMINI}/models/{model}:generateContent"
+    assert request.headers["x-goog-api-key"] == "k"
+    body = json.loads(request.content)
+    assert body["generationConfig"]["imageConfig"] == {"aspectRatio": "16:9", "imageSize": "2K"}
+    sent = body["contents"][0]["parts"]
+    assert sent[0]["inlineData"]["mimeType"] == "image/png" and sent[-1] == {"text": "a fox"}
+
+
+@pytest.mark.parametrize(
+    "payload,match",
+    [
+        ({"promptFeedback": {"blockReason": "SAFETY"}}, "safety filter"),
+        ({"candidates": [{"content": {"parts": [{"text": "I can't"}]}}]}, "I can't"),
+        ({}, "did not return a picture"),
+    ],
+)
+def test_gemini_without_a_picture_says_why(payload, match):
+    with pytest.raises(hosted_images.HostedImageError, match = match):
+        hosted_images.gemini_image(payload)
+
+
+def test_only_the_providers_own_api_and_offered_settings_are_used():
+    for provider, own in (("openai", OPENAI), ("gemini", GEMINI)):
+        assert hosted_images.provider_models(provider, own)
+        assert not hosted_images.provider_models(provider, "https://proxy.example/v1")
+    assert hosted_images.find("openai", OPENAI, "gpt-6") is None
+    spec = hosted_images.find("openai", OPENAI, "gpt-image-2.5-flare-2026-09-08")
+    with pytest.raises(ValueError, match = "quality auto, low"):
+        hosted_images.checked_choices(spec, {"quality": "best"})
+
+
+@pytest.fixture
+def chat(monkeypatch, tmp_path):
+    from core.inference import chat_media_swap, generate_image_tool, image_gallery, media_chat_tools
+    from models.inference import DiffusionGenerateResponse, GalleryImage
+    from routes import inference as routes
+
+    gallery, workdir = tmp_path / "images", tmp_path / "chat"
+    gallery.mkdir()
+    workdir.mkdir()
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: gallery)
+    calls = []
+
+    async def fake(body, request):
+        calls.append((body, request))
+        meta = dict(prompt = body.prompt, width = 32, height = 32, steps = 1, guidance = 1, seed = 0)
+        record = image_gallery.save(Image.new("RGB", (32, 32), "blue"), {**meta, "created_at": 1.0})
+        return DiffusionGenerateResponse(images = [GalleryImage(**record)])
+
+    monkeypatch.setattr(routes, "_external_image_generation", fake)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target = loop.run_forever, daemon = True)
+    thread.start()
+    monkeypatch.setattr(media_chat_tools, "_server_loop", loop)
+    token = chat_media_swap.request_image_model.set("external::p1::gpt-image-2.6-flare")
+    run = lambda args: generate_image_tool.run_generate_image(args, workdir = str(workdir))  # noqa: E731
+    yield run, calls, workdir
+    chat_media_swap.request_image_model.reset(token)
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+
+
+def test_chat_draws_and_then_edits_with_a_connected_model(chat):
+    run, calls, workdir = chat
+    text = run({"prompt": "a fox", "width": 1000, "height": 99999})
+    body, request = calls[0]
+    assert request is None and (body.provider_id, body.model) == ("p1", "gpt-image-2.6-flare")
+    assert (body.width, body.height) == (992, 2048) and body.workflow is None
+    name = json.loads(text.split("__IMAGES__:")[1])[0]
+    run({"prompt": "make it red", "edit_image": name})
+    edit = calls[1][0]
+    assert edit.workflow == "edit" and edit.source_image_id
+    assert base64.b64decode(edit.init_image) == (workdir / name).read_bytes()
+
+
+@pytest.mark.parametrize("name", ["nope.png", "../secret.png", ".hidden", "/etc/hosts"])
+def test_chat_edits_only_its_own_pictures(chat, name):
+    run, calls, workdir = chat
+    (workdir.parent / "secret.png").write_bytes(_png())
+    (workdir / ".hidden").write_bytes(_png())
+    assert "no picture named" in run({"prompt": "x", "edit_image": name})
+    assert calls == []

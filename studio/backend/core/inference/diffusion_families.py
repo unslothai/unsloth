@@ -308,6 +308,8 @@ class DiffusionFamily:
     # sd.cpp feeds this family's reference images through the VAE (no vision projector), so any build the arch marker
     # admits runs the reference workflow natively.
     sd_cpp_reference: bool = False
+    # Redraw workflows run on sd-server though the family has no diffusers img2img pipeline.
+    sd_cpp_init_image: bool = False
     # True when Unsloth can train a LoRA here; training start refuses non-trainable families.
     trainable: bool = False
     # Base repos to train, preferred first (QLoRA prequant, then bf16); shown in Train UI.
@@ -969,6 +971,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         sd_cpp_sampling_method = "euler",
         sd_cpp_flow_shift = 16.0,
         sd_cpp_arch_marker = _FLUX3_SD_CPP_ARCH_MARKER,
+        sd_cpp_init_image = True,
         sd_cpp_reference = True,
     ),
     # FLUX.2-dev: full (non-distilled) FLUX.2 on the Mistral Flux2Pipeline, so its own entry. Gated base,

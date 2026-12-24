@@ -47,6 +47,13 @@ _CREATE_IMAGE_NOTE = (
     " or changes an image, and answer anything else in text."
 )
 
+_EDIT_IMAGE_PROPERTY = {
+    "type": "string",
+    "description": "To change a picture already in this chat, its file name as reported when it was made or attached; "
+    "the prompt then says what to change. Omit it for a new picture.",
+}
+_CONNECTED_MAX_SIDE = 2048
+
 # Even a no-limit chat gets a ceiling, so a stuck render cannot hold the turn forever.
 _MAX_WAIT_S = 900.0
 _STOP_WAIT_S = 30.0
@@ -327,6 +334,8 @@ def generate_image_schema(status: dict) -> dict:
     offers = chat_loras(status)
     if offers:
         properties["loras"] = _loras_property(offers)
+    if "edit" in (status.get("workflows") or ()):
+        properties["edit_image"] = _EDIT_IMAGE_PROPERTY
     from core.inference.chat_media_swap import request_image_model, swap_enabled
 
     description = _DESCRIPTION.format(width = default_w, height = default_h)
@@ -345,6 +354,57 @@ def generate_image_schema(status: dict) -> dict:
             "parameters": {"type": "object", "properties": properties, "required": ["prompt"]},
         },
     }
+
+
+def connected_image_schema(model: str) -> dict:
+    side = {"type": "integer", "minimum": _MIN_SIDE, "maximum": _CONNECTED_MAX_SIDE}
+    return {
+        "type": "function",
+        "function": {
+            "name": GENERATE_IMAGE_TOOL_NAME,
+            "description": (
+                f"Generate one image with {model} on the user's own account. Write the full prompt yourself from "
+                "the user's request: subject, setting, style, lighting and composition."
+                + _CREATE_IMAGE_NOTE
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "The full image prompt."},
+                    "width": {**side, "description": "Width in pixels. Default 1024."},
+                    "height": {**side, "description": "Height in pixels. Default 1024."},
+                    "edit_image": _EDIT_IMAGE_PROPERTY,
+                },
+                "required": ["prompt"],
+            },
+        },
+    }
+
+
+def _edit_fields(arguments: dict, workdir: str) -> dict[str, Any]:
+    name = arguments.get("edit_image")
+    if not isinstance(name, str) or not name.strip():
+        return {}
+    import base64
+
+    from core.library import gallery_id_of_chat_copy
+
+    # A bare file name only: the tool reads this chat's own folder.
+    leaf = os.path.basename(name.strip().replace("\\", "/"))
+    source = os.path.join(workdir, leaf)
+    if not leaf or leaf.startswith(".") or os.path.islink(source) or not os.path.isfile(source):
+        raise ValueError(f"there is no picture named '{leaf}' in this chat.")
+    if os.path.getsize(source) > _MAX_EDIT_SOURCE_BYTES:
+        raise ValueError(f"'{leaf}' is too large to edit.")
+    with open(source, "rb") as handle:
+        data = handle.read()
+    fields = {"workflow": "edit", "init_image": base64.b64encode(data).decode("ascii")}
+    if image_id := gallery_id_of_chat_copy(source):
+        fields["source_image_id"] = image_id
+    return fields
+
+
+_MAX_EDIT_SOURCE_BYTES = 20 * 1024 * 1024
 
 
 def offers_txt2img(status: dict) -> bool:
@@ -371,7 +431,12 @@ def _snap_size(arguments: dict, status: dict) -> tuple[int, int]:
     return w, h
 
 
-def _build_request(arguments: dict, prompt: str, status: dict):
+def _build_request(
+    arguments: dict,
+    prompt: str,
+    status: dict,
+    workdir: str = "",
+):
     from models.inference import DiffusionGenerateRequest
 
     # Omitted steps and guidance stay unset so the core uses the loaded model's own defaults.
@@ -386,6 +451,12 @@ def _build_request(arguments: dict, prompt: str, status: dict):
     loras = _lora_selection(arguments.get("loras"), status)
     if loras is not None:
         fields["loras"] = loras
+    edit = _edit_fields(arguments, workdir)
+    if edit and "edit" not in (status.get("workflows") or ()):
+        raise ValueError(
+            "the loaded image model cannot change an existing picture. Omit edit_image."
+        )
+    fields.update(edit)
     return DiffusionGenerateRequest(**fields)
 
 
@@ -494,10 +565,8 @@ def _names_resident(selected: str, status: dict) -> bool:
 def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) -> str:
     import asyncio
 
-    from fastapi import HTTPException
-
     from core.inference.generation_ticket import GenerationTicket
-    from core.inference.gpu_arbiter import DIFFUSION, GpuBusyForAnotherAccountError
+    from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_chat_tools import media_chat_status, server_loop
     from core.inference.media_keepwarm import engine_if_imported
     from utils.account_context import arun_as, current_account
@@ -509,14 +578,19 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     loop = server_loop()
     if loop is None:
         return ERR_NO_LOOP
+    from core.inference.chat_media_swap import request_image_model
+    from core.inference.hosted_images import parse_generator
+
+    if connected := parse_generator(request_image_model.get()):
+        return _run_connected(
+            connected, arguments, prompt, workdir, cancel_event, timeout, account, loop
+        )
     status = media_chat_status("text-to-image")
     if status is None:
         from core.inference import chat_media_swap
         if not chat_media_swap.swap_enabled():
             return ERR_NOT_LOADED
         return _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, loop)
-    from core.inference.chat_media_swap import request_image_model
-
     pinned_resident = None
     if selected := request_image_model.get():
         from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
@@ -539,7 +613,7 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     if progress is not None and progress().get("active"):
         return ERR_BUSY
     try:
-        request = _build_request(arguments, prompt, status)
+        request = _build_request(arguments, prompt, status, workdir)
     except (TypeError, ValueError) as exc:
         errors = getattr(exc, "errors", None)
         message = errors()[0].get("msg") if callable(errors) and errors() else str(exc)
@@ -549,6 +623,58 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     future = asyncio.run_coroutine_threadsafe(
         arun_as(account, _generate(request, ticket, pinned_resident = pinned_resident)), loop
     )
+    return _await_render(
+        future, lambda: _stop(future, ticket), prompt, workdir, cancel_event, timeout, account
+    )
+
+
+def _run_connected(
+    connected: tuple[str, str],
+    arguments: dict,
+    prompt: str,
+    workdir: str,
+    cancel_event,
+    timeout: Optional[float],
+    account,
+    loop,
+) -> str:
+    import asyncio
+
+    from models.inference import DiffusionGenerateRequest
+    from routes.inference import _external_image_generation
+    from utils.account_context import arun_as
+
+    provider_id, model = connected
+
+    def side(name: str) -> int:
+        value = arguments.get(name)
+        value = 1024 if value is None else int(value)
+        return min(_CONNECTED_MAX_SIDE, max(_MIN_SIDE, round(value / 16) * 16))
+
+    try:
+        request = DiffusionGenerateRequest(
+            prompt = prompt,
+            width = side("width"),
+            height = side("height"),
+            provider_id = provider_id,
+            model = model,
+            **_edit_fields(arguments, workdir),
+        )
+    except (TypeError, ValueError) as exc:
+        return f"Error: invalid generate_image arguments: {exc}"
+    future = asyncio.run_coroutine_threadsafe(
+        arun_as(account, _external_image_generation(request, None)), loop
+    )
+    return _await_render(future, future.cancel, prompt, workdir, cancel_event, timeout, account)
+
+
+def _await_render(
+    future, stop, prompt: str, workdir: str, cancel_event, timeout: Optional[float], account
+) -> str:
+    from fastapi import HTTPException
+
+    from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
+
     limit = _MAX_WAIT_S if timeout is None or timeout >= 9999 else max(1.0, float(timeout))
     deadline = time.monotonic() + limit
     stopped = None
@@ -558,7 +684,7 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
         elif time.monotonic() >= deadline:
             stopped = ERR_TIMEOUT
         if stopped:
-            _stop(future, ticket)
+            stop()
             break
         concurrent.futures.wait([future], timeout = _POLL_S)
     # A render that finished inside the stop window is still a saved image: hand it over.
@@ -609,7 +735,7 @@ def _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, l
         if not offers_txt2img(status):
             return ERR_EDIT_ONLY
         try:
-            request = _build_request(arguments, prompt, status)
+            request = _build_request(arguments, prompt, status, workdir)
         except (TypeError, ValueError) as exc:
             return f"Error: invalid generate_image arguments: {exc}"
         if should_abort():

@@ -30,6 +30,7 @@ import {
 import { cn, formatCompact } from "@/lib/utils";
 import {
   CheckmarkCircle02Icon,
+  CloudIcon,
   Download01Icon,
   ImageIcon,
   Navigation05Icon,
@@ -48,12 +49,17 @@ import {
 } from "./create-image-mode";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import { deviceImageModels, loadedImageInfo, turnOnCreateImage } from "./create-image-ready";
+import { useConnectedImageModels } from "@/features/images/connected-models-api";
+import { type ConnectedImageModel, billingNote, connectedModelId } from "@/features/images/lib/connected-models";
+import { isAccountOwner } from "@/features/auth/account-session";
+import { ApiProviderLogo } from "./api-provider-logo";
 import { CreateImageEject } from "./create-image-toggle";
 import {
   type CreateImagePick,
   useCreateImageConfirmStore,
   useCreateImagePickerStore,
   generatorName,
+  isConnectedGenerator,
   useCreateImageStore,
 } from "./stores/create-image-store";
 
@@ -119,6 +125,7 @@ function ImageModelRow({
 }) {
   const params = choice.totalParams ? formatCompact(choice.totalParams) : null;
   const gguf = choice.kind === "gguf" && !choice.filename;
+  const connectedPicked = useCreateImageStore((s) => s.enabled && isConnectedGenerator(s.generator));
   return (
     <DropdownMenuItem
       className="create-image-row"
@@ -158,7 +165,7 @@ function ImageModelRow({
             {tag}
           </span>
         ))}
-        {loaded ? <CreateImageEject /> : downloaded ? <OnDeviceDot /> : null}
+        {loaded && !connectedPicked ? <CreateImageEject /> : downloaded ? <OnDeviceDot /> : null}
       </span>
       <span className="ml-auto flex shrink-0 items-center gap-2">
         <span className="flex w-[calc(42px*var(--ui-space-scale,1))] shrink-0 items-center justify-end">
@@ -187,6 +194,36 @@ function ImageModelRow({
           ) : null}
         </span>
       </span>
+    </DropdownMenuItem>
+  );
+}
+
+function ConnectedModelRow({
+  model,
+  picked,
+  onPick,
+}: {
+  model: ConnectedImageModel;
+  picked: boolean;
+  onPick: () => void;
+}) {
+  return (
+    <DropdownMenuItem
+      className="create-image-row"
+      title={`${model.note} ${billingNote(model)}`}
+      onSelect={(event) => {
+        event.preventDefault();
+        onPick();
+      }}
+    >
+      <span className="flex size-[calc(14px*var(--ui-space-scale,1))] shrink-0 items-center justify-center">
+        <ApiProviderLogo providerType={model.provider_type} providerId={model.provider_id} className="size-full" />
+      </span>
+      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+        <span className="min-w-0 truncate">{model.label}</span>
+        {picked ? <CreateImageEject /> : null}
+      </span>
+      <span className="plus-item-desc ml-auto shrink-0">{model.provider_name}</span>
     </DropdownMenuItem>
   );
 }
@@ -295,6 +332,9 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     repoId: string;
     filename: string | null;
   } | null>(null);
+  // Runs on the owner's saved key, so only the owner's chat may use one.
+  const connectedModels = useConnectedImageModels(isAccountOwner());
+  const connectedPick = useCreateImageStore((s) => (s.enabled ? s.generator : null));
   const [expanded, setExpanded] = useState<string | null>(null);
   const [quants, setQuants] = useState<Record<string, QuantListing>>({});
   const [deviceModels, setDeviceModels] = useState<Awaited<ReturnType<typeof deviceImageModels>>>([]);
@@ -519,6 +559,22 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       {loadedChoice ? rows([loadedChoice], true) : null}
       {onDevice.length > 0 ? <PickerSection icon={Download01Icon}>Image models on device</PickerSection> : null}
       {rows(onDevice, true)}
+      {connectedModels.length > 0 ? <PickerSection icon={CloudIcon}>Connected</PickerSection> : null}
+      {connectedModels.map((model) => {
+        const id = connectedModelId(model);
+        return (
+          <ConnectedModelRow
+            key={id}
+            model={model}
+            picked={connectedPick === id}
+            onPick={() => {
+              useCreateImageStore.getState().setGenerator(id, model.label);
+              turnOnCreateImage();
+              onClose();
+            }}
+          />
+        );
+      })}
       <PickerSection icon={Navigation05Icon}>Discover models</PickerSection>
       {rows(recommended, false)}
       <div className="plus-menu-dock" />

@@ -80,11 +80,12 @@ export interface SegmentRequest {
 
 /** What a painter receives: a new ``key`` applies ``dataUrl`` once. */
 export interface AppliedMask {
-  key: number;
+  image: string;
   dataUrl: string;
   additive: boolean;
   /** A Replace that found nothing: the painter clears its canvas and holds no mask (null), not a blank PNG. */
   empty?: boolean;
+  marks?: boolean;
 }
 
 /** Shown when an older backend reports no variant name. */

@@ -131,6 +131,7 @@ interface ModelSelectorProps {
   /** The one opaque on-device artifact kind this task runtime may load. */
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => string | undefined;
   /** Audio's "Load model into: CPU RAM": audio.cpp variants skip their GPU estimate. */
   cpuLoad?: boolean;
   /** A second Recommended group under its own label, e.g. "More models". */
@@ -329,6 +330,7 @@ function ModelSelectorContent({
   communityModelPolicy,
   opaqueKind,
   rowFilter,
+  rowNote,
   cpuLoad,
   moreModels,
 }: {
@@ -352,6 +354,7 @@ function ModelSelectorContent({
   communityModelPolicy?: CommunityModelPolicy;
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => string | undefined;
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
@@ -606,6 +609,7 @@ function ModelSelectorContent({
               communityModelPolicy={communityModelPolicy}
               opaqueKind={opaqueKind}
               rowFilter={rowFilter}
+              rowNote={rowNote}
               cpuLoad={cpuLoad}
               moreModels={moreModels}
               npu={npu}
@@ -657,6 +661,7 @@ export function ModelSelector({
   communityModelPolicy = "none",
   opaqueKind,
   rowFilter,
+  rowNote,
   cpuLoad,
   moreModels,
   hubCapability,
@@ -850,6 +855,7 @@ export function ModelSelector({
         communityModelPolicy={communityModelPolicy}
         opaqueKind={opaqueKind}
         rowFilter={rowFilter}
+        rowNote={rowNote}
         cpuLoad={cpuLoad}
         moreModels={moreModels}
       />

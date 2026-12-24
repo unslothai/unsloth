@@ -63,7 +63,7 @@ export function ImageDropzone({
   cropSubject,
 }: {
   value: string | null;
-  onChange: (dataUrl: string | null) => void;
+  onChange: (dataUrl: string | null, galleryId?: string) => void;
   label?: string;
   removeLabel?: string;
   className?: string;
@@ -92,7 +92,7 @@ export function ImageDropzone({
   }, [value]);
 
   const readFile = useCallback(
-    (file: Blob | undefined | null) => {
+    (file: Blob | undefined | null, galleryId?: string) => {
       if (!file || !file.type.startsWith("image/")) {
         if (file) toast.error("Please choose an image file");
         return;
@@ -108,7 +108,7 @@ export function ImageDropzone({
         }
         const dataUrl = maxSide ? await fitImageDataUrl(reader.result, maxSide) : reader.result;
         if (!mounted.current || claimed !== selection.current) return;
-        onChange(dataUrl);
+        onChange(dataUrl, galleryId);
       };
       reader.onerror = () => toast.error("Could not read the image");
       reader.readAsDataURL(file);
@@ -125,7 +125,7 @@ export function ImageDropzone({
       try {
         const blob = await source(id);
         if (!blob || !mounted.current || claimed !== selection.current) return;
-        readFile(blob);
+        readFile(blob, id);
       } catch (error) {
         toast.error("Could not read the image", {
           description: error instanceof Error ? error.message : String(error),

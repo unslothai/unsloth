@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from core.inference import gallery_flags, png_encode
+from core.inference import gallery_flags, image_sources, png_encode
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, studio_root
@@ -601,10 +601,82 @@ def move(image_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
     return _record(image_id, meta)
 
 
+def _all_meta(directory: Path) -> Iterator[tuple[str, dict[str, Any]]]:
+    try:
+        listed = _listed_pngs(directory)
+    except OSError:
+        return
+    for stem, entry in listed:
+        path = directory / entry.name
+        try:
+            meta = _listed_meta(path, os.stat(path))
+        except OSError:
+            continue
+        if meta is not None:
+            yield stem, meta
+
+
+def source_image(image_id: str, slot: str) -> Optional[Path]:
+    path = image_path(image_id)
+    meta = _read_meta(path) if path is not None else None
+    found = image_sources.entry((meta or {}).get("sources"), slot)
+    if found is None:
+        return None
+    if found.get("id"):
+        return owned_image_path(found["id"])
+    return image_sources.path_for(gallery_dir(), found.get("key"))
+
+
+_VERSIONS_MAX = 200
+
+
+def versions(image_id: str) -> list[dict[str, Any]]:
+    directory = gallery_dir()
+    metas = dict(_all_meta(directory))
+    if image_id not in metas:
+        return []
+    parents: dict[str, str] = {}
+    children: dict[str, list[str]] = {}
+    for stem, meta in metas.items():
+        parent = (image_sources.entry(meta.get("sources"), "init") or {}).get("id")
+        if parent in metas and parent != stem:
+            parents[stem] = parent
+            children.setdefault(parent, []).append(stem)
+    root, seen = image_id, {image_id}
+    while root in parents and parents[root] not in seen:
+        root = parents[root]
+        seen.add(root)
+    order, queue, reached = [], [root], {root}
+    while queue and len(order) < _VERSIONS_MAX:
+        stem = queue.pop(0)
+        order.append(stem)
+        for child in children.get(stem, ()):
+            if child not in reached:
+                reached.add(child)
+                queue.append(child)
+    flags = gallery_flags.read(directory)
+    records = [
+        {**_record(stem, metas[stem], flags, directory = directory), "parent_id": parents.get(stem)}
+        for stem in order
+    ]
+    return sorted(records, key = lambda r: (r.get("created_at") or 0.0, r["order_at"]))
+
+
+def _release_sources(directory: Path, removed: Iterable[dict[str, Any]]) -> None:
+    keys: set[str] = set()
+    for meta in removed:
+        keys |= image_sources.keys_of(meta.get("sources"))
+    if keys:
+        image_sources.release(
+            directory, keys, (meta.get("sources") for _stem, meta in _all_meta(directory))
+        )
+
+
 def delete(image_id: str) -> bool:
     path = image_path(image_id)
+    meta = _read_meta(path, strict_io = True) if path is not None else None
     # a hand-dropped foreign PNG is invisible to list_images, so a guessed id must not destroy it
-    if path is None or _read_meta(path, strict_io = True) is None:
+    if path is None or meta is None:
         if _ID_RE.fullmatch(image_id):
             # Only prune absent files, preserving foreign files and symlinks.
             try:
@@ -623,6 +695,7 @@ def delete(image_id: str) -> bool:
         raise
     # drop the flags with the file, so the id cannot hand out a stale pin and the store cannot grow forever
     gallery_flags.forget(gallery_dir(), [image_id])
+    _release_sources(gallery_dir(), [meta])
     return removed
 
 
@@ -639,8 +712,10 @@ def clear(include_archived: bool = False) -> int:
         except OSError:
             return 0
         cleared: list[str] = []
+        cleared_meta: list[dict[str, Any]] = []
         for path in paths:
-            if _read_meta(path) is None:
+            meta = _read_meta(path)
+            if meta is None:
                 continue
             if not include_archived and gallery_flags.is_archived(flags, path.stem):
                 continue
@@ -648,6 +723,7 @@ def clear(include_archived: bool = False) -> int:
                 path.unlink()
                 removed += 1
                 cleared.append(path.stem)
+                cleared_meta.append(meta)
             except OSError:
                 continue
         # Every owned image is gone, so replace the untrusted store or later clears keep refusing.
@@ -655,4 +731,5 @@ def clear(include_archived: bool = False) -> int:
             gallery_flags.reset_locked(directory)
         else:
             gallery_flags.forget_locked(directory, cleared)
+    _release_sources(directory, cleared_meta)
     return removed
