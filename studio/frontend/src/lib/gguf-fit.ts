@@ -18,7 +18,6 @@ export interface GgufFitInput {
   budgetFraction?: number;
   /** Only the reserve floor uses it; absent means one card. */
   gpuCount?: number;
-  /** Apple MLX loader budget (`GpuInfo.unifiedLoadBudgetGb`): past it, `fits` becomes `marginal`. */
   unifiedLoadBudgetGb?: number | null;
   /** `audioCppCardGb`, what audio.cpp estimates are judged on; absent means gpuGb is one card. */
   audioCppCardGb?: number;

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import hashlib
 import os
@@ -38,7 +39,12 @@ from .engine_install import (
     support_reason,
 )
 from .engine_specs import SERVER_ENGINES, STACK_ENGINES, Launch, model_format
-from .chat_template_helpers import INLINE_THOUGHT_PAIRS, compile_runtime_chat_template
+from .chat_template_helpers import (
+    INLINE_THOUGHT_PAIRS,
+    THOUGHT_PROBE_TOOL,
+    compile_runtime_chat_template,
+    drops_thinking_after_tool_result,
+)
 from .managed_engine_log import ManagedEngineLog
 from .engine_adapters import (
     ADAPTERS,
@@ -882,6 +888,28 @@ def _rendered_thought_closers(
             close for open_tag, close in INLINE_THOUGHT_PAIRS if prompt.endswith(open_tag)
         )
     )
+
+
+@functools.lru_cache(maxsize = 16)
+def template_drops_thinking_after_tool_result(template: str) -> bool:
+    def render(messages, thinking, add_generation_prompt):
+        for call in (call for message in messages for call in message.get("tool_calls", ())):
+            # Templates read an object, which llama.cpp parses the string into.
+            call["function"]["arguments"] = json.loads(call["function"]["arguments"])
+        try:
+            return compile_runtime_chat_template(template).render(
+                messages = messages,
+                tools = [THOUGHT_PROBE_TOOL],
+                add_generation_prompt = add_generation_prompt,
+                bos_token = "",
+                eos_token = "",
+                enable_thinking = thinking,
+                thinking = thinking,
+            )
+        except Exception:
+            return None
+
+    return drops_thinking_after_tool_result(render)
 
 
 def chat_template_kwargs_for_probe(body: dict) -> dict:

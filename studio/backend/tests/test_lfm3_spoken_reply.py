@@ -294,6 +294,72 @@ def test_read_aloud_with_no_speech_is_an_error_and_a_stop_is_a_cancel():
         )
 
 
+_LONG_TEXT = " ".join(f"Sentence {n} tells of the weather in London today." for n in range(16))
+
+
+class _PartModel(_Model):
+    """Speaks ``frames[i]`` random frames for part i and notes each token limit."""
+
+    def __init__(self, *frames):
+        super().__init__()
+        self.left, self.limits = list(frames), []
+
+    def generate(self, **kwargs):
+        self.frames = self.left.pop(0)
+        self.limits.append(kwargs["max_new_tokens"])
+        out = super().generate(**kwargs)
+        out.audio_codes = torch.randint(0, 1000, out.audio_codes.shape)
+        return out
+
+
+class _PartCodec(_Codec):
+    def decode(self, codes):
+        return types.SimpleNamespace(audio_values = codes[:, :1].float() / 1000)
+
+
+def _read_long(model, **kwargs):
+    processor, read = _Processor(_PartCodec()), []
+    render = processor.apply_chat_template
+    processor.apply_chat_template = lambda conversation, **k: (
+        read.append(conversation[1]["content"]) or render(conversation, **k)
+    )
+    b = _backend(model, processor)
+    wav, _ = inf.InferenceBackend.generate_audio_response(b, text = _LONG_TEXT, **kwargs)
+    return read, wave.open(io.BytesIO(wav)).getnframes(), b.last_generation_stats, wav
+
+
+def test_read_aloud_reads_long_text_in_parts_as_one_clip():
+    read, samples, stats, _ = _read_long(_PartModel(1, 2, 3, 4))
+
+    assert " ".join(read) == _LONG_TEXT
+    assert len(read) == 4 and all(len(p) <= 240 and p.endswith("today.") for p in read)
+    assert samples == 10 and stats["truncated"] is False
+    assert (stats["usage"]["prompt_tokens"], stats["usage"]["completion_tokens"]) == (28, 20)
+
+
+@pytest.mark.parametrize(
+    "frames, budget, limits",
+    [((1, 1, 1, 1), 12, [12, 7, 2]), ((1, 0, 1, 1), 100, [100, 95, 90, 85])],
+    ids = ["shared budget", "silent part"],
+)
+def test_read_aloud_reports_missing_speech_as_cut(frames, budget, limits):
+    model = _PartModel(*frames)
+    _, samples, stats, _ = _read_long(model, max_new_tokens = budget)
+
+    assert model.limits == limits and samples == 3
+    assert stats["truncated"] is True
+
+
+def test_read_aloud_honours_a_seed_for_its_own_request():
+    speak = lambda **kwargs: _read_long(_PartModel(5, 5, 5, 5), **kwargs)[2:]
+    before = torch.random.get_rng_state()
+    (stats, first), (_, again), (_, other) = speak(seed = 11), speak(seed = 11), speak(seed = 12)
+
+    assert first == again != other and stats["seed"] == 11
+    assert torch.equal(before, torch.random.get_rng_state())
+    assert speak()[1] != speak()[1]
+
+
 @pytest.mark.parametrize(
     "language, voice, expected",
     [
@@ -347,6 +413,12 @@ def test_tts_route_serves_a_speaking_chat_model_and_refuses_a_silent_one(monkeyp
     assert (wav, rate, audio_type) == (b"RIFFwav", 24000, "audio_vlm")
     asyncio.run(route._generate_tts_wav("hello", payload, None, "t", voice = "male"))
     assert seen[-1]["audio_options"] == {"voice": "male"}
+
+    mlx = backend_for(True, is_mlx = True)
+    mlx.models[mlx.active_model_name]["audio_workflows"] = ["speak"]
+    monkeypatch.setattr(route, "get_inference_backend", lambda: mlx)
+    wav, rate, _, audio_type = asyncio.run(route._generate_tts_wav("hello", payload, None, "t"))
+    assert (wav, rate, audio_type) == (b"RIFFwav", 24000, "audio_vlm")
 
     for silent in (backend_for(False), backend_for(True, is_mlx = True)):
         monkeypatch.setattr(route, "get_inference_backend", lambda silent = silent: silent)

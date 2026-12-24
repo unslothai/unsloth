@@ -17,6 +17,9 @@ function textOnlyMmprojUnavailableReason(
   return `${label}'s vision projector failed to start, so Unsloth reloaded it in text-only mode. Free memory or update Unsloth, then reload the model before attaching images.`;
 }
 
+/** The chat takes no images at all, so every other image would be refused too. */
+export class ImageInputUnavailableError extends Error {}
+
 export function getImageInputUnavailableReason({
   activeModel,
   isExternalModel,

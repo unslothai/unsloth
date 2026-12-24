@@ -42,7 +42,7 @@ test("the far-right slider position is Auto, a full bar", () => {
 test("moving left or typing a number creates a custom context", () => {
   assert.match(
     panelCode,
-    /onChange=\{\(v\) => update\(\{ customContextLength: v === 0 \? null : v \}\)\}/,
+    /onChange=\{\(v\) => update\(\{ customContextLength: v === 0 \? null : v, maxSeqLength: null \}\) \}/,
   );
   assert.match(
     panelCode,

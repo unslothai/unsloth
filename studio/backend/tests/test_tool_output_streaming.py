@@ -52,11 +52,17 @@ from test_llama_cpp_tool_loop import _done, _make_backend, _sse
 _GATE_POLL_S = 0.02
 # Leak window is two orders of magnitude over the gate poll; a leak shows up in ~20ms.
 _LEAK_WINDOW_S = 1.0
+# A leaked grandchild whose gate never opens (failed test, pruned tmp_path) exits after this; far past timeout + leak window.
+_GATE_MAX_S = 60
+_GATE_MAX_POLLS = int(_GATE_MAX_S / _GATE_POLL_S)
 
 
 def _gated_grandchild_sh(gate: Path, sentinel: Path) -> str:
     """Shell for a grandchild that holds stdout and writes *sentinel* once *gate* exists."""
-    return f"while [ ! -f '{gate}' ]; do sleep {_GATE_POLL_S}; done; touch '{sentinel}'"
+    return (
+        f"n=0; while [ ! -f '{gate}' ]; do [ $n -ge {_GATE_MAX_POLLS} ] && exit 0; "
+        f"n=$((n+1)); sleep {_GATE_POLL_S}; done; touch '{sentinel}'"
+    )
 
 
 def _os_isolated_tools() -> bool:
@@ -474,6 +480,26 @@ def test_python_exec_error_exit_identical_with_streaming():
     assert streamed.startswith("Exit code 3:")
 
 
+@pytest.mark.parametrize(
+    "run, command",
+    [
+        (_python_exec, "print('setup' * 500)\nprint('missing SKU')\nraise SystemExit(3)"),
+        (_bash_exec, "echo " + "setup" * 500 + " && echo missing-SKU && exit 3"),
+    ],
+    ids = ["python", "terminal"],
+)
+def test_long_failure_shows_the_diagnostic(monkeypatch, run, command):
+    from core.inference import tools
+
+    monkeypatch.setattr(tools, "_tool_result_char_budget", lambda: 768)
+    chunks = []
+    result = run(command, output_callback = chunks.append)
+    assert result.startswith("Exit code 3:\n")
+    assert "missing" in result and "SKU" in result
+    assert len(result) < 1000
+    assert "setup" * 500 in "".join(chunks)
+
+
 def test_python_exec_timeout_message_identical_with_streaming():
     code = "import time\ntime.sleep(30)\n"
     baseline = _python_exec(code, timeout = 1)
@@ -718,7 +744,8 @@ def test_finite_drain_honors_cancel_after_leader_exit(tmp_path):
         [
             "bash",
             "-c",
-            f"( while [ ! -f '{gate}' ]; do echo tick; sleep 0.2; done; "
+            f"( n=0; while [ ! -f '{gate}' ]; do [ $n -ge {int(_GATE_MAX_S / 0.2)} ] && exit 0; "
+            f"n=$((n+1)); echo tick; sleep 0.2; done; "
             f"touch '{sentinel}' ) & echo parent-done",
         ],
         stdout = _sp.PIPE,
@@ -893,14 +920,17 @@ from core.inference.tools import (
 )
 
 
-def test_truncate_notice_is_neutral_and_mentions_workdir():
-    out = _truncate("y" * 50, limit = 10)
-    assert out.startswith("y" * 10)
-    assert "truncated" in out and "50 chars total" in out
-    assert "persist in the working directory" in out
-    # Must not claim the user saw the output: non-streaming callers use this too.
-    assert "the user was shown the full output" not in out
-    assert "shown" not in out
+def test_truncate_notice_is_neutral_and_mentions_workdir(tmp_path):
+    without = _truncate("y" * 50, limit = 10)
+    within = _truncate("y" * 50, limit = 10, workdir = str(tmp_path), scope = None)
+    for out in (without, within):
+        assert out.startswith("y" * 10)
+        assert "truncated" in out and "50 chars total" in out
+        # Must not claim the user saw the output: non-streaming callers use this too.
+        assert "the user was shown the full output" not in out
+        assert "shown" not in out
+    assert "persist in the working directory" in within
+    assert "persist" not in without and "Ask for less at a time" in without
     assert _truncate("short", limit = 10) == "short"
 
 
@@ -912,7 +942,7 @@ def test_truncated_result_identical_and_notice_neutral_with_streaming():
     assert streamed == baseline
     assert "truncated" in baseline
     assert "the user was shown the full output" not in baseline
-    assert "persist in the working directory" in baseline
+    assert "Ask for less at a time" in baseline
 
 
 def test_drain_retains_bounded_head_and_tail_of_runaway_output(monkeypatch):

@@ -41,7 +41,6 @@ import {
   MagicWand01Icon,
   MaskTheater02Icon,
   McpServerIcon,
-  Scroll01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { AssistantIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
@@ -69,6 +68,8 @@ import { GenerationStatsUpdatesRow } from "../components/generation-stats-update
 import { IgpuCarveoutTipRow } from "../components/igpu-carveout-tip-row";
 import { SettingsResetButton } from "../components/settings-reset-button";
 import { SettingsRow } from "../components/settings-row";
+import { AutoCompactControl } from "@/features/chat/components/auto-compact-control";
+import { effectiveAutoCompactPercent } from "@/features/chat/utils/auto-compaction";
 import {
   ComposerFormatRows,
   RichTextPasteRow,
@@ -151,17 +152,6 @@ const PLUS_MENU_SETTINGS: {
     icon: (
       <HugeiconsIcon
         icon={McpServerIcon}
-        strokeWidth={2}
-        className={PLUS_MENU_ICON_CLASS}
-      />
-    ),
-  },
-  {
-    id: "skills",
-    labelKey: "settings.chat.menu.skills",
-    icon: (
-      <HugeiconsIcon
-        icon={Scroll01Icon}
         strokeWidth={2}
         className={PLUS_MENU_ICON_CLASS}
       />
@@ -380,6 +370,12 @@ export function ChatTab() {
     });
     return () => window.cancelAnimationFrame(frame);
   }, [consumeScrollTarget, scrollTarget]);
+  const temporaryChatByDefault = useChatPreferencesStore(
+    (state) => state.temporaryChatByDefault,
+  );
+  const setTemporaryChatByDefault = useChatPreferencesStore(
+    (state) => state.setTemporaryChatByDefault,
+  );
   const autoTitle = useChatRuntimeStore((state) => state.autoTitle);
   const setAutoTitle = useChatRuntimeStore((state) => state.setAutoTitle);
   const projectAttachmentTarget = useChatRuntimeStore(
@@ -396,6 +392,12 @@ export function ChatTab() {
   );
   const autoCompactEnabled = useChatRuntimeStore(
     (state) => state.autoCompactEnabled,
+  );
+  const autoCompactPercent = useChatRuntimeStore(
+    (state) => state.autoCompactPercent,
+  );
+  const setAutoCompactPercent = useChatRuntimeStore(
+    (state) => state.setAutoCompactPercent,
   );
   const setAutoCompactEnabled = useChatRuntimeStore(
     (state) => state.setAutoCompactEnabled,
@@ -509,6 +511,12 @@ export function ChatTab() {
   );
   const setFoldToolActivityIntoThinking = useChatPreferencesStore(
     (state) => state.setFoldToolActivityIntoThinking,
+  );
+  const followUpQuestions = useChatPreferencesStore(
+    (state) => state.followUpQuestions,
+  );
+  const setFollowUpQuestions = useChatPreferencesStore(
+    (state) => state.setFollowUpQuestions,
   );
   // Fold cannot coexist with always expanded; the stored fold preference is kept so it comes back.
   const foldBlockedByAlwaysExpanded = toolVisibility === "expanded";
@@ -734,6 +742,17 @@ export function ChatTab() {
           />
         </SettingsRow>
         <SettingsRow
+          label={t("settings.chat.temporaryByDefault")}
+          description={t("settings.chat.temporaryByDefaultDescription")}
+          hint={t("settings.chat.temporaryByDefaultHint")}
+        >
+          <Switch
+            aria-label={t("settings.chat.temporaryByDefault")}
+            checked={temporaryChatByDefault}
+            onCheckedChange={setTemporaryChatByDefault}
+          />
+        </SettingsRow>
+        <SettingsRow
           label={t("settings.general.autoTitleNewChats")}
           description={t("settings.general.autoTitleNewChatsDescription")}
         >
@@ -754,6 +773,24 @@ export function ChatTab() {
             onCheckedChange={setAutoCompactEnabled}
           />
         </SettingsRow>
+        {autoCompactEnabled ? (
+          <SettingsRow
+            label={t("settings.chat.autoCompactAt")}
+            description={t("settings.chat.autoCompactAtDescription")}
+          >
+            <AutoCompactControl
+              id="settings-auto-compact-at"
+              className="w-64"
+              showLabel={false}
+              value={effectiveAutoCompactPercent(autoCompactPercent)}
+              inherited={undefined}
+              inheritedLabel={t("context.autoCompact.auto")}
+              onChange={(percent, final) => {
+                if (final) setAutoCompactPercent(percent ?? 0);
+              }}
+            />
+          </SettingsRow>
+        ) : null}
       </SettingsSection>
 
       <SettingsSection title={t("settings.chat.groups.replies.title")}>
@@ -866,6 +903,16 @@ export function ChatTab() {
             checked={foldToolActivityIntoThinking && !foldBlockedByAlwaysExpanded}
             disabled={foldBlockedByAlwaysExpanded}
             onCheckedChange={setFoldToolActivityIntoThinking}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.tools.followUpQuestions")}
+          description={t("settings.chat.tools.followUpQuestionsDescription")}
+        >
+          <Switch
+            aria-label={t("settings.chat.tools.followUpQuestions")}
+            checked={followUpQuestions}
+            onCheckedChange={setFollowUpQuestions}
           />
         </SettingsRow>
         <SettingsRow

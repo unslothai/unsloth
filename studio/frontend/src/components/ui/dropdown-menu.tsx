@@ -10,6 +10,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { snapRowInsets, useSnappedPaddingRef } from "@/lib/snap-padding";
 import { useWindowChromeCollisionPadding } from "@/lib/window-chrome";
 import { useDropdownGlow } from "@/components/ui/dropdown-glow";
+import { isSubmenuClosing } from "@/lib/submenu-placement";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 
@@ -305,6 +306,7 @@ function DropdownMenuSubContent({
       snapRowInsets(element);
 
       const updateContentSize = () => {
+        if (isSubmenuClosing(element)) return;
         setContentWidth(element.offsetWidth);
         const anchorHeight = Number.parseFloat(
           getComputedStyle(element).getPropertyValue(

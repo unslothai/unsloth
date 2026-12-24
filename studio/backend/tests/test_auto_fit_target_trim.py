@@ -43,6 +43,11 @@ def _host(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
+    monkeypatch.setattr(
+        B,
+        "_available_system_memory_mib",
+        staticmethod(lambda: placement._PINNED_HOST_AVAILABLE_MIB),
+    )
     monkeypatch.setattr(B, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0))
     monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: False))
     # A MoE model, the case the Windows sysmem margin was measured on; the dense tests set 0.
@@ -387,6 +392,16 @@ def test_manual_auto_layers_keep_their_margin(tmp_path):
         tmp_path, [(0, 7788, 8188)], 12 * GIB, gpu_memory_mode = "manual", gpu_layers = -1
     )
     assert _fit_target(cmd) == "512"
+
+
+@pytest.mark.parametrize(
+    "mode, want", [({}, "2048"), ({"gpu_memory_mode": "manual", "gpu_layers": -1}, "512")]
+)
+def test_a_full_budget_keeps_the_windows_moe_margin_in_auto_only(tmp_path, monkeypatch, mode, want):
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setattr(lc, "_active_vram_fraction", lambda: 1.0)
+    _b, cmd = _launch(tmp_path, [(0, 15700, 16303)], 24 * GIB, **mode)
+    assert _fit_target(cmd) == want
 
 
 def test_a_resident_load_is_unchanged(tmp_path):

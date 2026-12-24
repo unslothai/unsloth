@@ -8,11 +8,11 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 // eslint-disable-next-line no-restricted-imports
-import { useSkillsSwitch } from "@/features/chat/skills-composer-button";
+import { useSkillsSwitch } from "@/features/chat/skills-menu-rows";
 // eslint-disable-next-line no-restricted-imports
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 // eslint-disable-next-line no-restricted-imports
-import { useMcpServersDialogStore } from "@/features/chat/stores/mcp-servers-dialog-store";
+import { openAppsPage } from "@/features/connectors";
 // eslint-disable-next-line no-restricted-imports
 import {
   type LoadedModelEntry,
@@ -185,15 +185,11 @@ export function CommandPaletteSpotlight({
   const sortedTasks = useMemo(() => sortRunnableScheduledTasks(tasks), [tasks]);
 
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
-  const setMcpEnabledForChat = useChatRuntimeStore(
-    (s) => s.setMcpEnabledForChat,
-  );
   const permissionMode = useChatRuntimeStore((s) => s.permissionMode);
   const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
   const [skillsOn, setSkillsOn] = useSkillsSwitch();
 
   const modelPickerLabel = useShortcutLabel("openModelPicker");
-  const mcpServersAvailable = useShortcutAvailable("openMcpServers", false);
   const mcpServersLabel = useShortcutLabel("openMcpServers");
 
   const subtitleLabels = useMemo(
@@ -233,15 +229,7 @@ export function CommandPaletteSpotlight({
     });
   });
 
-  const handleManageMcpServers = runAndClose(() => {
-    if (mcpServersAvailable) {
-      useMcpServersDialogStore.getState().setOpen(true);
-    } else {
-      void navigate({ to: "/chat" }).then(() => {
-        useMcpServersDialogStore.getState().setOpen(true);
-      });
-    }
-  });
+  const handleManageApps = runAndClose(() => openAppsPage());
 
   const handleSwitchModel = runAfterClose(() => {
     const dispatch = () => {
@@ -261,9 +249,15 @@ export function CommandPaletteSpotlight({
     }
   });
 
-  const handleToggleMcp = runAndClose(() => {
-    const next = !mcpEnabledForChat;
-    setMcpEnabledForChat(next);
+  const handleToggleMcp = runAndClose(async () => {
+    const state = useChatRuntimeStore.getState();
+    const next = !state.mcpEnabledForChat;
+    const { setMcpEnabledForChat } = await import("@/features/chat/mcp-chat-selection");
+    const current = useChatRuntimeStore.getState();
+    if (current.mcpChatEpoch !== state.mcpChatEpoch ||
+        current.activeProjectId !== state.activeProjectId ||
+        current.mcpChatServerIds !== state.mcpChatServerIds ||
+        !(await setMcpEnabledForChat(next))) return;
     toast.success(
       t(
         next
@@ -432,11 +426,11 @@ export function CommandPaletteSpotlight({
           </StatusPill>
         </SpotlightItem>
         <SpotlightItem
-          keywords={["mcp", "servers", "configure", "tools", "connections"]}
-          onSelect={handleManageMcpServers}
+          keywords={["mcp", "servers", "configure", "tools", "connections", "skills", "apps", "connectors", "import"]}
+          onSelect={handleManageApps}
         >
           <HugeiconsIcon icon={McpServerIcon} strokeWidth={1.75} />
-          <span>{t("shell.commandPalette.manageMcpServers")}</span>
+          <span>{t("settings.connectors.manageApps")}</span>
           {mcpServersLabel && (
             <CommandShortcut className="inline-flex h-6 items-center rounded-full bg-muted px-2 text-ui-12 font-normal tracking-normal group-data-selected/command-item:bg-background">
               {mcpServersLabel}

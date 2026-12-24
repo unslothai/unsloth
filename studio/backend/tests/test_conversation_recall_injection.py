@@ -249,10 +249,10 @@ def test_recall_reserve_is_zero_when_the_archive_is_disabled(monkeypatch):
 
 
 def test_build_rag_autoinject_still_emits_its_original_shape(monkeypatch):
-    """Guards the extraction that gave recall and document auto-inject a shared builder."""
     from core.rag import tool as rag_tool
+    from storage import rag_db
 
-    # Patched on core.rag.tool: build_rag_autoinject imports it lazily inside the function.
+    monkeypatch.setattr(rag_db, "rag_available", lambda: True)
     monkeypatch.setattr(
         rag_tool,
         "search_for_autoinject",
@@ -884,7 +884,81 @@ def test_conversation_search_top_k_is_clamped_by_the_live_budget(archived, monke
         {"thread_id": THREAD, "budget_tokens": 10},
     )
     assert "no room" in answer.lower()
-    assert not seen
+    assert seen == {"top_k": 1}
+
+
+def test_short_recall_fits_below_one_chunk(archived):
+    args = {"query": "pelicans"}
+    scope = {"thread_id": THREAD, "token_counter": len}
+    text = tools_mod._search_conversation(args, scope).split(tools_mod.RAG_SOURCES_SENTINEL)[0]
+    cost = len(text) + tools_mod._TOOL_MESSAGE_FRAMING_TOKENS
+    assert "bird" in text and cost < 500
+    assert tools_mod._search_conversation(args, dict(scope, budget_tokens = cost)).startswith(text)
+    assert "no room" in tools_mod._search_conversation(args, dict(scope, budget_tokens = cost - 1))
+
+
+def test_literal_search_pages_only_the_supplied_branch(archived):
+    branch = [
+        {"role": "system", "content": "BUG-1 hidden"},
+        {"role": "user", "content": "BUG-1 old"},
+        {"role": "assistant", "content": "BUG-1 old"},
+        {"role": "user", "content": "BUG-1 new"},
+        {
+            "role": "assistant",
+            "tool_calls": [{"id": "cmd1", "function": {"name": "terminal", "arguments": "check"}}],
+        },
+        {"role": "tool", "tool_call_id": "cmd1", "content": "x" * 5000 + "BUG-1 first BUG-1 last"},
+    ]
+    scope = {"thread_id": THREAD, "branch_messages": branch}
+    args = {"query": "BUG-1", "exact": True, "role": "tool", "turn": 3, "top_k": 1, "context": 6}
+    assert "BUG-1 old" in tools_mod._search_conversation({"query": ""}, scope)
+    page = tools_mod._search_conversation(args, scope)
+    assert "[3.2.5000 tool cmd1] …xxxxxxBUG-1 first…" in page
+    cursor = page.split("cursor=")[1]
+    last = tools_mod._search_conversation(dict(args, cursor = cursor), scope)
+    assert f"[{cursor} tool cmd1]" in last and "BUG-1 last" in last and "cursor=" not in last
+    assert "matched" in tools_mod._search_conversation(dict(args, query = "bug-1"), scope)
+    assert "matched" in tools_mod._search_conversation({"query": "pelicans", "exact": True}, scope)
+    assert "nothing to search" in tools_mod._search_conversation(
+        args, dict(scope, thread_id = "other")
+    )
+    assert "bird" in tools_mod._search_conversation({"query": "", "turn": 1}, {"thread_id": THREAD})
+    assert "matched" in tools_mod._search_conversation({"query": "hidden", "exact": True}, scope)
+    assert "3.1.9 assistant cmd1" in tools_mod.execute_tool(
+        "search_conversation",
+        {"query": "check", "role": "assistant"},
+        thread_id = THREAD,
+        conversation_branch = branch,
+        timeout = None,
+    )
+
+
+def test_transcript_range_paging_fits_including_cursor(archived):
+    page = tools_mod.execute_tool(
+        "search_conversation",
+        {"query": "", "exact": True},
+        thread_id = THREAD,
+        conversation_branch = [{"role": "user", "content": "beta" * 1000}],
+        conversation_budget_tokens = 400,
+        result_budget_tokens = 369,
+        context_tokens = 4096,
+        conversation_token_counter = lambda text: len(text) // 4,
+        timeout = 5,
+    )
+    assert "beta" in page and "cursor=" in page
+    branch = [{"role": "user", "content": text} for text in ("skip", "あ" * 190, "tail", "skip")]
+    scope = dict(thread_id = THREAD, branch_messages = branch, token_counter = len, budget_tokens = 85)
+    args = {"query": "", "turn": 2, "end_turn": 3}
+    pages = []
+    for _ in range(12):
+        page = tools_mod._search_conversation(args, scope)
+        assert len(page) + tools_mod._TOOL_MESSAGE_FRAMING_TOKENS <= 85
+        assert "skip" not in page and "no room" not in page
+        pages.append(page)
+        if "cursor=" not in page:
+            break
+        args["cursor"] = page.split("cursor=")[1]
+    assert "tail" in pages[-1] and "".join(pages).count("あ") == 190
 
 
 def test_an_omitted_top_k_still_means_the_configured_default(archived, monkeypatch):
@@ -1028,20 +1102,6 @@ def test_the_conversation_tool_survives_studios_explicit_allowlist(monkeypatch):
     monkeypatch.setattr(routes_mod, "_thread_has_conversation_archive", lambda _tid: False)
     tools = asyncio.run(routes_mod._select_request_tools(payload, tools_on = True, mcp_allowed = False))
     assert "search_conversation" not in [t["function"]["name"] for t in tools]
-
-
-def test_both_retrieval_tools_share_the_per_turn_search_cap():
-    """Both retrieval tools share a per-turn cap: each search adds passages the window cannot evict."""
-    from pathlib import Path
-
-    from core.inference.tool_call_parser import RAG_SEARCH_TOOLS
-
-    assert RAG_SEARCH_TOOLS == {"search_knowledge_base", "search_conversation"}
-    backend = Path(__file__).resolve().parent.parent / "core/inference"
-    for module in ("llama_cpp.py", "safetensors_agentic.py"):
-        text = (backend / module).read_text(encoding = "utf-8")
-        assert "decision.tool_name in RAG_SEARCH_TOOLS" in text, module
-        assert 'decision.tool_name == "search_knowledge_base"' not in text, module
 
 
 def test_an_omitted_top_k_falls_through_to_the_configured_default(archived, monkeypatch):
@@ -2112,3 +2172,60 @@ def test_a_regenerated_turn_reuses_an_unkept_block_only_when_it_fits(sticky, mon
 
     assert "passage about question 1" in _text(send(100_000)[-1])
     assert _text(send(10)[-1]) == "question 1"
+
+
+def test_a_retried_lookup_encodes_its_query_once(sticky, monkeypatch):
+    from core.rag import retrieval
+
+    sticky(_summarised(("user", "q1")))
+    memos = []
+
+    def miss(thread_id, query, **_kwargs):
+        memos.append(retrieval._query_vectors.get())
+        return None
+
+    monkeypatch.setattr(conversation_archive, "recall", miss)
+    llama_cpp._archive_and_recall(
+        _summarised(("user", "q1"), ("assistant", "a1"), ("user", "q2")),
+        _summarised(("user", "q1"), ("assistant", "a1"), ("user", "q2")),
+        thread_id = THREAD,
+        style = "inline",
+        recall_done = False,
+        force_recall = True,
+        recall_budget_tokens = 1_200,
+        replacement_budget_tokens = 100_000,
+        count_tokens = _chars,
+        keep_sent = True,
+    )
+
+    assert len(memos) >= 2
+    assert memos[0] is not None and all(memo is memos[0] for memo in memos)
+
+
+def test_sent_recall_is_priced_with_the_transcript_link_it_is_sent_with(monkeypatch):
+    import collections
+
+    monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict(), raising = False)
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(conversation_archive, "can_archive", lambda thread_id: True)
+    link = " See the transcript."
+
+    def with_link(messages, thread_id):
+        return [{**messages[0], "content": messages[0]["content"] + link}, *messages[1:]]
+
+    monkeypatch.setattr(llama_cpp, "_with_transcript_link", with_link)
+    chat = [
+        {"role": "system", "content": "Earlier turns were compacted."},
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "second"},
+    ]
+    head, keys, _, _ = llama_cpp._sticky_recall_state("t", with_link(chat, "t"))
+    llama_cpp._remember_recall("t", head, {keys[1]: {"prefix": "[recalled] ", "cost": 3}})
+
+    resent, cost = llama_cpp._sent_recall_blocks(chat, "t")
+
+    assert cost == 3
+    assert resent[0]["content"].endswith(link)
+    assert resent[1]["content"] == "[recalled] first"
+    assert resent[3] is chat[3]

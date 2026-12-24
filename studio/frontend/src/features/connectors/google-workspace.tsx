@@ -107,7 +107,15 @@ export function GoogleWorkspace({
 
   return (
     <div className="@container -mt-3 flex shrink-0 flex-col gap-5" data-google-workspace="">
-      <SubpageHeader onBack={onBack} />
+      <SubpageHeader onBack={() => {
+        for (const entry of entries) {
+          const key = "new:" + entry.id;
+          const id = servers.get(entry.id)?.id;
+          if (signIn.states[key]) void signIn.cancel(key);
+          if (id && signIn.states[id]) void signIn.cancel(id);
+        }
+        onBack();
+      }} />
       <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-5 pb-6">
         <div className="flex items-center gap-3.5">
           <span className="flex size-12 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
@@ -336,7 +344,7 @@ export function GoogleWorkspace({
               const key = signIn.states[newKey] || !server ? newKey : server.id;
               const pending = signIn.states[key];
               const waiting = pending && pending.status !== "failed";
-              const needsSignIn = server && authState[server.id] !== "signed_in";
+              const needsSignIn = server && (authState[server.id] === "signed_out" || authState[server.id] === "expired");
               const status: ConnectorStatus | null = server && !server.is_enabled && !needsSignIn
                 ? { tone: "muted", label: t("settings.mcp.status.off") }
                 : server ? statusFor(server) : null;

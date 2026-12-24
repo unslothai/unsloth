@@ -323,7 +323,9 @@ async def test_stop_reaches_a_connection_run_and_closes_the_upstream(thread):
         assert upstream.sent < 400
 
 
-@pytest.mark.parametrize("provider_type,admitted", [("openai_codex", False), ("custom", True)])
+@pytest.mark.parametrize(
+    "provider_type,admitted", [("openai_codex", False), ("claude_agent", False), ("custom", True)]
+)
 def test_an_agent_key_cannot_spend_a_chatgpt_subscription(
     thread, monkeypatch, provider_type, admitted
 ):

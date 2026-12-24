@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import re
+import textwrap
 
 import pytest
 
@@ -14,6 +15,7 @@ from tests.version_compat._rl_anchors import (
     _reject_aux_loss_opt_in,
     _rl_py_constant,
     _rl_py_function,
+    _rl_replacements_function,
 )
 
 
@@ -397,6 +399,38 @@ def test_trl_dpo_trainer_methods(tag: str):
     ):
         _present = has_def(src, method, "func")
         _ = _present
+
+
+def test_trl_dpo_token_types_anchor_contract(tag: str):
+    """TRL 0.18.2 to 0.28.0: the rewritten forward sets token_type_ids once, right before the model call."""
+    src = fetch_text("huggingface/trl", tag, "trl/trainer/dpo_trainer.py")
+    assert src is not None
+    methods = {
+        node.name: ast.get_source_segment(src, node, padded = True)
+        for cls in ast.parse(src).body
+        if isinstance(cls, ast.ClassDef) and cls.name == "DPOTrainer"
+        for node in cls.body
+        if isinstance(node, ast.FunctionDef)
+    }
+    assert ("concatenated_forward" in methods) == (not _tag_ge(tag, "0.29.0")), tag
+    if "concatenated_forward" not in methods:
+        return
+    rewrite = _rl_replacements_function(
+        "dpo_trainer_concatenated_forward",
+        "_dpo_trainer_extend_vision_model_kwargs",
+        "_dpo_trainer_align_mm_token_type_ids",
+        "_DPO_VISION_KEYS",
+    )
+    forward = rewrite("concatenated_forward", methods["concatenated_forward"])
+    ast.parse(textwrap.dedent(forward))
+    call = "_unsloth_dpo_set_token_types(self.model.config, model_kwargs, input_ids, loss_mask)"
+    assert forward.count(call) == 1, tag
+    before, after = forward.split(call)
+    pad = " " * 16
+    assert before.endswith(f'{pad}model_kwargs["attention_mask"] = attention_mask\n{pad}'), tag
+    assert "outputs = model(input_ids, **model_kwargs)" in after, tag
+    # The precomputed reference log-probs go through the same forward.
+    assert "self.concatenated_forward(" in methods["compute_ref_log_probs"], tag
 
 
 def test_trl_grpo_internal_helpers_in_scope(tag: str):

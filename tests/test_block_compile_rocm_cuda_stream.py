@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import functools
+
 import pytest
 import torch
+from fake_torch_build import set_torch_build  # tests/_shared, on sys.path via tests/conftest.py
 
 from unsloth.models._block_compile import _enters_cuda_stream
 
@@ -25,6 +28,20 @@ def test_a_block_entering_cuda_stream_is_detected():
 
 def test_a_plain_block_is_not():
     assert not _enters_cuda_stream(_PlainBlock())
+
+
+def _checkpointing_wrapper(forward):
+    @functools.wraps(forward)
+    def forward_with_checkpointing(self, *args, **kwargs):
+        return forward(self, *args, **kwargs)
+
+    return forward_with_checkpointing
+
+
+@pytest.mark.parametrize("cls", [_StreamBlock, _PlainBlock])
+def test_detection_sees_through_the_transformers_checkpointing_wrapper(cls):
+    wrapped = type(cls.__name__, (cls,), {"forward": _checkpointing_wrapper(cls.forward)})
+    assert _enters_cuda_stream(wrapped()) is (cls is _StreamBlock)
 
 
 def _stream_decoder_layer():
@@ -52,7 +69,7 @@ def test_patch_block_compile_routes_stream_block_by_backend(monkeypatch, capsys,
     for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32"):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.version, "hip", hip)
+    set_torch_build(monkeypatch, hip)
     monkeypatch.setattr(M, "_torch_supported", lambda: True)
     reached = []
 

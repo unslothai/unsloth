@@ -252,7 +252,7 @@ export function LoadedModelsIndicator({
   // Dismissal is not part of this (a closed card must still hear the load that brings it back), but
   // reachability is: tracking on /login polls four protected endpoints every 5s before any session
   // exists, and each 401 runs authFetch's refresh-then-redirect ladder.
-  const { entries, polledEntries, ejecting, heldByOther, eject } =
+  const { entries, polledEntries, ejecting, heldByOther, statusUnavailable, eject, refresh } =
     useLoadedModels(enabled, showIndicator && reachable);
   const [collapsed, setCollapsed] = usePersistedToggle(COLLAPSED_KEY);
   const navigate = useNavigate();
@@ -316,11 +316,11 @@ export function LoadedModelsIndicator({
   }, [dismissed, polledEntries]);
 
   const cardState = enabled
-    ? loadedModelsCardState(entries.length, heldByOther, justEnabled)
+    ? loadedModelsCardState(entries.length, heldByOther, justEnabled, !isTauri && statusUnavailable)
     : null;
   if (cardState === null) return null;
 
-  const countLabel = t(
+  const countLabel = cardState === "reconnecting" ? t("floatingPanels.monitor.reconnecting") : t(
     entries.length === 1
       ? "floatingPanels.loadedModels.countOne"
       : "floatingPanels.loadedModels.countMany",
@@ -377,6 +377,7 @@ export function LoadedModelsIndicator({
                 strokeWidth={1.75}
                 className="size-[calc(15px*var(--ui-space-scale,1))]"
               />
+              {cardState === "reconnecting" && <Spinner className="size-3.5" />}
               {cardState === "rows" && (
                 <span className="text-ui-12p5 font-medium tabular-nums">
                   {entries.length}
@@ -469,6 +470,14 @@ export function LoadedModelsIndicator({
             </Tooltip>
           </div>
           <div className="flex max-h-[min(272px,42dvh)] min-h-0 flex-col gap-0.5 overflow-y-auto">
+            {cardState === "reconnecting" && (
+              <div className="flex items-center justify-between gap-2 px-2 py-1 text-ui-12p5 text-muted-foreground">
+                <span role="status">{t("floatingPanels.monitor.reconnecting")}</span>
+                <button type="button" className="underline" onClick={refresh}>
+                  {t("desktopStartup.retry")}
+                </button>
+              </div>
+            )}
             {cardState === "otherAccount" && (
               <NoteRow
                 icon={LockKeyIcon}

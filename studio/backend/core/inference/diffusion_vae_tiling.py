@@ -467,6 +467,42 @@ def _strips_tile_area(vae: Any, z: Any, budget_mib: float) -> Optional[int]:
         return None
 
 
+# Measured on an RX 9060 XT: ~1.85 MiB per latent for the Qwen-Image-2.1 decode.
+ROCM_WIDE_TILE_ENV = "UNSLOTH_DIFFUSION_VAE_ROCM_WIDE_TILE"
+ROCM_WIDE_TILE_LATENTS = 40
+_ROCM_QWEN21_DECODE_MIB_PER_LATENT = 1.85
+_ROCM_WIDE_TILE_MIN_CARD_MIB = 15 << 10
+
+
+def _card_total_mib(device: Any) -> Optional[float]:
+    import torch
+    try:
+        return torch.cuda.mem_get_info(device)[1] / 2**20
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rocm_wide_tile_ok(vae: Any, z: Any) -> bool:
+    if (os.environ.get(ROCM_WIDE_TILE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        from .host_pinning import device_integrated_status
+
+        if device_integrated_status(z.device) is not False:
+            return False
+        total = _card_total_mib(z.device)
+        if total is None or total < _ROCM_WIDE_TILE_MIN_CARD_MIB:
+            return False
+        free = _free_mib(vae, z)
+        if free is None:
+            return False
+        mib, scale = free
+        need = ROCM_WIDE_TILE_LATENTS**2 * _ROCM_QWEN21_DECODE_MIB_PER_LATENT * scale
+        return need <= FREE_FRACTION * mib
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def decode_platform_cap(vae: Any, z: Any) -> Optional[int]:
     """The decode tile area (latents) a platform pins regardless of free memory, else None."""
     # CUDA-calibrated coefficients under-predict Qwen-Image-2.1 decode on ROCm (40x40, 64x32 and 96x56 OOM at
@@ -478,6 +514,8 @@ def decode_platform_cap(vae: Any, z: Any) -> Optional[int]:
         and is_rocm_torch(torch)
         and type(vae).__name__ == "AutoencoderKLQwenImage21"
     ):
+        if _rocm_wide_tile_ok(vae, z):
+            return ROCM_WIDE_TILE_LATENTS**2
         return TILE_LATENTS**2
     return None
 

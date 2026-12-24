@@ -13,7 +13,7 @@ import inspect
 import os
 import stat
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 try:
     from huggingface_hub.utils._shared_blobs import shared_blob_target, sweep_shared_blob
@@ -1271,11 +1271,15 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
         return True
 
 
-def _companion_share_blocks_delete(repo_id: str) -> Optional[str]:
+def _companion_share_blocks_delete(
+    repo_id: str, also_deleting: Sequence[str] = ()
+) -> Optional[str]:
     """The 400 detail when installed models still need *repo_id*'s shared assets, else None."""
     from hub.services.models import companion_cleanup
 
-    holders = companion_cleanup.companion_dependents(repo_id, ignore_repo_ids = [repo_id])
+    holders = companion_cleanup.companion_dependents(
+        repo_id, ignore_repo_ids = [repo_id, *also_deleting]
+    )
     if not holders:
         return None
     shown = ", ".join(holders[:3])
@@ -1288,14 +1292,75 @@ def _companion_share_blocks_delete(repo_id: str) -> Optional[str]:
     )
 
 
+def _copy_key(repo_id: str, path) -> tuple[str, Optional[Path]]:
+    return (repo_id.strip().lower(), _resolved(path) if path else None)
+
+
+def _listed_dependents(
+    repo_id: str,
+    variant: Optional[str],
+    cache_path: Optional[str],
+    confirmed: set[tuple[str, Optional[Path]]],
+) -> list[dict]:
+    """The copies this server says must go before *repo_id*, in order. Refuses if any was not confirmed."""
+    from hub.services.models import companion_cleanup
+
+    impact = companion_cleanup._delete_impact_blocking(repo_id, variant, cache_path)
+    rows = impact["delete_with"]
+    if any(_copy_key(row["repo_id"], row["cache_path"]) not in confirmed for row in rows):
+        raise HTTPException(
+            status_code = 409,
+            detail = "The installed models that need these files have changed. Reopen the dialog to see the current list.",
+        )
+    return rows
+
+
+def _refuse_undeletable_copies(
+    repo_id: str,
+    variant: Optional[str],
+    cache_path: Optional[str],
+    preferred_path: Optional[str],
+    rows: list[dict],
+) -> None:
+    """A copy that cannot be removed must refuse the group before the models ahead of it are gone."""
+    from hub.utils.gguf_sources import cached_gguf_action_path
+
+    cache_path = cached_gguf_action_path(repo_id, variant, cache_path, preferred_path)
+    copies = {
+        Path(repo.repo_path).parent.resolve(): repo
+        for scan in cache_inventory.all_hf_cache_scans()
+        for repo in scan.repos
+        if str(repo.repo_type) == "model" and repo.repo_id.lower() == repo_id.lower()
+    }
+    target = copies.get(resolve_delete_target_root("model", repo_id, cache_path, copies.keys()))
+    if target is None:
+        raise HTTPException(status_code = 400, detail = "Invalid cache_path")
+    if variant is not None:
+        cached = {key.lower() for key in _main_gguf_variant_keys(target, preferred_path).values()}
+        if cached.isdisjoint(_variant_keys_to_delete(target, variant, preferred_path)):
+            raise HTTPException(status_code = 404, detail = "Model not found in cache")
+    for path in (*(Path(row["cache_path"]) for row in rows), Path(target.repo_path)):
+        if path.is_symlink() or not all(
+            os.access(folder, os.W_OK | os.X_OK)
+            for folder in (path.parent, path, path / "blobs", path / "snapshots")
+            if folder.exists()
+        ):
+            raise HTTPException(
+                status_code = 409,
+                detail = f"Studio cannot remove {path.name}; check its folder permissions. Nothing was deleted.",
+            )
+
+
 async def delete_cached_model_response(
     repo_id: str,
     variant: Optional[str] = None,
     hf_token: Optional[str] = None,
     cache_path: Optional[str] = None,
     only_if_orphan: bool = False,
+    delete_with: Sequence[tuple[str, Optional[str]]] = (),
 ):
-    """only_if_orphan turns a repo that became an installed checkpoint since listing into a 409."""
+    """only_if_orphan turns a repo that became an installed checkpoint since listing into a 409.
+    delete_with: the dependent copies (repo id, path) the user confirmed deleting with this one."""
     account_access.require_installation_owner()
     from core.inference.audio_cpp_models import cached_folder_target, folder_row_for_download
 
@@ -1346,10 +1411,26 @@ async def delete_cached_model_response(
     )
     guard_ids = (guard_id, mirror_id) if mirror_id else (guard_id,)
 
+    stored_id = mirror_id or repo_id
+    dependents: list[dict] = []
+    if delete_with and not only_if_orphan:
+        confirmed = {_copy_key(name, path) for name, path in delete_with}
+        dependents = await asyncio.to_thread(
+            _listed_dependents, stored_id, variant, cache_path, confirmed
+        )
+    group = list(dict.fromkeys(row["repo_id"] for row in dependents))
+    scopes = [(gid, variant) for gid in guard_ids]
+    if group:
+        from hub.utils.companion_assets import _with_mirrors
+
+        # A loaded pipeline reports the id it was picked by, which can be the upstream of a stored mirror.
+        scopes += [(name, variant) for name in _with_mirrors([stored_id])]
+        scopes += [(name, None) for name in _with_mirrors(group)]
+
     # Fail closed with 503 rather than unlink weights under a running process.
     def _load_state_blocks_delete() -> Optional[str]:
-        for gid in guard_ids:
-            if _llama_cpp_blocks_delete(gid, variant) or _inference_backend_blocks_delete(gid):
+        for gid, scope in scopes:
+            if _llama_cpp_blocks_delete(gid, scope) or _inference_backend_blocks_delete(gid):
                 return "Unload the model before deleting"
             if _audio_cpp_blocks_delete(gid):
                 return "Unload the audio model before deleting"
@@ -1358,53 +1439,38 @@ async def delete_cached_model_response(
                 return blocked
         return None
 
-    try:
-        blocks_detail = await asyncio.to_thread(_load_state_blocks_delete)
-    except Exception as e:
-        logger.warning(f"Load-state verification failed for {repo_id}; refusing delete: {e}")
-        raise HTTPException(
-            status_code = 503,
-            detail = _LOAD_STATE_UNVERIFIABLE_DETAIL,
-        )
-    if blocks_detail:
-        raise HTTPException(
-            status_code = 400,
-            detail = blocks_detail,
-        )
-
-    repo_key = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
-    reserved_keys = [repo_key]
-    if mirror_id:
-        reserved_keys.append(
-            await asyncio.to_thread(resolve_cached_repo_id_case, mirror_id, repo_type = "model")
-        )
-    reserved: list[str] = []
-    for key in reserved_keys:
-        if not downloads.registry.begin_delete(key, variant):
-            for held in reserved:
-                downloads.registry.end_delete(held, variant)
-            detail = (
-                f"Cancel the {variant} download before deleting it."
-                if variant is not None
-                else "Cancel the active downloads before deleting."
-            )
-            raise HTTPException(status_code = 400, detail = detail)
-        reserved.append(key)
-    try:
-        # recheck after reserving the scope so a concurrent load claim is visible.
+    async def _refuse_if_in_use() -> None:
         try:
             blocks_detail = await asyncio.to_thread(_load_state_blocks_delete)
         except Exception as e:
             logger.warning(f"Load-state verification failed for {repo_id}; refusing delete: {e}")
-            raise HTTPException(
-                status_code = 503,
-                detail = _LOAD_STATE_UNVERIFIABLE_DETAIL,
-            )
+            raise HTTPException(status_code = 503, detail = _LOAD_STATE_UNVERIFIABLE_DETAIL)
         if blocks_detail:
-            raise HTTPException(
-                status_code = 400,
-                detail = blocks_detail,
+            raise HTTPException(status_code = 400, detail = blocks_detail)
+
+    await _refuse_if_in_use()
+
+    repo_key = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
+    reserved_keys = [(repo_key, variant)]
+    for other, scope in [(mirror_id, variant), *((name, None) for name in group)]:
+        if other:
+            key = await asyncio.to_thread(resolve_cached_repo_id_case, other, repo_type = "model")
+            reserved_keys.append((key, scope))
+    reserved: list[tuple[str, Optional[str]]] = []
+    for key, scope in reserved_keys:
+        if not downloads.registry.begin_delete(key, scope):
+            for held in reserved:
+                downloads.registry.end_delete(*held)
+            detail = (
+                f"Cancel the {scope} download before deleting it."
+                if scope is not None
+                else "Cancel the active downloads before deleting."
             )
+            raise HTTPException(status_code = 400, detail = detail)
+        reserved.append((key, scope))
+    try:
+        # recheck after reserving the scope so a concurrent load claim is visible.
+        await _refuse_if_in_use()
         preferred_path = None
         if variant is not None:
             try:
@@ -1418,23 +1484,53 @@ async def delete_cached_model_response(
                     variant,
                     download_registry.scrub_secrets(str(exc), hf_token = hf_token),
                 )
+        if dependents:
+            # Only what is reserved may go: the list can have changed before the reservation.
+            cache_inventory.invalidate_hf_cache_scans()
+            reserved_copies = {_copy_key(row["repo_id"], row["cache_path"]) for row in dependents}
+            dependents = await asyncio.to_thread(
+                _listed_dependents, stored_id, variant, cache_path, reserved_copies
+            )
+            await asyncio.to_thread(
+                _refuse_undeletable_copies,
+                stored_id,
+                variant,
+                cache_path,
+                preferred_path,
+                dependents,
+            )
+        for index, row in enumerate(dependents):
+            await _refuse_if_in_use()
+            await asyncio.to_thread(
+                _delete_cached_model_blocking,
+                row["repo_id"],
+                None,
+                hf_token,
+                row["cache_path"],
+                also_deleting = [stored_id, *(later["repo_id"] for later in dependents[index:])],
+            )
+            # The next guard must see this copy gone on disk, not take it on trust.
+            cache_inventory.invalidate_hf_cache_scans()
+        if dependents:
+            await _refuse_if_in_use()
         result = await asyncio.to_thread(
             _delete_cached_model_blocking,
-            mirror_id or repo_id,
+            stored_id,
             variant,
             hf_token,
             cache_path,
             only_if_orphan = only_if_orphan,
             preferred_path = preferred_path,
         )
-        # prune stale audio.cpp hardlinks that retain deleted blobs; current farms are unchanged.
         from core.inference.audio_cpp_files import prune_link_farm
         from hub.utils.hf_cache_state import hf_cache_roots
 
         # prune every remembered root because the owning cache may not be active.
         def _prune_all() -> None:
+            from core.inference.engine_strata import prune_cached_build_links
             for root in hf_cache_roots():
                 prune_link_farm(root)
+                prune_cached_build_links(Path(root))
 
         await asyncio.to_thread(_prune_all)
         from core.inference.audio_cpp_models import forget
@@ -1442,8 +1538,8 @@ async def delete_cached_model_response(
         forget()
         return {**result, "repo_id": repo_id} if mirror_id else result
     finally:
-        for key in reserved:
-            downloads.registry.end_delete(key, variant)
+        for held in reserved:
+            downloads.registry.end_delete(*held)
         cache_inventory.invalidate_hf_cache_scans()
 
 
@@ -1498,6 +1594,7 @@ def _delete_cached_model_blocking(
     *,
     only_if_orphan: bool = False,
     preferred_path: Optional[str] = None,
+    also_deleting: Sequence[str] = (),
 ) -> dict:
     from hub.utils.gguf_sources import cached_gguf_action_path
 
@@ -1542,7 +1639,7 @@ def _delete_cached_model_blocking(
     if guard_this_delete and _is_companion_base_repo(repo_id):
         # Fails CLOSED, and only here: the lookup above already established this repo IS a companion base, so an unreadable cache means the dependants cannot be enumerated, not that there are none.
         try:
-            shared_detail = _companion_share_blocks_delete(repo_id)
+            shared_detail = _companion_share_blocks_delete(repo_id, also_deleting)
         except Exception as e:
             logger.warning(f"Companion dependency check failed for {repo_id}; refusing delete: {e}")
             raise HTTPException(

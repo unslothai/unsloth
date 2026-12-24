@@ -884,6 +884,23 @@ def _sync_if_split(Q):
     torch_device_stream(Q.device).synchronize()
 
 
+def _host_rope_embedding(Q, K, cos, sin, position_ids):
+    cos, sin = cos.squeeze(), sin.squeeze()
+    if position_ids is None:
+        cos, sin = cos[: Q.shape[2]][None, None], sin[: Q.shape[2]][None, None]
+    else:
+        rows = position_ids.reshape(-1, Q.shape[2]).to(cos.device)
+        cos, sin = cos[rows].unsqueeze(1), sin[rows].unsqueeze(1)
+    cos, sin = cos.to(Q.device, torch.float32), sin.to(Q.device, torch.float32)
+
+    def rotate(x):
+        first, second = x.float().chunk(2, dim = -1)
+        half = torch.cat((-second, first), dim = -1)
+        return (x.float() * cos + half * sin).to(x.dtype)
+
+    return rotate(Q), rotate(K)
+
+
 def _fast_rope_embedding_eager(Q, K, cos, sin, rope_embedding_indices):
     if rope_embedding_indices is not None:
         Q_out, K_out = Fast_RoPE_Embedding_QK.apply(Q, K, cos, sin, rope_embedding_indices)
@@ -965,6 +982,8 @@ def fast_rope_embedding(
     rope_embedding_indices = None,
 ):
     rope_embedding_indices = _batch_position_ids(rope_embedding_indices, Q.shape[0], Q.shape[2])
+    if Q.is_cpu:
+        return _host_rope_embedding(Q, K, cos, sin, rope_embedding_indices)
     if not torch.compiler.is_compiling():
         return _fast_rope_embedding_eager(Q, K, cos, sin, rope_embedding_indices)
     if (

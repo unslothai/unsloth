@@ -431,6 +431,23 @@ def _summed_tool_loop_stats(total, turn):
 PNG_B64_STAMP = "_studio_png_b64"
 
 
+def _audio_parts(messages) -> list:
+    """Every ``{"type": "audio"}`` part, in document order."""
+    return [
+        part
+        for message in messages
+        if isinstance(message, dict) and isinstance(message.get("content"), list)
+        for part in message["content"]
+        if isinstance(part, dict) and part.get("type") == "audio"
+    ]
+
+
+def _audio_clip_bytes(clips) -> list:
+    """Raw float32 bytes per clip; far cheaper to pickle than tolist()."""
+    import numpy as np
+    return [np.asarray(clip, dtype = np.float32).tobytes() for clip in clips]
+
+
 def _encoded_images(images, to_base64) -> list:
     """Replayed MCP pictures arrive already PNG-encoded; a caller's decoded list does not."""
     return [one if isinstance(one, str) else to_base64(one) for one in images or ()]
@@ -448,6 +465,7 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
         "is_audio": model_info.get("is_audio", False),
         "audio_type": model_info.get("audio_type"),
         "has_audio_input": model_info.get("has_audio_input", False),
+        "chat_audio": model_info.get("chat_audio", False),
         "has_video_input": model_info.get("has_video_input", False),
         "speaks": model_info.get("speaks", False),
         "context_length": model_info.get("context_length"),
@@ -1650,6 +1668,7 @@ class InferenceOrchestrator:
         stop: Optional[list] = None,
         rows: Optional[list] = None,
         videos_b64: Optional[list[str]] = None,
+        audios: Optional[list] = None,
         response_format: Optional[dict] = None,
         reasoning_is_extracted: bool = False,
         diffusion_frames: bool = False,
@@ -1689,6 +1708,8 @@ class InferenceOrchestrator:
             cmd["reasoning_is_extracted"] = bool(reasoning_is_extracted)
         if videos_b64:
             cmd["videos_base64"] = videos_b64
+        if audios:
+            cmd["audio_clips"] = _audio_clip_bytes(audios)
         if use_adapter is not None:
             cmd["use_adapter"] = use_adapter
         if tools is not None:
@@ -1995,6 +2016,7 @@ class InferenceOrchestrator:
         rows: Optional[list] = None,
         expected_model: Optional[str] = None,
         videos: Optional[list[str]] = None,
+        audios: Optional[list] = None,
         response_format: Optional[dict] = None,
         reasoning_is_extracted: bool = False,
         diffusion_frames: bool = False,
@@ -2055,6 +2077,7 @@ class InferenceOrchestrator:
             seed = seed,
             rows = rows,
             videos_b64 = videos,
+            audios = audios,
             diffusion_frames = diffusion_frames,
             generation_progress = perf_callback is not None,
             prompt_ids = prompt_ids,
@@ -3148,6 +3171,7 @@ class InferenceOrchestrator:
         preserve_thinking: Optional[bool] = None,
         timeout: float = 30.0,
         images: Optional[list] = None,
+        audios: Optional[list] = None,
     ) -> tuple[int, Optional[str]]:
         """Reads through an addressed mailbox: in compare mode a dispatcher owns the response queue
         instead."""
@@ -3183,6 +3207,7 @@ class InferenceOrchestrator:
                     "reasoning_effort": reasoning_effort,
                     "preserve_thinking": preserve_thinking,
                     "images_base64": _encoded_images(images, self._pil_to_base64) or None,
+                    **({"audio_clips": _audio_clip_bytes(audios)} if audios else {}),
                 }
             )
             resp = self._await_reply(
@@ -3263,6 +3288,7 @@ class InferenceOrchestrator:
         context_overflow: Optional[str] = None,
         context_policy: Optional[str] = None,
         compaction_headroom_ratio: Optional[float] = None,
+        compaction_percent: Optional[int] = None,
         max_tokens: Optional[int] = None,
         thread_id: Optional[str] = None,
         cancel_event = None,
@@ -3278,9 +3304,11 @@ class InferenceOrchestrator:
         request_branch: Optional[list] = None,
         live_branch: Optional[list] = None,
         force_reset: bool = False,
+        recovering_thought: Union[bool, str] = False,
         keeps_boundary: bool = False,
         images: Optional[list] = None,
         on_compacting: Optional[Callable[[], None]] = None,
+        audios: Optional[list] = None,
     ) -> dict:
         """Fit one MLX or managed-engine prompt into the served window under the policy GGUF uses.
 
@@ -3332,17 +3360,28 @@ class InferenceOrchestrator:
                 _sticky_compaction_details,
             )
 
-            if messages_without_unpriced_media(conversation) is not conversation:
+            # One clip per audio part, as a picture per image marker; only MLX prices them.
+            audios = list(audios or ())
+            clip_parts = _audio_parts(conversation) if audios else []
+            priced = frozenset(("audio",)) if audios else frozenset()
+            if messages_without_unpriced_media(conversation, priced) is not conversation:
                 return unchanged
-            # One picture per marker, in order; only the MLX count prices them.
             images = _encoded_images(images, self._pil_to_base64)
             markers = image_marker_parts(conversation) if images else []
-            if len(markers) != len(images) or (images and not model_info.get("is_mlx")):
+            if (
+                len(markers) != len(images)
+                or len(clip_parts) != len(audios)
+                or ((images or audios) and not model_info.get("is_mlx"))
+            ):
                 return unchanged
 
-            def _marked(fitted):
-                kept = {id(part) for part in image_marker_parts(fitted)}
-                return [index for index, marker in enumerate(markers) if id(marker) in kept]
+            def _marked(
+                fitted,
+                parts = None,
+                find = image_marker_parts,
+            ):
+                kept = {id(part) for part in find(fitted)}
+                return [index for index, part in enumerate(parts or markers) if id(part) in kept]
 
             if cancel_event is not None and cancel_event.is_set():
                 return unchanged
@@ -3386,10 +3425,13 @@ class InferenceOrchestrator:
                     raise RuntimeError("Context compaction cancelled")
                 if estimated:
                     return _utf8_half_tokens(messages_without_unpriced_media(fitted))
+                media = {}
                 if images:
-                    pictures = [images[index] for index in _marked(fitted)]
-                    return self.count_chat_tokens(fitted, "", images = pictures, **count_kwargs)[0]
-                return self.count_chat_tokens(fitted, "", **count_kwargs)[0]
+                    media["images"] = [images[index] for index in _marked(fitted)]
+                if audios:
+                    kept = _marked(fitted, clip_parts, _audio_parts)
+                    media["audios"] = [audios[index] for index in kept]
+                return self.count_chat_tokens(fitted, "", **media, **count_kwargs)[0]
 
             can_reset = _can_reset_epoch(
                 thread_id,
@@ -3397,10 +3439,12 @@ class InferenceOrchestrator:
                 # A plain turn carries no catalogue to read; the route answered for it.
                 tools_withheld = tool_loop and _memory_tool_withheld(thread_id, tools),
             )
+            recap = {}
             sticky, sticky_is_checkpoint, sticky_manual = (
                 _sticky_compaction_details(
                     thread_id,
                     request_branch,
+                    recap = recap,
                     context_policy = context_policy,
                     can_reset = can_reset,
                     compaction_headroom_ratio = compaction_headroom_ratio,
@@ -3419,9 +3463,13 @@ class InferenceOrchestrator:
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = sticky_is_checkpoint,
                 sticky_manual = sticky_manual,
+                **recap,
                 checkpoint_source = request_branch,
                 force_reset = force_reset,
-                **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                recovering_thought = recovering_thought,
+                **_compaction_fit_kwargs(
+                    context_policy, compaction_headroom_ratio, compaction_percent
+                ),
             )
             fitted, truncation = _fit_with_instruction_pins(
                 conversation,
@@ -3485,6 +3533,9 @@ class InferenceOrchestrator:
                 "anchored": list(recall["anchored"]),
                 "boundary_applied": True,
                 "dropped_images": sorted(set(range(len(markers))) - set(_marked(fitted))),
+                "dropped_audio": sorted(
+                    set(range(len(clip_parts))) - set(_marked(fitted, clip_parts, _audio_parts))
+                ),
             }
         except Exception as exc:
             logger.warning("Could not preflight the context window: %s", exc)
@@ -3711,6 +3762,7 @@ class InferenceOrchestrator:
         logit_bias: Optional[dict] = None,
         stop: Optional[list] = None,
         videos: Optional[list[str]] = None,
+        audios: Optional[list] = None,
         response_format: Optional[dict] = None,
         reasoning_is_extracted: bool = False,
         diffusion_frames: bool = False,
@@ -3747,6 +3799,7 @@ class InferenceOrchestrator:
             response_format = response_format,
             reasoning_is_extracted = reasoning_is_extracted,
             videos = videos,
+            audios = audios,
             diffusion_frames = diffusion_frames,
             perf_callback = perf_callback,
             forced_tools = forced_tools,
@@ -3859,12 +3912,15 @@ class InferenceOrchestrator:
         context_overflow: Optional[str] = None,
         context_policy: Optional[str] = None,
         compaction_headroom_ratio: Optional[float] = None,
+        compaction_percent: Optional[int] = None,
         compact_context: bool = False,
+        recovering_thought: Union[bool, str] = False,
         tool_choice = None,
         disable_parallel_tool_use: bool = False,
         mcp_match_exchange: Optional[dict] = None,
         perf_callback: Optional[Callable[[dict], None]] = None,
         client_tool_names: frozenset = frozenset(),
+        audios: Optional[list] = None,
         **_unused,
     ):
         """Runs the safetensors tool loop in the parent, calling the worker per turn; events match
@@ -3883,6 +3939,7 @@ class InferenceOrchestrator:
             else None
         )
 
+        loop_audios = list(audios or ())
         # Latest turn only; cleared on entry so a failed turn cannot leak an earlier count.
         turn_stats: dict = {}
 
@@ -3901,6 +3958,7 @@ class InferenceOrchestrator:
                 system_prompt = "",
                 image = None,
                 images = list(loop_images) if loop_images else None,
+                **({"audios": list(loop_audios)} if loop_audios else {}),
                 temperature = temperature,
                 top_p = top_p,
                 top_k = top_k,
@@ -4013,6 +4071,7 @@ class InferenceOrchestrator:
                 context_overflow = context_overflow,
                 context_policy = context_policy,
                 compaction_headroom_ratio = compaction_headroom_ratio,
+                compaction_percent = compaction_percent,
                 max_tokens = max_new_tokens,
                 thread_id = thread_id,
                 cancel_event = cancel_event,
@@ -4024,13 +4083,17 @@ class InferenceOrchestrator:
                 anchor_ids = pinned,
                 replay_boundary = not _sticky_boundary_applied,
                 force_reset = compact_context and not _sticky_boundary_applied,
+                recovering_thought = recovering_thought,
                 recall_done = _conversation_recall_done,
                 request_branch = _request_branch,
                 live_branch = live_branch,
                 keeps_boundary = _loop_cut,
                 images = loop_images,
                 on_compacting = _compaction_reporter(perf_callback),
+                audios = loop_audios,
             )
+            for gone in reversed(result.get("dropped_audio") or ()):
+                del loop_audios[gone]
             _loop_cut = _loop_cut or any(
                 event.get("dropped_messages") for event in result.get("events") or ()
             )
@@ -4211,6 +4274,7 @@ class InferenceOrchestrator:
         stop: Optional[list] = None,
         rows: Optional[list] = None,
         videos: Optional[list[str]] = None,
+        audios: Optional[list] = None,
         response_format: Optional[dict] = None,
         reasoning_is_extracted: bool = False,
         diffusion_frames: bool = False,
@@ -4289,6 +4353,7 @@ class InferenceOrchestrator:
                 rows = rows,
                 expected_model = expected_model,
                 videos = videos,
+                audios = audios,
                 response_format = response_format,
                 reasoning_is_extracted = reasoning_is_extracted,
                 diffusion_frames = diffusion_frames,
@@ -4339,6 +4404,7 @@ class InferenceOrchestrator:
                 seed = seed,
                 rows = rows,
                 videos_b64 = videos,
+                audios = audios,
                 diffusion_frames = diffusion_frames,
                 generation_progress = perf_callback is not None,
                 prompt_ids = prompt_ids,
@@ -4856,11 +4922,7 @@ class InferenceOrchestrator:
                 return
             request_id = str(uuid.uuid4())
 
-            import numpy as np
-
-            # Raw float32 bytes per clip; far cheaper to pickle than tolist().
-            clips = [audio_array, *(extra_audio_arrays or [])]
-            audio_clips = [np.asarray(clip, dtype = np.float32).tobytes() for clip in clips]
+            audio_clips = _audio_clip_bytes([audio_array, *(extra_audio_arrays or [])])
 
             cmd = {
                 "type": "generate_audio_input",

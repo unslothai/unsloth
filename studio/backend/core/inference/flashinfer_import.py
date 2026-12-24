@@ -25,6 +25,14 @@ def parse_ptxas_release(text: str) -> Optional[tuple]:
 
 
 def ptxas_release(path: str) -> Optional[tuple]:
+    """``ptxas --version`` release, once per ptxas file version; an unreadable answer is retried."""
+    from utils import binary_scan
+    return binary_scan.probe(
+        path, "ptxas_release", lambda: _probe_ptxas_release(path), keep = lambda r: r is not None
+    )
+
+
+def _probe_ptxas_release(path: str) -> Optional[tuple]:
     try:
         out = subprocess.run(
             [path, "--version"],

@@ -28,6 +28,7 @@ import platform
 import queue
 import re
 import shutil
+import socket
 import threading
 import time
 import traceback
@@ -48,7 +49,7 @@ from utils.native_path_leases import (
     native_path_secret_removed_for_child_start,
     run_without_native_path_secret,
 )
-from utils.paths import is_local_path, outputs_root
+from utils.paths import is_local_path, outputs_root, resolve_tensorboard_dir, tensorboard_root
 from utils.training_runs import drop_non_finite
 from utils.utils import canonical_model_repo_id
 
@@ -233,6 +234,30 @@ def _optimizer_overrides(training_args) -> dict:
     return {k: float(training_args[k]) for k in keys if training_args.get(k) is not None}
 
 
+def _regularization_overrides(training_args) -> dict:
+    """label_smoothing_factor / neftune_noise_alpha for supervised trainers; unset and 0 both mean off."""
+    keys = ("label_smoothing_factor", "neftune_noise_alpha")
+    return {k: float(training_args[k]) for k in keys if training_args.get(k)}
+
+
+def _tensorboard_overrides(training_args) -> dict:
+    """transformers 4 logs to `logging_dir`; 5 reads only the variable, and 5.15 rejects the field."""
+    if not training_args.get("enable_tensorboard", False):
+        return {}
+    from transformers import TrainingArguments
+
+    root, folder = tensorboard_root(), resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
+    # Every run shares the default folder (<root>/runs for managed accounts), so name one as transformers does.
+    if folder in (root, root / "runs"):
+        folder /= f"{datetime.now():%b%d_%H-%M-%S}_{socket.gethostname()}"
+    os.environ["TENSORBOARD_LOGGING_DIR"] = str(folder)
+    return (
+        {"logging_dir": str(folder)}
+        if "logging_dir" in TrainingArguments.__dataclass_fields__
+        else {}
+    )
+
+
 def _coerce_optional_nonneg_float(name: str, value):
     """Reject negatives and non-finite; `ge=0` misses raw callers, and inf never binds."""
     if value is None:
@@ -409,6 +434,13 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "async_checkpoint": bool(values.get("async_checkpoint")),
         "nvtx_ranges": bool(values.get("nvtx_ranges")),
         "fp8_experts_keep_sm80": bool(values.get("fp8_experts_keep_sm80")),
+        "block_cuda_graphs": values.get("block_cuda_graphs") or "auto",
+        "label_smoothing_factor": _coerce_optional_nonneg_float(
+            "label_smoothing_factor", values.get("label_smoothing_factor")
+        ),
+        "neftune_noise_alpha": _coerce_optional_nonneg_float(
+            "neftune_noise_alpha", values.get("neftune_noise_alpha")
+        ),
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),
@@ -546,6 +578,30 @@ def _resolve_model_snapshot(model_name: str, local_path: Optional[str]) -> Optio
             if snapshot:
                 return snapshot
     return None
+
+
+def resolve_offline_model_snapshot(
+    model_name: str,
+    local_path: Optional[str],
+    load_in_4bit: bool,
+    *,
+    use_mirror: bool = True,
+) -> Optional[tuple[str, str]]:
+    """``(repo, snapshot)`` a start without the Hub trains from: the picked repo, or the repo Unsloth loads in its
+    place for this load mode when only that one is downloaded (``X`` in 4-bit is ``X-unsloth-bnb-4bit``)."""
+    repo_id = canonical_model_repo_id(model_name)
+    picked = _resolve_model_snapshot(model_name, local_path)
+    if use_mirror:
+        from utils.models.unsloth_mirror import cached_mirror_snapshot
+        from utils.utils import snapshot_is_loadable
+
+        # A 4-bit repo picked for a 16-bit run is loaded from its 16-bit repo.
+        other_mode = not load_in_4bit and repo_id.lower().endswith("-bnb-4bit")
+        if picked is None or other_mode or not snapshot_is_loadable(Path(picked), repo_id):
+            mirrored = cached_mirror_snapshot(repo_id, load_in_4bit)
+            if mirrored is not None:
+                return mirrored
+    return (repo_id, picked) if picked else None
 
 
 def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
