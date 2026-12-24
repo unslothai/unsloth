@@ -1777,8 +1777,7 @@ def rotquant_device_config(index: int) -> Optional[tuple]:
     return cfg
 
 
-# Probes cost ~50 s per process on an L4, so passing verdicts persist per card + toolchain fingerprint (+ the
-# files in _VERDICT_SOURCES); failures are never stored (may be transient). UNSLOTH_DIFFUSION_PROBE_CACHE=0 disables.
+# Only passes are persisted: a probe costs ~50 s per process, and a failure may be transient.
 _VERDICT_FILE = "diffusion_convrot_probe.json"
 _VERDICT_SOURCES = ("diffusion_convrot_quant.py", "diffusion_convrot.py", "diffusion_int8_fused.py")
 _VERDICT_MAX = 32
@@ -1860,8 +1859,7 @@ def _verdict_load(index: int) -> Optional[dict]:
 
 
 def _unlisted_verdict(index: int) -> Optional[dict]:
-    """The persisted pass of ``rotq_h16`` (probe and latency check) on an unlisted card, or None: such a card has no
-    ``cfg`` for ``_verdict_load``, so without this it probes in every process."""
+    """Persisted pass of ``rotq_h16`` on an unlisted card: these have no ``cfg``, so ``_verdict_load`` misses them."""
     v = _verdict_entry(index)
     return v if v.get("unlisted_h16") in ("ieee", "tf32x3") else None
 

@@ -406,7 +406,6 @@ def _new_process(monkeypatch):
 
 
 def _start(monkeypatch, timing = None):
-    """One server start on an RTX 30: what is still pending, then every probe the load runs."""
     runs = []
     _new_process(monkeypatch)
     _fake_device(monkeypatch, (8, 6))
@@ -422,7 +421,7 @@ def _start(monkeypatch, timing = None):
     monkeypatch.setattr(cq, "_producer_op", lambda: "producer")
     monkeypatch.setattr(cq, "_producer_probe", lambda index: runs.append("producer") or True)
     pending = cq.rotq_probes_pending(0), cq.producer_probe_pending(0)
-    assert cq.rotquant_device_config(0) is None  # no dense tile, stored result or not
+    assert cq.rotquant_device_config(0) is None
     armed = cq.unlisted_device_ok(0)
     cq._arm_producer(0)
     return pending, runs, armed
@@ -445,7 +444,7 @@ def test_a_later_start_reuses_the_saved_result(monkeypatch, _saved):
     assert pending == (True, True) and armed
     assert runs == ["h16", "latency", "swiglu", "producer"]
     pending, runs, armed = _start(monkeypatch)
-    assert pending == (False, False)  # nothing for the warm-up to compile
+    assert pending == (False, False)
     assert runs == [] and armed
     assert cq._H16_DEVICE[0] == "ieee" and cq._SWIGLU_DEVICE[0] and cq._PRODUCER_DEVICE[0]
     assert (cq._ROTQ_HANDLE, cq._SWIGLU_HANDLE, cq._PRODUCER_HANDLE) == ("op", "swiglu", "producer")
@@ -472,7 +471,6 @@ def test_a_card_the_latency_check_rejects_is_checked_again(monkeypatch, _saved):
 
 
 def test_a_forced_pass_is_not_read_by_a_normal_start(monkeypatch, tmp_path):
-    """The switches are part of the key: ``=1`` skips the latency check, so its pass must stay its own."""
     from core.inference import diffusion_probe_cache as pc
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_PROBE_CACHE", raising = False)
@@ -504,7 +502,6 @@ def test_a_saved_unlisted_result_is_no_dense_tile(monkeypatch, _saved):
     "name", ["diffusion_convrot_quant.py", "diffusion_convrot.py", "diffusion_int8_fused.py"]
 )
 def test_a_changed_kernel_file_is_another_key(monkeypatch, tmp_path, name):
-    """``diffusion_int8_fused.py`` holds the act quant kernel the latency check compares against."""
     for source in cq._VERDICT_SOURCES:
         (tmp_path / source).write_text("a")
     monkeypatch.setattr(cq, "__file__", str(tmp_path / "diffusion_convrot_quant.py"))
