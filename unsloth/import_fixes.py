@@ -7037,6 +7037,34 @@ def patch_trainer_resume_converted_weights():
         Trainer._load_best_model = _load_best_model
 
 
+def patch_trainer_resume_without_grad_scaler():
+    """Continue a float16 checkpoint in a run that trains without a loss scaler. Unsloth picks the precision from the
+    card, so a run started on a T4 (float16, saves scaler.pt) trains in bfloat16 on an L4, A100 or RTX 30xx and newer.
+    transformers then calls load_state_dict on the scaler that is not there (still so in 5.27)."""
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    load_scaler = getattr(Trainer, "_load_scaler", None)
+    if load_scaler is None or getattr(load_scaler, "_unsloth_without_scaler", False):
+        return
+
+    @functools.wraps(load_scaler)
+    def _load_scaler(self, checkpoint, *args, **kwargs):
+        if getattr(getattr(self, "accelerator", None), "scaler", None) is not None:
+            return load_scaler(self, checkpoint, *args, **kwargs)
+        if checkpoint is not None and os.path.isfile(os.path.join(checkpoint, "scaler.pt")):
+            logger.warning(
+                "Unsloth: this checkpoint was trained in float16. This run does not need its loss scale (scaler.pt), "
+                "so it is left out. Weights, optimizer, learning rate and data position continue as saved."
+            )
+
+    _load_scaler._unsloth_without_scaler = True
+    Trainer._load_scaler = _load_scaler
+
+
 def patch_bitsandbytes_paged_optimizer_resume():
     """Keep paged bitsandbytes optimizer state paged after a checkpoint resume (#2168).
     Optimizer8bit.load_state_dict moves every state1/state2 into plain CUDA memory, so a resumed
