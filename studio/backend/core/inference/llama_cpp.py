@@ -68444,8 +68444,13 @@ class LlamaCppBackend:
                 limit = min(
                     limit, prompt_budget(*local_fit_limits(window, max_tokens, compaction_percent))
                 )
-            # Neither tool returns a page: the file is already here, and a reply to a question is short.
-            if set(_gguf_active_tool_names(tools)) - {"search_knowledge_base", "ask_user"}:
+            # These never return a page, and a conversation search is cut to the room left.
+            if set(_gguf_active_tool_names(tools)) - {
+                "search_knowledge_base",
+                "search_conversation",
+                "ask_user",
+                "update_memory",
+            }:
                 limit -= int(window * _PAGE_CONTEXT_SHARE)
             if limit <= 0:
                 return limit

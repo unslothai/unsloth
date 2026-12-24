@@ -8860,7 +8860,15 @@ def test_later_trims_take_older_results_before_the_long_document(rag_conn, monke
         assert len(held) == 1
 
 
-@pytest.mark.parametrize("other, whole", [("ask_user", True), ("web_search", False)])
+@pytest.mark.parametrize(
+    "other, whole",
+    [
+        ("search_conversation", True),
+        ("ask_user", True),
+        ("update_memory", True),
+        ("web_search", False),
+    ],
+)
 def test_only_tools_that_return_pages_take_room_from_a_long_document(
     rag_conn, monkeypatch, other, whole
 ):
