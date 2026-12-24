@@ -76,7 +76,7 @@ def _dense_weight(B, quant_state, dtype):
     if B.device.type != "cpu" or torch.compiler.is_compiling():
         return F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(dtype)
     key = (id(quant_state), dtype)
-    made_from = (B.data_ptr(), B.numel(), quant_state.absmax.data_ptr(), quant_state.dtype)
+    made_from = F._dense_made_from(B, quant_state)
     F._cpu_dense_limit()  # gives memory back when free RAM got short
     entry = F._CPU_DENSE.get(key)
     if entry is not None:

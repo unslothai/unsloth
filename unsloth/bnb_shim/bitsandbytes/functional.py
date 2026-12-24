@@ -591,6 +591,27 @@ def _same_scales(kept, scales):
     )
 
 
+def dequantize_4bit_to_keep(weight, quant_state, dtype):
+    """What Linear4bit multiplies with, for a caller that keeps it for a while itself (Unsloth's generate on a CPU):
+    handed over if it was kept here, and never kept in both places."""
+    key = (id(quant_state), dtype)
+    entry = _CPU_DENSE.get(key)
+    if entry is not None:
+        _forget_cpu_dense(key)
+        if (
+            entry[0]() is quant_state
+            and entry[1] == _dense_made_from(weight, quant_state)
+            and _same_bytes(entry, weight)
+        ):
+            return entry[3]
+    with torch.no_grad():
+        return _dequantize_4bit_impl(weight.reshape(-1, 1), quant_state).to(dtype)
+
+
+def _dense_made_from(packed, quant_state):
+    return (packed.data_ptr(), packed.numel(), quant_state.absmax.data_ptr(), quant_state.dtype)
+
+
 def _decoded_part(A, quant_state):
     """dequantize_4bit on a CPU: a copy of the kept decode when the same bytes come again, as the experts of a 4-bit
     MoE do in every step, each time with a new QuantState. The first decode of a weight keeps nothing."""

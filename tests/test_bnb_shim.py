@@ -708,6 +708,32 @@ def test_a_weight_that_requires_grad_quantizes_without_a_graph():
     assert out == {"False": [False, False, False, True], "True": [False, False, False, True]}
 
 
+def test_a_kept_cpu_weight_is_handed_over_not_doubled():
+    out = run(
+        """
+        assert shim.install()
+        import torch, bitsandbytes as bnb, bitsandbytes.functional as F
+        l = bnb.nn.Linear4bit(128, 64, bias = False, compute_dtype = torch.float32, quant_type = "nf4")
+        l.weight = bnb.nn.Params4bit(torch.randn(64, 128), requires_grad = False, quant_type = "nf4", module = l).to("cpu")
+        take = lambda: F.dequantize_4bit_to_keep(l.weight, l.weight.quant_state, torch.float32)
+        want = take()
+        got = [len(F._CPU_DENSE)]
+        with torch.no_grad():
+            l(torch.randn(2, 128))
+        (entry,), held = F._CPU_DENSE.values(), F._CPU_DENSE_USE["held"]
+        kept = take()
+        got += [held > 0, kept is entry[3], torch.equal(kept, want), len(F._CPU_DENSE), F._CPU_DENSE_USE["held"]]
+        with torch.no_grad():
+            l(torch.randn(2, 128))
+            l.weight.data[:32] = l.weight.data[32:64].clone()  # another weight now
+        got.append(torch.equal(take(), F._dequantize_4bit_impl(l.weight.data, l.weight.quant_state)))
+        got.append(len(F._CPU_DENSE))
+        print("OUT " + json.dumps(got))
+        """
+    )
+    assert out == [0, True, True, True, 0, 0, True, 0]
+
+
 def test_a_cpu_weight_without_room_is_decoded_into_one_buffer():
     out = run(
         """
