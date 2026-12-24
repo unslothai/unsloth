@@ -897,6 +897,23 @@ def test_grpo_step_estimate_counts_every_process():
     assert grpo_global_batch(types.SimpleNamespace(per_device_train_batch_size = 4)) == 4
 
 
+@pytest.mark.parametrize("spec, rows, batch", [("tp=2", 32, 4), ("dp=2", 32, 8)])
+def test_grpo_step_estimate_counts_tensor_parallel_peers_once(monkeypatch, spec, rows, batch):
+    from core.training.trainer import grpo_completion_rows, grpo_global_batch
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PARALLEL_WORLD", "2")
+    monkeypatch.setenv("UNSLOTH_PARALLEL", spec)
+    args = types.SimpleNamespace(
+        num_generations = 4,
+        generation_batch_size = 32,
+        per_device_train_batch_size = 4,
+        world_size = 2,
+    )
+    assert (grpo_completion_rows(8, args), grpo_global_batch(args)) == (rows, batch)
+    # Four rows short of a dp=2 group is still one whole tp=2 group.
+    assert grpo_completion_rows(4, args) == (16 if spec == "tp=2" else 0)
+
+
 def test_ignored_column_is_not_auto_mapped():
     from core.training.rl import resolve_role_columns
     resolved = resolve_role_columns(["question", "answer", "system"], "grpo", {"system": "ignore"})

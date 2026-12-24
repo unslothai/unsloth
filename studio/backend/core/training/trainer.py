@@ -648,19 +648,28 @@ def normalize_gradient_checkpointing(value) -> Union[str, bool]:
     return "unsloth"
 
 
+def _grpo_data_replicas(rl_args) -> int:
+    """Ranks with rows of their own: tensor-parallel peers share theirs."""
+    world = max(int(getattr(rl_args, "world_size", 1) or 1), 1)
+    if not _parallel_launch.is_multi_process():
+        return world
+    return min(_parallel_launch.data_parallel_size(), world)
+
+
 def grpo_completion_rows(prompts: int, rl_args) -> int:
     """Completion rows one GRPO epoch trains: full prompt groups x num_generations."""
     generations = int(getattr(rl_args, "num_generations", 1) or 1)
     group = (getattr(rl_args, "generation_batch_size", None) or 0) // generations
+    world = max(int(getattr(rl_args, "world_size", 1) or 1), 1)
+    group = group * _grpo_data_replicas(rl_args) // world
     if group > 0:
         prompts -= prompts % group
     return prompts * generations
 
 
 def grpo_global_batch(rl_args) -> int:
-    """Rows per micro-step over every process: grpo_completion_rows counts the whole dataset."""
-    world = int(getattr(rl_args, "world_size", 1) or 1)
-    return int(rl_args.per_device_train_batch_size) * max(world, 1)
+    """Rows per micro-step over every data replica: grpo_completion_rows counts the whole dataset."""
+    return int(rl_args.per_device_train_batch_size) * _grpo_data_replicas(rl_args)
 
 
 def _ignored_adapter_settings(
