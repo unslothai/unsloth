@@ -9,6 +9,7 @@ import importlib
 import importlib.util
 import json
 import os
+import types
 from pathlib import Path
 
 import pytest
@@ -193,6 +194,16 @@ def test_a_call_without_the_function_level(fixed):
     rendered = _tokenizer(template).apply_chat_template(messages, tokenize = False)
     assert rendered == "<get_weather city=Paris>"
     assert messages == before
+
+
+def test_conversation_objects_render(fixed):
+    render = importlib.import_module(_MODULES[0]).render_jinja_template
+    conversation = types.SimpleNamespace(messages = _messages('{"city": "Paris"}'))
+    rendered = render([conversation], chat_template = MISREADS["drops"])
+    assert (rendered[0] if isinstance(rendered, tuple) else rendered) == [
+        "<get_weather city=Paris>"
+    ]
+    assert conversation.messages == _messages('{"city": "Paris"}')
 
 
 @pytest.mark.parametrize(
