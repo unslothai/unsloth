@@ -31334,6 +31334,7 @@ class LlamaCppBackend:
         server = _MOE_PINNED_SERVER_MIB.get(
             getattr(self, "_architecture", None) or "", _LLAMA_SERVER_HOST_MIB
         )
+        avail = self._host_ram_budget_mib()
 
         def fits(size: int) -> bool:
             return (
@@ -31344,6 +31345,7 @@ class LlamaCppBackend:
                         "host_only_bytes": fit_kwargs["host_only_bytes"]
                         + card_expert_bytes
                         + (size + server) * 1024 * 1024,
+                        "avail_mib": avail,
                         "announce": False,
                     }
                 )

@@ -67,11 +67,17 @@ def test_other_launches_keep_their_prompt_cache(plans, cell):
     assert new == old
 
 
-def _backend(avail_mib, arch = "gemma4"):
+def _backend(
+    avail_mib,
+    arch = "gemma4",
+    other_mib = 0,
+):
     backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
     backend._architecture = arch
+    backend._available_system_memory_mib = lambda: avail_mib
+    backend._other_sized_cache_mib = lambda: other_mib
 
-    def fit(*, model_size, host_only_bytes, announce):
+    def fit(*, model_size, host_only_bytes, avail_mib, announce):
         need = model_size + host_only_bytes
         return backend._FIT_LOAD_MODE if need <= avail_mib * 1024**2 else None
 
@@ -99,3 +105,9 @@ def test_a_model_without_a_measurement_counts_the_servers_1_gb():
     kwargs = {"model_size": 5000 * 1024**2, "host_only_bytes": 1000 * 1024**2}
     capped = _backend(12304, "qwen4exp")._pinned_moe_cache_ram_mib(kwargs, None, 2000 * 1024**2)
     assert capped == 12304 - 6000 - lc._LLAMA_SERVER_HOST_MIB
+
+
+def test_ram_promised_to_another_loaded_model_is_not_used():
+    kwargs = {"model_size": 5000 * 1024**2, "host_only_bytes": 1000 * 1024**2}
+    capped = _backend(12304, other_mib = 1500)._pinned_moe_cache_ram_mib(kwargs, None, 2000 * 1024**2)
+    assert capped == 4000 - 1500
