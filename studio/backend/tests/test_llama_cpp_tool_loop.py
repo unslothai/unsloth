@@ -8430,41 +8430,74 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     assert bool(truncation.get("checkpoint_started")) is (policy == "checkpoint" and not sticky)
 
 
-def test_a_newer_copy_of_a_document_replaces_the_earlier_one(monkeypatch):
+@pytest.mark.parametrize("later", ["kept", "evicted", "tool_results"])
+def test_a_long_document_is_sent_once_and_keeps_the_cached_prompt(rag_conn, monkeypatch, later):
     from core.inference import tools
 
-    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    from .test_rag_whole_document import _add_orders, _passages
 
-    def exchange(query):
-        return tools.build_synthetic_search_exchange(
-            tool_name = "search_knowledge_base",
-            call_prefix = "rag_auto_",
-            status_label = "Searching documents",
-            query = query,
-            text = "full text",
-            sources = None,
+    lines = _add_orders(rag_conn, 215)
+    _passages(monkeypatch)
+    monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_kw: "result " * 3500)
+    names = ["search_knowledge_base", *(["web_search"] if later == "tool_results" else [])]
+    catalog = [{"type": "function", "function": {"name": name}} for name in names]
+
+    def turn(messages, searches = 0):
+        streams = [[_sse({"content": "OK"}), _done()]]
+        for i in reversed(range(searches)):
+            call = {"index": 0, "id": f"c{i}", "type": "function"}
+            call["function"] = {"name": "web_search", "arguments": json.dumps({"query": f"q{i}"})}
+            streams.insert(0, [_sse({"tool_calls": [call]}), _finish("tool_calls"), _done()])
+        backend, payloads = _backend_and_payloads(monkeypatch, streams)
+        backend._effective_context_length = 32_768
+        monkeypatch.setattr(
+            backend,
+            "count_chat_tokens",
+            lambda messages, *_a, **_kw: int(len(json.dumps(messages)) / 2.5),
         )
+        _run_tool_loop(
+            backend,
+            messages,
+            catalog,
+            max_tool_iterations = 4,
+            context_overflow = "truncate_oldest",
+            context_policy = "rolling",
+            rag_scope = {"thread_id": "t1", "context_length": 32_768},
+        )
+        return [payload["messages"] for payload in payloads]
 
-    def inject(messages, _scope, **_kwargs):
-        copies = [(m, "note") for m in messages if m.get("content") == "full text"]
-        return {**exchange("second"), "whole_document": True, "earlier_copies": copies}
+    (first,) = turn([{"role": "user", "content": "How many orders are there?"}])
+    if later == "evicted":
+        # As /compact does: the turn holding the file goes although the chat fitted.
+        def compacted(messages, *, count_tokens, **_kw):
+            kept = messages[len(first) + 1 :]
+            return kept, {
+                "fits": True,
+                "checkpoint": True,
+                "dropped_messages": len(first) + 1,
+                "prompt_tokens_before": count_tokens(messages),
+                "prompt_tokens_after": count_tokens(kept),
+            }
 
-    monkeypatch.setattr(tools, "build_rag_autoinject", inject)
-    messages = [
-        {"role": "user", "content": "first"},
-        *exchange("first")["messages"],
-        {"role": "assistant", "content": "answer"},
-        {"role": "user", "content": "second"},
+        monkeypatch.setattr(llama_cpp, "_fit_with_instruction_pins", compacted)
+    chat = [
+        *first,
+        {"role": "assistant", "content": "215"},
+        {"role": "user", "content": "And the last one?"},
     ]
-    _run_tool_loop(
-        backend,
-        messages,
-        [{"type": "function", "function": {"name": "search_knowledge_base"}}],
-        rag_scope = {"thread_id": "t1"},
-    )
-    sent = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
-    assert sent == ["note", "full text"]
-    assert messages[2]["content"] == "full text"
+    sent = turn(chat, searches = 2 if later == "tool_results" else 0)
+    assert len(sent) == (3 if later == "tool_results" else 1)
+    for prompt in sent:
+        found = [m["content"] for m in prompt if m.get("name") == "search_knowledge_base"]
+        assert sum(lines[-1] in text for text in found) == 1
+        if later == "evicted":
+            assert prompt[0]["content"] == "And the last one?" and len(found) == 1
+        else:
+            assert prompt[: len(first)] == first
+    if later != "evicted":
+        assert [m["content"] for m in sent[0] if m["role"] == "tool"][1:] == [
+            tools._DOCUMENT_ABOVE_NOTE
+        ]
 
 
 @pytest.mark.parametrize("policy", ["checkpoint", "rolling"])
@@ -8589,9 +8622,7 @@ def test_a_long_document_leaves_room_for_a_tool_result(
 
 
 @pytest.mark.parametrize("accepted", [True, False])
-def test_a_document_sent_after_compaction_replaces_its_earlier_copy(
-    rag_conn, monkeypatch, accepted
-):
+def test_a_compacted_chat_points_to_the_document_it_kept(rag_conn, monkeypatch, accepted):
     from core.inference import tools
     from core.rag.tool import whole_document_context
 
@@ -8604,13 +8635,6 @@ def test_a_document_sent_after_compaction_replaces_its_earlier_copy(
         "count_chat_tokens",
         lambda messages, *_a, **_kw: int(len(json.dumps(messages)) / 2.5),
     )
-    archived = []
-
-    def archive_and_recall(conversation, before, **_kw):
-        archived.extend(m["content"] for m in llama_cpp.evicted_messages(before, conversation))
-        return dict(conversation = conversation, counts = {}, recalled = False)
-
-    monkeypatch.setattr(llama_cpp, "_archive_and_recall", archive_and_recall)
     if not accepted:
         monkeypatch.setattr(llama_cpp, "_effective_headroom_ratio", lambda _ratio: 1.0)
     _add_orders(rag_conn, 215)
@@ -8640,8 +8664,7 @@ def test_a_document_sent_after_compaction_replaces_its_earlier_copy(
         rag_scope = {"thread_id": "t1", "context_length": 32_768},
     )
     sent = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
-    assert sent == ([tools._DOCUMENT_MOVED_NOTE, whole] if accepted else [whole, "PASSAGES"])
-    assert whole not in archived and tools._DOCUMENT_MOVED_NOTE not in archived
+    assert sent == [whole, tools._DOCUMENT_ABOVE_NOTE if accepted else "PASSAGES"]
 
 
 @pytest.mark.parametrize("rows", [0, 20, 215])

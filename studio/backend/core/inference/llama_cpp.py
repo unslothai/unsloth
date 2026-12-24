@@ -67085,7 +67085,6 @@ class LlamaCppBackend:
             mcp_image_share,
             mcp_image_targets,
             never_needs_approval,
-            with_shorter_copies,
         )
         from core.inference.mcp_image import note_attached_image
 
@@ -67118,11 +67117,7 @@ class LlamaCppBackend:
             messages = note_attached_image(
                 messages, mcp_image_targets(_gguf_active_tool_names(tools))
             )
-        # Copied, so an earlier copy of an attachment can give way to a newer one below.
-        conversation = [
-            dict(message) if message.get("name") == "search_knowledge_base" else message
-            for message in restore_replayed_tool_results(messages)
-        ]
+        conversation = restore_replayed_tool_results(messages)
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
@@ -67266,13 +67261,7 @@ class LlamaCppBackend:
                 else lambda messages: _document_room(messages, _first_prompt_tokens),
             )
 
-        def _shorten_earlier_copies(exchange) -> None:
-            # In place: a new dict would read as an evicted turn and be archived.
-            for message, content in exchange.get("earlier_copies", ()):
-                message["content"] = content
-
         if _auto:
-            _shorten_earlier_copies(_auto)
             conversation.extend(_auto["messages"])
         _auto_satisfies_forced_choice = bool(_auto) and (
             tool_choice == "required" or forced_tool_name(tool_choice) == "search_knowledge_base"
@@ -67310,7 +67299,11 @@ class LlamaCppBackend:
             and rag_scope.get("thread_id")
             and not rag_scope.get("kb_id")
             and rag_scope.get("whole_doc") is not False
-            and (not (_auto and _auto.get("whole_document")) or _mcp_auto)
+            and (
+                not (_auto and _auto.get("whole_document"))
+                or _mcp_auto
+                or _auto.get("document_holder")
+            )
         )
         if not _retry_whole_document:
             yield from _initial_search_events()
@@ -67980,7 +67973,13 @@ class LlamaCppBackend:
                         try:
                             old_ids = {id(message) for message in (_auto or {}).get("messages", ())}
                             live_ids = {id(message) for message in conversation}
-                            if not (_auto and _auto.get("whole_document") and old_ids <= live_ids):
+                            holder = (_auto or {}).get("document_holder")
+                            if not (
+                                _auto
+                                and _auto.get("whole_document")
+                                and old_ids <= live_ids
+                                and (holder is None or id(holder) in live_ids)
+                            ):
                                 base = [
                                     message
                                     for message in conversation
@@ -68016,10 +68015,7 @@ class LlamaCppBackend:
                                         ),
                                         len(base),
                                     )
-                                    accepted = base[:at] + refreshed["messages"] + base[at:]
-                                    candidate = with_shorter_copies(
-                                        accepted, refreshed.get("earlier_copies", ())
-                                    )
+                                    candidate = base[:at] + refreshed["messages"] + base[at:]
                                     measured = _fit_count_tokens(
                                         candidate, safe_tools, _reasoning_kw
                                     )
@@ -68060,18 +68056,24 @@ class LlamaCppBackend:
                                                 - sent_tokens,
                                             )
                                         _auto = refreshed
-                                        _shorten_earlier_copies(refreshed)
-                                        conversation = accepted
+                                        conversation = candidate
                                         truncation["prompt_tokens_after"] = measured
                                         # A forced name stays forced: this fit priced and worded the prompt for that one tool.
                                         if tool_choice == "required":
                                             _forced_choice_resolved = True
                                             requested_choice = "auto"
                                         break
+                                else:
+                                    if holder is not None:
+                                        # The file this turn points to is gone and nothing took its place.
+                                        conversation, _auto = base, None
                         except Exception:
                             logger.debug(
                                 "Whole-document retry after compaction failed", exc_info = True
                             )
+                    if not _initial_searches_sent and _auto and _auto.get("document_holder"):
+                        # A later fit in this reply must not take the file this turn points to.
+                        _rolling_anchor_ids.add(id(_auto["document_holder"]))
                     yield from _initial_search_events()
                     if truncation and truncation.get("fits"):
                         # Before recall injection, so both sides describe the same messages.

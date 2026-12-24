@@ -1192,7 +1192,7 @@ def test_long_file_still_gets_passages(rag_conn, monkeypatch, reason):
     assert result["whole_document"] is False and _injected_text(result) == "PASSAGES"
 
 
-def test_only_the_newest_copy_of_a_long_file_uses_room(rag_conn, monkeypatch):
+def test_later_turns_point_to_the_long_file_already_in_the_chat(rag_conn, monkeypatch):
     _passages(monkeypatch)
     lines = _add_orders(rag_conn, 200)
     room = _prompt_room()
@@ -1202,14 +1202,17 @@ def test_only_the_newest_copy_of_a_long_file_uses_room(rag_conn, monkeypatch):
         chat.append({"role": "user", "content": f"question {turn}"})
         built = inf_tools.build_rag_autoinject(chat, scope, prompt_room = room)
         assert built["whole_document"] is True
-        assert [m["content"] for m in chat if lines[-1] in str(m["content"])] == [
-            m["content"] for m, _ in built["earlier_copies"]
-        ]
+        assert (built["document_holder"] is chat[2]) if turn else built["document_holder"] is None
+        if turn:
+            assert _injected_text(built) == inf_tools._DOCUMENT_ABOVE_NOTE
+        # The card still lists the file, so citations resolve on every turn.
+        assert lines[-1] in built["events"][2]["result"]
         chat += [*built["messages"], {"role": "assistant", "content": "word " * 120}]
+    assert sum(lines[-1] in m["content"] for m in chat) == 1
 
     _add_doc(rag_conn, store.thread_scope("t1"), "d2", "late.txt", "h2", ["added later"])
     built = inf_tools.build_rag_autoinject([*_convo()], scope, prompt_room = room)
-    assert "added later" in _injected_text(built) and built["earlier_copies"] == []
+    assert "added later" in _injected_text(built) and built["document_holder"] is None
 
 
 def test_an_earlier_copy_is_found_when_a_character_costs_several_tokens(rag_conn, monkeypatch):
@@ -1225,10 +1228,10 @@ def test_an_earlier_copy_is_found_when_a_character_costs_several_tokens(rag_conn
     chat += [*first["messages"], {"role": "assistant", "content": "ok"}, *_convo("second")]
     second = inf_tools.build_rag_autoinject(chat, scope, prompt_room = room)
     assert second["whole_document"] is True
-    assert [m for m, _ in second["earlier_copies"]] == [first["messages"][1]]
+    assert second["document_holder"] is first["messages"][1]
 
 
-def test_project_passages_outlive_the_earlier_copy_they_came_with(rag_conn, monkeypatch):
+def test_a_turn_that_points_to_the_file_still_brings_its_project_passages(rag_conn, monkeypatch):
     lines = _add_orders(rag_conn, 200)
     scope = {"thread_id": "t1", "project_id": "p1", "context_length": 32_768}
 
@@ -1239,12 +1242,14 @@ def test_project_passages_outlive_the_earlier_copy_they_came_with(rag_conn, monk
     project("Refunds close after 45 days")
     chat = _convo("What is the refund rule?")
     first = inf_tools.build_rag_autoinject(chat, scope, prompt_room = _prompt_room())
-    project("Unrelated passage")
-    chat += [*first["messages"], {"role": "assistant", "content": "45 days"}, *_convo("Thanks")]
+    assert "Refunds close after 45 days" in _injected_text(first)
+    project("Shipping takes 3 days")
+    chat += [*first["messages"], {"role": "assistant", "content": "45 days"}, *_convo("Shipping?")]
     second = inf_tools.build_rag_autoinject(chat, scope, prompt_room = _prompt_room())
-    ((message, kept),) = second["earlier_copies"]
-    assert message is first["messages"][1]
-    assert "Refunds close after 45 days" in kept and lines[0] not in kept
+    assert second["document_holder"] is first["messages"][1]
+    text = _injected_text(second)
+    assert text.startswith(inf_tools._DOCUMENT_ABOVE_NOTE)
+    assert "Shipping takes 3 days" in text and lines[0] not in text
 
 
 def test_real_count_overrules_a_high_embedder_count(rag_conn):

@@ -17275,29 +17275,26 @@ def _whole_doc_budget(scope: dict | None = None, conversation: list[dict] | None
     return min(budget, max(0, available))
 
 
-# Stands in for a copy of the attachments once a newer result carries them.
-_DOCUMENT_MOVED_NOTE = (
-    "The full text of the attached files is in the newest search_knowledge_base result."
+# Sent instead of the attachments while an earlier result still carries them, so the cached prompt holds.
+_DOCUMENT_ABOVE_NOTE = (
+    "The full text of the attached files is in the earlier search_knowledge_base result above. "
+    "Answer from that text."
 )
 
 
-def _document_copies(conversation: list[dict], document: str) -> list[tuple[dict, str]]:
-    """Earlier results that already hold the document, each with its text once that is taken out."""
-    # What follows the attachments is project passages that nothing newer repeats.
-    return [
-        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(document) :])
-        for msg in conversation
-        if msg.get("role") == "tool"
-        and msg.get("name") == "search_knowledge_base"
-        and isinstance(msg.get("content"), str)
-        and msg["content"].startswith(document)
-    ]
-
-
-def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) -> list[dict]:
-    """The messages as sent once the earlier copies give way; the originals are left alone."""
-    shorter = {id(msg): content for msg, content in copies}
-    return [{**msg, "content": shorter[id(msg)]} if id(msg) in shorter else msg for msg in messages]
+def _document_holder(conversation: list[dict], document: str) -> dict | None:
+    """The newest earlier result that already holds the whole document."""
+    return next(
+        (
+            msg
+            for msg in reversed(conversation)
+            if msg.get("role") == "tool"
+            and msg.get("name") == "search_knowledge_base"
+            and isinstance(msg.get("content"), str)
+            and msg["content"].startswith(document)
+        ),
+        None,
+    )
 
 
 def _last_searchable_text(messages):
@@ -17699,7 +17696,12 @@ def _build_rag_autoinject(
         return (rendered, kept) if _fits(rendered, max_tokens) else None
 
     # Under budget: thread docs whole, else top-K. KB exclusive; project sources stay top-K.
-    copies: list[tuple[dict, str]] = []
+    holder: dict | None = None
+    held = ""
+
+    def shown(rendered: str) -> str:
+        return _DOCUMENT_ABOVE_NOTE + rendered[len(held) :] if holder else rendered
+
     if whole_doc_requested:
         try:
             from core.rag import config as _rag_config
@@ -17726,20 +17728,19 @@ def _build_rag_autoinject(
                     count_tokens = lambda _text: 0,
                 )
                 if document is not None:
-                    # Only the newest copy is kept, so the earlier ones do not use up the room.
-                    copies = _document_copies(conversation, document[0])
-                    rest = with_shorter_copies(conversation, copies)
-                    free = prompt_room(rest)
+                    held = document[0]
+                    holder = _document_holder(conversation, held)
+                    free = prompt_room(conversation)
 
                     def price_in_prompt(text) -> float:
-                        exchange = _document_exchange(query, text, None)["messages"]
+                        exchange = _document_exchange(query, shown(text), None)["messages"]
                         try:
-                            return free - prompt_room([*rest, *exchange])
+                            return free - prompt_room([*conversation, *exchange])
                         except Exception:  # noqa: BLE001 - a prompt that cannot be counted is not known to fit
                             return float("inf")
 
                     room = free - 512
-                    if room > 0 and price_in_prompt(document[0]) <= room:
+                    if room > 0 and price_in_prompt(held) <= room:
                         whole, budget, price = document, room, price_in_prompt
         except Exception as exc:  # noqa: BLE001
             logger.warning("RAG whole-document context failed: %s", exc)
@@ -17766,6 +17767,7 @@ def _build_rag_autoinject(
                     trimmed = _trim(render_sources(merged), merged, budget, keep_first = len(sources))
                     if trimmed is not None:
                         text, sources = trimmed
+            text = shown(text)
             logger.info("RAG auto-inject: whole-document context (%d chunk(s))", len(sources))
 
     if whole_document_only and not whole_document:
@@ -17936,7 +17938,7 @@ def _build_rag_autoinject(
     built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
     built["whole_document"] = whole_document
-    built["earlier_copies"] = copies if whole_document else []
+    built["document_holder"] = holder if whole_document else None
     return built
 
 
