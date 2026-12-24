@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Loading a model on the CPU leaves TRL's trainers to the CPU backend: the GPU ones train DPO / GRPO in float16."""
+"""An ordinary model loads on the CPU without importing any module of unsloth.models, with or without Triton.
+
+The __init__ of unsloth.models needs Triton, so one such import stops every CPU load on a machine without it. With
+Triton it puts the GPU trainers into TRL, and DPO / GRPO then train in float16 on a CPU."""
 
 import json
 import os
@@ -12,9 +15,18 @@ import pytest
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 _SCRIPT = """
-import json, os, sys
-root, folder, kind = sys.argv[1:]
+import importlib.machinery, importlib.util, json, os, sys
+root, folder, kind, triton = sys.argv[1:]
 sys.path.insert(0, root)
+
+class NoTriton(importlib.machinery.PathFinder):
+    @classmethod
+    def find_spec(cls, name, path = None, target = None):
+        return None if name.split(".")[0] == "triton" else super().find_spec(name, path, target)
+
+if triton == "no_triton":
+    sys.meta_path[sys.meta_path.index(importlib.machinery.PathFinder)] = NoTriton
+    assert importlib.util.find_spec("triton") is None
 import torch, trl, unsloth
 from datasets import Dataset
 from tokenizers import Tokenizer, models, pre_tokenizers
@@ -59,26 +71,30 @@ try:
     AutoConfig.from_pretrained(os.path.join(folder, "missing"))
 except Exception as error:
     errors.append(type(error).__name__)
+imported = sorted(name for name in sys.modules if name.split(".")[:2] == ["unsloth", "models"])
 args = trl.DPOConfig(output_dir = os.path.join(folder, "out"), max_steps = 1, report_to = "none", per_device_train_batch_size = 2,
                      save_strategy = "no")
 rows = Dataset.from_list([dict(prompt = "w1 w2", chosen = " w3 w4", rejected = " w5 w6")] * 4)
 trainer = trl.DPOTrainer(model = model, args = args, train_dataset = rows, processing_class = tokenizer)
 trainer.train()
 print("RESULT " + json.dumps(dict(
-    fp16 = bool(trainer.args.fp16), before = before, after = trl.DPOTrainer.__init__.__module__, errors = errors,
+    fp16 = bool(trainer.args.fp16), before = before, after = trl.DPOTrainer.__init__.__module__, errors = errors, imported = imported,
     gpu = hasattr(sys.modules.get("unsloth.models"), "FastLlamaModel"),
     packed = any(type(m).__name__ == "UnslothGGUFLinear" for m in model.modules()))))
 """
 
 
+@pytest.mark.parametrize("triton", ["triton", "no_triton"])
 @pytest.mark.parametrize("kind", ["plain", "gguf"])
-def test_a_cpu_load_keeps_the_cpu_trainers(tmp_path, kind):
+def test_a_cpu_load_keeps_the_cpu_trainers(tmp_path, kind, triton):
     pytest.importorskip("trl")
     if kind == "gguf":
         pytest.importorskip("gguf")
+    if triton == "triton":
+        pytest.importorskip("triton")
     env = dict(os.environ, UNSLOTH_FORCE_CPU = "1", CUDA_VISIBLE_DEVICES = "", OMP_NUM_THREADS = "2")
     run = subprocess.run(
-        [sys.executable, "-c", _SCRIPT, _ROOT, str(tmp_path), kind],
+        [sys.executable, "-c", _SCRIPT, _ROOT, str(tmp_path), kind, triton],
         capture_output = True,
         text = True,
         env = env,
@@ -88,6 +104,10 @@ def test_a_cpu_load_keeps_the_cpu_trainers(tmp_path, kind):
     lines = [line for line in run.stdout.splitlines() if line.startswith("RESULT ")]
     assert run.returncode == 0 and lines, run.stdout[-2000:] + run.stderr[-4000:]
     result = json.loads(lines[0][len("RESULT ") :])
+    if kind == "plain":
+        assert (
+            result["imported"] == []
+        ), "a CPU load must import unsloth.models only for a model that needs it"
     assert not result["gpu"] and not result["fp16"], result
     assert result["before"] == result["after"]
     assert result["errors"] == ["OSError"]
