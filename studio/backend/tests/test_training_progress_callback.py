@@ -127,6 +127,23 @@ def test_train_begin_reports_loop_entry_before_any_loss():
     assert owner.training_progress.status_message == STARTING
 
 
+def test_a_step_no_reward_scored_warns_once_and_a_scored_one_does_not():
+    from core.training.rl import UNSCORED_STEP_WARNING
+
+    owner = _make_owner()
+    callback = owner._create_progress_callback()
+    state, control = _state(), SimpleNamespace(should_training_stop = False)
+    callback.on_train_begin(None, state, control)
+    state.global_step = 1
+    callback.on_log(None, state, control, logs = {"loss": 0.1, "rewards/exact/mean": 1.0})
+    assert UNSCORED_STEP_WARNING not in owner.training_progress.warnings
+    for step in (2, 3):
+        state.global_step = step
+        unscored = {"loss": 0.1, "rewards/exact/mean": float("nan"), "rewards/fmt/mean": None}
+        callback.on_log(None, state, control, logs = unscored)
+    assert owner.training_progress.warnings.count(UNSCORED_STEP_WARNING) == 1
+
+
 def test_logging_reports_an_empty_status_so_the_active_one_is_sent_once():
     owner = _make_owner()
     reported: list[str] = []

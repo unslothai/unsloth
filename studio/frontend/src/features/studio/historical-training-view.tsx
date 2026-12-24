@@ -10,18 +10,25 @@ import {
   onTrainingRunUpdated,
   parseBackendTrainingMethod,
   parseRlHistory,
+  parseRlLogHistory,
   useTrainingActions,
 } from "@/features/training";
 import { normalizeRunParallel } from "@/features/training/lib/parallel-plan";
 import { translate, useT } from "@/i18n";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, Suspense, lazy, useEffect, useState } from "react";
 import { ChartsSection } from "./sections/charts-section";
 import { ProgressSection } from "./sections/progress-section";
 import { mapRunConfigToOverride } from "./sections/run-config-override";
 import { PlayIcon } from "@/lib/play-icon";
 
 type StudioT = ReturnType<typeof useT>;
+
+const RlChartsGrid = lazy(() =>
+  import("./sections/charts/rl-charts").then((module) => ({
+    default: module.RlChartsGrid,
+  })),
+);
 
 interface HistoricalTrainingViewProps {
   runId: string;
@@ -203,6 +210,8 @@ export function HistoricalTrainingView({
   }
 
   const viewData = mapToViewData(detail, t);
+  // An `objective` run stores TRL's log keys, an `rl_method` run Studio's names: one of these is empty.
+  const rlLogHistory = parseRlLogHistory(detail.metrics.rl_history);
   const rlHistory = parseRlHistory(detail.metrics.rl_history);
   const configOverride = mapRunConfigToOverride(detail.config);
 
@@ -248,6 +257,11 @@ export function HistoricalTrainingView({
         evalLossHistory={viewData.evalLossHistory}
         rlHistory={rlHistory}
       />
+      {rlLogHistory.length > 0 ? (
+        <Suspense fallback={null}>
+          <RlChartsGrid history={rlLogHistory} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

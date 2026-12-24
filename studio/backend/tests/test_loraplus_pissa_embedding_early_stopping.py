@@ -239,7 +239,7 @@ def test_trainer_puts_loraplus_on_the_trl_config():
         for n in ast.walk(source)
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_route_loraplus"
     ]
-    assert len(routed) == 4
+    assert len(routed) == 5
 
 
 def test_peft_kwargs_for_each_init():

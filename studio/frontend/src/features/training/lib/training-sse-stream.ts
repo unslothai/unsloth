@@ -2,17 +2,17 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { takeSseFrame } from "../../../lib/sse-framing.ts";
+import { isRlLogRecord } from "./rl-log-record.ts";
 import type {
+  RlLogPoint,
+  RlLogValues,
   RlMetricPoint,
   RlMetrics,
   TrainingProgressPayload,
 } from "../types/runtime";
 
 export type TrainingProgressEventName =
-  | "progress"
-  | "heartbeat"
-  | "complete"
-  | "error";
+  "progress" | "heartbeat" | "complete" | "error";
 
 export interface ParsedTrainingProgressEvent {
   event: TrainingProgressEventName;
@@ -57,6 +57,22 @@ function normalizeNullableFiniteNumber(value: unknown): number | null {
   return isFiniteNumber(value) ? value : null;
 }
 
+function normalizeRlLogValues(value: unknown): RlLogValues | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const out: RlLogValues = {};
+  for (const [key, metric] of Object.entries(value)) {
+    if (isFiniteNumber(metric)) {
+      out[key] = metric;
+    } else if (metric === null && /^rewards\/.+\/mean$/.test(key)) {
+      // A reward that scored nothing this step.
+      out[key] = null;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function parseTrainingProgressPayload(
   value: unknown,
 ): TrainingProgressPayload | null {
@@ -99,7 +115,9 @@ function parseTrainingProgressPayload(
     grad_norm: normalizeNullableFiniteNumber(payload.grad_norm),
     num_tokens: normalizeNullableFiniteNumber(payload.num_tokens),
     eval_loss: normalizeNullableFiniteNumber(payload.eval_loss),
-    rl_metrics: parseRlMetrics(payload.rl_metrics),
+    rl_metrics: isRlLogRecord(payload.rl_metrics)
+      ? normalizeRlLogValues(payload.rl_metrics)
+      : parseRlMetrics(payload.rl_metrics),
   };
 }
 
@@ -156,7 +174,7 @@ function finiteRewardMeans(group: unknown): Record<string, number> | null {
 
 /** A finished run's persisted GRPO history (`metrics.rl_history`): points with a positive step and metrics, by step. */
 export function parseRlHistory(value: unknown): RlMetricPoint[] {
-  if (!Array.isArray(value)) {
+  if (!Array.isArray(value) || value.some(isRlLogRecord)) {
     return [];
   }
   const byStep = new Map<number, RlMetricPoint>();
@@ -172,6 +190,18 @@ export function parseRlHistory(value: unknown): RlMetricPoint[] {
     }
   }
   return [...byStep.values()].sort((a, b) => a.step - b.step);
+}
+
+/** The same history from an `objective` run, whose points keep TRL's log keys; empty for any other run. */
+export function parseRlLogHistory(value: unknown): RlLogPoint[] {
+  if (!Array.isArray(value) || !value.some(isRlLogRecord)) {
+    return [];
+  }
+  return value.flatMap((item) => {
+    const { step, ...rest } = (item ?? {}) as Record<string, unknown>;
+    const values = normalizeRlLogValues(rest);
+    return values && isFiniteNumber(step) && step > 0 ? [{ step, values }] : [];
+  });
 }
 
 function parseTrainingProgressData(
