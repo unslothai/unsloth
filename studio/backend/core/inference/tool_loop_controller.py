@@ -226,10 +226,13 @@ class ToolCallDecision:
         _WHOLE_OUTPUT.set(whole)
         started = time.perf_counter()
         result = execute(self.tool_name, self.arguments, **kwargs)
+        timed_out = bool(_TIMED_OUT.search(str(result)))
         if self.tool_name in _SANDBOX_TOOLS:
-            shown = strip_result_for_model(result, self.tool_name, redact = False)
-            object.__setattr__(self, "output", whole[0] if whole else hash(shown))
-        waited = time.perf_counter() - started >= _WAITED_S and not _TIMED_OUT.search(str(result))
+            shown = (
+                whole[0] if whole else strip_result_for_model(result, self.tool_name, redact = False)
+            )
+            object.__setattr__(self, "output", hash((shown, timed_out)))
+        waited = time.perf_counter() - started >= _WAITED_S and not timed_out
         object.__setattr__(self, "waited", waited)
         return result
 
