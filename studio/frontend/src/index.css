@@ -9809,7 +9809,7 @@ html.tauri.client-windows[data-glass-clear] #root .browser-chrome {
 
 /* The docked tab strip and body each paint once, below the Windows caption.
    Keep the native page and file viewer in charge of their document backgrounds. */
-html.tauri.client-windows[data-glass-clear] .chat-artifact-pop-surface:not(.chat-browser-floating):has(> [data-slot="browser-panel"]) {
+html.tauri.client-windows[data-glass-clear]:not([data-browser-overlay-open]) .chat-artifact-pop-surface:not(.chat-browser-floating):has(> [data-slot="browser-panel"]) {
   border-image: linear-gradient(to bottom, transparent var(--studio-custom-titlebar-height), var(--border) var(--studio-custom-titlebar-height)) 1;
 }
 html.tauri.client-windows[data-glass-clear] .chat-browser-floating,
