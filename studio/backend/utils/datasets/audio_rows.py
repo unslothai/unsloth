@@ -91,6 +91,17 @@ def resolve_audio_columns(dataset, custom_format_mapping: dict = None) -> dict:
     }
 
 
+def require_audio_columns(dataset, custom_format_mapping, label: str) -> tuple:
+    """(audio, text, speaker) columns; raises when the audio or text one is missing, speaker may be None."""
+    resolved = resolve_audio_columns(dataset, custom_format_mapping)
+    audio_col, text_col = resolved["audio_col"], resolved["text_col"]
+    if not audio_col or not text_col:
+        raise ValueError(
+            f"{label} dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
+        )
+    return audio_col, text_col, resolved["speaker_col"]
+
+
 def image_slot_count(row_images: Any) -> int:
     if isinstance(row_images, list):
         return sum(1 for image in row_images if image is not None)

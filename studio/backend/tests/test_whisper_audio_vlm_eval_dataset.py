@@ -599,7 +599,67 @@ def test_whisper_eval_split_whose_rows_are_all_skipped_warns(audio_trainer):
 
     assert len(train_data) == 2
     assert not eval_data
-    assert any("No usable rows" in w for w in audio_trainer.training_progress.warnings)
+    assert any("No valid examples" in w for w in audio_trainer.training_progress.warnings)
+
+
+class _DamagedClips(_FakeAudioDataset):
+    """Reading a damaged clip raises from __getitem__, as the Audio feature does."""
+
+    def __init__(self, texts, damaged):
+        super().__init__(texts)
+        self._damaged = damaged
+
+    def __getitem__(self, idx):
+        if idx in self._damaged:
+            raise RuntimeError("could not decode clip")
+        return super().__getitem__(idx)
+
+
+def test_whisper_skips_a_damaged_clip_in_either_split(audio_trainer):
+    audio_trainer.tokenizer = _FakeWhisperTokenizer()
+
+    train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
+        _DamagedClips(["a", "bb", "ccc"], damaged = (1,)),
+        eval_dataset = _DamagedClips(["dddd", "eeeee"], damaged = (0,)),
+    )
+
+    assert [row["labels"] for row in train_data] == [[1], [3]]
+    assert [row["labels"] for row in eval_data] == [[5]]
+    assert not audio_trainer.training_progress.warnings
+
+
+def test_whisper_eval_split_of_damaged_clips_warns_with_the_cause(audio_trainer):
+    audio_trainer.tokenizer = _FakeWhisperTokenizer()
+
+    train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
+        _audio_rows(["tr-1", "tr-2"]),
+        eval_dataset = _DamagedClips(["ev-1"], damaged = (0,)),
+    )
+
+    assert len(train_data) == 2
+    assert eval_data is None
+    (warning,) = audio_trainer.training_progress.warnings
+    assert "no evaluation" in warning and "could not decode clip" in warning
+
+
+def test_whisper_rows_stay_on_disk_and_read_back_as_float32(audio_trainer):
+    """One row is 1 MB or more of features, so a list of them grows host RAM with the dataset."""
+    np = pytest.importorskip("numpy")
+    features = np.arange(80 * 3000, dtype = np.float32).reshape(80, 3000)
+    audio_trainer.tokenizer = types.SimpleNamespace(
+        feature_extractor = lambda array, sampling_rate: types.SimpleNamespace(
+            input_features = features[None]
+        ),
+        tokenizer = lambda text: types.SimpleNamespace(input_ids = [len(text)]),
+    )
+
+    train_data, _ = audio_trainer._preprocess_whisper_dataset(_audio_rows(["a", "bb"]))
+
+    assert train_data.cache_files[0]["filename"].startswith(audio_trainer._audio_rows_dir.name)
+    row = train_data[1]
+    assert row["input_features"].dtype == np.float32
+    assert np.array_equal(row["input_features"], features)
+    assert row["labels"] == [2]
 
 
 def test_whisper_cancel_does_not_warn_about_the_eval_file(audio_trainer):
@@ -624,7 +684,7 @@ def test_whisper_cancel_does_not_warn_about_the_eval_file(audio_trainer):
     )
 
     assert not eval_data
-    assert not any("No usable rows" in w for w in audio_trainer.training_progress.warnings)
+    assert not any("no evaluation" in w for w in audio_trainer.training_progress.warnings)
 
 
 def test_cast_column_really_does_not_validate_the_column_name():

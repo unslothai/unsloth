@@ -110,8 +110,13 @@ class _Clips:
 
     column_names = ["audio", "text", "source"]
 
-    def __init__(self, n):
-        self.n = n
+    def __init__(
+        self,
+        n,
+        damaged = (),
+        texts = None,
+    ):
+        self.n, self.damaged, self.texts = n, damaged, texts or {}
 
     def cast_column(self, *args, **kwargs):
         return self
@@ -120,9 +125,11 @@ class _Clips:
         return self.n
 
     def __getitem__(self, idx):
+        if idx in self.damaged:
+            raise RuntimeError("could not decode clip")
         return {
             "audio": {"array": np.full(1000 + idx, idx, dtype = np.float32), "sampling_rate": 24000},
-            "text": f"clip {idx}",
+            "text": self.texts.get(idx, f"clip {idx}"),
             "source": str(idx % 2),
         }
 
@@ -155,13 +162,18 @@ def csm_trainer(monkeypatch):
     t = tmod.UnslothTrainer()
     t.model_name = "org/csm"
 
-    def run(n, **processor_kwargs):
+    def run(
+        n,
+        damaged = (),
+        texts = None,
+        **processor_kwargs,
+    ):
         processor = _Processor(t, **processor_kwargs)
         monkeypatch.setattr(
             transformers.AutoProcessor, "from_pretrained", lambda *a, **k: processor
         )
         t.should_stop = False
-        return t._preprocess_csm_dataset(_Clips(n))
+        return t._preprocess_csm_dataset(_Clips(n, damaged, texts))
 
     return t, run
 
@@ -174,6 +186,10 @@ def csm_trainer(monkeypatch):
         (11, {"bad": (3, 9)}, [0, 1, 2, 4, 5, 6, 7, 8, 10]),
         # Stop pressed while the fifth clip is processed: four rows plus that one, as the list kept.
         (11, {"stop_after": 5}, [0, 1, 2, 3, 4]),
+        # A clip that cannot be read is skipped too.
+        (4, {"damaged": (0, 2)}, [1, 3]),
+        # The chat template renders a null transcript as the text "None".
+        (4, {"texts": {1: None, 2: ""}}, [0, 3]),
     ],
 )
 def test_csm_preprocessing_builds_the_from_list_dataset(csm_trainer, n, kwargs, kept):
@@ -188,3 +204,20 @@ def test_csm_preprocessing_with_no_valid_clip_still_raises(csm_trainer):
     _, run = csm_trainer
     with pytest.raises(ValueError, match = "No valid examples after CSM preprocessing"):
         run(3, bad = (0, 1, 2))
+
+
+def test_when_no_clip_can_be_read_the_error_names_the_cause(csm_trainer):
+    _, run = csm_trainer
+    with pytest.raises(ValueError, match = r"\(skipped 3\): could not decode clip"):
+        run(3, damaged = (0, 1, 2))
+
+
+def test_a_failed_row_write_is_not_counted_as_a_bad_clip(csm_trainer, monkeypatch):
+    _, run = csm_trainer
+
+    def full_disk(self, row):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(ArrowRows, "append", full_disk)
+    with pytest.raises(OSError, match = "No space left on device"):
+        run(3)

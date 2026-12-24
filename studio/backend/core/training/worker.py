@@ -2638,7 +2638,7 @@ def _mlx_audio_rows(
     from utils.datasets.audio_rows import (
         audio_transcription_messages,
         prepare_audio_vlm_image_column,
-        resolve_audio_columns,
+        require_audio_columns,
         resolve_audio_vlm_image_column,
     )
     from utils.datasets.cells import cell_text
@@ -2647,16 +2647,13 @@ def _mlx_audio_rows(
         raise RuntimeError(
             "No audio decoder is available: install the audio runtime (librosa and soundfile)."
         )
-    columns = resolve_audio_columns(dataset, custom_format_mapping)
-    audio_col, text_col = columns["audio_col"], columns["text_col"]
-    if not audio_col or not text_col:
-        raise ValueError(
-            f"Audio dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-        )
+    audio_col, text_col, speaker_col = require_audio_columns(
+        dataset, custom_format_mapping, "Audio"
+    )
     train_split = image_col is _RESOLVE_IMAGE_COLUMN
     if train_split:
         image_col = resolve_audio_vlm_image_column(
-            dataset, custom_format_mapping, audio_col, text_col, columns["speaker_col"]
+            dataset, custom_format_mapping, audio_col, text_col, speaker_col
         )
     elif image_col not in dataset.column_names:
         image_col = None
