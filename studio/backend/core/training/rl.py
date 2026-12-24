@@ -423,7 +423,9 @@ def format_rl_dataset(
     pair = choice = None
     sources: dict = {}
     if objective == "grpo":
-        pair, choice, sources = _prompt_sources(dataset, columns, roles, mapping or {}, keep_columns)
+        pair, choice, sources = _prompt_sources(
+            dataset, columns, roles, mapping or {}, keep_columns
+        )
     # Role names match in any case, so Alpaca's Instruction / Input headers do too.
     alpaca_input = None
     if roles.get("prompt", "").lower() == "instruction":
@@ -930,7 +932,11 @@ def _first_rendering(variants: list[Callable], render: Callable) -> Any:
 def _continued(prompt: list, reply: list) -> list:
     """The turns of a branch; an assistant prefill and the reply that continues it are one turn."""
     last, first = prompt[-1], reply[0] if reply else {}
-    if last.get("role") != "assistant" or first.get("role") != "assistant" or last.get("tool_calls"):
+    if (
+        last.get("role") != "assistant"
+        or first.get("role") != "assistant"
+        or last.get("tool_calls")
+    ):
         return prompt + reply
     prefill, text = last.get("content") or "", first.get("content") or ""
     # Some sets repeat the prefill in the reply.
@@ -994,9 +1000,7 @@ def render_preference_rows(
                 for key in branches
             }
 
-        variants = _template_variants(
-            tokenizer, list(branches.values()), tools = tools, **kwargs
-        )
+        variants = _template_variants(tokenizer, list(branches.values()), tools = tools, **kwargs)
         text, full = _first_rendering(variants, rendered)
         text = os.path.commonprefix([text, *full.values()])
         return {

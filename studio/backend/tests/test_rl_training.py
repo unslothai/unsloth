@@ -2461,7 +2461,12 @@ def test_a_preference_reply_continues_an_assistant_prefill(repeat):
         chat_template = "{{ messages }}"
         eos_token = "<end>"
 
-        def apply_chat_template(self, messages, continue_final_message = False, **kwargs):
+        def apply_chat_template(
+            self,
+            messages,
+            continue_final_message = False,
+            **kwargs,
+        ):
             text = "".join(f"<{m['role']}>{m['content']}<end>" for m in messages)
             return text.removesuffix("<end>") if continue_final_message else text
 
