@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Linux refuses a private writable map of a file larger than RAM + swap, so a 50 GB shard did not open on a 32 GB PC.
-The retry maps it without counting it as memory. The refusal is simulated; its message is the one torch raises."""
+"""The refusal is simulated; its message is the one torch raises."""
 
 import importlib.util
 import sys

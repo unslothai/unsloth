@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Weight files larger than RAM and swap together can be opened on Linux.
-
-safetensors and `torch.load(mmap = True)` map a file private and writable (`UntypedStorage.from_file`). The kernel counts
-such a map as memory and refuses one larger than RAM + swap ("unable to mmap ... Cannot allocate memory"), although no
-page is written. The same map with MAP_NORESERVE is not counted. Only a refused map takes this path."""
+"""Retry the private file maps Linux refuses for size, with MAP_NORESERVE so they are not counted as memory."""
 
 import errno
 import functools
@@ -19,7 +15,6 @@ __all__ = ["patch_private_file_maps"]
 
 
 def _map_uncounted(filename, nbytes):
-    """`filename` mapped private and writable, as torch does, but with no memory reserved for it."""
     flags = mmap.MAP_PRIVATE | getattr(mmap, "MAP_NORESERVE", 0x4000)
     fd = os.open(filename, os.O_RDONLY)
     try:
@@ -34,7 +29,6 @@ def _refused(error):
 
 
 def patch_private_file_maps():
-    """Retry a map Linux refused for its size without counting it as memory. Idempotent; True when installed."""
     if sys.platform != "linux":
         return False
     original = torch.UntypedStorage.from_file

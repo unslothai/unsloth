@@ -5189,7 +5189,6 @@ from ._windows_safetensors import patch_windows_safetensors_pread
 
 patch_windows_safetensors_pread()
 
-# A weight file larger than RAM + swap (a 50 GB shard on a 32 GB PC): Linux refuses the private map safetensors asks for.
 from ._large_file_maps import patch_private_file_maps
 
 patch_private_file_maps()
