@@ -5790,7 +5790,12 @@ try:
 except:
     pass
 try:
+    import xformers
     from xformers import __version__ as xformers_version
+
+    # Studio's Windows ROCm stand-in (_torchao_stub.py). Not its version: a real source tree is 0.0.0 too.
+    if hasattr(xformers, "_unsloth_stub"):
+        raise ModuleNotFoundError("xformers is a stand-in", name = "xformers")
 
     # Xformers <= 0.0.32.post2 dispatches FA3 wrongly on Blackwell/RTX 50x: `capability >= (9, 0)` matches SM 10.0/11.0/12.0 and runs sm_90a kernels on non-Hopper GPUs (CUDA error in flash_fwd_launch_template.h:188). Fixed in 0.0.33 with `<= (9, 0)`; see facebookresearch/xformers#1329. is_available() as well as DEVICE_TYPE: a CUDA-built torch on a driverless host keeps DEVICE_TYPE at "cuda" and get_device_capability() would raise out of _lazy_init().
     if DEVICE_TYPE == "cuda" and torch.cuda.is_available():
@@ -8518,10 +8523,40 @@ def patch_gradient_accumulation_fix(Trainer):
                 )
             except Exception:
                 pass
-            return _training_step_before_host_promotion(self, *args, **kwargs)
+            _dequant_cache.KEEPING[0] = _kept_outputs_step(
+                self, args[1] if len(args) > 1 else kwargs.get("inputs")
+            )
+            try:
+                return _training_step_before_host_promotion(self, *args, **kwargs)
+            finally:
+                _dequant_cache.KEEPING[0] = False
 
         Trainer.training_step = _unsloth_training_step_promoting_host_layers
         Trainer._unsloth_host_promotion_wrapped = True
+
+
+_KEPT_OUTPUTS_SWAP = [lambda: None]
+
+
+def _kept_outputs_step(trainer, inputs):
+    kept = _dequant_cache._KEPT
+    if kept is None:
+        return False
+    try:
+        from ._decode_promote import _live_swap
+
+        swap = _live_swap(getattr(trainer, "model", None))
+        swap = swap if getattr(swap, "blocks", None) else None
+        if swap is not _KEPT_OUTPUTS_SWAP[0]():
+            kept.reset_kept_outputs()
+            _KEPT_OUTPUTS_SWAP[0] = (lambda: None) if swap is None else weakref.ref(swap)
+        if swap is None:
+            return False
+        ids = inputs.get("input_ids") if hasattr(inputs, "get") else None
+        kept.step_begin(ids.numel() if isinstance(ids, torch.Tensor) else None)
+        return kept.LINEARS[0]
+    except Exception:
+        return False
 
 
 def _unsloth_model_parallel_marker(model, flag):
@@ -8804,6 +8839,9 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         # Before anything is sharded: a prebuilt Muon (or args.optim naming one) would orthogonalize shards.
         from ..parallel_capabilities import _optimizer_name, refuse_shard_unaware_optimizer
 
+        if tp_env_set:
+            from .tp_native import tp_refuse_swapped_layers
+            tp_refuse_swapped_layers(model)
         optimizer = _prebuilt_optimizer(trainer, init, args, kwargs)
         if optimizer is None:
             optimizer = _optimizer_name(
@@ -13227,6 +13265,7 @@ patch_hf_quantizer()
 
 # DoRA: PEFT rebuilds the dense B @ A update per forward for the row norm; use the rank-r factored identity instead.
 from ..kernels.dora import patch_peft_dora_factored_norm
+from ..kernels import dequant_cache as _dequant_cache
 from ..kernels.dequant_cache import vllm_engine_loaded as _vllm_engine_loaded
 
 patch_peft_dora_factored_norm()

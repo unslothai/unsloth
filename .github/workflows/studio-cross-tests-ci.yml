@@ -328,6 +328,7 @@ jobs:
             tests/test_nf4_hybrid_experts_only.py \
             tests/test_ollama_hermes3_tulu3_template.py \
             tests/test_runtime_text_encoding.py \
+            tests/test_safetensors_dtype_names.py \
             tests/test_source_read_encoding.py \
             tests/test_stale_kernel_hint.py \
             tests/test_studio_install_workspace_guard.py \
