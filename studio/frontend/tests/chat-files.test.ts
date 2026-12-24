@@ -695,7 +695,8 @@ test("each edit_file receipt adds its diff to the file, oldest first", () => {
       python("a1", sandboxResult("s", ["notes.md"])),
       user("u2", "fix them"),
       edit("a2", "@@ -1 +1 @@\n-a\n+b"),
-      edit("a3", "@@ -2 +2 @@\n-c\n+d"),
+      edit("a3", "@@ -2 +2 @@\n-c\n+d\n\nnotes.md has a syntax error now\n    d"),
+      edit("a4", "\nnotes.md has a syntax error now"),
     ],
     [folder("s", "notes.md")],
   );

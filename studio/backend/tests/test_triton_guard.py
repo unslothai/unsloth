@@ -262,6 +262,69 @@ out(before = before, verdicts = verdicts, retried = len(builds) - tries, held = 
         assert "no C compiler was found" in got["warnings"][0]
 
 
+# Torch and transformers were asked about Triton while it was still there; then the check switches it off.
+_ASKED_THEN_OFF = """
+import importlib.machinery
+stub.__spec__ = importlib.machinery.ModuleSpec("triton", None)
+from torch._dynamo import device_interface
+card = device_interface.CudaInterface
+card.is_available = card.is_triton_capable = staticmethod(lambda *a, **k: True)
+def build():
+    raise RuntimeError("no compiler")
+_linux_cc.system_c_compiler = lambda: None
+_linux_cc.ziglang_binary = lambda: None
+from torch.utils import _triton as torch_asks
+torch_asks.has_triton_package.cache_clear()  # importing torch._dynamo asked before the stub was there
+torch_asks.has_triton_package()
+"""
+
+
+def test_torch_and_transformers_forget_that_triton_was_there():
+    got = _run(
+        _STUB_TRITON
+        + _ASKED_THEN_OFF
+        + """
+from transformers.utils import import_utils
+asks = [torch_asks.has_triton_package]
+if hasattr(import_utils, "is_triton_available"):
+    asks.append(lambda: import_utils.is_triton_available("3.0"))
+before = [ask() for ask in asks]
+verdict = guard.ensure_triton_builds()
+try:
+    asked_again = torch_asks.has_triton()
+except Exception as exc:
+    asked_again = type(exc).__name__
+out(before = before, verdict = verdict, after = [ask() for ask in asks], has_triton = asked_again)
+"""
+    )
+    assert all(got["before"]) and got["verdict"] is False
+    assert got["has_triton"] is False, "torchao would import the Triton that is now off"
+    assert not any(got["after"])
+
+
+def test_every_pipeline_still_imports_once_triton_is_off():
+    """A load is often what imports the model code. torchao then asks torch for Triton on the way."""
+    for name in ("diffusers", "torchao"):
+        pytest.importorskip(name)
+    got = _run(
+        _STUB_TRITON
+        + _ASKED_THEN_OFF
+        + """
+verdict = guard.ensure_triton_builds()
+import diffusers
+failed = {}
+for name in ("FluxPipeline", "QwenImagePipeline", "WanPipeline", "LTXPipeline"):
+    try:
+        getattr(diffusers, name)
+    except Exception as exc:
+        failed[name] = f"{type(exc).__name__}: {exc}"[:300]
+out(verdict = verdict, failed = failed)
+"""
+    )
+    assert got["verdict"] is False
+    assert got["failed"] == {}
+
+
 def test_a_healthy_machine_keeps_triton_and_runs_no_compiler():
     got = _run(
         _STUB_TRITON
@@ -332,6 +395,37 @@ out(verdict = guard.ensure_triton_builds(), warnings = records)
     assert len(got["warnings"]) == (0 if expected else 1)
     if not expected:
         assert "Python.h" in got["warnings"][0] and "-dev" in got["warnings"][0]
+
+
+@pytest.mark.parametrize(
+    "enforced, version, off",
+    [
+        (True, "3.6.0.post26", True),
+        (True, "3.7.0.post26", False),
+        (True, None, False),
+        (False, "3.6.0.post26", False),
+    ],
+)
+def test_smart_app_control_keeps_a_triton_off_that_compiles_per_kernel(enforced, version, off):
+    got = _run(
+        _STUB_TRITON
+        + f"""
+from utils import code_integrity
+code_integrity.smart_app_control_is_on = lambda: {enforced}
+guard.importlib.metadata.version = lambda name: {{"triton-windows": {version!r}}}[name]
+def build():
+    return healthy
+verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()]
+out(verdicts = verdicts, off = sys.modules["triton"] is None, builds = len(builds),
+    disabled = bool(torch._dynamo.config.disable), warnings = records)
+"""
+    )
+    assert got["verdicts"] == [not off, not off]
+    assert got["off"] is off and got["disabled"] is off
+    assert got["builds"] == (0 if off else 1)
+    assert len(got["warnings"]) == (1 if off else 0)
+    if off:
+        assert "Triton 3.6.0.post26" in got["warnings"][0] and "PyTorch 2.12" in got["warnings"][0]
 
 
 def test_without_a_card_nothing_is_checked_or_remembered():

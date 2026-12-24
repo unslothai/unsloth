@@ -953,6 +953,17 @@ def test_literal_search_pages_only_the_supplied_branch(archived):
     )
 
 
+def test_a_filter_sent_empty_is_no_filter(archived):
+    """Some models spell out every optional argument, with "" and 0 for those they do not mean."""
+    empty = {"exact": False, "role": "", "turn": 0, "end_turn": 0, "context": 0, "cursor": ""}
+    scope = {"thread_id": THREAD, "branch_messages": [{"role": "user", "content": "a bird"}]}
+    search = tools_mod._search_conversation
+    assert "bird" in search({"query": "pelicans", **empty}, {"thread_id": THREAD})
+    assert "[1.1.2 user] …bird" in search({"query": "bird", **empty, "turn": 1}, scope)
+    assert "a bird" in search({"query": "bird", **empty, "turn": 1, "context": ""}, scope)
+    assert "invalid" in search({"query": "bird", **empty, "turn": -1}, scope)
+
+
 def test_transcript_range_paging_fits_including_cursor(archived):
     page = tools_mod.execute_tool(
         "search_conversation",
