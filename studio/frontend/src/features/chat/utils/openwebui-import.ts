@@ -5,10 +5,10 @@
 
 import type { MessageRecord, ParsedConversation } from "../types";
 import {
-  FENCED_CODE,
   isSafeNavigableSourceUrl,
   webLinkMarkdown,
 } from "./document-citation-source.ts";
+import { FENCED_CODE } from "./fenced-code.ts";
 
 type Dict = Record<string, unknown>;
 

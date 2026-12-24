@@ -4,10 +4,10 @@
 /** Data exports' `conversations.json` records, in the `{title, created_at, messages}` shape the JSON importer reads. */
 
 import {
-  FENCED_CODE,
   isSafeNavigableSourceUrl,
   webLinkMarkdown,
 } from "./document-citation-source.ts";
+import { FENCED_CODE } from "./fenced-code.ts";
 
 type Json = Record<string, unknown>;
 
