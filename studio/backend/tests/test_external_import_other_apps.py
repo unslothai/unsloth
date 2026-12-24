@@ -8,17 +8,7 @@ from dataclasses import replace
 import pytest
 
 import storage.studio_db as studio_db
-from core.external_import import (
-    dsh,
-    gemini,
-    jan,
-    lmstudio,
-    ollama,
-    pi,
-    run_import,
-    stable_id,
-    thread_id_for,
-)
+from core.external_import import dsh, gemini, jan, lmstudio, ollama, pi, run_import, thread_id_for
 
 from .test_external_import import _write
 from .test_external_import import client  # noqa: F401
@@ -274,54 +264,46 @@ def test_an_ollama_chat_with_one_time_for_every_message_stays_one_conversation(
     assert _ollama_thread() == [("q1", None), ("a1", "q1"), ("q2", "a1"), ("a2", "q2")]
 
 
-def test_an_ollama_chat_imported_by_an_earlier_build_stays_one_conversation(monkeypatch, tmp_path):
+@pytest.mark.parametrize("grown", [False, True])
+def test_an_ollama_chat_imported_by_an_earlier_build_stays_one_conversation(
+    monkeypatch, tmp_path, grown
+):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
     _ollama_save(home, _Q1, _A1)
     run_import(ollama.SOURCE)
-    rows = _chat(ollama.SOURCE, "c1")[1]
-    legacy = [stable_id("ollama", "c1", str(number), length = 16) for number in (1, 2)]
     conn = studio_db.get_connection()
-    conn.execute("UPDATE chat_messages SET id = ? WHERE id = ?", (legacy[0], rows[0]["id"]))
-    conn.execute(
-        "UPDATE chat_messages SET id = ?, parent_id = ? WHERE id = ?",
-        (*legacy[::-1], rows[1]["id"]),
-    )
+    conn.execute("UPDATE external_import_sessions SET turns_imported = 2, revision = ''")
     conn.commit()
     conn.close()
 
-    for turns in ((_Q1, _A1, _Q2, _A2), (_Q1, _A1, _Q2, _A2, _Q3, _A3)):
+    if not grown:
+        assert run_import(ollama.SOURCE).messages == 0
+    for turns in ((_Q1, _A1, _Q2, _A2), (_Q1, _A1, _Q3, _A3)):
         _ollama_save(home, *turns)
         run_import(ollama.SOURCE)
-    texts = ["q1", "a1", "q2", "a2", "q3", "a3"]
-    assert _ollama_thread() == list(zip(texts, [None, *texts]))
+    assert _ollama_thread() == [
+        ("q1", None),
+        ("a1", "q1"),
+        ("q2", "a1"),
+        ("a2", "q2"),
+        ("q3", "a1"),
+        ("a3", "q3"),
+    ]
 
 
-@pytest.mark.parametrize("edited, before", [(2, "a1"), (0, "a2")])
-def test_an_ollama_chat_edited_between_imports_keeps_one_start(
-    monkeypatch, tmp_path, edited, before
-):
+@pytest.mark.parametrize("edited, before", [(2, "a1"), (0, None)])
+def test_an_ollama_edit_between_imports_becomes_a_branch(monkeypatch, tmp_path, edited, before):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
     turns = [_Q1, _A1, _Q2, _A2]
     _ollama_save(home, *turns)
     run_import(ollama.SOURCE)
-    again = [(role, f"{text} again", second + 10) for role, text, second in turns[edited:]]
-    _ollama_save(home, *turns[:edited], *again, ("user", "q3", 30), ("assistant", "a3", 31))
-    run_import(ollama.SOURCE)
-    thread = dict(_ollama_thread())
-    assert [text for text, parent in thread.items() if parent is None] == ["q1"]
-    assert (thread["q3"], thread["a3"]) == (before, "q3")
-
-
-def test_ollama_turns_that_appear_before_the_imported_ones_leave_those_alone(monkeypatch, tmp_path):
-    home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
-    _ollama_save(home, _Q2, _A2)
-    run_import(ollama.SOURCE)
-    chat, rows = _chat(ollama.SOURCE, "c1")
-    edited = {**rows[0], "content": [{"type": "text", "text": "edited"}]}
-    studio_db.sync_chat_messages(chat["id"], [edited, rows[1]])
-    _ollama_save(home, _Q1, _A1, _Q2, _A2, _Q3)
-    run_import(ollama.SOURCE)
-    assert _ollama_thread() == [("edited", None), ("a2", "edited"), ("q3", "a2")]
+    kept = _ollama_thread()
+    again = [("user", "q again", 10), ("assistant", "a again", 11), ("user", "q3", 30)]
+    for count in (2, 3):
+        _ollama_save(home, *turns[:edited], *again[:count])
+        run_import(ollama.SOURCE)
+    branch = [("q again", before), ("a again", "q again"), ("q3", "a again")]
+    assert _ollama_thread() == kept + branch
 
 
 def test_an_ollama_message_deleted_in_studio_stays_deleted(monkeypatch, tmp_path):
