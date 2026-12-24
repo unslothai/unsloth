@@ -26,7 +26,6 @@ from transformers.modeling_outputs import BaseModelOutputWithPast
 import pytest
 
 import unsloth.models.llama as llama_module
-import unsloth.models.mistral as mistral_module
 from unsloth.models.llama import (
     apply_logit_transforms,
     CausalLM_fast_forward,
@@ -69,9 +68,6 @@ class _FakeModel:
 
 
 class _FakeCausalLM:
-    # mistral.py reads self.training before either loss branch, so pin it.
-    training = False
-
     def __init__(self, config):
         self.config = config
         self.model = _FakeModel(_hidden_states())
@@ -87,13 +83,8 @@ def _fused_loss(
 ):
     monkeypatch.delenv("UNSLOTH_RETURN_LOGITS", raising = False)
     monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
-    extra = {}
-    if forward is None:
-        forward = CausalLM_fast_forward(None)
-    else:
-        # mistral.py reads input_ids.shape before it reaches the decoder stack.
-        extra["input_ids"] = torch.zeros(BSZ, Q_LEN, dtype = torch.long)
-    output = forward(_FakeCausalLM(config), labels = LABELS.clone(), return_dict = True, **extra)
+    forward = forward or CausalLM_fast_forward(None)
+    output = forward(_FakeCausalLM(config), labels = LABELS.clone(), return_dict = True)
     return output.loss.item()
 
 
@@ -172,7 +163,7 @@ def test_mistral_fused_ce_reads_the_transforms_the_same_way(monkeypatch):
     assert _fused_loss(scaled, monkeypatch, MistralForCausalLM_fast_forward) == pytest.approx(
         _reference_loss(0.0625),
         rel = 1e-6,
-    ), "mistral.py's fused branch dropped the configured logit scale"
+    ), "the fused branch dropped the configured logit scale"
 
 
 @pytest.mark.parametrize(
@@ -269,9 +260,8 @@ def test_a_none_model_type_does_not_raise(monkeypatch):
 
 
 def _inference_logits(model, forward):
-    extra = {"input_ids": torch.zeros(BSZ, Q_LEN, dtype = torch.long)} if forward else {}
     forward = forward or CausalLM_fast_forward(None)
-    return forward(model, labels = None, return_dict = True, **extra).logits
+    return forward(model, labels = None, return_dict = True).logits
 
 
 _SCALE_CASES = [
@@ -300,16 +290,13 @@ def test_inference_logits_carry_the_same_transforms(config, scale, softcapping, 
 
 
 @pytest.mark.parametrize(
-    "module,forward",
-    [(llama_module, None), (mistral_module, MistralForCausalLM_fast_forward)],
-    ids = ["llama", "mistral"],
+    "forward", [None, MistralForCausalLM_fast_forward], ids = ["llama", "mistral"]
 )
 @pytest.mark.parametrize("config,scale,softcapping", _SCALE_CASES, ids = _SCALE_IDS)
 def test_materialized_branch_is_handed_the_same_transforms(
-    config, scale, softcapping, module, forward, monkeypatch
+    config, scale, softcapping, forward, monkeypatch
 ):
-    """The eager branch needs Triton, so assert on what it hands the kernel. Each module
-    has its own binding via `from .llama import *`, so the spy goes on the call site's."""
+    """The eager branch needs Triton, so assert on what it hands the kernel."""
     config = config()
     calls = []
 
@@ -317,14 +304,12 @@ def test_materialized_branch_is_handed_the_same_transforms(
         calls.append(kwargs)
         return torch.zeros((), requires_grad = True)
 
-    monkeypatch.setattr(module, "fast_cross_entropy_loss", spy)
+    monkeypatch.setattr(llama_module, "fast_cross_entropy_loss", spy)
     monkeypatch.setenv("UNSLOTH_RETURN_LOGITS", "1")
-    extra = {"input_ids": torch.zeros(BSZ, Q_LEN, dtype = torch.long)} if forward else {}
     (forward or CausalLM_fast_forward(None))(
         _FakeCausalLM(config),
         labels = LABELS.clone(),
         return_dict = True,
-        **extra,
     )
 
     assert len(calls) == 1, "the eager branch did not run"
@@ -334,13 +319,11 @@ def test_materialized_branch_is_handed_the_same_transforms(
 
 @pytest.mark.parametrize("grad", [True, False], ids = ["grad", "no_grad"])
 @pytest.mark.parametrize(
-    "module,forward",
-    [(llama_module, None), (mistral_module, MistralForCausalLM_fast_forward)],
-    ids = ["llama", "mistral"],
+    "forward", [None, MistralForCausalLM_fast_forward], ids = ["llama", "mistral"]
 )
 @pytest.mark.parametrize("config,scale,softcapping", _SCALE_CASES, ids = _SCALE_IDS)
 def test_labeled_call_returns_the_transformed_logits(
-    config, scale, softcapping, module, forward, grad, monkeypatch
+    config, scale, softcapping, forward, grad, monkeypatch
 ):
     """Returned logits are transformed separately, after the kernel has read the raw ones."""
     raw = F.linear(_hidden_states(), _lm_head_weight())
@@ -353,15 +336,13 @@ def test_labeled_call_returns_the_transformed_logits(
         seen.append(kwargs["logits"].detach().clone())
         return torch.zeros((), requires_grad = True)
 
-    monkeypatch.setattr(module, "fast_cross_entropy_loss", spy)
+    monkeypatch.setattr(llama_module, "fast_cross_entropy_loss", spy)
     monkeypatch.setenv("UNSLOTH_RETURN_LOGITS", "1")
-    extra = {"input_ids": torch.zeros(BSZ, Q_LEN, dtype = torch.long)} if forward else {}
     with torch.set_grad_enabled(grad):
         output = (forward or CausalLM_fast_forward(None))(
             _FakeCausalLM(config()),
             labels = LABELS.clone(),
             return_dict = True,
-            **extra,
         )
 
     assert torch.allclose(seen[0], raw, atol = 1e-5), "the kernel would transform these twice"

@@ -256,8 +256,8 @@ def test_broken_xformers_verbose_keeps_fix_and_error():
 
 
 def test_broken_xformers_still_noted_when_flash_attention_is_installed():
-    # FlashAttention does not replace xformers everywhere (Mistral's uncached eval mask, packed
-    # fp32), so a broken xformers keeps its one line.
+    # FlashAttention does not replace xformers everywhere (packed fp32), so a broken xformers keeps
+    # its one line.
     out = _notice()(
         _XformersLoadError(_CU128_ERROR),
         "2.11.0+cu130",

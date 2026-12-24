@@ -2297,7 +2297,6 @@ def _make_stub_causal_lm(
     stub = SimpleNamespace(
         model = model,
         lm_head = lm_head,
-        # Mistral's training mask branch runs only without xformers, so set this for CI.
         training = True,
         config = SimpleNamespace(
             output_attentions = False,
@@ -2315,9 +2314,9 @@ def _make_stub_causal_lm(
 @pytest.mark.parametrize("module_name", ["llama", "mistral"])
 def test_fused_ce_branch_masks_packed_boundaries(monkeypatch, module_name):
     """The fused-CE branch must hand boundary-masked labels to the kernel."""
-    import importlib
+    import unsloth.models.llama as llama_module
+    from unsloth.models.mistral import MistralForCausalLM_fast_forward
 
-    mod = importlib.import_module(f"unsloth.models.{module_name}")
     seq = 8
     stub = _make_stub_causal_lm(seq = seq)
 
@@ -2327,14 +2326,14 @@ def test_fused_ce_branch_masks_packed_boundaries(monkeypatch, module_name):
         seen["labels"] = kwargs["labels"].clone()
         return torch.zeros((), requires_grad = False)
 
-    monkeypatch.setattr(mod, "unsloth_fused_ce_loss", _fake_fused)
+    monkeypatch.setattr(llama_module, "unsloth_fused_ce_loss", _fake_fused)
     monkeypatch.delenv("UNSLOTH_RETURN_LOGITS", raising = False)
     monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
 
     if module_name == "llama":
-        forward = mod.CausalLM_fast_forward(lambda *a, **k: None)
+        forward = llama_module.CausalLM_fast_forward(lambda *a, **k: None)
     else:
-        forward = mod.MistralForCausalLM_fast_forward
+        forward = MistralForCausalLM_fast_forward
 
     labels = torch.arange(seq, dtype = torch.long).view(1, seq)
     forward(

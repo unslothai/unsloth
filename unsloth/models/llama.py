@@ -273,7 +273,7 @@ try:
 except ImportError:  # AMD Windows wheels ship no Triton
     triton_version = None
 
-# Not xformers is not None: HAS_XFORMERS is off when no kernel runs here, and then Mistral skips its sliding-window mask
+# Not xformers is not None: HAS_XFORMERS is off when no kernel runs here
 BlockDiagonalCausalMask = xformers.attn_bias.BlockDiagonalCausalMask if HAS_XFORMERS else None
 
 
@@ -2452,7 +2452,14 @@ def CausalLM_fast_forward(fast_forward_inference):
             # As in the prefill branch below: else a decode step without return_dict returns a tuple.
             if return_dict is None:
                 return_dict = config_return_dict(self.config)
-            if labels is None and shift_labels is None and _decode_graphs.enabled():
+            if (
+                labels is None
+                and shift_labels is None
+                # A tensor row selector is applied by the eager path below; the graph returns every row.
+                and not isinstance(logits_to_keep, torch.Tensor)
+                and not isinstance(num_logits_to_keep, torch.Tensor)
+                and _decode_graphs.enabled()
+            ):
                 graphed = _decode_graphs.decode_step(
                     self, fast_forward_inference, _decode_logits, _decode_step_mask, input_ids,
                     past_key_values, position_ids, attention_mask,

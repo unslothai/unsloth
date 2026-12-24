@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Mistral decode takes the CUDA-graph step by default, as Llama does: MistralForCausalLM's own forward
+"""Mistral decode takes the CUDA-graph step by default, as Llama does: the shared causal LM forward
 routes a one-token decode step through _decode_graphs.decode_step, and a replayed step is bit for bit
 the eager one (16-bit and 4-bit, batch 1 and a left-padded batch, past the sliding window, after a LoRA
 scale change)."""
@@ -13,6 +13,7 @@ import torch
 from real_accelerator import has_real_cuda
 
 import unsloth.models._decode_graphs as G
+import unsloth.models.llama as L
 import unsloth.models.mistral as M
 
 ENV = "UNSLOTH_DECODE_CUDA_GRAPHS"
@@ -47,9 +48,13 @@ def _spy(runtime):
     return calls
 
 
-def _decode(model, **kwargs):
+def _decode(
+    model,
+    forward = M.MistralForCausalLM_fast_forward,
+    **kwargs,
+):
     past = tuple((torch.zeros(1, 2, 5, 8), torch.zeros(1, 2, 5, 8)) for _ in range(2))
-    return M.MistralForCausalLM_fast_forward(
+    return forward(
         model, input_ids = torch.tensor([[3]]), past_key_values = past,
         position_ids = torch.tensor([[5]]), return_dict = True, **kwargs,
     )  # fmt: skip
@@ -61,7 +66,8 @@ def test_mistral_is_a_graphed_family():
     assert G._eligible(model, torch.nn.ModuleList()) is None
 
 
-def _no_eager(runtime):
+def _eager_spy():
+    """The shared forward around a decode step that only records the eager calls."""
     eager = []
 
     def fail(*args, **kwargs):
@@ -69,9 +75,8 @@ def _no_eager(runtime):
         raise RuntimeError("eager")
 
     # Same graph marker as the real step, so only which branch runs differs.
-    fail._unsloth_graph_attention = M.LlamaModel_fast_forward_inference._unsloth_graph_attention
-    runtime.setattr(M, "LlamaModel_fast_forward_inference", fail)
-    return eager
+    fail._unsloth_graph_attention = L.LlamaModel_fast_forward_inference._unsloth_graph_attention
+    return eager, L.CausalLM_fast_forward(fail)
 
 
 def test_mistral_decode_step_takes_the_graph_path_by_default(runtime):
@@ -80,12 +85,11 @@ def test_mistral_decode_step_takes_the_graph_path_by_default(runtime):
         G, "_STUDIO_DEFAULT_OK", True
     )  # native Windows keeps the scope default off; test the scope itself
     calls = _spy(runtime)
-    _no_eager(runtime)
     model = _tiny_mistral()
     with G.generate_scope():
         out = _decode(model)
-    assert len(calls) == 1
     # The graphed step is the Llama decode step, whose attention reads the graph statics.
+    assert calls == [L.LlamaModel_fast_forward_inference]
     assert getattr(calls[0], "_unsloth_graph_attention", None) in G._SUPPORTED_ATTENTION
     assert torch.equal(out.logits, torch.full((1, 1, 64), 7.0))
 
@@ -96,20 +100,20 @@ def test_mistral_kill_switch_and_loss_steps_stay_eager(runtime):
         G, "_STUDIO_DEFAULT_OK", True
     )  # native Windows keeps the scope default off; test the scope itself
     calls = _spy(runtime)
-    eager = _no_eager(runtime)
+    eager, forward = _eager_spy()
     model = _tiny_mistral()
     runtime.setenv(ENV, "0")
     with G.generate_scope(), pytest.raises(RuntimeError, match = "eager"):
-        _decode(model)
+        _decode(model, forward)
     runtime.delenv(ENV)
     with G.generate_scope(), pytest.raises(RuntimeError, match = "eager"):
-        _decode(model, labels = torch.tensor([[1]]))
+        _decode(model, forward, labels = torch.tensor([[1]]))
     # A tensor logits_to_keep row selector is applied by the eager path only.
     with G.generate_scope(), pytest.raises(RuntimeError, match = "eager"):
-        _decode(model, logits_to_keep = torch.tensor([0]))
+        _decode(model, forward, logits_to_keep = torch.tensor([0]))
     # Outside generate() (a hand-written loop) the unset default is eager too.
     with pytest.raises(RuntimeError, match = "eager"):
-        _decode(model)
+        _decode(model, forward)
     assert calls == [] and len(eager) == 4
 
 

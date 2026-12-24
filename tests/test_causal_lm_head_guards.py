@@ -71,8 +71,7 @@ def _cpu_ce(monkeypatch):
     monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
     if DEVICE == "cpu":
         # The Triton CE kernel needs a GPU; the routing under test is the same.
-        for module in (llama_module, mistral_module):
-            monkeypatch.setattr(module, "fast_cross_entropy_loss", _torch_ce)
+        monkeypatch.setattr(llama_module, "fast_cross_entropy_loss", _torch_ce)
 
 
 @pytest.mark.parametrize("return_logits", ["0", "1"], ids = ["fused", "logits"])

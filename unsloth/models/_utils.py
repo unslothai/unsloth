@@ -5745,7 +5745,7 @@ def _broken_xformers_notice(
     or PyPI's cu128 wheel beside a cu130 torch, #4381). Attention still works, so by
     default this is one line on CUDA; UNSLOTH_ENABLE_LOGGING=1 adds the fix and the
     full error. FlashAttention being installed does not hide it: some paths still use
-    xformers when it loads (Mistral's uncached eval mask, packed fp32 attention).
+    xformers when it loads (packed fp32 attention).
     `unsloth install-kernels xformers` resolves CUDA wheels only, so it is named on CUDA only.
     """
     text = str(error)

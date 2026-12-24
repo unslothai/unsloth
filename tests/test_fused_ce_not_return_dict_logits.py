@@ -18,8 +18,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
 
 _REPO = Path(__file__).resolve().parent.parent
 
@@ -41,8 +39,8 @@ def _fused_ce_not_return_dict_return(source: str) -> str:
     return out.group(0)
 
 
-@pytest.mark.parametrize("rel", ["unsloth/models/llama.py", "unsloth/models/mistral.py"])
-def test_fused_ce_not_return_dict_uses_empty_logits(rel):
+def test_fused_ce_not_return_dict_uses_empty_logits():
+    rel = "unsloth/models/llama.py"
     path = _REPO / rel
     source = path.read_text(encoding = "utf-8")
     assert "unsloth_fused_ce_loss(" in source, f"{rel}: fused-CE call vanished"

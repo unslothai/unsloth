@@ -72,8 +72,7 @@ def test_cp_shard_keeps_its_boundary_target(monkeypatch, module_name, with_label
     monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
     if DEVICE == "cpu":
         # The Triton CE kernel needs a GPU; the routing under test is the same.
-        for module in (llama_module, mistral_module):
-            monkeypatch.setattr(module, "fast_cross_entropy_loss", _torch_ce)
+        monkeypatch.setattr(llama_module, "fast_cross_entropy_loss", _torch_ce)
     stub, hidden = _stub()
     shift_labels = torch.tensor([[-100, -100, -100, 4]], device = DEVICE)
     kwargs = dict(
