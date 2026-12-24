@@ -2979,9 +2979,9 @@ def _refuse_block_swap(model):
         what = "'auto'" if auto else str(swapped)
         raise ValueError(
             f"Unsloth: offload_layers = {what} (this rank swapped {swapped} decoder layers to host "
-            "RAM) cannot be combined with native FSDP2 (UNSLOTH_FSDP2=1), which shards the weights "
-            "itself and cannot wrap swapped layers. Load with offload_layers = 0 (and "
-            "get_peft_model(offload_layers = 0)), or launch without UNSLOTH_FSDP2."
+            "RAM) cannot be combined with native FSDP2 (UNSLOTH_FSDP2=1) once the layers are swapped: there "
+            "is nothing left on the GPU to shard. Set UNSLOTH_FSDP2=1 (or UNSLOTH_PARALLEL) before loading, "
+            "which shards first and offloads after, or launch without UNSLOTH_FSDP2."
         )
 
 

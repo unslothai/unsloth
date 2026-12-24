@@ -16607,7 +16607,7 @@ def _block_swap_for_trainer_backend(trainer):
     )
     if backend is None:
         return _ignore_block_swap_params_for_ddp(model)
-    if native:
+    if native and isinstance(model, torch.nn.Module):
         from .layout_offload import installed
         if installed(model):
             return []  # swapped after FSDP2 sharded the trainable weights only
