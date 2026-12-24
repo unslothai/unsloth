@@ -692,4 +692,8 @@ SKIPPED = {
         "completing a flow exchanges the pasted authorization code with auth.openai.com"
     ),
     "routes.linked_instances:POST:/{instance_id}/test": _LINKED_INSTANCE_NETWORK,
+    "routes.colab_launch:POST:/sessions/{session}/stop": (
+        "a Colab session is the installation's rented VM, not an account's object, and the route "
+        "is owner-only (require_installation_owner), so no account owns it"
+    ),
 }

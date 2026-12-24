@@ -22,7 +22,7 @@ export interface LinkedInstanceStatus {
   latency_ms: number | null;
 }
 
-async function detail(res: Response, fallback: string): Promise<Error> {
+export async function detail(res: Response, fallback: string): Promise<Error> {
   try {
     const body = (await res.json()) as { detail?: unknown };
     if (typeof body.detail === "string") return new Error(body.detail);

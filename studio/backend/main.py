@@ -552,6 +552,7 @@ from routes.editor_preview import (
     router as editor_preview_router,
 )
 from routes.linked_instances import router as linked_instances_router
+from routes.colab_launch import router as colab_launch_router
 from hub.routes import (
     inventory_router as hub_inventory_router,
     datasets_router as hub_datasets_router,
@@ -2449,6 +2450,9 @@ app.include_router(preview_router, prefix = "/p", tags = ["preview"])
 app.include_router(providers_router, prefix = "/api/providers", tags = ["providers"])
 app.include_router(
     linked_instances_router, prefix = "/api/linked-instances", tags = ["linked-instances"]
+)
+app.include_router(
+    colab_launch_router, prefix = "/api/linked-instances/colab", tags = ["linked-instances"]
 )
 
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
