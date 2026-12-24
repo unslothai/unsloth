@@ -173,12 +173,12 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
       )
       .catch(failed("linkMenu.openFailed"));
   const open = () => (file.open ? file.open() : openInBrowser());
+  const asFile =
+    file.asFile ??
+    (() => file.load().then((blob) => new File([blob], file.name, { type: contentType || blob.type })));
   const openInNewChat = () =>
-    void file
-      .load()
-      .then((blob) =>
-        startLibraryChat(navigate, { files: [new File([blob], file.name, { type: contentType || blob.type })] }),
-      )
+    void asFile()
+      .then((sent) => startLibraryChat(navigate, { files: [sent] }))
       .catch(failed("linkMenu.openFailed"));
   // A tab in the user's own browser; text is retyped so it shows as text rather than runs.
   const tabType = browserTabType(file.name, contentType);
@@ -200,9 +200,8 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
       });
   };
   const saveAs = () =>
-    void file
-      .load()
-      .then((blob) => downloadFile(blob, file.name, contentType || blob.type || undefined))
+    void asFile()
+      .then((saved) => downloadFile(saved, saved.name, saved.type || undefined))
       .catch((error) => {
         if (!isDownloadCancelled(error)) failed("linkMenu.saveFailed")();
       });
@@ -229,7 +228,7 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
         </ContextMenuSubTrigger>
         <ContextMenuSubContent className={SUB_CLASS}>
           {browserPanelAvailable() ? (
-            <ContextMenuItem onSelect={openInBrowser}>
+            <ContextMenuItem onSelect={file.openInBrowser ?? openInBrowser}>
               <ItemIcon icon={InternetIcon} />
               {t("linkMenu.unslothBrowser")}
             </ContextMenuItem>

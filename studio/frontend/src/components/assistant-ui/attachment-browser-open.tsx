@@ -16,7 +16,7 @@ import {
   pastedTextTitle,
 } from "@/features/chat";
 import { translate } from "@/i18n";
-import { openFileInBrowser } from "@/features/browser";
+import { canShowFile, openFileInBrowser } from "@/features/browser";
 import { isStudioUrl } from "@/lib/api-base";
 import { urlToBlob } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
@@ -28,13 +28,23 @@ import {
   type PropsWithChildren,
   type ReactElement,
   useCallback,
+  useContext,
   useLayoutEffect,
   useRef,
 } from "react";
 import { AttachmentBrowserOpenContext } from "./attachment-browser-open-context";
 import { FileContextMenu } from "./link-context-menu";
+import {
+  isExtracted,
+  isSentText,
+  keepsOriginal,
+  sentFile,
+  sentText,
+  storedOriginal,
+  textName,
+} from "./sent-attachment-file";
 
-type Opened = { blob: Blob; plainText?: boolean };
+type Opened = { blob: Blob; plainText?: boolean; original?: () => Promise<File | null> };
 
 // Documents, text and videos open as tabs; images and audio keep the lightbox.
 const OPENS_IN_BROWSER: ReadonlySet<AttachmentSource["kind"]> = new Set(["document", "text", "video"]);
@@ -56,18 +66,10 @@ function localLoader(source: AttachmentSource): (() => Promise<Opened>) | null {
       return !source.hasOriginal && text !== undefined
         ? () => Promise.resolve({ blob: new Blob([attachmentBodyText(text)], { type: "text/plain" }), plainText: true })
         : null;
-    default: {
-      if (text === undefined) return null;
-      return () => {
-        const body = attachmentBodyText(text);
-        const plainText =
-          Boolean(parseAttachmentText(text).label) || (/\.ipynb$/i.test(source.name) && !body.trimStart().startsWith("{"));
-        return Promise.resolve({
-          blob: new Blob([body], { type: plainText ? "text/plain" : source.contentType || "text/plain" }),
-          plainText,
-        });
-      };
-    }
+    default:
+      return text === undefined
+        ? null
+        : () => Promise.resolve({ blob: sentText(source), plainText: isExtracted(source) });
   }
 }
 
@@ -79,7 +81,7 @@ function pasteTitle({ file, text }: AttachmentSource): string | undefined {
 function opener(source: AttachmentSource, id: string, load: () => Promise<Opened>) {
   return () =>
     void load()
-      .then(({ blob, plainText }) => {
+      .then(({ blob, plainText, original }) => {
         const name = source.name || "attachment";
         const pasted = pasteTitle(source);
         if (pasted) {
@@ -89,10 +91,11 @@ function opener(source: AttachmentSource, id: string, load: () => Promise<Opened
         // Extracted text, not the original bytes, so name and type it as text.
         openFileInBrowser({
           blob,
-          name: plainText ? `${name.replace(/\.[^.]+$/, "")}.txt` : name,
+          name: plainText ? textName(name) : name,
           contentType: plainText ? "text/plain" : source.contentType || blob.type,
           plainText,
           key: `${id}:${source.name}`,
+          original,
         });
       })
       .catch(() => toast.error(`Could not open ${source.name || "attachment"}`));
@@ -114,9 +117,15 @@ const SentOriginalProvider: FC<PropsWithChildren<{ source: AttachmentSource; att
 }) => {
   const messageId = useAuiState(({ message }) => message.id);
   // Attachment ids are only unique within their message.
-  const open = opener(source, `${messageId}:${attachmentId}`, () =>
-    fetchChatAttachmentBlob(messageId, attachmentId).then((blob) => ({ blob })),
-  );
+  const open = opener(source, `${messageId}:${attachmentId}`, async () => {
+    const original = () => storedOriginal(source, messageId, attachmentId);
+    const { kind, name, contentType, text } = source;
+    const showsText =
+      kind === "text" && text !== undefined && (parseAttachmentText(text).label || canShowFile(name, contentType ?? ""));
+    if (showsText) return { blob: sentText(source), plainText: isExtracted(source), original };
+    const file = await original();
+    return file ? { blob: file } : { blob: sentText(source), plainText: true };
+  });
   return <OpenerProvider open={open}>{children}</OpenerProvider>;
 };
 
@@ -126,11 +135,11 @@ export const AttachmentBrowserOpenProvider: FC<PropsWithChildren<{ source: Attac
 }) => {
   const attachmentId = useAuiState(({ attachment }) => attachment.id);
   if (!OPENS_IN_BROWSER.has(source.kind)) return children;
-  const load = localLoader(source);
+  const load = keepsOriginal(source) ? null : localLoader(source);
   if (load) {
     return <OpenerProvider open={opener(source, attachmentId, load)}>{children}</OpenerProvider>;
   }
-  if (source.kind === "document") {
+  if (keepsOriginal(source)) {
     return (
       <SentOriginalProvider source={source} attachmentId={attachmentId}>
         {children}
@@ -160,17 +169,26 @@ function blobLoader(source: AttachmentSource): (() => Promise<Blob>) | null {
 
 type MenuProps = { source: AttachmentSource; children: ReactElement } & Omit<ComponentProps<"button">, "children">;
 
-const AttachmentMenu: FC<MenuProps & { load: () => Promise<Blob> }> = ({
+const AttachmentMenu: FC<MenuProps & { load: () => Promise<Blob>; asFile?: () => Promise<File> }> = ({
   source,
   load,
+  asFile,
   children,
   onContextMenu,
   ...rest
 }) => {
   const chip = useRef<HTMLElement | null>(null);
+  const openInBrowser = useContext(AttachmentBrowserOpenContext) ?? undefined;
   return (
     <FileContextMenu
-      file={{ name: source.name || "attachment", contentType: source.contentType, load, open: () => chip.current?.click() }}
+      file={{
+        name: source.name || "attachment",
+        contentType: source.contentType,
+        load,
+        asFile,
+        open: () => chip.current?.click(),
+        openInBrowser,
+      }}
       {...rest}
       onContextMenu={(event) => {
         chip.current = event.currentTarget;
@@ -185,19 +203,27 @@ const AttachmentMenu: FC<MenuProps & { load: () => Promise<Blob> }> = ({
 const SentOriginalMenu: FC<MenuProps> = (props) => {
   const messageId = useAuiState(({ message }) => message.id);
   const attachmentId = useAuiState(({ attachment }) => attachment.id);
-  return <AttachmentMenu {...props} load={() => fetchChatAttachmentBlob(messageId, attachmentId)} />;
+  const { source } = props;
+  return (
+    <AttachmentMenu
+      {...props}
+      load={blobLoader(source) ?? (() => fetchChatAttachmentBlob(messageId, attachmentId))}
+      asFile={() => sentFile(source, messageId, attachmentId)}
+    />
+  );
 };
 
 export const AttachmentFileContextMenu: FC<MenuProps> = ({ source, children, ...rest }) => {
-  const load = blobLoader(source);
+  const load = keepsOriginal(source) ? null : blobLoader(source);
   if (load) {
+    const asFile = isSentText(source) ? () => Promise.resolve(sentText(source)) : undefined;
     return (
-      <AttachmentMenu source={source} load={load} {...rest}>
+      <AttachmentMenu source={source} load={load} asFile={asFile} {...rest}>
         {children}
       </AttachmentMenu>
     );
   }
-  if (source.kind === "document" && source.hasOriginal) {
+  if (keepsOriginal(source)) {
     return (
       <SentOriginalMenu source={source} {...rest}>
         {children}

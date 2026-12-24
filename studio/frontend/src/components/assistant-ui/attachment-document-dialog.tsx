@@ -61,6 +61,7 @@ export const AttachmentViewer: FC<{
   noun: "image" | "video" | "clip" | "file";
   redactFromReload: boolean;
   load?: () => Promise<Blob>;
+  asFile?: () => Promise<File>;
   saveAs?: { name: string; contentType: string };
   flush?: boolean;
   extra?: ReactNode;
@@ -79,6 +80,7 @@ export const AttachmentViewer: FC<{
   noun,
   redactFromReload,
   load,
+  asFile: givenFile,
   saveAs,
   flush = true,
   extra,
@@ -96,26 +98,28 @@ export const AttachmentViewer: FC<{
   if (open && !mounted) setMounted(true);
   const name = saveAs?.name ?? (source.name || "attachment");
   const contentType = saveAs?.contentType ?? source.contentType;
+  const asFile =
+    givenFile ??
+    (load && (() => load().then((blob) => new File([blob], name, { type: contentType || blob.type }))));
   const actions: MediaViewerActions = {
     primary:
-      load && !redactFromReload
+      asFile && !redactFromReload
         ? {
             label: t("library.menu.chatAboutThis"),
             icon: MessageCircleIcon,
             onClick: () =>
-              void load()
-                .then((blob) => {
-                  const file = new File([blob], name, { type: contentType || blob.type });
+              void asFile()
+                .then((file) => {
                   onOpenChange(false);
                   startLibraryChat(navigate, { files: [file] });
                 })
                 .catch(() => toast.error(`Could not read ${name}`)),
           }
         : undefined,
-    onDownload: load
+    onDownload: asFile
       ? () =>
-          void load()
-            .then((blob) => downloadFile(blob, name, contentType || undefined))
+          void asFile()
+            .then((file) => downloadFile(file, file.name, file.type || undefined))
             .catch(() => toast.error(t("library.toast.downloadFailed", { name })))
       : undefined,
     ...libraryActions,

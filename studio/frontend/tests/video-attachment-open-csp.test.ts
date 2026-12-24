@@ -10,6 +10,7 @@ import test from "node:test";
 
 import type * as OpenModule from "../src/components/assistant-ui/attachment-browser-open.tsx";
 import type * as NativeFilesModule from "../src/lib/native-files.ts";
+import * as fileKinds from "../src/components/file-viewer/kind.ts";
 import * as dataUri from "../src/lib/data-uri.ts";
 import { loadWithStubs, type StubElement, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
@@ -42,7 +43,10 @@ function load() {
         isPastedTextContent: () => false,
         parseAttachmentText: () => ({ label: null }),
         attachmentBodyText: (text: string) => text,
+        isServerDocumentAttachmentName: () => false,
+        isToolOnlyAttachmentName: () => false,
       },
+      "@/components/file-viewer/kind": fileKinds,
       "@/features/browser": { openFileInBrowser: (o: { blob: Blob; name: string }) => opened.push(o) },
       "@/lib/api-base": { isStudioUrl: () => false },
       "@/lib/data-uri": dataUri,
@@ -53,6 +57,7 @@ function load() {
       "./attachment-browser-open-context": { AttachmentBrowserOpenContext: { Provider: "Provider" } },
       "./link-context-menu": { FileContextMenu: "FileContextMenu" },
     },
+    { relativePassthrough: true },
   );
   return { mod, fetched, opened, restore: () => (globalThis.fetch = realFetch) };
 }
