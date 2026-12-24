@@ -129,7 +129,8 @@ ROCM_AUTO_DITS: dict = {
 }
 # LTX-2.5's three full-size steps take half to 60% of a clip. Its sound kept it out of ``AUTO_DITS``: the CUDA
 # kernel rounds P and V to 8 bits, the ROCm kernel multiplies them in 16. Auto routes the video self-attention of an INT8
-# denoiser from ``LTX2_MIN_TOKENS`` on: the half-size steps, audio, text and one-stage loads keep the incumbent.
+# denoiser from ``LTX2_MIN_TOKENS`` on: audio, text, one-stage loads and (up to 1920x1088, 121 frames) the half-size
+# steps keep the incumbent.
 LTX2_DIT = "LTX2VideoTransformer3DModel"
 LTX2_ROCM_CARDS = frozenset({("gfx1151", "linux"), ("gfx1201", "linux")})
 LTX2_ROCM_ENV = "UNSLOTH_LTX25_INT8_ATTENTION_ROCM"
