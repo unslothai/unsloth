@@ -6,7 +6,11 @@
 
 import {
   type InferenceStatusResponse,
+  applyActiveModelStatusToStore,
+  isExternalModelId,
+  isSpeechOnlyStatus,
   type loadModel,
+  resolveInferenceCheckpointId,
   useChatRuntimeStore,
 } from "@/features/chat";
 import { useShallow } from "zustand/react/shallow";
@@ -187,9 +191,35 @@ export function chatSampling(s: ChatState): ChatSampling {
   };
 }
 
-/** The load chat would send for the loaded model with its sheet as it stands now. */
+/**
+ * Chat's sheet takes the loaded model's settings when Chat opens. A tab opened on Benchmarks never
+ * did that, so its rows and the restore would run on defaults.
+ */
+export async function adoptLoadedModel(status: InferenceStatusResponse): Promise<void> {
+  // Saved settings first, or hydrating them later would overwrite the model's.
+  await useChatRuntimeStore.getState().hydratePersistedSettings();
+  const s = useChatRuntimeStore.getState();
+  const checkpoint = s.params.checkpoint;
+  const id = resolveInferenceCheckpointId(status);
+  const variant = status.gguf_variant ?? null;
+  if (!id || status.loading?.length || isSpeechOnlyStatus(status)) return;
+  if (isExternalModelId(checkpoint)) return;
+  if (id === checkpoint && variant === (s.activeGgufVariant ?? null)) return;
+  s.setCheckpoint(id, variant);
+  applyActiveModelStatusToStore(status, {
+    previousCheckpoint: checkpoint,
+    previousGgufVariant: s.activeGgufVariant,
+    adoptingExistingServerModel: checkpoint === "",
+  });
+}
+
+/**
+ * The load chat would send for the loaded model with its sheet as it stands now. `ownModel` false
+ * loads another model with chat's settings, minus those that only fit chat's own.
+ */
 export function chatBaseLoad(
   status: InferenceStatusResponse,
+  ownModel = true,
 ): LoadModelRequest {
   const s = useChatRuntimeStore.getState();
   const base: LoadModelRequest = {
@@ -222,5 +252,11 @@ export function chatBaseLoad(
   if (s.cacheRam != null) base.cache_ram = s.cacheRam;
   if (s.splitRatio) base.tensor_split = s.splitRatio;
   if (s.selectedGpuIds?.length) base.gpu_ids = s.selectedGpuIds;
+  // Left out, the server drops them, and chat then clears its own copy from the status.
+  if (ownModel) {
+    if (s.chatTemplateOverride?.trim())
+      base.chat_template_override = s.chatTemplateOverride;
+    if (s.engramPrecision != null) base.engram_precision = s.engramPrecision;
+  }
   return base;
 }

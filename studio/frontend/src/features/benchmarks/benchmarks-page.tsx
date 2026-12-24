@@ -25,6 +25,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { adoptLoadedModel } from "./api/chat-base";
 import { HistoryGrid } from "./components/history-grid";
 import { RunResults } from "./components/results-panel";
 import { RunPreviewCard } from "./components/run-preview";
@@ -52,7 +53,10 @@ function useLoadedModel(paused: boolean): InferenceStatusResponse | null {
     const controller = new AbortController();
     const read = () =>
       getInferenceStatus(controller.signal)
-        .then(setStatus)
+        .then(async (next) => {
+          await adoptLoadedModel(next);
+          if (!controller.signal.aborted) setStatus(next);
+        })
         .catch(() => undefined);
     void read();
     const timer = window.setInterval(read, 5000);

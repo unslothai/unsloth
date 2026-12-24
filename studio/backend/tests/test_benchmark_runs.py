@@ -463,6 +463,62 @@ def test_a_holders_restore_waits_for_the_load_it_abandoned(monkeypatch):
     assert benchmarks_routes._loads_in_flight == {}
 
 
+def test_a_runner_can_cancel_its_own_running_load(monkeypatch):
+    # The scoped cancel ends that load, so it can't be queued behind it like the restore is.
+    import asyncio
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {"tab-aaaaaaaa": 1})
+    benchmarks_routes.take_lease(
+        benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"), current_subject = "unsloth"
+    )
+    reached = []
+
+    async def endpoint(scope, receive, send):
+        reached.append(scope["path"])
+
+    async def refuse(message):
+        if message["type"] == "http.response.start":
+            reached.append(message["status"])
+
+    def unload(holder):
+        headers = [(b"authorization", b"Bearer t"), (b"x-unsloth-bench-lease", holder)]
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/inference/unload",
+            "headers": headers,
+        }
+        app = benchmarks_routes.BenchmarkTrafficMiddleware(endpoint)
+        asyncio.run(asyncio.wait_for(app(scope, None, refuse), 5))
+
+    unload(b"tab-aaaaaaaa")
+    assert reached == ["/api/inference/unload"]
+    unload(b"tab-bbbbbbbb")
+    assert reached == ["/api/inference/unload", 409]
+
+
+def test_an_image_or_video_load_cannot_evict_chat_mid_sweep(monkeypatch):
+    import pytest
+
+    from core.inference import gpu_arbiter
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    with pytest.raises(RuntimeError, match = "A benchmark is running"):
+        gpu_arbiter._evict_chat()
+    # Chat's image tool inside the sweep's own turn swaps chat out and back.
+    token = benchmarks_routes._request_holder.set("tab-aaaaaaaa")
+    try:
+        benchmarks_routes.refuse_chat_eviction()
+    finally:
+        benchmarks_routes._request_holder.reset(token)
+    client.delete("/api/benchmarks/lease", params = {"holder": "tab-aaaaaaaa"})
+    benchmarks_routes.refuse_chat_eviction()
+
+
 def test_a_model_swap_outside_the_load_routes_is_fenced_like_a_load(monkeypatch):
     import time
     from pathlib import Path

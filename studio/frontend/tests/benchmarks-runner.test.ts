@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+import type * as Runner from "../src/features/benchmarks/api/bench-runner.ts";
+import type * as ChatBase from "../src/features/benchmarks/api/chat-base.ts";
+import * as math from "../src/features/benchmarks/lib/bench-math.ts";
+import * as hold from "../src/features/benchmarks/lib/chat-hold.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+type Body = Record<string, unknown>;
+type Call = { path: string; body: Body; headers: Record<string, string>; keepalive: boolean };
+
+const MODEL = "unsloth/Qwen3-0.6B-GGUF";
+const TEMPLATE = "{{ messages }} custom";
+const HOLDER = "sweep-test-holder";
+const LOAD = "/api/inference/load";
+const UNLOAD = "/api/inference/unload";
+let calls: Call[] = [];
+let status: Body = {};
+let onLoad: (body: Body, signal?: AbortSignal) => Promise<Body>;
+
+const page = Object.assign(new EventTarget(), {
+  // The 15 s hold after a restore must not keep the test process open.
+  setTimeout: (fn: () => void, ms: number) => {
+    const timer = setTimeout(fn, ms);
+    if (ms === 15_000) timer.unref();
+    return timer;
+  },
+  clearTimeout,
+});
+globalThis.window = page as unknown as Window & typeof globalThis;
+
+let adopted: Body[] = [];
+const chatState = {
+  activeGgufVariant: "Q4_K_M" as string | null,
+  setCheckpoint: (id: string) => {
+    chatState.params.checkpoint = id;
+  },
+  hydratePersistedSettings: async () => {},
+  chatTemplateOverride: TEMPLATE as string,
+  engramPrecision: "Q8_0",
+  kvCacheDtype: null,
+  speculativeType: "auto",
+  gpuMemoryMode: "auto",
+  gpuLayers: -1,
+  reasoningBudget: -1,
+  params: {
+    checkpoint: MODEL,
+    temperature: 0.7,
+    topP: 1,
+    topK: 40,
+    minP: 0,
+    repetitionPenalty: 1,
+    presencePenalty: 0,
+  },
+};
+const record = (path: string, body: Body, init: { headers?: unknown; keepalive?: boolean } = {}) =>
+  calls.push({
+    path,
+    body,
+    headers: { ...(init.headers as Record<string, string>) },
+    keepalive: init.keepalive === true,
+  });
+const chat = {
+  useChatRuntimeStore: { getState: () => chatState, setState() {}, subscribe: () => () => {} },
+  resolveInferenceCheckpointId: (st: Body) => st.active_model,
+  isExternalModelId: (id: string) => id.startsWith("external::"),
+  isSpeechOnlyStatus: () => false,
+  applyActiveModelStatusToStore: (st: Body) => {
+    adopted.push(st);
+    chatState.chatTemplateOverride = String(st.chat_template_override ?? "");
+  },
+  getInferenceStatus: async () => ({ ...status }),
+  loadModel: async (body: Body, options: { signal?: AbortSignal; headers?: unknown }) => {
+    record(LOAD, body, options);
+    return onLoad(body, options.signal);
+  },
+  unloadModel: async (body: Body, headers: unknown) => void record(UNLOAD, body, { headers }),
+};
+const authFetch = async (path: string, init: RequestInit = {}) => {
+  record(path, init.body ? (JSON.parse(String(init.body)) as Body) : {}, {
+    headers: init.headers,
+    keepalive: init.keepalive,
+  });
+  if (path !== "/v1/chat/completions") return Response.json({});
+  const chunk = {
+    choices: [{ delta: { content: "hi" }, finish_reason: "stop" }],
+    timings: { predicted_per_second: 50, predicted_n: 8 },
+  };
+  return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+};
+
+const api = (name: string) => new URL(`../src/features/benchmarks/api/${name}.ts`, import.meta.url);
+const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
+  "@/features/chat": chat,
+  "zustand/react/shallow": {},
+  "../lib/bench-math": math,
+});
+const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
+  "@/features/auth": { authFetch },
+  "@/features/chat": chat,
+  "@/lib/keepalive-budget": { isUnderKeepaliveBudget: () => true },
+  "@/hooks/gpu-memory-display": { gpuMemoryDisplay: () => ({}) },
+  "@/hooks/gpu-vram": { resolveGpuVramUsedGb: () => null },
+  "./chat-session": {},
+  "../lib/chat-hold": hold,
+  "./chat-base": chatBase,
+  "../lib/bench-math": math,
+});
+
+const loaded = async () => ({ model: MODEL });
+/** A load that only ends when its request is dropped, as a slow one does for the page. */
+const hangs = (signal?: AbortSignal) =>
+  new Promise<Body>((_, reject) =>
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+  );
+const loads = () => calls.filter((c) => c.path === LOAD);
+const KV_ROWS = [{ label: "f16", load: { cache_type_kv: "f16" } }];
+
+function run(patch: Partial<math.BenchConfig> = {}, signal = new AbortController().signal) {
+  const config = {
+    sweep: "kv",
+    variants: KV_ROWS,
+    baseline: null,
+    promptSet: "custom",
+    customPrompt: "hello",
+    rotatePrompts: false,
+    maxTokens: 8,
+    warmup: 0,
+    repetitions: 1,
+    temperature: 0.7,
+    seed: 1,
+    restoreAfter: true,
+    ...patch,
+  } as math.BenchConfig;
+  const quiet = { onStart() {}, onOutcome() {}, onResult() {}, onProgress() {} };
+  return runBenchmark(config, { ...quiet, leaseHolder: HOLDER }, signal);
+}
+
+beforeEach(() => {
+  calls = [];
+  onLoad = loaded;
+  adopted = [];
+  chatState.params.checkpoint = MODEL;
+  chatState.chatTemplateOverride = TEMPLATE;
+  status = { active_model: MODEL, gguf_variant: "Q4_K_M", is_gguf: true };
+});
+
+test("rows and the restore keep chat's custom template and Engram precision", async () => {
+  const { outcomes } = await run();
+  assert.equal(outcomes[0].state, "done");
+  assert.equal(loads().length, 2);
+  for (const { body } of loads()) {
+    assert.equal(body.chat_template_override, TEMPLATE);
+    assert.equal(body.engram_precision, "Q8_0");
+  }
+});
+
+test("a tab opened on Benchmarks takes the loaded model's settings before the first row", async () => {
+  chatState.params.checkpoint = "";
+  chatState.chatTemplateOverride = "";
+  status = { ...status, chat_template_override: TEMPLATE };
+  await run();
+  assert.equal(adopted.length, 1);
+  assert.deepEqual(loads().map((c) => c.body.chat_template_override), [TEMPLATE, TEMPLATE]);
+});
+
+test("another model runs without chat's template, and the restore still has it", async () => {
+  onLoad = async (body) => {
+    status = { ...status, active_model: body.model_path };
+    return loaded();
+  };
+  await run({ tuneModel: "unsloth/other-GGUF", tuneVariant: "Q4_K_M" });
+  const [swap, row, restore] = loads().map((c) => c.body);
+  assert.equal(swap.chat_template_override ?? null, null);
+  assert.equal(row.chat_template_override ?? null, null);
+  assert.equal(restore.model_path, MODEL);
+  assert.equal(restore.chat_template_override, TEMPLATE);
+});
+
+test("Stop during a load cancels that load on the server before the restore", async () => {
+  const stop = new AbortController();
+  onLoad = async (_, signal) => {
+    if (loads().length > 1) return loaded();
+    setImmediate(() => stop.abort());
+    return hangs(signal);
+  };
+  await run({}, stop.signal);
+  const order = calls.filter((c) => c.path === LOAD || c.path === UNLOAD);
+  assert.deepEqual(order.map((c) => c.path), [LOAD, UNLOAD, LOAD]);
+  const cancel = order[1];
+  assert.equal(cancel.body.cancel_load_request_id, loads()[0].body.load_request_id);
+  assert.equal(cancel.headers["X-Unsloth-Bench-Lease"], HOLDER);
+});
+
+test("a load past its time limit does not skip the rows after it", async () => {
+  const real = page.setTimeout;
+  // Only the 8-minute load limit is shortened.
+  page.setTimeout = (fn, ms) => real(fn, ms === 480_000 ? 10 : ms);
+  onLoad = async (_, signal) => (loads().length === 1 ? hangs(signal) : loaded());
+  const variants = [8192, 16384].map((n) => ({ label: `${n}`, load: { max_seq_length: n } }));
+  try {
+    status = { ...status, context_length: 16384 };
+    const { outcomes } = await run({ sweep: "context", variants });
+    assert.equal(outcomes[0].state, "error");
+    assert.doesNotMatch(outcomes[0].reason ?? "", /out of memory/);
+    assert.equal(loads()[1].body.max_seq_length, 16384);
+  } finally {
+    page.setTimeout = real;
+  }
+});
+
+test("a tab closed mid-sweep sends the restore as it goes, and only then", async () => {
+  onLoad = async () => {
+    if (loads().length === 1) page.dispatchEvent(new Event("pagehide"));
+    return loaded();
+  };
+  await run();
+  const closing = loads().filter((c) => c.keepalive);
+  assert.equal(closing.length, 1);
+  assert.equal(closing[0].body.chat_template_override, TEMPLATE);
+  assert.equal(closing[0].body.model_path, MODEL);
+  assert.equal(closing[0].headers["X-Unsloth-Bench-Lease"], HOLDER);
+  const before = calls.length;
+  page.dispatchEvent(new Event("pagehide"));
+  assert.equal(calls.length, before);
+});
+
+test("a GGUF from the desktop file picker is refused before anything loads", async () => {
+  status = { ...status, native_load_id: "abc" };
+  await assert.rejects(run(), /opened with the file picker/);
+  assert.equal(loads().length, 0);
+});

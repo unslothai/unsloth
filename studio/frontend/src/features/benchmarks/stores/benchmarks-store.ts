@@ -246,6 +246,9 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             }),
           15_000,
         );
+        // Or a reloaded page could not load a model or run again until the lease expired.
+        const onPageHide = () => void releaseBenchLease(holder);
+        window.addEventListener("pagehide", onPageHide);
         const effective: BenchConfig = {
           ...config,
           variants,
@@ -356,6 +359,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         } finally {
           controller = null;
           window.clearInterval(renew);
+          window.removeEventListener("pagehide", onPageHide);
           if (leaseLost) set({ error: leaseLost });
           void releaseBenchLease(holder);
         }

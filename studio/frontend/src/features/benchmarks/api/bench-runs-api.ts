@@ -94,6 +94,7 @@ export async function takeBenchLease(
 export async function releaseBenchLease(holder: string): Promise<void> {
   await authFetch(
     `/api/benchmarks/lease?holder=${encodeURIComponent(holder)}`,
-    { method: "DELETE" },
+    // Also sent by a closing tab, which only a keepalive request outlives.
+    { method: "DELETE", keepalive: true },
   ).catch(() => undefined);
 }

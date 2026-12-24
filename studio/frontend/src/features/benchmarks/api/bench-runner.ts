@@ -11,8 +11,10 @@ import {
   type InferenceStatusResponse,
   getInferenceStatus,
   loadModel,
+  unloadModel,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { isUnderKeepaliveBudget } from "@/lib/keepalive-budget";
 import { gpuMemoryDisplay } from "@/hooks/gpu-memory-display";
 import { resolveGpuVramUsedGb } from "@/hooks/gpu-vram";
 import type { SystemInfoResponse } from "@/hooks/use-system";
@@ -25,6 +27,7 @@ import {
 import { holdChatSettings } from "../lib/chat-hold";
 import {
   type ChatSampling,
+  adoptLoadedModel,
   chatBaseLoad,
   chatSampling,
   chatSettings,
@@ -86,6 +89,31 @@ function drafterSkipReason(kind: string, reason: string | null): string {
 /** While a sweep holds the server, the backend only takes loads that carry its lease. */
 function leaseHeaders(holder?: string): Record<string, string> {
   return holder ? { "X-Unsloth-Bench-Lease": holder } : {};
+}
+
+type LoadPayload = Parameters<typeof loadModel>[0];
+
+/** A load that also stops on the server when aborted: dropping the request leaves it running. */
+async function benchLoad(
+  payload: LoadPayload,
+  signal: AbortSignal,
+  holder?: string,
+): ReturnType<typeof loadModel> {
+  const requestId = `bench-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const headers = leaseHeaders(holder);
+  try {
+    return await loadModel(
+      { ...payload, load_request_id: requestId },
+      { signal, runtime: "chat", headers },
+    );
+  } catch (err) {
+    if (signal.aborted)
+      await unloadModel(
+        { model_path: payload.model_path, cancel_load_request_id: requestId },
+        headers,
+      ).catch(() => undefined);
+    throw err;
+  }
 }
 
 function servedSubset(st: InferenceStatusResponse): Record<string, unknown> {
@@ -408,17 +436,21 @@ export async function runBenchmark(
   events: RunnerEvents,
   signal: AbortSignal,
 ): Promise<BenchRun> {
-  // Chat settings hydrate asynchronously at app mount; on a cold load of /benchmarks the model
-  // status can make Run ready first, so wait for them before the chatBaseLoad snapshot below,
-  // or the sweep and the restore would run on the store's pre-hydration defaults.
-  await useChatRuntimeStore.getState().hydratePersistedSettings();
   let status = await getInferenceStatus(signal);
+  // Before the chatBaseLoad snapshot below: on a cold load of /benchmarks the store still holds
+  // its defaults, and the sweep and the restore would run on those.
+  await adoptLoadedModel(status);
   // Chat's model before the sweep; a run that names its own model still restores this one.
   const original = status;
   // Snapshot the original load now: chatBaseLoad reads the live chat store, and if the user
   // goes back to Chat mid-run its status polling adopts each variant's settings, so recomputing
   // it at restore time would put the original model back with the last variant's KV/context/etc.
-  const originalLoad = chatBaseLoad(original);
+  const originalLoad = restorePayload(original, chatBaseLoad(original));
+  // Its file grant lasts minutes and each load spends one, so the sweep and the restore would fail.
+  if (original.native_load_id)
+    throw new BenchSetupError(
+      "The loaded GGUF was opened with the file picker, which can't be reloaded for a sweep. Move it to a models folder and load it from the model list.",
+    );
   const prompts = promptsFor(config.promptSet, config.customPrompt);
   // A chat session sends what chat would, turn by turn, over a history that grows.
   const session = config.promptSet === SESSION_PROMPT_ID;
@@ -447,6 +479,16 @@ export async function runBenchmark(
   // Chat adopts every load the sweep makes and can switch its tool pills off on a mid-reload status;
   // the user's chat settings stay as they were until the restore has settled.
   const chatHold = holdChatSettings(useChatRuntimeStore);
+  const mayRestore = () =>
+    config.restoreAfter &&
+    Boolean(original.active_model) &&
+    (run !== null || swapped) &&
+    events.ownsServer?.() !== false;
+  // A closed or reloaded tab never reaches the restore below, so the request goes out as it closes.
+  const onPageHide = () => {
+    if (mayRestore()) restoreOnClose(originalLoad, events.leaseHolder);
+  };
+  window.addEventListener("pagehide", onPageHide);
   try {
     // A run can name a model of its own; it loads with chat's settings so the base is the same.
     if (
@@ -457,18 +499,22 @@ export async function runBenchmark(
       events.onProgress(`Loading ${config.tuneModel}`);
       // Set before the load: an aborted swap may already have switched the server, so restore covers it.
       swapped = true;
-      await loadModel(
+      await benchLoad(
         {
-          ...chatBaseLoad({
-            ...status,
-            active_model: config.tuneModel,
-            gguf_variant: config.tuneVariant ?? null,
-          }),
+          ...chatBaseLoad(
+            {
+              ...status,
+              active_model: config.tuneModel,
+              gguf_variant: config.tuneVariant ?? null,
+            },
+            false,
+          ),
           // chatBaseLoad falls back to chat's quant, which belongs to another model here.
           gguf_variant: config.tuneVariant ?? null,
           force_reload: true,
         },
-        { signal, runtime: "chat", headers: leaseHeaders(events.leaseHolder) },
+        signal,
+        events.leaseHolder,
       );
       status = await getInferenceStatus(signal);
     }
@@ -481,7 +527,11 @@ export async function runBenchmark(
         "Benchmarks run on GGUF models. The loaded model runs on another backend.",
       );
 
-    const base = chatBaseLoad(status);
+    const sameModel =
+      Boolean(original.active_model) &&
+      original.active_model === status.active_model &&
+      (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
+    const base = chatBaseLoad(status, sameModel);
     const sampling = chatSampling(useChatRuntimeStore.getState());
     config = { ...config, temperature: sampling.temperature };
     run = {
@@ -512,10 +562,6 @@ export async function runBenchmark(
       if (o?.available === false) noDrafter.set(kind, drafterSkipReason(kind, o.reason ?? null));
     // Slots and KV come from what chat served before the sweep when the sweep measures chat's own
     // model; the rest (and everything, for another model) from the first row that loads.
-    const sameModel =
-      Boolean(original.active_model) &&
-      original.active_model === status.active_model &&
-      (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
     const chatHeld = sameModel ? heldFromChat(config.sweep, base, servedSubset(original)) : {};
     let pin: VariantLoad | null = Object.keys(chatHeld).length ? { ...chatHeld } : null;
     let pinnedFromRow = false;
@@ -550,17 +596,14 @@ export async function runBenchmark(
       let modelId: string;
       try {
         const loaded = await withLimit(LOAD_LIMIT_MS, signal, "Loading", (s) =>
-          loadModel(variantLoad(base, withPin(variant, pin)), {
-            signal: s,
-            runtime: "chat",
-            headers: leaseHeaders(events.leaseHolder),
-          }),
+          benchLoad(variantLoad(base, withPin(variant, pin)), s, events.leaseHolder),
         );
         modelId = loaded.model;
       } catch (err) {
         if (signal.aborted) throw abortError();
         const message = err instanceof Error ? err.message : String(err);
-        const oom = err instanceof RowLimitError || looksOutOfMemory(message);
+        // A load past its time limit says nothing about memory: later rows still get their turn.
+        const oom = looksOutOfMemory(message);
         if (oom && ctx !== undefined && demand === null && contextSweep)
           failedContext = Math.min(failedContext ?? ctx, ctx);
         if (oom && demand !== null)
@@ -778,18 +821,17 @@ export async function runBenchmark(
           setOutcome({ ...o, state: "cancelled" });
       }
   } finally {
+    window.removeEventListener("pagehide", onPageHide);
     if (run) run.finishedAt = Date.now();
     // Restore whenever chat's model may have changed: a variant ran, or the initial swap did.
-    if (
-      config.restoreAfter &&
-      original.active_model &&
-      (run || swapped) &&
-      events.ownsServer?.() !== false
-    ) {
+    if (mayRestore()) {
       events.onProgress("Restoring your original settings");
       // Restore the model chat had open, not the one a tuneModel run swapped in.
       // Keep the finished run, but tell the user if chat was left on the benchmark model.
-      await restore(original, originalLoad, events.leaseHolder).catch((err) =>
+      await loadModel(originalLoad, {
+        runtime: "chat",
+        headers: leaseHeaders(events.leaseHolder),
+      }).catch((err) =>
         events.onRestoreError?.(
           err instanceof Error ? err.message : String(err),
         ),
@@ -803,19 +845,22 @@ export async function runBenchmark(
   return run;
 }
 
-/** Put the model back the way chat had it before the sweep. */
-async function restore(
-  before: InferenceStatusResponse,
-  base: ReturnType<typeof chatBaseLoad>,
-  leaseHolder?: string,
-): Promise<void> {
-  await loadModel(
-    {
-      ...base,
-      llama_extra_args:
-        before.requested_llama_extra_args ?? base.llama_extra_args,
-      force_reload: true,
-    },
-    { runtime: "chat", headers: leaseHeaders(leaseHolder) },
-  );
+/** The load that puts the model back the way chat had it before the sweep. */
+function restorePayload(before: InferenceStatusResponse, base: LoadPayload): LoadPayload {
+  return {
+    ...base,
+    llama_extra_args: before.requested_llama_extra_args ?? base.llama_extra_args,
+    force_reload: true,
+  };
+}
+
+/** The restore for a closing tab: keepalive outlives the page, and the server finishes the load. */
+function restoreOnClose(payload: LoadPayload, holder?: string): void {
+  const body = JSON.stringify(payload);
+  void authFetch("/api/inference/load", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...leaseHeaders(holder) },
+    body,
+    keepalive: isUnderKeepaliveBudget(body),
+  }).catch(() => undefined);
 }

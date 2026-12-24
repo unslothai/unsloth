@@ -5,6 +5,7 @@
 the run here as it goes, so a run survives a reload and shows up on every device."""
 
 import asyncio
+import contextvars
 import threading
 import time
 from typing import Any, Callable, Literal, Optional
@@ -285,6 +286,26 @@ def _sweep_holds_against(holder: Optional[str]) -> bool:
     )
 
 
+# The lease header of the request being served, for code below the routes.
+_request_holder: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "benchmark_request_holder", default = None
+)
+
+
+def refuse_chat_eviction() -> None:
+    """Called before the GPU arbiter unloads chat for an image or video model: mid-sweep that would
+    take the server from under the rows. Media routes answer a RuntimeError with 409."""
+    with _lease_lock:
+        held = _sweep_holds_against(_request_holder.get())
+    if held:
+        raise RuntimeError(SWEEP_BUSY_DETAIL)
+
+
+def _holder_is_loading(holder: Optional[str]) -> bool:
+    with _lease_lock:
+        return holder is not None and _loads_in_flight.get(holder, 0) > 0
+
+
 def _loads_pending(holder: Optional[str]) -> bool:
     return any(n > 0 for h, n in _loads_in_flight.items() if h != holder)
 
@@ -374,6 +395,12 @@ class BenchmarkTrafficMiddleware:
                 ),
                 None,
             )
+            if holder is not None:
+                _request_holder.set(holder)
+            # A runner cancelling its own load: waiting for that load to end would defeat the cancel.
+            if path.rstrip("/").endswith("/unload") and _holder_is_loading(holder):
+                await self.app(scope, receive, send)
+                return
             # Uncredentialed calls go on to the route's own 401.
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
                 if not await _admit_load_in_turn(holder):
