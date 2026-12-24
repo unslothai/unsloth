@@ -23,20 +23,48 @@ from test_generic_decode_graphs import _ids  # noqa: E402
 from test_generic_decode_graphs_default import _HostEmbedding, host  # noqa: E402, F401
 
 GEMMA4 = "trl-internal-testing/tiny-Gemma4ForConditionalGeneration"
-pytestmark = pytest.mark.skipif(
-    not hasattr(transformers, "Gemma4ForConditionalGeneration"), reason = "needs Gemma 4"
-)
+
+
+def _generates(model):
+    model._old_generate = model.generate
+    model.generate = types.MethodType(vision.unsloth_base_fast_generate, model)
+    return model
 
 
 @pytest.fixture
 def gemma4():
+    if not hasattr(transformers, "Gemma4ForConditionalGeneration"):
+        pytest.skip("needs Gemma 4")
     torch.manual_seed(0)
     model = transformers.Gemma4ForConditionalGeneration.from_pretrained(
         GEMMA4, dtype = torch.float32
     ).eval()
-    model._old_generate = model.generate
-    model.generate = types.MethodType(vision.unsloth_base_fast_generate, model)
-    return model
+    return _generates(model)
+
+
+@pytest.fixture
+def gemma3n():
+    torch.manual_seed(0)
+    config = transformers.Gemma3nTextConfig(
+        vocab_size = 128,
+        vocab_size_per_layer_input = 128,
+        hidden_size = 32,
+        hidden_size_per_layer_input = 8,
+        intermediate_size = 64,
+        num_hidden_layers = 4,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        num_kv_shared_layers = 2,
+        layer_types = ["sliding_attention", "full_attention"] * 2,
+        laurel_rank = 4,
+        altup_num_inputs = 2,
+        activation_sparsity_pattern = [0.0] * 4,
+        pad_token_id = 0,
+        eos_token_id = 1,
+        bos_token_id = 2,
+    )
+    return _generates(transformers.Gemma3nForCausalLM(config).float().eval())
 
 
 class _Force(transformers.LogitsProcessor):
@@ -119,7 +147,7 @@ class _HostTable(_HostEmbedding):
 
 def _offload(host, model, monkeypatch):
     inside = _track(host, monkeypatch)
-    text = model.model.language_model
+    text = getattr(model.model, "language_model", model.model)
     table = text.embed_tokens_per_layer = _HostTable(text.embed_tokens_per_layer, inside)
     monkeypatch.setattr(type(model), "device", property(lambda self: torch.device("cpu")))
     return table
@@ -146,15 +174,46 @@ def test_placeholder_token_reads_the_pad_row(host, gemma4, monkeypatch):
     assert torch.equal(tokens, got) and torch.equal(logits, got_logits)
 
 
-def test_input_embedding_and_table_in_host_ram(host, gemma4, monkeypatch):
+def test_gemma3n_host_table_replays_like_eager(host, gemma3n, monkeypatch):
+    tokens, logits = _eager(gemma3n, monkeypatch)
+    table = _offload(host, gemma3n, monkeypatch)
+    got, got_logits = _gen(gemma3n)
+    s = GG.stats(gemma3n)
+    assert s["captures"] == 1 and s["replays"] >= 9, s
+    assert torch.equal(tokens, got) and torch.equal(logits, got_logits)
+    assert table.calls and not any(table.calls)
+
+
+@pytest.mark.parametrize("name", ["gemma4", "gemma3n"])
+@pytest.mark.parametrize("with_table", [True, False])
+def test_any_other_weight_in_host_ram_decodes_eagerly(host, request, monkeypatch, name, with_table):
+    model = request.getfixturevalue(name)
+    tokens, logits = _eager(model, monkeypatch)
+    if with_table:
+        _offload(host, model, monkeypatch)
+    else:
+        monkeypatch.setattr(type(model), "device", property(lambda self: torch.device("cpu")))
+    text = getattr(model.model, "language_model", model.model)
+    stray = torch.nn.Parameter(torch.zeros(1, device = "meta"), requires_grad = False)
+    text.norm.register_parameter("stray", stray)
+    got, got_logits = _gen(model)
+    s = GG.stats(model)
+    assert s["captures"] == s["replays"] == 0, s
+    assert "not one CUDA device / adapters" in s["refusals"], s
+    assert torch.equal(tokens, got) and torch.equal(logits, got_logits)
+
+
+@pytest.mark.parametrize("placeholder", [False, True])
+def test_input_embedding_and_table_in_host_ram(host, gemma4, monkeypatch, placeholder):
+    force = gemma4.config.image_token_id if placeholder else None
     head = gemma4.get_output_embeddings()
     head.weight = torch.nn.Parameter(head.weight.detach().clone(), requires_grad = False)
-    tokens, logits = _eager(gemma4, monkeypatch)
+    tokens, logits = _eager(gemma4, monkeypatch, force = force)
     table = _offload(host, gemma4, monkeypatch)
     real = gemma4.get_input_embeddings()
     embedding = _HostTable(real, [False])
     gemma4.set_input_embeddings(embedding)
-    got, got_logits = _gen(gemma4)
+    got, got_logits = _gen(gemma4, force = force)
     s = GG.stats(gemma4)
     assert s["replays"] >= 9, s
     assert torch.equal(tokens, got) and torch.equal(logits, got_logits)

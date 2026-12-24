@@ -2447,8 +2447,10 @@ def _host_embeds(model, kwargs):
     module = _offloaded_input_embedding(model)
     if module is None:
         return kwargs
+    # Gemma 4 reads the pad row for a placeholder token here too; other models read the token's own row.
+    model_type = str(getattr(getattr(model, "config", None), "model_type", ""))
     with torch.no_grad():
-        embeds = module(ids)
+        embeds = module(_table_ids(model, ids) if model_type.startswith("gemma4") else ids)
     embeds = embeds.detach()
     if embeds.device != ids.device:
         embeds = embeds.to(ids.device)
