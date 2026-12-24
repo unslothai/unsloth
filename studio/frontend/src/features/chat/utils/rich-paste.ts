@@ -276,7 +276,11 @@ function convert(node: PasteNode, parent: Ctx): string {
       if (ctx.buttons === "none" || (ctx.buttons === "disclosure" && !discloses)) return "";
       // A button lays out its parts apart, so the copied HTML has no space between them.
       const parts = Array.from(node.childNodes);
-      return ` ${parts.map((part, i) => (part.nodeType === 1 && parts[i - 1]?.nodeType === 1 ? " " : "") + convert(part, ctx)).join("")} `;
+      const text = parts.map((part, i) => {
+        const words = convert(part, ctx);
+        return part.nodeType === 1 && parts[i - 1]?.nodeType === 1 && !/^[.,:;!?%)\]]/.test(words) ? ` ${words}` : words;
+      });
+      return ` ${text.join("")} `;
     }
     case "NAV":
     case "HEADER":
