@@ -378,7 +378,10 @@ def test_the_tool_loop_refits_every_turn_and_keeps_the_question_past_a_reprompt(
     final = prompts[-1]
     assert final[-1]["role"] == "user" and final[-1] is not QUESTION
     assert any(m is QUESTION for m in final) and not any(m is old for m in final)
-    assert [m["content"][:8] for m in final if m.get("role") == "tool"] == ["result 3"]
+    record, second, newest = (m["content"] for m in final if m.get("role") == "tool")
+    assert record.startswith("[Compacted") and "release 1" in record
+    assert second.startswith("[Removed to save room] finished")
+    assert newest.startswith("result 3")
     assert sum(m["content"].startswith("result") for m in branches[2] if m["role"] == "tool") == 2
     last_fit = archive_calls[-1]
     ran = [m for m in last_fit["branch_messages"] if m["role"] == "tool"][-3:]
@@ -576,3 +579,95 @@ def test_a_clip_is_priced_into_the_fit_and_leaves_with_its_turn(archive_calls):
 
 def _text(value):
     return {"type": "text", "text": value}
+
+
+_DEPOT = {
+    "code": "KX-4417",
+    "manager": "Ilse Brandt",
+    "budget": "83,250 euros",
+    "deadline": "14 March",
+    "supplier": "Norfeld Papier",
+    "room": "B-207",
+}
+TERMINAL = {"type": "function", "function": {"name": "terminal"}}
+
+
+def _log(index, chars):
+    lines = [
+        f"{n:04d} pallet {n * 37 % 991} moved to bay {n * 13 % 57}" for n in range(chars // 30)
+    ]
+    facts = [f"The {name} of the depot is {value}." for name, value in _DEPOT.items()]
+    lines[len(lines) // 2 : len(lines) // 2] = facts[index : index + 1]
+    return "\n".join(lines)
+
+
+def _read_logs(
+    monkeypatch,
+    window,
+    thread_id,
+    per_reply = 1,
+    entry = {"is_mlx": True},
+):
+    """Twelve files read one after another, a fact in each of the first six."""
+    backend, prompts, rooms = _backend(), [], []
+    backend.models["mlx-test"] = {**entry, "context_length": window}
+    call = '<tool_call>{"name":"terminal","arguments":{"command":"cat log%d"}}</tool_call>'
+
+    def _generate(**kwargs):
+        done = per_reply * len(prompts)
+        prompts.append(list(kwargs["messages"]))
+        yield "".join(call % i for i in range(done, min(12, done + per_reply))) or "Done."
+
+    def _execute(_name, arguments, **kwargs):
+        rooms.append(kwargs["result_budget_tokens"])
+        token = tools_mod._REQUEST_RESULT_BUDGET.set(rooms[-1])
+        try:
+            text = _log(int(arguments["command"][7:]), window // 2)
+            return tools_mod._fit_result_to_room(text, "terminal")
+        finally:
+            tools_mod._REQUEST_RESULT_BUDGET.reset(token)
+
+    monkeypatch.setattr(backend, "generate_chat_response", _generate)
+    monkeypatch.setattr(tools_mod, "execute_tool", _execute)
+    question = f"Read the logs. What is the depot's {', '.join(_DEPOT)}?"
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = [{"role": "user", "content": question}],
+            tools = [TERMINAL, SEARCH],
+            thread_id = thread_id,
+            max_tokens = window // 4,
+            context_overflow = "truncate_oldest",
+            context_policy = "checkpoint",
+            bypass_permissions = True,
+        )
+    )
+    return prompts, rooms
+
+
+@pytest.mark.parametrize("thread_id", ["thread-1", None], ids = ["saved", "temporary"])
+@pytest.mark.parametrize("window", [4_096, 16_384])
+def test_what_the_first_results_said_reaches_the_answer_of_a_long_run(
+    monkeypatch, archive_calls, window, thread_id
+):
+    prompts, rooms = _read_logs(monkeypatch, window, thread_id)
+
+    assert min(rooms) > window // 8
+    final = "\n".join(str(message.get("content")) for message in prompts[-1])
+    assert [value for value in _DEPOT.values() if value not in final] == []
+    assert all(_count(prompt)[0] <= window - window // 4 for prompt in prompts)
+    assert not any("[Compacted" in str(call["branch_messages"]) for call in archive_calls)
+
+
+def test_calls_made_together_share_the_room_older_results_leave(monkeypatch, archive_calls):
+    _, rooms = _read_logs(monkeypatch, 16_384, "thread-1", per_reply = 3)
+
+    assert len(rooms) == 12 and min(rooms) > 1_000
+
+
+def test_a_run_that_fits_its_window_is_sent_as_it_is(monkeypatch, archive_calls):
+    monkeypatch.setattr(
+        "core.inference.turn_record._Draft", Mock(side_effect = AssertionError("no reset is due"))
+    )
+    prompts, _ = _read_logs(monkeypatch, 65_536, None, per_reply = 6)
+
+    assert len(prompts[-1]) == 1 + 2 * (1 + 6)

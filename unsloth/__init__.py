@@ -28,6 +28,11 @@ from ._windows_refused_libraries import install as _survive_refused_libraries
 _survive_refused_libraries()
 del _survive_refused_libraries
 
+from ._windows_without_scipy import install as _install_scipy_stand_ins
+
+_install_scipy_stand_ins()
+del _install_scipy_stand_ins
+
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
 # Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers

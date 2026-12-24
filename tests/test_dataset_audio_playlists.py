@@ -95,6 +95,8 @@ _RENAME = {
     "_audio_decode_with_av": "_decode_with_av",
     "_audio_av_open": "_av_open",
     "_AudioResampler": "AudioResampler",
+    "_smart_app_control_is_on": "smart_app_control_is_on",
+    "_audio_resample_filter": "_resample_filter",
     "_audio_head": "_head",
     "_audio_refuse_playlist": "refuse_playlist",
     "_AUDIO_HEAD_BYTES": "_HEAD_BYTES",
@@ -127,6 +129,8 @@ def _normalized(path: Path, name: str, rename: dict) -> str:
     [
         ("_audio_decode_with_av", "_decode_with_av", "datasets/audio_decode.py"),
         ("_audio_read_mono", "_read_mono", "datasets/audio_decode.py"),
+        ("_audio_resample", "_resample", "datasets/audio_decode.py"),
+        ("_audio_resample_filter", "_resample_filter", "datasets/audio_decode.py"),
         ("_audio_av_open", "_av_open", "datasets/audio_decode.py"),
         ("_audio_head", "_head", "media_playlist.py"),
         ("_audio_refuse_playlist", "refuse_playlist", "media_playlist.py"),
