@@ -68004,23 +68004,15 @@ class LlamaCppBackend:
         Without a reply, the prompt that asks for one."""
         body = {key: payload[key] for key in ("tools", "chat_template_kwargs") if key in payload}
         body["messages"] = [{"role": "user", "content": "x"}]
-        if message is None:
-            return (self._llama_post_json("/apply-template", body) or {}).get("prompt")
-        # The server renders no prompt that ends in a call, and some templates none without results.
-        results = [
-            {
-                "role": "tool",
-                "tool_call_id": call.get("id"),
-                "name": call["function"]["name"],
-                "content": "ok",
-            }
-            for call in message.get("tool_calls") or ()
-        ]
-        body["messages"] += [message, *results]
-        reply = self._llama_post_json(
-            "/apply-template", {**body, "add_generation_prompt": False, **resumed}
-        )
-        return (reply or {}).get("prompt")
+        if message is not None:
+            # The server renders no prompt that ends in a call, and some templates none without results.
+            result = {"role": "tool", "content": "ok"}
+            body["messages"] += [message] + [
+                {**result, "tool_call_id": call["id"], "name": call["function"]["name"]}
+                for call in message.get("tool_calls") or ()
+            ]
+            body.update(add_generation_prompt = False, **resumed)
+        return (self._llama_post_json("/apply-template", body) or {}).get("prompt")
 
     def _reopens_thoughts(self, context_overflow: Optional[str]) -> bool:
         return bool(
@@ -68540,7 +68532,28 @@ class LlamaCppBackend:
         _live_branch: list[dict] = list(conversation)
         _live_branch_ids: set[int] = {id(message) for message in conversation}
         _projected = {}
-        _open_reply: Optional[OpenReply] = None
+        from core.inference.chat_template_helpers import trailing_assistant_text
+        from core.inference.cut_calls import (
+            OpenReply,
+            before_it_repeated,
+            cut_turn,
+            ended_where_it_began_again,
+            is_whole,
+            open_call,
+            refusal_as_none,
+            without_the_copy,
+        )
+        from core.inference.cut_thought import (
+            ReplyRoom,
+            half_the_room,
+            notes_alone,
+            thought_tail,
+        )
+        from core.inference.edit_draft import EditDraft, SUBMIT_LINES
+        from core.inference.tool_loop_controller import redact_studio_credentials
+        from core.inference.tools import save_cut_call
+
+        _open_reply = OpenReply()
         _outlined = True
 
         def _new_to_branch(current: list[dict]) -> list[dict]:
@@ -68551,7 +68564,7 @@ class LlamaCppBackend:
                 and id(message) not in _projected
                 and not _turn_record.owns(message)
                 # A half-written reply joins once it is whole.
-                and not (_open_reply and message is _open_reply.message)
+                and message is not _open_reply.message
             ]
 
         def _extend_live_branch(current: list[dict]) -> list[dict]:
@@ -69003,7 +69016,7 @@ class LlamaCppBackend:
             sent = neutralize_control_markup_in_messages(
                 tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
             )
-            if _open_reply is not None and messages[-1] is _open_reply.message:
+            if _open_reply and messages[-1] is _open_reply.message:
                 # Swept before the template wrote it; its own markup has to stay.
                 kept = "content" if _open_reply.message["content"] else "reasoning_content"
                 sent = [*sent[:-1], {**sent[-1], kept: _open_reply.message[kept]}]
@@ -69144,19 +69157,18 @@ class LlamaCppBackend:
         def _with_open_calls(calls, text, thought, carried, written, spent, prompt_tokens):
             """The conversation ending in the cut reply, still open in its last call, and that reply,
             or None when the server cannot go on with it or no window holds it."""
-            from core.inference.tool_loop_controller import redact_studio_credentials
-
             window = self._effective_context_length
             base = list(conversation)
-            if _resume_kind is not None and _open_reply is None:
+            if _resume_kind is not None and not _open_reply:
                 partial = base.pop()
                 text = (trailing_assistant_text([partial]) or "") + text
                 thought = (partial.get("reasoning_content") or "") + thought
 
             def _swept(message):
-                return neutralize_control_markup_in_messages([message], None, self.markup_profile)[
-                    0
-                ]
+                (swept,) = neutralize_control_markup_in_messages(
+                    [message], None, self.markup_profile
+                )
+                return swept
 
             opened = open_call(
                 calls,
@@ -69187,8 +69199,6 @@ class LlamaCppBackend:
             prompt = self._prompt_ending_in(message, payload, continue_final_message = True)
             if not prompt or not prompt.endswith(shown):
                 return None
-            kept, last = kept_calls[-1]["function"]["arguments"], calls[-1]
-            ahead = last["function"]["arguments"][len(kept) :]
             grown = [*base, message]
             if not _loop_continuation_fits(grown, safe_tools, _reasoning_kw, True):
                 grown = _evict_until_it_fits(grown, safe_tools, _reasoning_kw, True)
@@ -69198,20 +69208,15 @@ class LlamaCppBackend:
                     or not _loop_continuation_fits(grown, safe_tools, _reasoning_kw, True)
                 ):
                     return None
-            return grown, OpenReply(
-                message,
-                kept_calls,
-                text,
-                thought,
-                dict(provisional_started_tool_calls),
-                set(arg_streamed_tool_call_ids),
-                ahead if last["id"] in arg_streamed_tool_call_ids else "",
-            )
+            ahead = ""
+            if calls[-1]["id"] in arg_streamed_tool_call_ids:
+                kept = len(kept_calls[-1]["function"]["arguments"])
+                ahead = calls[-1]["function"]["arguments"][kept:]
+            cards, streamed = provisional_started_tool_calls, arg_streamed_tool_call_ids
+            return grown, OpenReply(message, kept_calls, text, thought, cards, streamed, ahead)
 
         def _after_cut_calls(calls, text, thought, written, spent):
             """The conversation with the cut calls and their results, or None when no window holds it."""
-            from core.inference.tools import save_cut_call
-
             window = self._effective_context_length or 0
             reads_files = bool({"terminal", "python", "edit_file"} & set(_enabled_tool_names))
 
@@ -69237,15 +69242,26 @@ class LlamaCppBackend:
                 )
             except Exception:
                 logger.debug("cut call: prompt count failed", exc_info = True)
-                return None, None
+                return None
             if least + _reply_floor(window) > window:
-                return None, None
-            turn = _turn(min(_reply_room.tokens, window - least))
+                return None
+            message, *results = _turn(min(_reply_room.tokens, window - least))
             grown = list(conversation)
-            append_assistant_turn(grown, turn[0], continue_final_message = continue_final_message)
-            return [*grown, *turn[1:]], {
-                m["tool_call_id"]: m["content"] for m in turn[1:] if m.get("tool_call_id")
-            }
+            append_assistant_turn(grown, message, continue_final_message = continue_final_message)
+            return [*grown, *results]
+
+        def _end_cut_cards(cards, results = ()):
+            said = {result.get("tool_call_id"): result["content"] for result in results}
+            for _pid, _pname in cards.items():
+                if _pid not in resolved_provisional_tool_call_ids:
+                    resolved_provisional_tool_call_ids.add(_pid)
+                    yield {
+                        "type": "tool_end",
+                        "tool_name": _pname,
+                        "tool_call_id": _pid,
+                        "result": said.get(_pid, TRUNCATED_TOOL_TURN_MESSAGE),
+                        "provenance": provisional_tool_provenance(_pname),
+                    }
 
         # A forced function applies until the model produces it; execution or denial resolves it.
         _forced_choice_resolved = _auto_satisfies_forced_choice
@@ -69259,26 +69275,6 @@ class LlamaCppBackend:
         # Resent on the final pass with tool_choice "none": tools head the system prompt.
         _last_sent_tools = None
         _handoff_enabled = os.environ.get("UNSLOTH_WARM_HANDOFF") == "1"
-        from core.inference.chat_template_helpers import trailing_assistant_text
-        from core.inference.cut_calls import (
-            OpenReply,
-            Refusal,
-            before_it_repeated,
-            before_the_outline,
-            cut_turn,
-            ended_where_it_began_again,
-            is_whole,
-            open_call,
-            refusal_as_event,
-        )
-        from core.inference.cut_thought import (
-            ReplyRoom,
-            half_the_room,
-            notes_alone,
-            thought_tail,
-        )
-        from core.inference.edit_draft import EditDraft, SUBMIT_LINES
-
         _edit_draft = None
         _replies_go_on = _calls_go_on = self._reopens_replies(context_overflow)
         _reply_room = ReplyRoom(self._effective_context_length)
@@ -69472,7 +69468,7 @@ class LlamaCppBackend:
                         _fit_count_prefetch.join()
                     conversation, truncation = _fit_with_instruction_pins(
                         conversation,
-                        continue_final_message = continue_final_message and _open_reply is None,
+                        continue_final_message = continue_final_message and not _open_reply,
                         on_compacting = _compaction_reporter(perf_callback),
                         context_length = self._effective_context_length,
                         max_tokens = _iteration_max_tokens,
@@ -69632,8 +69628,7 @@ class LlamaCppBackend:
                             # Nothing may stand behind a reply that goes on.
                             style = (
                                 "tool"
-                                if "search_conversation" in _enabled_tool_names
-                                and _open_reply is None
+                                if "search_conversation" in _enabled_tool_names and not _open_reply
                                 else "inline"
                             ),
                             # Checkpoint recalls once on reset; rolling recalls per eviction.
@@ -69786,7 +69781,7 @@ class LlamaCppBackend:
                 payload["add_generation_prompt"] = False
             _resumed_reasoning = (
                 conversation[-1]["reasoning_content"]
-                if _resume_kind == "reasoning_content" and _open_reply is None
+                if _resume_kind == "reasoning_content" and not _open_reply
                 else ""
             )
             payload["max_tokens"] = (
@@ -69826,7 +69821,7 @@ class LlamaCppBackend:
                 try:
                     conversation, truncation = _fit_with_instruction_pins(
                         conversation,
-                        continue_final_message = continue_final_message and _open_reply is None,
+                        continue_final_message = continue_final_message and not _open_reply,
                         on_compacting = _compaction_reporter(perf_callback),
                         context_length = self._effective_context_length,
                         max_tokens = _iteration_max_tokens,
@@ -69938,29 +69933,23 @@ class LlamaCppBackend:
                 in_thinking = False
                 has_content_tokens = False
                 # Structured delta.tool_calls fragments, after those of the reply it goes on with
-                tool_calls_acc = dict(enumerate(_open_reply.calls)) if _open_reply else {}
+                tool_calls_acc = dict(enumerate(_open_reply.calls))
                 # accumulator key each index maps to now, (index, call_id) after a fork
                 tool_calls_open_key: dict[Any, Any] = {}
                 tool_calls_synthetic_ids: set[Any] = set()  # slots still on a placeholder id
                 has_structured_tc = bool(_open_reply)
-                _carried_args = sum(
-                    len(c["function"]["arguments"]) for c in tool_calls_acc.values()
-                )
+                _carried_args = [len(call["function"]["arguments"]) for call in _open_reply.calls]
                 _iter_usage = None
                 _iter_timings = None
                 _iter_finish_reason = None
                 _stream_done = False
                 _last_emitted = ""
-                provisional_started_tool_calls: dict[str, str] = (
-                    _open_reply.cards if _open_reply else {}
-                )
+                provisional_started_tool_calls: dict[str, str] = dict(_open_reply.cards)
                 resolved_provisional_tool_call_ids: set[str] = set()
                 _suppress_visible_output = _forced_tool_call_pending
                 # Same reply-room remainder as the preflight; whole-cap pricing would compact turns with room.
-                arg_streamed_tool_call_ids: set[str] = (
-                    _open_reply.streamed if _open_reply else set()
-                )
-                _shown_ahead = _open_reply.shown_ahead if _open_reply else ""
+                arg_streamed_tool_call_ids: set[str] = set(_open_reply.streamed)
+                _shown_ahead = _open_reply.shown_ahead
                 # Provisional card uses the parser's first-call id ('call_0') so tool_start reconciles.
                 _text_args_call_start = -1
                 _text_args_streamed_upto = -1
@@ -70058,7 +70047,7 @@ class LlamaCppBackend:
                     payload, cancel_event, on_respawn = _refit_iteration_after_respawn
                 )
                 with (
-                    refusal_as_event(_opening) if _open_reply else _opening as (
+                    refusal_as_none(_opening) if _open_reply else _opening as (
                         response,
                         first_token_deadline,
                     )
@@ -70073,8 +70062,9 @@ class LlamaCppBackend:
                     # A thoughts-only Marco round must not turn promotion off for later turns.
                     if not payload.get("continue_final_message"):
                         promote_reasoning_only = _caller_promote_reasoning_only
-                    if isinstance(response, Refusal):
-                        chunks = response.events()
+                    if response is None:
+                        _iter_finish_reason, _calls_go_on = "length", False
+                        chunks = ["data: [DONE]\n"]
                     elif _open_reply:
                         # With the parser off, the rest of a call would come back as bare text.
                         chunks = self._iter_text_cancellable(
@@ -70188,13 +70178,9 @@ class LlamaCppBackend:
                                         )
                                         _stream_done = True
                                         break
-                                    if _open_reply and (
-                                        isinstance(response, Refusal)
-                                        or is_tool_parse_rejection(chunk_data)
-                                    ):
+                                    if _open_reply and is_tool_parse_rejection(chunk_data):
                                         # Not a format it can go on in: the note about a cut call is left.
-                                        _calls_go_on = False
-                                        _iter_finish_reason = "length"
+                                        _iter_finish_reason, _calls_go_on = "length", False
                                         raw_buf = "data: [DONE]\n"
                                         continue
                                     raise _stream_error
@@ -70227,13 +70213,8 @@ class LlamaCppBackend:
                                         tc_id = tc_d.get("id")
                                         if _open_reply and idx < len(_open_reply.calls):
                                             # The server names a call it goes on with anew.
-                                            tc_id = None
-                                            tc_d = {
-                                                "function": {
-                                                    **(tc_d.get("function") or {}),
-                                                    "name": "",
-                                                }
-                                            }
+                                            _more = {**(tc_d.get("function") or {}), "name": ""}
+                                            tc_id, tc_d = None, {"function": _more}
                                         # a second call at a reused index forks its own slot; bare fragments follow whichever call owns the index now
                                         acc_key = tool_calls_open_key.get(idx, idx)
                                         if isinstance(tc_id, str) and tc_id:
@@ -70364,12 +70345,12 @@ class LlamaCppBackend:
                                                 _piece = func["arguments"]
                                                 if _shown_ahead:
                                                     # Written again after the cut, on the card already.
-                                                    _same = os.path.commonprefix(
-                                                        [_shown_ahead, _piece]
+                                                    _same = len(
+                                                        os.path.commonprefix([_shown_ahead, _piece])
                                                     )
-                                                    _piece = _piece[len(_same) :]
+                                                    _piece = _piece[_same:]
                                                     _shown_ahead = (
-                                                        "" if _piece else _shown_ahead[len(_same) :]
+                                                        "" if _piece else _shown_ahead[_same:]
                                                     )
                                                 if _piece:
                                                     yield {
@@ -71202,61 +71183,44 @@ class LlamaCppBackend:
                     _written_thought = reasoning_accum
                     _written = (
                         sum(len(c["function"]["arguments"]) for c in tool_calls_acc.values())
-                        - _carried_args
+                        - sum(_carried_args)
                         + len(content_accum)
                     )
-                    _carried, _copied_alone = 0, False
+                    _carried, _copied_alone = _open_reply.size, False
                     if _open_reply:
                         # One reply again: what it said before the calls, and the calls as a whole.
-                        _carried = _open_reply.size
                         content_accum = _open_reply.text + content_accum
                         reasoning_accum = _open_reply.thought + reasoning_accum
                         conversation[:] = conversation[:-1]
                         continue_final_message, _resume_kind = _caller_continue_final_message, None
-                        _before = len(_open_reply.calls) - 1
-                        _written_now = list(tool_calls_acc.items())[_before:]
-                        _shown_of_it = _carried_args - sum(
-                            len(c["function"]["arguments"])
-                            for c in list(tool_calls_acc.values())[:_before]
+                        _open_reply = OpenReply()
+                        _taken_up, *_later = list(tool_calls_acc)[len(_carried_args) - 1 :]
+                        _copy = without_the_copy(
+                            [tool_calls_acc[key] for key in (_taken_up, *_later)], _carried_args[-1]
                         )
-                        for _at, (_, _call) in enumerate(_written_now):
-                            _raw = _call["function"]["arguments"]
-                            _own_words = before_the_outline(_raw, _shown_of_it)
-                            if _own_words != _raw:
-                                break
-                            # Of a call it began after that one, nothing was shown.
-                            _shown_of_it = 0
-                        if _own_words != _raw:
-                            # It goes on from before the copy, once without an outline to copy.
-                            _call["function"]["arguments"] = _own_words
+                        if _copy:
+                            # It goes on from before the copy, once without an outline to copy. What it
+                            # called after that is for it to call again.
                             _iter_finish_reason = "length"
-                            _new_words = _own_words[_shown_of_it:].replace("\\n", "").strip()
-                            _copied_alone = not (_outlined or _new_words)
+                            _copied_alone = not (_outlined or _copy[1])
                             _outlined = _copied_alone
-                            # What it called after the copy is for it to call again.
-                            for _key, _call in _written_now[_at + 1 :]:
-                                del tool_calls_acc[_key]
-                                _pid = _call.get("id")
+                            for _key in _later[_copy[0] :]:
+                                _pid = tool_calls_acc.pop(_key).get("id")
                                 _pname = provisional_started_tool_calls.pop(_pid, None)
-                                if _pname:
-                                    yield {
-                                        "type": "tool_end",
-                                        "tool_name": _pname,
-                                        "tool_call_id": _pid,
-                                        "result": TRUNCATED_TOOL_TURN_MESSAGE,
-                                        "provenance": provisional_tool_provenance(_pname),
-                                    }
-                        elif _iter_finish_reason != "length" and not all(
-                            is_whole(_call)
-                            for _at, (_, _call) in enumerate(_written_now)
+                                yield from _end_cut_cards({_pid: _pname} if _pname else {})
+                        elif _iter_finish_reason != "length" and not (
+                            is_whole(tool_calls_acc[_taken_up])
                             # A later call may have no arguments at all.
-                            if not _at or _call["function"]["arguments"].strip()
+                            and all(
+                                is_whole(tool_calls_acc[key])
+                                for key in _later
+                                if tool_calls_acc[key]["function"]["arguments"].strip()
+                            )
                         ):
                             # Taken up again, and still not written to its end.
                             _iter_finish_reason, _calls_go_on = "length", False
                         else:
                             _outlined = True
-                        _open_reply = None
                     elif _resume_kind is not None:
                         _carried = len(_resumed_reasoning or trailing_assistant_text(conversation))
                     content_text = content_accum
@@ -71319,92 +71283,62 @@ class LlamaCppBackend:
                             yield _meta
                         return
 
-                if (
+                _cut = (
                     _iter_finish_reason == "length"
                     and context_overflow == "truncate_oldest"
                     and not client_tool_names
                     and requested_choice == "auto"
-                    and has_structured_tc
-                    and _edit_draft is None
-                    and tool_calls[-1]["function"]["name"] in _CALLS_THAT_WRITE
-                    and all(call["function"]["name"] in _enabled_tool_names for call in tool_calls)
-                    and all(map(is_whole, tool_calls[:-1]))
                     and not (cancel_event and cancel_event.is_set())
-                    and _loop_budget_left(
-                        (_backfill_usage_from_timings(_iter_usage, _iter_timings) or {}).get(
-                            "completion_tokens"
-                        )
-                        or 0
+                )
+                if _cut:
+                    usage = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
+                    spent = usage.get("completion_tokens") or (
+                        int(payload.get("max_tokens") or 0)
+                        if _written > 0 or _written_thought
+                        else 0
                     )
-                    != 0
-                ):
+                    left = _loop_budget_left(spent)
                     _last_call = tool_calls[-1]
-                    _schemas = [
-                        tool["function"].get("parameters") or {}
-                        for tool in safe_tools
-                        if tool["function"]["name"] == _last_call["function"]["name"]
-                    ]
-                    _once = _schemas and ended_where_it_began_again(_last_call, _schemas[0])
-                    if _once:
-                        logger.info("Tool call began again from the top; it ends where it did")
-                        _arguments, _is_whole = _once
-                        _last_call["function"] = {
-                            **_last_call["function"],
-                            "arguments": _arguments,
+                    known = all(
+                        call["function"]["name"] in _enabled_tool_names for call in tool_calls
+                    )
+                    _goes_on = left != 0 and known and has_structured_tc and _edit_draft is None
+                    if (
+                        _goes_on
+                        and _last_call["function"]["name"] in _CALLS_THAT_WRITE
+                        and all(map(is_whole, tool_calls[:-1]))
+                    ):
+                        _schemas = {
+                            tool["function"]["name"]: tool["function"].get("parameters") or {}
+                            for tool in safe_tools
                         }
-                        if _is_whole:
-                            _iter_finish_reason = "tool_calls"
-                        else:
-                            _last_call["asked"] = True
+                        _schema = _schemas.get(_last_call["function"]["name"])
+                        _once = _schema and ended_where_it_began_again(_last_call, _schema)
+                        if _once:
+                            logger.info("Tool call began again from the top; it ends where it did")
+                            _arguments, _is_whole = _once
+                            _last_call["function"] = {
+                                **_last_call["function"],
+                                "arguments": _arguments,
+                            }
+                            if _is_whole:
+                                _iter_finish_reason = "tool_calls"
+                            else:
+                                _last_call["asked"] = True
 
                 # A cut turn runs no call, siblings included: a healed tail may be half a rewrite.
                 if _iter_finish_reason in ("length", "content_filter"):
-
-                    def _close_cut_cards(results = None):
-                        for _pid, _pname in provisional_started_tool_calls.items():
-                            if _pid not in resolved_provisional_tool_call_ids:
-                                resolved_provisional_tool_call_ids.add(_pid)
-                                yield {
-                                    "type": "tool_end",
-                                    "tool_name": _pname,
-                                    "tool_call_id": _pid,
-                                    "result": (results or {}).get(
-                                        _pid, TRUNCATED_TOOL_TURN_MESSAGE
-                                    ),
-                                    "provenance": provisional_tool_provenance(_pname),
-                                }
-
-                    if (
-                        _iter_finish_reason == "length"
-                        and context_overflow == "truncate_oldest"
-                        and not client_tool_names
-                        and requested_choice == "auto"
-                        and not (cancel_event and cancel_event.is_set())
-                    ):
-                        usage = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
-                        spent = usage.get("completion_tokens") or (
-                            int(payload.get("max_tokens") or 0)
-                            if _written > 0 or _written_thought
-                            else 0
-                        )
-                        left = _loop_budget_left(spent)
-                        known = all(
-                            call["function"]["name"] in _enabled_tool_names for call in tool_calls
-                        )
-                        opened = None
+                    if _cut:
+                        opened = draft = retry = None
+                        _raw = _last_call["function"]["arguments"]
                         if (
-                            left != 0
+                            _goes_on
                             and _calls_go_on
                             and not _copied_alone
                             and (_written > 0 or _written_thought)
-                            and has_structured_tc
-                            and known
-                            and _edit_draft is None
                             and _cut_replies_go_on()
-                            and not is_repetition_dominated(
-                                tool_calls[-1]["function"]["arguments"][-_written:]
-                            )
-                            and before_it_repeated(tool_calls[-1]["function"]["arguments"]) is None
+                            and not is_repetition_dominated(_raw[-_written:])
+                            and before_it_repeated(_raw) is None
                         ):
                             opened = _with_open_calls(
                                 tool_calls,
@@ -71418,7 +71352,7 @@ class LlamaCppBackend:
                             )
                         _reply_room.replied(spent, cut = True)
                         if opened:
-                            conversation[:], _open_reply = opened
+                            retry, _open_reply = opened
                             logger.info(
                                 "Tool call cut off after %d tokens; going on from its last %d characters",
                                 spent,
@@ -71430,22 +71364,14 @@ class LlamaCppBackend:
                             _cut_reply_tokens += max(
                                 spent, _reply_floor(self._effective_context_length)
                             )
-                            _continuation_max_tokens = left
-                            _continuation_credits += 1
                             # Their tokens bound these; a cut call can still leave its note.
                             _MAX_CONTINUATION_CREDITS += 1
-                            _accumulated_completion_tokens += spent
-                            timings = _iter_timings or {}
-                            _accumulated_predicted_ms += timings.get("predicted_ms", 0)
-                            _accumulated_predicted_n += timings.get("predicted_n", 0)
-                            yield {"type": "status", "text": ""}
-                            yield {"type": "status", "text": _CONTINUE_CUT_CALL_STATUS}
-                            continue
-                        draft = None
-                        if _continuation_credits >= _MAX_CONTINUATION_CREDITS:
+                            status = _CONTINUE_CUT_CALL_STATUS
+                        elif _continuation_credits >= _MAX_CONTINUATION_CREDITS:
                             left = 0
                         if (
                             left != 0
+                            and not opened
                             and has_structured_tc
                             and len(tool_calls_acc) == 1
                             and "edit_file" in _enabled_tool_names
@@ -71457,9 +71383,8 @@ class LlamaCppBackend:
                                 bypass_permissions,
                                 _edit_draft,
                             )
-                        _cut_calls_in_a_row += 1
-                        retry, cut_results, status = None, None, ""
                         if draft:
+                            _cut_calls_in_a_row += 1
                             retry_tools = safe_tools if _edit_draft else [*safe_tools, SUBMIT_LINES]
                             retry = list(conversation)
                             if (
@@ -71490,33 +71415,44 @@ class LlamaCppBackend:
                             if retry and note in retry and (not task or task in retry):
                                 _retry_pins = (task, note)
                                 status = "Continuing the unfinished edit..."
+                                continue_final_message = False
+                                yield from _end_cut_cards(provisional_started_tool_calls)
                             else:
                                 retry = draft = None
-                        elif left != 0 and _cut_calls_in_a_row <= _MAX_CUT_CALLS_IN_A_ROW and known:
-                            retry, cut_results = _after_cut_calls(
-                                tool_calls,
-                                content_text,
-                                reasoning_accum,
-                                _written + len(_written_thought),
-                                spent,
-                            )
-                            status = "Continuing after an interrupted tool call..."
+                        elif not opened:
+                            _cut_calls_in_a_row += 1
+                            if (
+                                left != 0
+                                and _cut_calls_in_a_row <= _MAX_CUT_CALLS_IN_A_ROW
+                                and known
+                            ):
+                                retry = _after_cut_calls(
+                                    tool_calls,
+                                    content_text,
+                                    reasoning_accum,
+                                    _written + len(_written_thought),
+                                    spent,
+                                )
+                            if retry:
+                                status = "Continuing after an interrupted tool call..."
+                                continue_final_message = _caller_continue_final_message
+                                yield from _end_cut_cards(
+                                    provisional_started_tool_calls, retry[-len(tool_calls) :]
+                                )
                         if retry:
-                            yield from _close_cut_cards(cut_results)
                             _edit_draft = draft
                             conversation[:] = retry
-                            continue_final_message = (
-                                False if draft else _caller_continue_final_message
-                            )
                             _continuation_max_tokens = left
                             _continuation_credits += 1
                             _accumulated_completion_tokens += spent
                             timings = _iter_timings or {}
                             _accumulated_predicted_ms += timings.get("predicted_ms", 0)
                             _accumulated_predicted_n += timings.get("predicted_n", 0)
+                            if opened:
+                                yield {"type": "status", "text": ""}
                             yield {"type": "status", "text": status}
                             continue
-                    yield from _close_cut_cards()
+                    yield from _end_cut_cards(provisional_started_tool_calls)
                     # Empty status resets the route cursor; send only text not already streamed.
                     display = _strip_tool_markup(cumulative_display, final = True, force = True)
                     notice = display[len(_last_emitted) :] + ("\n\n" if display else "")

@@ -13,7 +13,7 @@ import ast
 import json
 import re
 from contextlib import ExitStack, contextmanager
-from typing import Callable, NamedTuple, Optional
+from typing import Callable, Iterator, NamedTuple, Optional
 
 _HEAD_CHARS = 240
 _TAIL_CHARS = 480
@@ -25,21 +25,11 @@ _CIRCLE_CHARS = 2_400
 _QUOTES_BACK = 6
 # A save is worth a file only when the two ends shown do not already cover it.
 _WHOLE_CHARS = 640
-_NOT_RUN = (
-    "This call did not run: the context window was full before it was completely written, so it "
-    "was cut off."
-)
-_BEGAN_AGAIN = (
-    "This call did not run: its text had begun again from the top when the context window was full."
-)
-_WENT_ROUND = (
-    "This call did not run: it was writing the same part over and over when the context window was "
-    "full."
-)
-_SIBLING = (
-    "This call did not run: another call in the same reply was cut off when the context window "
-    "was full."
-)
+_NOT_RUN = "This call did not run: "
+_CUT_OFF = "the context window was full before it was completely written, so it was cut off."
+_BEGAN_AGAIN = "its text had begun again from the top when the context window was full."
+_WENT_ROUND = "it was writing the same part over and over when the context window was full."
+_SIBLING = "another call in the same reply was cut off when the context window was full."
 _FOLDED = "  […{} lines…]"
 _FOLD_WRITTEN = re.compile(r"\s\s\[(?:…|\\u2026)\d+ lines(?:…|\\u2026)\]")
 # A function without a body before the next one, as an outline has them and no program does.
@@ -53,9 +43,12 @@ _FLOW = re.compile(
 )
 # Where a line starts in the text of a JSON string: behind a break, or with the string.
 _LINE_START = re.compile(r'(?<!\\)(?:\\\\)*(?:\\n|")')
-_DANGLING_ESCAPE = re.compile(r"\\(?:u[0-9a-fA-F]{0,3})?\Z")
-# White space, or the first half of a character pair, as the end of a JSON string has it.
-_LOOSE_END = re.compile(r"(?:\s|\\(?:[nrt]|u[dD][89abAB][0-9a-fA-F]{2}))\Z")
+_DANGLING_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*(\\(?:u[0-9a-fA-F]{0,3})?)\Z")
+# The text of a JSON string without the white space, or the first half of a character pair, at its end.
+_AT_REST = re.compile(
+    r"(?:(?:\s|\\[nrt])*(?:[^\\\s]|\\[^nrtu]|\\u(?![dD][89abAB]\w\w(?:\\\w{0,4})?\Z)[0-9a-fA-F]{4}))*",
+    re.DOTALL,
+)
 _TEXT_HERE = "@@cut-reply-text@@"
 _CUT_HERE = "@@cut-reply-ends@@"
 
@@ -76,13 +69,16 @@ class BeforeRepeat(NamedTuple):
 class OpenReply(NamedTuple):
     """A cut reply the next request goes on with, and what the cards in the chat show of it."""
 
-    message: dict
-    calls: list[dict]
-    text: str
-    thought: str
-    cards: dict[str, str]
-    streamed: set[str]
-    shown_ahead: str
+    message: dict = {}
+    calls: list[dict] = []
+    text: str = ""
+    thought: str = ""
+    cards: dict[str, str] = {}
+    streamed: frozenset[str] = frozenset()
+    shown_ahead: str = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.calls)
 
     @property
     def size(self) -> int:
@@ -92,9 +88,7 @@ class OpenReply(NamedTuple):
 
 def _without_dangling_escape(raw: str) -> str:
     end = _DANGLING_ESCAPE.search(raw)
-    if end and (end.start() - len(raw[: end.start()].rstrip("\\"))) % 2 == 0:
-        return raw[: end.start()]
-    return raw
+    return raw[: end.start(1)] if end else raw
 
 
 def _parsed(raw: str) -> Optional[dict]:
@@ -111,26 +105,31 @@ def _strings(value) -> list[str]:
     return [text for item in value for text in _strings(item)] if isinstance(value, list) else []
 
 
+def _last_string(raw: str) -> str:
+    return next(reversed(_strings(_parsed(raw))), "")
+
+
+def _with_strings(value, texts: Iterator[str]):
+    """The same value with ``texts`` for its strings, in the order ``_strings`` gives them."""
+    if isinstance(value, str):
+        return next(texts)
+    if isinstance(value, dict):
+        return {key: _with_strings(item, texts) for key, item in value.items()}
+    return [_with_strings(item, texts) for item in value] if isinstance(value, list) else value
+
+
 def _at_rest(raw: str) -> str:
     """Arguments up to the last thing written in them: what a server still holds back of a value,
     and what the model writes again with its next word, is left out."""
-    raw = _without_dangling_escape(raw)
-    while end := _LOOSE_END.search(raw):
-        kept = raw[: end.start()]
-        if end[0][0] == "\\" and (len(kept) - len(kept.rstrip("\\"))) % 2:
-            break
-        raw = kept
-    return raw
+    return _AT_REST.match(raw)[0]
 
 
 def _inside_a_value(raw: str) -> Optional[str]:
     """Arguments up to the last value something is written in. Of a call cut between two values, that
     leaves the end of the last one for the model to write again."""
-    ends = [len(raw)]
-    for quote in re.finditer(r'(?<!\\)(?:\\\\)*(")', raw):
-        ends.append(quote.start(1))
-    for end in sorted(set(ends[:1] + ends[-_QUOTES_BACK:]), reverse = True):
-        body = next(reversed(_strings(_parsed(_at_rest(raw[:end]) + _CUT_HERE))), "")
+    quotes = [quote.start(1) for quote in re.finditer(r'(?<!\\)(?:\\\\)*(")', raw)]
+    for end in (len(raw), *reversed(quotes[-_QUOTES_BACK:])):
+        body = _last_string(_at_rest(raw[:end]) + _CUT_HERE)
         if body.endswith(_CUT_HERE) and body != _CUT_HERE:
             return raw[:end]
     return None
@@ -140,26 +139,6 @@ def _up_to_its_break(raw: str) -> str:
     """Arguments that end in line breaks and spaces, up to the last break, the others at rest."""
     kept = _at_rest(raw)
     return raw[: max(len(kept), raw.rfind("\\n", len(kept)) + 2)]
-
-
-def _in_brief(value, limit: int, outlined: bool):
-    """The same value with every long text in it in short."""
-    if isinstance(value, str):
-        return _in_short(value, limit, outlined)
-    if isinstance(value, dict):
-        return {key: _in_brief(item, limit, outlined) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_in_brief(item, limit, outlined) for item in value]
-    return value
-
-
-def _with_last_string(value, text: str):
-    if isinstance(value, str):
-        return text
-    key = list(value)[-1] if isinstance(value, dict) else -1
-    changed = dict(value) if isinstance(value, dict) else list(value)
-    changed[key] = _with_last_string(changed[key], text)
-    return changed
 
 
 def _from_line(text: str, limit: int) -> str:
@@ -178,21 +157,22 @@ def _outline(text: str, limit: int) -> str:
     The first line is always there, since it can open what the last one has to close (``<<'EOF'``).
     Without the count of what follows, a model takes the blocks for empty and writes them again."""
     lines = text.split("\n")
-    indents = [len(line) - len(line.lstrip()) if line.strip() else None for line in lines]
     levels: dict[tuple[int, bool], list[int]] = {}
-    below = 0
+    below = first = 0
     for at in range(len(lines) - 1, -1, -1):
-        if indents[at] is None:
+        line = lines[at].lstrip()
+        if not line:
             continue
+        indent = len(lines[at]) - len(line)
         # A closing bracket opens nothing.
-        if len(lines[at].strip()) > 2 and (not indents[at] or below > indents[at]):
-            levels.setdefault((indents[at], below <= indents[at]), []).append(at)
-        below = indents[at]
-    first = next((at for at, indent in enumerate(indents) if indent is not None), 0)
-    shown = [first] if len(lines[first]) + len(_FOLDED) + 4 <= limit // 2 else []
-    limit -= sum(len(lines[at]) + len(_FOLDED) + 4 for at in shown)
-    levels = {key: [at for at in level if at not in shown] for key, level in levels.items()}
+        if len(line.rstrip()) > 2 and (not indent or below > indent):
+            levels.setdefault((indent, below <= indent), []).append(at)
+        below, first = indent, at
+    taken = len(lines[first]) + len(_FOLDED) + 4
+    shown = [first] if taken <= limit // 2 else []
+    limit -= taken * len(shown)
     for _, level in sorted(levels.items()):
+        level = [at for at in level if at not in shown]
         size = sum(len(lines[at]) + 1 + len(_FOLDED.format(999)) for at in level)
         if size <= limit:
             limit -= size
@@ -204,16 +184,10 @@ def _outline(text: str, limit: int) -> str:
     )
 
 
-def _in_short(
-    text: str,
-    limit: int,
-    outlined: bool = True,
-) -> str:
+def _in_short(text: str, limit: int, outlined: bool) -> str:
     """The end of a text that goes on, and before it an outline of the rest: a model that sees only
     the end writes again what stood before."""
-    if len(text) <= limit:
-        return text
-    if not outlined:
+    if len(text) <= limit or not outlined:
         return _from_line(text, limit)
     end = _from_line(text, limit - limit // 4)
     outline = _outline(text[: -len(end)], limit // 4)
@@ -230,18 +204,16 @@ def open_call(
     *,
     render: Callable[[Optional[dict]], Optional[str]],
     limit: int,
-    outlined: bool = True,
+    outlined: bool,
 ) -> Optional[tuple[str, list[dict]]]:
     """A cut reply in the model's own words, in ``limit`` characters, for it to go on with, and its
     calls as far as they count; None where nothing is written in the last one yet. ``render`` gives
     the prompt that ends in one assistant message, or that asks for one. A call that is ``asked`` for
     the value it ends in goes on in that. Not ``outlined``, only the end of that value is shown."""
     *whole, last = [{**call, "function": dict(call["function"])} for call in calls]
+    raw = last["function"]["arguments"]
     # A value it is asked for may be empty. One the window cut there is begun again.
-    asked = last.pop("asked", False)
-    written_in = (
-        last["function"]["arguments"] if asked else _inside_a_value(last["function"]["arguments"])
-    )
+    written_in = raw if last.pop("asked", False) else _inside_a_value(raw)
     arguments = [_parsed(call["function"]["arguments"]) for call in whole]
     if None in arguments or written_in is None:
         return None
@@ -250,26 +222,23 @@ def open_call(
         """The reply with the value being written in ``size`` characters, and the finished ones in
         ``values`` each, 0 for as they are."""
         parsed = [*arguments, _parsed(raw + _CUT_HERE)]
-        end = next(reversed(_strings(parsed[-1])))[: -len(_CUT_HERE)]
-        end = _in_short(end, size, outlined) if size else ""
+        *finished, end = _strings(parsed)
         if values:
-            parsed = _in_brief(parsed, values, outlined)
-        parsed[-1] = _with_last_string(parsed[-1], end + _CUT_HERE)
-        message = {
-            "role": "assistant",
-            "content": _TEXT_HERE,
-            "tool_calls": [
-                {
-                    **call,
-                    "function": {
-                        **call["function"],
-                        "arguments": json.dumps(entry, ensure_ascii = False),
-                    },
-                }
-                for call, entry in zip([*whole, last], parsed)
-            ],
-        }
-        prompt = render(message) or ""
+            finished = [_in_short(value, values, outlined) for value in finished]
+        end = _in_short(end[: -len(_CUT_HERE)], size, outlined) if size else ""
+        written = [
+            {
+                **call,
+                "function": {
+                    **call["function"],
+                    "arguments": json.dumps(entry, ensure_ascii = False),
+                },
+            }
+            for call, entry in zip(
+                [*whole, last], _with_strings(parsed, iter([*finished, end + _CUT_HERE]))
+            )
+        ]
+        prompt = render({"role": "assistant", "content": _TEXT_HERE, "tool_calls": written}) or ""
         _, found, rest = prompt.rpartition(_TEXT_HERE)
         shown, ends, _ = rest.partition(_CUT_HERE)
         if not (found and ends):
@@ -292,7 +261,7 @@ def open_call(
     shown = _as_written(raw, size, values)
     if shown and len(shown) > limit:
         # The format spells some characters with more than one.
-        body = _strings(_parsed(raw + _CUT_HERE))[-1][: -len(_CUT_HERE)]
+        body = _last_string(raw + _CUT_HERE)[: -len(_CUT_HERE)]
         size = size * len(_in_short(body, size, outlined)) // (len(shown) - len(opening))
         shown = _as_written(raw, size, values)
     broken = _up_to_its_break(written_in)
@@ -318,26 +287,28 @@ def before_the_outline(raw: str, shown: int) -> str:
     return raw[: max(line.end(), shown)]
 
 
-class Refusal:
-    """The answer of a server that does not go on with a call, as the stream of its rest."""
-
-    def __init__(self, message: str):
-        self._message = message
-
-    def events(self):
-        yield f"data: {json.dumps({'error': {'message': self._message}})}\n"
+def without_the_copy(calls: list[dict], shown: int) -> Optional[tuple[int, str]]:
+    """Ends the first call that goes on like the outline before that; ``shown``: how much of the first
+    call the model had seen. Its place and the new words it keeps, or None."""
+    for at, call in enumerate(calls):
+        raw = call["function"]["arguments"]
+        own = before_the_outline(raw, 0 if at else shown)
+        if own != raw:
+            call["function"]["arguments"] = own
+            return at, own[0 if at else shown :].replace("\\n", "").strip()
+    return None
 
 
 @contextmanager
-def refusal_as_event(stream):
-    """The opened ``stream``, or a ``Refusal`` where the server turned the request down."""
+def refusal_as_none(stream):
+    """The opened ``stream``, or None where the server does not go on with the call."""
     with ExitStack() as stack:
         try:
             opened = stack.enter_context(stream)
         except RuntimeError as exc:
             if not re.match(r"llama-server returned (400|500)\b", str(exc)):
                 raise
-            opened = Refusal(str(exc)), None
+            opened = None, None
         yield opened
 
 
@@ -345,14 +316,14 @@ def is_whole(call: dict) -> bool:
     """Whether the model wrote this call to its end, as nothing repaired."""
     try:
         return isinstance(json.loads(call["function"]["arguments"], strict = False), dict)
-    except (TypeError, ValueError):
+    except ValueError:
         return False
 
 
 def written(raw: str) -> str:
     """What the model was writing: its last value when that makes up the call, as a command or a file's
     content does, else the arguments as they stand, so what replaces a longer text is kept with it."""
-    last = next(reversed(_strings(_parsed(raw))), "")
+    last = _last_string(raw)
     return last if 2 * len(last) >= len(raw) else raw
 
 
@@ -363,7 +334,7 @@ def _before_a_new_start(text: str) -> Optional[str]:
     seen: set[str] = set()
     files: dict[str, set[str]] = {}
     again: list[str] = []
-    opening: set[str] = {""}
+    opening = {""}
     at = began = 0
     for position, line in enumerate(lines):
         if _HEREDOC.match(line):
@@ -411,13 +382,10 @@ def before_it_repeated(raw: str) -> Optional[BeforeRepeat]:
     """What the model was writing up to where it wrote the same text once more, or None. Seeing a
     long call in short, a model can write all of it again, or one part of it, without an end."""
     text = written(raw)
-    once = _before_a_new_start(text)
-    if once is not None:
-        return BeforeRepeat(
-            once, _BEGAN_AGAIN, "Run, move or edit that file instead of writing the text once more."
-        )
-    once = _after_one_round(text)
-    if once is not None:
+    if (once := _before_a_new_start(text)) is not None:
+        then = "Run, move or edit that file instead of writing the text once more."
+        return BeforeRepeat(once, _BEGAN_AGAIN, then)
+    if (once := _after_one_round(text)) is not None:
         return BeforeRepeat(once, _WENT_ROUND, "Add only what is still missing to that file.")
     return None
 
@@ -440,7 +408,7 @@ def ended_where_it_began_again(call: dict, schema: dict) -> Optional[tuple[str, 
     if not, they end in the one short value that is missing, for the model to write. None where
     more is missing, or the text is no program as it stands."""
     value = _parsed(call["function"]["arguments"] + _CUT_HERE)
-    text = next(reversed(_strings(value)), "")
+    *others, text = _strings(value) or [""]
     once = _before_a_new_start(text[: -len(_CUT_HERE)]) if text.endswith(_CUT_HERE) else None
     if once is None:
         return None
@@ -449,7 +417,7 @@ def ended_where_it_began_again(call: dict, schema: dict) -> Optional[tuple[str, 
             ast.parse(once)
         except (SyntaxError, ValueError, RecursionError, MemoryError):
             return None
-    value, missing = _with_last_string(value, once + "\n"), _lacks(value, schema)
+    value, missing = _with_strings(value, iter([*others, once + "\n"])), _lacks(value, schema)
     if not missing:
         return json.dumps(value, ensure_ascii = False), True
     kind = (schema.get("properties") or {}).get(missing[0]) or {}
@@ -458,36 +426,29 @@ def ended_where_it_began_again(call: dict, schema: dict) -> Optional[tuple[str, 
     return json.dumps({**value, missing[0]: ""}, ensure_ascii = False)[: -len('"}')], False
 
 
-def _opening(raw: str) -> str:
+def _opening(raw: str) -> dict:
     """How the call began, as arguments that parse: a template cannot render any others."""
     from core.inference.tool_loop_controller import _unreadable_arguments_summary
 
     for size in range(_HEAD_CHARS, 0, -8):
-        value = _parsed(raw[:size])
-        if value is not None:
-            return json.dumps(value, ensure_ascii = False)
-    return json.dumps(_unreadable_arguments_summary(raw))
-
-
-def _tail(text: str) -> str:
-    lines = text[-_TAIL_CHARS:].split("\n")
-    if len(text) > _TAIL_CHARS and len(lines) > 1:
-        lines = lines[1:]
-    return "\n".join(lines[-_TAIL_LINES:])
+        if (value := _parsed(raw[:size])) is not None:
+            return value
+    return _unreadable_arguments_summary(raw)
 
 
 def _result(raw: str, save, room_chars: int) -> str:
     repeat = before_it_repeated(raw)
     text = repeat.text if repeat else written(raw)
-    parts = [repeat.what if repeat else _NOT_RUN]
+    parts = [_NOT_RUN + (repeat.what if repeat else _CUT_OFF)]
     if len(text) > _WHOLE_CHARS:
         path, complete = save(text)
         lines = text.count("\n") + 1
         size = f"{len(text):,} characters" + (f", {lines:,} lines" if lines > 1 else "")
         saved = f" is saved to {path}. It" if path and complete else ""
         which = "up to there" if repeat else "written so far"
-        parts.append(f"The text {which} ({size}){saved} ends with:\n{_tail(text)}")
-        if repeat and saved and complete:
+        tail = "\n".join(_from_line(text, _TAIL_CHARS).split("\n")[-_TAIL_LINES:])
+        parts.append(f"The text {which} ({size}){saved} ends with:\n{tail}")
+        if repeat and saved:
             parts.append(repeat.then)
     else:
         parts.append(f"The text written so far:\n{text}")
@@ -499,38 +460,22 @@ def _result(raw: str, save, room_chars: int) -> str:
     return "\n\n".join(parts)
 
 
-def cut_turn(
-    calls: list[dict],
-    *,
-    save,
-    room_chars: int = 0,
-) -> CutTurn:
+def cut_turn(calls: list[dict], *, save, room_chars: int) -> CutTurn:
     """The calls of a cut reply and their results. Only the last one was still being written, but
     none of them ran."""
     from core.inference.tool_loop_controller import redact_studio_credentials
 
     kept, results = [], []
-    for position, call in enumerate(calls, 1):
-        function = call.get("function") or {}
-        name = str(function.get("name") or "")
-        raw = function.get("arguments")
-        raw = raw if isinstance(raw, str) else json.dumps(raw or {}, ensure_ascii = False)
-        last = position == len(calls)
-        whole = None if last else _parsed(raw)
-        shown = _opening(raw) if whole is None else json.dumps(whole, ensure_ascii = False)
-        entry = {
-            "type": "function",
-            "function": {"name": name, "arguments": redact_studio_credentials(shown)},
-        }
-        result = {
-            "role": "tool",
-            "name": name,
-            "content": redact_studio_credentials(
-                _result(raw, save, room_chars) if last else _SIBLING
-            ),
-        }
-        if call.get("id"):
-            entry["id"] = result["tool_call_id"] = call["id"]
-        kept.append(entry)
-        results.append(result)
+    for call in calls:
+        name, raw = call["function"]["name"], call["function"]["arguments"]
+        last = call is calls[-1]
+        shown = None if last else _parsed(raw)
+        shown = json.dumps(_opening(raw) if shown is None else shown, ensure_ascii = False)
+        said = _result(raw, save, room_chars) if last else _NOT_RUN + _SIBLING
+        function = {"name": name, "arguments": redact_studio_credentials(shown)}
+        kept.append({"type": "function", "function": function, "id": call["id"]})
+        content = redact_studio_credentials(said)
+        results.append(
+            {"role": "tool", "name": name, "content": content, "tool_call_id": call["id"]}
+        )
     return CutTurn(kept, results)
