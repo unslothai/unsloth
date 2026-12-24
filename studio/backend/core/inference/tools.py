@@ -17488,7 +17488,6 @@ def _whole_doc_budget(scope: dict | None = None, conversation: list[dict] | None
     return min(budget, max(0, available))
 
 
-# Stands in for a copy of the attachments once a newer result carries them.
 _DOCUMENT_MOVED_NOTE = (
     "The full text of the attached files is in the newest search_knowledge_base result."
 )
@@ -17507,7 +17506,6 @@ def _document_copies(conversation: list[dict], document: str) -> list[tuple[dict
 
 
 def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) -> list[dict]:
-    """The messages as sent once the earlier copies give way; the originals are left alone."""
     shorter = {id(msg): content for msg, content in copies}
     return [{**msg, "content": shorter[id(msg)]} if id(msg) in shorter else msg for msg in messages]
 
@@ -17960,7 +17958,6 @@ def _build_rag_autoinject(
                     count_tokens = lambda _text: 0,
                 )
                 if document is not None:
-                    # Only the newest copy is kept, so the earlier ones do not use up the room.
                     copies = _document_copies(conversation, document[0])
                     rest = with_shorter_copies(conversation, copies)
                     free = prompt_room(rest)
