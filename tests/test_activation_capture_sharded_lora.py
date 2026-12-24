@@ -68,3 +68,30 @@ def test_a_named_adapter_is_measured_and_a_missing_one_skipped(active):
         assert norms == {}
     else:
         assert norms[0]["q_proj"] == pytest.approx(expected.item(), rel = 1e-4)
+
+
+def _lora(a, b):
+    module = torch.nn.Module()
+    module.active_adapters = ["default"]
+    for name, rows in (("lora_A", a), ("lora_B", b)):
+        weight = torch.tensor(rows)
+        linear = torch.nn.Linear(weight.shape[1], weight.shape[0], bias = False)
+        linear.weight.data = weight
+        setattr(module, name, torch.nn.ModuleDict({"default": linear}))
+    return module
+
+
+def test_expert_adapters_are_summed_and_packed_stacks_skipped():
+    layer = torch.nn.Module()
+    experts = [_lora([[1.0]], [[3.0]]), _lora([[1.0]], [[4.0]])]
+    layer.experts = torch.nn.ModuleList()
+    for lora in experts:
+        expert = torch.nn.Module()
+        expert.up_proj = lora
+        layer.experts.append(expert)
+    # Two rank-1 experts packed as PEFT's ParamWrapper does; B @ A would cancel to zero.
+    layer.packed = _lora([[1.0], [1.0]], [[1.0, -1.0]])
+    layer.packed.num_experts = 2
+    capture = SimpleNamespace(_layers = [layer], _lora_modules = {})
+    ac.ActivationCapture._discover_lora_modules(capture)
+    assert ac.ActivationCapture._compute_lora_norms(capture) == {0: {"up_proj": pytest.approx(5.0)}}

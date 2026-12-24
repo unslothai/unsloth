@@ -332,6 +332,9 @@ class ActivationCapture:
             for name, module in layer.named_modules():
                 lora_A = getattr(module, "lora_A", None)
                 lora_B = getattr(module, "lora_B", None)
+                # PEFT packs a 3-D expert stack's factors into the rank axis: B @ A would mix the experts.
+                if (getattr(module, "num_experts", None) or 1) > 1:
+                    continue
                 if lora_A is not None and lora_B is not None:
                     parts = name.split(".")
                     target_name = parts[-1] if parts else name
@@ -379,7 +382,10 @@ class ActivationCapture:
                         AAt = A @ A.T
                         # ||BA||_F^2 = tr(BtB @ AAt), without building [out_features, in_features].
                         norm = (BtB * AAt).sum().clamp(min = 0).sqrt().item()
-                        layer_norms[target_name] = norm
+                        # Experts in one layer share a target name: report the norm over all of them.
+                        layer_norms[target_name] = math.hypot(
+                            layer_norms.get(target_name, 0.0), norm
+                        )
                 except Exception as e:
                     logger.debug(
                         f"Could not compute LoRA norm for layer {layer_idx} {target_name}: {e}"
