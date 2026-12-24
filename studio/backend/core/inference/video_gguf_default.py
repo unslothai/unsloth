@@ -119,14 +119,20 @@ def _cached_names(repo_id: str) -> list[str]:
         return []
 
 
-def _on_disk_instead(repo_id: str, pick: Optional[str], h3_task: Optional[str]) -> Optional[str]:
+def keep_files_on_disk(
+    repo_id: str,
+    pick: Optional[str],
+    held: Iterable[str],
+    *,
+    h3_task: Optional[str] = None,
+) -> Optional[str]:
     """A repo with a default folder: a PC that holds only files outside it keeps them, no new download."""
     from hub.utils.gguf import default_gguf_subdir
 
-    if not pick or not default_gguf_subdir(repo_id):
+    held = list(held)
+    if pick in held or not default_gguf_subdir(repo_id):
         return pick
-    held = _cached_names(repo_id)
-    return pick if pick in held else pick_default_denoiser(repo_id, held, h3_task = h3_task) or pick
+    return pick_default_denoiser(repo_id, held, h3_task = h3_task) or pick
 
 
 def resolve_default_video_gguf(
@@ -162,7 +168,9 @@ def resolve_default_video_gguf(
         if not names:
             names = _cached_names(str(repo_id))
         pick = pick_default_denoiser(str(repo_id), names, h3_task = h3_task)
-        return _on_disk_instead(str(repo_id), pick, h3_task)
+        return pick and keep_files_on_disk(
+            str(repo_id), pick, _cached_names(str(repo_id)), h3_task = h3_task
+        )
     except Exception as exc:  # noqa: BLE001 -- None defers to the load's validation
         logger.info("video.gguf_default: no default for %s (%s)", repo_id, type(exc).__name__)
         return None
