@@ -1680,7 +1680,7 @@ jobs:
     name: Check Windows installers on VirusTotal
     needs: [prepare-version]
     runs-on: ubuntu-latest
-    timeout-minutes: 125
+    timeout-minutes: 140
     permissions:
       contents: read
       actions: read
@@ -1699,7 +1699,7 @@ jobs:
 
           LEGS=('Package Windows installer')
           POLL=30
-          DEADLINE=$(( $(date +%s) + 95 * 60 ))
+          DEADLINE=$(( $(date +%s) + 110 * 60 ))
           STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
           API_FAILS=0
 
@@ -1822,7 +1822,7 @@ jobs:
     # below restores the `needs: build` gate.
     needs: [prepare-version]
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 145
     permissions:
       contents: write  # create the versioned Release and replace updater-channel metadata
       actions: read    # the waiter reads this run's job list
@@ -1850,7 +1850,7 @@ jobs:
           # start; its own wait plus packaging can run past the last build leg.
           LEGS=('Build macOS (Apple Silicon)' 'Build Linux (x64)' 'Build Linux (ARM64)' 'Build Windows (x64)' 'Build Windows (ARM64)' 'Package Windows installer' 'Check Windows installers on VirusTotal')
           POLL=30
-          DEADLINE=$(( $(date +%s) + 110 * 60 ))
+          DEADLINE=$(( $(date +%s) + 135 * 60 ))
           STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
           API_FAILS=0
 
@@ -1959,8 +1959,6 @@ jobs:
           print('\n'.join(sorted(actual_names)))
           PY
 
-      # Validate before the scan so a used version is never disclosed to VirusTotal; create the
-      # release after the scan so it is never public and empty.
       - name: Validate versioned release state
         id: versioned_release_state
         shell: bash
@@ -2324,7 +2322,7 @@ jobs:
     if: ${{ !inputs.draft && github.repository == 'unslothai/unsloth' }}
     runs-on: ubuntu-latest
     # No continue-on-error: a failed post must show so it gets re-announced by hand.
-    timeout-minutes: 135
+    timeout-minutes: 160
     permissions:
       contents: read
       actions: read
@@ -2342,7 +2340,7 @@ jobs:
 
           LEGS=('Publish desktop release')
           POLL=30
-          DEADLINE=$(( $(date +%s) + 125 * 60 ))
+          DEADLINE=$(( $(date +%s) + 150 * 60 ))
           STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
           API_FAILS=0
 
@@ -2433,8 +2431,8 @@ jobs:
     # A missing secret, a VirusTotal outage or quota exhaustion must not fail
     # the release whose assets are already uploaded.
     continue-on-error: true
-    # The wait for publish-release (120 min job timeout) plus the scan itself.
-    timeout-minutes: 160
+    # The wait for publish-release (145 min job timeout) plus the scan itself.
+    timeout-minutes: 185
     permissions:
       contents: read
       actions: read
@@ -2452,7 +2450,7 @@ jobs:
 
           LEGS=('Publish desktop release')
           POLL=30
-          DEADLINE=$(( $(date +%s) + 125 * 60 ))
+          DEADLINE=$(( $(date +%s) + 150 * 60 ))
           STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
           API_FAILS=0
 

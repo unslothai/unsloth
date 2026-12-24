@@ -200,7 +200,11 @@ def submission_packet_lines(detected: Sequence[FileReport]) -> list[str]:
     return lines
 
 
-def render_markdown(reports: Sequence[FileReport], threshold: int) -> str:
+def render_markdown(
+    reports: Sequence[FileReport],
+    threshold: int,
+    engines: Sequence[str] = (),
+) -> str:
     """Render the job-summary table. Kept pure so it is unit testable."""
     lines = [
         SUMMARY_HEADING,
@@ -244,7 +248,9 @@ def render_markdown(reports: Sequence[FileReport], threshold: int) -> str:
 
     if threshold > 0:
         lines.append(f"Failure threshold: {threshold} malicious + suspicious detections.")
-    else:
+    if engines:
+        lines.append(f"Any detection by one of these engines fails: {', '.join(engines)}.")
+    if threshold <= 0 and not engines:
         lines.append(
             "Advisory only: detections are reported as warnings and never fail the release. "
             "Windows Defender remains the authoritative gate."
@@ -640,7 +646,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # A missing secret must not break a release.
         # test_missing_key_skips_without_failing checks the literal name.
         print(
-            "virustotal_scan: VT_API_KEY is unset or empty; skipping the scan.",
+            "::warning title=VirusTotal scan skipped::VT_API_KEY is unset or empty; skipping the scan.",
             flush = True,
         )
         _write_markdown(f"{SUMMARY_HEADING}\n\nSkipped: no API key configured for this run.\n")
@@ -668,7 +674,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         reports.append(report)
         _emit(report)
 
-    _write_markdown(render_markdown(reports, args.fail_threshold))
+    _write_markdown(render_markdown(reports, args.fail_threshold, args.fail_engines))
 
     if exceeds_threshold(reports, args.fail_threshold):
         print(

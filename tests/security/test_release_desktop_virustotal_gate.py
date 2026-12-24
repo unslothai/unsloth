@@ -4,6 +4,7 @@
 """A Windows installer VirusTotal flags is held back before it is published (#25581)."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,24 @@ def test_publishing_waits_for_the_check_of_the_packaged_installers():
     assert f"LEGS=('{jobs['windows-installer']['name']}')" in wait
     download = _step(gate, "Download the signed Windows installers")
     assert download["with"]["pattern"] == "desktop-release-windows-*"
+
+
+def test_a_slow_build_still_leaves_time_for_the_check():
+    jobs = _workflow()["jobs"]
+
+    def waits(job, step):
+        return int(re.search(r"^DEADLINE=.*\+ (\d+) \* 60", _step(job, step)["run"], re.M)[1])
+
+    gate, publish = jobs["virustotal-windows"], jobs["publish-release"]
+    gate_wait = waits(gate, "Wait for the signed Windows installers")
+    scan = int(re.search(r"--timeout-seconds (\d+)", _step(gate, "Check the installers")["run"])[1])
+    assert gate_wait >= jobs["windows-installer"]["timeout-minutes"]
+    assert gate["timeout-minutes"] > gate_wait + scan / 60
+    assert waits(publish, "Wait for the build matrix") > gate_wait + scan / 60
+    assert publish["timeout-minutes"] > waits(publish, "Wait for the build matrix")
+    for name in ("discord-announce", "virustotal-scan"):
+        follow = waits(jobs[name], "Wait for the published release")
+        assert jobs[name]["timeout-minutes"] > follow > publish["timeout-minutes"]
 
 
 def test_the_check_holds_no_signing_or_release_credentials():
@@ -102,6 +121,18 @@ def test_one_widely_used_engine_or_four_of_any_kind_fail(tmp_path, monkeypatch, 
     argv = [str(bundle), "--fail-threshold", "4", "--fail-engines", "Microsoft, BitDefender"]
     assert vt.main(argv) == code
     assert vt.main([str(bundle)]) == 0, "without the options the scan is advisory"
+
+
+def test_the_summary_names_the_engines_that_stop_a_release():
+    text = vt.render_markdown([vt.FileReport(name = "a.exe")], 4, ["Microsoft", "BitDefender"])
+    assert "Failure threshold: 4" in text and "Microsoft, BitDefender" in text
+    assert "Advisory only" not in vt.render_markdown([], 0, ["Microsoft"])
+
+
+def test_a_missing_key_is_a_visible_warning(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv(vt.API_KEY_ENV, raising = False)
+    assert vt.main([str(tmp_path), "--fail-threshold", "4"]) == 0
+    assert "::warning" in capsys.readouterr().out
 
 
 def test_an_outage_does_not_hold_a_release_back(tmp_path, monkeypatch):
