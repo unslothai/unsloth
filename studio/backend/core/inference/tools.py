@@ -11872,13 +11872,38 @@ def apply_terminal_profile_for_request(
     return apply_terminal_profile_description(tools, profile)
 
 
+def _open_script(text: str, workdir: str, prefix: str, suffix: str) -> tuple[int, str]:
+    """A new file for the code or command ``text``, named after it: errors show the name, and the same
+    failure has to read the same, or a loop of it looks like progress. A random name if that is taken.
+    The caller drops the name from ``_active_scratch``, which holds one entry per name for all chats."""
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    name = f"{prefix}{digest}{suffix}"
+    path = os.path.join(workdir, name)
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    with _scratch_lock:
+        try:
+            if name not in _active_scratch:
+                fd = os.open(path, flags, 0o600)
+                _active_scratch.add(name)
+                return fd, path
+        except (
+            FileExistsError,
+            PermissionError,
+        ):  # Windows refuses the name of a file being deleted.
+            pass
+    fd, path = tempfile.mkstemp(suffix = suffix, prefix = prefix, dir = workdir)
+    with _scratch_lock:
+        _active_scratch.add(os.path.basename(path))
+    return fd, path
+
+
 def _shell_argv(command: str, workdir: str, confinement) -> "tuple[list[str], str | None]":
     """Keep a confined account's command text off argv: other accounts' tools can read
     /proc/<pid>/cmdline and Landlock cannot deny per-pid reads."""
     argv = _get_shell_cmd(command)
     if confinement is None or sys.platform == "win32" or argv[1] != "-c":
         return argv, None
-    fd, path = tempfile.mkstemp(suffix = ".sh", prefix = ".studio_cmd_", dir = workdir)
+    fd, path = _open_script(command, workdir, ".studio_cmd_", ".sh")
     with os.fdopen(fd, "w", encoding = "utf-8") as f:
         f.write(command)
     name = os.path.basename(path)
@@ -26760,11 +26785,9 @@ def _python_exec(
     _before = _snapshot_and_history_begin(workdir, call_token, session_id)
     try:
         # In the workdir: sys.path[0] keeps earlier helpers importable and __file__ in the sandbox.
-        fd, tmp_path = tempfile.mkstemp(suffix = ".py", prefix = "studio_exec_", dir = workdir)
+        fd, tmp_path = _open_script(code, workdir, "studio_exec_", ".py")
         # utf-8 so non-ASCII code survives Windows cp1252.
         _scratch_name = os.path.basename(tmp_path)
-        with _scratch_lock:
-            _active_scratch.add(_scratch_name)
         with os.fdopen(fd, "w", encoding = source_encoding) as f:
             f.write(code)
 
@@ -27114,9 +27137,6 @@ def _bash_exec(
             shell_argv, _scratch_name = [_windows_system_cmd(), "/c", command], None
         else:
             shell_argv, _scratch_name = _shell_argv(command, workdir, confinement)
-        if _scratch_name:
-            with _scratch_lock:
-                _active_scratch.add(_scratch_name)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
         # A chosen project folder in Auto keeps this cmd but runs it with software safeguards, unless the project keeps the sandbox.
