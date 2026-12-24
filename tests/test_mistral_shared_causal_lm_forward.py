@@ -136,3 +136,38 @@ def test_eval_prefill_sees_exactly_the_window(pad):
     reference = last_logits()
     torch.testing.assert_close(last_logits(length - 1 - WINDOW), reference)
     assert not torch.allclose(last_logits(length - WINDOW), reference, atol = 1e-4)
+
+
+@pytest.fixture
+def mask_as_on_cuda(monkeypatch):
+    # transformers opens fully masked rows to every key on CUDA and XPU only.
+    prepare = L._prepare_4d_causal_attention_mask_for_sdpa
+
+    def as_on_cuda(*args, **kwargs):
+        mask = prepare(*args, **kwargs)
+        return L.AttentionMaskConverter._unmask_unattended(mask, torch.finfo(mask.dtype).min)
+
+    monkeypatch.setattr(L, "_prepare_4d_causal_attention_mask_for_sdpa", as_on_cuda)
+
+
+def test_left_padded_eval_predicts_the_first_token_without_seeing_it(mask_as_on_cuda):
+    model = _model()
+    pad, length = 3, 10
+    mask = (torch.arange(length) >= pad).long()[None]
+    ids = torch.arange(1, 1 + length)[None]
+    changed = ids.clone()
+    changed[0, pad:] += 20
+    rows = [_logits(model, input_ids = x, attention_mask = mask)[0, pad - 1] for x in (ids, changed)]
+    torch.testing.assert_close(*rows)
+
+
+def test_right_padded_eval_keeps_the_prompt_visible_to_the_last_pad(mask_as_on_cuda):
+    # generate() takes the next token from the last position, a pad here.
+    model = _model()
+    real, length = 8, 10
+    mask = (torch.arange(length) < real).long()[None]
+    ids = torch.arange(1, 1 + length)[None]
+    changed = ids.clone()
+    changed[0, real - 1] = 60
+    rows = [_logits(model, input_ids = x, attention_mask = mask)[0, -1] for x in (ids, changed)]
+    assert not torch.allclose(*rows, atol = 1e-4)

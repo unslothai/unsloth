@@ -1554,16 +1554,24 @@ def _has_padding_before_tokens(attention_mask):
     return bool((real[:, 1:] & ~real[:, :-1]).any())
 
 
-def _pad_queries_attend_self(mask_4d, mask_2d):
+def _pad_queries_attend_self(
+    mask_4d,
+    mask_2d,
+    leading_only = False,
+):
     # A fully masked pad query is unmasked to every key (transformers' _unmask_unattended, and the SDPA
     # dispatch), so the label it predicts (the first real token, kept by DataCollatorForSeq2Seq) would
     # see later tokens. In training, pad queries attend only themselves: causal and never fully masked.
+    # leading_only: generate() reads the last pad of a right-padded prompt, which must keep seeing the prompt.
     if mask_4d is None or mask_4d.dim() != 4 or mask_2d.dim() != 2:
         return mask_4d
     q_len = mask_2d.shape[-1]
     if mask_4d.shape[-2] != q_len or mask_4d.shape[-1] != q_len:
         return mask_4d
-    pad_q = (mask_2d == 0)[:, None, :, None]
+    pad_q = mask_2d == 0
+    if leading_only:
+        pad_q = pad_q.cumprod(-1).bool()
+    pad_q = pad_q[:, None, :, None]
     diag = torch.eye(q_len, dtype = torch.bool, device = mask_4d.device)
     # One [B, 1, T, T] result; the per-query choice broadcasts a [T, T] row set, never a batch-sized one.
     if mask_4d.dtype == torch.bool:
@@ -1827,8 +1835,10 @@ def LlamaModel_fast_forward(
                     past_key_values_length,
                     sliding_window = band,
                 )
-                if self.training and past_key_values_length == 0:
-                    attention_mask = _pad_queries_attend_self(attention_mask, mask_2d)
+                if past_key_values_length == 0:
+                    attention_mask = _pad_queries_attend_self(
+                        attention_mask, mask_2d, leading_only = not self.training
+                    )
         # Must NOT convert to bool; that weirdly causes errors.
 
     hidden_states = inputs_embeds
