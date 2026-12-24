@@ -18,7 +18,6 @@ AREAS = {
     "unsloth": ("unsloth/",),
     "tests": ("tests/",),
 }
-NOWHERE = ("tests/test_studio_api.py",)
 # studio/backend/tests/conftest.py loads tests/_shared for every file.
 EVERY_FILE = ("tests/_shared/",)
 NAMES = {
@@ -44,6 +43,7 @@ LOADED_THROUGH_OTHERS = frozenset(
         "_cpu_allocator_env",
         "_gpu_init",
         "_import_gc",
+        "_triton_off",
         "_version",
         "bnb_shim/__init__",
         "fsdp2_launch",
@@ -106,6 +106,12 @@ def serial_files() -> list[str]:
     return re.findall(r"^\s+(tests/\S+\.py)", step.split("- name:")[0], re.M)
 
 
+def run_elsewhere() -> set[str]:
+    """What the shards ignore and no step here reruns, mostly the files of studio-cross-tests-ci.yml."""
+    ignored = re.findall(r"--ignore=(tests/\S+\.py)", WORKFLOW.read_text(encoding = "utf-8"))
+    return set(ignored) - set(serial_files())
+
+
 def changed_files() -> list[str]:
     out = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"],
@@ -121,7 +127,8 @@ def plan(shard: str, found: set[str] | None) -> dict[str, str]:
     if found is None:
         return {}
     # Every shard works out the list, so a failure runs all of them, not only the one that uses it.
-    selected, serial = [p for p in readers(found) if p not in NOWHERE], serial_files()
+    elsewhere, serial = run_elsewhere(), serial_files()
+    selected = [p for p in readers(found) if p not in elsewhere]
     if not all(re.fullmatch(r"[\w./-]+", path) for path in selected):
         raise ValueError("a test file name the shell would split")
     out = {
@@ -131,8 +138,6 @@ def plan(shard: str, found: set[str] | None) -> dict[str, str]:
     }
     if not serial or not out["tests"]:
         raise ValueError("no serial files, or no test file reads what changed: the scan is wrong")
-    if "unsloth" in found:
-        out["zoo"] = "true"
     return out if shard == SHARD else {"skip": "true"}
 
 
