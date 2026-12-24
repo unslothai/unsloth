@@ -831,7 +831,7 @@ def test_repeated_timeouts_on_a_live_gpu_server_do_not_move_it_to_cpu(monkeypatc
 
 
 _STUB_EMBED_SERVER = """
-import json, sys, threading, time
+import json, socketserver, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 mode = sys.argv[1]
@@ -857,8 +857,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-print(server.server_port, flush=True)
+class Server(ThreadingHTTPServer):
+    # HTTPServer looks its own name up here, which takes half a minute on macOS.
+    server_bind = socketserver.TCPServer.server_bind
+
+server = Server(("127.0.0.1", 0), Handler)
+print(server.server_address[1], flush=True)
 server.serve_forever()
 """
 
