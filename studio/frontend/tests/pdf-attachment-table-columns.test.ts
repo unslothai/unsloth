@@ -471,6 +471,11 @@ test("a comparison in a right-to-left line keeps its meaning", async () => {
   assert.equal(await readLine([[40, "DC"], [58, "10 > 5", "F2"], [98, "BA"]], signs), "אב 5 ≤ 10 גד");
 });
 
+test("a fraction in a right-to-left line is not turned over", async () => {
+  const slash = HELVETICA[1]!.replace(" >>", " /Encoding << /Type /Encoding /Differences [47 /fraction] >> >>");
+  assert.equal(await readLine([[40, "DC"], [58, "1/2", "F2"], [80, "BA"]], slash), "אב 1\u20442 גד");
+});
+
 test("a number keeps the signs drawn in another font, as the ₪ of a web font is", async () => {
   const signs = HEBREW.replace("/LastChar 70", "/LastChar 74")
     .replace("600]", "600 600 600 600 600]")

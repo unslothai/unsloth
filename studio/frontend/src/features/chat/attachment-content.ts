@@ -2082,7 +2082,7 @@ type PdfTextItem = { str: string; font: string; x: number; y: number; width: num
 // The letters and vowel marks of right-to-left scripts.
 const RTL_TEXT = /(?=[\p{L}\p{M}])[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/gu;
 const LETTER = /\p{L}/gu;
-const NUMBER = /[-+\u2212±#$€£₪]?\p{N}+(?:[-+\u2212±.,:/°′\u00a0\u066b\u066c]+\p{N}+)*[%٪‰°′″]*/u;
+const NUMBER = /[-+\u2212±#\p{Sc}]?\p{N}+(?:[-+\u2212±.,:/\u2044°′\u00a0\u066b\u066c]+\p{N}+)*[%٪‰°′″\p{Sc}]*/u;
 const WHOLE_NUMBER = new RegExp(`^${NUMBER.source}$`, "u");
 const NUMBER_OR_CHAR = new RegExp(`${NUMBER.source}|[^]`, "gu");
 const MIRRORED = "()[]{}<>«»‹›≤≥≦≧⩽⩾≪≫";
@@ -2128,14 +2128,14 @@ function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
     end = start + 1;
     if (phrase && !is(start, "other")) for (end = stop; is(end - 1, "other"); ) end--;
     else {
-      const first = isSign(start, end, /^[\u2212±#$€£₪]$/) ? end : start;
+      const first = isSign(start, end, /^[\u2212±#\p{Sc}]$/u) ? end : start;
       if (is(first, "number")) {
         // One number can be drawn in several pieces.
         for (let next = (end = first + 1); next < stop; end = ++next) {
-          if (/^[.,:/\u066b\u066c]$/.test(pieces[next]!.str) || isSign(next, next - 1, /^[\u2212°′]$/)) next++;
+          if (/^[.,:/\u2044\u066b\u066c]$/.test(pieces[next]!.str) || isSign(next, next - 1, /^[\u2212°′]$/)) next++;
           if (!is(next, "number")) break;
         }
-        if (isSign(end, end - 1, /^[%٪‰°′″$€£₪]$/)) end++;
+        if (isSign(end, end - 1, /^[%٪‰°′″\p{Sc}]$/u)) end++;
       }
     }
     if (end === start + 1 && (is(start, "other") || (is(start, "number") && piece.dir === "ltr"))) {
