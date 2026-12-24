@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Iterable, Optional
@@ -175,6 +176,37 @@ def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> in
         return total + server_host_mib({*held} - {owner})
     except Exception as exc:  # noqa: BLE001 - unsized: plan with what is free now, as before
         logger.debug("gpu_residency: could not size the outgoing models' RAM: %s", exc)
+        return 0
+
+
+# Held while a poll walks a loaded pipeline's weights: its references would keep them through the unload's empty_cache().
+_sizing_lock = threading.Lock()
+
+
+def wait_for_sizing() -> None:
+    """For an unload that already dropped its state: returns once no poll holds the model's weights."""
+    with _sizing_lock:
+        pass
+
+
+def media_load_frees_host_mib() -> int:
+    """Host RAM an image or video load picked now gives back before it loads, for the model list. Nothing while several
+    models may stay loaded. Never raises; imports no engine."""
+    with _sizing_lock:
+        return _media_load_frees_host_mib()
+
+
+def _media_load_frees_host_mib() -> int:
+    try:
+        own = _media_pipe(arb.DIFFUSION) if arb.DIFFUSION in arb.residents() else None
+        others = outgoing_host_mib(own)
+        if own is None or current_policy() != "off":
+            return others
+        from core.inference.diffusion_memory import pipeline_host_mib
+
+        return others + pipeline_host_mib(own)
+    except Exception as exc:  # noqa: BLE001 - unsized: the list judges by what is free now, as before
+        logger.debug("gpu_residency: could not size what a media load frees: %s", exc)
         return 0
 
 

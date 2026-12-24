@@ -189,6 +189,11 @@ def _load(config: dict) -> tuple[Any, Any]:
                 from core.inference.diffusion_batched import raise_if_host_memory_error
 
                 raise_if_host_memory_error(exc, "LTX-2.5", "text encoder")
+                if config.get("hosted_only"):
+                    raise RuntimeError(
+                        f"The int8 text encoder file could not be loaded ({exc}), and this Mac does not have the "
+                        "memory to build it from the full-size encoder. Load the model again to fetch the file."
+                    ) from exc
                 _require_room_for_dense(config, exc)
                 print(
                     f"video.ltx25_te: hosted int8 ConvRot encoder unavailable ({exc}); quantizing the dense "
@@ -789,6 +794,24 @@ def _hold_embedding_on_host(config: dict, model: Any, device: str) -> None:
     config["_embed_host_bytes"] = held
 
 
+def _staged_on_apple(config: dict) -> bool:
+    """Only ``video_ltx25.stage_encoder_on_apple`` loads a non-resident encoder on MPS."""
+    return not config.get("resident") and str(config.get("device")).split(":", 1)[0] == "mps"
+
+
+def _staged_parts(config: dict, model: Any) -> Optional[tuple[list, list, list]]:
+    if (os.environ.get(STREAM_ENCODE_ENV) or "").strip() == "0":
+        return None
+    try:
+        parts = _stream_parts(model)
+        if parts is not None and "_embed_host_bytes" not in config and _onloads_whole(model):
+            from core.inference.diffusion_te_embed_host import keep_on_host
+            config["_embed_host_bytes"] = keep_on_host(model, mapped_only = False)
+        return parts
+    except Exception:  # noqa: BLE001 - whole onload instead
+        return None
+
+
 def _encode_plan(
     config: dict,
     model: Any,
@@ -798,6 +821,8 @@ def _encode_plan(
     A card short of the conservative streamed need streams at the measured need before it falls back to the CPU
     (8 GB cards: a 500 s CPU encode against about 20 s streamed)."""
     config.pop("_plan", None)
+    if _staged_on_apple(config):
+        return str(config["device"]), _staged_parts(config, model)
     device = _encode_device(config, model, server_reserved_mib)
     configured = str(config["device"])
     if device != "cpu" or configured.split(":", 1)[0] not in ("cuda", "xpu"):
@@ -1943,9 +1968,9 @@ def _run_encode_on(
         from core.inference.diffusion_te_embed_host import set_device
         set_device(model, device)
     # Onload copies host tensors up and restores by repointing: no 23 GB device-to-host copy per prompt.
-    whole = (
-        _Onload(device) if onloaded and _discrete_card(device) and _onloads_whole(model) else None
-    )
+    # Apple too: Module.to("cpu") would replace the file view with a private copy.
+    repoints = _discrete_card(device) or _staged_on_apple(config)
+    whole = _Onload(device) if onloaded and repoints and _onloads_whole(model) else None
     try:
         if whole is None and onloaded:
             # Inside the try: a Module.to failing part way must still move every weight home for the CPU retry.
