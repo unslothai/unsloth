@@ -133,6 +133,7 @@ class ParsedMcpEntry:
     disabled_tools: Optional[list[str]] = None
     missing: Optional[list[str]] = None
     from_env: bool = False
+    answered: bool = False
 
 
 def _coerce_str_dict(value: dict) -> dict[str, str]:

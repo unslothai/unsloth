@@ -1227,6 +1227,9 @@ async def _switched_to_sign_in(server: dict, refusal: McpAccessRefused) -> bool:
         current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
     ):
         return False
+    # Another check may have reached it while its sign-in was looked up.
+    if mcp_servers_db.saved_tools(current):
+        return False
     mcp_servers_db.update_server(server["id"], {"use_oauth": True, "oauth_flow": OAUTH_FLOW_WEB})
     invalidate_tool_cache(server["id"])
     return True
@@ -1341,6 +1344,7 @@ async def _asks_for_sign_in(entry) -> bool:
     try:
         headers = _normalize_headers(entry.headers)
         await list_tools_async(url = url, headers = headers, timeout = timeout)
+        entry.answered = True
     except McpAccessRefused as exc:
         return await offers_sign_in(url, exc, timeout)
     except Exception:  # noqa: BLE001
@@ -1498,7 +1502,10 @@ def _import_config(
             oauth_flow = OAUTH_FLOW_WEB if asks_sign_in and use_oauth else None,
         )
         seen.append((name, url, None if no_credential else credential))
-        created.append(_row_to_response(mcp_servers_db.get_server(server_id)))
+        row = mcp_servers_db.get_server(server_id)
+        if entry.answered:
+            save_tools(row, [])
+        created.append(_row_to_response(row))
 
     return McpServerImportResult(
         created = created,

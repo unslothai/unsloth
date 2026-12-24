@@ -413,15 +413,33 @@ def test_refresh_keeps_token_auth_where_import_does(vault, headers, login):
     assert _listed(row.id).use_oauth is False
 
 
-def test_one_refusal_does_not_turn_a_working_server_into_a_sign_in_app(vault, monkeypatch):
+@pytest.mark.parametrize("worked_on", ["import", "refresh"])
+def test_one_refusal_does_not_turn_a_working_server_into_a_sign_in_app(
+    vault, monkeypatch, worked_on
+):
     async def listed(**_):
         return mcp_client.McpToolList([{"name": "lookup"}])
 
-    row = _import({"Open": {"url": vault.url, "disabled": True}})["Open"]
     with monkeypatch.context() as working:
         working.setattr(routes_mcp, "list_tools_async", listed)
-        assert asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u")).ok
+        row = _import({"Open": {"url": vault.url, "disabled": worked_on == "refresh"}})["Open"]
+        if worked_on == "refresh":
+            result = asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
+            assert result.ok
     vault.accept("good-token", login = "advertised")
+    result = asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
+    assert result.access_refused and not result.sign_in_required
+    assert _listed(row.id).use_oauth is False
+
+
+def test_a_server_that_works_while_its_sign_in_is_looked_up_is_not_switched(vault, monkeypatch):
+    row = _import({"Open": {"url": vault.url, "disabled": True}})["Open"]
+
+    async def works_meanwhile(*_):
+        mcp_client.save_tools(db.get_server(row.id), mcp_client.McpToolList([{"name": "lookup"}]))
+        return True
+
+    monkeypatch.setattr(routes_mcp, "offers_sign_in", works_meanwhile)
     result = asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
     assert result.access_refused and not result.sign_in_required
     assert _listed(row.id).use_oauth is False
