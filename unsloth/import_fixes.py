@@ -16169,7 +16169,7 @@ def _ct_layers_in_another_group(model, config, checkpoint_files):
             moved.setdefault(fitting[0], []).append(name)
 
     def spent(group, names):
-        """The group's targets that match no other layer: beside the names they would be reported as unmatched."""
+        """Targets that match no other layer: kept, they would be reported as unmatched."""
         names = set(names)
         found = {
             target: {name for name, module in layers if is_match(name, module, target)}
@@ -16221,14 +16221,12 @@ def _ct_config_for_unsloth(
         return config
     config = config.model_copy(deep = True)
     for group, (names, spent) in moved.items():
-        # A full name wins over every pattern.
         scheme = config.config_groups[group]
         scheme.targets = names + [target for target in scheme.targets if target not in spent]
     if skipped:
         config.ignore = list(config.ignore or []) + skipped
     if drop_cache:
         config.kv_cache_scheme = None
-        # The checkpoint's cache scales have no module to go to any more.
         ignored = getattr(model, "_keys_to_ignore_on_load_unexpected", None)
         if ignored is None:
             import transformers

@@ -54,7 +54,6 @@ from .import_fixes import fix_compressed_tensors_kv_cache_in_training
 
 fix_compressed_tensors_kv_cache_in_training()
 del fix_compressed_tensors_kv_cache_in_training
-# FP8 / NVFP4 checkpoints with a KV cache scheme or wrapped Linears (Gemma 4) load here too.
 from .import_fixes import fix_compressed_tensors_model_setup
 
 fix_compressed_tensors_model_setup()
