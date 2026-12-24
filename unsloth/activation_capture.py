@@ -364,6 +364,9 @@ class ActivationCapture:
         for layer_idx, adapters in self._lora_modules.items():
             layer_norms = {}
             for target_name, lora_A, lora_B in adapters:
+                # Reducing a sharded adapter is a collective, and only one rank captures: it would hang.
+                if "DTensor" in (type(lora_A.weight).__name__, type(lora_B.weight).__name__):
+                    continue
                 try:
                     with torch.no_grad():
                         A = lora_A.weight.float()
