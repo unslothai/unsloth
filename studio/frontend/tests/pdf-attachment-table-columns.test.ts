@@ -476,6 +476,13 @@ test("a fraction in a right-to-left line is not turned over", async () => {
   assert.equal(await readLine([[40, "DC"], [58, "1/2", "F2"], [80, "BA"]], slash), "אב 1\u20442 גד");
 });
 
+test("a power with a sign in a right-to-left line is not turned over", async () => {
+  const powers = HELVETICA[1]!.replace(" >>", " /Encoding << /Type /Encoding /Differences [42 /uni00B3 /uni207A 45 /uni207B] >> >>");
+  for (const [drawn, sign] of [["10-*", "\u207b"], ["10+*", "\u207a"]]) {
+    assert.equal(await readLine([[40, "DC"], [58, drawn!, "F2"], [84, "BA"]], powers), `אב 10${sign}³ גד`);
+  }
+});
+
 test("a number keeps the signs drawn in another font, as the ₪ of a web font is", async () => {
   const signs = HEBREW.replace("/LastChar 70", "/LastChar 74")
     .replace("600]", "600 600 600 600 600]")
