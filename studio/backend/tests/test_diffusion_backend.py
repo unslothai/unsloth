@@ -5591,7 +5591,7 @@ def quantise_on_card(fake_runtime, tmp_path, monkeypatch):
 
     monkeypatch.setattr(DiffusionBackend, "_plan_memory", plan)
     with open(tmp_path / "m.gguf", "wb") as f:
-        f.truncate(3_700 << 20)
+        extend_sparse(f, 3_700 << 20)
 
     def load(
         free_gib,
@@ -5604,7 +5604,8 @@ def quantise_on_card(fake_runtime, tmp_path, monkeypatch):
         )
         monkeypatch.setattr(dmod, "settled_snapshot_device_memory", lambda *a, **k: memory)
         if gguf_mib is not None:
-            os.truncate(tmp_path / "m.gguf", gguf_mib << 20)
+            with open(tmp_path / "m.gguf", "r+b") as f:
+                extend_sparse(f, gguf_mib << 20)
         backend = DiffusionBackend()
         _force_cuda_target(backend, monkeypatch)
         built = []
