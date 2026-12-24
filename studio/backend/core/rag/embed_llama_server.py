@@ -1138,7 +1138,6 @@ class LlamaServerBackend:
                     ) from e
         if isinstance(last_exc, httpx.TimeoutException):
             from .embeddings import EmbedderTimeoutError
-
             with self._serve_lock:
                 self._stop_if_hung()
             raise EmbedderTimeoutError(
