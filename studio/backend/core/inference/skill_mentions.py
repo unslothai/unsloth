@@ -255,13 +255,7 @@ def load_mentioned_skills(
                 "resource": "SKILL.md",
             }
             refusal = denial(*call, confirm_tool_calls = confirm_tool_calls, session_id = session_id)
-            if refusal is not None:
-                detail = f"Skill @{name} not loaded: {refusal}"
-                _append_system(messages, detail)
-                if is_latest:
-                    yield {**event, "status": "unavailable", "detail": detail}
-                continue
-            if asks and name in loadable:
+            if refusal is None and asks and name in loadable:
                 approval_id = new_approval_id()
                 slot = begin_tool_decision(session_id, approval_id)
                 from state.tool_approvals import bind_permission_upgrade
@@ -277,15 +271,21 @@ def load_mentioned_skills(
                     verdict = wait_tool_decision(slot, approval_id, cancel_event = cancel_event)
                 finally:
                     abort_tool_decision(slot, approval_id)
-                if verdict != "allow":
-                    detail = (
-                        f"Skill @{name} not loaded: {TOOL_UNATTENDED_MESSAGE}"
-                        if decision_reason(slot) == DECISION_UNATTENDED
-                        else f"Skill @{name} not loaded: approval was denied, expired, or cancelled."
+                if verdict == "allow":
+                    # Again after the wait: a Block saved while the card was open still holds.
+                    refusal = denial(
+                        *call, confirm_tool_calls = confirm_tool_calls, session_id = session_id
                     )
-                    _append_system(messages, detail)
+                elif decision_reason(slot) == DECISION_UNATTENDED:
+                    refusal = TOOL_UNATTENDED_MESSAGE
+                else:
+                    refusal = "approval was denied, expired, or cancelled."
+            if refusal is not None:
+                detail = f"Skill @{name} not loaded: {refusal}"
+                _append_system(messages, detail)
+                if is_latest:
                     yield {**event, "status": "unavailable", "detail": detail}
-                    continue
+                continue
             if is_latest:
                 yield {**event, "status": "loading"}
             result = reads.get(name)

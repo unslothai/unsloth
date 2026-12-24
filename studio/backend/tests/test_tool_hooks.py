@@ -483,6 +483,7 @@ class TestSkillMentions:
         self,
         *texts,
         on_card = None,
+        while_waiting = lambda: None,
     ):
         from core.inference.skill_mentions import load_mentioned_skills
         from core.inference.tools import READ_SKILL_TOOL
@@ -500,6 +501,7 @@ class TestSkillMentions:
         ):
             events.append(event)
             if event["status"] == "awaiting_approval":
+                while_waiting()
                 assert resolve_tool_decision(
                     event["approval_id"], on_card, session_id = "project-site"
                 )
@@ -522,6 +524,17 @@ class TestSkillMentions:
         assert events[0]["tool_rule"] == "Ask first"
         assert loaded is (answer == "allow")
         assert self._load("@skill-creator", "thanks", on_card = answer) == (False, [])
+
+    def test_a_block_saved_while_the_card_waits_holds(self, rules, owner, mention_client):
+        ask = {"name": "Ask first", "tool": "read_skill"}
+        rules([ask])
+        loaded, events = self._load(
+            "@skill-creator",
+            on_card = "allow",
+            while_waiting = lambda: rules([{**ask, "action": "deny"}]),
+        )
+        assert not loaded
+        assert [e["status"] for e in events] == ["awaiting_approval", "unavailable"]
 
     def test_ask_without_a_card_refuses(self, rules, owner, mention_client):
         rules([{"name": "Ask first", "tool": "read_skill"}])
