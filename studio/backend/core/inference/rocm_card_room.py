@@ -32,6 +32,9 @@ _LIMITED: dict[int, list] = {}
 _OUTSIDE: dict[int, int] = {}  # card -> bytes in use outside this PyTorch, last settled reading
 _JUMP = 128 << 20
 _SETTLE_S = 0.2
+# A clip waits at most this long after this module's own empty_cache: its size check reads the card next, and on an
+# RX 9060 XT it refused LTX-2.5's second clip while that memory still counted as used.
+_GIVEN_BACK_S = 1.0
 
 
 def _card(device: Any) -> Optional[int]:
@@ -59,7 +62,7 @@ def _card(device: Any) -> Optional[int]:
         return None
 
 
-def _outside(index: int) -> int:
+def _outside(index: int, settle_s: float = _SETTLE_S) -> int:
     """Bytes of the card in use outside this PyTorch: kernels, HIP itself, other programs."""
     import torch
     from utils.hardware import trusted_mem_get_info
@@ -70,7 +73,7 @@ def _outside(index: int) -> int:
         return max(0, int(total) - int(free) - held)
 
     low, known = read(), _OUTSIDE.get(index)
-    until = time.monotonic() + _SETTLE_S
+    until = time.monotonic() + settle_s
     while (known is None or low > known + _JUMP) and time.monotonic() < until:
         time.sleep(0.005)
         low = min(low, read())
@@ -78,7 +81,11 @@ def _outside(index: int) -> int:
     return low
 
 
-def _set(index: int, room: int) -> bool:
+def _set(
+    index: int,
+    room: int,
+    clip: bool = False,
+) -> bool:
     """PyTorch may hold the card less ``room`` and less what others use. False: a limit set elsewhere stays."""
     import torch
     from utils.hardware import trusted_mem_get_info
@@ -95,6 +102,8 @@ def _set(index: int, room: int) -> bool:
         free, total = trusted_mem_get_info(index)
         if int(free) < room << 20:
             torch.cuda.empty_cache()
+            if clip:
+                _outside(index, _GIVEN_BACK_S)
         held = int(torch.cuda.memory_reserved(index))
         torch.cuda.set_per_process_memory_fraction(
             min(1.0, max(held, int(total) - outside - (room << 20)) / int(total)), index
@@ -153,13 +162,14 @@ def card_room(
     device: Any,
     room: int = NEW_KERNELS_MIB,
     logger: Any = None,
+    clip: bool = False,
 ) -> Iterator[None]:
     """Around work that loads kernels. Other devices: nothing."""
     index = None if device is None else _card(device)
     limited = False
     if index is not None:
         try:
-            limited = _set(index, room)
+            limited = _set(index, room, clip)
         except Exception as exc:  # noqa: BLE001 - render without it, as before
             (logger or logging.getLogger(__name__)).debug("diffusion.rocm_room: not set (%s)", exc)
     try:
@@ -196,10 +206,11 @@ def render_room(
     loras: Any = None,
     logger: Any = None,
     counts: bool = True,
+    clip: bool = False,
 ) -> Iterator[None]:
     """Around one picture request or clip: room while a load still brings new kernels (its first renders, and the first
     one with other LoRAs), after that, or once a render needed the whole card, PyTorch may fill it. ``counts`` False:
-    a pass inside a picture (Hires fix, Detailer)."""
+    a pass inside a picture (Hires fix, Detailer). ``clip``: wait until the driver has an emptied cache back."""
     index = _state_card(state)
     if index is None:
         yield
@@ -207,7 +218,7 @@ def render_room(
     done = _done(state)
     names = tuple(str(entry[0]) for entry in loras or ())
     new = not done["whole"] and (done["renders"] < _FIRST_RENDERS or names != done["loras"])
-    with card_room(index if new else None, logger = logger):
+    with card_room(index if new else None, logger = logger, clip = clip):
         try:
             yield
         finally:

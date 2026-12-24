@@ -37,7 +37,7 @@ class _Card:
 
     def __init__(self, monkeypatch):
         self.total, self.used, self.cached, self.native = 32_624, 24_000, 0, 300
-        self.fraction, self.emptied = 1.0, 0
+        self.fraction, self.emptied, self.late_s = 1.0, 0, 0.014
         monkeypatch.delenv(R.ROOM_ENV, raising = False)
         monkeypatch.setattr(R, "_LIMITED", {})
         monkeypatch.setattr(R, "_OUTSIDE", {})
@@ -84,7 +84,7 @@ class _Card:
 
     def give_back(self, mib):
         self.cached -= mib
-        self.late.append((mib, self.now + 0.014))
+        self.late.append((mib, self.now + self.late_s))
 
     def fill(self):
         """What a render does to PyTorch's cache: it grows until the limit or the card stops it."""
@@ -123,6 +123,35 @@ def test_memory_the_driver_reports_late_does_not_lower_the_limit(card, known, be
         card.fill()
     with R.card_room("cuda"):
         assert abs(card.fraction * card.total - (card.total - card.native - R.NEW_KERNELS_MIB)) <= 1
+
+
+@pytest.mark.parametrize("clip", [True, False])
+@pytest.mark.parametrize("late", [0.014, 0.6])
+def test_a_clip_starts_when_the_driver_has_the_cache_back(card, late, clip):
+    """A clip checks its size right after: memory still counted as used there refuses it on a card with room."""
+    card.late_s = late
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    for render in range(R._FIRST_RENDERS):
+        start = card.now
+        with R.render_room(state, clip = clip):
+            assert card.emptied == render
+            if clip:
+                assert card.free == card.total - card.used - card.cached - card.native
+            if render:  # the first one reads what is outside PyTorch
+                assert card.now - start <= (late + 0.02 if clip else 0)
+            card.native += 60
+            card.fill()
+
+
+def test_a_card_that_stays_full_holds_a_clip_up_once(card):
+    card.late_s = 60.0
+    card.fill()
+    start = card.now
+    with R.card_room("cuda", clip = True):
+        assert card.now - start <= R._SETTLE_S + R._GIVEN_BACK_S + 0.02
+    start = card.now
+    with R.card_room("cuda", clip = True):
+        assert card.emptied == 2 and card.now == start
 
 
 def test_only_a_jump_is_read_again(card):
@@ -459,7 +488,7 @@ def _order(
 
     @contextlib.contextmanager
     def room(*args, **kwargs):
-        order.append("in")
+        order.append("clip in" if kwargs.get("clip") else "in")
         yield
         order.append("out")
 
@@ -487,7 +516,7 @@ def test_every_clip_renders_inside_the_room(video_runtime, tmp_path, monkeypatch
     backend = video.VideoBackend()
     _load_gguf(backend, tmp_path)
     backend.generate(prompt = "p", width = 256, height = 256, num_frames = 9, fps = 8)
-    assert order == ["in", "render", "out"]
+    assert order == ["clip in", "render", "out"]
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -519,7 +548,7 @@ def test_a_clip_lifts_the_limit_once_when_its_decode_begins(
     monkeypatch.setattr(video, "_carried_call", call)
     backend.generate(prompt = "p", width = 256, height = 256, num_frames = 9, fps = 8)
     assert [x for x in order if x != "render"] == [
-        "in",
+        "clip in",
         "denoised",
         "lift",
         "decode",
