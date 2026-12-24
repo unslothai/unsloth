@@ -141,6 +141,7 @@ def _run(
     resume = "-",
     mode = "plain",
     optim = "adamw_torch",
+    dcp = False,
 ):
     port = free_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
@@ -155,6 +156,8 @@ def _run(
     )
     if mode == "recompute, rows kept":
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
+    if dcp:
+        env["UNSLOTH_FSDP2_DCP_OPTIM"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
     if world > 1:
@@ -296,6 +299,17 @@ def test_optimizers_that_read_the_whole_weight(work, optim):
     )
     assert resumed["loss"][-2:] == pytest.approx(run["loss"][-2:], abs = 2e-4)
     _same_adapter(work, f"both_{optim}", f"again_{optim}")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+def test_fsdp2_alone_resumes_its_sharded_optimizer(work):
+    """LoRA leaves the Trainer's no-decay group empty, which the resume's group matching looks at."""
+    saved = _run(work, "dcp", 2, "fsdp=1", dcp = True)
+    checkpoint = work / "dcp" / "checkpoint-2"
+    assert list(checkpoint.rglob(".metadata")) and not (checkpoint / "optimizer.pt").exists()
+    resumed = _run(work, "again_dcp", 2, "fsdp=1", dcp = True, resume = checkpoint)
+    assert resumed["loss"][-2:] == pytest.approx(saved["loss"][-2:], abs = 2e-4)
+    _same_adapter(work, "dcp", "again_dcp")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")

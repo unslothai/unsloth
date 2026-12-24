@@ -5670,6 +5670,7 @@ def _dropped_empty_group(saved, live):
     # does a run that splits its groups by tensor kind (expert parallel with FSDP2, saved by parameter name).
     if all(g["params"] for g in live):
         return False
+    # False for sharded checkpoint metadata, which holds no parameter names: only the group count is known there.
     named = all(isinstance(g.get("params"), (list, tuple)) for g in saved)
     return len(saved) < len(live) or (
         named and (len(saved) > len(live) or all(g["params"] for g in saved))
@@ -6603,7 +6604,7 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
         return
     if unsplit and not (
         any("optim_bits" in g for g in saved.values())
-        or _dropped_empty_group(saved, optimizer.param_groups)
+        or _dropped_empty_group(list(saved.values()), optimizer.param_groups)
     ):
         return
     live_split = any(g.get("optim_bits") == 32 for g in state.get("param_groups") or [])
