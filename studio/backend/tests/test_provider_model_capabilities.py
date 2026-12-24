@@ -115,7 +115,10 @@ def test_custom_reads_only_valid_published_reasoning():
     splash = {"thinks": True, "efforts": ["xhigh", "low", "medium", "high"], "default": "xhigh"}
     ladder = ["low", "medium", "high", "xhigh"]
     assert read(splash) == [(ladder, False, "xhigh")]
-    assert read({**splash, "thinks": False, "default": "none"}) == [(ladder, False, None)]
+    assert read({**splash, "thinks": False, "default": "none"}) == [(ladder, False, "none")]
+    off = {"supported_efforts": ["none", "low", "high"], "default_effort": "none"}
+    assert read(off) == [(["low", "high"], False, "none")], "Off can be the default"
+    assert read({**off, "mandatory": True}) == [(["low", "high"], True, None)]
     openrouter = {"supported_efforts": ["none", "max"], "mandatory": True, "default_effort": "max"}
     assert read(openrouter) == [(["max"], True, "max")]
     assert read({"efforts": ["low", "turbo", 3], "default": ["low"], "mandatory": "yes"}) == [

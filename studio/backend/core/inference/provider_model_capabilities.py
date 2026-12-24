@@ -79,12 +79,14 @@ def custom_model_capabilities(raw: dict[str, Any]) -> dict[str, Any] | None:
     if not efforts:
         return None
     default = record.get("default_effort") or record.get("default")
+    mandatory = record.get("mandatory") is True
+    offered = efforts if mandatory else ["none", *efforts]
     return {
         "id": model_id.strip(),
         "reasoning": {
             "supported_efforts": efforts,
-            "mandatory": record.get("mandatory") is True,
-            "default_effort": default if default in efforts else None,
+            "mandatory": mandatory,
+            "default_effort": default if default in offered else None,
         },
     }
 
