@@ -769,6 +769,7 @@ export {
   composerKeyEventForImeSubmit,
   effectiveSendShortcut,
   followUpSubmitIntent,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
   parkedSendSteer,
   steeringInsertionIndex,

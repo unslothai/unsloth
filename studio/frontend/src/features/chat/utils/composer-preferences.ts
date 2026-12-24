@@ -30,9 +30,18 @@ export function imeKeydownBlocksComposerSubmit(
     event.key !== "Enter" ||
     event.metaKey ||
     event.ctrlKey ||
+    event.repeat === true ||
     imeSessionOpen ||
     msSinceCompositionEnd < IME_COMMIT_KEYDOWN_MS
   );
+}
+
+/** An Enter the engine does not call composing ends the session, so a lost compositionend costs one press. */
+export function enterClosesImeSession(event: {
+  key: string;
+  nativeEvent: { isComposing?: boolean };
+}): boolean {
+  return event.key === "Enter" && !event.nativeEvent.isComposing;
 }
 
 export type InputImeState = {
