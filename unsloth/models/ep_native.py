@@ -2327,6 +2327,11 @@ def _cast_auto_bf16_adapters(trainer):
     wraps the model, as DDP's buckets keep the dtype they were built with (a later cast leaves each rank its own
     gradient of the other adapters). Only for the AdamW kinds that step bfloat16 weights with stochastic rounding;
     the tags always go, so nothing casts these adapters once DDP holds them."""
+    tagged = [
+        p for p in trainer.model.parameters() if p.__dict__.pop("_unsloth_auto_bf16_lora", False)
+    ]
+    if not tagged:
+        return  # also keeps unsloth.optimizers (it needs the whole package) out of a plain torch process
     from ..optimizers.bf16_stochastic_rounding import (
         _innermost_optimizer,
         _kind,
@@ -2346,8 +2351,8 @@ def _cast_auto_bf16_adapters(trainer):
         or any(_callers_method(trainer, name) for name in _OPTIMIZER_FACTORIES)
     ):
         rounds = False
-    for p in trainer.model.parameters():
-        if p.__dict__.pop("_unsloth_auto_bf16_lora", False) and rounds and p.dtype == torch.float32:
+    for p in tagged:
+        if rounds and p.dtype == torch.float32:
             p.data = p.data.to(torch.bfloat16)
 
 
