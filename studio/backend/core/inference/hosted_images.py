@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import base64
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Mapping, Optional
 from urllib.parse import urlsplit
 
@@ -192,8 +192,11 @@ def provider_models(
 def find(
     provider_type: Optional[str], base_url: Optional[str], model: str
 ) -> Optional[HostedImageModel]:
-    wanted = _SNAPSHOT_RE.sub("", model.strip().lower())
-    return next((m for m in provider_models(provider_type, base_url) if m.id == wanted), None)
+    model = model.strip()
+    wanted = _SNAPSHOT_RE.sub("", model.lower())
+    spec = next((m for m in provider_models(provider_type, base_url) if m.id == wanted), None)
+    # The caller's own id: a dated snapshot must not run as the moving alias.
+    return None if spec is None else replace(spec, id = model)
 
 
 def is_gpt_image(model: str) -> bool:

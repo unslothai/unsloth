@@ -146,7 +146,8 @@ test("each computer is offered the versions it can load, with their real downloa
 });
 
 test("a card that does not fit, or a computer not yet known, offers nothing", () => {
-  assert.deepEqual(cardsOf("image", mac(8)).map((c) => c.entry.id), ["image-edit"]);
+  assert.deepEqual(cardsOf("image", mac(8)), []);
+  assert.ok(cardsOf("image", mac(16)).length > 0);
   assert.deepEqual(cardsOf("image", cpu(2)), []);
   assert.deepEqual(cardsOf("video", nvidia(4, 2)), []);
   assert.deepEqual(cardsOf("image", { ...nvidia(24, 64), budgetKnown: false }), []);

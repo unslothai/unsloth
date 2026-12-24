@@ -60170,6 +60170,7 @@ async def _external_image_generation(
                             "generation_count": len(images),
                             "model": external_model,
                             "model_kind": "connection",
+                            "provider_id": provider_id,
                             **({"connection_options": hosted_choices} if hosted_choices else {}),
                             "created_at": created_at,
                             # Recorded like a local edit, so Restore reopens Edit.
@@ -60234,6 +60235,7 @@ async def _remote_unsloth_image_generation(
                         "height": image.height,
                         "model": model,
                         "model_kind": "connection",
+                        "provider_id": body.provider_id.strip(),
                         "provider_name": run.name,
                         "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
                         "created_at": created_at,

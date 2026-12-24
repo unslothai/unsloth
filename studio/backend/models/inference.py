@@ -6470,6 +6470,7 @@ class GalleryImage(BaseModel):
         None, description = "The other computer that drew it, by its connection's name"
     )
     provider_type: Optional[str] = Field(None, description = "That connection's type")
+    provider_id: Optional[str] = Field(None, description = "The saved connection that drew it")
     sources: Optional[Dict[str, Any]] = Field(
         None,
         description = "Which input images were kept: init, mask and references, each a gallery id or a content "

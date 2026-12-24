@@ -455,6 +455,7 @@ export interface GalleryImage {
   connection_options?: Record<string, string> | null;
   provider_name?: string | null;
   provider_type?: string | null;
+  provider_id?: string | null;
   created_at: number;
   xy_grid?: {
     x: { field: string; index: number | null; values: Array<number | string>; labels: string[] };
