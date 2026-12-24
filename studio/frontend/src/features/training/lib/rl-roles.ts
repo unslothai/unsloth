@@ -164,9 +164,12 @@ export function joinedPromptColumns(
     !(column in roles) &&
     mapping[column] !== RL_IGNORE;
   const unread = (column: string) => free(column) && !compareTo.includes(column);
-  if (prompt === "instruction") {
-    return unread("input") && typeof row.input === "string"
-      ? { before: [], after: ["input"] }
+  if (prompt.toLowerCase() === "instruction") {
+    const input = columns.find(
+      (column) => column.toLowerCase() === "input" && unread(column),
+    );
+    return input !== undefined && typeof row[input] === "string"
+      ? { before: [], after: [input] }
       : none;
   }
   if (objective !== "grpo" || !answer) return none;

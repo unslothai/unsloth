@@ -1559,6 +1559,29 @@ def test_alpaca_instruction_and_input_both_reach_the_prompt():
     assert out[1]["prompt"][-1]["content"] == "Say hi."
     ignored, _ = format_rl_dataset(ds, "dpo", mapping = {"input": "ignore"})
     assert ignored[0]["prompt"][-1]["content"] == "Identify the odd one out."
+    titled = Dataset.from_list([{"Instruction": "Translate", "Input": "hello", "Output": "salut"}])
+    out, _ = format_rl_dataset(titled, "grpo")
+    assert out[0]["prompt"][-1]["content"] == "Translate\n\nhello"
+    ignored, _ = format_rl_dataset(titled, "grpo", mapping = {"Input": "ignore"})
+    assert ignored[0]["prompt"][-1]["content"] == "Translate"
+
+
+@pytest.mark.parametrize("reply", [None, "The"])
+def test_grpo_prompts_give_the_template_a_thinking_field_as_reasoning_content(reply):
+    class Tok:
+        chat_template = "{{ message.reasoning_content }}"
+
+        def apply_chat_template(self, messages, tokenize, add_generation_prompt, **kwargs):
+            return "".join(f"[{m.get('reasoning_content', '')}]{m['content']}" for m in messages)
+
+    prompt = [
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b", "thinking": "why"},
+    ]
+    if reply is None:
+        prompt.append({"role": "user", "content": "c"})
+    out, rendered = render_grpo_prompts(Dataset.from_list([{"prompt": prompt}]), Tok(), None)
+    assert rendered and out[0]["prompt"].startswith("[]a[why]b")
 
 
 def test_sharegpt_turns_and_single_message_cells_become_messages():

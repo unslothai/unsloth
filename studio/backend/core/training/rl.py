@@ -416,19 +416,25 @@ def format_rl_dataset(
     pair = choice = None
     if objective == "grpo":
         pair, choice = _prompt_sources(dataset, columns, roles, mapping or {}, keep_columns)
+    # Role names match in any case, so Alpaca's Instruction / Input headers do too.
+    alpaca_input = None
+    if roles.get("prompt", "").lower() == "instruction":
+        alpaca_input = next(
+            (
+                c
+                for c in columns
+                if c.lower() == "input"
+                and c not in roles.values()
+                and c not in keep_columns
+                and (mapping or {}).get(c) != _IGNORE_ROLE
+            ),
+            None,
+        )
 
     def convert(row: dict) -> dict:
         value = full_prompt(row, roles["prompt"], pair, choice) if "prompt" in roles else []
-        extra_input = row.get("input")
-        if (
-            roles.get("prompt") == "instruction"
-            and "input" not in roles.values()
-            and "input" not in keep_columns
-            and (mapping or {}).get("input") != _IGNORE_ROLE
-            and isinstance(value, str)
-            and isinstance(extra_input, str)
-            and extra_input.strip()
-        ):
+        extra_input = row.get(alpaca_input) if alpaca_input else None
+        if isinstance(value, str) and isinstance(extra_input, str) and extra_input.strip():
             value = f"{value}\n\n{extra_input}"
         mapped = _as_messages(value, "user") if "prompt" in roles else []
         system = row.get(roles["system"]) if "system" in roles else None
@@ -632,15 +638,26 @@ def render_grpo_prompts(
     )
     drop = [c for c in ("tools", "chat_template_kwargs") if c in columns]
     from core.training.rewards import PREFILL_COLUMN, TOOLS_COLUMN
+    from utils.datasets.chat_templates import _thinking_as_reasoning_content
 
     keep_tools = keep_turns and "tools" in drop
+    thoughts = any(
+        isinstance(p, list) and _thinking_as_reasoning_content(tokenizer, p) is not p
+        for p in dataset["prompt"]
+    )
     # TRL drops an assistant prefill's continuation, and the rewards need the prefill.
     prefills = any(
         isinstance(p, list) and p and isinstance(p[-1], dict) and p[-1].get("role") == "assistant"
         for p in dataset["prompt"]
     )
     if not (
-        thinking or nulls or tools or row_kwargs or prefills or _has_tool_ended_prompts(dataset)
+        thinking
+        or nulls
+        or tools
+        or row_kwargs
+        or prefills
+        or thoughts
+        or _has_tool_ended_prompts(dataset)
     ):
         if keep_tools:
             dataset = dataset.map(lambda row: {TOOLS_COLUMN: json.dumps(_row_tools(row))})
@@ -654,6 +671,8 @@ def render_grpo_prompts(
             isinstance(prompt, list) and bool(prompt) and prompt[-1].get("role") == "assistant"
         )
         messages = _without_nulls(_without_padded_arguments(prompt, row_tools))
+        if isinstance(messages, list):
+            messages = _thinking_as_reasoning_content(tokenizer, messages)
         tool_kwargs = {"tools": row_tools} if row_tools else {}
         template_kwargs = {**kwargs, **_row_template_kwargs(row)}
         variants = _template_variants(tokenizer, [messages], **tool_kwargs, **template_kwargs)

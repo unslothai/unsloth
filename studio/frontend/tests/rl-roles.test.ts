@@ -291,5 +291,8 @@ test("the passage and options a question comes with are shown as part of the pro
   assert.deepEqual(joined(squad, {}, ["context"]).before, []);
   const alpaca = { instruction: "i", input: "x", chosen: "c", rejected: "r" };
   assert.deepEqual(joined(alpaca, {}, [], "dpo").after, ["input"]);
+  const titled = { Instruction: "i", Input: "x", Output: "o" };
+  assert.deepEqual(joined(titled, {}, ["answer"]).after, ["Input"]);
+  assert.deepEqual(joined(titled, { Input: RL_IGNORE }, ["answer"]).after, []);
   assert.deepEqual(joined({ instruction: "i", input: "42" }, {}, ["input"]).after, []);
 });
