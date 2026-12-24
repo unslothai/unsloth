@@ -2877,6 +2877,9 @@ def _install_gguf_metadata_memo():
 
         _read_metadata._unsloth_fast_gguf = True
         reader_module._read_metadata = _read_metadata
+    if reader_module is not None:
+        from .gguf_fast_read import install_parallel_gguf_reads
+        install_parallel_gguf_reads(reader_module)
     _GGUF_METADATA_HOOKED.append(original)
 
 
