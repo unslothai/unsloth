@@ -865,7 +865,6 @@ server.serve_forever()
 
 @pytest.fixture
 def stub_embed_server(monkeypatch):
-    """A backend whose spawns are real child processes, one per mode in turn."""
     import httpx
     from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
 
@@ -898,7 +897,6 @@ def stub_embed_server(monkeypatch):
 def test_a_server_that_hangs_twice_is_stopped_and_the_next_request_starts_a_new_one(
     stub_embed_server, monkeypatch, caplog
 ):
-    """Left running, it kept the GPU at 100% until the user unloaded the embedding model."""
     b, modes, procs = stub_embed_server
     modes += ["hung", "hung", "ok"]
     monkeypatch.setattr(config, "EMBED_REQUEST_TIMEOUT_S", 1.0)
@@ -974,7 +972,6 @@ def test_unloading_does_not_wait_for_a_hung_server_to_answer(
 
 
 def test_a_slow_server_that_times_out_twice_keeps_running(stub_embed_server, caplog):
-    """Its step in flight outlasts the request; the tiny one is answered only after it."""
     b, modes, procs = stub_embed_server
     modes += ["slow", "slow"]
     with caplog.at_level("WARNING", logger = mod.logger.name):

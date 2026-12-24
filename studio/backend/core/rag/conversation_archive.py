@@ -573,7 +573,6 @@ def _embedder_in_use() -> tuple:
 
 
 def _resting() -> bool:
-    """Unloading the embedder, or changing its model or device, ends the rest."""
     return time.monotonic() < _rest_until and _rested_embedder == _embedder_in_use()
 
 
@@ -584,7 +583,6 @@ def _rest_embedder(exc: embeddings.EmbedderTimeoutError, model: str) -> None:
     if embedder != _rested_embedder:
         _rest_s = 0.0
     elif time.monotonic() < _rest_until:
-        # A caller that was already waiting when the rest began.
         _rest_hung = _rest_hung or exc.stopped
         return
     _rest_s = min(max(_REST_S, _rest_s * 2), _REST_MAX_S)
@@ -594,7 +592,6 @@ def _rest_embedder(exc: embeddings.EmbedderTimeoutError, model: str) -> None:
 
 
 def _rest_if_hung(exc: Exception, model: str) -> None:
-    """For work a reply waits on: a server that is only slow keeps being used."""
     if isinstance(exc, embeddings.EmbedderTimeoutError) and exc.stopped:
         _rest_embedder(exc, model)
 
@@ -768,21 +765,18 @@ def _prewarm_thread(
     messages: list[dict],
     stopped: Callable[[], bool] = lambda: False,
 ) -> None:
-    """Runs as the chat's account, whose own embedding model is the one that rests after a timeout."""
     if _resting() or not can_archive(thread_id):
         return
     model = config.effective_embedding_model()
     try:
         _prewarm_turns(thread_id, messages, stopped, model)
     except embeddings.EmbedderTimeoutError as exc:
-        # The same turns would time out again after every reply.
         _rest_embedder(exc, model)
 
 
 def _prewarm_turns(
     thread_id: str, messages: list[dict], stopped: Callable[[], bool], model: str
 ) -> None:
-    """Embeds unarchived turns oldest first; writes nothing to the archive, so none goes stale."""
     from core.inference.context_window import group_turns
 
     if not _embedder_free():
@@ -1473,7 +1467,7 @@ def reachable() -> bool:
         embeddings.token_counter(model)("")
         embeddings.encode(["x"], model_name = model, normalize = True)
         return True
-    except Exception as exc:  # noqa: BLE001 -- an unreachable archive is "no", never an error
+    except Exception as exc:  # noqa: BLE001
         _rest_if_hung(exc, model)
         logger.debug("conversation_archive.unreachable", exc_info = True)
         return False

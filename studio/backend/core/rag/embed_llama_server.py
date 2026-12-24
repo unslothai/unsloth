@@ -187,7 +187,6 @@ class LlamaServerBackend:
         self._served_identity_local = threading.local()
         self._closed = False
         self._process: subprocess.Popen | None = None
-        # Set while _stop_if_hung waits for an answer, so an unload need not wait with it.
         self._probed: subprocess.Popen | None = None
         self._port: int | None = None
         self._stdout_lines: list[str] = []
@@ -1150,9 +1149,7 @@ class LlamaServerBackend:
         raise RuntimeError(f"llama-server embedder POST {path} failed after retry") from last_exc
 
     def _stop_if_hung(self) -> bool:
-        """Caller holds _serve_lock. A slow server drops the abandoned request and answers a tiny one after the
-        step in flight, which gets as long as a whole request; a hung one would keep the GPU busy until someone
-        unloads it. The next request starts a new server."""
+        """Caller holds _serve_lock. Stops only a server that misses a tiny probe; slow ones keep running."""
         with self._operation_condition:
             if self._closed:
                 return False

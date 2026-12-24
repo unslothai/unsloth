@@ -2138,7 +2138,6 @@ def test_an_interrupted_gap_requeues_what_it_did_not_finish(conn, monkeypatch):
 
 
 def _timing_out_embedder(monkeypatch, stopped = True):
-    """Records every encode; each one fails as a hung embed server does while ``hung[0]`` is set."""
     from core.rag import embeddings
 
     monkeypatch.setattr(conversation_archive, "_rest_s", 0.0)
@@ -2184,7 +2183,6 @@ def test_a_background_timeout_is_not_repeated_after_every_reply(conn, monkeypatc
 
 
 def test_the_rest_holds_the_embedding_model_of_the_chats_own_account(conn, monkeypatch):
-    """The worker thread itself reads the owner's settings."""
     from utils.account_context import AccountContext, current_account, run_as
 
     calls, hung = _timing_out_embedder(monkeypatch)
@@ -2210,7 +2208,6 @@ def test_the_rest_holds_the_embedding_model_of_the_chats_own_account(conn, monke
 
 
 def test_a_reply_does_not_wait_for_a_resting_embedder(conn, monkeypatch):
-    """Its evicted turns get keyword copies at once; unloading the embedder ends the rest."""
     from core.rag import embeddings
 
     calls, hung = _timing_out_embedder(monkeypatch)
@@ -2263,7 +2260,6 @@ def test_turns_kept_for_keywords_during_the_rest_get_vectors_after_a_restart(con
         ).fetchone()[0]
 
     assert keyword_only() == 3
-    # A new process knows of no rest.
     hung[0] = False
     monkeypatch.setattr(conversation_archive, "_rest_until", 0.0)
     assert conversation_archive.archive_turns("rest-restart", turns) == 3
@@ -2285,7 +2281,6 @@ def test_the_rest_leaves_archived_turns_and_another_model_alone(conn, monkeypatc
     assert conversation_archive.archive_turns("rest-archived", turns) == 0
     assert not conversation_archive.degraded()
 
-    # A caller that queued before the rest does not lengthen it.
     until = conversation_archive._rest_until
     conversation_archive._rest_embedder(timeout, model)
     assert conversation_archive._rest_until == until
