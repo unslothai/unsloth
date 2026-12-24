@@ -338,7 +338,7 @@ _FAKE_BINARY = "/bin/llama-server"
 
 def _intercept_server_popen(
     monkeypatch,
-    proc,
+    proc = None,
     captured = None,
 ):
     """Answer only the embed server's own launch; a process-wide Popen patch replaced other threads'
@@ -348,7 +348,7 @@ def _intercept_server_popen(
         if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == _FAKE_BINARY:
             if captured is not None:
                 captured["cmd"] = list(cmd)
-            return proc
+            return proc if proc is not None else _FakeProc()
         return _REAL_POPEN(cmd, *args, **kwargs)
 
     monkeypatch.setattr(mod.subprocess, "Popen", popen)
@@ -397,14 +397,12 @@ def test_spawn_refreshes_pooling_for_a_replaced_model(monkeypatch, tmp_path):
     proc = _FakeProc(alive = True)
     captured = {}
 
-    monkeypatch.setattr(backend, "_resolve_binary", lambda: _FAKE_BINARY)
-    monkeypatch.setattr(backend, "_resolve_model_path", lambda model_name = None: str(path))
     monkeypatch.setattr(backend, "_find_free_port", lambda: 47000)
     monkeypatch.setattr(backend, "_wait_for_health", lambda *a, **k: True)
     monkeypatch.setattr(backend, "_build_env", lambda *a, **k: {})
 
     _intercept_server_popen(monkeypatch, proc, captured)
-    backend._spawn_once(False)
+    backend._spawn_once(False, _FAKE_BINARY, str(path))
 
     assert captured["cmd"][captured["cmd"].index("--pooling") + 1] == "mean"
     assert backend._model_pooling == "mean"
@@ -434,13 +432,11 @@ def test_a_process_started_elsewhere_during_spawn_does_not_replace_the_server_co
         thread.join(timeout = 30)
         return True
 
-    monkeypatch.setattr(backend, "_resolve_binary", lambda: _FAKE_BINARY)
-    monkeypatch.setattr(backend, "_resolve_model_path", lambda model_name = None: str(path))
     monkeypatch.setattr(backend, "_find_free_port", lambda: 47000)
     monkeypatch.setattr(backend, "_wait_for_health", health_while_another_thread_spawns)
     monkeypatch.setattr(backend, "_build_env", lambda *a, **k: {})
     _intercept_server_popen(monkeypatch, proc, captured)
-    backend._spawn_once(False)
+    backend._spawn_once(False, _FAKE_BINARY, str(path))
 
     assert foreign.get("real") is True, "the other thread was handed the fake server"
     assert captured["cmd"][0] == _FAKE_BINARY
@@ -480,14 +476,27 @@ def test_server_outlives_the_ingestion_thread_that_started_it(monkeypatch, tmp_p
         b._kill_process()
 
 
+def _stub_spawn_model(monkeypatch, backend):
+    def resolve(model_name = None):
+        repo = config.effective_gguf_repo_for_embedding_model(
+            model_name or config.effective_embedding_model()
+        )
+        return backend._adopt_model_path(f"/{repo}.gguf", repo)
+
+    monkeypatch.setattr(backend, "_resolve_binary", lambda: _FAKE_BINARY)
+    monkeypatch.setattr(backend, "_resolve_model_path", resolve)
+
+
 def test_spawn_auto_falls_back_to_cpu_on_gpu_failure(monkeypatch):
     monkeypatch.setattr(config, "EMBED_DEVICE", "auto")
     monkeypatch.setattr(LlamaServerBackend, "_gpu_available", staticmethod(lambda: True))
     b = LlamaServerBackend()
+    _stub_spawn_model(monkeypatch, b)
     calls = []
 
-    def fake_spawn_once(use_gpu, model_name = None):
+    def fake_spawn_once(use_gpu, binary, model_path):
         calls.append(use_gpu)
+        b._on_gpu = use_gpu
         if use_gpu:
             raise RuntimeError("CUDA out of memory")
 
@@ -497,11 +506,59 @@ def test_spawn_auto_falls_back_to_cpu_on_gpu_failure(monkeypatch):
     assert b._force_cpu is True
 
 
+@pytest.mark.parametrize("switch_error", [None, OSError, RuntimeError])
+def test_cpu_fallback_survives_successful_and_failed_model_switches(
+    monkeypatch, request, switch_error
+):
+    backend = LlamaServerBackend()
+    request.addfinalizer(backend._shutdown)
+    _stub_spawn_model(monkeypatch, backend)
+    monkeypatch.setattr(config, "EMBED_DEVICE", "auto")
+    monkeypatch.setattr(config, "embed_device_preference", lambda: "auto")
+    monkeypatch.setattr(config, "effective_gguf_repo_for_embedding_model", lambda model: model)
+    monkeypatch.setattr(backend, "_gpu_available", lambda: True)
+    first, second = "org/first-GGUF", "org/second-GGUF"
+    resolve = backend._resolve_model_path
+    resolutions, launches = [], []
+
+    def resolve_model(model):
+        resolutions.append(model)
+        if model == second and switch_error and resolutions.count(second) == 1:
+            raise switch_error("download failed")
+        return resolve(model)
+
+    def spawn_once(use_gpu, binary, model_path):
+        launches.append((backend._model_repo, use_gpu))
+        backend._on_gpu = use_gpu
+        if backend._model_repo == first and use_gpu:
+            raise RuntimeError("GPU start failed")
+
+    monkeypatch.setattr(backend, "_resolve_model_path", resolve_model)
+    monkeypatch.setattr(backend, "_spawn_once", spawn_once)
+    backend._spawn(first)
+    if switch_error:
+        with pytest.raises(switch_error, match = "download failed"):
+            backend._spawn(second)
+        assert resolutions == [first, second]
+    backend._spawn(first)
+    backend._spawn(second)
+    backend._spawn(first)
+    assert launches == [
+        (first, True),
+        (first, False),
+        (first, False),
+        (second, True),
+        (first, False),
+    ]
+
+
 def test_spawn_explicit_gpu_does_not_fall_back(monkeypatch):
     monkeypatch.setattr(config, "EMBED_DEVICE", "gpu")
     b = LlamaServerBackend()
+    _stub_spawn_model(monkeypatch, b)
 
-    def fake_spawn_once(use_gpu, model_name = None):
+    def fake_spawn_once(use_gpu, binary, model_path):
+        b._on_gpu = use_gpu
         raise RuntimeError("CUDA out of memory")
 
     monkeypatch.setattr(b, "_spawn_once", fake_spawn_once)
@@ -513,6 +570,81 @@ def test_spawn_explicit_gpu_does_not_fall_back(monkeypatch):
 def _embed_response(vectors):
     items = [{"index": i, "embedding": v} for i, v in enumerate(vectors)]
     return {"data": list(reversed(items))}
+
+
+@pytest.mark.parametrize("change_during", ["binary lookup", "GPU startup"])
+def test_encode_keeps_cpu_fallback_with_the_repo_that_failed(
+    monkeypatch, tmp_path, request, change_during
+):
+    import httpx
+    from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
+
+    backend = LlamaServerBackend()
+    request.addfinalizer(backend._shutdown)
+    model = "org/embed"
+    repo_a, repo_b = "org/first-GGUF", "org/second-GGUF"
+    selected = repo_a
+    paths = {repo: tmp_path / f"{repo.split('/')[1]}.gguf" for repo in (repo_a, repo_b)}
+    for path in paths.values():
+        path.touch()
+    launches = []
+    fail_start = True
+
+    def resolve_binary():
+        nonlocal selected
+        if fail_start and change_during == "binary lookup":
+            selected = repo_b
+        backend._binary_path_revision = custom_llama_cpp_path_revision()
+        return _FAKE_BINARY
+
+    def healthy(*args):
+        nonlocal selected, fail_start
+        cmd = captured["cmd"]
+        launches.append((Path(cmd[cmd.index("-m") + 1]), cmd[cmd.index("-ngl") + 1]))
+        if fail_start:
+            fail_start = False
+            if change_during == "GPU startup":
+                selected = repo_b
+            return False
+        return True
+
+    monkeypatch.setattr(config, "effective_gguf_repo_for_embedding_model", lambda model: selected)
+    monkeypatch.setattr(config, "embed_device_preference", lambda: "auto")
+    monkeypatch.setattr(config, "EMBED_DEVICE", "auto")
+    monkeypatch.setattr(backend, "_gpu_available", lambda: True)
+    monkeypatch.setattr(backend, "_resolve_binary", resolve_binary)
+    monkeypatch.setattr(backend, "_resolve_local_gguf", lambda model: str(paths[selected]))
+    monkeypatch.setattr(backend, "_build_env", lambda *args, **kwargs: {})
+    monkeypatch.setattr(backend, "_find_free_port", lambda: 47000)
+    monkeypatch.setattr(backend, "_wait_for_health", healthy)
+    captured = {}
+    _intercept_server_popen(monkeypatch, captured = captured)
+    monkeypatch.setattr(mod, "adopt_pid", lambda pid: None)
+    monkeypatch.setattr(mod, "forget_pid", lambda pid: None)
+    monkeypatch.setenv("UNSLOTH_LLAMA_SERVER_API_KEY", "0")
+    monkeypatch.setattr(
+        backend._client,
+        "post",
+        lambda url, **kwargs: httpx.Response(
+            200, json = _embed_response([[1.0]]), request = httpx.Request("POST", url)
+        ),
+    )
+
+    failing_repo = repo_b if change_during == "binary lookup" else repo_a
+    other_repo = repo_a if failing_repo == repo_b else repo_b
+    assert backend.encode(["x"], model_name = model).tolist() == [[1.0]]
+    assert backend.served_embedding_identity()[0] == failing_repo
+    assert launches == [(paths[failing_repo], "-1"), (paths[failing_repo], "0")]
+
+    selected = other_repo
+    backend.encode(["x"], model_name = model)
+    assert backend.served_embedding_identity()[0] == other_repo
+    assert launches[-1] == (paths[other_repo], "-1")
+
+    selected = failing_repo
+    backend.encode(["x"], model_name = model)
+    assert backend.served_embedding_identity()[0] == failing_repo
+    assert launches[2:] == [(paths[other_repo], "-1"), (paths[failing_repo], "0")]
 
 
 def test_encode_orders_and_returns_float32(monkeypatch):
@@ -751,15 +883,16 @@ class _CrashingGpuServer:
         self.spawns = []
         monkeypatch.setattr(backend, "_ensure_ready", lambda *_a, **_k: None)
         monkeypatch.setattr(LlamaServerBackend, "_gpu_available", staticmethod(lambda: True))
+        _stub_spawn_model(monkeypatch, backend)
 
-        def fake_spawn_once(use_gpu, model_name = None):
+        def fake_spawn_once(use_gpu, binary, model_path):
             self.spawns.append("gpu" if use_gpu else "cpu")
             backend._process = _FakeProc(alive = True, returncode = 0)
             backend._on_gpu = use_gpu
             backend._port = 9000
 
         monkeypatch.setattr(backend, "_spawn_once", fake_spawn_once)
-        fake_spawn_once(backend._use_gpu())
+        backend._spawn()
 
         class _Client:
             def post(
@@ -796,6 +929,43 @@ def test_a_gpu_server_crashing_twice_on_one_request_finishes_on_cpu(monkeypatch)
     assert fake.spawns == ["gpu", "gpu", "cpu"]
     b._post("/v1/embeddings", {"input": ["y"]})
     assert fake.spawns == ["gpu", "gpu", "cpu"]
+
+
+@pytest.mark.parametrize("first_failure", ["timeout", "disconnect", "other repo"])
+@pytest.mark.parametrize("crashes_again", [False, True])
+def test_a_single_gpu_crash_on_retry_does_not_pin_the_model_to_cpu(
+    monkeypatch, request, first_failure, crashes_again
+):
+    import httpx
+
+    repo = "org/first-GGUF"
+    monkeypatch.setattr(config, "EMBED_DEVICE", "auto")
+    monkeypatch.setattr(config, "effective_gguf_repo_for_embedding_model", lambda model: repo)
+    backend = LlamaServerBackend()
+    request.addfinalizer(backend._shutdown)
+    fake = _CrashingGpuServer(monkeypatch, backend)
+    monkeypatch.setattr(backend, "_server_exited", lambda: not backend._process_alive())
+    crash_on_gpu = backend._client.post
+
+    def post(url, **kwargs):
+        nonlocal repo
+        if len(fake.spawns) == 1:
+            if first_failure == "timeout":
+                raise httpx.ReadTimeout("timed out")
+            if first_failure == "disconnect":
+                raise httpx.ReadError("connection dropped")
+            repo = "org/second-GGUF"
+        if len(fake.spawns) == 3 and not crashes_again:
+            return httpx.Response(
+                200, json = _embed_response([[1.0]]), request = httpx.Request("POST", url)
+            )
+        return crash_on_gpu(url, **kwargs)
+
+    monkeypatch.setattr(backend._client, "post", post)
+    backend.encode(["x"])
+    assert fake.spawns == ["gpu", "gpu", "gpu"] + (["cpu"] if crashes_again else [])
+    backend._restart()
+    assert fake.spawns[-1] == ("cpu" if crashes_again else "gpu")
 
 
 def test_a_settings_gpu_choice_still_falls_back_after_repeated_crashes(monkeypatch):
@@ -954,14 +1124,17 @@ def test_gpu_opt_in_still_falls_back_to_cpu(monkeypatch):
     for requested in ("cuda", "rocm", "hip", "xpu", "mps", "metal", "  gpu  ", "  CUDA  "):
         monkeypatch.setattr(config, "EMBED_DEVICE", requested)
         backend = LlamaServerBackend()
+        _stub_spawn_model(monkeypatch, backend)
         calls: list[bool] = []
 
         def fake_spawn_once(
             use_gpu,
-            model_name = None,
+            binary,
+            model_path,
             _calls = calls,
         ):
             _calls.append(use_gpu)
+            backend._on_gpu = use_gpu
             if use_gpu:
                 raise RuntimeError("GPU start failed")
 
@@ -976,6 +1149,7 @@ def test_literal_gpu_remains_a_hard_request(monkeypatch):
     for requested in ("gpu", "GPU"):
         monkeypatch.setattr(config, "EMBED_DEVICE", requested)
         backend = LlamaServerBackend()
+        _stub_spawn_model(monkeypatch, backend)
         monkeypatch.setattr(
             backend,
             "_spawn_once",
@@ -991,14 +1165,17 @@ def test_a_soft_gpu_opt_in_keeps_its_own_cpu_fallback(monkeypatch):
     for requested in ("cuda", "xpu", "  gpu  "):
         monkeypatch.setattr(config, "EMBED_DEVICE", requested)
         backend = LlamaServerBackend()
+        _stub_spawn_model(monkeypatch, backend)
         calls: list[bool] = []
 
         def fake_spawn_once(
             use_gpu,
-            model_name = None,
+            binary,
+            model_path,
             _calls = calls,
         ):
             _calls.append(use_gpu)
+            backend._on_gpu = use_gpu
             if use_gpu:
                 raise RuntimeError("GPU start failed")
 
