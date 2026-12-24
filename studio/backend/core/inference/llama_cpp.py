@@ -71294,7 +71294,7 @@ class LlamaCppBackend:
 
                     def _after_larger_fit(probe, shorten_call = False):
                         """Prompt tokens once the next fit drops more, as it does for a larger result, or None."""
-                        if not _next_fit_drops():
+                        if not _preflight_succeeded or not _next_fit_drops():
                             return None
                         pending = [*conversation, probe]
                         if shorten_call or _compact_after_execution:
