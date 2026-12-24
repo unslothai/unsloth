@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import type { MessageRecord, ParsedConversation } from "../types";
 import { isLlamaCppChat } from "./llamacpp-import";
 import {
@@ -48,11 +47,12 @@ export function withImportedIds(
   };
 }
 
-/** A missing message that a kept one descends from was deleted here, so it stays out. */
+/** A missing message that a kept one descends from was deleted here, so it stays out.
+ * Null when no message is shared: an edited first prompt, which cannot join as a second root. */
 export function newImportedMessages(
   messages: MessageRecord[],
   storedIds: ReadonlySet<string>,
-): MessageRecord[] {
+): MessageRecord[] | null {
   const parents = new Map(messages.map(({ id, parentId }) => [id, parentId]));
   const settled = new Set<string>();
   for (const { id } of messages) {
@@ -65,7 +65,7 @@ export function newImportedMessages(
   }
   if (settled.size === 0) {
     const imported = `${messages[0]?.threadId}-`;
-    if (![...storedIds].some((id) => id.startsWith(imported))) return [];
+    return [...storedIds].some((id) => id.startsWith(imported)) ? null : [];
   }
   const fresh = messages.filter(({ id }) => !settled.has(id));
   const present = new Set([...storedIds, ...fresh.map(({ id }) => id)]);

@@ -291,18 +291,18 @@ for (const app of ["llama.cpp", "Open WebUI"]) {
   });
 }
 
-test("an edited first ChatGPT prompt comes in beside the branch it replaced", async () => {
+test("a ChatGPT chat whose first prompt was edited comes in as its own chat, once", async () => {
   const { module, threads, messages } = harness();
   const read = (id: string) => {
     const step = { id, parent: null, role: "user", text: id, at: 1_760_000_000 };
     return module.importConversationsFromSource(sourceOf("conversations.json", [EXPORTS.ChatGPT([step])]));
   };
   await read("old");
-  assert.deepEqual(await read("new"), { imported: 0, failed: 0, updated: 1 });
-  const [{ id }] = threads;
-  assert.deepEqual(texts(messages.get(id)), ["old", "new"]);
-  messages.set(id, []);
+  assert.deepEqual(await read("new"), { imported: 1, failed: 0 });
   assert.deepEqual(await read("new"), { imported: 0, failed: 0, unchanged: 1 });
+  assert.deepEqual(threads.map(({ id }) => texts(messages.get(id))), [["old"], ["new"]]);
+  messages.set(threads[0].id, []);
+  assert.deepEqual(await read("old"), { imported: 0, failed: 0, unchanged: 1 });
 });
 
 test("a tool call that finished since the last export gets its result", async () => {
