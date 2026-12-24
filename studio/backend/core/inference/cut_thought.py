@@ -279,6 +279,22 @@ def notes_alone(text: str) -> str:
     return text.partition(_LAST_PART)[0]
 
 
+def with_newest_notes_alone(messages: list[dict]) -> list[dict]:
+    """The newest notes without the thought's last part, once the model went on from them: what a
+    compaction drops first. The same list where nothing goes."""
+    from core.inference.context_window import Shortened, goes_on_from_notes
+
+    for at in range(len(messages) - 2, 0, -1):
+        if goes_on_from_notes(messages[at]):
+            notes = messages[at - 1]
+            text = notes.get("content")
+            if isinstance(text, str) and _LAST_PART in text:
+                notes = Shortened(notes, content = notes_alone(text))
+                return [*messages[: at - 1], notes, *messages[at:]]
+            break
+    return messages
+
+
 class ReplyRoom:
     """Room kept for the reply: a quarter of the window; after a cut, the last two replies up to half."""
 
