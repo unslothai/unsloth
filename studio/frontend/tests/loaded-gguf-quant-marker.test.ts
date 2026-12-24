@@ -100,7 +100,7 @@ test("a loaded hub GGUF row opens its quant list, so quants downloaded after the
   assert.match(picker, /if \(loadedRowIds\.has\(id\.toLowerCase\(\)\)\) return moreLabel;/);
   assert.match(loadedRow, /const expandable = Boolean\(quant\) && !isLocal && isKnownGgufRepo\(entry\.id\);/);
   assert.match(loadedRow, /expandable\s*\?\s*setExpandedGguf\(\(prev\) =>\s*prev === entry\.id \? null : entry\.id,?\s*\)/);
-  assert.match(loadedRow, /\{expanded && \(\s*<GgufVariantExpander[\s\S]*?repoId=\{entry\.id\}/);
+  assert.match(loadedRow, /\{expanded && renderHubGgufExpander\(entry\.id, optionKey\)\}/);
 });
 
 test("a model loaded by path keeps its row menu, and a cached download pins and reveals as its repo", () => {

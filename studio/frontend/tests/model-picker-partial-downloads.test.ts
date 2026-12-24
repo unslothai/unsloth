@@ -136,8 +136,8 @@ test("the mark promises a resume only when the transport can give one", () => {
   );
   assert.equal(
     PICKERS.split("partialResumable={partialResumableSet.has(").length - 1,
-    3,
-    "all three Hub row renderers",
+    1,
+    "the one Hub row renderer",
   );
 });
 
@@ -513,8 +513,8 @@ test("Hub rows can still tell a partial apart from an absent model", () => {
   assert.ok(PICKERS.includes("const partialSet = useMemo("));
   assert.equal(
     PICKERS.split("partial={isPartialRow(id)}").length - 1,
-    3,
-    "Recommended, its filtered twin, and the typed search list alike",
+    1,
+    "the row Recommended, its filtered twin, and the typed search list share",
   );
   // The mark yields to a complete alias, which is what the click then loads.
   const partialRow = PICKERS.slice(PICKERS.indexOf("const isPartialRow = useCallback("));
@@ -523,11 +523,8 @@ test("Hub rows can still tell a partial apart from an absent model", () => {
     /cachedIdFor\(id\) === null && partialSet\.has\(id\.toLowerCase\(\)\)/,
   );
   // The typed list renders from searchRowIds, not the curated ids.
-  const search = PICKERS.slice(PICKERS.indexOf("searchRowIds.map((id) => {"));
   assert.ok(
-    search
-      .slice(0, search.indexOf("</ModelRow>") + 1 || 4000)
-      .includes("partial={isPartialRow(id)}"),
+    PICKERS.includes('searchRowIds.map((id) => renderHubListRow(id, "search-hf"))'),
     "the live search row marks one too",
   );
   assert.ok(

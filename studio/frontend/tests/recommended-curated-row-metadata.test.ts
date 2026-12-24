@@ -279,22 +279,20 @@ test("every pipeline tag the Images picker lists reads as image generation", () 
   }
 });
 
-for (const declaration of ["recommendedMeta", "recommendedVramMap"]) {
-  test(`${declaration} asks the catalog about a curated pipeline`, () => {
-    const text = declarationText(declaration);
-    // estimateLoadingVram assumes a 4-bit-quantizable LM and misreads the 30 GB Wan pipeline as 5.9 GB.
-    const curatedAt = text.indexOf("catalogFit(");
-    const estimatorAt = text.indexOf("estimateLoadingVram");
-    assert.ok(curatedAt >= 0, `${declaration} ignores the curated fit`);
-    assert.ok(estimatorAt >= 0, `${declaration} no longer estimates VRAM at all`);
-    assert.ok(curatedAt < estimatorAt, "the QLoRA estimator runs first");
-    // A task load uses one device and torch's inventory, so the budget must go through loadScopedGpu.
-    assert.match(
-      text,
-      /artifactBudget\(loadScopedGpu\(gpu, Boolean\(task\)\)\)|rowGpu = loadScopedGpu\(gpu, Boolean\(task\)\);[\s\S]{0,400}artifactBudget\(rowGpu\)/,
-    );
-  });
-}
+test("recommendedMeta asks the catalog about a curated pipeline", () => {
+  const text = declarationText("recommendedMeta");
+  // estimateLoadingVram assumes a 4-bit-quantizable LM and misreads the 30 GB Wan pipeline as 5.9 GB.
+  const curatedAt = text.indexOf("catalogFit(");
+  const estimatorAt = text.indexOf("estimateLoadingVram");
+  assert.ok(curatedAt >= 0, "recommendedMeta ignores the curated fit");
+  assert.ok(estimatorAt >= 0, "recommendedMeta no longer estimates VRAM at all");
+  assert.ok(curatedAt < estimatorAt, "the QLoRA estimator runs first");
+  // A task load uses one device and torch's inventory, so the budget must go through loadScopedGpu.
+  assert.match(
+    text,
+    /artifactBudget\(loadScopedGpu\(gpu, Boolean\(task\)\)\)|rowGpu = loadScopedGpu\(gpu, Boolean\(task\)\);[\s\S]{0,400}artifactBudget\(rowGpu\)/,
+  );
+});
 
 test("every list that judges a row against the device asks the same helper", () => {
   // One verdict for all readers, or a filter calls a row a fit while the badge says OOM.
@@ -331,8 +329,9 @@ test("capabilities fall back to the curated catalog", () => {
 });
 
 test("the search fit check falls back to the curated param count", () => {
+  assert.match(declarationText("searchRowFits"), /totalParams: rowTotalParams\(row\)/);
   assert.match(
-    declarationText("searchRowFits"),
+    declarationText("rowTotalParams"),
     /curatedTotalParamsFor\(row\.id, catalog\)/,
   );
 });
