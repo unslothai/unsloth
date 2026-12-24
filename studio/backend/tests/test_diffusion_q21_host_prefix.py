@@ -180,15 +180,45 @@ def test_what_passed_before_keeps_the_store_on_the_card(on_card, card, pictures)
     assert backend._state.pipe.stores == [False]
 
 
-def test_one_picture_that_the_check_lets_in_although_it_does_not_fit(on_card):
-    """8 GB: the check compares one picture with the load plan, not with the free memory."""
+@pytest.mark.parametrize("streamed, stored", [(1_272, True), (400, False)])
+def test_one_picture_that_the_check_lets_in(on_card, monkeypatch, streamed, stored):
+    """8 GB: main ran out of memory with the 16-bit model (424 MiB a block) and had room with Q4_K_M."""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    monkeypatch.setattr(hp, "_weights_to_come_mib", lambda transformer: streamed)
     held = 700  # by the model itself, as measured on a card held to 8 GB
     backend = on_card(CARDS["8 GB"] - held)
     _edit(backend, 1)
-    assert backend._state.pipe.stores == [True]
+    assert backend._state.pipe.stores == [stored]
     backend = on_card(CARDS["8 GB"] - held, ram = 2_000)
     _edit(backend, 1)
     assert backend._state.pipe.stores == [False]
+
+
+@pytest.mark.parametrize("ram, released", [(24_000, 0), (9_300, 1)])
+def test_the_page_locked_memory_is_kept_only_with_ram_to_spare(on_card, monkeypatch, ram, released):
+    backend = on_card(CARDS["12 GB"], ram = ram)
+    left = iter((ram, ram - 5_000))
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: next(left, ram - 5_000))
+    calls = []
+    monkeypatch.setattr(dm, "release_pinned_host_memory", lambda: calls.append(1))
+    _edit(backend, 2)
+    assert backend._state.pipe.stores == [True]
+    assert len(calls) == released
+
+
+def test_the_store_takes_whole_chunks(monkeypatch):
+    """torch rounds a page-locked block up to a power of two: one per tensor would lock twice the memory."""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    monkeypatch.setattr(hp, "_CHUNK_BYTES", 1 << 12)
+    store = hp.Store()
+    tensors = [torch.randn(1, 2, 35, 4).to(torch.bfloat16) for _ in range(9)]
+    tensors.append(torch.randn(1, 2, 700, 4).transpose(1, 2))  # larger than a chunk, not contiguous
+    copies = [store.copy(t) for t in tensors]
+    assert all(torch.equal(a, b) for a, b in zip(tensors, copies))
+    chunks = {c.untyped_storage().data_ptr(): c.untyped_storage().nbytes() for c in copies}
+    assert sorted(chunks.values()) == [1 << 12, 1 << 12, 1 << 14 | 6_016]
 
 
 @pytest.mark.parametrize("pictures, stored", [(4, False), (5, True)])
@@ -261,7 +291,7 @@ def test_the_refusal_stays_when_the_store_has_no_place(on_card, monkeypatch, why
     with pytest.raises(dm.ImageActivationShortfallError, match = "with its input images") as refusal:
         _edit(backend, 2)
     # with room on the card, the refusal names the memory that is missing
-    assert ("8.2 GB of free system memory" in str(refusal.value)) == (why == "little system memory")
+    assert ("9.0 GB of free system memory" in str(refusal.value)) == (why == "little system memory")
     assert backend._state.pipe.stores == []
 
 
@@ -296,7 +326,7 @@ def test_the_card_holds_no_block_after_it_stored_the_pictures(fast_forward, monk
     from .test_diffusion_qwenimage21 import _inputs, _model
 
     model = _model()
-    model.__dict__[hp._ACTIVE_ATTR] = True
+    model.__dict__[hp._ACTIVE_ATTR] = hp.Store()
     cache = qmod.QwenImage21KVCache(len(model.transformer_blocks))
     seen, originals, offload = [], [], hp.offload
     monkeypatch.setattr(
@@ -326,7 +356,7 @@ def test_a_stored_render_has_the_same_bits(fast_forward, monkeypatch):
     for case in ({"cond": (4, 4)}, {"cond": (4, 8), "pad": 2}, {"batch": 2, "cond": (4, 8)}):
         want = _render(model, _inputs(**case))
         assert moved and not any(moved)
-        model.__dict__[hp._ACTIVE_ATTR] = True
+        model.__dict__[hp._ACTIVE_ATTR] = hp.Store()
         moved.clear()
         got = _render(model, _inputs(**case))
         del model.__dict__[hp._ACTIVE_ATTR]
@@ -346,7 +376,7 @@ def test_both_guidance_branches_read_their_own_store(fast_forward, monkeypatch):
     model = _offload(_q21())
     pipe = _PairPipe(model)
     assert cb.install_cfg_batch(pipe, offload_policy = "group") is None
-    model.__dict__[hp._ACTIVE_ATTR] = True
+    model.__dict__[hp._ACTIVE_ATTR] = hp.Store()
     loaded, onload = [], hp.onload
     monkeypatch.setattr(hp, "onload", lambda e: (loaded.append(hp.on_host(e)), onload(e))[1])
     got, _ = _q21_loop(model)
@@ -371,7 +401,7 @@ def test_the_price_covers_what_a_radeon_measured(pictures, measured, streamed):
     sizes = dict(width = 2048, height = 2048, reference_pixels = pictures * REF)
     stored = pictures * 2_048
     need = hp.need_mib(_real_sizes(), **sizes, branches = 1)
-    assert stored <= need.host <= 1.1 * stored
+    assert stored <= need.host <= 1.1 * stored + 700
     assert measured <= need.on_card <= 1.1 * measured
     assert measured - stored <= need.card <= 1.2 * (measured - stored)
     assert streamed <= need.card + hp._STREAMED_BLOCKS * 424

@@ -11,6 +11,7 @@ values are the same bits, so the picture is too."""
 from __future__ import annotations
 
 import copy
+import math
 import os
 from typing import Any, Callable, NamedTuple, Optional
 
@@ -26,14 +27,53 @@ _PICTURE_MIB_PER_MP = 560
 # Blocks on the card at once while the denoiser streams: the running one and the prefetched ones.
 _STREAMED_BLOCKS = 3
 _HOST_RESERVE_MIB = 4096
+# What an edit the request check lets in must leave free to keep its store on the card.
+_CARD_SPARE_MIB = 512
+# torch rounds each page-locked block up to a power of two, so K and V alone would take up to twice their size.
+_CHUNK_BYTES = 512 << 20
 
 
 class Need(NamedTuple):
-    """MiB of one edit, the denoiser's weights not included. No margin: the budget it is held against keeps 2 GiB."""
+    """MiB of one edit without margin, the denoiser's weights not included."""
 
     on_card: int  # with the store on the card
     card: int  # with the store in system memory
     host: int
+
+
+class Store:
+    """System memory for one edit's keys and values, page-locked where that helps. A chunk lives as long as an entry
+    in it."""
+
+    def __init__(self) -> None:
+        self.chunk: Any = None
+        self.used = 0
+
+    def copy(self, tensor: Any) -> Any:
+        size = tensor.numel() * tensor.element_size()
+        if self.chunk is None or self.used + size > self.chunk.numel():
+            self.chunk, self.used = self._new_chunk(max(size, _CHUNK_BYTES), tensor.device), 0
+        out = self.chunk[self.used : self.used + size].view(tensor.dtype).view(tensor.shape)
+        self.used += -(-size // 64) * 64
+        return out.copy_(tensor)
+
+    @staticmethod
+    def _new_chunk(size: int, device: Any) -> Any:
+        import torch
+
+        from .host_pinning import host_pinning_allowed
+
+        if torch.cuda.is_available() and host_pinning_allowed(device):
+            try:
+                return torch.empty(size, dtype = torch.uint8, pin_memory = True)
+            except Exception:  # noqa: BLE001 - pinned allocation refused: the pageable copy is slower, not wrong
+                pass
+        return torch.empty(size, dtype = torch.uint8)
+
+
+def _host_mib(tensor_bytes: float, count: int) -> int:
+    per_chunk = max(1, int(_CHUNK_BYTES // tensor_bytes))
+    return int(math.ceil(count / per_chunk) * max(_CHUNK_BYTES, tensor_bytes)) >> 20
 
 
 def active(pipe: Any) -> bool:
@@ -48,12 +88,11 @@ def on_host(entry: Any) -> bool:
 def offload(model: Any, entry: Any) -> bool:
     """Move one block's fresh K/V to system memory if this render keeps them there. The copy waits for the block, so
     the card's memory is free after it."""
-    if _ACTIVE_ATTR not in model.__dict__:
+    store = model.__dict__.get(_ACTIVE_ATTR)
+    if store is None:
         return False
-    from .diffusion_vae_park import _host_buffer
-
     home = entry.k.device
-    entry.k, entry.v = (_host_buffer(t).copy_(t) for t in (entry.k, entry.v))
+    entry.k, entry.v = store.copy(entry.k), store.copy(entry.v)
     setattr(entry, _HOME_ATTR, home)
     return True
 
@@ -114,11 +153,13 @@ def need_mib(
     ) / mp
     activations *= itemsize / 2
     # the running block's share per branch, and the next one's while it is copied
-    shares = (branches + 1) * stored / pipe.transformer.config.num_layers
+    layers = pipe.transformer.config.num_layers
+    shares = (branches + 1) * stored / layers
     return Need(
         int(activations + branches * stored),
         int(activations + shares),
-        int(branches * stored * 1.05),  # 5%: the prompt's own keys and values
+        # 5%: the prompt's own keys and values
+        _host_mib(1.05 * stored * mp / (2 * layers), 2 * layers * branches),
     )
 
 
@@ -154,11 +195,21 @@ def admit(
             branches = 1 if cfg is False else 2,
             itemsize = itemsize,
         )
-        room = int(verdict.budget_mib) - _weights_to_come_mib(pipe.transformer)
         refused = verdict.action == dm.ACTIVATION_REFUSE
+        room = int(verdict.budget_mib)
+        if not refused:
+            memory = guard_kwargs["device_memory"]
+            kept_free = dm._device_user_budget_reserve_mib(
+                memory, memory.total_mib or memory.free_mib
+            )
+            room = int(memory.free_mib) - max(_CARD_SPARE_MIB, kept_free)
+        room -= _weights_to_come_mib(pipe.transformer)
         if need.card > room if refused else need.on_card <= room:
             return None, None
         free_host = dm._available_system_memory_mib() or 0
+        if need.host + _HOST_RESERVE_MIB > free_host:
+            dm.release_pinned_host_memory()  # an earlier edit's
+            free_host = dm._available_system_memory_mib() or 0
     except Exception as exc:  # noqa: BLE001 - the check's own answer stands
         logger.debug("diffusion.host_prefix: not priced (%s)", exc)
         return None, None
@@ -177,11 +228,15 @@ def admit(
         need.card,
         room,
     )
-    pipe.transformer.__dict__[_ACTIVE_ATTR] = True
+    pipe.transformer.__dict__[_ACTIVE_ATTR] = Store()
 
     def undo() -> None:
         pipe.transformer.__dict__.pop(_ACTIVE_ATTR, None)
-        dm.release_pinned_host_memory()
+        # torch keeps the page-locked chunks for the next edit (locking them again takes seconds) until the unload,
+        # unless that leaves the computer short
+        if (dm._available_system_memory_mib() or 0) < need.host + _HOST_RESERVE_MIB:
+            from .diffusion_cuda_graph import release_when_capture_idle
+            release_when_capture_idle(dm.release_pinned_host_memory)
 
     admitted = dm.ImageActivationVerdict(
         dm.ACTIVATION_TILE,

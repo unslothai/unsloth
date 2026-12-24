@@ -120,6 +120,7 @@ def _resolve_host_memory_reclaimer() -> Optional[Callable[[], None]]:
 
 OFFLOAD_KEEP_CPU_ENV = "UNSLOTH_DIFFUSION_OFFLOAD_KEEP_CPU"
 _KEEP_ATTR = "_unsloth_offload_keep_cpu"
+_EVICTS_ATTR = "_unsloth_offload_evicts"
 # diffusion_vae_upcast.DTYPE_ONLY_TO_ATTR
 _DTYPE_ONLY_TO_ATTR = "_unsloth_dtype_only_to"
 
@@ -282,7 +283,7 @@ def _wrap_cpu_offload_hooks(
         # The stock VAE hook offloads the denoiser only: an edit's encode ran beside the text encoder, which leaves
         # before the denoise anyway.
         others = [h for h in getattr(pipe, "_all_hooks", None) or () if h.model is not vae]
-        vae.__dict__[_KEEP_ATTR]["evicts"] = others
+        setattr(vae._hf_hook, _EVICTS_ATTR, others)
     return wrapped
 
 
@@ -1150,7 +1151,7 @@ def _wrap_cpu_offload_hook(
         return out
 
     def _pre_forward(mod: Any, *args: Any, **kwargs: Any) -> Any:
-        evicted = [other for other in state.get("evicts", ()) if _on_device(other.model)]
+        evicted = [other for other in getattr(hook, _EVICTS_ATTR, ()) if _on_device(other.model)]
         for other in evicted:
             other.offload()
         if evicted:
