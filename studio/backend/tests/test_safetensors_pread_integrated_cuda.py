@@ -407,7 +407,6 @@ assert not hasattr(model_loading_utils.load_state_dict, "__wrapped__")
 def test_the_first_load_of_a_process_reads_diffusers_shards_through_pread(
     tmp_path, target, first, want
 ):
-    """diffusers imports its loaders lazily: a new process entered the scope before they existed and kept ``mmap``."""
     import os
     import subprocess
     import sys
@@ -436,7 +435,6 @@ def test_the_first_load_of_a_process_reads_diffusers_shards_through_pread(
 
 @pytest.mark.parametrize("nested", [True, False])
 def test_a_loader_module_imported_inside_a_scope_is_put_back(monkeypatch, nested):
-    """modeling_utils copies ``load_state_dict`` from its sibling as it is imported: inside a scope, the wrapper."""
     import sys
     from types import ModuleType
 
@@ -455,5 +453,5 @@ def test_a_loader_module_imported_inside_a_scope_is_put_back(monkeypatch, nested
         monkeypatch.setitem(sys.modules, sp._DIFFUSERS_LOADERS[1], late)
         if nested:
             with sp.pread_safetensors(integrated_cuda = True):
-                assert late.load_state_dict.__wrapped__ is stock  # wrapped once, not twice
+                assert late.load_state_dict.__wrapped__ is stock
     assert first.load_state_dict is stock and late.load_state_dict is stock

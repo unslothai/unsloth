@@ -316,7 +316,6 @@ def test_only_weights_still_on_the_host_go_up():
     assert host is here
 
 
-# ------------------------------------------------------------------------------------------ integrated NVIDIA GPU (RTX Spark)
 @pytest.fixture
 def loaders():
     """Imported before the ``spark`` stubs: a module that copies a stubbed name at import would keep it."""
@@ -328,7 +327,6 @@ def loaders():
 
 @pytest.fixture
 def rtx_spark(monkeypatch):
-    """An integrated NVIDIA GPU on Windows."""
     monkeypatch.setattr(fl, "_UPLOAD_MIN_TOTAL_BYTES", 0)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -341,7 +339,6 @@ def rtx_spark(monkeypatch):
 
 @pytest.fixture
 def spark(mapped, rtx_spark, monkeypatch):
-    """``rtx_spark`` with a ring that records what it is given."""
     given: list = []
 
     def fake(
@@ -376,7 +373,7 @@ def test_an_rtx_spark_reads_the_mapped_weights_from_the_file(mapped, spark):
     heap = torch.zeros(2 * MIB)
     with fl.fast_upload([_module(*tensors, heap)], "cuda") as staged:
         assert staged == len(tensors)
-    assert spark == [[id(t) for t in tensors]]  # the heap weight keeps the plain copy
+    assert spark == [[id(t) for t in tensors]]
 
 
 def test_an_rtx_spark_without_mapped_weights_keeps_the_plain_copy(spark):
@@ -426,7 +423,7 @@ def test_the_h3_video_pipeline_goes_up_through_the_ring_on_an_rtx_spark(loaders,
             seen.append((device, len(spark)))
 
     video._h3_place_whole_set(Pipe(), "cuda")
-    assert seen == [("cuda", 1)]  # the copies were ready when the pipeline moved
+    assert seen == [("cuda", 1)]
 
 
 def test_the_h3_image_encoder_goes_up_through_the_ring_on_an_rtx_spark(
@@ -460,7 +457,6 @@ def test_a_quantized_weight_with_a_mapped_part_is_staged_with_its_other_parts(ma
 def test_a_ring_without_memory_leaves_the_plain_copy_and_no_device_copies(
     mapped, ring, rtx_spark, monkeypatch, where
 ):
-    """The partial device copies are gone before the cache is emptied: the plain copy needs that memory."""
     _path, tensors, _ = mapped
     want = [t.clone() for t in tensors]
     copies: list = []
@@ -526,7 +522,7 @@ def test_the_resident_ltx25_encoder_goes_up_through_the_ring_on_an_rtx_spark(
         "utils.torch_native_fallback.install",
         "core.inference.tokenizer_hub_probe.install",
     ):
-        monkeypatch.setattr(install, lambda: None)  # process-wide
+        monkeypatch.setattr(install, lambda: None)
     monkeypatch.setattr(worker, "_cached_tokenizer_dir", lambda *_a: "tokenizer")
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *_a, **_k: object())
     monkeypatch.setattr(worker, "_load_dense", lambda *_a: module)

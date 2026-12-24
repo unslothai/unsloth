@@ -375,18 +375,17 @@ def _read_dropping_pages(safe_open: Any, filename: str, location: str) -> dict[s
 
 
 def _import_diffusers_loaders() -> None:
-    """The first load of a process enters its scope before diffusers has imported these (it does so lazily), and the
-    whole load then read its diffusers shards through ``mmap``."""
+    """Import the diffusers loaders now: a scope entered before they are imported reads its shards via ``mmap``."""
     import importlib
     for name in _DIFFUSERS_LOADERS:
         try:
             importlib.import_module(name)
-        except Exception:  # noqa: BLE001 - not installed: nothing to route
+        except Exception:  # noqa: BLE001
             pass
 
 
 def _install_diffusers() -> None:
-    # under _lock: only modules already imported, safetensors with the backend keyword; a later scope adds new ones
+    # caller holds _lock; modules imported later are wrapped by a later scope
     try:
         from safetensors import safe_open
         if not _supports_backend(safe_open):
