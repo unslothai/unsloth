@@ -1550,7 +1550,15 @@ def resolve_auto_block_swap(
     note = expert_lora_shortfall_note(plan)
     if note is not None:
         _LAST_AUTO_PLAN["expert_lora_note"] = note
-        print(f"Unsloth: offload_layers = 'auto': {note}")
+        # Planned with float32 adapters: get_peft_model knows the real ones and may move more layers (_utils.make_room_for_expert_lora).
+        shown = re.sub(
+            r"Adapters on the expert stacks as well will not fit at this sequence length\.( To train the expert stacks "
+            r"too at rank .*? before loading\.)?",
+            "With the expert stacks in target_modules, get_peft_model plans again for your rank: it moves more layers "
+            "to host RAM, or names the rank that fits.",
+            note,
+        )
+        print(f"Unsloth: offload_layers = 'auto': {shown}")
     rank = expert_lora_rank_cap(plan)
     if rank is not None:
         _LAST_AUTO_PLAN["expert_lora_rank"] = rank

@@ -67,7 +67,9 @@ def _resolve(monkeypatch, plan):
 def test_auto_reports_and_remembers_a_dense_only_plan(one_card, monkeypatch, capsys):
     _resolve(monkeypatch, _plan(True))
     assert lu.auto_plan_expert_lora_note() == _NOTE
-    assert _NOTE in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert _NOTE.split(" Adapters on")[0] in out
+    assert "get_peft_model plans again for your rank" in out and "will not fit" not in out
 
 
 def test_a_plan_that_covers_expert_lora_is_unchanged(one_card, monkeypatch, capsys):
