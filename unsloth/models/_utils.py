@@ -15594,6 +15594,9 @@ def _before_oom_retry(trainer, state, freed):
     torch.cuda.empty_cache()
     _restore_step_state(trainer, state)
     if freed == "rows":
+        if trainer.__dict__.get("_unsloth_rows_alone_said", False):
+            return
+        trainer.__dict__["_unsloth_rows_alone_said"] = True
         note = (
             "Out of memory with all answers of the batch in one forward. Retrying this step one answer at a time, as "
             "for every batch of this size from now on: same loss and gradients, less memory. "
