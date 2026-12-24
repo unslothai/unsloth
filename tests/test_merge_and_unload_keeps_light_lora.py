@@ -78,6 +78,43 @@ def test_16_bit_merge_and_unload_keeps_a_light_lora(monkeypatch):
     assert 0.9 < shares["auto"] < 1.1
 
 
+def _constant_lora(model, name, value):
+    layer = model.base_model.model.q_proj
+    with torch.no_grad():
+        layer.lora_A[name].weight.fill_(1.0)
+        layer.lora_B[name].weight.fill_(value / (layer.scaling[name] * layer.r[name]))
+
+
+def test_a_lora_that_nearest_keeps_is_rounded_to_nearest(monkeypatch):
+    """lora_bias takes the float32 merge, where PEFT adds in place."""
+    from peft import LoraConfig, get_peft_model
+
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    torch.manual_seed(5)
+    layer = nn.Linear(512, 64, dtype = torch.bfloat16)
+    base = layer.weight.detach().float().clone()
+    config = LoraConfig(r = 8, target_modules = ["q_proj"], lora_bias = True)
+    model = get_peft_model(_Tiny(layer), config)
+    _constant_lora(model, "default", 0.05)
+    merged = model.merge_and_unload().q_proj.weight
+    assert torch.equal(merged, (base + 0.05).bfloat16())
+
+
+def test_two_light_loras_that_only_survive_together_are_kept(monkeypatch):
+    from peft import LoraConfig, get_peft_model
+
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    layer = nn.Linear(512, 64, bias = False, dtype = torch.bfloat16)
+    nn.init.ones_(layer.weight)
+    config = LoraConfig(r = 8, target_modules = ["q_proj"])
+    model = get_peft_model(_Tiny(layer), config)
+    model.add_adapter("second", config)
+    for name in ("default", "second"):
+        _constant_lora(model, name, 0.45 * 2.0**-7)
+    merged = model.merge_and_unload(adapter_names = ["default", "second"]).q_proj.weight
+    assert (merged.float() - 1).mean().item() == pytest.approx(0.9 * 2.0**-7, rel = 0.15)
+
+
 _CPU_PROBE = r"""
 import json
 import torch

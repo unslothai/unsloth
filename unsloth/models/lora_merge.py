@@ -118,7 +118,8 @@ def _peft_rounding_keeps_lora(layer, weight, adapters):
     from .lora_rounding import nearest_keeps_16bit, sample_rows
 
     adapters = list(adapters or layer.active_adapters)
-    if not _is_plain_lora(layer, adapters):
+    # PEFT rounds after each adapter, so a check of their sum holds for one adapter only.
+    if len(adapters) != 1 or not _is_plain_lora(layer, adapters):
         return False
     before = sample_rows(weight)
     rows = torch.arange(0, weight.shape[0], max(1, weight.shape[0] // 256))
@@ -201,7 +202,8 @@ def patch_peft_lora_merge() -> bool:
                     else:
                         dtype = weight.dtype
                         weight.data = upcast
-        before = None if weight is None else sample_rows(weight.data)
+        # A copy: PEFT adds to the float32 weight in place.
+        before = None if weight is None else sample_rows(weight.data).clone()
         bias = base._parameters.get("bias") if weight is not None else None
         bias_dtype = None if bias is None else bias.dtype
         try:
