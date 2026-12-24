@@ -402,6 +402,42 @@ def test_the_prebuilt_wheels_are_signed_for_windows_too(name):
     assert checks and checks[0] < sigstore[0]
 
 
+@pytest.mark.parametrize(
+    "platforms, windows", [("", True), ("win_arm64", True), ("linux_x86_64", False)]
+)
+def test_windows_signing_follows_the_resolved_platforms(tmp_path, platforms, windows):
+    """An empty input builds the default platforms, win_amd64 among them."""
+    import os
+    import subprocess
+
+    import yaml
+
+    jobs = yaml.safe_load(
+        (WORKFLOW.parent / "prebuilt-cuda-wheels.yml").read_text(encoding = "utf-8")
+    )["jobs"]
+    for job in ("sign-windows", "sign"):
+        assert "contains(needs.plan.outputs.matrix, 'win_')" in jobs[job]["if"]
+    out = tmp_path / "out"
+    torch = "2.15.0" if platforms == "win_arm64" else "2.14.0"
+    env = dict(
+        os.environ,
+        GITHUB_OUTPUT = str(out),
+        UW_PLATFORMS = platforms,
+        UW_PACKAGES = "causal-conv1d",
+        UW_TORCH_VERSIONS = torch,
+        UW_PYTHON_VERSIONS = "3.13",
+    )
+    script = REPO_ROOT / ".github" / "scripts" / "prebuilt_wheels.py"
+    subprocess.run(
+        [sys.executable, str(script), "matrix", "--github"],
+        env = env,
+        check = True,
+        capture_output = True,
+    )
+    [matrix] = [l for l in out.read_text(encoding = "utf-8").splitlines() if l.startswith("matrix=")]
+    assert ("win_" in matrix) is windows
+
+
 def test_every_signing_job_pins_the_same_client():
     import re
 

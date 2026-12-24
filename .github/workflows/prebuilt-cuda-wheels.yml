@@ -1233,8 +1233,9 @@ jobs:
 
   sign-windows:
     name: Sign the Windows libraries
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' && contains(inputs.platforms, 'win_') }}
+    needs: [plan, build]
+    # The resolved plan, not the input: an empty input builds Windows wheels too.
+    if: ${{ !cancelled() && needs.build.result == 'success' && contains(needs.plan.outputs.matrix, 'win_') }}
     runs-on: windows-latest
     timeout-minutes: 60
     environment: release-signing
@@ -1281,7 +1282,7 @@ jobs:
     # Extension-free wheel is skipped unless mamba-ssm is built; then both its jobs must pass.
     if: >-
       ${{ !cancelled() && needs.build.result == 'success'
-      && (needs.sign-windows.result == 'success' || !contains(inputs.platforms, 'win_'))
+      && (needs.sign-windows.result == 'success' || !contains(needs.plan.outputs.matrix, 'win_'))
       && (needs.plan.outputs.pure_count == '0'
       || (needs.pure.result == 'success' && needs.pure-windows.result == 'success')) }}
     runs-on: ubuntu-latest
