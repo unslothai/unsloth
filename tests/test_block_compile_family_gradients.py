@@ -5,7 +5,8 @@
 
 A graph that no longer fits its layer gives the right loss and wrong gradients, so only the gradients show it. Small
 random models of the real classes, float32, Dynamo with a pass-through backend. Lengths repeat (graphs are reused) and
-change (graphs are traced again), and an evaluation runs between two steps."""
+change (graphs are traced again), and an evaluation runs between two steps. Gemma 3n has a test of its own
+(test_block_compile_gemma3n_kv_gradients.py)."""
 
 import json
 import os
@@ -52,16 +53,6 @@ FAMILIES = {
         vocab_size_per_layer_input = 64,
         hidden_size_per_layer_input = 8,
     ),
-    "gemma3n_text": dict(
-        _MIXED,
-        num_hidden_layers = 4,
-        layer_types = ["sliding_attention", "full_attention"] * 2,
-        num_kv_shared_layers = 2,
-        vocab_size_per_layer_input = 64,
-        hidden_size_per_layer_input = 8,
-        activation_sparsity_pattern = [0.0] * 4,
-        laurel_rank = 4,
-    ),
     "glm4": {},
     "qwen3_moe": dict(_MOE, decoder_sparse_step = 1),
     "qwen3_5_text": _HYBRID,
@@ -77,6 +68,9 @@ FAMILIES = {
     ),
     "lfm2": dict(layer_types = ["conv", "full_attention"], block_auto_adjust_ff_dim = False),
 }
+
+# Slow to trace: only with reentrant checkpointing, which runs both graphs (no gradient, gradient) of a layer.
+_REENTRANT_ONLY = ("gemma3_text", "gemma4_text", "qwen3_moe", "qwen4_moe_text")
 
 _CHILD = r"""
 import copy, functools, json, sys, time, traceback
@@ -134,17 +128,15 @@ def error(found, plain):
     return (off / sum(float(g.double().square().sum()) for g in plain.values())) ** 0.5
 
 
-def family(kind, options):
+def family(kind, options, reentrant_only):
     torch.manual_seed(0)
     config = AutoConfig.for_model(kind, **options)
     config._attn_implementation = "sdpa"
-    if kind == "gemma3n_text":
-        from unsloth_zoo.temporary_patches import gemma3n
-
-        gemma3n.patch_Gemma3nTextAttention_kv_sharing()
     model = AutoModelForCausalLM.from_config(config).float().train()
     plain, found = gradients(copy.deepcopy(model)), {}
     for name, function in CHECKPOINTS.items():
+        if reentrant_only and name != "reentrant":
+            continue
         torch._dynamo.reset()
         graphs.clear()
         copied = copy.deepcopy(model)
@@ -165,10 +157,10 @@ def family(kind, options):
     return found
 
 
-for kind, options in json.loads(sys.argv[1]).items():
+for kind, (options, reentrant_only) in json.loads(sys.argv[1]).items():
     start = time.time()
     try:
-        result = family(kind, options)
+        result = family(kind, options, reentrant_only)
     except Exception as e:
         missing = isinstance(e, (KeyError, ValueError)) and kind in str(e)
         result = dict(missing = str(e)[:200]) if missing else dict(failed = traceback.format_exc()[-3000:])
@@ -189,7 +181,9 @@ def results():
         if k not in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE")
     }
     env.update(CUDA_VISIBLE_DEVICES = "", UNSLOTH_ALLOW_CPU = "1", UNSLOTH_FORCE_FLOAT32 = "0")
-    families = {kind: {**_SMALL, **options} for kind, options in FAMILIES.items()}
+    families = {
+        kind: ({**_SMALL, **options}, kind in _REENTRANT_ONLY) for kind, options in FAMILIES.items()
+    }
     out = subprocess.run(
         [sys.executable, "-c", _CHILD, json.dumps(families)],
         capture_output = True,
