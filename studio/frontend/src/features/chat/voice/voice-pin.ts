@@ -43,7 +43,6 @@ export async function withVoicePin<T>(
   try {
     return await speak(reference);
   } catch (error) {
-    // A refused clip is dropped, so the retry draws a new one.
     if (pin === held) pin = null;
     throw error;
   }

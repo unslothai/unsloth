@@ -97,7 +97,6 @@ export function createVoiceSlotOwner(deps: VoiceSlotOwnerDeps): VoiceSlotOwner {
           }
           owned = owned && loaded === id;
           loaded = id;
-          // A pick changed during the check: the new voice is not loaded yet.
           deps.setLoaded(deps.pickedVoice() === id);
           return true;
         }

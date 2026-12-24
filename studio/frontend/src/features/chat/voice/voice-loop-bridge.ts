@@ -25,7 +25,6 @@ let voiceListen: (() => DictationAdapter.Session | null) | null = null;
 
 export const loadVoiceMode = () => import("./voice-engine");
 
-// Only recent replies can still be cut or saved, so the oldest entries go.
 const HEARD_CUTS_KEPT = 64;
 
 function setRecent<V>(map: Map<string, V>, key: string, value: V): void {
@@ -325,7 +324,6 @@ export function dropVoiceTurn(turnId: string | undefined): boolean {
   return true;
 }
 
-/** The dropped utterance's run never starts. */
 export function dropUnsentVoiceTurn(): string | null {
   const turnId = unsentTurnId;
   unsentTurnId = null;

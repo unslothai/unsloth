@@ -1049,7 +1049,6 @@ export const ru = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "Выключить микрофон (Ctrl+M)",
     unmute: "Включить микрофон (Ctrl+M)",

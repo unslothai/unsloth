@@ -80,7 +80,6 @@ const decimal = (whole: string, fraction: string) => `${cardinal(whole)} point $
 // Over 15 digits: codes or ids, read as written.
 const plain = (digits: string) => digits.replace(/,/g, "").length <= 15;
 
-// Largest first: the greedy rebuild needs it.
 const ROMAN_CANONICAL = [["L", 50], ["XL", 40], ["X", 10], ["IX", 9], ["V", 5], ["IV", 4], ["I", 1]] as const;
 
 function romanValue(text: string): number | null {

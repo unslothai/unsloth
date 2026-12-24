@@ -1047,7 +1047,6 @@ export const zhCN = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "静音麦克风 (Ctrl+M)",
     unmute: "取消麦克风静音 (Ctrl+M)",

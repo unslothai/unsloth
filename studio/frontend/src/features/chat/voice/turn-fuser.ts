@@ -11,6 +11,5 @@ export interface TurnScores {
 
 export function fuseTurn({ pText, audioFinished }: TurnScores, judgeBar: number): TurnVerdict {
   if (!audioFinished) return "unconfirmed";
-  // With no judge score, the turn counts as finished.
   return pText === null || pText >= judgeBar ? "confirmed" : "unconfirmed";
 }

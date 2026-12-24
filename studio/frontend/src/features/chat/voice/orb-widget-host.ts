@@ -51,7 +51,6 @@ import { voiceTrace } from "./voice-trace";
 
 function approval(): OrbWidgetApproval | null {
   const s = useChatRuntimeStore.getState();
-  // Only the voiced chat's calls: the store also holds Compare panes' and background chats'.
   const pending = pendingApproval(
     s.toolConfirmations,
     s.activeThreadId,
@@ -321,7 +320,6 @@ export function prewarmOrbWidget(): Promise<boolean> {
           void decideToolCall(payload.id, payload.decision).then((outcome) => {
             if (outcome !== "ok")
               voiceTrace("ui.orbWidget.approvalFailed", { outcome });
-            // An image share is decided on the chat card with its disclosure.
             if (outcome === "needs_card") reveal(t);
             push();
           });

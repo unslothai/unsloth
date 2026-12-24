@@ -298,8 +298,6 @@ class DecisionJudge:
 
 
 class DecisionFillerClassifier:
-    """Drop-in for the ONNX/TF-IDF classifier inside ``_Filler``."""
-
     def __init__(self, voice: DecisionVoice, bank: dict):
         self.voice = voice
         self.question = filler_question(bank, voice.checkpoint.layout)

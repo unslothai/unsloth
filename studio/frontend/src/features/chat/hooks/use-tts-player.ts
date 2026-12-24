@@ -152,7 +152,6 @@ interface Stream extends SentenceQueue {
   untimed: boolean;
   turnId: string | null;
   audible: boolean;
-  /** Read once per stream: a sent clause is always followed by its remainder. */
   clause: boolean;
   next: number;
   final: boolean;
@@ -807,7 +806,6 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   };
 }
 
-// Only a sentence-final piece carries the sentence end offset.
 function playedEntry(st: Stream, piece: SentenceEntry, chars: number): PlayedEntry {
   const span = st.spans[piece.source];
   const start = span?.start ?? 0;

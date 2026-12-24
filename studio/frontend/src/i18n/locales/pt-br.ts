@@ -1049,7 +1049,6 @@ export const ptBR = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "Silenciar microfone (Ctrl+M)",
     unmute: "Ativar microfone (Ctrl+M)",

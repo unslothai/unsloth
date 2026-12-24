@@ -1579,7 +1579,6 @@ function scheduleGenerationRecovery(
           const live = view.thread().export().messages.find((item) => item.message.id === storedMessage.id);
           if (live) return (live.message.metadata?.custom ?? {}) as Record<string, unknown>;
         } catch {
-          // Unmounted thread: no newer copy.
         }
       }
       return undefined;

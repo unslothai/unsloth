@@ -823,7 +823,6 @@ export const VoiceEngine: FC = () => {
     if (holdOn) voiceTrace("engine.holdOn", { text: said });
     voiceCoalesceTimerRef.current = setTimeout(
       () => fireCoalescedRun(0),
-      // Early-confirmed turns skip "did they keep talking?"; restart and hold keep their windows.
       holdOn
         ? VOICE_HOLD_COALESCE_MS
         : cutRun
@@ -1393,7 +1392,6 @@ export const VoiceEngine: FC = () => {
           const f = fillerRef.current;
           const text = replyAfter(currentReplyText(), spokenBeforeRef.current);
           const live = liveVoiceTurn();
-          // First text part, sampled once per poll; thinking is not text.
           if (live && text && _firstTokenTurn !== live) {
             _firstTokenTurn = live;
             voiceTrace("turn.firstToken", { turnId: live, approxMs: STREAM_POLL_MS });
@@ -1549,7 +1547,6 @@ export const VoiceEngine: FC = () => {
     });
   }, [isSpeaking, streamSeq]);
 
-  // No session-end watcher: the adapter raises requestVoiceSubmit itself.
 
   const resetVoiceTail = useCallback(() => {
     dropSettlingReply();

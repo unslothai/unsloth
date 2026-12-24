@@ -124,7 +124,6 @@ export async function warmTurnModel(
 
 export interface JudgeAnswer {
   p: number;
-  /** Verdict from the server, which owns the bar (threshold). */
   finished: boolean;
   id: string | null;
 }

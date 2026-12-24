@@ -484,7 +484,6 @@ export function clearHeldTurn(): void {
   heldEdit.reset();
 }
 
-// Set once before any listen(); the loop's state is module-wide.
 let configuredPorts: VoiceLoopPorts | null = null;
 export function setVoiceLoopPorts(next: VoiceLoopPorts): void {
   configuredPorts = next;
@@ -766,7 +765,6 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       }
       source?.disconnect();
       source = null;
-      // The stream is the voice session's, released on voice off.
       stream = null;
       detachInputSpectrum();
       sink?.disconnect();
@@ -1256,7 +1254,6 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             setTimeout(() => resolve(false), AUDIO_START_TIMEOUT_MS),
           ),
         ]);
-        // A cancel during that await tore the context down.
         if (ended || !audioCtx) {
           teardown();
           return;

@@ -1047,7 +1047,6 @@ export const ko = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "마이크 음소거 (Ctrl+M)",
     unmute: "마이크 음소거 해제 (Ctrl+M)",

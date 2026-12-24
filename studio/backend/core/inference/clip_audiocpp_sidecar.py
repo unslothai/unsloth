@@ -136,7 +136,6 @@ class AudioCppClipSidecar:
         return server is not None and server.process.poll() is None
 
     def _release_locked(self) -> bool:
-        """Returns whether the server process outlived its stop."""
         server = self._server
         if server is not None:
             try:

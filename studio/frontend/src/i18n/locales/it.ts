@@ -4998,7 +4998,6 @@ export const it = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "Disattiva microfono (Ctrl+M)",
     unmute: "Riattiva microfono (Ctrl+M)",

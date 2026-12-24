@@ -25,7 +25,6 @@ export function downsample(samples: Float32Array, rate: number, target = TURN_AU
 export function createTurnAudio() {
   let chunks: Float32Array[] = [];
   let rate = 0;
-  // Parked speech survives dropCurrent.
   let parked: string[] = [];
   const current = (): string | null => {
     if (!chunks.length || !rate) return null;

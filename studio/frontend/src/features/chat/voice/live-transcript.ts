@@ -13,7 +13,6 @@ export type LiveTranscript = {
 
 type Fetcher = typeof authFetch;
 
-// Shorter adds requests; longer delays the words.
 const POST_MS = 200;
 const FINISH_TIMEOUT_MS = 8000;
 // Statuses meaning no live route on this model or build.
@@ -25,7 +24,6 @@ const LIVE_SAMPLE_RATE = 16000;
 export function createResampler(from: number, to: number): (input: Float32Array) => Float32Array {
   if (from === to) return (input) => input;
   const step = from / to;
-  // Cycles per input sample, under the new rate's limit.
   const cutoff = 0.46 * Math.min(1, to / from);
   // Kernel half-width: eight sinc zero crossings.
   const half = Math.ceil(8 / (2 * cutoff));
@@ -60,7 +58,6 @@ const tidy = (text: string) => text.replace(/\s+/g, " ").trim();
 const asError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)));
 
 export function openLiveTranscript(options: {
-  /** Query keys the server route reads: model, engine, language. */
   params: URLSearchParams;
   sampleRate: number;
   /** Full text so far, not just the new part. */

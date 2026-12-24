@@ -60,7 +60,6 @@ export function isAcknowledgement(transcript: string, reply: string): boolean {
   return ANSWER_WORDS.has(said) && !reply.trim().endsWith("?");
 }
 
-// Only ever dropped as the whole transcript.
 const STT_NOISE = new Set(["you", "thank you", "thank you very much", "thanks", "thanks for watching", "bye", "the end"]);
 
 export function isSttNoise(text: string): boolean {

@@ -31877,7 +31877,6 @@ def _clip_http_error(exc: Exception, what: str) -> HTTPException:
         SttUnavailableError,
     )
 
-    # The clip's fault, as on the transcription route.
     if isinstance(exc, SttAudioTooLongError):
         return HTTPException(status_code = 413, detail = str(exc))
     if isinstance(exc, SttAudioDecodeError):

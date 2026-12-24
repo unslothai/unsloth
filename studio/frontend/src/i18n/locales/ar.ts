@@ -1048,7 +1048,6 @@ export const ar = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "كتم الميكروفون (Ctrl+M)",
     unmute: "إلغاء كتم الميكروفون (Ctrl+M)",

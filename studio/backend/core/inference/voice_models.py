@@ -26,7 +26,6 @@ MODELS = ("judge", "filler", "interject")
 LOAD_RETRY_SECONDS = 30.0
 # A voice call within this long keeps the Decision model loaded when another account ends voice mode.
 VOICE_USER_WINDOW_S = 300.0
-# How long a pick waits behind the previous pick's load before it reports an error.
 DECISION_QUEUE_SECONDS = 600.0
 
 JUDGE_MAX_LENGTH = 64
@@ -985,7 +984,6 @@ class VoiceModels:
                 ):
                     time.sleep(exc.retry_after or 5)
                     continue
-                # A load still running is not a failure; it keeps going.
                 if not exc.loading:
                     self.note_decision_error(str(exc))
             except Exception as exc:  # noqa: BLE001 - the state reports it

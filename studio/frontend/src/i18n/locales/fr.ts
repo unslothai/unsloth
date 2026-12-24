@@ -1050,7 +1050,6 @@ export const fr = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "Couper le micro (Ctrl+M)",
     unmute: "Réactiver le micro (Ctrl+M)",

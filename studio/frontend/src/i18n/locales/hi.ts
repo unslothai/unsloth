@@ -1048,7 +1048,6 @@ export const hi = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "माइक्रोफ़ोन म्यूट करें (Ctrl+M)",
     unmute: "माइक्रोफ़ोन अनम्यूट करें (Ctrl+M)",

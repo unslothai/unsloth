@@ -10,7 +10,6 @@ export const TURN_END_AFTER_MS = 700;
 
 // Grace after quiet: a reply in this gap answers half a sentence.
 export const TURN_CONTINUE_GRACE_MS = 1200;
-// The model reads at most this many seconds, from the end.
 const TURN_CLIP_MAX_S = 8;
 
 export function stillInTurn(hearing: boolean, lastHeardAt: number, now: number): boolean {
@@ -24,7 +23,6 @@ export function turnClipTail(samples: Float32Array, sampleRate: number): Float32
 
 export interface TurnEndAnswer {
   finished: boolean;
-  /** Null when the model is not asked for this language. */
   p: number | null;
 }
 
@@ -67,7 +65,6 @@ export function readsAsQuestion(text: string): boolean {
   return words.length >= QUESTION_MIN_WORDS && !QUESTION_OPEN.has(words[words.length - 1]!);
 }
 
-/** A false here does not mean finished. */
 export function readsUnfinished(transcript: string, punctuates: boolean): boolean {
   const text = transcript.trim();
   if (!text) return false;
@@ -107,7 +104,6 @@ export async function unloadTurnModel(): Promise<void> {
   await authFetch("/api/inference/audio/turn/unload", { method: "POST" }).catch(() => {});
 }
 
-/** BCP 47 language, when the user set one. */
 export async function askTurnEnd(
   wav: Blob,
   signal?: AbortSignal,

@@ -1050,7 +1050,6 @@ export const de = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "Mikrofon stummschalten (Strg+M)",
     unmute: "Mikrofon wieder einschalten (Strg+M)",

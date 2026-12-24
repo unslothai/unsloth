@@ -1048,7 +1048,6 @@ export const ja = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "マイクをミュート (Ctrl+M)",
     unmute: "マイクのミュートを解除 (Ctrl+M)",

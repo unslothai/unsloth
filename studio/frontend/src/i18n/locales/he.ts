@@ -1085,7 +1085,6 @@ export const he = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "השתקת המיקרופון (Ctrl+M)",
     unmute: "ביטול השתקת המיקרופון (Ctrl+M)",

@@ -44,7 +44,6 @@ export function createOrbDwell(
   const show = (state: VoiceOrbState | null) => {
     cancel();
     displayed = state;
-    // A blank orb has nothing to protect, so whatever comes next lands at once.
     shownAt = state === null ? -Infinity : timers.now();
     emit(state);
   };

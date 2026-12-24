@@ -1102,7 +1102,6 @@ export const sv = {
       },
     },
   },
-  // The voice loop's composer buttons and its toasts.
   voiceControls: {
     mute: "Stäng av mikrofonen (Ctrl+M)",
     unmute: "Slå på mikrofonen (Ctrl+M)",
