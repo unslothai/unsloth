@@ -25,6 +25,17 @@ UNLISTED = [
     ("unsloth/Llama-4-Scout-17B-16E-unsloth-dynamic-bnb-4bit", "unsloth/Llama-4-Scout-17B-16E"),
 ]
 NORM = torch.arange(1.0, 65.0)
+WEIGHT = torch.randn(128, 64, generator = torch.Generator().manual_seed(0)).to(torch.bfloat16)
+Q_PROJ = "layers.3.self_attn.q_proj.weight"
+
+
+def nf4(weight):
+    """Packed codes by nearest level, first value in the high half."""
+    blocks = weight.float().view(-1, 64)
+    blocks = blocks / blocks.abs().amax(1, keepdim = True)
+    levels = torch.tensor(loader_utils._NF4_VALUES)
+    codes = (blocks.reshape(-1, 1) - levels).abs().argmin(1).view(-1, 2)
+    return (codes[:, 0] * 16 + codes[:, 1]).to(torch.uint8)
 
 
 class Hub:
@@ -39,18 +50,29 @@ class Hub:
         norm = NORM,
         key = "model.norm.weight",
         sharded = False,
+        weight = WEIGHT,
+        prefix = "model.",
+        folder = None,
     ):
-        folder = self.folder / repo.replace("/", "--")
+        folder = folder or self.folder / repo.replace("/", "--")
         folder.mkdir(parents = True)
         config = {"model_type": model_type, **({"quantization_config": quant} if quant else {})}
         (folder / "config.json").write_text(json.dumps(config), encoding = "utf-8")
         tensors = {
             "model.embed_tokens.weight": torch.zeros(3, 64),
-            "model.layers.0.norm.weight": torch.zeros(64),
+            **({} if weight is None else {"model.layers.0.norm.weight": torch.zeros(64)}),
             "visual.norm.weight": torch.zeros(8),
             "mtp.hc_norm.weight": torch.zeros(64),
+            f"{prefix}layers.1.ple.ngram_embedding.shard_0.weight": torch.ones(64).to(
+                torch.float8_e4m3fn if quant is BNB else torch.bfloat16
+            ),
             key: norm,
         }
+        if weight is not None:
+            tensors[prefix + Q_PROJ] = nf4(weight) if quant is BNB else weight
+            if quant is BNB:
+                state = f"{prefix}{Q_PROJ}.quant_state.bitsandbytes__nf4"
+                tensors[state] = torch.zeros(1, dtype = torch.uint8)
         file = "model-00002-of-00002.safetensors" if sharded else "model.safetensors"
         save_file(tensors, str(folder / file))
         if sharded:
@@ -122,7 +144,12 @@ def test_shards_dtypes_and_tensor_names_may_differ(hub, cached):
     repo, original = UNLISTED[0]
     hub.cached = cached
     hub.add(
-        repo, BNB, norm = NORM.to(torch.float32), key = "model.language_model.norm.weight", sharded = True
+        repo,
+        BNB,
+        norm = NORM.to(torch.float32),
+        key = "model.language_model.norm.weight",
+        prefix = "model.language_model.",
+        sharded = True,
     )
     hub.add(original, norm = NORM.to(torch.bfloat16))
     assert merge_base(repo) == original
@@ -152,16 +179,31 @@ def test_a_repo_replaced_by_another_version_of_the_model_is_not_the_original(hub
     assert merge_base(repo) == repo
 
 
-def test_a_cached_snapshot_folder_of_the_repo_maps_too(hub, tmp_path):
+def test_a_merged_lora_that_leaves_the_norms_alone_is_not_the_original(hub):
+    repo, original = UNLISTED[1]
+    delta = torch.outer(WEIGHT[:, 0], WEIGHT[0]).float() * 0.02
+    hub.add(repo, BNB)
+    hub.add(original, weight = (WEIGHT.float() + delta).to(torch.bfloat16))
+    assert merge_base(repo) == repo
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_layer_left_unquantized_is_compared_as_is(hub, changed):
+    repo, original = UNLISTED[0]
+    hub.add(original, weight = WEIGHT * 1.01 if changed else WEIGHT)
+    hub.add(repo, dict(BNB))
+    assert merge_base(repo) == (repo if changed else original)
+
+
+@pytest.mark.parametrize("trained_on", ["the current weights", "older weights"])
+def test_a_cached_snapshot_folder_is_compared_with_its_own_weights(hub, tmp_path, trained_on):
     repo, original = UNLISTED[1]
     hub.add(repo, BNB)
     hub.add(original)
     snapshot = tmp_path / ("models--" + repo.replace("/", "--")) / "snapshots" / ("a" * 40)
-    snapshot.mkdir(parents = True)
-    (snapshot / "config.json").write_text(
-        json.dumps({"model_type": "llama", "quantization_config": BNB})
-    )
-    assert merge_base(str(snapshot)) == original
+    current = trained_on == "the current weights"
+    hub.add(repo, BNB, norm = NORM if current else NORM * 1.01, folder = snapshot)
+    assert merge_base(str(snapshot)) == (original if current else str(snapshot))
 
 
 def test_the_upstream_imatrix_is_the_one_of_the_original(hub):
@@ -187,8 +229,16 @@ def test_a_gpt_oss_original_is_mxfp4(hub):
         {"quant": BNB},
         {"quant": {"quant_method": "compressed-tensors"}},
         {"key": "model.layers.1.norm.weight"},
+        {"weight": None},
     ],
-    ids = ["missing", "other architecture", "bitsandbytes", "fp8", "no text norm"],
+    ids = [
+        "missing",
+        "other architecture",
+        "bitsandbytes",
+        "fp8",
+        "no text norm",
+        "no layer weight to compare",
+    ],
 )
 def test_a_repo_that_is_not_provably_the_original_keeps_the_name(hub, original):
     repo, name = UNLISTED[1]

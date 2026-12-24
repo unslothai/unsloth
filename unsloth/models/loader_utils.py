@@ -2808,58 +2808,141 @@ _TEXT_NORM = re.compile(r"(?:^|\.)(?:\w*norm\w*|ln_f)\.weight$")
 _NOT_TEXT_NORM = re.compile(r"(?:^|\.)(?:layers|blocks|h|mtp)\.|vision|visual|audio|projector")
 
 
-def _hub_text_norm(repo):
-    from huggingface_hub import HfFileSystem, hf_hub_download, try_to_load_from_cache
-    from huggingface_hub.utils import EntryNotFoundError
+_LAYER_WEIGHT = re.compile(r"(?:^|\.)((?:layers|blocks|h)\.(\d+)\..*?(\w+)\.weight)$")
+# Qwen4's 4-bit repo holds its n-gram embedding tables in FP8.
+_NOT_COMPARED = re.compile(r"embedding|vision|visual|audio|projector|(?:^|\.)mtp\.")
+# fmt: off
+_NF4_VALUES = (
+    -1.0, -0.6961928009986877, -0.5250730514526367, -0.39491748809814453, -0.28444138169288635,
+    -0.18477343022823334, -0.09105003625154495, 0.0, 0.07958029955625534, 0.16093020141124725,
+    0.24611230194568634, 0.33791524171829224, 0.44070982933044434, 0.5626170039176941, 0.7229568362236023, 1.0,
+)
+# fmt: on
 
-    def text_norm(keys):
-        return min(key for key in keys if _TEXT_NORM.search(key) and not _NOT_TEXT_NORM.search(key))
 
-    key, file = None, "model.safetensors"
-    try:
-        with open(
-            hf_hub_download(repo, "model.safetensors.index.json"), "r", encoding = "utf-8"
-        ) as f:
-            weight_map = json.load(f)["weight_map"]
-        key = text_norm(weight_map)
-        file = weight_map[key]
-    except EntryNotFoundError:
-        pass  # one file, no index
-    path = try_to_load_from_cache(repo, file)
-    if isinstance(path, str):
-        opened = open(path, "rb")
-    else:
-        opened = HfFileSystem().open(f"{repo}/{file}", "rb", block_size = 2**20)
-    with opened as f:
-        header_size = int.from_bytes(f.read(8), "little")
-        header = json.loads(f.read(header_size))
-        info = header[key or text_norm(header)]
+def _nf4_codes(weight):
+    """The packed codes bitsandbytes stores for a flat `weight` of whole 64-value blocks."""
+    levels = torch.tensor(_NF4_VALUES)
+    blocks = weight.view(-1, 64)
+    scale = blocks.abs().amax(1, keepdim = True)
+    blocks = blocks / scale.where(scale > 0, torch.ones_like(scale))
+    codes = torch.bucketize(blocks, (levels[1:] + levels[:-1]) / 2).view(-1, 2)
+    return (codes[:, 0] * 16 + codes[:, 1]).to(torch.uint8)
+
+
+class _CheckpointSlices:
+    """Slices of the tensors of a local folder or a Hub repo, by byte range: no shard is downloaded."""
+
+    def __init__(self, source):
+        from huggingface_hub.utils import EntryNotFoundError
+
+        self.source, self.local, self.files = source, os.path.isdir(source), {}
+        self.config = self._json("config.json")
+        try:
+            self.files_of = self._json("model.safetensors.index.json")["weight_map"]
+        except (EntryNotFoundError, FileNotFoundError):
+            header = self._file("model.safetensors")[2]
+            self.files_of = {k: "model.safetensors" for k in header if k != "__metadata__"}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for f, _, _ in self.files.values():
+            f.close()
+
+    def _json(self, filename):
+        from huggingface_hub import hf_hub_download
+        path = (
+            os.path.join(self.source, filename)
+            if self.local
+            else hf_hub_download(self.source, filename)
+        )
+        with open(path, "r", encoding = "utf-8") as f:
+            return json.load(f)
+
+    def _file(self, filename):
+        from huggingface_hub import HfFileSystem, try_to_load_from_cache
+        if filename not in self.files:
+            path = (
+                os.path.join(self.source, filename)
+                if self.local
+                else try_to_load_from_cache(self.source, filename)
+            )
+            if isinstance(path, str):
+                f = open(path, "rb")
+            else:
+                f = HfFileSystem().open(f"{self.source}/{filename}", "rb", block_size = 2**20)
+            size = int.from_bytes(f.read(8), "little")
+            self.files[filename] = f, 8 + size, json.loads(f.read(size))
+        return self.files[filename]
+
+    def read(
+        self,
+        key,
+        values = None,
+    ):
+        f, base, header = self._file(self.files_of[key])
+        info = header[key]
+        dtype = {
+            "BF16": torch.bfloat16,
+            "F16": torch.float16,
+            "F32": torch.float32,
+            "U8": torch.uint8,
+        }[info["dtype"]]
         start, end = info["data_offsets"]
-        f.seek(8 + header_size + start)
-        values = bytearray(f.read(end - start))
-    dtype = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}[info["dtype"]]
-    return torch.frombuffer(values, dtype = dtype).float()
+        if values is not None:
+            end = min(end, start + values * dtype.itemsize)
+        f.seek(base + start)
+        tensor = torch.frombuffer(bytearray(f.read(end - start)), dtype = dtype)
+        return tensor if dtype == torch.uint8 else tensor.float()
+
+    def text_norm(self):
+        return self.read(
+            min(k for k in self.files_of if _TEXT_NORM.search(k) and not _NOT_TEXT_NORM.search(k))
+        )
+
+    def layer_weights(self):
+        """{name from the layer on, which every transformers version shares: (layer, module, key)}"""
+        found = ((_LAYER_WEIGHT.search(k), k) for k in self.files_of if not _NOT_COMPARED.search(k))
+        return {m[1]: (int(m[2]), m[3], k) for m, k in found if m}
+
+
+def _same_layer_weights(quantized, original):
+    """A merged LoRA leaves every norm alone, so also compare the start of one weight per kind of layer module."""
+    ours, theirs = quantized.layer_weights(), original.layer_weights()
+    compared = set()
+    for name in sorted(ours.keys() & theirs.keys(), key = lambda name: (ours[name][0], name)):
+        _, module, key = ours[name]
+        if module in compared:
+            continue
+        compared.add(module)
+        weight = original.read(theirs[name][2], 2**16)
+        if f"{key}.quant_state.bitsandbytes__nf4" in quantized.files_of:
+            weight = _nf4_codes(weight[: len(weight) // 64 * 64])
+        if not torch.equal(quantized.read(key, len(weight)), weight):
+            return False
+    return bool(compared)
 
 
 @functools.lru_cache(maxsize = 32)
-def _quantized_from(name, original):
-    """Whether bnb repo `name` came from today's `original`: a same-named repo can hold newer weights (unsloth/Cosmos-Reason1-7B does), so compare the text norm (quantization leaves it alone)."""
-    from huggingface_hub import hf_hub_download
+def _quantized_from(source, original):
+    """Whether the bnb checkpoint `source` (repo or folder) came from today's `original`: a same-named repo can hold newer weights (unsloth/Cosmos-Reason1-7B does), so compare weights."""
+    with _CheckpointSlices(source) as ours, _CheckpointSlices(original) as theirs:
+        methods = [
+            (c.config.get("quantization_config") or {}).get("quant_method") for c in (ours, theirs)
+        ]
+        if methods[0] != "bitsandbytes" or methods[1] not in (None, "mxfp4"):
+            return False
+        if ours.config.get("model_type") != theirs.config.get("model_type"):
+            return False
+        return torch.equal(ours.text_norm(), theirs.text_norm()) and _same_layer_weights(
+            ours, theirs
+        )
 
-    configs = []
-    for repo in (name, original):
-        with open(hf_hub_download(repo, "config.json"), "r", encoding = "utf-8") as f:
-            configs.append(json.load(f))
-    methods = [(config.get("quantization_config") or {}).get("quant_method") for config in configs]
-    if methods[0] != "bitsandbytes" or methods[1] not in (None, "mxfp4"):
-        return False
-    if configs[0].get("model_type") != configs[1].get("model_type"):
-        return False
-    return torch.equal(_hub_text_norm(name), _hub_text_norm(original))
 
-
-def get_16bit_model_name(model_name):
-    """Hub id of the 16-bit weights for `model_name`: the mapper's answer, else the verified original of an unlisted bnb-4bit repo, else the name."""
+def get_16bit_model_name(model_name, snapshot = None):
+    """Hub id of the 16-bit weights for `model_name`: the mapper's answer, else the verified original of an unlisted bnb-4bit repo, else the name. `snapshot`: the folder with the weights in use, verified instead of the repo's current ones."""
     name = get_model_name(model_name, load_in_4bit = False)
     if not isinstance(name, str) or not name.lower().startswith("unsloth/") or os.path.isdir(name):
         return name
@@ -2867,7 +2950,7 @@ def get_16bit_model_name(model_name):
     if original == name:
         return name
     try:
-        return original if _quantized_from(name, original) else name
+        return original if _quantized_from(snapshot or name, original) else name
     except Exception:
         return name
 
@@ -2883,7 +2966,7 @@ def prequantized_snapshot_original(path):
     snapshot = hub_cache_snapshot_repo(path)
     if snapshot is None or checkpoint_folder_quant_method(path) != "bitsandbytes":
         return None
-    original = get_16bit_model_name(snapshot[0])
+    original = get_16bit_model_name(snapshot[0], snapshot = str(path))
     if not isinstance(original, str) or original.lower() == snapshot[0].lower():
         return None
     return original
