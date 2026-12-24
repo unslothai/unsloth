@@ -195,6 +195,10 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.tools.visibility",
     "settings.chat.tools.foldIntoThinking",
     "settings.chat.tools.followUpQuestions",
+    "settings.chat.webSearch.sectionTitle",
+    "settings.chat.webSearch.provider",
+    "settings.chat.webSearch.results",
+    "settings.chat.webSearch.blocked",
     "settings.chat.webSearch.images",
     "settings.chat.showLinkPreviews",
     "settings.chat.inlineEditResponse",
@@ -552,6 +556,9 @@ const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
   "settings.general.modelAutoSwitch.keepKv",
   "settings.chat.toolResultLimit",
   "settings.chat.firstTokenLabel",
+  "settings.chat.webSearch.provider",
+  "settings.chat.webSearch.results",
+  "settings.chat.webSearch.blocked",
 ]);
 
 export function renderedSearchEntries(
@@ -615,6 +622,7 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.tools.foldIntoThinking": "settings.chat.visibilityKeywords",
   "settings.chat.tools.followUpQuestions":
     "settings.chat.tools.followUpQuestionsDescription",
+  "settings.chat.webSearch.provider": "settings.chat.webSearch.keywords",
   "settings.chat.autoScroll": "settings.chat.autoScrollKeywords",
   "settings.chat.replyNotification": "settings.chat.replyNotificationKeywords",
   "settings.chat.showLinkPreviews": "settings.chat.showLinkPreviewsDescription",

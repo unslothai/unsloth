@@ -847,6 +847,8 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     browser_module.BROWSER_FRAME_PATH = "/api/browser/frame"
     browser_module.BROWSER_PRINT_PATH = "/api/browser/print"
     browser_module.EXPOSED_HEADERS = ()
+    web_search_settings_module = ModuleType("routes.web_search_settings")
+    web_search_settings_module.router = APIRouter()
 
     # Derived from main.py's import block: hand-listed stubs went stale and broke this file.
     for name in _routers_main_imports():
@@ -881,6 +883,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.unsloth_instance", unsloth_instance_module)
     monkeypatch.setitem(sys.modules, "routes.systemone", systemone_module)
     monkeypatch.setitem(sys.modules, "routes.browser", browser_module)
+    monkeypatch.setitem(sys.modules, "routes.web_search_settings", web_search_settings_module)
 
     import studio.backend.main as backend_main
 

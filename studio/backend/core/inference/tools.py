@@ -150,7 +150,12 @@ from utils.account_context import (
 from utils.current_date_prompt_settings import strip_current_date_update_note
 from utils.host_policy import _literal_ip_address
 from core.inference.providers import _metadata_host as _provider_metadata_host
-from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
+from utils import (
+    sandbox_file_size_limit,
+    sandbox_memory_limit,
+    tool_result_limit,
+    web_search_settings,
+)
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
@@ -19242,13 +19247,17 @@ def _pinned_netloc(ip: str, port: int | None) -> str:
     return f"{host}:{port}" if port else host
 
 
-def _redirect_hop(url: str, website_policy) -> tuple[str | None, str]:
+def _redirect_hop(
+    url: str,
+    website_policy,
+    blocked_sites = (),
+) -> tuple[str | None, str]:
     from .web_access_policy import check_url_access
 
     allowed, reason, host = check_url_access(url, website_policy)
     if not allowed:
         return reason, ""
-    return None, host
+    return web_search_settings.blocked_site_reason(url, blocked_sites), host
 
 
 def _is_bot_check(status: int, headers) -> bool:
@@ -19285,6 +19294,7 @@ def _fetch_url_raw(
     any_status: bool = False,
     on_redirect = None,
     proxy_hostname: bool | None = None,
+    blocked_sites: tuple = (),
 ) -> tuple[str | None, "str | bytes", str]:
     """fetch with SSRF protection; binary reads stay capped, HTML error pages require binary mode, per-hop headers do not cross redirects, and deadlines cover redirects and body reads.
     ``method`` replaces the GET/POST chosen from ``post_data``; with ``any_status`` (binary mode) every status returns its body, and ``meta_out`` gets the status and headers.
@@ -19296,7 +19306,9 @@ def _fetch_url_raw(
     # normalize before the policy gate because a bare host would otherwise fail its http(s) scheme check.
     url = _normalize_url_scheme(url)
     allowed, reason, canonical_host = check_url_access(url, website_policy)
-    if not allowed:
+    if allowed:
+        reason = web_search_settings.blocked_site_reason(url, blocked_sites)
+    if reason:
         return reason, "", ""
 
     if proxy_hostname is None:
@@ -19421,7 +19433,9 @@ def _fetch_url_raw(
                         )
                         if refused:
                             return refused, "", ""
-                    hop_error, current_host = _redirect_hop(current_url, website_policy)
+                    hop_error, current_host = _redirect_hop(
+                        current_url, website_policy, blocked_sites
+                    )
                     if hop_error is not None:
                         return hop_error, "", ""
                     continue
@@ -19499,7 +19513,7 @@ def _fetch_url_raw(
             current_url = refresh_url
             # a refresh starts a new GET like a browser.
             pending_post = None
-            hop_error, current_host = _redirect_hop(current_url, website_policy)
+            hop_error, current_host = _redirect_hop(current_url, website_policy, blocked_sites)
             if hop_error is not None:
                 return hop_error, "", ""
         else:
@@ -20170,6 +20184,14 @@ def _download_page(
     if not allowed:
         return reason
     policy_kwargs = {"website_policy": website_policy} if website_policy is not None else {}
+    settings = _saved_search_settings()
+    if settings is None:
+        return f"Failed to fetch URL: {SEARCH_SETTINGS_UNREADABLE}"
+    blocked_sites = settings.blocked_sites
+    if reason := web_search_settings.blocked_site_reason(url, blocked_sites):
+        return reason
+    if blocked_sites:
+        policy_kwargs["blocked_sites"] = blocked_sites
     readme_api_url = _github_repo_readme_api_url(url)
     if readme_api_url:
         err, body, _ctype = _fetch_url_raw(
@@ -20199,7 +20221,9 @@ def _download_page(
         if err is None and body.strip():
             return ("text", url, body.strip())
 
-    transcript = _youtube_transcript_text(url, deadline, cancel_event, website_policy)
+    transcript = None
+    if not web_search_settings.blocked_site_reason("https://www.youtube.com/", blocked_sites):
+        transcript = _youtube_transcript_text(url, deadline, cancel_event, website_policy)
     if transcript:
         return ("text", url, transcript)
 
@@ -20786,13 +20810,42 @@ def _is_wikipedia_result(result) -> bool:
     return host == "wikipedia.org" or host.endswith(".wikipedia.org")
 
 
-def _usable_search_results(results, website_policy):
+def _saved_search_settings() -> "web_search_settings.WebSearchSettings | None":
+    """None when they cannot be read; the caller must stop, not search as if nothing were set."""
+    try:
+        return web_search_settings.load()
+    except Exception as exc:  # noqa: BLE001 - the tool reports it as its result
+        logger.warning("web search settings could not be read (%s)", type(exc).__name__)
+        return None
+
+
+def _usable_search_results(
+    results,
+    website_policy,
+    blocked_sites = (),
+):
     from .web_access_policy import check_url_access
     return [
         r
         for r in results
         if isinstance(r, dict)
         and check_url_access(str(r.get("href") or "").strip(), website_policy)[0]
+        and not web_search_settings.blocked_site_reason(str(r["href"]).strip(), blocked_sites)
+    ]
+
+
+def _without_blocked_images(raw, blocked_sites) -> list:
+    if not blocked_sites:
+        return list(raw or [])
+    return [
+        r
+        for r in raw or []
+        if isinstance(r, dict)
+        and not any(
+            r.get(field)
+            and web_search_settings.blocked_site_reason(str(r[field]).strip(), blocked_sites)
+            for field in ("thumbnail", "image", "url")
+        )
     ]
 
 
@@ -20836,9 +20889,99 @@ def _search_snippets(parts, footer):
     return separator.join(header + body for header, body in parts) + footer
 
 
+def _search_result_parts(results, max_results, website_policy) -> list:
+    from .web_access_policy import check_url_access
+
+    parts = []
+    for r in results:
+        if len(parts) >= max_results:
+            break
+        href = str(r.get("href") or "").strip()
+        allowed, _reason, _hostname = check_url_access(href, website_policy)
+        if not allowed:
+            continue
+        title = " ".join(str(r.get("title") or href).split())
+        snippet = " ".join(str(r.get("body") or "").split())
+        parts.append((f"Title: {title}\nURL: {href}\nSnippet: ", snippet))
+    return parts
+
+
+def _provider_web_search(
+    settings,
+    query: str,
+    max_results: int,
+    timeout,
+    cancel_event,
+    website_policy,
+    include_images: bool,
+    subjects: list,
+) -> str:
+    from . import web_search_providers
+    from .web_access_policy import scope_search_query
+
+    restricted = bool(settings.blocked_sites) or any(
+        (website_policy or {}).get(key) for key in ("allowedDomains", "blockedDomains")
+    )
+    try:
+        candidates = web_search_providers.search(
+            settings,
+            query,
+            max_results = max_results,
+            restricted = restricted,
+            website_policy = website_policy,
+            timeout = timeout,
+            cancel_event = cancel_event,
+        )
+    except web_search_providers.SearchCancelled:
+        return "Search cancelled."
+    except web_search_providers.ProviderError as exc:
+        return f"Search failed: {exc}"
+    except Exception as exc:  # noqa: BLE001 - unlike a ProviderError, its text may quote the key
+        logger.warning("web search provider failed (%s)", type(exc).__name__)
+        label = web_search_settings.PROVIDER_LABELS[settings.provider]
+        return f"Search failed: {label} could not be asked."
+    results = _usable_search_results(candidates, website_policy, settings.blocked_sites)
+    if not results:
+        return _empty_result_with_requested_images(
+            EMPTY_SEARCH_RESULTS[1] if candidates and restricted else EMPTY_SEARCH_RESULTS[0],
+            subjects,
+            include_images,
+            timeout,
+            cancel_event,
+            website_policy,
+        )
+    parts = _search_result_parts(results, max_results, website_policy)
+    text = _search_snippets(parts, _SEARCH_SNIPPETS_FOOTER)
+    if subjects:
+        found = IMAGE_SEARCH_DISABLED
+        if include_images:
+            found = _image_search_or_none(subjects, timeout, cancel_event, website_policy)
+        if found is not None:
+            text += "\n\n---\n\n" + found
+    elif include_images and settings.provider != web_search_settings.SEARXNG:
+        try:
+            from ddgs import DDGS
+
+            _install_ddgs_http1_retry()
+            _install_ddgs_connect_timeout()
+            client = DDGS(timeout = timeout)
+        except Exception:  # noqa: BLE001 - optional extra; the text results stand on their own
+            return text
+        text += _web_search_images_suffix(
+            client,
+            scope_search_query(query, website_policy),
+            max_results,
+            cancel_event,
+            website_policy,
+            None,
+            settings.blocked_sites,
+        )
+    return text
+
+
 def _web_search(
     query: str,
-    max_results: int = 5,
+    max_results: int | None = None,
     timeout: int = _EXEC_TIMEOUT,
     url: str | None = None,
     cancel_event = None,
@@ -20847,7 +20990,8 @@ def _web_search(
     image_queries = None,
     start: int = 0,
 ) -> str:
-    """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
+    """search the saved provider, fetch a URL, or return registered ``[[img:<id>]]`` images alone.
+    ``max_results`` defaults to the saved number."""
     if url and url.strip():
         return _fetch_page_text(
             url.strip(),
@@ -20881,13 +21025,30 @@ def _web_search(
     # DDGS.text() is blocking, so cancellation is checked before and after the call.
     if cancel_event is not None and cancel_event.is_set():
         return "Search cancelled."
+    settings = _saved_search_settings()
+    if settings is None:
+        return f"Search failed: {SEARCH_SETTINGS_UNREADABLE}"
+    if max_results is None:
+        max_results = settings.max_results
+    if settings.provider != web_search_settings.AUTO:
+        return _provider_web_search(
+            settings,
+            query,
+            max_results,
+            timeout,
+            cancel_event,
+            website_policy,
+            include_images,
+            subjects,
+        )
+    blocked_sites = settings.blocked_sites
     sweep = None
     try:
         from .web_access_policy import check_url_access, scope_search_query
 
         effective_query = scope_search_query(query, website_policy)
         # overfetch for allowed hits below blocked ones; normalized policy remains truthy.
-        restricted = any(
+        restricted = bool(blocked_sites) or any(
             (website_policy or {}).get(key) for key in ("allowedDomains", "blockedDomains")
         )
         wanted = max_results * _POLICY_OVERFETCH if restricted else max_results
@@ -20928,7 +21089,7 @@ def _web_search(
                     client = DDGS(timeout = remaining)
                 try:
                     candidates = _ddgs_text(client, effective_query, wanted, backend)
-                    found = _usable_search_results(candidates, website_policy)
+                    found = _usable_search_results(candidates, website_policy, blocked_sites)
                     rejected_results = rejected_results or bool(candidates and not found)
                 except Exception as exc:  # noqa: BLE001 - try the next tier before classifying the failure
                     last_error = exc
@@ -20944,7 +21105,10 @@ def _web_search(
             return "Search cancelled."
         if not results:
             remaining = deadline - time.monotonic() if deadline else 5.0
-            allowed, _, _ = check_url_access("https://en.wikipedia.org/w/api.php", website_policy)
+            wikipedia = "https://en.wikipedia.org/w/api.php"
+            allowed, _, _ = check_url_access(wikipedia, website_policy)
+            if web_search_settings.blocked_site_reason(wikipedia, blocked_sites):
+                allowed = False
             if allowed and remaining > 0:
                 try:
                     fallback_timeout = min(remaining, 5.0)
@@ -20982,17 +21146,7 @@ def _web_search(
                 website_policy,
                 sweep,
             )
-        parts = []
-        for r in results:
-            if len(parts) >= max_results:
-                break
-            href = str(r.get("href") or "").strip()
-            allowed, _reason, _hostname = check_url_access(href, website_policy)
-            if not allowed:
-                continue
-            title = " ".join(str(r.get("title") or href).split())
-            snippet = " ".join(str(r.get("body") or "").split())
-            parts.append((f"Title: {title}\nURL: {href}\nSnippet: ", snippet))
+        parts = _search_result_parts(results, max_results, website_policy)
         if not parts:
             return _empty_result_with_requested_images(
                 EMPTY_SEARCH_RESULTS[1],
@@ -21003,18 +21157,9 @@ def _web_search(
                 website_policy,
                 sweep,
             )
-        footer = (
-            "\n\n---\n\nIMPORTANT: These are only short snippets. "
-            "To get the full page content, call web_search with "
-            'the url parameter (e.g. {"url": "<URL>"}).'
-        )
-        text = _search_snippets(parts, footer)
+        text = _search_snippets(parts, _SEARCH_SNIPPETS_FOOTER)
         if wikipedia_fallback:
-            text = (
-                "General web search was unavailable or returned no usable results. "
-                "These are Wikipedia-only encyclopedia results, not current web coverage.\n\n"
-                + text
-            )
+            text = WIKIPEDIA_ONLY_NOTICE + text
         if include_images and subjects:
             # named subjects require one image each rather than a generic image batch.
             found = _image_search_or_none(subjects, timeout, cancel_event, website_policy, sweep)
@@ -21028,6 +21173,7 @@ def _web_search(
                 cancel_event,
                 website_policy,
                 sweep,
+                blocked_sites,
             )
         elif subjects:
             # replayed history must retain the disabled-search reminder.
@@ -21049,6 +21195,16 @@ def _web_search(
         return failure
 
 
+_SEARCH_SNIPPETS_FOOTER = (
+    "\n\n---\n\nIMPORTANT: These are only short snippets. "
+    "To get the full page content, call web_search with "
+    'the url parameter (e.g. {"url": "<URL>"}).'
+)
+WIKIPEDIA_ONLY_NOTICE = (
+    "General web search was unavailable or returned no usable results. "
+    "These are Wikipedia-only encyclopedia results, not current web coverage.\n\n"
+)
+SEARCH_SETTINGS_UNREADABLE = "the saved web search settings could not be read."
 # Bounds the credential scan; no search engine uses a query this long.
 SEARCH_QUERY_MAX_CHARS = 2000
 SEARCH_QUERY_TOO_LONG = (
@@ -21063,6 +21219,10 @@ IMAGE_SEARCH_MAX_QUERIES = 5
 IMAGE_SEARCH_PER_QUERY = 2
 IMAGE_SEARCH_DISABLED = (
     "Image search is turned off. It can be enabled under Settings > Chat > Web search."
+)
+IMAGE_SEARCH_NOT_WITH_SEARXNG = (
+    "Image search is not available while web search uses SearXNG, because pictures come from "
+    "public search engines."
 )
 
 
@@ -21129,6 +21289,11 @@ def _image_search(
         return "No subjects provided."
     if cancel_event is not None and cancel_event.is_set():
         return "Search cancelled."
+    settings = _saved_search_settings()
+    if settings is None:
+        return f"Search failed: {SEARCH_SETTINGS_UNREADABLE}"
+    if settings.provider == web_search_settings.SEARXNG:
+        return IMAGE_SEARCH_NOT_WITH_SEARXNG
     expected_generation = cache_generation() if sweep is None else sweep.generation
     try:
         from ddgs import DDGS
@@ -21152,7 +21317,7 @@ def _image_search(
     entries_all: list[dict[str, str]] = []
     for subject, raw in zip(cleaned, raw_by_subject):
         entries = register_images(
-            raw,
+            _without_blocked_images(raw, settings.blocked_sites),
             website_policy,
             max_images = IMAGE_SEARCH_PER_QUERY,
             subject = subject,
@@ -21185,6 +21350,7 @@ def _web_search_images_suffix(
     cancel_event,
     website_policy,
     sweep = None,
+    blocked_sites = (),
 ) -> str:
     # "" when images are unavailable; never raises, the text results stand on their own.
     from .search_images import (
@@ -21213,7 +21379,9 @@ def _web_search_images_suffix(
     if cancel_event is not None and cancel_event.is_set():
         return ""
     entries = register_images(
-        list(raw or []), website_policy, expected_generation = expected_generation
+        _without_blocked_images(raw, blocked_sites),
+        website_policy,
+        expected_generation = expected_generation,
     )
     if not entries:
         return ""
