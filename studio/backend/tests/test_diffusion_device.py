@@ -831,7 +831,6 @@ def test_an_unreadable_card_sorts_last_rather_than_failing_the_load(monkeypatch)
     torch.cuda.mem_get_info = _mem
     _install(monkeypatch, torch, studio_device = "cuda")
     _mask(monkeypatch, [0, 1, 2])
-    # Even a full card ranks above one that cannot be read.
     assert dd.resolve_selected_cuda_ordinal([0, 2]) == 2
     assert dd.resolve_selected_cuda_ordinal([0, 1]) == 0
 
