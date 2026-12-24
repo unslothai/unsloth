@@ -48,6 +48,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
 import { ProgressiveRows } from "@/components/progressive-rows";
 import {
@@ -6152,9 +6153,11 @@ export function AppSidebar() {
                 <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} className="size-icon! shrink-0" />
               )}
               {item.type !== "compare" && !(isPinned && variant !== "project") ? (
-                <Suspense fallback={null}>
-                  <CharacterChatMark threadId={item.id} />
-                </Suspense>
+                <LazyImportBoundary fallback={null}>
+                  <Suspense fallback={null}>
+                    <CharacterChatMark threadId={item.id} />
+                  </Suspense>
+                </LazyImportBoundary>
               ) : null}
               <span className="truncate">
                 {pendingRename?.id === item.id ? pendingRename.title : item.title}
