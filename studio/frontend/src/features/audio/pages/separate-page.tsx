@@ -7,6 +7,8 @@ import {
   GalleryItemMenu,
   GalleryPinBadge,
 } from "@/components/gallery-item-menu";
+import { GalleryItemMetadata } from "@/components/gallery-item-metadata";
+import { useLibrarySettingsStore } from "@/features/library";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { ModelOption } from "@/features/model-picker/components/model-selector/types";
@@ -421,6 +423,7 @@ export function SeparateOutput({
     () => groupSeparationClips(clips, hasMore),
     [clips, hasMore],
   );
+  const showGalleryMetadata = useLibrarySettingsStore((state) => state.showGalleryMetadata);
   // The hidden oldest run waits on the next page; a short list never scrolls, so fetch it here.
   const tailHidden = useMemo(
     () => hasMore && groupSeparationClips(clips).length > groups.length,
@@ -657,13 +660,14 @@ export function SeparateOutput({
                       <span className="truncate text-ui-13" title={group.title}>
                         {group.title}
                       </span>
-                      <span
-                        className="truncate text-ui-11p5 text-muted-foreground"
-                        title={group.model}
-                      >
-                        {audioModelLabel(group.model)} ·{" "}
-                        {separationGroupSummary(group)}
-                      </span>
+                      <GalleryItemMetadata
+                        layout="inline"
+                        model={group.model}
+                        modelLabel={audioModelLabel(group.model)}
+                        createdAt={group.createdAt}
+                        suffix={separationGroupSummary(group)}
+                        visible={showGalleryMetadata}
+                      />
                     </span>
                     <span className={CLIP_ROW_DURATION}>
                       {formatClipDuration(group.durationS)}

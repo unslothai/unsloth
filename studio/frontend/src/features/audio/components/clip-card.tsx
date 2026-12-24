@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Download01Icon } from "@hugeicons/core-free-icons";
+import { GalleryItemMetadata } from "@/components/gallery-item-metadata";
 import { PauseIcon, StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useCallback, useRef, useState } from "react";
@@ -14,7 +15,6 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
-import { formatRelativeShort } from "@/features/hub/lib/format";
 import { audioModelLabel, formatClipDuration } from "../audio-workspace-utils";
 import { AUDIO_WORKFLOWS, type AudioWorkflowId } from "../workflows";
 import {
@@ -68,6 +68,7 @@ export function ClipCard({
   menu,
   variations,
   status,
+  showMetadata = true,
   focusOnMount = false,
   onFocused,
   player,
@@ -82,6 +83,7 @@ export function ClipCard({
   menu?: ReactNode;
   variations?: ReactNode;
   status?: string;
+  showMetadata?: boolean;
   focusOnMount?: boolean;
   onFocused?: () => void;
   player?: ReactNode;
@@ -130,11 +132,15 @@ export function ClipCard({
           >
             {title}
           </p>
-          <p className="truncate text-ui-12 text-muted-foreground">
-            <span title={model}>{audioModelLabel(model)}</span>
-            {createdAt ? ` · ${formatRelativeShort(createdAt)}` : ""}
-            {status ? ` · ${status}` : ""}
-          </p>
+          <GalleryItemMetadata
+            layout="inline"
+            model={model}
+            modelLabel={audioModelLabel(model)}
+            createdAt={createdAt}
+            suffix={status}
+            visible={showMetadata}
+            className="text-ui-12"
+          />
         </div>
         <div className="-me-1 flex shrink-0 items-center">
           <Button

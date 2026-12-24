@@ -4,8 +4,11 @@
 import type { InterpolationValues, Locale, TranslationKey } from "@/i18n";
 import { formatRelativeTime } from "../../i18n/relative-time.ts";
 import { scaleBytes } from "../hub/lib/format.ts";
-import { formatDate, formatNumber } from "../../lib/intl-cache.ts";
-import { displayDay, withTimeFormat } from "../../lib/time-format.ts";
+import { formatCardTime } from "../../lib/gallery-metadata.ts";
+import { formatNumber } from "../../lib/intl-cache.ts";
+import { displayDay } from "../../lib/time-format.ts";
+
+export { formatCardTime };
 
 type Translate = (key: TranslationKey, values?: InterpolationValues) => string;
 
@@ -24,27 +27,6 @@ const DAY_MS = 86_400_000;
 
 function startOfDay(date: Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
-
-export function formatCardTime(ts: number, locale: Locale, now: number = Date.now()): string {
-  if (!Number.isFinite(ts)) return "";
-  const day = displayDay(ts);
-  const today = displayDay(now);
-  // Rounded: DST days are 23 or 25 hours long.
-  const days = Math.round((startOfDay(today) - startOfDay(day)) / DAY_MS);
-  if (days === 0) {
-    return formatDate(new Date(ts), locale, withTimeFormat({ hour: "numeric", minute: "2-digit" }, locale));
-  }
-  if (days === 1) {
-    const word = yesterday(locale);
-    return word.charAt(0).toLocaleUpperCase(locale) + word.slice(1);
-  }
-  if (days > 1 && days < 7) return formatDate(day, locale, { weekday: "long" });
-  return formatDate(day, locale, {
-    month: "short",
-    day: "numeric",
-    year: day.getFullYear() === today.getFullYear() ? undefined : "numeric",
-  });
 }
 
 export function formatActivityTime(ts: number, locale: Locale, t: Translate): string {
