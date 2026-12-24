@@ -102,5 +102,8 @@ export interface ParsedConversation {
   branchHeadId?: string;
   archived?: boolean;
   createdAt?: number;
+  importId?: string;
+  sourceIds?: Map<string, string>;
+  project?: { id: string; name: string };
   thread?: Partial<Omit<ThreadRecord, "id" | "title" | "archived">>;
 }
