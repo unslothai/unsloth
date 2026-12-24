@@ -136,11 +136,13 @@ LEAF_BLOCK=$(awk '/^_torch_index_leaf="\$\{TORCH_INDEX_URL%%/ {p=1} p && /^if \[
 [ -n "$LEAF_BLOCK" ] || { echo "FAIL: leaf block not found in install.sh"; exit 1; }
 run_leaf() { # $1 TORCH_INDEX_URL, $2 UNSLOTH_AMD_WHL_NEXT_MIRROR
     UNSLOTH_AMD_WHL_NEXT_MIRROR="$2" bash -c "$CONSTS
+        $(lift_fn _trim_index_path_slashes)
         TORCH_INDEX_URL=\"$1\"
         $LEAF_BLOCK
         echo \"\$_torch_index_leaf\""; }
 assert_eq "AMD's own URL"                 "whl-next" "$(run_leaf "$W" '')"
 assert_eq "mirror with another leaf"      "whl-next" "$(run_leaf https://m.example/amd-next/ https://m.example/amd-next)"
+assert_eq "mirror slash before a query"   "whl-next" "$(run_leaf 'https://m.example/next?token=abc' 'https://m.example/next/?token=abc')"
 assert_eq "mirror set, other index used"  "rocm7.2"  "$(run_leaf https://download.pytorch.org/whl/rocm7.2 https://m.example/amd-next/)"
 assert_eq "unrelated index untouched"     "cu130"    "$(run_leaf https://download.pytorch.org/whl/cu130/ '')"
 

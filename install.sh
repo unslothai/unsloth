@@ -7065,10 +7065,8 @@ done
 _torch_index_leaf="${_torch_index_leaf##*/}"
 _torch_index_leaf=$(printf '%s' "$_torch_index_leaf" | tr '[:upper:]' '[:lower:]')
 # UNSLOTH_AMD_WHL_NEXT_MIRROR can end in any path segment; it still takes the whl-next pins and bnb.
-_tiu_trim="$TORCH_INDEX_URL"; _awn_url_trim="$_AMD_WHL_NEXT_URL"
-while [ "${_tiu_trim%/}" != "$_tiu_trim" ]; do _tiu_trim="${_tiu_trim%/}"; done
-while [ "${_awn_url_trim%/}" != "$_awn_url_trim" ]; do _awn_url_trim="${_awn_url_trim%/}"; done
-[ -z "$_tiu_trim" ] || [ "$_tiu_trim" != "$_awn_url_trim" ] || _torch_index_leaf=whl-next
+_tiu_trim=$(_trim_index_path_slashes "$TORCH_INDEX_URL")
+[ -z "$_tiu_trim" ] || [ "$_tiu_trim" != "$(_trim_index_path_slashes "$_AMD_WHL_NEXT_URL")" ] || _torch_index_leaf=whl-next
 if [ -n "${UNSLOTH_TORCH_BACKEND:-}" ]; then
     _torch_backend_was_stated=true
     _torch_backend_stated_value=$(printf '%s' "$UNSLOTH_TORCH_BACKEND" | tr '[:upper:]' '[:lower:]')

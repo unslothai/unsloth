@@ -368,6 +368,61 @@ def test_linux_kept_rocm10_torch_still_repairs_bitsandbytes(monkeypatch, gfx906)
     assert calls == [gfx906]
 
 
+@pytest.fixture
+def swapped_card(monkeypatch):
+    """A +rocm10.1.0 torch holding only gfx1100 packs; the GPUs are what the test sets."""
+    state = SimpleNamespace(codes = ["gfx1201"], kfd = [], calls = [])
+    extras = [f"device-{g}" for g in ("gfx1100", "gfx1200", "gfx1201")]
+    monkeypatch.setattr(
+        "importlib.metadata.metadata", lambda name: SimpleNamespace(get_all = lambda key: extras)
+    )
+    monkeypatch.setattr(stack_mod, "_visible_masks_select_no_gpu", lambda: False)
+    monkeypatch.setattr(stack_mod, "_detect_amd_gfx_codes", lambda: state.codes)
+    monkeypatch.setattr(stack_mod, "_kfd_gfx_targets", lambda: state.kfd)
+    monkeypatch.setattr(stack_mod, "_multiarch_device_pack_installed", lambda g: g == "gfx1100")
+    monkeypatch.setattr(stack_mod, "pip_install_try", lambda *a, **k: state.calls.append(a) or True)
+    return state
+
+
+def test_linux_kept_rocm10_torch_gets_a_swapped_cards_kernels(swapped_card):
+    swapped_card.codes = ["gfx1100", "gfx1201"]
+    stack_mod._ensure_linux_rocm10_device_packs()
+    (args,) = swapped_card.calls
+    assert args[1:4] == _ROCM101_TRIO
+    assert "--force-reinstall" not in args
+
+
+@pytest.mark.parametrize(
+    "codes, kfd, missing",
+    [
+        (["gfx1100"], [], []),
+        ([], [], []),
+        ([], ["gfx1200"], ["gfx1200"]),
+        # No build on the index: nothing to add.
+        (["gfx906"], [], []),
+    ],
+)
+def test_linux_rocm10_missing_device_packs(swapped_card, codes, kfd, missing):
+    swapped_card.codes, swapped_card.kfd = codes, kfd
+    assert stack_mod._linux_rocm10_missing_device_packs() == missing
+
+
+def test_linux_swapped_card_leaves_the_update_fast_path(swapped_card, monkeypatch):
+    for name, value in (("NO_TORCH", False), ("IS_LINUX", True), ("_TORCH_BACKEND", "")):
+        monkeypatch.setattr(stack_mod, name, value)
+    monkeypatch.setattr(stack_mod.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(stack_mod, "_explicit_rocm_torch_index_url", lambda: None)
+    monkeypatch.setattr(stack_mod, "_explicit_torch_index_family", lambda: None)
+    monkeypatch.setattr(stack_mod, "_has_usable_nvidia_gpu", lambda: False)
+    monkeypatch.setattr(stack_mod, "_installed_torch_local_tag", lambda: "rocm10.1.0")
+    monkeypatch.setattr(stack_mod, "_linux_keeps_rocm10_torch", lambda: True)
+    monkeypatch.setattr(stack_mod, "_infer_linux_amd_gfx_arch", lambda: None)
+    monkeypatch.setattr(stack_mod, "_has_rocm_gpu", lambda: False)
+    assert stack_mod._amd_torch_needs_dependency_pass() is True
+    swapped_card.codes = ["gfx1100"]
+    assert stack_mod._amd_torch_needs_dependency_pass() is False
+
+
 def test_whl_next_mirror_query_token_survives(monkeypatch):
     """A ?token= ending in "/" is not trimmed; only the path gets its slash."""
     monkeypatch.setenv("UNSLOTH_ROCM_TORCH", "rocm10.1")

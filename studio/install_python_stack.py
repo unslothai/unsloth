@@ -2724,6 +2724,12 @@ def _rocm_miscomputing_host() -> bool:
     return _miscomputing_arch_host()
 
 
+def _rocm_multiarch_index_url(base: str) -> str:
+    """Slash on the path, not after a ?token= query (as _index_url_join splits)."""
+    cut = min([base.index(c) for c in "?#" if c in base] or [len(base)])
+    return f"{base[:cut].rstrip('/')}/{base[cut:]}"
+
+
 def _windows_rocm_index_url(gfx_arch: str | None) -> str | None:
     """Return the AMD pip index URL for the given GPU arch, or None if unsupported.
 
@@ -2732,10 +2738,7 @@ def _windows_rocm_index_url(gfx_arch: str | None) -> str | None:
     family-only mirror is pinned and the arch has a family; CDNA and gfx1033 go to their
     repo.amd.com family."""
     if _windows_routes_multiarch(gfx_arch):
-        # Slash on the path, not after a ?token= query (as _index_url_join splits).
-        _base = _rocm_windows_torch_set().index_base
-        _cut = min([_base.index(_c) for _c in "?#" if _c in _base] or [len(_base)])
-        return f"{_base[:_cut].rstrip('/')}/{_base[_cut:]}"
+        return _rocm_multiarch_index_url(_rocm_windows_torch_set().index_base)
     arch_family = _GFX_TO_AMD_INDEX_ARCH.get(_bare_gfx(gfx_arch))
     if arch_family is None:
         return None
@@ -5800,6 +5803,12 @@ def _amd_torch_needs_dependency_pass() -> bool:
         # Same reading as the routing guard, so the two cannot drift.
         if _visible_masks_select_no_gpu():
             return False
+        if (
+            _installed_torch_local_tag() == "rocm10.1.0"
+            and _linux_rocm10_missing_device_packs()
+            and _linux_keeps_rocm10_torch()
+        ):
+            return True
         _inferred_gfx = _infer_linux_amd_gfx_arch()
         _rocm_visible = _has_rocm_gpu()
         if not _rocm_visible and not _inferred_gfx:
@@ -6199,6 +6208,44 @@ def _linux_keeps_rocm10_torch() -> bool:
     return bool(_ran and _importable and _hip)
 
 
+def _linux_rocm10_missing_device_packs() -> list[str]:
+    """GPUs AMD's ROCm 10 index builds whose kernels the installed +rocm10.1.0 torch lacks (a swapped card)."""
+    if _visible_masks_select_no_gpu():
+        return []
+    from importlib import metadata
+
+    try:
+        extras = set(metadata.metadata("torch").get_all("Provides-Extra") or ())
+    except metadata.PackageNotFoundError:
+        return []
+    # KFD too: these wheels carry their own runtime, so a host with no rocminfo is normal here.
+    codes = dict.fromkeys(_bare_gfx(g) for g in _detect_amd_gfx_codes() or _kfd_gfx_targets())
+    return [g for g in codes if f"device-{g}" in extras and not _multiarch_device_pack_installed(g)]
+
+
+def _ensure_linux_rocm10_device_packs() -> None:
+    missing = _linux_rocm10_missing_device_packs()
+    if not missing:
+        _safe_print("   torch already runs on AMD's ROCm 10.1 wheels; keeping it.\n")
+        return
+    s = next(t for t in _ROCM_WINDOWS_OPT_IN_TORCH_SETS if t.tag == "rocm10.1.0")
+    extras = ",".join(f"device-{g}" for g in missing)
+    names = ", ".join(missing)
+    _safe_print(f"   the installed ROCm 10.1 torch has no {names} kernels; adding them.")
+    if not pip_install_try(
+        f"ROCm 10.1 kernels ({names})",
+        f"torch[{extras}]=={s.torch}+{s.tag}",
+        f"torchvision[{extras}]=={s.torchvision}+{s.tag}",
+        f"torchaudio=={s.torchaudio}+{s.tag}",
+        "--index-url",
+        _rocm_multiarch_index_url(s.index_base),
+        constrain = False,
+    ):
+        _safe_print(
+            _red(f"   could not install the {names} kernels; torch will not run on that GPU.")
+        )
+
+
 def _ensure_rocm_torch() -> "bool | None":
     """False when a Linux repair is needed but the mirror cannot express its index; the caller aborts."""
     global _rocm_windows_torch_installed
@@ -6238,7 +6285,7 @@ def _ensure_rocm_torch() -> "bool | None":
     if IS_MACOS:
         return
     if not IS_WINDOWS and _linux_keeps_rocm10_torch():
-        _safe_print("   torch already runs on AMD's ROCm 10.1 wheels; keeping it.\n")
+        _ensure_linux_rocm10_device_packs()
         _ensure_linux_rocm_bnb(_runtime_target_is_gfx906())
         return
 
