@@ -43,6 +43,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -52,6 +53,12 @@ ALL = (
     "GGML_HIP_MMVQ_DENSE_UNROLL",
     "GGML_HIP_MMVQ_DENSE_UNROLL",  # gfx1200 row
     "GGML_CUDA_MOE_REDUCE_COL_GRID",
+    # gfx1200 with the expert cache
+    "GGML_HIP_HC_PROMPT_FUSE",
+    "GGML_HIP_GDN_CHUNK16",
+    "GGML_HIP_LI_WMMA",
+    "GGML_HIP_MM_F32_WMMA",
+    "GGML_HIP_HC_UPMIX",
     # Qwen4 prompt kernels on gfx1201
     "GGML_HIP_MOE_FFN_WMMA",
     "GGML_HIP_GDN_CHUNK16",

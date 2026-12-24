@@ -8961,6 +8961,7 @@ export const ja = {
       codexFastHint: "高速モードではサブスクリプションの利用枠をより多く消費します",
       fastMode: "高速モード",
       effort: "思考の深さ",
+      inklingTools: "ツールがオンの場合、Inkling 2 は短く思考することがあります。",
     },
     toasts: {
       notAudioModel: "{model} は、Unsloth がまだ実行できない音声モデルです。対応しているモデルファミリーは「音声」ページに一覧表示されています。",

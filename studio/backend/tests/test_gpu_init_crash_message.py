@@ -958,6 +958,18 @@ def test_confirmed_projector_signal_retry_keeps_gpu_init_diagnosis(monkeypatch, 
         )
 
 
+def test_a_vision_load_out_of_windows_commit_is_not_a_driver_crash(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError, match = "Windows ran out of virtual memory"):
+        _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [0xC0000017] * 6,
+            mmproj_from_argv = True,
+            cpu_fallback_available = False,
+            platform = "win32",
+        )
+
+
 def test_an_unexpanded_studio_home_keeps_runner_files_in_the_real_home(monkeypatch, tmp_path):
     """A systemd EnvironmentFile or docker env passes "~/x" verbatim; nothing may land in "./~"."""
     from utils import debug_log_sources

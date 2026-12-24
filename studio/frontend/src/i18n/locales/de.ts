@@ -9160,6 +9160,7 @@ export const de = {
       codexFastHint: "Im Schnellmodus erreichst du das Nutzungslimit deines Abos schneller",
       fastMode: "Schnellmodus",
       effort: "Aufwand",
+      inklingTools: "Mit aktivierten Tools denkt Inkling 2 eventuell trotzdem kurz nach.",
     },
     toasts: {
       notAudioModel: "{model} ist noch kein Audiomodell, das Unsloth ausführen kann. Die Seite Audio listet die unterstützten Modellfamilien auf.",
