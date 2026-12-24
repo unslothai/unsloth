@@ -25,6 +25,9 @@ H3_VAE_INT8_ENV = "UNSLOTH_H3_VAE_INT8"
 H3_VAE_TILE_BATCH_ENV = "UNSLOTH_H3_VAE_TILE_BATCH"
 H3_VAE_INT8_FUSED_ENV = "UNSLOTH_H3_VAE_INT8_FUSED"
 H3_VAE_INT8_SWIGLU_ENV = "UNSLOTH_H3_VAE_INT8_SWIGLU"
+# "0": a host-resident (offloaded / streamed) decoder is quantized on the host at load, not on the CUDA card.
+H3_VAE_INT8_QUANT_CARD_ENV = "UNSLOTH_H3_VAE_INT8_QUANT_ON_CARD"
+_QUANT_CARD_SLACK_BYTES = 1 << 30
 # "0": batched tile decode keeps every tile for diffusers' _stitch_tiles (only with the canvas off: by default the
 # tiles are composited into one canvas, diffusion_vae_canvas).
 H3_VAE_STREAM_STITCH_ENV = "UNSLOTH_H3_VAE_STREAM_STITCH"
@@ -1645,6 +1648,75 @@ def _quantize_int8_weight(w: Any, hadamard: Any) -> tuple:
     return wq, scale.to(torch.float32).view(torch.int32)
 
 
+def _host_quant_card(weights: list) -> Optional[Any]:
+    """The CUDA card that quantizes a decoder kept in system RAM (an offloaded or streamed load), or None for the CPU:
+    about 0.5 GB of card memory for a few seconds. Never raises."""
+    try:
+        if _env(H3_VAE_INT8_QUANT_CARD_ENV) in _FALSE or not weights:
+            return None
+        import torch
+
+        # fp16 / bf16 times the +-2^-k Hadamard stays exact under TF32 (process-wide, another load may set it); fp32
+        # weights would not
+        if any(
+            w.device.type != "cpu" or w.dtype not in (torch.float16, torch.bfloat16)
+            for w in weights
+        ):
+            return None
+
+        if not torch.cuda.is_available() or _on_rocm():
+            return None
+        index = torch.cuda.current_device()
+        free, total = torch.cuda.mem_get_info(index)
+        try:
+            from .diffusion_memory import user_budget_reserve_bytes
+            free -= int(user_budget_reserve_bytes(index, total) or 0)
+        except Exception:  # noqa: BLE001 - no user cap readable: the slack below still applies
+            pass
+        need = max(int(w.numel()) for w in weights) * 16 + _QUANT_CARD_SLACK_BYTES
+        return torch.device("cuda", index) if free >= need else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _release_card_scratch() -> None:
+    """Return the cached blocks, so later free-memory reads see them."""
+    try:
+        import torch
+        torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _stage_int8(linears: list, group: int, card: Any) -> list:
+    """``(linear, codes, scales, rotated)`` per Linear, on the weight's own device; ``card`` only computes, one weight
+    at a time."""
+    import torch
+
+    from .diffusion_convrot import build_convrot_hadamard
+
+    staged = []
+    # build_convrot_hadamard caches per device for the process: a copy leaves nothing on the card
+    on_card = (
+        None
+        if card is None
+        else build_convrot_hadamard(group, device = "cpu", dtype = torch.float32).to(card)
+    )
+    for linear in linears:
+        src = linear.weight.data
+        w = (src if card is None else src.to(card)).float()
+        rotate = linear.in_features % group == 0
+        hadamard = on_card if rotate else None
+        if rotate and card is None:
+            hadamard = build_convrot_hadamard(group, device = w.device, dtype = torch.float32)
+        wq, ws = _quantize_int8_weight(w, hadamard)
+        del w
+        if card is not None:
+            wq, ws = wq.to(src.device), ws.to(src.device)
+        staged.append((linear, wq, ws, rotate))
+    return staged
+
+
 def _install_int8_decoder(vae: Any, *, keep_blocks: Optional[tuple] = None) -> int:
     """Quantize decoder block Linears to ConvRot W8A8, leaving ``keep_blocks`` float. Every weight is quantized
     before any module is touched, so a failure leaves the decoder fully float. Returns the bytes freed."""
@@ -1657,29 +1729,37 @@ def _install_int8_decoder(vae: Any, *, keep_blocks: Optional[tuple] = None) -> i
 
     group = H3_VAE_INT8_ROT_GROUP
     hadamard = rot16 = None
-    staged = []
     with torch.no_grad():
         if keep_blocks is None:
             keep_blocks = tuple(range(H3_VAE_INT8_FLOAT_BLOCKS))
-        for index, block in enumerate(decoder.transformer_blocks):
-            if index in keep_blocks:
-                continue
-            for linear in block.modules():
-                if (
-                    not isinstance(linear, torch.nn.Linear)
-                    or getattr(linear, "_unsloth_int8", None) is not None
-                ):
-                    continue
-                if linear.in_features % 8 or linear.out_features % 8:
-                    continue
-                w = linear.weight.data.float()
-                rotate = linear.in_features % group == 0
-                if rotate and hadamard is None:
-                    hadamard = build_convrot_hadamard(group, device = w.device, dtype = torch.float32)
-                    # exact in float16: the entries are +-2^-k
-                    rot16 = hadamard.to(torch.float16)
-                wq, ws = _quantize_int8_weight(w, hadamard if rotate else None)
-                staged.append((linear, wq, ws, rotate))
+        linears = [
+            linear
+            for index, block in enumerate(decoder.transformer_blocks)
+            if index not in keep_blocks
+            for linear in block.modules()
+            if isinstance(linear, torch.nn.Linear)
+            and getattr(linear, "_unsloth_int8", None) is None
+            and not (linear.in_features % 8 or linear.out_features % 8)
+        ]
+        rotating = next((l for l in linears if l.in_features % group == 0), None)
+        if rotating is not None:
+            # on the weights' device, which the offload hooks move with the codes
+            hadamard = build_convrot_hadamard(
+                group, device = rotating.weight.device, dtype = torch.float32
+            )
+            # exact in float16: the entries are +-2^-k
+            rot16 = hadamard.to(torch.float16)
+        staged = None
+        card = _host_quant_card([l.weight for l in linears])
+        if card is not None:
+            try:
+                staged = _stage_int8(linears, group, card)
+            except Exception:  # noqa: BLE001 - e.g. out of memory on the card
+                staged = None
+            finally:
+                _release_card_scratch()
+        if staged is None:
+            staged = _stage_int8(linears, group, None)
         cls = _int8_linear_class()
     if hadamard is not None:
         try:

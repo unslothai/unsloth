@@ -36,6 +36,7 @@ from core.inference.inference_gate import holds_inference
 from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
+from utils.current_date_prompt_settings import date_as_own_turns
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
@@ -4004,32 +4005,37 @@ _GGUF_MARKUP_FIRST_BYTES = frozenset(b"<[")
 
 @contextlib.contextmanager
 def _hf_offline_if_unreachable():
-    """Refcounted so one guard exit cannot re-enable the Hub mid-request. Forces offline only when unreachable; no-op if the user set the env var."""
     try:
-        from utils.utils import force_hf_offline, force_hf_offline_state, hf_env_offline
+        from utils.utils import (
+            force_hf_offline,
+            force_hf_offline_state,
+            hf_user_offline,
+            hub_offline_scope,
+            hub_scope,
+        )
     except Exception:
         yield False
         return
 
-    ours, hf_hub_env_present = force_hf_offline_state()
-    # Membership keeps HF_HUB_OFFLINE=0 as a stay-online override. Read it under the refcount so a concurrent guard cannot look user-owned.
-    if hf_hub_env_present and not ours:
+    if hub_offline_scope():
+        yield True
+        return
+    # Presence, not value: HF_HUB_OFFLINE=0 is a stay-online override.
+    forced, set_by_user = force_hf_offline_state()
+    if set_by_user:
         yield False
         return
     # The hub ignores TRANSFORMERS_OFFLINE, so honour it here without probing.
-    if not ours and hf_env_offline():
-        with force_hf_offline():
+    user_offline = hf_user_offline()
+    if user_offline or _hf_unreachable():
+        if not user_offline and not forced:
+            logger.warning("Hugging Face endpoint unreachable; using local HF cache for this load.")
+        # Forced for the whole process too: threads that do not copy this context must not retry.
+        with force_hf_offline(), hub_scope(True):
             yield True
         return
-    # Already forced by an in-flight guard: reuse that verdict and hold a reference.
-    if not ours and not _hf_unreachable():
+    with hub_scope(False):
         yield False
-        return
-
-    if not ours:
-        logger.warning("Hugging Face endpoint unreachable; using local HF cache for this load.")
-    with force_hf_offline():
-        yield True
 
 
 def _hf_offline_if_unreachable_for(model_name):
@@ -9392,6 +9398,9 @@ _DFLASH_SPILL_CHAIN_MIN_CORES = 8
 _DFLASH_SPILL_CHAIN_MAX_TOTAL_MIB = 15 * 1024
 # The buffer between target and drafter holds one batch: 65 MiB instead of 260, one more layer on the card.
 _DFLASH_SPILL_CHAIN_BATCH = 512
+# llama.cpp uploads a prompt's CPU layers ahead of time only while 512 MiB stay free; this plan leaves about 470 to 510.
+_SCHED_PREFETCH_HEADROOM_ENV = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
+_DFLASH_SPILL_CHAIN_PREFETCH_HEADROOM_MIB = 256
 
 # The projector fits at _MMPROJ_FIT_FLOOR_CTX (8192) but an Auto drafter is kept only down to
 # _FAST_MTP_MIN_CTX (65536); in between the drafter was dropped. Now the projector gives way: its
@@ -9703,6 +9712,13 @@ def _dflash_spill_chain_batch(cmd: Sequence[str], env: Mapping[str, str]) -> lis
     return ["--batch-size", str(_DFLASH_SPILL_CHAIN_BATCH)]
 
 
+def _dflash_spill_chain_env(env: Mapping[str, str]) -> Optional[dict]:
+    """``env`` that keeps the host weight prefetch in a spilled ngram-mod + DFlash2 launch; None if the user set it."""
+    if any(str(k).upper() == _SCHED_PREFETCH_HEADROOM_ENV for k in env):
+        return None
+    return {**env, _SCHED_PREFETCH_HEADROOM_ENV: str(_DFLASH_SPILL_CHAIN_PREFETCH_HEADROOM_MIB)}
+
+
 def _auto_dflash_spill_predicted(device_bytes: int, free_mib: Iterable[int]) -> bool:
     free = sum(max(0, int(f)) for f in free_mib) * 1024 * 1024
     if free <= 0 or device_bytes <= 0:
@@ -9984,7 +10000,9 @@ def _qwen4_mtp_head_sha256(path: str, _size: int, _mtime_ns: int) -> Optional[st
                 hit = (ggml_type, dims, offset)
         if hit is None:
             return None
-        if hit[0] != 0 or hit[1] != _QWEN4_MTP_HEAD_SHAPE:  # F32 in every published quant
+        # llama.cpp from December 2026 on writes the shape as (128, 1, 1, 1).
+        shapes = (_QWEN4_MTP_HEAD_SHAPE, _QWEN4_MTP_HEAD_SHAPE + (1, 1, 1))
+        if hit[0] != 0 or hit[1] not in shapes:
             return ""
         f.seek(-(-f.tell() // alignment) * alignment + hit[2])
         data = f.read(4 * _QWEN4_MTP_HEAD_SHAPE[0])
@@ -12756,6 +12774,39 @@ def _cuda_moe_reduce_inplace(
         return False
 
 
+_QWEN4_WIDE_PROMPT_ENV = "UNSLOTH_QWEN4_WIDE_PROMPT"
+_QWEN4_WIDE_PROMPT_SET = {"LLAMA_SHARE_COMPUTE_BUFFERS": "1", "LLAMA_MTP_DRAFT_HEAD_VIEW": "1"}
+# b13171 reads both variables too, but memory and speed were measured on b13559, the first build to read this one.
+_QWEN4_WIDE_PROMPT_MARKER = "LLAMA_MTP_DRAFT_HEAD_PRICED"
+_QWEN4_DRAFT_HEAD_COPY_BYTES = 157 * 1024 * 1024
+_QWEN4_DRAFT_HEAD_COPY_WIDTH = 2048
+# RTX 4090: with 2,048-token steps the CUDA graphs, work buffer and pool grow this much more after the load than with 512.
+_QWEN4_WIDE_PROMPT_GROWTH_MIB = 160
+
+
+def _qwen4_wide_prompt_growth_mib(n_ubatch: Optional[int]) -> int:
+    """Growth after the load beyond that of 512-token steps, linear in the step (1,024 measured: 40 MiB)."""
+    extra = max(0, int(n_ubatch or 0) - _DEFAULT_LLAMA_N_UBATCH)
+    return math.ceil(_QWEN4_WIDE_PROMPT_GROWTH_MIB * extra / (2048 - _DEFAULT_LLAMA_N_UBATCH))
+
+
+def _qwen4_wide_prompt_supported(
+    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    env = os.environ if env is None else env
+    if _moe_switch(_QWEN4_WIDE_PROMPT_ENV, env) == "off" or any(
+        name in env for name in _QWEN4_WIDE_PROMPT_SET
+    ):
+        return False
+    try:
+        return bool(binary) and all(
+            _lib_reads_env(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, name)
+            for name in (*_QWEN4_WIDE_PROMPT_SET, _QWEN4_WIDE_PROMPT_MARKER)
+        )
+    except Exception:
+        return False
+
+
 def _qsa_pool_reserve_unshared(binary: Optional[str] = None) -> bool:
     if str(os.environ.get(_QSA_POOL_RESERVE_UNSHARED_ENV) or "").strip() == "0":
         return False
@@ -13050,6 +13101,8 @@ _CUDA_REGISTER_HOST_ENV = "GGML_CUDA_REGISTER_HOST"
 _MOE_CACHE_HOST_LOOKUP_ARCHS = frozenset({"gemma4", "inkling2", "inkling2_loop"})
 # llama-server's host RAM, checkpoints included, beside experts, projector and prompt cache: measured 1.1-3.1 GB.
 _MOE_CACHE_COPY_SERVER_MIB = 3072
+# NemoChonk held 3.4 GiB there in 5 minutes of chats (RTX 5090, 146K context, two slots): 1 GiB more.
+_MOE_CACHE_COPY_SERVER_EXTRA_MIB = {"nemochonk": 1024}
 _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB = 512
 # HIP on Linux registers the mapped experts. Short of RAM the kernel driver evicts them and stops the GPU until every
 # page is back. "0" sizes the prompt cache without them again.
@@ -14566,7 +14619,7 @@ def _hip_pin_env(
     return {**env, **added}
 
 
-# Qwen4 prompt hyper-connection fusion on HIP: only gfx1201 / gfx1151 were measured faster (#24667); others stay off.
+# Qwen4 HC prompt fusion (#24667); gfx1200 takes it from _PIN_OPT_INS, not this set.
 _HIP_HC_PROMPT_FUSE_SWITCH = "UNSLOTH_HIP_HC_PROMPT_FUSE"
 _HIP_HC_PROMPT_FUSE_ENV = "GGML_HIP_HC_PROMPT_FUSE"
 _HIP_HC_PROMPT_FUSE_ARCHS = frozenset({"gfx1151", "gfx1201"})
@@ -15344,7 +15397,7 @@ def _gemma_lend_fit_target_argv(
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
 ) -> Optional[list[str]]:
-    """``cmd`` with the --fit-target a lending Gemma 4 needs on an 8 GB card, or None."""
+    """``cmd`` with the --fit-target a lending Gemma 4 needs on an 8 or 12 GB card, or None."""
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -15356,15 +15409,22 @@ def _gemma_lend_fit_target_argv(
         or not lends
         or free_mib is None
         or len(free_mib) != 1
-        or not _KV_LEND_FREE_MIB_8[0] < free_mib[0] <= _KV_LEND_FREE_MIB_8[1]
-        or not 0 < have < _GEMMA_SMALL_CARD_FIT_TARGET_MIB
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
     ):
         return None
+    want = 0
+    if _KV_LEND_FREE_MIB_8[0] < free_mib[0] <= _KV_LEND_FREE_MIB_8[1]:
+        want = _GEMMA_SMALL_CARD_FIT_TARGET_MIB
+    elif _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1] and env.get(
+        _KV_LEND_KEEP_ENV, "0"
+    ).strip() not in ("", "0"):
+        want = _GEMMA_12GB_FIT_TARGET_MIB
+    if not 0 < have < want:
+        return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-    out[at] = str(_GEMMA_SMALL_CARD_FIT_TARGET_MIB)
+    out[at] = str(want)
     return out
 
 
@@ -15884,6 +15944,16 @@ _HIP_QWEN4_PROMPT_KERNELS = (
     "GGML_HIP_GDN_CHUNK16",
     "GGML_HIP_LI_WMMA",
     "GGML_HIP_MM_F32_WMMA",
+    "GGML_HIP_HC_UPMIX",
+)
+# Expert cache: +12/+14/+15% at 8K/16K/32K prompts, KLD vs fp32 no higher; MOE_FFN_WMMA stays out: it does not start there.
+_HIP_PROMPT_KERNELS_CACHED_ARCHS = frozenset({"gfx1200"})
+_HIP_QWEN4_CACHED_PROMPT_KERNELS = (
+    _HIP_HC_PROMPT_FUSE_ENV,
+    "GGML_HIP_GDN_CHUNK16",
+    "GGML_HIP_LI_WMMA",
+    "GGML_HIP_MM_F32_WMMA",
+    "GGML_HIP_HC_UPMIX",
 )
 _QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
 _QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
@@ -15898,6 +15968,10 @@ def _hip_prompt_kernels_on() -> bool:
 def _hip_prompt_kernels_resident(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Measured only with the whole model on the card."""
     return _hip_prompt_kernels_on() and _argv_fully_gpu_resident(cmd, env)
+
+
+def _hip_prompt_kernels_cached(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _hip_prompt_kernels_on() and _argv_moe_cache_auto(cmd)
 
 
 def _hip_prompt_fa_512_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -15962,6 +16036,8 @@ _GEMMA_SMALL_CARD_MIN_LINK_GBPS = 15.0
 _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
 # --fit-target: 640 left 175 MiB free at the lowest on an RTX 3070 Ti, 768 left 303.
 _GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
+# RTX 3060 with LLAMA_KV_LEND_KEEP: 512 left 95 MiB free, 640 left 195, 704 only 149, 832 left 273.
+_GEMMA_12GB_FIT_TARGET_MIB = 832
 
 
 def _gemma_small_card_lends(
@@ -16404,22 +16480,21 @@ _PIN_OPT_INS = (
             _GGML_GPU_LIB_GLOBS["hip"],
             _QWEN4_ARCHS,
             backends = frozenset({"rocm"}),
-            when = _hip_prompt_kernels_resident,
+            requires = (_HIP_HC_PROMPT_FUSE_ENV,) if name == "GGML_HIP_HC_UPMIX" else (),
+            when = when,
             gpu_only = True,
-            hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+            hip_archs = archs,
         )
-        for name in _HIP_QWEN4_PROMPT_KERNELS
-    ),
-    _PinOptIn(
-        "GGML_HIP_HC_UPMIX",
-        "UNSLOTH_HIP_HC_UPMIX",
-        _GGML_GPU_LIB_GLOBS["hip"],
-        _QWEN4_ARCHS,
-        backends = frozenset({"rocm"}),
-        requires = ("GGML_HIP_HC_PROMPT_FUSE",),
-        when = _hip_prompt_kernels_resident,
-        gpu_only = True,
-        hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+        for names, when, archs in (
+            # Fusion must come first: HC_UPMIX requires it.
+            (
+                _HIP_QWEN4_CACHED_PROMPT_KERNELS,
+                _hip_prompt_kernels_cached,
+                _HIP_PROMPT_KERNELS_CACHED_ARCHS,
+            ),
+            (_HIP_QWEN4_PROMPT_KERNELS, _hip_prompt_kernels_resident, _HIP_PROMPT_KERNELS_ARCHS),
+        )
+        for name in names
     ),
     _PinOptIn(
         _QSA_BIT_MASK_ENV,
@@ -16884,6 +16959,7 @@ def _drafter_alone_blocks_all_moe_cache(
 
 # Any other MoE gets the Qwen4 / gemma4 cache paths with the all_moe share gate; "off" restores main's.
 _MOE_CACHE_ALL_ENV = "UNSLOTH_MOE_CACHE_ALL"
+_MOE_CACHE_ALL_FOLLOW_MAIN_RAM_ENV = "UNSLOTH_MOE_CACHE_ALL_FOLLOW_MAIN_RAM"
 # Below 0.80 the cache won or tied every timed case vs the --fit split (48 cases, 8-24 GB cards).
 _MOE_CACHE_ALL_MAX_RESIDENT_SHARE = 0.80
 # A cache holding about one token's routed experts reloads most of them every token.
@@ -19066,6 +19142,7 @@ class LlamaCppBackend:
         self._metal_ubatch_raise: bool = False
         self._hip_ubatch_raise: bool = False
         self._moe_reduce_inplace: bool = False
+        self._qwen4_wide_prompt: bool = False
         self._inkling2_seqs: bool = False
         self._inkling2_one_slot: bool = False
         # None resolves the installed build on first use.
@@ -19513,10 +19590,11 @@ class LlamaCppBackend:
         from core.inference.mcp_images import prepare_image_turn_boundaries
 
         # Before pricing: a stand-in hides an image turn from Ministral's alternation fix-up.
-        messages = prepare_image_turn_boundaries(
-            messages,
-            getattr(self, "_chat_template_override", None) or getattr(self, "_chat_template", None),
+        template = getattr(self, "_chat_template_override", None) or getattr(
+            self, "_chat_template", None
         )
+        messages = prepare_image_turn_boundaries(messages, template)
+        messages = date_as_own_turns(messages, template)
         return messages_with_priced_images(messages, self._price_image)
 
     def _estimate_countable_message(self, message: dict) -> int:
@@ -32623,6 +32701,49 @@ class LlamaCppBackend:
         except Exception:  # noqa: BLE001
             return False
 
+    def _mapped_expert_copy_has_room(
+        self,
+        binary: Optional[str],
+        rocm: bool,
+        fit_kwargs: Mapping[str, Any],
+        expert_bytes: int,
+        ckpt_bytes: int,
+        named_cache_bytes: int = 0,
+        gpu_free_mib: int = 0,
+        env: Optional[Mapping[str, str]] = None,
+    ) -> bool:
+        # Uncopied experts in the cache were never measured against a band load's plan without it.
+        if LlamaCppBackend._cuda_mapped_experts_stay_pageable(binary, 0, None, env):
+            return False
+        if not self._cuda_copies_mapped_experts(binary, rocm):
+            return True
+        server = min(
+            ckpt_bytes + _LLAMA_SERVER_HOST_MIB * 1024**2, _MOE_CACHE_COPY_SERVER_MIB * 1024**2
+        )
+        extra_mib = _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(
+            getattr(self, "_architecture", None) or "", 0
+        )
+        cache = max(named_cache_bytes, _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB * 1024**2)
+        pinned = max(0, int(fit_kwargs.get("mmproj_pinned_bytes") or 0))
+        need = (
+            expert_bytes
+            + max(0, int(fit_kwargs.get("host_only_bytes") or 0) - ckpt_bytes)
+            + pinned
+            + server
+            + cache
+            + extra_mib * 1024**2
+        )
+        commit_mib = self._windows_commit_room_mib()
+        if commit_mib is not None:
+            commit_mib -= gpu_free_mib + (ckpt_bytes + pinned) // 1024**2
+        return self._rocm_expert_copy_fits(
+            need,
+            expert_bytes,
+            self._host_ram_budget_mib(),
+            commit_mib,
+            self._llama_server_growth_bytes(cache, 0),
+        )
+
     def _rocm_registered_cache_cap(
         self, cache_mib: int, expert_bytes: int, avail_mib: Optional[int], env: Mapping[str, str]
     ) -> int:
@@ -33953,6 +34074,27 @@ class LlamaCppBackend:
         ):
             return None
         return self._QWEN4_PINNED_DRAFT_N_UBATCH
+
+    def _qwen4_wide_prompt_credit_bytes(
+        self,
+        binary: Optional[str],
+        caps: Mapping[str, object],
+        extra_args: Optional[Iterable[str]],
+        env: Optional[Mapping[str, str]] = None,
+    ) -> int:
+        if (
+            not getattr(self, "_moe_reduce_inplace", False)
+            or getattr(self, "_embedding_length", None) != _QWEN4_DRAFT_HEAD_COPY_WIDTH
+            or self._qwen4_pinned_draft_n_ubatch(caps, extra_args, env) is None
+            or not _argv_fully_gpu_resident(
+                ["--fit", "off", *(extra_args or ())], os.environ if env is None else env
+            )
+            or self._pass_through_fit_target_needs_fitter(extra_args)
+            or not _qwen4_wide_prompt_supported(binary, env)
+        ):
+            return 0
+        # The planner never prices the head copy (it sits in the margin), so dropping it is credited here.
+        return self._MTP_DRAFT_COMPUTE_BYTES + _QWEN4_DRAFT_HEAD_COPY_BYTES
 
     @contextlib.contextmanager
     def _big_ubatch_pins_off(self):
@@ -42601,8 +42743,8 @@ class LlamaCppBackend:
                 )
             except Exception:
                 self._moe_reduce_inplace = False
-            # A previous Inkling load's value must not reach another architecture's plan.
             self._inkling2_seqs = False
+            self._qwen4_wide_prompt = False
             self._inkling2_one_slot = False
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
@@ -50428,6 +50570,21 @@ class LlamaCppBackend:
                     if _res_n_ubatch != n_ubatch and _res_ub_switch != "off":
                         _res_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
                         _res_n = max(1, len(_res_on))
+                        _res_wide_bytes = (
+                            self._qwen4_wide_prompt_credit_bytes(
+                                binary, server_caps, extra_args, os.environ
+                            )
+                            if _res_arch == "qwen4exp"
+                            and _res_n == 1
+                            and n_parallel == 1
+                            and not is_vulkan_backend
+                            and _mtp_will_engage
+                            and _engaged_is_mtp
+                            and _mtp_reserves_gpu
+                            and not _draft_on_cpu
+                            and _mtp_draft_for_budget is None
+                            else 0
+                        )
 
                         def _res_footprint_mib(cb_delta: int, ctx: int) -> float:
                             # Chosen-card footprint; KV/compute terms read _effective_ubatch
@@ -50465,7 +50622,11 @@ class LlamaCppBackend:
                         def _res_fit_at(ctx: int):
                             # A layer split gives every card its own compute buffer.
                             _res_cb_delta = max(0, _compute_buffer_pipeline - _pre_raise[3])
-                            _res_need_mib = _res_footprint_mib(_res_cb_delta * _res_n, ctx)
+                            _res_need_mib = _res_footprint_mib(
+                                _res_cb_delta * _res_n - _res_wide_bytes, ctx
+                            )
+                            if _res_wide_bytes:
+                                _res_need_mib += _qwen4_wide_prompt_growth_mib(_effective_ubatch)
                             # Compute buffer, its context-linear term and the SWA window.
                             _res_cost_mib = _res_need_mib - _res_before_mib
                             _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)
@@ -50702,7 +50863,11 @@ class LlamaCppBackend:
                                     _res_cost_mib,
                                     _res_budget_mib,
                                 ) = _res_fit_at(effective_ctx)
-                        if _res_by_opt_in and _res_grows and _res_ub_switch != "on":
+                        if (
+                            (_res_by_opt_in or _res_wide_bytes)
+                            and _res_grows
+                            and _res_ub_switch != "on"
+                        ):
                             _res_target = int(_effective_ubatch or 0)
                             if is_vulkan_backend and not _vk_kq_mask_fits(
                                 effective_ctx, _res_target
@@ -50757,7 +50922,7 @@ class LlamaCppBackend:
                         if _res_grows and (_res_fits or _res_ub_switch == "on"):
                             logger.info(
                                 "%s on GPU: raising --ubatch-size %s -> %s for faster "
-                                "prompt processing (+%.0f MiB compute buffer).",
+                                "prompt processing (%+.0f MiB compute buffer).",
                                 _res_label,
                                 _res_from,
                                 _effective_ubatch,
@@ -50784,6 +50949,7 @@ class LlamaCppBackend:
                                 )
                             # A CPU replay hands back the pair as it was (see the spill raise).
                             self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                            self._qwen4_wide_prompt = bool(_res_wide_bytes)
                         else:
                             (
                                 n_batch,
@@ -51888,19 +52054,8 @@ class LlamaCppBackend:
                     if _moe_cache_candidate:
                         # Frees no host RAM: experts and cache must fit pinned, counted once.
                         _moe_expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
-                        # The host pins only the experts the fit left on the CPU (its shortfall); measured families only.
-                        _moe_host_short = None
-                        # Pin-for-cache plans (pin, host share) were measured on CUDA first; ROCm gets
-                        # the mapped cache too, on a build that reuses it from pageable experts, and the
-                        # pin only under the ROCm spilled-MoE rule (#24172: 76-84 tok/s pinned vs 13-34).
                         _moe_on_rocm = self._llama_server_runs_on_rocm(binary)
-                        _moe_map_for_cache = self._moe_pins_for_cache(model_path)
-                        _moe_pin_for_cache = _moe_map_for_cache and not _moe_on_rocm
-                        if _moe_pin_for_cache:
-                            try:
-                                _moe_host_short = _fitter_vram_shortfall()
-                            except Exception as e:
-                                logger.debug(f"MoE cache host share unpriceable ({e})")
+                        _borrowed = 0
                         if _raise_borrows > 0 and _raise_rides_cache:
                             # With the cache every routed expert is in host RAM already: the wider compute
                             # buffer moves none there and takes nothing from the prompt cache.
@@ -51910,64 +52065,118 @@ class LlamaCppBackend:
                                 **_fit_load_mode_kwargs,
                                 "compute_buffer_flat": _borrowed_flat - _borrowed,
                             }
-                            if _moe_host_short is not None:
-                                _moe_host_short -= _borrowed
-                        _moe_host_expert_bytes = _moe_cache_host_expert_bytes(
-                            _moe_expert_bytes, _moe_host_short
-                        )
                         _moe_prompt_cache_bytes = _prompt_cache_host_bytes(
                             cache_ram,
                             _fit_extras,
                             _fit_env,
                             supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
                         )
-                        # An unknown size (unsized inherited projector) admits nothing.
-                        _moe_cache_ram_ok = bool(
-                            _fit_load_mode_kwargs["model_size"]
-                            and _moe_expert_bytes > 0
-                            and _moe_prompt_cache_bytes is not None
-                            and self._fit_derived_load_mode(
-                                **{
-                                    **_fit_load_mode_kwargs,
-                                    "model_size": max(
-                                        1,
-                                        _fit_load_mode_kwargs["model_size"]
-                                        - _moe_host_expert_bytes,
-                                    ),
-                                    "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
-                                    + _moe_host_expert_bytes
-                                    + _moe_prompt_cache_bytes,
-                                    "announce": False,
-                                }
+                        _named_prompt_cache = (
+                            _moe_prompt_cache_bytes
+                            if (
+                                cache_ram is not None
+                                or _extra_args_set_any_flag(_fit_extras, _CACHE_RAM_FLAGS)
+                                or str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
                             )
-                            == self._FIT_LOAD_MODE
+                            else 0
                         )
-                        if not _moe_cache_ram_ok and _moe_table_bytes > 0 and _moe_expert_bytes > 0:
-                            # Reading the resident table lazily frees the RAM to pin the experts; the cache beats the --fit split.
-                            _moe_cache_ram_ok = bool(
-                                _moe_prompt_cache_bytes is not None
+
+                        def _price_moe_cache_ram():
+                            short = None
+                            map_for_cache = self._moe_pins_for_cache(model_path)
+                            # ROCm pins only under its spilled-MoE rule (#24172: 76-84 tok/s pinned vs 13-34).
+                            pin_for_cache = map_for_cache and not _moe_on_rocm
+                            if pin_for_cache:
+                                try:
+                                    short = _fitter_vram_shortfall()
+                                except Exception as e:
+                                    logger.debug(f"MoE cache host share unpriceable ({e})")
+                                if short is not None:
+                                    short -= _borrowed
+                            host_exp = _moe_cache_host_expert_bytes(_moe_expert_bytes, short)
+                            ram_ok = bool(
+                                _fit_load_mode_kwargs["model_size"]
+                                and _moe_expert_bytes > 0
+                                and _moe_prompt_cache_bytes is not None
                                 and self._fit_derived_load_mode(
                                     **{
                                         **_fit_load_mode_kwargs,
                                         "model_size": max(
                                             1,
-                                            _fit_load_mode_kwargs["model_size"]
-                                            - _moe_host_expert_bytes,
+                                            _fit_load_mode_kwargs["model_size"] - host_exp,
                                         ),
-                                        "host_only_bytes": max(
-                                            0,
-                                            _fit_load_mode_kwargs["host_only_bytes"]
-                                            - _moe_table_bytes,
-                                        )
-                                        + _moe_host_expert_bytes
+                                        "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
+                                        + host_exp
                                         + _moe_prompt_cache_bytes,
                                         "announce": False,
                                     }
                                 )
                                 == self._FIT_LOAD_MODE
                             )
-                            # --lazy-mode off goes only where the cache is really added below.
-                            _moe_cache_lazy_table = _moe_cache_ram_ok
+                            lazy_tbl = False
+                            if not ram_ok and _moe_table_bytes > 0 and _moe_expert_bytes > 0:
+                                # Reading the resident table lazily frees the RAM to pin the experts; the cache beats the --fit split.
+                                ram_ok = bool(
+                                    _moe_prompt_cache_bytes is not None
+                                    and self._fit_derived_load_mode(
+                                        **{
+                                            **_fit_load_mode_kwargs,
+                                            "model_size": max(
+                                                1,
+                                                _fit_load_mode_kwargs["model_size"] - host_exp,
+                                            ),
+                                            "host_only_bytes": max(
+                                                0,
+                                                _fit_load_mode_kwargs["host_only_bytes"]
+                                                - _moe_table_bytes,
+                                            )
+                                            + host_exp
+                                            + _moe_prompt_cache_bytes,
+                                            "announce": False,
+                                        }
+                                    )
+                                    == self._FIT_LOAD_MODE
+                                )
+                                lazy_tbl = ram_ok
+                            return map_for_cache, pin_for_cache, short, host_exp, ram_ok, lazy_tbl
+
+                        (
+                            _moe_map_for_cache,
+                            _moe_pin_for_cache,
+                            _moe_host_short,
+                            _moe_host_expert_bytes,
+                            _moe_cache_ram_ok,
+                            _moe_cache_lazy_table,
+                        ) = _price_moe_cache_ram()
+                        if (
+                            not _moe_cache_ram_ok
+                            and self._moe_cache_follow_main
+                            and _moe_switch(_MOE_CACHE_ALL_FOLLOW_MAIN_RAM_ENV, _fit_env) != "off"
+                            and self._mapped_expert_copy_has_room(
+                                binary,
+                                _moe_on_rocm,
+                                _fit_load_mode_kwargs,
+                                _moe_expert_bytes,
+                                _ckpt_host_bytes,
+                                _named_prompt_cache or 0,
+                                sum(
+                                    int(g[1])
+                                    for g in gpus or ()
+                                    if gpu_indices is None or g[0] in gpu_indices
+                                ),
+                                _fit_env,
+                            )
+                        ):
+                            # Pinning every expert does not fit, so the band's plan has no cache: price the all-MoE plan.
+                            self._moe_cache_follow_main = False
+                            (
+                                _moe_map_for_cache,
+                                _moe_pin_for_cache,
+                                _moe_host_short,
+                                _moe_host_expert_bytes,
+                                _moe_cache_ram_ok,
+                                _moe_cache_lazy_table,
+                            ) = _price_moe_cache_ram()
                         _moe_avail_expert_extra = (
                             max(0, _moe_expert_bytes - _moe_host_expert_bytes)
                             if _moe_pin_avail_experts_on(_fit_env)
@@ -52006,16 +52215,6 @@ class LlamaCppBackend:
                             # Plain fit priced only the spill; the expert cache pins every routed expert.
                             _fit_load_mode = None
                             _pin_refused = True
-                        # Studio caps only a prompt cache nobody named; a named one is priced in full.
-                        _named_prompt_cache = (
-                            _moe_prompt_cache_bytes
-                            if (
-                                cache_ram is not None
-                                or _extra_args_set_any_flag(_fit_extras, _CACHE_RAM_FLAGS)
-                                or str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
-                            )
-                            else 0
-                        )
                         _cache_growth_floor = self._llama_server_growth_bytes(
                             _named_prompt_cache,
                             _fit_load_mode_kwargs["kv_cache_bytes"]
@@ -55469,13 +55668,26 @@ class LlamaCppBackend:
                             if _moe_cache_copy_cuda
                             else 0
                         )
-                        _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
-                            _copy_peak + _copy_table - _copy_surplus,
-                            _moe_copied_bytes,
-                            _copy_budget,
-                            _copy_commit,
-                            _rocm_copy_growth,
+                        # Shrinks the prompt cache down to its floor, but never costs a load its copy.
+                        _copy_extra = (
+                            _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(
+                                getattr(self, "_architecture", None) or "", 0
+                            )
+                            * 1024**2
+                            if _moe_cache_copy_cuda
+                            else 0
                         )
+
+                        def _copy_fits_with(extra: int) -> bool:
+                            return _copy_peak is not None and self._rocm_expert_copy_fits(
+                                _copy_peak + _copy_table - _copy_surplus + extra,
+                                _moe_copied_bytes,
+                                _copy_budget,
+                                _copy_commit,
+                                _rocm_copy_growth,
+                            )
+
+                        _copy_allowed = _copy_fits_with(_copy_extra)
                         _sized_cache = list(self._sized_cache_ram_flags or ())
                         if (
                             not _copy_allowed
@@ -55487,19 +55699,29 @@ class LlamaCppBackend:
                             and _sized_cache[0] in cmd
                         ):
                             _locked = _argv_locks_pages(cmd)
-                            _cache_mib = self._rocm_copy_cache_cap(
-                                _rocm_cache_fit,
-                                int(_sized_cache[1]),
-                                _rocm_cache_state,
-                                _moe_copied_bytes,
-                                locked = _locked,
-                                avail_mib = _copy_budget,
-                                commit_mib = _copy_commit,
-                                table_bytes = _copy_table - _copy_surplus,
-                                min_mib = _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB
-                                if _moe_cache_copy_cuda
-                                else 0,
-                            )
+
+                            def _cache_cap_with(extra: int) -> Optional[int]:
+                                return self._rocm_copy_cache_cap(
+                                    _rocm_cache_fit,
+                                    int(_sized_cache[1]),
+                                    _rocm_cache_state,
+                                    _moe_copied_bytes,
+                                    locked = _locked,
+                                    avail_mib = _copy_budget,
+                                    commit_mib = _copy_commit,
+                                    table_bytes = _copy_table - _copy_surplus + extra,
+                                    min_mib = _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB
+                                    if _moe_cache_copy_cuda
+                                    else 0,
+                                )
+
+                            _cache_mib = _cache_cap_with(_copy_extra)
+                            if (
+                                _cache_mib is None
+                                and _copy_extra
+                                and _cache_cap_with(0) is not None
+                            ):
+                                _cache_mib = _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB
                             if _cache_mib is not None:
                                 _at = len(cmd) - 1 - cmd[::-1].index(_sized_cache[0])
                                 cmd[_at + 1] = str(_cache_mib)
@@ -55531,6 +55753,8 @@ class LlamaCppBackend:
                                     _sized_cache[1],
                                     _cache_mib,
                                 )
+                        if not _copy_allowed and _copy_extra:
+                            _copy_allowed = _copy_fits_with(0)
                         if not _copy_allowed and _copy_table:
                             logger.info(
                                 "MoE cache: no copy of the routed experts; RAM cannot hold it beside "
@@ -57555,6 +57779,16 @@ class LlamaCppBackend:
                                 ),
                             )
                         if (
+                            _spill_chain_batch_pair
+                            and (_chain_env := _dflash_spill_chain_env(_attempt_env)) is not None
+                        ):
+                            _attempt_env = _chain_env
+                            logger.info(
+                                "Spilled DFlash plan: %s=%s keeps the early upload of CPU layers for prompts.",
+                                _SCHED_PREFETCH_HEADROOM_ENV,
+                                _chain_env[_SCHED_PREFETCH_HEADROOM_ENV],
+                            )
+                        if (
                             getattr(self, "_qsa_compact", False)
                             and _QSA_COMPACT_INDEXER_ENV not in _attempt_env
                         ):
@@ -57575,6 +57809,15 @@ class LlamaCppBackend:
                                 "Qwen4: MoE reduction in place (%s=1; %s=off keeps it apart).",
                                 _CUDA_MOE_REDUCE_INPLACE_ENV,
                                 _MOE_REDUCE_INPLACE_SWITCH_ENV,
+                            )
+                        if getattr(self, "_qwen4_wide_prompt", False) and _argv_fully_gpu_resident(
+                            run_cmd, _attempt_env
+                        ):
+                            _attempt_env = {**_attempt_env, **_QWEN4_WIDE_PROMPT_SET}
+                            logger.info(
+                                "Qwen4: the draft context shares the target's compute buffers and reads the "
+                                "draft head in place (%s=0 turns it off).",
+                                _QWEN4_WIDE_PROMPT_ENV,
                             )
                         if (
                             getattr(self, "_architecture", None) in _INKLING2_ARCHS
@@ -64477,12 +64720,13 @@ class LlamaCppBackend:
         from core.inference.mcp_images import prepare_image_turn_boundaries
 
         if "messages" in payload:
+            template = getattr(self, "_chat_template_override", None) or getattr(
+                self, "_chat_template", None
+            )
             payload = {
                 **payload,
-                "messages": prepare_image_turn_boundaries(
-                    payload["messages"],
-                    getattr(self, "_chat_template_override", None)
-                    or getattr(self, "_chat_template", None),
+                "messages": date_as_own_turns(
+                    prepare_image_turn_boundaries(payload["messages"], template), template
                 ),
             }
         from core.rag.conversation_archive import inference_running
@@ -71583,13 +71827,15 @@ class LlamaCppBackend:
         try:
             from core.inference.mcp_images import prepare_image_turn_boundaries
 
+            template = getattr(self, "_chat_template_override", None) or getattr(
+                self, "_chat_template", None
+            )
             template_messages = prepare_image_turn_boundaries(
-                list(messages) if messages else [],
-                getattr(self, "_chat_template_override", None)
-                or getattr(self, "_chat_template", None),
+                list(messages) if messages else [], template
             )
             if system_text:
                 template_messages = [{"role": "system", "content": system_text}] + template_messages
+            template_messages = date_as_own_turns(template_messages, template)
             # Memo skipped with prefer_native or on_prompt; a hit has no text for on_prompt.
             memo_key = (
                 None
@@ -72056,6 +72302,8 @@ _binary_scan.register(
             _LLAMA_DFLASH2_HEAD_VIEW_ENV,
             _NEMOCHONK_MOE_PREFETCH_ENV,
             _LLAMA_MOE_CPU_MISS_ENV,
+            *_QWEN4_WIDE_PROMPT_SET,
+            _QWEN4_WIDE_PROMPT_MARKER,
         )
     ),
 )

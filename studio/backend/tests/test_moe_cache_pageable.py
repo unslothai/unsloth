@@ -438,6 +438,33 @@ def test_cuda_keeps_the_users_own_copy_setting(tmp_path, _cuda_cache_env, monkey
     } == {name: "1"}
 
 
+def test_an_architecture_that_holds_more_server_ram_gets_a_smaller_prompt_cache(
+    tmp_path, _cuda_cache_env, monkeypatch
+):
+    avail_mib, _full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    backend, _cmd, before = _planned(tmp_path, "before", avail_mib = avail_mib)
+    monkeypatch.setitem(lc._MOE_CACHE_COPY_SERVER_EXTRA_MIB, backend._architecture or "", 256)
+    _backend, _cmd, after = _planned(tmp_path, "after", avail_mib = avail_mib)
+    assert int(before) - int(after) == 256
+
+
+@pytest.mark.parametrize("extra_args", [None, ["--cache-ram", "1024"]])
+def test_the_extra_server_ram_never_costs_a_load_its_expert_copy(
+    tmp_path, _cuda_cache_env, monkeypatch, extra_args
+):
+    avail_mib, _full_mib = _room_for_half_the_cache(tmp_path, monkeypatch, extra_args = extra_args)
+    backend, _cmd, before = _planned(
+        tmp_path, "before", avail_mib = avail_mib + 640, extra_args = extra_args
+    )
+    monkeypatch.setitem(lc._MOE_CACHE_COPY_SERVER_EXTRA_MIB, backend._architecture or "", 64 * 1024)
+    _cuda_cache_env.clear()
+    _backend, _cmd, after = _planned(
+        tmp_path, "after", avail_mib = avail_mib + 640, extra_args = extra_args
+    )
+    assert lc._MOE_CACHE_DEVICE_ENV not in _cuda_cache_env
+    assert int(after) == (int(before) if extra_args else lc._MOE_CACHE_COPY_MIN_CACHE_RAM_MIB)
+
+
 def test_cuda_keeps_room_for_one_saved_chat_or_skips_the_copy(monkeypatch):
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     floor = lc._MOE_CACHE_COPY_MIN_CACHE_RAM_MIB

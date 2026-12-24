@@ -132,7 +132,7 @@ test("a loss type of another method is never sent", () => {
   assert.deepEqual(preferenceLossTypes("orpo"), []);
 });
 
-test("preference runs turn off evaluation, packing, completion masking, offload and drafters", () => {
+test("preference runs turn off evaluation, packing, completion masking and drafters, and keep offload", () => {
   const payload = payloadFor({
     evalSteps: 0.1,
     earlyStoppingPatience: 3,
@@ -148,7 +148,9 @@ test("preference runs turn off evaluation, packing, completion masking, offload 
   assert.equal(payload.early_stopping_patience, 0);
   assert.equal(payload.packing, false);
   assert.equal(payload.train_on_completions, false);
-  assert.equal(payload.offload_layers, 0);
+  assert.equal(payload.offload_layers, "auto");
+  assert.equal(payloadFor({ offloadLayers: 6 }).offload_layers, 6);
+  assert.equal(payloadFor({ offloadLayers: 0 }).offload_layers, 0);
   assert.equal(payload.drafter, undefined);
   assert.equal(payload.lora_base_precision, "default");
 });
