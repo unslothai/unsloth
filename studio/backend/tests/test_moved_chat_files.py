@@ -334,11 +334,12 @@ def test_folders_the_walk_passes_over_are_named(app):
     app.project("p1")
     app.chat("c1")
     app.edit("c1", ".github/workflows/ci.yml", "on: push\n")
-    for rel in ("repo/src/a.py", "repo/.git/HEAD", "repo/.github/x.yml", ".vscode/x", ".cache/x"):
+    left = [".vscode", "only/dots/.github", "repo/.git", "repo/.github"]
+    for rel in ("repo/src/a.py", ".cache/x", *(f"{folder}/x" for folder in left)):
         path = app.folder("c1") / rel
         path.parent.mkdir(parents = True, exist_ok = True)
         path.write_text("x")
-    assert app.move("c1", "p1")["movedFiles"]["kept"] == [".vscode", "repo/.git", "repo/.github"]
+    assert app.move("c1", "p1")["movedFiles"]["kept"] == left
     folder = app.folder("project-p1")
     assert (folder / ".github/workflows/ci.yml").exists() and (folder / "repo/src/a.py").exists()
 

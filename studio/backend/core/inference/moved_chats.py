@@ -406,7 +406,7 @@ def _chat_files(
         if not complete:
             return {}, sorted(entry for entry in os.listdir(root) if not entry.startswith(".")), {}
         found = [*owned, *walked, *brought]
-        stays = _left_out(root, walked, found)
+        stays = _left_out(root, found)
     attached, taken = {}, set(names.values())
     if os.path.isdir(os.path.join(root, tools._ATTACHMENTS_DIR)):
         for sha256 in _attachment_hashes(thread_id):
@@ -445,36 +445,31 @@ def _chat_files(
     return files, sorted(stays), stamps
 
 
-def _left_out(root: str, walked: dict, found: list[str]) -> list[str]:
-    """The folders the walk passes over that hold anything not *found*: a clone's history, dependencies,
-    which tools install again, and dot folders. Named, not copied."""
+def _left_out(root: str, found: list[str]) -> list[str]:
+    """The folders the history walk passes over that hold anything not *found*: a clone's history,
+    dependencies, which tools install again, and dot folders. Named, not copied."""
     from core.inference import file_history, tools
 
-    def _skipped(folder: str, name: str) -> bool:
-        if tools._snapshot_skips_dir(os.path.join(root, folder), name):
-            return name != "__pycache__"
-        return name.startswith(".") and (
-            bool(folder) or (name not in _HOME_FOLDERS and file_history.tracked(f"{name}/", ()))
-        )
-
-    folders = {""}
-    for rel in walked:
-        while rel := rel.rpartition("/")[0]:
-            folders.add(rel)
     left, copied = [], {os.path.join(root, *rel.split("/")) for rel in found}
-    for folder in folders:
-        with contextlib.suppress(OSError), os.scandir(os.path.join(root, folder)) as entries:
-            left += [
-                f"{folder}/{entry.name}".lstrip("/")
-                for entry in entries
-                if entry.is_dir(follow_symlinks = False)
-                and _skipped(folder, entry.name)
+    for base, dirs, _names in os.walk(root):
+        for name in list(dirs):
+            path, top = os.path.join(base, name), base == root
+            silent = name == "__pycache__" or (
+                top and (name in _HOME_FOLDERS or not file_history.tracked(f"{name}/", ()))
+            )
+            if not (silent or name.startswith(".") or tools._snapshot_skips_dir(base, name)):
+                continue
+            dirs.remove(name)
+            if (
+                not silent
+                and not os.path.islink(path)
                 and any(
-                    os.path.join(base, name) not in copied
-                    for base, _dirs, names in os.walk(entry.path)
-                    for name in names
+                    os.path.join(folder, file) not in copied
+                    for folder, _dirs, files in os.walk(path)
+                    for file in files
                 )
-            ]
+            ):
+                left.append(os.path.relpath(path, root).replace(os.sep, "/"))
     return left
 
 
