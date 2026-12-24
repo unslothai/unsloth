@@ -76,6 +76,7 @@ def _installer_script() -> Optional[Path]:
 
 # Markerless (source-build) installs have no UNSLOTH_WHISPER_PREBUILT_INFO.json, so we ask the installer whether an official prebuilt now exists for this host.
 _resolve_memo: dict = {}
+_pinned_resolve_memo: dict = {}
 
 
 def _resolve_prebuilt_for_host(
@@ -93,7 +94,7 @@ def _resolve_prebuilt_for_host(
         extra_args += ("--published-release-tag", published_release_tag)
     return _flow.resolve_prebuilt_for_host(
         force_refresh = force_refresh,
-        memo = _resolve_memo,
+        memo = _pinned_resolve_memo if published_release_tag else _resolve_memo,
         installer_script = lambda: _installer_script(),
         log_message = "whisper update: resolve-prebuilt failed",
         extra_args = extra_args,
@@ -667,12 +668,16 @@ def chained_phase_plan(
     if marker.get("install_kind") == "slim" and not paired_llama_will_update:
         # A slim install can only be refreshed from a COMPLETED managed llama prebuilt, so ask the installer's read-only resolver: local links, markerless source builds and incomplete managed trees must not produce an Update button that can only fail.
         repo = marker.get("published_repo")
-        resolved = _resolve_prebuilt_for_host(
-            force_refresh = force_refresh,
-            backend = marker.get("backend") if isinstance(marker.get("backend"), str) else None,
-            # The pin below is a tag of this repo.
-            published_repo = repo if repo != DEFAULT_PUBLISHED_REPO else None,
-        )
+        # The offered release first: /releases/latest can lag it. Unpinned then finds an older one that fits.
+        for pin in (None,) if sys.platform == "darwin" else (pin_release_tag, None):
+            resolved = _resolve_prebuilt_for_host(
+                force_refresh = force_refresh,
+                backend = marker.get("backend") if isinstance(marker.get("backend"), str) else None,
+                published_repo = repo if repo != DEFAULT_PUBLISHED_REPO else None,
+                published_release_tag = pin,
+            )
+            if (resolved or {}).get("prebuilt_available"):
+                break
         fitting = (resolved or {}).get("release_tag")
         if not (resolved or {}).get("prebuilt_available") or (
             isinstance(fitting, str) and not is_behind(marker.get("release_tag"), fitting)

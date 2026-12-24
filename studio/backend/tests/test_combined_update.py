@@ -154,6 +154,7 @@ def _clean_state(monkeypatch, tmp_path):
     upd._resolve_memo.clear()
     upd._backends_memo.clear()
     wupd._resolve_memo.clear()
+    wupd._pinned_resolve_memo.clear()
     monkeypatch.setattr(freshness, "_cache_dir", lambda: tmp_path / ".llama_cache")
     monkeypatch.setattr(wfresh, "_cache_dir", lambda: tmp_path / ".whisper_cache")
     for var in (
@@ -183,6 +184,7 @@ def _clean_state(monkeypatch, tmp_path):
     upd._resolve_memo.clear()
     upd._backends_memo.clear()
     wupd._resolve_memo.clear()
+    wupd._pinned_resolve_memo.clear()
 
 
 def _setup_llama(
@@ -447,11 +449,15 @@ def test_a_slim_whisper_updates_only_to_a_release_that_fits_the_installed_llama(
     marker_path.write_text(json.dumps(marker))
     wfresh.reset_caches()
     fitting = {"prebuilt_available": True, "release_tag": marker["release_tag"]}
+    newest_fits = False
     asked: list = []
 
     def resolve(**kwargs):
-        asked.append(kwargs["published_repo"])
-        return fitting
+        pin = kwargs["published_release_tag"]
+        asked.append((kwargs["published_repo"], pin))
+        if pin is None:
+            return fitting
+        return {"prebuilt_available": newest_fits, "release_tag": pin}
 
     monkeypatch.setattr(wupd, "_resolve_prebuilt_for_host", resolve)
 
@@ -469,7 +475,13 @@ def test_a_slim_whisper_updates_only_to_a_release_that_fits_the_installed_llama(
     marker_path.write_text(json.dumps(marker))
     wfresh.reset_caches()
     wupd.chained_phase_plan(force_refresh = True)
-    assert asked == [None, None, "someone/whisper.cpp"]
+    newest = "v1.9.2-unsloth.1"
+    assert asked[-2:] == [("someone/whisper.cpp", newest), ("someone/whisper.cpp", None)]
+
+    # /releases/latest still names the installed release, but the newest one fits.
+    fitting["release_tag"], newest_fits = marker["release_tag"], True
+    plan = wupd.chained_phase_plan(force_refresh = True)
+    assert plan["phase"]["pin_release_tag"] == plan["status"]["latest_tag"] == newest
 
 
 def test_whisper_plan_requires_a_repairable_pair_for_slim_installs(monkeypatch, tmp_path):
