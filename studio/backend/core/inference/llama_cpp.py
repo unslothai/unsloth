@@ -66824,6 +66824,7 @@ class LlamaCppBackend:
             thought += delta.get("reasoning_content") or ""
             timings = data.get("timings") or {}
             spent = timings.get("predicted_n") or spent + _llama_chunk_has_generated_output(data)
+        payload["max_tokens"] = max(1, payload["max_tokens"] - spent)
         if not said.strip() and not thought.strip():
             return payload, spent
         partial = {"role": "assistant", "content": said}
@@ -66840,7 +66841,6 @@ class LlamaCppBackend:
             "messages": messages,
             "continue_final_message": True,
             "add_generation_prompt": False,
-            "max_tokens": max(1, payload["max_tokens"] - spent),
         }, spent
 
     @staticmethod

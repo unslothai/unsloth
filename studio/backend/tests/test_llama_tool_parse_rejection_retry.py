@@ -236,9 +236,12 @@ def test_an_incomplete_streamed_call_is_taken_back(monkeypatch, before):
     backend = _make_backend(monkeypatch, streams, payloads)
     calls = _record_tool_calls(monkeypatch, "RESULT_OK")
 
-    events = _run_tool_loop(backend, [{"role": "user", "content": "5 + 9?"}], [_web_search_tool()])
+    events = _run_tool_loop(
+        backend, [{"role": "user", "content": "5 + 9?"}], [_web_search_tool()], max_tokens = 500
+    )
 
     assert calls == []
+    assert payloads[1]["max_tokens"] == 500 - len(text) - 1
     assert _shown(events)[-1] == before + "The answer is 14."
     assert len(payloads) == 2
     started = [e["tool_call_id"] for e in events if e.get("type") == "tool_start"]
