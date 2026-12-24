@@ -9606,7 +9606,7 @@ export const fa = {
       },
       setup: {
         ready: "این مدل‌ها روی NPU شرکت AMD اجرا می‌شوند، نه روی GPU.",
-        gpuFaster: "GPU این رایانه همین مدل‌ها را چند برابر سریع‌تر اجرا می‌کند. NPU همچنان در دسترس است.",
+        gpuFaster: "در این رایانه، GPU معمولاً بسیار سریع‌تر از NPU است. NPU همچنان در دسترس است.",
         driverSetup: "راه‌اندازی درایور NPU",
         startRuntime: "شروع محیط اجرای NPU",
         enable: "فعال کردن NPU",

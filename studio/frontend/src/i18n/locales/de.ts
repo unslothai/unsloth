@@ -9337,7 +9337,7 @@ export const de = {
       },
       setup: {
         ready: "Diese Modelle laufen auf der AMD-NPU, nicht auf der GPU.",
-        gpuFaster: "Die GPU in diesem PC führt dieselben Modelle um ein Mehrfaches schneller aus. Die NPU ist weiterhin verfügbar.",
+        gpuFaster: "Auf diesem PC ist die GPU meist deutlich schneller als die NPU. Die NPU ist weiterhin verfügbar.",
         driverSetup: "NPU-Treiber einrichten",
         startRuntime: "NPU-Laufzeit starten",
         enable: "NPU aktivieren",

@@ -9309,7 +9309,7 @@ export const he = {
       },
       setup: {
         ready: "המודלים האלה רצים על ה-NPU של AMD, לא על ה-GPU.",
-        gpuFaster: "ה-GPU במחשב הזה מריץ את אותם מודלים מהר פי כמה. ה-NPU עדיין זמין.",
+        gpuFaster: "במחשב הזה, ה-GPU בדרך כלל מהיר בהרבה מה-NPU. ה-NPU עדיין זמין.",
         driverSetup: "הגדרת מנהל ההתקן של ה-NPU",
         startRuntime: "הפעל את סביבת הריצה של ה-NPU",
         enable: "הפעל NPU",

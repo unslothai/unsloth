@@ -9343,7 +9343,7 @@ export const th = {
       },
       setup: {
         ready: "โมเดลเหล่านี้รันบน AMD NPU ไม่ใช่บน GPU",
-        gpuFaster: "GPU ใน PC เครื่องนี้รันโมเดลเดียวกันได้เร็วกว่าหลายเท่า และยังใช้ NPU ได้เช่นเดิม",
+        gpuFaster: "บน PC เครื่องนี้ โดยทั่วไป GPU เร็วกว่า NPU มาก และยังใช้ NPU ได้เช่นเดิม",
         driverSetup: "ตั้งค่าไดรเวอร์ NPU",
         startRuntime: "เริ่มรันไทม์ NPU",
         enable: "เปิดใช้ NPU",

@@ -9246,7 +9246,7 @@ export const hi = {
       },
       setup: {
         ready: "ये मॉडल GPU पर नहीं, AMD NPU पर चलते हैं।",
-        gpuFaster: "इस PC का GPU इन्हीं मॉडल को कई गुना तेज़ चलाता है। NPU अब भी उपलब्ध है।",
+        gpuFaster: "इस PC पर GPU आम तौर पर NPU से काफ़ी तेज़ होता है। NPU अब भी उपलब्ध है।",
         driverSetup: "NPU ड्राइवर सेटअप",
         startRuntime: "NPU रनटाइम शुरू करें",
         enable: "NPU चालू करें",

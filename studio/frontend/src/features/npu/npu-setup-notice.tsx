@@ -7,7 +7,7 @@ import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { npuGpuHint } from "./api";
+import { npuGpuFaster } from "./api";
 import type { NpuCatalog } from "./use-npu-catalog";
 
 export function NpuGpuHint({
@@ -17,14 +17,14 @@ export function NpuGpuHint({
   catalog: NpuCatalog;
   className?: string;
 }) {
-  const hint = npuGpuHint(catalog.status);
-  if (!hint) return null;
+  const t = useT();
+  if (!npuGpuFaster(catalog.status)) return null;
   return (
     <p
       data-testid="npu-gpu-hint"
       className={cn("text-xs text-muted-foreground", className)}
     >
-      {hint}
+      {t("composerModelPicker.npu.setup.gpuFaster")}
     </p>
   );
 }

@@ -9177,7 +9177,7 @@ export const ko = {
       },
       setup: {
         ready: "이 모델들은 GPU가 아닌 AMD NPU에서 실행됩니다.",
-        gpuFaster: "이 PC의 GPU는 같은 모델을 몇 배 더 빠르게 실행합니다. NPU도 계속 사용할 수 있습니다.",
+        gpuFaster: "이 PC에서는 보통 GPU가 NPU보다 훨씬 빠릅니다. NPU도 계속 사용할 수 있습니다.",
         driverSetup: "NPU 드라이버 설정",
         startRuntime: "NPU 런타임 시작",
         enable: "NPU 사용",

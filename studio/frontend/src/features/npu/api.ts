@@ -164,24 +164,20 @@ export function npuContextLabel(tokens: number | null): string | null {
     : `${tokens.toLocaleString("en-US")} context`;
 }
 
-/** The note for a PC whose GPU is the faster place for these models; the NPU stays usable. */
-export function npuGpuHint(status: NpuStatus | null): string | null {
-  return status?.gpu_recommended
-    ? translate("composerModelPicker.npu.setup.gpuFaster")
-    : null;
+export function npuGpuFaster(status: NpuStatus | null): boolean {
+  return status?.gpu_recommended === true;
 }
 
-/** A status read before the backend's GPU scan finished: worth one more read for the hint. */
+/** The backend's GPU scan had not finished, so the status is worth reading again. */
 export function npuStatusIsProvisional(status: NpuStatus | null): boolean {
   return status?.gpu_recommended === null;
 }
 
-// One inventory pass can sit through nvidia-smi's 10 s timeout and then a 10 s AMD probe, so the
-// re-read window has to outlast both; bounded so a host that never answers is not polled forever.
+// Outlasts one inventory pass: nvidia-smi's 10 s timeout, then a 10 s AMD probe.
 const NPU_PROVISIONAL_RETRY_MS = 2000;
 const NPU_PROVISIONAL_RETRIES = 20;
 
-/** How long to wait before re-reading a provisional status, or null to stop (settled, or out of tries). */
+/** Null stops the re-reads: settled, or out of tries. */
 export function npuProvisionalRetryMs(
   status: NpuStatus | null,
   attempt: number,

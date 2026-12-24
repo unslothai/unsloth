@@ -41,7 +41,6 @@ export function useNpuStatus(
     if (!active) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // Re-read a status taken before the backend's GPU scan answered (the Strix Halo hint).
     const read = (attempt: number) =>
       void fetchOnce().then((next) => {
         if (!live || !next) return;

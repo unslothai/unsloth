@@ -194,17 +194,16 @@ test("an interrupted NPU download says how much it kept", () => {
   assert.equal(api.npuResumeLabel(model(null)), null);
 });
 
-test("a PC whose GPU outruns its NPU gets one note, and the NPU stays offered", () => {
+test("only a status that recommends the GPU shows the GPU note", () => {
   const { api } = client(() => new Response(null));
-  const status = (gpu_recommended?: boolean) =>
-    ({ gpu_recommended }) as Parameters<typeof api.npuGpuHint>[0];
-  const hint = api.npuGpuHint(status(true));
-  assert.match(hint ?? "", /GPU .* several times faster/);
-  assert.match(hint ?? "", /NPU is still available/);
-  assert.equal(api.npuGpuHint(status(false)), null);
+  const status = (gpu_recommended?: boolean | null) =>
+    ({ gpu_recommended }) as Parameters<typeof api.npuGpuFaster>[0];
+  assert.equal(api.npuGpuFaster(status(true)), true);
+  assert.equal(api.npuGpuFaster(status(false)), false);
+  assert.equal(api.npuGpuFaster(status(null)), false);
   // An older server sends no flag.
-  assert.equal(api.npuGpuHint(status()), null);
-  assert.equal(api.npuGpuHint(null), null);
+  assert.equal(api.npuGpuFaster(status()), false);
+  assert.equal(api.npuGpuFaster(null), false);
 });
 
 test("a status read before the GPU scan answered is provisional, an answer is not", () => {
@@ -212,7 +211,6 @@ test("a status read before the GPU scan answered is provisional, an answer is no
   const status = (gpu_recommended?: boolean | null) =>
     ({ gpu_recommended }) as Parameters<typeof api.npuStatusIsProvisional>[0];
   assert.equal(api.npuStatusIsProvisional(status(null)), true);
-  assert.equal(api.npuGpuHint(status(null)), null);
   assert.equal(api.npuStatusIsProvisional(status(true)), false);
   assert.equal(api.npuStatusIsProvisional(status(false)), false);
   // An older server sends no flag and never will.
