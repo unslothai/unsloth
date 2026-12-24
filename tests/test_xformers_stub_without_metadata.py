@@ -29,8 +29,7 @@ def test_xformers_stub_without_metadata_is_skipped(monkeypatch):
 
 
 def test_studios_stand_in_counts_as_not_installed():
-    """`python run.py` on Windows ROCm: every name in the stand-in exists, as a class whose call returns None, so
-    attention went to it and training stopped at `out.view`."""
+    """Every name in the stand-in is a class whose call returns None, so training stopped at `out.view`."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     code = """
         import json, sys
@@ -48,9 +47,8 @@ def test_studios_stand_in_counts_as_not_installed():
             attention_dispatch.HAS_XFORMERS, attention_dispatch.select_attention_backend(use_varlen = True)]))
     """
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([root, os.environ.get("PYTHONPATH", "")])}
-    env.pop(
-        "UNSLOTH_DISABLE_CPU_FALLBACK", None
-    )  # the spoofed GPU of tests/conftest.py is not in the new process
+    # tests/conftest.py's spoofed GPU is not in the new process
+    env.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)
     done = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)],
         capture_output = True,
@@ -62,6 +60,4 @@ def test_studios_stand_in_counts_as_not_installed():
     assert done.returncode == 0 and lines, done.stdout[-2000:] + done.stderr[-2000:]
     assert json.loads(lines[-1][4:])[:3] == [True, True, False]
     assert json.loads(lines[-1][4:])[3] != "xformers"
-    assert (
-        "xformers does not load" not in done.stdout
-    )  # a message about a broken install would mislead
+    assert "xformers does not load" not in done.stdout
