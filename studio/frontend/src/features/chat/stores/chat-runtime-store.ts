@@ -2723,6 +2723,7 @@ function restoredDeepResearch(state: ChatRuntimeStore): boolean {
   return (
     state.permissionMode !== "full" &&
     !isPillClampedOff(state, "deepResearchEnabled") &&
+    !useCreateImageStore.getState().enabled &&
     !hasPinnedResearchConflict() &&
     pillPreference("deepResearchEnabled")
   );
@@ -6780,6 +6781,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (
         (nextState.deepResearchEnabled ?? state.deepResearchEnabled) &&
         (state.permissionMode === "full" ||
+          // Create image is not a chat's own setting, so it is still on after a temporary chat.
+          (threadId === null && !state.incognito && !state.deepResearchEnabled &&
+            useCreateImageStore.getState().enabled) ||
           MODEL_PILL_KEYS.some(
             (key) =>
               key !== "deepResearchEnabled" &&

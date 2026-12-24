@@ -196,6 +196,27 @@ test("Deep Research goes back to its saved choice once the chat is no longer tem
   state().setPermissionMode("auto");
 });
 
+test("Deep Research stays off after a temporary chat while Create image is on", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  try {
+    for (const edited of [false, true]) {
+      const { mod, state } = await launchTemporary(`temporary-research-image-${edited}`, { deepResearchEnabled: true });
+      await state().hydratePersistedSettings();
+      useCreateImageStore.getState().setEnabled(true);
+      if (edited) state().setParams({ ...state().params, systemPrompt: PRIVATE });
+      assert.equal(mod.ownsUnsentTemporaryChat(), edited);
+      state().setIncognito(false);
+      mod.forgetUnsentTemporaryChat();
+      state().applyThreadScopedSettings(null, null);
+      assert.equal(state().deepResearchEnabled, false);
+      assert.equal(useCreateImageStore.getState().enabled, true);
+      assert.equal(browser.store.get(RESEARCH_KEY), "true");
+    }
+  } finally {
+    useCreateImageStore.getState().setEnabled(false);
+  }
+});
+
 test("a saved temporary chat keeps Deep Research off when the default has it on", async () => {
   const { mod, state } = await launchTemporary("temporary-research-saved", { deepResearchEnabled: true });
   await state().hydratePersistedSettings();
