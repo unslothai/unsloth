@@ -15,6 +15,7 @@ from loggers import get_logger
 from core.claw import carry, engine, fit, memory_view, prompt, store, workspace
 from core.claw.channels.base import Outgoing
 from core.claw.conversation import USAGE_PREFIX, add_note
+from core.claw import history as history_search
 from core.claw.engine import TurnFailed, _task_cancelling, answer_parts, chat_sampling
 from core.claw.live import RunMirror
 from core.claw.models import is_connection
@@ -400,9 +401,16 @@ class ChatLane:
             claw.system_prompt, "chat", context, None, state.get("context"), files
         )
         await self.tell_small_window(context, state.get("context"))
-        history = await asyncio.to_thread(
-            lambda: prompt.history_messages(thread_id, with_tools = with_tools)
-        )
+
+        def read_history() -> list[dict]:
+            return prompt.history_messages(thread_id, with_tools = with_tools)
+
+        history = await asyncio.to_thread(read_history)
+        seen = "\n".join(str(m["content"]) for m in history if m["role"] == "user")
+        earlier = await asyncio.to_thread(self.earlier, context.said, thread_id, seen)
+        if earlier:
+            await asyncio.to_thread(add_note, thread_id, queued[-1]["id"], "earlier", earlier)
+            history = await asyncio.to_thread(read_history)
         while history and history[-1]["role"] != "user":
             history.pop()
         if not history:
@@ -472,6 +480,13 @@ class ChatLane:
             confirmation_rule = claw.confirmation_rule(context),
             private_attrs = claw.mcp_attrs(context),
         )
+
+    def earlier(self, text: str, thread_id: str, seen: str) -> str:
+        try:
+            return history_search.related(text, thread_id, self.claw.timezone, seen)
+        except Exception:
+            logger.exception("claw: could not search the earlier conversations")
+            return ""
 
     async def tell_small_window(self, context: "ClawContext", window: Optional[int]) -> None:
         if "job" not in context.left_out or window == self.told_window:

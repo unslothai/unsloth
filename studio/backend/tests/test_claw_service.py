@@ -739,3 +739,52 @@ async def test_after_a_long_reply_the_next_message_says_how_it_ended(claw, monke
     assert newest.endswith("\ncontinue")
     assert (f"part {lines} of the story\n[End of your last reply]" in newest) == (lines == 150)
     assert "part 1 of the story" not in newest
+
+
+async def _send_in_window(service, text: str) -> None:
+    key = f"studio:{uuid.uuid4()}"
+    await service.receive(Inbound(channel = "studio", key = key, text = text, sent_at = store.now_ms()))
+    assert await _until(lambda: store.inbound_by_key(key)["status"] in ("done", "answered", "failed"))
+
+
+async def test_a_memory_change_leaves_the_sent_prompt_as_it_was(claw):
+    service, script, _ = claw
+    workspace._write("USER.md", "- Home address: Tulpstraat 14\n")
+    await _send_in_window(service, "Hello")
+    workspace._write("USER.md", "- Home address: Kanaalweg 82\n")
+    await _send_in_window(service, "And now?")
+    await _send_in_window(service, "Thanks")
+    first, second, third = (call["messages"] for call in script.calls[-3:])
+    assert "Tulpstraat 14" in first[0]["content"]
+    assert second[: len(first)] == first and third[: len(second)] == second
+    assert "there now: - Home address: Kanaalweg 82" in second[-1]["content"]
+    assert "Kanaalweg" not in third[-1]["content"]
+    service.conversation.new_thread()
+    await _send_in_window(service, "A new day")
+    system = script.calls[-1]["messages"][0]["content"]
+    assert "Kanaalweg 82" in system and "Tulpstraat" not in system
+
+
+async def test_a_compaction_brings_the_memory_up_to_date(claw, monkeypatch):
+    from core.claw import memory_view
+
+    service, script, _ = claw
+    await _send_in_window(service, "Hello")
+    workspace._write("USER.md", "- Home address: Kanaalweg 82\n")
+    monkeypatch.setattr(memory_view, "_compacted_at", lambda thread_id: [4, "x"])
+    await _send_in_window(service, "And now?")
+    messages = script.calls[-1]["messages"]
+    assert "Kanaalweg 82" in messages[0]["content"] and "there now" not in messages[-1]["content"]
+
+
+async def test_the_owners_earlier_words_come_with_a_question(claw):
+    service, script, _ = claw
+    await _send_in_window(service, "My cat Biscuit slept on the laptop again.")
+    await _send_in_window(service, "The plumber comes on Monday.")
+    service.conversation.new_thread()
+    await _send_in_window(service, "What is my cat called?")
+    asked = script.calls[-1]["messages"]
+    assert "Biscuit" in asked[-1]["content"] and "plumber" not in asked[-1]["content"]
+    await _send_in_window(service, "Is the cat asleep?")
+    assert script.calls[-1]["messages"][: len(asked)] == asked
+    assert "Biscuit" not in script.calls[-1]["messages"][-1]["content"]

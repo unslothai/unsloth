@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -19,6 +20,12 @@ MESSAGE_CHARS = 2000
 LIST_COUNT = 10
 LABEL_CHARS = 80
 TOOL_ARGS_CHARS = 200
+RELATED_COUNT = 2
+RELATED_CHARS = 240
+RELATED_QUERY_CHARS = 600
+RELATED_SHARE = 0.4
+RELATED_NEW_WORDS = 2
+RELATED_ROWS = 50_000
 # Owner scoping: conversations before a newly paired Telegram account are not its owner's.
 SINCE_KEY = "history_since_ms"
 
@@ -406,6 +413,44 @@ def search(query: str, current: Optional[str], tz: str) -> str:
         lines.append("Where two messages differ, the one said later holds.")
     lines.append(f"To read a whole conversation, call {TOOL_NAME} with its id.")
     return "\n".join(lines)
+
+
+def related(text: str, current: Optional[str], tz: str, seen: str = "") -> str:
+    """What the owner said about this in earlier conversations, found without asking the model."""
+    asked = _words(text[:RELATED_QUERY_CHARS])
+    if not asked:
+        return ""
+    with _index_lock:
+        index = _shared_index()
+        found = _with_rows(conversations(current))
+        if sum(len(c["rows"]) for c in found) > RELATED_ROWS:
+            return ""
+        index.sync(found)
+        rows = {c["id"]: c["rows"] for c in found}
+        total = sum(map(len, rows.values()))
+        hits: dict[tuple[str, int], float] = {}
+        weights = []
+        for word in asked:
+            at = [(i, n) for i, n, _ in index.matches([word]) if rows[i][n][2] == "owner"]
+            # A word nobody wrote before says no more than one written once.
+            weights.append(math.log((total + 1) / (max(len(at), 1) + 0.5)))
+            for key in at:
+                hits[key] = hits.get(key, 0.0) + weights[-1]
+    least = RELATED_SHARE * sum(weights)
+    best: list[tuple[float, Row]] = []
+    for (thread_id, number), weight in hits.items():
+        row = rows[thread_id][number]
+        # A message that only repeats this one, such as the same question, says nothing new.
+        if weight >= least and len(set(_words(row[3])) - set(asked)) >= RELATED_NEW_WORDS:
+            best.append((weight, row))
+    best.sort(key = lambda item: (-item[0], -item[1][1]))
+    kept = sorted((row for _, row in best[:RELATED_COUNT]), key = lambda row: row[1])
+    lines = [f"- {_stamp(row[1], tz)}: {_snippet(row[3], asked, RELATED_CHARS)}" for row in kept]
+    lines = [line for line in lines if line not in seen]
+    if not lines:
+        return ""
+    head = "[From earlier conversations, found by the words of this message. The owner said:"
+    return "\n".join([head, *lines]) + "]"
 
 
 def resolve(raw: str, current: Optional[str]) -> tuple[Optional[dict], str]:
