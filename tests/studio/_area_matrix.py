@@ -1187,6 +1187,7 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
 
 
 def wait_quiet(script_ms, wait) -> bool:
+    """Wait for the page's own work to end; False if it is still busy at QUIET_LIMIT_MS."""
     last, calm = script_ms(), 0
     for _ in range(QUIET_LIMIT_MS // QUIET_SAMPLE_MS):
         wait(QUIET_SAMPLE_MS)

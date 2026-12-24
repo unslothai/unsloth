@@ -1075,6 +1075,7 @@ def test_the_page_server_holds_every_request_a_page_opens_at_once():
 
 
 def _quiet_after(per_sample):
+    """Samples wait_quiet took on a page that runs `per_sample` ms of script in each, then none."""
     clock = {"n": 0}
 
     def wait(ms):
