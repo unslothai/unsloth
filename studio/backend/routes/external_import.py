@@ -41,6 +41,7 @@ SourceKey = Literal[
     "lmstudio",
     "ollama",
     "jan",
+    "strata",
     "pi",
     "gemini",
     "hermes",
@@ -50,6 +51,8 @@ SourceKey = Literal[
 class ExternalImportStatus(BaseModel):
     available: bool = False
     chats: int = 0
+    # Set when the app is here but its chats could not be read, which is not the same as having none.
+    unreadable: Optional[bool] = None
 
 
 class ExternalImportResult(BaseModel):
@@ -184,7 +187,9 @@ def unsloth_import(body: UnslothImportRequest, current_subject: str = Depends(ge
     return ExternalImportResult(**vars(summary))
 
 
-@router.get("/{source}/status", response_model = ExternalImportStatus)
+@router.get(
+    "/{source}/status", response_model = ExternalImportStatus, response_model_exclude_none = True
+)
 def external_import_status(source: SourceKey, current_subject: str = Depends(get_current_subject)):
     # The host home is the owner's: a managed account never sees its histories.
     if not is_owner_context():
@@ -194,7 +199,7 @@ def external_import_status(source: SourceKey, current_subject: str = Depends(get
         available = bool(chats) or setup.has_setup(source)
     except (OSError, sqlite3.Error) as exc:
         logger.warning("external_import_status_failed", source = source, error = str(exc))
-        return ExternalImportStatus()
+        return ExternalImportStatus(unreadable = True)
     return ExternalImportStatus(available = available, chats = chats)
 
 

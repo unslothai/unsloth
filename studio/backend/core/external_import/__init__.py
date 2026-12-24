@@ -20,8 +20,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
+from core.external_import.homes import Machine, elsewhere, here
 from loggers import get_logger
 from storage import studio_db
+from utils.datasets.remote_images import is_network_share
 
 _BLANK_LINE_RUN = re.compile(r"\n\n\n+")
 
@@ -98,7 +100,8 @@ class Source:
     count_sessions: Optional[Callable[[Path], int]] = None
     # Thread identity for a session file; Codex keys by session_meta.id (a revert writes a new file).
     session_key: Optional[Callable[[Path], str]] = None
-    locate: Optional[Callable[[], Path]] = None
+    # The app's folder where the OS decides it; unset is ``default_home`` in the user's home.
+    locate: Optional[Callable[[Machine], Path]] = None
     # "<label> · <folder>" tells imported tool projects apart; another Unsloth's projects keep their names.
     prefix_projects: bool = True
     managed_homes: Optional[Callable[[], list[Path]]] = None
@@ -118,7 +121,9 @@ class Source:
         managed = [
             home for home in (self.managed_homes() if self.managed_homes else ()) if home.is_dir()
         ]
-        for home in (self.home(), *managed):
+        # A folder named by an environment variable is the user's answer: nothing else is searched.
+        other = [] if self._env_home() else [self._home_on(machine) for machine in elsewhere()]
+        for home in (self.home(), *managed, *(home for home in other if home.is_dir())):
             found.setdefault(home.resolve(), home)
         return list(found.values())
 
@@ -156,13 +161,16 @@ class Source:
     def home(self, override: Optional[Path] = None) -> Path:
         if override is not None:
             return Path(override).expanduser()
-        from_env = next(
-            (value for name in self.home_env if (value := (os.environ.get(name) or "").strip())),
-            "",
+        return self._env_home() or self._home_on(here())
+
+    def _env_home(self) -> Optional[Path]:
+        found = next(
+            (v for name in self.home_env if (v := (os.environ.get(name) or "").strip())), ""
         )
-        if from_env:
-            return Path(from_env).expanduser()
-        return self.locate() if self.locate else Path.home() / self.default_home
+        return Path(found).expanduser() if found else None
+
+    def _home_on(self, machine: Machine) -> Path:
+        return self.locate(machine) if self.locate else machine.home / self.default_home
 
 
 def stable_id(
@@ -211,14 +219,29 @@ _CLAUDE_WORKTREE = re.compile(r"^(.+?)[/\\]\.claude[/\\]worktrees[/\\][^/\\]+(.*
 _GITDIR = re.compile(r"gitdir:\s*(.+?)[/\\]\.git[/\\]worktrees[/\\]")
 
 
+_DRIVE = re.compile(r"^(?:\\\\\?\\)?([A-Za-z]):[\\/]+")
+
+
 def dashed(path: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
+def one_spelling(cwd: str) -> str:
+    r"""A Windows folder's one name: editors record ``c:\app`` or ``\\?\C:\app``, terminals ``C:\app``."""
+    match = _DRIVE.match(cwd)
+    if match is None:
+        return cwd
+    rest = cwd[match.end() :].replace("/", "\\").rstrip("\\")
+    return f"{match[1].upper()}:\\{rest}"
+
+
 def project_root(cwd: str) -> Optional[str]:
     """The folder a chat files under: a linked worktree joins its checkout; None for a scratch folder."""
+    cwd = one_spelling(cwd)
     if not cwd or _SCRATCH.search(cwd):
         return None
+    if is_network_share(cwd):
+        return cwd  # looking inside would sign in to whatever server a chat names
     if match := _CLAUDE_WORKTREE.match(cwd):
         return match.group(1) + match.group(2)
     try:
@@ -230,6 +253,11 @@ def project_root(cwd: str) -> Optional[str]:
     except OSError:
         pass
     return cwd
+
+
+def respelled(cwd: str, folder: Optional[str]) -> Optional[str]:
+    """The project an earlier build filed this chat under, when only the folder's spelling differed."""
+    return cwd if folder and cwd != folder == one_spelling(cwd) else None
 
 
 def folder_name(path: str) -> str:
@@ -320,6 +348,8 @@ def folder_projects(sessions: list[tuple[Path, str]]) -> list[SourceProject]:
         if slug not in projects:
             projects[slug] = SourceProject(slug, folder_name(folder) if folder else NO_FOLDER, [])
         projects[slug].sessions.append(path)
+        if earlier := respelled(cwd, folder):
+            projects[slug].moved_from[path] = earlier
     return list(projects.values())
 
 
@@ -367,6 +397,13 @@ def linear_transcript(
 def text_part(text: object) -> list[dict]:
     cleaned = clean_text(text) if isinstance(text, str) else ""
     return [{"type": "text", "text": cleaned}] if cleaned else []
+
+
+def with_reasoning(parts: list[dict], reasoning: object) -> list[dict]:
+    """``parts`` after the model's thinking. Thinking alone adds no turn: earlier builds skipped those,
+    and a re-import counts turns."""
+    cleaned = clean_text(reasoning) if isinstance(reasoning, str) else ""
+    return [{"type": "reasoning", "text": cleaned}, *parts] if cleaned and parts else parts
 
 
 def first_user_text(messages: list[dict]) -> str:
@@ -708,6 +745,14 @@ def _import_session(
     return True
 
 
+def _all_filed(source: Source, project: SourceProject) -> bool:
+    """Every chat is here already, outside this project: making it would leave it empty on every sync."""
+    return not project.moved_from and all(
+        studio_db.get_chat_thread(thread_id_for(source, source.session_id(path)))
+        for path in project.sessions
+    )
+
+
 def _import_project(
     source: Source, project: SourceProject, summary: ImportSummary, now_ms: int
 ) -> None:
@@ -716,6 +761,7 @@ def _import_project(
     else:
         project_id = project_id_for(source, project.slug)
         existing = studio_db.get_chat_project(project_id) or {}
+    if project_id and (existing or not _all_filed(source, project)):
         prefix = f"{source.label} · " if source.prefix_projects else ""
         name = existing.get("name")
         if not name or (project.legacy_name and name == f"{prefix}{project.legacy_name}"):
@@ -731,6 +777,8 @@ def _import_project(
                 "updatedAt": existing.get("updatedAt") or now_ms,
             }
         )
+    else:
+        project_id = None
     before = (summary.new_chats, summary.messages)
     imported = 0
     for path in project.sessions:
@@ -828,6 +876,7 @@ def sources() -> dict[str, Source]:
         ollama,
         opencode,
         pi,
+        strata,
         unsloth,
     )
     return {
@@ -841,6 +890,7 @@ def sources() -> dict[str, Source]:
             lmstudio.SOURCE,
             ollama.SOURCE,
             jan.SOURCE,
+            strata.SOURCE,
             pi.SOURCE,
             gemini.SOURCE,
             hermes.SOURCE,

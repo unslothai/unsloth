@@ -1,16 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Jan: ``<data folder>/threads/<id>/{thread.json,messages.jsonl}``; its chats have no folder, so they land in Recents."""
+"""Jan: ``<data folder>/threads/<id>/{thread.json,messages.jsonl}``. Chats outside a Jan project land in Recents."""
 
 from __future__ import annotations
 
 import json
-import os
-import sys
 from pathlib import Path
 
 from core.external_import import (
+    Machine,
     Source,
     SourceProject,
     Transcript,
@@ -22,20 +21,24 @@ from core.external_import import (
 )
 
 
-def _locate() -> Path:
-    if folder := (os.environ.get("JAN_DATA_FOLDER") or "").strip():
+def _locate(machine: Machine) -> Path:
+    if folder := (machine.env.get("JAN_DATA_FOLDER") or "").strip():
         return Path(folder).expanduser()
-    if sys.platform == "darwin":
-        app = Path.home() / "Library" / "Application Support" / "Jan"
-    elif os.name == "nt":
-        app = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "Jan"
+    if root := (machine.env.get("JAN_DATA_ROOT") or "").strip():
+        app = Path(root) / "Jan"
+    elif machine.os == "macos":
+        app = machine.app_support / "Jan"
+    elif machine.os == "windows":
+        app = machine.roaming_app_data / "Jan"
     else:
-        app = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "Jan"
+        app = machine.xdg_data / "Jan"
     try:
-        custom = json.loads((app / "settings.json").read_text(encoding = "utf-8")).get("data_folder")
+        settings = json.loads((app / "settings.json").read_text(encoding = "utf-8-sig"))
+        custom = settings.get("data_folder")
     except (OSError, ValueError, AttributeError):
         custom = None
-    return Path(custom).expanduser() if isinstance(custom, str) and custom.strip() else app / "data"
+    # Jan's built-in default is the relative "./data".
+    return (machine.path(custom.strip()) if isinstance(custom, str) else None) or app / "data"
 
 
 def _threads(home: Path) -> list[Path]:
@@ -50,9 +53,26 @@ def _threads(home: Path) -> list[Path]:
     )
 
 
+def _meta(path: Path) -> dict:
+    try:
+        meta = json.loads((path.parent / "thread.json").read_text(encoding = "utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
 def list_projects(home: Path) -> list[SourceProject]:
-    sessions = _threads(home)
-    return [SourceProject(None, "", sessions)] if sessions else []
+    projects: dict[str | None, SourceProject] = {}
+    for path in _threads(home):
+        metadata = _meta(path).get("metadata")
+        project = metadata.get("project") if isinstance(metadata, dict) else None
+        project = project if isinstance(project, dict) else {}
+        slug = str(project.get("id") or "") or None
+        if slug not in projects:
+            name = str(project.get("name") or "Project") if slug else ""
+            projects[slug] = SourceProject(slug, name, [])
+        projects[slug].sessions.append(path)
+    return list(projects.values())
 
 
 def count_sessions(home: Path) -> int:
@@ -72,6 +92,8 @@ def _parts(role: str, content) -> list[dict]:
         kind = part.get("type")
         if kind == "text":
             parts += text_part(_text(part))
+        elif kind == "reasoning" and role == "assistant":
+            parts += [{**thought, "type": "reasoning"} for thought in text_part(_text(part))]
         elif kind == "image_url" and role == "user":
             url = str((part.get("image_url") or {}).get("url") or "")
             if url.startswith("data:image/"):
@@ -97,16 +119,13 @@ def _parts(role: str, content) -> list[dict]:
                     else json.dumps(output)
                 )
             parts.append(call)
-    return parts
+    # Thinking alone adds no turn, as in with_reasoning.
+    return parts if any(part["type"] != "reasoning" for part in parts) else []
 
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     created, updated = file_times_ms(path)
-    try:
-        meta = json.loads((path.parent / "thread.json").read_text(encoding = "utf-8"))
-    except (OSError, ValueError):
-        meta = {}
-    meta = meta if isinstance(meta, dict) else {}
+    meta = _meta(path)
     turns = [
         (
             str(record.get("id") or index),

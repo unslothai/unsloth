@@ -111,7 +111,7 @@ def test_lmstudio_reads_the_selected_version_and_tool_steps(monkeypatch, tmp_pat
         home / "conversations" / "Folder" / "17.conversation.json",
         {"name": "France", "createdAt": 1757985544936, "messages": messages},
     )
-    assert _imported(lmstudio.SOURCE, "17") == ["Capital of France?", "Paris", "Paris."]
+    assert _imported(lmstudio.SOURCE, "17") == ["Capital of France?", "hmm", "Paris", "Paris."]
     assert _chat(lmstudio.SOURCE, "17")[0]["title"] == "France"
 
 
@@ -188,11 +188,12 @@ def test_ollama_reads_the_desktop_database(monkeypatch, tmp_path):
     run_import(ollama.SOURCE)
     chat, rows = _chat(ollama.SOURCE, "c1")
     assert chat["title"] == "Weather"
-    assert [(m["role"], t) for m, t in zip(rows, _texts(rows))] == [
-        ("user", "Weather in Paris?"),
-        ("assistant", "18C"),
-        ("assistant", "It is 18C."),
+    assert [(m["role"], [p["type"] for p in m["content"]]) for m in rows] == [
+        ("user", ["text"]),
+        ("assistant", ["reasoning", "tool-call"]),
+        ("assistant", ["text"]),
     ]
+    assert _texts(rows) == ["Weather in Paris?", "thinking", "18C", "It is 18C."]
 
 
 _OLLAMA_SCHEMA = """
