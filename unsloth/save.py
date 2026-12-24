@@ -82,6 +82,7 @@ import re
 from .models.loader_utils import (
     get_model_name,
     checkpoint_folder_quant_method,
+    get_16bit_model_name,
     prequantized_snapshot_original,
     sync_load_when_quantizing,
     _resolve_hub_repo_cached_file,
@@ -5838,7 +5839,7 @@ def unsloth_save_pretrained_gguf(
     # base_model_name keeps the full id for create_ollama_modelfile's mapper lookup; only the filename stem is trimmed.
     base_model_name = getattr(getattr(self, "config", None), "_name_or_path", None)
     try:
-        base_model_name = get_model_name(base_model_name, load_in_4bit = False)
+        base_model_name = get_16bit_model_name(base_model_name)
     except Exception:
         pass
     model_name = _model_basename(base_model_name)
@@ -7211,7 +7212,7 @@ def _gguf_repo_candidates(model):
         if os.path.isdir(name):
             continue  # a local checkpoint has no upstream GGUF repo
         try:
-            name = get_model_name(name, load_in_4bit = False)
+            name = get_16bit_model_name(name)
         except Exception:
             pass
         if not name:
@@ -7857,7 +7858,7 @@ def _unsloth_save_lora_gguf(
             "(no adapter base_model_name_or_path or model config _name_or_path)."
         )
     try:
-        base_model_id = get_model_name(base_model_id, load_in_4bit = False)
+        base_model_id = get_16bit_model_name(base_model_id)
     except Exception:
         pass
     model_name = _model_basename(base_model_id)
@@ -8148,8 +8149,7 @@ def _merge_base_model_name(model_name, load_in_4bit = True):
     """`get_model_name` for the base a merge re-reads. A hub cache snapshot of a pre-quantized bitsandbytes repo (what a run started from a cached model records) maps to the 16-bit original, as its repo id does: its packed 4-bit tensors cannot take the LoRA deltas."""
     if not load_in_4bit:
         original = prequantized_snapshot_original(model_name)
-        if original is not None:
-            return get_model_name(original, load_in_4bit = False)
+        return get_16bit_model_name(model_name if original is None else original)
     return get_model_name(model_name, load_in_4bit = load_in_4bit)
 
 
@@ -8180,7 +8180,11 @@ def _merge_base_resolver(in_place):
 
 def _modelscope_base_model_name(model_name, load_in_4bit = True):
     """`get_model_name` for a merge under UNSLOTH_USE_MODELSCOPE=1: the 16bit base comes from ModelScope, like the model it was trained on, not the Hugging Face Hub (#3726)."""
-    name = get_model_name(model_name, load_in_4bit = load_in_4bit)
+    name = (
+        get_model_name(model_name, load_in_4bit = True)
+        if load_in_4bit
+        else get_16bit_model_name(model_name)
+    )
     if not name or os.path.exists(name):
         return name
     try:
