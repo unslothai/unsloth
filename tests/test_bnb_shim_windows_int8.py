@@ -228,7 +228,9 @@ def test_transformers_and_peft_train_merge_and_reload_8bit(tmp_path):
         with torch.no_grad():
             before = model(ids).logits
         model.save_pretrained(path + "-8bit")
-        again = AutoModelForCausalLM.from_pretrained(path + "-8bit", device_map = {"": "cpu"})
+        # Without a dtype, transformers 4 loads an 8-bit checkpoint in float16.
+        again = AutoModelForCausalLM.from_pretrained(
+            path + "-8bit", device_map = {"": "cpu"}, torch_dtype = torch.float32)
         with torch.no_grad():
             reloaded = again(ids).logits
         lora = get_peft_model(model, LoraConfig(r = 4, target_modules = ["q_proj", "down_proj"], task_type = "CAUSAL_LM"))

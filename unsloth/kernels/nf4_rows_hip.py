@@ -522,11 +522,9 @@ def applies(X, quant_state):
     K = int(quant_state.shape[1])
     if quant_state.nested and quant_state.state2.blocksize != 256:
         return False
-    if K % 64 or X.shape[-1] != K:
-        return False
-    # A large weight at many rows: decoding it once is as fast.
-    most = most_rows(X.device.index)
-    return 0 < X.numel() // K <= (most if quant_state.shape[0] * K < 8_000_000 else most // 2)
+    # Up to the cap even where decoding a large weight once is as fast: for a power of two size (Llama's 2048 x 8192) the
+    # plain matmul after it takes three times as long.
+    return K % 64 == 0 and X.shape[-1] == K and 0 < X.numel() // K <= most_rows(X.device.index)
 
 
 def nf4_linear(
