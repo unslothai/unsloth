@@ -147,7 +147,7 @@ export interface BenchmarkRunDetail extends BenchmarkRunSummary {
   samples: BenchmarkSampleResult[];
   correct_count: number;
   total_count: number;
-  /** Continuous per-sample metric (f1, mc2): correct_count is not accuracy. */
+  /** Continuous per-sample metric (f1, mc2) or none (perplexity): correct_count is not accuracy. */
   partial_credit?: boolean;
 }
 

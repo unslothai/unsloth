@@ -134,6 +134,9 @@ def test_run_targets_the_bound_studio_address():
     assert benchmark_routes._studio_base_url(req) == "http://127.0.0.1:18921"
     req.app.state.server_request_host = "::1"
     assert benchmark_routes._studio_base_url(req) == "http://[::1]:18921"
+    req.app.state.loopback_http_port = 18922  # a TLS launch's plain-HTTP port
+    assert benchmark_routes._studio_base_url(req) == "http://127.0.0.1:18922"
+    req.app.state.loopback_http_port = None
     req.app.state.server_port = None
     assert benchmark_routes._studio_base_url(req) is None
 
@@ -656,9 +659,19 @@ MC2_RESULTS = {
 }
 
 
+PERPLEXITY_RESULTS = {
+    "results": {"wikitext": {"alias": "wikitext", "word_perplexity,none": 12.5}},
+    "samples": {"wikitext": [{"doc_id": 0, "doc": {}, "target": "text", "filtered_resps": []}]},
+}
+
+
 @pytest.mark.parametrize(
     "results,task,partial",
-    [(MC2_RESULTS, "truthfulqa_mc2", True), (ARC_RESULTS, "arc_easy", False)],
+    [
+        (MC2_RESULTS, "truthfulqa_mc2", True),
+        (ARC_RESULTS, "arc_easy", False),
+        (PERPLEXITY_RESULTS, "wikitext", True),
+    ],
 )
 def test_partial_credit_runs_are_not_reported_as_accuracy(
     monkeypatch, tmp_path, results, task, partial
@@ -680,7 +693,7 @@ def test_partial_credit_runs_are_not_reported_as_accuracy(
 
     assert BenchmarkRunDetail(**detail).default_metric == "acc"
     assert [s["score"] for s in detail["samples"]] == [
-        s["acc_norm" if task == "arc_easy" else "acc"] for s in results["samples"][task]
+        s.get("acc_norm" if task == "arc_easy" else "acc") for s in results["samples"][task]
     ]
 
 
@@ -1322,3 +1335,43 @@ def test_a_run_that_raises_a_timeout_error_ends_as_a_failure(monkeypatch):
     finally:
         stop.cancel()
     assert not backend.is_active() and backend._last_op_status == "error"
+
+
+def test_props_describe_the_kept_model_asked_for(monkeypatch):
+    # lm_eval sizes its concurrency from this answer.
+    import asyncio
+
+    from core.inference import model_slots
+    from core.inference.orchestrator import routed_slot
+    from routes import llama_compat
+    import routes.inference as inference_routes
+
+    def llama(name, slots):
+        return SimpleNamespace(
+            is_loaded = True,
+            model_identifier = name,
+            hf_variant = "Q4_K_M",
+            _query_server_props = lambda: {"total_slots": slots},
+        )
+
+    primary = llama("unsloth/A-GGUF", 1)
+    kept = model_slots.ExtraSlot(llama("unsloth/B-GGUF", 8), SimpleNamespace(), "owner")
+    monkeypatch.setattr(model_slots, "slots", [kept])
+    monkeypatch.setattr(
+        inference_routes,
+        "get_llama_cpp_backend",
+        lambda: slot.llama if (slot := routed_slot.get()) else primary,
+    )
+    monkeypatch.setattr(inference_routes, "_resident_npu_model", lambda: None)
+
+    async def reaped():
+        return None
+
+    monkeypatch.setattr(inference_routes, "_reap_exited_workers", reaped)
+
+    def slots(model):
+        return asyncio.run(llama_compat.llama_props(model, current_subject = "u"))["total_slots"]
+
+    assert slots("unsloth/B-GGUF:Q4_K_M") == 8
+    assert slots("unsloth/A-GGUF:Q4_K_M") == 1
+    assert slots(None) == 1

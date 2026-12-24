@@ -7783,10 +7783,9 @@ def get_benchmark_run_detail(run_id: str) -> Optional[dict]:
     correct_count = sum(1 for s in samples if s["correct"])
     run["samples"] = samples
     run["correct_count"] = correct_count
-    # A correct count only means accuracy when every sample scored 0 or 1.
-    run["partial_credit"] = any(
-        s.get("score") is not None and 0.0 < s["score"] < 1.0 for s in samples
-    )
+    # A correct count only means accuracy when every sample scored 0 or 1. A perplexity task
+    # has no per-sample score.
+    run["partial_credit"] = any(s.get("score") is None or 0.0 < s["score"] < 1.0 for s in samples)
     run["total_count"] = len(samples) if samples else run["n_samples"]
     return run
 

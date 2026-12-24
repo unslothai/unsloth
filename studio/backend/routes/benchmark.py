@@ -405,7 +405,12 @@ def _projector_loaded() -> bool:
 
 def _studio_base_url(http_request: Request) -> Optional[str]:
     """The address this server listens on, for lm_eval's requests back to it."""
+    from utils.studio_tls import loopback_http_port
+
     state = http_request.app.state
+    # Over TLS, server_port speaks HTTPS only.
+    if (loopback := loopback_http_port(state)) is not None:
+        return f"http://127.0.0.1:{loopback}"
     port = getattr(state, "server_port", None)
     if not isinstance(port, int) or port <= 0:
         return None

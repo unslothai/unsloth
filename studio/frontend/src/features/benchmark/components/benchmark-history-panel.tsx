@@ -275,7 +275,7 @@ function SampleRow({ sample }: { sample: BenchmarkSampleResult }) {
         className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-xs transition-colors hover:bg-accent/30"
       >
         <span className="shrink-0">
-          {sample.correct ? (
+          {sample.score == null ? null : sample.correct ? (
             <HugeiconsIcon
               icon={CheckmarkCircle01Icon}
               className="size-4 text-emerald-500"

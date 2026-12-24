@@ -166,7 +166,7 @@ class BenchmarkRunDetail(BaseModel):
     total_count: int = Field(0, description = "Total number of samples")
     partial_credit: bool = Field(
         False,
-        description = "Per-sample scores are continuous (f1, mc2), so correct_count is not accuracy",
+        description = "Per-sample scores are continuous (f1, mc2) or missing, so correct_count is not accuracy",
     )
 
 
