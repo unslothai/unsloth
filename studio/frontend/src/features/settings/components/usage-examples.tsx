@@ -446,10 +446,9 @@ function useExampleModelName(keylessOnly: boolean): string | null {
       ])
         .then(([models, settings]) => {
           if (cancelled) return true;
-          // Linked-instance models ("@name/...") run elsewhere, tools included; the
+          // Linked models and their aliases run elsewhere, tools included; the
           // examples describe this server.
-          if (models !== null)
-            setCatalog(models.filter((m) => !m.id.startsWith("@")));
+          if (models !== null) setCatalog(models.filter((m) => !m.linked));
           if (settings !== null) {
             setAutoSwitch(settings);
           }

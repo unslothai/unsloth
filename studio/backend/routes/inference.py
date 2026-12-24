@@ -45805,6 +45805,10 @@ def _pinned_quant_object(model_id: str, objects: list[dict]) -> Optional[dict]:
     )
     if listed is None:
         return None
+    if listed.get("linked_instance"):
+        # The remote lists each quant it can pin, or names the only one on its bare row.
+        only = str(listed.get("quant") or "").lower() == model_id[len(base) + 1 :].lower()
+        return {**listed, "id": f"{listed['id']}:{listed['quant']}"} if only else None
     variant = local_gguf_pinned_variant(f"{listed['id']}:{model_id[len(base) + 1:]}")
     if not variant:
         return None
@@ -45869,9 +45873,12 @@ async def openai_retrieve_model(
     from core.inference.model_ids import model_id_matches
 
     if linked_instances.split_model(model_id):
-        for model in await linked_instances.catalog_objects(request):
+        models = await linked_instances.catalog_objects(request)
+        for model in models:
             if model["id"].lower() == model_id.lower():
                 return model
+        if pinned := _pinned_quant_object(model_id, models):
+            return pinned
         raise HTTPException(
             status_code = 404,
             detail = openai_error_body(

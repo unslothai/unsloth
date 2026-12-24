@@ -1150,3 +1150,27 @@ def test_a_client_gone_during_a_send_closes_the_remote_and_the_monitor_row(monke
         return list(closed), [e.status for e in monitor._entries]
 
     assert asyncio.run(run()) == ([True], ["cancelled"])
+
+
+def test_a_linked_chat_model_never_offers_speech(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    row = {"id": "a", "loaded": True, "audio_workflows": ["speak"], "audio_voices": ["v"]}
+    _remote(lambda r: httpx.Response(200, json = {"data": [row]}), monkeypatch)
+    (model,) = asyncio.run(linked_instances.catalog_objects(_request({})))
+    assert model["loaded"] and not [k for k in model if k.startswith("audio_")]
+
+
+def test_the_remotes_retry_delay_reaches_the_caller(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    _remote(
+        lambda r: httpx.Response(503, json = {"error": {}}, headers = {"Retry-After": "30"}),
+        monkeypatch,
+    )
+    request = _request({"model": "@wsl/x"})
+
+    async def run():
+        target = await linked_instances.resolve(request, "@wsl/x")
+        return await linked_instances.forward(request, "chat/completions", target)
+
+    response = asyncio.run(run())
+    assert (response.status_code, response.headers.get("retry-after")) == (503, "30")

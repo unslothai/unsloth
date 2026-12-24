@@ -378,6 +378,9 @@ async def forward(
             raise HTTPException(status_code = 502, detail = message) from exc
         finally:
             await upstream.aclose()
+        # A remote that is still downloading the model says when to ask again.
+        retry_after = upstream.headers.get("retry-after")
+        retry = {"Retry-After": retry_after} if retry_after else {}
         try:
             payload = json.loads(content)
         except ValueError:
@@ -396,9 +399,14 @@ async def forward(
                 content,
                 status_code = upstream.status_code,
                 media_type = relayed_media_type(media_type),
-                headers = {**_RELAY_SAFETY_HEADERS, "Content-Disposition": "attachment"},
+                headers = {**_RELAY_SAFETY_HEADERS, **retry, "Content-Disposition": "attachment"},
             )
-        return Response(content, status_code = upstream.status_code, media_type = "application/json")
+        return Response(
+            content,
+            status_code = upstream.status_code,
+            media_type = "application/json",
+            headers = retry,
+        )
 
     async def relay():
         pending = b""
@@ -499,7 +507,8 @@ async def _instance_catalog(instance: dict) -> list[dict]:
     result = await probe(instance)
     objects = [
         {
-            **model,
+            # Speech routes run locally and never forward, so the row must not offer them.
+            **{k: v for k, v in model.items() if not k.startswith("audio_")},
             "id": f"{MODEL_PREFIX}{instance['name']}/{model['id']}",
             "owned_by": instance["name"],
             "linked_instance": instance["name"],

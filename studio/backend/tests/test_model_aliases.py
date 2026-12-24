@@ -485,3 +485,31 @@ def test_an_alias_of_a_linked_model_is_listed_and_retrieved(store, monkeypatch):
     # A local id never waits on a linked server.
     asyncio.run(inference.openai_retrieve_model("local", current_subject = "o", request = "r"))
     assert asked == ["r", "r", None]
+
+
+def test_a_linked_models_only_quant_can_be_pinned(store, monkeypatch):
+    import routes.inference as inference
+
+    async def local(quant_pins = False):
+        return []
+
+    async def linked(request):
+        row = {"id": "@colab/org/m", "object": "model", "quant": "Q4_K_M"}
+        return [{**row, "linked_instance": "colab"}] if request else []
+
+    monkeypatch.setattr(inference, "_openai_model_objects", lambda: [])
+    monkeypatch.setattr(inference, "_openai_catalog_objects", local)
+    monkeypatch.setattr(inference.linked_instances, "catalog_objects", linked)
+    set_model_aliases([{"name": "big", "model": "@colab/org/m:Q4_K_M"}])
+
+    def get(model_id):
+        return asyncio.run(
+            inference.openai_retrieve_model(model_id, current_subject = "o", request = "r")
+        )
+
+    listed = asyncio.run(inference.openai_list_models(current_subject = "o", request = "r"))["data"]
+    assert [m["id"] for m in listed] == ["@colab/org/m", "big"]
+    assert get("big")["linked_instance"] == "colab"
+    assert get("@colab/org/m:q4_k_m")["id"] == "@colab/org/m:Q4_K_M"
+    with pytest.raises(inference.HTTPException):
+        get("@colab/org/m:Q8_0")
