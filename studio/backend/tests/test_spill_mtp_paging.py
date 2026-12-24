@@ -47,6 +47,7 @@ def _cell(group: str, model: str, vram: int, avail: int) -> dict:
 
 
 def _run(tmp_path: Path, cells, extra_env) -> dict:
+    H.needs_fork()
     models_dir = tmp_path / "models"
     if not models_dir.exists():
         H.materialize(str(models_dir))
