@@ -339,6 +339,19 @@ def test_waiting_prompts_run_on_the_same_upload(pc):
     assert seen == [(i, True) for i in range(LAYERS) for _ in range(2)]
 
 
+def test_a_weight_written_after_placement_is_kept_without_pagemap(pc):
+    encoder = pc.pipe._enter("text_encoder")
+    layers = encoder.model.language_model.layers
+    for reader in pc.streamers[-1].stager._readers:
+        os.close(reader._pagemap)
+        reader._pagemap = None
+        reader.look_again()
+    layers[3].codes.data[0, 0] ^= 1
+    pc.want[3] = layers[3].codes.detach().clone()
+    _encode(pc, encoder)
+    pc.pipe._leave("text_encoder")
+
+
 def test_a_forward_that_starts_over_in_the_middle(pc):
     encoder = pc.pipe._enter("text_encoder")
     layers = encoder.model.language_model.layers

@@ -82,6 +82,7 @@ class EncoderReadAhead:
         if not self._slots:
             self._allocate()
         self._reset(self._first[tensor])
+        self._readers[1].look_again()
         for i in range(READERS):
             thread = threading.Thread(target = self._read, name = f"h3-encoder-read-{i}", daemon = True)
             thread.start()

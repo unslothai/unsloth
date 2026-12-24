@@ -154,6 +154,12 @@ class PinnedFileReader:
                 # tools.py makes pagemap unreadable; smaps then says which mappings were written.
                 self._dirty = _dirty_ranges()
 
+    def look_again(self) -> None:
+        """Before a round of ``fill_direct``: without pagemap, which mappings were written is only as new as this."""
+        from .rocm_shared_mapping import _dirty_ranges
+        if self._maps and self._pagemap is None:
+            self._dirty = _dirty_ranges()
+
     def _source(self, src: Any) -> Optional[tuple]:
         from .rocm_shared_mapping import _find
 
@@ -298,7 +304,7 @@ class PinnedFileReader:
                 self.pace.count(size)
                 with self._lock:
                     self.read_bytes += size
-            # Comparing as fill does would fault every page in: without pagemap the look at the start has to do.
+            # Comparing as fill does would fault every page in: without pagemap ``look_again`` has to do.
             return skip if self._pagemap is None or self._unwritten(start, size) else None
         except Exception:  # noqa: BLE001 - the copy out of the mapping works without any of this
             return None
