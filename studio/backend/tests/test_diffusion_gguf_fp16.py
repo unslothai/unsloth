@@ -208,7 +208,7 @@ def test_a_start_frame_holds_one_timestep_row_per_frame(turing, matmuls):
         got = _run(pipe, **call)
     assert rows[2:] == [2, 2]
     assert torch.float16 in matmuls
-    # One float32 rounding in the timestep layers can flip a float16 one behind them: 3e-4 with SSE4 kernels.
+    # Equal here; a CPU that rounds a row by its place in the batch can flip float16 roundings behind it (3e-4).
     assert all(torch.allclose(x, y, rtol = 0, atol = 2e-3) for x, y in zip(got, want))
     plain = _run(pipe, audio_timestep = call["audio_timestep"])
     assert (plain[0] - want[0]).abs().max() > 2e-2  # what a lost start frame would change

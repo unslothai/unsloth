@@ -15,6 +15,9 @@ from typing import Any, Iterator
 
 FRAME_ROWS_ENV = "UNSLOTH_LTX2_FRAME_ROWS"  # "0": one row per token again
 
+# The last two take a timestep per token only in LTX-2.0.
+_EMBEDDERS = ("time_embed", "av_cross_attn_video_scale_shift", "av_cross_attn_video_a2v_gate")
+
 
 def frame_rows_enabled() -> bool:
     return (os.environ.get(FRAME_ROWS_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
@@ -63,29 +66,31 @@ def frame_rows(transformer: Any) -> Iterator[None]:
     if not frame_rows_apply(transformer):
         yield
         return
-    now = {"frames": 0, "per_frame": 0}
+    now = {"frames": 0, "tokens": 0, "per_frame": 0}
     shared: dict = {}
 
-    def before_model(_module: Any, args: tuple, kwargs: dict) -> Any:
+    def before_model(_module: Any, _args: tuple, kwargs: dict) -> None:
         now["frames"] = 0
         timestep, frames = kwargs.get("timestep"), int(kwargs.get("num_frames") or 0)
         if getattr(timestep, "ndim", 0) != 2 or frames < 2 or timestep.shape[1] % frames:
-            return None
+            return
         key = (*timestep.shape, frames)
         if key not in shared:
             # Once per size: reading the answer waits for the card, and the start frame covers the same tokens at every step.
             grid = timestep.unflatten(1, (frames, -1))
             shared[key] = bool((grid == grid[:, :, :1]).all())
-        if not shared[key]:
-            return None
-        now.update(frames = frames, per_frame = timestep.shape[1] // frames)
-        return args, {**kwargs, "timestep": timestep[:, :: now["per_frame"]]}
+        if shared[key]:
+            now.update(
+                frames = frames, tokens = timestep.numel(), per_frame = timestep.shape[1] // frames
+            )
 
-    def after_time_embed(_module: Any, _args: tuple, output: Any) -> Any:
-        if not now["frames"]:
+    def after_embed(_module: Any, _args: tuple, output: Any) -> Any:
+        table, embedded = output
+        if not now["frames"] or table.shape[0] != now["tokens"]:
             return None
-        # The output layer after the last block reads the second value per token.
-        return output[0], output[1].repeat_interleave(now["per_frame"], dim = 0)
+        # Embedded per token, then cut: fewer rows through the layer would round differently. The full table is gone
+        # before the first block; ``embedded`` stays whole for the output layer.
+        return table[:: now["per_frame"]].clone(), embedded
 
     blocks = list(transformer.transformer_blocks)
     stock = blocks[0].get_mod_params
@@ -96,10 +101,9 @@ def frame_rows(transformer: Any) -> Iterator[None]:
             return values
         return tuple(FrameRows(v) for v in values)
 
-    handles = [
-        transformer.register_forward_pre_hook(before_model, with_kwargs = True),
-        transformer.time_embed.register_forward_hook(after_time_embed),
-    ]
+    handles = [transformer.register_forward_pre_hook(before_model, with_kwargs = True)]
+    for name in _EMBEDDERS:
+        handles.append(getattr(transformer, name).register_forward_hook(after_embed))
     try:
         for block in blocks:
             block.__dict__["get_mod_params"] = get_mod_params

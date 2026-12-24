@@ -61,7 +61,7 @@ def test_a_start_frame_clip_holds_one_row_per_frame(backend, saved, stages, monk
     _clip(backend, "per-token", i2v.RED)
     assert all(rows == tokens for rows, tokens in seen)
     (frames, audio), (old_frames, old_audio) = (base._clip(saved, v) for v in ("rows", "per-token"))
-    # Only the row count of the small timestep layers differs.
+    # One level: a CPU may round a row of the timestep layers by its place in the batch.
     assert np.abs(frames.astype(np.int16) - old_frames.astype(np.int16)).max() <= 1
     assert np.abs(audio - old_audio).max() < 1e-4
 
