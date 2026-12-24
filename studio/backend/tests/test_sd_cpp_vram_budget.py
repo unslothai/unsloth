@@ -768,6 +768,10 @@ def test_one_shot_retries_once_smaller_on_device_oom():
 
 def _load(monkeypatch, tmp_path, **kw):
     from test_video_backend import _SAGE_HELP, _load_h3_native_offload
+    from utils import host_memory
+
+    # H3 is refused where free RAM is low, which a CI runner's may be (macOS: 3 GiB).
+    monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: 1 << 30)
     return _load_h3_native_offload(monkeypatch, tmp_path, help_text = _SAGE_HELP, **kw)
 
 

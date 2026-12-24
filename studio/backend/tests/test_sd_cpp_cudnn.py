@@ -369,7 +369,10 @@ def _h3_load(
     carries = True,
 ):
     import test_video_backend as tvb
+    from utils import host_memory
 
+    # H3 is refused where free RAM is low, which a CI runner's may be (macOS: 3 GiB).
+    monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: 1 << 30)
     monkeypatch.setattr(cd, "binary_cudnn_build", lambda _b: (carries, 12))
     root = tmp_path / "cudnn_root"
     lib = _preinstall(root)
