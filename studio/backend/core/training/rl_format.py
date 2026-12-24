@@ -277,8 +277,12 @@ def warmup_then_build(
 ):
     """Refuses rows the reasoning format can't render, starts the Python reward worker, runs the
     format warm-up, then returns ``build(reward_worker)``; None if cancelled during the warm-up."""
-    from core.training import rl
+    from core.training import parallel_launch, rl
     from utils.utils import hf_env_offline
+
+    def stop_on_every_rank() -> bool:
+        # Only rank 0 hears the stop request; a rank left behind would hang in the next collective.
+        return parallel_launch.sync_stop(should_stop(), False)[0]
 
     settings = rl_settings or {}
     if objective == "grpo" and settings.get("reasoning_format"):
@@ -311,14 +315,14 @@ def warmup_then_build(
                 tokenizer,
                 config_args,
                 steps,
-                should_stop = should_stop,
+                should_stop = stop_on_every_rank,
                 dataset = source,
                 on_step = lambda step, total: on_status(warmup_status(step, total)),
                 max_completion_length = rl.rl_lengths(
                     "grpo", int(config_args.get("max_seq_length") or 2048), settings
                 )[1],
             )
-            if should_stop():
+            if stop_on_every_rank():
                 if reward_worker is not None:
                     reward_worker.close()
                 return None

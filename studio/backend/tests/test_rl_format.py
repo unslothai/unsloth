@@ -656,6 +656,15 @@ def test_a_cancel_during_the_warmup_returns_no_trainer(monkeypatch):
     assert trainer is None and log == ["worker", "load", "warmup", "close"]
 
 
+def test_a_cancel_only_rank_0_hears_stops_every_rank(monkeypatch):
+    from core.training import parallel_launch
+
+    monkeypatch.setattr(parallel_launch, "sync_stop", lambda stop, save: (True, save))
+    log, _, worker = _wire(monkeypatch)
+    trainer, _, _ = _build(log = log, should_stop = lambda: False)
+    assert trainer is None and worker.closed and "build" not in log
+
+
 def test_a_resume_skips_the_warmup_and_leaves_the_worker_to_the_trainer(monkeypatch):
     log, _, _ = _wire(monkeypatch)
     trainer, statuses, _ = _build(log = log, resuming = True)
