@@ -46,6 +46,7 @@ import {
   rampingRows,
   residentContextTop,
   servedMismatch,
+  switchVariant,
   servedNote,
   sweepVariants,
   osShort,
@@ -577,7 +578,7 @@ test("rows after the first hold its served context, and what Auto ran on non-spe
   assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "auto", speculative_type_served: null }), {});
   // --spec-default has no row to name it, and an explicit chat choice needs no pin.
   assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "auto", speculative_type_served: "default" }), {});
-  assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "mtp", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 3 }), {});
+  assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "mtp", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 3 }), { speculative_type: "mtp", spec_draft_n_max: 3 });
 });
 
 test("KV and parallel sweeps hold the other axis where the first row ran", () => {
@@ -1176,4 +1177,30 @@ test("a sweep that holds chat's own --spec-type leaves it alone", () => {
   const served = { speculative_type: null, speculative_type_served: "draft-mtp,ngram-mod", spec_draft_n_max_served: 3 };
   assert.deepEqual(pinFromServed("kv", base, served), {});
   assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, served).speculative_type, "mtp+ngram");
+});
+
+test("a speculative mode forced in chat is held, and a row that lost it is skipped", () => {
+  const chat = { speculative_type: "mtp", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 2 };
+  const pin = heldFromChat("context", { speculative_type: "mtp" }, chat);
+  assert.deepEqual(pin, { speculative_type: "mtp", spec_draft_n_max: 2 });
+  // Changed in the sheet since chat loaded: the sheet wins.
+  assert.deepEqual(heldFromChat("context", { speculative_type: "off" }, chat), {});
+  assert.deepEqual(heldFromChat("context", { speculative_type: "mtp", spec_draft_n_max: 4 }, chat), {});
+  // The mode chat asked for never ran, so the rows hold what did.
+  assert.deepEqual(
+    heldFromChat("context", { speculative_type: "mtp" }, { ...chat, speculative_type_served: "ngram-mod" }),
+    { speculative_type: "ngram", spec_draft_n_max: null },
+  );
+  const row = withPin({ label: "Context 16K", load: { max_seq_length: 16384 } }, pin);
+  const fell = { ...chat, speculative_type_served: "default", spec_fallback_reason: "runtime_error" };
+  assert.equal(servedMismatch(row, fell), "llama-server refused the drafter at start-up");
+});
+
+test("an offload sweep switches to a picked model on Auto fit, not chat's placement", () => {
+  const rows = offloadVariants({ layers: 48, moeLayers: 0 }).slice(-1);
+  const chat = { model_path: "big.gguf", gpu_memory_mode: "manual" as const, gpu_layers: 99, llama_extra_args: ["-ngl", "99"] };
+  const sent = variantLoad(chat, switchVariant("offload", rows));
+  assert.deepEqual([sent.gpu_memory_mode, sent.gpu_layers, sent.llama_extra_args], ["auto", -1, []]);
+  const context: Variant = { label: "4K", load: { max_seq_length: 4096 } };
+  assert.equal(switchVariant("context", [context]), context);
 });

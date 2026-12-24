@@ -740,7 +740,7 @@ export function pinFromServed(
   const extrasSetKv = stripFlags(base.llama_extra_args ?? [], KV_CACHE_FLAGS).length !== (base.llama_extra_args ?? []).length;
   if (sweep !== "kv" && sweep !== "tune" && !base.cache_type_kv && !extrasSetKv && kv && !kv.includes("/"))
     pin.cache_type_kv = kv;
-  // Auto resolves per load; pin what it ran. "default" (--spec-default) has no row to name it.
+  // Auto resolves per load, and a forced mode can fall back on one; pin what ran. "default" (--spec-default) has no row to name it.
   // Auto's fallbacks on a build without ngram-mod emit no --spec-type, so nothing is served: off.
   const ran =
     served.speculative_type_served == null && typeof served.spec_fallback_reason === "string" && served.spec_fallback_reason
@@ -752,7 +752,6 @@ export function pinFromServed(
   if (
     !SPEC_SWEEPS.has(sweep) &&
     !extrasSetSpec &&
-    canonicalSpec(served.speculative_type as string | null) === "auto" &&
     typeof ran === "string" &&
     ran !== "default"
   ) {
@@ -776,12 +775,27 @@ export function heldFromChat(
   chatServed: Record<string, unknown>,
 ): VariantLoad {
   const p = pinFromServed(sweep, base, chatServed);
+  // A mode forced in chat holds from row 1, unless the sheet was changed since that load.
+  const forced = canonicalSpec(base.speculative_type);
+  const holdsSpec =
+    forced !== "auto" &&
+    forced === canonicalSpec(chatServed.speculative_type as string | null) &&
+    (base.spec_draft_n_max == null || base.spec_draft_n_max === p.spec_draft_n_max);
   return {
     // With context and slots fixed, Auto can't refit row 1 bigger and squeeze the drafter out.
     ...(p.max_seq_length !== undefined ? { max_seq_length: p.max_seq_length } : {}),
     ...(p.n_parallel !== undefined ? { n_parallel: p.n_parallel } : {}),
     ...(p.cache_type_kv !== undefined ? { cache_type_kv: p.cache_type_kv } : {}),
+    ...(holdsSpec && p.speculative_type !== undefined
+      ? { speculative_type: p.speculative_type, spec_draft_n_max: p.spec_draft_n_max }
+      : {}),
   };
+}
+
+/** What a picked model is first loaded with. Chat's placement was set for chat's own model, so an offload
+ *  sweep switches on Auto fit and the others on their first row, not on settings no row would run. */
+export function switchVariant(sweep: SweepKind, variants: readonly Variant[]): Variant {
+  return sweep === "offload" ? offloadVariants()[0] : variants[0];
 }
 
 /** A load or generation that failed for memory, so the runner can skip the hungrier rows after it. */
