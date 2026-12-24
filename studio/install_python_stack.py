@@ -1483,12 +1483,6 @@ _BNB_ROCM_PRERELEASE_URLS: dict[str, str] = {
         "download/continuous-release_main/"
         "bitsandbytes-1.33.7.preview-py3-none-manylinux_2_24_aarch64.whl"
     ),
-    # The Windows ROCm wheel ships libbitsandbytes_rocm{VER}.dll; BNB_ROCM_VERSION must match.
-    "win_amd64": (
-        "https://github.com/bitsandbytes-foundation/bitsandbytes/releases/"
-        "download/continuous-release_main/"
-        "bitsandbytes-1.33.7.preview-py3-none-win_amd64.whl"
-    ),
 }
 # Keep in step with the amd extra in pyproject.toml and the install.sh fallback.
 _BNB_ROCM_PYPI_FALLBACK = "bitsandbytes>=0.50.0"
@@ -2589,29 +2583,6 @@ def _torch_requires_rocm_sdk() -> bool:
     return False
 
 
-def _detect_bnb_rocm_dll_ver() -> str | None:
-    """Scan the installed bitsandbytes package for libbitsandbytes_rocm{VER}.dll.
-
-    Returns the version suffix (e.g. ``"72"``, ``"713"``) or ``None`` if
-    bitsandbytes is not installed or no ROCm DLL is found. Does NOT import
-    bitsandbytes — uses importlib.util.find_spec, so it is safe to call
-    before BNB is imported.
-    """
-    import importlib.util
-
-    spec = importlib.util.find_spec("bitsandbytes")
-    if spec is None or not spec.submodule_search_locations:
-        return None
-    all_vers: list[str] = []
-    for pkg_dir in spec.submodule_search_locations:
-        for dll in glob.glob(os.path.join(pkg_dir, "libbitsandbytes_rocm*.dll")):
-            m = re.search(r"libbitsandbytes_rocm(\d+)\.dll", os.path.basename(dll))
-            if m:
-                all_vers.append(m.group(1))
-    # Highest numeric suffix wins ("713" over "72"); glob order is not guaranteed.
-    return max(all_vers, key = lambda v: int(v)) if all_vers else None
-
-
 # Set before the base unsloth install; lets _ensure_rocm_torch drop a freshly pulled generic bnb on
 # gfx906 while keeping a pre-existing source build.
 _GFX906_BNB_ABSENT_BEFORE_BASE = False
@@ -2635,72 +2606,6 @@ def _bitsandbytes_installed() -> bool:
         )
     except Exception:
         return False
-
-
-_BNB_ROCM_SITECUSTOMIZE_BEGIN = "# BEGIN Unsloth BNB_ROCM_VERSION"
-_BNB_ROCM_SITECUSTOMIZE_END = "# END Unsloth BNB_ROCM_VERSION"
-_BNB_ROCM_VERSION_SOURCE_ENV = "UNSLOTH_BNB_ROCM_VERSION_SOURCE"
-_BNB_ROCM_VERSION_SOURCE_SITECUSTOMIZE = "sitecustomize"
-_BNB_ROCM_VERSION_SOURCE_DETECTED = "detected"
-
-
-def _persist_bnb_rocm_version(version: str) -> bool:
-    """Persist BNB_ROCM_VERSION for future Python processes in this venv."""
-    version = str(version).strip()
-    if not version:
-        return False
-
-    site_packages = sysconfig.get_path("purelib")
-    if not site_packages:
-        return False
-
-    sitecustomize_path = Path(site_packages) / "sitecustomize.py"
-    block = (
-        f"{_BNB_ROCM_SITECUSTOMIZE_BEGIN}\n"
-        "import os as _unsloth_os\n"
-        "_unsloth_existing_bnb_rocm = _unsloth_os.environ.get('BNB_ROCM_VERSION')\n"
-        f"_unsloth_os.environ.setdefault('BNB_ROCM_VERSION', {version!r})\n"
-        "if _unsloth_existing_bnb_rocm is None and "
-        f"_unsloth_os.environ.get('BNB_ROCM_VERSION') == {version!r}:\n"
-        "    _unsloth_os.environ.setdefault("
-        f"{_BNB_ROCM_VERSION_SOURCE_ENV!r}, "
-        f"{_BNB_ROCM_VERSION_SOURCE_SITECUSTOMIZE!r})\n"
-        "del _unsloth_existing_bnb_rocm\n"
-        f"{_BNB_ROCM_SITECUSTOMIZE_END}\n"
-    )
-
-    try:
-        sitecustomize_path.parent.mkdir(parents = True, exist_ok = True)
-        existing = (
-            sitecustomize_path.read_text(encoding = "utf-8") if sitecustomize_path.exists() else ""
-        )
-        # Strip all managed regions (even END-less, from an interrupted write), append one block.
-        pattern = re.compile(
-            rf"{re.escape(_BNB_ROCM_SITECUSTOMIZE_BEGIN)}.*?"
-            rf"(?:{re.escape(_BNB_ROCM_SITECUSTOMIZE_END)}\n?|\Z)",
-            re.DOTALL,
-        )
-        remainder = pattern.sub("", existing)
-        separator = "" if not remainder or remainder.endswith("\n") else "\n"
-        updated = f"{remainder}{separator}{block}"
-        tmp_path = sitecustomize_path.with_name(
-            f"{sitecustomize_path.name}.unsloth-tmp{os.getpid()}"
-        )
-        try:
-            tmp_path.write_text(updated, encoding = "utf-8")
-            if sitecustomize_path.exists():
-                shutil.copymode(sitecustomize_path, tmp_path)
-            os.replace(tmp_path, sitecustomize_path)
-        finally:
-            tmp_path.unlink(missing_ok = True)
-    except (OSError, UnicodeDecodeError) as exc:
-        _safe_print(
-            f"   Warning: could not persist BNB_ROCM_VERSION={version} "
-            f"to {sitecustomize_path}: {exc}"
-        )
-        return False
-
-    return True
 
 
 def _rocm_torch_request_from_env() -> "bool | None":
@@ -3654,86 +3559,6 @@ def _first_set_visible_mask() -> "str | None":
 
 # Set by _ensure_rocm_torch() on success; suppresses the post-install AMD warning.
 _rocm_windows_torch_installed: bool = False
-
-
-def _windows_uses_own_bnb_kernels() -> bool:
-    """Unsloth's own 4-bit and 8-bit kernels answer for bitsandbytes on Windows (unsloth/bnb_shim), so nothing is
-    installed; one that is there stays and is not used. UNSLOTH_BNB_SHIM=0 turns them off: then it is installed."""
-    value = os.environ.get("UNSLOTH_BNB_SHIM", "auto").strip().lower()
-    return value not in ("0", "false", "no", "off", "never")
-
-
-def _install_bnb_windows_rocm() -> bool:
-    """Install AMD Windows BNB, pre-release wheel first. Returns True on success.
-
-    The wheel's filename version (1.33.7.preview, PEP 440 1.33.7rc0) does not
-    match its metadata (0.50.x.dev0). uv rejects the mismatch and still mangles
-    the install under UV_SKIP_WHEEL_FILENAME_CHECK, so force plain pip, which
-    performs no such check. Per the AMD install guide
-    (https://unsloth.ai/docs/get-started/install/amd/amd-hackathon).
-
-    When that URL is blocked, fall back to PyPI. Its win_amd64 wheel ships
-    libbitsandbytes_rocm{714,72}.dll from 0.50.0 on, so the fallback is a real
-    ROCm build; before 0.50.0 it was CUDA-only, which is why there was none.
-    """
-    _bnb_win_url = _BNB_ROCM_PRERELEASE_URLS.get("win_amd64")
-    # --force-reinstall re-downloads 39 MB before noticing the wheel is installed; BNB_ROCM_VERSION below
-    # still runs.
-    if _bnb_rocm_install_is_current(_bnb_win_url):
-        _safe_print(_dim("   bitsandbytes (AMD Windows) is already this build -- keeping it"))
-        # Record on skip too, or the next update refetches.
-        _record_bnb_rocm_provenance()
-        _ok = True
-    else:
-        _ok = False
-        if _bnb_win_url is not None:
-            _ok = pip_install_try(
-                "bitsandbytes (AMD Windows, pre-release main)",
-                "--force-reinstall",
-                "--no-cache-dir",
-                "--no-deps",
-                _bnb_win_url,
-                constrain = False,
-                force_pip = True,
-            )
-            if not _ok:
-                _safe_print(
-                    _red(
-                        "   bnb pre-release install failed; falling back to PyPI "
-                        f"{_BNB_ROCM_PYPI_FALLBACK}, which carries the ROCm 4-bit fix"
-                    )
-                )
-        if not _ok:
-            _ok = pip_install_try(
-                "bitsandbytes (AMD Windows)",
-                "--force-reinstall",
-                "--no-cache-dir",
-                "--no-deps",
-                _BNB_ROCM_PYPI_FALLBACK,
-                constrain = False,
-            )
-        # Only after an install landed, so a failure never pairs the new asset identity with the old wheel.
-        if _ok:
-            _record_bnb_rocm_provenance()
-    if not _ok:
-        return False
-    # BNB_ROCM_VERSION from the DLL suffix (the wheel may ship "72" while torch reports 7.13).
-    _env_ver = os.environ.get("BNB_ROCM_VERSION")
-    _env_is_persisted_default = (
-        os.environ.get(_BNB_ROCM_VERSION_SOURCE_ENV) == _BNB_ROCM_VERSION_SOURCE_SITECUSTOMIZE
-    )
-    _persist_detected_version = False
-    if _env_ver and not _env_is_persisted_default:
-        _ver = _env_ver
-    else:
-        _ver = _detect_bnb_rocm_dll_ver() or "72"
-        os.environ["BNB_ROCM_VERSION"] = _ver
-        os.environ[_BNB_ROCM_VERSION_SOURCE_ENV] = _BNB_ROCM_VERSION_SOURCE_DETECTED
-        _persist_detected_version = True
-    if _persist_detected_version:
-        _persist_bnb_rocm_version(_ver)
-    # Venv Scripts stays off PATH: its hipInfo.exe is unsigned and children would inherit it.
-    return True
 
 
 def _nvidia_smi_candidates() -> "list[str]":
@@ -5870,9 +5695,6 @@ def _ensure_rocm_torch() -> "bool | None":
                 )
         if _torch_ok:
             _rocm_windows_torch_installed = True
-            # bnb still needs the ROCm build (pre-release wheel, else PyPI >=0.50.0).
-            if not _windows_uses_own_bnb_kernels():
-                _install_bnb_windows_rocm()
             return
     if IS_MACOS:
         return
@@ -5967,15 +5789,9 @@ def _ensure_rocm_torch() -> "bool | None":
                     "later to retry ROCm."
                 )
                 return
-        # Flag ROCm torch installed so later phases keep it; a BNB failure must not roll it back.
+        # Flag ROCm torch installed so later phases keep it. No bitsandbytes on Windows: Unsloth's own 4-bit and 8-bit
+        # kernels take its place (unsloth/bnb_shim), and one that is there stays unused.
         _rocm_windows_torch_installed = True
-        # Always reinstall AMD Windows bnb so `studio update` repairs a broken one.
-        if not _windows_uses_own_bnb_kernels() and not _install_bnb_windows_rocm():
-            _safe_print(
-                "   Warning: AMD Windows bitsandbytes install failed "
-                "(pre-release and PyPI); "
-                "ROCm torch is installed but bitsandbytes may need manual install"
-            )
         return
 
     # ── Linux x86_64 only: PyTorch ROCm wheels are not published for aarch64 ──

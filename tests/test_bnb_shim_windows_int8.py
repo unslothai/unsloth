@@ -89,6 +89,25 @@ def test_where_the_installed_package_still_serves(tmp_path, case):
     assert out["installed"] is False
 
 
+@pytest.mark.parametrize("version, stand_in", [("2.12.0", True), ("2.12.0+xpu", False)])
+def test_a_torch_without_metadata_is_asked_itself(version, stand_in):
+    out = run(
+        f"""
+        import importlib.metadata as metadata, types
+        def missing(name):
+            raise metadata.PackageNotFoundError(name)
+        metadata.version = missing
+        sys.modules["torch"] = types.SimpleNamespace(__version__ = {version!r})
+        real, sys.platform = sys.platform, "win32"
+        got = shim._windows_default()
+        sys.platform = real
+        print("OUT " + json.dumps(dict(got = got)))
+        """,
+        mode = "auto",
+    )
+    assert out["got"] is stand_in
+
+
 def test_int8_layers_are_off_elsewhere_and_follow_the_switch():
     body = """
         shim.install()

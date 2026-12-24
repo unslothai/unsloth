@@ -54,7 +54,6 @@ _has_usable_nvidia_gpu = stack_mod._has_usable_nvidia_gpu
 _ROCM_TORCH_INDEX = stack_mod._ROCM_TORCH_INDEX
 _windows_rocm_index_url = stack_mod._windows_rocm_index_url
 _detect_windows_gfx_arch = stack_mod._detect_windows_gfx_arch
-_install_bnb_windows_rocm = stack_mod._install_bnb_windows_rocm
 
 
 @pytest.fixture(autouse = True)
@@ -985,7 +984,6 @@ class TestEnsureRocmTorch:
                 patch.object(
                     stack_mod, "_installed_rocm_wheel_family", return_value = installed_family
                 ),
-                patch.object(stack_mod, "_install_bnb_windows_rocm", return_value = True),
                 patch.object(stack_mod, "pip_install_try", pip_try),
                 patch("subprocess.run", return_value = probe),
                 patch("importlib.metadata.distributions", return_value = list(dists)),
@@ -5148,301 +5146,6 @@ foreach ($v in @('$script:ShadowingIntegratedGfx', '$archFamilyMap')) {
             assert self._run(body) == "gfx1036"
 
 
-class TestInstallBnbWindowsRocm:
-    """Verify AMD Windows BNB wheel install helper."""
-
-    @pytest.fixture(autouse = True)
-    def _isolate_sitecustomize_persistence(self, monkeypatch, request):
-        """Keep helper tests from writing to the active interpreter site-packages."""
-        if request.node.name.startswith("test_persist"):
-            return
-        monkeypatch.setattr(
-            stack_mod,
-            "_persist_bnb_rocm_version",
-            lambda version: True,
-        )
-
-    def test_calls_pip_install_try_with_win_amd64_url(self):
-        """Should call pip_install_try with the win_amd64 wheel URL via plain pip."""
-        with patch.object(stack_mod, "pip_install_try", return_value = True) as mock_pip:
-            stack_mod._install_bnb_windows_rocm()
-        assert mock_pip.call_count == 1
-        call_args = str(mock_pip.call_args_list[0])
-        assert "bitsandbytes" in call_args
-        assert "win_amd64" in call_args
-        # Plain pip: uv mangles the bitsandbytes wheel.
-        assert mock_pip.call_args.kwargs.get("force_pip") is True
-
-    def test_forces_plain_pip_not_uv(self):
-        """The bnb wheel must be installed with plain pip, never uv."""
-        with patch.object(stack_mod, "pip_install_try", return_value = True) as mock_pip:
-            stack_mod._install_bnb_windows_rocm()
-        assert mock_pip.call_args.kwargs.get("force_pip") is True
-
-    def test_does_not_touch_uv_skip_env_var(self):
-        """The UV_SKIP_WHEEL_FILENAME_CHECK hack is gone; the env must be untouched."""
-        observed = {}
-
-        def _capture(*args, **kwargs):
-            observed["during"] = os.environ.get("UV_SKIP_WHEEL_FILENAME_CHECK")
-            return True
-
-        with patch.dict(os.environ, {}, clear = False):
-            os.environ.pop("UV_SKIP_WHEEL_FILENAME_CHECK", None)
-            with patch.object(stack_mod, "pip_install_try", side_effect = _capture):
-                stack_mod._install_bnb_windows_rocm()
-            assert observed.get("during") is None
-            assert "UV_SKIP_WHEEL_FILENAME_CHECK" not in os.environ
-
-    def test_returns_false_on_pip_failure(self):
-        """A failed pip_install_try must surface as a False return, not BNB_ROCM_VERSION."""
-        with patch.dict(os.environ, {}, clear = False):
-            os.environ.pop("BNB_ROCM_VERSION", None)
-            with patch.object(stack_mod, "pip_install_try", return_value = False):
-                result = stack_mod._install_bnb_windows_rocm()
-            assert result is False
-            assert "BNB_ROCM_VERSION" not in os.environ
-
-    def test_falls_back_to_pypi_when_win_amd64_url_missing(self):
-        """No win_amd64 pre-release wheel must not mean no bitsandbytes: PyPI
-        >=0.50.0 ships libbitsandbytes_rocm{714,72}.dll, so it is a real ROCm build."""
-        with patch.object(stack_mod, "_BNB_ROCM_PRERELEASE_URLS", {}):
-            with patch.object(stack_mod, "pip_install_try", return_value = True) as mock_pip:
-                stack_mod._install_bnb_windows_rocm()
-        assert mock_pip.call_count == 1
-        assert stack_mod._BNB_ROCM_PYPI_FALLBACK in mock_pip.call_args.args
-
-    def test_falls_back_to_pypi_when_prerelease_install_fails(self):
-        """Blocked GitHub pre-release: fall back to PyPI so ROCm keeps a working bitsandbytes."""
-        with patch.object(stack_mod, "pip_install_try", side_effect = [False, True]) as mock_pip:
-            with patch.object(stack_mod, "_detect_bnb_rocm_dll_ver", return_value = "72"):
-                result = stack_mod._install_bnb_windows_rocm()
-        assert result is True
-        assert mock_pip.call_count == 2
-        assert "win_amd64" in str(mock_pip.call_args_list[0])
-        assert stack_mod._BNB_ROCM_PYPI_FALLBACK in mock_pip.call_args_list[1].args
-
-    def test_returns_false_only_when_both_paths_fail(self):
-        """Both the pre-release wheel and the PyPI fallback must fail before the helper reports failure."""
-        with patch.dict(os.environ, {}, clear = False):
-            os.environ.pop("BNB_ROCM_VERSION", None)
-            with patch.object(stack_mod, "pip_install_try", return_value = False) as mock_pip:
-                result = stack_mod._install_bnb_windows_rocm()
-        assert result is False
-        assert mock_pip.call_count == 2
-
-    def test_sets_bnb_rocm_version_from_detected_dll(self):
-        """BNB_ROCM_VERSION is set from the DLL detected after install."""
-        with patch.dict(os.environ, {}, clear = False):
-            os.environ.pop("BNB_ROCM_VERSION", None)
-            os.environ.pop(stack_mod._BNB_ROCM_VERSION_SOURCE_ENV, None)
-            with patch.object(stack_mod, "pip_install_try", return_value = True):
-                with patch.object(stack_mod, "_detect_bnb_rocm_dll_ver", return_value = "72"):
-                    stack_mod._install_bnb_windows_rocm()
-            assert os.environ.get("BNB_ROCM_VERSION") == "72"
-
-    def test_sets_bnb_rocm_version_from_newer_dll(self):
-        """If AMD ships a newer DLL (e.g. rocm713.dll), that version is used."""
-        with patch.dict(os.environ, {}, clear = False):
-            os.environ.pop("BNB_ROCM_VERSION", None)
-            os.environ.pop(stack_mod._BNB_ROCM_VERSION_SOURCE_ENV, None)
-            with patch.object(stack_mod, "pip_install_try", return_value = True):
-                with patch.object(stack_mod, "_detect_bnb_rocm_dll_ver", return_value = "713"):
-                    stack_mod._install_bnb_windows_rocm()
-            assert os.environ.get("BNB_ROCM_VERSION") == "713"
-
-    def test_falls_back_to_72_when_detection_fails(self):
-        """Falls back to '72' when DLL detection returns None."""
-        with patch.dict(os.environ, {}, clear = False):
-            os.environ.pop("BNB_ROCM_VERSION", None)
-            os.environ.pop(stack_mod._BNB_ROCM_VERSION_SOURCE_ENV, None)
-            with patch.object(stack_mod, "pip_install_try", return_value = True):
-                with patch.object(stack_mod, "_detect_bnb_rocm_dll_ver", return_value = None):
-                    stack_mod._install_bnb_windows_rocm()
-            assert os.environ.get("BNB_ROCM_VERSION") == "72"
-
-    def test_does_not_override_existing_bnb_rocm_version(self):
-        """An explicit BNB_ROCM_VERSION in the caller's env must not be clobbered."""
-        with patch.dict(os.environ, {"BNB_ROCM_VERSION": "60"}):
-            os.environ.pop(stack_mod._BNB_ROCM_VERSION_SOURCE_ENV, None)
-            with patch.object(stack_mod, "pip_install_try", return_value = True):
-                stack_mod._install_bnb_windows_rocm()
-            assert os.environ.get("BNB_ROCM_VERSION") == "60"
-
-    def test_does_not_persist_existing_bnb_rocm_version(self):
-        """A caller override must not become the venv's managed default."""
-        with patch.dict(os.environ, {"BNB_ROCM_VERSION": "60"}):
-            os.environ.pop(stack_mod._BNB_ROCM_VERSION_SOURCE_ENV, None)
-            with patch.object(stack_mod, "pip_install_try", return_value = True):
-                with patch.object(stack_mod, "_detect_bnb_rocm_dll_ver") as mock_detect:
-                    with patch.object(
-                        stack_mod, "_persist_bnb_rocm_version", return_value = True
-                    ) as mock_persist:
-                        stack_mod._install_bnb_windows_rocm()
-
-            assert os.environ.get("BNB_ROCM_VERSION") == "60"
-            mock_detect.assert_not_called()
-            mock_persist.assert_not_called()
-
-    def test_redetects_when_bnb_rocm_version_came_from_sitecustomize(self):
-        """Persisted defaults should not mask a newer DLL suffix after reinstall."""
-        with patch.dict(
-            os.environ,
-            {
-                "BNB_ROCM_VERSION": "72",
-                stack_mod._BNB_ROCM_VERSION_SOURCE_ENV: (
-                    stack_mod._BNB_ROCM_VERSION_SOURCE_SITECUSTOMIZE
-                ),
-            },
-        ):
-            with patch.object(stack_mod, "pip_install_try", return_value = True):
-                with patch.object(stack_mod, "_detect_bnb_rocm_dll_ver", return_value = "713"):
-                    with patch.object(
-                        stack_mod, "_persist_bnb_rocm_version", return_value = True
-                    ) as mock_persist:
-                        stack_mod._install_bnb_windows_rocm()
-
-            assert os.environ.get("BNB_ROCM_VERSION") == "713"
-            assert (
-                os.environ.get(stack_mod._BNB_ROCM_VERSION_SOURCE_ENV)
-                == stack_mod._BNB_ROCM_VERSION_SOURCE_DETECTED
-            )
-            mock_persist.assert_called_once_with("713")
-
-    def test_persists_bnb_rocm_version_for_direct_venv_python(self, tmp_path):
-        """BNB_ROCM_VERSION must apply to a fresh Python process in the venv."""
-        site_packages = tmp_path / "site-packages"
-
-        with patch.dict(os.environ, {}, clear = False):
-            os.environ.pop("BNB_ROCM_VERSION", None)
-            os.environ.pop(stack_mod._BNB_ROCM_VERSION_SOURCE_ENV, None)
-            with patch.object(stack_mod, "pip_install_try", return_value = True):
-                with patch.object(stack_mod, "_detect_bnb_rocm_dll_ver", return_value = "72"):
-                    with patch.object(
-                        stack_mod.sysconfig, "get_path", return_value = str(site_packages)
-                    ):
-                        stack_mod._install_bnb_windows_rocm()
-
-        sitecustomize = site_packages / "sitecustomize.py"
-        source = sitecustomize.read_text(encoding = "utf-8")
-        assert "BNB_ROCM_VERSION" in source
-        assert stack_mod._BNB_ROCM_VERSION_SOURCE_ENV in source
-        assert "'72'" in source
-
-        probe_env = os.environ.copy()
-        probe_env.pop("BNB_ROCM_VERSION", None)
-        probe_env.pop(stack_mod._BNB_ROCM_VERSION_SOURCE_ENV, None)
-        probe_env["PYTHONPATH"] = str(site_packages)
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                (
-                    "import os; "
-                    "print(os.environ.get('BNB_ROCM_VERSION', ''), "
-                    "os.environ.get('UNSLOTH_BNB_ROCM_VERSION_SOURCE', ''))"
-                ),
-            ],
-            env = probe_env,
-            stdout = subprocess.PIPE,
-            stderr = subprocess.PIPE,
-            text = True,
-            check = True,
-        )
-        assert result.stdout.strip() == "72 sitecustomize"
-
-    def test_persist_bnb_rocm_version_replaces_existing_managed_block(self, tmp_path):
-        """Updating sitecustomize.py must not duplicate the managed BNB block."""
-        site_packages = tmp_path / "site-packages"
-        site_packages.mkdir()
-        sitecustomize = site_packages / "sitecustomize.py"
-        sitecustomize.write_text(
-            "EXISTING = True\n"
-            "# BEGIN Unsloth BNB_ROCM_VERSION\n"
-            "import os as _unsloth_os\n"
-            "_unsloth_os.environ.setdefault('BNB_ROCM_VERSION', '72')\n"
-            "# END Unsloth BNB_ROCM_VERSION\n",
-            encoding = "utf-8",
-        )
-
-        with patch.object(stack_mod.sysconfig, "get_path", return_value = str(site_packages)):
-            assert stack_mod._persist_bnb_rocm_version("713") is True
-
-        source = sitecustomize.read_text(encoding = "utf-8")
-        assert source.count("# BEGIN Unsloth BNB_ROCM_VERSION") == 1
-        assert "EXISTING = True" in source
-        assert "'713'" in source
-        assert "'72'" not in source
-
-    def test_persist_bnb_rocm_version_handles_non_utf8_sitecustomize(self, tmp_path):
-        """A legacy non-UTF-8 sitecustomize.py should not abort installation."""
-        site_packages = tmp_path / "site-packages"
-        site_packages.mkdir()
-        sitecustomize = site_packages / "sitecustomize.py"
-        sitecustomize.write_bytes(b"\xff\xfe\x00")
-
-        with patch.object(stack_mod.sysconfig, "get_path", return_value = str(site_packages)):
-            assert stack_mod._persist_bnb_rocm_version("72") is False
-
-    def test_persist_bnb_rocm_version_repairs_truncated_block(self, tmp_path):
-        """A managed block missing its END marker is replaced, not duplicated."""
-        site_packages = tmp_path / "site-packages"
-        site_packages.mkdir()
-        sitecustomize = site_packages / "sitecustomize.py"
-        sitecustomize.write_text(
-            "EXISTING = True\n"
-            "# BEGIN Unsloth BNB_ROCM_VERSION\n"
-            "import os as _unsloth_os\n"
-            "_unsloth_os.environ.setdefault('BNB_ROCM_VERSION', '72')\n",
-            encoding = "utf-8",
-        )
-
-        with patch.object(stack_mod.sysconfig, "get_path", return_value = str(site_packages)):
-            assert stack_mod._persist_bnb_rocm_version("713") is True
-
-        source = sitecustomize.read_text(encoding = "utf-8")
-        assert source.count("# BEGIN Unsloth BNB_ROCM_VERSION") == 1
-        assert source.count("# END Unsloth BNB_ROCM_VERSION") == 1
-        assert "EXISTING = True" in source
-        assert "'713'" in source
-        assert "'72'" not in source
-
-    def test_persist_bnb_rocm_version_dedupes_duplicate_blocks(self, tmp_path):
-        """Multiple managed blocks collapse to one while preserving user content."""
-        site_packages = tmp_path / "site-packages"
-        site_packages.mkdir()
-        sitecustomize = site_packages / "sitecustomize.py"
-        block = (
-            "# BEGIN Unsloth BNB_ROCM_VERSION\n"
-            "import os as _unsloth_os\n"
-            "_unsloth_os.environ.setdefault('BNB_ROCM_VERSION', '72')\n"
-            "# END Unsloth BNB_ROCM_VERSION\n"
-        )
-        sitecustomize.write_text(block + "USER_MID = 1\n" + block, encoding = "utf-8")
-
-        with patch.object(stack_mod.sysconfig, "get_path", return_value = str(site_packages)):
-            assert stack_mod._persist_bnb_rocm_version("713") is True
-
-        source = sitecustomize.read_text(encoding = "utf-8")
-        assert source.count("# BEGIN Unsloth BNB_ROCM_VERSION") == 1
-        assert source.count("# END Unsloth BNB_ROCM_VERSION") == 1
-        assert "USER_MID = 1" in source
-        assert "'713'" in source
-        assert "'72'" not in source
-
-    def test_persist_bnb_rocm_version_atomic_no_leftover_tmp(self, tmp_path):
-        """The write-then-rename path must not leave its temp file behind."""
-        site_packages = tmp_path / "site-packages"
-        site_packages.mkdir()
-
-        with patch.object(stack_mod.sysconfig, "get_path", return_value = str(site_packages)):
-            assert stack_mod._persist_bnb_rocm_version("72") is True
-
-        leftovers = [p.name for p in site_packages.iterdir() if "unsloth-tmp" in p.name]
-        assert leftovers == []
-        assert (site_packages / "sitecustomize.py").exists()
-
-
 class TestRuntimeBnbRocmSourceGuards:
     """Runtime entrypoints redetect managed defaults but keep caller overrides."""
 
@@ -5479,57 +5182,6 @@ class TestRuntimeBnbRocmSourceGuards:
         assert "if _found_rocm_bnb:" in source
 
 
-class TestDetectBnbRocmDllVer:
-    """Unit tests for _detect_bnb_rocm_dll_ver()."""
-
-    def test_returns_none_when_bnb_not_installed(self):
-        """Returns None if bitsandbytes is not importable."""
-        import importlib.util
-        with patch.object(importlib.util, "find_spec", return_value = None):
-            assert stack_mod._detect_bnb_rocm_dll_ver() is None
-
-    def test_detects_rocm72_dll(self, tmp_path):
-        """Returns '72' when libbitsandbytes_rocm72.dll is present."""
-        (tmp_path / "libbitsandbytes_rocm72.dll").write_text("")
-        mock_spec = MagicMock()
-        mock_spec.submodule_search_locations = [str(tmp_path)]
-        import importlib.util
-
-        with patch.object(importlib.util, "find_spec", return_value = mock_spec):
-            assert stack_mod._detect_bnb_rocm_dll_ver() == "72"
-
-    def test_detects_rocm713_dll(self, tmp_path):
-        """Returns '713' when libbitsandbytes_rocm713.dll is present."""
-        (tmp_path / "libbitsandbytes_rocm713.dll").write_text("")
-        mock_spec = MagicMock()
-        mock_spec.submodule_search_locations = [str(tmp_path)]
-        import importlib.util
-
-        with patch.object(importlib.util, "find_spec", return_value = mock_spec):
-            assert stack_mod._detect_bnb_rocm_dll_ver() == "713"
-
-    def test_returns_none_when_only_cuda_dlls(self, tmp_path):
-        """Returns None when only CUDA DLLs are present (no ROCm DLL)."""
-        (tmp_path / "libbitsandbytes_cuda121.dll").write_text("")
-        mock_spec = MagicMock()
-        mock_spec.submodule_search_locations = [str(tmp_path)]
-        import importlib.util
-
-        with patch.object(importlib.util, "find_spec", return_value = mock_spec):
-            assert stack_mod._detect_bnb_rocm_dll_ver() is None
-
-    def test_picks_highest_suffix_when_multiple_dlls(self, tmp_path):
-        """Returns the highest numeric suffix across ROCm DLL variants (glob order is not guaranteed)."""
-        (tmp_path / "libbitsandbytes_rocm72.dll").write_text("")
-        (tmp_path / "libbitsandbytes_rocm713.dll").write_text("")
-        mock_spec = MagicMock()
-        mock_spec.submodule_search_locations = [str(tmp_path)]
-        import importlib.util
-
-        with patch.object(importlib.util, "find_spec", return_value = mock_spec):
-            assert stack_mod._detect_bnb_rocm_dll_ver() == "713"
-
-
 class TestRocmTorchInstalledEnvVar:
     """Verify UNSLOTH_ROCM_TORCH_INSTALLED=1 skips main install but still installs BNB."""
 
@@ -5541,9 +5193,8 @@ class TestRocmTorchInstalledEnvVar:
         rv.stdout = _MARK + "2.10.0+rocm7.1|7.1|\n"
         return rv
 
-    @patch.object(stack_mod, "_install_bnb_windows_rocm")
     @patch.object(stack_mod, "pip_install")
-    def test_env_var_skips_main_pip_install(self, mock_pip, mock_bnb):
+    def test_env_var_skips_main_pip_install(self, mock_pip):
         """UNSLOTH_ROCM_TORCH_INSTALLED=1 should not trigger torch pip_install."""
         with (
             patch.dict(os.environ, {"UNSLOTH_ROCM_TORCH_INSTALLED": "1"}),
@@ -5552,27 +5203,23 @@ class TestRocmTorchInstalledEnvVar:
             stack_mod._ensure_rocm_torch()
         mock_pip.assert_not_called()
 
-    @patch.object(stack_mod, "_install_bnb_windows_rocm")
-    @patch.object(stack_mod, "pip_install")
-    def test_env_var_calls_bnb_install(self, mock_pip, mock_bnb):
-        """bitsandbytes is installed only when Unsloth's own kernels are turned off (UNSLOTH_BNB_SHIM=0)."""
-        for switch, calls in ((None, 0), ("auto", 0), ("1", 0), ("0", 1)):
-            env = {"UNSLOTH_ROCM_TORCH_INSTALLED": "1"}
-            if switch is not None:
-                env["UNSLOTH_BNB_SHIM"] = switch
-            mock_bnb.reset_mock()
-            with (
-                patch.dict(os.environ, env),
-                patch.object(stack_mod.subprocess, "run", side_effect = self._ok_torch_probe),
-            ):
-                if switch is None:
-                    os.environ.pop("UNSLOTH_BNB_SHIM", None)
-                stack_mod._ensure_rocm_torch()
-            assert mock_bnb.call_count == calls, switch
+    def test_windows_installs_no_bitsandbytes(self):
+        """Unsloth's own kernels take its place (unsloth/bnb_shim)."""
+        import ast
 
-    @patch.object(stack_mod, "_install_bnb_windows_rocm")
+        tree = ast.parse(_STACK_PATH.read_text(encoding = "utf-8"))
+        assert not [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "bitsandbytes" in node.value
+            and "win_amd64" in node.value
+        ]
+        assert "win_amd64" not in stack_mod._BNB_ROCM_PRERELEASE_URLS
+
     @patch.object(stack_mod, "pip_install")
-    def test_env_var_sets_rocm_windows_flag(self, mock_pip, mock_bnb):
+    def test_env_var_sets_rocm_windows_flag(self, mock_pip):
         """UNSLOTH_ROCM_TORCH_INSTALLED=1 should set _rocm_windows_torch_installed."""
         stack_mod._rocm_windows_torch_installed = False
         with (
@@ -5582,9 +5229,8 @@ class TestRocmTorchInstalledEnvVar:
             stack_mod._ensure_rocm_torch()
         assert stack_mod._rocm_windows_torch_installed is True
 
-    @patch.object(stack_mod, "_install_bnb_windows_rocm")
     @patch.object(stack_mod, "pip_install")
-    def test_env_var_falls_through_when_torch_missing(self, mock_pip, mock_bnb):
+    def test_env_var_falls_through_when_torch_missing(self, mock_pip):
         """If the venv was wiped between runs, the stale env-var must not suppress reinstall."""
         stack_mod._rocm_windows_torch_installed = False
 
@@ -5601,7 +5247,7 @@ class TestRocmTorchInstalledEnvVar:
         ):
             stack_mod._ensure_rocm_torch()
         # macOS branch is the next exit; the point is the early-return did NOT fire.
-        mock_bnb.assert_not_called()
+        mock_pip.assert_not_called()
 
 
 class TestWindowsRocmTorchaoGuard:
@@ -5947,7 +5593,7 @@ class TestWorkerWindowsRocmPatches:
         """worker.py must set BNB_ROCM_VERSION from the detected DLL suffix (BNB's auto-detect can mismatch)."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "BNB_ROCM_VERSION" in source
-        assert "_detect_bnb_rocm_dll_ver" in source or "libbitsandbytes_rocm" in source
+        assert "libbitsandbytes_rocm" in source
         # Falls back to the seeded value, never a blind "72".
         assert '_bnb_rocm_ver or os.environ.get("BNB_ROCM_VERSION")' in source
 
@@ -7977,8 +7623,8 @@ class TestBnbRocmProvenance:
             and isinstance(node.func, ast.Name)
             and node.func.id == "_record_bnb_rocm_provenance"
         ]
-        # Two per platform path: the install arm and the keep arm.
-        assert len(calls) == 4
+        # The install arm and the keep arm (Linux; Windows installs none).
+        assert len(calls) == 2
         assert '"bnb_rocm": _BNB_ROCM_PASS_PROVENANCE,' in source
 
     def test_a_current_wheel_makes_the_linux_path_install_nothing(self, monkeypatch):
@@ -7992,16 +7638,6 @@ class TestBnbRocmProvenance:
         )
         assert pip.call_count == 0
         assert pip_try.call_count == 0
-
-    def test_a_current_wheel_makes_the_windows_path_install_nothing(self, monkeypatch):
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        monkeypatch.setitem(stack_mod._BNB_ROCM_PRERELEASE_URLS, "win_amd64", self.URL)
-        self._evidence(monkeypatch)
-        monkeypatch.setattr(stack_mod, "_persist_bnb_rocm_version", lambda _v: True)
-        monkeypatch.setattr(stack_mod, "_detect_bnb_rocm_dll_ver", lambda: "72")
-        with patch.object(stack_mod, "pip_install_try", return_value = True) as mock_pip:
-            assert stack_mod._install_bnb_windows_rocm() is True
-        assert mock_pip.call_count == 0
 
 
 class _Py39(tuple):

@@ -538,7 +538,6 @@ def _repair_installs(monkeypatch):
     monkeypatch.setattr(stack, "_clear_confirmed_hsa_spoof", lambda _g: None)
     monkeypatch.setattr(stack, "_bnb_rocm_prerelease_url", lambda: None)
     monkeypatch.setattr(stack, "_bitsandbytes_installed", lambda: False)
-    monkeypatch.setattr(stack, "_install_bnb_windows_rocm", lambda: True)
     stack._ensure_rocm_torch()
     return installed
 

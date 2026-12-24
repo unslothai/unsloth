@@ -66,9 +66,10 @@ def _windows_default():
     if sys.platform != "win32":
         return False
     try:
-        return "xpu" not in importlib.metadata.version("torch").lower()
-    except Exception:
-        return False
+        version = importlib.metadata.version("torch")
+    except Exception:  # some builds of torch carry no metadata
+        version = getattr(sys.modules.get("torch"), "__version__", None)
+    return version is not None and "xpu" not in str(version).lower()
 
 
 class _ShimDistribution(importlib.metadata.Distribution):
