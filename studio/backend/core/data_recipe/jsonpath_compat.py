@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RFC 9535 JSONPath, for when Smart App Control refuses jsonpath_rust_bindings. "As the library" marks copied quirks."""
+"""RFC 9535 JSONPath, on Windows in place of jsonpath_rust_bindings, which Smart App Control can refuse. A recipe must not
+depend on the system, so "As the library" marks where this follows that library and not the RFC."""
 
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ _MULTI_LINE = re.compile(r"(?<!\\)\(\?[a-zA-Z]*m")
 _PATTERN_SECONDS = 5
 
 
+# What a step finds: () is a path that is not there, [] a search that found nothing. count() and length() tell them apart.
 def _children(node):
     if isinstance(node, dict):
         node = list(node.values())
@@ -77,7 +79,7 @@ def _same(a, b):
 
 def _equal(a, b):
     if _number(a) and _number(b):
-        return abs(a - b) < sys.float_info.epsilon
+        return abs(a - b) < sys.float_info.epsilon  # As the library.
     return _same(a, b)
 
 
@@ -101,9 +103,8 @@ def _pattern(text, whole):
 
     if whole:
         text = ("" if text.startswith("^") else "^") + text + ("" if text.endswith("$") else "$")
-    text = text.replace(
-        "\b", r"\b"
-    )  # As the library: a word boundary, where JSON reads a backspace.
+    # As the library: a word boundary, where JSON reads a backspace.
+    text = text.replace("\b", r"\b")
     # Python's $ also matches before a final newline, the library's only with (?m).
     if not _MULTI_LINE.search(text):
         text = _END_SIGN.sub(lambda part: r"\Z" if part[0] == "$" else part[0], text)
@@ -135,7 +136,7 @@ def _one(nodes):
 
 def _length(nodes):
     if nodes != () and len(nodes) != 1:
-        return len(nodes)
+        return len(nodes)  # As the library.
     value = _one(nodes)
     return len(value) if isinstance(value, (str, list, dict)) else _NOTHING
 
