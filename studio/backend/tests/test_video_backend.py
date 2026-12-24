@@ -16021,3 +16021,36 @@ def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
     assert seen == ([("ltx-2.5", None)] if offered else [])
     assert early == ([None] if prebuilt else [])
     assert ("gguf_int8_matmul" in status["speed_optims"]) is offered
+
+
+@pytest.mark.parametrize("build, offered", [("distilled", True), ("dev", False)])
+def test_an_ltx23_gguf_load_offers_its_denoiser_the_int8_multiply(
+    fake_runtime, tmp_path, monkeypatch, build, offered
+):
+    from core.inference import diffusion_autoopt as autoopt
+    from core.inference import diffusion_gguf_w8a8
+
+    seen: list = []
+    early: list = []
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
+    monkeypatch.setattr(
+        diffusion_gguf_w8a8, "install", lambda _dit, fam, *_a, **_kw: seen.append(fam.name) or 480
+    )
+    monkeypatch.setattr(
+        diffusion_gguf_w8a8, "early_build_spec", lambda fam, *_a: early.append(fam.name)
+    )
+    monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
+    name = f"ltx-2.3-22b-{build}-Q4_K_M.gguf"
+    (tmp_path / name).write_bytes(b"weights")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = name,
+        base_repo = "Lightricks/LTX-2",
+        family_override = "ltx-2",
+        _load_token = backend._load_token,
+    )
+    assert status["loaded"] is True
+    assert seen == early == (["ltx-2"] if offered else [])
+    assert ("gguf_int8_matmul" in status["speed_optims"]) is offered
+    assert diffusion_gguf_w8a8.FAMILIES >= {"ltx-2", "ltx-2.5"}
