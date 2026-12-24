@@ -592,16 +592,13 @@ def _local_state(optimizer, raw = None):
 
 
 def _adapter_suffix(name):
-    """`lora_A.default.weight` of a LoRA parameter's name, else None."""
     parts = name.split(".")
     at = next((i for i, part in enumerate(parts) if part.startswith("lora_")), None)
     return None if at is None else ".".join(parts[at:])
 
 
 def _add_left_out(model, groups):
-    """Text-only pipeline stages drop the vision / audio towers, whose LoRA one process keeps in its optimizer:
-    list each in the group of the decoder's LoRA of the same kind (same decay and learning rate). A kind no group
-    or several groups hold is left out, and the load refuses by name or group size as before."""
+    """Put each dropped tower LoRA into its one same-kind decoder group, so optimizer.pt keeps it."""
     from .pp_native import pipeline_stage_of
 
     left_out = getattr(pipeline_stage_of(model), "_tower_trainables", None)

@@ -1858,8 +1858,7 @@ def _tower_adapter_state(model, parts):
 
 
 def _tower_trainables(model, parts):
-    """[(name, module order key)] of the towers' trainable parameters, before the stubs replace them. One process
-    keeps them in its optimizer (no gradient on text), so optimizer.pt must list them in both directions."""
+    """[(name, module order key)] of the towers' trainables; call before the stubs replace the towers."""
     from .portable_resume import _trainables, _tree_keys
 
     inside = {id(p) for _, _, module in parts.towers for p in module.parameters()}
@@ -3673,8 +3672,7 @@ class PipelineParallel:
         return merged
 
     def restore_tower_adapter(self, checkpoint):
-        """The towers are not trained here, but a run on images before this one may have trained them: save what the
-        resumed checkpoint holds, not the values this model was split with. Every rank raises on a failed read."""
+        """Towers may be trained by an earlier image run: restore the checkpoint's values; all ranks raise on error."""
         from .portable_resume import _all_gather_object
 
         error = None
