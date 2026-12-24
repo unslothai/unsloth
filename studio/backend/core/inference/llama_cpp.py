@@ -68517,7 +68517,7 @@ class LlamaCppBackend:
             )
 
         def _unapplied_boundary(can_reset) -> dict:
-            """Boundary fit args, empty once a successful fit has applied them."""
+            """Fit arguments replaying the saved boundary, which applies once, to the first fit that succeeds."""
             if _sticky_boundary_applied:
                 return {}
             recap = {}
@@ -72817,6 +72817,7 @@ class LlamaCppBackend:
         continue_final_message = False,
         cancel_event = None,
     ) -> int:
+        """The prompt size every fit, recall and size probe uses; raises when it cannot be counted."""
         return self.count_chat_tokens(
             self._countable_messages(messages),
             None,

@@ -416,6 +416,7 @@ def test_seeded_zero_tool_iterations_keeps_cold_cache_on_the_final_pass(monkeypa
 @pytest.mark.parametrize("server_died", [False, True])
 @pytest.mark.parametrize("max_tool_iterations", [0, 1, 2])
 def test_a_compacted_chat_stays_compacted(monkeypatch, max_tool_iterations, server_died):
+    """/compact replays once while the chat still fits, with tool calls off and after a respawn too."""
     dead = [httpx.ConnectError("server is down")] if server_died else []
     call = (
         [_structured_tool_call("web_search", {"query": "q"}, "call_1")]
