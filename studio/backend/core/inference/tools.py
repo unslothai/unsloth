@@ -26157,7 +26157,8 @@ def _drain_process_output(
         # Also kill the pre-captured group in case the leader was reaped first.
         _killpg_captured(pgid)
         try:
-            _wait_process(proc, 5)
+            # A dispatched Windows container stops the call 5s after our limit: wait past that.
+            _wait_process(proc, 10 if getattr(proc, "_mxc_dispatched", False) else 5)
         except subprocess.TimeoutExpired:
             pass
     # A grandchild holding the inherited stdout outlives the leader: stop the group once the reader has
