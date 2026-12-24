@@ -16110,7 +16110,10 @@ def _ct_layers_of_two_groups(model, config):
     groups = config.config_groups
     if len(groups) < 2:
         return {}
-    from compressed_tensors.utils.match import is_match
+    try:
+        from compressed_tensors.utils.match import is_match
+    except ImportError:  # before 0.11
+        return {}
 
     shared = {}
     for name, module in model.named_modules():
