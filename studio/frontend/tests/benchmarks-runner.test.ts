@@ -399,3 +399,17 @@ test("a chat-session sweep reads chat once and gives each conversation its own s
   for (const id of ids) assert.equal(turns.filter((x) => x === id).length, math.SESSION_TURNS);
   assert.deepEqual(deleted, { ids, deleteFiles: true });
 });
+
+test("a context row whose KV fell back at start-up is skipped, with chat's KV set by hand", async () => {
+  chatState.kvCacheDtype = "q4_0";
+  status = { ...status, cache_type_kv: "q4_0", cache_type_kv_served: "q4_0" };
+  onLoad = async (body) => {
+    const fell = body.max_seq_length === 16384;
+    status = { ...status, context_length: body.max_seq_length, cache_type_kv_served: fell ? "q4_0/f16" : "q4_0" };
+    return loaded();
+  };
+  const rows = [8192, 16384].map((n) => ({ label: String(n), load: { max_seq_length: n } }));
+  const { outcomes } = await run({ sweep: "context", variants: rows });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "skipped"]);
+  assert.match(outcomes[1].reason ?? "", /KV q4_0\/f16 instead of the q4_0/);
+});

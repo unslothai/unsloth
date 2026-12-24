@@ -55,6 +55,7 @@ import {
   repRate,
   spilled,
   heldFromChat,
+  heldMismatch,
   pinFromServed,
   promptsFor,
   SESSION_PROMPT_ID,
@@ -548,7 +549,8 @@ export async function runBenchmark(
     // Held from what chat served when the sweep measures chat's own model, else from the first row.
     const chatHeld = sameModel ? heldFromChat(config.sweep, base, servedSubset(original)) : {};
     let pin: VariantLoad | null = Object.keys(chatHeld).length ? { ...chatHeld } : null;
-    let pinnedFromRow = false;
+    // What the first measured row ran: every later row must match it in all it doesn't vary.
+    let firstServed: Record<string, unknown> | null = null;
     for (const variant of config.variants) {
       if (signal.aborted) throw abortError();
       const ctx = variant.load.max_seq_length;
@@ -610,10 +612,11 @@ export async function runBenchmark(
       const loadMs = performance.now() - loadStarted;
       const served = await getInferenceStatus(signal, benched);
       // Checked against the pinned row: a held KV or slot count the server couldn't keep skips it.
-      const mismatch = servedMismatch(withPin(variant, pin), {
-        ...served,
-        draft_cache_type: typeof draftCacheType === "boolean" ? draftCacheType : null,
-      });
+      const mismatch =
+        servedMismatch(withPin(variant, pin), {
+          ...served,
+          draft_cache_type: typeof draftCacheType === "boolean" ? draftCacheType : null,
+        }) ?? (firstServed ? heldMismatch(config.sweep, base, variant, firstServed, served) : null);
       if (mismatch) {
         if (kind && served.spec_fallback_reason === "drafter_not_found")
           noDrafter.set(kind, mismatch);
@@ -635,8 +638,8 @@ export async function runBenchmark(
         state: "running",
         served: servedInfo,
       });
-      if (!pinnedFromRow) {
-        pinnedFromRow = true;
+      if (!firstServed) {
+        firstServed = servedInfo;
         pin = { ...pinFromServed(config.sweep, base, servedInfo), ...chatHeld };
       }
       const total = config.warmup + config.repetitions;

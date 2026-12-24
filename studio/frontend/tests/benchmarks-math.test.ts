@@ -9,6 +9,7 @@ import {
   type BenchRun,
   type LoadPayload,
   type RunResult,
+  type SweepKind,
   type Variant,
   type VariantOutcome,
   aggregate,
@@ -26,6 +27,7 @@ import {
   generationStop,
   lanePromptIndex,
   heldFromChat,
+  heldMismatch,
   runSeries,
   sessionTurns,
   baseLine,
@@ -1203,4 +1205,41 @@ test("an offload sweep switches to a picked model on Auto fit, not chat's placem
   assert.deepEqual([sent.gpu_memory_mode, sent.gpu_layers, sent.llama_extra_args], ["auto", -1, []]);
   const context: Variant = { label: "4K", load: { max_seq_length: 4096 } };
   assert.equal(switchVariant("context", [context]), context);
+});
+
+test("a row must match the first measured one in every setting it doesn't vary", () => {
+  const first = {
+    speculative_type: "mtp",
+    speculative_type_served: "draft-mtp",
+    spec_draft_n_max_served: 2,
+    cache_type_kv_served: "q4_0",
+    spec_draft_cache_type_served: "f16",
+    parallel_slots: 2,
+    context_length: 8192,
+  };
+  const check = (load: Variant["load"], st: object, sweep: SweepKind = "context", base = {}) =>
+    heldMismatch(sweep, base, { label: "row", load }, first, { ...first, ...st });
+  const ctx = { max_seq_length: 16384 };
+  assert.equal(check(ctx, { context_length: 16384 }), null);
+  assert.equal(
+    check(ctx, { cache_type_kv_served: "q4_0/f16" }),
+    "The server ran KV q4_0/f16 instead of the q4_0 the other rows ran",
+  );
+  assert.match(check(ctx, { speculative_type_served: "ngram-mod" }) ?? "", /speculation ngram instead of the MTP/);
+  assert.match(check(ctx, { spec_draft_n_max_served: 3 }) ?? "", /draft depth 3 instead of the 2/);
+  assert.match(check(ctx, { spec_draft_cache_type_served: "q4_0" }) ?? "", /draft KV/);
+  assert.match(check(ctx, { parallel_slots: 1 }) ?? "", /parallel slots 1/);
+  assert.match(check({ n_parallel: 4 }, { parallel_slots: 4, context_length: 4096 }, "parallel") ?? "", /context 4096/);
+  // A row's own setting, and what follows from it, is what the sweep measures.
+  assert.equal(check({ cache_type_kv: "f16" }, { cache_type_kv_served: "f16", spec_draft_cache_type_served: "q8_0" }, "kv"), null);
+  assert.equal(check({ speculative_type: "off" }, { speculative_type_served: "none", spec_draft_n_max_served: null }, "spec"), null);
+  // Auto-tune leaves slots and KV to Auto, unless chat set the KV.
+  const tuned = { speculative_type: "off" };
+  assert.equal(check(tuned, { parallel_slots: 4, cache_type_kv_served: "f16" }, "tune"), null);
+  assert.match(check(tuned, { cache_type_kv_served: "f16" }, "tune", { cache_type_kv: "q4_0" }) ?? "", /KV f16/);
+});
+
+test("a context the server clamped is held where it landed", () => {
+  assert.equal(pinFromServed("kv", { max_seq_length: 131072 }, { context_length: 61440 }).max_seq_length, 61440);
+  assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, { context_length: 8192 }).max_seq_length, undefined);
 });
