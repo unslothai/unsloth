@@ -364,19 +364,19 @@ def test_cpu_keeps_decoded_weights_within_its_budget_and_drops_them():
         import gc
         import torch
         import bitsandbytes as bnb
-        from bitsandbytes.autograd import _functions as A
+        import bitsandbytes.functional as F
         def layer(seed):
             torch.manual_seed(seed)
             made = bnb.nn.Linear4bit(128, 64, bias = False, quant_type = "nf4", compute_dtype = torch.float32)
             return made.to("cpu")
-        A._CPU_DENSE_ROOM["bytes"] = 128 * 64 * 4 + 100  # room for one float32 weight
+        F._CPU_DENSE_ROOM["bytes"] = 128 * 64 * 4 + 100  # room for one float32 weight
         one, two = layer(0), layer(1)
         x = torch.randn(3, 128)
         with torch.inference_mode():
             first = one(x)
-        kept, again = len(A._CPU_DENSE), one(x)
+        kept, again = len(F._CPU_DENSE), one(x)
         two(x)
-        full = len(A._CPU_DENSE)
+        full = len(F._CPU_DENSE)
         x.requires_grad_()
         one(x).sum().backward()  # a weight kept in inference mode still trains
         same = torch.equal(first, again)
@@ -387,7 +387,7 @@ def test_cpu_keeps_decoded_weights_within_its_budget_and_drops_them():
         del one, fresh
         gc.collect()
         print("OUT " + json.dumps(dict(kept = kept, full = full, same = same, changed = changed,
-                                       left = len(A._CPU_DENSE), room = A._CPU_DENSE_ROOM["bytes"])))
+                                       left = len(F._CPU_DENSE), room = F._CPU_DENSE_ROOM["bytes"])))
         """
     )
     assert out == {

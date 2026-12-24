@@ -618,3 +618,48 @@ def test_a_weight_that_requires_grad_quantizes_without_a_graph():
         """
     )
     assert out == {"False": [False, False, False, True], "True": [False, False, False, True]}
+
+
+def test_parts_of_a_cpu_weight_are_kept_after_the_second_decode():
+    out = run(
+        """
+        assert shim.install()
+        import gc, torch, bitsandbytes.functional as F
+        w = torch.randn(4, 16, 128)
+        packed, state = F.quantize_4bit(w, quant_type = "nf4")
+        packed = torch.nn.Parameter(packed, requires_grad = False)
+        whole = F.dequantize_4bit(packed.data, state)
+        def part(e, scales = None):  # a new view and a new QuantState at every call
+            absmax = state.absmax[e * 32 : (e + 1) * 32].clone() if scales is None else scales
+            one = F.QuantState(absmax = absmax, shape = torch.Size((16, 128)), code = state.code, blocksize = 64,
+                               quant_type = "nf4", dtype = state.dtype)
+            return F.dequantize_4bit(packed.data.reshape(-1)[e * 1024 : (e + 1) * 1024].unsqueeze(-1), one)
+        got = {}
+        got["first"] = torch.equal(part(1), whole[1]) and len(F._CPU_DENSE)
+        got["second"] = torch.equal(part(1), whole[1]) and len(F._CPU_DENSE)
+        kept = part(1)
+        kept.zero_()  # the caller's own copy
+        got["third"] = torch.equal(part(1), whole[1]) and len(F._CPU_DENSE)
+        got["scales"] = torch.equal(part(1, 2 * state.absmax[32:64]), 2 * whole[1])
+        with torch.no_grad():
+            packed.data[1024:2048] = packed.data[:1024].clone()  # new bytes at the same place
+        got["bytes"] = torch.equal(part(1, state.absmax[:32].clone()), whole[0])
+        room = F._CPU_DENSE_ROOM["bytes"]
+        for _ in range(3):
+            part(2)
+        got["taken"] = room - F._CPU_DENSE_ROOM["bytes"]
+        del packed, kept
+        gc.collect()
+        got["left"] = len(F._CPU_DENSE)
+        print("OUT " + json.dumps(got))
+        """
+    )
+    assert out == {
+        "first": 0,
+        "second": 1,
+        "third": 1,
+        "scales": True,
+        "bytes": True,
+        "taken": 16 * 128 * 4,
+        "left": 0,
+    }

@@ -19,6 +19,7 @@ import math
 import os
 import struct
 import sys
+import threading
 import types
 
 import torch
@@ -288,10 +289,73 @@ def dequantize_8bit_blockwise(
     return (values * scale).to(dtype).view(A.shape)
 
 
+# CPU: values per piece, the table of every 4 codes (two bytes) as one 16-byte element, buffers kept per thread because
+# fresh ones are paged in again at every call.
+_CPU_PIECE = 1 << 22
+_CPU_TABLES = {}
+_CPU_BUFFERS = threading.local()
+
+
+def _cpu_buffer(name, count, dtype):
+    kept = getattr(_CPU_BUFFERS, name, None)
+    if kept is None or kept.numel() < count:
+        with torch.inference_mode(False):
+            kept = torch.empty(count, dtype = dtype)
+        setattr(_CPU_BUFFERS, name, kept)
+    return kept[:count]
+
+
+def _cpu_table(code):
+    key = tuple(code.tolist())
+    table = _CPU_TABLES.get(key)
+    if table is None:
+        with torch.inference_mode(False):
+            byte = torch.stack([code.repeat_interleave(16), code.repeat(16)], dim = -1)
+            four = torch.cat([byte.repeat(256, 1), byte.repeat_interleave(256, 0)], dim = -1)
+            table = torch.view_as_complex(four.contiguous().view(torch.float64))
+        if len(_CPU_TABLES) >= 4:
+            _CPU_TABLES.clear()
+        _CPU_TABLES[key] = table
+    return table
+
+
+@torch.no_grad()
+def _dequantize_4bit_cpu(packed, absmax, code, blocksize, n, dtype):
+    """Four values per lookup: the same bits as below."""
+    table = _cpu_table(code)
+    out = torch.empty(n, dtype = dtype)
+    pairs = packed.view(torch.uint16)
+    per_block = blocksize // 4
+    step = max(1, _CPU_PIECE // blocksize)
+    blocks = n // blocksize
+    for start in range(0, blocks, step):
+        stop = min(blocks, start + step)
+        count = (stop - start) * per_block
+        index = _cpu_buffer("index", count, torch.int64)
+        index.copy_(pairs[start * per_block : stop * per_block])
+        values = torch.take(table, index, out = _cpu_buffer("values", count, torch.complex128))
+        values = torch.view_as_real(values).view(-1).view(torch.float32)
+        torch.mul(
+            values.view(-1, blocksize),
+            absmax[start:stop, None],
+            out = out[start * blocksize : stop * blocksize].view(-1, blocksize),
+        )
+    return out
+
+
 @torch.no_grad()
 def _dequantize_4bit_pairs(packed, absmax, code, blocksize, n, dtype):
-    """Two values per table lookup, in pieces (on a CPU ones that stay in its caches): the same bits as below, 3 to 5x
-    as fast on a CPU and with a third of the temporary memory on a GPU without Triton."""
+    """Two values per table lookup, in pieces: the same bits as below, with a third of the temporary memory on a GPU
+    without Triton."""
+    if (
+        packed.device.type == "cpu"
+        and sys.byteorder == "little"
+        and blocksize % 4 == 0
+        and n % blocksize == 0
+        and packed.numel() * 2 == n
+        and packed.storage_offset() % 2 == 0
+    ):
+        return _dequantize_4bit_cpu(packed, absmax, code, blocksize, n, dtype)
     pairs = torch.stack([code.repeat_interleave(16), code.repeat(16)], dim = -1)
     out = torch.empty(packed.numel() * 2, dtype = dtype, device = packed.device)
     # int64: on a CPU the lookup converts int32 indices first, one thread at a time. On a GPU the memory counts.

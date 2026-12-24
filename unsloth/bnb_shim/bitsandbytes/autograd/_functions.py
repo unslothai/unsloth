@@ -5,7 +5,6 @@
 each dequantize it (4-bit: Triton on GPUs), so only the packed bytes are kept for the backward pass."""
 
 import functools
-import os
 import threading
 import weakref
 from typing import Optional
@@ -73,32 +72,6 @@ def _in_checkpoint_saved_tensors_hooks():
     return getattr(_CHECKPOINT_DEPTH, "n", 0) > 0
 
 
-# On a CPU a 4-bit step spends most of its time decoding the same frozen weights again. Decoded ones are kept in up to a
-# quarter of the RAM that is free at the first use; UNSLOTH_BNB_SHIM_CPU_CACHE=0 turns that off.
-_CPU_DENSE = {}
-_CPU_DENSE_ROOM = {"bytes": None}
-
-
-def _cpu_dense_room():
-    room = _CPU_DENSE_ROOM["bytes"]
-    if room is None:
-        room = 0
-        if os.environ.get("UNSLOTH_BNB_SHIM_CPU_CACHE", "1") != "0":
-            try:
-                import psutil
-                room = psutil.virtual_memory().available // 4
-            except Exception:
-                room = 0
-        _CPU_DENSE_ROOM["bytes"] = room
-    return room
-
-
-def _forget_cpu_dense(key, _ref = None):
-    entry = _CPU_DENSE.pop(key, None)
-    if entry is not None:
-        _CPU_DENSE_ROOM["bytes"] += entry[2].nbytes
-
-
 def _dense_weight(B, quant_state, dtype):
     if B.device.type != "cpu" or torch.compiler.is_compiling():
         return F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(dtype)
@@ -110,18 +83,17 @@ def _dense_weight(B, quant_state, dtype):
         quant_state.absmax.data_ptr(),
         quant_state.dtype,
     )
-    entry = _CPU_DENSE.get(key)
+    entry = F._CPU_DENSE.get(key)
     if entry is not None:
         if entry[0]() is quant_state and entry[1] == made_from:
             return entry[2]
-        _forget_cpu_dense(key)
+        F._forget_cpu_dense(key)
     # Not an inference tensor: training may read the kept weight later.
     with torch.inference_mode(False), torch.no_grad():
         W = F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(dtype)
-    if W.nbytes <= _cpu_dense_room():
-        ref = weakref.ref(quant_state, functools.partial(_forget_cpu_dense, key))
-        _CPU_DENSE[key] = (ref, made_from, W)
-        _CPU_DENSE_ROOM["bytes"] -= W.nbytes
+    if W.nbytes <= F._cpu_dense_room():
+        ref = weakref.ref(quant_state, functools.partial(F._forget_cpu_dense, key))
+        F._keep_cpu_dense(key, (ref, made_from, W))
     return W
 
 
