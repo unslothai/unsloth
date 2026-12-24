@@ -209,7 +209,6 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
         )
 
     return (
-        # The detector finds video by cell value, never by column name, so its answer needs no second look.
         bool(detected.get("is_video"))
         or any(image(column) for column in detected.get("multimodal_columns", [])),
         any(audio(column) for column in detected.get("audio_columns", [])),
