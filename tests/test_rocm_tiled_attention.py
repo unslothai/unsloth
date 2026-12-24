@@ -3,6 +3,9 @@
 
 """Radeon: causal attention through Unsloth's tiled kernels (unsloth/kernels/rocm_attention.py)."""
 
+import sys
+import types
+
 import pytest
 import torch
 
@@ -191,6 +194,39 @@ def test_arch_gate(monkeypatch, setting, arch, want):
     if setting is not None:
         monkeypatch.setenv(ra._ENV, setting)
     assert ra._arch_ok(0) is want
+
+
+class _CardTensor:
+    """What the gates read of a query on a card."""
+
+    is_cuda, device, dtype = True, torch.device("cuda", 0), torch.bfloat16
+    shape = torch.Size((1, 4, 40, 64))
+
+    def dim(self):
+        return 4
+
+
+@pytest.mark.parametrize("triton_works", [True, False])
+def test_without_triton_torch_serves_the_call(monkeypatch, triton_works):
+    monkeypatch.setattr(ra, "_KERNELS", [])
+    monkeypatch.setattr(ra, "_arch_ok", lambda index: True)
+    monkeypatch.setattr(ra, "_self_check", lambda *args: True)
+    monkeypatch.setattr(ra, "_dense_intervals", lambda *args: ("lo", "hi"))
+    name = "unsloth.kernels.large_head_attention"
+    monkeypatch.delattr(sys.modules["unsloth.kernels"], "large_head_attention", raising = False)
+    if triton_works:
+        module = types.ModuleType(name)
+        module._INT32_MAX = 2**31 - 1
+        module._row_span = lambda x: 0
+        module._autocast_dtype_differs = lambda q: False
+        module.large_head_attention = lambda q, k, v, lo, hi, scale: "tiled"
+        monkeypatch.setitem(sys.modules, name, module)
+    else:
+        monkeypatch.delitem(sys.modules, name, raising = False)
+        monkeypatch.setitem(sys.modules, "triton", None)  # as _triton_off.switch_off leaves it
+    q = _CardTensor()
+    for _ in range(2):
+        assert ra.rocm_tiled_attention(q, q, q) == ("tiled" if triton_works else None)
 
 
 def _attend(q, k, v, cu, window):

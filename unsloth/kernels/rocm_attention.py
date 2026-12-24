@@ -27,6 +27,7 @@ _MIN_LENGTH = 32
 _ARCH_OK = {}
 _CHECKED = {}
 _INTERVALS = [None]
+_KERNELS = []
 
 
 def _arch_ok(index):
@@ -42,6 +43,19 @@ def _arch_ok(index):
             arch = ""
         _ARCH_OK[key] = arch in _ARCHS or (setting == "all" and arch.startswith(_RDNA))
     return _ARCH_OK[key]
+
+
+def _kernels():
+    """The kernel module, or None where Triton is missing or was turned off (_triton_off.py)."""
+    if not _KERNELS:
+        try:
+            from . import large_head_attention as lh
+        except ModuleNotFoundError as error:
+            if (error.name or "").split(".")[0] != "triton":
+                raise
+            lh = None
+        _KERNELS.append(lh)
+    return _KERNELS[0]
 
 
 def _packed_intervals(cu_seqlens, total, sliding_window):
@@ -189,10 +203,10 @@ def rocm_tiled_attention(
         or not torch.backends.cuda.flash_sdp_enabled()
     ):
         return None
-    from . import large_head_attention as lh
-
+    lh = _kernels()
     if (
-        lh._autocast_dtype_differs(Q)
+        lh is None
+        or lh._autocast_dtype_differs(Q)
         or max(lh._row_span(x) for x in (Q, K, V)) > lh._INT32_MAX
         or not _self_check(Q.device, Q.dtype, D)
     ):
