@@ -1050,6 +1050,8 @@ CONDITIONING_STATS: dict[str, int] = {
     "upload_bytes": 0,
     "connector_runs": 0,
     "connector_reuses": 0,
+    # Connector runs an earlier request with the same prompt saved.
+    "connector_cache_hits": 0,
     "released_rows_bytes": 0,
     # Prompts a batched render encoded in one worker request (encode_rows_once).
     "batch_row_encodes": 0,
@@ -1845,7 +1847,7 @@ class Ltx25TextEncoderClient:
         # Mid-batch swaps could evict another clip's pre-probed hit; defer them to scope exit.
         if self._batch_render is not None:
             store, _ = self._row_store(self._cache[0][0])
-            if self._batch_render.get("promoted") or (store is not None and store.bytes):
+            if self._batch_render.get("promoted") or (store is not None and store.encoder_bytes()):
                 return
         for key, value in self._cache[:excess]:
             try:
@@ -2695,10 +2697,111 @@ def _release_rows(t: Any, like: Any) -> int:
         return 0
 
 
+# "0" runs the streamed text connectors for every clip again, also when the prompt did not change.
+CONNECTOR_CACHE_ENV = "UNSLOTH_LTX25_CONNECTOR_CACHE"
+_CONNECTOR_TOKEN_ATTR = "_unsloth_connector_cache_token"
+
+
+class _ConnectorOutputs:
+    """Streamed connectors' outputs per prompt, in the pipeline's prompt cache (gone with it at Unload or a new load).
+    Connectors that stay on the card are left alone: they run in milliseconds."""
+
+    def __init__(self, pipe: Any, connectors: Any) -> None:
+        from . import diffusion_prompt_cache as pc
+
+        self.pc, self.pipe, self.connectors = pc, pipe, connectors
+        off = (os.environ.get(CONNECTOR_CACHE_ENV) or "").strip().lower() in (
+            "0",
+            "off",
+            "false",
+            "no",
+        )
+        self.cache = None if off or not pc.enabled() else pc.cache_for(pipe)
+
+    def serves(self, device: Any) -> bool:
+        if self.cache is None or self.pc.fresh_only() or self.pc._idle_race_render():
+            return False
+        try:
+            return any(p.device != device for p in self.connectors.parameters())
+        except Exception:  # noqa: BLE001 -- unreadable placement: the connectors run
+            return False
+
+    def name(self, source: str, args: tuple, kwargs: dict) -> Optional[str]:
+        from .video_lora import LORAS_ATTR, LORAS_BAKED_ATTR
+        try:
+            # A token, not ``id()``: a replaced module's id can come back.
+            token = self.connectors.__dict__.setdefault(_CONNECTOR_TOKEN_ATTR, uuid.uuid4().hex)
+            return self.pc._hash(
+                {
+                    "ltx_connectors": token,
+                    "loras": repr(getattr(self.pipe, LORAS_ATTR, ())),
+                    "baked": bool(getattr(self.connectors, LORAS_BAKED_ATTR, False)),
+                    "encode": source,
+                    "input": [str(args[0].dtype), str(args[0].device), list(args[0].shape)],
+                    "call": repr((args[2:], sorted(kwargs.items()))),
+                }
+            )
+        except Exception:  # noqa: BLE001 -- unkeyable: the connectors run
+            return None
+
+    def get(self, name: str, device: Any) -> Optional[tuple]:
+        from .video_stream_residency import carry_skipped_peak
+
+        try:
+            found = self.cache.get(name, device)
+        except Exception as exc:  # noqa: BLE001 -- the connectors run instead
+            logger.warning("video.ltx25: cached text connector outputs not used: %s", exc)
+            return None
+        if found is None:
+            return None
+        out, peak = found
+        carry_skipped_peak(self.pipe, peak)
+        CONDITIONING_STATS["connector_cache_hits"] += 1
+        logger.info("video.ltx25: same prompt, text connector outputs taken from the prompt cache")
+        return out
+
+    def put(self, name: str, out: Any) -> None:
+        from .video_stream_residency import peak_so_far_mib
+        try:
+            if isinstance(out, tuple):
+                self.cache.put(name, (out, peak_so_far_mib(self.pipe)), spare = True)
+        except Exception as exc:  # noqa: BLE001 -- a failed store only skips reuse
+            logger.warning("video.ltx25: text connector outputs not kept: %s", exc)
+
+
+def _same_rows(a: Any, b: Any) -> bool:
+    """Bit-equal prompt tensors, compared a few rows at a time (whole, the mask is 184 MiB on the card)."""
+    import torch
+
+    if a.shape != b.shape or a.dtype != b.dtype or a.device != b.device:
+        return False
+    return all(torch.equal(x, y) for p, q in zip(a, b) for x, y in zip(p.split(64), q.split(64)))
+
+
+def _is_cfg_batch(args: tuple, out: tuple) -> bool:
+    """Whether the connectors' input is ``encode_prompt``'s negative rows, then its positive ones (diffusers' CFG)."""
+    positive, positive_mask, negative, negative_mask = out
+    n = positive.shape[0]
+    return (
+        args[0].shape[0] == 2 * n
+        and _same_rows(args[1][:n], negative_mask)
+        and _same_rows(args[1][n:], positive_mask)
+        and _same_rows(args[0][:n], negative)
+        and _same_rows(args[0][n:], positive)
+    )
+
+
 @contextlib.contextmanager
-def reuse_connector_outputs(runner: Any):
+def reuse_connector_outputs(
+    runner: Any,
+    pipe: Any = None,
+    *,
+    again: bool = True,
+):
     """Inside ``encode_once``: connectors called on exactly the tensors an ``encode_prompt`` of this span returned
-    (identity, via weak references) reuse the first such call's outputs; any other input (CFG concatenation) runs."""
+    (identity, via weak references) reuse the first such call's outputs; any other input (CFG concatenation) runs.
+    With ``pipe``, streamed connectors also keep their outputs for later requests with the same prompt, CFG included.
+    ``again = False``: the span calls the connectors once, so nothing is kept or released for a second call."""
     connectors = getattr(runner, "connectors", None)
     encode = getattr(runner, "encode_prompt", None)
     if (
@@ -2715,6 +2818,12 @@ def reuse_connector_outputs(runner: Any):
 
     from .diffusion_multistage import ENCODE_ONCE_MEMO_ATTR
 
+    store = _ConnectorOutputs(pipe, connectors) if pipe is not None else None
+    if not again and (store is None or store.cache is None):
+        yield
+        return
+    # The last CFG encode, held until the connectors' input was compared with it.
+    guided: list[tuple[str, tuple]] = []
     returned: list[tuple[str, Any, Any]] = []
     results: dict[tuple[str, str], tuple] = {}
     released: set[str] = set()
@@ -2742,6 +2851,14 @@ def reuse_connector_outputs(runner: Any):
         ):
             key = repr(sorted((k, repr(v)) for k, v in kwargs.items()))
             returned.append((key, weakref.ref(out[0]), weakref.ref(out[1])))
+            guided.clear()
+            if (
+                store is not None
+                and len(out) == 4
+                and all(isinstance(t, torch.Tensor) for t in out)
+                and store.serves(out[0].device)
+            ):
+                guided.append((key, out))
         arm()
         return out
 
@@ -2758,9 +2875,22 @@ def reuse_connector_outputs(runner: Any):
                 "LTX-2.5: the prompt hidden states were released after their connector run, and a later call "
                 f"asked for the connectors with other arguments; set {RELEASE_PROMPT_ROWS_ENV}=0."
             )
-        out = wrapped["inner"](*args, **kwargs)
-        CONDITIONING_STATS["connector_runs"] += 1
-        if key is not None and isinstance(out, tuple):
+        name = out = None
+        if store is not None and len(args) >= 2 and store.serves(args[0].device):
+            origin = source
+            if origin is None and guided and _is_cfg_batch(args, guided[0][1]):
+                origin = "cfg:" + guided[0][0]
+            if origin is not None:
+                name = store.name(origin, args, kwargs)
+        guided.clear()
+        if name is not None:
+            out = store.get(name, args[0].device)
+        if out is None:
+            out = wrapped["inner"](*args, **kwargs)
+            CONDITIONING_STATS["connector_runs"] += 1
+            if name is not None:
+                store.put(name, out)
+        if again and key is not None and isinstance(out, tuple):
             # A copy: stage one's denoise owns its tensors.
             results[key] = tuple(t.clone() if isinstance(t, torch.Tensor) else t for t in out)
             if release_prompt_rows_enabled():
@@ -2788,6 +2918,7 @@ def reuse_connector_outputs(runner: Any):
     finally:
         results.clear()
         returned.clear()
+        guided.clear()
         if connectors.__dict__.get("forward") is forward:
             if wrapped.get("own"):
                 connectors.forward = wrapped["prior"]
@@ -3017,12 +3148,15 @@ def _render(
 
         # Levers that rework a separate pass go in ``separate``; they run only when fused does not engage.
         # stg_prefix_reuse: the STG pass starts at its first perturbed block from the CFG call's positive rows.
-        with dev_guidance(
-            runner,
-            call,
-            logger,
-            decision = fused_decision if isinstance(fused_decision, dict) else None,
-            separate = (functools.partial(stg_prefix_reuse, speed_mode = speed_mode),),
+        with (
+            dev_guidance(
+                runner,
+                call,
+                logger,
+                decision = fused_decision if isinstance(fused_decision, dict) else None,
+                separate = (functools.partial(stg_prefix_reuse, speed_mode = speed_mode),),
+            ),
+            reuse_connector_outputs(runner, pipe, again = False),
         ):
             return _call(call)
 
@@ -3039,7 +3173,7 @@ def _render(
         if cb is not None:
             call["callback_on_step_end"] = cb
         _keep(width, height, frames)
-        with ltx23_verbatim_sigmas(pipe):
+        with ltx23_verbatim_sigmas(pipe), reuse_connector_outputs(runner, pipe, again = False):
             return _call(call)
 
     if upsampler is None:
@@ -3049,7 +3183,7 @@ def _render(
         )
     from .diffusion_multistage import encode_once, hold_denoiser_between_calls
 
-    with encode_once(runner), reuse_connector_outputs(runner):
+    with encode_once(runner), reuse_connector_outputs(runner, pipe):
         half_w, half_h = width // 2, height // 2
         stage1 = dict(
             base,
