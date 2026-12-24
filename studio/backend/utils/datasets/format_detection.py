@@ -1000,7 +1000,6 @@ _MEDIA_WORDS = frozenset(
 
 
 def _is_prose_cell(col_name, value) -> bool:
-    """A sentence that only ends in a video file name, such as output = "Save it as movie.mp4"."""
     if not isinstance(value, str) or not _is_video_value(value) or len(value.split()) < 2:
         return False
     words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+", str(col_name))
