@@ -879,6 +879,24 @@ def test_a_concurrent_chat_session_times_each_stream_over_all_its_turns():
     assert run["rowMeans"] == {"2 parallel slots": round(1024 / 2.5, 3)}
 
 
+def test_streams_that_barely_overlap_are_timed_over_the_whole_rep():
+    # 1 s each, the second starting as the first ends: 512 tokens over 2 s, not over 1 s.
+    streams = [
+        {
+            **_result("2 parallel slots", 1, 300.0),
+            "streams": 2,
+            "stream": k,
+            "wallMs": 1000.0,
+            "at": 1_700_000_001_000 + k * 1000,
+        }
+        for k in range(2)
+    ]
+    db.upsert_run(_run(results = streams))
+    [run] = db.list_runs()
+    assert run["rowMeans"] == {"2 parallel slots": 256.0}
+    assert run["rowRanges"]["2 parallel slots"] == [256.0, 256.0]
+
+
 def test_a_session_turn_and_its_cached_prompt_tokens_round_trip():
     turn = {**_result("Auto", 1, 100.0), "turn": 2, "cachedTokens": 1350, "tools": "web_search"}
     db.upsert_run(_run(results = [turn]))

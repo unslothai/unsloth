@@ -966,6 +966,7 @@ export interface RunResult {
   draftN: number | null;
   draftAccepted: number | null;
   loadMs: number | null;
+  /** When the reply ended, epoch ms. With wallMs it places the request inside its rep. */
   at: number;
   /** Requests in flight together in this run (a parallel row's slot count), and which one this is. */
   streams?: number | null;
@@ -1135,18 +1136,14 @@ export function aggregate(
     const decodeRate = seconds > 0 ? tokens / seconds : (mean(rates) ?? 0);
     let throughput: number | null = null;
     if (concurrent) {
-      // A stream's turns add up and the slowest stream sets the rep; an unknown token count drops the rep.
+      // An unknown token count drops the rep.
       let totalTokens = 0;
       let totalMs = 0;
       for (const rep of new Set(list.map((r) => r.rep))) {
         const inRep = list.filter((r) => r.rep === rep);
         if (inRep.some((r) => r.genTokens === null)) continue;
-        const walls = new Map<number, number>();
-        for (const r of inRep) {
-          totalTokens += r.genTokens ?? 0;
-          walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
-        }
-        totalMs += Math.max(0, ...walls.values());
+        for (const r of inRep) totalTokens += r.genTokens ?? 0;
+        totalMs += repSpanMs(inRep);
       }
       throughput = totalMs > 0 ? (totalTokens / totalMs) * 1000 : null;
       // One stream's decode rate is not a concurrent row's throughput: no countable rep, no row.
@@ -1293,18 +1290,24 @@ export function spilled(rate: number, warmup: boolean, fastest: number, decode =
   return (decode > 0 && decode < FLOOR_TPS) || (!warmup && fastest > 0 && rate < fastest * FLOOR_FRACTION);
 }
 
-/** One rep's rate, counted as the row is: every stream's tokens over the slowest stream's wall
- *  (its turns summed) when the run is concurrent, else tokens over decode time. */
+/** How long a rep's requests took, first start to last end, so streams that start late or pause
+ *  between turns don't count as running together. Never under the slowest stream's own turns. */
+function repSpanMs(list: RunResult[]): number {
+  const walls = new Map<number, number>();
+  for (const r of list) walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
+  const start = Math.min(...list.map((r) => r.at - r.wallMs));
+  const end = Math.max(...list.map((r) => r.at));
+  return Math.max(0, end - start, ...walls.values());
+}
+
+/** One rep's rate, counted as the row is: every stream's tokens over the rep's span when the run
+ *  is concurrent, else tokens over decode time. */
 export function repRate(list: RunResult[], concurrent: boolean): number | null {
   if (concurrent) {
     if (list.some((r) => r.genTokens === null)) return null;
     let tokens = 0;
-    const walls = new Map<number, number>();
-    for (const r of list) {
-      tokens += r.genTokens ?? 0;
-      walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
-    }
-    const wall = Math.max(0, ...walls.values());
+    for (const r of list) tokens += r.genTokens ?? 0;
+    const wall = repSpanMs(list);
     return wall > 0 ? (tokens / wall) * 1000 : null;
   }
   let tokens = 0;

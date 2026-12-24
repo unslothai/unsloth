@@ -188,6 +188,7 @@ async function readMeta(signal: AbortSignal): Promise<RunMeta> {
 interface Completion {
   ttftMs: number | null;
   wallMs: number;
+  endedAt: number;
   /** The terminal usage chunk's completion_tokens; null when the server sent none. */
   usageTokens: number | null;
   timings: Record<string, unknown>;
@@ -404,6 +405,8 @@ async function streamOnce(
   return {
     ttftMs,
     wallMs: performance.now() - started,
+    // From the same clock as wallMs, which a system time change does not move.
+    endedAt: Math.round(performance.timeOrigin + performance.now()),
     usageTokens,
     timings,
     text,
@@ -438,8 +441,12 @@ export async function runBenchmark(
   const original = status;
   // Taken now: chat's status polling adopts each variant into the store chatBaseLoad reads.
   const originalLoad = restorePayload(original, chatBaseLoad(original));
-  // Its file grant lasts minutes and each load spends one, so the sweep and the restore would fail.
-  if (original.native_load_id)
+  const picksOther =
+    Boolean(config.tuneModel) &&
+    (config.tuneModel !== status.active_model ||
+      (config.tuneVariant ?? null) !== (status.gguf_variant ?? null));
+  // Its file grant lasts minutes and each load spends one, so its rows or its restore would fail.
+  if (original.native_load_id && (!picksOther || config.restoreAfter))
     throw new BenchSetupError(
       "The loaded GGUF was opened with the file picker, which can't be reloaded for a sweep. Move it to a models folder and load it from the model list.",
     );
@@ -477,11 +484,7 @@ export async function runBenchmark(
   };
   window.addEventListener("pagehide", onPageHide);
   try {
-    if (
-      config.tuneModel &&
-      (config.tuneModel !== status.active_model ||
-        (config.tuneVariant ?? null) !== (status.gguf_variant ?? null))
-    ) {
+    if (config.tuneModel && picksOther) {
       // The restore sends llama.cpp settings, which would bring this model back in 4-bit or on another engine.
       if (config.restoreAfter && original.active_model && !onLlamaCpp(original))
         throw new BenchSetupError(
@@ -754,7 +757,7 @@ export async function runBenchmark(
               draftN: num(t.draft_n),
               draftAccepted: num(t.draft_n_accepted),
               loadMs: rep === 0 && k === 0 && !turn ? loadMs : null,
-              at: Date.now(),
+              at: c.endedAt,
               streams,
               stream: streams > 1 ? k : null,
               turn,

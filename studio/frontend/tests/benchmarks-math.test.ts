@@ -1116,3 +1116,13 @@ test("a held speculative mode keeps chat's draft minimum, a row's own mode drops
   assert.deepEqual(variantLoad(base, kv, true).llama_extra_args, ["--spec-draft-n-min", "2"]);
   assert.deepEqual(variantLoad(base, MTP3).llama_extra_args, []);
 });
+
+test("streams that barely overlap are timed over the whole rep", () => {
+  const variant: Variant = { label: "2 parallel slots", load: { n_parallel: 2 } };
+  // 1 s each, the second starting as the first ends: 512 tokens over 2 s, not over 1 s.
+  const list = [0, 1].map((k) =>
+    result("2 parallel slots", 1, 300, { streams: 2, stream: k, wallMs: 1000, at: 10_000 + k * 1000 }),
+  );
+  assert.equal(repRate(list, true), 256);
+  assert.equal(aggregate(list, [variant], null)[0].mean, 256);
+});

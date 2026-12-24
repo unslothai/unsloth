@@ -257,7 +257,16 @@ test("a tab closed mid-sweep sends the restore as it goes, and only then", async
 test("a GGUF from the desktop file picker is refused before anything loads", async () => {
   status = { ...status, native_load_id: "abc" };
   await assert.rejects(run(), /opened with the file picker/);
+  const other = { tuneModel: "unsloth/other-GGUF", tuneVariant: "Q4_K_M" };
+  await assert.rejects(run(other), /opened with the file picker/);
   assert.equal(loads().length, 0);
+  // Another model with no restore never reloads it.
+  onLoad = async (body) => {
+    status = { active_model: body.model_path, gguf_variant: "Q4_K_M", is_gguf: true };
+    return loaded();
+  };
+  const { outcomes } = await run({ ...other, restoreAfter: false });
+  assert.equal(outcomes[0].state, "done");
 });
 
 test("a sweep never replaces a model on another backend that it could not put back", async () => {
