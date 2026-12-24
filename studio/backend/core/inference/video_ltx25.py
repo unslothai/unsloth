@@ -76,10 +76,11 @@ LATENT_UPSAMPLER_SUBFOLDER = "latent_upsampler"
 TEXT_ENCODER_MIN_TRANSFORMERS = "5.10.1"
 # Encoder CUDA context (~0.6 GB on Hopper / Blackwell) and allocator slack, beyond weights.
 LTX25_WORKER_RESIDENT_GB = 1.0
-# Apple Silicon / Linux unified memory, tight plan: the encoder streams from its file view, so an encode holds two layers and a 2 GiB margin.
+# Unified memory, tight plan: the encoder streams from its file view, so an encode holds two layers and a 2 GiB margin.
 LTX25_STAGED_TE_GB = 3.0
 LTX25_TE_MPS_STAGED_ENV = "UNSLOTH_LTX25_TE_MPS_STAGED"
-LTX25_TE_UNIFIED_STAGED_ENV = "UNSLOTH_LTX25_TE_UNIFIED_STAGED"
+# 0: a load that Linux unified memory cannot hold with a resident encoder is refused, as before.
+LTX25_TE_LINUX_STAGED_ENV = "UNSLOTH_LTX25_TE_LINUX_STAGED"
 # Auto: hosted int8 if confirmed, else bf16 (no load-time quant); env =0 keeps bf16, =1 int8.
 LTX25_TE_QUANT_DEFAULT = "int8"
 LTX25_TE_QUANT_ENV = "UNSLOTH_LTX25_TE_INT8"
@@ -824,36 +825,26 @@ def stage_encoder_on_apple(
     return staged
 
 
-def stage_encoder_on_unified(
+def stage_encoder_on_linux(
     plan: Any,
     te_scale: float,
     requested_quant: Optional[str] = None,
 ) -> bool:
-    """Whether a unified-memory plan keeps the hosted int8 encoder on its read-only file mapping and streams layers per
-    prompt. Apple Silicon uses ``stage_encoder_on_apple``; Linux ROCm APUs and unified CUDA stage only when keeping the
-    encoder resident would fail ``unified_memory_shortfall``, so loads that fit today stay resident."""
-    memory = getattr(plan, "device_memory", None)
-    device = str(getattr(memory, "device", "") or "").split(":", 1)[0]
-    if device == "mps":
-        return stage_encoder_on_apple(plan, te_scale, requested_quant)
+    """``stage_encoder_on_apple`` for Linux chips that share the RAM (Ryzen AI Max, NVIDIA Grace): only where the
+    encoder in GPU memory is what gets the load refused. The amdgpu driver gives the GPU half of the RAM, and the
+    encoder's file pages stay outside that half."""
     from .diffusion_memory import unified_memory_shortfall
     from .diffusion_precision import te_quant_is_auto
     from .video_ltx25_te_worker import STREAM_ENCODE_ENV
 
-    env = (os.environ.get(LTX25_TE_UNIFIED_STAGED_ENV) or "").strip().lower()
-    if (
-        getattr(memory, "memory_kind", None) != "unified_memory"
-        or device not in ("cuda", "xpu")
-        or not sys.platform.startswith("linux")
-    ):
+    device = str(getattr(getattr(plan, "device_memory", None), "device", None) or "")
+    if not sys.platform.startswith("linux") or device.split(":", 1)[0] != "cuda":
         return False
-    if te_scale >= 1.0 or env in _OFF or (os.environ.get(STREAM_ENCODE_ENV) or "").strip() == "0":
+    if (os.environ.get(LTX25_TE_LINUX_STAGED_ENV) or "").strip().lower() in _OFF:
         return False
-    if not te_quant_is_auto(requested_quant):
+    if te_scale >= 1.0 or (os.environ.get(STREAM_ENCODE_ENV) or "").strip() == "0":
         return False
-    if env in _ON:
-        return True
-    return unified_memory_shortfall(plan)
+    return te_quant_is_auto(requested_quant) and unified_memory_shortfall(plan)
 
 
 def staged_clip_room_mib(plan: Any) -> Optional[int]:
@@ -867,24 +858,19 @@ def staged_clip_room_mib(plan: Any) -> Optional[int]:
 
 
 def staged_clip_refusal(
-    room_mib: Optional[int],
-    width: int,
-    height: int,
-    frames: int,
-    *,
-    device: Optional[str] = "mps",
+    room_mib: Optional[int], width: int, height: int, frames: int
 ) -> Optional[str]:
     from .diffusion_memory import estimate_video_runtime_mib
+    from .video_ltx25_te_worker import _this_device
 
     if room_mib is None:
         return None
     need = estimate_video_runtime_mib(width = width, height = height, num_frames = frames)
     if need <= int(room_mib):
         return None
-    where = "this Mac" if str(device or "").split(":", 1)[0] == "mps" else "this device"
     return (
         f"LTX-2.5 needs about {need / 1024:.1f} GB of memory beside its weights for {width}x{height} at {frames} "
-        f"frames, but {where} has about {int(room_mib) / 1024:.1f} GB. Pick a shorter clip or a smaller size, or "
+        f"frames, but {_this_device()} has about {int(room_mib) / 1024:.1f} GB. Pick a shorter clip or a smaller size, or "
         "load a lower GGUF quant."
     )
 

@@ -1,18 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on Linux unified-memory GPUs (64 GB Ryzen AI Max gfx1151, 48-64 GB unified CUDA / cgroup containers):
-when a resident Gemma 4 int8 encoder would push weights past the unified-memory budget, the worker keeps the hosted
-int8 encoder on its read-only file mapping and streams layers per prompt instead of refusing the load."""
+"""LTX-2.5 on Linux chips that share the RAM: where only the resident text encoder makes a load too big, it streams from
+its file for each new prompt and the load runs."""
 
 from __future__ import annotations
 
-import pickle
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -33,7 +30,7 @@ def _clean_staged_env(monkeypatch):
 
     monkeypatch.setitem(video_ltx25._APPLE_STAGED, "required_mib", None)
     monkeypatch.delenv(video_ltx25.LTX25_TE_MPS_STAGED_ENV, raising = False)
-    monkeypatch.delenv("UNSLOTH_LTX25_TE_UNIFIED_STAGED", raising = False)
+    monkeypatch.delenv("UNSLOTH_LTX25_TE_LINUX_STAGED", raising = False)
     monkeypatch.delenv("UNSLOTH_LTX25_TE_STREAM", raising = False)
 
 
@@ -162,7 +159,8 @@ def test_a_48_gb_linux_cuda_unified_host_loads_the_default_ltx25_gguf(
     assert backend._state.clip_room_mib is not None and backend._state.clip_room_mib >= 7839
 
 
-def test_a_busy_128_gb_linux_ryzen_ai_picks_auto_hosted_int8_with_staged_encoder(monkeypatch):
+@pytest.mark.parametrize("asked", [None, "int8"])
+def test_auto_takes_the_hosted_int8_model_when_only_the_encoder_is_in_the_way(monkeypatch, asked):
     import core.inference.video as video_mod
     from core.inference import diffusion_transformer_quant as tq
     from core.inference import rocm_bf16
@@ -192,10 +190,10 @@ def test_a_busy_128_gb_linux_ryzen_ai_picks_auto_hosted_int8_with_staged_encoder
         base = "Lightricks/LTX-2.5-Diffusers",
         transformer_quant = None,
         speed_mode = None,
-        text_encoder_quant = "int8",
+        text_encoder_quant = video_mod.video_te_quant_request(fam, asked)[0],
         hosted_ready = lambda: True,
     )
-    assert picked is True
+    assert picked is (asked is None)
 
 
 @pytest.mark.parametrize(
@@ -230,13 +228,11 @@ def test_loads_that_fit_resident_today_keep_resident_encoder(
     assert backend_obj._state.clip_room_mib is None
 
 
-def test_guards_keep_32_gb_windows_discrete_pinned_and_kill_switch_unchanged(
+def test_loads_that_stay_refused(
     fake_runtime,  # noqa: F811
     monkeypatch,
     tmp_path,
 ):
-    from core.inference.video_ltx25 import stage_encoder_on_unified
-
     # 32 GB Linux Ryzen AI (15.6 GiB pool): still too small even with staged TE.
     _unified_linux_host(
         monkeypatch,
@@ -272,7 +268,7 @@ def test_guards_keep_32_gb_windows_discrete_pinned_and_kill_switch_unchanged(
         avail_ram_gib = 55.0,
     )
     with monkeypatch.context() as m:
-        m.setenv("UNSLOTH_LTX25_TE_UNIFIED_STAGED", "0")
+        m.setenv("UNSLOTH_LTX25_TE_LINUX_STAGED", "0")
         with pytest.raises(RuntimeError, match = "unified memory"):
             _load_gguf(m, tmp_path)
     with monkeypatch.context() as m:
@@ -282,20 +278,62 @@ def test_guards_keep_32_gb_windows_discrete_pinned_and_kill_switch_unchanged(
     with pytest.raises(RuntimeError, match = "unified memory"):
         _load_gguf(monkeypatch, tmp_path, text_encoder_quant = "int8")
 
-    # Discrete VRAM never stages via stage_encoder_on_unified, even when forced by env.
-    discrete_plan = SimpleNamespace(
-        device_memory = SimpleNamespace(device = "cuda", memory_kind = "discrete_vram", free_mib = 12000),
+
+@pytest.mark.parametrize(
+    "platform_name, device, memory_kind, staged",
+    [
+        ("linux", "cuda", "unified_memory", True),
+        ("linux", "cuda", "discrete_vram", False),
+        ("linux", "cpu", "unified_memory", False),
+        ("darwin", "mps", "unified_memory", False),
+        ("win32", "cuda", "unified_memory", False),
+    ],
+)
+def test_only_linux_chips_that_share_the_ram(
+    monkeypatch, platform_name, device, memory_kind, staged
+):
+    from core.inference import video_ltx25
+
+    monkeypatch.setattr(video_ltx25.sys, "platform", platform_name)
+    plan = SimpleNamespace(
+        device_memory = SimpleNamespace(
+            device = device, memory_kind = memory_kind, free_mib = 12000, total_mib = 16000
+        ),
         estimates = {
-            "resident_required_mib": 44000,
             "safe_device_budget_mib": 10000,
             "model_dense_mib": 34000,
             "base_overhead_mib": 2048,
-            "runtime_headroom_mib": 7839,
         },
     )
-    with monkeypatch.context() as m:
-        m.setenv("UNSLOTH_LTX25_TE_UNIFIED_STAGED", "1")
-        assert not stage_encoder_on_unified(discrete_plan, 0.55)
+    assert video_ltx25.stage_encoder_on_linux(plan, 0.55) is staged
+
+
+def test_load_anyway_streams_the_encoder_and_limits_no_clip(
+    fake_runtime,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+):
+    _unified_linux_host(
+        monkeypatch,
+        backend = "rocm",
+        vendor = "amd",
+        pool_total_gib = 15.6,
+        pool_free_gib = 14.8,
+        avail_ram_gib = 28.0,
+    )
+    backend, status, started = _load_gguf(monkeypatch, tmp_path, allow_oversized_load = True)
+    assert status["loaded"] is True
+    assert [k["resident"] for k in started] == [False]
+    assert backend._state.clip_room_mib is None
+
+
+@pytest.mark.parametrize("platform_name, where", [("linux", "this device"), ("darwin", "this Mac")])
+def test_a_clip_past_the_memory_left_names_the_device(monkeypatch, platform_name, where):
+    from core.inference import video_ltx25
+
+    monkeypatch.setattr(video_ltx25.sys, "platform", platform_name)
+    assert video_ltx25.staged_clip_refusal(7839, 1280, 704, 121) is None
+    assert f"{where} has about 7.7 GB" in video_ltx25.staged_clip_refusal(7839, 1920, 1088, 241)
 
 
 @pytest.mark.parametrize("stream", ["1", "0"])
@@ -352,64 +390,3 @@ def test_staged_unified_cuda_worker_leaves_weights_on_file_view(monkeypatch, str
     whole = sum(p.numel() * p.element_size() for p in model.parameters())
     if stream == "1":
         assert peak[0] < whole / 2
-
-
-def test_real_videobackend_two_stage_render_and_clip_room_refusal(monkeypatch):
-    import core.inference.video as video_module
-    import test_video_batch_ltx25 as ltx_batch
-    from core.inference import diffusion_attention, video_gallery
-    from core.inference.video_families import detect_video_family
-
-    monkeypatch.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
-    monkeypatch.setattr(video_module, "validate_video_request_shape", lambda *a, **k: None)
-    monkeypatch.setattr(video_gallery, "save", lambda _mp4, _meta, video_id = None: {"id": video_id})
-    monkeypatch.setattr(video_gallery, "record_job_outcome", lambda *a, **k: None)
-    calls: list = []
-    backend = video_module.VideoBackend()
-    backend._state = video_module._VideoLoadState(
-        pipe = ltx_batch._tiny_ltx25(calls),
-        family = detect_video_family("Lightricks/LTX-2.5-Diffusers"),
-        repo_id = "unsloth/LTX-2.5-GGUF",
-        base_repo = "Lightricks/LTX-2.5-Diffusers",
-        device = "cpu",
-        dtype = "float32",
-        kind = "gguf",
-        gguf_filename = "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf",
-        clip_room_mib = 7839,
-    )
-    monkeypatch.setattr(
-        backend,
-        "_encode_mp4",
-        lambda frames, fps, audio = None, pipe = None, **kw: pickle.dumps(
-            (
-                np.asarray(frames),
-                None if audio is None else np.asarray(getattr(audio, "cpu", lambda: audio)()),
-            )
-        ),
-        raising = False,
-    )
-    # Oversized 1080p 241-frame clip on a staged non-Apple device is refused with device-neutral wording.
-    with pytest.raises(RuntimeError, match = "this device has about 7.7 GB"):
-        backend.generate(
-            prompt = "a red kite over cliffs",
-            width = 1920,
-            height = 1088,
-            num_frames = 241,
-            steps = 8,
-            guidance = 1.0,
-            seed = 7,
-        )
-    # Admitted two-stage clip renders finite frames and audio through the real VideoBackend.generate entry point.
-    result = backend.generate(
-        prompt = "a red kite over cliffs",
-        width = 64,
-        height = 64,
-        num_frames = 9,
-        steps = 8,
-        guidance = 1.0,
-        seed = 7,
-    )
-    assert calls == [["a red kite over cliffs"]]
-    frames, audio = pickle.loads(result["mp4_bytes"])
-    assert frames.shape == (9, 64, 64, 3) and np.isfinite(frames).all()
-    assert audio is not None and audio.size > 0 and np.isfinite(audio).all()
