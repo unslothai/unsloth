@@ -18535,6 +18535,23 @@ _USER_AGENTS = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
 )
+_STUDIO_USER_AGENT = "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"
+# Wikimedia refuses programs that send a browser's name: https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
+_WIKIMEDIA_DOMAINS = (
+    "wikipedia.org",
+    "wikimedia.org",
+    "wikidata.org",
+    "wiktionary.org",
+    "wikibooks.org",
+    "wikinews.org",
+    "wikiquote.org",
+    "wikisource.org",
+    "wikiversity.org",
+    "wikivoyage.org",
+    "wikifunctions.org",
+    "mediawiki.org",
+    "w.wiki",
+)
 
 _tls_ctx = ssl.create_default_context()
 
@@ -19516,7 +19533,7 @@ def _fetch_url_raw(
     ``on_redirect(url, method, has_body, headers)`` runs before a redirect is followed, with the redirect's headers; a string it returns is the error, and the hop is never sent.
     ``proxy_hostname`` sends a system proxy the hostname instead of the validated IP, and lets a proxied hop whose name doesn't resolve here go on; ``None`` follows ``--disable-dns-pinning``."""
     from urllib.parse import urlparse
-    from .web_access_policy import check_url_access
+    from .web_access_policy import _matches_domain, check_url_access
 
     # normalize before the policy gate because a bare host would otherwise fail its http(s) scheme check.
     url = _normalize_url_scheme(url)
@@ -19602,6 +19619,8 @@ def _fetch_url_raw(
                 headers.update(extra_headers)
             if host_headers is not None:
                 headers.update(host_headers(current_host))
+            if any(_matches_domain(current_host, domain) for domain in _WIKIMEDIA_DOMAINS):
+                headers["User-Agent"] = _STUDIO_USER_AGENT
             if pending_post is not None and pending_method is None:
                 headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
             req = urllib.request.Request(
@@ -21095,7 +21114,6 @@ def _wikipedia_search(query, max_results, timeout, deadline, cancel_event, websi
         cancel_event = cancel_event,
         website_policy = website_policy,
         raw_bytes_max = 1024 * 1024,
-        extra_headers = {"User-Agent": "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"},
     )
     if error:
         raise RuntimeError(error)
