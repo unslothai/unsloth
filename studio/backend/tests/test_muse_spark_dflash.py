@@ -24,15 +24,21 @@ pytestmark = [
 
 SIZES = {"spark_win": 64, "gb10_linux": 128, "spark_win_48g": 64, "spark_linux_48g": 64}
 SMALL = ("spark_win_16g", "spark_linux_16g", "spark_win_32g", "spark_linux_32g")
+BUSY = (
+    "spark_win_48g_34500",
+    "spark_win_48g_35500",
+    "spark_linux_48g_38000",
+    "spark_linux_48g_40500",
+)
 
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     cells = {}
-    for name in (*SIZES, *SMALL):
+    for name in (*SIZES, *SMALL, *BUSY):
         group = "cuda-win" if "win" in name else "cuda-linux"
-        vram = int(name[-3:-1]) if name.endswith("g") else 110
-        ram = SIZES.get(name, vram)
+        vram = int(name.split("_")[2][:-1]) if name.count("_") > 1 else 110
+        ram = SIZES.get(name, 64 if name in BUSY else vram)
         for tag in ("", "_off"):
             cells[name + tag] = (group, vram, ram, name + tag)
     return _plan(tmp_path_factory, cells, {})
@@ -58,3 +64,11 @@ def test_the_dgx_spark_gets_the_plan_of_the_rtx_spark(plans):
 def test_a_small_shared_pool_keeps_its_plan(plans, name):
     assert plans[name][1] == plans[f"{name}_off"][1]
     assert "--model-draft" not in plans[name][0]
+
+
+@pytest.mark.parametrize("name", BUSY)
+def test_auto_drops_the_drafter_before_context_or_slots(plans, name):
+    summ, base = plans[name][1], plans[f"{name}_off"][1]
+    assert "dflash" not in summ["spec"]
+    for key in ("c", "np", "ub", "kv", "fit", "ngl", "load"):
+        assert summ[key] == base[key], key

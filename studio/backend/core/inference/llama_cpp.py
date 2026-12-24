@@ -45758,7 +45758,20 @@ class LlamaCppBackend:
                         _both_fit_somewhere = False
                         _qwen4_ctx_shrink: Optional[tuple] = None
                         _drafter_pays_ctx_kind: Optional[str] = None
-                        if _auto_studio_mtp and _spec_canon_requested == "auto":
+                        # As on Metal: a shared pool drops the drafter before it gives up context or slots.
+                        _dflash_keeps_plan = (
+                            _spec_canon_requested == "auto"
+                            and _mtp_effective == "dflash"
+                            and getattr(self, "_architecture", None)
+                            in _AUTO_DFLASH_ONLY_DRAFTER_ARCHS
+                            and not _auto_dflash_enabled()
+                            and self._dflash_draft_gpu_backend(binary) == "unified"
+                        )
+                        if (
+                            _auto_studio_mtp
+                            and _spec_canon_requested == "auto"
+                            and not _dflash_keeps_plan
+                        ):
                             if _mtp_effective == "dspark":
                                 _drafter_pays_ctx_kind = "DSpark drafter"
                             elif _mtp_effective == "dflash":
@@ -46137,7 +46150,12 @@ class LlamaCppBackend:
                                     break
                         # Fewer slots before no drafter; the first drafter subset keeps target-only
                         # ctx less one-slot trim; extras --parallel kept, env twin scrubbed.
-                        if _target_fits_somewhere and not _both_fit_somewhere and _slots_reducible:
+                        if (
+                            _target_fits_somewhere
+                            and not _both_fit_somewhere
+                            and _slots_reducible
+                            and not _dflash_keeps_plan
+                        ):
                             _mtp_slots = _mtp_slots_ctx = 0
                             _slot_cands = []
                             _slot_near_on = (

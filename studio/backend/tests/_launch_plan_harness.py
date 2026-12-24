@@ -520,6 +520,14 @@ for _gb, _win_free, _linux_free in ((16, 9000, 12000), (32, 24000, 27500), (48, 
             **PROFILES[f"spark_{_os}_{_gb}g"],
             **_NO_AUTO_DFLASH,
         }
+# A 48 GB machine with other programs open: the drafter would cost context (first pair) or slots (second).
+for _os, _frees in (("win", (34500, 35500)), ("linux", (38000, 40500))):
+    for _free in _frees:
+        for _off in ("", "_off"):
+            _busy = {**PROFILES[f"spark_{_os}_48g{_off}"], "free_mib": _free, "avail_mib": _free}
+            if _os == "win":
+                _busy["commit_mib"] = (_free + 1500, _busy["total_mib"] + 4096)
+            PROFILES[f"spark_{_os}_48g_{_free}{_off}"] = _busy
 PROFILES["gb10_px"] = {**PROFILES["gb10_linux"], "image_cap_lib": True}
 PROFILES["gb10_px_off"] = {**PROFILES["gb10_px"], "env": {"UNSLOTH_IMAGE_DETAIL": "0"}}
 PROFILES["i24171_off"] = {
