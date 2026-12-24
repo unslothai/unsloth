@@ -20,6 +20,7 @@ from core.external_import import (
     clean_text,
     linear_transcript,
     read_only_db,
+    stable_id,
     table_names,
     text_part,
     tool_call,
@@ -106,13 +107,13 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             continue
         parts = [{"type": "image", "image": url} for url in images.get(row["id"], [])]
         parts += text_part(row["content"])
-        for call in calls_by_message.get(row["id"], []):
+        for number, call in enumerate(calls_by_message.get(row["id"], [])):
             try:
                 args = json.loads(call["function_arguments"] or "{}")
             except ValueError:
                 args = {"input": call["function_arguments"]}
             part = tool_call(
-                f"ollama-{call['id']}",
+                stable_id("ollama", session_id, str(row["created"]), str(index), str(number)),
                 {"name": call["function_name"], "input": args if isinstance(args, dict) else {}},
             )
             if call["function_result"]:
@@ -121,7 +122,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                 open_calls.append(part)
             parts.append(part)
         turns.append((str(row["id"]), row["role"], parts, stamp + index if stamp else None))
-    return linear_transcript(
+    transcript = linear_transcript(
         "ollama",
         session_id,
         thread_id,
@@ -131,6 +132,13 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         created_ms = created_ms,
         updated_ms = updated_ms,
     )
+    # Ollama re-inserts every row when it saves a chat, and an edit drops the turns after it.
+    transcript.new_ids = True
+    transcript.by_time = True
+    transcript.revision = "time"
+    # Earlier builds counted messages.
+    transcript.earlier = {"": list(range(len(transcript.messages) + 1))}
+    return transcript
 
 
 SOURCE = Source(

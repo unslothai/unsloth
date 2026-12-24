@@ -39,6 +39,8 @@ def db(tmp_path, monkeypatch):
     conn.execute("INSERT INTO chat_projects(id) VALUES ('p')")
     conn.commit()
     conn.close()
+    # Tests in one worker share this ContextVar.
+    memory._snapshot.set(None)
     return settings, connect, modes
 
 

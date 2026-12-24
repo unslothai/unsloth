@@ -37,6 +37,7 @@ test("a dropped project list can be retried across views without losing cached r
         },
       },
       "../stores/bookmarked-turns-store": {},
+      "../utils/moved-files-toast": {},
       "../utils/offer-kept-sandbox-files": {},
       "./use-sidebar-row-pages": {},
     },

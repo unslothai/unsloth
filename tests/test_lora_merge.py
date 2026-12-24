@@ -146,8 +146,12 @@ def _nearest(W, delta):
     return W.to(torch.bfloat16) + delta.to(torch.bfloat16)
 
 
-def test_merge_and_unload_keeps_sub_ulp_delta(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "stochastic")
+@pytest.mark.parametrize("mode", [None, "stochastic"])
+def test_merge_and_unload_keeps_sub_ulp_delta(monkeypatch, mode):
+    if mode is None:
+        monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
     model, W, delta = _small_delta_model()
     merged = model.merge_and_unload()[0].weight
     assert merged.dtype == torch.bfloat16
@@ -158,12 +162,8 @@ def test_merge_and_unload_keeps_sub_ulp_delta(monkeypatch):
     assert rows.mean().item() == pytest.approx(1.0, abs = 0.1)
 
 
-@pytest.mark.parametrize("mode", [None, "nearest"])
-def test_merge_and_unload_rounds_to_nearest_by_default(monkeypatch, mode):
-    if mode is None:
-        monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
-    else:
-        monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
+def test_merge_and_unload_rounds_to_nearest_on_request(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
     model, W, delta = _small_delta_model()
     merged = model.merge_and_unload()[0].weight
     assert torch.equal(merged, _nearest(W, delta))

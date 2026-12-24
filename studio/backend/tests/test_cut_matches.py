@@ -158,6 +158,25 @@ def test_nothing_asked_for_is_left_out_wherever_the_page_ends(monkeypatch):
             assert seen or page.index(part) in named, (room, name)
 
 
+def test_a_place_the_page_shows_is_not_named_as_not_shown(monkeypatch):
+    names = [f"{first} {last}" for first in ("red", "blue", "pale") for last in ("heron", "otter")]
+    parts = [
+        f"## The {name}\nIt was seen by the bridge. " + "It eats fish. " * 17 for name in names
+    ]
+    page = "\n\n".join(f"{part}\n\nCranes stand here." for part in parts) + "\n\n" + FILLER
+    asked = "How often was each of these seen: " + ", ".join(names)
+    named = 0
+    for room in range(200, 1200, 7):
+        result = _read(monkeypatch, page, request = asked, ctx = 4096, room = room)
+        notice, _ = _found(result)
+        places = (notice.group("matches") or "").partition(turn_record._MORE)[2]
+        for part in parts:
+            if re.search(rf"\b{page.index(part)}\b", places):
+                named += 1
+                assert part.strip() not in result[: notice.start()], room
+    assert named
+
+
 def test_many_places_are_given_as_numbers_alone():
     things = [f"thing{chr(97 + i)}" for i in range(20)]
     page = FILLER[:1000] + "".join(f"\n\nThe {t} " + "is described here. " * 14 for t in things)
