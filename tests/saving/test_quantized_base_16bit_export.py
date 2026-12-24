@@ -308,3 +308,138 @@ def test_other_bases_are_left_alone():
     ):
         assert export.quantized_base_format(config(quant)) is None
         export.refuse_merged_4bit(config(quant))
+
+
+def _moe_checkpoint(folder, kind):
+    """Qwen3-MoE as released (Qwen3-30B-A3B-FP8, Qwen3-30B-A3B-NVFP4, GLM-4.7-FP8): each expert is quantized on its own."""
+    config = transformers.Qwen3MoeConfig(
+        hidden_size = 128, intermediate_size = 128, moe_intermediate_size = 128, num_hidden_layers = 1, num_experts = 3,
+        num_experts_per_tok = 2, num_attention_heads = 4, num_key_value_heads = 2, head_dim = 32, vocab_size = 96,
+        max_position_embeddings = 64, tie_word_embeddings = False, decoder_sparse_step = 1,
+    )  # fmt: skip
+    torch.manual_seed(0)
+    transformers.Qwen3MoeForCausalLM(config).to(torch.bfloat16).save_pretrained(folder)
+    path = os.path.join(folder, "model.safetensors")
+    decoded, on_disk = load_file(path), {}
+    for key, value in list(decoded.items()):
+        name = key[: -len(".weight")]
+        if not name.endswith("_proj"):
+            on_disk[key] = value
+            continue
+        if kind == "fp8_blocks":
+            scale = (value.float().abs().max() / 448).reshape(1, 1)
+            weight = (value.float() / scale).to(torch.float8_e4m3fn)
+            state = {"weight": weight, "weight_scale_inv": scale}
+            decoded[key] = (weight.float() * scale).to(torch.bfloat16)
+        else:
+            state, decoded[key] = (_pack_nvfp4 if kind == "nvfp4" else _pack_fp8)(value)
+        on_disk.update({f"{name}.{k}": v for k, v in state.items()})
+    save_file({k: v.contiguous() for k, v in on_disk.items()}, path, metadata = {"format": "pt"})
+    quant = {
+        "quant_method": "fp8",
+        "weight_block_size": [128, 128],
+        "activation_scheme": "dynamic",
+        "modules_to_not_convert": ["lm_head", "model.layers.0.mlp.gate"],
+    }
+    if kind != "fp8_blocks":
+        quant = _quant_config("nvfp4" if kind == "nvfp4" else "fp8")
+        next(iter(quant["config_groups"].values()))["targets"] = ["Linear"]
+        quant.update(
+            ignore = ["lm_head", "model.layers.0.mlp.gate"], quantization_status = "compressed"
+        )
+    with open(os.path.join(folder, "config.json")) as f:
+        saved = json.load(f)
+    with open(os.path.join(folder, "config.json"), "w") as f:
+        json.dump({**saved, "quantization_config": quant}, f)
+    return decoded
+
+
+def _loaded_moe(kind, base, monkeypatch):
+    if kind != "fp8_blocks":
+        pytest.importorskip("compressed_tensors")
+        version = tuple(int(v) for v in transformers.__version__.split(".")[:2])
+        if (5, 0) <= version < (5, 15):
+            pytest.skip("this transformers does not load compressed-tensors experts")
+    from transformers.quantizers.quantizer_finegrained_fp8 import FineGrainedFP8HfQuantizer
+
+    from unsloth.models.packed_expert_loader import install_packed_expert_loading
+
+    install_packed_expert_loading()
+    monkeypatch.setattr(FineGrainedFP8HfQuantizer, "validate_environment", lambda *a, **k: None)
+    decoded = _moe_checkpoint(base, kind)
+    model = transformers.AutoModelForCausalLM.from_pretrained(base, dtype = torch.bfloat16)
+    model._unsloth_full_finetuning = True
+    return model, decoded
+
+
+@pytest.mark.parametrize("dtype", [None, torch.float32])
+@pytest.mark.parametrize("kind", ["fp8_blocks", "fp8_rows", "nvfp4"])
+def test_experts_are_written_one_by_one_as_released(kind, dtype, tmp_path, monkeypatch):
+    model, decoded = _loaded_moe(kind, str(tmp_path / "base"), monkeypatch)
+    out = str(tmp_path / "out")
+    before = (
+        {k: type(v) for k, v in model.named_parameters()},
+        vars(model).get("_weight_conversions"),
+    )
+    save.unsloth_generic_save(model, None, out, save_method = "merged_16bit", dtype = dtype)
+    written, config = _written(out)
+    assert "quantization_config" not in config and set(written) == set(decoded)
+    for key, value in decoded.items():
+        assert written[key].dtype == (dtype or torch.bfloat16), key
+        torch.testing.assert_close(written[key].float(), value.float(), rtol = 2**-7, atol = 0)
+    after = (
+        {k: type(v) for k, v in model.named_parameters()},
+        vars(model).get("_weight_conversions"),
+    )
+    assert after[0] == before[0] and after[1] is before[1]
+
+
+def test_no_mark_of_the_quantized_checkpoint_stays(tmp_path):
+    model, decoded = _model_on_checkpoint(str(tmp_path / "base"), "fp8", dense_in_memory = True)
+    model._unsloth_full_finetuning = True
+    model.config.unsloth_fp8_embedding_tables = ["model.embed_tokens"]
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "hf_quant_config.json").write_text("{}")
+    save.unsloth_generic_save(model, None, str(out), save_method = "merged_16bit")
+    _assert_dense(str(out), decoded)
+    assert "unsloth_fp8_embedding_tables" not in json.loads((out / "config.json").read_text())
+    assert not (out / "hf_quant_config.json").exists()
+    assert model.config.unsloth_fp8_embedding_tables == ["model.embed_tokens"]
+
+
+@pytest.mark.parametrize("fails_in", ["setup", "write"])
+@pytest.mark.parametrize("kind", ["fp8_blocks", "fp8_rows", "nvfp4"])
+def test_a_failed_export_leaves_the_model_as_it_was(kind, fails_in, tmp_path, monkeypatch):
+    model, decoded = _loaded_moe(kind, str(tmp_path / "base"), monkeypatch)
+    model.config.unsloth_fp8_embedding_tables = ["model.embed_tokens"]
+
+    def state():
+        config = {k: v for k, v in vars(model.config).items() if k not in ("dtype", "torch_dtype")}
+        return (
+            {k: id(v) for k, v in model.named_parameters()},
+            {k: v.requires_grad for k, v in model.named_parameters()},
+            id(vars(model).get("_weight_conversions")),
+            id(vars(model).get("hf_quantizer")),
+            id(config.pop("quantization_config")),
+            config,
+        )
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    before, out = state(), str(tmp_path / "out")
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        if fails_in == "setup":
+            from unsloth.models import quantized_base_export as export
+
+            state_dict = export.dense_state_dict(model)
+            patch.setattr(type(model), "named_parameters", stop)
+            with export.saved_as_dense(model, state_dict, out):
+                pass
+        else:
+            patch.setattr(transformers.modeling_utils, "safe_save_file", stop)
+            save.unsloth_generic_save(model, None, out, save_method = "merged_16bit")
+    assert state() == before
+    save.unsloth_generic_save(model, None, out, save_method = "merged_16bit")
+    assert set(_written(out)[0]) == set(decoded) and state() == before
