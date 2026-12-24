@@ -315,6 +315,7 @@ from .diffusion_memory import (
     request_background_encoder_pins,
     finish_encoder_pins_at_load,
     trim_host_heap_after_load,
+    finish_background_pins,
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
@@ -5216,6 +5217,18 @@ def _memory_request_forces_offload(memory_mode: Optional[str], cpu_offload: bool
     if mode in (MEMORY_MODE_BALANCED, MEMORY_MODE_LOW_VRAM):
         return True
     return mode is None and bool(cpu_offload)
+
+
+BALANCED_HOSTED_INT8_ENV = "UNSLOTH_DIFFUSION_BALANCED_HOSTED_INT8"
+
+
+def balanced_hosted_int8_enabled() -> bool:
+    return (os.environ.get(BALANCED_HOSTED_INT8_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 # VRAM the desktop and other programs may hold at the load; the plan reads the card as empty.
@@ -10142,17 +10155,15 @@ class DiffusionBackend:
             lora = _has_active_lora(loras)
             if lora and not hosted_int8_takes_loras(fam):
                 return None
-            # 'balanced' group-offload hooks refuse torchao weights. low_vram / cpu_offload (whole-module) seed on the
-            # host when the weights survive, only the winning rung (a lower one would change the runtime's scheme),
-            # and never a pinned scheme the loader serves torchao-free (native int8).
-            if normalize_memory_mode(memory_mode) == MEMORY_MODE_BALANCED:
+            balanced = normalize_memory_mode(memory_mode) == MEMORY_MODE_BALANCED
+            if balanced and not (auto and balanced_hosted_int8_enabled()):
                 return None
             forced_offload = _memory_request_forces_offload(memory_mode, cpu_offload)
             # SCOPED, not pinned: the pooled asyncio.to_thread thread must not be handed back set to this card.
             with diffusion_device_scope(gpu_ordinal):
                 target = self._target_for_ordinal(fam, gpu_ordinal)
                 if not dense_transformer_supported(target):
-                    if lora:
+                    if lora or balanced:
                         return None
                     # ROCm seeds no torchao checkpoint; an explicit int8 RDNA pick still reads the hosted int8 file.
                     return self._rocm_hosted_int8_seed(
@@ -10213,17 +10224,8 @@ class DiffusionBackend:
                             is not None
                             and not (
                                 local_files_only
-                                and not any(
-                                    self._released_transformer_cached(candidate)
-                                    for candidate in dict.fromkeys(
-                                        (
-                                            fetch_base,
-                                            base,
-                                            repo_id,
-                                            prefer_ungated_mirror(base or repo_id or ""),
-                                        )
-                                    )
-                                    if candidate
+                                and not self._released_transformer_on_disk(
+                                    fetch_base, base, repo_id
                                 )
                             )
                         ):
@@ -10330,6 +10332,31 @@ class DiffusionBackend:
                         ),
                         device_memory_override = replace(memory, free_mib = memory.total_mib),
                     )
+                    if balanced:
+                        int8_cached = denoiser_prequant_cached(
+                            fam,
+                            rung,
+                            base_repo = base,
+                            path_override = transformer_prequant_path,
+                            cache_dir = hub_cache_dir(),
+                        )
+                        full_cached = self._released_transformer_on_disk(fetch_base, base, repo_id)
+                        # Exactly one build on disk loads: RAM shifting between loads must not start a second download.
+                        # Otherwise RAM decides: if it can pin an int8 build, the full-size one streams more layers as int8.
+                        if full_cached and not int8_cached:
+                            return None
+                        if full_cached == int8_cached and self._inplace_int8_streams(
+                            target,
+                            base or repo_id or "",
+                            fam,
+                            memory_mode,
+                            reclaimable_host_mib,
+                            kind = kind,
+                            repo_id = repo_id,
+                            fetch_base = fetch_base,
+                            device_memory_override = replace(memory, free_mib = memory.total_mib),
+                        ):
+                            return None
                     if not torchao_survives_plan(
                         planned,
                         rung,
@@ -10357,7 +10384,7 @@ class DiffusionBackend:
                     return rung
                 if offloaded_rung is not None:
                     return offloaded_rung
-                return PIPELINE_SEED_DECLINED if declined else None
+                return PIPELINE_SEED_DECLINED if declined and not balanced else None
         except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards
             logger.warning("diffusion.denoiser_prequant_plan_failed: %s", exc)
             return None
@@ -18242,6 +18269,35 @@ class DiffusionBackend:
             return plan
         return plan if repriced is None else repriced
 
+    def _inplace_int8_streams(
+        self,
+        target: Any,
+        base: str,
+        fam: Any,
+        memory_mode: Optional[str],
+        reclaimable_host_mib: int,
+        **kwargs: Any,
+    ) -> bool:
+        built = estimate_dense_quant(fam, TQ_INT8, base_repo = base)
+        if built is None:
+            return False
+        plan = self._plan_memory(
+            target,
+            None,
+            base,
+            fam,
+            memory_mode,
+            False,
+            transformer_resident_override_mib = built.steady_transformer_mib,
+            **self._candidate_companion_overrides(built, fam, base, target, None),
+            **kwargs,
+        )
+        return torchao_survives_plan(plan, TQ_INT8, reclaimable_host_mib = reclaimable_host_mib)
+
+    def _released_transformer_on_disk(self, fetch_base: Any, base: Any, repo_id: Any) -> bool:
+        repos = (fetch_base, base, repo_id, prefer_ungated_mirror(base or repo_id or ""))
+        return any(self._released_transformer_cached(repo) for repo in dict.fromkeys(repos) if repo)
+
     @staticmethod
     def _released_transformer_cached(base: Optional[str]) -> bool:
         """Complete ``transformer/`` in the snapshot the loader reads; roots in ``_assert_base_repo_accessible`` order."""
@@ -19588,10 +19644,12 @@ class DiffusionBackend:
             calibrated = bool(getattr(state, "calibrated_placement", False))
             from .diffusion_multigpu import is_split
 
+            streams = _controlnet_streams(state)
+            if streams:
+                # the ControlNet's pin limit reads the free RAM: what the denoiser still locks must be gone from it
+                finish_background_pins(state.pipe, cancel)
             # A split's resident fit also priced the base pipeline alone (one card would have offloaded it).
-            if _controlnet_streams(state) and _offload_controlnet_module(
-                cn_model, state.device, logger
-            ):
+            if streams and _offload_controlnet_module(cn_model, state.device, logger):
                 pass
             elif calibrated or is_split(state.pipe):
                 del cn_model
@@ -23544,6 +23602,9 @@ class DiffusionBackend:
         batch_idle_race.disarm()
         self._state = None
         del state
+        from .gpu_residency import wait_for_sizing
+
+        wait_for_sizing()
         try:
             clear_gpu_cache()
         finally:
@@ -24178,7 +24239,12 @@ def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
         import torch
         from diffusers.hooks import apply_group_offloading
 
-        from .diffusion_memory import _apply_group_offloading_packed
+        from .diffusion_memory import (
+            _apply_group_offloading_packed,
+            _mapped_commit_mib,
+            _module_pin_mib,
+            _streamed_pin_plan,
+        )
         from .host_pinning import host_pinning_allowed
 
         onload = torch.device(device)
@@ -24205,6 +24271,15 @@ def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
             install_group_offload_hooks_eager()
             kwargs["non_blocking"] = True
             kwargs["record_stream"] = True
+        if use_stream and "low_cpu_mem_usage" in params:
+            # page-locked only within the free host RAM, as the denoiser beside it
+            pin = _streamed_pin_plan(
+                _module_pin_mib(cn_model),
+                0,
+                device = onload,
+                commit_credit_mib = _mapped_commit_mib((cn_model,)),
+            )[0]
+            kwargs["low_cpu_mem_usage"] = not pin
         _apply_group_offloading_packed(apply_group_offloading, cn_model, kwargs, logger)
         if prefetch:
             if not _pin_top_level_group(cn_model, logger, device = onload):
