@@ -421,6 +421,47 @@ for (const [what, saveElsewhere] of Object.entries(SAVE_ELSEWHERE)) {
   });
 }
 
+const control = (view: View, id: string) =>
+  [...view.find("Select"), ...view.find("Switch")].find((e) =>
+    new RegExp(`-${id}(?![\\w-])`).test(JSON.stringify([e.props.id, e.props.children ?? ""])))!.props;
+
+for (const [what, saved, raise] of [
+  ["Computer use", { tools: ["code"] }, (view) => control(view, "computer").onCheckedChange(true)],
+  ["Full access", { tools: ["code"] }, (view) => control(view, "access").onValueChange("full")],
+  ["the Low sandbox", { tools: ["code"] }, (view) => control(view, "sandbox").onValueChange("low")],
+  ["Code on a task saved with full access", { tools: [], access: "full" }, (view) => control(view, "code").onCheckedChange(true)],
+] as Array<[string, Props, (view: View) => void]>) {
+  test(`${what}, turned on before Esc, is not granted by saving something else later`, async () => {
+    world.tasks[7] = { ...TASK, access: "sandboxed", sandboxLevel: "high", ...saved };
+    const { show } = CASES["scheduled task"];
+    let view = await show("7");
+    raise(view);
+    control(view, "web-search").onCheckedChange(true);
+    await view.settle();
+    await view.esc();
+    view = await show("7");
+    assert.equal(control(view, "web-search").checked, true, "the rest of the window is kept");
+    await view.type("typed");
+    await view.save();
+    assert.deepEqual(writes, [{ id: "7", prompt: "typed", tools: ["web_search", ...saved.tools] }]);
+  });
+}
+
+test("the skills picked before All come back in a reopened task window", async () => {
+  world.tasks[7] = { ...TASK, skills: ["notes"] };
+  const { show } = CASES["scheduled task"];
+  let view = await show("7");
+  control(view, "skills-which").onValueChange("all");
+  await view.settle();
+  await view.esc();
+  view = await show("7");
+  assert.equal(control(view, "skills-which").value, "all");
+  control(view, "skills-which").onValueChange("chosen");
+  await view.type("typed");
+  await view.save();
+  assert.deepEqual(writes, [{ id: "7", prompt: "typed" }]);
+});
+
 test("a persona whose portrait failed is not created a second time", async () => {
   const { show } = CASES["new persona"];
   world.failures.portrait = true;

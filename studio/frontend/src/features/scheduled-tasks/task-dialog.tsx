@@ -492,6 +492,9 @@ function effortMenu(
   };
 }
 
+/** What a run may do on this computer. */
+const rightsOf = ({ code, computer, access, sandboxLevel }: TaskToolForm) => ({ code, computer, access, sandboxLevel });
+
 export function TaskDialog({
   task,
   initialProjectId = null,
@@ -525,6 +528,7 @@ export function TaskDialog({
     allowLoad: task?.allowModelLoad ?? false,
     archiveSuccessful: task?.archiveSuccessful ?? false,
     tools: task ? taskToolFormFromTask(task) : defaultTaskToolForm(),
+    chosenBeforeAll: [] as string[],
     mcpServerIds: task?.mcpServerIds ?? [],
     projectId: task?.projectId ?? initialProjectId,
     effort: task?.reasoningEffort ?? null,
@@ -538,8 +542,14 @@ export function TaskDialog({
   const [allowLoad, setAllowLoad] = field("allowLoad");
   const [archiveSuccessful, setArchiveSuccessful] = field("archiveSuccessful");
   const newChatPerRun = task ? !task.threadId : !chat;
-  const [tools, setTools] = field("tools");
-  const patchTools = (patch: Partial<TaskToolForm>) => setTools((current) => ({ ...current, ...patch }));
+  const [keptTools, setKeptTools] = field("tools");
+  // Not kept when the window closes: reopening it to save something else must never raise access.
+  const [rights, setRights] = useState(() => rightsOf(keptTools));
+  const tools: TaskToolForm = { ...keptTools, ...rights };
+  const patchTools = (patch: Partial<TaskToolForm>) => {
+    setRights((current) => rightsOf({ ...tools, ...current, ...patch }));
+    setKeptTools((current) => ({ ...current, ...patch, ...rightsOf(current) }));
+  };
   // Undefined until the list loads: the switch stays usable and the server decides.
   const computerUnavailable = useScheduledTasksStore((state) => state.computerUseUnavailable) ?? null;
   const computerUnavailableCode = useScheduledTasksStore((state) => state.computerUseUnavailableCode);
@@ -552,7 +562,7 @@ export function TaskDialog({
           ? t("scheduledTasks.form.computerUseNoIdleTime")
           : `${t("scheduledTasks.form.computerUseUnavailableHere")} ${computerUnavailable}`;
   const accessBeforeComputer = useRef<TaskToolForm["access"] | null>(null);
-  const chosenBeforeAll = useRef<string[]>([]);
+  const [chosenBeforeAll, setChosenBeforeAll] = field("chosenBeforeAll");
   const refreshTasks = useScheduledTasksStore((state) => state.refresh);
   useEffect(() => {
     void refreshTasks();
@@ -574,7 +584,7 @@ export function TaskDialog({
     ? skillOptions.filter((skill) => chosenSkills.includes(skill.name) || skill.label.toLocaleLowerCase().includes(filterWord))
     : skillOptions;
   function toggleSkill(name: string, checked: boolean): void {
-    setTools((current) => {
+    setKeptTools((current) => {
       const saved = current.skills === "*" ? [] : current.skills;
       return { ...current, skills: checked ? [...saved, name] : saved.filter((entry) => entry !== name) };
     });
@@ -1238,10 +1248,10 @@ export function TaskDialog({
                 value={tools.skills === "*" ? "all" : "chosen"}
                 onValueChange={(value) => {
                   if (value === "all") {
-                    if (tools.skills !== "*") chosenBeforeAll.current = tools.skills;
+                    if (tools.skills !== "*") setChosenBeforeAll(tools.skills);
                     patchTools({ skills: "*" });
                   } else if (tools.skills === "*") {
-                    patchTools({ skills: chosenBeforeAll.current });
+                    patchTools({ skills: chosenBeforeAll });
                   }
                 }}
                 disabled={busy}
