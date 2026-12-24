@@ -68108,6 +68108,7 @@ class LlamaCppBackend:
             PythonCallAnalyses,
             has_text_only_provisional_card,
             is_high_risk_tool_call,
+            is_own_file_url,
             mcp_image_share,
             mcp_image_targets,
             never_needs_approval,
@@ -70917,6 +70918,7 @@ class LlamaCppBackend:
                             or _next_host is None
                             or _next_host in _hosts
                             or _spec.key in _keys
+                            or is_own_file_url(_spec.arguments["url"], session_id)
                             or compaction_receipt_field(_spec.arguments) is not None
                         ):
                             return
@@ -70961,7 +70963,7 @@ class LlamaCppBackend:
                         _keys.add(_spec.key)
                         _next += 1
 
-                tool_controller.begin_batch()
+                tool_controller.begin_batch(tool_calls)
                 for _call_index, tc in enumerate(tool_calls or []):
                     func = tc.get("function", {})
                     tool_name = func.get("name", "")

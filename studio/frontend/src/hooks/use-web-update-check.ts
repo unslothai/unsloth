@@ -45,7 +45,6 @@ export interface WebUpdateStatus {
   checkedAt: string;
 }
 
-/** For the sidebar button, which stays until the update is installed even if its card is dismissed. */
 export const useWebUpdateOffer = create<{ offer: WebUpdateStatus | null }>(
   () => ({ offer: null }),
 );
