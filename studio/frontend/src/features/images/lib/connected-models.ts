@@ -38,6 +38,17 @@ export function findConnectedModel(
   return models.find((m) => m.provider_id === parsed.providerId && m.id === parsed.modelId) ?? null;
 }
 
+/** Never another account's connection: a picture without a known one keeps the current pick, or the only match. */
+export function connectionForRestore(
+  models: readonly ConnectedImageModel[],
+  image: { model?: string | null; provider_id?: string | null },
+  current: string | null | undefined,
+): ConnectedImageModel | null {
+  const offering = models.filter((m) => m.id === image.model);
+  if (image.provider_id) return offering.find((m) => m.provider_id === image.provider_id) ?? null;
+  return findConnectedModel(offering, current) ?? (offering.length === 1 ? offering[0] : null);
+}
+
 export function connectedConditioning(model: ConnectedImageModel | null): DiffusionConditioning | null {
   if (!model) return null;
   return {

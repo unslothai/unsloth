@@ -6464,6 +6464,7 @@ class GalleryImage(BaseModel):
     connection_options: Optional[Dict[str, str]] = Field(
         None, description = "Settings a connected image model ran with, such as quality"
     )
+    provider_id: Optional[str] = Field(None, description = "The saved connection that drew it")
     sources: Optional[Dict[str, Any]] = Field(
         None,
         description = "Which input images were kept: init, mask and references, each a gallery id or a content "

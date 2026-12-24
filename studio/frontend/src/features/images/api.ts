@@ -448,6 +448,7 @@ export interface GalleryImage {
   sources?: { init?: ImageSourceRef; mask?: ImageSourceRef; references?: ImageSourceRef[] } | null;
   parent_id?: string | null;
   connection_options?: Record<string, string> | null;
+  provider_id?: string | null;
   created_at: number;
   xy_grid?: {
     x: { field: string; index: number | null; values: Array<number | string>; labels: string[] };

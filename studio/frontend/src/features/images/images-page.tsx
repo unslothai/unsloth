@@ -214,6 +214,7 @@ import {
   choiceOptionLabel,
   connectedConditioning,
   connectedModelId,
+  connectionForRestore,
   connectionOptionsField,
   findConnectedModel,
 } from "./lib/connected-models";
@@ -3278,7 +3279,7 @@ export function ImagesPage({
   const restoreSettings = useCallback((image: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore"): boolean => {
     // An unsupported tab would fall back to Create and pair these settings with Create's draft.
     const reopened = recipeWorkflowTab(image.workflow);
-    const connection = image.model_kind === "connection" ? connectedImageModels.find((m) => m.id === image.model) : undefined;
+    const connection = image.model_kind === "connection" ? connectionForRestore(connectedImageModels, image, externalModelId) : null;
     if (connection) {
       setExternalModelId(connectedModelId(connection));
       setConnectionChoices(image.connection_options ?? {});
@@ -3366,7 +3367,7 @@ export function ImagesPage({
     if (typeof image.reference_resolution === "number") {
       setReferenceResolution(image.reference_resolution);
     }
-    if (image.snapback) setSnapback(true);
+    if (reopened === "edit") setSnapback(image.snapback === true);
     setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
     setLocalizedLayer(null);
     setLocalizedColors([]);
@@ -3412,7 +3413,7 @@ export function ImagesPage({
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
-  }, [connectedImageModels, handleInitChange, restoreInputs, setSnapback, setSupported, changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
+  }, [connectedImageModels, externalModelId, handleInitChange, restoreInputs, setSnapback, setSupported, changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);

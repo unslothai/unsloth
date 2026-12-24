@@ -78,6 +78,13 @@ def test_gpt_image_requests(wire):
     assert b"response_format" not in sent and b'name="size"' not in sent
 
 
+def test_a_dated_snapshot_is_the_model_that_runs(wire):
+    model = "gpt-image-2.6-flare-2026-09-08"
+    wire.reply = {"data": [{"b64_json": _b64(_png())}]}
+    _run("openai", OPENAI, model, (1024, 1024), None)
+    assert json.loads(wire.sent[0].content)["model"] == model
+
+
 def test_a_custom_server_still_gets_response_format(wire):
     wire.reply = {"data": [{"b64_json": "eA=="}]}
     client = ExternalProviderClient(provider_type = "custom", base_url = "http://h/v1", api_key = "")
