@@ -339,6 +339,24 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        # As on the GPU and CPU paths: a torchcodec without FFmpeg would fail every datasets Audio column. Few Macs
+        # have FFmpeg, so only a codec that leaves audio undecodable or is broken in another way is worth a warning.
+        import warnings as _warnings
+        from .import_fixes import (
+            disable_torchcodec_if_broken as _disable_torchcodec,
+            patch_torchcodec_audio_decoder as _patch_audio_decoder,
+        )
+
+        _patch_audio_decoder()
+        with _warnings.catch_warnings():
+            _warnings.filterwarnings(
+                "ignore", message = ".*cannot load its FFmpeg libraries.*decode through soundfile"
+            )
+            _disable_torchcodec()
+        del _warnings, _disable_torchcodec, _patch_audio_decoder
+    except Exception:
+        pass
+    try:
         import unsloth_zoo
     except ImportError as _e:
         raise ImportError(

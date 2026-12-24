@@ -524,3 +524,43 @@ def test_a_decoded_row_leaves_no_ffmpeg_threads_behind(monkeypatch):
         assert not [o for o in gc.get_objects() if isinstance(o, av.filter.Graph)]
     finally:
         gc.enable()
+
+
+def test_a_mac_without_ffmpeg_decodes_audio_and_says_nothing(
+    broken_torchcodec, monkeypatch, tmp_path
+):
+    # `import unsloth` takes its own MLX branch on a Mac, which skips _gpu_init and _cpu_init.
+    import sys
+    import warnings
+
+    from datasets import Audio, Dataset, config
+
+    pkg = tmp_path / "torchcodec"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding = "utf-8")
+    (pkg / "decoders.py").write_text(
+        "raise OSError('Could not load this library: libtorchcodec_core4.dylib')\n",
+        encoding = "utf-8",
+    )
+    for name in [n for n in sys.modules if n == "torchcodec" or n.startswith("torchcodec.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(config, "TORCHCODEC_AVAILABLE", True)
+    monkeypatch.setattr(import_fixes, "_ffmpeg_on_loader_path", lambda: False)
+    monkeypatch.setattr(import_fixes, "patch_torchcodec_audio_decoder", lambda: None)
+
+    source = (_REPO / "unsloth" / "__init__.py").read_text(encoding = "utf-8")
+    [mlx_branch] = [
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "_IS_MLX"
+    ][:1]
+    [fix] = [n for n in mlx_branch.body if "disable_torchcodec_if_broken" in ast.unparse(n)]
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter("always")
+        exec(ast.unparse(fix), {"__name__": "unsloth", "__package__": "unsloth"})
+
+    row = Dataset.from_dict({"audio": [{"bytes": _wav_bytes(), "path": None}]})
+    decoded = row.cast_column("audio", Audio(sampling_rate = 16000))[0]["audio"]
+    assert len(decoded["array"]) == 1600 and sys.modules["torchcodec"] is None
+    assert not [str(w.message) for w in caught if "torchcodec" in str(w.message)]
