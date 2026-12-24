@@ -17583,6 +17583,9 @@ _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
 _UNUSED_MTP_HEAD_ENV = "UNSLOTH_UNUSED_MTP_HEAD"
 # Smaller caches lost prefill (Qwen3.6-35B-A3B, 2.9 GB cache: 0.89-0.93x).
 _MOE_CACHE_ALL_MIN_MIB = 3072
+# Full micro-batch where only the smaller one keeps the band's 0.25 share (32 GB card, about 31 GB free). auto: Flash-Next,
+# "on": every MoE, "0": none.
+_MOE_CACHE_ALL_STEP_ENV = "UNSLOTH_MOE_CACHE_ALL_STEP"
 # gpt-oss-20b decoded 0.88x with the cache on an 8 GB card.
 _MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
 # Draft depth for the same models when their routed experts spill (#22618): 2 beats 1 on chat and code on every
@@ -33690,6 +33693,18 @@ class LlamaCppBackend:
         if arch in _MOE_PIN_FOR_CACHE_ARCHS | _MOE_CACHE_ALL_EXCLUDED_ARCHS:
             return False
         return not LlamaCppBackend._llama_server_runs_on_rocm()
+
+    def _moe_cache_takes_full_step(self, model_path: Optional[str]) -> bool:
+        """All_moe models, and by _MOE_CACHE_ALL_STEP_ENV those the band admitted first (_moe_cache_follow_main)."""
+        if self._moe_cache_all_moe(model_path):
+            return True
+        switch = _moe_switch(_MOE_CACHE_ALL_STEP_ENV)
+        if switch == "off" or not self._moe_cache_follow_main:
+            return False
+        return switch == "on" or (
+            getattr(self, "_architecture", None) == _MOE_CACHE_ANY_SPILL_ARCH
+            and not self._is_qwen4_model(model_path)
+        )
 
     def _moe_cache_all_min_share(self, model_path: Optional[str]) -> float:
         """Smallest resident share the all_moe gate admits: a few tokens' routed experts and llama.cpp's
@@ -54171,7 +54186,7 @@ class LlamaCppBackend:
                         _all_moe_raise_ok
                         and _moe_cache_candidate
                         and _moe_cache_ram_ok
-                        and self._moe_cache_all_moe(model_path)
+                        and self._moe_cache_takes_full_step(model_path)
                         # Only a raise the band rules already started (a partial one) is completed.
                         and n_ubatch is not None
                         and n_ubatch != _full_raise[1]
