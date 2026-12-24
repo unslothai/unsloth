@@ -6858,8 +6858,7 @@ _QWEN4_SPILL_CTX_CAP = 65536
 _MOE_EDGE_CTX_ENV = "UNSLOTH_MOE_EDGE_CTX"
 _MOE_EDGE_MAX_CTX = int(_QWEN4_SPILL_CTX_CAP / _QWEN4_SPILL_CTX_GAIN)
 # Gemma-4-26B UD-Q3_K_XL on 16 GB: 171,776 tokens with 14,456 MiB free, 8,448 in one slot with 14,468, 122,368 with
-# 14,588. On a T4 the long plan wrote 1.03x as fast in short chats and 0.85x after 4K tokens, and read 4K prompts 1.02x
-# as fast. No faster card is timed, so only plans this short leave it.
+# 14,588. The long plan wrote 0.82x as fast on an R9700, so only plans this short leave the card.
 _MOE_EDGE_GEMMA_MAX_CTX = 16384
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
@@ -46598,13 +46597,13 @@ class LlamaCppBackend:
                             and self._kv_step_head_dims_ok()
                         )
 
-                    _moe_edge_gpu = self._mtp_draft_gpu_backend(binary)
+                    _moe_edge_gpu = (
+                        self._mtp_draft_gpu_backend(binary) if gpus and len(gpus) == 1 else None
+                    )
                     _moe_edge_qwen4 = _moe_edge_gpu == "rocm" and self._is_qwen4_model(model_path)
                     _moe_edge = bool(
                         _moe_switch(_MOE_EDGE_CTX_ENV) != "off"
                         and not (_moe_edge_plan and _moe_edge_plan.off)
-                        and gpus
-                        and len(gpus) == 1
                         and (server_caps or {}).get("supports_moe_cache_auto")
                         and _moe_switch(_MOE_CACHE_ENV) != "off"
                         and (
