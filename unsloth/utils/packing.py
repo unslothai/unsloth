@@ -920,10 +920,23 @@ def packed_rows_keep_window(model) -> bool:
             module.training = mode
 
 
+def _flash_takes_window(config, device, dtype) -> bool:
+    """Flash attention runs a packed row with this window. Where it cannot (T4, GTX, RTX 20, Windows, AMD) each long
+    document needs its own mask, not measured faster than a padded batch."""
+    from .attention_dispatch import _torch_varlen_takes
+
+    if not torch.backends.cuda.flash_sdp_enabled():
+        return False
+    head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+    query = torch.empty(1, 2, 1, head_dim, device = device, dtype = dtype)
+    key = query[:, :1]
+    return _torch_varlen_takes(query, key, key, {}, True, config.sliding_window)
+
+
 def pack_rows_past_window(model, trainer) -> None:
-    """Let packed GRPO batches hold rows longer than the sliding window where the packed row keeps it. As padded
-    batches they compiled every block again and ran slower. Records the attention implementation that was checked:
-    a model switched to another one afterwards goes back to padded batches."""
+    """Let packed GRPO batches hold rows longer than the sliding window where flash attention runs them and the packed
+    row keeps the window. As padded batches they compiled every block again and ran slower. Records the attention
+    implementation that was checked: a model switched to another one afterwards goes back to padded batches."""
     if os.environ.get("UNSLOTH_GRPO_PACK_PAST_WINDOW", "1").strip().lower() in (
         "0",
         "false",
@@ -933,11 +946,13 @@ def pack_rows_past_window(model, trainer) -> None:
         return
     keeps = False
     try:
-        device = model.get_input_embeddings().weight.device.type
+        weight = model.get_input_embeddings().weight
         dtype = getattr(trainer, "_autocast_dtype", torch.bfloat16)
         enabled = bool(getattr(trainer, "_autocast_enabled", False))
-        with torch.autocast(device, dtype = dtype, enabled = enabled):
-            if packed_rows_keep_window(model):
+        with torch.autocast(weight.device.type, dtype = dtype, enabled = enabled):
+            if _flash_takes_window(
+                model.config, weight.device, dtype if enabled else weight.dtype
+            ) and packed_rows_keep_window(model):
                 keeps = model.config._attn_implementation
     except Exception as exc:
         logging.getLogger(__name__).info(f"Unsloth: sliding window check could not run ({exc})")

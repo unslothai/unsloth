@@ -71,7 +71,8 @@ def _gradients(model, logits):
 
 
 @pytest.mark.parametrize("name", MODELS)
-def test_long_packed_rows_score_like_the_rows_alone(name, packing_module):
+def test_long_packed_rows_score_like_the_rows_alone(name, packing_module, monkeypatch):
+    monkeypatch.setattr(_packing(), "_flash_takes_window", lambda *args: True, raising = False)
     model = _tiny(name).train()
     _namespace()[HELPER](_trainer(), model)
     assert model._unsloth_packed_rows_keep_window == "sdpa"
@@ -145,6 +146,24 @@ def test_models_that_stay_padded(packing_module):
     assert keeps(model) is False
 
 
+@pytest.mark.parametrize("takes, flash_on, packs", [(1, 1, "sdpa"), (0, 1, False), (1, 0, False)])
+def test_long_rows_stay_padded_without_flash_attention(
+    takes, flash_on, packs, packing_module, monkeypatch
+):
+    asked, model = [], _tiny("gemma3")
+
+    def torch_varlen_takes(query, key, value, options, causal, window):
+        asked.append((query.shape[-1], causal, window))
+        return bool(takes)  # False: T4, RTX 20, Windows
+
+    module = types.SimpleNamespace(_torch_varlen_takes = torch_varlen_takes)
+    monkeypatch.setitem(sys.modules, "unsloth.utils.attention_dispatch", module)
+    monkeypatch.setattr(torch.backends.cuda, "flash_sdp_enabled", lambda: bool(flash_on))
+    _namespace()[HELPER](_trainer(), model)
+    assert model._unsloth_packed_rows_keep_window == packs
+    assert asked == [(8, True, WINDOW)] * flash_on  # head size, causal, window
+
+
 def test_off_switch(packing_module, monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_PACK_PAST_WINDOW", "0")
     model = _tiny("gemma3")
@@ -183,6 +202,7 @@ def _block_compile(monkeypatch, scopes):
 
 def test_checks_that_run_once_do_not_compile(packing_module, monkeypatch):
     scopes, model = [], _tiny("gemma3")
+    monkeypatch.setattr(_packing(), "_flash_takes_window", lambda *args: True, raising = False)
     _block_compile(monkeypatch, scopes)
     _namespace()[HELPER](_trainer(), model)
     assert scopes == [True, None] * 2  # the leak probe and the window check
