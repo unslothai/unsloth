@@ -70,6 +70,20 @@ def _in_checkpoint_saved_tensors_hooks():
     return getattr(_CHECKPOINT_DEPTH, "n", 0) > 0
 
 
+# torch 2.6 and 2.7 cannot trace into a Params4bit: MatMul4Bit runs between their graphs and keeps nothing.
+_TRACES_4BIT = tuple(int(x) for x in torch.__version__.split(".")[:2]) >= (2, 8)
+
+
+def _traced_linear(A, decode, weight, bias):
+    """The decoded weight as a checkpoint: torch.compile would save it from the forward to the backward, for every
+    layer at once, which is the whole model in 16 bit."""
+    import torch.utils.checkpoint
+
+    # Looked up at call time: Unsloth's gradient checkpointing replaces this object.
+    W = torch.utils.checkpoint.checkpoint(decode, weight, use_reentrant = False)
+    return F_nn.linear(A, W, bias)
+
+
 class MatMul4Bit(torch.autograd.Function):
     @staticmethod
     def forward(
@@ -187,6 +201,13 @@ def matmul_4bit(
         return F_nn.linear(A, A.new_zeros(N, K), bias)
     if A.requires_grad or (bias is not None and bias.requires_grad):
         if torch.is_grad_enabled():
+            if _TRACES_4BIT and out is None and torch.compiler.is_compiling():
+                return _traced_linear(
+                    A,
+                    lambda B: F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(A.dtype),
+                    B,
+                    bias,
+                )
             return MatMul4Bit.apply(A, B, out, bias, quant_state)
     result = _decode_rows(A, B, quant_state, bias)
     if result is not None:

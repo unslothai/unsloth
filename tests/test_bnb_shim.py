@@ -684,3 +684,38 @@ def test_paged_optimizers_still_offload_their_state():
     assert out["PagedAdamW"] == [True, True]
     assert out["AdamW8bit"] == [False, True]
     assert out["real_paged"] is True
+
+
+def test_torch_compile_does_not_keep_the_decoded_weights():
+    """A traced step saved every layer's 16-bit weight from the forward to the backward: 2.4 GB more for a 2B model."""
+    out = run(
+        """
+        assert shim.install()
+        import torch, bitsandbytes as bnb
+        layers = []
+        for _ in range(3):
+            w = torch.randn(256, 192) * 0.02
+            l = bnb.nn.Linear4bit(192, 256, bias = False, compute_dtype = torch.float32, quant_type = "nf4")
+            l.weight = bnb.nn.Params4bit(w, requires_grad = False, quant_type = "nf4", module = l).to("cpu")
+            layers.append(torch.nn.Sequential(torch.nn.Linear(100, 192), l, torch.nn.Linear(256, 100)))
+        model = torch.nn.Sequential(*layers)
+        x = torch.randn(4, 100)
+        want = model(x).sum()
+        want.backward()
+        grad = model[0][0].weight.grad.clone()
+        model.zero_grad()
+        traced, saved = torch.compile(model, backend = "aot_eager_decomp_partition"), []
+        keep = lambda t: (saved.append((tuple(t.shape), t.is_floating_point())), t)[1]
+        with torch.autograd.graph.saved_tensors_hooks(keep, lambda t: t):
+            y = traced(x).sum()
+        y.backward()
+        got = [
+            len(saved) > 0,
+            sum(1 for shape, floating in saved if floating and shape in ((256, 192), (192, 256))),
+            torch.allclose(y, want, rtol = 1e-5),
+            torch.allclose(model[0][0].weight.grad, grad, rtol = 1e-4, atol = 1e-6),
+        ]
+        print("OUT " + json.dumps(got))
+        """,
+    )
+    assert out == [True, 0, True, True]
