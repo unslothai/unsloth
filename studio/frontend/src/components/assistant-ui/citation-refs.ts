@@ -212,6 +212,15 @@ export function supportingSentence(
   return best?.sentence ?? null;
 }
 
+const NEGATION =
+  /(?<!\p{L})(?:not?|never|none|cannot|without|nicht|kein\p{L}*|ohne|pas|jamais|sans|nunca|sin|não|sem|non|senza|не|нет|без)(?!\p{L})|n['’]t(?!\p{L})|[不没沒未無]|ない|ません|않|없|ไม่/iu;
+
+/** Shared words alone would let "is not covered" cite a passage that says it is. */
+function contradicts(sentence: string, passage: string): boolean {
+  const support = supportingSentence(sentence, passage) ?? "";
+  return NEGATION.test(sentence) !== NEGATION.test(support);
+}
+
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 
@@ -301,7 +310,11 @@ export function addMissingCitations(
         open = "";
       }
       if (open) sentences.push(open);
-      const cited = sentences.map((sentence) => match(sentence));
+      const cited = sentences.map((sentence) => {
+        const number = match(sentence);
+        const passage = passages.find((p) => p.number === number);
+        return passage && !contradicts(sentence, passage.text) ? number : null;
+      });
       return sentences
         .map((sentence, i) => {
           const number = cited[i];
