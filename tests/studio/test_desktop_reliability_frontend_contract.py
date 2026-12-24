@@ -67,6 +67,7 @@ CLIPBOARD_FILES = FRONTEND / "features/chat/utils/clipboard-files.ts"
 CLIPBOARD_PAYLOAD = FRONTEND / "features/chat/utils/clipboard-payload.ts"
 TAURI_CAPABILITIES = REPO / "studio/src-tauri/capabilities/default.json"
 CHAT_PAGE = FRONTEND / "features/chat/chat-page.tsx"
+API_PAGE = FRONTEND / "features/api-monitor/api-monitor-page.tsx"
 CHAT_HEADER_MENU = FRONTEND / "features/chat/components/chat-header-menu.tsx"
 BROWSER_TOGGLE = FRONTEND / "features/browser/browser-toggle.tsx"
 TRAINING_CONFIG_ACTIONS = FRONTEND / "features/studio/wizard/config-actions.tsx"
@@ -2458,7 +2459,7 @@ def test_the_top_bar_height_follows_the_ui_scale():
         body = provider.split(f"const {chrome} = {{", 1)[1].split("} as CSSProperties", 1)[0]
         stated = re.findall(r'"--studio-chat-header-height":\s*"([^"]+)"', body)
         assert len(stated) == 1 and re.fullmatch(scaled, stated[0]), (chrome, stated)
-    for page in (NAVBAR, IMAGES_PAGE, AUDIO_PAGE, VIDEO_PAGE, CHAT_PAGE):
+    for page in (NAVBAR, IMAGES_PAGE, AUDIO_PAGE, VIDEO_PAGE, CHAT_PAGE, API_PAGE):
         source = page.read_text(encoding = "utf-8")
         assert _BAR_HEIGHT in source, page.name
         assert not re.search(
