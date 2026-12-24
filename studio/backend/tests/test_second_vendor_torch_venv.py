@@ -34,9 +34,13 @@ _rocm = _load_sibling("test_rocm_torch_explicit_request")
 _fn = _rocm._shell_function
 
 
-def _run(script: str, env: "dict | None" = None) -> subprocess.CompletedProcess:
+def _run(
+    script: str,
+    env: "dict | None" = None,
+    shell: str = "bash",
+) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", "-c", script], capture_output = True, text = True, env = _rocm._clean_env(env)
+        [shell, "-c", script], capture_output = True, text = True, env = _rocm._clean_env(env)
     )
 
 
@@ -345,6 +349,8 @@ def _install(
     pip_fails: bool = False,
     errexit: bool = False,
     no_rollback: bool = False,
+    marker_fails: bool = False,
+    shell: str = "bash",
 ) -> subprocess.CompletedProcess:
     """_install_second_vendor_torch with uv and the index lookup stubbed, in a scratch STUDIO_HOME."""
     wrapper = _fake_python(tmp_path, torch_version)
@@ -364,14 +370,15 @@ def _install(
             "'torch>=2.4,<2.12.0' 'torchvision>=0.19,<0.27.0' 'torchaudio>=2.4,<2.12.0'; }",
             # uv venv: lay out bin/python as the stub python; uv pip install: succeed or fail.
             "run_install_cmd() { shift; [ \"$1 $2\" = 'uv venv' ] || return 1; "
-            f'eval "_d=\\${{$#}}"; mkdir -p "$_d/bin"; ln -s "{wrapper}" "$_d/bin/python"; }}',
+            f'eval "_d=\\${{$#}}"; mkdir -p "$_d/bin"; ln -s "{wrapper}" "$_d/bin/python"; '
+            + ('mkdir "$_d/.unsloth-second-torch-owned"; }' if marker_fails else "}"),
             f"run_install_cmd_retry() {{ return {pip_rc}; }}",
             '_run_uv_venv() { _l="$1"; shift; run_install_cmd "$_l" uv venv "$@"; }',
             _fn("_install_second_vendor_torch"),
             f'_install_second_vendor_torch "{sys.executable}" https://download.pytorch.org/whl/cu128; echo "RC=$?"',
         ]
     )
-    return _run(script)
+    return _run(script, shell = shell)
 
 
 def test_the_install_step_records_a_venv_the_helper_reads(tmp_path):
@@ -383,6 +390,13 @@ def test_the_install_step_records_a_venv_the_helper_reads(tmp_path):
     assert record["vendor"] == "rocm" and record["torch_version"] == "2.11.0+rocm7.0", record
     found = second_torch_venv(studio, main_vendor = "cuda")
     assert found is not None and found.vendor == "rocm"
+
+
+def test_an_unwritable_marker_does_not_end_the_installer(tmp_path):
+    """install.sh runs under /bin/sh, where a failed redirection on `:` exits the whole shell."""
+    out = _install(tmp_path, torch_version = "2.11.0+rocm7.0", marker_fails = True, shell = "sh")
+    assert "RC=0" in out.stdout and "main install is unaffected" in out.stdout, out
+    assert not (tmp_path / "studio" / "unsloth_studio_rocm").exists()
 
 
 def test_a_wrong_vendor_torch_is_not_recorded(tmp_path):

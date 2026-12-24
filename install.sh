@@ -8888,8 +8888,9 @@ _install_second_vendor_torch() {  # main venv python, main index URL
         rm -f "$_svt_record" 2>/dev/null && rm -rf "$_svt_old" 2>/dev/null || true
     fi
     _svt_py="$_svt_dir/bin/python"
+    # The marker is written in a subshell: a failed redirection on `:` ends a POSIX shell.
     if ! _run_uv_venv "create second venv ($_svt_vendor)" --python "$1" "$_svt_dir" \
-       || ! : > "$_svt_dir/.unsloth-second-torch-owned" \
+       || ! (: > "$_svt_dir/.unsloth-second-torch-owned") 2>/dev/null \
        || ! run_install_cmd_retry "install PyTorch ($_svt_vendor, second venv)" uv pip install --python "$_svt_py" \
             "$_svt_torch" "$_svt_tv" "$_svt_ta" --default-index "$_svt_index"; then
         rm -rf "$_svt_dir" 2>/dev/null || true
