@@ -124,8 +124,8 @@ export function ToolConfirmationControls({
           fullAccess,
         );
         if (ok && getAuthSessionEpoch() === epoch) {
-          if (fullAccess && confirmation.runId &&
-            useChatRuntimeStore.getState().chatPermissionChoiceVersion === choiceVersion) {
+          const sameChoice = useChatRuntimeStore.getState().chatPermissionChoiceVersion === choiceVersion;
+          if (fullAccess && confirmation.runId && sameChoice) {
             // Autosave may adopt the first turn while the POST is in flight.
             const current = useChatRuntimeStore.getState().toolConfirmations[toolCallId];
             const target = current?.approvalId === confirmation.approvalId ? current : confirmation;
@@ -136,7 +136,7 @@ export function ToolConfirmationControls({
             });
           }
           // Only after the backend accepted, or a failed press auto-approves.
-          if (alsoAlways && autoAllowKey) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
+          if (alsoAlways && autoAllowKey && sameChoice) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
           if (alsoAlways) void alwaysAllowMcpTool(toolName, mcpTool);
           if (alwaysApp) void alwaysAllowComputerUseApp(alwaysApp).catch(() => undefined);
           setDecided(true);

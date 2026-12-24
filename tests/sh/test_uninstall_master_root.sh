@@ -127,10 +127,11 @@ mkdir -p "$MR6/node" "$MR6/.staging/somebody-elses"
 run_block "$HOME" "$MR6"
 assert_dir "a non-empty .staging is kept whole" "$MR6/.staging/somebody-elses"
 MR7="$_TMP_ROOT/staged-empty"
-mkdir -p "$MR7/node" "$MR7/.staging"
+mkdir -p "$MR7/node" "$MR7/.staging/llama.cpp.downloads/b1/0123456789abcdef"
+: > "$MR7/.staging/llama.cpp.downloads/b1/0123456789abcdef/app.zip.part"
 : > "$MR7/node/.unsloth-studio-owned"
 run_block "$HOME" "$MR7"
-assert_nodir "an empty .staging is pruned" "$MR7/.staging"
+assert_nodir "an unfinished download goes, and .staging with it" "$MR7/.staging"
 
 echo "== an unset or default root selects nothing =="
 got=$( ( HOME="$HOME"; export HOME; unset UNSLOTH_HOME; . "$HELPERS_FILE"; _master_root ) )

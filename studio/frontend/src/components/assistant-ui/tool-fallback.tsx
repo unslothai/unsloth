@@ -40,6 +40,7 @@ import {
   isSandboxToolResult,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
+import { withoutRagSources } from "@/components/assistant-ui/citation-utils";
 import { SandboxFiles } from "@/components/assistant-ui/sandbox-files-view";
 import { openImageViewer } from "@/components/image-viewer";
 // eslint-disable-next-line no-restricted-imports -- not exported by the feature barrel
@@ -648,7 +649,9 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         ? plainBrowserResult(result)
         : toolName === COMPUTER_USE_TOOL
           ? plainComputerResult(result)
-          : (widget?.text ?? result);
+          : toolName === "search_conversation"
+            ? withoutRagSources(result)
+            : (widget?.text ?? result);
   const computerSteps = toolName === COMPUTER_USE_TOOL ? describeComputerCall(argsText) : [];
 
   const picture =

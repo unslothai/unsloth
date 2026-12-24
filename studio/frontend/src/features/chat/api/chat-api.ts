@@ -38,6 +38,7 @@ import { validateRequestBody, wireLoadRequest } from "../lib/load-request";
 import type {
   MessageRecord,
   ModelType,
+  MovedFiles,
   ProjectPatch,
   ProjectRecord,
   ThreadRecord,
@@ -1320,11 +1321,13 @@ export type ChatThreadWritePatch = Partial<ThreadRecord> & {
   settingsWriter?: string;
 };
 
+export type PatchedThreadRecord = ThreadRecord & { movedFiles?: MovedFiles | null };
+
 export async function updateChatThread(
   threadId: string,
   patch: ChatThreadWritePatch,
   options: UpdateChatThreadOptions = {},
-): Promise<ThreadRecord> {
+): Promise<PatchedThreadRecord> {
   const body: Record<string, unknown> = { ...patch };
   if (options.expectedTitle !== undefined) {
     body.expectedTitle = options.expectedTitle;
@@ -1345,7 +1348,7 @@ export async function updateChatThread(
     [threadId],
     options.signal,
   );
-  const thread = await parseJsonOrThrow<ThreadRecord>(response);
+  const thread = await parseJsonOrThrow<PatchedThreadRecord>(response);
   if (options.notify !== false) notifyChatHistoryUpdated({ thread });
   return thread;
 }

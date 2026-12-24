@@ -62,13 +62,24 @@ def check_edge_cases(page):
     expect(attempts).to_have_text("1")
     expect(rows.last).to_have_attribute("data-queue-item-id", "q0")
 
-    # Some IMEs report legacy keyCode 229 after isComposing becomes false.
     reset()
     rows.first.get_by_role("button", name = re.compile("^More options")).click()
     page.get_by_role("menuitem", name = "Edit message", exact = True).click()
     editor = page.get_by_role("textbox", name = "Edit queued prompt 1", exact = True)
     editor.fill("日本語の下書き")
-    editor.dispatch_event("keydown", {"key": "Enter", "ctrlKey": True, "keyCode": 229})
+    # In one task: the key only counts as confirming right after the composition (#25787).
+    editor.evaluate(
+        """(input) => {
+          const send = (event) => input.dispatchEvent(event);
+          send(new CompositionEvent("compositionstart", { bubbles: true }));
+          send(new CompositionEvent("compositionend", { bubbles: true }));
+          send(
+            new KeyboardEvent("keydown", {
+              key: "Enter", ctrlKey: true, keyCode: 229, bubbles: true, cancelable: true,
+            }),
+          );
+        }"""
+    )
     expect(editor).to_be_visible()
     expect(editor).to_have_value("日本語の下書き")
     editor.press("Escape")

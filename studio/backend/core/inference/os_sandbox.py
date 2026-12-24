@@ -20,6 +20,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, BinaryIO, Callable, Literal
 from loggers import get_logger
 
@@ -684,6 +685,20 @@ def _linux_userns_blocked_by_apparmor() -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return probe.returncode != 0
+
+
+def runtime_prefixes(workdir: str | None = None) -> tuple[str, ...]:
+    prefixes = (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
+    base = getattr(sys, "_base_executable", "") or sys.executable
+    # uv venvs run through a cpython-3.13-* directory link that newer builds report as no prefix.
+    linked = os.path.dirname(os.path.dirname(base))
+    target = os.path.realpath(linked)
+    if target not in map(os.path.realpath, prefixes):
+        return prefixes
+    # Files a tool can write stay out by their path in the workdir, which the link would hide.
+    if workdir and Path(target).is_relative_to(os.path.realpath(workdir)):
+        return prefixes
+    return (*prefixes, linked)
 
 
 @functools.lru_cache(maxsize = 1)

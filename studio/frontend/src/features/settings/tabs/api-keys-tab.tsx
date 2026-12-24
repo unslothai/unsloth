@@ -181,7 +181,7 @@ export function ApiKeysTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex min-w-0 items-center justify-between gap-4 pr-8">
+      <header className="flex min-w-0 items-center justify-between gap-4 pr-8 group-data-stacked/settings:flex-wrap group-data-stacked/settings:gap-3 group-data-stacked/settings:pr-0">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex min-w-0 items-baseline gap-2">
             <h1 className="text-xl font-semibold font-heading">

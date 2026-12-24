@@ -93,7 +93,8 @@ class ScheduledTaskCreate(BaseModel):
     skills: Skills = None
     access: Access = "sandboxed"
     sandboxLevel: SandboxLevel = "high"
-    maxToolCalls: MaxToolCalls = 50
+    # The run limit in minutes is what ends a task that never finishes.
+    maxToolCalls: MaxToolCalls = 200
     maxRunMinutes: MaxRunMinutes = 30
     mcpServerIds: McpServerIds = Field(default_factory = list)
     threadId: Optional[ThreadId] = None
@@ -170,7 +171,7 @@ class ScheduledTask(BaseModel):
     skills: Optional[Union[Literal["*"], list[str]]] = None
     access: Access = "sandboxed"
     sandboxLevel: SandboxLevel = "high"
-    maxToolCalls: int = 50
+    maxToolCalls: int = 200
     maxRunMinutes: int = 30
     mcpServerIds: McpServerIds = Field(default_factory = list)
     threadId: Optional[str] = None

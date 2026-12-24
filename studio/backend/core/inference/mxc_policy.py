@@ -34,6 +34,8 @@ MAX_COMMAND_LINE = 32767
 _CMD_NAMES = {"cmd", "cmd.exe"}
 _CMD_SWITCHES = {"/d", "/s"}
 _DRIVE_ROOT = re.compile(r"[A-Za-z]:\\\Z")
+# Backstop: wxc-exec does not report its own timeout, so Studio's limit must fire first.
+_CLOCK_MARGIN_S = 5
 
 
 def _studio_ui_policy() -> dict:
@@ -648,7 +650,7 @@ def build_launch_request(
             "env": [f"{key}={value}" for key, value in sorted(workload_env.items())],
             "timeout": 0
             if plan.timeout_seconds is None
-            else max(1, int(plan.timeout_seconds * 1000)),
+            else max(1, int((plan.timeout_seconds + _CLOCK_MARGIN_S) * 1000)),
         },
         "filesystem": {
             "readwritePaths": readwrite,

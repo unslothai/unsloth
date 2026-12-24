@@ -240,6 +240,21 @@ test("Always allow is its own button, with Full Access behind its chevron", asyn
   assert.equal(controls(harness({ disclosure: true }).render()), "Share image once|Deny");
 });
 
+test("a permission level picked while Always allow is being sent wins over it", async () => {
+  for (const picked of [true, false]) {
+    const h = harness();
+    const remembered: unknown[][] = [];
+    h.state.allowToolAlways = (...args: unknown[]) => { remembered.push(args); };
+    let finish!: (ok: boolean) => void;
+    h.setAnswer(() => new Promise((resolve) => { finish = resolve; }));
+    click(h.get(h.render(), "Button", "Always allow"));
+    if (picked) h.state.chatPermissionChoiceVersion += 1;
+    finish(true);
+    await settle();
+    assert.equal(remembered.length, picked ? 0 : 1);
+  }
+});
+
 test("an app new to the chat can be always allowed from its card, a risky call cannot", async () => {
   const h = harness();
   h.state.permissionMode = "auto";

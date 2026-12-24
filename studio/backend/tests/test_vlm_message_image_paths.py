@@ -7,6 +7,7 @@ name only files it may read there, as in flat image columns and video parts. The
 import io
 
 import pytest
+from datasets import Dataset
 
 from auth import policy
 from utils import hf_cache_settings
@@ -47,7 +48,11 @@ def _rows(image):
     ]
 
 
-def _format(rows, account):
+def _format(
+    rows,
+    account,
+    mapping = None,
+):
     from utils.datasets.dataset_utils import format_and_template_dataset
     return run_as(
         account,
@@ -57,6 +62,7 @@ def _format(rows, account):
         tokenizer = None,
         is_vlm = True,
         format_type = "auto",
+        custom_format_mapping = mapping,
     )
 
 
@@ -75,6 +81,25 @@ def test_a_managed_account_cannot_name_a_host_image_in_a_messages_row(tmp_path, 
 
     assert result["success"] is False
     assert any("not readable by this account" in error for error in result["errors"])
+
+
+@pytest.mark.parametrize("cell", [lambda p: [p], lambda p: [{"path": p, "bytes": None}]])
+@pytest.mark.parametrize(
+    "column, text",
+    [
+        ("answer", "red"),
+        ("chat", [{"role": "user", "content": "what?"}, {"role": "assistant", "content": "red"}]),
+    ],
+)
+def test_a_managed_account_cannot_name_a_host_image_in_a_mapped_list(tmp_path, column, text, cell):
+    from utils.account_context import OWNER
+
+    secret = _png(tmp_path / "owner-private" / "scan.png")
+    rows = Dataset.from_list([{"images": cell(secret), "question": "what?", column: text}])
+    mapping = {"images": "image", column: "text"}
+
+    assert _format(rows, ALICE, mapping)["success"] is False
+    assert _format(rows, OWNER, mapping)["success"] is True
 
 
 def test_a_managed_accounts_own_image_still_trains(tmp_path):

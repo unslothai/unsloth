@@ -34,7 +34,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Optio
 
 
 from core import chat_originals
-from storage import sqlite_gate
+from storage import db_repair, sqlite_gate
 from utils.account_context import is_owner_context
 from utils.paths import (
     ensure_account_dir,
@@ -4015,6 +4015,7 @@ def clear_chat_history_with_replay_status(
                 ),
             )
         conn.commit()
+        db_repair.remove_damaged_copies(studio_db_path())
         if include_chat_generation_runs:
             return removed, active_runs, active_chat_runs, False
         return removed, active_runs, False
@@ -6538,6 +6539,21 @@ def get_chat_message(thread_id: str, message_id: str) -> Optional[dict]:
             (thread_id, message_id),
         ).fetchone()
         return _chat_message_from_row(row) if row is not None else None
+    finally:
+        conn.close()
+
+
+def project_shares_attachment(project_id: str, thread_id: str, sha256: str) -> bool:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT 1 FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
+            WHERE t.project_id = ? AND t.id <> ? AND instr(m.attachments_json, ?) LIMIT 1
+            """,
+            (project_id, thread_id, sha256),
+        ).fetchone()
+        return row is not None
     finally:
         conn.close()
 

@@ -47,6 +47,12 @@ export type ProjectPatch = Omit<Partial<ProjectRecord>, "skillChoices"> & {
   folderSkillsFor?: string | null;
 };
 
+export interface MovedFiles {
+  kept: string[];
+  renamed: Record<string, string>;
+  ownFolder: boolean;
+}
+
 export interface ThreadRecord {
   id: string;
   title: string;
@@ -97,5 +103,8 @@ export interface ParsedConversation {
   branchHeadId?: string;
   archived?: boolean;
   createdAt?: number;
+  importId?: string;
+  sourceIds?: Map<string, string>;
+  project?: { id: string; name: string };
   thread?: Partial<Omit<ThreadRecord, "id" | "title" | "archived">>;
 }

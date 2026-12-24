@@ -38,11 +38,11 @@ from core.inference.http_stream import aiter_sse_lines
 from core.inference.stream_errors import stream_error_from_chunk
 from core.inference.tool_loop_controller import is_tool_error, strip_result_for_model
 from core.inference.tools import (
-    EMPTY_SEARCH_RESULTS,
     RAG_SOURCES_SENTINEL,
     execute_mcp_tool,
     is_unreadable_page,
     execute_tool,
+    found_nothing,
     is_high_risk_tool_call,
     mcp_search_tools,
     mcp_thread_scope,
@@ -1166,11 +1166,7 @@ def _research_step_failed(web_result: str, rag_sources: list[dict]) -> bool:
     """empty searches must report missing evidence even when the tool succeeds."""
     if rag_sources:
         return False
-    return (
-        is_tool_error(web_result)
-        or web_result.strip() in EMPTY_SEARCH_RESULTS
-        or is_unreadable_page(web_result)
-    )
+    return is_tool_error(web_result) or found_nothing(web_result) or is_unreadable_page(web_result)
 
 
 def _preferred_step_error(current: str, candidate: str) -> str:

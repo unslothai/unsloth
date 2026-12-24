@@ -619,6 +619,14 @@
       "reason": "Probes fixed SSM kernel package names."
     },
     {
+      "file": "studio/backend/utils/subprocess_compat.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "fb9590ed72886a91",
+      "count": 1,
+      "reason": "Loads the installed unsloth/_windows_refused_libraries.py (a constant file name of our own package, located via find_spec), without importing unsloth."
+    },
+    {
       "file": "studio/backend/utils/third_party_source.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -745,6 +753,14 @@
       "digest": "8c9ff15e7eed9db1",
       "count": 1,
       "reason": "Loads unsloth's own hf cache helper from the installed package directory; the path is derived from __file__."
+    },
+    {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "445f54e7d77abe6c",
+      "count": 1,
+      "reason": "Loads cuda_utils / hip_utils from the installed unsloth_triton_helper package (our signed wheel); the file name is a hash of Triton's own source."
     },
     {
       "file": "unsloth/dataset_num_proc.py",

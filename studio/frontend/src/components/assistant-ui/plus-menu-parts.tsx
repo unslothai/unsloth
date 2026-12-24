@@ -195,7 +195,8 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
   chatWithFiles: "Chat with files",
   browserUse: "Browser use",
   computerUse: "Computer use",
-  mcp: "Apps & Skills",
+  mcp: "MCP",
+  skills: "Skills",
   memory: "Memory",
   enhancePrompt: "Enhance prompt",
   savedPrompts: "Saved prompts",
@@ -218,7 +219,8 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   chatWithFiles: "Ask questions about your docs",
   browserUse: "Control the in-app browser",
   computerUse: "Control your desktop",
-  mcp: "Pick what this chat can use",
+  mcp: "Connect servers and plugins",
+  skills: "Load agent skills when relevant",
   memory: "Remember things across chats",
   enhancePrompt: "Polish your message",
   savedPrompts: "Reuse prompts and lists",
@@ -255,7 +257,8 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   chatWithFiles: "rag documents pdf knowledge",
   browserUse: "browser web agent click",
   computerUse: "desktop screen mouse agent",
-  mcp: "mcp servers plugins connectors connected apps integrations agent skills",
+  mcp: "servers plugins connectors connected apps integrations",
+  skills: "agent skills",
   memory: "remember",
   enhancePrompt: "rewrite improve rephrase",
   savedPrompts: "prompt library template list",
@@ -282,7 +285,7 @@ export function matchesPlusQuery(
 // Rows shown under their Settings > Chat menu name, so a translated label is searchable too.
 const MENU_LABEL_KEYS = new Set([
   "addFiles", "library", "webSearch", "tools", "deepResearch", "browserUse", "computerUse",
-  "chatWithFiles", "mcp", "memory", "enhancePrompt", "savedPrompts", "compareChat",
+  "chatWithFiles", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat",
   "exportChat", "createImage",
 ]);
 

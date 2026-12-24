@@ -2,15 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import {
-  type ComponentProps,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { type ComponentProps, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
   ArrowUpIcon,
   CornerDownRightIcon,
@@ -40,7 +32,11 @@ import { usePromptQueueReorder } from "./use-prompt-queue-reorder";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { QueueResumeIcon } from "@/components/assistant-ui/queue-resume-icon";
 import {
+  composerKeyEventForImeSubmit,
   composerSubmitIntent,
+  imeOwnsInputKeydown,
+  inputImeHandlers,
+  newInputImeState,
   type PromptQueueUIEntry,
   type PromptQueueUIItem,
   useChatPreferencesStore,
@@ -48,9 +44,6 @@ import {
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-
-// Matches the composer's IME watchdog.
-const IME_STUCK_TIMEOUT_MS = 2500;
 
 type PromptQueueListProps = {
   entry: PromptQueueUIEntry;
@@ -186,8 +179,7 @@ export function PromptQueueList({
   const [draft, setDraft] = useState(parkedEdit?.editDraft ?? "");
   const [announcement, setAnnouncement] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const composingRef = useRef(false);
-  const composingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [ime] = useState(newInputImeState);
   const editFromMenuRef = useRef(false);
   const pointerDownRef = useRef<{ target: EventTarget | null; at: number }>({
     target: null,
@@ -230,25 +222,6 @@ export function PromptQueueList({
     inputRef.current?.select();
   }, [activeEditingId]);
 
-  // Some IMEs never send compositionend; drop the flag after a quiet spell.
-  const setComposing = useCallback((next: boolean) => {
-    composingRef.current = next;
-    if (composingTimerRef.current) clearTimeout(composingTimerRef.current);
-    composingTimerRef.current = next
-      ? setTimeout(() => {
-          composingTimerRef.current = null;
-          composingRef.current = false;
-        }, IME_STUCK_TIMEOUT_MS)
-      : null;
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (composingTimerRef.current) clearTimeout(composingTimerRef.current);
-    },
-    [],
-  );
-
   const parkEditRef = useRef(() => {});
   useEffect(() => {
     parkEditRef.current = () => {
@@ -265,7 +238,6 @@ export function PromptQueueList({
     if (activeEditingId && activeEditingId !== item.id) {
       onEditDraft(activeEditingId, null);
     }
-    setComposing(false);
     setDraft(item.prompt);
     setEditingId(item.id);
   }
@@ -364,27 +336,31 @@ export function PromptQueueList({
                         onChange={(event) =>
                           setDraft(event.currentTarget.value)
                         }
-                        onCompositionStart={() => setComposing(true)}
-                        onCompositionUpdate={() => setComposing(true)}
-                        onCompositionEnd={() => setComposing(false)}
-                        // Blur commits or cancels any composition first, so this reset is safe.
-                        onBlur={() => setComposing(false)}
+                        {...inputImeHandlers(ime)}
                         onKeyDown={(event) => {
+                          const submits = (repeat: boolean) =>
+                            composerSubmitIntent(
+                              { ...composerKeyEventForImeSubmit(event), repeat },
+                              sendShortcut,
+                              event.currentTarget.value,
+                            );
+                          const wasComposing = ime.open;
                           // The candidate window owns this key; cancelling here would discard the draft.
                           if (
-                            event.nativeEvent.isComposing ||
-                            event.nativeEvent.keyCode === 229
+                            imeOwnsInputKeydown(event, ime, {
+                              modifiedEnterSubmits: true,
+                            })
                           ) {
-                            setComposing(true);
-                            return;
-                          }
-                          if (composingRef.current) {
-                            // Candidate-confirming Enter can arrive as non-composing; keep it gated.
-                            if (event.key === "Enter") {
-                              if (!event.shiftKey) event.preventDefault();
-                              return;
+                            // A confirming or held Enter must not add a line break either.
+                            if (
+                              event.keyCode !== 229 &&
+                              event.key === "Enter" &&
+                              !event.shiftKey &&
+                              (wasComposing || submits(false))
+                            ) {
+                              event.preventDefault();
                             }
-                            setComposing(false);
+                            return;
                           }
                           if (event.key === "Escape") {
                             event.preventDefault();
@@ -392,22 +368,7 @@ export function PromptQueueList({
                             finishEditing();
                             return;
                           }
-                          if (
-                            composerSubmitIntent(
-                              {
-                                key: event.key,
-                                metaKey: event.metaKey,
-                                ctrlKey: event.ctrlKey,
-                                shiftKey: event.shiftKey,
-                                altKey: event.altKey,
-                                repeat: event.repeat,
-                                isComposing: event.nativeEvent.isComposing,
-                                keyCode: event.nativeEvent.keyCode,
-                              },
-                              sendShortcut,
-                              event.currentTarget.value,
-                            )
-                          ) {
+                          if (submits(event.repeat)) {
                             event.preventDefault();
                             event.stopPropagation();
                             saveEditing();
