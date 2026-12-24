@@ -113,8 +113,26 @@ def _lfilter(b, a, x):
     return lfilter(x, a, b, clamp = False).numpy()
 
 
+# _dtw_cpu is adapted from openai-whisper 20250625, whisper/timing.py (https://github.com/openai/whisper):
+#
+# MIT License
+#
+# Copyright (c) 2022 OpenAI
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+# documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+# rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+# permit persons to whom the Software is furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+# Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+# WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+# COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+# OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 def _dtw_cpu(x):
-    """whisper.timing.dtw_cpu without a compiler: a whole anti-diagonal at a time instead of cell by cell."""
+    """Without a compiler: a whole anti-diagonal at a time instead of cell by cell."""
     import numpy as np
 
     rows, columns = x.shape
@@ -201,6 +219,8 @@ def _finish(name, module):
         module.dtw_cpu = _dtw_cpu
     elif name == "peft.tuners.lora.config":
         module.__dict__["__builtins__"]["__import__"] = _import_for_peft
+        if hasattr(module, "importlib"):  # newer PEFT imports it once, at the top
+            module.importlib = _import_for_peft("importlib")
     elif name == "data_designer.lazy_heavy_imports":
         module.scipy = _import_for(("scipy",))("scipy")
     elif (

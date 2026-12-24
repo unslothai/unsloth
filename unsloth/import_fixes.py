@@ -10812,20 +10812,25 @@ def _torchcodec_load_failure(exc):
     return "refused" if "WinError 4551" in str(exc) else "native"
 
 
-def _torchcodec_would_only_be_refused():
-    """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
-    Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
-    if sys.platform != "win32" or "torchcodec" in sys.modules:
+def _smart_app_control_is_on():
+    """Reads one registry value. The same as in studio/backend/utils/code_integrity.py."""
+    if sys.platform != "win32":
         return False
     try:
         import winreg
         key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
-            if winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] != 1:
-                return False
-    except OSError:
+            return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
         return False
-    return not _ffmpeg_on_loader_path()
+
+
+def _torchcodec_would_only_be_refused():
+    """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
+    Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
+    if sys.platform != "win32" or "torchcodec" in sys.modules:
+        return False
+    return _smart_app_control_is_on() and not _ffmpeg_on_loader_path()
 
 
 _TORCHCODEC_FALLBACK_NOTES = {
@@ -11082,18 +11087,36 @@ def _audio_read_mono(source, stream_index = None):
 
 
 def _audio_resample(array, rate, target):
-    """soxr, called as librosa.resample calls it, so with the same numbers; without it PyAV. Neither needs Numba, SciPy or scikit-learn. Kept identical to studio/backend/utils/datasets/audio_decode.py; a test holds the two together."""
+    """soxr, called as librosa.resample calls it, so with the same numbers. Without it, or where Smart App Control could refuse its library, torchaudio's filter in plain torch, then PyAV. None needs Numba, SciPy or scikit-learn. Kept identical to studio/backend/utils/datasets/audio_decode.py; a test holds the two together."""
     import numpy as np
 
     if not np.isfinite(array).all():
         raise ValueError("the audio has samples that are not finite numbers")
-    try:
-        import soxr
-    except (ImportError, OSError):
-        soxr = None
-    if soxr is not None:
-        out = soxr.resample(array, rate, target, quality = "soxr_hq")
-    else:
+    length = int(np.ceil(len(array) * (float(target) / rate)))
+    out = None
+    if not _smart_app_control_is_on():
+        try:
+            import soxr
+            out = soxr.resample(array, rate, target, quality = "soxr_hq")
+        except (ImportError, OSError):
+            pass
+    if out is None:
+        try:
+            import torch
+            from torchaudio.functional import resample
+
+            # The settings nearest to soxr's of those tried, and nearer than PyAV's.
+            out = resample(
+                torch.from_numpy(np.array(array)),
+                rate,
+                target,
+                lowpass_filter_width = 128,
+                rolloff = 0.97,
+                resampling_method = "sinc_interp_kaiser",
+            ).numpy()
+        except (ImportError, OSError):
+            pass
+    if out is None:
         import av
 
         frame = av.AudioFrame.from_ndarray(
@@ -11103,10 +11126,9 @@ def _audio_resample(array, rate, target):
         )
         frame.sample_rate = rate
         resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = target)
-        chunks = [out.to_ndarray().reshape(-1) for out in resampler.resample(frame)]
-        chunks += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
+        chunks = [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(frame)]
+        chunks += [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(None)]
         out = np.concatenate(chunks)
-    length = int(np.ceil(len(array) * (float(target) / rate)))
     out = np.pad(out[:length], (0, max(0, length - len(out))))
     return np.asarray(out, dtype = array.dtype)
 

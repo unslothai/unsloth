@@ -95,6 +95,7 @@ _RENAME = {
     "_audio_decode_with_av": "_decode_with_av",
     "_audio_av_open": "_av_open",
     "_AudioResampler": "AudioResampler",
+    "_smart_app_control_is_on": "smart_app_control_is_on",
     "_audio_head": "_head",
     "_audio_refuse_playlist": "refuse_playlist",
     "_AUDIO_HEAD_BYTES": "_HEAD_BYTES",

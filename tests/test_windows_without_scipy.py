@@ -169,8 +169,9 @@ def test_loftq_and_embeddings_without_scipy():
     _run("""
         from peft import LoraConfig
         LoraConfig(init_lora_weights = "loftq", loftq_config = {"loftq_bits": 4})
-        from peft.utils.loftq_utils import NFQuantizer
-        assert NFQuantizer.create_normal_map(num_bits = 4).shape == (16,)
+        from peft.utils import loftq_utils
+        if hasattr(loftq_utils, "NFQuantizer"):  # PEFT 0.22 no longer has it
+            assert loftq_utils.NFQuantizer.create_normal_map(num_bits = 4).shape == (16,)
         if importlib.util.find_spec("sentence_transformers"):
             import torch
             from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, util
