@@ -43,7 +43,6 @@ def _infer_studio_home_from_venv_uncached() -> Path | None:
     if prefix.name != "unsloth_studio":
         return None
     candidate = prefix.parent
-    # Only unsloth.cmd where Smart App Control is on, see install.ps1.
     shims = ("unsloth.exe", "unsloth.cmd") if os.name == "nt" else ("unsloth",)
     try:
         has_sentinel = (candidate / "share" / "studio.conf").is_file() or any(

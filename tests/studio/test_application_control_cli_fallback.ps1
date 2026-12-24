@@ -541,7 +541,6 @@ Test-ShimLaunchBlocked -Path `$Path
     Remove-Item -LiteralPath $prefTmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# The installer's own statements, so the launcher folder is checked for each way into it.
 function Get-InstallerStatement {
     param([type] $Kind, [string] $Contains)
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($install, [ref]$null, [ref]$null)
@@ -565,7 +564,6 @@ function Invoke-ShimDir {
     $null = New-Item -ItemType Directory -Path $bin, $scripts
     foreach ($name in "python.exe", "unsloth.exe") { [System.IO.File]::WriteAllText((Join-Path $scripts $name), "MZ") }
     if ($OldExe) { [System.IO.File]::WriteAllText((Join-Path $bin "unsloth.exe"), "MZ old") }
-    # A directory in the way: the .cmd cannot be written, so the .exe is all there is.
     if ($CmdInTheWay) { $null = New-Item -ItemType Directory -Path (Join-Path $bin "unsloth.cmd") }
     $said = & ([scriptblock]::Create(@"
 param(`$StudioHome, `$ShimDir, `$Scripts)

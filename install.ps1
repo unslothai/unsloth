@@ -4933,7 +4933,7 @@ function Install-UnslothStudio {
         param([Parameter(Mandatory = $true)][string]$Path)
 
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
-        # Not tried here: each refused start shows the user a Windows notification.
+        # Not tried: each refused start shows a Windows notification.
         if (Test-SmartAppControlOn) { return $true }
         # Both the PATH-shadow warning and the launch instructions ask, and the answer
         # cannot change between them.
@@ -11704,7 +11704,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
                 # New-Item -ItemType HardLink takes no -LiteralPath, so brackets in $ShimExe glob-expand.
                 New-Item -ItemType HardLink -Path $ShimExe -Target $UnslothExe -ErrorAction Stop | Out-Null
             } catch {
-                Copy-Item -LiteralPath $UnslothExe -Destination $ShimExe -Force -ErrorAction Stop # fallback: copy
+                Copy-Item -LiteralPath $UnslothExe -Destination $ShimExe -Force -ErrorAction Stop
             }
         }
         $shimUpdated = $true

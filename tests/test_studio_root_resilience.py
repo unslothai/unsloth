@@ -227,7 +227,6 @@ def test_search_roots_default_mode_uses_legacy_only(tmp_path):
 
 
 def test_the_windows_shim_may_be_the_cmd_alone(tmp_path, monkeypatch):
-    """Where Smart App Control is on, install.ps1 writes bin/unsloth.cmd and no unsloth.exe."""
     sys.modules.pop("sr_cmd_shim", None)
     mod = _load("sr_cmd_shim", STORAGE_ROOTS, monkeypatch)
     home = tmp_path / "home"

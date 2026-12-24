@@ -4878,7 +4878,7 @@ class _WindowsLauncherUpdateTransaction:
         if not self._is_valid_pe(self.launcher):
             return "the updated launcher is not a non-empty PE file"
         if smart_app_control_is_on():
-            # Not tried: each refused start shows the user a Windows notification.
+            # Not tried: each refused start shows a Windows notification.
             return self._POLICY_BLOCKED
         try:
             result = subprocess.run(

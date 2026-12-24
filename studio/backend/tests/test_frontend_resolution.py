@@ -294,7 +294,6 @@ def test_a_missing_dist_still_aborts_a_web_ui_launch():
 
 
 def test_the_windows_message_names_the_launcher_that_is_there(tmp_path, monkeypatch):
-    """Where Smart App Control is on, install.ps1 leaves bin/unsloth.cmd and no unsloth.exe."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(sys, "platform", "win32")
     with pytest.raises(SystemExit, match = r"directly: .*unsloth\.cmd studio"):

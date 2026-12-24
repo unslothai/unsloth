@@ -677,7 +677,6 @@ def test_a_policy_blocked_launcher_falls_back_to_the_interpreter(
 
 
 def test_smart_app_control_does_not_start_the_launcher(monkeypatch, studio, tmp_path):
-    """Each refused start shows the user a Windows notification, so the interpreter is asked at once."""
     scripts, launcher = _configure_windows(monkeypatch, studio, tmp_path)
     monkeypatch.setattr(studio, "_run_setup_script", lambda **_kwargs: None)
     monkeypatch.setattr(studio, "smart_app_control_is_on", lambda: True)
