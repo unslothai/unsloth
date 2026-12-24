@@ -11525,7 +11525,7 @@ def _prepare_tool_launch(
         prepared = os_sandbox.prepare_tool_launch(plan)
         if folder_sandboxed:
             # HOME and the model cache mounts land in the user's repo; keep them out of git.
-            _git_ignore_dir(os.path.join(plan.workdir, ".cache"))
+            _git_ignore_untracked(plan.workdir, (".cache",))
         if plan.preexec_fn is not None and prepared.preexec_fn is None:
             # Preserve setsid so timeout cleanup cannot kill the server's process group.
             logger.warning(
@@ -25934,10 +25934,61 @@ def _git_ignore_dir(directory: str) -> None:
             if os.path.islink(directory) or not os.path.isdir(directory):
                 return
             fd = os.open(os.path.join(directory, ".gitignore"), flags, 0o644)
+        with os.fdopen(fd, "w", encoding = "utf-8") as f:
+            f.write("*\n")
     except OSError:
         return
-    with os.fdopen(fd, "w", encoding = "utf-8") as f:
-        f.write("*\n")
+
+
+# What package managers and chart libraries leave in HOME, the project folder here. Named down to the part that is
+# theirs alone: .cache, npm-cache and pip can be the project's own.
+_TOOL_CACHE_DIRS = (
+    os_sandbox.SESSION_PACKAGES_RELPATH,
+    ".bun/install",
+    ".cache/fontconfig",
+    ".cache/huggingface",
+    ".cache/matplotlib",
+    ".cache/pip",
+    ".cache/pnpm",
+    ".cache/uv",
+    ".cache/yarn",
+    ".local/share/pnpm",
+    ".local/state/pnpm",
+    ".matplotlib",
+    ".npm",
+    ".yarn/berry",
+    "Library/Caches/Yarn",
+    "Library/Caches/pip",
+    "Library/Caches/pnpm",
+    "npm-cache/_cacache",
+    "npm-cache/_logs",
+    "pip/Cache/http-v2",
+    "pip/Cache/selfcheck",
+    "pip/Cache/wheels",
+)
+
+
+def _git_ignore_untracked(workdir: str, names: "tuple[str, ...]") -> None:
+    from core import project_git
+
+    root = os.path.realpath(workdir)
+    found = []
+    for name in names:
+        directory = os.path.join(root, *name.split("/"))
+        if (
+            os.path.isdir(directory)
+            and os.path.normcase(os.path.realpath(directory)) == os.path.normcase(directory)
+            and not os.path.lexists(os.path.join(directory, ".gitignore"))
+        ):
+            found.append(name)
+    if not found:
+        return
+    try:
+        untracked = project_git.untracked_folders(root, found)
+    except Exception:  # noqa: BLE001 - not a repository, or one Git refuses; the call's result matters more.
+        return
+    for name in untracked:
+        _git_ignore_dir(os.path.join(root, *name.split("/")))
 
 
 def _install_attachment_copy(workdir: str, relative: str, source: Path) -> None:
@@ -27197,6 +27248,8 @@ def _call_finished(token: "dict | None") -> None:
     if token.get("history") is not None and not token["history"].done:
         # An exit that skipped the file sentinels (a launch error): the folder may still have moved.
         _history_end(token)
+    if token.get("linked_folder"):
+        _git_ignore_untracked(token["workdir"], _TOOL_CACHE_DIRS)
     with _calls_lock:
         running = _workdir_calls.get(token["workdir"])
         if running is None:
@@ -27246,6 +27299,12 @@ def _history_end(
     file_history.end_call(
         call_token["history"], snap, complete = complete, still_running = still_running
     )
+
+
+def _call_handed_off(token: dict) -> None:
+    _history_end(token, still_running = True)
+    if token.get("linked_folder"):
+        _git_ignore_untracked(token["workdir"], _TOOL_CACHE_DIRS)
 
 
 def _snapshot_and_history_begin(
@@ -27548,6 +27607,7 @@ def _python_exec(
         use_launch_planner = confinement is None or not confinement.confines
         chosen = _chosen_project(session_id, workdir) if use_launch_planner else None
         private_temp_dir = _project_tool_temp_dir(workdir) if chosen is not None else None
+        call_token["linked_folder"] = chosen is not None
         safe_env = (
             _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
             if disable_sandbox
@@ -27623,7 +27683,7 @@ def _python_exec(
             watcher.start()
 
         if task is not None:
-            task.on_handoff = lambda: _history_end(call_token, still_running = True)
+            task.on_handoff = lambda: _call_handed_off(call_token)
         # Always drain this way: it kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
@@ -27865,6 +27925,7 @@ def _bash_exec(
         chosen = _chosen_project(session_id, workdir)
         chosen_folder = chosen is not None
         private_temp_dir = _project_tool_temp_dir(workdir) if chosen_folder else None
+        call_token["linked_folder"] = chosen_folder
         safe_env = (
             _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
             if disable_sandbox
@@ -27971,7 +28032,7 @@ def _bash_exec(
             watcher.start()
 
         if task is not None:
-            task.on_handoff = lambda: _history_end(call_token, still_running = True)
+            task.on_handoff = lambda: _call_handed_off(call_token)
         # Always drain via _drain_process_output: kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
