@@ -5833,6 +5833,8 @@ def _shared_kv_scratch(layer, kwargs):
     if shared is None or not hasattr(shared, "update"):
         return kwargs, None
     attn = getattr(layer, "self_attn", None)
+    if "Gemma3n" in type(attn).__name__:
+        _create_gemma3n_kv_leaves(shared)
     # Readers keep the real dict.
     if attn is None or getattr(attn, "is_kv_shared_layer", False):
         return kwargs, None
@@ -5857,6 +5859,15 @@ def _create_mistral_large4_kv_state(shared):
 
 # unsloth_zoo's Gemma 3n reentrant-checkpoint gradient leaves: a UserDict attribute (transformers 5.23+), else a dict item.
 _SHARED_KV_LEAVES_KEY = "_unsloth_kv_leaves"
+
+
+def _create_gemma3n_kv_leaves(shared):
+    """Dynamo puts no guard on an attribute that is absent. A graph traced before the first leaf then also fitted later
+    recomputes: a reader replaced the leaves of another key, a writer did not add its readers' gradients (wrong K/V
+    gradients, right loss). An empty dict from the start is guarded."""
+    state = getattr(shared, "__dict__", None)
+    if state is not None:
+        state.setdefault(_SHARED_KV_LEAVES_KEY, {})
 
 
 def _carry_shared_kv_side_state(shared, scratch):
