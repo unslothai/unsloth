@@ -800,6 +800,18 @@ def test_an_address_is_shortened_only_after_one_in_the_same_folder():
     assert line.endswith(": " + ", ".join([urls[0], "…/2", *urls[2:]]))
 
 
+def test_a_quote_names_its_whole_address_unless_one_in_the_same_folder_is_named():
+    urls = [f"https://example.org/a/{name}" for name in ("1", "2", "b/3")]
+    pages = [call(i, body = f"Entry {i} is short.", url = url) for i, url in enumerate(urls)]
+    exchanges = turn_record._exchanges([message for pair in pages for message in pair])
+    lines, sources = turn_record._progress(exchanges, [])
+    units = turn_record._units(exchanges, sources, frozenset())
+    unit = next(unit for unit in units if unit.source == 1)
+
+    assert turn_record._label(unit, lines, {0}) == "2. …/2"
+    assert turn_record._label(unit, lines, {2}) == f"2. {urls[1]}"
+
+
 def test_long_addresses_on_a_shared_line_stay_whole():
     urls = [f"https://example.org/{i}/{'archive/' * 20}{i}" for i in range(4)]
     pages = [call(i, body = f"Entry {i} is short.", url = url) for i, url in enumerate(urls)]

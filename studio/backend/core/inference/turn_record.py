@@ -826,8 +826,8 @@ def _set_apart(quote: str) -> str:
 def _label(unit: _Unit, lines: list[_Line], named: set[int]) -> str:
     line, name = lines[unit.source], ""
     if unit.source not in named:
-        folder = line.shared and line.page.removesuffix(line.shared[1:]) + "/"
-        near = folder and any(lines[index].page.startswith(folder) for index in named)
+        folder = line.page.rpartition("/")[0]
+        near = line.shared and any(lines[i].page.rpartition("/")[0] == folder for i in named)
         name = f". {line.shared if near else line.page or line.brief}"
     where = f", character {unit.where}" if unit.where is not None else ""
     return f"{unit.source + 1}{name}{where}"
