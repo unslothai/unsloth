@@ -20189,13 +20189,16 @@ def _page_matches(text: str, cut: int, max_chars: int) -> str:
 
     beside = _dense_char_limit(text, max_chars + cut_matches.MAX_CHARS) - cut
     room = min(cut_matches.MAX_CHARS, max(beside, int(cut * cut_matches.SHARE)))
-    begin = max(0, cut - max(0, room - beside))
+    begin = cut
+    if room > beside:
+        # Somewhat early: the page ends between two lines, and gives up room for the list of places too.
+        begin = max(0, cut - (room - beside) - cut // 8)
     try:
-        found = cut_matches.matches(text, begin, request, room - len(_PAGE_MATCHES))
+        found = cut_matches.told(text, begin, request, room - len(_PAGE_MATCHES))
     except Exception:  # noqa: BLE001 -- the page itself is still an answer
         logger.debug("page matches failed", exc_info = True)
         return ""
-    return _PAGE_MATCHES + cut_matches.quoted(found, "character") if found else ""
+    return _PAGE_MATCHES + found if found else ""
 
 
 def _fetch_page_text(

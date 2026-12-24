@@ -111,6 +111,63 @@ def test_each_thing_a_request_lists_gets_its_passage(monkeypatch):
     assert all(fact in result for fact in facts)
 
 
+def test_a_passage_without_room_is_named_with_where_it_is(monkeypatch):
+    things = ["crane", "pilot", "grain", "ferry", "museum", "anchor"]
+    facts = [f"## The {t}\nThe {t} " + "is described here at some length. " * 6 for t in things]
+    page = "\n\n".join(FILLER[i * 4000 : (i + 1) * 4000] + "\n\n" + f for i, f in enumerate(facts))
+    asked = "Tell me about: " + ", ".join(f"the {thing}" for thing in things)
+    result = _read(monkeypatch, page, request = asked, ctx = 4096, room = 900)
+    notice, quotes = _found(result)
+    quoted, more = notice.group("matches").split("\n" + turn_record._MORE)
+    left = [thing for thing in things if f"## The {thing}\n" not in quoted]
+    places = dict(re.findall(r"(\d+) \(The (\w+)\)", more))
+    assert 0 < len(left) < len(things) and [*places.values()] == left
+    assert all(page[int(at) :].startswith(f"## The {thing}\n") for at, thing in places.items())
+    assert len(result) // 4 <= 900
+    # The notes quote what was shown, not the list of places.
+    call = {"id": "c1", "function": {"name": "web_search", "arguments": '{"url": "https://a.b/c"}'}}
+    turn = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": result},
+    ]
+    found = turn_record._further(turn_record._exchanges(turn)[0])
+    assert found and not any("Also on the page" in text for _, _, text in found)
+
+
+def test_nothing_asked_for_is_left_out_wherever_the_page_ends(monkeypatch):
+    names = [
+        f"{first} {last}"
+        for first in "red blue pale dark".split()
+        for last in "heron otter".split()
+    ]
+    parts = [
+        f"## The {name}\nIt was seen {i} times by the bridge. " + "It eats fish. " * 9
+        for i, name in enumerate(names)
+    ]
+    page = "\n\n".join(
+        f"{part}\n\n## Weather {i}\n\n{FILLER[:500]}" for i, part in enumerate(parts)
+    )
+    asked = "How often was each of these seen: " + ", ".join(names)
+    for room in range(400, 1200, 25):
+        result = _read(monkeypatch, page, request = asked, ctx = 4096, room = room)
+        notice, _ = _found(result)
+        places = (notice.group("matches") or "").partition(turn_record._MORE)[2]
+        named = {int(at) for at in re.findall(r"\d{2,}", places)}
+        for name, part in zip(names, parts):
+            seen = part[: part.index("bridge")] in result
+            assert seen or page.index(part) in named, (room, name)
+
+
+def test_many_places_are_given_as_numbers_alone():
+    things = [f"thing{chr(97 + i)}" for i in range(20)]
+    page = FILLER[:1000] + "".join(f"\n\nThe {t} " + "is described here. " * 14 for t in things)
+    told = cut_matches.told(page, 1000, ", ".join(things), 800)
+    *quotes, more = told.split("\n")
+    places = [int(at) for at in more.removeprefix(turn_record._MORE).split(", ")]
+    assert len(quotes) + len(places) == 20 and len(more) <= 800 // 3
+    assert all(page[at:].startswith("The thing") for at in places)
+
+
 @pytest.mark.parametrize("between", [", ", "; ", ". ", "? ", "\n", " and "])
 def test_the_things_asked_for_may_be_sentences_or_a_list(between):
     shown = "The mooring fee, a yearly mooring fee, is 412 euros.\n\n" + FILLER[:3000]
