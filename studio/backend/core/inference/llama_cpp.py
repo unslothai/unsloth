@@ -89,6 +89,7 @@ from core.inference.context_window import (
     _reply_floor,
     estimate_messages_tokens_conservative,
     estimate_messages_tokens_dense,
+    _counted_overflow,
     evicted_messages,
     first_changed_message,
     fit_rolling_context,
@@ -67002,7 +67003,13 @@ class LlamaCppBackend:
                 )
             if set(_gguf_active_tool_names(tools)) - {"search_knowledge_base"}:
                 limit -= int(window * _PAGE_CONTEXT_SHARE)
-            return limit - count_tokens(messages)
+            if limit <= 0:
+                return limit
+            # A history far over the limit is told by its newest part, as in the fit.
+            overflow = _counted_overflow(
+                messages, limit, count_tokens, self._estimate_countable_message
+            )
+            return limit - (overflow[2] if overflow else count_tokens(messages))
 
         def _first_prompt_tokens(messages) -> int:
             return self.count_chat_tokens(

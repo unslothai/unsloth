@@ -1212,6 +1212,22 @@ def test_only_the_newest_copy_of_a_long_file_uses_room(rag_conn, monkeypatch):
     assert "added later" in _injected_text(built) and built["earlier_copies"] == []
 
 
+def test_an_earlier_copy_is_found_when_a_character_costs_several_tokens(rag_conn, monkeypatch):
+    _passages(monkeypatch)
+    _add_doc(rag_conn, store.thread_scope("t1"), "d1", "a.txt", "h1", ["𒀀" * 4000], tokens = [8000])
+    scope = {"thread_id": "t1", "context_length": 32_768}
+
+    def room(messages):
+        return 24_576 - sum(2 * len(m["content"]) for m in messages)
+
+    chat = _convo("first")
+    first = inf_tools.build_rag_autoinject(chat, scope, prompt_room = room)
+    chat += [*first["messages"], {"role": "assistant", "content": "ok"}, *_convo("second")]
+    second = inf_tools.build_rag_autoinject(chat, scope, prompt_room = room)
+    assert second["whole_document"] is True
+    assert [m for m, _ in second["earlier_copies"]] == [first["messages"][1]]
+
+
 def test_project_passages_outlive_the_earlier_copy_they_came_with(rag_conn, monkeypatch):
     lines = _add_orders(rag_conn, 200)
     scope = {"thread_id": "t1", "project_id": "p1", "context_length": 32_768}

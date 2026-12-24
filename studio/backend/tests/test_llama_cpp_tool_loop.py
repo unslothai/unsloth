@@ -8644,6 +8644,57 @@ def test_a_document_sent_after_compaction_replaces_its_earlier_copy(
     assert whole not in archived and tools._DOCUMENT_MOVED_NOTE not in archived
 
 
+@pytest.mark.parametrize("rows", [0, 20, 215])
+def test_a_long_chat_is_not_counted_whole_to_place_a_document(rag_conn, monkeypatch, rows):
+    from core.rag import config
+
+    from .test_rag_whole_document import _add_orders, _passages
+
+    if rows:
+        _add_orders(rag_conn, rows)
+    _passages(monkeypatch)
+    chat = [
+        {"role": role, "content": "word " * 1000}
+        for _ in range(200)
+        for role in ("user", "assistant")
+    ]
+
+    def counted(fills_context):
+        backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+        backend._effective_context_length = 32_768
+        sizes = []
+
+        def count(messages, *_a, **_kw):
+            sizes.append(len(json.dumps(messages)))
+            return sizes[-1] // 4
+
+        monkeypatch.setattr(backend, "count_chat_tokens", count)
+        monkeypatch.setattr(config, "WHOLE_DOC_FILLS_CONTEXT", fills_context)
+        _run_tool_loop(
+            backend,
+            # Its own opening, so neither run reuses the cut the other one left in memory.
+            [
+                {"role": "user", "content": f"{fills_context:d}"},
+                {"role": "assistant", "content": "ok"},
+                *chat,
+                {"role": "user", "content": "How many orders are there?"},
+            ],
+            [{"type": "function", "function": {"name": "search_knowledge_base"}}],
+            context_overflow = "truncate_oldest",
+            context_policy = "rolling",
+            rag_scope = {"thread_id": "t1", "context_length": 32_768},
+        )
+        sent = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
+        assert sent == ["PASSAGES"]
+        return sizes
+
+    without, sizes = counted(False), counted(True)
+    if rows < 215:
+        assert sizes == without
+    else:
+        assert max(sizes) < 200_000
+
+
 def test_a_document_the_fit_takes_out_leaves_its_passages(monkeypatch):
     from core.inference import tools
 

@@ -17281,27 +17281,16 @@ _DOCUMENT_MOVED_NOTE = (
 )
 
 
-def _document_copies(conversation: list[dict], thread_id: str) -> list[tuple[dict, str]]:
-    """Earlier results that hold all of the thread's attachments as they are now, each with its text once those are taken out."""
-    from core.rag.tool import whole_document_context
-
-    results = [
-        msg
+def _document_copies(conversation: list[dict], document: str) -> list[tuple[dict, str]]:
+    """Earlier results that already hold the document, each with its text once that is taken out."""
+    # What follows the attachments is project passages that nothing newer repeats.
+    return [
+        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(document) :])
         for msg in conversation
         if msg.get("role") == "tool"
         and msg.get("name") == "search_knowledge_base"
         and isinstance(msg.get("content"), str)
-    ]
-    # No token is shorter than a character, so files longer than every result have no copy here.
-    longest = max((len(msg["content"]) for msg in results), default = 0)
-    whole = whole_document_context(scope_thread_id = thread_id, max_tokens = longest)
-    if not whole:
-        return []
-    # What follows the attachments is project passages that nothing newer repeats.
-    return [
-        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(whole[0]) :])
-        for msg in results
-        if msg["content"].startswith(whole[0])
+        and msg["content"].startswith(document)
     ]
 
 
@@ -17719,30 +17708,39 @@ def _build_rag_autoinject(
             whole = None
             if not passages_only:
                 whole = whole_document_context(scope_thread_id = thread_id, max_tokens = budget)
+            # Counting the prompt is for files over WHOLE_DOC_MAX_TOKENS only, so nothing else pays for it.
             if (
                 whole is None
                 and not passages_only
                 and prompt_room is not None
                 and _rag_config.WHOLE_DOC_FILLS_CONTEXT
-            ):
-                # Only the newest copy is kept, so the earlier ones do not use up the room.
-                copies = _document_copies(conversation, thread_id)
-                rest = with_shorter_copies(conversation, copies)
-                free = prompt_room(rest)
-
-                def price_in_prompt(text) -> float:
-                    exchange = _document_exchange(query, text, None)["messages"]
-                    try:
-                        return free - prompt_room([*rest, *exchange])
-                    except Exception:  # noqa: BLE001 - a prompt that cannot be counted is not known to fit
-                        return float("inf")
-
-                room = max(0, free - 512)
-                whole = whole_document_context(
-                    scope_thread_id = thread_id, max_tokens = room, count_tokens = price_in_prompt
+                and _thread_document_ids(thread_id)
+                and not whole_document_context(
+                    scope_thread_id = thread_id, max_tokens = _rag_config.WHOLE_DOC_MAX_TOKENS
                 )
-                if whole is not None:
-                    budget, price = room, price_in_prompt
+            ):
+                # Loaded only when it could fit beside the question alone; priced beside the history below.
+                document = whole_document_context(
+                    scope_thread_id = thread_id,
+                    max_tokens = prompt_room([{"role": "user", "content": query}]),
+                    count_tokens = lambda _text: 0,
+                )
+                if document is not None:
+                    # Only the newest copy is kept, so the earlier ones do not use up the room.
+                    copies = _document_copies(conversation, document[0])
+                    rest = with_shorter_copies(conversation, copies)
+                    free = prompt_room(rest)
+
+                    def price_in_prompt(text) -> float:
+                        exchange = _document_exchange(query, text, None)["messages"]
+                        try:
+                            return free - prompt_room([*rest, *exchange])
+                        except Exception:  # noqa: BLE001 - a prompt that cannot be counted is not known to fit
+                            return float("inf")
+
+                    room = free - 512
+                    if room > 0 and price_in_prompt(document[0]) <= room:
+                        whole, budget, price = document, room, price_in_prompt
         except Exception as exc:  # noqa: BLE001
             logger.warning("RAG whole-document context failed: %s", exc)
             whole = None
