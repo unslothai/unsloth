@@ -183,8 +183,10 @@ def test_batches_and_start_frames_match_the_stock_model(timestep, monkeypatch):
 
 def _own_blocks(monkeypatch):
     from core.inference import video_wan_fused as wf
-    from diffusers.models.transformers.transformer_wan import WanTransformerBlock
 
+    WanTransformerBlock = pytest.importorskip(
+        "diffusers.models.transformers.transformer_wan"
+    ).WanTransformerBlock
     monkeypatch.setitem(wf._STATE, "forward", WanTransformerBlock.forward)
     monkeypatch.setattr(
         WanTransformerBlock, "forward", wf._make_forward(WanTransformerBlock.forward)
@@ -262,10 +264,9 @@ def test_compiled_blocks_take_text_and_start_frames_with_one_graph(monkeypatch):
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_the_rows_have_the_bits_of_the_full_table_at_the_models_width(dtype):
-    from diffusers.models.transformers.transformer_wan import WanTimeTextImageEmbedding
-
+    wan = pytest.importorskip("diffusers.models.transformers.transformer_wan")
     torch.manual_seed(0)
-    embedder = WanTimeTextImageEmbedding(3072, 256, 6 * 3072, 32).to(dtype)
+    embedder = wan.WanTimeTextImageEmbedding(3072, 256, 6 * 3072, 32).to(dtype)
     embedder.time_embedder.float()
     text = torch.zeros(1, 4, 32, dtype = dtype)
     clip = torch.full((2048,), 937.5)
