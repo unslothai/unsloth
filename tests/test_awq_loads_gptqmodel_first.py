@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""An AWQ load imports gptqmodel before the model is built on the meta device: gptqmodel 7.15.0 cannot be imported there."""
+"""An AWQ load imports gptqmodel's kernels before the model is built on the meta device: 7.15.0 cannot import them there."""
 
 import sys
 
@@ -13,26 +13,32 @@ if not hasattr(quantizer_awq, "is_gptqmodel_available"):
 
 from unsloth.models import _utils  # noqa: E402, F401
 
-_LIKE_7_15 = "import torch\nUNIT = torch.tensor([1.5]).item()\n"
+_CODEC = "import torch\nUNIT = torch.tensor([1.5]).item()\n"
+_LAZY = "def get_kernel_inventory():\n    from gptqmodel import codec\n    return [codec.UNIT]\n"
 
 
 @pytest.fixture
 def package(tmp_path, monkeypatch):
-    """Puts a gptqmodel with this source first on the path, or none."""
+    """Puts a gptqmodel with this utils/importer.py first on the path, or none."""
 
-    def install(source):
+    def install(importer):
         for name in [n for n in sys.modules if n.split(".")[0] == "gptqmodel"]:
             monkeypatch.delitem(sys.modules, name)
-        if source is None:
+        if importer is None:
             monkeypatch.setitem(sys.modules, "gptqmodel", None)
         else:
-            (tmp_path / "gptqmodel").mkdir()
-            (tmp_path / "gptqmodel" / "__init__.py").write_text(source)
+            root = tmp_path / "gptqmodel"
+            (root / "utils").mkdir(parents = True)
+            (root / "__init__.py").touch()
+            (root / "utils" / "__init__.py").touch()
+            (root / "utils" / "importer.py").write_text(importer)
+            (root / "codec.py").write_text(_CODEC)
             monkeypatch.syspath_prepend(str(tmp_path))
-        monkeypatch.setattr(quantizer_awq, "is_gptqmodel_available", lambda: source is not None)
+        monkeypatch.setattr(quantizer_awq, "is_gptqmodel_available", lambda: importer is not None)
 
     yield install
-    sys.modules.pop("gptqmodel", None)
+    for name in [n for n in sys.modules if n.split(".")[0] == "gptqmodel"]:
+        del sys.modules[name]
 
 
 def _check_environment():
@@ -40,14 +46,24 @@ def _check_environment():
     quantizer_awq.AwqQuantizer(AwqConfig(bits = 4)).validate_environment(device_map = None)
 
 
-def test_the_package_is_imported_off_the_meta_device(package):
-    package(_LIKE_7_15)
-    with torch.device("meta"), pytest.raises(RuntimeError, match = "meta tensors"):
-        import gptqmodel
-    _check_environment()
+def _select_kernel_on_meta():
     with torch.device("meta"):  # as transformers does while it builds the model
-        import gptqmodel
-    assert gptqmodel.UNIT == 1.5
+        from gptqmodel.utils import importer
+        return importer.get_kernel_inventory()
+
+
+def test_the_kernels_are_imported_off_the_meta_device(package):
+    package(_LAZY)
+    with pytest.raises(RuntimeError, match = "meta tensors"):
+        _select_kernel_on_meta()
+    _check_environment()
+    assert _select_kernel_on_meta() == [1.5]
+
+
+def test_a_release_without_kernel_discovery_still_loads(package):
+    package("")
+    _check_environment()
+    assert "gptqmodel.utils.importer" in sys.modules
 
 
 def test_a_missing_package_keeps_the_message_of_transformers(package):

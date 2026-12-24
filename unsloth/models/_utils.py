@@ -13265,8 +13265,8 @@ patch_hf_quantizer()
 
 
 def patch_awq_loads_gptqmodel_first():
-    """transformers first imports gptqmodel while it builds the model on the meta device. gptqmodel 7.15.0 calls
-    Tensor.item() at import, which fails there, so no AWQ model loaded (fixed upstream after 7.15.0)."""
+    """gptqmodel imports its kernels on first use, which transformers triggers on the meta device. One of them calls
+    Tensor.item() at import in 7.15.0, which fails there, so no AWQ model loaded (fixed upstream after 7.15.0)."""
     try:
         from transformers.quantizers import quantizer_awq
     except ImportError:
@@ -13280,7 +13280,9 @@ def patch_awq_loads_gptqmodel_first():
     @functools.wraps(original)
     def validate_environment(self, *args, **kwargs):
         try:
-            import gptqmodel  # noqa: F401
+            from gptqmodel.utils import importer
+            if hasattr(importer, "get_kernel_inventory"):
+                importer.get_kernel_inventory()  # `import gptqmodel` alone leaves the kernels unimported
         except Exception:
             pass  # not installed, or broken: transformers says so itself
         return original(self, *args, **kwargs)
