@@ -8419,6 +8419,7 @@ export const uk = {
       droppedImagesFailed: "Не вдалося прикріпити перетягнуті зображення",
       droppedDocumentFailed: "Не вдалося прикріпити перетягнутий документ",
       audioReadFailed: "Не вдалося прочитати цей аудіофайл.",
+      loadChatFailed: "Не вдалося завантажити цей чат",
       prepareAttachmentsFailed: "Не вдалося підготувати вкладення",
       removeOrRetryFile: "Вилучіть його або спробуйте ще раз, а потім надішліть повідомлення.",
       sendWithoutFile: "Надіслати без нього",

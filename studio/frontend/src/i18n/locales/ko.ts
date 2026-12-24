@@ -7934,6 +7934,7 @@ export const ko = {
       droppedImagesFailed: "끌어다 놓은 이미지를 첨부하지 못했습니다",
       droppedDocumentFailed: "끌어다 놓은 문서를 첨부하지 못했습니다",
       audioReadFailed: "해당 오디오 파일을 읽지 못했습니다.",
+      loadChatFailed: "이 채팅을 불러오지 못했습니다",
       prepareAttachmentsFailed: "첨부 파일을 준비하지 못했습니다",
       removeOrRetryFile: "파일을 제거하거나 다시 시도한 후 메시지를 보내세요.",
       sendWithoutFile: "파일 없이 보내기",

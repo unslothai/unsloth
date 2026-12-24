@@ -8428,6 +8428,7 @@ export const pl = {
       droppedImagesFailed: "Nie udało się załączyć upuszczonych obrazów",
       droppedDocumentFailed: "Nie udało się załączyć upuszczonego dokumentu",
       audioReadFailed: "Nie udało się odczytać tego pliku audio.",
+      loadChatFailed: "Nie udało się wczytać tego czatu",
       prepareAttachmentsFailed: "Nie udało się przygotować załączników",
       removeOrRetryFile: "Usuń go lub spróbuj ponownie, a potem wyślij wiadomość.",
       sendWithoutFile: "Wyślij bez niego",

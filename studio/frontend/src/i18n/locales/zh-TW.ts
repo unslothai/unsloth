@@ -8018,6 +8018,7 @@ export const zhTW = {
       droppedImagesFailed: "無法附加拖入的圖片",
       droppedDocumentFailed: "無法附加拖入的文件",
       audioReadFailed: "無法讀取該音訊檔案。",
+      loadChatFailed: "無法載入此聊天",
       prepareAttachmentsFailed: "無法準備附件",
       removeOrRetryFile: "請移除該檔案或再試一次，然後傳送訊息。",
       sendWithoutFile: "不附檔案傳送",

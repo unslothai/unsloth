@@ -529,6 +529,7 @@ from .import_fixes import (
     fix_torchao_nf4tensor_move,
     fix_compressed_tensors_activation_quant_gradient,
     fix_compressed_tensors_kv_cache_in_training,
+    fix_compressed_tensors_model_setup,
     fix_torchao_safe_int_mm_repr_probe,
     check_vllm_torch_sm100_compatibility,
     fix_vllm_guided_decoding_params,
@@ -632,6 +633,7 @@ fix_vllm_weight_transfer_module()
 fix_torchao_nf4tensor_move()
 fix_compressed_tensors_activation_quant_gradient()
 fix_compressed_tensors_kv_cache_in_training()
+fix_compressed_tensors_model_setup()
 fix_torchao_safe_int_mm_repr_probe()
 # Check vLLM + torch < 2.9.0 + SM100 compatibility BEFORE importing vLLM
 check_vllm_torch_sm100_compatibility()
@@ -722,6 +724,7 @@ del fix_vllm_weight_transfer_module
 del fix_torchao_nf4tensor_move
 del fix_compressed_tensors_activation_quant_gradient
 del fix_compressed_tensors_kv_cache_in_training
+del fix_compressed_tensors_model_setup
 del fix_torchao_safe_int_mm_repr_probe
 del check_vllm_torch_sm100_compatibility
 del fix_vllm_guided_decoding_params

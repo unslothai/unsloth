@@ -977,6 +977,12 @@ async def lifespan(app: FastAPI):
     import time as _time
 
     global _startup_ml_warmup_features, _hardware_detection_requested
+    # Before anything below opens studio.db.
+    from storage.db_repair import repair_if_damaged
+    from utils.paths import studio_db_path
+
+    repair_if_damaged(studio_db_path())
+
     from utils.ml_warmup_settings import get_startup_ml_warmup_features
 
     _startup_ml_warmup_features = get_startup_ml_warmup_features()
@@ -1075,6 +1081,8 @@ async def lifespan(app: FastAPI):
         _reconcile_accounts = [_owner_account]
 
     for _account in _reconcile_accounts:
+        if not _account.is_owner:
+            repair_if_damaged(_run_as(_account, studio_db_path))
         try:
             from storage.studio_db import cleanup_orphaned_runs
             _run_as(_account, cleanup_orphaned_runs)

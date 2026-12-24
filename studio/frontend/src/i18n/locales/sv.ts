@@ -8215,6 +8215,7 @@ export const sv = {
       droppedImagesFailed: "Det gick inte att bifoga de släppta bilderna",
       droppedDocumentFailed: "Det gick inte att bifoga det släppta dokumentet",
       audioReadFailed: "Det gick inte att läsa ljudfilen.",
+      loadChatFailed: "Det gick inte att läsa in den här chatten",
       prepareAttachmentsFailed: "Det gick inte att förbereda bilagorna",
       removeOrRetryFile: "Ta bort den eller försök igen och skicka sedan meddelandet.",
       sendWithoutFile: "Skicka utan den",

@@ -7844,6 +7844,7 @@ export const zhCN = {
       droppedImagesFailed: "无法附加拖入的图片",
       droppedDocumentFailed: "无法附加拖入的文档",
       audioReadFailed: "无法读取该音频文件。",
+      loadChatFailed: "无法加载此聊天",
       prepareAttachmentsFailed: "无法准备附件",
       removeOrRetryFile: "请移除该文件或重试，然后发送消息。",
       sendWithoutFile: "不带文件发送",
