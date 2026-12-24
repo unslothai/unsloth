@@ -3,9 +3,9 @@
 
 """Windows: keep a library that Smart App Control refuses from ending `import unsloth` or a training run.
 
-Smart App Control refuses some unsigned .pyd / .dll files (error 4551), many of them only the first time they are
-loaded. install() tries exactly that error again for a few seconds, and lets the libraries text training can do
-without (scipy, scikit-learn, Pillow, hf_xet) count as not installed when they stay refused.
+Smart App Control refuses some unsigned .pyd / .dll files (error 4551), a few of them only for the first seconds.
+install() tries exactly that error again a few times, and lets the libraries text training can do without (scipy,
+scikit-learn, Pillow, hf_xet) count as not installed when they stay refused.
 
 Standard library only and no import of unsloth: Studio loads this file by path. Does nothing on other systems."""
 
@@ -90,7 +90,7 @@ def came_from_refusal(error):
 def _explain(file, error):
     return (
         f"Windows Smart App Control blocked {file} (or a library it loads). This is not a broken install: Windows "
-        f"does not trust this file yet and often allows it later, so try again in a few minutes. Windows said: {error}"
+        f"does not trust this file yet. It may allow it later, so try again in a while. Windows said: {error}"
     )
 
 
