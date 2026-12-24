@@ -1802,6 +1802,7 @@ class _StartLogWatch:
         except OSError:
             return False
         self._offset += len(new)
+        # Whole lines only (a key can be half written); a progress bar is one endless line, so keep its end.
         lines, _, partial = (self._partial + new).rpartition(b"\n")
         self._partial = partial[-4096:]
         return any(marker in lines for marker in self._MARKERS)
