@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -148,6 +150,30 @@ def _wait_for_quantization(
     )
 
 
+def backend_list_routes() -> list[str]:
+    """GET routes of the real backend that answer a list. The app crashes on ``{}`` where it expects one, and new
+    screens keep asking for more of them, so they are read from the routes instead of named here."""
+    backend = REPO_ROOT / "studio" / "backend"
+    main = (backend / "main.py").read_text(encoding = "utf-8")
+    prefixes = dict(re.findall(r'include_router\((\w+)_router, prefix = "([^"]+)"', main))
+    routes = set()
+    for source in sorted((backend / "routes").glob("*.py")):
+        if source.stem not in prefixes:
+            continue
+        for node in ast.walk(ast.parse(source.read_text(encoding = "utf-8"))):
+            if not (
+                isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "get" and node.args
+            ):
+                continue
+            model = next((k.value for k in node.keywords if k.arg == "response_model"), None)
+            path = getattr(node.args[0], "value", None)
+            if model is None or not isinstance(path, str) or "{" in path:
+                continue
+            if ast.unparse(model).lower().startswith("list["):
+                routes.add(prefixes[source.stem] + path)
+    return sorted(routes)
+
+
 def _write_backend_fixture(home: Path, request_log: Path) -> None:
     fixture_dir = ART_DIR / "fixture"
     fixture_dir.mkdir(parents = True, exist_ok = True)
@@ -172,6 +198,7 @@ def _write_backend_fixture(home: Path, request_log: Path) -> None:
             REPO_ID = {REPO_ID!r}
             FILENAME = {FILENAME!r}
             MODEL_BYTES = {MODEL_BYTES}
+            LIST_ROUTES = {backend_list_routes()!r}
             REQUEST_LOG = {str(request_log.resolve())!r}
             token = os.environ.get("UNSLOTH_STUDIO_DESKTOP_OWNER_TOKEN", "")
             root_path = os.path.expanduser("~/.unsloth/studio/share/studio_install_id")
@@ -351,7 +378,7 @@ def _write_backend_fixture(home: Path, request_log: Path) -> None:
                         self.send_header("Access-Control-Allow-Origin", "tauri://localhost")
                         self.end_headers()
                         return
-                    return self.send_json({{}})
+                    return self.send_json([] if path in LIST_ROUTES else {{}})
 
                 def do_POST(self):
                     path = urlparse(self.path).path
