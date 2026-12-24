@@ -3098,6 +3098,9 @@ def _expert_locals(shard):
                     cached = (current, nn.Parameter(current.to_local(), requires_grad = False))
                     shard.frozen[id(current)] = cached
                 local = cached[1]
+                held = current._local_tensor
+                if local.data_ptr() != held.data_ptr() or local.shape != held.shape:
+                    local.data = held  # offload_layers fetched the weight into another slot since
             owner._parameters[name] = local
             saved.append((owner, name, current))
             # Full-finetuning QAT: fake quantize local experts per expert (exact); the pre-hook skips DTensor stacks.

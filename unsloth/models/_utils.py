@@ -8318,6 +8318,10 @@ def patch_gradient_accumulation_fix(Trainer):
                     model_init = bound["model_init"],
                     optimizer_cls_and_kwargs = bound["optimizer_cls_and_kwargs"],
                 )
+            if model is not None and _fsdp2_launch._env_world_size() > 1:
+                # offload_layers under a layout that cuts the model: swapped only now, after the last cut.
+                from .layout_offload import install as _install_layout_offload
+                _install_layout_offload(model)
             # The generated TRL trainers already do this (rl.py); plain Trainer / Seq2SeqTrainer / other
             # subclasses need it too. Before init: transformers 5 builds the DDP kwargs in __init__.
             if model is not None:
@@ -16603,6 +16607,10 @@ def _block_swap_for_trainer_backend(trainer):
     )
     if backend is None:
         return _ignore_block_swap_params_for_ddp(model)
+    if native:
+        from .layout_offload import installed
+        if installed(model):
+            return []  # swapped after FSDP2 sharded the trainable weights only
     swapper = getattr(model, "_unsloth_block_swap", None) if model is not None else None
     swapped = len(getattr(swapper, "indices", None) or ())
     # Every auto rank refuses, even zero-swap ones: a one-sided refusal would hang the peers.

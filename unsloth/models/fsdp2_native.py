@@ -3017,6 +3017,9 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             "wrap it again."
         )
     config = config or FSDP2Config.from_env()
+    from . import layout_offload
+
+    config = layout_offload.fsdp2_config(model, config)
     # Scored outside lm_head.forward, where FSDP2 doesn't gather it: shard it dense.
     for module in model.modules():
         if getattr(module, "_unsloth_packed_lm_head", False):
@@ -3604,6 +3607,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         f"{str(gather_dtype).replace('torch.', '') if gather_dtype is not None else 'as stored'}, reduce dtype "
         f"{str(config.reduce_dtype).replace('torch.', '')}{note}."
     )
+    layout_offload.install(model)  # x tensor / pipeline parallel: this rank's whole frozen weights
     return model
 
 
