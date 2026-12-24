@@ -7,7 +7,6 @@ export interface ReplyMessage {
   status?: { type: string };
 }
 
-/** The current turn's answer text; empty while its reply is not in the thread yet. */
 export function latestReplyText(messages: readonly ReplyMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];

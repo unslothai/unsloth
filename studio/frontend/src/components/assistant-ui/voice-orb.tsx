@@ -238,7 +238,6 @@ export const VoiceOrb: FC = () => {
       )}
     >
       <div
-        // Not `all`: transitioning transform fights the breathe keyframe.
         className="grid place-items-center transition-[background,box-shadow] duration-300"
         aria-hidden
         style={{

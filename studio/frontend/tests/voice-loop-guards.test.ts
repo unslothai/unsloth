@@ -235,7 +235,6 @@ test("the orb's Escape stays out of other pages while Chat is hidden; speech own
   const own = synth.indexOf("if (tries >= 4 || !(await ensure())) {");
   assert.ok(own > 0 && own < synth.indexOf("url = await request();"));
   assert.ok(synth.indexOf("if (slotFailedReqRef.current === reqId) return null;") < own);
-  // Residency is rechecked for every sentence, before the cached flag is trusted.
   assert.ok(own < synth.indexOf("if (useChatRuntimeStore.getState().voiceSlotLoaded) break;"));
 });
 

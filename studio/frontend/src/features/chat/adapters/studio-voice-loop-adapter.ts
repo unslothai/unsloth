@@ -94,7 +94,6 @@ let heldTurn: { text: string; at: number } | null = null;
 // The fragment cut into the reply: the next session resumes it as a barge-in, not via the reset barge gate.
 let heldFromBarge = false;
 
-// The last transcript this loop put in the composer: the re-arm clears only that, never a typed draft.
 let voiceBoxText = "";
 
 export function voiceWroteBox(text: string): boolean {
@@ -126,7 +125,6 @@ let heldEpoch = 0;
 let utterancesPending = 0;
 // Hearing ends before VAD and STT run: the coalesced reply must still wait for this phrase.
 export function voiceUtterancePending(): boolean {
-  // A fragment held for its continuation ("... and") is still this turn.
   return utterancesPending > 0 || heldTurn !== null;
 }
 
@@ -146,7 +144,6 @@ let micOpening: {
   wanted: string;
   promise: Promise<MediaStream>;
 } | null = null;
-// A saved mic that was missing this session: later opens go straight to the default.
 let missingMic: { id: string; epoch: number } | null = null;
 
 const micLive = (stream: MediaStream) =>
@@ -197,7 +194,6 @@ export function acquireVoiceMic(): Promise<MediaStream> {
           stream.getTracks().forEach((t) => t.stop());
           throw new DOMException("Voice mode ended", "AbortError");
         }
-        // Another mic was picked while this one was starting: hand over the newer open.
         if (micOpening !== opening) {
           stream.getTracks().forEach((t) => t.stop());
           return acquireVoiceMic();
@@ -216,7 +212,6 @@ export function acquireVoiceMic(): Promise<MediaStream> {
   return opening.promise;
 }
 
-// Loads already sent this voice session: the backend load is idempotent, the round trip and load notice are not.
 let sessionLoads: { epoch: number; byKey: Map<string, Promise<unknown>> } = {
   epoch: -1,
   byKey: new Map(),
@@ -363,7 +358,6 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       }
       source?.disconnect();
       source = null;
-      // The stream is the voice session's, released on voice off.
       stream = null;
       void audioCtx?.close().catch(() => {});
       audioCtx = null;
@@ -475,7 +469,6 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           ).trim();
           if (ended) return;
         } catch (error) {
-          // The model may have been unloaded elsewhere: the next turn loads it again.
           forgetSessionLoad(`stt:${modelId ?? useVoiceSettingsStore.getState().sttModel}`);
           if (error instanceof SttModelNotDownloadedError && !switchedOff()) {
             requestSttDownload(

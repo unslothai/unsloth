@@ -103,7 +103,6 @@ export const VoiceEngine: FC = () => {
     const wanted = () =>
       voiceModeRef.current === "active" &&
       hasChatModelRef.current &&
-      // The submit re-arms once it has read the box.
       !voiceSubmitPending() &&
       rearmSeqRef.current === seq;
 
@@ -267,7 +266,6 @@ export const VoiceEngine: FC = () => {
       voiceCoalesceTimerRef.current = null;
       if (voiceModeRef.current !== "active") return;
       // A phrase begun inside the window joins this turn: starting the run now would stop its recorder mid-word.
-      // Timed on its own clock, as long as one utterance can record, not by the cancel/attach retries.
       const rt = useChatRuntimeStore.getState();
       if ((rt.voiceHearing || rt.voiceTranscribing || voiceUtterancePending()) && Date.now() - armedAt < VOICE_HEARING_HOLD_MAX_MS) {
         voiceCoalesceTimerRef.current = setTimeout(() => fireCoalescedRun(attempt), VOICE_COALESCE_MS);
@@ -361,7 +359,6 @@ export const VoiceEngine: FC = () => {
     setLoopMode("active");
     voiceModeRef.current = "active";
     setVoiceModeState("active");
-    // A read-aloud already playing would talk over the mic, and barge-in cannot see it.
     const thread = auiRef.current.thread();
     if (thread.getState().speech) {
       try {

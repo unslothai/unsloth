@@ -22628,7 +22628,6 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     occupied = (
         _llama_cpp_backend.is_active
         or getattr(orchestrator, "active_model_name", None)
-        # An NPU chat holds the primary seat too: loading there would unload it.
         or _resident_npu_model() is not None
     )
     if not occupied or await asyncio.to_thread(_loaded_satisfies, requested):
@@ -31592,14 +31591,12 @@ def _vad_http_error(exc: Exception) -> HTTPException:
         SttUnavailableError,
     )
 
-    # The clip's fault, as on the transcription route.
     if isinstance(exc, SttAudioTooLongError):
         return HTTPException(status_code = 413, detail = str(exc))
     if isinstance(exc, SttAudioDecodeError):
         return HTTPException(status_code = 400, detail = str(exc))
     if isinstance(exc, VadModelNotDownloadedError):
         return HTTPException(status_code = 409, detail = str(exc))
-    # No audio decoder (PyAV) means the detector can't run on this install.
     if isinstance(exc, SttUnavailableError):
         return HTTPException(status_code = 501, detail = str(exc))
     if isinstance(exc, VadUnavailableError):

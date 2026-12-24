@@ -171,7 +171,6 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       const ctx = getVoicePlayContext();
       if (!ctx) return;
       // WebKit parks the context when another surface takes audio; start() on a parked context is silent.
-      // A barge-in pause stays: resumePlayback() lifts it.
       if (ctx.state !== "running" && !pausedRef.current) void ctx.resume().catch(() => {});
       const source = ctx.createBufferSource();
       source.buffer = buffer;

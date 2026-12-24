@@ -974,7 +974,6 @@ const SingleContent = memo(function SingleContent({
       prevVoiceThreadIdRef.current = current;
       return;
     }
-    // Thread birth (null -> __LOCALID_xxx) is not a switch: skip the reset but advance the ref.
     if (prev === null && current !== null) {
       prevVoiceThreadIdRef.current = current;
       return;
