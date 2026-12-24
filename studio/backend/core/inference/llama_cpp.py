@@ -66844,7 +66844,7 @@ class LlamaCppBackend:
         from state.tool_hooks import (
             asking_rule as asking_tool_rule,
             denial as tool_hook_denial,
-            holds_autoinject,
+            held_without_card,
         )
 
         # Model-scoped tool rules match on the loaded model's id.
@@ -66950,7 +66950,12 @@ class LlamaCppBackend:
                 and not bypass_permissions
                 and permission_mode not in ("auto", "off")
             )
-            or holds_autoinject(hook_model, session_id, thread_id)
+            or held_without_card(
+                "search_knowledge_base",
+                model = hook_model,
+                session_id = session_id,
+                thread_id = thread_id,
+            )
         ) or bool(
             continue_final_message and trailing_assistant_resume_kind(conversation) is not None
         )

@@ -461,16 +461,15 @@ def may_gate(name: str) -> bool:
     )
 
 
-def holds_autoinject(
-    model: Optional[str], session_id: Optional[str], thread_id: Optional[str]
+def held_without_card(
+    name: str, *, model: Optional[str], session_id: Optional[str], thread_id: Optional[str]
 ) -> bool:
-    """Whether an ask or deny rule could cover this chat's automatic document search, which no card precedes.
-
-    Patterns are ignored: there is no model-written query yet, and the model can still call the tool."""
+    """Whether an ask or deny rule could cover ``name`` where Unsloth cannot stop the single call: the
+    automatic document search and the tools a provider runs itself. Patterns are ignored, there are no arguments."""
     rules = _active_rules()
     return rules is None or any(
         rule.action != "allow"
-        and _tool_matches(rule, "search_knowledge_base")
+        and _tool_matches(rule, name)
         and _scope_matches(rule, model, session_id, thread_id)
         for rule in rules
     )

@@ -335,6 +335,32 @@ def test_a_hosted_code_execution_is_not_dropped(monkeypatch):
     assert "code_execution" in (FakeExternalClient.last["passthrough"]["enabled_tools"] or [])
 
 
+@pytest.mark.parametrize(
+    "rule, sent",
+    [
+        ({"action": "deny"}, ["web_search"]),
+        ({"action": "ask", "pattern": "x"}, ["web_search"]),
+        ({"action": "allow"}, ["web_search", "code_execution"]),
+        (
+            {"action": "deny", "scope": "model", "scope_value": "other"},
+            ["web_search", "code_execution"],
+        ),
+    ],
+)
+def test_a_tool_rule_withholds_a_hosted_tool(monkeypatch, rule, sent):
+    from state import tool_hooks
+
+    inf = _install(monkeypatch, "openai")
+    rules = tool_hooks.normalize_rules([{"tool": "code_execution", **rule}])
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: rules)
+    tool_hooks.invalidate()
+    try:
+        _run(inf, _payload(enable_tools = True, enabled_tools = ["web_search", "code_execution"]))
+    finally:
+        tool_hooks.invalidate()
+    assert FakeExternalClient.last["passthrough"]["enabled_tools"] == sent
+
+
 def test_a_code_execution_with_run_tools_locally_still_answers_the_confirm_gate(monkeypatch):
     """run_tools_locally must not let a hosted-only code_execution turn skip the confirm-gate 400."""
     from fastapi import HTTPException

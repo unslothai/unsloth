@@ -1595,7 +1595,7 @@ async def _stream_with_studio_tools(
     from state.tool_hooks import (
         asking_rule as asking_tool_rule,
         denial as tool_hook_denial,
-        holds_autoinject,
+        held_without_card,
     )
     from state.tool_policy import (
         account_tool_stream,
@@ -1663,7 +1663,12 @@ async def _stream_with_studio_tools(
         or (
             confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
         )
-        or holds_autoinject(run.model, session_id, thread_id)
+        or held_without_card(
+            "search_knowledge_base",
+            model = run.model,
+            session_id = session_id,
+            thread_id = thread_id,
+        )
     )
     autoinject = (
         None

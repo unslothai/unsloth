@@ -4122,7 +4122,10 @@ from auth.authentication import (
 )
 from state import active_generations, resumable_streams
 from state.resumable_streams import RESUMABLE_STREAM_HEADER
-from state.tool_hooks import set_card_channel as set_tool_hook_card_channel
+from state.tool_hooks import (
+    held_without_card,
+    set_card_channel as set_tool_hook_card_channel,
+)
 
 
 def _request_api_key_token(request: Any) -> Optional[str]:
@@ -5320,6 +5323,17 @@ def _explicit_studio_tool_loop_requested(payload) -> bool:
     return policy is not False and (
         payload.enable_tools is True or bool(payload.mcp_enabled) or _memory_tool_requested(payload)
     )
+
+
+def _ungated_hosted_tools(payload, model: str, names: list[str] | None) -> list[str] | None:
+    """A provider runs its hosted tools without asking Unsloth, so one an ask or block rule covers is not offered."""
+    return names and [
+        name
+        for name in names
+        if not held_without_card(
+            name, model = model, session_id = payload.session_id, thread_id = payload.thread_id
+        )
+    ]
 
 
 def _selects_only_provider_hosted_tools(
@@ -36621,7 +36635,7 @@ async def _proxy_to_external_provider(
                     overflow_refitter = _external_overflow_refit if _overflow_recovery else None,
                     tools_refused_refitter = _recall_refused_refit if _recall_only_loop else None,
                     reply_limit = _reply_room,
-                    enabled_tools = loop_hosted_tools or None,
+                    enabled_tools = _ungated_hosted_tools(payload, model, loop_hosted_tools) or None,
                     stream = True,
                     native_tool_format = native,
                     thought_closers_for = thought_closers_for,
@@ -36703,7 +36717,7 @@ async def _proxy_to_external_provider(
                 lines = client.stream_chat_completion(
                     messages = messages,
                     model = model,
-                    enabled_tools = payload.enabled_tools,
+                    enabled_tools = _ungated_hosted_tools(payload, model, payload.enabled_tools),
                     tools = payload.tools,
                     tool_choice = payload.tool_choice,
                     continue_final_message = continuing,
