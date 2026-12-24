@@ -43,8 +43,15 @@ def _host(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
+    monkeypatch.setattr(
+        B,
+        "_available_system_memory_mib",
+        staticmethod(lambda: placement._PINNED_HOST_AVAILABLE_MIB),
+    )
     monkeypatch.setattr(B, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0))
     monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: False))
+    # A MoE model, the case the Windows sysmem margin was measured on; the dense tests set 0.
+    monkeypatch.setattr(B, "n_moe_layers", property(lambda self: 40))
     monkeypatch.setattr(lc, "_active_vram_fraction", lambda: lc._CTX_FIT_VRAM_FRACTION)
     # Discrete cards, answered without a CUDA device query.
     monkeypatch.setattr(B, "_integrated_cuda_gpu_ids", staticmethod(lambda: set()))
@@ -278,6 +285,37 @@ def test_windows_sysmem_fit_margin_per_card(total, want):
     assert lc._windows_sysmem_fit_margin_mib(total) == pytest.approx(want)
 
 
+@pytest.mark.parametrize("total", [12282, 16303, 24564, 32607])
+def test_windows_sysmem_fit_margin_keeps_the_default_for_a_dense_model(total):
+    assert lc._windows_sysmem_fit_margin_mib(total, moe = False) == lc._LLAMA_FIT_TARGET_DEFAULT_MIB
+
+
+def test_windows_sysmem_fit_margin_override_reaches_a_dense_model(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "2048")
+    assert lc._windows_sysmem_fit_margin_mib(16303, moe = False) == 2048.0
+
+
+@pytest.mark.parametrize("total, free, model_gib", [(16303, 15700, 17), (24564, 23800, 30)])
+def test_windows_sysmem_fallback_leaves_a_dense_model_at_the_default(
+    tmp_path, monkeypatch, total, free, model_gib
+):
+    # A dense split (Qwen3.8-27B on a 16 GB card) keeps llama.cpp's 1024: 52 of 66 layers on the GPU
+    # instead of 47, 25% faster decode, no shared-memory growth with 1 GiB held by another process.
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setattr(B, "n_moe_layers", property(lambda self: 0))
+    _b, cmd = _launch(tmp_path, [(0, free, total)], model_gib * GIB)
+    assert cmd[cmd.index("--fit") + 1] == "on"
+    assert _fit_target(cmd) is None
+
+
+def test_windows_sysmem_override_still_raises_a_dense_model(tmp_path, monkeypatch):
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setattr(B, "n_moe_layers", property(lambda self: 0))
+    monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "2048")
+    _b, cmd = _launch(tmp_path, [(0, 15700, 16303)], 17 * GIB)
+    assert _fit_target(cmd) == "2048"
+
+
 @pytest.mark.parametrize("value", ["0", "off", "false"])
 def test_windows_sysmem_fit_margin_kill_switch(monkeypatch, value):
     monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", value)
@@ -354,6 +392,16 @@ def test_manual_auto_layers_keep_their_margin(tmp_path):
         tmp_path, [(0, 7788, 8188)], 12 * GIB, gpu_memory_mode = "manual", gpu_layers = -1
     )
     assert _fit_target(cmd) == "512"
+
+
+@pytest.mark.parametrize(
+    "mode, want", [({}, "2048"), ({"gpu_memory_mode": "manual", "gpu_layers": -1}, "512")]
+)
+def test_a_full_budget_keeps_the_windows_moe_margin_in_auto_only(tmp_path, monkeypatch, mode, want):
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setattr(lc, "_active_vram_fraction", lambda: 1.0)
+    _b, cmd = _launch(tmp_path, [(0, 15700, 16303)], 24 * GIB, **mode)
+    assert _fit_target(cmd) == want
 
 
 def test_a_resident_load_is_unchanged(tmp_path):

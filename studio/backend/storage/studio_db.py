@@ -14,6 +14,7 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import logging
 import os
 import platform
@@ -23,7 +24,7 @@ import sqlite3
 import stat
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,11 +45,12 @@ from utils.paths import (
 from utils.paths.external_media import is_linux_run_media_path, is_local_filesystem_root
 from utils.paths import path_utils as _path_utils
 from utils.paths.path_utils import macos_volume_ignores_case
-from utils.paths.project_folder_identity import project_working_folder_stable_identity
-from utils.paths.scan_folder_health import is_readable_dir
-from utils.paths.sensitive import (
-    contains_sensitive_path_component as _shared_contains_sensitive_path_component,
+from utils.paths.project_folder_identity import (
+    project_working_folder_stable_identity,
+    same_working_folder,
 )
+from utils.paths.scan_folder_health import is_readable_dir
+from utils.paths.sensitive import contains_sensitive_path_component
 from utils.training_runs import extract_project_name
 
 
@@ -89,52 +91,73 @@ def _denied_path_prefixes() -> list[str]:
 _WSL_WINDOWS_SYSTEM_DIRS = ("windows", "program files", "program files (x86)")
 
 
-def _is_wsl_windows_system_path(path: str) -> bool:
+def _wsl_windows_system_dir(path: str) -> str | None:
     """``/mnt/<drive>/Windows`` and ``Program Files`` under WSL: the native-Windows denylist, case-folded like DrvFs."""
     root = _path_utils._WSL_AUTOMOUNT_ROOT
     if not _path_utils._IS_WSL or not path.startswith(root):
-        return False
+        return None
     parts = path[len(root) :].split("/")
-    return (
+    if (
         len(parts) >= 2
         and len(parts[0]) == 1
         and parts[0].isalpha()
         and parts[1].casefold() in _WSL_WINDOWS_SYSTEM_DIRS
-    )
+    ):
+        return f"{root}{parts[0]}/{parts[1]}"
+    return None
+
+
+# Longest first: \\?\UNC\server\share is the share \\server\share. After normcase, so lower case.
+_EXTENDED_PREFIXES = (
+    ("\\\\?\\unc\\", "\\\\"),
+    ("\\\\.\\unc\\", "\\\\"),
+    ("\\\\?\\", ""),
+    ("\\\\.\\", ""),
+)
+
+
+def _comparable_path(path: str, fold: bool) -> str:
+    """Case-folded on Windows and when ``fold`` is set, with extended-length prefixes removed."""
+    if platform.system() == "Windows":
+        # realpath() keeps the extended-length prefix.
+        check = os.path.normcase(path)
+        for extended, plain in _EXTENDED_PREFIXES:
+            if check.startswith(extended):
+                return plain + check[len(extended) :]
+        return check
+    return path.casefold() if fold else path
+
+
+def _containing_prefix(path: str, prefixes) -> str | None:
+    # APFS and HFS+ ignore case unless formatted case-sensitive: /LIBRARY is /Library.
+    fold = platform.system() == "Darwin" and macos_volume_ignores_case(path)
+    check = _comparable_path(path, fold)
+    for prefix in map(str, prefixes):
+        base = _comparable_path(prefix, fold).rstrip(os.sep) + os.sep
+        if check.startswith(base) or check + os.sep == base:
+            return prefix
+    return None
+
+
+def is_within_any(path: str, prefixes) -> bool:
+    """True if resolved ``path`` is, or is inside, one of ``prefixes``, compared the way the
+    filesystem holding ``path`` compares names."""
+    return _containing_prefix(path, prefixes) is not None
+
+
+def _denied_prefix(path: str) -> str | None:
+    denied = _containing_prefix(path, _denied_path_prefixes())
+    # /run is carved out so Linux removable media stays usable.
+    if denied == "/run" and is_linux_run_media_path(path):
+        denied = None
+    if denied is None and platform.system() == "Linux":
+        return _wsl_windows_system_dir(path)
+    return denied
 
 
 def is_denied_system_path(path: str) -> bool:
-    """Expects a realpath-resolved path, so a symlink cannot escape a denied system subtree; /run is carved out so Linux removable media stays browseable."""
-    system = platform.system()
-    fold = system == "Darwin" and macos_volume_ignores_case(path)
-    if system == "Windows":
-        check = os.path.normcase(path)
-        # realpath() keeps the extended-length prefix. Self-contained: tests lift this function out.
-        for extended, plain in (("\\\\?\\unc\\", "\\\\"), ("\\\\?\\", "")):
-            if check.startswith(extended):
-                check = plain + check[len(extended) :]
-                break
-    elif fold:
-        # APFS and HFS+ ignore case unless formatted case-sensitive: /LIBRARY is /Library.
-        check = path.casefold()
-    else:
-        check = path
-    for prefix in _denied_path_prefixes():
-        if fold:
-            prefix = prefix.casefold()
-        if check == prefix or check.startswith(prefix + os.sep):
-            if prefix == "/run" and is_linux_run_media_path(check):
-                continue
-            return True
-    return system == "Linux" and _is_wsl_windows_system_path(path)
-
-
-def _contains_sensitive_path_component(path: str) -> bool:
-    return _shared_contains_sensitive_path_component(path)
-
-
-def contains_sensitive_path_component(path: str) -> bool:
-    return _contains_sensitive_path_component(path)
+    """Expects a realpath-resolved path, so a symlink cannot escape into a denied system subtree."""
+    return _denied_prefix(path) is not None
 
 
 _schema_lock = threading.Lock()
@@ -188,6 +211,15 @@ class ProjectWorkspaceUnavailableError(ProjectWorkspaceError):
         return (
             f"The project folder {self.path} is unavailable. Reconnect its drive if it is offline, "
             "or restore this folder if it was moved or deleted, then try again."
+        )
+
+
+class ProjectWorkingFolderMissingError(ProjectWorkspaceUnavailableError):
+    def __str__(self) -> str:
+        return (
+            f"The project's folder {self.path} was not found, or another folder took its place. "
+            "Reconnect its drive, put the folder back, or choose the folder again in the project's "
+            "settings, then try again."
         )
 
 
@@ -313,18 +345,13 @@ def _delete_project_workspace(project: dict) -> None:
             root_resolved,
         )
         return
-    check = (
-        os.path.normcase(str(root_resolved))
-        if platform.system() == "Windows"
-        else str(root_resolved)
-    )
-    for prefix in _denied_path_prefixes():
-        if check == prefix or check.startswith(prefix + os.sep):
-            logger.warning(
-                "Skipping project workspace delete under denied path %s",
-                root_resolved,
-            )
-            return
+    # Every prefix, without the /run/media exception: this deletes a whole tree.
+    if is_within_any(str(root_resolved), _denied_path_prefixes()):
+        logger.warning(
+            "Skipping project workspace delete under denied path %s",
+            root_resolved,
+        )
+        return
     if not root_resolved.exists():
         return
     if root_resolved.is_symlink() or not root_resolved.is_dir():
@@ -459,6 +486,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    # GRPO / RL numbers per step (reward, KL, completion length, per-reward means) as JSON; NULL for SFT.
+    metric_cols = {row[1] for row in conn.execute("PRAGMA table_info(training_metrics)").fetchall()}
+    if "rl_json" not in metric_cols:
+        conn.execute("ALTER TABLE training_metrics ADD COLUMN rl_json TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_run_id ON training_metrics(run_id)")
     # Partial on the resumed_later subquery's exact status list so no other query (or its tie order) changes plan.
     conn.execute(
@@ -526,6 +557,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN root_path TEXT")
     if "mcp_server_ids" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN mcp_server_ids TEXT")
+    if "skill_choices" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN skill_choices TEXT")
+    if "folder_skills" not in chat_project_cols:
+        conn.execute(
+            "ALTER TABLE chat_projects ADD COLUMN folder_skills INTEGER NOT NULL DEFAULT 0"
+        )
     # The user's folder, never deleted; only root_path (Studio's own) is removed on project delete.
     if "working_folder" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder TEXT")
@@ -2009,9 +2046,10 @@ def finish_run(
 
 _INSERT_METRICS_SQL = """
     INSERT INTO training_metrics
-        (run_id, step, loss, learning_rate, grad_norm, eval_loss, epoch, num_tokens, elapsed_seconds)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (run_id, step, loss, learning_rate, grad_norm, eval_loss, epoch, num_tokens, elapsed_seconds, rl_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(run_id, step) DO UPDATE SET
+        rl_json = COALESCE(excluded.rl_json, rl_json),
         loss = COALESCE(excluded.loss, loss),
         learning_rate = COALESCE(excluded.learning_rate, learning_rate),
         grad_norm = COALESCE(excluded.grad_norm, grad_norm),
@@ -2022,7 +2060,77 @@ _INSERT_METRICS_SQL = """
 """
 
 
+def _rl_json(rl_metrics) -> Optional[str]:
+    """One step's RL metrics as JSON, finite numbers only (a NaN would not render); None when there are none."""
+    if not isinstance(rl_metrics, dict):
+        return None
+    out: dict = {}
+    for key, value in rl_metrics.items():
+        if key == "step":
+            continue
+        if isinstance(value, dict):
+            nested = {
+                str(k): float(v)
+                for k, v in value.items()
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            }
+            if nested:
+                out[str(key)] = nested
+        elif (
+            isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        ):
+            out[str(key)] = float(value)
+    return json.dumps(out, sort_keys = True) if out else None
+
+
+def _rl_point(step: int, rl_json: Optional[str]) -> Optional[dict]:
+    if not rl_json:
+        return None
+    try:
+        data = json.loads(rl_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data:
+        return None
+    return {**data, "step": step}
+
+
+def _merged_rl_json(
+    conn: sqlite3.Connection, run_id: str, metrics: list[dict]
+) -> list[Optional[str]]:
+    """Each row's RL JSON merged over what that step already holds (stored, or earlier in this batch): a GRPO
+    evaluation record logged at a trained step adds its eval_* numbers without dropping the training ones."""
+    out: list[Optional[str]] = [_rl_json(m.get("rl_metrics")) for m in metrics]
+    steps = sorted({m.get("step") for m, rl in zip(metrics, out) if rl is not None})
+    if not steps:
+        return out
+    seen: dict = {}
+    for start in range(0, len(steps), 500):
+        chunk = steps[start : start + 500]
+        rows = conn.execute(
+            f"SELECT step, rl_json FROM training_metrics WHERE run_id = ? AND rl_json IS NOT NULL "
+            f"AND step IN ({','.join('?' * len(chunk))})",
+            (run_id, *chunk),
+        ).fetchall()
+        for row in rows:
+            try:
+                stored = json.loads(row[1])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(stored, dict):
+                seen[row[0]] = stored
+    for i, (m, rl) in enumerate(zip(metrics, out)):
+        if rl is None:
+            continue
+        step = m.get("step")
+        merged = {**seen.get(step, {}), **json.loads(rl)}
+        seen[step] = merged
+        out[i] = json.dumps(merged, sort_keys = True)
+    return out
+
+
 def _insert_metrics_rows(conn: sqlite3.Connection, run_id: str, metrics: list[dict]) -> None:
+    rl_rows = _merged_rl_json(conn, run_id, metrics)
     conn.executemany(
         _INSERT_METRICS_SQL,
         [
@@ -2036,8 +2144,9 @@ def _insert_metrics_rows(conn: sqlite3.Connection, run_id: str, metrics: list[di
                 m.get("epoch"),
                 m.get("num_tokens"),
                 m.get("elapsed_seconds"),
+                rl_json,
             )
-            for m in metrics
+            for m, rl_json in zip(metrics, rl_rows)
         ],
     )
 
@@ -2263,7 +2372,7 @@ def get_run_metrics(id: str) -> dict:
         rows = conn.execute(
             """
             SELECT step, loss, learning_rate, grad_norm, eval_loss, epoch,
-                   num_tokens, elapsed_seconds
+                   num_tokens, elapsed_seconds, rl_json
             FROM training_metrics
             WHERE run_id = ?
             ORDER BY step
@@ -2282,6 +2391,7 @@ def get_run_metrics(id: str) -> dict:
         eval_step_history: list[int] = []
         final_epoch: float | None = None
         final_num_tokens: int | None = None
+        rl_history: list[dict] = []
 
         for row in rows:
             step = row["step"]
@@ -2302,6 +2412,10 @@ def get_run_metrics(id: str) -> dict:
                 final_epoch = row["epoch"]
             if row["num_tokens"] is not None:
                 final_num_tokens = row["num_tokens"]
+            if step > 0:
+                rl_point = _rl_point(step, row["rl_json"])
+                if rl_point is not None:
+                    rl_history.append(rl_point)
 
         return {
             "step_history": step_history,
@@ -2315,6 +2429,7 @@ def get_run_metrics(id: str) -> dict:
             "eval_step_history": eval_step_history,
             "final_epoch": final_epoch,
             "final_num_tokens": final_num_tokens,
+            "rl_history": rl_history,
         }
     finally:
         conn.close()
@@ -2389,20 +2504,33 @@ def list_scan_folders() -> list[dict]:
     return [{**dict(row), "recursive": bool(row["recursive"])} for row in rows]
 
 
+def _find_scan_folder(conn: sqlite3.Connection, path: str) -> sqlite3.Row | None:
+    """The row for ``path``, whatever case it was typed in on Windows and case-insensitive macOS volumes."""
+    system = platform.system()
+    collation = "COLLATE NOCASE" if system == "Windows" else ""
+    columns = "SELECT id, path, created_at, recursive FROM scan_folders"
+    row = conn.execute(f"{columns} WHERE path = ? {collation}", (path,)).fetchone()
+    if row is None and system == "Darwin" and macos_volume_ignores_case(path):
+        # realpath keeps the typed case, so ~/Models and ~/models would be two rows scanning one folder.
+        folded = path.casefold()
+        return next((r for r in conn.execute(columns) if str(r["path"]).casefold() == folded), None)
+    return row
+
+
 def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tuple[dict, bool]:
+    """Add a readable scan folder and return its row plus whether it was inserted or changed."""
     if not path or not path.strip():
         raise ValueError("Path cannot be empty")
-    normalized = os.path.realpath(os.path.expanduser(path.strip()))
+    normalized = os.path.realpath(os.path.expanduser(_path_utils.host_normalize_path(path.strip())))
 
     if not os.path.exists(normalized):
         raise ValueError("Path does not exist")
     if not os.path.isdir(normalized):
         raise ValueError("Path must be a directory, not a file")
     # Reject a local filesystem root (it would seed the browse allowlist); UNC share roots are fine.
-    # Mirrors scan_folders.py.
     if is_local_filesystem_root(normalized):
         raise ValueError("The filesystem root cannot be registered")
-    if _contains_sensitive_path_component(normalized):
+    if contains_sensitive_path_component(normalized):
         raise ValueError("Credential or configuration directories are not allowed")
     # The folder joins the browse allowlist and model index, so it must be the account's own.
     from utils.paths.storage_roots import within_account
@@ -2410,14 +2538,12 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
     if not within_account(Path(normalized)):
         raise ValueError("Path is outside this account's workspace")
 
-    # Windows: normcase for the denylist check but store original casing (e.g. C:\Models).
-    is_win = platform.system() == "Windows"
-    check = os.path.normcase(normalized) if is_win else normalized
-    for prefix in _denied_path_prefixes():
-        if check == prefix or check.startswith(prefix + os.sep):
-            if prefix == "/run" and is_linux_run_media_path(check):
-                continue
-            raise ValueError(f"Path under {prefix} is not allowed")
+    denied = _denied_prefix(normalized)
+    if denied is not None:
+        # A folder added before its location was denied can still change its sub-folders setting.
+        with closing(get_connection()) as conn:
+            if _find_scan_folder(conn, normalized) is None:
+                raise ValueError(f"Path under {denied} is not allowed")
 
     # Last, so a denied path is never opened; os.access misses macOS TCC and Windows ACLs.
     if not is_readable_dir(normalized):
@@ -2426,17 +2552,7 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
     conn = get_connection()
     try:
         now = datetime.now(timezone.utc).isoformat()
-        # Windows: case-insensitive lookup so C:\Models and c:\models dedup.
-        if is_win:
-            existing = conn.execute(
-                "SELECT id, path, created_at, recursive FROM scan_folders WHERE path = ? COLLATE NOCASE",
-                (normalized,),
-            ).fetchone()
-        else:
-            existing = conn.execute(
-                "SELECT id, path, created_at, recursive FROM scan_folders WHERE path = ?",
-                (normalized,),
-            ).fetchone()
+        existing = _find_scan_folder(conn, normalized)
         if existing is not None:
             # None keeps the stored flag, so a re-add from export registration never resets it.
             if recursive is None or bool(existing["recursive"]) == recursive:
@@ -2446,7 +2562,7 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
                 (int(recursive), existing["id"]),
             )
             conn.commit()
-            return {**dict(existing), "recursive": int(recursive)}, True
+            return {**dict(existing), "recursive": recursive}, True
         inserted = False
         try:
             conn.execute(
@@ -2456,14 +2572,8 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
             conn.commit()
             inserted = True
         except sqlite3.IntegrityError:
-            pass  # duplicate; fall through to SELECT
-        # Same collation as the pre-check to catch concurrent writes (Windows).
-        fallback_sql = (
-            "SELECT id, path, created_at, recursive FROM scan_folders WHERE path = ? COLLATE NOCASE"
-            if is_win
-            else "SELECT id, path, created_at, recursive FROM scan_folders WHERE path = ?"
-        )
-        row = conn.execute(fallback_sql, (normalized,)).fetchone()
+            pass  # duplicate from a concurrent add; fall through to the lookup
+        row = _find_scan_folder(conn, normalized)
         if row is None:
             raise ValueError("Folder was concurrently removed")
         return dict(row), inserted
@@ -2472,6 +2582,7 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
 
 
 def add_scan_folder(path: str, recursive: bool | None = None) -> dict:
+    """Add a readable directory for the local OS user; not a multi-user sandbox."""
     row, _ = add_scan_folder_with_status(path, recursive)
     return row
 
@@ -2539,6 +2650,8 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "name": data["name"],
         "instructions": data.get("instructions") or "",
         "mcpServerIds": _json_loads(data.get("mcp_server_ids"), None),
+        "skillChoices": _json_loads(data.get("skill_choices"), None) or {},
+        "folderSkills": bool(data.get("folder_skills")),
         "rootPath": root_path or None,
         "sandboxPath": os.path.join(root_path, "sandbox") if root_path else None,
         "workingFolder": data.get("working_folder") or None,
@@ -2650,13 +2763,22 @@ def chat_thread_upsert_is_noop(thread: dict, stored: dict) -> bool:
 
 
 def upsert_chat_thread(
-    thread: dict, *, external_import_session: Optional[tuple[str, str]] = None
+    thread: dict,
+    *,
+    external_import_session: Optional[tuple[str, str]] = None,
+    check_settings = None,
 ) -> dict:
     conn = get_connection(_CONTENDED_BUSY_TIMEOUT_SECONDS)
     try:
         conn.execute("BEGIN IMMEDIATE")
         _probe_chat_revisions(conn, thread["id"], end = False)
         _raise_if_chat_thread_deleted(conn, thread["id"])
+        if check_settings is not None and thread.get("settings") is not None:
+            row = conn.execute(
+                "SELECT settings_json FROM chat_threads WHERE id = ?", (thread["id"],)
+            ).fetchone()
+            stored = _json_loads(row["settings_json"], None) if row is not None else None
+            check_settings(conn, stored if isinstance(stored, dict) else {}, thread["settings"])
         if external_import_session is not None:
             conn.execute(
                 "DELETE FROM external_import_sessions WHERE source = ? AND session_id = ? "
@@ -2857,6 +2979,7 @@ def _write_chat_thread_settings_in_conn(
     seq: Optional[int] = None,
     writer: Optional[str] = None,
     keep_unreadable = None,
+    check_settings = None,
 ) -> Optional[bool]:
     """None if the row is missing, False if an older same-writer write is refused; never roll back metadata on False, or a rename already acknowledged is lost."""
     row = conn.execute(
@@ -2880,16 +3003,18 @@ def _write_chat_thread_settings_in_conn(
             seqs.pop(next(iter(seqs)))
     stored = _json_loads(row["settings_json"], None)
     stored = stored if isinstance(stored, dict) else {}
-    if clear:
-        settings_json = None
-    else:
+    settings = None
+    if not clear:
         if merge is not None:
             base = {**(defaults or {}), **stored}
             changes = merge
         else:
             base = keep_unreadable(stored) if keep_unreadable else {}
             changes = replace or {}
-        settings_json = json.dumps({**base, **changes})
+        settings = {**base, **changes}
+    if check_settings is not None:
+        check_settings(conn, stored, settings or {})
+    settings_json = None if settings is None else json.dumps(settings)
     conn.execute(
         "UPDATE chat_threads SET settings_json = ?, settings_seqs = ? WHERE id = ?",
         (settings_json, json.dumps(seqs) if seqs else None, id),
@@ -3020,6 +3145,8 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
             "name",
             "instructions",
             "mcp_server_ids",
+            "skill_choices",
+            "folder_skills",
             "archived",
             "working_folder",
             "sandbox_working_folder",
@@ -3897,13 +4024,14 @@ def upsert_chat_project(
                 "SELECT 1 FROM chat_projects WHERE id = ?", (project["id"],)
             ).fetchone():
                 raise ProjectWorkingFolderConflictError(
-                    "This project already exists. Change its working folder from Edit project."
+                    "This project already exists. Change its working folder in its Settings tab."
                 )
         conn.execute(
             """
             INSERT INTO chat_projects
-                (id, name, instructions, mcp_server_ids, root_path, memory_mode, archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, instructions, mcp_server_ids, skill_choices, root_path, memory_mode,
+                 archived, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
@@ -3917,6 +4045,7 @@ def upsert_chat_project(
                 project["name"],
                 project.get("instructions") or "",
                 json.dumps(project.get("mcpServerIds")),
+                json.dumps(project.get("skillChoices") or {}),
                 root_path,
                 # Insert only: a resave or reimport without the field must not reset it.
                 project.get("memoryMode") or "default",
@@ -3944,6 +4073,9 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
         "name": ("name", patch.get("name")),
         "instructions": ("instructions", patch.get("instructions")),
         "mcpServerIds": ("mcp_server_ids", json.dumps(patch.get("mcpServerIds"))),
+        # Merged in the database, where null drops a name, so two clients cannot undo each other.
+        "skillChoices": ("skill_choices", json.dumps(patch.get("skillChoices") or {})),
+        "folderSkills": ("folder_skills", 1 if patch.get("folderSkills") else 0),
         "archived": ("archived", 1 if patch.get("archived") else 0),
         "sandboxWorkingFolder": (
             "sandbox_working_folder",
@@ -3957,8 +4089,14 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
     values = []
     for key, (column, value) in allowed.items():
         if key in patch:
-            assignments.append(f"{column} = ?")
+            new = {
+                "skill_choices": "json_patch(COALESCE(skill_choices, '{}'), ?)",
+                "folder_skills": "(? AND working_folder IS ?)",
+            }.get(column, "?")
+            assignments.append(f"{column} = {new}")
             values.append(value)
+            if column == "folder_skills":
+                values.append(patch.get("folderSkillsFor"))
     if not assignments:
         return get_chat_project(id)
 
@@ -3984,16 +4122,21 @@ def set_chat_project_working_folder(
     folder_identity, stable_identity = (
         _working_folder_identities(path, identity) if path and identity else (None, None)
     )
+    # Another folder's skills were never agreed to, nor a new one's at the old path.
+    same_folder = path if project_working_folder_status(get_chat_project(id)) == "ok" else None
     conn = get_connection()
     try:
         conn.execute(
             "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
-            "working_folder_stable_identity = ?, updated_at = ? WHERE id = ?",
+            "working_folder_stable_identity = ?, updated_at = ?, "
+            "folder_skills = (folder_skills AND working_folder IS ?) "
+            "WHERE id = ?",
             (
                 path or None,
                 folder_identity,
                 stable_identity,
                 int(time.time() * 1000),
+                same_folder,
                 id,
             ),
         )
@@ -4041,17 +4184,19 @@ def _working_folder_state(project: Optional[dict]) -> tuple[Optional[str], Optio
         path, (st.st_dev, st.st_ino)
     )
     if current:
-        if current != stable_identity:
+        if not same_working_folder(stable_identity, current):
             return "replaced", None
+        if current != stable_identity:
+            _save_stable_identity(project, path, (st.st_dev, st.st_ino))
     elif identity and identity != f"{st.st_dev}:{st.st_ino}":
         return "replaced", None
     elif identity and not stable_identity:
-        _backfill_stable_identity(project, path, (st.st_dev, st.st_ino))
+        _save_stable_identity(project, path, (st.st_dev, st.st_ino))
     return "ok", real
 
 
-def _backfill_stable_identity(project: dict, path: str, device_inode: tuple[int, int]) -> None:
-    """Folders picked before the stable identity existed gain it while device:inode still matches."""
+def _save_stable_identity(project: dict, path: str, device_inode: tuple[int, int]) -> None:
+    """For a folder that just passed the check: picked before this identity existed, or renumbered."""
     identity, stable_identity = _working_folder_identities(path, device_inode)
     if not stable_identity or not project.get("id"):
         return
@@ -4059,9 +4204,16 @@ def _backfill_stable_identity(project: dict, path: str, device_inode: tuple[int,
         conn = get_connection()
         try:
             conn.execute(
-                "UPDATE chat_projects SET working_folder_stable_identity = ? "
+                "UPDATE chat_projects SET working_folder_identity = ?, "
+                "working_folder_stable_identity = ? "
                 "WHERE id = ? AND working_folder = ? AND working_folder_identity = ?",
-                (stable_identity, project["id"], path, identity),
+                (
+                    identity,
+                    stable_identity,
+                    project["id"],
+                    path,
+                    project.get("workingFolderIdentity"),
+                ),
             )
             conn.commit()
         finally:
@@ -4080,6 +4232,19 @@ def available_project_working_folder(project: Optional[dict]) -> Optional[str]:
     if api_full_access_refused():
         return None
     return _working_folder_state(project)[1]
+
+
+def require_project_working_folder(project: Optional[dict]) -> Optional[str]:
+    """None without a chosen folder, or for a caller who may not use it."""
+    folder = available_project_working_folder(project)
+    if folder or not (project or {}).get("workingFolder") or not is_owner_context():
+        return folder
+    from auth.policy import api_full_access_refused
+
+    if api_full_access_refused():
+        return None
+    path = project["workingFolder"]
+    raise ProjectWorkingFolderMissingError(path, FileNotFoundError(path))
 
 
 def project_working_folder_status(project: Optional[dict]) -> Optional[str]:
@@ -4250,6 +4415,10 @@ class ChatMessageConflictError(RuntimeError):
 
 class ChatMessageProtectedError(RuntimeError):
     """Raised when pruning would remove a message owned by a durable feature."""
+
+
+class ChatMessagesMissingError(RuntimeError):
+    """Raised when a save omits an already-stored message the thread lacks."""
 
 
 class CorruptSettingsError(RuntimeError):
@@ -4627,6 +4796,46 @@ def _safe_generation_assistant_update(
     ):
         return False
     return True
+
+
+_SAME_FINISH_KEYS = (
+    "serverManaged",
+    "generationRunId",
+    "generationSeq",
+    "generationStatus",
+    "generationSettled",
+    "incomplete",
+    "researchRunId",
+)
+
+
+def _late_finish_metadata(conn: sqlite3.Connection, thread_id: str, message: dict) -> dict | None:
+    """Metadata of a reply another window settled first, plus what only the sending window knows."""
+    incoming = message.get("metadata")
+    if not isinstance(incoming, dict) or incoming.get("generationSettled") is not True:
+        return None
+    row = conn.execute(
+        "SELECT metadata_json FROM chat_messages WHERE thread_id = ? AND id = ?",
+        (thread_id, str(message["id"])),
+    ).fetchone()
+    stored = _json_loads(row["metadata_json"], None) if row is not None else None
+    if not isinstance(stored, dict) or any(
+        incoming.get(key) != stored.get(key) for key in _SAME_FINISH_KEYS
+    ):
+        return None
+    merged = dict(stored)
+    for key, value in incoming.items():
+        kept = stored.get(key)
+        if key not in stored:
+            merged[key] = value
+        elif isinstance(kept, dict) and isinstance(value, dict) and value.keys() - kept.keys():
+            merged[key] = {**kept, **value}
+    # Judged with the stored metadata, the guard allows only an otherwise unchanged row.
+    if merged == stored or not _safe_generation_assistant_update(
+        conn, thread_id, {**message, "metadata": stored}
+    ):
+        return None
+    return merged
 
 
 def _guard_server_managed_messages(
@@ -5152,12 +5361,20 @@ def upsert_chat_message(
         message = _with_surviving_parent(message, deleted_parents)
         if allow_generation_edit:
             _detach_terminal_generation_for_edit(conn, message["threadId"], message)
-        _guard_server_managed_messages(
-            conn,
-            message["threadId"],
-            [message],
-            allow_research_update = allow_research_update,
+        finish_metadata = (
+            None
+            if allow_research_update
+            else _late_finish_metadata(conn, message["threadId"], message)
         )
+        if finish_metadata is not None:
+            message = {**message, "metadata": finish_metadata}
+        else:
+            _guard_server_managed_messages(
+                conn,
+                message["threadId"],
+                [message],
+                allow_research_update = allow_research_update,
+            )
         if allow_research_update:
             message = _settle_handed_off_generation(conn, message)
         _raise_if_chat_message_thread_conflicts(
@@ -5350,6 +5567,20 @@ class ExternalImportMark(NamedTuple):
     revision: str = ""
 
 
+def _raise_if_chat_messages_missing(
+    conn: sqlite3.Connection, thread_id: str, stored_message_ids: Iterable[str]
+) -> None:
+    if not (expected := {str(message_id) for message_id in stored_message_ids}):
+        return
+    held = conn.execute(
+        "SELECT id FROM chat_messages WHERE thread_id = ? "
+        "UNION ALL SELECT message_id FROM chat_message_tombstones WHERE thread_id = ?",
+        (thread_id, thread_id),
+    )
+    if expected - {str(row[0]) for row in held}:
+        raise ChatMessagesMissingError("the thread no longer holds messages saved before")
+
+
 def sync_chat_messages(
     thread_id: str,
     messages: list[dict],
@@ -5357,6 +5588,7 @@ def sync_chat_messages(
     *,
     allow_research_update: bool = False,
     deleted_message_ids: Iterable[str] = (),
+    stored_message_ids: Iterable[str] = (),
     external_import_mark: Optional[ExternalImportMark] = None,
     return_rows: bool = True,
 ) -> Optional[list[dict]]:
@@ -5365,6 +5597,7 @@ def sync_chat_messages(
     try:
         conn.execute("BEGIN IMMEDIATE")
         _probe_chat_revisions(conn, thread_id, end = False)
+        _raise_if_chat_messages_missing(conn, thread_id, stored_message_ids)
         _ensure_chat_attachment_inventory_current(conn)
         # Dropping a message of a tombstoned run is a content decision, not a delete: its run row is gone, so nothing else holds it back from the prune.
         tombstoned_ids = {
@@ -5450,7 +5683,6 @@ def sync_chat_messages(
             _reconcile_chat_message_uploads(m, *deletions.get(m["id"], (set(), 0)))
             for m in messages
         ]
-        # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
         current_rows = _stored_chat_message_values(
             conn, thread_id, [m["id"] for m in reconciled_messages]
         )
@@ -7015,14 +7247,15 @@ def _record_chat_pin_change(
     )
 
 
+def chat_settings_in_conn(conn) -> dict[str, Any]:
+    rows = conn.execute("SELECT key, value_json FROM chat_settings ORDER BY key").fetchall()
+    return {row["key"]: _json_loads(row["value_json"], None) for row in rows}
+
+
 def list_chat_settings() -> dict[str, Any]:
     conn = get_connection()
     try:
-        rows = conn.execute("SELECT key, value_json FROM chat_settings ORDER BY key").fetchall()
-        settings: dict[str, Any] = {}
-        for row in rows:
-            settings[row["key"]] = _json_loads(row["value_json"], None)
-        return settings
+        return chat_settings_in_conn(conn)
     finally:
         conn.close()
 
@@ -7116,7 +7349,7 @@ def _merge_settings_updates(current: dict[str, Any], updates: dict[str, Any]) ->
     return merged
 
 
-def upsert_chat_settings_merge(updates: dict[str, Any]) -> dict[str, Any]:
+def upsert_chat_settings_merge(updates: dict[str, Any], check_settings = None) -> dict[str, Any]:
     """Atomic read-merge-write under BEGIN IMMEDIATE so concurrent writers
     cannot drop each other's updates."""
     if not updates:
@@ -7146,6 +7379,8 @@ def upsert_chat_settings_merge(updates: dict[str, Any]) -> dict[str, Any]:
             }
             _record_chat_pin_change(conn, current.get(_CHAT_PINS_KEY), updates[_CHAT_PINS_KEY])
         merged = _merge_settings_updates(current, updates)
+        if check_settings is not None:
+            check_settings(conn, current, merged)
         now = datetime.now(timezone.utc).isoformat()
         conn.executemany(
             """
@@ -7198,6 +7433,7 @@ def upsert_chat_settings_merge_if_current(
     operation_id: Optional[str] = None,
     unpinned_chat_ids: Iterable[str] = (),
     cancelled_operation_ids: Iterable[str] = (),
+    check_settings = None,
 ) -> tuple[dict[str, Any], bool]:
     """Atomically merge ``updates`` only if ``expected`` still matches. Expected is a recursive subset
     so legacy keys omitted by the current client do not prevent a guarded migration. Any field the
@@ -7271,6 +7507,8 @@ def upsert_chat_settings_merge_if_current(
                 conn, current.get(_CHAT_PINS_KEY), updates[_CHAT_PINS_KEY], unpinned_chat_ids
             )
         merged = _merge_settings_updates(current, updates)
+        if check_settings is not None:
+            check_settings(conn, current, merged)
         now = datetime.now(timezone.utc).isoformat()
         conn.executemany(
             """

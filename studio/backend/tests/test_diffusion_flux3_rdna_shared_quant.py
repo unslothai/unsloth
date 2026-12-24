@@ -198,10 +198,17 @@ def _target(device = "cuda", dtype = None):
 
 @pytest.mark.parametrize(
     "arch, engaged",
-    [("gfx1151", True), ("gfx1100", False), ("gfx1101", False), ("gfx1201", False), ("", False)],
+    [
+        ("gfx1151", True),
+        ("gfx1100", False),
+        ("gfx1101", False),
+        ("gfx1201", False),
+        ("gfx1200", True),
+        ("", False),
+    ],
 )
 def test_explicit_w8a8_runs_on_the_measured_archs_only(rocm, monkeypatch, arch, engaged):
-    # The RDNA W8A8 kernels accept every gfx11xx / gfx12xx card; the explicit W8A8 rows were measured on gfx1151 only.
+    # The RDNA W8A8 kernels accept every gfx11xx / gfx12xx card; the explicit W8A8 rows only on measured ones.
     asked: list = []
 
     def gfx_arch(_torch, ordinal):
@@ -232,7 +239,7 @@ def test_explicit_w8a8_ships_for_the_measured_families_only():
         "krea-2",
         "z-image",
     }
-    # Klein's AUTO row is gfx1151 only (test_diffusion_rdna_auto_w8a8_gfx1151.py)
+    # Klein's AUTO row is for measured archs only (test_diffusion_rdna_auto_w8a8_gfx1151.py)
     assert "flux.3-klein" in tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
     assert "flux.3-klein-base" not in tq._FAMILY_RDNA_AUTO_W8A8
     assert "ltx-2.5" not in tq._FAMILY_RDNA_AUTO_W8A8
@@ -282,6 +289,11 @@ def test_explicit_w8a8_reason_is_rocm_only(monkeypatch):
 def test_load_path_asks_for_the_explicit_w8a8_table():
     """The act_int8 decision at load reads ``rdna_explicit_w8a8_reason`` for an explicit int8 request."""
     src = (_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8")
-    i = src.index('"act_int8": native_scheme == TQ_INT8')
-    block = src[i : src.index("if native_scheme is not None", i)]
+    i = src.index('"act_int8": _native_build_act_int8(')
+    assert (
+        "rdna_explicit_int8 = rdna_explicit_int8"
+        in src[i : src.index("if native_scheme is not None", i)]
+    )
+    i = src.index("def _native_build_act_int8(")
+    block = src[i : src.index("\ndef ", i + 1)]
     assert "rdna_explicit_int8 is not None" in block and "rdna_explicit_w8a8_reason(" in block

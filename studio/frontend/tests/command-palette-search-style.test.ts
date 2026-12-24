@@ -24,7 +24,7 @@ test("the palette dialog uses the chat search surface", () => {
 });
 
 test("the palette header is chat search's search, input and close row", () => {
-  assert.ok(SEARCH.includes('className="flex items-center gap-3 pt-4 pr-4 pb-2 pl-6"'));
+  assert.ok(SEARCH.includes('className="flex items-center gap-3 pt-4 pr-5 pb-2 pl-7"'));
   assert.ok(PALETTE.includes('className="flex items-center gap-3 border-b border-border/40 py-3 pr-4 pl-6"'));
   const input = 'className="h-9 flex-1 bg-transparent text-ui-16 outline-none placeholder:text-muted-foreground"';
   assert.ok(SEARCH.includes(input));

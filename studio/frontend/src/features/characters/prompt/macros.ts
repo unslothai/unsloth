@@ -13,6 +13,7 @@ export interface MacroContext {
   random?: () => number;
   /** Stops expanding past this many characters, so a macro-heavy card cannot balloon in memory. */
   limit?: number;
+  model?: string;
 }
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -117,7 +118,13 @@ export function applyMacros(text: string, context: MacroContext): string {
       case "char":
         return literal(context.char);
       case "user":
+      case "username":
         return literal(context.user);
+      case "model":
+      case "model_name":
+        return literal(context.model ?? "");
+      case "language":
+        return typeof navigator === "undefined" ? "" : navigator.language;
       case "original":
         return literal(context.original ?? "");
       case "group":
@@ -127,6 +134,8 @@ export function applyMacros(text: string, context: MacroContext): string {
         return now.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
       case "date":
         return now.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+      case "datetime":
+        return `${now.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })} ${now.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
       case "weekday":
         return WEEKDAYS[now.getDay()];
       case "isotime":
@@ -167,9 +176,13 @@ export function applyMacros(text: string, context: MacroContext): string {
     .join("");
 }
 
-/** Only the name macros, for text that must read the same on every send; not <CHAR>, as Vec<char> in a user turn is code. */
+/** Only the name macros, for text that must read the same on every send. A user turn's
+ * Vec<char>, List<User> or Option<bot> is code: no <CHAR>, and <BOT>/<USER> only in capitals. */
 export function applyNameMacros(text: string, char: string, user: string): string {
-  return text.replace(/\{\{\s*(char|user)\s*\}\}|<(BOT|USER)>/gi, (_whole, braced: string | undefined, angled: string | undefined) =>
-    /^(char|bot)$/i.test(braced ?? angled ?? "") ? char : user,
-  );
+  return text.replace(/\{\{\s*(char|user)\s*\}\}|<(BOT|USER)>/gi, (whole, braced: string | undefined, angled: string | undefined) => {
+    if (angled !== undefined && angled !== angled.toUpperCase()) {
+      return whole;
+    }
+    return /^(char|bot)$/i.test(braced ?? angled ?? "") ? char : user;
+  });
 }

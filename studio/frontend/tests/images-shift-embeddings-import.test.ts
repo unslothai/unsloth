@@ -15,6 +15,7 @@ import {
   unknownRecipeKeys,
 } from "../src/features/images/lib/image-metadata.ts";
 import {
+  shiftFieldInvalid,
   shiftFromRecipe,
   shiftNotApplied,
   shiftRequestFields,
@@ -97,4 +98,11 @@ test("TI hashes names stay reported unless an installed embedding matches", () =
   assert.match(page, /if \(tiNames\.length > 0 && embeddingsEnabled && status\?\.family\)/);
   assert.match(page, /\.\.\.shiftNotApplied\(recipe, shiftControl\),/);
   assert.match(page, /setBatchSize\(image\.batch_size \?\? 1\);\n\s+setShiftValue\(shiftFromRecipe\(image\)\);/);
+});
+
+test("a Shift typed with a decimal comma is sent", () => {
+  assert.equal(shiftFieldInvalid("3,5", true), false);
+  assert.equal(shiftFieldInvalid(",", true), true);
+  assert.deepEqual(shiftRequestFields(SD3, { shift: "3,5", baseShift: "", maxShift: "" }), { shift: 3.5 });
+  assert.deepEqual(shiftRequestFields(FLUX, { shift: "", baseShift: "0,5", maxShift: "1.15" }), { base_shift: 0.5, max_shift: 1.15 });
 });

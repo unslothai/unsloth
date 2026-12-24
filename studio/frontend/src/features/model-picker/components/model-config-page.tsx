@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { AdvancedGpuSlider } from "./advanced-gpu-slider";
+import { AdvancedGpuSlider, GpuSliderStackedContext } from "./advanced-gpu-slider";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
 import {
@@ -12,7 +12,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { InferenceEnginePicker } from "./inference-engines";
-import { engineForModel, ggufOnManagedEngine } from "@/lib/managed-engine";
+import { engineForModel, ggufOnManagedEngine, isGgufEngine } from "@/lib/managed-engine";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { modelDisplayName } from "../model-config/model-identity";
 import {
@@ -183,6 +183,7 @@ import {
 } from "../model-config/llama-extra-args";
 import {
   attachedLoraAdapters,
+  downloadedLoraRows,
   loraAdapterChoices,
   loraAdapterLabel,
   loraAdapterPathPlaceholder,
@@ -268,7 +269,17 @@ import {
   subscribeAdvancedSettingsOpen,
   sameEngramPrecision,
 } from "../model-config/per-model-config";
-import { type EngramTableDetail, formatBytes, listGgufVariants } from "@/features/hub";
+import { withSavedSizing } from "../model-config/loaded-config-sizing";
+import {
+  DeleteConfirmDialog,
+  type EngramTableDetail,
+  deleteEngramTable,
+  formatBytes,
+  listGgufVariants,
+  useCachedLoraAdapters,
+  useGgufVariantsCacheVersion,
+} from "@/features/hub";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import { isAudioRuntimeGguf } from "../../audio/audio-cpp-catalog";
 import {
   isNpuModelId,
@@ -540,6 +551,8 @@ function ChatTemplateSetting({
   );
 }
 
+const formatCount = (v: number) => v.toLocaleString();
+
 function MaxSeqLengthSetting({
   value,
   max,
@@ -595,6 +608,7 @@ function MaxSeqLengthSetting({
           step={MAX_SEQ_LENGTH_STEP}
           onChange={onChange}
           displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}
+          formatValue={formatCount}
           derived={isMlx && !pinned && !dragging}
           ariaLabel={label}
           className={NUMBER_INPUT_CLASS}
@@ -726,6 +740,7 @@ function GgufContextLengthSetting({
         step={1}
         onChange={onChange}
         displayValue={isAuto ? t("modelConfigPage.common.auto") : undefined}
+        formatValue={formatCount}
         emptyOnFocus={isAuto && autoValue == null}
         placeholder={isAuto ? t("modelConfigPage.common.auto") : undefined}
         ariaLabel={t("modelConfigPage.context.label")}
@@ -782,9 +797,9 @@ function clampMaxSeqLength(value: number, max: number): number {
   return Math.max(MAX_SEQ_LENGTH_MIN, Math.min(max, normalized));
 }
 
-function VramBudgetRow() {
+function VramBudgetRow({ showMoeReserve }: { showMoeReserve: boolean }) {
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
-  return <VramBudgetControl modelLoading={modelLoading} />;
+  return <VramBudgetControl modelLoading={modelLoading} showMoeReserve={showMoeReserve} />;
 }
 
 function GpuMemorySettings({
@@ -1026,7 +1041,7 @@ function GpuMemorySettings({
         </Select>
       </div>
       {!isDiffusion && (!isManual || autoLayers) && gpuDevices.length > 0 && (
-        <VramBudgetRow />
+        <VramBudgetRow showMoeReserve={!isManual} />
       )}
       {!isDiffusion && isManual && (
         <>
@@ -2199,8 +2214,11 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
   const repoId = source?.repoId ?? null;
   const ggufVariant = source?.ggufVariant ?? null;
   const hfToken = source?.hfToken ?? null;
+  const variantsVersion = useGgufVariantsCacheVersion(repoId);
   useEffect(() => {
     setListing(null);
+  }, [repoId, ggufVariant, hfToken]);
+  useEffect(() => {
     if (!repoId || !ggufVariant) return;
     const controller = new AbortController();
     // Not preferLocalCache: a cache-only answer has no Hub listing, so it cannot name the tables.
@@ -2212,7 +2230,10 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
           (v) => v.quant.toLowerCase() === ggufVariant.toLowerCase(),
         );
         const own = variant?.engram_precision ?? null;
-        if (tables.length === 0 || !variant || !own) return;
+        if (tables.length === 0 || !variant || !own) {
+          setListing(null);
+          return;
+        }
         setListing({
           tables,
           own,
@@ -2223,7 +2244,7 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [repoId, ggufVariant, hfToken]);
+  }, [repoId, ggufVariant, hfToken, variantsVersion]);
   return listing;
 }
 
@@ -2239,6 +2260,10 @@ function EngramTableRow({
   const t = useT();
   const noteId = useId();
   const listing = useEngramTables(source);
+  const isAccountOwner = useIsAccountOwner();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<EngramTableDetail | null>(null);
+  const [deleting, setDeleting] = useState(false);
   if (!listing) return null;
   const { tables, own, ready, quantDownloaded, supported } = listing;
   const chosen = config.engramPrecision ?? null;
@@ -2276,6 +2301,8 @@ function EngramTableRow({
         </div>
         <Select
           value={selected}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
           disabled={supported === false && !swapped}
           onValueChange={(v) =>
             update({ engramPrecision: sameEngramPrecision(v, own) ? null : v })
@@ -2294,8 +2321,28 @@ function EngramTableRow({
             {tables.map((e) => {
               const builtIn = sameEngramPrecision(e.precision, own);
               const downloaded = !builtIn && e.downloaded;
+              // Deleting is owner-only server side.
+              const deletable =
+                isAccountOwner &&
+                downloaded &&
+                e.deletable === true &&
+                !sameEngramPrecision(e.precision, selected);
               return (
-                <SelectItem key={e.precision} value={e.precision}>
+                <SelectItem
+                  key={e.precision}
+                  value={e.precision}
+                  aria-keyshortcuts={deletable ? "Delete" : undefined}
+                  onKeyDown={
+                    deletable
+                      ? (ev) => {
+                          if (ev.key !== "Delete") return;
+                          ev.preventDefault();
+                          setMenuOpen(false);
+                          setPendingDelete(e);
+                        }
+                      : undefined
+                  }
+                >
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">
                     <span>{e.precision}</span>
                     <span className="text-ui-12 tabular-nums text-muted-foreground">
@@ -2307,6 +2354,24 @@ function EngramTableRow({
                           : ""}
                     </span>
                   </span>
+                  {deletable && (
+                    // Radix selects on pointer up; keyboard users press Delete on the row.
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={t("modelConfigPage.engram.deleteAria", { precision: e.precision })}
+                      className="ml-auto flex size-5 shrink-0 items-center justify-center self-center rounded-md text-muted-foreground/80 transition-colors hover:bg-destructive/10 hover:text-destructive"
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onPointerUp={(ev) => ev.stopPropagation()}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setMenuOpen(false);
+                        setPendingDelete(e);
+                      }}
+                    >
+                      <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-3.5" />
+                    </button>
+                  )}
                 </SelectItem>
               );
             })}
@@ -2318,6 +2383,41 @@ function EngramTableRow({
           {note}
         </p>
       )}
+      <DeleteConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setPendingDelete(null);
+        }}
+        title={t("modelConfigPage.engram.deleteTitle", {
+          precision: pendingDelete?.precision ?? "",
+        })}
+        description={
+          pendingDelete
+            ? t("modelConfigPage.engram.deleteDescription", {
+                precision: pendingDelete.precision,
+                size: formatBytes(pendingDelete.size_bytes),
+              })
+            : ""
+        }
+        deleting={deleting}
+        onConfirm={() => {
+          if (!pendingDelete || !source) return;
+          setDeleting(true);
+          deleteEngramTable(source.repoId, pendingDelete.precision)
+            .then(() => {
+              toast.success(
+                t("modelConfigPage.engram.deleted", { precision: pendingDelete.precision }),
+              );
+              setPendingDelete(null);
+            })
+            .catch((err: unknown) =>
+              toast.error(
+                err instanceof Error ? err.message : t("modelConfigPage.engram.deleteFailed"),
+              ),
+            )
+            .finally(() => setDeleting(false));
+        }}
+      />
     </div>
   );
 }
@@ -2793,7 +2893,11 @@ function LoraAdapterRow({
   const t = useT();
   const loras = useChatRuntimeStore((s) => s.loras);
   const deviceType = usePlatformStore((s) => s.deviceType);
-  const choices = useMemo(() => loraAdapterChoices(loras), [loras]);
+  const downloaded = useCachedLoraAdapters();
+  const choices = useMemo(
+    () => loraAdapterChoices([...loras, ...downloadedLoraRows(downloaded)]),
+    [loras, downloaded],
+  );
   const attached = attachedLoraAdapters(config.llamaExtraArgs);
   const attachedPaths = new Set(attached.map((a) => a.path));
   const available = choices.filter((c) => !attachedPaths.has(c.path));
@@ -2822,11 +2926,11 @@ function LoraAdapterRow({
   return (
     <div className="space-y-2" data-lora-adapter-row="">
       <div className={`${ROW_CLASS} gap-2`}>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <span className={LABEL_CLASS_WRAP}>{t("modelConfigPage.lora.label")}</span>
           <InfoHint>{t("modelConfigPage.lora.hint")}</InfoHint>
         </div>
-        <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+        <div className={`flex items-center justify-end gap-2 ${pathMode ? "min-w-0 flex-1" : "shrink-0"}`}>
           {pathMode ? (
             <>
               <input
@@ -2839,6 +2943,8 @@ function LoraAdapterRow({
                 title={loraAdapterPathPlaceholder(deviceType)}
                 aria-label={t("modelConfigPage.lora.pathAria")}
                 onChange={(event) => setPathDraft(event.target.value)}
+                // A download listed while this field is in use must not swap it for the dropdown.
+                onFocus={() => setOtherOpen(true)}
                 onBlur={() => {
                   if (!pathDraft.trim()) {
                     setOtherOpen(false);
@@ -2854,7 +2960,7 @@ function LoraAdapterRow({
                     setOtherOpen(false);
                   }
                 }}
-                className="panel-field h-8 min-w-0 flex-1 truncate font-mono text-ui-12"
+                className="panel-field h-8 min-w-0 flex-1 truncate"
               />
               {pathDraft.trim() ? (
                 <Button
@@ -3098,6 +3204,7 @@ interface ModelConfigPageProps {
   variant?: "page" | "sidebar";
   showHeader?: boolean;
   focusField?: ModelConfigFocus;
+  saveOnly?: boolean;
 }
 
 export function ModelConfigPage({
@@ -3111,6 +3218,7 @@ export function ModelConfigPage({
   variant = "page",
   showHeader = true,
   focusField,
+  saveOnly = false,
 }: ModelConfigPageProps) {
   const t = useT();
   const saveStatusId = useId();
@@ -3170,8 +3278,9 @@ export function ModelConfigPage({
     (s) => s.defaultChatTemplate,
   );
   const npuContextFit = useChatRuntimeStore((s) => s.loadedNpuContextFit);
-  const loadedMaxContextLength = useChatRuntimeStore(
-    (s) => s.maxContextLength,
+  // Strata reports its loaded window here, not a memory estimate.
+  const loadedMaxContextLength = useChatRuntimeStore((s) =>
+    isGgufEngine(s.loadedEngine) ? null : s.maxContextLength,
   );
   const configId = target.configId ?? target.id;
   const targetIsNpu = isNpuModelId(target.id);
@@ -3196,7 +3305,14 @@ export function ModelConfigPage({
   const resolveInitial = () => {
     const resolved = resolveInitialConfig(configId, target.ggufVariant);
     if (loadedConfig) {
-      return { config: loadedConfig, remembered: resolved.remembered };
+      return {
+        config: withSavedSizing(
+          loadedConfig,
+          resolved.remembered ? resolved.config : null,
+          getRunSettingsLoadedOnce(configId, target.ggufVariant)?.sent ?? null,
+        ),
+        remembered: resolved.remembered,
+      };
     }
     if (initialConfig) {
       return {
@@ -3910,7 +4026,7 @@ export function ModelConfigPage({
     }
   }, [resolvedIsDiffusion]);
   const fixedLayerPin = fixedLayerContextPin({
-    isGguf: target.isGguf === true,
+    isGguf: target.isGguf === true && !onManagedEngine,
     gpuMemoryMode: loadableConfig.gpuMemoryMode ?? gpuMemoryModeFallback,
     gpuLayers: loadableConfig.gpuLayers,
     customContextLength: loadableConfig.customContextLength,
@@ -3978,6 +4094,7 @@ export function ModelConfigPage({
           selectedGpuIds: runtimeConfig.selectedGpuIds ?? null,
           tensorSplit: target.isGguf ? (runtimeConfig.tensorSplit ?? null) : null,
           llamaExtraArgs: runtimeConfig.llamaExtraArgs ?? null,
+          loadMode: target.isGguf ? (runtimeConfig.loadMode ?? null) : null,
         }
       : null;
   const estimateGpuDevices = gpuSelectionContext.indexKind
@@ -4327,6 +4444,7 @@ export function ModelConfigPage({
     const pendingPatch: Partial<PerModelConfig> = {};
     if (committedContext != null) {
       pendingPatch.customContextLength = committedContext;
+      pendingPatch.maxSeqLength = null;
     }
     if (committedMaxSeqLength != null) {
       Object.assign(
@@ -4369,7 +4487,8 @@ export function ModelConfigPage({
           };
     // Recompute from effectiveConfig: the same-click GPU Layers draft was not yet committed.
     const effectiveFixedLayerPin = fixedLayerContextPin({
-      isGguf: target.isGguf === true,
+      isGguf:
+        target.isGguf === true && !ggufOnManagedEngine(true, effectiveConfig.engine),
       gpuMemoryMode: effectiveConfig.gpuMemoryMode ?? gpuMemoryModeFallback,
       gpuLayers: effectiveConfig.gpuLayers,
       customContextLength: effectiveConfig.customContextLength,
@@ -4784,6 +4903,7 @@ export function ModelConfigPage({
   };
 
   return (
+    <GpuSliderStackedContext.Provider value={variant === "sidebar"}>
     <div
       className="hint-on-hover flex flex-col"
       onChange={(event) => {
@@ -4937,7 +5057,10 @@ export function ModelConfigPage({
               activeLoadedContext={autoQuote.loaded}
               refitsLoadedContext={autoQuote.refits}
               inputRef={contextInputRef}
-              onChange={(v) => update({ customContextLength: v === 0 ? null : v })}
+              // API auto-switch reads maxSeqLength first, so one left by the non-GGUF control would win.
+              onChange={(v) =>
+                update({ customContextLength: v === 0 ? null : v, maxSeqLength: null })
+              }
               stacked={variant === "sidebar"}
               renderWarning={(v) =>
                 resolvedIsDiffusion ? (
@@ -5177,7 +5300,7 @@ export function ModelConfigPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {!pleTable && (
+          {!(pleTable || saveOnly) && (
             <Button
               variant="dark"
               type="button"
@@ -5201,8 +5324,13 @@ export function ModelConfigPage({
           {/* Saves without loading; an edited Default becomes its custom setting. */}
           <Button
             type="button"
-            variant="outline"
+            variant={saveOnly ? "dark" : "outline"}
             size="sm"
+            className={
+              saveOnly
+                ? "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+                : undefined
+            }
             // Same gates as Load: an unclassified model or an in-flight budget PUT would persist
             // settings the load path strips or has already captured.
             disabled={
@@ -5369,5 +5497,6 @@ export function ModelConfigPage({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+    </GpuSliderStackedContext.Provider>
   );
 }

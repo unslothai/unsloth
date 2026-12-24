@@ -462,6 +462,15 @@ def _handle_load(backend, cmd: dict, resp_queue: Any) -> None:
                 "export load (4-bit is disabled for brand-new architectures)",
                 checkpoint_path,
             )
+    if load_in_4bit:
+        from core.export.export import adapter_rewrites_base
+        if adapter_rewrites_base(checkpoint_path, fetch = True, hf_token = hf_token):
+            load_in_4bit = False
+            logger.info(
+                "%s was trained with a residual LoRA init (PiSSA, ...) that is rebuilt from the base "
+                "weights on load - loading the base in 16-bit",
+                checkpoint_path,
+            )
     trust_remote_code = cmd.get("trust_remote_code", False)
     base_model = cmd.get("base_model") or None
 
@@ -822,6 +831,9 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
     if sys.platform == "win32":
         from core._msvc_env import gate_torch_compile_on_windows
         gate_torch_compile_on_windows(logger)
+    elif sys.platform.startswith("linux"):
+        from core._linux_cc import ensure_linux_c_compiler
+        ensure_linux_c_compiler(logger)
 
     # Before transformers / unsloth_zoo: real torchao via unsloth's shim on Windows ROCm, else the stub.
     from core._torchao_stub import install_torchao_windows_rocm_real_or_stub

@@ -75,8 +75,12 @@ class Transcript:
     skipped: dict[str, frozenset[str]] = field(default_factory = dict)
     # {older revision: index after its n-th turn}; resuming at turns would re-send edited ones.
     earlier: dict[str, list[int]] = field(default_factory = dict)
-    # Mutable histories (another Unsloth) lose messages; the mark then holds the newest createdAt.
+    # Monotonic source row ids (Hermes); the mark then holds the highest imported one.
+    cursors: tuple[int, ...] = ()
+    # Mutable histories (another Unsloth, Ollama) lose messages; the mark then holds the newest createdAt.
     by_time: bool = False
+    # The source renumbers its messages; stored ones are recognised by createdAt and role.
+    new_ids: bool = False
     # {message id: what an older reader stored}; a row still holding it is upgraded, rest are final.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
 
@@ -434,6 +438,84 @@ def _reader(revision: str) -> str:
     return "items" if tag in ("images", "generated") else tag
 
 
+def _undone_ids(revision: str) -> frozenset[int]:
+    if not revision.startswith("id:"):
+        return frozenset()
+    return frozenset(int(part) for part in revision[3:].split(",") if part.isdigit())
+
+
+def _reseat_parent(
+    parent: Optional[str], present: set[str], by_id: dict[str, dict]
+) -> Optional[str]:
+    seen = set()
+    while parent and parent not in present and parent not in seen:
+        seen.add(parent)
+        parent = by_id.get(parent, {}).get("parentId")
+    return None if parent in seen else parent
+
+
+def _cursor_messages(
+    transcript: Transcript, turns: int, revision: str, stored: list[dict]
+) -> list[dict]:
+    rows = {m["id"]: m for m in stored}
+    present = set(rows)
+    by_id = {m["id"]: m for m in transcript.messages}
+    late = {m["id"]: m for m in _late_tool_results(transcript, stored)}
+    superseded = {m["id"]: m for m in _superseded_rows(transcript, stored)}
+    is_cursor_mark = revision == "id" or revision.startswith("id:")
+    revision_changed = revision != transcript.revision
+    reactivated = (
+        _undone_ids(revision) - _undone_ids(transcript.revision)
+        if is_cursor_mark and revision_changed
+        else frozenset()
+    )
+    # Legacy marks ("" or "undo<max>") count turns; if history changed, re-add rather than drop.
+    curr_undone = _undone_ids(transcript.revision)
+    legacy_undo_max = (
+        int(revision[4:])
+        if not is_cursor_mark and revision.startswith("undo") and revision[4:].isdigit()
+        else None
+    )
+    ids = set(by_id)
+    same_legacy_undo = (
+        legacy_undo_max is not None
+        and max(curr_undone, default = None) == legacy_undo_max
+        and not any(m["id"] in rows for m in transcript.messages[turns:])
+        and not any(
+            (m.get("metadata") or {}).get("importedFrom") and m["id"] not in ids for m in stored
+        )
+    )
+    positional_legacy = (revision == "" and transcript.revision == "id") or same_legacy_undo
+    legacy_start = turns if positional_legacy else min(turns, transcript.inherited)
+    pending = []
+    for index, (message, cursor) in enumerate(zip(transcript.messages, transcript.cursors)):
+        row = rows.get(message["id"])
+        if row is not None:
+            if revision_changed:
+                parent = _reseat_parent(message.get("parentId"), present, by_id)
+                if row.get("parentId") != parent:
+                    base = superseded.get(row["id"], late.get(row["id"], row))
+                    pending.append({**base, "parentId": parent})
+            continue
+        should_import = (
+            (cursor > turns or cursor in reactivated)
+            if is_cursor_mark
+            else (
+                index >= legacy_start
+                or (
+                    not positional_legacy
+                    and legacy_undo_max is not None
+                    and cursor <= legacy_undo_max
+                )
+            )
+        )
+        if should_import:
+            parent = _reseat_parent(message.get("parentId"), present, by_id)
+            pending.append({**message, "parentId": parent})
+            present.add(message["id"])
+    return pending
+
+
 def _pending_messages(
     transcript: Transcript, existing: bool, stored: list[dict], mark: Optional[tuple[int, str]]
 ) -> list[dict]:
@@ -444,7 +526,9 @@ def _pending_messages(
         # No rows and no mark = shell thread from an interrupted import.
         return [] if stored else list(transcript.messages)
     turns, revision = mark
-    if transcript.by_time:
+    if transcript.cursors:
+        return _cursor_messages(transcript, turns, revision, stored)
+    if transcript.by_time and revision == transcript.revision:
         pending = [m for m in transcript.messages if m["createdAt"] > turns]
     elif revision == transcript.revision:
         pending = transcript.messages[turns:]
@@ -463,16 +547,16 @@ def _pending_messages(
     by_id = {message["id"]: message for message in transcript.messages}
     reseated = []
     for message in pending:
-        parent = message.get("parentId")
-        seen = set()
-        while parent and parent not in present and parent not in seen:
-            seen.add(parent)
-            parent = by_id.get(parent, {}).get("parentId")
-        if parent in seen:
-            parent = None  # cycle: no surviving ancestor
+        parent = _reseat_parent(message.get("parentId"), present, by_id)
         reseated.append({**message, "parentId": parent})
         present.add(message["id"])
     return reseated
+
+
+def _with_stored_ids(messages: list[dict], stored: list[dict]) -> list[dict]:
+    rows = {(m["createdAt"], m["role"]): m["id"] for m in stored}
+    ids = {m["id"]: rows.get((m["createdAt"], m["role"]), m["id"]) for m in messages}
+    return [{**m, "id": ids[m["id"]], "parentId": ids.get(m["parentId"])} for m in messages]
 
 
 def _stale_result(part: dict, result: object) -> bool:
@@ -586,17 +670,26 @@ def _import_session(
     # One read of the thread's rows serves both passes; nothing writes between them.
     stored = studio_db.list_chat_messages(thread_id) if existing else []
     stored_mark = studio_db.get_external_import_mark(source.key, session_id) if existing else None
+    if transcript.new_ids:
+        transcript.messages = _with_stored_ids(transcript.messages, stored)
     pending = _pending_messages(transcript, bool(existing), stored, stored_mark)
     if existing:
         pending = _keep_final_rows(transcript, pending, stored)
         replayed = {message["id"] for message in pending}
         upgraded = [m for m in _superseded_rows(transcript, stored) if m["id"] not in replayed]
-        pending = upgraded + _late_tool_results(transcript, stored) + pending
+        late = [
+            m
+            for m in _late_tool_results(transcript, stored)
+            if not (transcript.cursors and m["id"] in replayed)
+        ]
+        pending = upgraded + late + pending
     mark = studio_db.ExternalImportMark(
         source = source.key,
         session_id = session_id,
         turns = max(m["createdAt"] for m in transcript.messages)
         if transcript.by_time
+        else max(transcript.cursors)
+        if transcript.cursors
         else len(transcript.messages),
         revision = transcript.revision,
     )

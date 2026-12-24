@@ -40,7 +40,7 @@ test("both composers take @ mentions in the + menu, not a separate popover", () 
     );
     assert.match(
       src,
-      /usePlusSkillMatches\(\s*query,[\s\S]*?skillsSwitchOn && \(supportsTools \|\| !modelLoaded\),[\s\S]*?supportsTools \|\| !modelLoaded,?\s*\)/,
+      /usePlusSkillMatches\(\s*query,[\s\S]*?skillsSwitchOn && \(supportsTools \|\| !modelLoaded\),[\s\S]*?supportsTools \|\| !modelLoaded,\s*search\.pasting,\s*\)/,
       file,
     );
     assert.match(src, /<PlusSkillRows skills=\{skillMatches\}/, file);
@@ -49,7 +49,7 @@ test("both composers take @ mentions in the + menu, not a separate popover", () 
   }
   assert.match(
     read("components/assistant-ui/plus-menu-skills.tsx"),
-    /rankMentionSkills\(mentionableSkills\(skills\), query, MAX_SKILL_ROWS\)/,
+    /rankMentionSkills\(usable, query, MAX_SKILL_ROWS\)/,
   );
 });
 

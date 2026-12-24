@@ -71,8 +71,14 @@ test("the chat title menu offers Sleep right under Add scheduled task", () => {
   assert.match(read("components/app-sidebar.tsx"), /sleep: sleepSupported\s*\?/);
 });
 
-test("API page: info glyph before the chevron, hover-only hints, and a per-request menu with Delete", () => {
-  assert.match(read("features/api-monitor/components/multi-model-panel.tsx"), /afterHint=\{expander\}/);
+test("API page: the label opens the options with its chevron before the info glyph, hover-only hints, and a per-request menu with Delete", () => {
+  assert.match(
+    read("features/api-monitor/components/multi-model-panel.tsx"),
+    /disclosure=\{\{ open: panelOpen, onToggle: togglePanel \}\}/,
+  );
+  const row = read("features/settings/components/settings-row.tsx");
+  assert.match(row, /onClick=\{disclosure\.onToggle\}\s*aria-expanded=\{disclosure\.open\}/);
+  assert.ok(row.indexOf("icon={ChevronDownStandardIcon}") < row.indexOf("icon={InformationCircleIcon}"));
   assert.match(
     read("features/settings/components/settings-row.tsx"),
     /if \(!event\.currentTarget\.matches\(":focus-visible"\)\) event\.preventDefault\(\);/,
@@ -88,7 +94,9 @@ test("neither Settings nor the sidebar marks Characters as New", () => {
   assert.doesNotMatch(read("components/app-sidebar.tsx"), /shell\.navigation\.characters"\),\s*badge:/);
 });
 
-test("the Characters page has a settings button beside Select that opens Settings > Characters", () => {
+test("Characters and Assistants each have a settings button beside Select that opens their own Settings tab", () => {
   const library = read("features/characters/components/characters-library.tsx");
-  assert.match(library, /aria-label=\{t\("characters\.settings"\)\}[\s\S]*?openDialog\("characters"\)/);
+  assert.match(library, /aria-label=\{t\(assistants \? "characters\.assistantSettings" : "characters\.settings"\)\}/);
+  assert.match(library, /openDialog\(assistants \? "assistants" : "characters"\)/);
+  assert.match(library, /\? "grid-cols-\[repeat\(auto-fill,minmax\(190px,1fr\)\)\]"/);
 });

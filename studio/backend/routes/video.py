@@ -20,6 +20,7 @@ import hashlib as _hashlib
 import inspect
 import itertools
 import json
+import os
 import hmac as _hmac
 import re as _re
 import secrets as _secrets
@@ -27,6 +28,7 @@ import threading
 import time as _time
 import uuid
 import weakref
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass
 from dataclasses import field as _dc_field
 from datetime import datetime, timezone
@@ -42,6 +44,7 @@ from auth.authentication import (
     get_current_subject,
     request_admitted_without_credential,
 )
+from core.inference import hub_replay
 from core.inference.model_ids import public_model_id
 from hub.dependencies import get_hf_token
 from hub.services.models import account_access
@@ -182,6 +185,7 @@ def _loras_active(loras: Any) -> bool:
 
 
 @router.post("/video/download-plan", response_model = DiffusionDownloadPlanResponse)
+@hub_replay.replays_plan("video")
 async def video_download_plan(
     request: VideoLoadRequest, current_subject: str = Depends(get_current_subject)
 ):
@@ -300,8 +304,11 @@ async def video_download_plan(
                 request.hf_token,
                 False,
             )
+        from core.inference.diffusion_memory import unified_oversize_scoped
+
         plan = await asyncio.to_thread(
-            backend.download_plan,
+            # "Load anyway" keeps the bf16 DiT, so the plan has to know about it as the load does.
+            unified_oversize_scoped(request.allow_oversized_load, backend.download_plan),
             request.model_path,
             gpu_ordinal = gpu_ordinal,
             gguf_filename = request.gguf_filename,
@@ -379,7 +386,7 @@ async def load_video_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("video", request.load_token):
+        with preparing_load("video", request.load_token), hub_replay.load_request("video", request):
             loaded = await load_video_model_gated(request, current_subject, user_initiated = True)
     except HTTPException as exc:
         # Raising loads skip the wrappers; the inner loader redacts native paths, not inventory handles.
@@ -458,9 +465,11 @@ async def load_video_model_gated(
     from core.inference.video import (
         assert_video_precision_available,
         get_video_backend,
+        h3_gguf_host_shortfall,
         refuse_without_guardrail_access,
         resolve_video_model_kind,
     )
+    from core.inference.video_minimax_h3 import is_h3_native
     from utils.native_path_leases import redact_native_paths
 
     from core.inference import media_load_ids
@@ -533,6 +542,19 @@ async def load_video_model_gated(
             loras_active = _loras_active(request.loras),
             base_repo = request.base_repo,
         )
+        if is_h3_native(fam, kind):
+            # The loader refuses a host short of RAM too, but after the eviction, the sd-cli install and ~34 GB.
+            shortfall = await asyncio.to_thread(
+                h3_gguf_host_shortfall,
+                request.model_path,
+                request.gguf_filename,
+                memory_mode = request.memory_mode,
+                gpu_ordinal = gpu_ordinal,
+                hf_token = request.hf_token,
+                local_files_only = not user_initiated,
+            )
+            if shortfall:
+                raise RuntimeError(shortfall)
         # Speech GGUF check here, since the backend's runs after acquire_for evicts chat.
         from core.inference.diffusion_compat import assert_pick_is_not_speech
 
@@ -614,7 +636,6 @@ async def load_video_model_gated(
         # begin_load signals whatever generation is running, so guard on every device.
         require_no_foreign_generations()
         from core.inference.sd_cpp_args import forces_cpu_backend
-        from core.inference.video_minimax_h3 import is_h3_native
         from utils.multi_model_settings import get_multi_model_mode
 
         multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
@@ -1122,8 +1143,7 @@ async def _start_page_video(
         if account_access.managed_account():
             await asyncio.to_thread(account_access.require_media_generation_access, status, "video")
         try:
-            await asyncio.to_thread(
-                _begin_video_generate,
+            await _reserve_page_video(
                 backend,
                 queued_account,
                 {
@@ -1380,6 +1400,16 @@ async def unload_video_model(
             return MediaUnloadOutcome(unloaded = False, outcome = outcome)
     else:
         status_dict = await asyncio.to_thread(backend.unload, **unload_kwargs)
+    # Answer once the stopped load's memory is back, so "stopped" is true; bounded, as a read cannot be interrupted.
+    from core.inference.video import VIDEO_STOP_WAIT_S
+
+    stopped_load_running = getattr(backend, "stopped_load_running", None)
+    deadline = _time.monotonic() + VIDEO_STOP_WAIT_S
+    while stopped_load_running is not None and stopped_load_running():
+        if _time.monotonic() >= deadline:
+            logger.warning("video.load_stopped: still reading after %.0f s", VIDEO_STOP_WAIT_S)
+            break
+        await asyncio.sleep(0.1)
     # Release VIDEO only if nothing is resident or loading; release_if keeps the check atomic.
     await asyncio.to_thread(
         release_if,
@@ -1411,6 +1441,13 @@ async def list_gallery_videos(
 
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
+    if not archived and offset == 0:  # the Video page opened
+        from utils.torch_warmup import (
+            read_last_model_on_page_open,
+            warm_media_imports_on_page_open,
+        )
+        warm_media_imports_on_page_open()
+        read_last_model_on_page_open("video")
 
     # Validate inside the pager so offset / limit / has_more count over valid records.
     def _valid_gallery_video(record: dict) -> bool:
@@ -1676,6 +1713,7 @@ async def add_gallery_video_to_project(
     """Copy one video into a chat project's folder."""
     from core.inference import video_gallery
     from core.inference.gallery_projects import ProjectNotFound, copy_into_project
+    from storage.studio_db import ProjectWorkspaceUnavailableError
 
     path = await asyncio.to_thread(video_gallery.owned_video_path, video_id)
     if path is None:
@@ -1684,6 +1722,8 @@ async def add_gallery_video_to_project(
         result = await asyncio.to_thread(copy_into_project, path, body.project_id, "videos")
     except ProjectNotFound:
         raise HTTPException(status_code = 404, detail = "Project not found.")
+    except ProjectWorkspaceUnavailableError as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
     except OSError as exc:
         logger.warning("video_gallery.add_to_project_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not copy the video into the project.")
@@ -2645,7 +2685,40 @@ class _QueuedAccountDisabled(Exception):
     pass
 
 
-def _begin_video_generate(backend, queued_account: Optional[AccountContext], kwargs: dict):
+async def _reserve_page_video(backend, queued_account: Optional[AccountContext], kwargs: dict):
+    entry = None
+    if (
+        queued_account is not None
+        and kwargs.get("reference_videos")
+        and os.environ.get("UNSLOTH_H3_QUEUE_REF_STOP", "1") != "0"
+    ):
+        entry = _own_queued_video(kwargs["video_id"])
+    if entry is None:
+        return await asyncio.to_thread(_begin_video_generate, backend, queued_account, kwargs)
+
+    start = entry.reference_start = Future()
+    try:
+        return await asyncio.to_thread(
+            _begin_video_generate, backend, queued_account, kwargs, start
+        )
+    except Exception:
+        if start.cancelled():
+            raise _ReferenceStartCancelled() from None
+        raise
+    finally:
+        entry.reference_start = None
+
+
+class _ReferenceStartCancelled(Exception):
+    pass
+
+
+def _begin_video_generate(
+    backend,
+    queued_account: Optional[AccountContext],
+    kwargs: dict,
+    reference_start: Optional[Future] = None,
+):
     if queued_account is None:
         return backend.begin_generate(**kwargs)
 
@@ -2654,7 +2727,27 @@ def _begin_video_generate(backend, queued_account: Optional[AccountContext], kwa
             raise _QueuedAccountDisabled()
 
     _still_active()
-    return backend.begin_generate(**kwargs, before_commit = _still_active)
+    if reference_start is None:
+        return backend.begin_generate(**kwargs, before_commit = _still_active)
+
+    from core.inference.video_minimax_h3 import reference_start_check
+
+    def check() -> None:
+        if reference_start.cancelled():
+            raise _ReferenceStartCancelled()
+
+    def commit() -> None:
+        _still_active()
+        # Under the backend lock, so Cancel either already won or waits for the reservation.
+        if not reference_start.set_running_or_notify_cancel():
+            raise _ReferenceStartCancelled()
+
+    token = reference_start_check.set(check)
+    try:
+        check()
+        return backend.begin_generate(**kwargs, before_commit = commit)
+    finally:
+        reference_start_check.reset(token)
 
 
 async def _start_openai_video(
@@ -2912,6 +3005,7 @@ class _QueuedVideo:
     batch_shifts: Optional[tuple] = None
     # Request bytes this entry holds (inline media included), for the queue's memory budget.
     payload_bytes: int = 0
+    reference_start: Optional[Future] = _dc_field(default = None, compare = False, repr = False)
 
     @property
     def shown_prompt(self) -> Optional[str]:
@@ -3663,6 +3757,8 @@ async def _settle_failed_queued_video(entry: _QueuedVideo, exc: BaseException) -
 async def _await_queued_start(entry: _QueuedVideo) -> bool:
     deadline = _time.monotonic() + _DELETE_SETTLE_TIMEOUT_S
     while entry.starting and _time.monotonic() < deadline:
+        if entry.reference_start is not None and entry.reference_start.cancel():
+            return True
         await asyncio.sleep(0.05)
     return not entry.starting
 
@@ -3738,6 +3834,9 @@ async def _start_queued_video(entry: _QueuedVideo, batch: Optional[str] = None) 
                 )
             await arun_as(entry.account, start)
             started = True
+        except _ReferenceStartCancelled:
+            # Cancel / DELETE already dropped the entry and recorded its outcome.
+            return _QUEUE_MOVED
         except _QueuedAccountDisabled:
             logger.info("openai_videos.queued_account_disabled: %s", entry.id)
             _drop_queued_video(entry)

@@ -324,7 +324,7 @@ def test_never_stacks_with_the_gemma_rule(lib):
 
 
 def test_spawn_site_gates_and_order():
-    src = Path(lc.__file__).read_text()
+    src = Path(lc.__file__).read_text(encoding = "utf-8")
     small = src.index("_small_env := _qwen4_spill_prefill_env(")
     gemma = src.index("_lm_env := _moe_layer_major_batch_env(")
     pair = src.index("_pair_env := _moe_lm_pair_batch_env(")
@@ -345,3 +345,255 @@ def test_spawn_site_gates_and_order():
         "extra_args,",
     ):
         assert gate in site, gate
+
+
+_QWEN4_24 = (
+    "--parallel 2 --flash-attn on --no-context-shift -c 152576 --ubatch-size 2048 --cache-ram 8672 --fit on "
+    "--fit-target 736 --model-draft /m/dflash-Qwen4-35B-A3B-Q8_0.gguf --spec-type draft-dflash "
+    "--spec-draft-n-max 3 --spec-draft-n-ubatch 64 --load-mode none --no-mmproj-auto --moe-cache-mib auto"
+).split()
+_RESERVE_24 = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "448"}
+_MARKERS_24 = ("LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB", "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB")
+
+
+def _env24(
+    lib,
+    cmd = _QWEN4_24,
+    **kw,
+):
+    args = dict(total_mib = 24564, gpu_sm = 89)
+    args.update(kw)
+    return _env(lib, cmd, **args)
+
+
+def test_24gb_dflash_plan_gets_the_reserve(lib):
+    env = {"A": "1"}
+    assert _env24(lib, env = env) == {"A": "1", **_RESERVE_24}
+    assert env == {"A": "1"}
+    for total in (24064, 24564, 24576, 25088):
+        assert _env24(lib, total_mib = total) == {"A": "1", **_RESERVE_24}
+    for sm in (86, 89, 120, None):
+        assert _env24(lib, gpu_sm = sm) is not None
+    assert _env24(lib, _QWEN4_24 + ["--batch-size", "2048"]) == {"A": "1", **_RESERVE_24}
+    for spec in ("dflash", "draft-dflash2", "draft-dflash,ngram-mod"):
+        assert _env24(lib, _QWEN4_24 + ["--spec-type", spec]) is not None
+    for on in ("1", "on", "auto", ""):
+        assert _env24(lib, switch_env = {"UNSLOTH_QWEN4_24G_LM_RESERVE": on}) is not None
+    assert _env24(lib, env = {"LLAMA_MOE_LAYER_MAJOR_LOG": "1"}) is not None
+    assert _env24(lib, extra_args = ["--temp", "0.6"]) is not None
+
+
+@pytest.mark.parametrize("off", ["0", "off", "false", "no"])
+@pytest.mark.parametrize(
+    "name", ["UNSLOTH_QWEN4_24G_LM_RESERVE", "UNSLOTH_QWEN4_PAIR_RESERVE", "UNSLOTH_MOE_GROUPS"]
+)
+def test_24gb_kill_switch(lib, name, off):
+    assert _env24(lib, switch_env = {name: off}) is None
+
+
+def test_24gb_kill_switch_reads_process_env(lib, monkeypatch):
+    for name in ("UNSLOTH_MOE_GROUPS", "UNSLOTH_QWEN4_PAIR_RESERVE"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("UNSLOTH_QWEN4_24G_LM_RESERVE", "0")
+    assert _env24(lib, switch_env = None) is None
+    assert _env(lib, switch_env = None) == {"A": "1", **_TRIO}
+    assert _env(lib, _QWEN4_16, total_mib = 16380, switch_env = None) == {"A": "1", **_TRIO}
+    monkeypatch.delenv("UNSLOTH_QWEN4_24G_LM_RESERVE")
+    assert _env24(lib, switch_env = None) is not None
+    assert _env24(lib, switch_env = {"UNSLOTH_QWEN4_12GB_PAIR_RESERVE": "0"}) is not None
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "448"},
+        {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "0"},
+        {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "auto"},
+        {"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "256"},
+        {"LLAMA_MOE_LAYER_MAJOR_PARTIAL": "1"},
+        {"LLAMA_MOE_LAYER_MAJOR_BATCH": "4096"},
+        {"LLAMA_MOE_LAYER_MAJOR": "0"},
+        {"LLAMA_MOE_LAYER_MAJOR_SERVER": "0"},
+        {"LLAMA_MOE_LAYER_MAJOR_RESPLIT": "0"},
+        {"LLAMA_MTP_DRAFT_HEAD_VIEW": "1"},
+        {"LLAMA_ARG_BATCH": "4096"},
+        {"LLAMA_ARG_UBATCH": "2048"},
+    ],
+)
+def test_24gb_user_env_wins(lib, env):
+    assert _env24(lib, env = dict(env)) is None
+
+
+@pytest.mark.parametrize(
+    "extra", [["-b", "4096"], ["--batch-size=2048"], ["-ub", "2048"], ["--ubatch-size=1536"]]
+)
+def test_24gb_user_batch_flags_win(lib, extra):
+    assert _env24(lib, _QWEN4_24 + extra, extra_args = extra) is None
+
+
+@pytest.mark.parametrize("missing", _MARKERS_24)
+def test_24gb_build_without_a_marker_unchanged(lib, missing):
+    _write_lib(lib, [m for m in _MARKERS if m != missing])
+    assert _env24(lib) is None
+    _write_lib(lib, [m if m != missing else m + "_X" for m in _MARKERS])
+    assert _env24(lib) is None
+
+
+def test_24gb_needs_the_post_fit_batch_raise(lib):
+    (lib / "libllama-common.so.1").write_bytes(b"x\0LLAMA_MOE_LAYER_MAJOR_BATCH_X\0")
+    assert _env24(lib) is None
+    (lib / "libllama-common.so.1").unlink()
+    assert _env24(lib) is None
+    assert _env(lib) == {"A": "1", **_TRIO}
+
+
+def test_24gb_needs_only_its_own_markers(lib):
+    _write_lib(lib, _MARKERS_24)
+    assert _env24(lib) == {"A": "1", **_RESERVE_24}
+    assert _env(lib) is None
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        dict(total_mib = 23552),
+        dict(total_mib = 24063),
+        dict(total_mib = 25089),
+        dict(total_mib = 32607),
+        dict(total_mib = 16380),
+        dict(total_mib = 12227),
+        dict(total_mib = None),
+        dict(gpu_backend = "rocm"),
+        dict(gpu_backend = "vulkan"),
+        dict(single_gpu = False),
+        dict(qwen4 = False),
+        dict(model_path = "/m/Qwen4-35B-A3B-UD-IQ3_XXS.gguf"),
+        dict(model_path = "/m/Qwen4-35B-A3B-Q4_K_M.gguf"),
+        dict(model_path = "/m/Qwen4-122B-A10B-UD-Q4_K_XL.gguf"),
+        dict(model_path = None),
+        dict(studio_moe_cache = False),
+        dict(platform = "win32"),
+        dict(platform = "darwin"),
+        dict(lib_dir = None),
+    ],
+)
+def test_24gb_unmeasured_launches_unchanged(lib, kw):
+    assert _env24(lib, **kw) is None
+
+
+def _set(cmd, flag, value):
+    out = list(cmd)
+    out[out.index(flag) + 1] = value
+    return out
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        _set(_set(_QWEN4_24, "--parallel", "4"), "--ubatch-size", "1536"),
+        _set(_QWEN4_24, "--ubatch-size", "1536"),
+        _set(_QWEN4_24, "--ubatch-size", "1536") + ["--batch-size", "2048"],
+        _set(_QWEN4_24, "--ubatch-size", "1024"),
+        [a for a in _QWEN4_24 if a not in ("--ubatch-size", "2048")],
+        _QWEN4_24 + ["--batch-size", "4096"],
+        _set(_QWEN4_24, "--spec-type", "draft-mtp"),
+        _set(_QWEN4_24, "--spec-type", "none"),
+        _set(_QWEN4_24, "--spec-type", "ngram-mod"),
+        [a for a in _QWEN4_24 if a not in ("--spec-type", "draft-dflash")],
+        [a for a in _QWEN4_24 if a not in ("--moe-cache-mib", "auto")],
+        _QWEN4_24 + ["--moe-cache-mib", "0"],
+        _QWEN4_24 + ["--batch-size"],
+    ],
+)
+def test_24gb_plans_the_rule_does_not_cover(lib, cmd):
+    assert _env24(lib, cmd) is None
+
+
+def test_24gb_row_leaves_the_12_16gb_trio_alone():
+    rows = {e["vram_mib"]: e for e in lc._QWEN4_SPILL_PREFILL_CLASSES}
+    twelve, sixteen = rows[(11776, 12288)], rows[(16000, 16896)]
+    for row in (twelve, sixteen):
+        assert row["env"] == _TRIO and row.get("spec", "mtp") == "mtp"
+        assert tuple(row["markers"]) == (
+            "LLAMA_MOE_LAYER_MAJOR_UNION",
+            "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
+        )
+        assert not row.get("common_markers")
+    assert twelve["switches"] == ("UNSLOTH_QWEN4_12GB_PAIR_RESERVE",) and sixteen["switches"] == ()
+    t24 = lc._qwen4_spill_prefill_class(24564)
+    assert t24["env"] == _RESERVE_24 and t24["ubatch"] == 2048 and t24["spec"] == "dflash"
+    assert t24["switches"] == ("UNSLOTH_QWEN4_24G_LM_RESERVE",)
+
+
+def test_24gb_never_stacks_with_the_other_rules(lib):
+    out = _env24(lib)
+    assert (
+        lc._moe_layer_major_batch_env(
+            out,
+            _QWEN4_24,
+            family = True,
+            gpu_backend = "cuda",
+            single_gpu = True,
+            total_mib = 24564,
+            available_mib = 60000,
+            model_mib = 20000,
+            lib_dir = lib,
+            switch_env = {},
+        )
+        is None
+    )
+    assert _pair(out, lib, _QWEN4_24, total_mib = 24564) is None
+    assert _env24(lib, env = {"A": "1"}) == out
+
+
+def _add_auto_marker(lib, text = b"layer-major reserve auto v2"):
+    path = lib / "libllama.so.1"
+    path.write_bytes(path.read_bytes() + text + b"\0")
+
+
+def test_24gb_reserve_stands_down_when_libllama_sizes_it(lib):
+    assert _env24(lib) == {"A": "1", **_RESERVE_24}
+    # The marker may sit inside a longer log string.
+    _add_auto_marker(lib, b"llama: layer-major reserve auto v2: need %zu MiB")
+    assert _env24(lib) is None
+    for unset in (
+        {},
+        {"UNSLOTH_QWEN4_24G_LM_RESERVE": ""},
+        {"UNSLOTH_QWEN4_24G_LM_RESERVE": "auto"},
+    ):
+        assert _env24(lib, switch_env = unset) is None
+    for on in ("1", "on", "force"):
+        assert _env24(lib, switch_env = {"UNSLOTH_QWEN4_24G_LM_RESERVE": on}) == {
+            "A": "1",
+            **_RESERVE_24,
+        }
+    for off in ("0", "off"):
+        assert _env24(lib, switch_env = {"UNSLOTH_QWEN4_24G_LM_RESERVE": off}) is None
+    # Other off switches still win over the keep switch.
+    assert (
+        _env24(
+            lib,
+            switch_env = {"UNSLOTH_QWEN4_24G_LM_RESERVE": "1", "UNSLOTH_MOE_GROUPS": "0"},
+        )
+        is None
+    )
+    # A user reserve is left alone either way.
+    user = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "300"}
+    assert _env24(lib, env = user) is None
+    assert _env24(lib, env = user, switch_env = {"UNSLOTH_QWEN4_24G_LM_RESERVE": "1"}) is None
+
+
+def test_24gb_auto_marker_reads_process_env(lib, monkeypatch):
+    for name in ("UNSLOTH_MOE_GROUPS", "UNSLOTH_QWEN4_PAIR_RESERVE"):
+        monkeypatch.delenv(name, raising = False)
+    _add_auto_marker(lib)
+    monkeypatch.delenv("UNSLOTH_QWEN4_24G_LM_RESERVE", raising = False)
+    assert _env24(lib, switch_env = None) is None
+    monkeypatch.setenv("UNSLOTH_QWEN4_24G_LM_RESERVE", "1")
+    assert _env24(lib, switch_env = None) == {"A": "1", **_RESERVE_24}
+
+
+def test_auto_marker_leaves_12_and_16gb_classes(lib):
+    _add_auto_marker(lib)
+    assert _env(lib) == {"A": "1", **_TRIO}
+    assert _env(lib, _QWEN4_16, total_mib = 16380) == {"A": "1", **_TRIO}

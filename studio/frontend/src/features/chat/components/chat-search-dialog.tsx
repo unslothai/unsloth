@@ -16,6 +16,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { scheduleAfterModalClose } from "@/components/command-palette-helpers";
+import { SegmentedPill } from "@/components/segmented-control";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { toast } from "@/lib/toast";
@@ -526,7 +527,7 @@ export function ChatSearchDialog() {
           }
         }}
       >
-        <div className="flex items-center gap-3 pt-4 pr-4 pb-2 pl-6">
+        <div className="flex items-center gap-3 pt-4 pr-5 pb-2 pl-7">
           <CommandPrimitive.Input
             ref={inputRef}
             placeholder={t("shell.search.placeholder")}
@@ -559,9 +560,9 @@ export function ChatSearchDialog() {
         <div
           role="tablist"
           aria-label={t("shell.search.placeholder")}
-          className="no-scrollbar flex overflow-x-auto border-b border-border/40 px-4 pt-1 pb-3"
+          className="no-scrollbar flex overflow-x-auto border-b border-border/40 px-5 pt-1 pb-3"
         >
-          <div className="inline-flex items-center rounded-full bg-muted p-[calc(3px*var(--ui-space-scale,1))]">
+          <div className="hub-tab-toggle relative inline-flex h-9 shrink-0 items-center rounded-full">
           {CHAT_SEARCH_TABS.map((entry) => (
             <button
               key={entry}
@@ -575,21 +576,24 @@ export function ChatSearchDialog() {
                 if (e.key === "Enter") e.stopPropagation();
               }}
               className={cn(
-                "shrink-0 rounded-full px-3.5 py-1 text-sm font-medium transition-colors",
+                "relative inline-flex h-9 shrink-0 items-center rounded-full px-3.5 text-sm font-medium transition-colors",
                 entry === tab
-                  ? "bg-background text-foreground shadow-xs dark:bg-input/30"
-                  : "text-foreground/60 hover:text-foreground dark:text-muted-foreground dark:hover:text-foreground",
+                  ? "text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
               )}
             >
+              {entry === tab && <SegmentedPill group="chat-search-tab-pill" />}
               {t(`shell.search.tabs.${entry}`)}
             </button>
           ))}
           </div>
         </div>
         <CommandList
+          ref={watchListFade}
           onPointerMove={() => setMoved(true)}
           className={cn(
-            "cmd-native-scrollbar hover-scrollbar px-2 py-1.5",
+            "cmd-native-scrollbar hover-scrollbar px-3 py-1.5",
+            "data-[more-below]:[mask-image:linear-gradient(to_bottom,#000_calc(100%-56px),rgb(0_0_0/0.55)_calc(100%-24px),transparent)]",
             compactList ? "max-h-[calc(420px*var(--ui-space-scale,1))]" : "h-[calc(420px*var(--ui-space-scale,1))] max-h-[60dvh]",
           )}
         >
@@ -662,7 +666,7 @@ export function ChatSearchDialog() {
             </CommandGroup>
           )}
         </CommandList>
-        <div className="flex items-center gap-5 border-t border-border/40 px-6 py-3 text-ui-12 text-muted-foreground max-sm:hidden">
+        <div className="flex items-center gap-5 border-t border-border/40 px-7 py-3 text-ui-12 text-muted-foreground max-sm:hidden">
           <FooterHint label={t("shell.search.footer.close")}>
             <Key>Esc</Key>
           </FooterHint>
@@ -683,6 +687,21 @@ export function ChatSearchDialog() {
       </Command>
     </CommandDialog>
   );
+}
+
+function watchListFade(list: HTMLDivElement | null) {
+  if (!list) return;
+  const update = () =>
+    list.toggleAttribute("data-more-below", list.scrollHeight - list.scrollTop - list.clientHeight > 1);
+  const observer = new ResizeObserver(update);
+  observer.observe(list);
+  if (list.firstElementChild) observer.observe(list.firstElementChild);
+  list.addEventListener("scroll", update, { passive: true });
+  update();
+  return () => {
+    observer.disconnect();
+    list.removeEventListener("scroll", update);
+  };
 }
 
 const FORMAT_LABELS: Partial<Record<ModelInventoryFormat, string>> = {

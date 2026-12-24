@@ -18,6 +18,7 @@ uniform knot grid at load, so 20B parameters are left to quantize."""
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import functools
 import gc
@@ -38,7 +39,10 @@ from typing import Any, Callable, Optional, Sequence
 from loggers import get_logger
 
 from . import diffusion_minimax_h3_image_batch as h3_batch
+from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
+from . import diffusion_minimax_h3_image_split as h3_split
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import image_stop_enabled, stop_before_calls
 
 logger = get_logger(__name__)
 
@@ -177,8 +181,32 @@ MEASURED_WORKING_SET_ENV = "UNSLOTH_H3_IMAGE_MEASURED_WORKING_SET"
 TE_MAPPED_ENV = "UNSLOTH_H3_IMAGE_TE_MAPPED"
 # "0": place the VAE once per image instead of once per lockstep decode group on sequential / parked-VAE tiers.
 GROUP_VAE_DECODE_ENV = "UNSLOTH_H3_IMAGE_GROUP_VAE_DECODE"
+H3_IMAGE_FETCH_OVERLAP_ENV = "UNSLOTH_H3_IMAGE_FETCH_OVERLAP"
+H3_IMAGE_PRELOCK_STAGE_ENV = "UNSLOTH_H3_IMAGE_PRELOCK_STAGE"
 # Posteriors kept per pipeline (a 2720x1536 reference is about 3 MB of mean / log-variance on the device)
 REF_CACHE_ENTRIES = 8
+
+
+def _h3_image_fetch_overlap_enabled() -> bool:
+    for name in (H3_IMAGE_FETCH_OVERLAP_ENV, "UNSLOTH_DIFFUSION_HOSTED_FETCH_OVERLAP"):
+        if (os.environ.get(name) or "").strip().lower() in ("0", "off", "false", "no"):
+            return False
+    return True
+
+
+def _h3_image_prelock_stage_enabled() -> bool:
+    return (os.environ.get(H3_IMAGE_PRELOCK_STAGE_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _is_download_cancelled(exc: BaseException, *events: Any) -> bool:
+    return any(ev is not None and ev.is_set() for ev in events) or (
+        isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+    )
 
 
 def te_mapped_for(te_scheme: Optional[str], *, supplied: bool, local_encoder: bool) -> bool:
@@ -580,8 +608,11 @@ def install_pdd_head_bank(transformer: Any) -> bool:
         rows_w = torch.stack([w0] + offsets_w)
         rows_b = torch.stack([b0] + offsets_b)
         for k in range(1, len(heads)):
-            heads[k].weight.data.copy_(w0 + rows_w[k])
-            heads[k].bias.data.copy_(b0 + rows_b[k])
+            w = heads[k].weight
+            w.data = (w0 + rows_w[k]).to(device = w.device, dtype = w.dtype)
+            if heads[k].bias is not None:
+                b = heads[k].bias
+                b.data = (b0 + rows_b[k]).to(device = b.device, dtype = b.dtype)
     object.__setattr__(transformer, PDD_BANK_ATTR, (rows_w.cpu(), rows_b.cpu()))
     return True
 
@@ -1353,7 +1384,10 @@ def _h3_image_forward(
     }
     calls = [first] + [dict(kw) for kw in (lockstep or ())]
     states = [_h3_image_block_inputs(self, **_call_inputs(kw)) for kw in calls]
-    if lockstep:
+    split = self.__dict__.get(h3_split.SPLIT_ATTR)
+    if split is not None:
+        split.run(states, self.__dict__.get(LOCKSTEP_GATE_ATTR) if lockstep else None)
+    elif lockstep:
         lockstep_blocks(self, states)
     else:
         hidden_states, temb, adaln_indices, rotary_emb = states[0]
@@ -1691,6 +1725,8 @@ class H3ImagePlan:
     block_gb: Optional[float] = None
     layout: Optional[str] = None
     canvas: Optional[tuple] = None
+    # second card's ordinal when the mapped encoder lives there between prompts (diffusion_minimax_h3_image_cards)
+    te_card: Optional[int] = None
 
     def as_dict(self) -> dict:
         return {
@@ -1710,6 +1746,7 @@ class H3ImagePlan:
             "te_resident_layers": self.te_resident_layers,
             "te_kept_on_host": self.te_kept_on_host,
             "te_mapped": self.te_mapped,
+            **({} if self.te_card is None else {"te_card": self.te_card}),
             "reasons": list(self.reasons),
         }
 
@@ -2062,6 +2099,7 @@ def plan_placement(
     steps: int = H3_IMAGE_STEPS,
     park: Optional[bool] = None,
     te_mapped: bool = False,
+    te_card_gb: Optional[float] = None,
 ) -> H3ImagePlan:
     """Pure: VRAM and host budgets (GB, None = unknown/CPU) -> placement, best first:
 
@@ -2080,7 +2118,10 @@ def plan_placement(
     blocks stay. The least parked layout that fits is taken (an 8 GB card parks everything), and a more parked one
     where the card's measured link (``h2d_gib_s``) and block rate (``block_tops``) price it ``PARK_MIN_SAVING``
     faster (a slow link); ``park`` forces all or none. A card where no layout fits is refused here with what it
-    would need."""
+    would need.
+
+    ``te_card_gb``: room for the encoder on a second card. It takes no room on this one then, and
+    ``te_resident_layers`` counts the layers that second card keeps."""
     reasons = []
     act = activation_gb(width, height, references)
     margin = 1.5
@@ -2100,20 +2141,31 @@ def plan_placement(
     layer_gb = max(te_gb - TE_TOP_GB, 0.1) / max(1, te_layers)
     block_gb = max(dit_gb - DIT_TOP_GB, 0.1) / max(1, num_blocks)
     inflight = max(1, int(inflight))
+    beside = te_card_gb is not None
+    te_top, te_vision = (0.0, 0.0) if beside else (TE_TOP_GB, TE_VISION_GB)
+    te_window = 0.0 if beside else layer_gb
+    card_layers = 0
+    if beside:
+        from .diffusion_minimax_h3_image_cards import CARD_WORKING_GB
+
+        room = float(te_card_gb) - CARD_WORKING_GB - TE_TOP_GB
+        card_layers = te_layers
+        if room < layer_gb * te_layers:
+            card_layers = max(0, int(room / layer_gb) - inflight)
     if forced in PLACEMENTS:
         choice = forced
         reasons.append(f"placement forced to {forced} by {PLACEMENT_ENV}")
-    elif dit_gb + te_gb + vae_gb + act + margin <= vram_gb:
+    elif not beside and dit_gb + te_gb + vae_gb + act + margin <= vram_gb:
         choice = PLACE_RESIDENT
         reasons.append(
             f"DiT + encoder + VAE ({dit_gb + te_gb + vae_gb:.1f} GB) fit {vram_gb:.1f} GB"
         )
-    elif dit_gb + vae_gb + act + margin + TE_TOP_GB + layer_gb * inflight <= vram_gb:
+    elif dit_gb + vae_gb + act + margin + te_top + te_window * inflight <= vram_gb:
         choice = PLACE_DIT_RESIDENT
         reasons.append(
             f"DiT + VAE ({dit_gb + vae_gb:.1f} GB) stay on {vram_gb:.1f} GB; the encoder streams"
         )
-    elif max(dit_gb, te_gb) + vae_gb + act + margin <= vram_gb:
+    elif not beside and max(dit_gb, te_gb) + vae_gb + act + margin <= vram_gb:
         choice = PLACE_SEQUENTIAL
         reasons.append(
             f"one component at a time: largest {max(dit_gb, te_gb):.1f} GB + working set fits {vram_gb:.1f} GB"
@@ -2124,7 +2176,9 @@ def plan_placement(
     plan.placement = choice
     if choice == PLACE_DIT_RESIDENT:
         spare = vram_gb - dit_gb - vae_gb - act - margin - TE_TOP_GB - layer_gb * inflight
-        plan.te_resident_layers = max(0, min(te_layers, int(spare / layer_gb)))
+        plan.te_resident_layers = (
+            card_layers if beside else max(0, min(te_layers, int(spare / layer_gb)))
+        )
         reasons.append(f"{plan.te_resident_layers}/{te_layers} encoder layers stay on the device")
     elif choice == PLACE_STREAM:
         measured = measured_working_set_enabled()
@@ -2134,11 +2188,11 @@ def plan_placement(
                 return act + margin
             return stream_working_gb(layout, width, height, references, vram_gb)
 
-        spare = vram_gb - _working(LAYOUT_TODAY) - vae_gb - DIT_TOP_GB - TE_TOP_GB - block_gb
-        spare -= (inflight - 1) * max(block_gb, layer_gb)
+        spare = vram_gb - _working(LAYOUT_TODAY) - vae_gb - DIT_TOP_GB - te_top - block_gb
+        spare -= (inflight - 1) * max(block_gb, te_window)
         # Parked: each phase brings its pieces in, so the peak is the largest phase.
         step_top = DIT_TOP_GB - DIT_REFINER_GB
-        phases = [inflight * block_gb, inflight * layer_gb + TE_VISION_GB, DIT_REFINER_GB]
+        phases = [inflight * block_gb, inflight * te_window + te_vision, DIT_REFINER_GB]
         parked_spare = vram_gb - _working(LAYOUT_PARKED) - step_top - vae_gb - max(phases)
         vae_spare = vram_gb - _working(LAYOUT_PARKED_VAE) - step_top - max(phases + [vae_gb])
 
@@ -2202,10 +2256,15 @@ def plan_placement(
         plan.parked = parked
         plan.h2d_gib_s = h2d_gib_s
         plan.dit_resident_blocks = kept_blocks
-        # The resident blocks hold their room through the encode, so every encoder layer streams.
-        plan.te_resident_layers = 0
+        # The resident blocks hold their room through the encode, so every encoder layer streams (one card).
+        plan.te_resident_layers = card_layers
         reasons.append(
-            f"{plan.dit_resident_blocks}/{num_blocks} DiT blocks stay on the device; encoder streams"
+            f"{plan.dit_resident_blocks}/{num_blocks} DiT blocks stay on the device; "
+            + (
+                f"{card_layers}/{te_layers} encoder layers stay on the second card"
+                if beside
+                else "encoder streams"
+            )
         )
         reasons.append(why)
     if host_gb is not None:
@@ -2220,7 +2279,8 @@ def plan_placement(
         }[choice]
         need = dit_host + te_gb + 4.0
         plan.host_need_gb = need
-        plan.te_kept_on_host = host_gb >= need
+        # a second card's encoder always takes the deferred path: the eager one places it on this card
+        plan.te_kept_on_host = not beside and host_gb >= need
         plan.te_mapped = bool(te_mapped and not plan.te_kept_on_host)
         te_host = plan_te_host_gb(plan)
         if plan.te_mapped:
@@ -2239,12 +2299,12 @@ def plan_placement(
                 f"({choice} placement: {dit_host:.1f} GB of DiT blocks on the host plus {held}), and "
                 f"{host_gb:.1f} GB is available. Close other applications or use a machine with more memory."
             )
-        if plan.te_mapped:
+        if plan.te_mapped and not beside:
             reasons.append(
                 f"host {host_gb:.1f} GB < {need:.1f} GB for the host-side DiT + encoder: the int8 encoder streams "
                 f"from its file mapping each prompt ({te_host:.1f} GB of it counted, its layers are page cache)"
             )
-        elif not plan.te_kept_on_host:
+        elif not plan.te_kept_on_host and not beside:
             reasons.append(
                 f"host {host_gb:.1f} GB < {need:.1f} GB for the host-side DiT + encoder: the encoder loads per prompt"
             )
@@ -2281,6 +2341,33 @@ def replan_for_encoder(
     return new
 
 
+_TE_STOP: contextvars.ContextVar[Any] = contextvars.ContextVar("h3_image_te_stop", default = None)
+
+
+@contextlib.contextmanager
+def deferred_te_stop_scope(cancel: Any):
+    """Reset on exit, so this render's Stop does not linger on a reused thread."""
+    off = _env_off("UNSLOTH_H3_IMAGE_TE_STOP") or not image_stop_enabled()
+    token = _TE_STOP.set(None if off else cancel)
+    try:
+        yield
+    finally:
+        _TE_STOP.reset(token)
+
+
+def _check_te_stop() -> None:
+    cancel = _TE_STOP.get()
+    if cancel is not None and cancel.is_set():
+        from .diffusion_families import DIFFUSION_CANCELLED_MSG
+        raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+
+
+def _te_stop_calls(*modules: Any) -> Any:
+    if _TE_STOP.get() is None:
+        return contextlib.nullcontext()
+    return stop_before_calls(modules, _check_te_stop)
+
+
 class ModuleListStreamer:
     """Pageable streamer: tensors keep identity unless tied, unwrappable or non-strided (clears keeps_parameters)."""
 
@@ -2291,6 +2378,7 @@ class ModuleListStreamer:
         self.handles = []
         self.streamed = 0
         self.keeps_parameters = True
+        self.stager: Any = None  # StagedUploads or EncoderReadAhead
         self._host: dict = {}
         self._blocks: dict = {}
         self.left_gemm = 0
@@ -2333,6 +2421,10 @@ class ModuleListStreamer:
         import torch
 
         from .diffusion_offload_prefetch import _to_device
+
+        # A mapped encode runs long before the first step callback: honour Stop per layer.
+        if getattr(self, "_unsloth_role", None) == "text_encoder":
+            _check_te_stop()
         for owner, kind, name, tensor, host in self._host[id(module)]:
             if host is None:
                 moved = tensor.to(self.device, non_blocking = True)
@@ -2342,7 +2434,9 @@ class ModuleListStreamer:
                     owner._buffers[name] = moved
                 continue
             # copied on the current stream, which the block's compute follows: no event to wait on
-            moved = _to_device(host, self.device)
+            moved = self.stager.copy(host) if self.stager is not None else None
+            if moved is None:
+                moved = _to_device(host, self.device)
             if not _point(tensor, moved):
                 self._to_legacy(owner, kind, name, moved)
 
@@ -2397,6 +2491,9 @@ class ModuleListStreamer:
         for handle in self.handles:
             handle.remove()
         self.handles = []
+        if self.stager is not None:
+            self.stager.close()
+        self.stager = None
         # a forward that raised skipped its post-hook: its block may still read device copies
         for entries in self._host.values():
             for owner, kind, name, tensor, host in entries:
@@ -2404,6 +2501,56 @@ class ModuleListStreamer:
                     (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
                 elif not _point_back(tensor, host):
                     self._to_legacy(owner, kind, name, host, rehome = True)
+
+
+def _pinned_bytes(size: int) -> Any:
+    import torch
+    return torch.empty(size, dtype = torch.uint8, pin_memory = True)
+
+
+class StagedUploads:
+    """Host tensors to the device through one reused pinned buffer."""
+
+    def __init__(self, device: Any) -> None:
+        self.device = device
+        self.refused = False
+        self._buffer: Any = None
+
+    def copy(self, host: Any) -> Any:
+        """``host`` on the device, or None for the direct copy."""
+        import torch
+
+        size = host.numel() * host.element_size()
+        if (
+            self.refused
+            or type(host) is not torch.Tensor
+            or size < 1 << 16
+            or not host.is_contiguous()
+        ):
+            return None
+        try:
+            if self._buffer is None or self._buffer.numel() < size:
+                self._buffer = None
+                self._buffer = _pinned_bytes(size)
+        except RuntimeError as exc:
+            logger.warning("diffusion.minimax_h3_image: encoder uploads stay direct: %s", exc)
+            self.refused = True
+            return None
+        staged = self._buffer[:size].view(host.dtype).view(host.shape)
+        staged.copy_(host)
+        # blocking: the next tensor reuses the buffer
+        return staged.to(self.device, copy = True)
+
+    def close(self) -> None:
+        self._buffer = None
+
+    def move(self, module: Any) -> None:
+        """What ``copy`` takes of ``module``; a ``module.to`` after it moves the rest."""
+        for tensor in (*module.parameters(), *module.buffers()):
+            if tensor.device.type == "cpu":
+                moved = self.copy(tensor.data)
+                if moved is not None:
+                    tensor.data = moved
 
 
 def _host_snapshot(tensor: Any) -> Any:
@@ -2835,6 +2982,11 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         self._unsloth_h3_plan: Optional[H3ImagePlan] = None
         self._unsloth_h3_device: Any = None
         self._unsloth_h3_te_loader: Optional[Callable[[], Any]] = None
+        self._unsloth_h3_split_card: Optional[int] = None
+        self._unsloth_h3_split: Any = None
+        # the encoder a second card keeps between prompts, and its host copies in the making
+        self._unsloth_h3_te_kept: Any = None
+        self._unsloth_h3_te_fill: Any = None
         self._unsloth_h3_streamers: list = []
         self._unsloth_h3_enter_depth: dict[str, int] = {}
         self._unsloth_h3_last_stats: dict = {}
@@ -2853,6 +3005,15 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             return self._execution_device
         except Exception:  # noqa: BLE001 - no registered module on a device
             return torch.device("cpu")
+
+    def _encoder_card(self) -> Any:
+        """The second card the text encoder lives on, or None."""
+        ordinal = getattr(self._unsloth_h3_plan, "te_card", None)
+        if ordinal is None:
+            return None
+        import torch
+
+        return torch.device("cuda", int(ordinal))
 
     def _placement(self) -> str:
         plan = self._unsloth_h3_plan
@@ -2988,8 +3149,20 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
     def _enter(self, name: str) -> Any:
         """Put component ``name`` where its phase runs; returns it."""
         module = getattr(self, name, None)
+        if (
+            name == "text_encoder"
+            and self.__dict__.get("_unsloth_h3_split") is not None
+            and self._encoder_card() is not None
+        ):
+            # a prompt needs the room of the block shells; they come back for the denoise
+            h3_split.drop(self)
         if module is None and name == "text_encoder" and self._unsloth_h3_te_loader is not None:
-            module = self._unsloth_h3_te_loader()
+            fill = self._unsloth_h3_te_fill
+            if fill is not None and not fill.wait():
+                self._drop_text_encoder()
+            module = self._unsloth_h3_te_kept
+            if module is None:
+                module = self._unsloth_h3_te_loader()
             self.text_encoder = module
         if module is None:
             return None
@@ -3030,20 +3203,77 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if parked is not None:
             parked.leave()
         if name == "text_encoder" and self._unsloth_h3_te_loader is not None:
-            self.text_encoder = None
-            for streamer in list(self._unsloth_h3_streamers):
-                if getattr(streamer, "_unsloth_role", None) == "text_encoder":
-                    streamer.remove()
-                    streamer._host.clear()
-                    self._unsloth_h3_streamers.remove(streamer)
-            free_module_storage(module)
+            if self._encoder_card() is not None:
+                # stays on the second card for the next prompt; off the pipe, as the prompt cache keys on the encoder
+                self._unsloth_h3_te_kept, self.text_encoder = module, None
+                return
             del module
-            gc.collect()
-            _empty_cache()
+            self._drop_text_encoder()
+
+    def _drop_text_encoder(self) -> None:
+        fill, self._unsloth_h3_te_fill = self._unsloth_h3_te_fill, None
+        if fill is not None:
+            fill.close()
+        module = self.text_encoder if self.text_encoder is not None else self._unsloth_h3_te_kept
+        self.text_encoder = self._unsloth_h3_te_kept = None
+        for streamer in list(self._unsloth_h3_streamers):
+            if getattr(streamer, "_unsloth_role", None) == "text_encoder":
+                streamer.remove()
+                streamer._host.clear()
+                self._unsloth_h3_streamers.remove(streamer)
+        if module is not None:
+            free_module_storage(module)
+        del module
+        gc.collect()
+        _empty_cache()
+
+    def _encoder_card_oom(self) -> bool:
+        """An encode ran out of memory on the second card: keep fewer layers there, or go back to one card. False when
+        the first card cannot make room either."""
+        plan = self._unsloth_h3_plan
+        from . import diffusion_minimax_h3_image_cards as cards
+
+        self._drop_text_encoder()
+        keep = int(plan.te_resident_layers or 0) - cards.OOM_STEP_LAYERS
+        if keep >= cards.MIN_CARD_LAYERS:
+            plan.te_resident_layers = keep
+            logger.warning(
+                "diffusion.minimax_h3_image: the prompt encode ran out of memory on cuda:%s: %d layers stay there now",
+                plan.te_card,
+                keep,
+            )
+            return True
+        return self._leave_encoder_card("the second card ran out of memory")
+
+    def _leave_encoder_card(self, why: str) -> bool:
+        """Back to the one-card encoder: the DiT blocks that took its room on the first card stream again."""
+        plan = self._unsloth_h3_plan
+        self._drop_text_encoder()
+        blocks = 0
+        if plan.placement == PLACE_STREAM and plan.block_gb:
+            layer = max(plan.te_gb - TE_TOP_GB, 0.1) / 50
+            room = TE_TOP_GB + stream_inflight() * layer
+            blocks = int(math.ceil(room / plan.block_gb))
+        elif plan.placement == PLACE_DIT_RESIDENT:
+            return False
+        keep = max(0, int(plan.dit_resident_blocks or 0) - blocks)
+        if blocks and keep < int(plan.dit_resident_blocks or 0):
+            if not demote_dit_blocks(self, keep, why):
+                return False
+        plan.te_card = None
+        plan.te_resident_layers = 0
+        from .diffusion_minimax_h3_image_cards import record_again
+
+        record_again(self)
+        logger.warning("diffusion.minimax_h3_image: text encoder back on one card (%s)", why)
+        return True
 
     def release(self) -> None:
         """Drop every component and streaming hook so an unload frees the card and the host at once (the hooks hold
         the host copies of the streamed blocks)."""
+        h3_split.drop(self)
+        if self._unsloth_h3_te_kept is not None or self._unsloth_h3_te_fill is not None:
+            self._drop_text_encoder()
         for streamer in list(self._unsloth_h3_streamers):
             streamer.remove()
             streamer._host.clear()
@@ -3114,19 +3344,61 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             # nothing to condition on (empty prompt, no references): one pad token, tagged as text
             token_ids = [int(tokenizer.convert_tokens_to_ids(H3_IMAGE_EMPTY_TOKEN))]
             tags = [H3_IMAGE_TEXT_TAG]
+        together = h3_shared_encode.SharedEncode(self, prompt)
+        while True:
+            card = self._encoder_card()
+            try:
+                # kernels and their workspaces follow the current device
+                with torch.cuda.device(card) if card is not None else contextlib.nullcontext():
+                    embeds = self._run_encoder(
+                        token_ids, vision_inputs, card or self._device(), together
+                    )
+            except torch.OutOfMemoryError:
+                if card is None and not together.dropped:
+                    raise
+                # leave the handler first: its traceback holds the failed encode's tensors
+            else:
+                if card is not None:
+                    # not inside the scope above: an unindexed "cuda" would mean the second card there
+                    embeds = embeds.to(self._device())
+                break
+            if together.dropped:
+                # the waiting prompts took the room: once more without them, every layer where it was
+                together.dropped = False
+                _empty_cache()
+                continue
+            if not self._encoder_card_oom():
+                raise RuntimeError(
+                    "MiniMax-H3-Image: the text encoder ran out of memory on the second GPU and the first one has no "
+                    "room for it. Close other applications on the second GPU, or select one GPU, and load the model "
+                    "again."
+                )
+        together.store(self._device())
+        return embeds, torch.tensor(tags, dtype = torch.long)
+
+    def _run_encoder(self, token_ids: list, vision_inputs: dict, device: Any, together: Any) -> Any:
         encoder = self._enter("text_encoder")
         try:
-            embeds = qwen3vl_hidden_state(
-                encoder,
-                self.processor,
-                token_ids,
-                vision_inputs,
-                layer = H3_IMAGE_TEXT_ENCODER_LAYER,
-                device = self._device(),
-            )
+            model = encoder.model
+            vision = getattr(getattr(model, "visual", None), "blocks", None) or ()
+            layers = getattr(getattr(model, "language_model", None), "layers", None) or ()
+            with (
+                _te_stop_calls(*vision, *layers),
+                together.beside(encoder, self.processor, H3_IMAGE_TEXT_ENCODER_LAYER, device),
+            ):
+                embeds = qwen3vl_hidden_state(
+                    encoder,
+                    self.processor,
+                    token_ids,
+                    vision_inputs,
+                    layer = H3_IMAGE_TEXT_ENCODER_LAYER,
+                    device = device,
+                )
+            if self._unsloth_h3_te_fill is not None:
+                self._unsloth_h3_te_fill.start()
+            return embeds
         finally:
             self._leave("text_encoder")
-        return embeds, torch.tensor(tags, dtype = torch.long)
 
     def _encode(self, prompt: str, vision_images: Optional[list]) -> tuple:
         return self.encode_prompt(prompt, vision_images)
@@ -3277,6 +3549,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         )
         vae_images, vision_images = [], []
         for index, image in enumerate(prepared):
+            _check_te_stop()
             source = index == 0 and rescale_first
             key = (source, image.size, hashlib.blake2b(image.tobytes(), digest_size = 16).hexdigest())
             copies = _PREPARED_PICTURES.get(key)
@@ -3299,6 +3572,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             vision_images.append(copies[1])
         return vae_images, vision_images
 
+    @h3_shared_encode.forgets_call_prompts
     def __call__(
         self,
         prompt: Any = None,
@@ -3369,6 +3643,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             per_job = [spec for spec in per_prompt for _ in range(n)]
             vae_refs, vision_refs, height, width = per_job[0]
         self._interrupt = False
+        self.__dict__[h3_shared_encode.CALL_PROMPTS_ATTR] = (
+            () if vision_refs or per_job is not None else tuple(prompts)
+        )
         images = []
         done = 0
         refusal = self._together_refusal(len(jobs), (width, height, steps))
@@ -3600,14 +3877,17 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         try:
             self._denoise_setup(job, transformer)
             self._keep_for_denoise([job])
+            h3_split.arm(self, transformer, [job])
             for i, t in enumerate(job["timesteps"]):
+                _check_te_stop()
                 if self.interrupt:
                     return None
-                velocity = transformer(**self._step_inputs(job, i))[0]
+                velocity = h3_split.step(self, transformer, **self._step_inputs(job, i))[0]
                 self._step_update(job, velocity, i, t)
                 if callback is not None:
                     callback(self, i, t, self._step_payload(job, callback_inputs))
         finally:
+            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
             self._release_denoise_keep([job])
             self._leave("transformer")
         return self._render_finish(job, height, width, output_type)
@@ -3644,7 +3924,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         stats["canvas"] = (canvas_w, canvas_h)
         stats["fit"] = self._fit_render(canvas_w, canvas_h, len(vae_refs))
         hits = self._prompt_cache_hits()
+        _check_te_stop()
         embeds, text_tags = self.encode_prompt(prompt, vision_refs)
+        _check_te_stop()
         stats["encode_s"] = time.perf_counter() - t0
         stats["encode_cached"] = self._prompt_cache_hits() > hits
         patch = tuple(self.transformer.config.patch_size)
@@ -3805,6 +4087,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         stats["denoise_s"] = time.perf_counter() - job["t1"]
+        _check_te_stop()
         t2 = time.perf_counter()
         final = unpatchify(job["x"], job["lh"], job["lw"], job["channels"], job["patch"])
         if output_type == "latent":
@@ -4041,8 +4324,11 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     # Auto's verdict covers one call of every image; layout groups are sizes nobody raced
                     batches = [[j] for j in range(len(jobs))]
             self._keep_for_denoise(jobs)
+            if len(batches) == len(jobs):
+                h3_split.arm(self, transformer, jobs)
             statics = None
             for i, t in enumerate(jobs[0]["timesteps"]):
+                _check_te_stop()
                 if self.interrupt:
                     return None
                 calls = [self._step_inputs(job, i) for job in jobs]
@@ -4053,9 +4339,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     for b, static in zip(batches, statics)
                 ]
                 if len(merged) == 1:
-                    outputs = transformer(**merged[0])
+                    outputs = h3_split.step(self, transformer, **merged[0])
                 else:
-                    outputs = transformer(**merged[0], lockstep = merged[1:])
+                    outputs = h3_split.step(self, transformer, **merged[0], lockstep = merged[1:])
                 for b, output in zip(batches, outputs):
                     for j, velocity in zip(b, h3_batch.split_rows(output, len(b))):
                         self._step_update(jobs[j], velocity, i, t)
@@ -4063,6 +4349,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     callback(self, i, t, self._step_payload(jobs[0], callback_inputs))
         finally:
             transformer.__dict__.pop(LOCKSTEP_GATE_ATTR, None)
+            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
             if gate is not None:
                 gate.remove()
             self._release_denoise_keep(jobs)
@@ -4194,7 +4481,8 @@ def _empty_cache() -> None:
     try:
         import torch
         if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+            from .diffusion_cuda_graph import empty_cache_synced
+            empty_cache_synced(torch)  # the second card may still run on memory this gives back
     except Exception:  # noqa: BLE001 - best effort
         pass
 
@@ -4291,8 +4579,11 @@ def _hub_files(
     hf_token: Optional[str],
     cache_dir: Optional[str],
     local_files_only: bool,
+    cancel_event: Optional[Any] = None,
 ) -> Path:
     """Local root holding ``patterns`` of ``repo_id`` (a local folder is used as is)."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("Cancelled")
     if os.path.isdir(str(repo_id)):
         return Path(repo_id)
     from huggingface_hub import snapshot_download
@@ -4308,6 +4599,8 @@ def _hub_files(
         max_workers = 8,
         **pinned_revision_kwargs(repo_id),
     )
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("Cancelled")
     return Path(root)
 
 
@@ -4401,8 +4694,23 @@ def _cast(tensor: Any, key: str, dtype: Any) -> Any:
     return tensor.to(dtype)
 
 
+def _write_codes_(quantized: Any, weight: Any) -> None:
+    """Remake a torchao weight's codes from float32 ``weight`` (used up) at the per-row scale it already has."""
+    # torchao <= 0.17 nests its int8 weight: activation wrapper > affine tensor > plain layout
+    inner = getattr(quantized, "original_weight_tensor", quantized)
+    inner = getattr(inner, "tensor_impl", inner)
+    codes = inner.qdata if hasattr(inner, "qdata") else inner.int_data
+    scaled = weight.div_(inner.scale.to(weight.dtype).reshape(-1, 1))
+    if codes.dtype.is_floating_point:
+        scaled.clamp_(-448.0, 448.0)
+    else:
+        scaled.round_().clamp_(-127.0, 127.0)
+    codes.copy_(scaled)
+
+
 def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
     """Quantize the six big Linears of one block in place on ``device`` (ConvRot-rotated for int8)."""
+    import torch
     from torch import nn
     from torchao.quantization import quantize_
 
@@ -4415,15 +4723,27 @@ def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
     ]
     if not names:
         return 0
+    modules = dict(block.named_modules())
+    dtype = next((p.dtype for p in block.parameters() if p.dtype != torch.float32), torch.float32)
+    exact = {}  # merged LoRAs: the float32 weights the codes are made from, on a layer that computes in ``dtype``
+    for name in names:
+        weight = modules[name].weight
+        if weight.dtype == torch.float32 != dtype:
+            exact[name] = weight.data
+            modules[name].weight = nn.Parameter(weight.to(dtype), requires_grad = False)
     block.to(device)
+    rotatable = []
     if scheme == "int8":
-        from .diffusion_convrot import rotate_linears_
-
-        modules = dict(block.named_modules())
+        from .diffusion_convrot import rotate_convrot_weight_, rotate_linears_
         rotatable = [n for n in names if modules[n].in_features % CONVROT_GROUP == 0]
         rotate_linears_(block, rotatable, CONVROT_GROUP)
     wanted = set(names)
     quantize_(block, _make_quant_config(scheme), filter_fn = lambda module, fqn: fqn in wanted)
+    for name in list(exact):
+        dense = types.SimpleNamespace(weight = exact.pop(name).to(device))
+        if name in rotatable:
+            rotate_convrot_weight_(dense, CONVROT_GROUP)
+        _write_codes_(modules[name].weight, dense.weight)
     wrap_row_multiple(block, names)
     return len(names)
 
@@ -4616,12 +4936,12 @@ def resolve_dit_scheme(
         # an RDNA card reads the hosted INT8-ConvRot DiT without torchao (diffusion_minimax_h3_image_rdna)
         if req == "int8" and _rdna_reason(dev, probe = False) is not None:
             return "int8", "int8 requested"
-        # resident only: a streamed int8 DiT drops the route and the load falls back to bf16 shards
         if req not in QUANT_SCHEMES and hosted_int8:
             from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_reason
             rdna_auto = rdna_h3_image_auto_reason(dev, probe = rdna_probe)
-            if rdna_auto is not None and _int8_dit_stays_resident(
-                vram_gb, width, height, host_gb, te_gb, inflight
+            if rdna_auto is not None and (
+                _rdna_stream_enabled()
+                or _int8_dit_stays_resident(vram_gb, width, height, host_gb, te_gb, inflight)
             ):
                 return "int8", rdna_auto
         return None, "torchao unavailable: bf16"
@@ -4771,6 +5091,16 @@ def _rdna_reason(
     return rdna_h3_image_w8a8_reason(device, dtype, probe = probe)
 
 
+def _rdna_stream_enabled() -> bool:
+    from .diffusion_minimax_h3_image_rdna import rdna_h3_image_stream_enabled
+    return rdna_h3_image_stream_enabled()
+
+
+def _rdna_takes_plan(plan: "H3ImagePlan") -> bool:
+    """Whether the native RDNA route loads this placement."""
+    return plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT) or _rdna_stream_enabled()
+
+
 _INT8_RATE_PROBES: dict = {}
 
 
@@ -4809,23 +5139,35 @@ def _int8_gemm_tops(device: Any) -> Optional[float]:
 
 
 def link_measurements(
-    device: Any, scheme: Optional[str] = None
+    device: Any,
+    scheme: Optional[str] = None,
+    *,
+    probe: bool = True,
 ) -> tuple[Optional[float], Optional[float]]:
-    """(host-to-device GiB/s, effective block TOPS), cached; (None, None) when unmeasurable: least parked layout."""
+    """``probe=False`` reads only earlier measurements: a probe beside a resident model would cache its contention."""
     import torch
 
     dev = torch.device(device)
     h2d = tops = None
     if dev.type == "cuda" and torch.cuda.is_available():
         try:
-            from .diffusion_memory import _offload_cost_measurements
+            from . import diffusion_memory
 
             with torch.cuda.device(dev):
-                measured = _offload_cost_measurements()
+                measured = (
+                    diffusion_memory._offload_cost_measurements()
+                    if probe
+                    else diffusion_memory._OFFLOAD_COST_PROBES.get(torch.cuda.current_device())
+                )
             if measured is not None:
                 h2d, tops = float(measured[0]), float(measured[1])
             if scheme == "int8":
-                tops = _int8_gemm_tops(dev) or tops
+                if probe:
+                    int8_tops = _int8_gemm_tops(dev)
+                else:
+                    idx = dev.index if dev.index is not None else torch.cuda.current_device()
+                    int8_tops = _INT8_RATE_PROBES.get((dev.type, idx))
+                tops = int8_tops or tops
             if tops is not None:
                 tops *= INT8_BLOCK_EFFICIENCY
         except Exception:  # noqa: BLE001 - unpriced
@@ -4886,7 +5228,7 @@ def explicit_scheme_refusal(
             "need it"
         )
     if not torchao_quantize_importable() and _forced_streamed():
-        # only the RDNA route reads int8 here, and it takes resident placements only
+        # only the RDNA route reads int8 here, resident only with UNSLOTH_H3_IMAGE_RDNA_STREAM=0
         return (
             "torchao is not importable on this install, and the RDNA int8 kernels that read MiniMax-H3-Image's "
             f"int8 weights without it need a resident DiT, not {PLACEMENT_ENV}="
@@ -4956,15 +5298,16 @@ def planned_dit_scheme(
         host_gb = host,
         te_gb = te_gb_for(h3_image_te_scheme(text_encoder_quant)),
         inflight = stream_inflight() if dev.type == "cuda" else 1,
-        # the plan is the hosted file's: callers plan a LoRA or local load as the bf16 shards themselves. A forced
-        # streamed placement drops the native route at load, as here.
+        # the plan is the hosted file's: callers plan a LoRA or local load as the bf16 shards themselves
         hosted_int8 = not _forced_streamed(),
         rdna_probe = False,
     )[0]
 
 
 def _forced_streamed() -> bool:
-    """A forced streamed placement: the native RDNA route (resident only) cannot take the load."""
+    """A forced streamed placement when the native RDNA route is pinned to resident placements."""
+    if _rdna_stream_enabled():
+        return False
     return (os.environ.get(PLACEMENT_ENV) or "").strip().lower() in (PLACE_STREAM, PLACE_SEQUENTIAL)
 
 
@@ -5548,13 +5891,18 @@ def load_hosted_prequant_transformer(
     cache_dir: Optional[str],
     local_files_only: bool,
     keep_on_device: bool,
+    cancel_event: Optional[Any] = None,
+    dense_cached: bool = False,
 ) -> Optional[Any]:
     """A hosted pre-quantized DiT for ``scheme`` when the family declares one (``prequant_repos`` /
     ``prequant_filenames``, the H3 video mechanism), else None and the caller quantizes on the fly.
 
     The checkpoint is Studio's prequant container over the diffusers-layout model INCLUDING ``pdd_proj_out.*``, with a
     curve-form or table-form AdaLN that ``h3_image_prepare_prequant_model`` installs on the skeleton before the state
-    dict is assigned. Nothing is fetched unless ``hosted_prequant_available`` finds the file."""
+    dict is assigned. Out of system memory it raises unless ``dense_cached`` (shards on disk, never downloaded for that)."""
+    from .diffusion_batched import HostMemoryLoadError
+    from .video_minimax_h3_te import h3_host_memory_error
+
     try:
         from .diffusion_families import (
             detect_family,
@@ -5605,8 +5953,16 @@ def load_hosted_prequant_transformer(
             logger = logger,
             placement_device = str(device) if keep_on_device else "cpu",
             family = H3_IMAGE_FAMILY_NAME,
+            on_host_memory_error = None
+            if dense_cached
+            else functools.partial(h3_host_memory_error, "denoiser", H3_IMAGE_DIT_BF16_GB),
+            **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
     except Exception as exc:  # noqa: BLE001 - a hosted artifact is an optimisation: quantize on the fly instead
+        if _is_download_cancelled(exc, cancel_event):
+            raise
+        if isinstance(exc, HostMemoryLoadError):
+            raise
         logger.warning(
             "diffusion.minimax_h3_image: hosted %s DiT unusable (%s); quantizing on the fly",
             scheme,
@@ -5676,6 +6032,7 @@ def apply_checkpoint_inv_freq(model: Any, checkpoint: Any) -> str:
 _LORA_PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
 _LORA_A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
 _LORA_B_SUFFIXES = (".lora_B.weight", ".lora_B.default.weight", ".lora_up.weight")
+_LORA_SUFFIXES = _LORA_A_SUFFIXES + _LORA_B_SUFFIXES + (".alpha",)
 
 
 def _lora_metadata(path: str) -> dict:
@@ -5708,6 +6065,11 @@ def _pattern_value(patterns: Any, module: str, default: Any) -> Any:
         if module == key or module.endswith("." + key) or re.fullmatch(key, module):
             return value
     return default
+
+
+def _lora_module(key: str) -> str:
+    name = next((key[len(p) :] for p in _LORA_PREFIXES if key.startswith(p)), key)
+    return next((name[: -len(s)] for s in _LORA_SUFFIXES if name.endswith(s)), name)
 
 
 def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dict:
@@ -5821,15 +6183,83 @@ def native_lora_deltas(deltas: dict, heads: int, head_dim: int) -> dict:
     return out
 
 
+# Linears the hosted int8 DiT keeps as int8: not the modulation (a curve there) or the output layer (per-step heads).
+_HOSTED_LORA_MODULES = (
+    "transformer_blocks.",
+    "blocks.",
+    "token_refiner.refiner_blocks.",
+    "token_refiner.blocks.",
+)
+_HOSTED_LORA_LEAVES = (".attn.", ".ff.", ".mlp.")
+
+
+def _lora_file_keys(source: Any, hf_token: Optional[str] = None) -> list[str]:
+    if isinstance(source, tuple):
+        from huggingface_hub import HfApi
+        try:
+            meta = HfApi().parse_safetensors_file_metadata(*source, token = hf_token or None)
+            return list(meta.tensors)
+        except Exception:  # noqa: BLE001 - offline
+            from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+            source = hf_hub_download_with_xet_fallback(
+                *source, hf_token, local_files_only = True, reuse_other_cache_root = True
+            )
+    from safetensors import safe_open
+    with safe_open(str(source), framework = "pt", device = "cpu") as f:
+        return list(f.keys())
+
+
+def hosted_dit_lora_refusal(keys: Sequence[str]) -> Optional[str]:
+    """None for plain A/B factors on the int8 file's Linears; DoRA, biases, LoKr, LoHa need the released DiT."""
+    from .video_lora import h3_kohya_module
+
+    for key in keys:
+        if not key.endswith(_LORA_SUFFIXES):
+            return f"it holds {key}"
+        module = _lora_module(key)
+        module = h3_kohya_module(module) or module
+        if not module.startswith(_HOSTED_LORA_MODULES) or not any(
+            leaf in module for leaf in _HOSTED_LORA_LEAVES
+        ):
+            return f"it trains {module}"
+    return None
+
+
+def hosted_dit_takes_loras(sources: Sequence[Any], hf_token: Optional[str] = None) -> bool:
+    from core._torchao_stub import torch_is_rocm
+
+    from .diffusion_denoiser_prequant import hosted_int8_loras_enabled
+
+    if not sources:
+        return True
+    if not hosted_int8_loras_enabled() or torch_is_rocm():
+        return False
+    for source in sources:
+        try:
+            why = hosted_dit_lora_refusal(_lora_file_keys(source, hf_token))
+        except Exception as exc:  # noqa: BLE001 - the dense path names what is wrong with the file
+            why = f"unreadable header ({type(exc).__name__})"
+        if why is not None:
+            name = source[1] if isinstance(source, tuple) else Path(str(source)).name
+            logger.info("diffusion.minimax_h3_image: LoRA %s needs the released DiT: %s", name, why)
+            return False
+    return True
+
+
 def merge_lora_deltas_(
     state: dict,
     deltas: dict,
     *,
     device: Any = None,
+    keep_float32: tuple = (),
 ) -> set:
-    """Add ``scale * B @ A`` (float32, on ``device``) to every ``<module>.weight`` of ``state`` a delta names, cast back
-    to the weight's dtype; returns the merged module paths. Runs on the dense weights before any quantization."""
+    """Add ``scale * B @ A`` (float32, on ``device``) to every ``<module>.weight`` of ``state`` a delta names; returns the
+    merged module paths. Runs on the dense weights before any quantization. A LoRA's change is often smaller than the
+    16-bit step of the weight: the sum stays float32 on a layer whose name ends in one of ``keep_float32`` (its weight is
+    used up in float32 later in the load), else ``round_merged`` stores it."""
     import torch
+
+    from .lora_rounding import round_merged
 
     merged = set()
     for key in list(state):
@@ -5848,7 +6278,9 @@ def merge_lora_deltas_(
                     f"LoRA for {module} is {tuple(b.shape[:1]) + tuple(a.shape[1:])}, the layer is {tuple(w.shape)}"
                 )
             w.addmm_(b.to(dev, torch.float32), a.to(dev, torch.float32), alpha = float(scale))
-        state[key] = w.to(weight.dtype).to(weight.device)
+        if not module.endswith(keep_float32):
+            w = round_merged(w, weight, weight.dtype, module)
+        state[key] = w.to(weight.device)
         merged.add(module)
     return merged
 
@@ -5874,9 +6306,15 @@ def load_h3_image_transformer(
     check = check_cancelled or (lambda: None)
     merged_loras: set = set()
 
-    def merge(state: dict) -> None:
+    def merge(state: dict, keep_float32: tuple = ()) -> None:
         if lora_deltas:
-            merged_loras.update(merge_lora_deltas_(state, lora_deltas, device = device))
+            merged_loras.update(
+                merge_lora_deltas_(state, lora_deltas, device = device, keep_float32 = keep_float32)
+            )
+
+    block_float32 = QUANT_LINEAR_SUFFIXES if scheme in QUANT_SCHEMES else ()
+    if table:
+        block_float32 += ("adaln_proj.linear",)
 
     native = _native_layout(root, "transformer", DIFFUSERS_TRANSFORMER_SUBFOLDER)
     tdir = root / ("transformer" if native else DIFFUSERS_TRANSFORMER_SUBFOLDER)
@@ -5911,7 +6349,7 @@ def load_h3_image_transformer(
             )
             for name, t in pairs:
                 out[name] = _cast(t, name, dtype)
-        merge(out)
+        merge(out, block_float32)
         return out
 
     try:
@@ -6045,6 +6483,7 @@ def load_h3_image_text_encoder(
     hf_token: Optional[str],
     cache_dir: Optional[str],
     local_files_only: bool,
+    cancel_event: Optional[Any] = None,
     fallback_check: Optional[Callable[[], None]] = None,
 ) -> tuple[Any, Optional[str]]:
     """(encoder on the host, scheme engaged). int8 = Studio's hosted ConvRot conditioner (the video family's file),
@@ -6067,6 +6506,7 @@ def load_h3_image_text_encoder(
             hf_token = hf_token,
             cache_dir = cache_dir,
             local_files_only = local_files_only,
+            cancel_event = cancel_event,
             logger = logger,
         )
         if encoder is not None:
@@ -6135,6 +6575,196 @@ def _log_te_mapped_share(encoder: Any) -> None:
         held,
         TE_MAPPED_HOST_GB,
     )
+
+
+TE_TAIL_DROP_ENV = "UNSLOTH_H3_IMAGE_TE_TAIL_DROP"
+# A direct ROCm copy out of the encoder's file mapping can wait forever on a host too short to cache the file (RX 9060 XT,
+# gfx1151). A host with room keeps the encoder in RAM and never gets here.
+TE_STAGED_UPLOAD_ENV = "UNSLOTH_H3_IMAGE_TE_STAGED_UPLOAD"
+# Headroom so the kept head fits the cache: an oversized head is evicted whole.
+TE_PAGE_KEEP_MARGIN_GB = 2.0
+
+
+def te_page_keep_bytes(plan: H3ImagePlan) -> Optional[int]:
+    if not plan.te_mapped or plan.host_gb is None or plan.host_need_gb is None:
+        return None
+    room = float(plan.host_gb) - float(plan.host_need_gb) - TE_PAGE_KEEP_MARGIN_GB
+    return max(0, int(room * 1e9))
+
+
+def _plain_cpu_leaves(module: Any) -> list:
+    from .diffusion_offload_prefetch import _plain_leaves
+
+    out = []
+    seen = set()
+    for tensor in list(module.parameters()) + list(module.buffers()):
+        if tensor is None:
+            continue
+        try:
+            leaves = _plain_leaves(tensor)
+        except Exception:  # noqa: BLE001
+            continue
+        for leaf in leaves:
+            try:
+                if leaf.device.type != "cpu" or not leaf.numel():
+                    continue
+                ptr = int(leaf.data_ptr())
+            except Exception:  # noqa: BLE001
+                continue
+            if ptr not in seen:
+                seen.add(ptr)
+                out.append(leaf)
+    return out
+
+
+def _module_host_bytes(module: Any) -> int:
+    return sum(int(t.numel()) * int(t.element_size()) for t in _plain_cpu_leaves(module))
+
+
+def _merge_spans(spans: list) -> list:
+    out: list = []
+    for lo, hi in sorted(spans):
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
+def _file_page_dropper() -> Optional[Callable[[Any], int]]:
+    """``drop(module)`` FADV_DONTNEEDs CPU tensors' file pages; clean mappings only (written pages would lose data)."""
+    if not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"):
+        return None
+    import bisect
+    import ctypes
+    import ctypes.util
+    import mmap as _mmap
+
+    from .video_minimax_h3_te import _MADV_DONTNEED, _clean_file_mappings
+
+    mappings = _clean_file_mappings()
+    if not mappings:
+        return None
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno = True)
+        madvise = libc.madvise
+        madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        madvise.restype = ctypes.c_int
+    except (OSError, AttributeError):
+        return None
+    starts = [m[0] for m in mappings]
+    page = _mmap.PAGESIZE
+    # re-advise all spans dropped so far: a folio across two layers frees only once both are covered.
+    dropped: dict = {}
+
+    def drop(module: Any) -> int:
+        spans: dict = {}
+        for leaf in _plain_cpu_leaves(module):
+            ptr = int(leaf.data_ptr())
+            end = ptr + int(leaf.numel()) * int(leaf.element_size())
+            i = bisect.bisect_right(starts, ptr) - 1
+            if i < 0 or end > mappings[i][1]:
+                continue
+            spans.setdefault(i, []).append((ptr // page * page, -(-end // page) * page))
+        advised = 0
+        for i, ranges in spans.items():
+            start, _end, offset, path = mappings[i]
+            # unmap first: FADV_DONTNEED skips pages still mapped
+            fresh = [
+                (lo, hi)
+                for lo, hi in _merge_spans(ranges)
+                if madvise(lo, hi - lo, _MADV_DONTNEED) == 0
+            ]
+            if not fresh:
+                continue
+            merged = _merge_spans(dropped.get(i, []) + fresh)
+            dropped[i] = merged
+            try:
+                fd = os.open(path, os.O_RDONLY)
+            except OSError:
+                continue
+            try:
+                for lo, hi in merged:
+                    try:
+                        os.posix_fadvise(fd, offset + lo - start, hi - lo, os.POSIX_FADV_DONTNEED)
+                        advised += hi - lo
+                    except OSError:
+                        pass
+            finally:
+                os.close(fd)
+        return advised
+
+    return drop
+
+
+def install_te_page_drop(layers: Any, keep_bytes: Optional[int], sizes: Sequence[int]) -> int:
+    if keep_bytes is None or _env_off(TE_TAIL_DROP_ENV):
+        return 0
+    layers = list(layers)
+    head = 0
+    kept = 0
+    for size in sizes:
+        if kept + int(size) > keep_bytes:
+            break
+        kept += int(size)
+        head += 1
+    if head >= len(layers):
+        return 0
+    drop = _file_page_dropper()
+    if drop is None:
+        return 0
+
+    def _after(module: Any, _args: Any, _output: Any) -> None:
+        try:
+            drop(module)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("diffusion.minimax_h3_image: encoder page drop skipped: %r", exc)
+
+    for layer in layers[head:]:
+        layer.register_forward_hook(_after)
+    tail = sum(int(s) for s in list(sizes)[head:])
+    logger.info(
+        "diffusion.minimax_h3_image: encoder layers %d-%d (%.1f GB) leave the page cache after use; layers 0-%d "
+        "(%.1f GB) stay cached for the next prompt",
+        head,
+        len(layers) - 1,
+        tail / 1e9,
+        head - 1,
+        kept / 1e9,
+    )
+    return len(layers) - head
+
+
+H3_IMAGE_SHARED_UPLOAD_ENV = "UNSLOTH_H3_IMAGE_SHARED_UPLOAD"
+
+
+def _h3_image_shared_upload_enabled() -> bool:
+    return (os.environ.get(H3_IMAGE_SHARED_UPLOAD_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _share_h3_image_mapped_weights(
+    modules: Sequence[Any],
+    log: Any = None,
+    *,
+    label: str = "diffusion.h3_image",
+) -> tuple[int, int]:
+    """Share clean MAP_PRIVATE views before ROCm H2D copies; private-mapping copies turn pages anonymous."""
+    if not _h3_image_shared_upload_enabled():
+        return 0, 0
+    try:
+        from .rocm_shared_mapping import share_mapped_weights
+        return share_mapped_weights(
+            [m for m in modules if m is not None],
+            log if log is not None else logger,
+            label = label,
+        )
+    except Exception:  # noqa: BLE001 - the private views upload as before
+        return 0, 0
 
 
 def pin_room_bytes(plan: H3ImagePlan, pinned: Sequence[Any] = ()) -> Optional[int]:
@@ -6402,6 +7032,7 @@ def _place_streamed_dit(
     pinned_already: Sequence[Any] = (),
 ) -> Any:
     """Placed before the encoder so the DiT blocks (streamed every step) get the pin budget first."""
+    _share_h3_image_mapped_weights([vae, transformer], logger, label = "diffusion.h3_image")
     vae.to(device)
     for name, child in transformer.named_children():
         if name != "transformer_blocks":
@@ -6492,6 +7123,12 @@ def demote_dit_blocks(
     keep = max(0, min(int(keep), resident))
     if keep >= resident:
         return False
+    if (
+        getattr(plan, "te_card", None) is not None
+        and getattr(pipe, "_unsloth_h3_te_kept", None) is not None
+    ):
+        # its host copies hold the RAM these blocks need; the next prompt loads it into what is left
+        pipe._drop_text_encoder()
     refusal = demotion_host_refusal(
         plan, resident - keep, encoder_loaded = getattr(pipe, "text_encoder", None) is not None
     )
@@ -6501,6 +7138,7 @@ def demote_dit_blocks(
         )
         pipe.__dict__["_unsloth_h3_demotion_refusal"] = refusal
         return False
+    h3_split.drop(pipe)  # it holds the card copies of the blocks that leave
     transformer = pipe.transformer
     device = pipe._device()
     blocks = transformer.transformer_blocks
@@ -6934,32 +7572,44 @@ def race_checkpoint_attention(
 
 
 GFX1151_RACE_ENV = "UNSLOTH_H3_IMAGE_GFX1151_RACE"
+GFX1201_RACE_ENV = "UNSLOTH_H3_IMAGE_GFX1201_RACE"
+_RDNA_RACE_ENVS = {"gfx1151": GFX1151_RACE_ENV, "gfx1201": GFX1201_RACE_ENV}
 
 
-def _gfx1151_image_race(transformer: Any, dev: Any, dtype: Any, modules: list) -> bool:
-    if sys.platform != "linux" or os.environ.get(GFX1151_RACE_ENV, "").strip() == "0":
-        return False
+def _rdna_image_race(
+    transformer: Any, dev: Any, dtype: Any, modules: list, sage: Optional[bool]
+) -> tuple:
     import torch
     from . import diffusion_int8_attention as i8
     from .diffusion_minimax_h3_image_rdna import rdna_native_qkv
 
     try:
         device = torch.device(dev)
-        return (
-            dtype == torch.bfloat16
-            and device.type == "cuda"
-            and i8._is_rocm()
-            and i8._gfx_arch(i8._device_index(device)) == "gfx1151"
-            and rdna_native_qkv(transformer)
-            and all(
-                m.heads == 56
-                and i8._head_dim(m) == 128
-                and getattr(m.processor, "_unsloth_stock_dispatch", False)
-                for m in modules
-            )
-        )
-    except Exception:  # noqa: BLE001
-        return False
+        if device.type != "cuda" or not i8._is_rocm():
+            return None, None
+        if sage is not False:
+            return None, "SageAttention runs the blocks"
+        if sys.platform != "linux":
+            return None, "it was measured on Linux only"
+        if dtype != torch.bfloat16:
+            return None, "it was measured in bfloat16 only"
+        arch = i8._gfx_arch(i8._device_index(device))
+        if arch not in _RDNA_RACE_ENVS:
+            return None, f"no measurement switched it on for {arch or 'this card'}"
+        if os.environ.get(_RDNA_RACE_ENVS[arch], "").strip() == "0":
+            return None, f"{_RDNA_RACE_ENVS[arch]}=0"
+        if not rdna_native_qkv(transformer):
+            return None, "it was measured on the hosted INT8 weights only and these are not"
+        if not all(
+            m.heads == 56
+            and i8._head_dim(m) == 128
+            and getattr(m.processor, "_unsloth_stock_dispatch", False)
+            for m in modules
+        ):
+            return None, "the attention blocks are not the measured ones"
+        return arch, None
+    except Exception as exc:  # noqa: BLE001
+        return None, f"the card check failed: {exc}"
 
 
 def _race_int8_kernel(
@@ -6987,9 +7637,16 @@ def _race_int8_kernel(
     if not block_modules or setting == "off" or (setting != "force" and forced):
         return 0, None
     rdna = setting != "force" and not KERNEL_AUTO
-    if rdna and (
-        sage is not False or not _gfx1151_image_race(transformer, dev, dtype, block_modules)
-    ):
+    arch, reason = (
+        _rdna_image_race(transformer, dev, dtype, block_modules, sage) if rdna else (None, None)
+    )
+    if rdna and not arch:
+        if reason:
+            log.info(
+                "diffusion.int8_attention: Auto keeps the standard attention for %s (%s)",
+                type(transformer).__name__,
+                reason,
+            )
         return 0, None
     started = time.perf_counter()
     record: dict = {"mode": setting, "incumbent": "sage" if sage else "native"}
@@ -7017,7 +7674,7 @@ def _race_int8_kernel(
         if rdna:
             if ready == len(block_modules) and impls == {"triton"}:
                 race = race_checkpoint_attention(
-                    transformer, saved, dtype, kernel = True, kernel_pair = True
+                    transformer, saved, dtype, kernel = True, device = dev, kernel_pair = True
                 )
             if race is None:
                 record["blocks"] = 0
@@ -7026,7 +7683,8 @@ def _race_int8_kernel(
             routed = len(block_modules) if wins else 0
             record.update(blocks = routed, timed = "block", ms = {"4096": race["ms"]})
             log.info(
-                "diffusion.minimax_h3_image: gfx1151 attention %.2f ms vs %.2f ms native, %d blocks",
+                "diffusion.minimax_h3_image: %s attention %.2f ms vs %.2f ms native, %d blocks",
+                arch,
                 race["ms"][1],
                 race["ms"][0],
                 routed,
@@ -7183,11 +7841,18 @@ def _place_text_encoder(
             )
     except Exception as exc:  # noqa: BLE001
         logger.warning("diffusion.minimax_h3_image: patch_embed_linear skipped: %s", exc)
+    _share_h3_image_mapped_weights([encoder], logger, label = "diffusion.h3_image_te")
+    keep = te_page_keep_bytes(plan) if per_prompt else None
+    stager = _encoder_stager(device) if keep is not None else None
+    if stager is not None and plan.placement in (PLACE_RESIDENT, PLACE_SEQUENTIAL):
+        stager.move(encoder)
     if plan.placement == PLACE_RESIDENT:
         encoder.to(device)
     elif plan.placement in (PLACE_STREAM, PLACE_DIT_RESIDENT):
         layers = encoder.model.language_model.layers
-        parked = plan.parked and plan.placement == PLACE_STREAM
+        # the parked pieces make room on the first card only
+        te_card = getattr(plan, "te_card", None)
+        parked = plan.parked and plan.placement == PLACE_STREAM and te_card is None
         if parked:
             from .host_pinning import host_pinning_allowed
             pin = not per_prompt and host_pinning_allowed(device)
@@ -7205,12 +7870,24 @@ def _place_text_encoder(
                 lookup_on_host(child, device)
             else:
                 child.to(device)
-        stream_list(
+        resident = int(plan.te_resident_layers or 0)
+        on_card = per_prompt and te_card is not None
+        if on_card:
+            from .diffusion_minimax_h3_image_cards import EncoderFill
+            EncoderFill(
+                pipe, encoder.model.language_model, layers, device, resident, _file_page_dropper()
+            )
+            return encoder
+        sizes = [_module_host_bytes(layer) for layer in layers] if keep is not None else ()
+        if stager is not None:
+            for layer in layers[:resident]:
+                stager.move(layer)
+        te_streamer = stream_list(
             pipe,
             encoder.model.language_model,
             layers,
             device,
-            int(plan.te_resident_layers or 0),
+            resident,
             "text_encoder",
             pinned = not per_prompt,
             reserve_bytes = reserve_bytes,
@@ -7218,7 +7895,408 @@ def _place_text_encoder(
             replaces_counted = pins_replace_counted(plan),
             later_host_bytes = te_later_host_bytes(plan) + max(0, int(dit_pin_bytes)),
         )
+        if keep is not None:
+            # after the streamer's hooks, so each tail layer is back on its host views
+            leaving = install_te_page_drop(layers, keep, sizes)
+            if stager is None and leaving:
+                try:
+                    from .diffusion_minimax_h3_image_te_read import encoder_read_ahead
+                    stager = encoder_read_ahead(
+                        pipe, te_streamer, layers, len(layers) - leaving, device
+                    )
+                except Exception as exc:  # noqa: BLE001 - the copies out of the mapping need none of this
+                    logger.warning(
+                        "diffusion.minimax_h3_image: encoder read-ahead skipped: %r", exc
+                    )
+            te_streamer.stager = stager
     return encoder
+
+
+def _encoder_stager(device: Any) -> Optional[StagedUploads]:
+    import torch
+
+    from .rocm_bf16 import is_rocm_torch
+
+    if not is_rocm_torch(torch) or _env_off(TE_STAGED_UPLOAD_ENV):
+        return None
+    logger.info(
+        "diffusion.minimax_h3_image: encoder layers upload through a pinned buffer (host RAM is short)"
+    )
+    return StagedUploads(device)
+
+
+def stage_minimax_h3_image_downloads(
+    repo_id: str = H3_IMAGE_BASE_REPO,
+    *,
+    dtype: Any = None,
+    device: Any = "cuda",
+    transformer_quant: Optional[str] = None,
+    text_encoder_quant: Optional[str] = "int8",
+    text_encoder_repo: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    cache_dir: Optional[str] = None,
+    local_files_only: bool = False,
+    cancel_event: Optional[Any] = None,
+    check_cancelled: Optional[Callable[[], None]] = None,
+    plan_width: int = 2048,
+    plan_height: int = 2048,
+    loras: Sequence[tuple] = (),
+    include_te: bool = True,
+    include_dit: bool = True,
+    resident_present: bool = False,
+    reclaimable_host_gb: float = 0.0,
+    listings: Optional[dict[str, dict[str, Any]]] = None,
+    on_dit_source: Optional[Callable[[Optional[str]], None]] = None,
+) -> Optional[Path]:
+    import threading as _threading
+    from fnmatch import fnmatch
+
+    import torch
+    from huggingface_hub import HfApi
+
+    from . import hub_reachability
+    from .diffusion_download_pool import download_workers, run_downloads
+    from .diffusion_families import detect_family, family_prequant_filename, family_prequant_repo
+    from .diffusion_precision import torchao_quantize_importable
+    from .video_minimax_h3_te import h3_te_quant_filename, h3_te_quant_source
+    from .diffusion_families import pinned_revision_kwargs
+    from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+
+    base_revision = pinned_revision_kwargs(repo_id).get("revision")
+    check = check_cancelled or (lambda: None)
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("Cancelled")
+    check()
+    if os.path.isdir(str(repo_id)):
+        return Path(repo_id)
+    if local_files_only or not _h3_image_prelock_stage_enabled():
+        return None
+
+    active_cancel = cancel_event if cancel_event is not None else _threading.Event()
+    known_listings: dict[str, dict[str, int]] = {}
+    if listings:
+        for l_repo, entries in listings.items():
+            known_listings[l_repo] = {
+                name: int(val[0] if isinstance(val, tuple) else val)
+                for name, val in entries.items()
+            }
+
+    def _repo_listing(target_repo: str) -> dict[str, int]:
+        if target_repo not in known_listings:
+            info = hub_reachability.model_info(
+                HfApi(token = hf_token or None),
+                target_repo,
+                files_metadata = True,
+                skip_when_unreachable = False,
+            )
+            known_listings[target_repo] = {
+                s.rfilename: int(getattr(s, "size", 0) or 0)
+                for s in getattr(info, "siblings", None) or ()
+                if getattr(s, "rfilename", None)
+            }
+        return known_listings[target_repo]
+
+    try:
+        base_listing = _repo_listing(repo_id)
+    except Exception as exc:  # noqa: BLE001
+        if _is_download_cancelled(exc, active_cancel):
+            raise
+        return None
+
+    def _announce(cb: Optional[Callable], arg: Any) -> None:
+        if cb is None:
+            return
+        try:
+            cb(arg)
+        except Exception:  # noqa: BLE001
+            pass
+
+    staged_base_paths: dict[str, str] = {}
+    te_repo = text_encoder_repo
+    if te_repo is None and "model_index.json" in base_listing:
+        try:
+            idx_path = hf_hub_download_with_xet_fallback(
+                repo_id,
+                "model_index.json",
+                hf_token,
+                cache_dir = cache_dir,
+                revision = base_revision,
+                cancel_event = active_cancel,
+                reuse_other_cache_root = True,
+                local_files_only = local_files_only,
+            )
+            staged_base_paths["model_index.json"] = idx_path
+            index = _read_json(Path(idx_path))
+            te_entry = index.get("text_encoder")
+            if isinstance(te_entry, list) and len(te_entry) > 2 and isinstance(te_entry[2], dict):
+                te_repo = te_entry[2].get("pretrained_model_name_or_path")
+        except Exception as exc:  # noqa: BLE001
+            if _is_download_cancelled(exc, active_cancel):
+                raise
+    te_repo = te_repo or H3_IMAGE_TEXT_ENCODER_REPO
+    check()
+
+    dtype = dtype or torch.bfloat16
+    dev = torch.device(device)
+    vram, host = (
+        _planning_budgets(dev, reclaimable_host_gb) if resident_present else device_budgets(dev)
+    )
+    te_scheme = "int8" if (text_encoder_quant or "").strip().lower() == "int8" else None
+    inflight = stream_inflight() if dev.type == "cuda" else 1
+    hosted_reachable = (
+        include_dit
+        and not os.path.isdir(str(repo_id))
+        and hosted_dit_takes_loras([path for path, _weight in loras])
+    )
+    scheme, scheme_reason = resolve_dit_scheme(
+        transformer_quant,
+        device = dev,
+        vram_gb = vram,
+        width = plan_width,
+        height = plan_height,
+        host_gb = host,
+        te_gb = te_gb_for(te_scheme),
+        inflight = inflight,
+        measured_bf16 = True,
+        hosted_int8 = hosted_reachable
+        and _rdna_auto_may_apply(transformer_quant, dev)
+        and _hosted_int8_reachable(repo_id, hf_token, cache_dir, local_files_only),
+        rdna_probe = False,
+    )
+    hosted_reachable = hosted_reachable and (not loras or scheme == "int8")
+    rdna_reason = (
+        _rdna_reason(dev, dtype, probe = False) if scheme == "int8" and hosted_reachable else None
+    )
+    table = adaln_table_enabled()
+    link_probe = not resident_present
+    h2d, block_tops = (
+        link_measurements(dev, scheme, probe = link_probe) if dev.type == "cuda" else (None, None)
+    )
+    plan_args = {
+        "vram_gb": vram if dev.type == "cuda" else None,
+        "host_gb": host,
+        "dit_gb": dit_gb_for(scheme, table),
+        "width": plan_width,
+        "height": plan_height,
+        "forced": (os.environ.get(PLACEMENT_ENV) or "").strip().lower() or None,
+        "inflight": inflight,
+        "h2d_gib_s": h2d,
+        "block_tops": block_tops,
+        "park": park_setting(),
+        "te_mapped": te_mapped_for(te_scheme, supplied = not include_te, local_encoder = False),
+    }
+    try:
+        plan = plan_placement(te_gb = te_gb_for(te_scheme), **plan_args)
+    except RuntimeError:
+        # Defer placement refusal to the loader: it runs after teardown frees the exact budgets.
+        return None
+    if rdna_reason is not None and not _rdna_takes_plan(plan):
+        rdna_reason = None
+    if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
+        te_gb_now = te_gb_for(te_scheme)
+        scheme, scheme_reason = _rdna_auto_fallback(
+            vram, plan_width, plan_height, host, te_gb_now, inflight
+        )
+        plan_args["dit_gb"] = dit_gb_for(scheme, table)
+        plan_args["h2d_gib_s"], plan_args["block_tops"] = (
+            link_measurements(dev, scheme, probe = link_probe) if dev.type == "cuda" else (None, None)
+        )
+        try:
+            plan = plan_placement(te_gb = te_gb_now, **plan_args)
+        except RuntimeError:
+            return None
+
+    dit_entries: list[tuple[str, str]] = []
+    if (
+        include_dit
+        and hosted_reachable
+        and scheme in QUANT_SCHEMES
+        and (rdna_reason is not None or torchao_quantize_importable())
+    ):
+        fam = detect_family(repo_id) or detect_family("", override = H3_IMAGE_FAMILY_NAME)
+        dit_repo = family_prequant_repo(fam, scheme, repo_id) if fam is not None else None
+        dit_file = family_prequant_filename(fam, scheme) if fam is not None else None
+        if (
+            dit_repo
+            and dit_file
+            and hosted_prequant_available(
+                dit_repo,
+                dit_file,
+                hf_token = hf_token,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+            )
+        ):
+            _announce(on_dit_source, scheme)
+            dit_entries.append((dit_repo, dit_file))
+    base_patterns = list(H3_IMAGE_BASE_PATTERNS)
+    if include_dit and not dit_entries:
+        _announce(on_dit_source, None)
+        base_patterns.extend(H3_IMAGE_DENSE_DIT_PATTERNS)
+
+    te_primary: list[tuple[str, str]] = []
+    te_aux: list[tuple[str, str]] = []
+    if include_te:
+        # also where RAM is short and each prompt loads the encoder: its first image must not download 27 GB
+        if te_scheme == "int8":
+            int8_te_repo = h3_te_quant_source("int8")
+            int8_te_file = h3_te_quant_filename("int8")
+            if int8_te_repo and int8_te_file:
+                te_primary.append((int8_te_repo, int8_te_file))
+            te_cfg_repo = h3_image_te_fetch_repo(te_repo, "int8", cache_dir)
+            te_aux.append((te_cfg_repo, H3_IMAGE_TE_CONFIG_FILE))
+        else:
+            bf16_repo = h3_image_te_fetch_repo(te_repo, None, cache_dir)
+            try:
+                bf16_files = sorted(
+                    (name for name in _repo_listing(bf16_repo) if name.startswith("text_encoder/")),
+                    key = lambda n: (-_repo_listing(bf16_repo).get(n, 0), n),
+                )
+                for name in bf16_files:
+                    (te_primary if name.endswith(".safetensors") else te_aux).append(
+                        (bf16_repo, name)
+                    )
+            except Exception as exc:  # noqa: BLE001
+                if _is_download_cancelled(exc, active_cancel):
+                    raise
+
+    matched_base = [
+        name
+        for name in base_listing
+        if name not in staged_base_paths and any(fnmatch(name, pat) for pat in base_patterns)
+    ]
+    matched_base.sort(key = lambda n: (not n.endswith(".safetensors"), -base_listing.get(n, 0), n))
+
+    def _fetch_optional(entry: tuple[str, str], ev: _threading.Event) -> Optional[str]:
+        t_repo, t_file = entry
+        try:
+            return hf_hub_download_with_xet_fallback(
+                t_repo,
+                t_file,
+                hf_token,
+                cache_dir = cache_dir,
+                cancel_event = ev,
+                reuse_other_cache_root = True,
+                local_files_only = local_files_only,
+            )
+        except Exception as exc:  # noqa: BLE001
+            if _is_download_cancelled(exc, ev, active_cancel):
+                raise
+            logger.warning(
+                "diffusion.minimax_h3_image: pre-stage fetch %s/%s failed (%s)",
+                t_repo,
+                t_file,
+                exc,
+            )
+            return None
+
+    def _fetch_base(rfilename: str, ev: _threading.Event) -> tuple[str, str]:
+        local = hf_hub_download_with_xet_fallback(
+            repo_id,
+            rfilename,
+            hf_token,
+            cache_dir = cache_dir,
+            revision = base_revision,
+            cancel_event = ev,
+            reuse_other_cache_root = True,
+            local_files_only = local_files_only,
+        )
+        return rfilename, local
+
+    dit_tasks = [functools.partial(_fetch_optional, entry) for entry in dit_entries]
+    te_tasks = [functools.partial(_fetch_optional, entry) for entry in (*te_primary, *te_aux)]
+    base_tasks = [functools.partial(_fetch_base, name) for name in matched_base]
+
+    overlap = _h3_image_fetch_overlap_enabled()
+    t_stage = time.perf_counter()
+    workers = 1
+    if overlap:
+        large_base = [
+            functools.partial(_fetch_base, name)
+            for name in matched_base
+            if name.endswith(".safetensors")
+        ]
+        small_base = [
+            functools.partial(_fetch_base, name)
+            for name in matched_base
+            if not name.endswith(".safetensors")
+        ]
+        te_pri_tasks = [functools.partial(_fetch_optional, entry) for entry in te_primary]
+        te_aux_tasks = [functools.partial(_fetch_optional, entry) for entry in te_aux]
+        ordered = [*dit_tasks, *te_pri_tasks, *large_base, *te_aux_tasks, *small_base]
+        if ordered:
+            workers = download_workers(len(ordered))
+            if workers <= 1:
+                ordered = [*dit_tasks, *te_tasks, *base_tasks]
+            results = run_downloads(
+                ordered,
+                cancel = active_cancel,
+                cancelled = lambda: RuntimeError("Cancelled"),
+                workers = workers,
+            )
+            for item in results:
+                if isinstance(item, tuple) and len(item) == 2:
+                    staged_base_paths[item[0]] = item[1]
+    else:
+        for phase in (dit_tasks, te_tasks, base_tasks):
+            if not phase:
+                continue
+            results = run_downloads(
+                phase,
+                cancel = active_cancel,
+                cancelled = lambda: RuntimeError("Cancelled"),
+                workers = 1,
+            )
+            for item in results:
+                if isinstance(item, tuple) and len(item) == 2:
+                    staged_base_paths[item[0]] = item[1]
+
+    check()
+    logger.info(
+        "diffusion.minimax_h3_image.prestage: dit=%d te=%d base=%d files in %.1fs, %d worker(s), overlap=%s, te_kept_on_host=%s",
+        len(dit_entries),
+        len(te_primary) + len(te_aux),
+        len(matched_base),
+        time.perf_counter() - t_stage,
+        workers,
+        overlap,
+        plan.te_kept_on_host,
+    )
+    if not staged_base_paths:
+        return None
+    roots: set[str] = set()
+    for rfilename, local in staged_base_paths.items():
+        try:
+            roots.add(str(Path(local).parents[len(Path(rfilename).parts) - 1]))
+        except (IndexError, ValueError, OSError):
+            return None
+    if len(roots) == 1 and "" not in roots:
+        return Path(next(iter(roots)))
+    return None
+
+
+def _streamed_plan_after_card_oom(plan: Any, plan_args: dict, device: Any) -> Optional[Any]:
+    """The stream tier on the memory free now, for the one retry of a hosted DiT that did not fit on the card.
+    ``plan_args`` follows it. None when the DiT was not on the card, or its placement was forced."""
+    from .diffusion_memory import CARD_OOM_REASON, card_oom_retry_enabled
+
+    if (
+        plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT)
+        or plan_args.get("forced")
+        or plan_args.get("vram_gb") is None
+        or not card_oom_retry_enabled()
+    ):
+        return None
+    gc.collect()
+    _empty_cache()
+    vram, host = device_budgets(device)
+    plan_args.update(vram_gb = vram, host_gb = host, forced = PLACE_STREAM)
+    new = plan_placement(te_gb = plan.te_gb, **plan_args)
+    new.reasons = [CARD_OOM_REASON] + [
+        r for r in new.reasons if not r.startswith("placement forced")
+    ]
+    logger.warning("diffusion.minimax_h3_image: %s", CARD_OOM_REASON)
+    return new
 
 
 def load_minimax_h3_image_pipeline(
@@ -7232,6 +8310,7 @@ def load_minimax_h3_image_pipeline(
     hf_token: Optional[str] = None,
     cache_dir: Optional[str] = None,
     local_files_only: bool = False,
+    cancel_event: Optional[Any] = None,
     check_cancelled: Optional[Callable[[], None]] = None,
     text_encoder: Any = None,
     transformer: Any = None,
@@ -7242,6 +8321,8 @@ def load_minimax_h3_image_pipeline(
     attention_backend: Optional[str] = None,
     on_dit_source: Optional[Callable[[Optional[str]], None]] = None,
     on_te_source: Optional[Callable[[str], None]] = None,
+    _staged_base_root: Optional[Path] = None,
+    _pre_staged: bool = False,
 ) -> Any:
     """A ready ``MiniMaxH3ImagePipeline`` for ``repo_id`` (Hub id or local folder) placed for ``device``.
 
@@ -7249,9 +8330,8 @@ def load_minimax_h3_image_pipeline(
     INT8 attention kernel; None reads the env switch. ``attention_backend``: the load's attention pick (see
     ``install_checkpoint_attention``).
 
-    ``loras``: ``[(path, weight), ...]`` merged into the dense DiT weights at load, before quantization, so every
-    placement and speed lever runs them unchanged; a load with LoRAs therefore streams the release DiT (the hosted
-    pre-quantized files are already quantized) and a different selection is a reload.
+    ``loras``: ``[(path, weight), ...]`` merged at load, so a different selection is a reload: into the hosted int8 file
+    when it has every layer they train, else the released weights before quantization.
 
     ``transformer_quant``: None/"auto" (int8, then fp8, then bf16), "int8", "fp8", "bf16". ``text_encoder_quant``:
     "int8" (Studio's hosted ConvRot conditioner) or None (bf16). ``text_encoder`` / ``transformer`` hand in prebuilt
@@ -7278,13 +8358,55 @@ def load_minimax_h3_image_pipeline(
         | ({"transformer"} if transformer is None else set())
         | ({"text_encoder"} if text_encoder is None else set())
     )
-    check = check_cancelled or (lambda: None)
+    raw_check = check_cancelled or (lambda: None)
+
+    def check() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Cancelled")
+        raw_check()
+
     dtype = dtype or torch.bfloat16
     device = torch.device(device)
+    if (
+        not _pre_staged
+        and _staged_base_root is None
+        and _h3_image_prelock_stage_enabled()
+        and not local_files_only
+        and not os.path.isdir(str(repo_id))
+        and (transformer is None or text_encoder is None)
+    ):
+        _staged_base_root = stage_minimax_h3_image_downloads(
+            repo_id,
+            dtype = dtype,
+            device = device,
+            transformer_quant = transformer_quant,
+            text_encoder_quant = text_encoder_quant,
+            text_encoder_repo = text_encoder_repo,
+            hf_token = hf_token,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only,
+            cancel_event = cancel_event,
+            check_cancelled = check,
+            plan_width = plan_width,
+            plan_height = plan_height,
+            loras = loras,
+            include_te = text_encoder is None,
+            include_dit = transformer is None,
+            on_dit_source = on_dit_source,
+        )
     vram, host = device_budgets(device)
     patterns = list(H3_IMAGE_BASE_PATTERNS)
-    hub = {"hf_token": hf_token, "cache_dir": cache_dir, "local_files_only": local_files_only}
-    root = _hub_files(repo_id, patterns, **hub)
+    hub = {
+        "hf_token": hf_token,
+        "cache_dir": cache_dir,
+        "local_files_only": local_files_only,
+        "cancel_event": cancel_event,
+    }
+    root = (
+        Path(_staged_base_root)
+        if _staged_base_root is not None
+        else _hub_files(repo_id, patterns, **hub)
+    )
     check()
     index = _read_json(root / "model_index.json") if (root / "model_index.json").is_file() else {}
     te_entry = index.get("text_encoder")
@@ -7301,7 +8423,11 @@ def load_minimax_h3_image_pipeline(
     inflight = stream_inflight() if device.type == "cuda" else 1
     from huggingface_hub.constants import HF_HUB_OFFLINE
 
-    hosted_reachable = transformer is None and not loras and not os.path.isdir(str(repo_id))
+    hosted_reachable = (
+        transformer is None
+        and not os.path.isdir(str(repo_id))
+        and hosted_dit_takes_loras([path for path, _weight in loras])
+    )
     scheme, scheme_reason = resolve_dit_scheme(
         transformer_quant,
         device = device,
@@ -7317,6 +8443,7 @@ def load_minimax_h3_image_pipeline(
         and _rdna_auto_may_apply(transformer_quant, device)
         and _hosted_int8_reachable(repo_id, hf_token, cache_dir, local_files_only),
     )
+    hosted_reachable = hosted_reachable and (not loras or scheme == "int8")
     # The hosted INT8-ConvRot DiT as native W8A8 Linears on the RDNA Triton kernels (ROCm), else None.
     rdna_reason = _rdna_reason(device, dtype) if scheme == "int8" and hosted_reachable else None
     table = adaln_table_enabled()
@@ -7344,8 +8471,7 @@ def load_minimax_h3_image_pipeline(
         **plan_args,
     )
     rdna_streamed = False
-    if rdna_reason is not None and plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
-        # the native Linears hold their codes as buffers, which the DiT streamers do not move
+    if rdna_reason is not None and not _rdna_takes_plan(plan):
         rdna_reason = None
         rdna_streamed = True
     if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
@@ -7357,6 +8483,9 @@ def load_minimax_h3_image_pipeline(
         plan_args["dit_gb"] = dit_gb_for(scheme, table)
         plan_args["h2d_gib_s"], plan_args["block_tops"] = link_measurements(device, scheme)
         plan = plan_placement(te_gb = te_gb_now, **plan_args)
+    if text_encoder is None and rdna_reason is None:
+        from .diffusion_minimax_h3_image_cards import plan_with_encoder_card
+        plan = plan_with_encoder_card(plan, te_gb_for(te_scheme), plan_args, device)
     logger.info(
         "diffusion.minimax_h3_image: dit=%s (%s) te=%s placement=%s reasons=%s",
         scheme or "bf16",
@@ -7377,18 +8506,12 @@ def load_minimax_h3_image_pipeline(
     if text_encoder is None and not plan.te_kept_on_host:
         _announce_te("deferred")
     stats: dict = {"layout": "supplied", "quantized_linears": 0, "bytes_read": 0}
-    # Any selection (a weight-0 one included) loads the release DiT, so weights 0 and 1 run the same base weights.
     lora_deltas = read_lora_deltas(list(loras)) if loras else None
     if loras and transformer is not None:
         raise ValueError(
             "MiniMax-H3-Image merges LoRAs while it loads the DiT; a supplied transformer cannot take them"
         )
-    if (
-        transformer is None
-        and scheme in QUANT_SCHEMES
-        and not os.path.isdir(str(repo_id))
-        and not loras
-    ):
+    if hosted_reachable and scheme in QUANT_SCHEMES:
         _announce_dit(scheme)
         if rdna_reason is not None:
             from .diffusion_minimax_h3_image_rdna import load_h3_image_rdna_transformer
@@ -7398,6 +8521,8 @@ def load_minimax_h3_image_pipeline(
                 hf_token = hf_token,
                 cache_dir = cache_dir,
                 local_files_only = local_files_only,
+                keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
+                cancel_event = cancel_event,
                 logger = logger,
             )
             if transformer is not None:
@@ -7429,17 +8554,48 @@ def load_minimax_h3_image_pipeline(
 
         # No torchao means the hosted file is unreadable: skip its 33 GB fetch and refuse.
         if transformer is None and scheme in QUANT_SCHEMES and torchao_quantize_importable():
-            transformer = load_hosted_prequant_transformer(
-                scheme,
-                base = repo_id,
-                device = device,
-                dtype = dtype,
-                hf_token = hf_token,
-                cache_dir = cache_dir,
-                local_files_only = local_files_only,
-                keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
-            )
+            from .diffusion_prequant import take_card_oom
+
+            def _hosted_dit() -> Optional[Any]:
+                return load_hosted_prequant_transformer(
+                    scheme,
+                    base = repo_id,
+                    device = device,
+                    dtype = dtype,
+                    hf_token = hf_token,
+                    cache_dir = cache_dir,
+                    local_files_only = local_files_only,
+                    keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
+                    cancel_event = cancel_event,
+                    dense_cached = _staged_base_root is not None and dense_dit_cached(root),
+                )
+
+            take_card_oom()
+            transformer = _hosted_dit()
+            if transformer is None and take_card_oom():
+                check()
+                streamed = _streamed_plan_after_card_oom(plan, plan_args, device)
+                if streamed is not None:
+                    plan = streamed
+                    transformer = _hosted_dit()
         if transformer is not None and stats.get("layout") != "hosted_native_w8a8_rdna":
+            merged = 0
+            if lora_deltas:
+                from .diffusion_lora_quant_merge import merge_deltas_
+                merged = merge_deltas_(
+                    transformer,
+                    native_lora_deltas(
+                        lora_deltas,
+                        int(transformer.config.num_attention_heads),
+                        int(transformer.config.attention_head_dim),
+                    ),
+                    device,
+                )
+                logger.info(
+                    "diffusion.minimax_h3_image: %d LoRA(s) merged into %d int8 Linears of the hosted DiT",
+                    len(loras),
+                    merged,
+                )
             for block in transformer.transformer_blocks:
                 wrap_row_multiple(block, QUANT_LINEAR_SUFFIXES)
             densified = densify_conditioning_path(transformer, dtype)
@@ -7453,6 +8609,7 @@ def load_minimax_h3_image_pipeline(
                 "quantized_linears": 0,
                 "bytes_read": 0,
                 "dense_conditioning_linears": densified,
+                "lora_merged_layers": merged,
             }
     if transformer is None and scheme in QUANT_SCHEMES:
         from .diffusion_precision import torchao_quantize_importable
@@ -7470,9 +8627,13 @@ def load_minimax_h3_image_pipeline(
             )
     if transformer is None:
         _announce_dit(None)
-        root = _hub_files(repo_id, H3_IMAGE_DENSE_DIT_PATTERNS, **hub)
+        dit_root = (
+            root
+            if _staged_base_root is not None and dense_dit_cached(root)
+            else _hub_files(repo_id, H3_IMAGE_DENSE_DIT_PATTERNS, **hub)
+        )
         transformer, stats = load_h3_image_transformer(
-            root,
+            dit_root,
             dtype = dtype,
             scheme = scheme,
             device = device,
@@ -7558,16 +8719,15 @@ def load_minimax_h3_image_pipeline(
             _announce_te("bf16")
 
         text_encoder, engaged_te = load_h3_image_text_encoder(
-            te_scheme, fallback_check = _bf16_fits, **te_kwargs
+            te_scheme,
+            fallback_check = _bf16_fits,
+            cancel_event = cancel_event,
+            **te_kwargs,
         )
     check()
     if text_encoder is not None:
         plan = replan_for_encoder(plan, _module_gb(text_encoder), plan_args)
-        if stats.get("layout") == "hosted_native_w8a8_rdna" and plan.placement not in (
-            PLACE_RESIDENT,
-            PLACE_DIT_RESIDENT,
-        ):
-            # the DiT streamers do not move the native Linears' code buffers
+        if stats.get("layout") == "hosted_native_w8a8_rdna" and not _rdna_takes_plan(plan):
             free_module_storage(text_encoder)
             raise RuntimeError(
                 "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and with the bf16 "
@@ -7612,7 +8772,14 @@ def load_minimax_h3_image_pipeline(
                 )
             if plan.te_mapped:
                 _log_te_mapped_share(encoder)
-            return _place_text_encoder(pipe, encoder, plan, device, per_prompt = True)
+            home = pipe._encoder_card() or device
+            try:
+                return _place_text_encoder(pipe, encoder, plan, home, per_prompt = True)
+            except BaseException:
+                # Stop or an OOM part way: nothing of the encoder may stay on the card
+                pipe.text_encoder = encoder
+                pipe._drop_text_encoder()
+                raise
 
         pipe._unsloth_h3_te_loader = _te_loader
     else:
@@ -7624,6 +8791,7 @@ def load_minimax_h3_image_pipeline(
             pinned_already = [early_streamer],
             dit_pin_bytes = dit_restream_pin_bytes(transformer, plan, early_streamer),
         )
+    _share_h3_image_mapped_weights([vae, transformer], logger, label = "diffusion.h3_image")
     if plan.placement != PLACE_SEQUENTIAL:
         vae.to(device)
     if plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
@@ -7696,6 +8864,18 @@ def load_minimax_h3_image_pipeline(
         speed_levers = speed_levers,
     )
     pipe._unsloth_h3_report = report
+    if plan.placement == PLACE_STREAM and device.type == "cuda" and scheme in QUANT_SCHEMES:
+        from . import diffusion_minimax_h3_image_cards as h3_cards
+
+        card, why = h3_cards.split_card(plan)
+        pipe._unsloth_h3_split_card = card
+        pipe._unsloth_h3_link = (plan_args["h2d_gib_s"], plan_args["block_tops"])
+        logger.info(
+            "diffusion.minimax_h3_image: h3_split %s (%s)",
+            "off" if card is None else f"with cuda:{card}",
+            why,
+        )
+        h3_cards.record(pipe, plan)
     pipe._unsloth_h3_lora_layers = int(stats.get("lora_merged_layers", 0))
     try:
         transformer._unsloth_runtime_quant = scheme
@@ -7703,6 +8883,9 @@ def load_minimax_h3_image_pipeline(
         pass
     logger.info("diffusion.minimax_h3_image: loaded %s", report.as_dict())
     return pipe
+
+
+_ORIG_LOAD_MINIMAX_H3_IMAGE_PIPELINE = load_minimax_h3_image_pipeline
 
 
 def install_h3_image_vae_canvas(

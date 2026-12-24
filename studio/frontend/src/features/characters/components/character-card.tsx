@@ -22,6 +22,7 @@ type CharacterCardProps = {
   selected: boolean;
   onOpen: () => void;
   onChat: () => void;
+  onTemporaryChat: () => void;
   onToggleSelect: () => void;
   onFavorite: () => void;
   onEdit: () => void;
@@ -33,6 +34,7 @@ export function CharacterCard({
   selected,
   onOpen,
   onChat,
+  onTemporaryChat,
   onToggleSelect,
   onFavorite,
   onEdit,
@@ -142,6 +144,7 @@ export function CharacterCard({
             <CharacterActionsMenu
               character={character}
               onChat={onChat}
+              onTemporaryChat={onTemporaryChat}
               onEdit={onEdit}
               trigger={
                 <button

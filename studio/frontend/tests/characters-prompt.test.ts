@@ -80,6 +80,7 @@ test("macros also cover the older angle-bracket names and CCv3 comment, hidden_k
   assert.equal(applyMacros("Hi{{comment: for the reader}} there{{ hidden_key: dragon }}.", ctx), "Hi there.");
   assert.equal(applyMacros("{{reverse:Hello}} {{REVERSE: a\u{1F600}b }}", ctx), "olleH b\u{1F600}a");
   assert.equal(applyNameMacros("Is Vec<char> Display, <USER>?", "Mira", "Pat"), "Is Vec<char> Display, Pat?");
+  assert.equal(applyNameMacros("Does List<User> or Option<bot> reach <BOT>?", "Mira", "Pat"), "Does List<User> or Option<bot> reach Mira?");
 });
 
 test("lorebook entries fire on whole-word keys, honor secondary logic, and keep to the budget", () => {
@@ -272,6 +273,12 @@ test("a group round plans once per user message and goes on until everyone plann
   });
   assert.deepEqual(resolveSpeaker({ scene, cast, messages: [user] }), { speakerId: "a", plan: ["a", "b"] });
   assert.equal(nextInRound([user, reply("r1", "a", ["a", "b"])], scene), "b");
+  const question = (result: string) => ({
+    ...reply("r1", "a", ["a", "b"]),
+    content: [{ type: "tool-call", toolName: "ask_user", result }],
+  });
+  assert.equal(nextInRound([user, question("Error: missing question")], scene), "b");
+  assert.equal(nextInRound([user, question("Asked the user: CSV or JSON?")], scene), null);
   // The marker names the speaker, so retrying Bo's reply keeps it Bo's.
   assert.deepEqual(
     resolveSpeaker({ scene, cast, messages: [user, reply("r1", "a", ["a", "b"]), marker("m", "b")] }),
@@ -994,4 +1001,12 @@ test("swapping the name macros turns a card's self-description into a persona's"
     applyNameMacros("{{char}} guides {{user}}; <BOT> waves at <USER>.", "{{user}}", "{{char}}"),
     "{{user}} guides {{char}}; {{user}} waves at {{char}}.",
   );
+});
+
+test("assistant prompts fill in the model, the date and time together, and the language", () => {
+  const now = new Date(2026, 0, 2, 15, 4);
+  const ctx = { char: "Tutor", user: "Pat", now, model: "Qwen3-8B-GGUF" };
+  assert.equal(applyMacros("{{model}} / {{model_name}} / {{username}}", ctx), "Qwen3-8B-GGUF / Qwen3-8B-GGUF / Pat");
+  assert.equal(applyMacros("{{datetime}}", ctx), `${applyMacros("{{date}}", ctx)} ${applyMacros("{{time}}", ctx)}`);
+  assert.equal(applyMacros("[{{model}}]", { char: "Tutor", user: "Pat" }), "[]");
 });

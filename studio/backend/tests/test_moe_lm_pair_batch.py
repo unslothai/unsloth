@@ -209,7 +209,7 @@ def test_gemma_rule_keeps_its_value(lib):
 
 
 def test_spawn_site_runs_after_the_gemma_rule():
-    src = Path(lc.__file__).read_text()
+    src = Path(lc.__file__).read_text(encoding = "utf-8")
     gemma = src.index("_lm_env := _moe_layer_major_batch_env(")
     pair = src.index("_pair_env := _moe_lm_pair_batch_env(")
     pins = src.index("else _cuda_pin_env(\n                                run_cmd,")

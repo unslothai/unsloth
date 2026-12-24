@@ -1193,6 +1193,7 @@ class TestLoadHubDownloadExclusion:
             "npu_prefill_chunk_len",
             "npu_img_pre_resize",
             "speaks",
+            "chat_audio",
             "mlx_kv_quant",
             "mlx_kv_quant_requested",
             "mlx_kv_bits",

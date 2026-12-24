@@ -96,7 +96,14 @@ def _patched_writer(module):
 
 @pytest.mark.parametrize(
     "version, expected",
-    [("0.36.2", False), ("1.17.0", False), ("1.18.0", True), ("1.28.0", True), ("2.0.0", False)],
+    [
+        ("0.36.2", False),
+        ("1.17.0", False),
+        ("1.18.0", True),
+        ("1.28.0", True),
+        ("2.7.0", True),
+        ("3.0.0", False),
+    ],
 )
 def test_only_the_versions_that_need_it_and_that_it_has_been_read_against(
     monkeypatch, version, expected
@@ -153,6 +160,23 @@ def test_moving_the_cache_re_probes_rather_than_reusing_the_old_verdict(tmp_path
     rp._exclusion_is_provable()
 
     assert probed == [str(first), str(second)]
+
+
+@pytest.mark.parametrize("on_windows, expected_all", [(True, False), (False, True)])
+def test_mount_table_only_queries_every_volume_off_windows(monkeypatch, on_windows, expected_all):
+    calls: list[bool] = []
+    psutil = types.ModuleType("psutil")
+
+    def disk_partitions(all = False):
+        calls.append(all)
+        return [types.SimpleNamespace(mountpoint = "C:\\", fstype = "NTFS")]
+
+    psutil.disk_partitions = disk_partitions
+    monkeypatch.setitem(sys.modules, "psutil", psutil)
+    monkeypatch.setattr(rp, "_ON_WINDOWS", on_windows)
+
+    assert rp._mounts() == [("C:\\", "NTFS")]
+    assert calls == [expected_all]
 
 
 def test_a_network_cache_keeps_the_stock_writer(tmp_path, monkeypatch):

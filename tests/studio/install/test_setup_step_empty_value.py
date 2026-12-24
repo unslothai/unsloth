@@ -2,10 +2,10 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+from unsloth_pwsh_runner import run_pwsh
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SETUP_PS1 = REPO_ROOT / "studio" / "setup.ps1"
@@ -27,7 +27,7 @@ step "git" "git version 2.56.1"
 
 @pytest.mark.skipif(PWSH is None, reason = "pwsh is not installed")
 def test_an_empty_tool_version_is_reported_not_fatal():
-    proc = subprocess.run(
+    proc = run_pwsh(
         [PWSH, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", HARNESS],
         capture_output = True,
         text = True,

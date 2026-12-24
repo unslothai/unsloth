@@ -30,6 +30,7 @@ class _Source:
 def probes(monkeypatch):
     state = {"missing_denoiser": True, "cached": True, "schemes": [], "checked_roots": []}
     monkeypatch.setattr(prequant, "_twin_cache_roots", lambda cache_dir: (None, LIVE_ROOT))
+    monkeypatch.setattr(prequant, "_hosted_repo_on_disk", lambda location, roots: True)
     monkeypatch.setattr(
         mas,
         "resolve_local_media_model",
@@ -133,7 +134,7 @@ def test_a_row_loaded_by_snapshot_path_keeps_its_denoiser_less_snapshot_partial(
     import ast
     from pathlib import Path
 
-    tree = ast.parse((Path(__file__).resolve().parents[1] / module).read_text())
+    tree = ast.parse((Path(__file__).resolve().parents[1] / module).read_text(encoding = "utf-8"))
     conditions = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.BoolOp)]
     assert any(guard in condition for condition in conditions)
 

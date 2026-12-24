@@ -45,6 +45,12 @@ _QUEUE_BUTTON_IDLE = """
 </button>
 """
 
+_SEND_HELD_BUTTON = """
+<button class="aui-composer-send ml-1.5 size-9 rounded-full" aria-label="Send message">
+  <span class="aui-sr-only">Send message</span>
+</button>
+"""
+
 _STOP_BUTTON = """
 <button class="aui-composer-cancel size-9 rounded-full" aria-label="Stop generating">
   <span class="aui-sr-only">Stop generating</span>
@@ -102,6 +108,11 @@ STREAMING = dict(
 )
 QUEUED_IDLE = dict(
     control = _QUEUE_BUTTON_IDLE,
+    queue_stack = True,
+    statuses = ["complete", "complete", "complete", "complete"],
+)
+HELD_QUEUE = dict(
+    control = _SEND_HELD_BUTTON,
     queue_stack = True,
     statuses = ["complete", "complete", "complete", "complete"],
 )
@@ -180,6 +191,12 @@ def test_a_waiting_queue_is_not_read_as_a_blind_probe(page):
     assert blind["queued_idle"] is False, blind
 
 
+def test_a_held_queue_reads_as_settled(page):
+    cap = _capture(page, HELD_QUEUE)
+    assert cap["streaming"] is False, cap
+    assert cap["in_flight"] == [] and cap["in_flight_unplaced"] is False, cap
+
+
 def test_a_settled_queued_idle_pair_is_scored_rather_than_refused(page):
     """Reading the queue button as running would refuse a settled pair before its digests are compared."""
     base = _capture(page, QUEUED_IDLE, tail = "alpha")
@@ -214,15 +231,21 @@ def _en_string(key: str) -> str:
     return en_string(f"promptQueue.{key}")
 
 
+IDLE_QUEUE_LABEL = 'queueEntry?.held ? t("promptQueue.sendLabel") : followUpLabel'
+
+
 def test_the_shipped_composer_still_renders_the_two_queue_buttons():
     """Checks the composer still picks between two queue labels via the catalog, not English text."""
     if not _THREAD_TSX.exists():
         pytest.skip(f"the shipped composer is not in this checkout: {_THREAD_TSX}")
     src = _THREAD_TSX.read_text(encoding = "utf-8")
-    assert src.count("aria-label={followUpLabel}") == 2, (
-        "ComposerRightControls no longer renders the Queue button in exactly two places; "
-        "re-read which of them can appear on an idle thread"
+    names = re.findall(r"aria-label=\{([^{}]*\bfollowUpLabel)\}", src)
+    # The idle button turns into a plain Send while the queue holds its prompts for the user (#24923).
+    assert sorted(names) == ["followUpLabel", IDLE_QUEUE_LABEL], (
+        f"ComposerRightControls names its Queue buttons {names}, not one while running and one "
+        "while idle; re-read which of them can appear on an idle thread"
     )
+    assert _en_string("sendLabel") == "Send message"
     assert re.search(
         r'followUpBehavior === "queue"\s*\?\s*"promptQueue\.queueButton"\s*:\s*"promptQueue\.steerButton"',
         src,

@@ -545,6 +545,51 @@ def test_keyframe_canvas_and_fit():
     assert v25.prepare_ltx25_first_frame(same) is same
 
 
+def test_ltx25_start_frame_honors_display_p3(monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.inference.video import VideoBackend
+
+    cms = pytest.importorskip("PIL.ImageCms")
+    # Display P3 = sRGB curves with P3's D50 XYZ colorants (s15Fixed16), built locally.
+    srgb = cms.ImageCmsProfile(cms.createProfile("sRGB")).tobytes()
+    p3 = bytearray(srgb)
+    xyz = {
+        b"rXYZ": (33759, 15807, -69),
+        b"gXYZ": (19135, 45367, 2745),
+        b"bXYZ": (10296, 4363, 51385),
+    }
+    for i in range(struct.unpack_from(">I", p3, 128)[0]):
+        tag, offset, _ = struct.unpack_from(">4sII", p3, 132 + 12 * i)
+        if tag in xyz:
+            struct.pack_into(">iii", p3, offset + 8, *xyz[tag])
+
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    original = (85, 170, 120)
+
+    def pixel(profile, mode = "RGB"):
+        buf = io.BytesIO()
+        image = Image.new(mode, (320, 180), original)
+        if mode == "RGBA":
+            image.putpixel((0, 0), (0, 0, 0, 0))  # real transparency takes the composite path
+        image.save(buf, "PNG", icc_profile = profile)
+        url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        first, _, w, h, _ = VideoBackend._resolve_keyframes(fam, None, url, None, None, None)
+        assert (w, h) == (1280, 704)
+        return first.getpixel((256, 128))
+
+    monkeypatch.delenv("UNSLOTH_LTX25_START_ICC", raising = False)
+    assert pixel(bytes(p3)) == pytest.approx((40, 172, 115), abs = 1)
+    assert pixel(bytes(p3), "RGBA") == pytest.approx((40, 172, 115), abs = 1)
+    for profile in (None, srgb, b"invalid profile"):
+        assert pixel(profile) == original
+    monkeypatch.setenv("UNSLOTH_LTX25_START_ICC", "0")
+    assert pixel(bytes(p3)) == original
+
+
 def test_status_canvas_rule_per_family():
     from core.inference.video import _keyframe_canvas
 
@@ -2985,9 +3030,21 @@ def test_the_client_lets_the_worker_pin_only_after_a_render(monkeypatch):
     assert [m["pin_host"] for m in sent] == [False, True]
 
 
-@pytest.mark.parametrize("resident", [False, True])
-def test_client_frees_the_servers_cached_blocks_before_a_non_resident_encode(monkeypatch, resident):
-    """Only a non-resident cache miss releases the server's cached blocks, before its reservation is sent."""
+@pytest.mark.parametrize(
+    "resident, unified, free_mib, frees",
+    [
+        (False, False, 20000, True),
+        (True, True, 20000, False),
+        (True, True, 300, True),
+        (True, False, 20000, False),
+        (True, False, 300, True),
+    ],
+)
+def test_client_frees_the_servers_cached_blocks_before_an_encode(
+    monkeypatch, resident, unified, free_mib, frees
+):
+    """A cache miss releases the server's cached blocks before its reservation is sent; for a worker that keeps its
+    weights on the card, only when the card is short (its own memory or shared)."""
     import torch
 
     events = []
@@ -3000,6 +3057,8 @@ def test_client_frees_the_servers_cached_blocks_before_a_non_resident_encode(mon
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: state["reserved"])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free_mib << 20, 76 << 30))
+    monkeypatch.setattr("core.inference.host_pinning.device_is_integrated", lambda device: unified)
     client = v25.Ltx25TextEncoderClient(
         repo = "r",
         hf_token = None,
@@ -3018,22 +3077,16 @@ def test_client_frees_the_servers_cached_blocks_before_a_non_resident_encode(mon
     def fake_put(msg):
         events.append("put")
         sent.append(msg)
-        client._resp.put(
-            {
-                "type": "embeds",
-                "id": msg["id"],
-                "embeds": torch.zeros(1, 2, 3),
-                "mask": torch.ones(1, 2),
-            }
-        )
+        embeds, mask = torch.zeros(1, 2, 3), torch.ones(1, 2)
+        reply = {"rows": [(embeds, mask)]} if msg.get("rows") else {"embeds": embeds, "mask": mask}
+        client._resp.put({"type": "embeds", "id": msg["id"], **reply})
 
     client._cmd.put = fake_put
     client.encode(["p"], 2)
     client.encode(["p"], 2)
-    if resident:
-        assert events == ["put"] and sent[0]["server_reserved_mib"] == 9000
-    else:
-        assert events == ["empty_cache", "put"] and sent[0]["server_reserved_mib"] == 6000
+    client.encode_rows(["q"], 2)
+    assert events == (["empty_cache", "put"] if frees else ["put"]) * 2
+    assert [m["server_reserved_mib"] for m in sent] == [6000 if frees else 9000] * 2
 
 
 def test_release_cached_device_memory_skips_hosts_without_a_card(monkeypatch):
@@ -3308,6 +3361,7 @@ def test_the_first_card_encode_owns_the_host_copy_once_when_it_is_not_pinned(mon
 
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 64 << 10)
     monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: 128 << 10)
+    monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: 128 << 10)
     owned = []
     real = worker._own_host_copy
     monkeypatch.setattr(worker, "_own_host_copy", lambda m: owned.append(1) or real(m))
@@ -3350,7 +3404,8 @@ def test_the_first_card_encode_owns_the_host_copy_once_when_it_is_not_pinned(mon
 
 
 def test_unified_memory_keeps_moving_the_encoder_with_model_to(monkeypatch):
-    """No kept host copy where the card is host RAM (integrated GPU, any non-CUDA device): one copy, as before."""
+    """No kept host copy where the card is host RAM (integrated GPU, any non-CUDA device): one copy, as before.
+    Apple streams a non-resident encoder from its file instead (test_video_ltx25_te_apple_staged)."""
     from core.inference import host_pinning
     from core.inference import video_ltx25_te_worker as worker
 
@@ -3359,16 +3414,17 @@ def test_unified_memory_keeps_moving_the_encoder_with_model_to(monkeypatch):
     assert not worker._discrete_card("mps") and not worker._discrete_card("xpu:0")
     monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device = None: True)
     assert worker._discrete_card("cuda:0")
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device = None: False)
     model = _stack_model()
     moves = []
     monkeypatch.setattr(model, "to", lambda *a, **k: moves.append(a) or model)
-    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("mps", None))
-    config = {"device": "mps", "resident": False}
+    monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cuda:0", None))
+    config = {"device": "cuda:0", "resident": False}
     try:
         worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
-    except Exception:  # noqa: BLE001 -- no MPS here; the move order is what matters
+    except Exception:  # noqa: BLE001 -- no card here; the move order is what matters
         pass
-    assert moves and moves[0] == ("mps",)
+    assert moves and moves[0] == ("cuda:0",)
 
 
 def test_lend_never_parks_on_unified_memory(monkeypatch):
@@ -3426,6 +3482,8 @@ def test_the_host_copy_is_pinned_once_before_the_first_card_encode(monkeypatch):
     monkeypatch.setattr(diffusion_memory, "_exact_pin_supported", lambda device = None: True)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 64 << 10)
     monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: 128 << 10)
+    # Windows also reads its commit headroom, which on a small runner is below the reserve of a 128 GB host.
+    monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: 128 << 10)
     monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
     model = _stack_model()
     monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu:0", None))
@@ -3533,7 +3591,11 @@ def test_an_encoder_too_big_to_onload_whole_streams_before_it_falls_back_to_the_
     assert plan(streamed - 1) == ("cpu", False)
     assert plan(None) == ("cuda:0", False)  # unreadable: the planned whole onload
     assert plan(0, {"device": "cuda:0", "resident": True}) == ("cuda:0", False)
-    assert plan(0, {"device": "mps", "resident": False}) == ("mps", False)
+    assert plan(0, {"device": "mps", "resident": True}) == ("mps", False)
+    assert plan(0, {"device": "mps", "resident": False}) == (
+        "mps",
+        True,
+    )  # Apple: only a staged encoder is not resident
     monkeypatch.setenv(worker.STREAM_ENCODE_ENV, "0")
     assert plan(streamed) == ("cpu", False)
     # The fake encoder (no layer stack) cannot stream: a short card still encodes on the CPU.
@@ -3933,7 +3995,9 @@ def test_a_cancelled_encode_stops_the_busy_worker_and_a_finished_one_does_not(mo
     client._ready = True
     closed = []
     monkeypatch.setattr(
-        client, "close", lambda: closed.append(True) or setattr(client, "_inflight", None)
+        client,
+        "close",
+        lambda wait = 10: closed.append(True) or setattr(client, "_inflight", None),
     )
     cancel = threading.Event()
     cancel.set()

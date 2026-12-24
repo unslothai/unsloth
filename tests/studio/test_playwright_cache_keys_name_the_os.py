@@ -81,9 +81,9 @@ CASES = _cache_steps()
 
 
 def test_the_scan_still_finds_the_browser_caches():
-    # studio-ui-smoke (2 jobs), studio-frontend-ci, studiobench-ci, studiobench-ui-parity.
+    # studio-ui-smoke, studio-frontend-ci, studiobench-ci, studiobench-ui-parity.
     browser = [c for c in CASES if "ms-playwright" in str(c[4]["with"]["path"])]
-    assert len({(c[0], c[1]) for c in browser}) >= 5, sorted({(c[0], c[1]) for c in browser})
+    assert len({(c[0], c[1]) for c in browser}) >= 4, sorted({(c[0], c[1]) for c in browser})
 
 
 @pytest.mark.parametrize(

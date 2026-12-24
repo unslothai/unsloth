@@ -202,6 +202,25 @@ def test_no_raw_pixel_text_utilities():
     )
 
 
+def test_ui_type_utilities_have_a_token():
+    # A text-ui-* / leading-ui-* class without its --token in index.css renders nothing, silently.
+    defined = set(re.findall(r"--((?:text|leading)-ui-[0-9a-z]+):", INDEX_CSS))
+    missing = sorted(
+        {
+            f"{_rel(path)}: {m.group(1)}"
+            for path in _frontend_sources()
+            for m in re.finditer(
+                r"(?<![\w-])((?:text|leading)-ui-[0-9]+(?:p5)?)(?![\w-])",
+                path.read_text(encoding = "utf-8"),
+            )
+            if m.group(1) not in defined
+        }
+    )
+    assert (
+        missing == []
+    ), f"text-ui-* / leading-ui-* classes with no token in index.css: {missing[:10]}"
+
+
 def test_css_font_sizes_reference_the_scale():
     offenders = []
     scaled = _scaled_tokens()

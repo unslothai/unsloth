@@ -115,6 +115,17 @@ def _assert_a_queued_select_does_not_steal_focus(page) -> None:
     )
 
 
+def _confirm_download(page) -> None:
+    """A load pick asks before downloading; download-only picks were already a download choice."""
+    if DOWNLOAD_ONLY:
+        return
+    dialog = page.get_by_role("dialog")
+    # This mock sends no checkpoint flags, so the dialog keeps the cautious heading.
+    expect(dialog).to_contain_text(re.compile(r"Download (required|model) files\?"))
+    dialog.get_by_role("button", name = re.compile(r"^Download")).click()
+    expect(dialog).to_have_count(0)
+
+
 def _open_quant(page, *, navigate: bool) -> None:
     if navigate:
         page.goto(f"{BASE_URL}/images", wait_until = "domcontentloaded")
@@ -452,6 +463,7 @@ def main() -> None:
             print(f"PASS expected before-state; evidence: {ART_DIR.resolve()}")
             return
 
+        _confirm_download(page)
         expected_initial_starts = (
             [COMPANION_REPO] if CHECKPOINT_CACHED else [REPO_ID, COMPANION_REPO]
         )
@@ -500,6 +512,7 @@ def main() -> None:
         assert state["load_calls"] == 0, "cancelled staging unexpectedly loaded the model"
 
         _open_quant(page, navigate = False)
+        _confirm_download(page)
         if DOWNLOAD_ONLY:
             page.locator(".hub-download-panel li").filter(has_text = COMPANION_REPO).get_by_text(
                 "Downloaded", exact = True

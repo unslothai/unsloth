@@ -140,12 +140,13 @@ def test_scope_is_a_noop_while_this_thread_compiles(monkeypatch, fp16_accum_on):
 
 
 def test_scope_is_entered_while_another_thread_compiles(monkeypatch, fp16_accum_on):
-    # torch 2.13+ reports a background compile on every thread; the render thread still needs the scope
+    # torch 2.13 to 2.15 report a background compile on every thread; the render thread still needs the scope
     from core.inference import diffusion_compiling as C
 
     entered = _entered(monkeypatch)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     monkeypatch.setattr(C, "_OPEN", [1])
+    monkeypatch.setitem(C._STATE, "per_thread", False)  # torch before 2.16
     with S.fp32_out_gemm_scope(torch.float16):
         pass
     assert entered == [False]

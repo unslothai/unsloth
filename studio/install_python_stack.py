@@ -30,6 +30,7 @@ import tempfile
 import textwrap
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -68,9 +69,14 @@ from backend.utils.wheel_utils import (
     int8_gemm_platform_supported,
     int8_gemm_wheel_url,
     install_wheel,
+    mslk_wheel_url,
+    package_installs_offline_env,
     probe_torch_wheel_env,
     url_exists,
+    wheel_platform_tag,
+    xformers_requires_mslk,
     xformers_torch_requirement_unmet,
+    xformers_wheel_url,
 )
 from backend.utils.uv_path_safety import uv_safe_path as _uv_safe_path
 from backend.utils import rocm_flash_attn as _rocm_flash_attn
@@ -547,6 +553,33 @@ _TORCH_FLAVOR_REPAIR_PKG_SPEC: tuple[str, str, str] = (
 _CU130_PRESERVE_TORCH_CEILING_MINOR = 15
 _CU130_FIRST_TORCH_MINOR = 9  # download.pytorch.org/whl/cu130 starts at torch 2.9.0
 
+# Mirrors install.sh's _KEPT_TORCH_CEILING: torch 2.15 / 2.16 are kept where they are, never picked.
+_KEPT_TORCH_CEILING_MINOR = 17
+# CUDA 13 indexes with nothing below torch 2.12 -> (first minor, specs when nothing resident can be kept).
+_NEWER_CUDA_INDEXES: dict[str, tuple[int, tuple[str, str, str]]] = {
+    "cu132": (12, ("torch>=2.14.1,<2.15.0", "torchvision>=0.29.0,<0.30.0", "torchaudio==2.11.*")),
+    "cu134": (15, ("torch>=2.15.0,<2.17.0", "torchvision>=0.29.2,<0.30.0", "torchaudio==2.11.*")),
+}
+
+
+def _torchvision_spec_for(minor: int) -> str:
+    """torchvision 0.29.2 is the build for every torch from 2.15 on; there is no 0.30."""
+    return "torchvision>=0.29.2,<0.30.0" if minor >= 15 else f"torchvision==0.{minor + 15}.*"
+
+
+def _keeps_newer_cuda13_torch(version: str, expected: str) -> bool:
+    """Whether torch ``version`` is a 2.15 / 2.16 CUDA 13 build this host's cu13x answer must not replace.
+
+    cu130, the leaf of every CUDA 13 driver, stops at torch 2.14, so "repairing" such a build downgrades it.
+    An index named for this run still decides."""
+    match = re.fullmatch(r"2\.(\d+)\.\d+\+cu13\d", version)
+    return (
+        match is not None
+        and 15 <= int(match[1]) < _KEPT_TORCH_CEILING_MINOR
+        and re.fullmatch(r"cu13\d", expected) is not None
+        and _explicit_torch_index_family() is None
+    )
+
 
 def _cu130_first_torch_minor() -> int:
     """cu130 has no aarch64 torchvision 0.24 / torchaudio 2.9, so aarch64 starts at 2.10."""
@@ -589,10 +622,18 @@ def _cuda_repair_torch_specs(
     index_url: str | None, default: tuple[str, str, str]
 ) -> tuple[str, str, str]:
     """Returns default, except the cu130 torch 2.13 route keeps a resident release it serves; never
-    installs 2.13 itself (install.sh's PyPI decision)."""
+    installs 2.13 itself (install.sh's PyPI decision). The newer CUDA 13 indexes have no torch in the
+    default range, so they name their own."""
+    release = _resident_torch_release()
+    newer = _NEWER_CUDA_INDEXES.get(_torch_index_leaf(index_url)) if index_url else None
+    if newer is not None and _is_cu130_route_machine():
+        first, specs = newer
+        minor = int(release.split(".")[1]) if release else 0
+        if first <= minor < _KEPT_TORCH_CEILING_MINOR:
+            return (f"torch=={release}", _torchvision_spec_for(minor), "torchaudio==2.11.*")
+        return specs
     if not _is_cu130_torch213_route(index_url):
         return default
-    release = _resident_torch_release()
     if release is not None:
         minor = int(release.split(".")[1])
         if _cu130_first_torch_minor() <= minor < _CU130_PRESERVE_TORCH_CEILING_MINOR:
@@ -600,7 +641,7 @@ def _cuda_repair_torch_specs(
             audio_minor = min(minor, 11)
             return (
                 f"torch=={release}",
-                f"torchvision==0.{minor + 15}.*",
+                _torchvision_spec_for(minor),
                 f"torchaudio==2.{audio_minor}.*",
             )
     return default
@@ -871,9 +912,9 @@ def _macos_release_major() -> "int | None":
         return None
 
 
-# The pinned MLX versions publish macosx_14_0_arm64 wheels, no sdist and no cp39, so
-# macOS 13 and Python 3.9 have nothing to resolve to (`uv pip install --python-platform
-# aarch64-apple-darwin mlx==0.32.5`). Asked before the install, like
+# The pinned MLX versions publish no sdist, no cp39 and nothing below macosx_14_0_arm64
+# (0.32.5; 0.33.0 starts at macOS 15 and cp311), so macOS 13 and Python 3.9 have nothing
+# to resolve to (`uv pip install --python-platform aarch64-apple-darwin mlx==0.32.5`). Asked before the install, like
 # _torchcodec_spec_is_installable: pip_install exits on failure, so trying would end an
 # install that today just comes up chat-only.
 _MLX_MIN_PYTHON = (3, 10)
@@ -921,7 +962,8 @@ def _torchcodec_python_is_supported(
 _TORCHCODEC_MIN_ON_TORCH_INDEX = (0, 3, 0)
 
 # torchcodec has no xpu build (cpu wheels from 0.13); xpu takes cpu, unpinned gets PyPI's CUDA.
-_TORCHCODEC_INDEX_TAGS = {"xpu": "cpu"}
+# Nor a cu135 one: cu134 has the same CUDA major.
+_TORCHCODEC_INDEX_TAGS = {"xpu": "cpu", "cu135": "cu134"}
 
 
 def _cuda_major_for_npp(torch_version: "str | None", index_url: str) -> str:
@@ -1804,6 +1846,10 @@ def _detect_rocm_version_uncached() -> tuple[int, int] | None:
         except Exception:
             pass
 
+    # ROCm 10 versions HIP on its own 7.x line, so hipconfig only counts below 10.
+    if any(source != "hipconfig" and version[0] >= 10 for source, version in readings):
+        readings = [(source, version) for source, version in readings if source != "hipconfig"]
+
     if not readings:
         return None
 
@@ -1902,6 +1948,35 @@ def _pick_visible_index(
     return 0
 
 
+def _hip_sdk_hipinfo() -> str | None:
+    """hipinfo.exe outside this Python install: AMD torch wheels ship an unsigned copy Smart App Control blocks."""
+    _own = [
+        os.path.normcase(os.path.abspath(d)) + os.sep
+        for d in (sys.prefix, os.path.dirname(sys.executable or ""))
+        if d
+    ]
+
+    def _sdk(path: str) -> bool:
+        return not os.path.normcase(os.path.abspath(path)).startswith(tuple(_own))
+
+    found = shutil.which("hipinfo")
+    if found and _sdk(found):
+        return found
+    if found:
+        for entry in os.environ.get("PATH", "").split(os.pathsep):
+            entry = entry.strip().strip('"')
+            found = shutil.which("hipinfo", path = entry) if entry else None
+            if found and _sdk(found):
+                return found
+    for _env in ("HIP_PATH", "ROCM_PATH"):
+        _root = os.environ.get(_env)
+        if _root:
+            _candidate = os.path.join(_root, "bin", "hipinfo.exe")
+            if os.path.isfile(_candidate) and _sdk(_candidate):
+                return _candidate
+    return None
+
+
 def _detect_windows_gfx_arch() -> str | None:
     """Return the gcnArchName on Windows (e.g. 'gfx1200'), or None.
 
@@ -1971,20 +2046,7 @@ def _detect_windows_gfx_arch() -> str | None:
         )
         return _pick
 
-    hipinfo = shutil.which("hipinfo")
-    if not hipinfo:
-        for _env_var in ("HIP_PATH", "ROCM_PATH"):
-            _root = os.environ.get(_env_var)
-            if _root:
-                _candidate = os.path.join(_root, "bin", "hipinfo.exe")
-                if os.path.isfile(_candidate):
-                    hipinfo = _candidate
-                    break
-    if not hipinfo:
-        # AMD torch wheels drop hipInfo.exe into venv Scripts, so driver-only hosts re-detect.
-        _venv_hipinfo = os.path.join(os.path.dirname(sys.executable), "hipInfo.exe")
-        if os.path.isfile(_venv_hipinfo):
-            hipinfo = _venv_hipinfo
+    hipinfo = _hip_sdk_hipinfo()
     if hipinfo:
         try:
             result = subprocess.run(
@@ -5373,7 +5435,7 @@ def _ensure_expected_torch_flavor(expected: "str | None" = None) -> bool:
     # Untagged reads as "cpu", so a private untagged CUDA build compares equal under a /cpu pin.
     if expected == "cpu" and installed == "cpu" and (_hip or _cuda or _TORCH_RUNTIME_XPU):
         installed = _gpu_family_from_runtime_markers(_hip, _cuda)
-    if installed == expected:
+    if installed == expected or _keeps_newer_cuda13_torch(str(installed_version), expected):
         return True
 
     # install.ps1's line, word for word.
@@ -7299,6 +7361,100 @@ def _evict_xformers_requiring_another_torch() -> bool:
     return True
 
 
+# With no usable GPU `import mslk` succeeds without its library and logs an error at every start.
+_MSLK_LOAD_CHECK = (
+    "import glob, os, sys, mslk, torch; "
+    "libs = glob.glob(os.path.join(os.path.dirname(mslk.__file__), '*.so')); "
+    # torch records resolved paths, and the venv or uv's links may be symlinks.
+    "sys.exit(not any(os.path.realpath(p) in torch.ops.loaded_libraries for p in libs))"
+)
+
+
+def _mslk_importable() -> bool:
+    """False for PyPI's empty 0.0.0 too."""
+    importlib.invalidate_caches()
+    if importlib.util.find_spec("mslk") is None:
+        return False
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", _MSLK_LOAD_CHECK],
+            stdout = subprocess.DEVNULL,
+            stderr = subprocess.DEVNULL,
+            timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def _mslk_matches(mslk_url: "str | None") -> bool:
+    """Metadata only, so a repeat setup imports nothing."""
+    if not mslk_url or importlib.util.find_spec("mslk") is None:
+        return False
+    wanted = urllib.parse.unquote(mslk_url.rsplit("/mslk-", 1)[-1]).split("-", 1)[0]
+    return _installed_distribution_version("mslk") == wanted
+
+
+def _ensure_xformers_mslk() -> None:
+    """Repair a Linux CUDA xFormers 0.0.36+ that PyPI left with no usable mslk (#24761)."""
+    # install.ps1 pins xFormers on Windows.
+    if NO_TORCH or IS_WINDOWS or IS_MACOS or not xformers_requires_mslk():
+        return
+    # Cached: the torch repairs already ran this probe.
+    _ran, importable, torch_version, _hip, cuda = _probe_torch_runtime()
+    if not importable or not cuda:
+        return
+    env = {
+        "python_tag": f"cp{sys.version_info.major}{sys.version_info.minor}",
+        "torch_version": torch_version or "",
+        "cuda_version": cuda,
+        "platform_tag": wheel_platform_tag() or "",
+    }
+    mslk_url = mslk_wheel_url(env)
+    importlib.invalidate_caches()
+    if _mslk_matches(mslk_url) or _mslk_importable() or package_installs_offline_env():
+        return
+
+    def _install(label: str, url: str, verify, reinstall: bool) -> str:
+        _count_install_action()
+        with _install_heartbeat(label):
+            return install_prebuilt(
+                url,
+                install = install_wheel,
+                verify = verify,
+                on_failed = lambda installer, result: _print_optional_install_failure(
+                    f"Installing {label} wheel with {installer}", result
+                ),
+                use_uv = USE_UV,
+                uv_needs_system = UV_NEEDS_SYSTEM,
+                reinstall = reinstall,
+            )
+
+    # Only a 404 proves nothing is published: a mirror may refuse the HEAD check yet serve the wheel.
+    if mslk_url and url_exists(mslk_url) is not False:
+        outcome = _install(
+            "mslk",
+            mslk_url,
+            _mslk_importable,
+            _installed_distribution_version("mslk") is not None,
+        )
+        if outcome == "installed":
+            _note("installed mslk for xFormers")
+            return
+        if outcome == "rejected":
+            # torchao imports a resident mslk unguarded, so one that cannot load must not stay.
+            _uninstall_distribution("mslk")
+    xformers_url = xformers_wheel_url(env)
+    if xformers_url and url_exists(xformers_url) is not False:
+        if (
+            _install("xFormers", xformers_url, lambda: not xformers_requires_mslk(), True)
+            == "installed"
+        ):
+            _note("installed an xFormers that does not need mslk")
+            if importlib.util.find_spec("mslk") is not None:
+                _uninstall_distribution("mslk")
+
+
 WINDOWS_ARM64_PUBLIC_INDEX_WHEELS: "dict[str, dict[str, str]]" = {
     "llvmlite": {"cp314": "0.49.0"},
     "numba": {"cp314": "0.67.0"},
@@ -7706,6 +7862,7 @@ NO_TORCH_SKIP_PACKAGES = {
 MACOS_14_ONLY_PACKAGES = {"torch-c-dlpack-ext"}
 
 # No wheel on PyPI at any version, so always built from source (antlr4 arrives via omegaconf).
+# claude-agent-sdk wheels bundle a ~150 MB Claude Code CLI Studio never runs.
 # A package-scoped --no-binary keeps a user's binary-only policy everywhere else.
 # Keep in sync with .github/scripts/clean-machine-assert.sh and .github/scripts/assert-nobuild.ps1.
 SDIST_ONLY_PACKAGES = (
@@ -7713,6 +7870,7 @@ SDIST_ONLY_PACKAGES = (
     "argbind",
     "randomname",
     "antlr4-python3-runtime",
+    "claude-agent-sdk",
 )
 
 
@@ -8343,6 +8501,27 @@ def _unsloth_zoo_git_spec() -> str:
     return _UNSLOTH_ZOO_GIT_URL + ("@" + ref if ref else "")
 
 
+def _remove_leftover_studio_package() -> None:
+    """Removing the released package leaves setup's npm files, and a bare site-packages/studio hides an editable one."""
+    if sys.prefix == sys.base_prefix:
+        return  # not Studio's own environment
+    site_packages = Path(sysconfig.get_path("purelib"))
+    leftover = site_packages / "studio"
+    if not leftover.is_dir() or os.path.lexists(leftover / "__init__.py"):
+        return
+    # A link is somebody's choice, and what it points to is not ours.
+    if leftover.resolve() != site_packages.resolve() / "studio":
+        return
+    try:
+        # Another installed distribution may keep a namespace package of this name.
+        for dist in importlib.metadata.distributions(path = [str(site_packages)]):
+            if re.search(r'^"?studio[/\\]', dist.read_text("RECORD") or "", re.I | re.M):
+                return
+        shutil.rmtree(leftover)
+    except (OSError, ValueError) as error:
+        _note(f"could not remove {leftover} ({error}) -- `unsloth` will not start until it is gone")
+
+
 def _overlay_local_core_package(
     name: str,
     local_repo: str,
@@ -8363,9 +8542,12 @@ def _overlay_local_core_package(
     else:
         return False
     _step(_LABEL, step_label)
-    if not strict:
-        return pip_install_try(install_label, "--no-cache-dir", "--no-deps", *args, constrain = False)
-    pip_install(install_label, "--no-cache-dir", "--no-deps", *args, constrain = False)
+    if strict:
+        pip_install(install_label, "--no-cache-dir", "--no-deps", *args, constrain = False)
+    elif not pip_install_try(install_label, "--no-cache-dir", "--no-deps", *args, constrain = False):
+        return False
+    if canonical == "unsloth":
+        _remove_leftover_studio_package()
     return True
 
 
@@ -10162,12 +10344,22 @@ def _has_working_git() -> bool:
 
 # The MLX stack, one place; test_mlx_install.py compares it with utils/mlx_repair.py's
 # _MLX_INSTALL_SPECS.
-_MLX_PINS: tuple[str, ...] = ("mlx==0.32.5", "mlx-metal==0.32.5")
+def _mlx_version() -> str:
+    """mlx 0.33.0 has wheels only for Python 3.11+ on macOS 15+; elsewhere 0.32.5, as unsloth-zoo pins."""
+    return (
+        "0.33.0"
+        if sys.version_info >= (3, 11) and (_macos_release_major() or 0) >= 15
+        else "0.32.5"
+    )
+
+
+_MLX_VERSION = _mlx_version()
+_MLX_PINS: tuple[str, ...] = (f"mlx=={_MLX_VERSION}", f"mlx-metal=={_MLX_VERSION}")
 # Oldest zoo mlx pin followed: 0.32.2's GQA-8 decode read row 0's KV for every batch row (mlx#4431).
 _MLX_ZOO_PIN_FLOOR = "0.32.3"
 # A range, like mlx-vlm: 0.32 requires Python 3.11, so Python 3.10 resolves 0.31.3.
 _MLX_LM_SPEC = "mlx-lm>=0.31.3,<=0.32.2"
-_MLX_VLM_SPEC = "mlx-vlm>=0.6.4,<=0.8.5"
+_MLX_VLM_SPEC = "mlx-vlm>=0.6.4,<=0.8.6"
 # Exact: llguidance.mlx / llguidance.hf are the API grammar_constraint.py binds to.
 _LLGUIDANCE_PIN = "llguidance==1.8.0"
 _MLX_NAMES: tuple[str, ...] = tuple(spec.partition("==")[0] for spec in _MLX_PINS) + (
@@ -10239,6 +10431,16 @@ def _mlx_spec_for_installed_zoo(spec: str) -> str:
     return f"{spec},{declared}" if declared else spec
 
 
+_APPLE_SILICON_MARKERS = {"extra": "mlx", "sys_platform": "darwin", "platform_machine": "arm64"}
+
+
+def _marker_applies(requirement) -> bool:
+    try:
+        return requirement.marker is None or requirement.marker.evaluate(_APPLE_SILICON_MARKERS)
+    except Exception:  # noqa: BLE001 - a marker this packaging cannot evaluate
+        return False
+
+
 def _zoo_declared_specifier(name: str) -> str:
     try:
         from importlib.metadata import requires
@@ -10256,7 +10458,12 @@ def _zoo_declared_specifier(name: str) -> str:
             requirement = Requirement(raw)
         except Exception:  # noqa: BLE001 - a requirement string packaging cannot parse
             continue
-        if canonicalize_name(requirement.name) == wanted and str(requirement.specifier):
+        if (
+            canonicalize_name(requirement.name) == wanted
+            and str(requirement.specifier)
+            # zoo pins one mlx per Python / macOS range; take the one that applies here.
+            and _marker_applies(requirement)
+        ):
             return str(requirement.specifier)
     return ""
 
@@ -11184,6 +11391,98 @@ def _triton_kernels_step() -> None:
         req = req,
         constrain = False,
     )
+
+
+ZIGLANG_SPEC = "ziglang>=0.13.0"
+USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
+
+
+def _host_has_c_compiler() -> bool:
+    return bool(
+        (os.environ.get("CC") or "").strip()
+        or shutil.which("gcc")
+        or shutil.which("clang")
+        or shutil.which("cc")
+    )
+
+
+def _fetch_python_headers(version: str, target: Path) -> bool:
+    """Copy the headers of uv's own Python of this minor version (one stable ABI) into the environment."""
+    # A free-threaded or debug build has another ABI; outside an environment the folder would not be ours.
+    if (
+        not USE_UV
+        or sys.implementation.name != "cpython"
+        or sysconfig.get_config_var("Py_GIL_DISABLED")
+        or sysconfig.get_config_var("Py_DEBUG")
+        or sys.prefix == sys.base_prefix
+    ):
+        return False
+    # No link in ~/.local/bin, and one retry, so that a dead network does not hold up the update.
+    env = {**os.environ, "UV_PYTHON_INSTALL_BIN": "0", "UV_HTTP_RETRIES": "1"}
+    half = target.with_name(f".{target.name}.new")
+    try:
+        # `install` ignores python-preference = only-system; this list (no network) is empty then.
+        ask = ["uv", "python", "list", "--only-downloads", f"cpython-{version}"]
+        offered = subprocess.run(
+            ask, env = env, stdout = subprocess.PIPE, stderr = subprocess.DEVNULL, timeout = 60
+        )
+        if offered.returncode != 0 or not offered.stdout.strip():
+            return False
+        with tempfile.TemporaryDirectory(prefix = "unsloth-python-") as tmp:
+            cmd = ["uv", "python", "install", "--install-dir", tmp, f"cpython-{version}"]
+            done = subprocess.run(
+                cmd, env = env, stdout = subprocess.PIPE, stderr = subprocess.STDOUT, timeout = 300
+            )
+            if VERBOSE and done.stdout:
+                _safe_print(_redact_install_output(done.stdout))
+            found = sorted(Path(tmp).glob(f"cpython-{version}.*/include/python{version}/Python.h"))
+            if done.returncode != 0 or not found:
+                return False
+            shutil.rmtree(half, ignore_errors = True)
+            shutil.copytree(found[0].parent, half)
+        shutil.rmtree(target, ignore_errors = True)
+        half.replace(target)
+        return True
+    except (OSError, shutil.Error, subprocess.SubprocessError):
+        shutil.rmtree(half, ignore_errors = True)
+        return False
+
+
+def _ensure_python_headers() -> None:
+    """uv takes a distro Python of the right version when it has none of its own; that one lacks Python.h by default."""
+    include = sysconfig.get_paths().get("include") or ""
+    if not IS_LINUX or os.path.isfile(os.path.join(include, "Python.h")):
+        return
+    version = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    # core/_linux_cc.py hands this folder to Triton.
+    target = Path(sys.prefix) / "include" / f"unsloth-python{version}"
+    if (target / "Python.h").is_file():
+        return
+    if (_probe_installed_torch_version() or "").endswith("+cpu"):
+        return  # no GPU kernels to build
+    if _fetch_python_headers(version, target):
+        _note(
+            f"added the C headers of Python {version} to Studio's environment for the GPU kernels"
+        )
+        return
+    _note(
+        f"Python.h is missing, so the faster GPU kernels stay off -- install python{version}-dev "
+        "(Ubuntu / Debian) or python3-devel (Fedora)"
+    )
+
+
+def _ensure_user_c_compiler() -> None:
+    _ensure_python_headers()
+    if not IS_LINUX or _host_has_c_compiler():
+        return
+    if (os.environ.get(USER_CC_FALLBACK_ENV) or "1").strip().lower() in ("0", "off", "false", "no"):
+        _note("no C compiler, and the user-level fallback is off -- Triton kernels need gcc")
+        return
+    if _installed_distribution_version("ziglang"):
+        return
+    _note("no C compiler found -- adding zig cc (ziglang) so Triton can build Unsloth's kernels")
+    if not pip_install_try("Installing a user-level C compiler", ZIGLANG_SPEC, constrain = False):
+        _note("could not install ziglang -- install gcc (sudo apt install gcc) for Triton kernels")
 
 
 DIFFUSERS_MAIN_ENV = "UNSLOTH_DIFFUSERS_MAIN"
@@ -12192,7 +12491,7 @@ def install_python_stack() -> int:
 
     if IS_WINDOWS and not NO_TORCH and not _has_usable_nvidia_gpu():
         _win_amd_gpu = False
-        _hipinfo = shutil.which("hipinfo")
+        _hipinfo = _hip_sdk_hipinfo()
         if _hipinfo:
             try:
                 _wr = subprocess.run(
@@ -12248,6 +12547,8 @@ def install_python_stack() -> int:
     # 5. Triton kernels (no-deps, from source); not on Windows/macOS or without git. Warn only.
     if not IS_WINDOWS and not IS_MACOS:
         _triton_kernels_step()
+        if not NO_TORCH:
+            _ensure_user_c_compiler()
 
     if not IS_MACOS and not NO_TORCH:
         _progress("flash-attn")
@@ -12428,6 +12729,8 @@ def install_python_stack() -> int:
 
     # 13x. Optional win_arm64 features excluded by metadata; after the invariant so xformers matches torch.
     _install_wheelhouse_optionals()
+
+    _ensure_xformers_mslk()
 
     # 13y. The repairs above can land torchvision 0.26+ after studio.txt put datasets 4.3.0 down.
     if not NO_TORCH:

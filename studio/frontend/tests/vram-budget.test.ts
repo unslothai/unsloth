@@ -383,7 +383,7 @@ test("Manual with automatic layers still shows the budget", () => {
   // --fit-target carries the budget into that mode, so the row must stay visible there.
   assert.match(
     pageSource.replace(/\s+/g, " "),
-    /\{!isDiffusion && \(!isManual \|\| autoLayers\) && gpuDevices\.length > 0 && \( <VramBudgetRow \/> \)\}/,
+    /\{!isDiffusion && \(!isManual \|\| autoLayers\) && gpuDevices\.length > 0 && \( <VramBudgetRow showMoeReserve=\{!isManual\} \/> \)\}/,
   );
 });
 

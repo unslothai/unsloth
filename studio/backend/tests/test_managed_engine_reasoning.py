@@ -867,8 +867,9 @@ def test_a_managed_refit_recalls_with_the_first_branch_it_saw(monkeypatch):
         count_tokens = None,
         branch = None,
         tool_loop = False,
+        refits = None,
     ):
-        seen.append((list(branch), tool_loop))
+        seen.append((list(branch), tool_loop, refits))
         return messages, None, 64
 
     monkeypatch.setattr(api, "_fit_external_context", fake_fit)
@@ -883,7 +884,8 @@ def test_a_managed_refit_recalls_with_the_first_branch_it_saw(monkeypatch):
     )
     asyncio.run(fit(first))
     asyncio.run(fit(later))
-    assert seen == [(first, True), (first, True)]
+    assert [(branch, loop) for branch, loop, _ in seen] == [(first, True), (first, True)]
+    assert seen[0][2] is seen[1][2] is not None
 
 
 def test_tool_loop_honors_the_server_default_overflow(monkeypatch):

@@ -31,10 +31,10 @@ test("deep research and browser use are menu items, shown by default", () => {
   assert.equal(pins.browserUse, true);
 });
 
-test("the default Tools order: create image, files, skills, browser, MCP, research, computer", () => {
+test("the default Tools order: files, skills, browser, MCP, create image, research, computer", () => {
   const { order } = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(section(order, "heading:tools"), [
-    "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse",
+    "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "createImage", "deepResearch", "computerUse",
   ]);
   assert.deepEqual(section(order, "heading:add"), ["addFiles", "library", "projects"]);
   const saved = PLUS_MENU_ORDER.filter((id) => id !== "memory").reverse();
@@ -44,7 +44,7 @@ test("the default Tools order: create image, files, skills, browser, MCP, resear
 
 test("a saved order drops unknown ids and slots new ones after their default neighbour", () => {
   // Saved before this release: no deep research or browser use, one retired id.
-  const saved = ["skills", "chatWithFiles", "retired", "mcp", "skills"];
+  const saved = ["memory", "chatWithFiles", "retired", "mcp", "memory"];
   const order = normalizePlusMenuOrder(saved);
   assert.equal(order.length, PLUS_MENU_ORDER.length - 3);
   assert.ok(!order.some((id) => id.startsWith("heading:")));
@@ -55,17 +55,19 @@ test("a saved order drops unknown ids and slots new ones after their default nei
   assert.equal(new Set(order).size, order.length);
   assert.ok(!order.includes("retired" as never));
   // The user's own items keep their relative order.
-  const mine = order.filter((id) => ["skills", "chatWithFiles", "mcp"].includes(id));
-  assert.deepEqual(mine, ["skills", "chatWithFiles", "mcp"]);
+  const mine = order.filter((id) => ["memory", "chatWithFiles", "mcp"].includes(id));
+  assert.deepEqual(mine, ["memory", "chatWithFiles", "mcp"]);
   const fresh = normalizePlusMenuOrder(PLUS_MENU_ORDER.filter((id) => id !== "browserUse"));
   assert.equal(fresh[fresh.indexOf("skills") + 1], "browserUse");
+  // A menu saved while MCP and Skills shared one row gets Skills back.
+  assert.deepEqual(normalizePlusMenuOrder(PLUS_MENU_ORDER.filter((id) => id !== "skills")), PLUS_MENU_ORDER);
   assert.deepEqual(normalizePlusMenuOrder(undefined), PLUS_MENU_ORDER);
 });
 
 test("the panel lists every item in the saved order, cut at its headings", () => {
-  const order = normalizePlusMenuOrder(["skills", "mcp", "deepResearch"]);
-  const mine = section(order, "heading:tools").filter((id) => ["skills", "mcp", "deepResearch"].includes(id));
-  assert.deepEqual(mine, ["skills", "mcp", "deepResearch"]);
+  const order = normalizePlusMenuOrder(["browserUse", "mcp", "deepResearch"]);
+  const mine = section(order, "heading:tools").filter((id) => ["browserUse", "mcp", "deepResearch"].includes(id));
+  assert.deepEqual(mine, ["browserUse", "mcp", "deepResearch"]);
   const groups = plusMenuGroups(order);
   assert.equal(groups.reduce((n, group) => n + group.items.length, 0) + 3, PLUS_MENU_ORDER.length);
 });
@@ -161,7 +163,7 @@ test("both panels draw each heading from the saved layout, under its own name, a
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(file);
     assert.match(src, /\.filter\(\(group\) => group\.rows\.length > 0\);/, file);
-    assert.match(src, /\{query \|\| !group\.heading \? null : \(\s*<PlusMenuSection>\{plusHeadingLabel\(group\.heading, /, file);
+    assert.match(src, /\{query \|\| !group\.heading \|\| at !== headingAt \? null : \(\s*<PlusMenuSection>\{plusHeadingLabel\(group\.heading, /, file);
     assert.match(src, /const flatMenu = !groups\[0\]\?\.heading;/, file);
     assert.ok(!src.includes("<PlusMenuSection>Add</PlusMenuSection>"), file);
   }
@@ -216,7 +218,12 @@ test("Composer settings in the + menu opens Settings at the Chat menu section", 
   );
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     assert.match(readSrc(file), /<PlusMenuFooter \/>/);
+    assert.match(readSrc(file), /outside=\{imagePickerOpen \? null : <PlusMenuSettingsButton \/>\}/, file);
   }
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  const footer = parts.slice(parts.indexOf("export function PlusMenuFooter"), parts.indexOf("export function PlusMenuSettingsButton"));
+  assert.ok(footer.length > 0 && !footer.includes("plus-customize-btn"));
+  assert.match(readSrc("components/ui/dropdown-menu.tsx"), /\{children\}\s*<\/div>\s*\{outside\}\s*<\/DropdownMenuPrimitive\.Content>/);
   assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /scrollTarget !== "chat-menu"/);
 });
 
@@ -240,12 +247,13 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   assert.match(parts, /flushSync\(\(\) => setTextRef\.current\(before\)\)/);
   assert.match(parts, /const onPick = restoreDraft;/);
   // Restoring the draft must not empty the query before the picked row's onSelect reads it.
-  assert.match(parts, /picked\.current = \(atBase\.current === null \? typed : typed\.replace\(\/\^@\/, ""\)\)\.trim\(\);\s*flushSync/);
-  assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? typed\.replace\(\/\^@\/, ""\) : typed\)\.trim\(\)\)/);
-  // An @ opens the panel only at a word start at the end of the text, and deleting it closes the panel.
-  assert.match(parts, /if \(inputType !== "insertText" \|\| data !== "@" \|\| isComposing\) return;/);
-  assert.match(parts, /if \(before && !\/\\s\$\/\.test\(before\)\) return;/);
+  assert.match(parts, /picked\.current = \(opened \? typed\.slice\(1\) : typed\)\.trim\(\);\s*flushSync/);
+  assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? untriggered : typed\)\.trim\(\)\)/);
+  assert.match(parts, /if \(data !== "@" && data !== "\/"\) return;/);
+  assert.match(parts, /const PASTE_SKILL = \/\(\?:\^\|\\s\)\(:\[a-z\]\{2\}\)\$\/;/);
+  assert.match(parts, /if \(before && \(data === "\/" \|\| !\/\\s\$\/\.test\(before\)\)\) return;/);
   assert.match(parts, /if \(atGone\) onCloseRef\.current\(\);/);
+  assert.match(parts, /if \(COMMAND\.test\(textRef\.current\)\) return onCloseRef\.current\(\);/);
   // On the document, checked against the current node: dictation remounts the textarea.
   assert.match(parts, /document\.addEventListener\("input", onInput, true\);/);
   assert.match(parts, /if \(!input \|\| event\.target !== input\) return;/);
@@ -317,7 +325,20 @@ test("a + menu still on the v2 default order moves to the panel's; a reordered o
   const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
   const v1Pins = { deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true };
   assert.deepEqual(migrateLayoutDefaults({ pins: v1Pins, order: v1Order }).order, PLUS_MENU_ORDER);
-  assert.equal(PLUS_MENU_LAYOUT, 4);
+  assert.equal(PLUS_MENU_LAYOUT, 5);
+});
+
+test("a + menu still on the layout 4 order moves Create image above Deep research; a reordered one stays", async () => {
+  const { migrateV4Order } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  const v4Order = [
+    "heading:add", "addFiles", "library", "projects",
+    "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse",
+    "heading:chat", "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat", "connectedApps", "skillList",
+  ];
+  assert.deepEqual(migrateV4Order({ order: v4Order }).order, PLUS_MENU_ORDER);
+  assert.deepEqual(migrateV4Order({ order: v4Order.filter((id) => id !== "skillList") }).order, PLUS_MENU_ORDER);
+  const reordered = ["mcp", ...v4Order.filter((id) => id !== "mcp" && id !== "skills")] as Order;
+  assert.deepEqual(migrateV4Order({ order: reordered }).order, reordered);
 });
 
 test("v3 switches (top level or More) all turn on, since a switch now hides its item", async () => {
@@ -388,17 +409,19 @@ test("from the panel's rows a submenu clears the words it sits over, else overla
 
 test("Memory sits in Chat, with Character and Assistant Chat above Compare chat; the first headed default moves there", () => {
   assert.deepEqual(section(PLUS_MENU_ORDER, "heading:chat"), [
-    "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat",
+    "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat", "connectedApps", "skillList",
   ]);
-  const headedV1: Order = [
+  const headedV1 = [
     "heading:add", "addFiles", "library", "projects",
     "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
     "heading:chat", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
-  ];
+  ] as Order;
   assert.deepEqual(normalizePlusMenuOrder(headedV1), PLUS_MENU_ORDER);
   assert.deepEqual(normalizePlusMenuOrder(headedV1.filter((id) => id !== "assistants")), PLUS_MENU_ORDER);
   const moved = [...headedV1.slice(1, 4), headedV1[0], ...headedV1.slice(4)];
-  assert.deepEqual(normalizePlusMenuOrder(moved), moved);
+  // An arrangement of its own keeps it; entries added since slot in after their default predecessor.
+  const exportAt = moved.indexOf("exportChat") + 1;
+  assert.deepEqual(normalizePlusMenuOrder(moved), [...moved.slice(0, exportAt), "connectedApps", "skillList", ...moved.slice(exportAt)]);
 });
 
 test("+ menu search also matches each row's label in the UI language, in both composers", async () => {
@@ -410,7 +433,7 @@ test("+ menu search also matches each row's label in the UI language, in both co
   for (const key of keys) {
     assert.equal(typeof (en.settings.chat.menu as Record<string, unknown>)[key], "string", key);
   }
-  assert.equal((zhCN.settings.chat.menu as Record<string, string>).webSearch !== undefined, true);
+  assert.equal((zhCN.settings.chat.menu as Record<string, unknown>).webSearch !== undefined, true);
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     assert.match(readSrc(file), /matchesPlusQuery\(key, query, searchLabel\(key\)\)/, file);
   }
@@ -418,7 +441,7 @@ test("+ menu search also matches each row's label in the UI language, in both co
 
 test("the Glass + menu's copied heading follows the panel and fits its one-line clip", () => {
   const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
-  assert.match(parts, /new MutationObserver\(update\);\s*\w+\.observe\(viewport, \{ childList: true \}\);/, "swapping in the image picker must refresh data-plus-heading");
+  assert.match(parts, /new MutationObserver\(\(\) => \{\s*watch\(\);\s*update\(\);\s*\}\);\s*\w+\.observe\(viewport, \{ childList: true \}\);/, "swapping in the image picker must refresh data-plus-heading");
   assert.match(parts, /if \(getComputedStyle\(heading\)\.position !== "sticky"\) continue;\s*sticky = true;\s*if \(stuck\) \{\s*pinned = heading;/, "the image picker's static labels must not be pinned over its rows");
   assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /className="plus-menu-section[^"]*"[\s\S]{0,140}?style=\{\{ position: "static"/);
   const css = readSrc("index.css");
@@ -432,6 +455,9 @@ test("the Glass + menu's copied heading follows the panel and fits its one-line 
   assert.match(parts, /content\.style\.setProperty\("--plus-push", `\$\{push\}px`\);/);
   assert.match(block, /clip-path: inset\(max\(0px, calc\([^;]*- var\(--plus-push, 0px\)\)\) 0 0\);/);
   assert.match(block, /translate: 0 calc\(-1 \* var\(--plus-push, 0px\)\);/);
+  assert.match(block, /&::before,\s*& \.create-image-top-fade::after \{\s*content: none;/);
+  assert.match(block, /&\[data-more-below\] > \[data-slot="dropdown-menu-viewport"\] \{\s*--plus-fade-bottom:/);
+  assert.match(parts, /for \(const child of viewport\.children\) observer\.observe\(child\);/, "rows that grow after open must refresh data-more-below");
 });
 
 test("the + menu keeps its side and width while closing, and the panel itself never scrolls", () => {
@@ -443,6 +469,61 @@ test("the + menu keeps its side and width while closing, and the panel itself ne
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(file);
     assert.match(src, /usePlusCloseOnNoResults\(noResults, \(\) => setPlusMenuOpen\(false\)\);/, file);
-    assert.match(src, /<PlusMenuGroup key=\{group\.heading/, file);
+    assert.match(src, /<Fragment key=\{group\.heading \?\? `top-\$\{index\}`\}>\s*\{segments\.map\(\(segment, at\) =>/, file);
   }
+});
+
+test("the + menu only trims its right padding when the scrollbar takes width, so overlay scrollbars keep even sides", () => {
+  assert.match(readSrc("components/assistant-ui/plus-menu-parts.tsx"), /"data-scrollbar-space",\s*viewport\.offsetWidth > viewport\.clientWidth,/);
+  assert.match(readSrc("index.css"), /composer-plus-menu\[data-slot\]\[data-scrollable\]\[data-scrollbar-space\] > \[data-slot="dropdown-menu-viewport"\] \{\s*padding-right:/);
+});
+
+test("Connected apps and the skill list are menu entries: ordered and pinned like rows, drawn as their own section", async () => {
+  const store = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  assert.deepEqual(store.PLUS_MENU_ORDER.slice(-2), ["connectedApps", "skillList"]);
+  assert.deepEqual(store.plusRowSegments(["memory", "connectedApps", "compareChat", "exportChat", "skillList"]), [
+    { section: false, keys: ["memory"] },
+    { section: true, keys: ["connectedApps"] },
+    { section: false, keys: ["compareChat", "exportChat"] },
+    { section: true, keys: ["skillList"] },
+  ]);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /\(!!query \|\| plusPins\[key as PlusMenuItemId\] !== false\) &&\s*\(key === "connectedApps" \? connectors != null : skillMatches\.length > 0 \|\| addSkillShown\);/, file);
+    assert.match(src, /PLUS_MENU_SECTIONS\.has\(key\) \? sectionShown\(key\) :/, file);
+    assert.match(src, /<PlusMenuGroup key=\{segment\.keys\[0\]\}>\{sectionNode\(segment\.keys\[0\]\)\}<\/PlusMenuGroup>/, file);
+    assert.match(src, /<PlusAddSkillRow onAdd=\{\(\) => afterPlusPanelCloses\(\(\) => openAppsPage\(\{ add: true, tab: "skills" \}\)\)\} \/>/, file);
+  }
+  const settings = readSrc("features/settings/tabs/chat-tab.tsx");
+  assert.match(settings, /id: "connectedApps",\s*labelKey: "settings\.chat\.menu\.connectedApps",/);
+  assert.match(settings, /id: "skillList",\s*labelKey: "settings\.chat\.menu\.skillList",/);
+});
+
+test("the Chat menu list has roomy padding, and a heading being renamed is a full pill", () => {
+  const src = readSrc("features/settings/components/chat-menu-order-list.tsx");
+  assert.match(src, /className="flex flex-col rounded-\[22px\] border border-border\/70 p-2\.5"/);
+  assert.match(src, /className="-ml-1 min-w-0 flex-1 rounded-full bg-transparent px-3 py-1\.5 font-medium/);
+  assert.match(src, /className="ml-2 flex size-4 items-center justify-center/);
+});
+
+test("the + menu's scrollbar thumb is 8px wide and sits 10px in from the edge", () => {
+  const css = readSrc("index.css");
+  assert.match(css, /\[data-slot="dropdown-menu-viewport"\]::-webkit-scrollbar \{\s*width: 19px;/);
+  assert.match(css, /border-width: 0 10px 0 1px;\s*\/\*[^*]*\*\/\s*border-radius: 5px 14px 14px 5px \/ 4px;/);
+});
+
+test("the normal chat + menu flushes assistant-ui tap state synchronously on draft restore and skill/prompt inserts", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  const menuStart = thread.indexOf("const [plusOpen, setPlusOpen] = useState(false);");
+  assert.ok(menuStart > 0);
+  const menuEnd = thread.indexOf("<PromptStorageDialog", menuStart);
+  assert.ok(menuEnd > menuStart);
+  const menu = thread.slice(menuStart, menuEnd);
+  assert.match(
+    menu,
+    /const\s+setPlusText\s*=\s*\(next:\s*string\)\s*=>\s*flushResourcesSync\(\(\)\s*=>\s*aui\.composer\(\)\.setText\(next\)\)/,
+  );
+  assert.match(menu, /usePlusMenuSearch\(\s*plusOpen,\s*plusText,\s*setPlusText,/);
+  assert.match(menu, /<PlusSkillRows\s+skills=\{skillMatches\}\s+inputRef=\{inputRef\}\s+setText=\{setPlusText\}\s+pasting=\{search\.pasting\}\s*\/>/);
+  assert.match(menu, /insertSavedPrompt\(inputRef\.current,\s*p\.text,\s*setPlusText\)/);
 });

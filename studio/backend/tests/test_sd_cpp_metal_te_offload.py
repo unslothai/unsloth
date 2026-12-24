@@ -16,6 +16,8 @@ from core.inference import sd_cpp_backend as backend_mod
 from core.inference.diffusion_memory import OFFLOAD_GROUP, OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL
 from core.inference.sd_cpp_args import GPU_TE_ENV, GPU_VAE_ENV
 
+from ._sparse_file import extend_sparse
+
 VAE_MIB = 320
 RESERVE_MIB = 4096
 
@@ -23,7 +25,7 @@ RESERVE_MIB = 4096
 def _files(tmp_path) -> SimpleNamespace:
     path = tmp_path / "vae.safetensors"
     with open(path, "wb") as f:
-        f.truncate(VAE_MIB << 20)
+        extend_sparse(f, VAE_MIB << 20)
     return SimpleNamespace(diffusion_model = None, vae = str(path))
 
 

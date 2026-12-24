@@ -32,6 +32,7 @@ TABS = [
     "personalization",
     "voice",
     "connections",
+    "connectors",
     "library",
     "knowledge",
     "import-export",
@@ -43,6 +44,7 @@ TABS = [
     "browser",
     "computer-use",
     "characters",
+    "assistants",
     "debugging",
     "sandbox",
     "about",
@@ -737,6 +739,30 @@ def run_search_reuse(page, query: str, first_label: str) -> None:
     report["steps"].append("search-reuse")
 
 
+def run_connector_navigation(page) -> None:
+    search = page.locator("[data-connectors-page] [data-connector-search]")
+    search.fill("workspace")
+    add = page.locator("[data-add-menu]")
+    add.click()
+    page.get_by_role("menuitem", name = "Add MCP server").click()
+    page.locator("[data-add-by-hand]").click()
+    page.get_by_text("Remote address", exact = True).click()
+    panel = page.locator('[data-connector-connect="custom"]')
+    panel.locator("#connector-url").fill("invalid")
+    panel.locator("#connector-name").focus()
+    if panel.locator("#connector-url").get_attribute("aria-invalid") != "true":
+        fail("connectors: invalid server URL was not flagged")
+    panel.locator("header button").click()
+    if search.input_value() != "workspace" or not add.evaluate(
+        "el => el === document.activeElement"
+    ):
+        fail("connectors: Back lost the query or keyboard focus")
+    search.press("Escape")
+    if not search.is_visible() or search.input_value():
+        fail("connectors: Escape should clear the filter and keep Settings open")
+    report["steps"].append("connector-navigation")
+
+
 def run(page) -> None:
     if CHUNK_FAIL:
         run_chunk_fail(page)
@@ -766,6 +792,8 @@ def run(page) -> None:
                 f"{snap['elements']} elements, {len(snap['labels'])} labels, "
                 f"blank frames {obs['blank_frames']}/{obs['frames_sampled']}"
             )
+        if tab == "connectors" and snap.get("present"):
+            run_connector_navigation(page)
     report["steps"].append("all-tabs-render")
     assert_model_memory_rows()
 

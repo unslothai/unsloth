@@ -130,7 +130,7 @@ GOLDEN = Path(__file__).resolve().parent / "fixtures" / "launch_plan" / "golden.
 def test_golden_launch_cells(cell, ubatch):
     rows = dict(
         line.split("  ", 1)
-        for line in GOLDEN.read_text().splitlines()
+        for line in GOLDEN.read_text(encoding = "utf-8").splitlines()
         if line and not line.startswith("#")
     )
     assert f" ub={ubatch} " in f" {rows[cell]} "
