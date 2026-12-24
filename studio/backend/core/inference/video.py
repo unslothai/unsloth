@@ -8897,11 +8897,42 @@ def _leaves_load_assembly(run_load: Callable[..., None]) -> Callable[..., None]:
     return wrapper
 
 
+def _release_render_on_unload(method):
+    """A stopped render's traceback can outlive the teardown's collection: drop its frames, then collect again."""
+
+    @functools.wraps(method)
+    def wrapped(self, *args, **kwargs):
+        teardowns = self._teardown_epoch
+        try:
+            return method(self, *args, **kwargs)
+        except BaseException as exc:
+            from .diffusion_failed_load_cleanup import (
+                clear_exception_frames,
+                forget_exception_frames,
+            )
+            if str(exc) == VIDEO_CANCELLED_MSG:
+                forget_exception_frames(exc)
+            else:  # a real failure keeps its traceback for the log
+                clear_exception_frames(exc)
+            raise
+        finally:
+            if self._teardown_epoch != teardowns:
+                try:
+                    clear_gpu_cache()
+                    from .diffusion_cuda_graph import release_when_capture_idle
+                    release_when_capture_idle(release_pinned_host_memory)
+                except Exception as exc:  # noqa: BLE001 - never masks the render's own outcome
+                    logger.debug("video.generate: cache release after unload failed: %s", exc)
+
+    return wrapped
+
+
 class VideoBackend:
     """One loaded video pipeline; loads swap it atomically (same model as images)."""
 
     # (token, thread) of the load reading weights; the next load and Stop wait for it.
     _assembly_owner: Optional[tuple[Optional[int], int]] = None
+    _teardown_epoch = 0
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -19949,6 +19980,7 @@ class VideoBackend:
     @holds_inference
     @vram_budget_scope("video")
     @_encode_after_return
+    @_release_render_on_unload
     def generate(
         self,
         *,
@@ -22553,6 +22585,7 @@ class VideoBackend:
         in flight) AND _lock, so the whole teardown is one atomic step: a generation
         cannot observe a half-torn-down backend."""
         release_load_budget_fraction("video")
+        self._teardown_epoch += 1
         state, self._state = self._state, None
         self._float_seeds = None
         # No MiniMax-H3 condition latent outlives the VAE that encoded it.
@@ -22642,7 +22675,8 @@ class VideoBackend:
                 if model is not None:
                     diffusion_gguf_dense_cache.uninstall(model)
             release_pipe_references(getattr(state, "pipe", None))
-            del state
+            # The loop's last model too (Wan 2.2 A14B's second expert): kept bound, clear_gpu_cache() cannot free it.
+            del state, model
             from .gpu_residency import wait_for_sizing
 
             wait_for_sizing()
