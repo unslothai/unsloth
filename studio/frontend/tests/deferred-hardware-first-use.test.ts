@@ -155,20 +155,23 @@ test("the real route guard keeps hover preloads cold and starts detection on nav
   const rootSource = readSrc("app/routes/__root.tsx");
   const match = /beforeLoad: async \(\{ location, preload \}\) => \{([\s\S]*?)\n  \},\n  component: RootLayout/.exec(rootSource);
   assert.ok(match, "root route guard moved");
+  let noted = 0;
   const beforeLoad = new Function(
     "fetchDeviceType", "routeNeedsHardware", "usePlatformStore",
-    "isChatOnlyAllowed", "waitsOutUnknownVerdict", "redirect",
+    "isChatOnlyAllowed", "waitsOutUnknownVerdict", "redirect", "noteHardwarePageOpened",
     "return async ({ location, preload }) => {" + match[1] + "};",
   )(
     fetchDeviceType, routeNeedsHardware, usePlatformStore,
-    () => true, () => true, () => { throw new Error("unexpected redirect"); },
+    () => true, () => true, () => { throw new Error("unexpected redirect"); }, () => noted++,
   ) as (options: { location: { pathname: string }; preload: boolean }) => Promise<void>;
 
   await beforeLoad({ location: { pathname: "/studio" }, preload: true });
   assert.deepEqual(urls, ["/api/health"]);
+  assert.equal(noted, 0, "a hover is not a visit");
   replies = [GPU];
   await beforeLoad({ location: { pathname: "/studio" }, preload: false });
   assert.deepEqual(urls, ["/api/health", "/api/health?detect_hardware=true"]);
+  assert.equal(noted, 1);
   assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true, "a cold page opens before the check answers");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(usePlatformStore.getState().capabilitiesUnknown(), false);

@@ -16,7 +16,7 @@ import { Navbar } from "@/components/navbar";
 import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { routeNeedsHardware, videoNavHint } from "@/config/hardware-verdict";
+import { noteHardwarePageOpened, routeNeedsHardware, videoNavHint } from "@/config/hardware-verdict";
 import { ApiMonitorOverlay } from "@/features/api-monitor/api-monitor-overlay";
 import { DownloadApprovalDialog } from "@/features/browser/download-approval";
 import {
@@ -423,6 +423,7 @@ function isChatOnlyAllowed(pathname: string, trainAvailable: boolean): boolean {
 
 export const Route = createRootRoute({
   beforeLoad: async ({ location, preload }) => {
+    if (!preload && routeNeedsHardware(location.pathname)) noteHardwarePageOpened();
     const verdictRead = fetchDeviceType({
       // Hover preloads must leave an idle session cold.
       detectHardware: !preload && routeNeedsHardware(location.pathname),

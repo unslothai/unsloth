@@ -12,7 +12,8 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 register("./helpers/vite-env-loader.mjs", import.meta.url);
 registerBundlerResolver();
-installLocalStorageFake().store.set("unsloth_auth_token", "token");
+const { store } = installLocalStorageFake();
+store.set("unsloth_auth_token", "token");
 
 const GPU = { device_type: "linux", chat_only: false, chat_only_reason: null, version: "1" };
 let urls: string[] = [];
@@ -24,11 +25,13 @@ globalThis.fetch = (async (url: string) => {
 }) as unknown as typeof fetch;
 
 const platform = await import("../src/config/env.ts");
+const verdict = await import("../src/config/hardware-verdict.ts");
 let checkpoint = "";
 const { checkHardwareOnTyping } = loadWithStubs<typeof Typing>(
   new URL("../src/features/chat/hardware-on-typing.ts", import.meta.url),
   {
     "@/config/env": platform,
+    "@/config/hardware-verdict": verdict,
     "./external-providers": { isExternalModelId: (id: string) => id.startsWith("external::") },
     "./stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ params: { checkpoint } }) } },
   },
@@ -119,6 +122,37 @@ test("a failed check is not repeated with every key", async () => {
   await type();
   assert.deepEqual(urls, [ASK, ASK], "a replaced backend is asked, with no key in between");
   stop();
+});
+
+test("somebody who opened Train these days has the check done with the page, others do not", async () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const open = async () => {
+    urls = [];
+    platform.forgetMeasuredVerdict();
+    platform.usePlatformStore.setState({ detectionDeferred: false });
+    const stop = checkHardwareOnTyping();
+    // The answer that the check is deferred arrives after the page is up.
+    deferred();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    stop();
+    return urls;
+  };
+  verdict.noteHardwarePageOpened(Date.now() - 2 * DAY);
+  assert.deepEqual(await open(), [ASK]);
+  verdict.noteHardwarePageOpened(Date.now() - 4 * DAY);
+  assert.deepEqual(await open(), []);
+  store.set("unsloth_hardware_page_opened_at", "not a date");
+  assert.deepEqual(await open(), []);
+
+  verdict.noteHardwarePageOpened();
+  online = false;
+  assert.deepEqual(await open(), [ASK], "a failed check is not asked again and again");
+  online = true;
+  store.delete("unsloth_hardware_page_opened_at");
+  assert.match(
+    readSrc("app/routes/__root.tsx"),
+    /if \(!preload && routeNeedsHardware\(location\.pathname\)\) noteHardwarePageOpened\(\);/,
+  );
 });
 
 test("the chat page listens while it is open", () => {
