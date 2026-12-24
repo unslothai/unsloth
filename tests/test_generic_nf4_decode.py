@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastModel's Linear4bit takes Unsloth's NF4 kernel for one-token steps where it was measured faster, and bitsandbytes for
-the rest. Routing on the CPU; the gpu test compares the kernels' output with the dequantized weight."""
+"""FastModel's Linear4bit takes Unsloth's NF4 kernel for one-token steps where it was measured faster."""
 
 from types import SimpleNamespace
 
@@ -125,7 +124,7 @@ def test_install_wraps_the_zoo_hook_once_and_falls_through(monkeypatch, route):
 def test_output_matches_the_dequantized_weight(rows, bias, monkeypatch):
     bnb = pytest.importorskip("bitsandbytes")
     if not D.install_generic_nf4_decode():
-        pytest.skip("our NF4 kernels are off here")
+        pytest.skip(reason = "Triton NF4 kernels need CUDA and a supported Triton")
     monkeypatch.setattr(D, "_own_from", lambda device: (2, 0))
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported(False) else torch.float16
     layer = bnb.nn.Linear4bit(
@@ -193,6 +192,12 @@ def test_a_compiled_mlp_with_small_layers_stays_compiled(aside, monkeypatch):
         assert not aside((_MLP(_Child("nf4")), _rows(4)), {})
 
 
+def test_a_compiled_mlp_stays_compiled_after_our_kernels_failed(aside, monkeypatch):
+    monkeypatch.setattr(D.K, "_USE_NF4_KERNELS", False)
+    with torch.no_grad():
+        assert not aside((_MLP(_Child("nf4")), _rows(4)), {})
+
+
 def test_other_compiled_calls_stay_compiled(aside):
     nf4, x = _MLP(_Child("nf4")), _rows(4)
     with torch.no_grad():
@@ -234,7 +239,7 @@ def test_install_gives_unsloth_zoo_the_hook(monkeypatch):
     from unsloth_zoo.temporary_patches import utils as zoo_utils
 
     if not hasattr(zoo_utils, "EAGER_FORWARD_HOOK"):
-        pytest.skip("this unsloth_zoo has no EAGER_FORWARD_HOOK")
+        pytest.skip(reason = "older unsloth_zoo without EAGER_FORWARD_HOOK")
     monkeypatch.setattr(D.K, "_USE_NF4_KERNELS", True)
     monkeypatch.setattr(zoo, "_bnb_4bit_direct", lambda self, x, state: None)
     monkeypatch.setattr(zoo_utils, "EAGER_FORWARD_HOOK", [None])

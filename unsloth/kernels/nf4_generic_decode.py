@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Decode steps of bitsandbytes' Linear4bit on Unsloth's NF4 kernel with 4 rows, for models without a fast inference
-forward of their own (Gemma 3 / 4, Qwen3.5, every FastModel vision class). fast_linear_forward already takes it for
-Llama, Qwen3 and Mistral. Only on the GPUs and layer sizes in _OWN_FROM; every other call stays with bitsandbytes.
-UNSLOTH_GENERIC_NF4_DECODE=0 turns it off."""
+"""One-token steps of bitsandbytes' Linear4bit on Unsloth's NF4 kernel, for models without a fast inference forward of
+their own (FastModel). UNSLOTH_GENERIC_NF4_DECODE=0 turns it off."""
 
 import functools
 import os
@@ -19,14 +17,8 @@ GENERIC_NF4_DECODE_STATS = {"own": 0}
 _DTYPES = (torch.float16, torch.bfloat16)
 
 
-# GeForce GPUs, compute capability -> (rows, least weight elements) from which Unsloth's kernel is the faster one. An MLP
-# leaves its compiled region for it, which costs a little, so the kernel must win clearly. ms per token, bitsandbytes / ours:
-#   RTX 5060 Ti, 4 rows: Gemma 4 E4B 35.1 / 27.4, Gemma 3 4B 31.4 / 25.5, Gemma 3 1B 10.7 / 10.3; one 2560 x 10240 weight
-#     161 / 111 us. 2 rows: E4B 22.0 / 23.6. 3 rows: Gemma 3 1B 9.62 / 9.75.
-#   RTX 4090, 4 rows: Gemma 4 12B (3840 x 15360) 37.1 / 30.5, but E4B 16.6 / 16.7 and Gemma 3 4B (both 2560 x 10240)
-#     16.6 / 16.6. 1 row: E4B 12.2 / 12.7.
-# A GPU that is not listed keeps bitsandbytes. Fixed like _GEMV_ROWS_BY_ARCH, not timed at the first decode: the kernels
-# round differently, so a timed choice could change the tokens from run to run.
+# GeForce GPUs by compute capability: (rows, least weight elements) from which our kernel wins clearly end to end.
+# Unlisted GPUs keep bitsandbytes. Not timed at runtime: the kernels round differently, so tokens could change per run.
 _OWN_FROM = {(8, 9): (4, 40 * 2**20), (12, 0): (4, 0)}
 _NEVER = (1 << 30, 0)
 _OWN_FROM_DEVICE = {}
@@ -92,7 +84,6 @@ def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
 
 
 def _holds_nf4(module, least_elements = 0):
-    """Any direct child is a bitsandbytes 4-bit layer of that size (a LoRA layer's base counts)."""
     for child in module._modules.values():
         base = child._modules.get("base_layer", child) if child is not None else None
         # The Parameter itself: `.weight` of a packed GGUF or MXFP4 layer decodes the whole matrix.
@@ -110,8 +101,7 @@ def _on_cuda(x):
 
 
 def _compiled_forward_steps_aside(args, kwargs):
-    """True for a one-token step of a compiled module (the MLPs) whose 4-bit layers _own_kernel takes: inside
-    torch.compile they would run bitsandbytes' kernel."""
+    """True for a one-token step of a compiled module whose 4-bit layers _own_kernel takes."""
     if len(args) + len(kwargs) != 2 or not args or torch.is_grad_enabled():
         return False
     module = args[0]
@@ -123,7 +113,7 @@ def _compiled_forward_steps_aside(args, kwargs):
     least_rows, least_elements = _own_from(x.device)
     if not least_rows <= x.shape[0] <= K._gemv_rows_cap(x.device):
         return False
-    return K._TRITON_GEMV_EAGER and _holds_nf4(module, least_elements)
+    return K._USE_NF4_KERNELS and K._TRITON_GEMV_EAGER and _holds_nf4(module, least_elements)
 
 
 def install_generic_nf4_decode():
@@ -155,7 +145,7 @@ def install_generic_nf4_decode():
     zoo._bnb_4bit_direct = own_or_direct
     from unsloth_zoo.temporary_patches import utils as zoo_utils
 
-    # An older unsloth_zoo has no hook: the layers inside compiled modules stay with bitsandbytes.
+    # Older unsloth_zoo has no hook.
     if hasattr(zoo_utils, "EAGER_FORWARD_HOOK"):
         zoo_utils.EAGER_FORWARD_HOOK[0] = _compiled_forward_steps_aside
     return True
