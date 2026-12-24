@@ -130,3 +130,90 @@ def test_existing_scalar_layer_adapter_matches_the_same_request(monkeypatch):
         layers_pattern = "layers",
     )
     assert again is wrapped
+
+
+def _tiny_llama_with_experts():
+    """One module per expert, as transformers 4 builds MoE layers: "model.layers.1.mlp.experts.0.up_proj"."""
+    model = _tiny_llama_with_aux_stack()
+    del model.model.aux
+    for layer in model.model.layers:
+        layer.mlp.experts = torch.nn.ModuleList(
+            [torch.nn.ModuleDict({"up_proj": torch.nn.Linear(16, 16)}) for _ in range(3)]
+        )
+    return model
+
+
+_EXPERT_LAYER_1 = {"model.layers.1.self_attn.q_proj", "model.layers.1.mlp.up_proj"} | {
+    f"model.layers.1.mlp.experts.{i}.up_proj" for i in range(3)
+}
+
+
+def _wrapped_names(wrapped):
+    return {
+        name.removeprefix("base_model.model.").removesuffix(".lora_A")
+        for name, _ in wrapped.named_modules()
+        if name.endswith(".lora_A")
+    }
+
+
+@pytest.mark.parametrize("path", ["llama", "vision"])
+@pytest.mark.parametrize("request_", [{"layers_to_transform": [1]}, {"finetune_last_n_layers": 1}])
+def test_layer_filter_is_not_read_as_the_expert_index(monkeypatch, path, request_):
+    """PEFT < 0.20 trained expert 1 of every layer instead of layer 1."""
+    import unsloth.models.vision as vision_module
+
+    def capture(model, lora_config, *args, **kw):
+        raise _Captured(lora_config)
+
+    module, loader = {
+        "llama": (llama_module, FastLlamaModel),
+        "vision": (vision_module, vision_module.FastBaseModel),
+    }[path]
+    monkeypatch.setattr(module, "_get_peft_model", capture)
+    monkeypatch.setenv("UNSLOTH_USE_NEW_MODEL", "0")
+    monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "0")
+    with pytest.raises(_Captured) as info:
+        loader.get_peft_model(
+            _tiny_llama_with_experts(),
+            r = 4,
+            target_modules = ["q_proj", "up_proj"],
+            use_gradient_checkpointing = False,
+            **request_,
+        )
+    wrapped = get_peft_model(_tiny_llama_with_experts(), info.value.args[0])
+    assert _wrapped_names(wrapped) == _EXPERT_LAYER_1
+
+
+@pytest.mark.parametrize("stored_pattern", [None, ["layers"]])
+def test_same_layer_request_matches_the_stored_expert_adapter(monkeypatch, stored_pattern):
+    """None: an adapter from before the pattern was added, or made on a newer PEFT."""
+    from peft import LoraConfig
+    from unsloth.models.vision import _outer_layers_pattern
+
+    monkeypatch.setenv("UNSLOTH_USE_NEW_MODEL", "0")
+    monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "0")
+    model = _tiny_llama_with_experts()
+    if stored_pattern and _outer_layers_pattern(model, [1]) != stored_pattern:
+        pytest.skip("this PEFT needs no pattern")
+    config = LoraConfig(
+        r = 4,
+        lora_alpha = 16,
+        target_modules = ["q_proj", "up_proj"],
+        layers_to_transform = [1],
+        layers_pattern = stored_pattern,
+        task_type = "CAUSAL_LM",
+    )
+    wrapped = get_peft_model(model, config)
+    again = FastLlamaModel.get_peft_model(
+        wrapped,
+        r = 4,
+        target_modules = ["q_proj", "up_proj"],
+        use_gradient_checkpointing = False,
+        layers_to_transform = [1],
+    )
+    assert again is wrapped
+
+
+def test_models_without_nested_stacks_keep_no_pattern(monkeypatch):
+    config = _lora_config(monkeypatch, layers_to_transform = [1])
+    assert config.layers_pattern is None

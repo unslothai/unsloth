@@ -3930,6 +3930,28 @@ def _in_layers(
     return index in layers_to_transform
 
 
+def _outer_layers_pattern(
+    model,
+    layers_to_transform,
+    layers_pattern = None,
+):
+    """layers_pattern for a list of targets. PEFT < 0.20 reads the last number in a name as the layer, which in
+    "layers.31.mlp.experts.0.up_proj" is the expert, so name the outer stacks ("layers") for it."""
+    if layers_to_transform is None or layers_pattern:
+        return layers_pattern
+    from peft import LoraConfig
+    from peft.tuners.tuners_utils import check_target_module_exists
+
+    probe = LoraConfig(target_modules = ["proj"], layers_to_transform = [1])
+    if check_target_module_exists(probe, "model.layers.1.experts.0.proj"):
+        return layers_pattern
+    names = [name.split(".") for name, _ in model.named_modules()]
+    numbered = [(name, [i for i in range(2, len(name) - 1) if name[i].isdigit()]) for name in names]
+    if not any(len(at) > 1 for _, at in numbered):
+        return layers_pattern
+    return sorted({name[at[0] - 1] for name, at in numbered if at})
+
+
 def _regex_targets_as_names(
     model,
     target_modules,
@@ -7531,6 +7553,8 @@ class FastBaseModel:
         if _expanded:
             # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
             layers_to_transform = layers_pattern = None
+        else:
+            layers_pattern = _outer_layers_pattern(model, layers_to_transform, layers_pattern)
 
         from ._moe_lora_dropout import drop_blocked_expert_targets, lora_config_dropout
 
