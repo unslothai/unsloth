@@ -7967,6 +7967,7 @@ export const ar = {
       droppedImagesFailed: "تعذّر إرفاق الصور المُفلَتة",
       droppedDocumentFailed: "تعذّر إرفاق المستند المُفلَت",
       audioReadFailed: "تعذّرت قراءة هذا الملف الصوتي.",
+      loadChatFailed: "تعذّر تحميل هذه المحادثة",
       prepareAttachmentsFailed: "تعذّر تجهيز المرفقات",
       removeOrRetryFile: "أزل الملف أو أعد المحاولة، ثم أرسل رسالتك.",
       sendWithoutFile: "الإرسال بدون الملف",

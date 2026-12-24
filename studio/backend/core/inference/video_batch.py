@@ -598,12 +598,13 @@ class AllCancelled:
         self._own = threading.Event()
         self._hard = hard
 
+    def stopped_by_users(self) -> bool:
+        return self._own.is_set() or (
+            self.leader.is_set() and all(event.is_set() for event in self._others())
+        )
+
     def is_set(self) -> bool:
-        if self._own.is_set():
-            return True
-        if self.leader.is_set() and all(event.is_set() for event in self._others()):
-            return True
-        return bool(self._hard is not None and self._hard())
+        return self.stopped_by_users() or bool(self._hard is not None and self._hard())
 
     def set(self) -> None:
         self._own.set()
