@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DPO and GRPO under Ulysses context parallel, alone and with data parallel, through
+"""DPO and GRPO under Ulysses context parallel, alone and composed with tensor / data parallel on one mesh, through
 FastLanguageModel and Unsloth's compiled trainers (gloo CPU ranks), vs the same script in one process: losses,
 the first step's gradients and the adapter after two optimizer steps (tests/_cp_tp_rl_worker.py)."""
 
@@ -198,8 +198,10 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
     [
         (2, "cp=2", 2, 1, 1),
         (4, "dp=2,cp=2", 2, 1, 2),
+        (4, "tp=2,cp=2", 2, 2, 1),
+        (8, "dp=2,tp=2,cp=2", 2, 2, 2),
     ],
-    ids = ["cp2", "dp2_cp2"],
+    ids = ["cp2", "dp2_cp2", "cp2_tp2", "dp2_cp2_tp2"],
 )
 def test_rl_layouts_match_one_process(reference, kind, world, layout, cp, tp, dp):
     _check(reference, kind, "Qwen3", world, layout, cp, tp, dp)
@@ -274,3 +276,25 @@ def test_context_parallel_on_vision_language_and_moe_models_matches_one_process(
     ):
         pytest.skip(reason = "SFT and DPO of the families with a router loss")
     _check(reference, kind, arch, 2, "cp=2", 2, 1, 1, **_DEFAULTS[run])
+
+
+_RUNS = {
+    "lora-block": dict(compile = True),
+    "qlora-block-unsloth_gc": dict(four = True, compile = True, gc = "unsloth"),
+    "qlora-eager": dict(four = True),
+    "qlora-eager-packed": dict(four = True, args = dict(packing = True)),
+    "qlora-block-packed": dict(four = True, compile = True, args = dict(packing = True)),
+    "full-block": dict(full = True, compile = True),
+    "full-eager-unsloth_gc": dict(full = True, gc = "unsloth"),
+}
+
+
+@pytest.mark.parametrize("run", list(_RUNS))
+@pytest.mark.parametrize("kind", ["sft", "dpo", "grpo"])
+def test_cp_x_tp_training_modes_match_one_process(reference, kind, run):
+    if run.endswith("packed") and kind != "sft":
+        pytest.skip(reason = "TRL packs rows in SFTTrainer only")
+    run = _RUNS[run]
+    if run.get("four"):
+        pytest.importorskip("bitsandbytes")
+    _check(reference, kind, "Qwen3", 4, "tp=2,cp=2", 2, 2, 1, **run)

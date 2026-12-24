@@ -1131,6 +1131,7 @@ class ContextParallelManager:
         None  # set by _install_cp_router_aux: the router aux loss is formed over the cp group
     )
     router_aux_full_mask = False
+    _peers = None
     in_training_step = (
         False  # inside Trainer.training_step (the loss there is multiplied by the world size)
     )
@@ -1178,6 +1179,15 @@ class ContextParallelManager:
     @property
     def group(self):
         return self.mesh.get_group()
+
+    @property
+    def peers(self):
+        """The process group of the ranks that hold the same rows (_row_copies)."""
+        if self.layout is None or self.layout.tp == 1:
+            return self.group
+        if self._peers is None:
+            self._peers = self.layout.mesh()[("cp", "tp")]._flatten("cp_tp").get_group()
+        return self._peers
 
     def attach_attention_hooks(self, model: torch.nn.Module) -> None:
         self._ring_float32 = _compute_dtype(model) == torch.float32
@@ -3399,6 +3409,12 @@ def _manager_scope(manager) -> Iterator[None]:
         _activate(previous)
 
 
+def _row_copies(manager) -> int:
+    """Ranks holding the same rows: cp peers, times the tensor parallel ranks of a composed layout."""
+    layout = getattr(manager, "layout", None)
+    return manager.size * (layout.tp if layout is not None else 1)
+
+
 def _map_leaves(
     obj,
     fn,
@@ -3437,8 +3453,9 @@ class _OnDevice:
 
 
 def _broadcast_from_group_root(obj, manager, device):
-    """CP rank 0 sends its object (tensors through CPU) so every peer scores the same samples."""
-    group = manager.group
+    """The first rank of the ranks that share rows sends its object (tensors through CPU), so every peer scores
+    the same samples. Under cp x tp those are the cp and tp peers together."""
+    group = getattr(manager, "peers", None) or manager.group
     src = dist.get_global_rank(group, 0)
     # Peers overwrite their payload with the root's, so only the root copies its tensors to the host.
     payload = [_map_leaves(obj, _OnDevice) if dist.get_rank() == src else None]
@@ -3601,8 +3618,8 @@ def _check_same_prompts(prompts, manager) -> None:
     import pickle
 
     digest = hashlib.sha256(pickle.dumps(prompts)).hexdigest()
-    digests = [None] * manager.size
-    dist.all_gather_object(digests, digest, group = manager.group)
+    digests = [None] * _row_copies(manager)
+    dist.all_gather_object(digests, digest, group = getattr(manager, "peers", None) or manager.group)
     if len(set(digests)) != 1:
         raise RuntimeError(
             "Unsloth: context parallel peers received different prompts; the dataloader must shard "
@@ -3894,8 +3911,12 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         _refuse_router_aux_loss_after_init(self, size, backend, rl = True)
         _check_rl_config(self, kind)
         ref_model = getattr(self, "ref_model", None)
-        _check_cp_trainer(self, size, backend, [self.model, ref_model])
-        manager = ContextParallelManager(size, backend)
+        layout = _composed_layout(size)
+        # tensor parallel beside cp: the cp axis of the one root mesh, as for SFT
+        composed = {} if layout is None else {"tp": layout.tp}
+        _check_cp_trainer(self, size, backend, [self.model, ref_model], **composed)
+        composed = {} if layout is None else {"layout": layout}
+        manager = ContextParallelManager(size, backend, **composed)
         # context_parallel_size in DPOConfig / GRPOConfig alone (no UNSLOTH_CP_SIZE at import), as for SFT.
         from .nccl_env import apply_ulysses_graph_register_env
 
@@ -3908,7 +3929,10 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         if kind == "grpo_trainer":
             # CP peers are contiguous ranks holding the same rollouts, so TRL's world gathers see each row
             # size times: count it once and score it with the group root's rewards, as tensor parallel does.
-            self.accelerator.__dict__.setdefault(_ROLLOUT_COPIES, size)
+            self.accelerator.__dict__.setdefault(
+                _ROLLOUT_COPIES,
+                size if getattr(manager, "layout", None) is None else _row_copies(manager),
+            )
             # Under CP every peer runs the same forwards, so GRPO keeps the padded path.
             unwrap = getattr(getattr(self, "accelerator", None), "unwrap_model", None)
             for module in (self.model, unwrap(self.model) if unwrap else self.model):
@@ -3977,9 +4001,10 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             share = None
         if share is not None:
             snapshot = _metrics_snapshot(self)
-            # Each peer generates its own share, so the gathers inside _generate see every row once.
+            # Each peer generates its own share, so the gathers inside _generate see every row once (once per tensor
+            # parallel rank under cp x tp).
             copies = self.accelerator.__dict__.get(_ROLLOUT_COPIES)
-            self.accelerator.__dict__[_ROLLOUT_COPIES] = 1
+            self.accelerator.__dict__[_ROLLOUT_COPIES] = _row_copies(manager) // manager.size
             row_tools = getattr(self, "_unsloth_batch_tools", None)
             self._unsloth_batch_tools = row_tools and row_tools[share]
             try:
@@ -4028,7 +4053,7 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         manager = getattr(self, "_context_parallel_manager", None)
         # TRL sizes a generation batch for every process; CP peers share one data parallel slice.
         if manager is not None and hasattr(sampler, "mini_repeat_count"):
-            sampler.batch_size = sampler.batch_size // manager.size
+            sampler.batch_size = sampler.batch_size // _row_copies(manager)
         return sampler
 
     @functools.wraps(originals["train"])
@@ -4076,7 +4101,7 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         total = originals["get_total_train_batch_size"](self, *args, **kwargs)
         manager = getattr(self, "_context_parallel_manager", None)
         # CP peers share one batch, as for SFT: transformers counts every rank as data parallel.
-        return total // manager.size if manager is not None else total
+        return total // _row_copies(manager) if manager is not None else total
 
     # Bound per CP-enabling trainer, as for SFT; trainers without CP keep the class's methods.
     cp_methods = {
