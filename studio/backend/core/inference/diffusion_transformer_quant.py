@@ -1858,8 +1858,7 @@ _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8"
 
 # Only archs with measured W8A8 rows (kernels accept all gfx11/12); others stay weight-only. Widen per measurement.
 RDNA_EXPLICIT_W8A8_ARCHS = frozenset({"gfx1151"})
-# Built at load, no hosted file: families measured on more archs. Krea-2-Turbo on an R9700 (1024^2, 8 steps): 6.2 to
-# 6.5 s per image, 11.3 s with streamed bf16. AUTO takes it through ``ROCM_DISCRETE_ARCH_FAMILIES``.
+# Built at load, no hosted file: families measured on more archs. AUTO takes them through ``ROCM_DISCRETE_ARCH_FAMILIES``.
 RDNA_EXPLICIT_W8A8_FAMILY_ARCHS = {"krea-2": frozenset({"gfx1201"})}
 # Explicit W8A8 rows measured on the compiled tier only; the eager tier (no compile) keeps them weight-only.
 RDNA_EXPLICIT_W8A8_COMPILED_ONLY = frozenset({"krea-2", "z-image"})

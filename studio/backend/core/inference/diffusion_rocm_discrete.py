@@ -14,7 +14,7 @@ ROCM_DISCRETE_AUTO_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_AUTO_INT8"
 
 # Measured on RX 9060 XT (z-image: int8 resident 13.4-18.9 s/image, bf16 streamed 190-326 s); widen per measurement.
 ROCM_DISCRETE_MEASURED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base", "z-image"})
-# Measured on one chip only. Krea-2 (R9700, 1024^2, 8 steps): int8 resident 6.2 to 6.5 s/image, bf16 streamed 11.3 s.
+# Measured on one chip only (Krea-2: R9700).
 ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {"krea-2": frozenset({"gfx1201"})}
 # The measured pair, plus qwen-image-2.1: its 1024^2 peak (8136 MiB, R9700) fits the table's untiled-decode column.
 ROCM_CALIBRATED_FAMILIES = ROCM_DISCRETE_MEASURED_FAMILIES | frozenset({"qwen-image-2.1"})
