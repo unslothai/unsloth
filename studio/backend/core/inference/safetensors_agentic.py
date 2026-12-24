@@ -1972,6 +1972,9 @@ def run_safetensors_tool_loop(
                     kwargs["background_tasks"] = True
                 if _read is not None:
                     kwargs["started_read"] = _read
+                # A Block saved while the approval card was open still stops the call.
+                if _accepts_kwarg(execute_tool, "rules_model"):
+                    kwargs["rules_model"] = model
                 return execute_tool(_decision.tool_name, _decision.arguments, **kwargs)
 
             try:

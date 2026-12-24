@@ -70442,6 +70442,9 @@ class LlamaCppBackend:
                             execute_tool, "background_tasks"
                         ):
                             kwargs["background_tasks"] = True
+                        # A Block saved while the approval card was open still stops the call.
+                        if accepts_kwarg(execute_tool, "rules_model"):
+                            kwargs["rules_model"] = hook_model
                         return execute_tool(
                             _decision.tool_name,
                             _decision.arguments,

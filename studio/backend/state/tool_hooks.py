@@ -432,6 +432,7 @@ def execution_refusal(
     name: str,
     arguments: Any,
     *,
+    model: Optional[str] = None,
     session_id: Optional[str] = None,
     thread_id: Optional[str] = None,
 ) -> Optional[str]:
@@ -440,7 +441,7 @@ def execution_refusal(
     verdict = evaluate(
         name,
         arguments,
-        model = run.model if run else None,
+        model = model or (run.model if run else None),
         session_id = session_id or (run.session_id if run else None),
         thread_id = thread_id or (run.thread_id if run else None),
     )

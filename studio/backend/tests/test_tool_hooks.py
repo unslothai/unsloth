@@ -429,6 +429,45 @@ class TestToolLoop:
         assert end["provenance"]["approval_outcome"] == "blocked"
         assert '"never"' in end["result"]
 
+    def test_a_model_block_saved_while_the_card_waits_stops_the_call(
+        self, rules, owner, monkeypatch
+    ):
+        from core.inference.tools import execute_tool
+
+        rules([dict(PUSH_UPSTREAM)])
+
+        def allow_after_block(*_args, **_kwargs):
+            rules(
+                [
+                    {
+                        "tool": "terminal",
+                        "action": "deny",
+                        "name": "late block",
+                        "scope": "model",
+                        "scope_value": "*qwen4*",
+                    }
+                ]
+            )
+            return "allow"
+
+        monkeypatch.setattr(agentic, "wait_tool_decision", allow_after_block)
+        events = list(
+            agentic.run_safetensors_tool_loop(
+                single_turn = _turns(
+                    _tool_call("terminal", '{"command": "echo git push unslothai"}'), "done"
+                ),
+                messages = [{"role": "user", "content": "push it"}],
+                tools = [{"type": "function", "function": {"name": "terminal"}}],
+                execute_tool = execute_tool,
+                session_id = "s",
+                confirm_tool_calls = True,
+                bypass_permissions = False,
+                model = "unsloth/Qwen4-35B-A3B-GGUF",
+            )
+        )
+        [end] = [e for e in events if e["type"] == "tool_end"]
+        assert hooks.DENIED_MESSAGE.format(name = "late block") in end["result"]
+
     def test_an_ask_rule_with_no_card_to_show_is_refused(self, rules, owner, monkeypatch):
         rules([dict(PUSH_UPSTREAM)])
         events, ran, waited = _run_loop(monkeypatch, confirm = False, bypass = True)

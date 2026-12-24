@@ -36571,6 +36571,12 @@ async def _proxy_to_external_provider(
             thread_id = _claude_thread if provider_type == "claude_agent" else payload.thread_id,
             prompt_progress = bool(payload.stream),
         )
+        # A paused hosted call in the history is declared again whatever enabled_tools says.
+        withheld_hosted = HOSTED_TOOL_NAMES - set(
+            _ungated_hosted_tools(payload, model, sorted(HOSTED_TOOL_NAMES))
+        )
+        if withheld_hosted:
+            _provider_kwargs["withheld_hosted_tools"] = withheld_hosted
         # A managed runtime that drops a reply still closes with [DONE]; it is cut short, not done.
         managed_finish = _TurnFinish()
         if run_studio_tool_loop:

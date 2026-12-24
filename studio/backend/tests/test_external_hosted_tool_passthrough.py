@@ -359,6 +359,8 @@ def test_a_tool_rule_withholds_a_hosted_tool(monkeypatch, rule, sent):
     finally:
         tool_hooks.invalidate()
     assert FakeExternalClient.last["passthrough"]["enabled_tools"] == sent
+    withheld = FakeExternalClient.last["passthrough"].get("withheld_hosted_tools", frozenset())
+    assert withheld == {"web_search", "code_execution"} - set(sent)
 
 
 def test_a_code_execution_with_run_tools_locally_still_answers_the_confirm_gate(monkeypatch):

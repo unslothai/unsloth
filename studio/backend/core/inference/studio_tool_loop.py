@@ -2424,6 +2424,9 @@ async def _stream_with_studio_tools(
                     execute_tool, "background_tasks"
                 ):
                     kwargs["background_tasks"] = True
+                # A Block saved while the approval card was open still stops the call.
+                if accepts_kwarg(execute_tool, "rules_model"):
+                    kwargs["rules_model"] = run.model
                 return execute_tool(call.tool_name, call.arguments, **kwargs)
 
             tool_stream: Any = started_fetches.pop(call_index, None)

@@ -371,6 +371,30 @@ _GEMINI3_FAMILY = re.compile(r"^gemini-(?:[3-9]|\d{2,})(?:\.\d+)?-")
 _GEMINI3_PRO = re.compile(r"^gemini-(?:[3-9]|\d{2,})(?:\.\d+)?-pro")
 
 
+def _without_server_calls(
+    messages: list[dict[str, Any]], call_ids: set[str]
+) -> list[dict[str, Any]]:
+    """``messages`` without the unanswered hosted calls ``call_ids``. Anthropic rejects an assistant
+    message that ends in thinking, so thinking left at the end goes too, and an emptied message with it."""
+    kept = []
+    for message in messages:
+        content = message["content"]
+        if message["role"] == "assistant" and isinstance(content, list):
+            blocks = [
+                block
+                for block in content
+                if not (block.get("type") == "server_tool_use" and block.get("id") in call_ids)
+            ]
+            if len(blocks) != len(content):
+                while blocks and blocks[-1].get("type") in ("thinking", "redacted_thinking"):
+                    blocks.pop()
+                if not blocks:
+                    continue
+                message = {**message, "content": blocks}
+        kept.append(message)
+    return kept
+
+
 def _anthropic_text_is_sendable(value: Any) -> bool:
     """Anthropic rejects empty and whitespace-only text; the composer joins with "\\n"."""
     if isinstance(value, str):
@@ -2316,6 +2340,7 @@ class ExternalProviderClient:
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
         prompt_progress: bool = False,
         grammar_tools: Optional[list[dict[str, Any]]] = None,
+        withheld_hosted_tools: frozenset[str] = frozenset(),
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in; prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
         self.set_header_context(thread_id, model)
@@ -2404,6 +2429,7 @@ class ExternalProviderClient:
                 tools = tools,
                 response_format = response_format,
                 read_timeout = read_timeout,
+                withheld_hosted_tools = withheld_hosted_tools,
             ):
                 yield line
             return
@@ -3326,6 +3352,7 @@ class ExternalProviderClient:
         tools: Optional[list[dict[str, Any]]] = None,
         response_format: Optional[dict[str, Any]] = None,
         read_timeout: Optional[float] = None,
+        withheld_hosted_tools: frozenset[str] = frozenset(),
     ) -> AsyncGenerator[str, None]:
         """call Anthropic Messages and translate its SSE into OpenAI stream events."""
         import json as _json
@@ -3621,6 +3648,17 @@ class ExternalProviderClient:
                     pending_server_calls[block["id"]] = block["name"]
                 elif block.get("tool_use_id"):
                     pending_server_calls.pop(block["tool_use_id"], None)
+        # Declaring a replayed call's tool would run it, so a call a tool rule withholds leaves the history.
+        withheld_calls = {
+            call_id
+            for call_id, name in pending_server_calls.items()
+            if ("code_execution" if name.endswith("_code_execution") else name)
+            in withheld_hosted_tools
+        }
+        if withheld_calls:
+            filtered = _without_server_calls(filtered, withheld_calls)
+            for call_id in withheld_calls:
+                del pending_server_calls[call_id]
         pending_hosted_tools = set(pending_server_calls.values())
         if pending_hosted_tools & {"bash_code_execution", "text_editor_code_execution"}:
             pending_hosted_tools.add("code_execution")
