@@ -417,19 +417,24 @@ def test_a_lora_load_on_an_offloaded_plan_reads_the_hosted_int8_denoiser(monkeyp
     assert _settle(backend, loras = LORA) == "int8"
 
 
-@pytest.mark.parametrize("why", ["switch", "family", "rocm", "native"])
+@pytest.mark.parametrize("why", ["switch", "family", "native"])
 def test_a_lora_load_keeps_the_dense_path_where_adapters_cannot_attach(monkeypatch, why):
     backend = _settle_backend(monkeypatch, scheme = "int8")
     if why == "switch":
         monkeypatch.setenv("UNSLOTH_DIFFUSION_HOSTED_INT8_LORA", "0")
     elif why == "family":
         monkeypatch.setattr(denoiser_mod, "_HOSTED_INT8_LORA_FAMILIES", frozenset(), raising = False)
-    elif why == "rocm":
-        monkeypatch.setattr(dmod, "dense_transformer_supported", lambda _t: False)
-        monkeypatch.setattr(DiffusionBackend, "_rocm_hosted_int8_seed", lambda *_a, **_k: "int8")
     else:
         monkeypatch.setattr(dmod, "native_quant_scheme", lambda *_a, **_k: "int8")
     assert _settle(backend, loras = LORA) is None
+
+
+def test_a_lora_load_on_radeon_reads_the_hosted_int8_denoiser(monkeypatch):
+    backend = _settle_backend(monkeypatch, scheme = "int8")
+    monkeypatch.setattr(dmod, "dense_transformer_supported", lambda _t: False)
+    monkeypatch.setattr(DiffusionBackend, "_rocm_hosted_int8_seed", lambda *_a, **_k: "int8")
+    assert _settle(backend, loras = LORA) == "int8"
+    assert _settle(backend, loras = LORA, memory_mode = "balanced") is None
 
 
 def _balanced_backend(
