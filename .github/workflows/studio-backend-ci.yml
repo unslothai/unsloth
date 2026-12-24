@@ -180,13 +180,13 @@ jobs:
               --ignore-glob=tests/test_diffusion*.py
           - python: '3.13'
             scope: full
-            shard: diffusion
-            # Everything but test_diffusion*: one letter at a time, so test_diffusers* stays in a-g.
+            shard: diffusion+t
+            # Everything but test_diffusion* and test_t*: one letter at a time, so test_diffusers* stays in a-g.
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!d]*.py
+              --ignore-glob=tests/test_[!dt]*.py
               --ignore-glob=tests/test_d[!i]*.py
               --ignore-glob=tests/test_di[!f]*.py
               --ignore-glob=tests/test_dif[!f]*.py
@@ -216,7 +216,7 @@ jobs:
             shard: rest
             selection: >-
               tests/
-              --ignore-glob=tests/test_[a-r]*.py
+              --ignore-glob=tests/test_[a-rt]*.py
           - python: '3.11'
             scope: floor-spot-check
             shard: floor

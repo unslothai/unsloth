@@ -165,8 +165,8 @@ class TestEveryTestFileLandsInExactlyOneShard:
             ("tests/test_dog.py", "a-g"),
             ("tests/test_diffusers_new.py", "a-g"),
             ("tests/test_diffuse.py", "a-g"),
-            ("tests/test_diffusion_new.py", "diffusion"),
-            ("tests/test_diffusion.py", "diffusion"),
+            ("tests/test_diffusion_new.py", "diffusion+t"),
+            ("tests/test_diffusion.py", "diffusion+t"),
             ("tests/test_grape.py", "a-g"),
             ("tests/test_kiwi.py", "h-l+r"),
             ("tests/test_lime.py", "h-l+r"),
@@ -175,6 +175,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
             ("tests/test_night.py", "m-q"),
             ("tests/test_raisin.py", "h-l+r"),
             ("tests/test_squash.py", _CATCH_ALL),
+            ("tests/test_tulip.py", "diffusion+t"),
             ("tests/test_yam.py", _CATCH_ALL),
         ],
     )
@@ -232,7 +233,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
         )
         assert not dirs, (
             f"{dirs} would be collected by no shard, because the catch-all's "
-            "tests/test_[a-r]*.py excludes nested paths too (fnmatch * crosses /). Rename "
+            "tests/test_[a-rt]*.py excludes nested paths too (fnmatch * crosses /). Rename "
             "the directory, or give the catch-all an explicit root for it."
         )
         hybrids = sorted(
@@ -242,7 +243,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
         )
         assert not hybrids, (
             f"{hybrids} match both default discovery patterns, so the ranged shards drop "
-            "them for the _test.py suffix and the catch-all drops them for the test_[a-r]* "
+            "them for the _test.py suffix and the catch-all drops them for the test_[a-rt]* "
             "range, leaving them in no shard. Drop one of the two markers from the name."
         )
 
@@ -348,7 +349,7 @@ class TestTheGuardIsNotVacuous:
         broken = {
             "a-k": (["tests/"], [], ["tests/*/*", "tests/test_[l-z]*.py"]),
             "l-r": (["tests/"], [], ["tests/*/*", "tests/test_[a-k]*.py", "tests/test_[s-z]*.py"]),
-            _CATCH_ALL: (["tests/"], [], ["tests/test_[a-r]*.py"]),
+            _CATCH_ALL: (["tests/"], [], ["tests/test_[a-rt]*.py"]),
         }
         assert _claiming_shards("tests/test_Zebra.py", broken) == ["a-k", "l-r", _CATCH_ALL]
         assert _claiming_shards("tests/test_apple.py", broken) == ["a-k"]
