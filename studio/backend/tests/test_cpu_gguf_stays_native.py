@@ -277,14 +277,40 @@ def test_the_start_probe_classifies_loader_failures(returncode, kind):
     assert b.classify_start_status("sd-cli.exe", 1) is None
 
 
+_LOADED_GGUF = {"loaded": True, "model_kind": "gguf", "family": "z-image", "engine": "sd_cpp"}
+
+
 def test_status_tells_the_page_to_hide_the_diffusers_choice(monkeypatch):
+    from models.inference import DiffusionStatusResponse
+
+    def allowed():
+        # Through the response model: a field it does not declare never reaches the page.
+        return DiffusionStatusResponse(**r.annotate_status(_LOADED_GGUF)).gguf_diffusers_allowed
+
     _device(monkeypatch, "cpu")
-    assert r.engine_choice_status({"loaded": False})["gguf_diffusers_allowed"] is False
+    assert allowed() is False
     monkeypatch.setenv(r.CPU_GGUF_DIFFUSERS_FALLBACK_ENV, "1")
-    assert r.engine_choice_status({"loaded": False})["gguf_diffusers_allowed"] is True
+    assert allowed() is True
     monkeypatch.delenv(r.CPU_GGUF_DIFFUSERS_FALLBACK_ENV)
     _device(monkeypatch, "cuda")
-    assert r.engine_choice_status({"loaded": False})["gguf_diffusers_allowed"] is True
+    assert allowed() is True
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {"loaded": False},
+        {**_LOADED_GGUF, "model_kind": "pipeline"},
+        {**_LOADED_GGUF, "component_files": ["vae.safetensors"]},
+    ],
+    ids = ["nothing loaded", "not a GGUF", "native cannot run it"],
+)
+def test_a_status_poll_asks_for_the_device_only_where_the_page_offers_the_engine(
+    monkeypatch, status
+):
+    """The question imports torch: asked with nothing loaded, every open chat page kept hundreds of MB."""
+    monkeypatch.setattr(r, "diffusion_target_is_cpu", lambda: pytest.fail("asked for the device"))
+    assert "gguf_diffusers_allowed" not in r.engine_choice_status(status)
 
 
 @pytest.mark.parametrize(
