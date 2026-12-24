@@ -8534,7 +8534,6 @@ _KEPT_OUTPUTS_SWAP = [lambda: None]
 
 
 def _kept_outputs_step(trainer, inputs):
-    """Whether this step keeps frozen outputs for replays: only for offloaded models; a new swap resets zoo's state."""
     kept = _dequant_cache._KEPT
     if kept is None:
         return False

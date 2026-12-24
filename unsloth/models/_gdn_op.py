@@ -16,7 +16,7 @@ from torch.autograd.graph import saved_tensors_hooks
 
 try:
     from ..kernels import dequant_cache as _dequant_cache
-except ImportError:  # this file loaded on its own
+except ImportError:
     _dequant_cache = types.SimpleNamespace(KEEPING = [False])
 
 

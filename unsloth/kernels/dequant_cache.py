@@ -1000,7 +1000,7 @@ try:
 except Exception:
     _KEPT = None
 
-# True only in training_step of an offloaded model; not unsloth_zoo's LINEARS, which stays set after any offloaded load.
+# Not unsloth_zoo's LINEARS, which stays set after any offloaded load.
 KEEPING = [False]
 
 

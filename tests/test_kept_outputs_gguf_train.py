@@ -119,7 +119,6 @@ def test_a_packed_linear_takes_its_output(monkeypatch):
     monkeypatch.setattr(KO, "LINEAR_MIN_INPUTS", 1)
     monkeypatch.setattr(dequant_cache, "KEEPING", [True])
     monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "1")
-    # The op's kernels are CUDA's; its eager body also runs here.
     monkeypatch.setattr(
         gp, "_keeps_output", lambda module, packed: dequant_cache.keeps_linear(module.in_features)
     )
