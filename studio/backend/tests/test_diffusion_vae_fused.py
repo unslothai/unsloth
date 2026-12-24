@@ -609,7 +609,7 @@ def test_wan_attention_oom_retries_stock_for_that_call_only(monkeypatch):
     assert not getattr(block, "_unsloth_vae_fused_failed", False)
 
 
-def test_fused_install_can_leave_a_wan_encoder_stock(monkeypatch):
+def test_fused_install_can_leave_an_encoder_stock(monkeypatch):
     diffusers = pytest.importorskip("diffusers")
     monkeypatch.setattr(F, "runtime_ok", lambda: True)
 
@@ -618,8 +618,12 @@ def test_fused_install_can_leave_a_wan_encoder_stock(monkeypatch):
 
     def tiny():
         torch.manual_seed(0)
-        return diffusers.AutoencoderKLWan(
-            base_dim = 32, z_dim = 4, dim_mult = [1, 2, 2, 2], num_res_blocks = 1
+        return diffusers.AutoencoderKL(
+            block_out_channels = (32, 32),
+            down_block_types = ("DownEncoderBlock2D",) * 2,
+            up_block_types = ("UpDecoderBlock2D",) * 2,
+            latent_channels = 4,
+            norm_num_groups = 8,
         ).eval()
 
     both, decoder_only = tiny(), tiny()
@@ -629,6 +633,30 @@ def test_fused_install_can_leave_a_wan_encoder_stock(monkeypatch):
     assert patched(decoder_only.encoder) == []
     assert patched(decoder_only.decoder) == patched(both.decoder)
     assert 0 < n_decoder < n_both
+
+
+def test_fused_install_leaves_the_qwen_image_encoder_stock(monkeypatch):
+    """Only the Qwen-Image decoder is fused, whatever the caller asks."""
+    diffusers = pytest.importorskip("diffusers")
+    monkeypatch.setattr(F, "runtime_ok", lambda: True)
+    torch.manual_seed(0)
+    vae = diffusers.AutoencoderKLQwenImage(base_dim = 32, z_dim = 4, num_res_blocks = 1).eval()
+    assert F.install(vae) > 0
+    assert sorted(n for n, m in vae.encoder.named_modules() if "forward" in m.__dict__) == []
+    assert any("forward" in m.__dict__ for m in vae.decoder.modules())
+
+
+def test_fused_install_leaves_the_wan_encoder_stock(monkeypatch):
+    """Only the Wan decoder is fused, whatever the caller asks."""
+    diffusers = pytest.importorskip("diffusers")
+    monkeypatch.setattr(F, "runtime_ok", lambda: True)
+    torch.manual_seed(0)
+    vae = diffusers.AutoencoderKLWan(
+        base_dim = 32, z_dim = 4, dim_mult = [1, 2, 2, 2], num_res_blocks = 1
+    ).eval()
+    assert F.install(vae) > 0
+    assert sorted(n for n, m in vae.encoder.named_modules() if "forward" in m.__dict__) == []
+    assert any("forward" in m.__dict__ for m in vae.decoder.modules())
 
 
 @pytest.mark.parametrize("frames", [1, 2, 4])
@@ -821,6 +849,39 @@ def test_conv_frames_is_a_frame_batched_conv2d(monkeypatch):
     # strided last-tap view stays conv3d
     w3 = torch.randn(4, 8, 3, 3, 3)
     assert F.conv_frames(x, w3[:, :, -1:], b, (1, 1, 1), (0, 1, 1), (1, 1, 1)) is None
+
+
+def _shortcut_2d(cin, cout):
+    sc = torch.nn.Conv2d(cin, cout, 1)
+    sc._padding = (
+        0,
+        0,
+        0,
+        0,
+    )  # Qwen-Image-2.1 image-only causal conv padding
+    return sc
+
+
+def test_2d_shortcut_bias_rides_the_residual_add(monkeypatch):
+    mod = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_wan")
+    torch.manual_seed(0)
+    block = mod.WanResidualBlock(8, 16).eval()
+    block.conv_shortcut = _shortcut_2d(8, 16)
+    assert F._conv_kind(block.conv_shortcut) == "2d"
+    with torch.no_grad():
+        block.conv_shortcut.bias.normal_()
+    x = torch.randn(1, 8, 1, 5, 6).contiguous(memory_format = torch.channels_last_3d)
+    fast = F._fast_wan_resblock(block)
+    monkeypatch.setenv(F.BIAS_FOLD_ENV, "0")
+    F.ENGAGED.clear()
+    with torch.inference_mode():
+        ref = fast(x)
+    assert F.ENGAGED.get("bias_fold", 0) == 0
+    monkeypatch.setenv(F.BIAS_FOLD_ENV, "1")
+    with torch.inference_mode():
+        out = fast(x)
+    assert F.ENGAGED.get("bias_fold", 0) == 1
+    assert torch.allclose(out, ref, atol = 1e-5)
 
 
 def test_wan_shortcut_bias_fold_matches_stock(monkeypatch):

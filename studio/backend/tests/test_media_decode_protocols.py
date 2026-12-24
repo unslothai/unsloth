@@ -98,7 +98,7 @@ def test_path_sources_may_open_files_only(module, tmp_path, monkeypatch):
     real_open = av.open
 
     def spy(source, *args, **kwargs):
-        seen.append(kwargs.get("options"))
+        seen.append(kwargs.get("container_options"))
         return real_open(source, *args, **kwargs)
 
     path = tmp_path / "clip.wav"

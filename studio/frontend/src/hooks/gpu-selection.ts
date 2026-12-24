@@ -12,6 +12,8 @@ export interface SystemGpuDevice {
   memoryFreeGb: number;
   /** Whether free memory was reported, including a real zero. */
   memoryFreeKnown?: boolean;
+  pcieLinkWidth?: number;
+  pcieLinkGen?: number;
   /** A Vulkan iGPU: memoryTotalGb is a capped view of system RAM. Per device, since a mixed
    * inventory pairs it with a discrete card. */
   sharedMemory: boolean;
@@ -20,6 +22,8 @@ export interface SystemGpuDevice {
   unifiedMemory?: boolean;
   pinnable: boolean;
   diffusionPinnable: boolean;
+  /** ROCm: the llama.cpp prebuilt cannot run it; only GGUF picks drop it. */
+  noLlamaKernels?: boolean;
 }
 
 export interface ReconciledGpuSelection {
@@ -49,12 +53,15 @@ export interface PinnableGpuContext {
 export function pinnableGpuContext(
   devices: SystemGpuDevice[] | null,
   forDiffusion = false,
+  forGguf = false,
 ): PinnableGpuContext {
   if (devices === null) {
     return { devices: null, ids: null, indexKind: undefined };
   }
   const pinnable = devices.filter((device) =>
-    forDiffusion ? device.diffusionPinnable : device.pinnable,
+    forDiffusion
+      ? device.diffusionPinnable
+      : device.pinnable && !(forGguf && device.noLlamaKernels === true),
   );
   const indexKind = pinnable[0]?.indexKind ?? null;
   if (
@@ -76,6 +83,7 @@ export function resolveGpuSelectionContext(
   devices: SystemGpuDevice[] | null,
   forDiffusion = false,
   unavailableIndexKind?: GpuIndexKind,
+  forGguf = false,
 ): PinnableGpuContext {
   if (unavailableIndexKind !== undefined) {
     if (forDiffusion) {
@@ -87,7 +95,7 @@ export function resolveGpuSelectionContext(
       indexKind: unavailableIndexKind,
     };
   }
-  return pinnableGpuContext(devices, forDiffusion);
+  return pinnableGpuContext(devices, forDiffusion, forGguf);
 }
 
 export function reconcileGpuSelection(

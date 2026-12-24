@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** For engines whose MediaRecorder cannot encode audio: WebKitGTK yields zero-byte recordings
- *  (#9543). Raw PCM to WAV, which the STT backend forwards untouched. */
+/** No MediaRecorder encoder: WebKitGTK gives zero-byte recordings (#9543); PCM sent as WAV. */
 
 export interface RecordedDataEvent {
   readonly data: Blob;
@@ -123,7 +122,7 @@ export class PcmRecorder implements SegmentRecorder {
   maxBytes = Number.POSITIVE_INFINITY;
   private recordingState: RecordingState = "inactive";
   private readonly context: AudioContext;
-  private readonly source: MediaStreamAudioSourceNode;
+  private source: MediaStreamAudioSourceNode;
   private readonly processor: ScriptProcessorNode;
   private readonly sink: GainNode;
   private readonly chunks: Float32Array[] = [];
@@ -156,6 +155,25 @@ export class PcmRecorder implements SegmentRecorder {
 
   get state(): RecordingState {
     return this.recordingState;
+  }
+
+  get recordedSeconds(): number {
+    return this.frames / this.sampleRate;
+  }
+
+  pause(): void {
+    if (this.recordingState !== "recording") return;
+    this.recordingState = "paused";
+    this.source.disconnect();
+  }
+
+  resume(stream: MediaStream): void {
+    if (this.recordingState !== "paused") return;
+    this.source = this.context.createMediaStreamSource(stream);
+    this.source.connect(this.processor);
+    this.recordingState = "recording";
+    this.context.resume().catch(() => {
+    });
   }
 
   bytesFor(seconds: number): number {
@@ -324,8 +342,7 @@ class StartFallbackRecorder implements SegmentRecorder {
   }
 }
 
-/** A recorder for `stream`: MediaRecorder where it encodes, PCM where it does not. `mimeType`
- *  is the MediaRecorder preference and is unused on the PCM path, which always makes WAV. */
+/** MediaRecorder where it can encode, else PCM as WAV; mimeType is ignored on the PCM path. */
 export function createAudioRecorder(
   stream: MediaStream,
   mimeType?: string,

@@ -176,6 +176,8 @@ test("defaults follow ComfyUI's official templates for the same model", () => {
     ["stabilityai/sdxl-turbo", { steps: 1, guidance: 0 }],
     ["unsloth/sdxl-turbo", { steps: 1, guidance: 0 }],
     ["ideogram-ai/ideogram-4-fp8", { steps: 20, guidance: 7 }],
+    ["ideogram-ai/Ideogram-4.6-dev", { steps: 12, guidance: 1 }],
+    ["ideogram-ai/Ideogram-4.6-dev-nf4", { steps: 12, guidance: 1 }],
   ] as const) {
     assert.deepEqual(defaultsFor(id), want, id);
   }
@@ -264,7 +266,7 @@ test("every FLUX.3 Klein alias the backend registers gets its family recipe", ()
     "someone/flux3-klein-base-merge",
     "flux.3-klein-base",
   ]) {
-    assert.deepEqual(defaultsFor(id), { steps: 50, guidance: 3.5 }, id);
+    assert.deepEqual(defaultsFor(id), { steps: 50, guidance: 4 }, id);
   }
   for (const id of [
     "black-forest-labs/flux-3-image-klein",
@@ -280,7 +282,7 @@ test("every FLUX.3 Klein alias the backend registers gets its family recipe", ()
 test("an opaque FLUX.3 path keys its defaults by the explicit family", () => {
   for (const [family, want] of [
     ["flux.3-klein", { steps: 16, guidance: 1 }],
-    ["flux.3-klein-base", { steps: 50, guidance: 3.5 }],
+    ["flux.3-klein-base", { steps: 50, guidance: 4 }],
   ] as const) {
     const key = defaultsKeyFor("/models/my-model", family);
     assert.equal(key, family);
@@ -292,7 +294,7 @@ test("an explicit FLUX.3 family decides the recipe over a name that reads as the
   // BFL's ComfyUI base file has no "base" in its name; the backend checks it against the family.
   const comfyBase = "black-forest-labs/flux-3-image-klein-comfy";
   assert.equal(defaultsKeyFor(comfyBase, "flux.3-klein-base"), "flux.3-klein-base");
-  assert.deepEqual(defaultsFor(defaultsKeyFor(comfyBase, "flux.3-klein-base")), { steps: 50, guidance: 3.5 });
+  assert.deepEqual(defaultsFor(defaultsKeyFor(comfyBase, "flux.3-klein-base")), { steps: 50, guidance: 4 });
   assert.deepEqual(defaultsFor(defaultsKeyFor(comfyBase, "flux.3-klein")), { steps: 16, guidance: 1 });
   assert.deepEqual(defaultsFor(defaultsKeyFor(comfyBase, "auto")), { steps: 16, guidance: 1 });
   assert.equal(

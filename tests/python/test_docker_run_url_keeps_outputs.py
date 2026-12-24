@@ -322,10 +322,17 @@ def _run_sh_argv(tmp_path, *command):
 @pytest.mark.skipif(
     os.name != "posix" or shutil.which("bash") is None, reason = "POSIX shell required"
 )
-def test_run_sh_starts_unsloth_run_in_the_mounted_host_dir(tmp_path):
-    argv = _run_sh_argv(
-        tmp_path, "unsloth-run", "--timeout", "60", "https://example.invalid/nb/Llama.ipynb"
-    )
+@pytest.mark.parametrize(
+    "notebook",
+    [
+        "https://example.invalid/nb/Llama.ipynb",
+        "/workspace/host/input.ipynb",
+        "/workspace/host/nbs/input.ipynb",
+    ],
+)
+@pytest.mark.parametrize("out", [("--out", "result.ipynb"), ("--out=result.ipynb",)])
+def test_run_sh_starts_unsloth_run_in_the_mounted_host_dir(tmp_path, notebook, out):
+    argv = _run_sh_argv(tmp_path, "unsloth-run", "--timeout", "60", *out, notebook)
     image = argv.index("unsloth/unsloth:latest")
     assert ["-w", "/workspace/host"] in [argv[i : i + 2] for i in range(image)]
     pairs = [argv[i : i + 2] for i in range(image)]
@@ -462,6 +469,10 @@ def test_run_sh_starts_a_host_script_in_the_mounted_host_dir(tmp_path, command):
         ("bash", "-c", "printf ok", "/workspace/host/input.sh"),
         ("unsloth-run", "unsloth-notebooks/nb/Llama.ipynb"),
         ("unsloth-run", "unsloth-notebooks/nb/Llama.ipynb", "--out", "/workspace/host/Llama.ipynb"),
+        ("unsloth-run", "--out", "/workspace/host/Llama.ipynb", "unsloth-notebooks/nb/Llama.ipynb"),
+        ("unsloth-run", "unsloth-notebooks/nb/Llama.ipynb", "--o", "/workspace/host/Llama.ipynb"),
+        ("unsloth-run", "--ou", "/workspace/host/Llama.ipynb", "unsloth-notebooks/nb/Llama.ipynb"),
+        ("unsloth-run", "--tr", "/workspace/host/x", "unsloth-notebooks/nb/Llama.ipynb"),
         ("python", "/workspace/smoke_test.py"),
         ("python", "/workspace/smoke_test.py", "--out", "/workspace/host/result"),
         (

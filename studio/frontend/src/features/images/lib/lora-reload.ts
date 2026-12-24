@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// torchao INT8 / FP8 / NVFP4 / MXFP8 loads (and MiniMax-H3-Image) take LoRAs only at load: unbaked ones need a reload.
+// INT8 / FP8 / NVFP4 (and MiniMax-H3-Image) take LoRAs only at load; MXFP8 is listed but refused (supports_lora false).
 
 /** Backend: diffusion_lora.LORA_RELOAD_REFUSAL, sent in X-Unsloth-Refusal on /images/generate. */
 export const LORA_RELOAD_REFUSAL = "lora-reload";
@@ -26,12 +26,18 @@ export function isLoraReloadRefusal(
   return status === 400 && (refusalHeader ?? "").trim().toLowerCase() === LORA_RELOAD_REFUSAL;
 }
 
+export function isLoraEngineRefusal(message: string): boolean {
+  return /\bengine cannot apply LoRAs to\b/.test(message);
+}
+
 export interface LoraBakeStatus {
   loaded?: boolean;
   family?: string | null;
   transformer_quant?: string | null;
   supports_lora?: boolean;
   baked_lora_specs?: Array<{ id: string; weight: number }> | null;
+  /** Tensor-parallel shards run adapters per request: nothing is baked at load. */
+  tp_lora?: boolean;
 }
 
 export interface LoraPick {
@@ -46,7 +52,7 @@ function bakeScheme(status: LoraBakeStatus): string | null {
 }
 
 export function bakesLorasAtLoad(status: LoraBakeStatus | null | undefined): boolean {
-  if (!status?.loaded) return false;
+  if (!status?.loaded || status.tp_lora) return false;
   return bakeScheme(status) !== null || (status.family ?? "").trim().toLowerCase() === H3_IMAGE_FAMILY;
 }
 

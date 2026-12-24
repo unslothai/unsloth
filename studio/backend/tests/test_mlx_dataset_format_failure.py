@@ -15,17 +15,19 @@ import pytest
 import core.training.worker as _worker
 
 
-def _format_block():
-    """The `elif format_type:` branch of _run_mlx_training, which formats the dataset."""
+def _format_block(test = "format_type"):
+    """The `elif format_type:` or `elif is_vlm:` branch of _run_mlx_training, which formats the dataset."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(_worker._run_mlx_training)))
     for node in ast.walk(tree):
         if not isinstance(node, ast.If):
             continue
         branches = [node] + [o for o in node.orelse if isinstance(o, ast.If)]
         for branch in branches:
-            if ast.unparse(branch.test) == "format_type":
+            if ast.unparse(branch.test) == test and "format_and_template_dataset(" in ast.unparse(
+                branch
+            ):
                 return branch
-    raise AssertionError("could not locate the `elif format_type:` block")
+    raise AssertionError(f"could not locate the `elif {test}:` block")
 
 
 def _run(
@@ -34,9 +36,10 @@ def _run(
     eval_success = True,
     eval_warning = None,
     formatted_eval = "FORMATTED_EVAL",
+    branch = "format_type",
 ):
     """Runs the real block lifted from _run_mlx_training, which runs only on Apple Silicon."""
-    block = compile(ast.Module(body = _format_block().body, type_ignores = []), "<fmt>", "exec")
+    block = compile(ast.Module(body = _format_block(branch).body, type_ignores = []), "<fmt>", "exec")
     events = []
     calls = {"n": 0}
 
@@ -60,6 +63,11 @@ def _run(
             "tokenizer": object(),
             "hf_dataset": "local",
             "custom_format_mapping": None,
+            "prefer_native_alpaca": False,
+            "config": {},
+            "mlx_max_train_rows_seed": 3407,
+            "vision_image_size": None,
+            "_adapt_for_mlx_vlm": lambda rows, **_kw: rows,
             "eval_enabled": True,
             "_fmt_progress": lambda **_kw: None,
             "_send": lambda kind, **kw: events.append((kind, kw)),
@@ -82,15 +90,20 @@ def _run(
     }
 
 
-def test_a_failed_train_dataset_stops_the_run():
-    result = _run(train_success = False)
+both_branches = pytest.mark.parametrize("branch", ["format_type", "is_vlm"])
+
+
+@both_branches
+def test_a_failed_train_dataset_stops_the_run(branch):
+    result = _run(train_success = False, branch = branch)
 
     assert result["error"] is not None
     assert result["dataset"] == "RAW_TRAIN", "the untemplated dataset must not reach training"
 
 
-def test_a_failed_eval_dataset_stops_the_run():
-    result = _run(eval_success = False)
+@both_branches
+def test_a_failed_eval_dataset_stops_the_run(branch):
+    result = _run(eval_success = False, branch = branch)
 
     assert result["error"] is not None
     assert result["eval_dataset"] == "RAW_EVAL"
@@ -138,6 +151,7 @@ def _run_mlx_until_model_load(
     prepare = None,
     exit_stack = None,
     on_load = None,
+    stop_save = True,
 ):
     """Runs the real _run_mlx_training with MLX stubbed; a model load fails the test."""
     loaded = []
@@ -189,7 +203,7 @@ def _run_mlx_until_model_load(
     monkeypatch.setattr(
         _worker,
         "_start_mlx_stop_poller",
-        lambda _queue: ([True], stop_requested, [None], lambda: stop_requested[0], None),
+        lambda _queue: ([stop_save], stop_requested, [None], lambda: stop_requested[0], None),
     )
 
     class _Queue:
@@ -205,7 +219,10 @@ def test_mlx_dataset_error_surfaces_before_the_model_loads(monkeypatch):
         _run_mlx_until_model_load(monkeypatch, {"s3_config": {"bucket": "b"}}, [False])
 
 
-def test_mlx_stop_during_dataset_load_skips_the_model_load(monkeypatch):
+@pytest.mark.parametrize(
+    "stop_save, message", [(True, "Training stopped"), (False, "Training cancelled")]
+)
+def test_mlx_stop_during_dataset_load_skips_the_model_load(monkeypatch, stop_save, message):
     stop_requested = [False]
 
     def _load_and_stop(*_args):
@@ -214,12 +231,32 @@ def test_mlx_stop_during_dataset_load_skips_the_model_load(monkeypatch):
 
     monkeypatch.setattr(_worker, "_load_hf_train_and_eval_datasets", _load_and_stop)
     loaded, events = _run_mlx_until_model_load(
-        monkeypatch, {"hf_dataset": "org/data"}, stop_requested
+        monkeypatch, {"hf_dataset": "org/data"}, stop_requested, stop_save = stop_save
     )
 
     assert loaded == []
     assert events[-1]["type"] == "complete"
-    assert events[-1]["status_message"] == "Training cancelled"
+    assert events[-1]["status_message"] == message
+
+
+@pytest.mark.parametrize(
+    "stop_save, message", [(True, "Training stopped"), (False, "Training cancelled")]
+)
+def test_mlx_stop_during_s3_download_skips_the_model_load(monkeypatch, stop_save, message):
+    def _cancelled_download(*_args, **_kwargs):
+        raise sys.modules["core.training.s3_dataset"].S3DownloadCancelled()
+
+    loaded, events = _run_mlx_until_model_load(
+        monkeypatch,
+        {"s3_config": {"bucket": "b"}},
+        [True],
+        prepare = _cancelled_download,
+        stop_save = stop_save,
+    )
+
+    assert loaded == []
+    assert events[-1]["type"] == "complete"
+    assert events[-1]["status_message"] == message
 
 
 def _checkpoint_with_tokens(path, *tokens):

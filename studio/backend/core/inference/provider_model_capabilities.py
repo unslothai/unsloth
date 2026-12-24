@@ -8,7 +8,7 @@ from typing import Any
 
 REASONING_EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
-MODEL_CAPABILITY_PROVIDERS = frozenset({"openrouter"})
+MODEL_CAPABILITY_PROVIDERS = frozenset({"openrouter", "llama_cpp"})
 
 
 def _sorted_efforts(values: Any) -> list[str] | None:
@@ -67,6 +67,22 @@ def openrouter_model_capabilities(raw: dict[str, Any]) -> dict[str, Any] | None:
         "max_output_tokens": _positive_int(top_provider.get("max_completion_tokens")),
         "supported_parameters": _string_list(raw.get("supported_parameters")),
     }
+
+
+def catalog_lookup_ids(provider_type: str, model: str) -> list[str]:
+    """Mirrors lookupCandidates in model-catalog.ts: OpenRouter `~alias` and `:variant` ids name the base model."""
+    normalized = model.strip().lower()
+    candidates = [normalized] if normalized else []
+    if provider_type == "openrouter" and normalized:
+        bare = normalized.removeprefix("~")
+        variant = bare.find(":")
+        if bare != normalized:
+            if variant > 0:
+                candidates.append(normalized.split(":", 1)[0])
+            candidates.append(bare)
+        if variant > 0:
+            candidates.append(bare[:variant])
+    return candidates
 
 
 def provider_model_capabilities(

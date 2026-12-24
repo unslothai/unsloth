@@ -164,6 +164,32 @@ def test_stream_relays_logprobs_and_honours_usage_opt_in(engine, include_usage):
     assert engine.monitor.active_count() == 0
 
 
+def test_stream_marks_an_in_band_error_failed_without_api_monitoring(engine, monkeypatch):
+    httpx = managed_engine_chat.httpx
+
+    async def handle(request):
+        text = (
+            'data: {"choices":[{"index":0,"text":"2"}]}\n\ndata: {"error":{"message":"boom"}}\n\n'
+        )
+        return httpx.Response(200, text = text)
+
+    client = httpx._client.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: client(transport = httpx.MockTransport(handle), **kwargs),
+    )
+    monkeypatch.setattr(engine.monitor, "start", lambda *args, **kwargs: "")
+    failed = []
+    monkeypatch.setattr(
+        "core.inference.llama_keepwarm.mark_response_failed", lambda scope: failed.append(scope)
+    )
+
+    _call({"prompt": "2+2=", "stream": True})
+
+    assert failed
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_a_completion_cap_is_fitted_to_the_window(engine, monkeypatch, stream):
     from core.inference import managed_engine

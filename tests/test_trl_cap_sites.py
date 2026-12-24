@@ -21,22 +21,37 @@ RUNTIME_MIRROR = REPO / "studio" / "backend" / "requirements" / "no-torch-runtim
 RL_REPLACEMENTS = REPO / "unsloth" / "models" / "rl_replacements.py"
 
 # Newest TRL the matrix was run against; moving it means re-running the sweep first.
-TESTED_CEILING = Version("1.15.0")
+TESTED_CEILING = Version("1.20.0")
 
 REJECTED = ("0.19.0",)
 
-NEWLY_ADMITTED = ("0.29.1", "1.0.0", "1.6.0", "1.7.0", "1.13.0", "1.14.2", "1.15.0")
+NEWLY_ADMITTED = (
+    "0.29.1",
+    "1.0.0",
+    "1.6.0",
+    "1.7.0",
+    "1.13.0",
+    "1.14.2",
+    "1.15.0",
+    "1.16.0",
+    "1.17.0",
+    "1.17.1",
+    "1.18.0",
+    "1.18.1",
+    "1.18.2",
+    "1.19.0",
+    "1.20.0",
+)
 
 ZOO_TRL_CEILING_BEFORE_THE_LIFT = Version("0.24.0")
 
 ZOO_FLOOR_WITH_LIFTED_TRL_CAP = Version("2026.9.5")
 
-# unsloth_zoo 2026.9.5+ caps trl here.
-ZOO_TRL_CEILING_OF_LIFTED_FLOOR = Version("1.13.0")
+# unsloth_zoo 2026.11.9 up to the declared floor caps trl here.
+ZOO_TRL_CEILING_OF_LIFTED_FLOOR = Version("1.18.2")
 
 # First published unsloth_zoo admitting TESTED_CEILING; None defers the gate until it ships.
-# 2026.10.4 admits trl <=1.15.0, and pyproject.toml's unsloth_zoo floor is already there.
-ZOO_FLOOR_ADMITTING_TESTED_TRL_CEILING = Version("2026.10.4")
+ZOO_FLOOR_ADMITTING_TESTED_TRL_CEILING = Version("2026.12.5")
 
 # Every unsloth_zoo up to 2026.9.7 caps datasets here; pip intersects, so users stay under it.
 ZOO_DATASETS_CEILING_BEFORE_THE_LIFT = SpecifierSet("<4.4.0")
@@ -430,7 +445,8 @@ def _steps_exposed_to_the_powershell_default(workflows: Path) -> list[tuple[str,
         for job_name, job in (document.get("jobs") or {}).items():
             if not isinstance(job, dict):
                 continue
-            targets = f"{job.get('runs-on', '')}{job.get('strategy', '')}"
+            # A test file named in a shard (test_windows_*.py) is not a Windows runner.
+            targets = re.sub(r"tests/\S+", "", f"{job.get('runs-on', '')}{job.get('strategy', '')}")
             if "windows" not in targets.lower():
                 continue
             job_shell = ((job.get("defaults") or {}).get("run") or {}).get("shell")
@@ -666,6 +682,8 @@ def _datasets_releases() -> list[Version]:
             "4.8.5",
             "5.0.0",
             "5.0.1",
+            "5.1.0",
+            "5.2.0",
         )
     ]
 
@@ -980,6 +998,7 @@ def test_the_zoo_trl_expiry_can_fail(monkeypatch) -> None:
     module = sys.modules[__name__]
     monkeypatch.setattr(module, "ZOO_FLOOR_ADMITTING_TESTED_TRL_CEILING", None)
     monkeypatch.setattr(module, "TESTED_CEILING", Version("1.15.0"))
+    monkeypatch.setattr(module, "ZOO_TRL_CEILING_OF_LIFTED_FLOOR", Version("1.13.0"))
     monkeypatch.setattr(
         module,
         "_newest_published_zoo_trl_windows",

@@ -38,7 +38,8 @@ export function resolveAddress(input: string, engine: SearchEngineId): string | 
   if (!text) return null;
   if (SCHEME.test(text)) return text;
   if (LOOPBACK.test(text)) return `http://${text}`;
-  if ((HOST_LIKE.test(text) && !FILE_NAME.test(text)) || IPV4_LIKE.test(text) || IPV6_LIKE.test(text)) return `https://${text}`;
+  if (IPV4_LIKE.test(text) || IPV6_LIKE.test(text)) return `${isPrivateLanUrl(`http://${text}`) ? "http" : "https"}://${text}`;
+  if (HOST_LIKE.test(text) && !FILE_NAME.test(text)) return `https://${text}`;
   return SEARCH_ENGINES[engine].searchUrl(text);
 }
 
@@ -74,8 +75,23 @@ export function isLoopbackUrl(url: string): boolean {
   }
 }
 
+/** A hostname never earns a grant through DNS: IP literals only. */
+export function isPrivateLanUrl(url: string): boolean {
+  try {
+    const { hostname, protocol, username, password } = new URL(url);
+    if (!/^https?:$/.test(protocol) || username || password) return false;
+    if (hostname.startsWith("[")) return /^\[f[cd][0-9a-f]{2}:/.test(hostname);
+    if (!/^\d+(?:\.\d+){3}$/.test(hostname)) return false;
+    const [first, second] = hostname.split(".").map(Number);
+    return first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168);
+  } catch {
+    return false;
+  }
+}
+
 export function localOriginOf(url: string): string | null {
-  return isLoopbackUrl(url) ? new URL(url).origin : null;
+  if (isLoopbackUrl(url) || isPrivateLanUrl(url)) return new URL(url).origin;
+  return null;
 }
 
 export function isWebUrl(url: string): boolean {
@@ -108,6 +124,27 @@ export function hostOf(url: string): string {
   } catch {
     return url;
   }
+}
+
+// Bidi controls can reverse the text after them, making one site's path read like another's.
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Punycode host and no credentials: neither may pass for another site. */
+export function displayAddress(address: string, full: boolean): string {
+  if (!/^https?:\/\//i.test(address)) return address;
+  let shown: string;
+  try {
+    const url = new URL(address);
+    shown = url.host + url.pathname + (full ? url.search + url.hash : "");
+  } catch {
+    shown = address.replace(/^https?:\/\//i, "");
+  }
+  shown = shown.replace(/\/$/, "");
+  try {
+    shown = decodeURI(shown);
+  } catch {
+  }
+  return shown.replace(BIDI_CONTROLS, "");
 }
 
 /** A fetched page with its base URL put back, so a saved copy's relative links still resolve. */

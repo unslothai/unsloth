@@ -523,6 +523,7 @@ def select(
     )
     if mlx is not None:
         return mlx, None
+    images = images or state_images
     if checkpoint.layout == GGUF:
         return _select_gguf(checkpoint, questions, preference or get_backend()), None
     preference = preference or get_backend()
@@ -701,6 +702,11 @@ def native_ready(checkpoint) -> bool:
 
 def input_modalities(checkpoint) -> list[str]:
     """What this entry reads here: images too when llama.cpp serves it with a vision projector, or MLX a Clef that has its tower; audio when MLX serves a Clef that hears."""
+    from core.systemone.catalog import Connection
+
+    if isinstance(checkpoint, Connection):
+        from utils.systemone_settings import connection_input_modalities
+        return connection_input_modalities(checkpoint.name)
     if mlx_ready(checkpoint):
         media = [
             kind
@@ -1242,6 +1248,9 @@ def _export_counter(checkpoint: Checkpoint):
     folder = _local_folder(checkpoint) / "tokenizer"
     mask = json.loads((folder / "tokenizer_config.json").read_text(encoding = "utf-8"))["mask_token"]
     tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
+    if not hasattr(tokenizer, "encode"):
+        # tokenizers 1.x encodes only through the compiled tokenizer.
+        tokenizer = tokenizer.compile()
 
     def count(text: str) -> int:
         return len(tokenizer.encode(text.replace(mask, " "), add_special_tokens = False).ids)
@@ -1422,7 +1431,9 @@ def _build_model(
 
     import torch
     from transformers import AutoConfig, AutoModel
+    from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
+    _keep_torch_bmm_working()
     if not encoder_dir or not os.path.exists(encoder_dir):
         return original(cfg, encoder_dir = encoder_dir)
     config = AutoConfig.from_pretrained(encoder_dir)
@@ -2466,6 +2477,7 @@ def _route(
             get_backend() != "auto"
             or checkpoint.layout == GGUF
             or images
+            or state_images
             or exc.limit >= MAX_LENGTH
             or clef_unsupported_reason() is not None
             or not is_cached(checkpoint)
@@ -2475,7 +2487,7 @@ def _route(
         return _decide(checkpoint, state, questions, None)
     except Unavailable:
         # A llama-server that turned out not to serve decisions: Auto answers this request on PyTorch.
-        if not _is_native(target) or get_backend() != "auto" or images:
+        if not _is_native(target) or get_backend() != "auto" or images or state_images:
             raise
         retry, reason = select(checkpoint, images, questions, state_images = state_images)
         if retry == target:
@@ -2570,7 +2582,7 @@ def _decide_clef(checkpoint: Checkpoint, agent, state, questions) -> dict[str, A
 def _decide_native(checkpoint: Checkpoint, agent, state, questions, images) -> dict[str, Any]:
     from .native_worker import NativeContextOverflow, NativeError
     try:
-        result = agent.decide(state, questions, images)
+        result = agent.decide(state, questions, images, _state_has_images(state))
     except NativeContextOverflow:
         raise
     except NativeError as exc:

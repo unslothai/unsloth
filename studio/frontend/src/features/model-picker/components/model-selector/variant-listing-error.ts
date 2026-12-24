@@ -9,10 +9,17 @@ function propString(err: unknown, key: "name" | "message"): string {
 }
 
 /** Engines without `signal.reason` report a timed-out fetch as AbortError, so it counts as timeout. */
-export function describeVariantListingError(err: unknown): string {
+export function describeVariantListingError(
+  err: unknown,
+  text: { timedOut: string; failed: string } = {
+    timedOut:
+      "Timed out listing quantizations. Check your connection to Hugging Face, then retry.",
+    failed: "Failed to load variants",
+  },
+): string {
   const name = propString(err, "name");
   if (name === "TimeoutError" || name === "AbortError") {
-    return "Timed out listing quantizations. Check your connection to Hugging Face, then retry.";
+    return text.timedOut;
   }
-  return propString(err, "message") || "Failed to load variants";
+  return propString(err, "message") || text.failed;
 }

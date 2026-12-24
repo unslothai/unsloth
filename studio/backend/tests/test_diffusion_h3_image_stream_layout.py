@@ -330,3 +330,210 @@ def test_a_parked_upload_that_runs_out_of_memory_rolls_back(h3i, monkeypatch):
     parked.leave()
     assert parked.depth == 0 and lin.weight.device.type == "cpu" and lin.bias.device.type == "cpu"
     assert parked.bytes == 4 * 4 * 4 + 4 * 4
+
+
+@pytest.mark.parametrize(
+    "raw, want", [(None, None), ("auto", None), ("0", 0), ("off", 0), ("6", 6), ("junk", None)]
+)
+def test_denoise_keep_setting(h3i, monkeypatch, raw, want):
+    if raw is None:
+        monkeypatch.delenv(h3i.DENOISE_KEEP_ENV, raising = False)
+    else:
+        monkeypatch.setenv(h3i.DENOISE_KEEP_ENV, raw)
+    assert h3i.denoise_keep_setting() == want
+
+
+def test_denoise_keep_fills_only_the_room_past_the_working_set_and_window(h3i):
+    gb = 10**9
+    block = int(0.389 * gb)
+    kw = dict(working_bytes = int(1.75 * gb), window_bytes = 2 * block, block_bytes = block, streamed = 42)
+    assert h3i.denoise_keep_blocks(available_bytes = int(4.1 * gb), **kw) == 4
+    assert h3i.denoise_keep_blocks(available_bytes = int(2.0 * gb), **kw) == 0
+    assert h3i.denoise_keep_blocks(available_bytes = 100 * gb, **kw) == 42
+    assert h3i.denoise_keep_blocks(available_bytes = 100 * gb, **dict(kw, streamed = 0)) == 0
+
+
+class _FakeKeepStreamer:
+    def __init__(
+        self,
+        streamed = 40,
+        block = 400_000_000,
+    ):
+        import types
+
+        self.groups = [object() for _ in range(streamed)]
+        self.prefetcher = types.SimpleNamespace(
+            nbytes = {id(g): block for g in self.groups}, window = 2 * block, kept = {}
+        )
+        self.armed = []
+        self.released = 0
+        self._unsloth_role = "transformer"
+
+    def keep_for_phase(self, count):
+        self.armed.append(count)
+        self.prefetcher.kept = {i: None for i in range(count)}
+        return count
+
+    def release_phase(self):
+        n = len(self.prefetcher.kept)
+        self.prefetcher.kept = {}
+        self.released += n
+        return n
+
+
+def _keep_pipe(h3i, placement, streamer):
+    import types
+
+    pipe = types.SimpleNamespace()
+    pipe._unsloth_h3_plan = h3i.H3ImagePlan(
+        placement = placement,
+        dit_gb = 21.9,
+        te_gb = 27.2,
+        vae_gb = 2.34,
+        vram_gb = 7.73,
+        host_gb = 80.0,
+        layout = h3i.LAYOUT_PARKED,
+    )
+    pipe._unsloth_h3_streamers = [streamer]
+    pipe._dit_streamer = lambda: streamer
+    pipe._device = lambda: types.SimpleNamespace(type = "cuda")
+    for name in ("_keep_for_denoise", "_release_denoise_keep", "_keep_oom"):
+        setattr(pipe, name, types.MethodType(getattr(h3i.MiniMaxH3ImagePipeline, name), pipe))
+    return pipe
+
+
+def test_a_denoise_keeps_what_fits_and_gives_it_back(h3i, monkeypatch):
+    import torch
+
+    gb = 10**9
+    monkeypatch.delenv(h3i.DENOISE_KEEP_ENV, raising = False)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *_a: (int(4.2 * gb), 8 * gb))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *_a: int(1.0 * gb))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *_a: int(0.6 * gb))
+    emptied = []
+    monkeypatch.setattr(h3i, "_empty_cache", lambda: emptied.append(1))
+    streamer = _FakeKeepStreamer()
+    pipe = _keep_pipe(h3i, h3i.PLACE_STREAM, streamer)
+    job = {"stats": {"canvas": (2048, 2048)}, "ref_images": 0}
+    working = h3i.stream_working_gb(h3i.LAYOUT_PARKED, 2048, 2048, 0, 7.73)
+    want = int((4.6 * gb - working * gb - 0.8 * gb) // (0.4 * gb))
+    assert want > 0
+    assert pipe._keep_for_denoise([job]) == want
+    assert job["stats"]["denoise_keep_armed"] == want
+    assert pipe._release_denoise_keep([job]) == want
+    assert job["stats"]["denoise_kept"] == want and emptied
+    monkeypatch.setenv(h3i.DENOISE_KEEP_ENV, "7")
+    assert pipe._keep_for_denoise([job]) == 7
+    pipe._release_denoise_keep([job])
+    monkeypatch.setenv(h3i.DENOISE_KEEP_ENV, "0")
+    assert pipe._keep_for_denoise([job]) == 0
+    monkeypatch.delenv(h3i.DENOISE_KEEP_ENV)
+    assert (
+        _keep_pipe(h3i, h3i.PLACE_DIT_RESIDENT, _FakeKeepStreamer())._keep_for_denoise([job]) == 0
+    )
+
+
+def test_an_oom_with_blocks_kept_turns_keeping_off_for_the_session(h3i, monkeypatch):
+    monkeypatch.setenv(h3i.DENOISE_KEEP_ENV, "5")
+    pipe = _keep_pipe(h3i, h3i.PLACE_STREAM, _FakeKeepStreamer())
+    job = {"stats": {"canvas": (2048, 2048)}, "ref_images": 0}
+    assert not pipe._keep_oom()
+    assert pipe._keep_for_denoise([job]) == 5
+    assert pipe._keep_oom() is True
+    assert pipe._keep_for_denoise([job]) == 0
+
+
+ADA = dict(h2d_gib_s = 18.3, block_tops = 324)
+A100_LINK = dict(h2d_gib_s = 11.5, block_tops = 271)
+
+
+@pytest.mark.parametrize(
+    "card, vram, want",
+    [
+        (
+            ADA,
+            7.72,
+            "parked+vae",
+        ),
+        (ADA, 11.6, "parked+vae"),
+        (ADA, 15.6, "parked"),
+        (ADA, 23.6, "parked"),
+        (A100_LINK, 7.72, "parked+vae"),
+        (A100_LINK, 23.6, "parked"),
+        (dict(h2d_gib_s = 11.5, block_tops = 100), 7.72, "parked"),
+        (dict(h2d_gib_s = 53.0, block_tops = 446), 15.6, "today"),
+    ],
+)
+def test_spread_pricing_only_moves_copy_bound_cards_to_more_parked_layouts(
+    h3i, monkeypatch, card, vram, want
+):
+    monkeypatch.delenv(h3i.DENOISE_KEEP_ENV, raising = False)
+    monkeypatch.delenv(h3i.MEASURED_WORKING_SET_ENV)
+    plan = h3i.plan_placement(vram_gb = vram, host_gb = 86.0, **STREAM, **card)
+    assert plan.layout == want, plan.reasons
+
+
+def test_spread_pricing_never_picks_a_less_parked_layout_than_the_tail_formula(h3i, monkeypatch):
+    order = [h3i.LAYOUT_TODAY, h3i.LAYOUT_PARKED, h3i.LAYOUT_PARKED_VAE]
+    cards = (
+        ADA,
+        A100_LINK,
+        dict(h2d_gib_s = 3.0, block_tops = 147),
+        dict(h2d_gib_s = 53.0, block_tops = 446),
+    )
+    monkeypatch.delenv(h3i.MEASURED_WORKING_SET_ENV)
+    for keep in ("0", "auto"):
+        monkeypatch.setenv(h3i.DENOISE_KEEP_ENV, keep)
+        for card in cards:
+            for vram in (7.72, 9.0, 11.6, 13.5, 15.6, 19.0, 23.6):
+                plan = h3i.plan_placement(vram_gb = vram, host_gb = 86.0, **STREAM, **card)
+                with monkeypatch.context() as m:
+                    m.setattr(h3i, "PARK_MIN_SAVING_SPREAD", 10.0)
+                    tail = h3i.plan_placement(vram_gb = vram, host_gb = 86.0, **STREAM, **card)
+                assert order.index(plan.layout) >= order.index(tail.layout), (
+                    card,
+                    vram,
+                    plan.reasons,
+                )
+
+
+def test_spread_pricing_matches_the_a100_steps(h3i):
+    priced = dict(
+        num_blocks = 50, block_gb = 0.389, h2d_gib_s = 11.5, block_tops = 271, width = 2048, height = 2048
+    )
+    step = lambda resident: h3i.stream_render_seconds(
+        resident = resident, steps = 1, spread = True, **priced
+    )
+    assert step(2) == pytest.approx(1.55, rel = 0.05)
+    assert step(12) == pytest.approx(1.235, rel = 0.05)
+    six = h3i.stream_render_seconds(resident = 8, steps = 6, spread = True, kept = 4, **priced)
+    assert six == pytest.approx(7.71, rel = 0.08)
+
+
+def test_a_second_oom_after_a_kept_retry_still_demotes(h3i, monkeypatch):
+    import types
+
+    import torch
+
+    monkeypatch.setenv(h3i.DENOISE_KEEP_ENV, "5")
+    monkeypatch.setattr(h3i, "_empty_cache", lambda: None)
+    pipe = _keep_pipe(h3i, h3i.PLACE_STREAM, _FakeKeepStreamer())
+    calls, demoted = [], []
+
+    def render(*_a, batch_index = 0):
+        calls.append(batch_index)
+        if len(calls) == 1:
+            pipe._keep_for_denoise([{"stats": {"canvas": (2048, 2048)}, "ref_images": 0}])
+        if len(calls) < 3:
+            raise torch.OutOfMemoryError("injected")
+        return ["image"]
+
+    pipe._render_one = render
+    pipe._oom_demotable = lambda: True
+    pipe._oom_demote = lambda why: demoted.append(why) or True
+    pipe._render_one_retrying = types.MethodType(
+        h3i.MiniMaxH3ImagePipeline._render_one_retrying, pipe
+    )
+    assert pipe._render_one_retrying((), 0) == ["image"]
+    assert len(calls) == 3 and demoted == ["injected"]
+    assert pipe.__dict__.get("_unsloth_h3_keep_off") is True

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// First, so every module reads the OS languages (see system-languages.ts).
+import "./i18n/system-languages";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -40,10 +42,12 @@ import {
   shortcutOwningBinding,
   useKeyboardShortcutsStore,
 } from "./features/settings/stores/keyboard-shortcuts-store";
+import { syncBrowserThemeColor } from "./features/settings/stores/theme-store";
 import { initializeLocale } from "./i18n";
 import { isTauri } from "./lib/api-base";
 import { markAppSessionStart } from "./lib/app-session-start";
 import { watchClosingDialogFocus } from "./lib/closing-dialog-focus";
+import { watchDesktopEditHistory } from "./lib/desktop-edit-history";
 import { watchDesktopFullscreen } from "./lib/desktop-fullscreen";
 import { setHubSessionRefresh } from "./lib/hf-endpoint";
 import { watchInputModality } from "./lib/input-modality";
@@ -56,6 +60,7 @@ import { trustSurfaceRegistry } from "./lib/surface-registry";
 import { watchTimeFormat } from "./lib/time-format";
 
 markAppSessionStart();
+syncBrowserThemeColor();
 setHubSessionRefresh(refreshSession);
 
 const startPath = window.location.pathname;
@@ -93,6 +98,18 @@ if (uaLower.includes("linux") && !uaLower.includes("android")) {
   document.documentElement.classList.add("render-linux");
 }
 
+if (isTauri && document.documentElement.classList.contains("render-linux")) {
+  watchDesktopEditHistory(
+    window,
+    document,
+    (chord) =>
+      shortcutOwningBinding(
+        useKeyboardShortcutsStore.getState().overrides,
+        chord,
+      ) !== null,
+  );
+}
+
 // WebKitGTK's CPU painter re-blurs CSS shadows on every repaint; index.css flattens the large ones.
 // Only on the shell's explicit yes: an older shell without the answer keeps the shadows.
 if (isTauri && document.documentElement.classList.contains("render-linux")) {
@@ -101,6 +118,12 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
       if (status.cpuPainting) {
         document.documentElement.classList.add("webkit-cpu-paint");
       }
+      if (status.legacyCompositor) {
+        document.documentElement.classList.add("webkit-legacy-compositor");
+      }
+      if (status.compositingOff) {
+        document.documentElement.classList.add("webkit-no-compositing");
+      }
     },
     () => undefined,
   );
@@ -108,6 +131,11 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
 
 if (uaLower.includes("windows")) {
   document.documentElement.classList.add("client-windows");
+  if (isTauri) {
+    void import("./lib/elevated-file-picker")
+      .then(({ installElevatedFilePicker }) => installElevatedFilePicker(window))
+      .catch(() => undefined);
+  }
 }
 
 // Must run before the first render: arming the containment rule late relayouts the first thread.

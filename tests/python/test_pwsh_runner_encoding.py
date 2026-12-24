@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import shutil
 import subprocess
@@ -69,8 +70,7 @@ def test_the_prologue_adds_no_bom(shell: str):
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_without_the_fix_the_same_string_does_not_survive(shell: str):
-    """Control runs the old invocation; a UTF-8 console may pass, so the two must agree then, and
-    the fixed one must be right when they do not"""
+    """Old call may pass on UTF-8 consoles, but must then match the fix; the fix must be right."""
     script = "Write-Output ('<' + [char]::ConvertFromUtf32(0x00e4) + '>')"
     argv = [shell, "-NoProfile", "-NonInteractive", "-Command", script]
     # pwsh_env, not run_pwsh: the control must call pwsh as call sites did before the prologue.
@@ -79,6 +79,16 @@ def test_without_the_fix_the_same_string_does_not_survive(shell: str):
     assert new[new.index("<") + 1 : new.rindex(">")] == "ä"
     if "ä" in old:
         assert old.strip() == new.strip()
+
+
+@pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
+@pytest.mark.parametrize("shell", POWERSHELLS)
+def test_a_test_id_too_long_for_one_variable_does_not_stop_the_shell(shell: str):
+    env = {**os.environ, "PYTEST_CURRENT_TEST": "x" * 140_000}
+    argv = [shell, "-NoProfile", "-NonInteractive", "-Command", "Write-Output 'started'"]
+    done = run_pwsh(argv, check = True, capture_output = True, text = True, timeout = 60, env = env)
+    assert done.stdout.strip() == "started"
+    assert len(env["PYTEST_CURRENT_TEST"]) == 140_000
 
 
 def test_a_command_script_is_prefixed_once():

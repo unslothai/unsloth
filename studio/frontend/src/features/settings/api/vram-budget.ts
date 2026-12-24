@@ -17,6 +17,7 @@ export type VramBudgetSettings = {
   minFraction: number;
   maxFraction: number;
   reloadRequired: boolean;
+  moeReserveMib: number | null;
 };
 
 type ApiVramBudgetSettings = {
@@ -31,6 +32,8 @@ type ApiVramBudgetSettings = {
   max_fraction: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   reload_required: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  moe_reserve_mib?: number | null;
 };
 
 let inFlightVramBudget: Promise<VramBudgetSettings> | null = null;
@@ -114,6 +117,7 @@ function fromApi(settings: ApiVramBudgetSettings): VramBudgetSettings {
     minFraction: settings.min_fraction,
     maxFraction: settings.max_fraction,
     reloadRequired: settings.reload_required,
+    moeReserveMib: settings.moe_reserve_mib ?? null,
   };
 }
 
@@ -227,7 +231,6 @@ export function updateVramBudgetSettings(
         ? publishVramBudget(settings)
         : settings,
     (error: unknown) => {
-      // Re-stage a failed edit only while it is still the newest intent.
       if (
         generation === vramBudgetWriteGeneration &&
         stagedVramBudgetFraction === null
