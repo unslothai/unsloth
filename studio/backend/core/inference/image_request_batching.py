@@ -44,6 +44,8 @@ class _Member:
     seeded: bool = False
     # The member's own stop check, read once more just before the call so a stopped member is not rendered.
     check: Optional[Callable[[], None]] = None
+    # True once the member is stopped: until then it counts as a holder of the slot its call runs under.
+    stopped: Optional[Callable[[], bool]] = None
 
 
 @dataclass
@@ -169,8 +171,11 @@ async def _render_group(
     owners = [member.owner for member in group]
     # Seeded rows are exact only at admitted sizes: let the OOM reach the split below, which re-applies ``seeded_fits``.
     pinned = seeded_fits is not None and any(member.seeded for member in group)
+    from hub.services.models.account_access import slot_riders
+
+    riders = [(member.owner, member.stopped) for member in group if member.stopped is not None]
     try:
-        with no_oom_split() if pinned else nullcontext():
+        with slot_riders(riders), no_oom_split() if pinned else nullcontext():
             if adapter is not None:
                 result = await adapter.denoise_batched(run_batch, prompts, seeds, owners)
             else:
@@ -307,6 +312,7 @@ async def _generate_once(
     seeded_fits: Optional[Callable[[int], bool]] = None,
     adapter: Any = None,
     seed_is_random: bool = False,
+    stopped: Optional[Callable[[], bool]] = None,
 ) -> Optional[dict[str, Any]]:
     """None = render alone. ``check`` raises when a joined member must leave. ``seeded_ok``: an explicitly seeded
     request may join; ``seeded_fits``: sizes a batch with a seeded member may fire at (None = any).
@@ -326,7 +332,7 @@ async def _generate_once(
     if batch is not None:
         if batch.images + n <= cap:
             member = _Member(
-                prompt, request_seeds(seed, n), loop.create_future(), owner, seeded, check
+                prompt, request_seeds(seed, n), loop.create_future(), owner, seeded, check, stopped
             )
             batch.members.append(member)
             batch.images += n
@@ -348,7 +354,9 @@ async def _generate_once(
 
     batch = _OPEN[key] = _Batch(key)
     batch.members.append(
-        _Member(prompt, request_seeds(seed, n), loop.create_future(), owner, seeded)
+        _Member(
+            prompt, request_seeds(seed, n), loop.create_future(), owner, seeded, stopped = stopped
+        )
     )
     batch.images = n
     trace.count("led")

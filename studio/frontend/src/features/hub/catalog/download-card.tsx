@@ -355,8 +355,8 @@ export function DeleteConfirmDialog({
   description,
   deleting,
   blocked = false,
+  confirmLabel,
   onConfirm,
-  alternate,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -365,25 +365,16 @@ export function DeleteConfirmDialog({
   deleting: boolean;
   /** Another installed model needs these files. Confirming would 400, so do not offer it. */
   blocked?: boolean;
+  confirmLabel?: string;
   onConfirm: () => void;
-  /** Shown in place of the disabled Delete when blocked: delete the models that need these files too. */
-  alternate?: { button: string; hint: string; onConfirm: () => void } | null;
 }) {
   const t = useT();
-  const offerAlternate = blocked && Boolean(alternate);
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent size="sm">
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {description}
-            {offerAlternate && (
-              <span className="mt-2 block text-ui-12p5 text-foreground" data-testid="delete-with-users-hint">
-                {alternate!.hint}
-              </span>
-            )}
-          </AlertDialogDescription>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={deleting}>
@@ -391,18 +382,15 @@ export function DeleteConfirmDialog({
           </AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting || (blocked && !offerAlternate)}
+            disabled={deleting || blocked}
             onClick={(e) => {
               e.preventDefault();
-              if (offerAlternate) alternate!.onConfirm();
-              else onConfirm();
+              onConfirm();
             }}
           >
             {deleting
               ? t("composerModelPicker.hubDialogs.deleting")
-              : offerAlternate
-                ? alternate!.button
-                : t("common.delete")}
+              : (confirmLabel ?? t("common.delete"))}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

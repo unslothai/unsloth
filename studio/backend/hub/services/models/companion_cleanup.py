@@ -180,6 +180,62 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
     return _impl(repo_id, variant)
 
 
+def _delete_with(
+    repo_id: str, blockers: list[str], scans, by_id: dict[str, list], target_ids: list[str]
+) -> list[dict]:
+    """The installed copies that must go with *repo_id*: its dependents and theirs, most dependent first."""
+    # One delete removes one copy, and the models can keep using another, mirrors included.
+    seen = {name.strip().lower() for name in target_ids}
+    names = {name.strip().lower() for name in companion_assets._with_mirrors([repo_id])}
+    names -= {name.strip().lower() for name in blockers}
+    if sum(len(by_id.get(name, [])) for name in names | seen) != 1 or not seen & by_id.keys():
+        return []
+    order: list[str] = []
+
+    def visit(name: str) -> None:
+        key = name.strip().lower()
+        if key in seen:
+            return
+        seen.add(key)
+        if companion_assets.is_companion_base(name):
+            for holder in companion_dependents(name, scans, ignore_repo_ids = [name, *target_ids]):
+                visit(holder)
+        order.append(key)
+
+    for blocker in blockers:
+        visit(blocker)
+    # A copy in another cache that holds only shared assets blocks nothing, so it stays.
+    chosen = {
+        key: [r for r in by_id.get(key, []) if companion_assets.repo_is_install(r, scans)]
+        or by_id.get(key, [])
+        for key in order
+    }
+
+    def still_blocking() -> set[str]:
+        gone = {id(repo) for copies in chosen.values() for repo in copies}
+        left = [
+            _SingleRepoScan([repo for repo in scan.repos or () if id(repo) not in gone])
+            for scan in scans
+        ]
+        required = companion_assets.required_companion_bases(left, ignore_repo_ids = target_ids)
+        holders = set().union(*(required.get(key, set()) for key in seen))
+        return {name.strip().lower() for name in holders}
+
+    for key in still_blocking() & chosen.keys():
+        chosen[key] = by_id[key]
+    if order and still_blocking():
+        return []
+    return [
+        {
+            "repo_id": str(repo.repo_id),
+            "size_bytes": _repo_blob_bytes(repo),
+            "cache_path": str(Path(repo.repo_path)),
+        }
+        for copies in chosen.values()
+        for repo in copies
+    ]
+
+
 def _delete_impact_blocking(
     repo_id: str,
     variant: Optional[str],
@@ -188,8 +244,13 @@ def _delete_impact_blocking(
 ) -> dict:
     scans = _account_scans()
     by_id = _repos_by_id(scans)
-    key = repo_id.strip().lower()
-    all_copies = by_id.get(key, [])
+    # A base listed from its artifact mirror's copy is that copy, not a second model using it.
+    mirror_id = (
+        cache_inventory.artifact_mirror_delete_id(repo_id, cache_path) if variant is None else None
+    )
+    target_ids = [repo_id, mirror_id or repo_id]
+    stored_id = target_ids[-1]
+    all_copies = by_id.get(stored_id.strip().lower(), [])
     from hub.utils.gguf_sources import cached_gguf_action_path
 
     cache_path = cached_gguf_action_path(repo_id, variant, cache_path, preferred_path)
@@ -200,7 +261,7 @@ def _delete_impact_blocking(
 
         root = resolve_delete_target_root(
             "model",
-            repo_id,
+            stored_id,
             cache_path,
             {Path(repo.repo_path).parent.resolve() for repo in all_copies},
         )
@@ -229,7 +290,7 @@ def _delete_impact_blocking(
                 removes_last_checkpoint = False
                 break
 
-    ignore = [repo_id] if removes_last_checkpoint else []
+    ignore = target_ids if removes_last_checkpoint else []
     required_after = companion_assets.required_companion_bases(scans, ignore_repo_ids = ignore)
 
     own_bases = companion_assets.required_companion_bases(
@@ -237,7 +298,6 @@ def _delete_impact_blocking(
     )
     retained: list[dict] = []
     freeable: list[dict] = []
-    multi_copy: list[str] = []
     offerable = companion_assets.known_companion_base_ids()
     for base_key in sorted(own_bases):
         base_repos = by_id.get(base_key, [])
@@ -247,8 +307,6 @@ def _delete_impact_blocking(
         display = str(getattr(base_repos[0], "repo_id", base_key))
         holders = sorted(required_after.get(base_key, set()))
         entry = {"repo_id": display, "size_bytes": base_bytes, "needed_by": holders}
-        if len(base_repos) > 1:
-            multi_copy.append(display)
         if holders:
             retained.append(entry)
         # The SAME offerability test orphan_companions_response applies, since this row points at that list: a borrowed chat GGUF repo is a curated companion id but holds a denoiser, so advertising it sent the user to Free up space to remove a row that is never there.
@@ -256,8 +314,9 @@ def _delete_impact_blocking(
             freeable.append(entry)
 
         # A base only a recorded link names: the orphan endpoint is table-only by design, so advertising it here pointed the user at a Free up space list it will never appear in.
+    # Same predicate the destructive path uses: the native Qwen-Image encoder is a named quant inside a chat GGUF repo, so previewing only whole-repo deletes left Delete enabled and the refusal arriving after the user confirmed.
     blocked_by = (
-        companion_dependents(repo_id, scans, ignore_repo_ids = [repo_id])
+        companion_dependents(repo_id, scans, ignore_repo_ids = target_ids)
         if companion_assets.is_companion_base(repo_id)
         and (variant is None or _variant_is_a_required_companion_asset(repo_id, variant))
         else []
@@ -269,12 +328,8 @@ def _delete_impact_blocking(
         "cache_path": cache_path,
         "retained_companions": retained,
         "freeable_companions": freeable,
-        # Same predicate the destructive path uses: the native Qwen-Image encoder is a named quant inside a chat GGUF repo, so previewing only whole-repo deletes left Delete enabled and the refusal arriving after the user confirmed.
         "blocked_by": blocked_by,
-        # An unscoped delete of a model with one copy can only hit that copy, so the UI may delete these first.
-        "blocked_by_single_copy": bool(blocked_by)
-        and all(len(by_id.get(name.strip().lower(), [])) == 1 for name in blocked_by),
-        "multi_copy_companions": sorted(multi_copy),
+        "delete_with": _delete_with(repo_id, blocked_by, scans, by_id, target_ids),
     }
 
 
@@ -304,11 +359,6 @@ def _folder_delete_impact_blocking(
         "retained_companions": merged("retained_companions"),
         "freeable_companions": merged("freeable_companions"),
         "blocked_by": sorted({name for impact in impacts for name in impact["blocked_by"]}),
-        "blocked_by_single_copy": any(impact["blocked_by"] for impact in impacts)
-        and all(impact["blocked_by_single_copy"] for impact in impacts if impact["blocked_by"]),
-        "multi_copy_companions": sorted(
-            {name for impact in impacts for name in impact["multi_copy_companions"]}
-        ),
     }
 
 

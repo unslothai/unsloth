@@ -27,7 +27,7 @@ test("the frame is sandboxed without same-origin and talks only through the port
 
 test("a widget's tools/call is sent as approved only when the user said so", () => {
   const sends = [...frame.matchAll(/\bsend\(([^)]*)\)/g)].map((m) => m[1]);
-  assert.deepEqual(sends.sort(), ["alwaysAllowed", "true"]);
+  assert.deepEqual(sends.sort(), ["alwaysAllowed, grant", "true"]);
   assert.match(
     frame,
     /if \(!allow\) \{\s*return \{[^\n]*DECLINED[^\n]*\n\s*\}\s*const result = await send\(true\);/,
@@ -95,7 +95,7 @@ test("the host advertises each server method the bridge proxies", () => {
 test("Always allow is granted only after the approved call went through", () => {
   assert.match(
     frame,
-    /const result = await send\(true\);[\s\S]{0,300}if \(always\) \{\n\s*useChatRuntimeStore\.getState\(\)\.allowToolAlways\(scope, toolKey\);/,
+    /const result = await send\(true\);[\s\S]{0,300}if \(always\) \{\n\s*useChatRuntimeStore\.getState\(\)\.allowToolAlways\(scope, toolKey, connection\);/,
   );
   assert.equal(frame.match(/allowToolAlways\(/g)?.length, 1);
 });

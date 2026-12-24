@@ -459,7 +459,10 @@ export function usePersonalizationSync(enabled: boolean): void {
             nickname: remote.profile.nickname ?? "",
             avatarDataUrl: remote.profile.avatarDataUrl ?? null,
             avatarShape:
-              remote.profile.avatarShape === "rounded" ? "rounded" : "circle",
+              remote.profile.avatarShape === "rounded" ||
+              remote.profile.avatarShape === "none"
+                ? remote.profile.avatarShape
+                : "circle",
             showGreetingSloth: keepLocalGreeting
               ? localGreeting
               : remoteGreeting,

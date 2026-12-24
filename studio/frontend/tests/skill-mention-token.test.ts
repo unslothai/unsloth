@@ -10,6 +10,7 @@ import {
   rankMentionSkills,
   replaceMentionToken,
   skillMentionText,
+  withWord,
 } from "../src/components/assistant-ui/skill-mention-token.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -136,4 +137,37 @@ test("a skill picked in the + menu lands as @name, spaced off the draft", () => 
   assert.equal(skillMentionText("", "calc"), "@calc ");
   assert.equal(skillMentionText("use", "calc"), "use @calc ");
   assert.equal(skillMentionText("use ", "calc"), "use @calc ");
+});
+
+test("tapState updates require flushResourcesSync before a synchronous skillMentionText read sees the restored draft", async () => {
+  delete (globalThis as { MessageChannel?: unknown }).MessageChannel;
+  const { createResourceRoot, flushResourcesSync, resource, tapState } = await import(
+    "../node_modules/@assistant-ui/tap/dist/index.js"
+  );
+  const ComposerDraft = resource(() => {
+    const [value, setValue] = tapState("@dra");
+    return { value, setValue };
+  });
+  const root = createResourceRoot();
+  try {
+    type Sub = { getValue: () => { value: string; setValue: (next: string) => void } };
+    const sub = flushResourcesSync(() => root.render(ComposerDraft())) as Sub;
+    assert.equal(sub.getValue().value, "@dra");
+
+    sub.getValue().setValue("");
+    assert.equal(sub.getValue().value, "@dra");
+    assert.equal(skillMentionText(sub.getValue().value, "draft-1"), "@dra @draft-1 ");
+
+    flushResourcesSync(() => sub.getValue().setValue("@dra"));
+    flushResourcesSync(() => sub.getValue().setValue(""));
+    assert.equal(sub.getValue().value, "");
+    assert.equal(skillMentionText(sub.getValue().value, "draft-1"), "@draft-1 ");
+  } finally {
+    root.unmount();
+  }
+});
+
+test("a picked project file reads as the next word of the draft", () => {
+  for (const draft of ["Compare", "Compare "]) assert.equal(withWord(draft, "a.py"), "Compare a.py ");
+  assert.equal(withWord("", "a.py"), "a.py ");
 });

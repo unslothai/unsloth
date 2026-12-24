@@ -27,6 +27,7 @@ from core.inference.audio_cpp_models import AudioCppModel
 from core.inference.audio_cpp_failures import classify_audio_cpp_failure
 from core.inference.audio_errors import sanitize_runtime_tail
 from loggers import get_logger
+from utils import binary_scan
 from utils.prebuilt.child_env import isolate_home, scrub_env
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs
 from utils.process_lifetime import (
@@ -323,20 +324,20 @@ def select_backend(binary: str, force_cpu: bool) -> str:
     return "cpu"
 
 
-_compiled_cache: dict[tuple[str, float], Optional[frozenset[str]]] = {}
+# Keyed on binary_scan.file_identity (realpath, device, inode, size, mtime_ns, ctime_ns): an update re-probes.
+_compiled_cache: dict[tuple, Optional[frozenset[str]]] = {}
 
 
 def compiled_backends(binary: str) -> Optional[frozenset[str]]:
     """Backends the binary reports in ``--version`` (``backends: cpu,cuda``), or None when it cannot say."""
-    try:
-        key = (str(Path(binary).resolve()), os.path.getmtime(binary))
-    except OSError:
+    key = binary_scan.file_identity(binary)
+    if key is None:
         return None
     if key in _compiled_cache:
         return _compiled_cache[key]
     found: Optional[frozenset[str]] = None
     try:
-        out = subprocess.run(
+        proc = subprocess.run(
             [binary, "--version"],
             capture_output = True,
             text = True,
@@ -345,14 +346,17 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
             timeout = 15,
             env = child_env(binary),
             check = False,
-        ).stdout
+        )
+        out = proc.stdout or ""
         for line in out.splitlines():
             name, _, value = line.partition(":")
             if name.strip().lower() == "backends":
                 found = frozenset(b.strip().lower() for b in value.split(",") if b.strip()) or None
                 break
     except (OSError, subprocess.SubprocessError):
-        found = None
+        return None  # a failed probe is retried, never kept
+    if proc.returncode != 0 and found is None:
+        return None
     _compiled_cache[key] = found
     return found
 
@@ -362,19 +366,21 @@ _VULKAN_DEVICE_ROW = re.compile(r'^Vulkan:(\d+)\s+"([^"]*)"\s+\[(\w+)\]', re.MUL
 _AMD_DEVICE_NAME = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
 # Datacenter and older driver names drop the vendor ("Tesla T4", "Quadro RTX 8000").
 _NVIDIA_DEVICE_NAME = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|titan|rtx)\b", re.IGNORECASE)
-_vulkan_rows_cache: dict[tuple[str, float], list[tuple[int, str, str]]] = {}
+
+
+_vulkan_rows_cache: dict[tuple, list[tuple[int, str, str]]] = {}
 
 
 def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
-    """(index, name, type) per Vulkan device the binary sees; empty when it cannot say."""
-    try:
-        key = (str(Path(binary).resolve()), os.path.getmtime(binary))
-    except OSError:
+    """(index, name, type) per Vulkan device the binary sees; empty when it cannot say. Read once per
+    binary version; a failed listing is not kept, so the next launch asks again."""
+    key = binary_scan.file_identity(binary)
+    if key is None:
         return []
     if key in _vulkan_rows_cache:
         return _vulkan_rows_cache[key]
     try:
-        out = subprocess.run(
+        proc = subprocess.run(
             [binary, "--list-devices"],
             capture_output = True,
             text = True,
@@ -383,11 +389,15 @@ def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
             timeout = 30,
             env = child_env(binary),
             check = False,
-        ).stdout
+        )
     except (OSError, subprocess.SubprocessError):
         return []
-    rows = [(int(i), name, kind.upper()) for i, name, kind in _VULKAN_DEVICE_ROW.findall(out or "")]
-    _vulkan_rows_cache[key] = rows
+    rows = [
+        (int(i), name, kind.upper())
+        for i, name, kind in _VULKAN_DEVICE_ROW.findall(proc.stdout or "")
+    ]
+    if proc.returncode == 0:
+        _vulkan_rows_cache[key] = rows
     return rows
 
 

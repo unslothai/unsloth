@@ -854,6 +854,7 @@ class ApiMonitor:
         entry_id: Optional[str],
         *,
         prompt_tokens: Optional[int] = None,
+        included_cache_hits: Optional[int] = None,
         uncached_prompt_tokens: Optional[int] = None,
         cached_prompt_tokens: Optional[int] = None,
         cache_creation_prompt_tokens: Optional[int] = None,
@@ -890,6 +891,8 @@ class ApiMonitor:
                 )
             if prompt_tokens is not None:
                 entry.prompt_tokens = prompt_tokens
+                if type(included_cache_hits) is int and 0 <= included_cache_hits <= prompt_tokens:
+                    entry.cached_prompt_tokens = included_cache_hits
             if completion_tokens is not None:
                 entry.completion_tokens = completion_tokens
             if total_tokens is not None:

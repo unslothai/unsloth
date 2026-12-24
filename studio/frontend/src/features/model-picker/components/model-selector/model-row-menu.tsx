@@ -16,11 +16,12 @@ import {
   DeleteConfirmDialog,
   DeleteImpactSummary,
   UpdateConfirmDialog,
+  deleteConfirmGate,
+  listedDependents,
+  type CachedCopyInfo,
   ggufVariantsMatch,
-  deleteWithUsersCopy,
   subscribeJobListeners,
   useDeleteImpact,
-  useDeleteWithUsers,
 } from "@/features/hub";
 import { useRevealLabel } from "@/features/library";
 import { useT } from "@/i18n";
@@ -84,7 +85,8 @@ interface ModelRowMenuDelete {
   impact?: { repoId: string; variant?: string | null; cachePath?: string | null };
   successMessage: string;
   disabled?: boolean;
-  onConfirm: () => Promise<void> | void;
+  /** `together`: the dependents the dialog listed; pass them on to `deleteCachedModel`. */
+  onConfirm: (together: CachedCopyInfo[]) => Promise<void> | void;
   onDeleted?: () => void;
 }
 
@@ -133,7 +135,6 @@ export function ModelRowMenu({
     del?.impact?.variant,
     del?.impact?.cachePath,
   );
-  const deleteWithUsers = useDeleteWithUsers(deleteImpact);
   const [updateOpen, setUpdateOpen] = useState(false);
 
   const onUpdatedRef = useRef(update?.onUpdated);
@@ -157,13 +158,11 @@ export function ModelRowMenu({
   const onDeleteConfirm = del?.onConfirm;
   const onDeleted = del?.onDeleted;
   const deleteSuccessMessage = del?.successMessage;
-  const runDeleteWithUsers = deleteWithUsers?.run;
-  const handleDeleteConfirm = useCallback(async (withUsers = false) => {
+  const handleDeleteConfirm = useCallback(async () => {
     if (!onDeleteConfirm) return;
     setDeleting(true);
     try {
-      if (withUsers && runDeleteWithUsers) await runDeleteWithUsers();
-      await onDeleteConfirm();
+      await onDeleteConfirm(listedDependents(deleteImpact));
       if (deleteSuccessMessage) toast.success(deleteSuccessMessage);
       onDeleted?.();
       setDeleteOpen(false);
@@ -174,7 +173,7 @@ export function ModelRowMenu({
     } finally {
       setDeleting(false);
     }
-  }, [onDeleteConfirm, onDeleted, deleteSuccessMessage, runDeleteWithUsers, t]);
+  }, [deleteImpact, onDeleteConfirm, onDeleted, deleteSuccessMessage, t]);
 
   const onUpdateConfirm = update?.onConfirm;
   const handleUpdateConfirm = useCallback(() => {
@@ -402,16 +401,8 @@ export function ModelRowMenu({
             </>
           }
           deleting={deleting}
-          blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+          {...deleteConfirmGate(deleteImpact)}
           onConfirm={() => void handleDeleteConfirm()}
-          alternate={
-            deleteWithUsers
-              ? {
-                  ...deleteWithUsersCopy(deleteWithUsers),
-                  onConfirm: () => void handleDeleteConfirm(true),
-                }
-              : null
-          }
         />
       )}
 

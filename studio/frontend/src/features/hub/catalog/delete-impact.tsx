@@ -2,12 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { useCallback, useEffect, useState } from "react";
-import { usePinnedModelsStore } from "@/features/model-picker/components/model-selector/pinned-models";
+import { useEffect, useState } from "react";
 import { formatBytes } from "@/features/hub/lib/format";
 import { translate, useT } from "@/i18n";
-import { deleteCachedModel, fetchDeleteImpact, type DeleteImpact } from "../inventory";
-import { planDeleteWithUsers } from "./shared-assets";
+import { type CachedCopyInfo, type DeleteImpact, fetchDeleteImpact } from "../inventory";
 import { useHfTokenStore } from "../stores/hf-token-store";
 
 /** preview reclaimed and shared companion bytes; return `null` so confirmation stays available. */
@@ -40,79 +38,6 @@ export function useDeleteImpact(
   return impact;
 }
 
-export interface DeleteWithUsers {
-  /** Installed models that need these shared assets; deleting them is what unblocks this one. */
-  users: string[];
-  /** Everything the combined delete frees: the users, this repo, and assets they leave orphaned. */
-  bytes: number;
-  /** Deletes the users and their other orphaned assets; the caller then deletes this repo. */
-  run: () => Promise<void>;
-}
-
-/** For a blocked delete, the one-click way through: delete the models using these files too. */
-export function useDeleteWithUsers(impact: DeleteImpact | null): DeleteWithUsers | null {
-  const hfToken = useHfTokenStore((state) => state.token);
-  const [plan, setPlan] = useState<{ users: string[]; bytes: number; extra: string[] } | null>(
-    null,
-  );
-  const users = impact?.blocked_by ?? [];
-  const usersKey = users.join("\u0001");
-  useEffect(() => {
-    setPlan(null);
-    // A model cached in several folders can't be deleted unambiguously from here; the plain block stays.
-    if (!impact || users.length === 0 || impact.blocked_by_single_copy !== true) return;
-    let cancelled = false;
-    void Promise.all(
-      users.map((id) => fetchDeleteImpact(id, undefined, undefined, hfToken || undefined)),
-    ).then((userImpacts) => {
-      // Offer it only when every user deletes cleanly on its own, so nothing cascades past this list.
-      if (cancelled || userImpacts.some((u) => !u || u.blocked_by.length > 0)) return;
-      const planned = planDeleteWithUsers(impact, userImpacts as DeleteImpact[]);
-      setPlan({ users, ...planned });
-    });
-    return () => {
-      cancelled = true;
-    };
-    // usersKey stands in for the users array, which is a fresh object per render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [impact, usersKey, hfToken]);
-  const run = useCallback(async () => {
-    if (!plan) return;
-    const token = hfToken || undefined;
-    for (const id of plan.users) {
-      await deleteCachedModel(id, undefined, token);
-      usePinnedModelsStore.getState().unpinRepo(id);
-    }
-    // only_if_orphan: the server refuses any of these that something still needs.
-    for (const id of plan.extra) {
-      await deleteCachedModel(id, undefined, token, undefined, true);
-    }
-  }, [plan, hfToken]);
-  if (!plan) return null;
-  return { users: plan.users, bytes: plan.bytes, run };
-}
-
-function shortName(repoId: string): string {
-  return repoId.includes("/") ? repoId.slice(repoId.indexOf("/") + 1) : repoId;
-}
-
-/** Button text and the line explaining it, for a blocked delete that can take its users along. */
-export function deleteWithUsersCopy(withUsers: DeleteWithUsers): { button: string; hint: string } {
-  const models = joinNames(withUsers.users.map(shortName));
-  return {
-    // The names are in the hint; a button holding repo names overruns Cancel.
-    button: translate(
-      withUsers.users.length === 1
-        ? "composerModelPicker.deleteImpact.deleteWithUsersBoth"
-        : "composerModelPicker.deleteImpact.deleteWithUsersAll",
-    ),
-    hint: translate("composerModelPicker.deleteImpact.deleteWithUsersHint", {
-      models,
-      size: formatBytes(withUsers.bytes),
-    }),
-  };
-}
-
 function joinNames(names: string[]): string {
   if (names.length < 2) return names.join("");
   if (names.length === 2) {
@@ -125,10 +50,53 @@ function joinNames(names: string[]): string {
   });
 }
 
+/** The copies the dialog listed, which the confirmed delete must name. */
+export function listedDependents(impact: DeleteImpact | null): CachedCopyInfo[] {
+  return impact?.blocked_by.length ? (impact.delete_with ?? []) : [];
+}
+
+/** Offer to delete the models still using these files too; stay blocked when the server lists none. */
+export function deleteConfirmGate(impact: DeleteImpact | null): {
+  blocked: boolean;
+  confirmLabel?: string;
+} {
+  const others = new Set(listedDependents(impact).map((copy) => copy.repo_id)).size;
+  if (others === 0) return { blocked: (impact?.blocked_by.length ?? 0) > 0 };
+  return {
+    blocked: false,
+    confirmLabel:
+      others === 1
+        ? translate("composerModelPicker.deleteImpact.deleteBoth")
+        : translate("composerModelPicker.deleteImpact.deleteAll", { count: others + 1 }),
+  };
+}
+
 /** report reclaimed and retained bytes, but render nothing when the preview is unavailable. */
 export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null }) {
   const t = useT();
   if (!impact) return null;
+  const together = listedDependents(impact);
+  if (together.length > 0) {
+    const total = together.reduce((sum, copy) => sum + copy.size_bytes, impact.reclaimed_bytes);
+    return (
+      <span className="mt-2 block space-y-1 text-ui-12p5" data-testid="delete-impact-together">
+        <span className="block text-destructive">
+          {t("composerModelPicker.deleteImpact.together")}
+        </span>
+        {together.map((copy) => (
+          <span
+            key={`${copy.repo_id}${copy.cache_ref ?? copy.cache_path ?? ""}`}
+            className="block break-all font-medium text-foreground"
+          >
+            {copy.repo_id} ({formatBytes(copy.size_bytes)})
+          </span>
+        ))}
+        <span className="block text-foreground">
+          {t("composerModelPicker.deleteImpact.reclaimed", { size: formatBytes(total) })}
+        </span>
+      </span>
+    );
+  }
   if (impact.blocked_by.length > 0) {
     return (
       <span className="mt-2 block text-ui-12p5 text-destructive">

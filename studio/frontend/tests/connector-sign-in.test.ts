@@ -264,3 +264,77 @@ test("a transient poll failure is retried; a flow the backend no longer has fail
   ]);
   harness.unmount();
 });
+
+test("custom OAuth opens outside the iframe sandbox for providers with COOP", async (context) => {
+  const browser = browserWindow(context);
+  const harness = hookHarness();
+  const { useConnectorSignIn, cancelled } = loadSignIn(harness, { tauri: false });
+  const useSignIn = () => useConnectorSignIn(() => undefined);
+  await harness.render(useSignIn).start("local:codex", { connectorId: "custom", create: async () => "s1" });
+  assert.equal(harness.render(useSignIn).states["local:codex"].openInTab, true);
+  const first = browser.opened[0].popup;
+  assert.equal(first.opener, null);
+  assert.deepEqual(first.location, { href: WAITING.authorization_url });
+  // COOP can sever the window handle before the callback arrives.
+  first.closed = true;
+  harness.render(useSignIn).reopen("local:codex");
+  assert.equal(browser.opened[1].popup.opener, null);
+  assert.deepEqual(browser.opened[1].popup.location, { href: WAITING.authorization_url });
+  await harness.render(useSignIn).cancel("local:codex");
+  assert.deepEqual(cancelled, ["flow"]);
+  harness.unmount();
+});
+
+for (const authorization_url of ["https://mcp.notion.com/authorize", "https://example.org/login"]) {
+  test(`Notion cancellation cleans up its sandbox for ${authorization_url}`, async (context) => {
+    const connectorId = "notion";
+    const browser = browserWindow(context);
+    const harness = hookHarness();
+    let removed = 0;
+    let sandbox = "";
+    const frame = {
+      contentWindow: { open: window.open },
+      setAttribute: (name: string, value: string) => {
+        if (name === "sandbox") sandbox = value;
+      },
+      remove: () => { removed++; },
+    };
+    const doc = Object.getOwnPropertyDescriptor(globalThis, "document");
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: { createElement: () => frame, body: { appendChild: () => undefined } },
+    });
+    context.after(() => {
+      if (doc) Object.defineProperty(globalThis, "document", doc);
+      else Reflect.deleteProperty(globalThis, "document");
+    });
+    const { useConnectorSignIn, cancelled } = loadSignIn(harness, {
+      tauri: false,
+      start: async () => ({
+        ...WAITING,
+        authorization_url,
+      }),
+    });
+    const useSignIn = () => useConnectorSignIn(() => undefined);
+    await harness.render(useSignIn).start("s1", { connectorId });
+    assert.match(sandbox, /allow-popups/);
+    assert.doesNotMatch(sandbox, /allow-top-navigation|escape-sandbox/);
+    const popup = browser.opened[0].popup;
+    if (authorization_url.startsWith("https://example.org/")) assert.equal(popup.opener, null);
+    let closed = false;
+    popup.close = () => { closed = true; };
+    await harness.render(useSignIn).cancel("s1");
+    assert.equal(closed, true);
+    assert.equal(removed, 1);
+    assert.deepEqual(cancelled, ["flow"]);
+
+    frame.contentWindow.open = () => null;
+    await harness.render(useSignIn).start("s2", { connectorId });
+    assert.equal(removed, 2);
+    frame.contentWindow.open = window.open;
+    harness.render(useSignIn).reopen("s2");
+    await harness.render(useSignIn).cancel("s2");
+    assert.equal(removed, 3);
+    harness.unmount();
+  });
+}

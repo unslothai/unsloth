@@ -273,6 +273,12 @@ test("a group round plans once per user message and goes on until everyone plann
   });
   assert.deepEqual(resolveSpeaker({ scene, cast, messages: [user] }), { speakerId: "a", plan: ["a", "b"] });
   assert.equal(nextInRound([user, reply("r1", "a", ["a", "b"])], scene), "b");
+  const question = (result: string) => ({
+    ...reply("r1", "a", ["a", "b"]),
+    content: [{ type: "tool-call", toolName: "ask_user", result }],
+  });
+  assert.equal(nextInRound([user, question("Error: missing question")], scene), "b");
+  assert.equal(nextInRound([user, question("Asked the user: CSV or JSON?")], scene), null);
   // The marker names the speaker, so retrying Bo's reply keeps it Bo's.
   assert.deepEqual(
     resolveSpeaker({ scene, cast, messages: [user, reply("r1", "a", ["a", "b"]), marker("m", "b")] }),

@@ -129,6 +129,42 @@ def _is_served_by_mlx_source() -> str:
     return "\n".join(parts)
 
 
+MODEL_OVERRIDES = _source_path("studio/frontend/src/features/model-picker/api/model-overrides.ts")
+
+
+def _resolve_pick_config_source() -> str:
+    """resolvePickConfig and presentOverride, as shipped, with a short timeout."""
+    source = MODEL_OVERRIDES.read_text(encoding = "utf-8")
+    parts = ["const PICK_OVERRIDE_TIMEOUT_MS = 50;\n"]
+    for name in ("presentOverride", "resolvePickConfig"):
+        match = re.search(
+            rf"^(?:export )?(?:async )?function {name}\(.*?^}}\n", source, re.S | re.M
+        )
+        assert match, f"{name} is no longer a top-level function in model-overrides.ts"
+        parts.append(match.group(0))
+    return "\n".join(parts)
+
+
+# Inlined, not stubbed: what a load response leaves in the store.
+CHAT_LIB = _source_path("studio/frontend/src/features/chat/lib")
+
+
+def _loaded_model_state_source() -> str:
+    """loadedModelState, committedReasoningBudget and engineParamsFrom, as shipped, plus the engine helper they call."""
+    parts = []
+    for module, name in (
+        ("apply-inference-status-to-store.ts", "loadedModelState"),
+        ("apply-inference-status-to-store.ts", "committedReasoningBudget"),
+        ("apply-inference-status-to-store.ts", "engineParamsFrom"),
+        ("engine-launch-fields.ts", "engineLaunchFieldsFrom"),
+    ):
+        source = (CHAT_LIB / module).read_text(encoding = "utf-8")
+        match = re.search(rf"^export function {name}\(.*?^}}\n", source, re.S | re.M)
+        assert match, f"{name} is no longer a top-level function in {module}"
+        parts.append(match.group(0))
+    return "\n".join(parts)
+
+
 # Short so no scenario waits out the real 30s cap; the shipped value is asserted in
 # tests/studio/test_chat_mount_cli_load_adoption.py.
 PONYFILLS = """
@@ -211,13 +247,15 @@ export type Scenario = {
   // Which backend the host serves with, and what the record holds: both decide the ask.
   platform?: { deviceType: string; chatOnlyReason: string | null };
   config?: Record<string, unknown>;
+  // The model's saved settings on the server: a row, a failure, or a lookup that never answers.
+  serverRow?: Record<string, unknown> | "throw" | "hang";
 };
 
 // The stored-arguments hydration the auto-load runs before it calls /load. Neutral
 // here on purpose: these scenarios are about the failure gate, not about which flags
 // a model launches with, and a stub that invented some would change the /load payload
-// every scenario asserts on. fetchLoadExtraArgs answers "nothing stored", which is
-// what a fresh install has, and the sanitizer is identity so a scenario that does set
+// every scenario asserts on. Without a serverRow, fetchLoadExtraArgs answers "nothing stored",
+// as on a fresh install, and the sanitizer is identity so a scenario that does set
 // llamaExtraArgs still sends exactly what it set.
 export async function loadManagedLlamaFlags(): Promise<any> {
   return null;
@@ -227,7 +265,29 @@ export async function fetchLoadExtraArgs(
   _aliasId?: string | null,
   _variant?: string | null,
 ): Promise<{ tokens: string[]; explicit: boolean }> {
-  return { tokens: [], explicit: false };
+  const row = SCENARIO.serverRow;
+  const tokens = typeof row === "object" ? row.llama_extra_args : undefined;
+  return { tokens: (tokens as string[]) ?? [], explicit: tokens !== undefined };
+}
+async function fetchLoadModelOverride(): Promise<any> {
+  const row = SCENARIO.serverRow;
+  if (row === "throw") throw new Error("overrides unavailable");
+  if (row === "hang") return new Promise(() => {});
+  return row ?? null;
+}
+const DEFAULT_PER_MODEL_CONFIG = {};
+function fromApiOverride(row: any, base: any): any {
+  return {
+    ...base,
+    customContextLength: row.custom_context_length ?? null,
+    kvCacheDtype: row.kv_cache_dtype ?? null,
+    disableVision: row.disable_vision ?? false,
+  };
+}
+// Only the cache type shadows here; tests/shadowed-launch-flags.test.ts covers the real table.
+export function dropShadowedExtraArgs(tokens: readonly string[], config: any): string[] {
+  const at = config.kvCacheDtype ? tokens.indexOf("--cache-type-k") : -1;
+  return tokens.filter((_, index) => at < 0 || (index !== at && index !== at + 1));
 }
 export function sanitizeStoredExtraArgs(
   tokens: readonly string[],
@@ -886,6 +946,9 @@ async function loadModel(payload: any) {
     gguf_variant: payload.gguf_variant ?? null,
     // GGUF and self-sizing sources send 0; a Transformers one the safetensors length.
     max_seq_length: payload.max_seq_length ?? null,
+    cache_type_kv: payload.cache_type_kv ?? null,
+    disable_vision: payload.disable_vision ?? false,
+    llama_extra_args: payload.llama_extra_args ?? null,
     rejected: result instanceof Error,
   });
   if (result instanceof Error) throw result;
@@ -1025,7 +1088,7 @@ def _build_harness(run_dir: Path):
         (
             i
             for i, line in enumerate(lines)
-            if line.startswith("export function createOpenAIStreamAdapter")
+            if line.startswith("async function deepResearchRunSettings(")
         ),
         None,
     )
@@ -1066,6 +1129,8 @@ def _build_harness(run_dir: Path):
         + _local_cache_snapshot_source()
         + _is_served_by_mlx_source()
         + _auto_load_remembered_source()
+        + _resolve_pick_config_source()
+        + _loaded_model_state_source()
     )
     missing = sorted(
         name
@@ -1466,6 +1531,55 @@ def test_the_remembered_local_model_is_tried_before_a_smaller_one():
     )
 
     assert _loaded_paths(out) == [LOCAL_GGUF_PATH]
+
+
+SAVED_ROW = "{ custom_context_length: 32768, kv_cache_dtype: 'q8_0', disable_vision: true }"
+LOCAL_COPY = "{ customContextLength: 4096, kvCacheDtype: 'f16' }"
+
+
+@pytest.mark.parametrize(
+    "local, server, sent",
+    [
+        ("undefined", SAVED_ROW, (32768, "q8_0", True)),
+        (LOCAL_COPY, SAVED_ROW, (32768, "q8_0", True)),
+        (LOCAL_COPY, "undefined", (4096, "f16", False)),
+        (LOCAL_COPY, "'throw'", (4096, "f16", False)),
+        (LOCAL_COPY, "'hang'", (4096, "f16", False)),
+    ],
+    ids = ["new browser", "old local copy", "nothing on the server", "lookup fails", "lookup hangs"],
+)
+def test_the_last_used_model_loads_with_its_server_saved_settings(local, server, sent):
+    out = _run(
+        "scenario({ localModels: [LOCAL_GGUF],"
+        " lastLoaded: { id: LOCAL_GGUF.load_id, kind: 'gguf', ggufVariant: null },"
+        f" config: {local}, serverRow: {server} }})"
+    )
+
+    [load] = [event for event in out["events"] if event["kind"] == "loadModel"]
+    assert load["model_path"] == LOCAL_GGUF_PATH
+    assert (load["max_seq_length"], load["cache_type_kv"], load["disable_vision"]) == sent
+
+
+@pytest.mark.parametrize(
+    "saved, sent",
+    [
+        ("['--cache-type-k', 'f16', '--top-k', '5']", ["--top-k", "5"]),
+        ("['--cache-type-k', 'f16']", []),
+        ("[]", []),
+        ("undefined", None),
+    ],
+    ids = ["one flag left", "every flag shadowed", "cleared", "never saved"],
+)
+def test_saved_launch_flags_a_setting_replaces_are_cleared_not_omitted(saved, sent):
+    """An omitted list makes /load bring back the flags of the model's previous launch."""
+    out = _run(
+        "scenario({ localModels: [LOCAL_GGUF],"
+        " lastLoaded: { id: LOCAL_GGUF.load_id, kind: 'gguf', ggufVariant: null },"
+        f" serverRow: {{ kv_cache_dtype: 'q8_0', llama_extra_args: {saved} }} }})"
+    )
+
+    [load] = [event for event in out["events"] if event["kind"] == "loadModel"]
+    assert load["llama_extra_args"] == sent
 
 
 # #18002: a stand-in for a last used model that failed must say so and must not replace it.

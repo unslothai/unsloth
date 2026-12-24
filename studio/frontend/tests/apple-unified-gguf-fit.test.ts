@@ -299,9 +299,9 @@ test("with more free than the Metal working set, the working set caps a GGUF-onl
   assert.equal(ggufOnlyMac(METAL_INVENTORY, 12).inference.unifiedLoadBudgetGb, 9);
 });
 
-test("the unified budget needs an Apple inventory: a Vulkan one on a CPU host stays null", () => {
+test("the Metal budget needs an Apple inventory: a Vulkan iGPU on a CPU host gets the OS reserve instead", () => {
   const { inference } = ggufOnlyMac({ ...METAL_INVENTORY, backend: "vulkan" });
-  assert.equal(inference.unifiedLoadBudgetGb, null);
+  assert.equal(inference.unifiedLoadBudgetGb, 2.75);
 });
 
 test("a model switch on the Metal inventory credits nothing it cannot attribute to the resident", () => {

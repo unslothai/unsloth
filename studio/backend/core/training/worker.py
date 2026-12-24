@@ -4523,6 +4523,26 @@ _TRAINING_ENV_TOGGLES = (
 )
 
 
+# "auto" sets nothing, so a user-set UNSLOTH_BLOCK_CUDAGRAPHS or Unsloth's auto mode applies.
+_BLOCK_CUDA_GRAPHS_ENV = {"on": "1", "off": "0"}
+
+
+def _apply_block_cuda_graphs(config: dict) -> None:
+    choice = str(config.get("block_cuda_graphs") or "auto").strip().lower()
+    value = _BLOCK_CUDA_GRAPHS_ENV.get(choice)
+    if value is not None:
+        os.environ["UNSLOTH_BLOCK_CUDAGRAPHS"] = value
+
+
+def _apply_grpo_kl_cap(config: dict) -> None:
+    """GRPO only; unset leaves a user-set UNSLOTH_GRPO_KL_CAP or Unsloth's default (clamp) alone."""
+    if config.get("rl_method") != "grpo":
+        return
+    kl_cap = (config.get("grpo") or {}).get("kl_cap")
+    if kl_cap:
+        os.environ["UNSLOTH_GRPO_KL_CAP"] = str(kl_cap)
+
+
 def _apply_training_env_toggles(config: dict) -> None:
     for key, env in _TRAINING_ENV_TOGGLES:
         if config.get(key) is True:
@@ -4577,6 +4597,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     os.environ.setdefault("UNSLOTH_NF4_DEQUANT_CACHE", "0")
     _apply_gguf_int8_base(config)
     _apply_training_env_toggles(config)
+    _apply_block_cuda_graphs(config)
+    _apply_grpo_kl_cap(config)
     # Until unsloth is imported below; transformers is first imported well before that.
     metadata_scan_cache = _install_metadata_scan_cache()
 
@@ -4886,10 +4908,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
     install_torchao_windows_rocm_stub()
 
-    # Windows ROCm miscomputes fused SDPA at head dim > 256 (Gemma 4 global layers): pin those calls to math.
-    from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+    # Windows ROCm and gfx11 on Linux miscompute fused SDPA at head dim > 256 (Gemma 4 global layers): use math.
+    from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
-    install_windows_rocm_wide_head_sdpa_guard(logger)
+    install_rocm_wide_head_sdpa_guard(logger)
 
     # Single-GPU never inits the process group, but transformers/trl import these torch.distributed attrs anyway.
     _td_stubs = {
@@ -5420,9 +5442,6 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         if is_preference
         else None
     )
-    if is_preference:
-        # Not planned for paired forwards yet; the route refuses it, this keeps a stale config safe.
-        config["offload_layers"] = 0
     if is_grpo:
         # Layer offload is not planned for generation, and vLLM must be loaded with the model.
         config["offload_layers"] = 0
@@ -6019,6 +6038,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             max_grad_norm = config.get("max_grad_norm"),
             adam_beta1 = config.get("adam_beta1"),
             adam_beta2 = config.get("adam_beta2"),
+            label_smoothing_factor = config.get("label_smoothing_factor"),
+            neftune_noise_alpha = config.get("neftune_noise_alpha"),
             is_cpt = is_cpt,
             resume_from_checkpoint = resume_from_checkpoint,
         )

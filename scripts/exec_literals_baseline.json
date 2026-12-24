@@ -52,6 +52,20 @@
       "reason": "Builds setuptools' editable-install finder inside the chat sandbox from the _FINDER_TEMPLATE of the setuptools in Studio's own site-packages; the chat file's MAPPING / NAMESPACES are read with ast.literal_eval, checked to be str to str, and only reach the code through the template's own repr formatting."
     },
     {
+      "file": "unsloth/models/_ga_window_sync.py",
+      "sink": "compile",
+      "digest": "4c5e903bd1348b2a",
+      "count": 1,
+      "reason": "Backport of transformers 5.27.1's gradient-accumulation window-end sync: compiles transformers' own Trainer._run_epoch, read with inspect.getsource from the installed transformers package (applied only to transformers.trainer.Trainer at import), with the single written-out do_sync_step line (_SYNC_LINE) extended by ` or i == len(batch_samples) - 1`; refused unless that line matches exactly once, the window loop is present, the fix is not already upstream, and the result still starts with `def _run_epoch(`. Never user input or a network fetch. Off with UNSLOTH_GA_WINDOW_SYNC=0."
+    },
+    {
+      "file": "unsloth/models/_ga_window_sync.py",
+      "sink": "exec",
+      "digest": "0f02e5cb089849dd",
+      "count": 1,
+      "reason": "Executes the code object compiled on the line above (transformers' own Trainer._run_epoch from inspect.getsource with one do_sync_step condition extended) into that method's own transformers.trainer module globals; never sees user or model input."
+    },
+    {
       "file": "unsloth/models/_utils.py",
       "sink": "eval",
       "digest": "6f65bd10ad34f535",

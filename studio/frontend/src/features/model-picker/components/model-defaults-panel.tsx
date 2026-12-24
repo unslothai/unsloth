@@ -4,7 +4,7 @@
 import { Button } from "@/components/ui/button";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useMemo } from "react";
+import { type RefObject, useMemo, useRef } from "react";
 import { modelConfigInstanceKey } from "../model-config/config-signature";
 import {
   type ModelConfigHandoffRequest,
@@ -12,6 +12,12 @@ import {
 } from "../model-config/model-config-handoff";
 import { ModelConfigPage } from "./model-config-page";
 import { ModelGenerationDefaults } from "./model-generation-defaults";
+
+const SECTION_SCROLL_MARGIN = "scroll-mt-4";
+
+function jumpTo(ref: RefObject<HTMLElement | null>) {
+  ref.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
 
 export function ModelDefaultsPanel({
   request,
@@ -32,17 +38,37 @@ export function ModelDefaultsPanel({
   );
   const quant = target.ggufVariant;
   const name = request.displayName?.trim() || target.displayName;
+  const generationRef = useRef<HTMLDivElement>(null);
+  const loadRef = useRef<HTMLDivElement>(null);
 
   return (
     <div data-model-defaults="" className="flex flex-col pt-1">
       <div className="flex items-start gap-3 border-b border-border/60 pb-4">
         <div className="min-w-0 flex-1">
-          <h2 className="text-ui-17 font-semibold leading-tight text-foreground">
+          <h2 className="text-ui-25 font-semibold leading-tight tracking-tight text-foreground">
             Model default configuration
           </h2>
           <p className="mt-1 truncate font-mono text-ui-12 text-muted-foreground">
             {quant ? `${name} · ${quant}` : name}
           </p>
+          <nav aria-label="Sections" className="mt-3 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => jumpTo(generationRef)}
+            >
+              Prompt and generation
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => jumpTo(loadRef)}
+            >
+              Load settings
+            </Button>
+          </nav>
         </div>
         <Button
           type="button"
@@ -59,18 +85,21 @@ export function ModelDefaultsPanel({
           Back to model
         </Button>
       </div>
-      <div className="border-b border-border/60 py-5">
+      <div
+        ref={generationRef}
+        className={`border-b border-border/60 py-5 ${SECTION_SCROLL_MARGIN}`}
+      >
         <ModelGenerationDefaults
           modelId={target.configId ?? target.id}
           checkpointIds={checkpointIds}
           variant={quant}
         />
       </div>
-      <div className="pt-5">
-        <h3 className="text-ui-14 font-semibold text-foreground">
+      <div ref={loadRef} className={`pt-5 ${SECTION_SCROLL_MARGIN}`}>
+        <h3 className="text-ui-20 font-semibold leading-tight tracking-tight text-foreground">
           Load settings
         </h3>
-        <p className="mt-1 text-ui-12 leading-snug text-muted-foreground">
+        <p className="mt-1.5 text-ui-13 leading-snug text-muted-foreground">
           Saved for this {quant ? "quantization" : "model"} and used every time
           it loads.
         </p>

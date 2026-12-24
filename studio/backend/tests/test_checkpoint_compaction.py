@@ -235,6 +235,77 @@ def test_an_irreducible_request_returns_the_original_messages():
     assert truncation["irreducible_tokens"] > truncation["prompt_target"]
 
 
+def test_visible_continuation_at_the_context_limit_replays_the_opening_and_cutoff():
+    from copy import deepcopy
+
+    from core.inference import llama_cpp
+
+    partial = (
+        "Migration report\n"
+        + "".join(f"Step {i}: updated table_{i}.\n" for i in range(533))
+        + "Next,"
+    )
+    messages = [
+        {"role": "system", "content": "Report each change."},
+        {"role": "user", "content": "List the migration steps in order."},
+        {"role": "assistant", "content": partial},
+    ]
+    original = deepcopy(messages)
+
+    def with_tools(candidate):
+        return 1961 + sum(len(m["content"].split()) for m in candidate if m["role"] == "assistant")
+
+    assert with_tools(messages) == 4096
+    fitted, report = llama_cpp._fit_with_instruction_pins(
+        messages,
+        context_length = 4096,
+        max_tokens = 1024,
+        count_tokens = with_tools,
+        continue_final_message = True,
+        keeps_boundary = True,
+        context_policy = "checkpoint",
+        can_reset = True,
+        archive_health = {"degraded": False},
+    )
+    assert report["fits"] and report["prompt_tokens_after"] == with_tools(fitted) <= 3072
+    assert messages == original
+    assert fitted[:-1] == original[:-1] and fitted[-1]["role"] == "assistant"
+    assert fitted[-1]["content"].startswith("Migration report\n")
+    assert fitted[-1]["content"].endswith(partial[-256:])
+    assert not llama_cpp._records_boundary(report)
+    assert not llama_cpp._needs_archive(report)
+
+
+@pytest.mark.parametrize("case", ["thought", "tool", "fits", "unsaved", "fixed", "other"])
+def test_continuation_does_not_shorten_unrelated_or_servable_turns(case):
+    from core.inference import llama_cpp
+
+    last = {"role": "assistant", "content": "result " * 512}
+    if case == "thought":
+        last["reasoning_content"] = last.pop("content")
+    if case == "tool":
+        last["tool_calls"] = [{"id": "a", "function": {"name": "read_file", "arguments": "{}"}}]
+    rows = [{"role": "user", "content": "What changed?"}, last]
+
+    def count(rows):
+        if case == "fixed":
+            return 4200
+        text = rows[-1].get("content") or rows[-1].get("reasoning_content") or ""
+        return len(text) + (511 if case == "fits" else 512)
+
+    fitted, report = llama_cpp._fit_with_instruction_pins(
+        rows,
+        context_length = 4096,
+        max_tokens = 1024,
+        compaction_percent = 60,
+        count_tokens = count,
+        continue_final_message = case != "other",
+        keeps_boundary = case != "unsaved",
+    )
+    assert fitted == rows
+    assert report["prompt_tokens_after"] == count(rows)
+
+
 def _exchange(index, result):
     return [
         {
@@ -411,6 +482,58 @@ def test_a_reset_keeps_a_tool_answer_that_fits_without_x(instructed, chars, head
         )
         assert replayed == [*turn, followup, reply, next_user]
         assert report["fits"] and not report["checkpoint_started"]
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_keep_recent_evidence_with_its_call_and_the_plan(replay):
+    request = {"role": "user", "content": "Check the rollout."}
+    answer = {"role": "assistant", "content": "Restart the canary first."}
+    followup = {"role": "user", "content": "Implement that plan."}
+    tools = [m for index in range(30) for m in _exchange(index, f"Job {index}: " + "x" * 390)]
+    branch = [request, *tools, answer, followup]
+    fitted, report = _fit(branch, sticky_dropped = len(branch) - 1 if replay else 0)
+    assert fitted == [request, *tools[-4:], answer, followup]
+    assert report["prompt_tokens_after"] == count(fitted)
+    assert report["checkpoint_started"] is not replay
+    assert report["dropped_messages"] == len(branch) - 1
+
+
+def test_keep_the_plan_over_one_old_live_exchange():
+    request = {"role": "user", "content": "Check the rollout."}
+    answer = {"role": "assistant", "content": "Restart the canary first. " * 48}
+    followup = {"role": "user", "content": "Implement that plan."}
+    branch = [request, *_exchange(1, "log " * 2000), answer, followup]
+    newest = _exchange(3, "checked " * 100)
+    fitted, report = _fit(
+        [*branch, *_exchange(2, "file " * 240), *newest], checkpoint_source = branch
+    )
+    assert answer in fitted and fitted[-3:] == [followup, *newest]
+    assert report["fits"] and report["kept_turns"] == 1
+
+
+@pytest.mark.parametrize("initial, later", [(5, 3300), (2400, 10)])
+def test_growing_a_replayed_turn_preserves_its_prefix_or_resets(monkeypatch, initial, later):
+    from core.inference import llama_cpp
+
+    request = {"role": "user", "content": "Check the rollout."}
+    answer = {"role": "assistant", "content": "Restart the canary first."}
+    tools = [m for index in range(30) for m in _exchange(index, f"Job {index}: " + "x" * 390)]
+    branch = [request, *tools, answer, {"role": "user", "content": "x" * initial}]
+    fitted, report = _fit(branch)
+    reply = {"role": "assistant", "content": "Ready."}
+    extended = [*branch, reply, {"role": "user", "content": "y" * later}]
+    saved = {**report, **llama_cpp._boundary_metadata(fitted, branch)}
+    _stub_studio_db(monkeypatch, [{**reply, "metadata": {"contextTruncation": saved}}])
+    options = {}
+    depth, _, _ = llama_cpp._sticky_compaction_details(
+        "t1", extended, context_policy = "checkpoint", recap = options
+    )
+    replayed, report = _fit(extended, sticky_dropped = depth, **options)
+    assert depth == len(branch) - 1 and report["fits"]
+    if initial < later:
+        assert report["checkpoint_started"]
+    else:
+        assert not report["checkpoint_started"] and replayed[:-2] == fitted
 
 
 def test_a_tool_turn_too_large_to_restate_whole_keeps_its_request_and_answer():

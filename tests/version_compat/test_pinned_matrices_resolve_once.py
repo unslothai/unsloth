@@ -29,10 +29,9 @@ def _calls(node) -> set[str]:
 
 
 def _network_matrices(path: Path) -> list[str]:
-    """Module-level names assigned from a call that reaches urlopen through this module's own functions."""
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     funcs = {n.name: _calls(n) for n in tree.body if isinstance(n, ast.FunctionDef)}
-    reaches = {name for name, calls in funcs.items() if "urlopen" in calls}
+    reaches = {name for name, calls in funcs.items() if calls & {"urlopen", "read_url"}}
     grew = True
     while grew:
         grew = False

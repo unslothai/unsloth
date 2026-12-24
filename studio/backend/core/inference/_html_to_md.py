@@ -1178,6 +1178,8 @@ class _MarkdownRenderer(HTMLParser):
 
         # open non-void tags plus hidden-start indices, so an omitted </p>/</li> cannot leave the renderer stuck hidden
         self._open_tags: list[str] = []
+        self._open_serials: list[int] = []
+        self._next_serial: int = 0
         # tag indices in _open_tags keep scoped end-tag recovery at constant time
         self._open_at: dict[str, list[int]] = {}
         # zero avoids scanning when no tags can close implicitly
@@ -1198,9 +1200,6 @@ class _MarkdownRenderer(HTMLParser):
         self.scope_heading_prose: list[int] = []
         self.scope_signatures: list[tuple] = []
         self._scope_sig: tuple = ()
-        self._scope_at: int = -1
-        self._scope_gap_min: int = -1
-        self._scope_parent: int = 0
         # Open-tag indices of headings, unwound with _hidden_marks.
         self._heading_marks: list[int] = []
 
@@ -1639,7 +1638,7 @@ class _MarkdownRenderer(HTMLParser):
             if name in _IMPLICIT_CLOSERS:
                 self._closable_open -= 1
         del self._open_tags[index:]
-        self._scope_gap_min = min(self._scope_gap_min, index)
+        del self._open_serials[index:]
         # discard <sup> frames whose ancestor closed to avoid filling the depth cap
         while self._sup_starts and self._sup_starts[-1][0] >= index:
             self._sup_starts.pop()
@@ -1846,6 +1845,8 @@ class _MarkdownRenderer(HTMLParser):
             if tag in _INDEXED_OPEN_TAGS:
                 self._open_at.setdefault(tag, []).append(len(self._open_tags))
             self._open_tags.append(tag)
+            self._open_serials.append(self._next_serial)
+            self._next_serial += 1
             if tag in _IMPLICIT_CLOSERS:
                 self._closable_open += 1
             if hidden:
@@ -1891,11 +1892,8 @@ class _MarkdownRenderer(HTMLParser):
                 self.scope_starts.append(self.getpos())
                 self._seg_dropped_start = self._dropped_chars
                 self._seg_heading_texts = []
-                at = len(self._open_tags) - 1
-                if at != self._scope_at or self._scope_gap_min < at:
-                    self._scope_parent += 1
-                self._scope_sig = (_scope_signature(attr_dict), self._scope_parent)
-                self._scope_at = self._scope_gap_min = at
+                parent = self._open_serials[-2] if len(self._open_serials) > 1 else -1
+                self._scope_sig = (_scope_signature(attr_dict), parent, _is_post_markup(attr_dict))
             self._scope_depth += 1
         if self._hidden_marks:
             return False
@@ -2672,6 +2670,24 @@ class _MarkdownRenderer(HTMLParser):
             self._scope_depth = 0
 
 
+_POST_ITEMTYPES = frozenset({"comment", "discussionforumposting", "answer", "question"})
+_POST_ITEMPROPS = frozenset({"comment", "answer", "suggestedanswer", "acceptedanswer"})
+_POST_CLASS_WORDS = frozenset({"message", "comment", "reply", "answer"})
+_CLASS_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+
+
+def _is_post_markup(attrs: dict) -> bool:
+    """whether a scope element is marked up as one post of a thread; a shared class alone also fits story cards"""
+    itemtype = (attrs.get("itemtype") or "").rstrip("/").rpartition("/")[2]
+    if itemtype.casefold() in _POST_ITEMTYPES:
+        return True
+    if not _POST_ITEMPROPS.isdisjoint((attrs.get("itemprop") or "").casefold().split()):
+        return True
+    # message--post and CommentPost both name a post by one of their words
+    words = _CLASS_WORD.findall(attrs.get("class") or "")
+    return not _POST_CLASS_WORDS.isdisjoint(word.casefold() for word in words)
+
+
 def _scope_signature(attrs: dict) -> tuple:
     return (
         tuple(sorted((attrs.get("class") or "").split())),
@@ -2869,8 +2885,8 @@ def _select_main_scope_render(
     span_char_limit: int | None = None,
     tokens: _TokenLog | None = None,
     revealed: list[bool] | None = None,
-) -> tuple[int, str, int, int, tuple[int, str] | None]:
-    """return the best eligible score, subtree, count, visible length, and a two-post thread's score and render; cap header credit at retained prose."""
+) -> tuple[int, str, int, int, tuple[int, str, bool] | None]:
+    """return the best eligible score, subtree, count, visible length, and its thread's score, render and whether its posts are marked up as posts; cap header credit at retained prose."""
     renderer = _new_renderer(
         source_html,
         frozenset({tag}),
@@ -2932,25 +2948,54 @@ def _select_main_scope_render(
             + render
         )
 
-    pair = None
-    if len(segments) == 2 and _is_thread_pair(segments):
-        (size0, _, render0, _, _, at0, visible0), (size1, _, render1, _, _, _, visible1) = segments
-        # the page headline leads the opening post even when the reply has a heading of its own
-        lead = with_headline(at0, render0, visible0 + visible1)
-        pair = (size0 + size1, lead + "\n\n" + render1)
+    posts = _thread_posts(segments, best_at) if best_len else []
+    marked = len(posts) > 1
+    if not marked and len(segments) == 2 and _is_thread_pair(segments):
+        posts = segments
+    thread = None
+    if len(posts) > 1:
+        # the page headline leads the opening post even when a reply has a heading of its own
+        lead = with_headline(posts[0][5], posts[0][2], sum(post[6] for post in posts))
+        thread = (
+            sum(post[0] for post in posts),
+            "\n\n".join([lead] + [post[2] for post in posts[1:]]),
+            marked,
+        )
     return (
         best_len,
         with_headline(best_at, best_render, best_visible),
         sum(1 for seg in renderer.scope_segments if seg.strip()),
         best_visible,
-        pair,
+        thread,
     )
+
+
+def _thread_posts(segments: list, best_at: int) -> list:
+    """the selected post and every post beside it under the same parent, in page order, at any length"""
+    best = next(seg for seg in segments if seg[5] == best_at)
+    (_, _, _, _, (shape0, parent0, post0), _, _) = best
+    if not post0:
+        return []
+    return [
+        seg
+        for seg in segments
+        if seg is best
+        or (
+            seg[4][2]
+            and seg[4][1] == parent0
+            # the same class or itemtype: a reply form or a different widget beside the posts stays out
+            and (
+                not set(shape0[0]).isdisjoint(seg[4][0][0])
+                or (shape0[1] and shape0[1] == seg[4][0][1])
+            )
+        )
+    ]
 
 
 def _is_thread_pair(segments: list) -> bool:
     (
-        (_, prose0, _, text0, (shape0, parent0), _, _),
-        (_, prose1, _, text1, (shape1, parent1), _, _),
+        (_, prose0, _, text0, (shape0, parent0, _), _, _),
+        (_, prose1, _, text1, (shape1, parent1, _), _, _),
     ) = segments
     return (
         parent0 == parent1
@@ -3187,7 +3232,7 @@ def _render_body(
         disclosed_only = False
         if has_article:
             revealed: list[bool] = []
-            length, rendered, articles, article_visible, pair = _select_main_scope_render(
+            length, rendered, articles, article_visible, thread = _select_main_scope_render(
                 source_html, "article", site_links, span_limit, tokens, revealed = revealed
             )
             # an article eligible only through disclosure labels or answers kept here must not outrank <main>
@@ -3201,7 +3246,7 @@ def _render_body(
                     _DISCLOSURES_OFF.reset(token)
                 disclosed_only = closed_length < _MIN_MAIN_CONTENT_CHARS
         else:
-            length, rendered, articles, article_visible, pair = 0, "", 0, 0, None
+            length, rendered, articles, article_visible, thread = 0, "", 0, 0, None
         if length < _MIN_MAIN_CONTENT_CHARS or articles > 1 or disclosed_only:
             if _MAIN_START.search(source_html) is not None:
                 main_length, main_rendered, _, main_visible, _ = _select_main_scope_render(
@@ -3211,8 +3256,6 @@ def _render_body(
                 main_length, main_rendered, main_visible = 0, "", 0
                 # the whole-page pass follows and re-renders span pages to score them
                 tokens.armed = tokens.armed or _SPAN_ATTR.search(source_html) is not None
-            if pair is not None and main_length < _MIN_MAIN_CONTENT_CHARS:
-                length, rendered = pair
             if articles > 2 and main_length < _MIN_MAIN_CONTENT_CHARS:
                 main_length, full_rendered = _render_main_document(
                     source_html, site_links, span_limit, tokens
@@ -3225,6 +3268,9 @@ def _render_body(
                 or main_visible > 2 * article_visible
             ):
                 length, rendered = main_length, main_rendered
+            # posts marked up as posts are a thread anywhere; the unmarked two-post rule holds only without <main>
+            elif thread is not None and (thread[2] or main_length < _MIN_MAIN_CONTENT_CHARS):
+                length, rendered = thread[:2]
         if length < _MIN_MAIN_CONTENT_CHARS:
             if not full_rendered:
                 _, full_rendered = _render_main_document(

@@ -22,19 +22,31 @@ HELPER=$(awk '
     /^_setup_uv_is_astral\(\) \{/ { grab = 1 }
     /^_setup_uv_version_at_least\(\) \{/ { grab = 1 }
     /^_setup_find_installed_uv\(\) \{/ { grab = 1 }
+    /^_setup_uv_mark_too_new\(\) \{/ { grab = 1 }
+    /^_setup_uv_at_cap\(\) \{/ { grab = 1 }
     grab { print }
     grab && /^}/ { grab = 0 }
 ' "$SETUP_SH")
 # The floor lives beside the function, not inside it.
-HELPER="$(grep '^_SETUP_UV_MIN_VERSION=' "$SETUP_SH")
+HELPER="$(grep -E '^_SETUP_UV_(MIN|CAP)_VERSION=' "$SETUP_SH")
 $HELPER"
 for _fn in _setup_probe_signal_target _setup_probe_terminate _setup_probe_restore_trap _setup_probe_on_signal _setup_probe_version \
-           _setup_uv_is_astral _setup_uv_version_at_least _setup_find_installed_uv; do
+           _setup_uv_is_astral _setup_uv_version_at_least _setup_find_installed_uv _setup_uv_mark_too_new _setup_uv_at_cap; do
     printf '%s\n' "$HELPER" | grep -q "^$_fn() {" || {
         echo "FATAL: could not extract $_fn from setup.sh" >&2; exit 1; }
 done
 printf '%s\n' "$HELPER" | grep -q '^_SETUP_UV_MIN_VERSION=' || {
     echo "FATAL: could not extract _SETUP_UV_MIN_VERSION from setup.sh" >&2; exit 1; }
+printf '%s\n' "$HELPER" | grep -q '^_SETUP_UV_CAP_VERSION="0.14.0"$' || {
+    echo "FATAL: could not extract _SETUP_UV_CAP_VERSION from setup.sh" >&2; exit 1; }
+NEWDIAG="$WORK/newdiag.sh"
+{
+    printf '%s\n' "$HELPER"
+    cat <<'BODY'
+if _setup_find_installed_uv; then printf 'found=%s' "$_SETUP_UV_DIR"; else printf 'none'; fi
+printf ' new=%s private=%s unmanaged=%s' "$_SETUP_UV_TOO_NEW" "$_SETUP_UV_PRIVATE_DIR" "${UV_UNMANAGED_INSTALL:-}"
+BODY
+} > "$NEWDIAG"
 
 PROBE="$WORK/probe.sh"
 {
@@ -121,6 +133,25 @@ for shell in sh bash; do
     fake_uv "$OLD" 0 "0.13.5-rc1"
     assert_eq "$shell: a prerelease above the minimum version is reused" \
         "found=$OLD" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$OLD" "$shell" "$PROBE")"
+    NEW="$CASE/new uv"
+    STUDIO="$CASE/studio home"
+    fake_uv "$NEW" 0 0.14.0
+    assert_eq "$shell: a uv at the cap (0.14.0) is not reused" \
+        "none new=$NEW/uv private=$STUDIO/uv unmanaged=$STUDIO/uv" \
+        "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$NEW" STUDIO_HOME="$STUDIO" "$shell" "$NEWDIAG")"
+    fake_uv "$NEW" 0 "0.14.0-rc.1"
+    assert_eq "$shell: a prerelease of the cap is not reused either" \
+        "none" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$NEW" STUDIO_HOME="$STUDIO" "$shell" "$PROBE")"
+    fake_uv "$NEW" 0 1.2.3
+    fake_uv "$STUDIO/uv" 0 0.13.5
+    assert_eq "$shell: behind a too-new uv, Studio's own pinned uv is reused" \
+        "found=$STUDIO/uv new=$NEW/uv private=$STUDIO/uv unmanaged=$STUDIO/uv" \
+        "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$NEW" STUDIO_HOME="$STUDIO" "$shell" "$NEWDIAG")"
+    rm -rf "$STUDIO"
+    fake_uv "$NEW" 0 0.13.99
+    assert_eq "$shell: a uv just below the cap is reused as before" \
+        "found=$NEW new= private= unmanaged=" \
+        "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$NEW" STUDIO_HOME="$STUDIO" "$shell" "$NEWDIAG")"
     # Runs but answers as something else; a Windows stand-in cannot express this.
     NOTUV="$CASE/not uv"
     mkdir -p "$NOTUV"

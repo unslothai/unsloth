@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { create } from "zustand";
 
 import * as dropPaths from "../src/features/native-intents/drop-paths.ts";
@@ -155,6 +155,7 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       closeEditorPreview: () => {},
       TemporaryChatSaveBridge: "temporary-save",
       ChatFilesBridge: "chat-files",
+      WorkspaceBridges: "workspace-bridges",
       currentProject: { name: "Project" },
       currentProjectItems: [],
       rotateProjectNewThreadNonce: () => {},
@@ -228,6 +229,7 @@ async function harness(
   let mounted = false;
   let dispose: (() => void) | undefined;
   const errors: string[] = [];
+  const descriptions: string[] = [];
   let deliver!: (event: {
     payload: {
       type: string;
@@ -247,7 +249,14 @@ async function harness(
     {
       "@/lib/api-base": { isTauri: true },
       "@/lib/toast": {
-        toast: { error: (message: string) => errors.push(message) },
+        toast: {
+          error(message: string, options?: { description?: string }) {
+            errors.push(message);
+            if (options?.description) {
+              descriptions.push(options.description);
+            }
+          },
+        },
       },
       react: {
         useRef: () => optionsRef,
@@ -291,6 +300,7 @@ async function harness(
   return {
     store: realStore,
     errors,
+    descriptions,
     get options() {
       return options;
     },
@@ -370,6 +380,79 @@ for (const [label, view] of [
   });
 }
 
+test("a mixed drop queues valid files and names each skipped file", async () => {
+  const registered: string[] = [];
+  const h = await harness(
+    { mode: "single", threadId: "chat" },
+    "draft",
+    (path) => {
+      registered.push(path);
+      if (path.endsWith("locked.pdf")) {
+        return Promise.reject(new Error("Permission denied"));
+      }
+      return Promise.resolve(intent(path));
+    },
+  );
+  try {
+    const key = h.options.attachmentTargetKey;
+    assert.ok(key);
+    const paths = ["/tmp/a.pdf", "/tmp/b.png", "/tmp/locked.pdf"];
+    const batch = [...paths, "/tmp/skip.dmg", "C:\\docs\\other.unknown"];
+    await h.dispatch("enter", batch);
+    assert.deepEqual(h.overlay, { status: "attach" });
+    await h.dispatch("drop", batch);
+    assert.deepEqual(registered.sort(), paths);
+    const state = h.store.getState();
+    assert.deepEqual(
+      state.takeOpenDocumentAttachments(key).map((item) => item.id),
+      paths.slice(0, 2),
+    );
+    assert.equal(state.imageDropFailures[key], 1);
+    assert.deepEqual(h.descriptions, [
+      [
+        "skip.dmg: Unsupported file type",
+        "other.unknown: Unsupported file type",
+        "locked.pdf: Permission denied",
+      ].join("\n"),
+    ]);
+  } finally {
+    h.dispose();
+  }
+});
+
+test("a skipped file signals a failed drop only in the original chat", async () => {
+  let release!: () => void;
+  const registering = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const h = await harness(
+    { mode: "project", projectId: "project" },
+    "draft",
+    async (path) => {
+      await registering;
+      return intent(path);
+    },
+  );
+  try {
+    const key = h.options.attachmentTargetKey;
+    assert.ok(key);
+    const pending = h.dispatch("drop", ["a.wav", "b.mp4", "skip.dmg"]);
+    assert.equal(h.store.getState().registeringAudioDrops, 1);
+    h.navigate({ mode: "single", threadId: "other" });
+    release();
+    await pending;
+    const state = h.store.getState();
+    assert.deepEqual(state.audioDropFailures, { [key]: 1 });
+    assert.deepEqual(state.videoDropFailures, { [key]: 1 });
+    assert.equal(state.registeringAudioDrops + state.registeringVideoDrops, 0);
+    assert.equal(state.takeAudioAttachments(key)[0].id, "a.wav");
+    assert.equal(state.takeVideoAttachments(key)[0].id, "b.mp4");
+  } finally {
+    release();
+    h.dispose();
+  }
+});
+
 test("Compare rejects attachments and models before registering a path", async () => {
   let registrations = 0;
   const h = await harness(
@@ -384,9 +467,11 @@ test("Compare rejects attachments and models before registering a path", async (
     await h.dispatch("enter", ["/tmp/notes.pdf"]);
     assert.equal(h.overlay.status, "invalid");
     await h.dispatch("drop", ["/tmp/notes.pdf"]);
+    await h.dispatch("drop", ["/tmp/notes.pdf", "/tmp/skip.dmg"]);
     await h.dispatch("drop", ["/tmp/model.gguf"]);
     assert.equal(registrations, 0);
     assert.deepEqual(h.errors, [
+      h.options.dropsUnsupportedReason,
       h.options.dropsUnsupportedReason,
       h.options.dropsUnsupportedReason,
     ]);

@@ -63,9 +63,9 @@ import { confirmExternalLink } from "../stores/external-link-confirm";
 import { useHfTokenStore } from "../stores/hf-token-store";
 import {
   DeleteImpactSummary,
-  deleteWithUsersCopy,
+  deleteConfirmGate,
+  listedDependents,
   useDeleteImpact,
-  useDeleteWithUsers,
 } from "./delete-impact";
 import { DotTag } from "./dot-tag";
 import { CHIP_BASE, CHIP_DEFAULT, QuantBadge } from "./gguf-download-card";
@@ -310,21 +310,7 @@ export function LocalOnDeviceCard({
     // Same scope as the delete below, so the preview counts this copy only.
     path,
   );
-  const deleteWithUsers = useDeleteWithUsers(deleteImpact);
-  const { deleting: deletingWithUsers, runDelete: runDeleteWithUsers } = useCardDelete({
-    action: async () => {
-      if (!repoId || !deleteWithUsers) return;
-      await deleteWithUsers.run();
-      await deleteCachedModel(repoId, undefined, hfToken || undefined, path);
-    },
-    resourceName: "model",
-    successMessage: () => `Deleted ${repoId}`,
-    onSuccess: () => {
-      setDeleteOpen(false);
-      onChange?.();
-    },
-  });
-  const { deleting: deletingSelf, runDelete } = useCardDelete({
+  const { deleting, runDelete } = useCardDelete({
     action: async () => {
       if (!isCacheRow) {
         await deleteLocalModel(path, modelId);
@@ -332,7 +318,14 @@ export function LocalOnDeviceCard({
       }
       if (!repoId) return;
       // Pass the cache snapshot path so delete targets this card's cache, not the active one.
-      await deleteCachedModel(repoId, undefined, hfToken || undefined, path);
+      await deleteCachedModel(
+        repoId,
+        undefined,
+        hfToken || undefined,
+        path,
+        false,
+        listedDependents(deleteImpact),
+      );
     },
     resourceName: "model",
     successMessage: () => `Deleted ${isCacheRow ? repoId : displayName}`,
@@ -341,7 +334,6 @@ export function LocalOnDeviceCard({
       onChange?.();
     },
   });
-  const deleting = deletingSelf || deletingWithUsers;
   const localGgufPath = path.trim();
   const needsVariantSelection =
     isGguf && requiresVariant && !localGgufPath.toLowerCase().endsWith(".gguf");
@@ -879,16 +871,8 @@ export function LocalOnDeviceCard({
         title={isCacheRow ? "Delete cached model?" : "Delete local model?"}
         deleting={deleting}
         // Same gate as the row menu: blocked deletes would otherwise just return a 400.
-        blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+        {...deleteConfirmGate(deleteImpact)}
         onConfirm={() => void runDelete()}
-        alternate={
-          isCacheRow && deleteWithUsers
-            ? {
-                ...deleteWithUsersCopy(deleteWithUsers),
-                onConfirm: () => void runDeleteWithUsers(),
-              }
-            : null
-        }
         description={
           isCacheRow ? (
             <>

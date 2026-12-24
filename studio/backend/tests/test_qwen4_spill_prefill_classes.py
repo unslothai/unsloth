@@ -544,3 +544,56 @@ def test_24gb_never_stacks_with_the_other_rules(lib):
     )
     assert _pair(out, lib, _QWEN4_24, total_mib = 24564) is None
     assert _env24(lib, env = {"A": "1"}) == out
+
+
+def _add_auto_marker(lib, text = b"layer-major reserve auto v2"):
+    path = lib / "libllama.so.1"
+    path.write_bytes(path.read_bytes() + text + b"\0")
+
+
+def test_24gb_reserve_stands_down_when_libllama_sizes_it(lib):
+    assert _env24(lib) == {"A": "1", **_RESERVE_24}
+    # The marker may sit inside a longer log string.
+    _add_auto_marker(lib, b"llama: layer-major reserve auto v2: need %zu MiB")
+    assert _env24(lib) is None
+    for unset in (
+        {},
+        {"UNSLOTH_QWEN4_24G_LM_RESERVE": ""},
+        {"UNSLOTH_QWEN4_24G_LM_RESERVE": "auto"},
+    ):
+        assert _env24(lib, switch_env = unset) is None
+    for on in ("1", "on", "force"):
+        assert _env24(lib, switch_env = {"UNSLOTH_QWEN4_24G_LM_RESERVE": on}) == {
+            "A": "1",
+            **_RESERVE_24,
+        }
+    for off in ("0", "off"):
+        assert _env24(lib, switch_env = {"UNSLOTH_QWEN4_24G_LM_RESERVE": off}) is None
+    # Other off switches still win over the keep switch.
+    assert (
+        _env24(
+            lib,
+            switch_env = {"UNSLOTH_QWEN4_24G_LM_RESERVE": "1", "UNSLOTH_MOE_GROUPS": "0"},
+        )
+        is None
+    )
+    # A user reserve is left alone either way.
+    user = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "300"}
+    assert _env24(lib, env = user) is None
+    assert _env24(lib, env = user, switch_env = {"UNSLOTH_QWEN4_24G_LM_RESERVE": "1"}) is None
+
+
+def test_24gb_auto_marker_reads_process_env(lib, monkeypatch):
+    for name in ("UNSLOTH_MOE_GROUPS", "UNSLOTH_QWEN4_PAIR_RESERVE"):
+        monkeypatch.delenv(name, raising = False)
+    _add_auto_marker(lib)
+    monkeypatch.delenv("UNSLOTH_QWEN4_24G_LM_RESERVE", raising = False)
+    assert _env24(lib, switch_env = None) is None
+    monkeypatch.setenv("UNSLOTH_QWEN4_24G_LM_RESERVE", "1")
+    assert _env24(lib, switch_env = None) == {"A": "1", **_RESERVE_24}
+
+
+def test_auto_marker_leaves_12_and_16gb_classes(lib):
+    _add_auto_marker(lib)
+    assert _env(lib) == {"A": "1", **_TRIO}
+    assert _env(lib, _QWEN4_16, total_mib = 16380) == {"A": "1", **_TRIO}

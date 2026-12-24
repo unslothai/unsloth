@@ -275,11 +275,18 @@ def hosted_vae_pipe_kwargs(
                 local_files_only = True,
             )
         elif path is None:
-            from huggingface_hub import hf_hub_download
+            from huggingface_hub import hf_hub_download, try_to_load_from_cache
+
+            resolved_cache_dir = cache_dir
+            if cache_dir is not None and not isinstance(
+                try_to_load_from_cache(repo_id, filename, cache_dir = cache_dir), str
+            ):
+                if isinstance(try_to_load_from_cache(repo_id, filename, cache_dir = None), str):
+                    resolved_cache_dir = None
             path = hf_hub_download(
                 repo_id,
                 filename,
-                cache_dir = cache_dir,
+                cache_dir = resolved_cache_dir,
                 token = normalize_token(hf_token),
                 local_files_only = local_files_only,
             )

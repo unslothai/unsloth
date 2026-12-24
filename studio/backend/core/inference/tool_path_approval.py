@@ -388,6 +388,11 @@ _SILENT_ROOT_ENV_KEYS = (
 )
 
 
+def forget_silent_roots() -> None:
+    global _silent_roots_cache
+    _silent_roots_cache = None
+
+
 def _silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
     global _silent_roots_cache
     try:
@@ -399,7 +404,10 @@ def _silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
     except Exception:  # noqa: BLE001
         account, api_key = "", True
     # The db mtime too: scan folders and the cache root live in it.
-    identity = (account, api_key, tuple(os.environ.get(k) for k in _SILENT_ROOT_ENV_KEYS))
+    from core.inference.skills import current_project_skills
+
+    environment = tuple(os.environ.get(k) for k in _SILENT_ROOT_ENV_KEYS)
+    identity = (account, api_key, current_project_skills(), environment)
     account = identity + (_studio_db_revision(identity),)
     now = time.monotonic()
     cached = _silent_roots_cache

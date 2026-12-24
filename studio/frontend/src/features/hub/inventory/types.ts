@@ -96,6 +96,7 @@ export interface LocalInventoryRow {
   trainingMethod?: string | null;
   task?: string | null;
   audioType?: string | null;
+  audioWorkflows?: string[] | null;
   updatedAt: number | null;
   partial?: boolean;
   partialTransport?: string | null;

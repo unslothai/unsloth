@@ -14,6 +14,12 @@ from pathlib import Path
 
 import pytest
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -362,6 +368,89 @@ class TestResidentFileGb:
         monkeypatch.setattr(ri, "_estimate_gguf_required_gb", lambda cfg, **kw: None)
         assert ri._gguf_resident_file_gb(config) is None
         assert ri._estimate_files_cache == {}
+
+    def test_tensor_parallel_subtraction_matches_required_gb_with_fa_and_ngl(
+        self, tmp_path, monkeypatch
+    ):
+        # TP keeps flash-attn on under -ngl; a TP-off subtraction dropped it and zeroed the weights.
+        model_path = _write_gguf(
+            tmp_path,
+            "llama",
+            {
+                "context_length": 262144,
+                "block_count": 40,
+                "attention.head_count": 16,
+                "attention.head_count_kv": 2,
+                "embedding_length": 2048,
+                "attention.key_length": 256,
+                "attention.value_length": 256,
+            },
+        )
+        weight_gb = 20.5
+        monkeypatch.setattr(
+            ri.LlamaCppBackend,
+            "_get_gguf_size_bytes",
+            staticmethod(lambda _p: int(round(weight_gb * _GIB))),
+        )
+        monkeypatch.setattr(
+            ri,
+            "_launch_required_ubatch_for_config",
+            lambda _cfg, _args, _disable_vision: 2048,
+        )
+        config = SimpleNamespace(
+            identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+            gguf_file = str(model_path),
+            is_gguf = True,
+            is_vision = True,
+            gguf_mmproj_file = None,
+        )
+        extra_args = [
+            "--fit",
+            "on",
+            "--ctx-checkpoints",
+            "26",
+            "-fa",
+            "on",
+            "-ngl",
+            "99",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+        ]
+        files_gb = ri._gguf_resident_file_gb(
+            config,
+            llama_extra_args = extra_args,
+            local_only = True,
+            tensor_parallel = True,
+        )
+        assert files_gb == pytest.approx(weight_gb, rel = 1e-4)
+
+    def test_remote_arm_forwards_tensor_parallel_to_compute_reserve(self, monkeypatch):
+        reserve_tp = ri._remote_gguf_compute_reserve_gb(
+            max_seq_length = 4096, n_devices = 2, tensor_parallel = True
+        )
+        reserve_layer = ri._remote_gguf_compute_reserve_gb(
+            max_seq_length = 4096, n_devices = 2, tensor_parallel = False
+        )
+        assert reserve_tp > 0
+        assert reserve_tp != reserve_layer
+
+        real_reserve = ri._remote_gguf_compute_reserve_gb
+        seen: list[bool] = []
+
+        def _spy_remote_reserve(*args, **kw):
+            seen.append(bool(kw.get("tensor_parallel", False)))
+            return real_reserve(*args, **kw)
+
+        monkeypatch.setattr(ri, "_remote_gguf_compute_reserve_gb", _spy_remote_reserve)
+        single_dev_reserve = real_reserve(max_seq_length = 0, tensor_parallel = True)
+        monkeypatch.setattr(
+            ri, "_estimate_gguf_required_gb", lambda cfg, **kw: 10.0 + single_dev_reserve
+        )
+        config = SimpleNamespace(identifier = "unsloth/remote-model", gguf_file = None, is_gguf = True)
+        assert ri._gguf_resident_file_gb(config, tensor_parallel = True) == pytest.approx(10.0)
+        assert seen == [True]
 
 
 class TestMemoryBreakdown:
@@ -2674,7 +2763,13 @@ class TestSpeculativeModeTerms:
         return _write_gguf(
             tmp_path,
             "deepseek2",
-            {**_GQA_FIELDS, "attention.kv_lora_rank": 512},
+            # Both MLA head lengths, as a real MLA GGUF carries: since #24377 a rank alone is plain K/V.
+            {
+                **_GQA_FIELDS,
+                "attention.kv_lora_rank": 512,
+                "attention.key_length_mla": 192,
+                "attention.value_length_mla": 128,
+            },
             name = "mla.gguf",
         )
 
@@ -3726,14 +3821,15 @@ class TestTheContextFloorFollowsThePlacementPath:
 class TestTheResolutionTriesOfflineFirst:
     """A repo already on disk must be priced offline, so resolution tries forced-offline first."""
 
-    def test_the_first_attempt_runs_under_forced_offline(self, tmp_path, monkeypatch):
+    def test_the_first_attempt_reads_only_the_cache(self, tmp_path, monkeypatch):
         gguf = _write_gguf(tmp_path, "qwen3", _GQA_FIELDS)
         seen = []
 
         import contextlib
 
         @contextlib.contextmanager
-        def _forced():
+        def _scope(offline):
+            assert offline
             seen.append("offline")
             yield True
 
@@ -3741,7 +3837,7 @@ class TestTheResolutionTriesOfflineFirst:
         monkeypatch.setitem(
             __import__("sys").modules,
             "utils.utils",
-            SimpleNamespace(force_hf_offline = _forced),
+            SimpleNamespace(hub_scope = _scope),
         )
         cfg = SimpleNamespace(identifier = "org/cached", gguf_file = gguf, is_gguf = True)
         monkeypatch.setattr(ri.ModelConfig, "from_identifier", staticmethod(lambda **kw: cfg))
@@ -3767,14 +3863,15 @@ class TestTheResolutionTriesOfflineFirst:
         import contextlib
 
         @contextlib.contextmanager
-        def _forced():
+        def _scope(offline):
+            assert offline
             yield True
 
         monkeypatch.setattr(ri, "_estimate_target_is_on_this_disk", lambda ident: True)
         monkeypatch.setitem(
             __import__("sys").modules,
             "utils.utils",
-            SimpleNamespace(force_hf_offline = _forced),
+            SimpleNamespace(hub_scope = _scope),
         )
         monkeypatch.setattr(ri.ModelConfig, "from_identifier", staticmethod(_from_identifier))
         ri._estimate_config_cache.clear()
@@ -4948,7 +5045,7 @@ def _snapshot_or_headers(repo, tmp_path):
         header = shard["header"].encode()
         with open(tmp_path / name, "wb") as f:
             f.write(struct.pack("<Q", len(header)) + header)
-            f.truncate(shard["size"])
+            extend_sparse(f, shard["size"])
     return str(tmp_path)
 
 

@@ -68,7 +68,7 @@ unsloth_host_env() {
 }
 
 # UNSLOTH_APPIMAGE_WEBKIT=auto (default) uses a host WebKitGTK >= 2.54 when the probe proves the
-# host stack and its appindicator load and its GStreamer has autoaudiosink; host forces it;
+# host stack loads and its GStreamer has autoaudiosink; host forces it;
 # bundled, or anything else, keeps the bundle.
 unsloth_host_exe="$APPDIR/usr/bin/host/unsloth-studio"
 unsloth_webkit_request="${UNSLOTH_APPIMAGE_WEBKIT:-auto}"
@@ -108,10 +108,7 @@ else
               sed -n 's/^webkit=\([0-9]\{1,4\}\)\.\([0-9]\{1,4\}\)\.\([0-9]\{1,4\}\)$/\1.\2.\3/p')"
             ;;
         esac
-        if [ "$unsloth_probe_rc" -eq 3 ]; then
-          unsloth_webkit_detail="reason: probe exit 3, no tray library (libayatana-appindicator)"
-          unsloth_webkit_reason=no-tray-library
-        elif [ "$unsloth_probe_rc" -eq 4 ]; then
+        if [ "$unsloth_probe_rc" -eq 4 ]; then
           unsloth_webkit_detail="reason: probe exit 4, no GStreamer autoaudiosink (gst-plugins-good)"
           unsloth_webkit_reason=no-audio-sink
         elif [ "$unsloth_probe_rc" -ne 0 ]; then

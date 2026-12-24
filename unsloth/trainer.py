@@ -66,6 +66,7 @@ from unsloth.utils.packing import (
     _HYBRID_PACKING_ENV_VAR,
     _stateful_mixer_kind,
     hybrid_packing_opt_in_device,
+    install_packed_neftune_alpha,
     packing_boundary_blocker,
     patch_hybrid_linear_attention_varlen,
     per_document_packing_blocker,
@@ -2142,6 +2143,18 @@ def _backwards_compatible_trainer(trainer_class, config_class):
 
     @wraps(original_init)
     def new_init(self, *args, **kwargs):
+        names = list(inspect.signature(original_init).parameters)[1:]
+        index = names.index("args") if "args" in names else len(args)
+        if len(args) > index:
+            from transformers import TrainingArguments
+
+            # Rebuilt below like a keyword one: trl does it after the length is set and cuts SFT rows to 1024 tokens.
+            if isinstance(args[index], TrainingArguments) and not isinstance(
+                args[index], _config_family(config_class)
+            ):
+                kwargs = dict(**dict(zip(names, args)), **kwargs)
+                args = ()
+
         # tokenizer is now processing_class.
         trainer_params = _resolve_trainer_params(trainer_class, original_init)
 
@@ -2489,6 +2502,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 )
                 requested_padding_free = False
             blocked = True
+        per_document_blocker = None
         if boundary_blocker is None and splits_rows_per_document(model, model_types):
             per_document_blocker = None if blocked else per_document_packing_blocker(config_arg)
             if per_document_blocker is not None:
@@ -2508,6 +2522,27 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 config_arg, "eval_packing", None
             ):
                 setattr(config_arg, "eval_packing", False)
+        if config_arg is not None and os.environ.get(
+            "UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", "0"
+        ).strip().lower() in ("1", "true", "yes", "on"):
+            # The block-graph collator packs padded rows only where packing itself is allowed
+            # (hybrid models need their varlen shim; mixing or text-prepended mRoPE rows never).
+            pack_padded_ok = (
+                not blocked and boundary_blocker is None and per_document_blocker is None
+            )
+            if pack_padded_ok and packed_rows is None:
+                try:
+                    packed_rows = _packed_rows_verdict(model, model_config)
+                except Exception:
+                    packed_rows = "mixes"
+            try:
+                setattr(
+                    config_arg,
+                    "_unsloth_pack_padded_ok",
+                    pack_padded_ok and packed_rows in (None, "as_is"),
+                )
+            except Exception:
+                pass
         if blocked:
             if hasattr(config_arg, "packing"):
                 setattr(config_arg, "packing", False)
@@ -2792,6 +2827,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
         trainer_args = getattr(self, "args", None)
         trainer_packing = bool(trainer_args and getattr(trainer_args, "packing", False))
         trainer_padding_free = bool(trainer_args and getattr(trainer_args, "padding_free", False))
+        if getattr(trainer_args, "neftune_noise_alpha", None):
+            install_packed_neftune_alpha(self.model)
 
         if blocked and trainer_args is not None:
             # Mirror the block on the trainer args to avoid re-enabling later

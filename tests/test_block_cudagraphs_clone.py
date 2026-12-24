@@ -882,6 +882,7 @@ class FakeRoutedMoe(torch.nn.Module):
 def test_moe_layers_run_without_graphs(monkeypatch, moe, enabled):
     """Qwen3-MoE broke under block CUDA graphs inside gradient checkpointing (replay-overwritten routing)."""
     monkeypatch.setattr(bc, "_MOE_GRAPHS", enabled)
+    monkeypatch.setattr(bc, "_MOE_GRAPHS_MIN_TORCH", "0")
     monkeypatch.setattr(bc, "_moe_gemm_reason", lambda layer: None)
     seen = []
 

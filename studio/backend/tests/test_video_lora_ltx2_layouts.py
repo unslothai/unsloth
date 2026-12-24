@@ -459,3 +459,122 @@ def test_read_deltas_keeps_16_bit_factors_as_stored(tmp_path):
         "proj_in"
     ]
     assert a.dtype == b.dtype == torch.bfloat16
+
+
+_KOHYA_LTX25_PUBLISHED = [
+    f"lora_unet_transformer_blocks_0_{attn}_{proj}"
+    for attn in (
+        "attn1",
+        "attn2",
+        "audio_attn1",
+        "audio_attn2",
+        "audio_to_video_attn",
+        "video_to_audio_attn",
+    )
+    for proj in ("to_q", "to_k", "to_v", "to_out_0")
+] + ["lora_unet_transformer_blocks_0_ff_net_0_proj", "lora_unet_transformer_blocks_0_ff_net_2"]
+
+
+def _write_kohya(path, flat_modules, shapes, alpha):
+    g = torch.Generator().manual_seed(1)
+    st = {}
+    for flat, (out_f, in_f) in zip(flat_modules, shapes):
+        st[f"{flat}.lora_down.weight"] = torch.randn(RANK, in_f, generator = g) * 0.1
+        st[f"{flat}.lora_up.weight"] = torch.randn(out_f, RANK, generator = g) * 0.1
+        st[f"{flat}.alpha"] = torch.tensor(float(alpha))
+    save_file(st, str(path))
+    return st
+
+
+@pytest.mark.parametrize("source", PUBLISHED)
+def test_kohya_spelling_of_published_layouts_bakes_like_the_reference_mapping(tmp_path, source):
+    entry = _published()[source]
+    family = _FAMILY[entry["version"]]
+    transformer, connectors = _models(entry["version"])
+    modules = entry["modules"]
+    shapes, ref = _linear_shapes(transformer, connectors, modules)
+    flat = ["lora_unet_" + m.removeprefix("diffusion_model.").replace(".", "_") for m in modules]
+    path = tmp_path / "kohya.safetensors"
+    st = _write_kohya(path, flat, [shapes[m] for m in modules], alpha = 1.0)
+    before = {
+        "transformer": {k: v.clone() for k, v in transformer.state_dict().items()},
+        "connectors": {k: v.clone() for k, v in connectors.state_dict().items()},
+    }
+
+    merged = video_lora.bake_into_module_(
+        transformer, [(str(path), 1.0)], family = family, connectors = connectors
+    )
+
+    assert merged == len(modules)
+    expected = {comp: dict(state) for comp, state in before.items()}
+    for m, f in zip(modules, flat):
+        comp, name = ref[f"{m}.lora_A.weight"]
+        a, b = st[f"{f}.lora_down.weight"], st[f"{f}.lora_up.weight"]
+        expected[comp][f"{name}.weight"] = expected[comp][f"{name}.weight"] + (1.0 / RANK) * (b @ a)
+    for comp, module in (("transformer", transformer), ("connectors", connectors)):
+        for k, v in module.state_dict().items():
+            torch.testing.assert_close(
+                v, expected[comp][k], rtol = 1e-5, atol = 1e-6, msg = f"{comp}.{k}"
+            )
+
+
+def test_published_kohya_ltx25_lora_bakes_into_the_denoiser(tmp_path):
+    transformer, connectors = _models("2.5")
+    layers = dict(transformer.named_modules())
+    dotted = [video_lora.ltx2_kohya_module(f) for f in _KOHYA_LTX25_PUBLISHED]
+    assert None not in dotted
+    shapes = [(layers[d].out_features, layers[d].in_features) for d in dotted]
+    path = tmp_path / "cq.safetensors"
+    st = _write_kohya(path, _KOHYA_LTX25_PUBLISHED, shapes, alpha = RANK)
+    before = {k: v.clone() for k, v in transformer.state_dict().items()}
+
+    merged = video_lora.bake_into_module_(
+        transformer, [(str(path), 0.8)], family = "ltx-2.5", connectors = connectors
+    )
+
+    assert merged == len(_KOHYA_LTX25_PUBLISHED)
+    after = transformer.state_dict()
+    for f, d in zip(_KOHYA_LTX25_PUBLISHED, dotted):
+        want = before[f"{d}.weight"] + 0.8 * (
+            st[f"{f}.lora_up.weight"] @ st[f"{f}.lora_down.weight"]
+        )
+        torch.testing.assert_close(after[f"{d}.weight"], want, rtol = 1e-5, atol = 1e-6, msg = d)
+    assert not getattr(connectors, video_lora.LORAS_BAKED_ATTR, False)
+
+
+def test_kohya_names_spell_back_whole_or_not_at_all():
+    assert video_lora.ltx2_kohya_module(
+        "lora_unet_transformer_blocks_12_audio_to_video_attn_to_out_0"
+    ) == ("transformer_blocks.12.audio_to_video_attn.to_out.0")
+    assert video_lora.ltx2_kohya_module(
+        "lora_unet_adaln_single_emb_timestep_embedder_linear_2"
+    ) == ("adaln_single.emb.timestep_embedder.linear_2")
+    assert video_lora.ltx2_module_name("lora_unet_av_ca_a2v_gate_adaln_single_linear") == (
+        "av_cross_attn_video_a2v_gate.linear"
+    )
+    assert video_lora.ltx2_module_name(
+        "lora_unet_video_embeddings_connector_transformer_1d_blocks_3_attn1_to_gate_logits"
+    ) == ("connectors.video_connector.transformer_blocks.3.attn1.to_gate_logits")
+    for name in (
+        "lora_unet_blocks_0_self_attn_q",
+        "lora_unet_transformer_blocks_0_attn1",
+        "transformer_blocks.0.x",
+    ):
+        assert video_lora.ltx2_kohya_module(name) is None
+
+
+def test_kill_switch_keeps_refusing_kohya_ltx2_names(tmp_path, monkeypatch):
+    transformer, connectors = _models("2.5")
+    layers = dict(transformer.named_modules())
+    shapes = [
+        (layers[d].out_features, layers[d].in_features)
+        for d in map(video_lora.ltx2_kohya_module, _KOHYA_LTX25_PUBLISHED)
+    ]
+    path = tmp_path / "cq.safetensors"
+    _write_kohya(path, _KOHYA_LTX25_PUBLISHED, shapes, alpha = RANK)
+    monkeypatch.setenv(KEYS_ENV, "0")
+    before = {k: v.clone() for k, v in transformer.state_dict().items()}
+    with pytest.raises(ValueError, match = r"does not have \(lora_unet_transformer_blocks_"):
+        video_lora.bake_into_module_(transformer, [(str(path), 1.0)], family = "ltx-2.5")
+    for k, v in transformer.state_dict().items():
+        assert torch.equal(v, before[k]), k

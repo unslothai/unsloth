@@ -120,16 +120,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function tokenPlacedOutsideCode(
-  text: string,
-  id: string,
-  codeRegions: Array<[number, number]>,
-): boolean {
-  const needle = `[[img:${id}]]`;
-  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
-    if (!isInRegion(at, codeRegions)) return true;
+export function placedImageTokens(text: string): string {
+  if (!text.includes("[[img:")) return "";
+  const regions = findCodeBlockRegions(text);
+  let tokens = "";
+  for (const match of text.matchAll(TOKEN_RE)) {
+    if (!isInRegion(match.index, regions)) tokens += match[0];
   }
-  return false;
+  return tokens;
 }
 
 function firstMatchOutsideCode(
@@ -194,7 +192,7 @@ export function placeSubjectImages(
   images: ReadonlyMap<string, SearchImageEntry>,
   isStreaming: boolean,
   alreadyNamed = "",
-  messageTexts: readonly string[] = [text],
+  placed?: string,
 ): string {
   if (isStreaming || images.size === 0) return text;
   const bySubject = new Map<string, SearchImageEntry>();
@@ -209,19 +207,9 @@ export function placeSubjectImages(
   const mathRegions = findDisplayMathRegions(text);
   const insertions: Array<{ at: number; chunk: string }> = [];
   const namedRegions = findCodeBlockRegions(alreadyNamed);
-  const messageParts = messageTexts.map((part) => ({
-    text: part,
-    codeRegions: findCodeBlockRegions(part),
-  }));
+  const tokens = placed ?? placedImageTokens(text);
   for (const [key, entry] of bySubject) {
-    // Outside code only: a token inside a fence renders as literal text, not a picture.
-    if (
-      messageParts.some(({ text: part, codeRegions: regions }) =>
-        tokenPlacedOutsideCode(part, entry.id, regions),
-      )
-    ) {
-      continue;
-    }
+    if (tokens.includes(`[[img:${entry.id}]]`)) continue;
     // Search the original text: lowercasing can change length and shift offsets.
     const pattern = new RegExp(
       `(^|[^\\p{L}\\p{N}])${escapeRegExp(key)}(?![\\p{L}\\p{N}])`,

@@ -1324,10 +1324,45 @@ def _trained_layout_moments(
                     moved = _from_vanilla(model, moments, adapter)
                 except Exception:  # noqa: BLE001 - conversion failed: the moments stay as saved
                     continue
+                moved = _swap_left_pairs(model, moments, moved, pairs, full_shape)
             for n, value in moved.items():
                 if value is not moments[n] and tuple(value.shape) == full_shape(n):
                     state[n] = {**state[n], key: value}
     return {**named, "state": state}
+
+
+def _swap_left_pairs(model, moments, moved, pairs, full_shape):
+    """Swap back the expert LoRA factor moments _from_vanilla left as saved (the swap is self-inverse)."""
+    left = [
+        (a, b)
+        for a, b in pairs
+        if a in moments
+        and b in moments
+        and moved.get(a) is moments[a]
+        and tuple(moments[a].shape) != full_shape(a)
+    ]
+    if not left:
+        return moved
+    try:
+        from unsloth_zoo.temporary_patches.moe_lora_factor_swap import (
+            _expert_wrappers,
+            swap_expert_lora_factors,
+        )
+    except Exception:  # noqa: BLE001
+        return moved
+    experts = {_clean_name(k): v for k, v in _expert_wrappers(model).items()}
+    moved = dict(moved)
+    for a, b in left:
+        num_experts = experts.get(_clean_name(a.split(".lora_A.", 1)[0]))
+        if not num_experts:
+            continue
+        try:
+            new_a, new_b = swap_expert_lora_factors(moments[a], moments[b], num_experts)
+        except Exception:  # noqa: BLE001
+            continue
+        if tuple(new_a.shape) == full_shape(a) and tuple(new_b.shape) == full_shape(b):
+            moved[a], moved[b] = new_a, new_b
+    return moved
 
 
 def _load_named(

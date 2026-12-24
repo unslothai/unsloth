@@ -31,6 +31,7 @@ export {
   type HfSortKey,
   useHubModelSearch,
 } from "./hooks/use-hub-model-search";
+export { useCachedLoraAdapters } from "./hooks/use-cached-lora-adapters";
 export { useHubInfiniteScroll } from "./hooks/use-hub-infinite-scroll";
 export type { Capability, CapabilityKey } from "./lib/model-capabilities";
 export { detectCapabilities as detectHubCapabilities } from "./lib/model-capabilities";
@@ -39,6 +40,7 @@ export {
   detectBaseModel,
   HUB_CAPABILITY_FILTERS,
   type HubCapabilityFilter,
+  isTextDiffusionLm,
 } from "./lib/model-capabilities";
 export { useLatestRef } from "./hooks/use-latest-ref";
 export { useHubAvailability, useOnlineStatus } from "./hooks/use-online-status";
@@ -54,6 +56,7 @@ export {
   type CachedDatasetRepo,
   type CachedGgufRepo,
   type CachedInventoryRow,
+  type CachedCopyInfo,
   type CachedModelRepo,
   type DeviceInventoryRows,
   type DeviceInventorySource,
@@ -99,6 +102,7 @@ export {
   listCachedGguf,
   listCachedModels,
   listGgufVariants,
+  listLocalGgufVariants,
   listLocalDatasets,
   listLocalModels,
   listScanFolders,
@@ -135,6 +139,7 @@ export {
   refreshScanFolders,
   removeScanFolderFromStore,
   setScanFolderRecursive,
+  revalidateScanFolders,
   useScanFolders,
   type AddScanFolderResult,
   type ScanFoldersState,
@@ -174,9 +179,9 @@ export {
 } from "./catalog/download-card";
 export {
   DeleteImpactSummary,
-  deleteWithUsersCopy,
+  deleteConfirmGate,
+  listedDependents,
   useDeleteImpact,
-  useDeleteWithUsers,
 } from "./catalog/delete-impact";
 export { HubOptionMenu, type HubOption } from "./catalog/hub-option-menu";
 export { DotTag } from "./catalog/dot-tag";

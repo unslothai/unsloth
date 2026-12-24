@@ -1874,6 +1874,7 @@ def amd_vulkan_icd(monkeypatch):
     monkeypatch.delenv("UNSLOTH_LLAMA_CPP_BACKEND", raising = False)
     monkeypatch.delenv("UNSLOTH_FORCE_VULKAN", raising = False)
     monkeypatch.setattr(ilp, "_amd_vulkan_icd_present", lambda: True)
+    monkeypatch.setattr(ilp, "_kfd_usable", lambda: False)
 
 
 def _amd_host(*, windows, **overrides):

@@ -19,9 +19,9 @@ export function HolidayFireside() {
     }
     let cancelled = false;
     let engine: Embers | null = null;
-    import("./fireside-embers.ts").then(({ createEmbers }) => {
+    import("./fireside-embers.ts").then(({ createEmbers, FIRESIDE_FADE }) => {
       if (!cancelled) {
-        engine = createEmbers(host);
+        engine = createEmbers(host, { fade: FIRESIDE_FADE });
       }
     });
     return () => {

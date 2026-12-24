@@ -46,7 +46,9 @@ def _assert_readonly_shared(tensor: torch.Tensor) -> None:
 
 
 def _mapped_upsampler(tmp_path, dtype: torch.dtype = torch.bfloat16):
-    from diffusers.pipelines.ltx2.latent_upsampler import LTX2LatentUpsamplerModel
+    # Backend CI does not install diffusers; the real upsampler class is needed only here.
+    upsampler = pytest.importorskip("diffusers.pipelines.ltx2.latent_upsampler")
+    LTX2LatentUpsamplerModel = upsampler.LTX2LatentUpsamplerModel
     from safetensors import safe_open
     from safetensors.torch import save_file
 
