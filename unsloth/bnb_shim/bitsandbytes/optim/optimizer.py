@@ -28,7 +28,7 @@ import torch
 
 from .. import functional as F
 from ..cextension import _is_rocm_torch
-from ._adam_torch import adam_8bit_blockwise_torch, adam_32bit_torch
+from ._adam_torch import adam_8bit_blockwise_torch, adam_8bit_many_torch, adam_32bit_torch
 from ._lion_ademamix_torch import (
     ademamix_8bit_blockwise_torch,
     ademamix_32bit_torch,
@@ -1033,6 +1033,50 @@ def _active_ids(members):
     return tuple(id(p) for _, p, _ in members)
 
 
+_TOGETHER = "_unsloth_steps_together"
+
+
+def _steps_together(optimizer, step):
+    """Whether nobody can look at a weight between its update_step and the end of step()."""
+    return (
+        not torch.is_tensor(step)
+        and type(optimizer).update_step is Optimizer2State.update_step
+        and "update_step" not in vars(optimizer)
+    )
+
+
+def _step_together(optimizer, members):
+    """The 8-bit Adam steps update_step left for the end of step(), without Triton: same bits as one by one."""
+    if not members:
+        return
+    # A loaded checkpoint holds one copy of the codes per weight.
+    for key, name in (("qmap1", "dynamic"), ("qmap2", "udynamic")):
+        for _, _, state, *_ in members:
+            own = optimizer.name2qmap.get(name)
+            if own is not None and state[key] is not own:
+                own = optimizer.name2qmap[name] = own.to(state[key].device)
+                if torch.equal(state[key], own):
+                    state[key] = own
+    apart = _overlapping([m[0] for m in members])
+    groups = {}
+    for i, (p, grad, state, *scalars) in enumerate(members):
+        maps = state["qmap1"], state["qmap2"]
+        key = (i if apart else 0, p.device, p.dtype, id(maps[0]), id(maps[1]), *scalars)
+        tensors = (
+            p,
+            grad,
+            state["state1"],
+            state["state2"],
+            *maps,
+            state["absmax1"],
+            state["absmax2"],
+        )
+        groups.setdefault(key, []).append(tensors)
+    for key, tensors in groups.items():
+        *scalars, floor = key[5:]
+        adam_8bit_many_torch(tensors, *scalars, v_floor = floor)
+
+
 def _overlapping(params):
     """Any weight listed twice, or two weights whose memory overlaps."""
     if len({id(p) for p in params}) != len(params):
@@ -1314,15 +1358,20 @@ class Optimizer8bit(torch.optim.Optimizer):
         self._unsloth_preflight_overrides()
         if _multi_tensor_step(self):
             return loss
-        for gindex, group in enumerate(self.param_groups):
-            for pindex, p in enumerate(group["params"]):
-                if p.grad is None:
-                    continue
-                state = self.state[p]
-                if len(state) == 0:
-                    self.init_state(group, p, gindex, pindex)
-                self.prefetch_state(p)
-                self.update_step(group, p, gindex, pindex)
+        self.__dict__[_TOGETHER] = []
+        try:
+            for gindex, group in enumerate(self.param_groups):
+                for pindex, p in enumerate(group["params"]):
+                    if p.grad is None:
+                        continue
+                    state = self.state[p]
+                    if len(state) == 0:
+                        self.init_state(group, p, gindex, pindex)
+                    self.prefetch_state(p)
+                    self.update_step(group, p, gindex, pindex)
+        finally:
+            # also after an error: the weights before it have their step counted
+            _step_together(self, self.__dict__.pop(_TOGETHER))
         # No per-parameter device sync: the kernels run on the current stream (nothing is paged).
         return loss
 
@@ -1600,7 +1649,12 @@ class Optimizer2State(Optimizer8bit):
                 # a dtype / layout the kernels do not take steps this weight with torch ops
                 if type(error).__name__ != "Adam8bitUnsupported" and not _triton_failed(error):
                     raise
-        if eight:
+        together = self.__dict__.get(_TOGETHER)
+        if eight and together is not None and _steps_together(self, step):
+            together.append(
+                (p, grad, state, step, lr, beta1, beta2, eps, weight_decay, _v_floor_of(p))
+            )
+        elif eight:
             adam_8bit_blockwise_torch(
                 p,
                 grad,
