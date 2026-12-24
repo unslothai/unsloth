@@ -499,6 +499,8 @@ def _units(
         for (source, name), count in under.items()
         if name and count > max(_TITLE_PASSAGES, passages[source] / 2)
     }
+    # Where only a few passages say it themselves, those are about it.
+    echoes = Counter(source for source, *_, text in rows if titles.get(source, "\n") in text)
 
     def few_say(line: str) -> bool:
         """Two pages can give the same value; what more of them say is no value."""
@@ -524,11 +526,11 @@ def _units(
             continue
         seen.update((text, (text, source)))
         # A number alone is in every log and says nothing about what it counts.
-        said = (
-            re.sub(rf"(?<!{_WORD_CHAR}){re.escape(titles[source])}(?!{_WORD_CHAR})", " ", said)
-            if lead and titles.get(source) == _name(lead)
-            else text
-        )
+        if not lead or titles.get(source) != _name(lead):
+            said = text
+        elif echoes[source] > passages[source] / 2:
+            title = re.escape(titles[source])
+            said = re.sub(rf"(?<!{_WORD_CHAR}){title}(?!{_WORD_CHAR})", " ", said)
         features = _features(said, wanted) if _LETTER.search(text) else frozenset()
         units.append(_Unit(source, len(units), where, text, features, own))
     shapes = [_DIGITS.sub("0", unit.text) for unit in units]

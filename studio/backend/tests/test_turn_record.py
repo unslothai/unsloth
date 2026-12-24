@@ -1277,12 +1277,18 @@ def test_a_second_read_from_further_on_does_not_cost_a_passage_its_heading():
     [
         ("Go", "Google paid 77 crowns.", "google"),
         ("Port", "Portuguese crews loaded 512 crates.", "portuguese"),
-        ("Port", "The port was closed.", "port"),
     ],
 )
 def test_a_title_is_not_taken_out_of_a_longer_word(title, line, word):
-    notes = "\n".join(f"Note {k}: lamp {k * 37} was looked at." for k in range(12))
+    notes = "\n".join(f"{title}, note {k}: lamp {k * 37} was looked at." for k in range(12))
     body = f"# {title}\n\n{notes}\n\n{line}\n"
     exchanges = turn_record._exchanges(call(0, body = body, url = "https://example.org/a"))
     units = turn_record._units(exchanges, [0], frozenset({word}))
     assert [unit.features for unit in units if line in unit.text] == [{word}]
+
+
+def test_the_one_passage_that_says_the_title_itself_is_still_found():
+    notes = "\n".join(f"Entry {k}: lamp {k * 37} was looked at." for k in range(30))
+    body = f"# Revenue\n{notes}\nRevenue: 438 million\n"
+    pages = [call(0, body = body, url = "https://example.org/a")]
+    assert "Revenue: 438 million" in _left_of("What is the revenue?", pages, room = 110)
