@@ -5220,6 +5220,18 @@ def _memory_request_forces_offload(memory_mode: Optional[str], cpu_offload: bool
     return mode is None and bool(cpu_offload)
 
 
+BALANCED_HOSTED_INT8_ENV = "UNSLOTH_DIFFUSION_BALANCED_HOSTED_INT8"
+
+
+def balanced_hosted_int8_enabled() -> bool:
+    return (os.environ.get(BALANCED_HOSTED_INT8_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 # VRAM the desktop and other programs may hold at the load; the plan reads the card as empty.
 _PLAN_VRAM_MARGIN_MIB = 1024
 
@@ -10144,17 +10156,15 @@ class DiffusionBackend:
             lora = _has_active_lora(loras)
             if lora and not hosted_int8_takes_loras(fam):
                 return None
-            # 'balanced' group-offload hooks refuse torchao weights. low_vram / cpu_offload (whole-module) seed on the
-            # host when the weights survive, only the winning rung (a lower one would change the runtime's scheme),
-            # and never a pinned scheme the loader serves torchao-free (native int8).
-            if normalize_memory_mode(memory_mode) == MEMORY_MODE_BALANCED:
+            balanced = normalize_memory_mode(memory_mode) == MEMORY_MODE_BALANCED
+            if balanced and not (auto and balanced_hosted_int8_enabled()):
                 return None
             forced_offload = _memory_request_forces_offload(memory_mode, cpu_offload)
             # SCOPED, not pinned: the pooled asyncio.to_thread thread must not be handed back set to this card.
             with diffusion_device_scope(gpu_ordinal):
                 target = self._target_for_ordinal(fam, gpu_ordinal)
                 if not dense_transformer_supported(target):
-                    if lora:
+                    if lora or balanced:
                         return None
                     # ROCm seeds no torchao checkpoint; an explicit int8 RDNA pick still reads the hosted int8 file.
                     return self._rocm_hosted_int8_seed(
@@ -10215,17 +10225,8 @@ class DiffusionBackend:
                             is not None
                             and not (
                                 local_files_only
-                                and not any(
-                                    self._released_transformer_cached(candidate)
-                                    for candidate in dict.fromkeys(
-                                        (
-                                            fetch_base,
-                                            base,
-                                            repo_id,
-                                            prefer_ungated_mirror(base or repo_id or ""),
-                                        )
-                                    )
-                                    if candidate
+                                and not self._released_transformer_on_disk(
+                                    fetch_base, base, repo_id
                                 )
                             )
                         ):
@@ -10332,6 +10333,31 @@ class DiffusionBackend:
                         ),
                         device_memory_override = replace(memory, free_mib = memory.total_mib),
                     )
+                    if balanced:
+                        int8_cached = denoiser_prequant_cached(
+                            fam,
+                            rung,
+                            base_repo = base,
+                            path_override = transformer_prequant_path,
+                            cache_dir = hub_cache_dir(),
+                        )
+                        full_cached = self._released_transformer_on_disk(fetch_base, base, repo_id)
+                        # Exactly one build on disk loads: RAM shifting between loads must not start a second download.
+                        # Otherwise RAM decides: if it can pin an int8 build, the full-size one streams more layers as int8.
+                        if full_cached and not int8_cached:
+                            return None
+                        if full_cached == int8_cached and self._inplace_int8_streams(
+                            target,
+                            base or repo_id or "",
+                            fam,
+                            memory_mode,
+                            reclaimable_host_mib,
+                            kind = kind,
+                            repo_id = repo_id,
+                            fetch_base = fetch_base,
+                            device_memory_override = replace(memory, free_mib = memory.total_mib),
+                        ):
+                            return None
                     if not torchao_survives_plan(
                         planned,
                         rung,
@@ -10359,7 +10385,7 @@ class DiffusionBackend:
                     return rung
                 if offloaded_rung is not None:
                     return offloaded_rung
-                return PIPELINE_SEED_DECLINED if declined else None
+                return PIPELINE_SEED_DECLINED if declined and not balanced else None
         except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards
             logger.warning("diffusion.denoiser_prequant_plan_failed: %s", exc)
             return None
@@ -18243,6 +18269,35 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 -- sizing aid only; decide on the plan as built
             return plan
         return plan if repriced is None else repriced
+
+    def _inplace_int8_streams(
+        self,
+        target: Any,
+        base: str,
+        fam: Any,
+        memory_mode: Optional[str],
+        reclaimable_host_mib: int,
+        **kwargs: Any,
+    ) -> bool:
+        built = estimate_dense_quant(fam, TQ_INT8, base_repo = base)
+        if built is None:
+            return False
+        plan = self._plan_memory(
+            target,
+            None,
+            base,
+            fam,
+            memory_mode,
+            False,
+            transformer_resident_override_mib = built.steady_transformer_mib,
+            **self._candidate_companion_overrides(built, fam, base, target, None),
+            **kwargs,
+        )
+        return torchao_survives_plan(plan, TQ_INT8, reclaimable_host_mib = reclaimable_host_mib)
+
+    def _released_transformer_on_disk(self, fetch_base: Any, base: Any, repo_id: Any) -> bool:
+        repos = (fetch_base, base, repo_id, prefer_ungated_mirror(base or repo_id or ""))
+        return any(self._released_transformer_cached(repo) for repo in dict.fromkeys(repos) if repo)
 
     @staticmethod
     def _released_transformer_cached(base: Optional[str]) -> bool:

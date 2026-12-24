@@ -266,6 +266,7 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
             "flux-3-image-klein-base",
             True,
         ),
+        ("unsloth/Z-Image-GGUF", "Tongyi-MAI/Z-Image", "z-image", True),
         ("unsloth/Qwen-Image-2.1-GGUF", "Qwen/Qwen-Image-2.1", "qwen-image-2.1", True),
         (
             "unsloth/Qwen-Image-2.1-Turbo-GGUF",
