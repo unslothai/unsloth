@@ -134,23 +134,26 @@ def test_a_rebuilt_library_is_reprobed(tmp_path):
 
 # ------------------------------------------------------------------ launch plans
 
-# (preemption, DeepSeek-V4 row pool, resident-window pins). "parking_no_resident" is r14.2: it
+# (preemption, DeepSeek-V4 row pool, resident-window pins, waits for a free recurrent row). "parking_no_resident" is r14.2: it
 # parks, but without --kv-resident-seqs every slot keeps its own sliding window, so Studio stays dormant.
 MARKER_CASES = {
-    "neither": (False, False, False),
-    "parking_no_resident": (True, False, False),
-    "preempt_only": (True, False, True),
-    "both": (True, True, True),
+    "neither": (False, False, False, False),
+    "parking_no_resident": (True, False, False, False),
+    "hybrid_unfixed": (True, True, True, False),
+    "preempt_only": (True, False, True, True),
+    "both": (True, True, True, True),
 }
 
 
 def _with_markers(monkeypatch, markers):
-    has_preempt, has_pool, has_resident = markers
+    has_preempt, has_pool, has_resident, waits = markers
+    monkeypatch.setattr(lc, "_server_waits_for_a_free_row", lambda _binary: waits)
     monkeypatch.setattr(
         lc,
         "_server_preempt_markers",
         lambda _binary: (has_preempt, has_preempt and has_pool, has_preempt and has_resident),
     )
+    monkeypatch.setattr(lc.LlamaCppBackend, "_parking_measured", lambda *_: True)
 
 
 def _norm(cmd, tmp_path):
@@ -287,7 +290,7 @@ class TestQwen4Hybrid:
         _, base, _ = _qwen4_hybrid(tmp_path / "base", monkeypatch, MARKER_CASES["neither"])
         _, cmd, _ = _qwen4_hybrid(tmp_path / case, monkeypatch, MARKER_CASES[case])
         assert _flag(base, "--parallel") == "2" and "--preempt-ram" not in base
-        if case in ("neither", "parking_no_resident"):
+        if case in ("neither", "parking_no_resident", "hybrid_unfixed"):
             assert cmd == base
         else:
             # The pool marker is DeepSeek's alone: a Qwen4 plan is the same with or without it. No

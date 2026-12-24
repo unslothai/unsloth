@@ -792,10 +792,50 @@ class TestPreemptRamSizing:
         assert mib == min(int(avail * 0.25), avail - int(128 * 1024 * 0.15))
 
     def test_small_hosts(self):
-        kw = dict(target_pool_bytes = 4 * GIB, draft_pool_bytes = 0, slots = 4)
+        kw = dict(target_pool_bytes = GIB, draft_pool_bytes = 0, slots = 4)
         assert preempt.preempt_ram_mib(available_mib = 6144, total_mib = 8192, **kw) == 1536
         assert preempt.preempt_ram_mib(available_mib = 4096, total_mib = 8192, **kw) == 0
+        kw["target_pool_bytes"] = 4 * GIB
         assert preempt.preempt_ram_mib(available_mib = None, total_mib = None, **kw) == 8192
+
+    @pytest.mark.parametrize("draft", [0, GIB])
+    def test_a_budget_below_one_full_cache_turns_parking_off(self, draft):
+        """The server runs budget / full cache + 1 requests at once: below one full cache that is one at a
+        time, however short the chats, while Studio's fair share runs every slot."""
+        kw = dict(target_pool_bytes = 4 * GIB - draft, draft_pool_bytes = draft, slots = 4)
+        one = 4096 + preempt.PREEMPT_RAM_SLOT_MARGIN_MIB
+
+        def budget(bound):
+            return preempt.preempt_ram_mib(available_mib = 4 * bound, total_mib = 32 * 1024, **kw)
+
+        assert budget(one) == one
+        assert budget(one - 1) == 0
+        assert budget(1536) == 0
+
+    def test_a_drafters_weights_are_no_part_of_a_full_cache(self):
+        """The reserve prices weights + KV; the server parks the KV only."""
+        kw = dict(target_pool_bytes = 3 * GIB, draft_pool_bytes = 2 * GIB, slots = 2)
+        host = dict(available_mib = 4 * 4096, total_mib = 32 * 1024)
+        assert preempt.preempt_ram_mib(**kw, **host) == 0
+        assert preempt.preempt_ram_mib(**kw, **host, draft_kv_bytes = 0) == 4096
+        assert preempt.preempt_ram_mib(**kw, **host, draft_kv_bytes = GIB) == 0
+
+    def test_unreadable_ram_needs_one_full_cache_too(self):
+        def budget(gib):
+            return preempt.preempt_ram_mib(
+                target_pool_bytes = gib * GIB,
+                draft_pool_bytes = 0,
+                slots = 4,
+                available_mib = None,
+                total_mib = None,
+            )
+
+        assert budget(7) == 8192
+        assert budget(8) == 0
+
+    def test_an_unpriced_cache_keeps_the_host_bound(self):
+        kw = dict(target_pool_bytes = 0, draft_pool_bytes = 0, slots = 2)
+        assert preempt.preempt_ram_mib(available_mib = 16384, total_mib = 16384, **kw) == 4096
 
     def test_launch_budget_subtracts_the_prompt_cache(self, monkeypatch):
         inst = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -864,6 +904,7 @@ def _spilled_with_caps(
         "_server_preempt_markers",
         lambda _binary: (preempt_caps, preempt_caps and dsv4_pool, preempt_caps),
     )
+    monkeypatch.setattr(lc.LlamaCppBackend, "_parking_measured", lambda *_: True)
 
     orig_launch = placement._launch
 
@@ -913,6 +954,35 @@ def test_a_parking_build_keeps_todays_slot_floor(
     assert int(placement._launched(result, "--preempt-ram")) > 0
     assert "--kv-unified" in result["cmd"]
     assert placement._launched(result, "-c") == placement._launched(today, "-c")
+
+
+def test_parking_is_on_only_where_it_was_measured(monkeypatch):
+    backend = object.__new__(lc.LlamaCppBackend)
+
+    exists = lc.os.path.exists
+
+    def measured(
+        linux,
+        backends,
+        rocm = False,
+        wsl = False,
+        arch = "gemma4",
+    ):
+        backend._architecture = arch
+        monkeypatch.setattr(lc.os.path, "exists", lambda p: wsl if p == "/dev/dxg" else exists(p))
+        monkeypatch.setattr(lc, "_x86_64_linux", lambda: linux)
+        monkeypatch.setattr(lc.LlamaCppBackend, "_installed_ggml_backends", lambda *_: backends)
+        monkeypatch.setattr(lc.LlamaCppBackend, "_llama_server_runs_on_rocm", lambda *_: rocm)
+        return backend._parking_measured("llama-server")
+
+    assert measured(True, {"cuda", "base"})
+    assert not measured(False, {"cuda"})
+    assert not measured(True, {"hip"})
+    assert not measured(True, {"cuda"}, rocm = True)
+    assert not measured(True, {"cuda"}, wsl = True)
+    assert not measured(True, {"vulkan"}) and not measured(True, {"base"})
+    for arch in ("qwen35", "qwen35moe", "qwen4exp", "inkling2", "deepseek41", "gemma3", None):
+        assert not measured(True, {"cuda"}, arch = arch)
 
 
 def test_without_parking_the_floor_still_cuts(tmp_path, monkeypatch, _moe_cache_host, _floor_case):

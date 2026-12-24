@@ -7,14 +7,14 @@ park grace, RAM sizing.
 A llama-server that parks swaps a sequence's KV to host RAM when the shared ``--kv-unified`` pool is
 full, instead of failing a request; Studio admits by slots once the running server reports it in
 ``/props.preempt``. Studio never changes today's plan for it (slots, cache types, drafter, placement,
-single-slot opt-ins): with the kvu-r15/final3 contract (KV_RESIDENT_CONTRACT) it may cap the resident
+single-slot opt-ins): with the resident-window contract (KV_RESIDENT_CONTRACT) it may cap the resident
 sliding windows (``--kv-resident-seqs R``) and spend what that frees on context in the same memory,
 at the throughput-safe R unless ``UNSLOTH_KV_RESIDENT_SEQS`` or the user names one.
 
 The gate is the server Studio spawns and the libraries it links, read without spawning it. A build
 without the preemption marker gets exactly the non-parking launch. ``UNSLOTH_LLAMA_SERVER_PREEMPT=0``
 (or false / no / off) turns the feature off everywhere; ``1`` also parks on a build without the
-resident-window contract (r14.2: no VRAM gain). Parking is by swap only: every recompute opt-in is
+resident-window contract (r14.2: no VRAM gain) and where parking was not measured (all but NVIDIA on Linux). Parking is by swap only: every recompute opt-in is
 dropped from the final argv and environment.
 """
 
@@ -36,32 +36,34 @@ DSV4_POOL_ENV = "LLAMA_DSV4_PREEMPT_POOL"
 PREEMPT_RAM_MARKERS = (b"LLAMA_ARG_PREEMPT_RAM",)
 DSV4_PREEMPT_POOL_MARKERS = (b"LLAMA_DSV4_PREEMPT_POOL",)
 
-# Resident-window contract: --kv-resident-seqs N (#739) and the unified-KV parity pins (#743-#748) as
-# shipped in kvu-r15/final3. Studio caps the resident windows only when the spawned server, its common
-# library and the libllama they link carry every marker below (one library set, never stray siblings).
+# Resident-window contract: --kv-resident-seqs N (#739) with the recurrent rows (#747) and the Qwen4 k-pool
+# (#748) sized for N. Studio caps the resident windows only when the spawned server, its common library
+# and the libllama they link carry every marker below (one library set, never stray siblings).
 # common/arg.cpp: .set_env("LLAMA_ARG_KV_RESIDENT_SEQS") (server or libllama-common).
 KV_RESIDENT_COMMON_MARKERS = (b"LLAMA_ARG_KV_RESIDENT_SEQS",)
-# libllama kill switches, one per pin: resident windows (#739), park layout (#746, forced parks stay
-# token-identical), lone-sequence rows / SWA ring / sequence gates, recurrent rows (hybrid pricing)
-# and the Qwen4 QSA k-pool.
+# libllama kill switches, one per pin: resident windows, recurrent rows (hybrid pricing) and the Qwen4 QSA
+# k-pool. The lone-sequence attention path and the park layout (LLAMA_KVU_FAST_*) are not part of the
+# contract: they change no memory, and a restored chat differs by rounding at most, like any shared batch.
 KV_RESIDENT_LIB_ENVS = (
     "LLAMA_KVU_RESIDENT",
-    "LLAMA_KVU_FAST_PARKLAYOUT",
-    "LLAMA_KVU_FAST_ROWS",
-    "LLAMA_KVU_FAST_SWARING",
-    "LLAMA_KVU_FAST_SEQGATES",
     "LLAMA_KVU_RSROWS",
     "LLAMA_KVU_QSAPOOL",
 )
 KV_RESIDENT_LIB_MARKERS = tuple(name.encode() + b"\0" for name in KV_RESIDENT_LIB_ENVS)
-# tools/server (final3): an n_cmpl family larger than R gets a 400 up front instead of a 500 mid-run.
-# The hybrid iSWA report fix of the same release has no string of its own and rides with this one.
-KV_RESIDENT_SERVER_MARKERS = (b"recurrent state rows at once, but this server keeps",)
+# tools/server: the 400 for an n_cmpl family larger than R, in the wording of the builds whose parking is fixed
+# (a waiting prompt cannot block or fail a running one, a parked slot is no prompt donor). Earlier builds say
+# "at once, but this server keeps" there, which Studio releases before this contract look for: parking stays off.
+KV_RESIDENT_SERVER_MARKERS = (b"recurrent state rows in parallel; this server keeps",)
 # Bumped whenever the marker set above changes meaning.
-KV_RESIDENT_CONTRACT = 2
-# Either of these at 0 in the server's environment: the windows are not capped (or forced parks of a
-# capped ring are not token-identical), so Studio prices a window per slot.
-_KV_RESIDENT_PRICE_KILLS = ("LLAMA_KVU_RESIDENT", "LLAMA_KVU_FAST_PARKLAYOUT")
+KV_RESIDENT_CONTRACT = 4
+# tools/server log line of the builds that load a hybrid model's saved chat (one that finished a turn, lies in the
+# RAM prompt cache and goes on) only once a recurrent state row is free. Earlier builds load it at once, fail, and
+# clean up so slowly that no chat gets a token meanwhile: there Studio parks no hybrid model on its own.
+HYBRID_RESTORE_MARKERS = (
+    b"no recurrent state row is free: the saved chat is loaded when the request starts",
+)
+# At 0 in the server's environment: the windows are not capped, so Studio prices a window per slot.
+_KV_RESIDENT_PRICE_KILLS = ("LLAMA_KVU_RESIDENT",)
 KVU_RESIDENT_ENV = "LLAMA_KVU_RESIDENT"
 KV_RESIDENT_ARG_ENV = "LLAMA_ARG_KV_RESIDENT_SEQS"
 PREEMPT_RAM_ARG_ENV = "LLAMA_ARG_PREEMPT_RAM"
@@ -152,7 +154,7 @@ def preempt_switch_forced(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def kv_resident_killed(env: Optional[Mapping[str, str]] = None) -> bool:
-    """A kill switch the server inherits turns the resident cap (or its token-exact parks) off."""
+    """A kill switch the server inherits turns the resident cap off."""
     env = os.environ if env is None else env
     return any(str(env.get(name) or "").strip() == "0" for name in _KV_RESIDENT_PRICE_KILLS)
 
@@ -355,6 +357,12 @@ def studio_resident_opt_in(env: Optional[Mapping[str, str]] = None) -> Optional[
     return value if value is not None and value >= 1 else None
 
 
+def studio_resident_auto(env: Optional[Mapping[str, str]] = None) -> bool:
+    """``UNSLOTH_KV_RESIDENT_SEQS=auto``: Studio picks the count and spends the windows it saves on context."""
+    env = os.environ if env is None else env
+    return str(env.get(STUDIO_RESIDENT_ENV) or "").strip().lower() == "auto"
+
+
 def parking_planned(
     *,
     caps: Mapping,
@@ -362,6 +370,8 @@ def parking_planned(
     has_preempt_marker: bool,
     has_dsv4_pool_marker: bool = False,
     has_resident_marker: bool = False,
+    measured: bool = True,
+    hybrid_unfixed: bool = False,
     extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
@@ -369,11 +379,19 @@ def parking_planned(
     and nothing opts out, so Studio names a budget. /props confirms it after launch; admission keeps
     the fair share until it does. Unset switch: only builds with the resident-window contract, since
     parking alone frees no VRAM (every slot still holds its own sliding window); =1 parks on any
-    build with the preemption marker."""
+    build with the preemption marker. ``measured`` = the model family, system and backend were timed with parking;
+    elsewhere it takes =1 or the user's own --preempt-ram. ``hybrid_unfixed`` = a model with recurrent
+    state rows on a build without HYBRID_RESTORE_MARKERS: the same two ways only."""
     env = os.environ if env is None else env
     if not preempt_switch_on(env) or not has_preempt_marker:
         return False
     if not has_resident_marker and not preempt_switch_forced(env):
+        return False
+    if (
+        (not measured or hybrid_unfixed)
+        and not preempt_switch_forced(env)
+        and extra_args_preempt_ram(extra_args, env) is None
+    ):
         return False
     if not caps.get("supports_kv_unified"):
         return False
@@ -393,10 +411,19 @@ def resident_cap_possible(
     parking: bool,
     has_resident_marker: bool,
     architecture: Optional[str] = None,
+    hybrid_unfixed: bool = False,
+    extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
     """Whether a launch may cap the resident windows: parking, the full contract, no kill switch, not DeepSeek-V4
-    (per-sequence row streams, which libllama refuses to cap)."""
+    (per-sequence row streams, which libllama refuses to cap). ``hybrid_unfixed`` (parking_planned): only a count
+    the user names, since the stall needs fewer rows than slots."""
+    if (
+        hybrid_unfixed
+        and user_kv_resident_seqs(extra_args, env) is None
+        and studio_resident_opt_in(env) is None
+    ):
+        return False
     return bool(
         parking
         and has_resident_marker
@@ -488,24 +515,32 @@ def preempt_ram_mib(
     total_mib: Optional[int],
     expert_host_bytes: int = 0,
     unsized_mib: int = 8192,
+    draft_kv_bytes: Optional[int] = None,
 ) -> int:
     """``--preempt-ram`` from host RAM (#10301): need = (target + draft pool + 64 MiB) x slots, each slot may
     park the whole pool; bound = min(25% avail, avail - max(4 GiB, 15% total)) after the experts the load keeps
-    in host RAM. 0 turns parking off; unreadable RAM gets the fixed ``unsized_mib``."""
+    in host RAM. 0 turns parking off; unreadable RAM gets the fixed ``unsized_mib``.
+
+    The server runs budget / full state + 1 requests at once, so a budget below one full state means one at a
+    time however short the chats: 0 instead, and Studio's fair share runs every slot. A full state is the
+    target pool + ``draft_kv_bytes`` (the draft pool also holds the drafter's weights; None = all of it)."""
     slots = max(0, int(slots or 0))
     if slots < 2:
         return 0
-    pool_mib = -(
-        -(max(0, int(target_pool_bytes or 0)) + max(0, int(draft_pool_bytes or 0))) // (1 << 20)
-    )
+    target, draft = max(0, int(target_pool_bytes or 0)), max(0, int(draft_pool_bytes or 0))
+    pool_mib = -(-(target + draft) // (1 << 20))
     need = (pool_mib + PREEMPT_RAM_SLOT_MARGIN_MIB) * slots
+    draft_kv = draft if draft_kv_bytes is None else min(draft, max(0, int(draft_kv_bytes)))
+    state = -(-(target + draft_kv) // (1 << 20)) + PREEMPT_RAM_SLOT_MARGIN_MIB
     if not available_mib or available_mib <= 0:
-        return min(need, unsized_mib) if pool_mib else unsized_mib
+        if not pool_mib:
+            return unsized_mib
+        return min(need, unsized_mib) if unsized_mib >= state else 0
     avail = int(available_mib) - -(-max(0, int(expert_host_bytes or 0)) // (1 << 20))
     total = int(total_mib or available_mib)
     reserve = max(PREEMPT_RAM_RESERVE_FLOOR_MIB, int(total * PREEMPT_RAM_RESERVE_SHARE))
     bound = min(int(avail * PREEMPT_RAM_HOST_SHARE), avail - reserve)
-    if bound <= 0:
+    if bound <= 0 or (pool_mib and bound < state):
         return 0
     return int(min(need, bound)) if pool_mib else int(bound)
 

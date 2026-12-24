@@ -190,6 +190,16 @@ PROFILES = {
     "kvpre_r142": {"preempt_lib": True},
     "kvpre_r142_on": {"preempt_lib": True, "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"}},
     "kvpre_r15": {"preempt_lib": True, "kvres_lib": True},
+    # A real package: parking beside the switches of the released libraries, KV lending among them.
+    "kvpre_r15_pins": {"preempt_lib": True, "kvres_lib": True, "pin_oi_lib": True},
+    # The next build loads a hybrid model's saved chat only once a state row is free.
+    "kvpre_rowfix": {"preempt_lib": True, "kvres_lib": True, "rowfix_lib": True},
+    "kvpre_rowfix_on": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "rowfix_lib": True,
+        "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"},
+    },
     "kvpre_r15_off": {
         "preempt_lib": True,
         "kvres_lib": True,
@@ -205,6 +215,11 @@ PROFILES = {
         "preempt_lib": True,
         "kvres_lib": True,
         "extra_args": ["--kv-resident-seqs", "2"],
+    },
+    "kvpre_r15_user1": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--kv-resident-seqs", "1"],
     },
     # A user's own budget (reviewer defect 1A) and the swap-only policy whoever named it (defect 4).
     "kvpre_r15_ram": {
@@ -224,16 +239,17 @@ PROFILES = {
         "kvres_lib": True,
         "extra_args": ["--kv_resident_seqs", "0"],
     },
+    # Studio's opt-in: it picks the count of resident windows and spends the rest on context.
+    "kvpre_r15_auto": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"UNSLOTH_KV_RESIDENT_SEQS": "auto"},
+    },
     # Studio's opt-in: one resident window, most context for one user.
     "kvpre_r15_opt1": {
         "preempt_lib": True,
         "kvres_lib": True,
         "env": {"UNSLOTH_KV_RESIDENT_SEQS": "1"},
-    },
-    "kvpre_r15_parklayout_off": {
-        "preempt_lib": True,
-        "kvres_lib": True,
-        "env": {"LLAMA_KVU_FAST_PARKLAYOUT": "0"},
     },
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
@@ -850,8 +866,8 @@ def cells(full = None):
             "kvpre_r15_ram",
             "kvpre_r15_ram_rec",
             "kvpre_r15_u0",
+            "kvpre_r15_auto",
             "kvpre_r15_opt1",
-            "kvpre_r15_parklayout_off",
         ):
             add("cuda-linux", model, 16, 4, 64, profile)
         # Host RAM that parks before the plan but not after the prompt cache is reserved.
@@ -864,6 +880,27 @@ def cells(full = None):
     ):
         for profile in ("kvpre_r15", "kvpre_r15_opt1"):
             add(group, model, vram, 4, 64, profile)
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "kvpre_r15_pins")
+    # Only Gemma-4 was measured with parking: every other model launches as before unless the user asks.
+    for profile in ("kvpre_rowfix", "kvpre_rowfix_on"):
+        add("cuda-linux", "inkling2_mini_q4kxl", 16, 4, 64, profile)
+    for profile in ("kvpre_r15", "kvpre_r15_ram", "kvpre_rowfix", "kvpre_rowfix_on"):
+        add("cuda-linux", "qwen36_35b_a3b_q4kxl", 24, 4, 64, profile)
+    # Not measured on Windows: nothing is parked there unless the user names a budget.
+    for profile in ("kvpre_r15", "kvpre_r15_ram"):
+        add("cuda-win", "muse_glimmer_q4kxl", 24, 4, 64, profile)
+    # Little host RAM: the parking budget is below one full cache.
+    add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 32, "kvpre_r142_on")
+    add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 16, "auto")
+    for model, vram, ram in (("gemma4_26b_a4b_q4kxl", 16, 32), ("muse_glimmer_q4kxl", 24, 16)):
+        for profile in (
+            "kvpre_r142_on",
+            "kvpre_r15",
+            "kvpre_r15_opt1",
+            "kvpre_r15_user1",
+            "kvpre_r15_ram",
+        ):
+            add("cuda-linux", model, vram, 4, ram, profile)
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
@@ -2442,6 +2479,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 *_kvpre.KV_RESIDENT_SERVER_MARKERS,
                 *_kvpre.KV_RESIDENT_LIB_MARKERS,
             }
+        if prof.get("rowfix_lib"):
+            _kvpre_stub |= set(_kvpre.HYBRID_RESTORE_MARKERS)
         _kvpre_all = L._files_have_all
         L._files_have_all = lambda paths, m: set(m) <= _kvpre_stub or _kvpre_all(paths, m)
     # LAUNCH_PLAN_FIT_LADDER=1: every cell's llama.cpp sizes the drafter in its own fit, so Studio adds no

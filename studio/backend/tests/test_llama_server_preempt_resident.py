@@ -90,7 +90,7 @@ def test_resident_cap_needs_parking_the_contract_and_no_kill_switch():
     assert cap(parking = True, has_resident_marker = True, env = {})
     assert not cap(parking = False, has_resident_marker = True, env = {})
     assert not cap(parking = True, has_resident_marker = False, env = {})
-    for kill in ("LLAMA_KVU_RESIDENT", "LLAMA_KVU_FAST_PARKLAYOUT"):
+    for kill in ("LLAMA_KVU_RESIDENT",):
         assert not cap(parking = True, has_resident_marker = True, env = {kill: "0"})
         assert cap(parking = True, has_resident_marker = True, env = {kill: "1"})
     for arch in ("deepseek4", "deepseek41"):
@@ -172,6 +172,57 @@ def test_parking_without_the_pins_is_dormant_unless_forced():
     assert not planned({preempt.PREEMPT_ENV: "0"}, True)
 
 
+def test_a_hybrid_model_on_an_unfixed_build_parks_only_when_asked():
+    def planned(extra_args = None, **env):
+        return preempt.parking_planned(
+            caps = {"supports_kv_unified": True},
+            architecture = "qwen35",
+            has_preempt_marker = True,
+            has_resident_marker = True,
+            hybrid_unfixed = True,
+            extra_args = extra_args,
+            env = env,
+        )
+
+    def capped(extra_args = None, **env):
+        return preempt.resident_cap_possible(
+            parking = True,
+            has_resident_marker = True,
+            architecture = "qwen35",
+            hybrid_unfixed = True,
+            extra_args = extra_args,
+            env = env,
+        )
+
+    assert not planned() and not planned(UNSLOTH_KV_RESIDENT_SEQS = "2")
+    assert planned(**{preempt.PREEMPT_ENV: "1"})
+    assert planned(["--preempt-ram", "4096"]) and planned(LLAMA_ARG_PREEMPT_RAM = "4096")
+    # Parking alone does not stall: only a count somebody names caps the rows.
+    assert not capped() and not capped(["--preempt-ram", "4096"])
+    assert capped(["--kv-resident-seqs", "2"]) and capped(UNSLOTH_KV_RESIDENT_SEQS = "2")
+
+
+def test_an_unmeasured_host_parks_only_when_asked():
+    caps = {"supports_kv_unified": True}
+
+    def planned(extra_args = None, **env):
+        return preempt.parking_planned(
+            caps = caps,
+            architecture = "gemma4",
+            has_preempt_marker = True,
+            has_resident_marker = True,
+            measured = False,
+            extra_args = extra_args,
+            env = env,
+        )
+
+    assert not planned()
+    assert planned(**{preempt.PREEMPT_ENV: "1"})
+    assert planned(["--preempt-ram", "4096"])
+    assert planned(LLAMA_ARG_PREEMPT_RAM = "4096")
+    assert not planned(["--preempt-ram", "0"])
+
+
 @pytest.mark.parametrize(
     "args,removed",
     [
@@ -203,6 +254,9 @@ def test_studio_opt_in():
     assert preempt.studio_resident_opt_in({"UNSLOTH_KV_RESIDENT_SEQS": "1"}) == 1
     assert preempt.studio_resident_opt_in({"UNSLOTH_KV_RESIDENT_SEQS": "0"}) is None
     assert preempt.studio_resident_opt_in({"UNSLOTH_KV_RESIDENT_SEQS": "x"}) is None
+    assert preempt.studio_resident_opt_in({"UNSLOTH_KV_RESIDENT_SEQS": "auto"}) is None
+    assert preempt.studio_resident_auto({"UNSLOTH_KV_RESIDENT_SEQS": " Auto "})
+    assert not any(preempt.studio_resident_auto(e) for e in ({}, {"UNSLOTH_KV_RESIDENT_SEQS": "1"}))
 
 
 # ------------------------------------------------------------------ marker probe
@@ -210,6 +264,8 @@ def test_studio_opt_in():
 _PRE = b"LLAMA_ARG_PREEMPT_RAM\0"
 _RES = b"LLAMA_ARG_KV_RESIDENT_SEQS\0"
 _SRV = preempt.KV_RESIDENT_SERVER_MARKERS[0] + b" %d\0"
+# Contract 2: the same pins before the parking fixes.
+_SRV_UNFIXED = b"recurrent state rows at once, but this server keeps %d\0"
 _LIB = b"".join(preempt.KV_RESIDENT_LIB_MARKERS)
 
 
@@ -243,11 +299,12 @@ def _without(marker_env: str) -> bytes:
         (_SRV, _PRE + _RES, _LIB, (True, False, True)),
         # r14.2: parking, no resident-window contract.
         (b"", _PRE, b"", (True, False, False)),
+        # Every pin, without the parking fixes.
+        (_SRV_UNFIXED, _PRE + _RES, _LIB, (True, False, False)),
         # final2: every pin but not the n_cmpl family guard of final3.
         (b"", _PRE + _RES, _LIB, (True, False, False)),
         # Each pin the pricing relies on, missing in turn (rsrows / qsapool for hybrid and Qwen4 too).
         (_SRV, _PRE + _RES, _without("LLAMA_KVU_RESIDENT"), (True, False, False)),
-        (_SRV, _PRE + _RES, _without("LLAMA_KVU_FAST_PARKLAYOUT"), (True, False, False)),
         (_SRV, _PRE + _RES, _without("LLAMA_KVU_RSROWS"), (True, False, False)),
         (_SRV, _PRE + _RES, _without("LLAMA_KVU_QSAPOOL"), (True, False, False)),
         (_SRV, _PRE, _LIB, (True, False, False)),
@@ -266,6 +323,16 @@ def test_resident_contract_needs_every_marker(tmp_path, server, common, core, wa
     assert lc._server_preempt_markers(binary) == want
 
 
+def test_a_build_without_the_lone_chat_attention_path_carries_the_contract(tmp_path):
+    """The LLAMA_KVU_FAST_* pins change no memory, so a build may leave them out, or have them."""
+    core = b"LLAMA_KVU_RESIDENT\0LLAMA_KVU_RSROWS\0LLAMA_KVU_QSAPOOL\0"
+    binary = _build(tmp_path / "a", server = _SRV, common = _PRE + _RES, core = core)
+    assert lc._server_preempt_markers(binary) == (True, False, True)
+    core += b"LLAMA_KVU_FAST_ROWS\0LLAMA_KVU_FAST_PARKLAYOUT\0"
+    binary = _build(tmp_path / "b", server = _SRV, common = _PRE + _RES, core = core)
+    assert lc._server_preempt_markers(binary) == (True, False, True)
+
+
 def test_a_static_server_carries_the_contract_itself(tmp_path):
     binary = _build(tmp_path, server = _PRE + _RES + _SRV + _LIB, static = True)
     assert lc._server_preempt_markers(binary) == (True, False, True)
@@ -273,9 +340,7 @@ def test_a_static_server_carries_the_contract_itself(tmp_path):
 
 def test_a_stale_unlinked_libllama_never_completes_the_contract(tmp_path):
     """Reviewer 1 defect 8: the linked libllama.so.1 lacks a pin, an unlinked libllama.so.0 beside it has it."""
-    binary = _build(
-        tmp_path, server = _SRV, common = _PRE + _RES, core = _without("LLAMA_KVU_FAST_PARKLAYOUT")
-    )
+    binary = _build(tmp_path, server = _SRV, common = _PRE + _RES, core = _without("LLAMA_KVU_RSROWS"))
     assert lc._server_preempt_markers(binary) == (True, False, False)
     (tmp_path / "libllama.so.0").write_bytes(b"stale\0" + _LIB)
     (tmp_path / "libllama.so").write_bytes(b"stale\0" + _LIB)
@@ -287,9 +352,20 @@ def test_resident_markers_fail_closed(tmp_path):
     assert lc._server_preempt_markers(str(tmp_path / "missing")) == (False, False, False)
 
 
+def test_the_free_row_marker_is_read_from_the_server_in_one_piece(tmp_path):
+    text = b"slot %d: no recurrent state row is free: the saved chat is loaded when the request starts\n\0"
+    assert preempt.HYBRID_RESTORE_MARKERS[0] in text
+    waits = lc._server_waits_for_a_free_row
+    assert waits(_build(tmp_path / "a", server = _SRV + text, common = _PRE + _RES, core = _LIB))
+    assert not waits(_build(tmp_path / "b", server = _SRV, common = _PRE + _RES, core = _LIB))
+    halves = text.replace(b"is free: the", b"is free:\0the")
+    assert not waits(_build(tmp_path / "c", server = _SRV + halves, common = _PRE, core = _LIB))
+    assert not waits(None) and not waits(str(tmp_path / "missing"))
+
+
 def test_contract_is_versioned():
-    assert preempt.KV_RESIDENT_CONTRACT == 2
-    assert len(preempt.KV_RESIDENT_LIB_MARKERS) == len(preempt.KV_RESIDENT_LIB_ENVS) == 7
+    assert preempt.KV_RESIDENT_CONTRACT == 4
+    assert len(preempt.KV_RESIDENT_LIB_MARKERS) == len(preempt.KV_RESIDENT_LIB_ENVS) == 3
 
 
 # ------------------------------------------------------------------ pricing
@@ -402,7 +478,7 @@ def test_auto_picks_the_throughput_safe_cap_and_spends_it_on_context(monkeypatch
         ubatch = 2048,
         cost = _cost(probe, 4),
         memory_bound = True,
-        env = {},
+        env = {preempt.STUDIO_RESIDENT_ENV: "auto"},
     )
     assert plan["resident"] == 2 and plan["studio_flag"]
     assert plan["ctx"] > 65536 and plan["ctx"] % 256 == 0
@@ -422,7 +498,7 @@ def test_auto_keeps_the_uncapped_plan_without_a_context_gain(monkeypatch):
             ubatch = 2048,
             cost = _cost(probe, 4),
             memory_bound = False,
-            env = {},
+            env = {preempt.STUDIO_RESIDENT_ENV: "auto"},
         )
         is None
     )
@@ -436,7 +512,7 @@ def test_auto_keeps_the_uncapped_plan_without_a_context_gain(monkeypatch):
             ubatch = 2048,
             cost = _cost(probe, 4),
             memory_bound = True,
-            env = {},
+            env = {preempt.STUDIO_RESIDENT_ENV: "auto"},
         )
         is None
     )
@@ -449,7 +525,7 @@ def test_auto_keeps_the_uncapped_plan_without_a_context_gain(monkeypatch):
             ubatch = 2048,
             cost = _cost(probe, 1),
             memory_bound = True,
-            env = {},
+            env = {preempt.STUDIO_RESIDENT_ENV: "auto"},
         )
         is None
     )
@@ -462,8 +538,10 @@ def test_opt_in_and_user_counts(monkeypatch):
     )
     one = probe._plan_kv_resident(**kw, env = {preempt.STUDIO_RESIDENT_ENV: "1"})
     assert one["resident"] == 1 and one["studio_flag"]
-    two = probe._plan_kv_resident(**kw, env = {})
+    two = probe._plan_kv_resident(**kw, env = {preempt.STUDIO_RESIDENT_ENV: "auto"})
     assert one["ctx"] > two["ctx"]
+    # Nobody asked: every chat keeps its window.
+    assert probe._plan_kv_resident(**kw, env = {}) is None
     user = probe._plan_kv_resident(**kw, extra_args = ["--kv_resident_seqs", "3"], env = {})
     assert user["resident"] == 3 and not user["studio_flag"]
     assert probe._plan_kv_resident(**kw, extra_args = ["--kv-resident-seqs", "0"], env = {}) is None
@@ -479,7 +557,7 @@ def test_hybrid_models_keep_two_rows(monkeypatch):
         ubatch = 2048,
         cost = _cost(probe, 2),
         memory_bound = True,
-        env = {},
+        env = {preempt.STUDIO_RESIDENT_ENV: "auto"},
     )
     # Two slots, two rows: no cap at all.
     assert plan is None
@@ -490,7 +568,7 @@ def test_hybrid_models_keep_two_rows(monkeypatch):
         ubatch = 2048,
         cost = _cost(probe, 4),
         memory_bound = True,
-        env = {},
+        env = {preempt.STUDIO_RESIDENT_ENV: "auto"},
     )
     assert plan["resident"] == 2
 
@@ -552,7 +630,6 @@ def test_an_attempt_that_keeps_the_cap_is_untouched():
         (lambda a: a + ["--no_kv_unified"], {}),
         # A kill switch in the child env.
         (lambda a: a, {"LLAMA_KVU_RESIDENT": "0"}),
-        (lambda a: a, {"LLAMA_KVU_FAST_PARKLAYOUT": "0"}),
         # A slot count other than the plan's.
         (lambda a: [x if x != "4" else "3" for x in a], {}),
     ],
@@ -622,8 +699,8 @@ PROFILES = (
     "kvpre_r15_ram",
     "kvpre_r15_ram_rec",
     "kvpre_r15_u0",
+    "kvpre_r15_auto",
     "kvpre_r15_opt1",
-    "kvpre_r15_parklayout_off",
 )
 # (group, model, vram): reviewer 1 defect 2's cells and a hybrid iSWA model.
 EXTRA = (
@@ -631,6 +708,23 @@ EXTRA = (
     ("cuda-win", "gemma4_26b_a4b_q4kxl", 16),
     ("cuda-linux", "inkling2_mini_q4kxl", 16),
 )
+# PCs whose parking budget (25% of what the load leaves) is below one full cache.
+SHORT_RAM = (
+    ("cuda-linux@r32", "gemma4_26b_a4b_q4kxl", 16),
+    ("cuda-linux@r16", "muse_glimmer_q4kxl", 24),
+)
+SHORT_RAM_PROFILES = (
+    "auto",
+    "kvpre_r142_on",
+    "kvpre_r15",
+    "kvpre_r15_opt1",
+    "kvpre_r15_user1",
+    "kvpre_r15_ram",
+)
+# Qwen3.5's architecture (qwen35moe) with four slots.
+HYBRID = "qwen36_35b_a3b_q4kxl"
+# Launches without parking.
+BASES = ("auto", "pin_oi_lib")
 _PARKING = ("--preempt-ram", "--kv-resident-seqs", "-c", "--ctx-size")
 
 
@@ -648,7 +742,23 @@ def _keys():
     keys = [("cuda-linux", m, 16, p) for m in MODELS for p in PROFILES]
     # A 16 GB host: parking RAM may be gone once the prompt cache and spill are reserved.
     keys += [("cuda-linux@r16", m, 16, p) for m in MODELS for p in ("auto", "kvpre_r15")]
+    keys += [(g, m, v, p) for g, m, v in SHORT_RAM for p in SHORT_RAM_PROFILES]
+    # One full cache fits here, but not together with the drafter's weights.
+    keys += [("cuda-linux@r32", "muse_glimmer_q4kxl", 24, p) for p in ("auto", "kvpre_r142_on")]
     keys += [(g, m, v, p) for g, m, v in EXTRA for p in ("auto", "kvpre_r15", "kvpre_r15_opt1")]
+    keys += [
+        ("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, p) for p in ("pin_oi_lib", "kvpre_r15_pins")
+    ]
+    keys += [
+        ("cuda-linux", "inkling2_mini_q4kxl", 16, p) for p in ("kvpre_rowfix", "kvpre_rowfix_on")
+    ]
+    keys += [
+        ("cuda-linux", HYBRID, 24, p)
+        for p in ("auto", "kvpre_r15", "kvpre_r15_ram", "kvpre_rowfix", "kvpre_rowfix_on")
+    ]
+    keys += [
+        ("cuda-win", "muse_glimmer_q4kxl", 24, p) for p in ("auto", "kvpre_r15", "kvpre_r15_ram")
+    ]
     return keys
 
 
@@ -729,33 +839,85 @@ def test_parking_without_the_pins_keeps_todays_plan(plans, model):
 @pytest.mark.parametrize(
     "key",
     # Extras change today's plan too (e.g. Gemma's resident-assistant rule needs none): profiles without them.
-    [k for k in _keys() if k[3] != "auto" and not H.PROFILES[k[3]].get("extra_args")],
+    [k for k in _keys() if k[3] not in BASES and not H.PROFILES[k[3]].get("extra_args")],
     ids = lambda k: "|".join(map(str, k)),
 )
 def test_a_parking_plan_never_costs_a_single_user_anything(plans, key):
-    """Rule 5: same slots, cache types, drafter, checkpoints, placement and env opt-ins as today; -c only
-    grows; only the parking flags are new."""
+    """Rule 5: same slots, context, cache types, drafter, checkpoints, placement and env opt-ins as today; only the
+    parking flags are new. Fewer windows and the longer -c they pay for only when the user asks."""
     group, model, vram, profile = key
-    auto = _p(plans, model, "auto", group, vram)
+    # The build with the released libraries' switches is compared with the same build without parking.
+    base = "pin_oi_lib" if profile == "kvpre_r15_pins" else "auto"
+    auto = _p(plans, model, base, group, vram)
     plan = plans[key]
-    assert _ctx(plan["argv"]) >= _ctx(auto["argv"])
+    if profile in ("kvpre_r15_auto", "kvpre_r15_opt1"):
+        assert _ctx(plan["argv"]) >= _ctx(auto["argv"])
+    else:
+        assert _ctx(plan["argv"]) == _ctx(auto["argv"])
+        assert "--kv-resident-seqs" not in plan["argv"]
     extras = [str(a) for a in H.PROFILES[profile].get("extra_args") or []]
     argv = _strip(plan["argv"], *_PARKING)
     for token in extras:
         if token in argv:
             argv.remove(token)
     assert argv == _strip(auto["argv"], *_PARKING)
-    assert _env(plan, profile) == _env(auto, "auto")
+    assert _env(plan, profile) == _env(auto, base)
 
 
-def test_gemma_16gb_spends_the_one_safe_window_on_context(plans):
+def test_gemma_16gb_parks_with_every_window_and_todays_context(plans):
     m = "gemma4_26b_a4b_q4kxl"
-    on = _p(plans, m, "kvpre_r15")["argv"]
-    # Two slots, W 1024, U 2048: both windows fit in one resident window + the micro-batch.
-    assert H.flag(on, "--parallel", "-np") == "2"
-    assert H.flag(on, "--kv-resident-seqs") == "1" and on.count("--kv-resident-seqs") == 1
-    assert int(H.flag(on, "--preempt-ram")) > 0
-    assert _ctx(on) > _ctx(_p(plans, m, "auto")["argv"])
+    auto, on = _p(plans, m, "auto")["argv"], _p(plans, m, "kvpre_r15")["argv"]
+    assert H.flag(on, "--parallel", "-np") == "2" and int(H.flag(on, "--preempt-ram")) > 0
+    assert "--kv-resident-seqs" not in on and _ctx(on) == _ctx(auto)
+    # Asked for, two slots (W 1024, U 2048) hold one window and spend the other on context.
+    fewer = _p(plans, m, "kvpre_r15_auto")["argv"]
+    assert H.flag(fewer, "--kv-resident-seqs") == "1" and fewer.count("--kv-resident-seqs") == 1
+    assert int(H.flag(fewer, "--preempt-ram")) > 0 and _ctx(fewer) > _ctx(auto)
+
+
+def test_parking_keeps_kv_lending_and_its_reserve(plans):
+    """The launch of a real 16 GB card: the KV cache is lent, so parking must not lose the lending or the larger reserve."""
+    m = "gemma4_26b_a4b_q4kxl"
+    today, on = _p(plans, m, "pin_oi_lib"), _p(plans, m, "kvpre_r15_pins")
+    assert int(H.flag(on["argv"], "--preempt-ram")) > 0
+    assert "--kv-resident-seqs" not in on["argv"]
+    assert _ctx(on["argv"]) == _ctx(today["argv"])
+    assert H.flag(on["argv"], "--fit-target") == H.flag(today["argv"], "--fit-target") == "576"
+    lend = {k: v for k, v in today["env"].items() if "KV_LEND" in k or "GROW_FLOOR" in k}
+    assert lend["LLAMA_KV_LEND"] == "8192" and lend["LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"] == "288"
+    assert lend.items() <= on["env"].items()
+
+
+def test_windows_parks_only_when_asked(plans):
+    """Parking was not measured on Windows: the plans there stay today's. A budget the user typed is kept."""
+    m = "muse_glimmer_q4kxl"
+    auto = _p(plans, m, "auto", "cuda-win", 24)["argv"]
+    assert _p(plans, m, "kvpre_r15", "cuda-win", 24)["argv"] == auto
+    assert H.flag(_p(plans, m, "kvpre_r15_ram", "cuda-win", 24)["argv"], "--preempt-ram") == "4096"
+    g = "gemma4_26b_a4b_q4kxl"
+    today = _p(plans, g, "auto", "cuda-win", 16)["argv"]
+    assert _p(plans, g, "kvpre_r15", "cuda-win", 16)["argv"] == today
+
+
+@pytest.mark.parametrize("model,vram", [(HYBRID, 24), ("inkling2_mini_q4kxl", 16)])
+def test_a_hybrid_model_keeps_todays_launch(plans, model, vram):
+    """Without the free-row fix a saved chat that goes on can stop every chat for a while; with it hybrid models are
+    still not measured: today's launch to the last flag on both builds, parking only when the user asks."""
+    auto = _p(plans, model, "auto", vram = vram)
+    assert int(H.flag(auto["argv"], "--parallel", "-np")) > 1
+    for profile in ("kvpre_r15", "kvpre_rowfix"):
+        plan = _p(plans, model, profile, vram = vram)
+        assert plan["argv"] == auto["argv"] and _env(plan, profile) == _env(auto, "auto")
+    asked = _p(plans, model, "kvpre_rowfix_on", vram = vram)["argv"]
+    assert int(H.flag(asked, "--preempt-ram")) > 0
+    gemma = _p(plans, "gemma4_26b_a4b_q4kxl", "kvpre_r15")["argv"]
+    assert int(H.flag(gemma, "--preempt-ram")) > 0
+
+
+def test_a_users_budget_stays_on_a_hybrid_model_without_a_cap_from_studio(plans):
+    ram = _p(plans, HYBRID, "kvpre_r15_ram", vram = 24)["argv"]
+    assert ram.count("--preempt-ram") == 1 and H.flag(ram, "--preempt-ram") == "4096"
+    assert "--kv-resident-seqs" not in ram
 
 
 def test_qwen38_keeps_its_one_slot_plan(plans):
@@ -769,13 +931,11 @@ def test_qwen38_keeps_its_one_slot_plan(plans):
         assert "--kv-resident-seqs" not in plan["argv"]
 
 
-def test_a_users_budget_still_gets_the_cap_it_was_priced_for(plans):
-    """Reviewer 1/3 defect 1A: --preempt-ram from the user, --kv-resident-seqs from Studio, same pricing."""
+def test_a_users_budget_is_kept_with_todays_context(plans):
     m = "gemma4_26b_a4b_q4kxl"
     ram = _p(plans, m, "kvpre_r15_ram")["argv"]
     assert ram.count("--preempt-ram") == 1 and H.flag(ram, "--preempt-ram") == "4096"
-    assert H.flag(ram, "--kv-resident-seqs") == "1"
-    assert _ctx(ram) == _ctx(_p(plans, m, "kvpre_r15")["argv"])
+    assert "--kv-resident-seqs" not in ram and _ctx(ram) == _ctx(_p(plans, m, "auto")["argv"])
 
 
 @pytest.mark.parametrize("model", MODELS)
@@ -794,7 +954,7 @@ def test_swap_only_whoever_named_the_budget(plans, model):
 
 
 @pytest.mark.parametrize("model", MODELS)
-@pytest.mark.parametrize("profile", ["kvpre_r15_kill", "kvpre_r15_parklayout_off", "kvpre_r15_u0"])
+@pytest.mark.parametrize("profile", ["kvpre_r15_kill", "kvpre_r15_u0"])
 def test_no_cap_no_discount(plans, model, profile):
     """A kill switch or the user's --kv_resident_seqs 0: today's context, no Studio cap."""
     plan = _p(plans, model, profile)["argv"]
@@ -821,11 +981,38 @@ def test_a_cap_needs_the_budget_it_rides_on(plans, model):
         assert _ctx(plan) == _ctx(_p(plans, model, "auto", "cuda-linux@r16")["argv"])
 
 
-@pytest.mark.parametrize("group,model,vram", EXTRA)
+@pytest.mark.parametrize("group,model,vram", SHORT_RAM)
+def test_a_budget_below_one_full_cache_keeps_todays_plan(plans, group, model, vram):
+    """One request at a time is worse than the fair share: no --preempt-ram, so no cap and no grown context."""
+    auto = _p(plans, model, "auto", group, vram)["argv"]
+    assert int(H.flag(auto, "--parallel", "-np")) > 1
+    for profile in ("kvpre_r142_on", "kvpre_r15", "kvpre_r15_opt1"):
+        assert _p(plans, model, profile, group, vram)["argv"] == auto
+    # A typed cap stays in the argv (the server ignores it without a budget) and is not priced.
+    typed = _p(plans, model, "kvpre_r15_user1", group, vram)["argv"]
+    assert "--preempt-ram" not in typed and H.flag(typed, "--kv-resident-seqs") == "1"
+    assert _ctx(typed) == _ctx(auto)
+
+
+@pytest.mark.parametrize("group,model,vram", SHORT_RAM)
+def test_a_typed_budget_is_kept_however_small(plans, group, model, vram):
+    ram = _p(plans, model, "kvpre_r15_ram", group, vram)["argv"]
+    assert ram.count("--preempt-ram") == 1 and H.flag(ram, "--preempt-ram") == "4096"
+
+
+def test_enough_host_ram_still_parks(plans):
+    argv = _p(plans, "gemma4_26b_a4b_q4kxl", "kvpre_r15")["argv"]
+    assert int(H.flag(argv, "--preempt-ram")) > 4096
+    # The drafter's weights stay loaded, so they do not count against one full cache.
+    argv = _p(plans, "muse_glimmer_q4kxl", "kvpre_r142_on", "cuda-linux@r32", 24)["argv"]
+    assert int(H.flag(argv, "--preempt-ram")) > 0
+
+
+@pytest.mark.parametrize("group,model,vram", [e for e in EXTRA if "gemma4" in e[1]])
 def test_opt_in_one_window(plans, group, model, vram):
     auto = _p(plans, model, "auto", group, vram)["argv"]
     one = _p(plans, model, "kvpre_r15_opt1", group, vram)["argv"]
-    if int(H.flag(auto, "--parallel", "-np") or 1) > 1:
+    if group == "cuda-linux" and int(H.flag(auto, "--parallel", "-np") or 1) > 1:
         assert H.flag(one, "--kv-resident-seqs") == "1"
         assert _ctx(one) >= _ctx(_p(plans, model, "kvpre_r15", group, vram)["argv"])
     else:
@@ -835,7 +1022,7 @@ def test_opt_in_one_window(plans, group, model, vram):
 def test_parking_lost_after_the_context_grew_restores_todays_plan(plans, tmp_path):
     """Host RAM below the reserve when the grown -c is priced: no cap, so no grown context either."""
     m = "gemma4_26b_a4b_q4kxl"
-    cid = _cid(m, "kvpre_r15")
+    cid = _cid(m, "kvpre_r15_auto")
     out = tmp_path / "plan.json"
     r = subprocess.run(
         [sys.executable, os.path.join(HERE, "_launch_plan_harness.py"), "--out", str(out)]

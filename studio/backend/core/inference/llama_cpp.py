@@ -8488,6 +8488,12 @@ def _server_preempt_markers(bin_path: Optional[str]) -> tuple[bool, bool, bool]:
     return has_preempt, has_pool, has_resident
 
 
+def _server_waits_for_a_free_row(bin_path: Optional[str]) -> bool:
+    """Whether the server Studio spawns loads a hybrid model's saved chat only once a recurrent state row is free."""
+    front, _ = _llama_link_set(bin_path)
+    return bool(front) and _files_have_all(front, _preempt.HYBRID_RESTORE_MARKERS)
+
+
 # q8_0 banded kernel registration string (survives strip); only llama.cpp#399 builds have it.
 _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E")
 # Dense multi-slot reserve (unslothai/llama.cpp#386, b12649-mix). b12631-mix also has the #395
@@ -34043,6 +34049,10 @@ class LlamaCppBackend:
             n_parallel
         )
 
+    def _keeps_recurrent_rows(self) -> bool:
+        """A hybrid model: recurrent state rows beside the KV cells."""
+        return _preempt.has_recurrent_rows(self._architecture) or self._rollback_state_bytes(1) > 0
+
     def _ctx_checkpoint_bytes(
         self,
         cache_type_kv: Optional[str] = None,
@@ -34823,12 +34833,13 @@ class LlamaCppBackend:
         n_ubatch: Optional[int] = None,
         flash_attn: bool = True,
         draft_bytes: Optional[int] = None,
+        draft_kv_bytes: Optional[int] = None,
     ) -> int:
         """``--preempt-ram`` MiB: the target + draft pool per slot at the launch's geometry (resident windows,
         --swa-full, micro-batch; ``draft_bytes`` = any drafter's state, else the MTP draft pool), bounded by host RAM left after what this
         load keeps there: offloaded experts (MoE cache / fit spill) and the prompt cache (--cache-ram, None =
         unbounded, priced at one full-context state). The MoE-cache peak already holds the prompt cache.
-        An unpriceable pool gets the host bound."""
+        An unpriceable pool gets the host bound. ``draft_kv_bytes``: the KV inside ``draft_bytes``."""
         target = draft = 0
         if n_ctx and n_ctx > 0:
             try:
@@ -34870,6 +34881,18 @@ class LlamaCppBackend:
             available_mib = self._available_system_memory_mib(),
             total_mib = self._host_memory_capacity_mib(),
             expert_host_bytes = expert_host,
+            draft_kv_bytes = draft_kv_bytes,
+        )
+
+    def _parking_measured(self, binary: Optional[str]) -> bool:
+        """Parking was measured with Gemma-4 and NVIDIA builds on x86-64 Linux; other models and systems (WSL2 too)
+        park only when the user asks."""
+        return (
+            self._architecture in _GEMMA4_ARCHS
+            and _x86_64_linux()
+            and not os.path.exists("/dev/dxg")
+            and "cuda" in self._installed_ggml_backends(binary)
+            and not self._llama_server_runs_on_rocm(binary)
         )
 
     def _reconcile_kv_parking(self, run_cmd: list, env: dict) -> list:
@@ -34944,9 +34967,10 @@ class LlamaCppBackend:
         memory (cost(ctx', R) <= cost(ctx, uncapped)), so nothing a single user gets is lost.
 
         The user's --kv-resident-seqs (argv or LLAMA_ARG_KV_RESIDENT_SEQS) is priced, never overridden;
-        ``UNSLOTH_KV_RESIDENT_SEQS=N`` is Studio's opt-in count; else Auto prices the throughput-safe count
+        ``UNSLOTH_KV_RESIDENT_SEQS=N`` is Studio's opt-in count. ``=auto`` prices the throughput-safe count
         (preempt.throughput_safe_resident), 2 and 1 and keeps the uncapped plan unless one gains context
-        (preempt.choose_resident). Only a memory-bound Auto context grows. Sets _kv_resident_seqs_planned
+        (preempt.choose_resident). Unset = no cap: with one window for two slots, chats read at the same time took 41%
+        longer (Gemma 4 26B, RTX 5060 Ti). Only a memory-bound Auto context grows. Sets _kv_resident_seqs_planned
         and _kv_resident_plan; None = no cap."""
         env = os.environ if env is None else env
         self._kv_resident_seqs_planned = 0
@@ -34983,6 +35007,8 @@ class LlamaCppBackend:
             resident, why, studio_flag = user, "your --kv-resident-seqs", False
         elif opt_in is not None:
             resident, why, studio_flag = opt_in, _preempt.STUDIO_RESIDENT_ENV, True
+        elif not _preempt.studio_resident_auto(env):
+            return None
         else:
             safe = _preempt.throughput_safe_resident(
                 n, window, int(ubatch or 512), recurrent_rows = hybrid
@@ -44531,12 +44557,19 @@ class LlamaCppBackend:
             # below is today's (a window per slot, today's slot floors); only the final argv may cap the
             # resident windows and turn what that frees into context (_plan_kv_resident).
             _has_preempt, _has_dsv4_pool, _has_resident = _server_preempt_markers(binary)
+            _hybrid_unfixed = (
+                _has_preempt
+                and self._keeps_recurrent_rows()
+                and not _server_waits_for_a_free_row(binary)
+            )
             _parking_planned = _preempt.parking_planned(
                 caps = server_caps,
                 architecture = self._architecture,
                 has_preempt_marker = _has_preempt,
                 has_dsv4_pool_marker = _has_dsv4_pool,
                 has_resident_marker = _has_resident,
+                measured = self._parking_measured(binary),
+                hybrid_unfixed = _hybrid_unfixed,
                 extra_args = extra_args,
             ) and _preempt.host_can_park(
                 self._available_system_memory_mib(), self._host_memory_capacity_mib()
@@ -44545,6 +44578,8 @@ class LlamaCppBackend:
                 parking = _parking_planned,
                 has_resident_marker = _has_resident,
                 architecture = self._architecture,
+                hybrid_unfixed = _hybrid_unfixed,
+                extra_args = extra_args,
             )
             self._kv_resident_seqs_planned = 0
             self._kv_resident_plan = None
@@ -57091,7 +57126,28 @@ class LlamaCppBackend:
                             n_ubatch = _effective_ubatch,
                             flash_attn = planned_flash_attn,
                             draft_bytes = _preempt_draft_bytes(ctx),
+                            draft_kv_bytes = _preempt_draft_kv_bytes(ctx),
                         )
+
+                    def _preempt_draft_kv_bytes(ctx: int) -> Optional[int]:
+                        # What the server counts of a drafter: its KV, not its weights. An n-gram drafter keeps
+                        # none; None = unsized, so the whole reserve counts.
+                        try:
+                            if not _mtp_will_engage:
+                                return None if "--model-draft" in spec_flags else 0
+                            return self._mtp_draft_kv_bytes(
+                                ctx,
+                                drafter_path = _mtp_draft_for_budget,
+                                draft_cache_type_k = _mtp_draft_ck,
+                                draft_cache_type_v = _mtp_draft_cv,
+                                n_parallel = n_parallel,
+                                swa_full = swa_full,
+                                n_ubatch = _effective_ubatch,
+                                flash_attn = planned_flash_attn,
+                                nextn_only = _engaged_is_mtp,
+                            )
+                        except Exception:  # noqa: BLE001 -- unsized drafter
+                            return None
 
                     def _preempt_draft_bytes(ctx: int) -> Optional[int]:
                         # Any drafter's state parks with its slot: the planner's drafter reserve when priced,
@@ -57118,10 +57174,7 @@ class LlamaCppBackend:
 
                     _preempt_mib = _preempt_mib_at(effective_ctx)
                     if _preempt_mib != 0 and _resident_cap_possible:
-                        self._preempt_hybrid_rows = (
-                            _preempt.has_recurrent_rows(self._architecture)
-                            or self._rollback_state_bytes(1) > 0
-                        )
+                        self._preempt_hybrid_rows = self._keeps_recurrent_rows()
 
                         def _resident_cost(ctx: int) -> int:
                             # Every VRAM term that grows with -c or the sliding windows, as placement priced it.
@@ -57195,6 +57248,11 @@ class LlamaCppBackend:
                     else:
                         self._kv_resident_plan = None
                         self._kv_resident_seqs_planned = 0
+                        logger.info(
+                            "Server-side parking off: host RAM has no room to park one full context; "
+                            "%d slots share it.",
+                            n_parallel,
+                        )
                 # Spec block start, so a drafter-load failure retries with flags swapped out.
                 _spec_start = len(cmd)
                 cmd.extend(spec_flags)
@@ -75865,6 +75923,7 @@ _binary_scan.register(
     *_preempt.PREEMPT_RAM_MARKERS,
     *_preempt.KV_RESIDENT_COMMON_MARKERS,
     *_preempt.KV_RESIDENT_SERVER_MARKERS,
+    *_preempt.HYBRID_RESTORE_MARKERS,
     *_LLAMA_CORE_LINK_MARKERS,
     # A static server carries libllama's markers too.
     *_preempt.DSV4_PREEMPT_POOL_MARKERS,
