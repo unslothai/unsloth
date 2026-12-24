@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from core.inference import cut_thought, llama_cpp, tools
+from core.inference import compaction_transcript, context_window, cut_thought, llama_cpp, tools
 from core.rag import conversation_archive
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -153,7 +153,8 @@ def test_the_model_writes_down_where_it_is_and_goes_on(monkeypatch, ask, thread,
     own = asked["messages"][-1]
     thought = own["reasoning_content"] if shown else own["content"].partition("\n\nThe context")[0]
     assert own["role"] == "assistant" and ("reasoning_content" in own) == shown
-    assert whole.strip().endswith(thought) and 0.5 < len(thought) / len(whole) <= 1
+    # Not all of it: the notes need room.
+    assert whole.strip().endswith(thought) and 0.5 < len(thought) / len(whole) < 0.95
     assert asked["messages"][:-1] == second["messages"][:-2] == first["messages"]
     assert asked["tools"] == first["tools"] and asked["tool_choice"] == "none"
     assert asked["continue_final_message"] is True
@@ -227,9 +228,12 @@ def test_older_turns_make_room_for_it(ask, path):
         {"role": "user", "content": "And this?"},
         {"role": "assistant", "content": "so " * 480},
     ]
-    payloads, _, text = ask(path, [*_cuts(3, 700), _ANSWER], messages = [*turns * 8, _QUESTION])
+    payloads, events, text = ask(path, [*_cuts(3, 700), _ANSWER], messages = [*turns * 8, _QUESTION])
     replies, _ = _replies(payloads)
     assert len(replies) == 4 and text.endswith("Finished.")
+    # In the tool loop by a compaction the chat is told of, so what went is archived.
+    told = any(isinstance(event, dict) and event["type"] == "context_truncated" for event in events)
+    assert told or path != "loop"
     for payload in replies[1:]:
         assert _QUESTION in payload["messages"][:-2]
         assert _count(payload["messages"], None, payload.get("tools")) <= 4096 - 256
@@ -237,8 +241,16 @@ def test_older_turns_make_room_for_it(ask, path):
 
 @_PATHS
 def test_the_notes_leave_half_of_what_the_callers_limit_has_left(ask, path):
-    payloads, _, _ = ask(path, [*_cut("one", 220, 2500), _ANSWER], max_tokens = 2600)
+    limits = {"max_tokens": 2600, "thinking_budget_tokens": 2000}
+    payloads, _, _ = ask(path, [*_cut("one", 220, 2500), _ANSWER], **limits)
     assert [payload["max_tokens"] for payload in payloads] == [2600, 50, 100 - 9]
+    # The budget the caller asked for is one for thoughts.
+    assert [payload.get("thinking_budget_tokens") for payload in payloads] == [2000, None, 2000]
+
+
+def test_a_thought_it_goes_on_with_does_not_count_against_its_room():
+    begun = cut_thought.CutThought("x" * 12_000, 4_000, 1_000, prompt_tokens = 2_500, window = 4_096)
+    assert begun.ask_for_notes({}, [])["max_tokens"] == cut_thought.NOTES_TOKENS
 
 
 @pytest.mark.parametrize("path, cap, requests", [("loop", 2000, 1), ("plain", 4000, 3)])
@@ -336,6 +348,13 @@ def test_the_thought_the_user_continues_is_part_of_it(ask):
     assert text == f"<think>{_thought('one')}</think>Finished."
 
 
+def test_a_call_gives_the_next_thought_its_full_measure(ask):
+    streams = [*_cuts(8, 3500), _call(1), *_cuts(8, 3500), _ANSWER]
+    payloads, _, text = ask("loop", streams)
+    assert text.endswith("Finished.") and len(payloads) == 34
+    assert not any("thinking_budget_tokens" in payload for payload in payloads)
+
+
 def test_cut_thoughts_leave_the_calls_the_user_allows(monkeypatch, ask):
     ran = []
     monkeypatch.setattr(tools, "execute_tool", lambda _name, call, **_: ran.append(call) or "ok")
@@ -347,7 +366,13 @@ def test_cut_thoughts_leave_the_calls_the_user_allows(monkeypatch, ask):
 def test_its_last_part_goes_first_once_the_model_went_on(monkeypatch, ask, window, goes):
     """Else the prompt stays full for the rest of the run, and no result has room."""
     result = "\n".join(f"line {n} of the listing" for n in range(60))
-    monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_k: result)
+    room = []
+
+    def run(*_, result_budget_tokens, **_kwargs):
+        room.append(result_budget_tokens)
+        return result
+
+    monkeypatch.setattr(tools, "execute_tool", run)
     question = {"role": "user", "content": "Write words.py. " + _thought("the task", 125)}
     streams = [*_cut("one", 230), _call(1), _ANSWER]
     payloads, _, _ = ask("loop", streams, window, thread_id = "t", messages = [question])
@@ -357,7 +382,7 @@ def test_its_last_part_goes_first_once_the_model_went_on(monkeypatch, ask, windo
         went_on[-2] = {"role": "assistant", "content": "In part one seven is the step."}
     *before, turn, shown = after
     assert before == went_on and turn["reasoning_content"] == "The file has to be read."
-    assert shown["content"].startswith(result[:600])
+    assert shown["content"].startswith(result[:600]) and room[0] > 1000
 
 
 @_SAVED
@@ -395,6 +420,32 @@ def test_a_later_cut_thought_goes_on_in_a_prompt_that_was_full(monkeypatch, ask,
     for n in range(3):
         noted = f"In part p{n} seven"
         _goes_on(next(p for p in replies if noted in json.dumps(p["messages"])), f"p{n}", 90)
+
+
+def test_a_recall_leaves_the_room_and_the_archive_holds_no_request_of_studio(monkeypatch, ask):
+    archived, budgets = [], []
+    answers = {"enabled": True, "can_archive": True, "reachable": True, "note_branch": None}
+    for name, answer in answers.items():
+        monkeypatch.setattr(conversation_archive, name, lambda *_a, answer = answer, **_k: answer)
+    monkeypatch.setattr(
+        conversation_archive, "archive_turns", lambda _id, gone, **_k: archived.extend(gone) or 1
+    )
+    monkeypatch.setattr(compaction_transcript, "write", lambda *_a, **_k: None)
+
+    def recall(messages, _thread, *, budget_tokens, **_):
+        budgets.append((_count(messages), budget_tokens))
+
+    monkeypatch.setattr(llama_cpp, "_search_recall", recall)
+    monkeypatch.setattr(tools, "execute_tool", lambda _name, call, **_: f"{call['command']} " * 400)
+    turns = [
+        {"role": "user", "content": "And this?"},
+        {"role": "assistant", "content": "so " * 480},
+    ]
+    streams = [*_cuts(2, 700), *map(_call, range(5)), *_cuts(2, 700), _call(9), _ANSWER]
+    ask("loop", streams, thread_id = "t", messages = [*turns * 6, _QUESTION])
+    # Right after two replies of 700 tokens the recall leaves room for as much again.
+    assert all(4096 - used - room > 1400 for used, room in (budgets[0], budgets[-1]))
+    assert archived and not any(map(context_window.goes_on_from_notes, archived))
 
 
 @pytest.mark.parametrize("window", [4096, 131072])
@@ -435,3 +486,30 @@ def test_the_newest_exchange_alone_over_the_line_still_drops_the_older_ones():
     )
     assert report["fits"] and report["prompt_tokens_after"] < report["prompt_tokens_before"]
     assert fitted[-1] is messages[-1] and _count(fitted) < _count(messages) - 200
+    # The record still names them.
+    assert "step 0" in json.dumps(fitted)
+
+
+def test_the_notes_stay_with_what_followed_them_and_are_no_users_turn():
+    from core.inference import checkpoint, instruction_pin
+    from core.inference.turn_record import _exchanges
+
+    def step(n):
+        function = {"name": "terminal", "arguments": json.dumps({"command": f"step {n}"})}
+        call = {"id": f"c{n}", "type": "function", "function": function}
+        return [
+            {"role": "assistant", "content": f"I do {n}.", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": f"c{n}", "name": "terminal", "content": f"done {n}"},
+        ]
+
+    go_on = {"role": "user", "content": llama_cpp._continue_after_length_message()}
+    notes = [{"role": "assistant", "content": "Seven is the step."}, go_on]
+    messages = [_QUESTION, *step(0), *notes, *step(1), *step(2), *step(3)]
+    kept, _ = context_window.truncate_oldest_messages(messages, 0.0)
+    assert kept == [_QUESTION, *notes, *step(3)]
+    assert checkpoint._live_turn_groups(messages) == [step(0), [*notes, *step(1)], step(2)]
+    assert not instruction_pin.is_substantive(go_on)
+    assert [found.note for found in _exchanges(messages)][:2] == [
+        "I do 0.",
+        "Seven is the step.\n\nI do 1.",
+    ]

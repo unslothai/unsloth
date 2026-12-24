@@ -1202,26 +1202,31 @@ def test_two_pages_with_the_same_value_are_both_quoted():
     assert [text.count(f"Revenue: {value} million") for value in (401, 438, 475)] == [2, 2, 1]
 
 
-def test_a_value_the_model_repeats_in_a_kept_step_counts_once():
-    values = [401, 438, 475, 512, 549, 586]
+def test_the_record_does_not_repeat_the_notes_of_a_cut_thought():
+    from core.inference.tool_call_parser import continue_after_length_message
+
+    said = "The plant in Kiel closed for good."
     pages = [
         call(
             i,
-            body = f"Revenue: {value} million\n\n" + "The board met and closed the books.\n" * 50,
-            url = f"https://example.org/report-{i}",
+            body = f"{said if i == 2 else 'It rained.'}\nReport {i}.\n" + "y " * 400,
+            query = f"plant {i}",
         )
-        for i, value in enumerate(values)
+        for i in range(6)
     ]
-    newest = call(9, body = "Nothing new here.", url = "https://example.org/news")
-    newest[0]["content"] = "Revenue: 401 million\nI go on."
-    request = [{"role": "user", "content": "List the revenue of every plant."}]
-    branch = [*request, *(message for page in pages for message in page), *newest]
-    kept = [*request, *newest]
-    draft = TurnRecord(lambda: branch).open(branch, request)
-    prompt, _ = draft.attach(
-        kept, kept, count(kept), room = 1024, count_tokens = count, searchable = True
-    )
-    assert json.dumps(prompt).count("Revenue: 401 million") == 2
+    request = [{"role": "user", "content": "Which plant in Kiel closed?"}]
+    notes = {"role": "assistant", "content": f"{said}\nI go on."}
+    for newest, times in (
+        ([], 1),
+        ([notes, {"role": "user", "content": continue_after_length_message()}], 1),
+    ):
+        kept = [*request, *pages[-1], *newest]
+        branch = [*request, *(message for page in pages for message in page), *newest]
+        draft = TurnRecord(lambda: branch).open(branch, request)
+        prompt, _ = draft.attach(
+            kept, kept, count(kept), room = 1024, count_tokens = count, searchable = True
+        )
+        assert json.dumps(prompt).count(said) == times
 
 
 def test_one_very_long_line_does_not_slow_the_record_down():
