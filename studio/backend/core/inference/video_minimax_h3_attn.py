@@ -701,7 +701,8 @@ def install_gfx1151_video_auto(
                 rdna4
                 or all(
                     rdna_native_rotated(p) and p.weight_q.device.index == index
-                    for p in (m.to_q, m.to_k, m.to_v)
+                    # a side-branch LoRA wraps the projection it runs beside
+                    for p in (getattr(q, "base_layer", q) for q in (m.to_q, m.to_k, m.to_v))
                 )
             )
             for m in modules

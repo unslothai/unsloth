@@ -741,6 +741,14 @@ def _windows_probe_runs_at_the_first_render(monkeypatch, model, saved, check, in
     assert load() == 50 and len(probes) == 2 and A.run_gfx1151_video_probe(model, log) is None
 
 
+class _SideBranch(torch.nn.Module):
+    """What PEFT's LoRA layer looks like from outside: the wrapped layer is ``base_layer``."""
+
+    def __init__(self, base):
+        super().__init__()
+        self.base_layer = base
+
+
 def _gfx1151_video_load(monkeypatch, times):
     import logging
     import sys
@@ -856,6 +864,25 @@ def test_other_rocm_cards_keep_16_bit_attention_over_a_streamed_denoiser(monkeyp
     monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)
     assert install(resident = False) == 0 and not raced
     assert install() == (50 if arch == "gfx1151" else 0)
+
+
+def test_gfx1151_video_takes_int8_with_a_side_branch_lora(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_int8_gemm as gemm
+
+    model, install, saved, raced = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
+    # the hosted W8A8 layers are the wrapped ones: the PEFT layer itself is no RDNA linear and has no codes
+    monkeypatch.setattr(gemm, "rdna_native_rotated", lambda p: hasattr(p, "weight_q"))
+    for attn in saved:
+        for name in ("to_q", "to_k", "to_v"):
+            setattr(attn, name, _SideBranch(getattr(attn, name)))
+    assert install() == 50 and len(raced) == 1
+    for m, proc in saved.items():
+        m.set_processor(proc)
+    first = next(iter(saved))
+    first.to_q.base_layer.weight_q = SimpleNamespace(device = torch.device("cuda:0"))
+    assert install() == 0  # the codes of one layer sit on another card
 
 
 def test_gfx1151_video_race_reruns_when_the_kernel_layout_changes(monkeypatch):
