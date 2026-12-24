@@ -82,6 +82,8 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
 _REQUEST_TEXT: ContextVar = ContextVar("unsloth_request_text", default = "")
 # Takes the hash of an output as it was before a small window cut it.
 _WHOLE_OUTPUT: ContextVar = ContextVar("unsloth_whole_output", default = None)
+# None: the GGUF backend's tokenizer, if any.
+_REQUEST_COUNT_TEXT: ContextVar = ContextVar("unsloth_request_count_text", default = None)
 
 import uuid
 import time
@@ -194,6 +196,7 @@ EMPTY_SEARCH_RESULTS = (
 EMPTY_PAGE_TEXT = "(page returned no readable text)"
 _UNREADABLE_PAGE = re.compile(
     r"\((?:PDF contains no extractable text[^()]*|PDF content could not be read as text"
+    r"|start \d+ is past the end of this page[^()]*"
     r"|[^()]*; not readable as text)\)"
 )
 
@@ -14230,7 +14233,7 @@ def _web_search_start(arguments) -> int:
     start = arguments.get("start") if isinstance(arguments, dict) else None
     try:
         return max(0, int(start or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -16634,7 +16637,10 @@ def execute_tool(
     background_tasks: bool = False,
     edit_version = None,
     result_reader: str | None = None,
+    page_chars: int | None = None,
+    page_out: dict | None = None,
     request_text: str = "",
+    count_text = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16646,6 +16652,7 @@ def execute_tool(
     # A stale budget predates this turn's tool results, undercounting so the last result overflows.
     _REQUEST_RESULT_BUDGET.set(result_budget_tokens)
     _REQUEST_TEXT.set(request_text or "")
+    _REQUEST_COUNT_TEXT.set(count_text)
     from .skills import session_project_skills, set_project_skills
 
     # Read again for each call, so a change to the project's skills applies to the next one.
@@ -17033,6 +17040,8 @@ def execute_tool(
                 include_images = search_images,
                 image_queries = image_queries,
                 start = start,
+                page_chars = page_chars,
+                page_out = page_out,
                 note = f"\n\n{own_file}{_NOT_READ}, and this search did not read it. {read_it}"
                 if own_file
                 else "",
@@ -20021,14 +20030,30 @@ def set_local_tokenizer_applies(applies: bool) -> None:
     _LOCAL_TOKENIZER_APPLIES.set(bool(applies))
 
 
+class _RequestTokenizer:
+    """Stands in for the GGUF backend in `_loaded_token_counter`."""
+
+    is_loaded = True
+
+    def __init__(self, count_text, context_length: int):
+        self._count_text = count_text
+        self.context_length = context_length
+
+    def count_chat_tokens(self, messages, *_, **__) -> int:
+        return self._count_text(messages[0]["content"])
+
+
 def _loaded_token_counter(ctx: int):
     """Uses the GGUF backend only when its window matches, so other models are never priced by it."""
-    if not _LOCAL_TOKENIZER_APPLIES.get():
+    count_text = _REQUEST_COUNT_TEXT.get()
+    if count_text is None and not _LOCAL_TOKENIZER_APPLIES.get():
         return None
     try:
         from routes.inference import get_llama_cpp_backend  # noqa: PLC0415
 
-        llama = get_llama_cpp_backend()
+        llama = (
+            get_llama_cpp_backend() if count_text is None else _RequestTokenizer(count_text, ctx)
+        )
         if not getattr(llama, "is_loaded", False):
             return None
         if getattr(llama, "context_length", None) != ctx:
@@ -20334,11 +20359,15 @@ def _fetch_page_text(
     cancel_event = None,
     website_policy: dict | None = None,
     start: int = 0,
+    page_out: dict | None = None,
 ) -> str:
     """Fetches a URL as readable text (HTML to Markdown); blocks private, loopback and link-local hosts"""
     page = _download_page(
         url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
     )
+    if page_out is not None:
+        # The text of a page can itself start like an error.
+        page_out["read"] = not isinstance(page, str)
     return _render_page(page, max_chars, start)
 
 
@@ -21108,16 +21137,20 @@ def _web_search(
     include_images: bool = False,
     image_queries = None,
     start: int = 0,
+    page_chars: int | None = None,
+    page_out: dict | None = None,
     note: str = "",
 ) -> str:
     """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
     if url and url.strip():
         return _fetch_page_text(
             url.strip(),
+            max_chars = min(page_chars, _page_char_budget()) if page_chars else None,
             timeout = _url_read_timeout(timeout),
             cancel_event = cancel_event,
             website_policy = website_policy,
             start = start,
+            **({} if page_out is None else {"page_out": page_out}),
         )
 
     subjects = _clean_image_queries(image_queries)

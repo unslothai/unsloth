@@ -23,7 +23,6 @@ pytestmark = pytest.mark.xdist_group("test_drafter_slot_unrounded")
 _CELLS = [
     (card, free)
     for card, frees in {
-        # Every third MiB where the plan flipped, and past the point where it now goes to 65,536 tokens for good.
         "rocm-linux|qwen4_35b_a3b_iq3xxs|v24": range(17868, 18010, 3),
         # Embedded MTP on a free NVIDIA card: a resident plan keeps its drafter.
         "cuda-linux|qwen4_35b_a3b_iq3xxs|v24": range(19860, 20100, 80),
@@ -50,6 +49,7 @@ def plans(tmp_path_factory):
                 int(H.flag(argv, "-c", "--ctx-size")),
                 int(H.flag(argv, "--parallel", "-np")),
                 H.flag(argv, "--spec-type"),
+                int(H.flag(argv, "--ubatch-size") or 512),
             )
         )
     return out
@@ -57,8 +57,8 @@ def plans(tmp_path_factory):
 
 def test_a_few_mib_do_not_flip_the_plan(plans):
     # Growing by a step of 256 tokens is fine, a plan that was left must not come back.
-    short = [ctx < 100_000 for ctx, _, _ in plans["rocm"]]
-    slots = [n for _, n, _ in plans["rocm"]]
+    short = [ctx < 180_000 for ctx, _, _, _ in plans["rocm"]]
+    slots = [n for _, n, _, _ in plans["rocm"]]
     assert True in short and False in short
     assert short == sorted(short), plans["rocm"]
     assert slots == sorted(slots, reverse = True), plans["rocm"]
@@ -66,10 +66,15 @@ def test_a_few_mib_do_not_flip_the_plan(plans):
 
 def test_the_longer_plan_wins_where_the_plan_flipped(plans):
     # 17,868 to 17,943 MiB: 17,886 had 132,352 tokens in 2 slots, 17,940 had 65,536.
-    assert {n for _, n, _ in plans["rocm"][:26]} == {4}
-    assert min(ctx for ctx, _, _ in plans["rocm"][:26]) > 200_000
+    assert {n for _, n, _, _ in plans["rocm"][:26]} == {4}
+    assert min(ctx for ctx, _, _, _ in plans["rocm"][:26]) > 200_000
 
 
 def test_every_plan_keeps_its_drafter(plans):
-    assert {spec for _, _, spec in plans["rocm"]} == {"draft-mtp"}
-    assert {spec for _, _, spec in plans["cuda"]} == {"draft-mtp"}
+    assert {spec for _, _, spec, _ in plans["rocm"]} == {"draft-mtp"}
+    assert {spec for _, _, spec, _ in plans["cuda"]} == {"draft-mtp"}
+
+
+def test_long_plans_read_prompts_in_groups(plans):
+    long = [(ctx, ub) for ctx, _, _, ub in plans["rocm"] if ctx > 65536]
+    assert long and all(2048 % ub == 0 for _, ub in long), long
