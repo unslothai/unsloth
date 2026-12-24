@@ -4,6 +4,7 @@
 """Per-chat file history: what python, terminal and edit_file change is recorded per turn, and
 /rewind puts back exactly this chat's changes."""
 
+import itertools
 import os
 import stat
 import subprocess
@@ -602,6 +603,53 @@ def test_edits_beside_another_chats_server_are_left_alone(chat):
     stop()
 
     assert _rewind(history, ["u1"]).conflicts == ["index.html"]
+
+
+@pytest.mark.parametrize("their_paths", [None, {"index.html"}])
+def test_every_call_that_overlaps_another_chats_is_flagged(chat, their_paths):
+    workdir, history = chat
+    calls = {
+        "server": ("chat-1", None),
+        "edit": ("chat-1", {"index.html"}),
+        "theirs": ("chat-2", their_paths),
+    }
+    for order in sorted(set(itertools.permutations([*calls] * 2))):
+        tokens, met = {}, {name: set() for name in calls}
+        active = []
+        for name in order:
+            chat_id, paths = calls[name]
+            if name in tokens:
+                active.remove(name)
+                history.end(tokens[name], {}, paths)
+                continue
+            tokens[name] = history.begin(chat_id, str(workdir), "u1", {}, paths)
+            for other in active:
+                met[name].add(other)
+                met[other].add(name)
+            active.append(name)
+        for name, others in met.items():
+            if any(calls[other][0] != calls[name][0] for other in others):
+                assert tokens[name].ambiguous, (order, name)
+        if met["edit"] == {"server"} and order.index("server") < order.index("edit"):
+            assert not tokens["edit"].ambiguous, order
+
+
+def test_text_another_chat_adds_during_an_edit_beside_a_server_is_kept(chat):
+    workdir, history = chat
+    page = workdir / "index.html"
+    page.write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    stop = _serve()
+    file_history.set_turn("chat-1", "u2")
+    edit = tools._history_begin_file("s", str(page))
+    theirs = history.begin("chat-2", str(workdir), "v1", _walk(workdir)[0])
+    page.write_text("<h1>Goodbye</h1>\ntheirs\n", encoding = "utf-8")
+    tools._history_end_file(edit)
+    history.end(theirs, _walk(workdir)[0])
+    stop()
+
+    assert _rewind(history, ["u2"]).conflicts == ["index.html"]
+    assert page.read_text(encoding = "utf-8") == "<h1>Goodbye</h1>\ntheirs\n"
 
 
 def _route_rewind(monkeypatch, turn_ids, **body):
@@ -1302,6 +1350,78 @@ def test_a_folder_whose_file_became_a_link_keeps_its_other_files(chat, tmp_path)
     assert (workdir / "config" / "a.txt").read_text(encoding = "utf-8") == "one"
     assert (workdir / "config" / "b.txt").is_symlink()
     assert outside.read_text(encoding = "utf-8") == "theirs\n"
+
+
+def _config_became_a_folder(workdir, *files):
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = "import os; os.remove('config'); os.makedirs('config/sub')"
+    code += "".join(f"; open('config/{name}', 'w').write('two')" for name in files)
+    execute_tool("python", {"code": code}, session_id = "s")
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason = "needs folder permissions that bind"
+)
+@pytest.mark.parametrize("mode", [0o000, 0o555])
+def test_a_folder_with_a_closed_subfolder_keeps_all_its_files(chat, mode):
+    workdir, history = chat
+    _config_became_a_folder(workdir, "b.txt", "sub/c.txt")
+    closed = workdir / "config" / "sub"
+    if mode == 0:
+        (closed / "c.txt").unlink()
+        (closed / "by-hand.txt").write_text("mine too\n", encoding = "utf-8")
+    closed.chmod(mode)
+    try:
+        report = _rewind(history, ["u1"])
+    finally:
+        closed.chmod(0o755)
+    assert "config" in report.conflicts and report.errors == []
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_file_spelled_in_another_case_keeps_the_folder(chat, linked):
+    workdir, history = chat
+    _config_became_a_folder(workdir, "b.txt")
+    by_hand = workdir / "config" / "B.txt"
+    if by_hand.exists():
+        pytest.skip("this file system ignores case")
+    if linked:
+        by_hand.symlink_to("b.txt")
+    else:
+        by_hand.write_text("mine too\n", encoding = "utf-8")
+
+    report = _rewind(history, ["u1"])
+    assert "config" in report.conflicts and report.errors == []
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+    assert by_hand.read_text(encoding = "utf-8") == ("two" if linked else "mine too\n")
+
+
+def test_a_folder_listed_in_another_case_can_go(chat):
+    workdir, history = chat
+    (workdir / "Config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('Config'); os.mkdir('config'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    if not (workdir / "Config").exists():
+        # Stands in for a file system that ignores case: both spellings lead to one file.
+        (workdir / "Config").mkdir()
+        os.link(workdir / "config" / "b.txt", workdir / "Config" / "b.txt")
+        [blob] = history._db.execute(
+            "SELECT before_blob FROM file_versions WHERE rel_path='Config'"
+        ).fetchone()
+        leaving = {"config/b.txt": ["config/b.txt"]}
+        assert not history._folder_stays(str(workdir), "Config", ("blob", blob), leaving)
+        return
+
+    report = _rewind(history, ["u1"])
+    assert report.errors == [] and report.conflicts == []
+    assert (workdir / "Config").read_text(encoding = "utf-8") == "mine\n"
 
 
 def _junction(monkeypatch, link, target):

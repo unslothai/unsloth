@@ -459,10 +459,11 @@ class FileHistory:
                     # apart from ours, so they go to the call that started first and both are flagged.
                     owner = running[0]
                     owner.ambiguous = True
+                    others = [call for call in running if call.chat_id != chat_id]
+                    for call in others:
+                        call.ambiguous = True
                     # edit_file writes only the file it names: beside this chat's own server it is ours.
-                    token.ambiguous = paths is None or any(
-                        call.chat_id != chat_id for call in running
-                    )
+                    token.ambiguous = paths is None or bool(others)
                     self._record(owner.chat_id, workdir, owner.turn_id, "tool", changes, True)
                 else:
                     self._record(None, workdir, None, "external", changes)
@@ -597,9 +598,10 @@ class FileHistory:
         if back and swapped:
             # A file and a folder of one name swapped places: no order of writes is safe for the text.
             goal, back = now, set()
-        leaving = {
-            rel.casefold() for rel in target if goal[rel][0] == "absent" and now[rel][0] == "blob"
-        }
+        leaving: dict = {}
+        for rel in target:
+            if goal[rel][0] == "absent" and now[rel][0] == "blob":
+                leaving.setdefault(rel.casefold(), []).append(rel)
         blocked = [rel for rel in target if self._folder_stays(workdir, rel, goal[rel], leaving)]
         goal = {**goal, **{rel: now[rel] for rel in blocked}}
         written = {rel.casefold() for rel in target if goal[rel][0] == "blob"}
@@ -662,6 +664,10 @@ class FileHistory:
 
     def _folder_stays(self, workdir, rel, version, leaving) -> bool:
         """Whether a folder is where the file ``rel`` goes and has to stay."""
+
+        def unreadable(error):
+            raise error
+
         root = os.path.join(workdir, rel)
         if version[0] != "blob" or os.path.islink(root) or not os.path.isdir(root):
             return False
@@ -669,12 +675,20 @@ class FileHistory:
             self._get_blob(version[1])
             # os.walk goes into a Windows junction, which islink does not report.
             _require_plain_dir(root, f"'{rel}'")
-            for folder, folders, files in os.walk(root):
+            for folder, folders, files in os.walk(root, onerror = unreadable):
+                if not os.access(folder, os.W_OK | os.X_OK):
+                    return True
                 for name in folders:
                     _require_plain_dir(os.path.join(folder, name), f"'{name}'")
                 for name in files:
-                    inside = os.path.relpath(os.path.join(folder, name), workdir)
-                    if inside.replace(os.sep, "/").casefold() not in leaving:
+                    path = os.path.join(folder, name)
+                    inside = os.path.relpath(path, workdir).replace(os.sep, "/")
+                    # Another spelling is the same file only where the file system ignores case.
+                    if not any(
+                        inside == gone
+                        or os.path.samestat(os.lstat(path), os.lstat(os.path.join(workdir, gone)))
+                        for gone in leaving.get(inside.casefold(), ())
+                    ):
                         return True
         except OSError:
             return True
