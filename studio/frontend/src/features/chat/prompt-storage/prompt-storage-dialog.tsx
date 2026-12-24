@@ -133,6 +133,7 @@ import {
   type NamedConversationHtml,
   buildConversationHtmlBody,
   buildConversationHtmlDocument,
+  hasDrawnFormulas,
   isDataImage,
 } from "../utils/conversation-html";
 import { renderConversationPdf } from "../api/chat-export-api";
@@ -375,7 +376,7 @@ function messageToText(msg: { content: unknown; attachments?: unknown }): string
 
 function messageToMarkdown(
   msg: { content: unknown; attachments?: unknown },
-  format: "markdown" | "pdf" = "markdown",
+  format: "markdown" | "html" | "pdf" = "markdown",
   options: { thinking?: boolean } = {},
 ): string {
   const normalizeToolResult = toolResultModelText;
@@ -680,9 +681,7 @@ async function conversationHtml(
         content: stripSearchImageTokens(
           msg.role === "user" || msg.role === "system"
             ? messageToText(rest)
-            : messageToMarkdown(rest, format === "pdf" ? "pdf" : "markdown", {
-                thinking: options.thinking,
-              }),
+            : messageToMarkdown(rest, format, { thinking: options.thinking }),
         ),
         images,
         model: model?.name,
@@ -738,7 +737,9 @@ async function sandboxImageMarkdown(sessionId: string, name: string): Promise<st
     .then((response) => (response.ok ? response.blob() : null))
     .catch(() => null);
   const src = blob && blob.size <= MAX_INLINE_IMAGE_BYTES ? await blobDataUrl(blob) : "";
-  return isDataImage(src) ? `![${alt}](${src})` : `[image: ${alt}]`;
+  return isDataImage(src)
+    ? `![${alt}](${src})`
+    : renderConversationBlocks([{ kind: "attachment", label: `[image: ${name}]` }], "html");
 }
 
 function blobDataUrl(blob: Blob): Promise<string> {
@@ -760,6 +761,12 @@ function takeDataImages(content: unknown, images: string[]): unknown {
     images.push(image);
     return false;
   });
+}
+
+async function htmlDocument(title: string, body: string): Promise<string> {
+  if (!hasDrawnFormulas(body)) return buildConversationHtmlDocument(title, body);
+  const { formulaCss } = await import("../utils/formula-css");
+  return buildConversationHtmlDocument(title, body, await formulaCss(body));
 }
 
 async function pdfBytes(
@@ -786,10 +793,10 @@ async function exportConversationDocument(
 ): Promise<void> {
   const conversation = await loadConversationForHtml(threadId, "html", undefined, liveBranch);
   if (!conversation) return;
-  const body = buildConversationHtmlBody([conversation]);
+  const body = buildConversationHtmlBody([conversation], true);
   if (!body) { toast.info("No exportable content."); return; }
   await downloadBlob(
-    buildConversationHtmlDocument(conversation.title, body),
+    await htmlDocument(conversation.title, body),
     `${await conversationBasename(threadId)}.html`,
     CONVERSATION_HTML_MIME_TYPE,
   );
@@ -1092,12 +1099,12 @@ export async function exportBulkConversationsMerged(
       const conversation = await loadConversationForHtml(id, format, title);
       if (conversation) conversations.push(conversation);
     }
-    const body = buildConversationHtmlBody(conversations);
+    const body = buildConversationHtmlBody(conversations, format === "html");
     if (!body) { toast.info("No exportable content."); return; }
     const title = conversations.length === 1 ? conversations[0].title : basename;
     await downloadBlob(
       format === "html"
-        ? buildConversationHtmlDocument(title, body)
+        ? await htmlDocument(title, body)
         : await pdfBytes(title, body, conversations.length === 1 ? conversations[0].model : undefined),
       `${basename}.${format}`,
       exportMime(format),
@@ -1223,11 +1230,11 @@ export async function exportBulkConversationsSeparate(
     const path = paths.get(id) ?? `${id}.${ext}`;
     if (format === "html" || format === "pdf") {
       const conversation = await loadConversationForHtml(id, format);
-      const body = conversation ? buildConversationHtmlBody([conversation]) : "";
+      const body = conversation ? buildConversationHtmlBody([conversation], format === "html") : "";
       if (!conversation || !body) continue;
       files[path] =
         format === "html"
-          ? strToU8(buildConversationHtmlDocument(conversation.title, body))
+          ? strToU8(await htmlDocument(conversation.title, body))
           : await pdfBytes(conversation.title, body, conversation.model);
       continue;
     }

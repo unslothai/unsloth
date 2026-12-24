@@ -63,6 +63,26 @@ export function orderParentsFirst<
   return ordered;
 }
 
+/** assistant-ui refuses a whole chat over one link to a lost message or a loop, so such a link moves to the row before it. */
+export function relinkLostParents<T extends ParentLinkedMessage>(messages: T[]): T[] {
+  const placed = new Set<string>();
+  const standIns = new Map<string, string | null>();
+  const relinked = new Map<string, string | null>();
+  let previousId: string | null = null;
+  for (const { id, parentId } of orderParentsFirst(messages)) {
+    if (parentId != null && !placed.has(parentId)) {
+      if (!standIns.has(parentId)) standIns.set(parentId, previousId);
+      relinked.set(id, standIns.get(parentId) ?? null);
+    }
+    placed.add(id);
+    previousId = id;
+  }
+  if (relinked.size === 0) return messages;
+  return messages.map((message) =>
+    relinked.has(message.id) ? { ...message, parentId: relinked.get(message.id) } : message,
+  );
+}
+
 export function compareStoredMessages(
   a: ParentLinkedMessage,
   b: ParentLinkedMessage,

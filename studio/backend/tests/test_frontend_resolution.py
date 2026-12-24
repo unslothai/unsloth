@@ -293,5 +293,16 @@ def test_a_missing_dist_still_aborts_a_web_ui_launch():
         _run_frontend_mount(tunnel_only = False, resolves = False)
 
 
+def test_the_windows_message_names_the_launcher_that_is_there(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(SystemExit, match = r"directly: .*unsloth\.cmd studio"):
+        _run_frontend_mount(tunnel_only = False, resolves = False)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "unsloth.exe").write_bytes(b"MZ")
+    with pytest.raises(SystemExit, match = r"directly: .*unsloth\.exe studio"):
+        _run_frontend_mount(tunnel_only = False, resolves = False)
+
+
 def test_a_desktop_dist_is_still_mounted_behind_the_tunnel_gate():
     assert _run_frontend_mount(tunnel_only = True, resolves = True) == [(Path("/dist"), True)]

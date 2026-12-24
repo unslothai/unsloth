@@ -111,6 +111,11 @@ except ValueError as exc:
     configured = os.environ.get("UNSLOTH_CPU_THREADS")
     raise SystemExit(f"Error: Invalid UNSLOTH_CPU_THREADS value {configured!r}: {exc}") from None
 
+# Run as a script, nothing has turned the loader's error boxes off yet; main.py does it only once it is imported.
+if __name__ == "__main__":
+    from utils.subprocess_compat import turn_windows_loader_error_boxes_off
+    turn_windows_loader_error_boxes_off()
+
 # Windows ROCm lacks a distributed backend, so torchao/xformers die on import; stubs go first.
 from core._torchao_stub import (
     alias_torchao_fqn_to_config,
@@ -2865,6 +2870,9 @@ def run_server(
             home = _studio_root()
             if sys.platform == "win32":
                 installer_bin = home / "bin" / "unsloth.exe"
+                if not installer_bin.is_file():
+                    # Only the .cmd where Smart App Control is on, see install.ps1.
+                    installer_bin = installer_bin.with_suffix(".cmd")
             else:
                 installer_bin = home / "unsloth_studio" / "bin" / "unsloth"
             tried_lines = "\n".join(f"  - {p}" for p in attempted) or "  (none)"
