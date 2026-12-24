@@ -1855,8 +1855,9 @@ def test_run_mlx_training_process_applies_side_effects_before_hardware_detection
         hw.DEVICE = hw.DeviceType.CPU
         return hw.DEVICE
 
-    monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
-    monkeypatch.delenv("HF_HUB_ENABLE_HF_TRANSFER", raising = False)
+    # setenv, not delenv: deleting an absent variable records nothing to undo, so the worker's values would stay.
+    monkeypatch.setenv("HF_HUB_DISABLE_XET", "0")
+    monkeypatch.setenv("HF_HUB_ENABLE_HF_TRANSFER", "1")
     monkeypatch.setattr(worker, "_validate_training_worker_config", fake_validate)
     monkeypatch.setattr(worker, "_activate_transformers_version_or_warn", fake_activate)
     monkeypatch.setattr(hw, "detect_hardware", fake_detect_hardware)

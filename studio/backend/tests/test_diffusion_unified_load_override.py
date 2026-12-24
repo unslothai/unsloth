@@ -46,6 +46,8 @@ MAC_64_WORKING_SET = 48 * GIB_MIB
 @pytest.fixture(autouse = True)
 def _no_env_override(monkeypatch):
     monkeypatch.delenv(UNIFIED_OVERSIZE_ENV, raising = False)
+    # A memory limit on the test run itself (a container, a CI job) must not cap the Mac these tests describe.
+    monkeypatch.setattr("utils.host_memory.cgroup_memory_budgets", lambda *_a, **_k: [])
 
 
 def _target(device: str = "mps") -> DiffusionDeviceTarget:

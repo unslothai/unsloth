@@ -18,6 +18,8 @@ import struct
 
 import torch
 
+from .._gguf_load import drop_padded_dims
+
 __all__ = [
     "STREAM_MERGE_ENV",
     "plan_stream_merge",
@@ -177,6 +179,8 @@ def read_gguf_layout(path):
             ggml_type = take("<I")
             offset = take("<Q")
             tensors.append({"name": name, "ne": dims, "type": ggml_type, "offset": offset})
+        for info, dims in zip(tensors, drop_padded_dims([info["ne"] for info in tensors])):
+            info["ne"] = list(dims)
         tensor_info_end = position[0]
         header = bytes(buffer[:tensor_info_end])
     alignment = int(values.get("general.alignment") or 32)
@@ -477,7 +481,10 @@ def _llama_row_orders(rows, config):
         if not heads or rows % (2 * heads):
             continue
         index = (
-            torch.arange(rows).reshape(heads, 2, rows // heads // 2).transpose(1, 2).reshape(rows)
+            torch.arange(rows, device = "cpu")
+            .reshape(heads, 2, rows // heads // 2)
+            .transpose(1, 2)
+            .reshape(rows)
         )
         orders.append(index)
     return orders
@@ -680,7 +687,8 @@ def _llama3_rope_factors(params, theta, dim):
     low = params.get("low_freq_factor", 1.0)
     high = params.get("high_freq_factor", 4.0)
     old_context = params.get("original_max_position_embeddings", 8192)
-    freqs = 1.0 / (theta ** (torch.arange(0, dim, 2, dtype = torch.float32) / dim))
+    # On the CPU like the stored rope_freqs they are compared with, whatever the default device.
+    freqs = 1.0 / (theta ** (torch.arange(0, dim, 2, dtype = torch.float32, device = "cpu") / dim))
     factors = []
     for freq in freqs:
         wavelen = 2 * math.pi / freq
@@ -691,7 +699,7 @@ def _llama3_rope_factors(params, theta, dim):
         else:
             smooth = (old_context / wavelen - low) / (high - low)
             factors.append(1 / ((1 - smooth) / factor + smooth))
-    return torch.tensor(factors, dtype = torch.float32)
+    return torch.tensor(factors, dtype = torch.float32, device = "cpu")
 
 
 def _read_f32_tensor(layout, info):
@@ -943,22 +951,95 @@ def _copy_range(src, dst, offset, count):
         remaining -= done
 
 
+# Devices whose matmul runs in float64 (MPS has no float64; some XPUs emulate it slowly).
+_FLOAT64_DELTA_DEVICES = ("cpu", "cuda")
+
+
+# Minimum float64 budget (elements, 4 MiB) for an adapter's blocks: max(full tile elements, this), else float32.
+_FLOAT64_DELTA_FLOOR = 1 << 19
+
+
+def _delta_dtype(device):
+    return torch.float64 if torch.device(device).type in _FLOAT64_DELTA_DEVICES else torch.float32
+
+
 def _lora_delta(
     layer,
     adapters,
     device,
     rows = None,
+    cols = None,
 ):
+    """Float32 LoRA delta for `rows` (and `cols`) of the weight: each adapter's term in float64, rounded once to
+    float32, then summed in adapter order. A float32 matmul picks its kernel (and so its summation order) by shape:
+    one row (gemv) or a few rows round differently from the whole matrix (up to ~80% of elements on MKL's AVX2 path).
+    Float32 products are exact in float64, so the block only moves the last float64 bit; after the rounding about 1
+    element in 1e8 still differs by 1 ulp, which practically never flips a requantized byte."""
+    dtype = _delta_dtype(device)
     delta = None
     for adapter in adapters:
-        A = layer.lora_A[adapter].weight.detach().to(device = device, dtype = torch.float32)
+        A = layer.lora_A[adapter].weight.detach()
+        if cols is not None:
+            A = A[:, cols]
+        A = A.to(device = device, dtype = dtype)
         B = layer.lora_B[adapter].weight.detach()
         if rows is not None:
             B = B[rows]
-        B = B.to(device = device, dtype = torch.float32)
-        term = (B @ A) * float(layer.scaling[adapter])
-        delta = term if delta is None else delta + term
+        B = B.to(device = device, dtype = dtype)
+        term = (B @ A).mul_(float(layer.scaling[adapter])).to(torch.float32)
+        delta = term if delta is None else delta.add_(term)
+        del term
     return delta
+
+
+def _add_lora_delta(
+    weight,
+    layer,
+    adapters,
+    device,
+    rows,
+    tile_rows = None,
+):
+    """`weight += _lora_delta(...)` for `rows`, one adapter at a time and in float64 blocks of at most an eighth of
+    this tile. LoRA A is cut by columns when its float64 copy would be large next to the tile (a high rank beside a
+    short tile). Each factor moves once per tile in its stored dtype and is cast per block, and only one adapter's
+    factors are on the device at a time, so the buffers stay under the float32 path's whole-tile delta and its scaled
+    copy, whatever the shape, rank or number of adapters. An adapter whose float64 blocks would still exceed the tile
+    (or 4 MiB, if larger), such as rank 2048 beside a 128-row tile, uses the float32 delta instead, so its rows can
+    round differently across tile sizes. `tile_rows` (the tensor's full tile) makes that choice once per tensor, so a
+    short last tile cannot switch precision."""
+    n, cols = weight.shape
+    budget = max((tile_rows or n) * cols, _FLOAT64_DELTA_FLOOR)
+    # Several adapters sum their float32 terms first, so `weight` sees one addition, as with `_lora_delta`.
+    total = weight if len(adapters) <= 1 else torch.empty_like(weight)
+    for index, adapter in enumerate(adapters):
+        B = layer.lora_B[adapter].weight.detach()[rows].to(device = device)
+        A = layer.lora_A[adapter].weight.detach().to(device = device)
+        scaling = float(layer.scaling[adapter])
+        col_block = min(cols, max(256, n * cols // (16 * max(1, int(A.shape[0])))))
+        row_block = max(1, min(n, (n * cols // 8) // col_block))
+        rank = int(A.shape[0])
+        dtype = _delta_dtype(device)
+        full = tile_rows or n
+        full_col = min(cols, max(256, full * cols // (16 * max(1, rank))))
+        full_row = max(1, min(full, (full * cols // 8) // full_col))
+        if rank * full_col + full_row * (rank + full_col) > budget:
+            dtype = torch.float32
+        for col in range(0, cols, col_block):
+            col_part = slice(col, min(col + col_block, cols))
+            A_part = A[:, col_part].to(dtype)
+            for start in range(0, n, row_block):
+                stop = min(start + row_block, n)
+                term = (B[start:stop].to(dtype) @ A_part).mul_(scaling)
+                if total is weight or index:
+                    total[start:stop, col_part] += term.to(torch.float32)
+                else:
+                    total[start:stop, col_part] = term
+                del term
+            del A_part
+        del A, B
+    if total is not weight:
+        weight += total
 
 
 def _float32_math(device):
@@ -1069,7 +1150,8 @@ def _write_rotary_tensor(
     if order is not None:
         order = order.cpu()
         inverse = torch.empty_like(order)
-        inverse[order] = torch.arange(rows, dtype = order.dtype)
+        # Named devices: under torch.set_default_device("cuda") a bare factory call lands on the card.
+        inverse[order] = torch.arange(rows, dtype = order.dtype, device = order.device)
         del order
     base = dst.tell()
     with _float32_math(device):
@@ -1079,7 +1161,7 @@ def _write_rotary_tensor(
             weight = _effective_weight(
                 packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
             )
-            weight += _lora_delta(layer, adapters, device, part)
+            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows))
             _check_encodable(weight, info)
             blocks = quantize_rows(weight, info["type"])
             del weight
@@ -1159,7 +1241,7 @@ def _write_merged_tensor(
             weight = _effective_weight(
                 packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
             )
-            weight += _lora_delta(layer, adapters, device, part)
+            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows))
             _check_encodable(weight, info)
             blocks = quantize_rows(weight, info["type"])
             del weight

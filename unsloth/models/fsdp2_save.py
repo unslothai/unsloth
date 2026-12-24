@@ -1228,6 +1228,18 @@ def _module_tree_kept(model):
     quantization_config = (
         config.__dict__.get("quantization_config", missing) if config is not None else missing
     )
+    thinker = getattr(config, "thinker_config", None)
+    tied_configs = []
+    seen_configs = set()
+    for cfg in (
+        config,
+        getattr(config, "text_config", None),
+        thinker,
+        getattr(thinker, "text_config", None),
+    ):
+        if cfg is not None and id(cfg) not in seen_configs:
+            seen_configs.add(id(cfg))
+            tied_configs.append((cfg, cfg.__dict__.get("tie_word_embeddings", missing)))
     bake_scope.__enter__()
     try:
         yield
@@ -1248,6 +1260,11 @@ def _module_tree_kept(model):
                 config.__dict__.pop("quantization_config", None)
             else:
                 config.__dict__["quantization_config"] = quantization_config
+        for cfg, prior_tied in tied_configs:
+            if prior_tied is missing:
+                cfg.__dict__.pop("tie_word_embeddings", None)
+            else:
+                cfg.__dict__["tie_word_embeddings"] = prior_tied
 
 
 @contextlib.contextmanager

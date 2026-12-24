@@ -421,7 +421,7 @@ async def _connection_decide(
             f"'{connection.model}' is no longer enabled on '{config['display_name']}'. Pick another model in Settings > API.",
         )
     if not config["is_enabled"]:
-        raise _error(503, "api_usage_error", f"Connection '{config['display_name']}' is disabled.")
+        raise _error(503, "api_usage_error", f"Provider '{config['display_name']}' is turned off.")
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, config["base_url"])
     except ValueError as exc:
@@ -454,7 +454,7 @@ async def _connection_key(provider_id: str, config: dict) -> str:
     async with provider_config_guard(provider_id):
         current = await asyncio.to_thread(providers_db.get_provider, provider_id)
         if current is None or any(current.get(f) != config.get(f) for f in routing_fields):
-            raise _error(409, "api_usage_error", "The connection changed while starting; retry.")
+            raise _error(409, "api_usage_error", "The provider changed while starting; retry.")
         try:
             api_key = await asyncio.to_thread(
                 resolve_provider_api_key_or_400, provider_id, None, prefer_saved_key = True
@@ -463,7 +463,7 @@ async def _connection_key(provider_id: str, config: dict) -> str:
             raise _error(500, "api_error", exc.detail) from None
         latest = await asyncio.to_thread(providers_db.get_provider, provider_id)
         if latest is None or any(latest.get(f) != current.get(f) for f in routing_fields):
-            raise _error(409, "api_usage_error", "The connection changed while starting; retry.")
+            raise _error(409, "api_usage_error", "The provider changed while starting; retry.")
     return api_key
 
 

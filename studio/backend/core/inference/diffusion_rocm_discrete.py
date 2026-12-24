@@ -12,8 +12,8 @@ from typing import Any, Optional
 
 ROCM_DISCRETE_AUTO_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_AUTO_INT8"
 
-# Measured on a discrete RDNA card (RX 9060 XT); widen only per measurement.
-ROCM_DISCRETE_MEASURED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base"})
+# Measured on RX 9060 XT (z-image: int8 resident 13.4-18.9 s/image, bf16 streamed 190-326 s); widen per measurement.
+ROCM_DISCRETE_MEASURED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base", "z-image"})
 # The measured pair, plus qwen-image-2.1: its 1024^2 peak (8136 MiB, R9700) fits the table's untiled-decode column.
 ROCM_CALIBRATED_FAMILIES = ROCM_DISCRETE_MEASURED_FAMILIES | frozenset({"qwen-image-2.1"})
 

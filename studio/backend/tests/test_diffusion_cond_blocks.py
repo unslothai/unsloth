@@ -448,6 +448,51 @@ def test_conditioning_blocks_keep_block_order_when_not_cached(why, monkeypatch):
         assert cb.resident_last_test(model, device) is not None
 
 
+@pytest.mark.parametrize("stream_joint", [False, True])
+def test_klein_edit_groups_last_and_prefetch_follows_each_request(monkeypatch, stream_joint):
+    from core.inference import diffusion_memory as dm, diffusion_offload_prefetch as op
+
+    monkeypatch.delenv(cb.COND_RESIDENT_LAST_ENV, raising = False)
+    monkeypatch.delenv(op.SEED_GROUP_ORDER_ENV, raising = False)
+    monkeypatch.setattr(cb, "is_rocm_torch", lambda torch: False)
+    model, groups = _packed_offloaded(_flux3(), flow_map = True)
+    owners = {_owner(model, g): g for g in groups}
+    if "mode_blocks.image_cond.0" not in owners:
+        pytest.skip(
+            reason = "this diffusers version folds per-mode blocks into the top group, so there is no image_cond group to place"
+        )
+    ref = owners["mode_blocks.image_cond.0"]
+    joint = owners["single_transformer_blocks.1"]
+    assert dm._cond_blocks_last(model, "cuda") is None
+    pf = SimpleNamespace(
+        groups = [g for g in groups if g.offload_leader is not model],
+        owns = lambda g: not getattr(g, "_unsloth_resident", False),
+        active = False,
+        ready = {},
+        order = [],
+    )
+    setattr(model, op.PREFETCHER_ATTR, pf)
+    assert dm._cond_blocks_last(model, "cpu") is None
+    last = dm._cond_blocks_last(model, "cuda")
+    assert last is not None
+    assert [g for g in groups if last(g)] == [ref]
+    monkeypatch.setattr(dm, "_storage_nbytes", lambda t: [1 << 20])
+    streamed = [joint] if stream_joint else []
+    room = sum(len(dm._resident_tensors(g)) for g in groups if g is not ref and g not in streamed)
+    assert dm._keep_groups_resident(model, room, "cpu", last = last) == room
+    assert model._unsloth_resident_last is last
+    assert [g for g in groups if pf.owns(g)] == [ref, *streamed]
+    for edit in (True, False, True):
+        cb.seed_klein_prefetch(model, edit)
+        assert pf.order == ([id(ref)] if edit else []) + [id(g) for g in streamed]
+    assert not cb.begin_render(model)
+    monkeypatch.setenv(op.SEED_GROUP_ORDER_ENV, "0")
+    assert dm._cond_blocks_last(model, "cuda") is None
+    monkeypatch.delenv(op.SEED_GROUP_ORDER_ENV)
+    monkeypatch.setenv(cb.COND_RESIDENT_LAST_ENV, "0")
+    assert dm._cond_blocks_last(model, "cuda") is None
+
+
 def test_other_denoisers_keep_block_order():
     from core.inference import diffusion_memory as dm
     assert dm._cond_blocks_last(torch.nn.Linear(2, 2), torch.device("cuda")) is None

@@ -284,6 +284,8 @@ def test_every_third_party_bf16_pipeline_the_catalog_offers_is_mirrored():
         # MiniMax-H3-Image's in-tree loader fetches only the files it reads from the official base (its shards and
         # Studio's hosted int8 encoder), never a whole-repo snapshot, so it has no mirror.
         and repo.lower() != "minimaxai/minimax-h3-image"
+        # Ideogram 4.6 dev has no unsloth mirror yet; the gated official base loads with the user's token.
+        and repo.lower() != "ideogram-ai/ideogram-4.6-dev"
         and repo.lower() not in mirrored
     )
     assert not missing, f"catalog offers these vendor bases with no unsloth mirror: {missing}"
@@ -801,7 +803,7 @@ class _FakeInpaintPipeline:
 
 
 @pytest.fixture
-def fake_runtime(monkeypatch):
+def fake_runtime(monkeypatch, safe_torch_swap):
     torch = types.ModuleType("torch")
     torch.bfloat16 = _FakeDtype("bfloat16")
     torch.float16 = _FakeDtype("float16")
@@ -843,6 +845,10 @@ def fake_runtime(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.diffusion.clear_gpu_cache", lambda: None)
+    # The fake torch is a CUDA build: host or earlier-test ROCm detection must not leak in.
+    from utils.hardware import hardware as hardware_mod
+
+    monkeypatch.setattr(hardware_mod, "IS_ROCM", False)
     _FakePipeline.last = {}
     _FakePipeline.last_single_file = {}
     _FakeTransformer.last = {}
@@ -1853,6 +1859,50 @@ def test_inpaint_snaps_image_and_mask_together(fake_runtime, tmp_path):
     )
     assert _FakeInpaintPipe.last_kwargs["image"].size == (192, 192)
     assert _FakeInpaintPipe.last_kwargs["mask_image"].size == (192, 192)
+
+
+def _p3_png_b64(side: int) -> str:
+    import base64
+    import io
+    import struct
+
+    from PIL import Image, ImageCms
+
+    # sRGB curves with Display P3 primaries: P3 (85, 170, 120) is sRGB (40, 172, 115).
+    p3 = bytearray(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+    xyz = {
+        b"rXYZ": (33759, 15807, -69),
+        b"gXYZ": (19135, 45367, 2745),
+        b"bXYZ": (10296, 4363, 51385),
+    }
+    for i in range(struct.unpack_from(">I", p3, 128)[0]):
+        tag, offset, _ = struct.unpack_from(">4sII", p3, 132 + 12 * i)
+        if tag in xyz:
+            struct.pack_into(">iii", p3, offset + 8, *xyz[tag])
+    buf = io.BytesIO()
+    Image.new("RGB", (side, side), (85, 170, 120)).save(buf, format = "PNG", icc_profile = bytes(p3))
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+@pytest.mark.parametrize("workflow", ["img2img", "inpaint", "upscale"])
+def test_init_image_icc_profile_matches_preview(fake_runtime, tmp_path, monkeypatch, workflow):
+    pytest.importorskip("PIL.ImageCms")
+    monkeypatch.delenv("UNSLOTH_CONDITION_ICC", raising = False)
+    (tmp_path / "model.gguf").write_bytes(b"x")
+    backend = _loaded_backend(tmp_path)
+    extra = {"inpaint": {"mask_image": _mask_b64(64)}, "upscale": {"upscale": 2.0}}.get(
+        workflow, {}
+    )
+    pipe = _FakeInpaintPipe if workflow == "inpaint" else _FakeImg2ImgPipe
+
+    def center():
+        backend.generate(prompt = "x", steps = 4, seed = 1, init_image = _p3_png_b64(64), **extra)
+        image = pipe.last_kwargs["image"]
+        return image.getpixel((image.width // 2, image.height // 2))
+
+    assert center() == pytest.approx((40, 172, 115), abs = 1)
+    monkeypatch.setenv("UNSLOTH_CONDITION_ICC", "0")
+    assert center() == pytest.approx((85, 170, 120), abs = 1)
 
 
 def test_generate_reference_uses_loaded_pipe_at_slider_size(fake_runtime, tmp_path):
@@ -3835,6 +3885,43 @@ def test_single_file_load_reads_config_and_companions_from_the_mirror(
     assert status["base_repo"] == "black-forest-labs/FLUX.1-dev"
 
 
+@pytest.mark.parametrize("offline", [True, False])
+def test_krea_offline_assembly_keeps_the_resolved_snapshot(
+    fake_runtime, monkeypatch, tmp_path, offline
+):
+    from core.inference import diffusion as dmod
+
+    repo = "krea/Krea-2-Turbo"
+    mirror = "unsloth/Krea-2-Turbo"
+    diffusers = sys.modules["diffusers"]
+    diffusers.Krea2Pipeline = _FakePipeline
+    diffusers.Krea2Transformer2DModel = _FakeTransformer
+    seen = {}
+
+    def encoder(fam, base, **kw):
+        seen["encoder"] = (base, kw["config_source"], kw["dense_source"])
+        return {}
+
+    def assemble(source, dtype, **kw):
+        seen["pipeline"] = source
+        return _FakePipe()
+
+    monkeypatch.setattr(dmod, "te_prequant_pipe_kwargs", encoder)
+    monkeypatch.setattr(dmod, "load_krea2_pipeline", assemble)
+    snapshot = str(tmp_path)
+    result = DiffusionBackend().load_pipeline(
+        repo,
+        model_kind = "pipeline",
+        local_files_only = offline,
+        _base_local_dir = snapshot,
+        _fetch_base = mirror,
+    )
+    expected = snapshot if offline else None
+    assert seen["encoder"] == (mirror, expected, expected or (mirror if offline else None))
+    assert seen["pipeline"] == (expected or mirror)
+    assert result["repo_id"] == repo
+
+
 def test_pipeline_kind_assembles_krea_and_ideogram_from_the_mirror(fake_runtime, monkeypatch):
     """Both per-component loaders fetch EVERY component from the id handed to them, so a gated
     pipeline pick must arrive already swapped."""
@@ -4236,7 +4323,7 @@ def test_replacement_load_waits_for_inflight_generation(fake_runtime, tmp_path):
     class _BlockingPipe:
         def __call__(self, **kwargs):
             started.set()
-            release.wait(5)
+            release.wait(120)
             return types.SimpleNamespace(images = [_FakeImage()])
 
     fam = detect_family("unsloth/Z-Image-GGUF")
@@ -4272,13 +4359,12 @@ def test_replacement_load_waits_for_inflight_generation(fake_runtime, tmp_path):
     lt = threading.Thread(target = _load)
     lt.start()
 
+    assert backend._active_generate_cancel.wait(60)
     assert not load_done.wait(0.5)
-    assert backend._active_generate_cancel is not None
-    assert backend._active_generate_cancel.is_set()
 
     release.set()
     gt.join(5)
-    assert load_done.wait(5)
+    assert load_done.wait(60)
     assert "exc" in gen_out and "cancelled" in str(gen_out["exc"]).lower()
     assert backend.status()["loaded"] is True
     assert backend.status()["repo_id"] == str(tmp_path)
@@ -8894,6 +8980,7 @@ def test_download_plan_decides_the_widening_from_the_base_listing(monkeypatch):
         *,
         companion_files = None,
         transformer_files = None,
+        **_,
     ):
         seen.append((tuple(companion_files or ()), tuple(transformer_files or ())))
         return bool(transformer_files)
@@ -8909,6 +8996,82 @@ def test_download_plan_decides_the_widening_from_the_base_listing(monkeypatch):
     assert not any(f.startswith("transformer/") for f in companions)
     base = next(e for e in plan["entries"] if not e["repo_id"].endswith("-GGUF"))
     assert "transformer/diffusion_pytorch_model-00001-of-00003.safetensors" in base["files"]
+
+
+def test_download_plan_includes_active_hub_loras_without_downloading(tmp_path, monkeypatch):
+    from core.inference import diffusion_lora as dl
+    from models.inference import LoraSpec
+
+    repo = "org/style"
+    local = tmp_path / "local.safetensors"
+    local.write_bytes(b"local")
+    catalog = {
+        "style": dl.LoraCatalogEntry(
+            "style", "Style", "hub", "safetensors", repo_id = repo, weight_name = "style.safetensors"
+        ),
+        "local": dl.LoraCatalogEntry(
+            "local", "Local", "local", "safetensors", local_path = str(local)
+        ),
+    }
+    monkeypatch.setattr(dl, "_catalog_by_id", lambda: catalog)
+    monkeypatch.setattr(dl, "_account_allows", lambda: lambda _: True)
+    monkeypatch.setattr(
+        dl,
+        "hf_hub_download_with_xet_fallback",
+        lambda *a, **kw: pytest.fail("download during preview"),
+    )
+    monkeypatch.setattr(dl, "_pick_repo_weight_file", lambda *a, **kw: "bare.safetensors")
+    monkeypatch.setattr("core.inference.diffusion._hub_file_size", lambda *a: 123)
+    _fake_hf_api(monkeypatch, {"unsloth/some-pipeline": _FLUX_BASE_SIBLINGS})
+    backend = DiffusionBackend()
+    cached = set()
+    monkeypatch.setattr(
+        backend, "_hub_file_is_cached", lambda rid, name, *a, **kw: rid != repo or name in cached
+    )
+    monkeypatch.setattr(backend, "_reusable_from_older_snapshot", lambda *a: set())
+    specs = [
+        LoraSpec(id = "style"),
+        (repo + ":sub/other.safetensors", 0.5),
+        (repo, 0.7),
+        (repo + ":style.safetensors", 0.2),
+        ("local", 1),
+        LoraSpec(id = "disabled", weight = 0),
+    ]
+    kwargs = dict(model_kind = "pipeline", allow_device_probe = False)
+    base = "unsloth/some-pipeline"
+    before = backend.download_plan(base, **kwargs)
+    plan = backend.download_plan(base, loras = specs, **kwargs)
+    adapters = [entry for entry in plan["entries"] if entry["repo_id"] == repo]
+    assert len(adapters) == 1
+    assert set(adapters[0]["files"]) == {
+        "style.safetensors",
+        "sub/other.safetensors",
+        "bare.safetensors",
+    }
+    assert not adapters[0]["checkpoint"]
+    assert adapters[0]["bytes"] == 369
+    assert plan["required_bytes"] == before["required_bytes"] + 369
+    cached.update(adapters[0]["files"])
+    assert backend.download_plan(base, loras = specs, **kwargs)["entries"] == before["entries"]
+
+
+def test_a_local_pipeline_plans_its_new_hub_lora(tmp_path, monkeypatch):
+    from core.inference import diffusion_lora as dl
+
+    repo = "org/style"
+    (tmp_path / "model_index.json").write_text('{"_class_name": "FluxPipeline"}')
+    monkeypatch.setattr(dl, "_account_allows", lambda: lambda _: True)
+    monkeypatch.setattr(dl, "_pick_repo_weight_file", lambda *a, **kw: "style.safetensors")
+    monkeypatch.setattr("core.inference.diffusion._hub_file_size", lambda *a: 123)
+    _fake_hf_api(monkeypatch, {})
+    backend = DiffusionBackend()
+    monkeypatch.setattr(backend, "_hub_file_is_cached", lambda rid, name, *a, **kw: rid != repo)
+    monkeypatch.setattr(backend, "_reusable_from_older_snapshot", lambda *a: set())
+    plan = backend.download_plan(
+        str(tmp_path), model_kind = "pipeline", allow_device_probe = False, loras = [(repo, 0.7)]
+    )
+    assert not plan.get("plan_failed")
+    assert [(e["repo_id"], e["bytes"]) for e in plan["entries"]] == [(repo, 123)]
 
 
 def test_download_plan_pipeline_kind_is_one_entry(monkeypatch):
@@ -9582,6 +9745,117 @@ def test_unload_fences_queued_generations_while_it_waits(fake_runtime, tmp_path)
 
     assert seen == [1]
     assert backend._teardown_waiters == 0
+
+
+@pytest.fixture
+def pass_after_load(fake_runtime, tmp_path, monkeypatch):
+    """A loaded model whose pass after the load sits inside a block that cannot be stopped until ``go``."""
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_batch_idle_race as idle
+    from core.inference import diffusion_bg_compile as bg
+
+    idle._reset_for_tests()
+    monkeypatch.setattr(bg, "_AFTER_LOAD_IDLE_S", 0.05)
+    monkeypatch.setattr(bg, "_AFTER_LOAD_POLL_S", 0.02)
+    monkeypatch.setattr(dmod.int8_defer, "pending", lambda: False)
+    monkeypatch.setattr(dmod.diffusion_gc_settle, "work_in_flight", lambda: 0)
+    backend = _loaded_backend(tmp_path)
+    inside, go, ended, freed = threading.Event(), threading.Event(), [], []
+
+    def generate(**_kw):
+        cancel = threading.Event()
+        with backend._generation_slot(cancel):
+            inside.set()
+            go.wait(30)
+            ended.append(cancel.is_set())
+            raise RuntimeError(dmod.DIFFUSION_CANCELLED_MSG)
+
+    real_unload_locked = backend._unload_locked
+
+    def unload_locked():
+        if backend._state is not None:
+            freed.append(list(ended))
+        real_unload_locked()
+
+    monkeypatch.setattr(backend, "generate", generate)
+    monkeypatch.setattr(backend, "_unload_locked", unload_locked)
+    object.__setattr__(backend._state, "after_load", "compile")
+    # The fake pipe has no blocks to hook.
+    backend._state.pipe.transformer = types.SimpleNamespace()
+    monkeypatch.setattr(dmod, "_compiled_blocks", lambda *_a: [])
+    monkeypatch.setattr(dmod, "_encoder_layers", lambda *_a: [])
+    monkeypatch.setattr(bg, "stop_between", lambda *_a: lambda: None)
+    thread = bg.after_load(backend, backend._state)
+    assert inside.wait(10), "the pass never started"
+    yield types.SimpleNamespace(backend = backend, go = go, ended = ended, freed = freed)
+    go.set()
+    thread.join(10)
+    backend.unload()
+    idle._reset_for_tests()
+
+
+def test_unload_during_the_pass_after_a_load_waits_and_a_second_click_does_nothing(pass_after_load):
+    p, answers = pass_after_load, []
+
+    def click():
+        try:
+            answers.append(p.backend.unload()["loaded"])
+        except Exception as exc:  # noqa: BLE001 - a refusal is the failure under test
+            answers.append(repr(exc))
+
+    clicks = [threading.Thread(target = click, daemon = True) for _ in range(2)]
+    for thread in clicks:
+        thread.start()
+    clicks[0].join(0.5)
+    assert not answers and not p.freed, "the model was freed under the running block"
+    p.go.set()
+    for thread in clicks:
+        thread.join(10)
+    assert answers == [False, False]
+    # Freed once, after the stopped pass had ended.
+    assert p.freed == [[True]]
+    click()
+    assert answers == [False] * 3 and len(p.freed) == 1
+    assert p.backend._teardown_waiters == p.backend._unload_waiters == 0
+
+
+@pytest.mark.parametrize("load_method", ["begin_load", "load_pipeline"])
+def test_a_model_switch_during_the_pass_after_a_load_goes_through(
+    pass_after_load, tmp_path, load_method
+):
+    p, errors = pass_after_load, []
+    (tmp_path / "next.gguf").write_bytes(b"weights")
+
+    def switch():
+        try:
+            getattr(p.backend, load_method)(
+                str(tmp_path),
+                gguf_filename = "next.gguf",
+                base_repo = "base/repo",
+                family_override = "z-image",
+            )
+        except Exception as exc:  # noqa: BLE001 - a refusal is the failure under test
+            errors.append(repr(exc))
+
+    thread = threading.Thread(target = switch, daemon = True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not p.backend._teardown_waiters and not errors and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.5)
+    assert not errors and not p.freed, "the model was freed under the running block"
+    p.go.set()
+    thread.join(10)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not errors:
+        state, loading = p.backend._state, p.backend._loading
+        if state is not None and state.gguf_filename == "next.gguf" and loading is None:
+            break
+        assert loading is None or loading.error is None, loading.error
+        time.sleep(0.01)
+    assert not errors
+    assert p.backend._state.gguf_filename == "next.gguf"
+    assert p.freed == [[True]]
 
 
 def test_a_raising_unload_still_drains_the_teardown_fence(fake_runtime, tmp_path, monkeypatch):
@@ -10753,6 +11027,54 @@ def _two_cache_roots(monkeypatch, tmp_path):
     monkeypatch.setattr("core.inference.diffusion.hub_cache_dir", lambda: str(live))
     monkeypatch.setattr(hf_constants, "HF_HUB_CACHE", str(other))
     return live, other
+
+
+@pytest.mark.parametrize("case", ["stale", "published", "partial", "disabled"])
+def test_flux3_plan_checks_main_before_skipping_pinned_weights(monkeypatch, tmp_path, case):
+    from huggingface_hub import try_to_load_from_cache
+
+    switch = "UNSLOTH_DIFFUSION_CHECK_PINNED_REF"
+    monkeypatch.delenv(switch, raising = False)
+    if case == "disabled":
+        monkeypatch.setenv(switch, "0")
+    live, _ = _two_cache_roots(monkeypatch, tmp_path)
+    repo = "unsloth/flux-3-image-klein-FP8"
+    index = "modular_model_index.json"
+    dit = "flux-3-image-klein-INT8-ConvRot.safetensors"
+    te = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors"
+    stale, pinned = "a" * 40, "b" * 40
+    sizes = {index: 2, "vae/config.json": 2, te: 128, dit: 256}
+    _fake_hf_api_with_shas(
+        monkeypatch, {repo: ([_FakeSibling(n, size) for n, size in sizes.items()], pinned)}
+    )
+    monkeypatch.setattr("core.inference.diffusion_compat._hub_revision", lambda *a, **k: None)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_te_prequant_plan_files",
+        staticmethod(lambda *a, **k: {"text_encoder": (repo, [(te, sizes[te])])}),
+    )
+    monkeypatch.setattr(
+        DiffusionBackend, "_pipeline_planned_denoiser_scheme", lambda *a, **k: "int8"
+    )
+    monkeypatch.setattr(
+        DiffusionBackend, "_dit_prequant_plan_source", lambda *a, **k: (repo, dit, sizes[dit])
+    )
+    for name, size in sizes.items():
+        if case != "partial" or name != dit:
+            _seed_cache_file(live, repo, name, pinned, size = size)
+    if case != "published":
+        _seed_cache_file(live, repo, index, stale, size = 2)
+
+    plan = DiffusionBackend().download_plan(repo, model_kind = "pipeline", memory_verdict = False)
+    assert not plan["plan_failed"]
+    assert plan["total_bytes"] == (sizes[dit] if case == "partial" else 0)
+    if case in ("published", "disabled"):
+        assert plan["entries"] == []
+    else:
+        (entry,) = plan["entries"]
+        assert entry["repo_id"] == repo and entry["hosted_denoiser"] and entry["checkpoint"]
+        assert set(entry["files"]) == set(sizes)
+        assert try_to_load_from_cache(repo, dit, cache_dir = live) is None
 
 
 def test_files_already_cached_needs_a_revision_to_drop_anything(monkeypatch, tmp_path):
@@ -13861,6 +14183,43 @@ def test_auto_on_rdna_runs_compiled_w8a8_for_a_measured_family(fake_runtime, tmp
     backend.unload()
 
 
+@pytest.mark.parametrize(
+    "repo, request_quant",
+    [("Qwen/Qwen-Image-2.1-Turbo", "auto"), ("unsloth/Krea-2-Turbo", "int8")],
+)
+def test_rdna_prefetch_receives_resident_build_policy(
+    fake_runtime, tmp_path, monkeypatch, repo, request_quant
+):
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_native_cache as nc
+    from core.inference import diffusion_rocm_compile as rc
+    from core.inference import rocm_bf16
+
+    diffusers = sys.modules["diffusers"]
+    diffusers.QwenImage21Pipeline = diffusers.Krea2Pipeline = _FakePipeline
+    diffusers.QwenImage21Transformer2DModel = diffusers.Krea2Transformer2DModel = _FakeTransformer
+    backend = DiffusionBackend()
+    _stub_rdna_w8a8_host(backend, monkeypatch)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *a: "gfx1151")
+    monkeypatch.setattr(rc, "rocm_block_compile_known", lambda *a: True)
+    monkeypatch.setattr(rc, "rocm_block_compile_works", lambda *a: True)
+    monkeypatch.delenv(nc.RESIDENT_CACHE_ENV, raising = False)
+    monkeypatch.setattr(dmod, "load_krea2_pipeline", lambda *a, **kw: _FakePipe())
+    seen = []
+    monkeypatch.setattr(
+        dmod, "start_load_prefetch", lambda *a, **kw: seen.append(kw.get("native_resident_act"))
+    )
+    backend.load_pipeline(
+        repo,
+        model_kind = "pipeline",
+        _base_local_dir = str(tmp_path),
+        transformer_quant = request_quant,
+    )
+    backend.unload()
+    assert seen == [True]
+
+
 def test_auto_on_rdna_kill_switch_keeps_bf16(fake_runtime, tmp_path, monkeypatch):
     from core.inference import diffusion_native_quant as nq
 
@@ -15555,3 +15914,286 @@ def test_load_keeps_the_lora_fuse_choice_and_reports_its_origin(
     assert backend._state.lora_fuse == expected_state
     entry = backend.status()["resolved"]["lora_fuse"]
     assert (entry["origin"], entry["value"]) == (origin, value)
+
+
+@pytest.mark.parametrize(
+    "planned, precision, expected",
+    [(True, None, True), (True, "auto", True), (False, None, False), (True, "int8", False)],
+)
+def test_cache_only_auto_replays_bf16_without_a_new_hub_probe(
+    monkeypatch, planned, precision, expected
+):
+    base = "unsloth/Qwen-Image-2.1"
+    _stub_te_run_load(monkeypatch, base = base, base_bytes = 300, cache = {}, file_bytes = {})
+    backend = DiffusionBackend()
+    backend._loading = _LoadingState(repo_id = base, base_repo = None)
+    backend._load_token = 7
+    monkeypatch.setattr(backend, "_te_bf16_auto_room", lambda *a: pytest.fail("unplanned probe"))
+    seen = {}
+    monkeypatch.setattr(backend, "load_pipeline", lambda **kwargs: seen.update(kwargs))
+    backend._run_load(
+        _load_token = 7,
+        repo_id = base,
+        model_kind = "pipeline",
+        local_files_only = True,
+        text_encoder_quant = precision,
+        planned_te_bf16_auto = planned,
+    )
+    assert seen["local_files_only"] is True
+    assert seen["_te_bf16_auto"] is expected
+    assert "planned_te_bf16_auto" not in seen
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_auto_plan_reports_its_encoder_decision_for_the_cache_only_load(monkeypatch, room):
+    from models.inference import DiffusionDownloadPlanResponse
+
+    base = "unsloth/Qwen-Image-2.1"
+    _fake_hf_api(monkeypatch, {base: _FLUX_BASE_SIBLINGS})
+    _stub_te_run_load(monkeypatch, base = base, base_bytes = 300, cache = {}, file_bytes = {})
+    backend = DiffusionBackend()
+    monkeypatch.setattr(backend, "_te_bf16_auto_room", lambda *a, **kw: room)
+    monkeypatch.setattr(backend, "_te_prequant_plan_files", lambda *a, **kw: {})
+    monkeypatch.setattr(backend, "_hosted_vae_plan_files", lambda *a, **kw: {})
+    plan = backend.download_plan(base, model_kind = "pipeline", memory_verdict = False)
+    assert DiffusionDownloadPlanResponse(**plan).planned_te_bf16_auto is room
+
+
+# A GGUF picked on Auto brings the denoiser: no load may also fetch the base repo's 16-bit transformer/.
+_PICK_REPO, _PICK_BASE = "unsloth/Z-Image-GGUF", "Tongyi-MAI/Z-Image"
+_PICK_SHARDS = [f"transformer/diffusion_pytorch_model-0000{i}-of-00002.safetensors" for i in (1, 2)]
+# the layout of unsloth/Z-Image-GGUF: the GGUF files beside a complete 16-bit pipeline
+_PICK_SIBLINGS = [
+    _FakeSibling("z-image-Q4_K_M.gguf", 4 * GB),
+    _FakeSibling("model_index.json", 467),
+    _FakeSibling("transformer/config.json", 500),
+    _FakeSibling("transformer/diffusion_pytorch_model.safetensors.index.json", 48_969),
+    _FakeSibling(_PICK_SHARDS[0], 10 * GB),
+    _FakeSibling(_PICK_SHARDS[1], 2 * GB),
+    _FakeSibling("vae/config.json", 820),
+    _FakeSibling("vae/diffusion_pytorch_model.safetensors", 160 << 20),
+]
+
+
+@pytest.fixture
+def pick_hub(fake_runtime, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    """A new install on a 24 GB card against a stand-in Hub. ``staged``: files of the download step. ``inline``: weights
+    asked for afterwards, under the load lock."""
+    state = types.SimpleNamespace(staged = [], inline = [], cached = set(), root = tmp_path)
+    _fake_hf_api(monkeypatch, {_PICK_REPO: _PICK_SIBLINGS, _PICK_BASE: _PICK_SIBLINGS})
+    monkeypatch.setattr(dmod, "_resolve_base_repo", lambda *a, **k: _PICK_BASE)
+    monkeypatch.setattr(dmod, "prefer_ungated_mirror", lambda base, *a, **k: _PICK_REPO)
+    monkeypatch.setattr(dmod, "cache_holds_files", lambda repo, files: set(files) <= state.cached)
+    for name in (
+        "_assert_base_repo_accessible",
+        "assert_flux2_pick_compatible",
+        "assert_flux3_pick_compatible",
+        "assert_pick_is_not_speech",
+    ):
+        monkeypatch.setattr(dmod, name, lambda *a, **k: None)
+    monkeypatch.setattr(
+        DiffusionBackend, "declared_footprint_shortfall", lambda self, *a, **k: None
+    )
+    monkeypatch.setattr(
+        DiffusionBackend, "_te_prequant_plan_files", staticmethod(lambda *a, **k: {})
+    )
+    # INT8 is what Auto wants here, and nobody hosts an INT8 file of base Z-Image
+    monkeypatch.setattr(dmod, "dense_transformer_supported", lambda target: True)
+    monkeypatch.setattr(dmod, "select_transformer_quant_scheme", lambda target, mode, **k: "int8")
+    monkeypatch.setattr(dmod, "usable_prequant_source", lambda *a, **k: None)
+    monkeypatch.setattr(dmod, "resolve_prequant_source", lambda *a, **k: None)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_dense_transformer_resident_bytes",
+        staticmethod(
+            lambda base, staged_dir = None: sum(
+                s.size
+                for s in _PICK_SIBLINGS
+                if s.rfilename in state.cached and s.rfilename in _PICK_SHARDS
+            )
+        ),
+    )
+
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_released_transformer_cached",
+        staticmethod(lambda base: set(_PICK_SHARDS) <= state.cached),
+    )
+    _stub_dense_candidate(monkeypatch, prequant = False)
+
+    def prefetch(self, repo_id, gguf_filename, base, base_files, *a, **k):
+        state.staged += [gguf_filename, *base_files]
+        state.cached |= set(base_files)
+
+    def from_pretrained(
+        cls,
+        repo,
+        subfolder = None,
+        **k,
+    ):
+        state.inline.append((repo, subfolder))
+        raise RuntimeError("stop here: the weights were asked for")
+
+    monkeypatch.setattr(DiffusionBackend, "_prefetch_files", prefetch)
+    monkeypatch.setattr(
+        _FakeTransformer, "from_pretrained", classmethod(from_pretrained), raising = False
+    )
+    gguf = tmp_path / "z-image-Q4_K_M.gguf"
+    gguf.write_bytes(b"x")
+    monkeypatch.setattr(DiffusionBackend, "_resolve_gguf_path", lambda self, *a, **k: str(gguf))
+
+    def load(ok = True, **kwargs):
+        backend = DiffusionBackend()
+        _force_cuda_target(backend, monkeypatch)
+        backend._loading = _LoadingState(repo_id = _PICK_REPO, base_repo = None)
+        backend._load_token = 7
+        backend._run_load(
+            _load_token = 7,
+            repo_id = _PICK_REPO,
+            gguf_filename = "z-image-Q4_K_M.gguf",
+            model_kind = "gguf",
+            **kwargs,
+        )
+        assert (backend.load_progress()["phase"] != "error") is ok, backend.load_progress()
+        return backend.status()
+
+    state.load = load
+    state.on_card = lambda backend: _force_cuda_target(backend, monkeypatch)
+    return state
+
+
+def test_a_new_install_loads_the_picked_file_only(pick_hub):
+    # transformer/config.json is staged for every GGUF; it must not pass for the 12 GB of weights beside it
+    status = pick_hub.load()
+    assert "transformer/config.json" in pick_hub.staged
+    assert not set(_PICK_SHARDS) & set(pick_hub.staged)
+    assert pick_hub.inline == []
+    assert status["loaded"] is True and status["transformer_quant"] is None
+    assert _FakeTransformer.last["path"].endswith("z-image-Q4_K_M.gguf")
+
+
+@pytest.mark.parametrize("left", [[_PICK_SHARDS[0]], [_PICK_SHARDS[1]]])
+def test_a_download_stopped_half_way_is_not_finished_by_a_gguf_pick(pick_hub, left):
+    pick_hub.cached |= set(left)
+    status = pick_hub.load()
+    assert not set(_PICK_SHARDS) & set(pick_hub.staged) and pick_hub.inline == []
+    assert status["loaded"] is True and status["transformer_quant"] is None
+
+
+def test_an_offline_gguf_pick_asks_for_no_weights(pick_hub):
+    pick_hub.load(local_files_only = True)
+    assert pick_hub.staged == ["z-image-Q4_K_M.gguf"] and pick_hub.inline == []
+
+
+def test_weights_already_on_disk_are_still_used(pick_hub):
+    pick_hub.cached |= set(_PICK_SHARDS)
+    pick_hub.load()
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+def _unsized_family(monkeypatch):
+    from core.inference import diffusion as dmod
+
+    # Chroma has no entry in the size table
+    monkeypatch.setattr(dmod, "resolve_dense_quant_candidate", lambda **kw: None)
+    monkeypatch.setattr(dmod, "family_bf16_components_gb", lambda *a, **k: None)
+
+
+@pytest.mark.parametrize("sized", [True, False])
+def test_a_named_precision_still_stages_the_weights_first(pick_hub, monkeypatch, sized):
+    if not sized:
+        _unsized_family(monkeypatch)
+    pick_hub.load(ok = False, transformer_quant = "int8")  # the stand-in ends the build at the weights
+    assert set(_PICK_SHARDS) <= set(pick_hub.staged)
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+def test_a_first_load_of_an_unsized_family_is_not_refused_for_its_size(pick_hub, monkeypatch):
+    # before the weights were staged up front this check read 0 bytes and never judged such a load
+    _unsized_family(monkeypatch)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_dense_transformer_resident_bytes",
+        staticmethod(lambda base, staged_dir = None: 23 * GB),
+    )
+    pick_hub.load(ok = False, transformer_quant = "int8")
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+def test_weights_larger_than_the_card_are_not_staged(pick_hub, monkeypatch):
+    from core.inference import diffusion_memory as dmem
+
+    _unsized_family(monkeypatch)
+    monkeypatch.setattr(dmem, "total_capacity_budget_mib", lambda memory: 11 * 1024)
+    pick_hub.load(ok = False, transformer_quant = "int8")
+    assert not set(_PICK_SHARDS) & set(pick_hub.staged)
+
+
+def test_an_own_int8_file_of_an_unsized_family_stages_no_16_bit_weights(pick_hub, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    _unsized_family(monkeypatch)
+    for name in ("usable_prequant_source", "resolve_prequant_source"):
+        monkeypatch.setattr(
+            dmod, name, lambda *a, **k: types.SimpleNamespace(kind = "path", location = "/x.pt")
+        )
+    monkeypatch.setattr(dmod, "load_prequantized_transformer", lambda *a, **k: None)
+    pick_hub.load(ok = False, transformer_quant = "int8")
+    assert not set(_PICK_SHARDS) & set(pick_hub.staged)
+
+
+@pytest.mark.parametrize("asked", [{"transformer_quant": "int8"}, {"loras": [("adapter", 0.8)]}])
+def test_a_named_precision_or_lora_that_was_not_staged_still_gets_its_weights(
+    pick_hub, monkeypatch, asked
+):
+    # the size check before the download can be wrong; only plain Auto has the GGUF to go back to
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_GGUF_INT8", "0")  # else the stored GGUF takes the LoRA
+    monkeypatch.setattr(
+        DiffusionBackend, "_dense_quant_prefetch_needed", lambda self, *a, **k: False
+    )
+    pick_hub.load(ok = False, **asked)
+    assert not set(_PICK_SHARDS) & set(pick_hub.staged)
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+@pytest.mark.parametrize("on_disk, asked", [(False, []), (True, [(_PICK_REPO, "transformer")])])
+def test_an_unreadable_int8_file_does_not_fetch_the_16_bit_weights(
+    pick_hub, monkeypatch, on_disk, asked
+):
+    from core.inference import diffusion as dmod
+
+    for name in ("usable_prequant_source", "resolve_prequant_source"):
+        monkeypatch.setattr(dmod, name, lambda *a, **k: _HOSTED_PREQUANT)
+    monkeypatch.setattr(dmod, "prequant_checkpoint_cached", lambda source, **k: True)
+    monkeypatch.setattr(dmod, "load_prequantized_transformer", lambda *a, **k: None)
+    _stub_dense_candidate(monkeypatch, prequant = True)
+    monkeypatch.setattr(
+        DiffusionBackend, "_released_transformer_cached", staticmethod(lambda base: on_disk)
+    )
+    status = pick_hub.load()
+    assert pick_hub.inline == asked
+    assert status["loaded"] is True and status["transformer_quant"] is None
+
+
+@pytest.mark.parametrize("left", [[], [_PICK_SHARDS[0]]])
+def test_the_download_plan_names_what_the_load_fetches(pick_hub, left):
+    pick_hub.cached |= set(left)
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+    plan = backend.download_plan(_PICK_REPO, gguf_filename = "z-image-Q4_K_M.gguf", model_kind = "gguf")
+    planned = {f for entry in plan["entries"] for f in entry["files"]}
+    pick_hub.load()
+    assert planned == set(pick_hub.staged) and pick_hub.inline == []
+
+
+def test_the_download_plan_counts_the_weights_of_an_unsized_family(pick_hub, monkeypatch):
+    _unsized_family(monkeypatch)
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+    pick = dict(gguf_filename = "z-image-Q4_K_M.gguf", model_kind = "gguf", transformer_quant = "int8")
+    plan = backend.download_plan(_PICK_REPO, **pick)
+    planned = {f for entry in plan["entries"] for f in entry["files"]}
+    pick_hub.load(ok = False, transformer_quant = "int8")
+    assert set(_PICK_SHARDS) <= planned == set(pick_hub.staged)

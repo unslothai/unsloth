@@ -135,6 +135,9 @@ def _case_parity(
         for m in (ref, model):
             for p in m.parameters():
                 p.requires_grad_(False)
+    if (lora_kwargs or {}).get("bias") == "lora_only":
+        from unsloth.import_fixes import patch_peft_lora_only_bias
+        patch_peft_lora_only_bias()
     ref_dir, tp_dir = os.path.join(tmp, f"ref{rank}"), os.path.join(tmp, "tp")
     ref.save_pretrained(ref_dir, **(save_kwargs or {}))
     tpn.save_tp_adapter(model, tp_dir, **(save_kwargs or {}))
@@ -1129,10 +1132,101 @@ def _case_sampler_resume(rank, world, tmp, dp, strategy):
     return {"full": full, "resumed": resumed}
 
 
+def _case_load_best(rank, world, tmp, dp, lora):
+    import transformers
+
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth.models import fsdp2_native, tp_native
+    from unsloth.models._utils import patch_gradient_accumulation_fix
+
+    patch_gradient_accumulation_fix(transformers.Trainer)
+    tp = world // dp
+    mesh = init_device_mesh("cpu", (dp, tp), mesh_dim_names = ("dp", "tp"))
+    model = build(LLAMA, lora = lora)
+    if (
+        not lora
+    ):  # The tiny config's pad_token_id = -1 fails GenerationConfig validation in full checkpoints.
+        model.generation_config.pad_token_id = None
+    data = _Rows(list(_batch(model, bsz = 12 * dp, seq = 9)))
+    tp_native.apply_tensor_parallel(model, mesh["tp"])
+    if dp > 1:
+        try:
+            fsdp2_native.shard_model(
+                model, fsdp2_native.FSDP2Config(param_dtype = torch.float32, mesh = mesh["dp"])
+            )
+        except Exception as e:
+            if "torch < 2.7" in str(e) or "torch 2.7+" in str(e):
+                return {"skip": "torch < 2.7: tensor parallel x FSDP2 is refused"}
+            raise
+
+    def local():
+        return {
+            n: (p._local_tensor if hasattr(p, "_local_tensor") else p).detach().clone()
+            for n, p in model.named_parameters()
+            if p.requires_grad
+        }
+
+    snaps = {}
+
+    class Snap(transformers.TrainerCallback):
+        def on_step_end(self, args, state, control, **kwargs):
+            snaps[state.global_step] = local()
+
+    def args(**overrides):
+        # Highest eval loss = best: the loss falls, so the best checkpoint is an early one, not the last.
+        return _trainer_args(
+            os.path.join(tmp, "ckpt"),
+            2,
+            max_steps = 4,
+            save_strategy = "steps",
+            save_steps = 1,
+            eval_strategy = "steps",
+            eval_steps = 1,
+            load_best_model_at_end = True,
+            metric_for_best_model = "eval_loss",
+            greater_is_better = True,
+            save_total_limit = 2,
+            **overrides,
+        )
+
+    refused = _raised(
+        lambda: transformers.Trainer(
+            model = model, args = args(save_only_model = True), train_dataset = data, eval_dataset = data
+        )
+    )
+    trainer = transformers.Trainer(
+        model = model, args = args(), train_dataset = data, eval_dataset = data, callbacks = [Snap()]
+    )
+    mapped = []
+    load_mapped = tp_native._load_payload_mapped
+    tp_native._load_payload_mapped = lambda path: mapped.append(path) or load_mapped(path)
+    try:
+        trainer.train()
+    finally:
+        tp_native._load_payload_mapped = load_mapped
+    best = trainer.state.best_global_step
+    steps = sorted({int(s["step"]) for s in trainer.optimizer.state.values() if "step" in s})
+    return {
+        "best": best,
+        "final": local(),
+        "snaps": snaps,
+        "optimizer_steps": steps,
+        "cached": "_unsloth_tp_resume" in trainer.__dict__,
+        "evals": [h["eval_loss"] for h in trainer.state.log_history if "eval_loss" in h],
+        "refused": refused,
+        "mapped": len(mapped),
+    }
+
+
 def _case_teardown_abort(rank, world, tmp):
     """Stands in for a C++ thread that aborts the interpreter's teardown after the work is done."""
     import atexit
 
+    # This case has no collective to keep rank 0 alive while peers finish Gloo setup.
+    torch.distributed.barrier()
     atexit.register(os.abort)
     return {"rank": rank}
 
@@ -1391,6 +1485,7 @@ CASES = {
     "sharded_random_lora_init": _case_sharded_random_lora_init,
     "sampler": _case_sampler,
     "sampler_resume": _case_sampler_resume,
+    "load_best": _case_load_best,
     "teardown_abort": _case_teardown_abort,
 }
 
@@ -1416,6 +1511,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     try:
         res = CASES[case](rank, world, tmp, **kwargs)
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
+        dist.barrier()  # a case that never talks: a rank that leaves first can cut off a joining peer
         finished = True
     finally:
         dist.destroy_process_group()
@@ -1661,10 +1757,10 @@ def test_tp2_adapter_save_matches_peft_selection(lora_kwargs, save_kwargs):
     )
     _check_parity(results, 2)
     saved = results[0]["saved_tp"]
-    if (
-        lora_kwargs.get("bias") == "all"
-    ):  # "lora_only" saves no base_layer bias on PEFT 0.18 (1 process too)
+    if lora_kwargs.get("bias") == "all":
         assert any("o_proj" in k and k.endswith("bias") for k in saved), sorted(saved)[:8]
+    if lora_kwargs.get("bias") == "lora_only":
+        assert any(k.endswith("base_layer.bias") for k in saved), sorted(saved)[:8]
     if "modules_to_save" in lora_kwargs:
         assert any("modules_to_save" in k or "lm_head" in k for k in saved), sorted(saved)[:8]
 
@@ -2027,6 +2123,29 @@ def test_trainer_length_samplers_resume_like_an_uninterrupted_run(dp, strategy):
         for k, seen in res["resumed"].items():
             assert seen == peer["resumed"][k], (rank, k, seen, peer["resumed"][k])
             assert seen == res["full"][2 * k :], (rank, k, seen, res["full"][2 * k :])
+
+
+@pytest.mark.parametrize("dp,lora", [(1, True), (1, False), (2, True)])
+def test_trainer_load_best_model_at_end_restores_every_rank(dp, lora):
+    results = _spawn("load_best", 2 * dp, dp = dp, lora = lora)
+    if "skip" in results[0]:
+        pytest.skip(results[0]["skip"])
+    for rank, res in enumerate(results):
+        evals = res["evals"]
+        assert len(evals) == 4 and res["best"] == 1 + evals.index(max(evals)) < 4, (
+            rank,
+            res["best"],
+            evals,
+        )
+        assert res["best"] == results[0]["best"], (rank, res["best"])
+        best, last = res["snaps"][res["best"]], res["snaps"][4]
+        assert set(res["final"]) == set(best) and res["final"], rank
+        for name, value in res["final"].items():
+            assert torch.equal(value, best[name]), (rank, name)
+        assert any(not torch.equal(res["final"][n], last[n]) for n in last), rank
+        assert res["optimizer_steps"] == [4] and not res["cached"], (rank, res["optimizer_steps"])
+        assert "save_only_model" in (res["refused"] or ""), res["refused"]
+        assert res["mapped"] == 1, (rank, res["mapped"])
 
 
 def test_a_rank_that_finished_is_not_failed_by_an_abort_in_teardown():

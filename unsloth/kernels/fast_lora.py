@@ -544,8 +544,9 @@ def _shared_lora_backward(
     dX_out,
     need_A = None,
     need_B = None,
+    lora_dX = True,
 ):
-    # Shared X, S: X read once; dX starts as S * dB @ A.t() that base GEMMs accumulate onto.
+    # lora_dX=False returns (dB, A rows) instead of dX, for a base dgrad to add S * dB @ A in its epilogue.
     need_A = (True,) * len(As) if need_A is None else need_A
     need_B = (True,) * len(Bs) if need_B is None else need_B
     A_rows = torch.cat([A.t() for A in As], 0)
@@ -570,15 +571,31 @@ def _shared_lora_backward(
         _tokens_addmm_(dA, dB.t(), X, S)
         d_As = [dA_.t() if need else None for dA_, need in zip(dA.split_with_sizes(rs, 0), need_A)]
         del dA
+    if not lora_dX:
+        return d_As, d_Bs, (dB, A_rows)
+    return d_As, d_Bs, _shared_lora_dX(dB, A_rows, S, dX_out)
+
+
+def _shared_lora_dX(dB, A_rows, S, dX_out):
     if dX_out is None and _is_compiling():
-        dX = torch.addmm(dB.new_zeros(1), dB, A_rows, beta = 0, alpha = S)
-    elif dX_out is None:
+        return torch.addmm(dB.new_zeros(1), dB, A_rows, beta = 0, alpha = S)
+    if dX_out is None:
         # Eager, a fresh buffer (beta 0 never reads it) skips the fill the traced form needs.
-        dX = dB.new_empty((dB.shape[0], A_rows.shape[1])).addmm_(dB, A_rows, beta = 0, alpha = S)
-    else:
-        dX = dX_out
-        addmm_(dX, dB, A_rows, alpha = S, beta = 0)
-    return d_As, d_Bs, dX
+        return dB.new_empty((dB.shape[0], A_rows.shape[1])).addmm_(dB, A_rows, beta = 0, alpha = S)
+    addmm_(dX_out, dB, A_rows, alpha = S, beta = 0)
+    return dX_out
+
+
+def _has_dgrad_lora(W_quant) -> bool:
+    return callable(getattr(type(W_quant), "dgrad_lora", None))
+
+
+def _dgrad_lora_first(dB_A, W_quant, W, dY, S, dX_out):
+    dB, A_rows = dB_A
+    dX = W_quant.dgrad_lora(dY, W, dB, A_rows, S)
+    if dX is None:
+        dX = W_quant.dgrad_accum(dY, W, _shared_lora_dX(dB, A_rows, S, dX_out))
+    return dX
 
 
 def _lora_traced_ok(*lora_weights, X = None):
@@ -1341,6 +1358,7 @@ class LoRA_MLP(torch.autograd.Function):
         del h
 
         if fused and gateS == upS and df.dtype == de.dtype == dY.dtype:
+            up_dgrad_lora = _has_dgrad_lora(upW_quant)
             (d_gateA, d_upA), (d_gateB, d_upB), dX = _shared_lora_backward(
                 X,
                 (de, df),
@@ -1350,8 +1368,11 @@ class LoRA_MLP(torch.autograd.Function):
                 X if dX_into_X else None,
                 need_A = (need_gateA, need_upA),
                 need_B = (need_gateB, need_upB),
+                lora_dX = not up_dgrad_lora,
             )
-            if has_fp8_dgrad(upW_quant):
+            if up_dgrad_lora:
+                dX = _dgrad_lora_first(dX, upW_quant, upW, df, gateS, X if dX_into_X else None)
+            elif has_fp8_dgrad(upW_quant):
                 dX = upW_quant.dgrad_accum(df, upW, dX)
             else:
                 _base_dgrad_accum(dX, df, upW, upW_quant)
@@ -1990,6 +2011,7 @@ class LoRA_QKV(torch.autograd.Function):
             )
             and dQ.dtype == dK.dtype == dV.dtype
         ):
+            q_dgrad_lora = _has_dgrad_lora(QW_quant)
             (d_QA, d_KA, d_VA), (d_QB, d_KB, d_VB), dX = _shared_lora_backward(
                 X,
                 (dQ, dK, dV),
@@ -1999,9 +2021,13 @@ class LoRA_QKV(torch.autograd.Function):
                 X if dX_into_X else None,
                 need_A = (need_QA, need_KA, need_VA),
                 need_B = (need_QB, need_KB, need_VB),
+                lora_dX = not q_dgrad_lora,
             )
             for W_, W_quant_, dY_ in ((QW, QW_quant, dQ), (KW, KW_quant, dK), (VW, VW_quant, dV)):
-                if has_fp8_dgrad(W_quant_):
+                if q_dgrad_lora:
+                    dX = _dgrad_lora_first(dX, W_quant_, W_, dY_, QS, X if dX_into_X else None)
+                    q_dgrad_lora = False
+                elif has_fp8_dgrad(W_quant_):
                     dX = W_quant_.dgrad_accum(dY_, W_, dX)
                 elif W_quant_ is None:
                     addmm_(dX, dY_, W_)
@@ -2280,16 +2306,19 @@ class LoRA_W(torch.autograd.Function):
             _fused_reused(ctx, dY.dtype) or _lora_fused_ok(W, W_quant, dY.dtype)
         ):
             # dX starts as the rank-r term; the base GEMM accumulates onto it in its epilogue.
-            if _is_compiling():
-                dX = torch.addmm(y_dB.new_zeros(1), y_dB, A.t(), beta = 0, alpha = S)
+            if _has_dgrad_lora(W_quant):
+                dX = _dgrad_lora_first((y_dB, A.t()), W_quant, W, dY, S, None)
             else:
-                dX = y_dB.new_empty((y_dB.shape[0], A.shape[0])).addmm_(
-                    y_dB, A.t(), beta = 0, alpha = S
-                )
-            if has_fp8_dgrad(W_quant):
-                dX = W_quant.dgrad_accum(dY, W, dX)
-            else:
-                _base_dgrad_accum(dX, dY, W, W_quant)
+                if _is_compiling():
+                    dX = torch.addmm(y_dB.new_zeros(1), y_dB, A.t(), beta = 0, alpha = S)
+                else:
+                    dX = y_dB.new_empty((y_dB.shape[0], A.shape[0])).addmm_(
+                        y_dB, A.t(), beta = 0, alpha = S
+                    )
+                if has_fp8_dgrad(W_quant):
+                    dX = W_quant.dgrad_accum(dY, W, dX)
+                else:
+                    _base_dgrad_accum(dX, dY, W, W_quant)
             del W
         else:
             if has_fp8_dgrad(W_quant):

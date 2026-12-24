@@ -13,6 +13,9 @@ except Exception:  # pragma: no cover
     triton = None
     tl = None
 
+# As unsloth/fake_tensors.py, without the relative import: tests load this file on its own.
+_cpp_is_fake = torch._C._is_fake_tensor if hasattr(torch._C, "_CppFakeTensorMode") else None
+
 __all__ = [
     "FUSED_RESIDUAL_STATS",
     "fused_residual_enabled",
@@ -46,6 +49,7 @@ def fused_residual_supported(block_states, partial_block_states, query) -> bool:
     # Exact types only: DTensor and other subclasses keep the stock path.
     if not all(
         type(t) in (torch.Tensor, torch.nn.Parameter)
+        and not (_cpp_is_fake is not None and _cpp_is_fake(t))
         for t in (block_states, partial_block_states, query)
     ):
         return False
@@ -94,11 +98,11 @@ if triton is not None:
         sb_row,
         sb_blk,
         sp_row,
-        NB: tl.constexpr,
-        NP: tl.constexpr,
-        QN: tl.constexpr,
-        QP: tl.constexpr,
-        BH: tl.constexpr,
+        NB: tl.constexpr,  # completed block states per row
+        NP: tl.constexpr,  # power of two >= NB + 1 (the completed blocks and the partial one)
+        QN: tl.constexpr,  # residual queries per row
+        QP: tl.constexpr,  # power of two >= QN
+        BH: tl.constexpr,  # hidden columns per loop step
     ):
         row = tl.program_id(0).to(tl.int64)
         i = tl.arange(0, NP)
@@ -160,11 +164,11 @@ if triton is not None:
         sb_row,
         sb_blk,
         sp_row,
-        NB: tl.constexpr,
-        NP: tl.constexpr,
-        QN: tl.constexpr,
-        QP: tl.constexpr,
-        BH: tl.constexpr,
+        NB: tl.constexpr,  # completed block states per row
+        NP: tl.constexpr,  # power of two >= NB + 1 (the completed blocks and the partial one)
+        QN: tl.constexpr,  # residual queries per row
+        QP: tl.constexpr,  # power of two >= QN
+        BH: tl.constexpr,  # hidden columns per loop step
     ):
         row = tl.program_id(0).to(tl.int64)
         i = tl.arange(0, NP)
@@ -289,6 +293,7 @@ class _FusedResidual(torch.autograd.Function):
                     QP = qp,
                     BH = _BLOCK_H,
                     num_warps = 4,
+                    enable_fp_fusion = True,
                 )
         FUSED_RESIDUAL_STATS["forward"] += 1
         # Save the inputs as given, not copies; r and qx add N + Q * N floats a row.
@@ -329,6 +334,7 @@ class _FusedResidual(torch.autograd.Function):
                     QP = qp,
                     BH = _BLOCK_H,
                     num_warps = 4,
+                    enable_fp_fusion = True,
                 )
         FUSED_RESIDUAL_STATS["backward"] += 1
         return db.view(*lead, nb, hidden), dp.view(*lead, hidden), None, None

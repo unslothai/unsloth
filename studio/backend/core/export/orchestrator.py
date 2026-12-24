@@ -703,10 +703,14 @@ class ExportOrchestrator:
         expected_checkpoint: Optional[str] = None,
         op_id: Optional[str] = None,
         reap: Optional[dict] = None,
+        qat_scheme: Optional[str] = None,
+        qat_distill = None,
     ) -> Tuple[bool, str, Optional[str]]:
         return self._run_export(
             "merged",
             {
+                "qat_scheme": qat_scheme,
+                "qat_distill": qat_distill,
                 "save_directory": save_directory,
                 "format_type": format_type,
                 "push_to_hub": push_to_hub,

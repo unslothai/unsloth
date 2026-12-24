@@ -950,3 +950,46 @@ def test_memory_replay_reaches_plain_managed_chat(native, monkeypatch, stream, e
     assert "update_memory" in text
     assert "Memory updated: personal.language" in text
     assert "What do you remember?" in text
+
+
+def test_managed_engine_searches_an_mcp_catalog_too_big_for_its_window(
+    native, tmp_path, monkeypatch
+):
+    import test_mcp_servers as mcp_test
+
+    mcp_test._cache_server_tools(tmp_path, monkeypatch, [mcp_test._PING, mcp_test._big_mcp_tool()])
+    run(route_test._request(mcp_enabled = True, permission_mode = "off", thread_id = "t1"))
+    assert [t["function"]["name"] for t in native[1][0]["tools"]] == ["mcp_tool_search"]
+
+
+def test_managed_engine_keeps_a_tool_an_earlier_search_loaded(native, tmp_path, monkeypatch):
+    import test_mcp_servers as mcp_test
+    from core.inference.tools import cached_mcp_tools
+    from models.inference import ChatMessage
+
+    mcp_test._cache_server_tools(tmp_path, monkeypatch, [mcp_test._PING, mcp_test._big_mcp_tool()])
+    big = next(s for s in cached_mcp_tools()[0] if "query" in s["function"]["name"])
+    name = big["function"]["name"]
+    search = {
+        "id": "s1",
+        "type": "function",
+        "function": {"name": "mcp_tool_search", "arguments": "{}"},
+    }
+    history = [
+        ChatMessage(role = "user", content = "query rows"),
+        ChatMessage(role = "assistant", content = None, tool_calls = [search]),
+        ChatMessage(
+            role = "tool",
+            tool_call_id = "s1",
+            name = "mcp_tool_search",
+            content = f"  schema: {json.dumps(big)}",
+        ),
+        ChatMessage(role = "assistant", content = "Loaded."),
+        ChatMessage(role = "user", content = "now run it"),
+    ]
+    run(
+        route_test._request(
+            messages = history, mcp_enabled = True, permission_mode = "off", thread_id = "t1"
+        )
+    )
+    assert [t["function"]["name"] for t in native[1][0]["tools"]] == ["mcp_tool_search", name]

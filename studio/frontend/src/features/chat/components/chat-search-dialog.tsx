@@ -9,6 +9,18 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { scheduleAfterModalClose } from "@/components/command-palette-helpers";
+import { SegmentedPill } from "@/components/segmented-control";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { Copy01Icon } from "@/lib/copy-icon";
+import { toast } from "@/lib/toast";
+import {
   COMPOSER_INPUT_SELECTOR,
   isImeComposing,
   triggerShortcut,
@@ -18,16 +30,23 @@ import {
 } from "@/features/settings/hooks/use-shortcut";
 import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
 import { type TranslationKey, useT } from "@/i18n";
-import { MessageCircleIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
   Cancel01Icon,
   DashboardCircleIcon,
+  ArchiveIcon,
+  ArrowUpRight01Icon,
+  Edit03Icon,
+  MoreHorizontalIcon,
+  PinIcon,
+  PinOffIcon,
+  ViewIcon,
+  ViewOffSlashIcon,
   FlimSlateIcon,
   ImageIcon,
   LayoutTwoColumnIcon,
   PencilEdit02Icon,
-  Search01Icon,
   BubbleChatTemporaryIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -43,6 +62,7 @@ import {
   useDeferredValue,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type {
@@ -66,6 +86,8 @@ import {
   useChatSearchSources,
 } from "../hooks/use-chat-search-sources";
 import { useChatSearchStore } from "../stores/chat-search-store";
+import { useChatRowActionsStore } from "../stores/chat-row-actions-store";
+import { usePinnedProjectsStore } from "../stores/pinned-projects-store";
 import { isCompactChatSearchList } from "../utils/chat-search-list-height";
 import {
   ALL_TAB_GROUP_LIMIT,
@@ -146,7 +168,17 @@ const ACTIONS: Action[] = [
 const NAVIGATION_KEYS = new Set(["ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const ROW_CLASS =
-  "relative flex cursor-pointer select-none items-center gap-3 rounded-full px-3 py-2.5 text-sm outline-hidden data-selected:bg-muted data-selected:text-foreground";
+  "group/row relative flex cursor-pointer select-none items-center gap-3 rounded-xl px-3 py-2.5 text-sm outline-hidden data-selected:bg-muted data-selected:text-foreground";
+
+interface MenuEntry {
+  key: string;
+  icon: IconSvgElement;
+  label: string;
+  run: () => void;
+  destructive?: boolean;
+}
+
+const SEARCH_SURFACE = ".chat-search-surface";
 
 export function ChatSearchDialog() {
   const t = useT();
@@ -175,6 +207,11 @@ export function ChatSearchDialog() {
   // The deferred value must not hold a previous filter over a reopened dialog.
   const activeQuery = query === "" ? "" : deferredQuery;
   const [rowLimit, setRowLimit] = useState(INITIAL_ROW_COUNT);
+  const [menuKey, setMenuKey] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const actionsFor = useChatRowActionsStore((s) => s.actionsFor);
+  const pinnedProjectIds = usePinnedProjectsStore((s) => s.pinnedIds);
+  const toggleProjectPin = usePinnedProjectsStore((s) => s.togglePin);
   const [compactList, setCompactList] = useState(() =>
     isCompactChatSearchList(true, chatSearchIndexHasRows()),
   );
@@ -204,6 +241,7 @@ export function ChatSearchDialog() {
       setTab("all");
       setMoved(false);
       setSelected("");
+      setMenuKey(null);
       setRowLimit(INITIAL_ROW_COUNT);
       setCompactList(
         isCompactChatSearchList(true, otherRows || chatSearchIndexHasRows()),
@@ -342,6 +380,82 @@ export function ChatSearchDialog() {
     ...(showActions ? visibleActions.map((action) => `action:${action.id}`) : []),
   ]);
 
+  const current = moved && shownKeys.has(selected) ? selected : firstKey;
+  const threadById = useMemo(
+    () => new Map(threads.map((thread) => [thread.id, thread])),
+    [threads],
+  );
+
+  // Rename and Delete open dialogs, which must wait for this one to unmount.
+  const afterClose = (action: () => void) => () => {
+    close();
+    scheduleAfterModalClose(
+      action,
+      () => document.querySelector(SEARCH_SURFACE) !== null,
+    );
+  };
+
+  const menuFor = (row: Row): MenuEntry[] => {
+    const entries: MenuEntry[] = [
+      { key: "open", icon: ArrowUpRight01Icon, label: t("shell.search.menu.open"), run: () => activate(row) },
+    ];
+    const id = row.key.slice(row.key.indexOf(":") + 1);
+    if (row.kind === "chats") {
+      const item = threadById.get(id);
+      const actions = item && actionsFor ? actionsFor(item) : null;
+      if (actions) {
+        entries.push(
+          {
+            key: "pin",
+            icon: actions.pinned ? PinOffIcon : PinIcon,
+            label: t(actions.pinned ? "shell.search.menu.unpin" : "shell.search.menu.pin"),
+            run: actions.togglePin,
+          },
+          { key: "rename", icon: Edit03Icon, label: t("shell.search.menu.rename"), run: afterClose(actions.rename) },
+          { key: "archive", icon: ArchiveIcon, label: t("shell.search.menu.archive"), run: actions.archive },
+          {
+            key: "unread",
+            icon: actions.unread ? ViewIcon : ViewOffSlashIcon,
+            label: t(actions.unread ? "shell.search.menu.markRead" : "shell.search.menu.markUnread"),
+            run: actions.toggleUnread,
+          },
+          {
+            key: "delete",
+            icon: TrashIcon,
+            label: t("shell.search.menu.delete"),
+            run: afterClose(actions.remove),
+            destructive: true,
+          },
+        );
+      }
+    } else if (row.kind === "projects") {
+      const pinned = pinnedProjectIds.includes(id);
+      entries.push({
+        key: "pin",
+        icon: pinned ? PinOffIcon : PinIcon,
+        label: t(
+          pinned ? "shell.search.menu.unpin" : "shell.search.menu.pin",
+        ),
+        run: () => toggleProjectPin(id),
+      });
+    } else {
+      entries.push({
+        key: "copy",
+        icon: Copy01Icon,
+        label: t("shell.search.menu.copyName"),
+        run: () =>
+          void copyToClipboard(row.title).then((ok) => {
+            if (ok) toast.success(t("shell.search.menu.copied"));
+          }),
+      });
+    }
+    return entries;
+  };
+
+  const openMenu = (key: string) => {
+    if (!key.startsWith("action:")) setMenuKey(key);
+  };
+
   const activate = (row: Row) => {
     // The list can trail the input by a render; only open rows the live query matches.
     if (query === activeQuery) return go(row.open)();
@@ -396,7 +510,7 @@ export function ChatSearchDialog() {
           opener.focus({ preventScroll: true });
         }
       }}
-      className="chat-search-surface rounded-3xl! max-sm:rounded-none! top-[calc(50%+var(--studio-window-chrome-top,0px)/2)] -translate-y-1/2 w-[calc(635px*var(--ui-space-scale,1))] max-w-[calc(100%-2rem)] gap-0 p-0 ring-0 duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] sm:max-w-[calc(635px*var(--ui-space-scale,1))]"
+      className="chat-search-surface rounded-3xl! max-sm:rounded-none! top-[calc(50%+var(--studio-window-chrome-top,0px)/2)] -translate-y-1/2 w-[calc(680px*var(--ui-space-scale,1))] max-w-[calc(100%-2rem)] gap-0 p-0 ring-0 duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] sm:max-w-[calc(680px*var(--ui-space-scale,1))]"
       overlayClassName="bg-transparent supports-backdrop-filter:backdrop-blur-none"
     >
       <Command
@@ -406,15 +520,16 @@ export function ChatSearchDialog() {
         onValueChange={setSelected}
         onKeyDown={(e) => {
           if (NAVIGATION_KEYS.has(e.key)) setMoved(true);
+          if (e.key === "Enter" && e.altKey && current) {
+            // cmdk skips its own Enter handling once the event is prevented.
+            e.preventDefault();
+            openMenu(current);
+          }
         }}
       >
-        <div className="flex items-center gap-3 border-b border-border/40 px-4 py-3">
-          <HugeiconsIcon
-            icon={Search01Icon}
-            strokeWidth={2}
-            className="size-4 shrink-0 text-muted-foreground"
-          />
+        <div className="flex items-center gap-3 pt-4 pr-5 pb-2 pl-7">
           <CommandPrimitive.Input
+            ref={inputRef}
             placeholder={t("shell.search.placeholder")}
             // Controlled: reopening mid exit-animation would otherwise keep cmdk's previous text.
             value={query}
@@ -424,7 +539,7 @@ export function ChatSearchDialog() {
               setSelected("");
             }}
             onKeyDown={onInputKeyDown}
-            className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            className="h-9 flex-1 bg-transparent text-ui-16 outline-none placeholder:text-muted-foreground"
           />
           <button
             type="button"
@@ -432,21 +547,22 @@ export function ChatSearchDialog() {
             onKeyDown={(e) => {
               if (e.key === "Enter") e.stopPropagation();
             }}
-            className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             aria-label={t("common.close")}
           >
             <HugeiconsIcon
               icon={Cancel01Icon}
-              strokeWidth={2}
-              className="size-4"
+              strokeWidth={1.75}
+              className="size-[calc(18px*var(--ui-space-scale,1))]"
             />
           </button>
         </div>
         <div
           role="tablist"
           aria-label={t("shell.search.placeholder")}
-          className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-border/40 px-3 py-2"
+          className="no-scrollbar flex overflow-x-auto border-b border-border/40 px-5 pt-1 pb-3"
         >
+          <div className="hub-tab-toggle relative inline-flex h-9 shrink-0 items-center rounded-full">
           {CHAT_SEARCH_TABS.map((entry) => (
             <button
               key={entry}
@@ -460,20 +576,24 @@ export function ChatSearchDialog() {
                 if (e.key === "Enter") e.stopPropagation();
               }}
               className={cn(
-                "shrink-0 rounded-full px-3 py-1 text-ui-13 font-medium transition-colors",
+                "relative inline-flex h-9 shrink-0 items-center rounded-full px-3.5 text-sm font-medium transition-colors",
                 entry === tab
-                  ? "bg-muted text-foreground"
+                  ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
+              {entry === tab && <SegmentedPill group="chat-search-tab-pill" />}
               {t(`shell.search.tabs.${entry}`)}
             </button>
           ))}
+          </div>
         </div>
         <CommandList
+          ref={watchListFade}
           onPointerMove={() => setMoved(true)}
           className={cn(
-            "cmd-native-scrollbar hover-scrollbar p-1",
+            "cmd-native-scrollbar hover-scrollbar px-3 py-1.5",
+            "data-[more-below]:[mask-image:linear-gradient(to_bottom,#000_calc(100%-56px),rgb(0_0_0/0.55)_calc(100%-24px),transparent)]",
             compactList ? "max-h-[calc(420px*var(--ui-space-scale,1))]" : "h-[calc(420px*var(--ui-space-scale,1))] max-h-[60dvh]",
           )}
         >
@@ -488,22 +608,46 @@ export function ChatSearchDialog() {
                   heading={group.heading}
                   className="p-0"
                 >
-                  {group.rows.map((row) => (
-                    <CommandPrimitive.Item
-                      key={row.key}
-                      value={row.key}
-                      onSelect={() => activate(row)}
-                      className={ROW_CLASS}
-                    >
-                      <RowGlyph icon={row.icon} />
-                      <span className="min-w-0 flex-1 truncate text-ui-13 font-medium">
-                        {row.title}
-                      </span>
-                      <span className="shrink-0 text-ui-11 text-muted-foreground">
-                        {row.meta ?? t(`shell.search.when.${whenKey(row.time)}`)}
-                      </span>
-                    </CommandPrimitive.Item>
-                  ))}
+                  {group.rows.map((row) => {
+                    const when = row.meta ?? t(`shell.search.when.${whenKey(row.time)}`);
+                    return (
+                      <CommandPrimitive.Item
+                        key={row.key}
+                        value={row.key}
+                        onSelect={() => activate(row)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setSelected(row.key);
+                          setMoved(true);
+                          openMenu(row.key);
+                        }}
+                        className={ROW_CLASS}
+                      >
+                        <RowGlyph icon={row.icon} />
+                        <span className="min-w-0 flex-1 truncate text-ui-14">
+                          {row.title}
+                        </span>
+                        <span
+                          className={cn(
+                            "shrink-0 text-ui-12 text-muted-foreground",
+                            (current === row.key || menuKey === row.key) && "invisible",
+                          )}
+                        >
+                          {when}
+                        </span>
+                        {(current === row.key || menuKey === row.key) && (
+                          <RowMenu
+                            title={row.title}
+                            subtitle={`${t(`shell.search.kinds.${row.kind}`)} · ${when}`}
+                            entries={menuFor(row)}
+                            open={menuKey === row.key}
+                            onOpenChange={(open) => setMenuKey(open ? row.key : null)}
+                            onCloseFocus={() => inputRef.current?.focus({ preventScroll: true })}
+                          />
+                        )}
+                      </CommandPrimitive.Item>
+                    );
+                  })}
                 </CommandGroup>
               ),
           )}
@@ -522,7 +666,7 @@ export function ChatSearchDialog() {
             </CommandGroup>
           )}
         </CommandList>
-        <div className="flex items-center gap-5 border-t border-border/40 px-5 py-2.5 text-ui-11 text-muted-foreground max-sm:hidden">
+        <div className="flex items-center gap-5 border-t border-border/40 px-7 py-3 text-ui-12 text-muted-foreground max-sm:hidden">
           <FooterHint label={t("shell.search.footer.close")}>
             <Key>Esc</Key>
           </FooterHint>
@@ -530,13 +674,34 @@ export function ChatSearchDialog() {
             <Key>←</Key>
             <Key>→</Key>
           </FooterHint>
-          <FooterHint label={t("shell.search.footer.open")}>
+          <FooterHint label={t("shell.search.footer.actions")}>
+            <Key>{ALT_KEY}</Key>
             <Key>↵</Key>
           </FooterHint>
+          <span className="ml-auto">
+            <FooterHint label={t("shell.search.footer.open")}>
+              <Key>↵</Key>
+            </FooterHint>
+          </span>
         </div>
       </Command>
     </CommandDialog>
   );
+}
+
+function watchListFade(list: HTMLDivElement | null) {
+  if (!list) return;
+  const update = () =>
+    list.toggleAttribute("data-more-below", list.scrollHeight - list.scrollTop - list.clientHeight > 1);
+  const observer = new ResizeObserver(update);
+  observer.observe(list);
+  if (list.firstElementChild) observer.observe(list.firstElementChild);
+  list.addEventListener("scroll", update, { passive: true });
+  update();
+  return () => {
+    observer.disconnect();
+    list.removeEventListener("scroll", update);
+  };
 }
 
 const FORMAT_LABELS: Partial<Record<ModelInventoryFormat, string>> = {
@@ -678,19 +843,113 @@ function ActionItem({
       className={ROW_CLASS}
     >
       <RowGlyph icon={action.icon} />
-      <span className="min-w-0 flex-1 truncate text-ui-13 font-medium">
+      <span className="min-w-0 flex-1 truncate text-ui-14">
         {t(action.labelKey)}
       </span>
-      {label && (
-        <span className="shrink-0 text-ui-11 text-muted-foreground">
-          {label}
-        </span>
-      )}
+      {label && <span className={SHORTCUT_PILL}>{label}</span>}
     </CommandPrimitive.Item>
   );
 }
 
-const GLYPH_CLASS = "size-4 shrink-0 text-muted-foreground";
+const GLYPH_CLASS = "size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground";
+
+const SHORTCUT_PILL =
+  "inline-flex h-6 min-w-6 shrink-0 items-center justify-center gap-0.5 rounded-full bg-muted px-2 font-sans text-ui-12 text-muted-foreground group-data-selected/row:bg-background group-data-highlighted/dropdown-menu-item:bg-background";
+
+const ALT_KEY =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌥" : "Alt";
+
+function RowMenu({
+  title,
+  subtitle,
+  entries,
+  open,
+  onOpenChange,
+  onCloseFocus,
+}: {
+  title: string;
+  subtitle: string;
+  entries: MenuEntry[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCloseFocus: () => void;
+}) {
+  const t = useT();
+  const run = (entry: MenuEntry) => {
+    onOpenChange(false);
+    entry.run();
+  };
+  return (
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={t("shell.search.menu.more", { title })}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.stopPropagation();
+          }}
+          className="absolute top-1/2 right-2 flex size-7 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground data-[state=open]:text-foreground"
+        >
+          <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} className="size-4" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="right"
+        align="start"
+        sideOffset={12}
+        className="w-[calc(240px*var(--ui-space-scale,1))] rounded-2xl p-1.5"
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          onCloseFocus();
+        }}
+        // React bubbles portal events to the row, whose click would also open the result.
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          const index = Number(e.key) - 1;
+          if (/^[1-9]$/.test(e.key) && entries[index]) {
+            e.preventDefault();
+            run(entries[index]);
+          }
+        }}
+      >
+        <div className="px-3 pt-2 pb-2.5">
+          <div className="truncate text-ui-14 font-medium text-foreground">{title}</div>
+          <div className="truncate text-ui-12 text-muted-foreground">{subtitle}</div>
+        </div>
+        <DropdownMenuSeparator />
+        {entries.map((entry, index) => (
+          <MenuRow key={entry.key} entry={entry} index={index} onRun={run} />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function MenuRow({
+  entry,
+  index,
+  onRun,
+}: {
+  entry: MenuEntry;
+  index: number;
+  onRun: (entry: MenuEntry) => void;
+}) {
+  return (
+    <>
+      {entry.destructive && <DropdownMenuSeparator />}
+      <DropdownMenuItem
+        variant={entry.destructive ? "destructive" : "default"}
+        onSelect={() => onRun(entry)}
+      >
+        <HugeiconsIcon icon={entry.icon} strokeWidth={1.75} className="size-icon" />
+        <span className="flex-1">{entry.label}</span>
+        <kbd className={SHORTCUT_PILL}>{index + 1}</kbd>
+      </DropdownMenuItem>
+    </>
+  );
+}
 
 function RowGlyph({ icon }: { icon: RowIcon }) {
   if (isHugeicon(icon)) {
@@ -715,7 +974,7 @@ function FooterHint({ label, children }: { label: string; children: ReactNode })
 
 function Key({ children }: { children: ReactNode }) {
   return (
-    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded-full border border-border/60 px-1 font-sans text-ui-11 text-muted-foreground">
+    <kbd className={SHORTCUT_PILL}>
       {children}
     </kbd>
   );

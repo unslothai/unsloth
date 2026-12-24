@@ -9,6 +9,7 @@ import contextlib
 import copy
 import functools
 import pathlib
+import sys
 import threading
 import types
 
@@ -46,7 +47,12 @@ def _utils():
         if (isinstance(node, ast.FunctionDef) and node.name in functions)
         or (isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names)
     ]
+    # snapshot_residual_lora_init imports a sibling file: give it one without importing unsloth.
+    package = types.ModuleType("_residual_lora_models")
+    package.__path__ = [str(_MODELS)]
+    sys.modules[package.__name__] = package
     namespace = {
+        "__name__": f"{package.__name__}._utils",
         "torch": torch,
         "contextlib": contextlib,
         "functools": functools,
@@ -115,6 +121,7 @@ def test_merged_save_after_reload_keeps_trained_weights(tmp_path, monkeypatch, p
         "trust_remote_code": False,
         "fast_pissa": False,
         "fast_lora_init": None,
+        "_report_unplaced": contextlib.nullcontext(),
         "block_swap_shaped": lambda *args, **kwargs: contextlib.nullcontext(),
     }
     exec(compile(ast.Module([_load_blocks()[path]], []), "loader.py", "exec"), namespace)
