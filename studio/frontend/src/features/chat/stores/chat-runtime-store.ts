@@ -1831,6 +1831,8 @@ function buildThreadScopedSnapshot(threadId: string): ThreadScopedSettings {
     settings.permissionMode = activeThreadScopedSettings.permissionMode;
   }
   restoreChatOwnedValues(threadId, settings);
+  // Off for as long as the chat was temporary, so saving it must not turn the default on.
+  if (temporaryChatSettings.has(threadId)) settings.deepResearchEnabled = false;
   if (threadId === threadScopedSettingsThreadId) withoutUnownedSampling(settings);
   Object.assign(settings, withSavedChatFullAccess(threadId, {}));
   if (threadId === threadScopedSettingsThreadId) {
@@ -2714,6 +2716,16 @@ export function resolveToolsEnabledOnLoad(
     toolsEnabled: preference("toolsEnabled"),
     codeToolsEnabled: preference("codeToolsEnabled"),
   };
+}
+
+/** What a new chat's Deep Research pill shows once nothing holds it off any more. */
+function restoredDeepResearch(state: ChatRuntimeStore): boolean {
+  return (
+    state.permissionMode !== "full" &&
+    !isPillClampedOff(state, "deepResearchEnabled") &&
+    !hasPinnedResearchConflict() &&
+    pillPreference("deepResearchEnabled")
+  );
 }
 
 function saveBool(key: string, value: boolean): void {
@@ -6819,12 +6831,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   },
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
   setIncognito: (incognito) => {
-    if (incognito) saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
-    set(
-      incognito
-        ? { incognito, deepResearchEnabled: false }
-        : { incognito },
-    );
+    // Never saved: a launch into a temporary chat runs this before the server can answer.
+    set((state) => {
+      if (incognito) return { incognito, deepResearchEnabled: false };
+      const onDefaults =
+        state.activeThreadId === null &&
+        threadScopedSettingsThreadId === null &&
+        pendingPairingThreadId === null;
+      if (!state.incognito || !onDefaults) return { incognito };
+      return { incognito, deepResearchEnabled: restoredDeepResearch({ ...state, incognito }) };
+    });
   },
   setSettingsPanelOpen: (settingsPanelOpen) => set({ settingsPanelOpen }),
   setEditingMessageId: (id) => set({ editingMessageId: id }),
