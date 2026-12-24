@@ -19,6 +19,7 @@ LAMB and LARS refuse."""
 
 import os
 import struct
+import sys
 import weakref
 from collections import abc as container_abcs, defaultdict
 from copy import deepcopy
@@ -1987,6 +1988,12 @@ def _refuse_bnb_state(optimizer, state_dict):
             )
 
 
+# Windows uses the stand-in also when the package is there.
+USE_THE_PACKAGE = "install bitsandbytes" + (
+    " and set the environment variable UNSLOTH_BNB_SHIM=0" if sys.platform == "win32" else ""
+)
+
+
 def torch_optimizer_fallback(name, base):
     """A `base` subclass named `name` whose construction returns a plain `base` (torch) optimizer,
     ignoring bitsandbytes-only arguments (SGD / RMSprop / Adagrad: no 8-bit state here)."""
@@ -2003,7 +2010,7 @@ def torch_optimizer_fallback(name, base):
             raise RuntimeError(
                 f"Unsloth: `{name}` without bitsandbytes runs torch.optim.{base.__name__}, which "
                 "cannot step float16 parameters safely. Train float32 / bfloat16 parameters, "
-                "or install bitsandbytes."
+                f"or {USE_THE_PACKAGE}."
             )
         if name not in _NOTICED:
             _NOTICED.add(name)

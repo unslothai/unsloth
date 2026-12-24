@@ -15,6 +15,7 @@ from .ademamix import (
 )
 from .lion import Lion, Lion8bit, Lion32bit, PagedLion, PagedLion8bit, PagedLion32bit
 from .optimizer import (
+    USE_THE_PACKAGE,
     GlobalOptimManager,
     Optimizer1State,
     Optimizer2State,
@@ -38,7 +39,7 @@ def _unsupported(name):
     def __init__(self, *args, **kwargs):
         raise RuntimeError(
             f"Unsloth: `{name}` needs the bitsandbytes package (no torch equivalent). Use "
-            "optim='adamw_torch' or install bitsandbytes."
+            f"optim='adamw_torch' or {USE_THE_PACKAGE}."
         )
 
     return type(
