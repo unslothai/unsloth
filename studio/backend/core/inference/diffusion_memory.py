@@ -1615,6 +1615,18 @@ def _cuda_memory(backend: str) -> tuple[Optional[int], Optional[int], str]:
     return _cuda_memory_reading(backend)[:3]
 
 
+def _windows_card_limit_mib(ordinal: Optional[int]) -> Optional[tuple[int, int]]:
+    """``rocm_windows_apu_card_bytes`` in MiB; None keeps the driver's reading."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from utils.hardware import rocm_windows_apu_card_bytes
+        card = rocm_windows_apu_card_bytes(ordinal)
+    except Exception:  # noqa: BLE001 - an optional reading
+        return None
+    return None if card is None else (card[0] >> 20, card[1] >> 20)
+
+
 def _cuda_memory_reading(
     backend: str, *, ordinal: Optional[int] = None
 ) -> tuple[Optional[int], Optional[int], str, Optional[str]]:
@@ -1636,11 +1648,10 @@ def _cuda_memory_reading(
         except Exception:
             pass
         free_mib, total_mib = int(free // (1024 * 1024)), int(total // (1024 * 1024))
-        if kind == "unified_memory" and sys.platform == "win32":
-            from utils.hardware import rocm_windows_apu_card_bytes
-            card = rocm_windows_apu_card_bytes(ordinal)
+        if kind == "unified_memory":
+            card = _windows_card_limit_mib(ordinal)
             if card is not None:
-                return card[0] >> 20, card[1] >> 20, kind, WINDOWS_CARD_LIMIT
+                return card[0], card[1], kind, WINDOWS_CARD_LIMIT
         # ROCm APUs over-report free (free == total on Windows HIP): never credit host memory.
         if kind == "unified_memory" and not _torch_is_rocm(torch):
             commit = _windows_integrated_commit_credit_mib(free_mib, total_mib)
