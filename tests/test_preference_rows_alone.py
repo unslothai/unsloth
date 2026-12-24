@@ -116,7 +116,7 @@ def test_rows_alone_equal_the_padded_batch(build, left):
         torch.testing.assert_close(got_grads[name], grad, rtol = 1e-8, atol = 1e-9)
 
 
-def test_auto_runs_rows_alone_only_where_padding_costs_more(monkeypatch):
+def test_auto_keeps_a_batch_that_fits_together(monkeypatch):
     model = _llama()
     ids, mask = packed._batch(LENGTHS, WIDTH)
     together = [(4, WIDTH)]
@@ -124,11 +124,8 @@ def test_auto_runs_rows_alone_only_where_padding_costs_more(monkeypatch):
     assert _run(model, ids, mask, True)[2] == together
     monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto")
     assert _run(model, ids, mask, True)[2] == together
-    # 17 of 56 tokens are padding: 5 per extra forward.
-    monkeypatch.setattr(vp, "_ROWS_ALONE_PAD_TOKENS", 5)
-    assert len(_run(model, ids, mask, True)[2]) == 4
     layout = vp.build_rows_layout(ids, mask)
-    assert vp.rows_alone_wanted(layout, False) and not vp.rows_alone_wanted(layout, True)
+    assert not vp.rows_alone_wanted(layout, False) and not vp.rows_alone_wanted(layout, True)
     mask[0, 3] = 0  # a gap inside a row
     assert vp.build_rows_layout(ids, mask) is None
 

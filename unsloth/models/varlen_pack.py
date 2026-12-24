@@ -164,9 +164,9 @@ def packed_kwargs(kwargs, layout):
 
 
 # Rows run alone: one unpadded forward per row, so a layer's backward holds one row's activations, not the batch's.
+# Only for batches that do not fit together: on an RTX 3070 a step took 4% longer with 2048 token answers, 14 to 21%
+# with 1024 and 3 to 5 times as long with 256. Padding saved does not pay for it: every new row length is compiled.
 ALONE_COUNT = 0
-# A padded forward costs less than one forward per row while it wastes fewer tokens than this per extra forward.
-_ROWS_ALONE_PAD_TOKENS = 512
 # [rows, L] tensors beside input_ids that are cut with it.
 PER_ROW_KWARGS = ("token_type_ids", "mm_token_type_ids")
 # On the trainer, in tokens: a batch this long ran out of memory with its rows together; (tokens, with gradients) of the
@@ -177,8 +177,7 @@ _SAID = "_unsloth_rows_alone_said"
 
 
 def rows_alone_mode() -> str:
-    """UNSLOTH_PREFERENCE_ROWS_ALONE: "auto" where it is faster than padding, or after the rows together ran out of
-    memory; "1" always, "0" never."""
+    """UNSLOTH_PREFERENCE_ROWS_ALONE: "auto" for batches whose rows do not fit together, "1" always, "0" never."""
     value = os.environ.get("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto").strip().lower()
     if value in ("0", "false", "no", "off"):
         return "off"
@@ -206,8 +205,6 @@ def rows_alone_wanted(
     mode = rows_alone_mode()
     if mode != "auto":
         return mode == "on"
-    if not packs and layout.padded - layout.real >= _ROWS_ALONE_PAD_TOKENS * (len(layout.ids) - 1):
-        return True
     held = getattr(trainer, "__dict__", {})
     tokens = layout.real if packs else layout.padded
     if tokens >= held.get(ALONE_FROM, math.inf):
