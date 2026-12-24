@@ -73,6 +73,7 @@ async function setup(
       "./composer-draft": drafts,
       "./prompt-queue-boundary": { requestPromptQueueStop() {} },
       "./stop-chat-thread": { stopChatThread() {} },
+      "./temporary-chat-default": { applyTemporaryChatDefault() {} },
     },
   );
   const assertDraft = (id: string, exists: boolean) => {

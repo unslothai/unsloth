@@ -15,6 +15,7 @@ from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
 from unsloth.models import gguf_requant as rq
 from unsloth.models import gguf_stream_merge as sm
+from unsloth.models import lora_rounding
 
 # llama.cpp ggml_quantize_chunk sha256s (CPU build, no imatrix) for `_golden_input()`.
 _GGML_GOLDEN = {
@@ -298,9 +299,20 @@ def _tensors(path):
     return reader, {t.name: t for t in reader.tensors}
 
 
-def test_stream_merge_copies_untouched_tensors_and_merges_the_rest(tmp_path):
+def _blocks_of(merged, base, delta, name):
+    """What the direct merge writes for a layer: nearest on request, else rounded so that the LoRA survives."""
+    if not lora_rounding.keep_lora_enabled() or lora_rounding.nearest_keeps_gguf(
+        gp._resident_packed(base), base.ggml_type, delta
+    ):
+        return rq.quantize_rows(merged, base.ggml_type)
+    return lora_rounding.merge_gguf_rows(gp._resident_packed(base), base.ggml_type, delta, name)
+
+
+@pytest.mark.parametrize("rounding", ["auto", "nearest"])
+def test_stream_merge_copies_untouched_tensors_and_merges_the_rest(tmp_path, monkeypatch, rounding):
     from transformers import AutoModelForCausalLM
 
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", rounding)
     model = _packed_lora(tmp_path)
     source = tmp_path / "tiny.gguf"
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
@@ -328,12 +340,15 @@ def test_stream_merge_copies_untouched_tensors_and_merges_the_rest(tmp_path):
         out.parent, gguf_file = out.name, dtype = torch.float32, attn_implementation = "eager"
     )
     weights = dense.state_dict()
+    names = {name: info["name"] for info, name, *_ in plan["targets"]}
     for name, layer in sm._lora_layers(model):
         base = layer.get_base_layer()
         expected = base.dequantize_weight(torch.float32) + sm._lora_delta(
             layer, list(layer.active_adapters), "cpu"
         )
-        blocks = rq.quantize_rows(expected, base.ggml_type)
+        blocks = _blocks_of(
+            expected, base, sm._lora_delta(layer, list(layer.active_adapters), "cpu"), names[name]
+        )
         requantized = ref.dequantize_gguf(
             blocks, base.ggml_type, tuple(expected.shape), torch.float32
         )
@@ -373,7 +388,9 @@ def test_legacy_q4_targets_merge_directly(tmp_path, method, type_name):
         expected = base.dequantize_weight(torch.float32) + sm._lora_delta(
             layer, list(layer.active_adapters), "cpu"
         )
-        blocks = rq.quantize_rows(expected, base.ggml_type)
+        blocks = _blocks_of(
+            expected, base, sm._lora_delta(layer, list(layer.active_adapters), "cpu"), name
+        )
         packed = gp._resident_packed(base)
         source = torch.from_numpy(np.ascontiguousarray(tensor.data)).reshape(packed.shape)
         order = sm._row_order(packed, source, packed.shape[0], plan["config"], name)

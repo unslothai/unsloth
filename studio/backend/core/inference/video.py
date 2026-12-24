@@ -216,7 +216,7 @@ from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
 from . import video_lora
 from . import diffusion_render_thread as render_thread
-from .rocm_card_room import give_up as give_up_card_room, render_room
+from .rocm_card_room import give_up as give_up_card_room, lift_for_decode, render_room
 from .diffusion_fp16_guard import fp16_promotes_to_fp32
 from .diffusion_speed import (
     SPEED_DEFAULT,
@@ -2412,6 +2412,10 @@ def _video_stop(pipe: Any, fam: Any, check_cancel: Any):
     names = ("text_encoder", "text_encoder_2", "image_encoder", "connectors", "vocoder")
     vae = getattr(pipe, "vae", None)
     parts = [getattr(pipe, name, None) for name in names]
+    from .video_ltx25_lowram import widened_layers
+
+    # read from RAM or disk layer by layer: over 30 s in one call on a T4
+    parts += widened_layers(getattr(pipe, "connectors", None))
     parts += [getattr(vae, "encoder", None)]
     parts += [getattr(getattr(pipe, "audio_vae", None), "decoder", None)]
     # A hook would break the graph of a compiled decode.
@@ -7575,6 +7579,7 @@ def _video_offload_vram_floor_mib(
         seen: set[int] = set()
         from .diffusion_memory import CARD_BYTES_ATTR
         from .video_ltx2 import ltx2_vae_encoder_parks
+        from .video_ltx25_lowram import connectors_widen_from_host, widened_layers
 
         def _bytes(tensor: Any) -> int:
             return int(getattr(tensor, CARD_BYTES_ATTR, 0) or tensor_payload_bytes(tensor))
@@ -7623,11 +7628,26 @@ def _video_offload_vram_floor_mib(
             )
             if bool(getattr(plan, "stream_text_encoders", False)):
                 streamed |= encoders
-            from .diffusion_memory import run_once_companions
+            from .diffusion_memory import (
+                group_run_once_companions,
+                host_pinning_allowed,
+                run_once_companions,
+            )
 
-            # Run-once companions count resident before placement: _apply_group_offload streams them only when the
-            # host can pin them. ``applied`` reads their hooks, so a streamed placement records the lower floor.
-            encoders |= {n for n in run_once_companions(pipe) if n in sizes}
+            # Run-once companions count resident before placement unless they widen per layer from host RAM:
+            # _apply_group_offload otherwise streams them only when the host can pin them.
+            run_once = {n for n in run_once_companions(pipe) if n in sizes}
+            encoders |= run_once
+            if (
+                getattr(getattr(plan, "device_memory", None), "backend", None) == "cuda"
+                and host_pinning_allowed()
+                and group_run_once_companions(
+                    pipe,
+                    stream_transformer = bool(getattr(plan, "stream_transformer", True)),
+                    use_stream = True,
+                )
+            ):
+                streamed |= {n for n in run_once if connectors_widen_from_host(modules[n])}
         elif policy == OFFLOAD_STREAMING:
             from .diffusion_memory import run_once_companions
             encoders |= {n for n in run_once_companions(pipe) if n in sizes}
@@ -7647,6 +7667,15 @@ def _video_offload_vram_floor_mib(
         def _size(tensor: Any) -> int:
             return 0 if getattr(tensor, "is_meta", False) else _bytes(tensor)
 
+        def _widened(tensor: Any) -> int:
+            return tensor.numel() * 4 if tensor.dtype == torch.bfloat16 else _size(tensor)
+
+        def _widens(name: str) -> bool:
+            module = modules[name]
+            return name not in denoisers and (
+                bool(widened_layers(module)) if applied else connectors_widen_from_host(module)
+            )
+
         # streamed modules run one after another, so only the largest onloaded unit joins the residents
         held += max(
             (
@@ -7654,7 +7683,7 @@ def _video_offload_vram_floor_mib(
                     modules[name],
                     "block_level" if name in denoisers else "leaf_level",
                     prefetch = prefetch,
-                    size = _size,
+                    size = _widened if _widens(name) else _size,
                 )
                 for name in streamed
             ),
@@ -15918,11 +15947,19 @@ class VideoBackend:
             )
 
         connectors_mib = 0
+        lowram_connectors_host = False
         if lowram_target is not None:
-            from .video_ltx25_lowram import eager_target, upcast_compute_
+            from .video_ltx25_lowram import (
+                eager_target,
+                lowram_connectors_host_enabled,
+                upcast_compute_,
+            )
 
             # Before placement, patches and compile: they read the compute dtype off the modules.
             kept = upcast_compute_(pipe, torch.float32)
+            lowram_connectors_host = (
+                bool(kept.get("connectors")) and lowram_connectors_host_enabled()
+            )
             dtype = torch.float32
             target = eager_target(lowram_target)
             logger.info(
@@ -16277,6 +16314,12 @@ class VideoBackend:
             # the streamed modules pin after the load returns, overlapping the first encode and compile
             request_background_pins(pipe)
             request_fast_pins(pipe)
+            if ltx25_client is not None:
+                from .diffusion_memory import request_background_module_pins
+                from .video_ltx25 import encoder_host_copy_mib
+
+                encoder = getattr(ltx25_client, "config", None)
+                request_background_module_pins(pipe, encoder_host_copy_mib(encoder))
             offload_policy, vae_tiling = apply_memory_plan(
                 pipe,
                 plan,
@@ -16285,10 +16328,10 @@ class VideoBackend:
                 placement_device = target.torch_device,
                 logger = logger,
             )
-            if connectors_mib:
+            if connectors_mib or lowram_connectors_host:
                 from .video_ltx25_lowram import widen_from_host_
                 try:
-                    widen_from_host_(pipe)
+                    widen_from_host_(pipe, unpinned_only = not connectors_mib)
                 except Exception as exc:  # noqa: BLE001 - the layers stream as placed, with a higher peak
                     logger.debug("video.ltx2: connector layers not widened from RAM (%s)", exc)
             # a transient OOM during setup may have re-planned to lower residency
@@ -20046,7 +20089,7 @@ class VideoBackend:
         # Riders sealed into this clip's denoise; empty renders exactly the single-clip path.
         riders: list = []
         row_seeds: list = []
-        with self._generate_lock, render_room(self._state, logger = logger):
+        with self._generate_lock, render_room(self._state, logger = logger, clip = True):
             # Never render beside a background compile; wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
             if pending_bg is not None and pending_bg.compiling():
@@ -21043,6 +21086,10 @@ class VideoBackend:
                     from .video_stream_residency import prepare_decode
 
                     prepare_decode(state.pipe, logger = logger)
+                    try:
+                        lift_for_decode(state)
+                    except Exception as exc:  # noqa: BLE001 - decode under the limit
+                        logger.warning("video.rocm_room: not lifted for the decode (%s)", exc)
                     if carry_by_scheduler:
                         logger.info(
                             "video.h3_stream_carry: %d carried copies read across forwards so far",

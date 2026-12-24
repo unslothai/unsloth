@@ -4262,7 +4262,7 @@ def _decode_packed_int8_embedding(module):
         if usable_cuda_bytes(device) < room:
             packed = packed.cpu()
             module._parameters.pop("weight_packed", None)
-            torch.cuda.empty_cache()
+            clean_gpu_cache()
     try:
         weight = torch.empty((rows, columns), dtype = dtype, device = device)
     except torch.cuda.OutOfMemoryError as error:

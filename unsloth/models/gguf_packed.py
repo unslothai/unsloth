@@ -39,6 +39,7 @@ import torch
 from torch import nn
 
 from .._gguf_load import (
+    _drop_tokens_outside_the_gguf,
     ADAPTER_GGUF_RECORD,
     adapter_base,
     gguf_only_base_hint,
@@ -3037,6 +3038,7 @@ def _remember_gguf_load(
     try:
         packed = bool(is_gguf_packed_model(model))
         gguf_file = os.fspath(gguf_file)
+        _drop_added_endoftext(model, tokenizer)
         if name is not None:
             _remember_gguf_tokenizer_source(
                 model, name, gguf_file, where or {}, tokenizer, tokenizer_name or name
@@ -3051,6 +3053,20 @@ def _remember_gguf_load(
     except Exception:
         return
     _install_adapter_gguf_record()
+
+
+def _drop_added_endoftext(model, tokenizer):
+    """transformers adds GPT-2's `<|endoftext|>` behind the last token of a Llama 3 GGUF, where the model has no row. The
+    GPU loaders drop it as they read the GGUF; the CPU loader and adapter folders it saved still have it."""
+    try:
+        rows = model.get_input_embeddings().weight.shape[0]
+        size = tokenizer.backend_tokenizer.get_vocab_size(with_added_tokens = False)
+        # Only as the sole extra token: the helper drops every one, or leaves a gap that renumbers the rest.
+        alone = size == rows and len(tokenizer) == rows + 1
+        if alone and tokenizer.convert_ids_to_tokens(rows) == "<|endoftext|>":
+            _drop_tokens_outside_the_gguf(tokenizer)
+    except Exception:
+        pass
 
 
 def _remember_gguf_tokenizer_source(model, name, gguf_file, where, tokenizer, tokenizer_name):
@@ -4025,6 +4041,7 @@ def _with_extra_splits(set_split_regex, splits):
     from .gguf_packed_archs import (
         EXTRA_GGUF_IGNORE_MERGES,
         EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES,
+        EXTRA_GGUF_PREPENDED_BOS,
     )
 
     @functools.wraps(set_split_regex)
@@ -4043,6 +4060,13 @@ def _with_extra_splits(set_split_regex, splits):
             model = tokenizer.backend_tokenizer.model
             if hasattr(model, "ignore_merges"):
                 model.ignore_merges = True
+        bos = EXTRA_GGUF_PREPENDED_BOS.get(pre)
+        bos_id = tokenizer.backend_tokenizer.token_to_id(bos) if bos else None
+        if bos_id is not None:
+            from tokenizers import processors
+            tokenizer.backend_tokenizer.post_processor = processors.TemplateProcessing(
+                single = f"{bos} $A", pair = f"{bos} $A $B", special_tokens = [(bos, bos_id)]
+            )
         return tokenizer
 
     wrapper._unsloth_split_regex = True

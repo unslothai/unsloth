@@ -15,6 +15,7 @@
 citations are model.py:<line> / engram.py:<line>."""
 
 import contextlib
+import functools
 import json
 import math
 import os
@@ -1423,6 +1424,23 @@ class DeepseekV41NgramHashState(nn.Module):
         return torch.cat(hashes, dim = -1) + offsets
 
 
+def _engram_ids_of_tokens(
+    ngram_hash,
+    index,
+    input_ids,
+    packed_seq_lengths = None,
+):
+    """Engram rows a batch reads, for read-ahead; each packed document is hashed alone, as the relayout does."""
+    if not ngram_hash.bound:
+        return input_ids.new_empty(0)
+    parts = [input_ids]
+    if packed_seq_lengths is not None and input_ids.shape[0] == 1:
+        rest = input_ids.shape[1] - sum(packed_seq_lengths)
+        if rest >= 0:
+            parts = input_ids.split([*packed_seq_lengths, *([rest] if rest else [])], dim = 1)
+    return torch.cat([ngram_hash(part)[:, :, index] for part in parts], dim = 1)
+
+
 class DeepseekV41Engram(nn.Module):
     """model.py:328-365: writes the n-gram rows into the residual stream, gated per hc copy by a normalized dot
     product with a key derived from the same rows."""
@@ -2158,6 +2176,10 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     config.engram_block_size,
                 )
             self.ngram_hash = DeepseekV41NgramHashState(config)
+            for i, table in enumerate(self.engram_tables.values()):
+                table._unsloth_ids_of_tokens = functools.partial(
+                    _engram_ids_of_tokens, self.ngram_hash, i
+                )
         else:
             self.ngram_hash = None
         self.gradient_checkpointing = False

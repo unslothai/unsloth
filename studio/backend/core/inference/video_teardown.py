@@ -65,4 +65,8 @@ def release_pipe_references(pipe: Any) -> int:
     Returns how many pipe attributes were dropped; never raises. Only for a pipeline nothing will run again."""
     if pipe is None:
         return 0
+    # Lists of objects that hold a module each (diffusers' offload hooks, the background pins), which the scan skips.
+    for name in ("_all_hooks", "_unsloth_background_pins"):
+        if name in getattr(pipe, "__dict__", {}):
+            pipe.__dict__[name] = []
     return _drop_module_attributes(pipe)
