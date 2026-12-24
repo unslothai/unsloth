@@ -248,7 +248,6 @@ jobs:
               --ignore-glob=tests/test_[dimsu]*.py
               --ignore-glob=tests/test_cpu*.py
               --ignore-glob=tests/test_gc_skip_auto_dist_c*.py
-              --ignore-glob=tests/test_ge*.py
               --ignore-glob=tests/test_gra*.py
               --ignore-glob=tests/test_to*.py
               --ignore-glob=tests/test_w*.py
@@ -287,8 +286,6 @@ jobs:
               tests/kaggle
               tests/test_cpu*.py
               tests/test_dp*.py
-              tests/test_gc_skip_auto_dist_c*.py
-              tests/test_ge*.py
               tests/test_gra*.py
               tests/test_m[!u]*.py
               tests/test_sh*.py
@@ -315,6 +312,7 @@ jobs:
               tests/test_aut*[!o].py
               tests/test_fp8*[!o].py
               tests/test_ada*[!o].py
+              tests/test_gc_skip_auto_dist_c*.py
               --deselect tests/test_dataset_audio_playlists.py
               --deselect tests/test_datasets_audio_fallback.py
               --deselect tests/test_decision_gguf.py
