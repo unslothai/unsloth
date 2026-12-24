@@ -16058,6 +16058,12 @@ _HIP_QWEN4_CACHED_PROMPT_KERNELS = (
 _QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
 _QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
 _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
+# The same kernels on Strix Halo (gfx1151) need this switch first. Qwen4-35B-A3B UD-Q4_K_XL, 4 slots, micro-batch 1024:
+# 8K / 32K prompts 1,495 / 1,385 -> 1,754 / 1,642 tok/s at the same memory, decode within 1% (medians). Measured without the
+# one-bit mask and the 2048 micro-batch of the R9700, so gfx1151 stays out of _HIP_PROMPT_KERNELS_ARCHS.
+_HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
+_HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
+_HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
 
 
 def _hip_prompt_kernels_on() -> bool:
@@ -16074,7 +16080,7 @@ def _hip_prompt_kernels_cached(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _hip_prompt_kernels_on() and _argv_moe_cache_auto(cmd)
 
 
-def _hip_prompt_fa_512_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _hip_prompt_kernels_f16_kv(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _hip_prompt_kernels_resident(cmd, env) and _cpu_fa_f16_kv_on(cmd, env)
 
 
@@ -16612,6 +16618,17 @@ _PIN_OPT_INS = (
         when = lambda cmd, env: not _args_keep_target_on_cpu(cmd, env),
         hip_archs = frozenset({"gfx1151"}),
     ),
+    # Before the kernels: the gfx1151 rows below require it.
+    _PinOptIn(
+        _HIP_PROMPT_GFX11_ENV,
+        "UNSLOTH_HIP_PROMPT_GFX11",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = _HIP_PROMPT_GFX11_BACKENDS,
+        when = _hip_prompt_kernels_f16_kv,
+        gpu_only = True,
+        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+    ),
     *(
         _PinOptIn(
             name,
@@ -16657,6 +16674,24 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
     ),
+    # After the gfx1200 / gfx1201 rows: rows apply in the order a switch first appears, and those need the mask first.
+    *(
+        _PinOptIn(
+            name,
+            name.replace("GGML_", "UNSLOTH_"),
+            _GGML_GPU_LIB_GLOBS["hip"],
+            _QWEN4_ARCHS,
+            backends = _HIP_PROMPT_GFX11_BACKENDS,
+            requires = (
+                _HIP_PROMPT_GFX11_ENV,
+                *((_HIP_HC_PROMPT_FUSE_ENV,) if name == "GGML_HIP_HC_UPMIX" else ()),
+            ),
+            when = _hip_prompt_kernels_f16_kv,
+            gpu_only = True,
+            hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+        )
+        for name in (*_HIP_QWEN4_PROMPT_KERNELS, _HIP_FA_256_GROUP_ENV)
+    ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
     _PinOptIn(
@@ -16665,7 +16700,7 @@ _PIN_OPT_INS = (
         _GGML_GPU_LIB_GLOBS["hip"],
         _GEMMA4_ARCHS,
         backends = frozenset({"rocm"}),
-        when = _hip_prompt_fa_512_ok,
+        when = _hip_prompt_kernels_f16_kv,
         gpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,

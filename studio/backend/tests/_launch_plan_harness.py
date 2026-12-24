@@ -564,6 +564,13 @@ PROFILES["gfx1151_torch"] = {
     "rocm_torch": "gfx1151",
     "apu_pool_mib": (100418, 100575),
 }
+# Both on a build whose ROCm library reads the RDNA3 prompt kernels.
+for _n in ("gfx1151_hip", "gfx1151_torch"):
+    PROFILES[_n + "_pk"] = {**PROFILES[_n], "prompt_kernel_lib": True}
+PROFILES["gfx1151_torch_pk_off"] = {
+    **PROFILES["gfx1151_torch_pk"],
+    "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
+}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
@@ -1025,6 +1032,12 @@ def cells(full = None):
     for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl"):
         for profile in ("gfx1151_hip", "gfx1151_hip_off"):
             add("rocm-win", model, 100, 4, 128, profile)
+    for group in ("rocm-linux", "rocm-win"):
+        for profile in ("gfx1151_hip_pk", "gfx1151_torch", "gfx1151_torch_pk"):
+            add(group, "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
+    for profile in ("gfx1151_hip", "gfx1151_torch_pk_off"):
+        add("rocm-linux", "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
     # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
@@ -2332,6 +2345,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         _pk_names = frozenset(
             {
                 *L._HIP_QWEN4_PROMPT_KERNELS,
+                "GGML_HIP_PROMPT_GFX11",
                 "GGML_HIP_HC_UPMIX",
                 L._HIP_FA_256_GROUP_ENV,
                 "GGML_HIP_FA_512_GROUP",
