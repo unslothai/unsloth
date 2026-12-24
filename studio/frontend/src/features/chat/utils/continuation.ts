@@ -241,17 +241,19 @@ export function createContinuationMerger(
   };
 }
 
-/** MLX reports finish_reason "stop" at the token cap, so infer truncation from the budget. */
+/** Infers a cut from the budget where no finish_reason came: a turn's count sums all its requests. */
 export function budgetImpliesTruncation({
   isMlx,
   maxTokens,
   completionTokens,
+  finishReason,
 }: {
   isMlx: boolean;
   maxTokens: number | undefined;
   completionTokens: number | undefined;
+  finishReason?: string | null;
 }): boolean {
-  if (!isMlx) {
+  if (!isMlx || finishReason) {
     return false;
   }
   return (

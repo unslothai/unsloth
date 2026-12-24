@@ -4033,7 +4033,13 @@ class InferenceOrchestrator:
                 stop = stop,
                 perf_callback = perf_callback,
                 forced_tools = forced_tools,
-                thought_goes_on = cut_replies.takes_up_thoughts,
+                # The loop does not take up the caller's own partial.
+                thought_goes_on = cut_replies.takes_up_thoughts
+                and not (
+                    continue_final_message
+                    and not resumes
+                    and trailing_assistant_resume_kind(conv) is not None
+                ),
             )
             if use_adapter is not None:
                 stream = self.generate_with_adapter_control(
@@ -4075,6 +4081,9 @@ class InferenceOrchestrator:
                         ):
                             last = "<think>" + last
                         turn = {**turn, "thought_cut": _thought_left_open(last)}
+                        if resumes and resumes.get("notes"):
+                            # The reply they are for is still a thought the window cut.
+                            turn.update(finish_reason = "length", thought_cut = True)
                     stats_holder["stats"] = _summed_tool_loop_stats(stats_holder.get("stats"), turn)
 
         initial = list(messages)

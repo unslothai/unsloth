@@ -15,7 +15,10 @@ import json
 import re
 from typing import Callable, Container, Iterable, Iterator, Optional
 
+from core.inference.context_refusal import ContextBudgetExceeded
+from core.inference.context_window import _reply_floor
 from core.inference.cut_calls import (
+    _CUT_HERE,
     CutTurn,
     _in_short,
     _parsed,
@@ -34,6 +37,7 @@ _OPEN, _CLOSE = "<think>", "</think>"
 # What stands before a value of a call, in each of the formats.
 _VALUE = re.compile(r'<parameter=[^>\n]*>\s*|"\w+"\s*:\s*\[?\s*"|<\|"\|>')
 _QUOTE = '<|"|>'
+_IN_A_TAG = re.compile(r"<p\w*(?:=[^<>]*)?\Z")
 _JSON = re.compile(r"\[\s*\{|\{")
 # Any reply may be cut twice. More often only while its parts are together no longer than this, as on
 # llama-server: a model that never ends its reply has to stop somewhere.
@@ -83,6 +87,22 @@ def _closed(said: str, calls_begin: Iterable[str]) -> str:
         return said
     value = _repair_json_value(_without_dangling_escape(said[opened.start() :]))
     return said[: opened.start()] + json.dumps(value, ensure_ascii = False) if value else said
+
+
+def _half_written(
+    said: str, calls_in: Callable[[str], list[dict]], calls_begin: Iterable[str]
+) -> bool:
+    """Whether what a reply says ends inside a call. The parser runs one whose value is still open
+    in a tagged format, and leaves out one that is not closed in the others."""
+    calls, open_ended = calls_in(said), calls_in(said + _CUT_HERE)
+    if calls and (
+        _IN_A_TAG.search(said)
+        or open_ended
+        and _CUT_HERE in open_ended[-1]["function"]["arguments"]
+    ):
+        return True
+    closed = calls_in(_closed(said, calls_begin))
+    return len(closed) > len(calls) and closed[: len(calls)] == calls
 
 
 def _own_words(text: str, shown: int) -> str:
@@ -165,14 +185,17 @@ class CutReplies:
         # How many replies in a row were cut inside a call that does not go on.
         self.stopped = 0
         self._window = window or 0
-        self._max_tokens = max_tokens
+        # As much as the window is the UI's "no cap".
+        self._max_tokens = None if max_tokens == window else max_tokens
         self._prefilled = False
         self._notes: list[dict] = []
         # How much of the text the newest notes stand for, and that text once the reply has ended.
         self._noted = 0
         self._told = ""
-        self._shown = self._cuts = self._tokens = 0
+        self._shown = self._cuts = self._tokens = self._taken = 0
         self._per_token = 0.0
+        # Whether the window had no room for the rest of the reply.
+        self._refused = False
         # The reply that does not go on, with a call the window cut ended as the parser reads it.
         self.closed: Optional[str] = None
         # Not where the model has just copied the outline it saw.
@@ -190,7 +213,12 @@ class CutReplies:
         return None if self._max_tokens is None else self._max_tokens - self._tokens
 
     def _more(self, cuts: int) -> bool:
-        return cuts <= _CUTS or self._tokens < _TOKENS
+        return cuts <= _CUTS or self._taken < _TOKENS
+
+    def _spend(self, tokens: int) -> None:
+        self._tokens += tokens
+        # A few words each time end the run too.
+        self._taken += max(tokens, _reply_floor(self._window))
 
     def steps(self, count: int) -> Iterator[None]:
         """``count`` steps of the loop. The rest of a cut reply is no step of its own."""
@@ -200,8 +228,15 @@ class CutReplies:
 
     def joined(self, stream: Iterable) -> Iterator:
         """The stream of the next part, as that of the whole reply."""
-        for part in stream:
-            yield self._after_the_rest(part) if self.text and isinstance(part, str) else part
+        try:
+            for part in stream:
+                yield self._after_the_rest(part) if self.text and isinstance(part, str) else part
+        except ContextBudgetExceeded:
+            if not self.text:
+                raise
+            # What is there already is the reply, not an error.
+            self._refused = True
+            yield self.text
 
     def _after_the_rest(self, part: str) -> str:
         if self.message is not None:
@@ -224,7 +259,7 @@ class CutReplies:
         self.room.replied(tokens, cut = cut)
         self._told = self.text[: self._noted].replace(_OPEN, "").strip()
         self.text, self.message, self.thought, self._notes = "", None, None, []
-        self._noted = self._shown = self._cuts = self._tokens = 0
+        self._noted = self._shown = self._cuts = self._tokens = self._taken = 0
         self._outlined = True
 
     def goes_on(
@@ -243,6 +278,11 @@ class CutReplies:
         a JSON object from its first character on; ``calls_in`` reads them all, and ``schemas`` has
         what each tool takes. A call of one that ``ends`` where its text begins again may run then.
         ``stats`` say afterwards whether the reply counts as cut."""
+        if self._refused:
+            # Read as it was when the window cut it; the turn ends here.
+            stats["finish_reason"], self._refused, self._per_token = "length", False, 0.0
+            self.ended(0)
+            return False
         self.was_cut, self.closed, self._schemas = bool(self.text), None, schemas or {}
         usage = stats.get("usage") or {}
         spent = int(usage.get("completion_tokens") or 0)
@@ -251,7 +291,7 @@ class CutReplies:
         # transformers and MLX each have their own word for it.
         cut = stats.get("truncated") or stats.get("finish_reason") == "length"
         # The model writes the white space at the end again.
-        own, copied_alone = text.rstrip(), False
+        own, copied_alone, unfinished = text.rstrip(), False, False
         if self.message and _last_call(self.message["content"], calls_begin) is not None:
             own = _own_words(own, len(self.text))
             if own != text.rstrip():
@@ -261,19 +301,21 @@ class CutReplies:
                 self._outlined = copied_alone
             else:
                 self._outlined = True
-        if not self._window or not cut or not spent:
+                _, said = self._parts(own, prefilled)
+                if not cut and _half_written(said, calls_in, calls_begin):
+                    # Taken up again, and still not written to its end.
+                    cut = unfinished = True
+                    stats["finish_reason"] = "length"
+        if not self._window or not cut or not (spent or unfinished):
             self.ended(spent)
             self.stopped = 0
             return False
         self._cuts += 1
-        self._tokens += spent
+        self._spend(spent)
         self._prefilled = prefilled
         message = None
         text = own.rstrip()
-        own = text[self._noted :]
-        if self._noted or prefilled and not own.lstrip().startswith(_OPEN):
-            own = _OPEN + own
-        thought, said = (part.strip() for part in _in_parts(own))
+        thought, said = self._parts(text, prefilled)
         ahead = text[: len(text) - len(said)]
 
         def read(said: str) -> tuple[list[dict], str]:
@@ -304,10 +346,14 @@ class CutReplies:
                     self.ended(spent)
                     self.was_cut, self.stopped = True, 0
                     return False
-        self._per_token = len(written) / spent if has_room else 0.0
+        if not has_room:
+            self._per_token = 0.0
+        elif written.strip() or not unfinished:
+            self._per_token = len(written) / max(1, spent)
         if (
             has_room
             and not copied_alone
+            and not unfinished
             and self._more(self._cuts)
             and written.strip()
             and not is_repetition_dominated(text[-len(written) :])
@@ -336,6 +382,14 @@ class CutReplies:
             )
         return True
 
+    def _parts(self, text: str, prefilled: bool) -> tuple[str, str]:
+        """The open thought and the words of a reply, after what the notes stand for."""
+        own = text[self._noted :]
+        if self._noted or prefilled and not own.lstrip().startswith(_OPEN):
+            own = _OPEN + own
+        thought, said = _in_parts(own)
+        return thought.strip(), said.strip()
+
     def stands_for(self, calls: list[dict], *, save: Callable) -> Optional[CutTurn]:
         """What later prompts hold for the ``calls`` of a reply that was cut and does not go on, with
         their results; None where the turn ends there. ``save`` keeps what the last one wrote."""
@@ -359,6 +413,7 @@ class CutReplies:
             {"role": "user", "content": continue_after_length_message()},
         ]
         self._tokens += spent
+        self._taken += spent
         self._noted = len(self.text)
         self.thought = None
         return [*conversation, *self._notes]

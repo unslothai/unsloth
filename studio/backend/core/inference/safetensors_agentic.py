@@ -571,6 +571,8 @@ def _call_single_turn(
             conversation,
             active_tools = active_tools,
             tool_protocol_active = tool_protocol_active,
+            # A grammar would begin a call that goes on once more.
+            forced_tools = None if resumes["goes_on"] else forced_tools,
             resumes = resumes,
         )
     if forced_tools:
@@ -1021,7 +1023,10 @@ def run_safetensors_tool_loop(
             {"names": _forced_names, "parallel": not disable_parallel_tool_use}
             if _forced_names
             else None,
-            {"max_tokens": cut_replies.left, "goes_on": bool(_reply_so_far)}
+            {
+                "max_tokens": None if cut_replies.left is None else max(1, cut_replies.left),
+                "goes_on": bool(_reply_so_far),
+            }
             if cut_replies.text
             else None,
         )
@@ -1034,7 +1039,9 @@ def run_safetensors_tool_loop(
                 tool_controller.messages_to_send(conversation),
                 shown = thoughts_shown is not None and thoughts_shown(),
             )
-            notes = ""
+            notes, room = "", asked["max_tokens"]
+            if cut_replies.left is not None:
+                room = max(1, min(room, cut_replies.left // 2))
             try:
                 for part in _call_single_turn(
                     single_turn,
@@ -1042,7 +1049,7 @@ def run_safetensors_tool_loop(
                     active_tools,
                     tool_protocol_active,
                     None,
-                    {"max_tokens": asked["max_tokens"], "goes_on": True},
+                    {"max_tokens": room, "goes_on": True, "notes": True},
                 ):
                     notes = part if isinstance(part, str) else notes
             except Exception:
@@ -1335,12 +1342,13 @@ def run_safetensors_tool_loop(
                 yield {"type": "content", "text": emit}
             return
 
+        turn_stats = (generation_stats_holder or {}).get("stats") or {}
         # Text shown so far stays: the next part extends it. The caller's own partial is not joined.
         if not (
             continue_final_message and trailing_assistant_resume_kind(conversation) is not None
         ) and cut_replies.goes_on(
             content_accum,
-            (generation_stats_holder or {}).get("stats") or {},
+            turn_stats,
             prefilled = reasoning_prefilled,
             calls_begin = TOOL_XML_SIGNALS,
             calls_in = lambda text: parse_tool_calls_from_text(
@@ -1571,7 +1579,6 @@ def run_safetensors_tool_loop(
                 )
 
         # Transformers/MLX report the finished turn here; never run a healed, token-cut call.
-        turn_stats = (generation_stats_holder or {}).get("stats") or {}
         if tool_calls and (
             turn_stats.get("truncated")
             or turn_stats.get("finish_reason") in ("length", "content_filter")

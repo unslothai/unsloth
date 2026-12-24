@@ -8,7 +8,8 @@ import json
 import pytest
 
 from core.inference import tools
-from core.inference.cut_replies import CutReplies, _closed
+from core.inference.context_refusal import ContextBudgetExceeded
+from core.inference.cut_replies import CutReplies, _closed, _half_written
 from core.inference.orchestrator import InferenceOrchestrator, fits_prompts
 from core.inference.tool_call_parser import (
     TOOL_XML_SIGNALS,
@@ -505,6 +506,118 @@ def test_the_parts_share_the_callers_cap(monkeypatch):
     assert writer.caps[0] == 2500 and writer.caps[1] < 2500
     said = _shown(events)[-1]
     assert whole.startswith(said) and _tokens(said) == 2500
+
+
+def test_the_window_as_a_cap_is_no_cap(monkeypatch):
+    """The UI sends the window for "no limit"."""
+    whole = "\n".join(f"{n}. line {n} of the story" for n in range(700))
+    writer = _Writer([whole], 2048)
+    _ran, events = writer.run(monkeypatch, max_tokens = 2048)
+    assert _shown(events)[-1] == whole and writer.caps[1:] == [None] * (len(writer.caps) - 1)
+
+
+@pytest.mark.parametrize("cap", [1978, 1979, 1990, 2100])
+def test_notes_leave_some_of_the_callers_cap(monkeypatch, cap):
+    writer = _Writer([f"<think>{' '.join(f'idea{n}' for n in range(5000))}"], 2048)
+    given, caps = writer.engine.generate_chat_response, []
+
+    def reply(*, stats_holder, max_new_tokens, **kwargs):
+        caps.append(max_new_tokens)
+        yield from given(stats_holder = stats_holder, max_new_tokens = max_new_tokens, **kwargs)
+        if "The context is almost full" in str(kwargs["messages"][-1]["content"]):
+            stats_holder["stats"]["usage"]["completion_tokens"] = max_new_tokens
+
+    writer.engine.generate_chat_response = reply
+    writer.run(monkeypatch, max_tokens = cap)
+    assert len(caps) == 3 and min(caps) > 0
+
+
+@pytest.mark.parametrize("words", ["", "more words"])
+@pytest.mark.parametrize("style", _CALLS)
+def test_a_call_the_model_leaves_half_written_does_not_run(monkeypatch, style, words):
+    call = _CALLS[style](_PAGE.replace("\\", "/"))
+    writer = _Writer([call, "Finished."], 4096, instead = [(words, "stop", 0)])
+    ran, events = writer.run(monkeypatch)
+    assert ran == [] and len(writer.prompts) == 3 and _shown(events)[-1] == "Finished."
+    assert writer.prompts[-1][-1]["content"].startswith("This call did not run")
+
+
+@pytest.mark.parametrize("style", _WRITES)
+def test_only_a_call_with_an_open_value_is_half_written(style):
+    def calls_in(text):
+        return parse_tool_calls_from_text(
+            text, allow_incomplete = True, enabled_tool_names = {"edit_file"}
+        )
+
+    text = "x = {1: 2}\n<b>"
+    call = _WRITES[style]("edit_file", {"path": "a.py", "edits": _edits(text)})
+    for ahead in ("", call + "\n"):
+        for after in ("", "\n", "\nDone."):
+            assert not _half_written(ahead + call + after, calls_in, TOOL_XML_SIGNALS)
+        first = len(ahead) + call.index("x = {1")
+        for end in range(first, first + len(text)):
+            assert _half_written((ahead + call)[:end], calls_in, TOOL_XML_SIGNALS)
+
+
+@pytest.mark.parametrize("kind", ["answer", "call", "thought"])
+def test_a_reply_the_window_has_no_room_for_ends_as_it_is(monkeypatch, kind):
+    whole = {
+        "answer": "\n".join(f"{n}. line {n} of the story" for n in range(700)),
+        "call": _CALLS["json"](_PAGE),
+        "thought": f"<think>{_THOUGHT}</think>\n\nThe answer is 7.",
+    }[kind]
+    writer = _Writer([whole], 4096)
+    given = writer.engine.generate_chat_response
+
+    def reply(**kwargs):
+        if writer.prompts:
+            raise ContextBudgetExceeded(4097, 4096)
+        yield from given(**kwargs)
+
+    writer.engine.generate_chat_response = reply
+    question, stats = {"role": "user", "content": "x " * 6500}, {}
+    ran, events = writer.run(monkeypatch, messages = [question], stats_holder = stats)
+    said = _shown(events)[-1]
+    assert ran == [] and len(writer.prompts) == 1
+    assert said.endswith(TRUNCATED_TOOL_TURN_MESSAGE) if kind == "call" else whole.startswith(said)
+    assert stats["stats"]["finish_reason"] == "length" and len(said) > 100
+
+
+def test_a_reply_with_little_room_ends_too(monkeypatch):
+    writer = _Writer(["\n".join(f"{n}. line {n} of the story" for n in range(9000))], 4096)
+    writer.run(monkeypatch, messages = [{"role": "user", "content": "x " * 6880}])
+    assert 2 < len(writer.prompts) <= 32_768 // (4096 // 16) + 1
+
+
+def test_a_forced_tool_is_still_forced_after_a_cut_thought(monkeypatch):
+    whole = f"<think>{_THOUGHT}</think>\n\n{_CALLS['json']('short')}"
+    writer = _Writer([whole, "Finished."], 2048)
+    given, forced = writer.engine.generate_chat_response, []
+
+    def reply(**kwargs):
+        forced.append(kwargs.get("forced_tools"))
+        yield from given(**kwargs)
+
+    writer.engine.generate_chat_response = reply
+    ran, _events = writer.run(monkeypatch, tool_choice = "required")
+    names = {"names": ["save_page"], "parallel": True}
+    # The part of the thought, its notes, the rest with the call, and the answer.
+    assert ran == [{"content": "short"}] and forced == [names, None, names, None]
+
+
+def test_the_callers_own_partial_keeps_room_for_its_answer(monkeypatch):
+    writer = _Writer([], 4096)
+    seen = []
+
+    def reply(*, stats_holder, **kwargs):
+        seen.append(kwargs["thought_goes_on"])
+        yield " the end."
+
+    writer.engine.generate_chat_response = reply
+    asked = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "This is"}]
+    writer.run(monkeypatch, messages = asked, continue_final_message = True)
+    writer.run(monkeypatch, messages = asked[:1])
+    assert seen == [False, True]
 
 
 def test_a_reply_that_repeats_itself_ends(monkeypatch):
