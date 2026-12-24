@@ -1118,6 +1118,12 @@ try:
 except Exception:
     pass
 
+try:
+    from .models._batch_prefetch import install as _install_batch_prefetch
+    _install_batch_prefetch()
+except Exception:
+    pass
+
 # Skipped under UNSLOTH_ALLOW_CPU=1 (CPU-only CI): rebinding trl.SFTTrainer.__init__ changes
 # inspect.getsource() and corrupts downstream drift detectors.
 if os.environ.get("UNSLOTH_ALLOW_CPU", "0") != "1":
