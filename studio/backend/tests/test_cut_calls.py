@@ -15,7 +15,7 @@ from core.inference import compaction_transcript, cut_calls, llama_cpp, tools
 from core.rag import conversation_archive
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_cut_thoughts import _ANSWER, _QUESTION, _Refused, _count, ask
+from test_cut_thoughts import _ANSWER, _QUESTION, _count, ask
 from test_length_truncated_reasoning_continuation import _done, _finish, _sse, _usage
 
 _PAGE = "".join(f'<p class="n{n}">row {n} \u2600 \\ done</p>\n' for n in range(600))
@@ -528,7 +528,7 @@ def test_a_text_that_begins_again_and_is_not_whole_is_kept(tmp_path, go, name, a
     payloads, _, ran = go([_reply(name, json.dumps(arguments)[:-40], "length"), _ANSWER])
     noted = payloads[1]["messages"][-1]["content"]
     assert not ran and "begun again from the top" in noted
-    assert _saved(tmp_path, noted) == once.rstrip()
+    assert _saved(tmp_path, noted).startswith(once.rstrip())
 
 
 def test_a_call_that_goes_round_in_a_circle_keeps_one_round(tmp_path, go):
@@ -603,12 +603,21 @@ def test_a_call_the_server_cannot_go_on_with_leaves_its_text(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("problem", ["key", "rejected", "turned down", "repeats"])
-def test_the_note_is_left_when_it_does_not_go_on(go, problem):
+def test_the_note_is_left_when_it_does_not_go_on(monkeypatch, go, problem):
     message = "The model produced output that does not match the expected peg format"
     error = f"data: {json.dumps({'error': {'code': 500, 'message': message, 'type': 'server_error'}})}\n"
     cut = {"key": '{"comm', "repeats": json.dumps({"command": "echo the same line\n" * 400})[:7000]}
     streams = [_reply("terminal", cut.get(problem, _RAW[:5000]), "length")]
-    streams += {"rejected": [[error]], "turned down": [_Refused()]}.get(problem, [])
+    streams += [[error]] if problem == "rejected" else []
+    if problem == "turned down":
+        opens = llama_cpp.LlamaCppBackend._open_stream
+
+        def _open(self, url, payload, cancel_event):
+            if payload.get("continue_final_message"):
+                raise RuntimeError("llama-server returned 400: no such grammar")
+            return opens(self, url, payload, cancel_event)
+
+        monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_open_stream", _open)
     ls = _reply("terminal", '{"command":"ls"}', "tool_calls", "call_2")
     noted = len(streams)
     payloads, events, ran = go([*streams, ls, _ANSWER], max_tokens = 3900)

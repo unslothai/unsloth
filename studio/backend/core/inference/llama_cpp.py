@@ -68029,7 +68029,7 @@ class LlamaCppBackend:
         """What the next prompt holds of a cut thought, and the tokens its notes took: at most half of
         ``left``. ``written``: the characters of it in this reply."""
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
-        from core.inference.cut_thought import CutThought, stream_events
+        from core.inference.cut_thought import CutThought, stream_event
 
         cut = CutThought(
             thought,
@@ -68048,7 +68048,7 @@ class LlamaCppBackend:
         notes, spent = "", {}
         try:
             text = "".join(self._stream_text(asked, cancel_event, []))
-            for event in stream_events(text.split("\n")):
+            for event in map(stream_event, text.split("\n")):
                 for choice in event.get("choices") or ():
                     notes += (choice.get("delta") or {}).get("content") or ""
                 spent = (
@@ -68059,17 +68059,12 @@ class LlamaCppBackend:
         logger.info("Thought cut off; going on from %d characters of notes", len(notes))
         return cut.carried_on(notes), spent.get("completion_tokens") or 0
 
-    def _with_open_answer(self, payload: dict, said: str, thread_id) -> Optional[list[dict]]:
-        """The prompt a cut answer goes on in, or None if no window holds it; long ones keep start and end."""
-        from core.inference.chat_template_helpers import (
-            neutralize_control_markup_in_messages,
-            trailing_assistant_text,
-        )
+    def _with_room(self, messages, payload, thread_id, continues) -> Optional[list[dict]]:
+        """``messages`` as the next prompt, with room to go on; None if no window holds them. An answer
+        it ``continues`` is shown by start and end where it is too long."""
+        from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
 
         window = self._effective_context_length
-        messages = list(payload["messages"])
-        if payload.get("continue_final_message"):
-            said = (trailing_assistant_text([messages.pop()]) or "") + said
 
         def _count(fitted):
             return self.count_chat_tokens(
@@ -68080,33 +68075,34 @@ class LlamaCppBackend:
                 payload.get("tools"),
                 strict = True,
                 chat_template_kwargs = payload.get("chat_template_kwargs"),
-                continue_final_message = True,
+                continue_final_message = continues,
             )
 
         try:
-            fitted, _truncation = _fit_with_instruction_pins(
-                [*messages, {"role": "assistant", "content": said}],
-                continue_final_message = True,
-                trims_reply = True,
-                keeps_boundary = _keeps_compaction_boundary(thread_id),
-                context_length = window,
-                # Room to write on for a while, not for the few lines that would just fit.
-                max_tokens = window // 4,
-                count_tokens = _count,
-                estimate_message = self._estimate_countable_message,
-            )
-            if _count(fitted) + _reply_floor(window) > window:
-                return None
+            if continues or _count(messages) + _reply_floor(window) > window:
+                messages, _truncation = _fit_with_instruction_pins(
+                    messages,
+                    continue_final_message = continues,
+                    trims_reply = continues,
+                    keeps_boundary = _keeps_compaction_boundary(thread_id),
+                    context_length = window,
+                    # Room to write on for a while, not for the few lines that would just fit.
+                    max_tokens = window // 4,
+                    count_tokens = _count,
+                    estimate_message = self._estimate_countable_message,
+                )
+                if _count(messages) + _reply_floor(window) > window:
+                    return None
         except Exception:
-            logger.debug("a cut answer could not be measured", exc_info = True)
+            logger.debug("a cut reply could not be measured", exc_info = True)
             return None
-        return neutralize_control_markup_in_messages(fitted, None, self.markup_profile)
+        return neutralize_control_markup_in_messages(messages, None, self.markup_profile)
 
     def _read_on(self, chunks, payload, live, cancel_event, thread_id, asked, begun):
         """The stream of ``payload``'s reply, gone on with where the window cuts it. ``live`` holds the
         response being read, ``asked`` the caller's budget for thoughts and whether it wants them,
         ``begun`` the thought the request itself goes on with."""
-        from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
+        from core.inference.chat_template_helpers import trailing_assistant_text
         from core.inference.cut_thought import read_on
 
         window, cap = self._effective_context_length, payload["max_tokens"]
@@ -68126,29 +68122,27 @@ class LlamaCppBackend:
                 or (payload.get("grammar") if said else not thoughts)
             ):
                 return None
-            sent = {**payload, "continue_final_message": True, "add_generation_prompt": False}
             if said:
-                sent["messages"] = self._with_open_answer(last, said, thread_id)
-                if sent["messages"] is None:
-                    return None
+                messages = list(last["messages"])
+                if last.get("continue_final_message"):
+                    said = (trailing_assistant_text([messages.pop()]) or "") + said
+                messages.append({"role": "assistant", "content": said})
             else:
-                text, notes = self._carry_on(
-                    last,
-                    thought if cuts else begun + thought,
-                    len(thought),
-                    usage,
-                    cancel_event,
-                    left,
-                )
-                carried = [
+                thought, written = thought if cuts else begun + thought, len(thought)
+                text, notes = self._carry_on(last, thought, written, usage, cancel_event, left)
+                messages = [
+                    *before,
                     {"role": "assistant", "content": text},
                     {"role": "user", "content": _continue_after_length_message()},
                 ]
-                sent["messages"] = [
-                    *before,
-                    *neutralize_control_markup_in_messages(carried, None, self.markup_profile),
-                ]
-                del sent["continue_final_message"], sent["add_generation_prompt"]
+            messages = self._with_room(messages, payload, thread_id, bool(said))
+            if messages is None:
+                return None
+            sent = {**payload, "messages": messages}
+            for flag, value in (("continue_final_message", True), ("add_generation_prompt", False)):
+                sent.pop(flag, None)
+                if said:
+                    sent[flag] = value
             cuts, cut_tokens, last = cuts + 1, cut_tokens + spent + notes, sent
             if left is not None:
                 sent["max_tokens"] = max(1, left - notes)
@@ -68535,7 +68529,7 @@ class LlamaCppBackend:
         )
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES
         from core.inference.tool_loop_controller import redact_studio_credentials
-        from core.inference.tools import save_cut_call
+        from core.inference.tools import save_beside_output
 
         _open_reply = OpenReply()
         _outlined = True
@@ -69118,8 +69112,8 @@ class LlamaCppBackend:
             )
 
         def _with_open_calls(calls, text, thought, carried, written, spent, prompt_tokens):
-            """The conversation ending in the cut reply, still open in its last call, and that reply,
-            or None when the server cannot go on with it or no window holds it."""
+            """The conversation ending in the cut reply, open in its last call, and that reply; None
+            when the server cannot go on with it or no window holds it."""
             window = self._effective_context_length
             base = list(conversation)
             if _resume_kind is not None and not _open_reply:
@@ -69187,7 +69181,7 @@ class LlamaCppBackend:
                 turn = cut_turn(
                     calls,
                     save = lambda body: (
-                        save_cut_call(body, session_id) if reads_files else (None, True)
+                        save_beside_output(body, session_id) if reads_files else (None, True)
                     ),
                     room_chars = int(float(f"{room * written / spent:.2g}")) if spent else 0,
                 )
@@ -71162,7 +71156,7 @@ class LlamaCppBackend:
                     # ── DRAINING path: assemble tool_calls ──
                     tool_calls = None
                     if _open_reply:
-                        # One reply again: what it said before the calls, and the calls as a whole.
+                        # One reply again.
                         content_accum = _open_reply.text + content_accum
                         reasoning_accum = _open_reply.thought + reasoning_accum
                         conversation[:] = conversation[:-1]
@@ -71173,8 +71167,7 @@ class LlamaCppBackend:
                             [tool_calls_acc[key] for key in (_taken_up, *_later)], _carried_args[-1]
                         )
                         if _copy:
-                            # It goes on from before the copy, once without an outline to copy. What it
-                            # called after that is for it to call again.
+                            # From before the copy once more, without an outline to copy.
                             _iter_finish_reason = "length"
                             _copied_alone = not (_outlined or _copy[1])
                             _outlined = _copied_alone
@@ -73378,7 +73371,7 @@ class LlamaCppBackend:
         _stream_done = False
 
         # A caller cap yields only its remainder, never a fresh one, so continuations cannot exceed the limit; None when unset or the whole window.
-        _final_length_continuations = _MAX_LENGTH_CONTINUATIONS if _replies_go_on else 0
+        _final_length_continuations = 0
         _last_progress = None
         _continue_final = False
         _final_replayed_chars = 0
@@ -73656,6 +73649,7 @@ class LlamaCppBackend:
                         _metadata_finish_reason == "length"
                         and has_content_tokens
                         and _shown_this_attempt.strip()
+                        and not _replies_go_on
                         and _final_length_continuations < _MAX_LENGTH_CONTINUATIONS
                         and not is_repetition_dominated(_last_emitted)
                     ):
@@ -73751,7 +73745,9 @@ class LlamaCppBackend:
                     ):
                         progress = _unfinished_thought_progress(reasoning_text[_thought_start:])
                         if (
-                            _final_length_continuations < _MAX_LENGTH_CONTINUATIONS
+                            # Read to its end, unless it went in circles: a short note can free it.
+                            (not _replies_go_on or is_repetition_dominated(reasoning_text))
+                            and _final_length_continuations < _MAX_LENGTH_CONTINUATIONS
                             and _last_progress != progress
                         ):
                             from core.inference.chat_template_helpers import (  # noqa: PLC0415

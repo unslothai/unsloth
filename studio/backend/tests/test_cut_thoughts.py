@@ -178,7 +178,8 @@ def test_it_goes_on_through_many_cuts_in_a_small_window(ask, path):
     assert len(replies) == 13 and len(asked) == 12
     for n, payload in enumerate(replies[1:]):
         _goes_on(payload, f"p{n}")
-        assert payload["messages"][:-2] == replies[0]["messages"] == asked[n]["messages"][:-1]
+        assert payload["messages"][:-2] == replies[0]["messages"]
+        assert asked[n]["messages"][:-1] == replies[n]["messages"]
         assert _count(payload["messages"], None, payload.get("tools")) < 4096 * 3 // 4
         used = _count(asked[n]["messages"], None, asked[n].get("tools"))
         assert used + asked[n]["max_tokens"] <= 4096
@@ -188,8 +189,8 @@ def test_it_goes_on_through_many_cuts_in_a_small_window(ask, path):
     if path != "loop":
         whole = "\n\n".join(_thought(f"p{n}") for n in range(12))
         assert text == f"<think>{whole}</think>Finished."
-        spent = 12 * (len(_thought("p0")) // 4 + 9) + 5
-        assert abs(events[-1]["usage"]["completion_tokens"] - spent) < 20
+        spent = sum(len(_thought(f"p{n}")) // 4 + 9 for n in range(12)) + 5
+        assert events[-1]["usage"]["completion_tokens"] == spent
 
 
 @pytest.mark.parametrize(
@@ -211,8 +212,26 @@ def test_a_thought_without_end_is_closed_once_for_the_answer(ask, path, window):
 def test_a_thought_that_repeats_itself_is_not_taken_up_again(ask, path):
     line = "Wait, I should check the gap once more. "
     loop = [_sse({"reasoning_content": line * 300}), _finish("length"), _usage(3000), _done()]
-    payloads, _, _ = ask(path, [loop, _ANSWER])
+    payloads, _, text = ask(path, [loop, _ANSWER])
     assert not _replies(payloads)[1] and len(json.dumps(payloads[-1]["messages"])) < 1500
+    # With tools it starts afresh from a short note.
+    assert len(payloads) == 1 + (path != "plain") and text.endswith("Finished.") == (
+        path != "plain"
+    )
+
+
+@_PATHS
+def test_older_turns_make_room_for_it(ask, path):
+    turns = [
+        {"role": "user", "content": "And this?"},
+        {"role": "assistant", "content": "so " * 480},
+    ]
+    payloads, _, text = ask(path, [*_cuts(3, 700), _ANSWER], messages = [*turns * 8, _QUESTION])
+    replies, _ = _replies(payloads)
+    assert len(replies) == 4 and text.endswith("Finished.")
+    for payload in replies[1:]:
+        assert _QUESTION in payload["messages"][:-2]
+        assert _count(payload["messages"], None, payload.get("tools")) <= 4096 - 256
 
 
 @_PATHS
@@ -232,8 +251,10 @@ def test_the_callers_output_limit_still_ends_it(ask, path, cap, requests):
 @pytest.mark.parametrize("path", ["final", "plain"])
 @pytest.mark.parametrize("begun", [_cut("one"), [_told("p0")[1]]], ids = ["thought", "answer"])
 def test_a_refused_request_leaves_the_reply_as_it_was(ask, path, begun):
-    _, events, text = ask(path, [*begun, _Refused()])
-    assert (_thought("one") if len(begun) == 2 else _told("p0")[0]) in text
+    _, events, _ = ask(path, [*begun, _Refused()])
+    assert (_thought("one") if len(begun) == 2 else _told("p0")[0]) in "".join(
+        event if isinstance(event, str) else event.get("text") or "" for event in events
+    )
     assert events[-1]["finish_reason"] == "length"
 
 
@@ -340,7 +361,7 @@ def test_its_last_part_goes_first_once_the_model_went_on(monkeypatch, ask, windo
 
 @_SAVED
 def test_the_prompt_only_grows_until_it_is_over_the_line(monkeypatch, ask, thread):
-    monkeypatch.setattr(tools, "execute_tool", lambda _name, call, **_: f"{call['command']} " * 200)
+    monkeypatch.setattr(tools, "execute_tool", lambda _name, call, **_: f"{call['command']} " * 400)
     streams = [*_cut("one", 460), *map(_call, range(7)), _ANSWER]
     payloads, _, _ = ask("loop", streams, 8192, thread_id = thread)
     rewritten = 0
@@ -380,6 +401,9 @@ def test_room_for_a_reply_changes_only_after_a_cut(window):
     room = cut_thought.ReplyRoom(window)
     room.replied(window)
     assert room.tokens == window // 4 and room.percent(None) is None and room.percent(85) == 85
+    room.replied(9, cut = True)
+    # A reply as long as the last but one has to fit too.
+    assert room.tokens == window // 2
     room.replied(window // 3, cut = True)
     assert room.tokens == window // 2 and room.percent(None) == room.percent(85) == 50
     assert room.percent(40) == 40

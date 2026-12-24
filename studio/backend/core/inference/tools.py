@@ -25195,24 +25195,13 @@ def result_reader_for(tools, client_tools = ()):
 
 
 def _save_reader_output(text, session_id, thread_id):
-    from .tool_loop_controller import redact_studio_credentials
-
-    scope = _spill_scope(session_id, thread_id)
-    if scope is None:
+    if _spill_scope(session_id, thread_id) is None:
         return None, True
-    with _session_in_flight(session_id):
-        try:
-            workdir = _get_workdir(session_id)
-        except Exception:
-            logger.debug("tool text spill: no workdir", exc_info = True)
-            return None, True
-        return _spill_full_output(redact_studio_credentials(text), workdir, scope)
+    return save_beside_output(text, session_id)
 
 
-def save_cut_call(text: str, session_id: "str | None") -> "tuple[str | None, bool]":
-    """Keeps what the model wrote in a call that was cut off, beside the saved tool output.
-
-    In a project too, where output is not saved: this is text the chat was writing there itself."""
+def save_beside_output(text, session_id):
+    """Also in a project, where output is not saved: for text the chat was writing there itself."""
     from .tool_loop_controller import redact_studio_credentials
 
     if not session_id:
@@ -25221,7 +25210,7 @@ def save_cut_call(text: str, session_id: "str | None") -> "tuple[str | None, boo
         try:
             workdir = _get_workdir(session_id)
         except Exception:
-            logger.debug("cut call: no workdir", exc_info = True)
+            logger.debug("tool text spill: no workdir", exc_info = True)
             return None, True
         saved = _spill_full_output(redact_studio_credentials(text), workdir)
         if saved[0] and _is_user_project_folder(session_id, workdir):
