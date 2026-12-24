@@ -17,7 +17,7 @@ GIB = 2**30
 
 @pytest.fixture
 def mod(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "1")  # unset: only Linux with an NVIDIA card
+    monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "1")  # off when unset
     spec = importlib.util.spec_from_file_location("decode_promote_under_test", PATH)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -813,22 +813,8 @@ def test_routed_experts_are_read_until_training_when_the_layers_do_not_all_fit(m
     )
 
 
-@pytest.mark.parametrize(
-    "platform, hip, value, on",
-    [
-        ("linux", None, None, True),
-        ("linux", None, "0", False),
-        ("linux", "7.2", None, False),
-        ("win32", None, None, False),
-        ("win32", None, "1", True),
-        ("linux", "7.2", "1", True),
-    ],
-)
-def test_the_expert_cache_is_on_by_default_only_where_it_is_measured(
-    mod, monkeypatch, platform, hip, value, on
-):
-    monkeypatch.setattr(mod.sys, "platform", platform)
-    monkeypatch.setattr(mod.torch.version, "hip", hip, raising = False)
+@pytest.mark.parametrize("value, on", [(None, False), ("0", False), ("1", True)])
+def test_the_expert_cache_is_off_unless_asked_for(mod, monkeypatch, value, on):
     if value is None:
         monkeypatch.delenv("UNSLOTH_DECODE_EXPERT_CACHE", raising = False)
     else:

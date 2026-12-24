@@ -1591,6 +1591,11 @@ export const sv = {
       failedToDeleteRun: "Det gick inte att ta bort körningen",
       failedToRenameChat: "Det gick inte att byta namn på chatten",
       failedToRenameRun: "Det gick inte att byta namn på körningen",
+      filesKept: "Kopierades inte: {names}",
+      filesKeptDescription: "De ligger kvar i chattens tidigare mapp, där modellen inte längre kan öppna dem.",
+      filesKeptOwnFolder: "Det här projektet arbetar i din egen mapp, så inget har lagts till där. Filerna ligger kvar i chattens tidigare mapp, där modellen inte längre kan öppna dem.",
+      filesRenamed: "Kopierades med nytt namn: {names}",
+      filesRenamedDescription: "En annan fil hade redan det gamla namnet.",
     },
   },
   settings: {

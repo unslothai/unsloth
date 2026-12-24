@@ -1539,6 +1539,11 @@ export const hi = {
       failedToDeleteRun: "रन हटाने में विफल",
       failedToRenameChat: "चैट का नाम बदलने में विफल",
       failedToRenameRun: "रन का नाम बदलने में विफल",
+      filesKept: "कॉपी नहीं हुईं: {names}",
+      filesKeptDescription: "वे चैट के पिछले फ़ोल्डर में ही हैं, जहाँ मॉडल अब उन्हें नहीं खोल सकता।",
+      filesKeptOwnFolder: "यह प्रोजेक्ट आपके अपने फ़ोल्डर में काम करता है, इसलिए उसमें कुछ नहीं जोड़ा गया। फ़ाइलें चैट के पिछले फ़ोल्डर में ही हैं, जहाँ मॉडल अब उन्हें नहीं खोल सकता।",
+      filesRenamed: "नए नाम से कॉपी हुईं: {names}",
+      filesRenamedDescription: "पुराना नाम पहले से किसी और फ़ाइल का था।",
     },
   },
   settings: {

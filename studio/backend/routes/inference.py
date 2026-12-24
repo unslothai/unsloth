@@ -4351,6 +4351,7 @@ from core.inference.studio_tool_loop import (
     _delta_text,
     stream_with_studio_tools,
 )
+from core.inference.tool_time_zone import set_requested_zone
 from core.inference.chat_templates import resolve_effective_chat_template_override
 from routes.provider_credentials import provider_config_guard, resolve_provider_api_key_or_400
 from storage import providers_db
@@ -38701,6 +38702,7 @@ async def produce_openai_chat_completions(
     ):
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     await _set_project_skill_scope(payload)
+    set_requested_zone(request)
     request_image_model.set(payload.image_generator)
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
@@ -53867,6 +53869,7 @@ async def anthropic_messages(
     _mark_claude_code_thinking(payload, request)
     _admit_tool_access(payload)
     await _set_project_skill_scope(payload)
+    set_requested_zone(request)
     await asyncio.to_thread(warm_anthropic_pdf_documents, payload.messages)
     connection = await _request_connection(payload.model)
     if connection is not None:

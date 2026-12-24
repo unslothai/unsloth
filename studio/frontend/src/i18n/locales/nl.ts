@@ -1653,6 +1653,11 @@ export const nl = {
       failedToDeleteRun: "Kan run niet verwijderen",
       failedToRenameChat: "Kan naam van chat niet wijzigen",
       failedToRenameRun: "Kan naam van run niet wijzigen",
+      filesKept: "Niet gekopieerd: {names}",
+      filesKeptDescription: "Ze blijven in de vorige map van de chat, waar het model ze niet meer kan openen.",
+      filesKeptOwnFolder: "Dit project werkt in je eigen map, dus daar is niets aan toegevoegd. De bestanden blijven in de vorige map van de chat, waar het model ze niet meer kan openen.",
+      filesRenamed: "Gekopieerd onder een nieuwe naam: {names}",
+      filesRenamedDescription: "Een ander bestand had de oude naam al.",
     },
   },
   settings: {

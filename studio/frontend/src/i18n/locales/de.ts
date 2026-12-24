@@ -1542,6 +1542,11 @@ export const de = {
       failedToDeleteRun: "Lauf konnte nicht gelöscht werden",
       failedToRenameChat: "Chat konnte nicht umbenannt werden",
       failedToRenameRun: "Lauf konnte nicht umbenannt werden",
+      filesKept: "Nicht kopiert: {names}",
+      filesKeptDescription: "Sie bleiben im bisherigen Ordner des Chats, wo das Modell sie nicht mehr öffnen kann.",
+      filesKeptOwnFolder: "Dieses Projekt arbeitet in deinem eigenen Ordner, deshalb wurde dort nichts hinzugefügt. Die Dateien bleiben im bisherigen Ordner des Chats, wo das Modell sie nicht mehr öffnen kann.",
+      filesRenamed: "Unter neuem Namen kopiert: {names}",
+      filesRenamedDescription: "Eine andere Datei hatte den alten Namen bereits.",
     },
   },
   settings: {

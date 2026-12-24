@@ -1532,6 +1532,11 @@ export const zhCN = {
       failedToDeleteRun: "删除运行失败",
       failedToRenameChat: "重命名聊天失败",
       failedToRenameRun: "重命名运行失败",
+      filesKept: "未复制：{names}",
+      filesKeptDescription: "文件仍在此聊天之前的文件夹中，模型无法再从那里打开它们。",
+      filesKeptOwnFolder: "此项目在你自己的文件夹中工作，因此没有向其中添加任何内容。文件仍在此聊天之前的文件夹中，模型无法再从那里打开它们。",
+      filesRenamed: "已用新名称复制：{names}",
+      filesRenamedDescription: "原名称已被另一个文件占用。",
     },
   },
   settings: {

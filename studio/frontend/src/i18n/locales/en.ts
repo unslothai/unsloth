@@ -1546,6 +1546,11 @@ export const en = {
       failedToDeleteRun: "Failed to delete run",
       failedToRenameChat: "Failed to rename chat",
       failedToRenameRun: "Failed to rename run",
+      filesKept: "Not copied: {names}",
+      filesKeptDescription: "They stay in the chat's previous folder, where the model can no longer open them.",
+      filesKeptOwnFolder: "This project works in your own folder, so nothing was added to it. The files stay in the chat's previous folder, where the model can no longer open them.",
+      filesRenamed: "Copied under a new name: {names}",
+      filesRenamedDescription: "Another file already had the old name.",
     },
   },
   settings: {

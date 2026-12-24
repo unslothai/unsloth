@@ -1534,6 +1534,11 @@ export const ko = {
       failedToDeleteRun: "실행 삭제에 실패했습니다",
       failedToRenameChat: "채팅 이름 변경에 실패했습니다",
       failedToRenameRun: "실행 이름 변경에 실패했습니다",
+      filesKept: "복사되지 않음: {names}",
+      filesKeptDescription: "파일은 채팅의 이전 폴더에 남아 있으며 모델은 더 이상 열 수 없습니다.",
+      filesKeptOwnFolder: "이 프로젝트는 사용자의 폴더에서 작업하므로 그 폴더에는 아무것도 추가하지 않았습니다. 파일은 채팅의 이전 폴더에 남아 있으며 모델은 더 이상 열 수 없습니다.",
+      filesRenamed: "새 이름으로 복사됨: {names}",
+      filesRenamedDescription: "다른 파일이 이미 이전 이름을 쓰고 있습니다.",
     },
   },
   settings: {

@@ -1586,6 +1586,11 @@ export const th = {
       failedToDeleteRun: "ลบการรันไม่สำเร็จ",
       failedToRenameChat: "เปลี่ยนชื่อแชทไม่สำเร็จ",
       failedToRenameRun: "เปลี่ยนชื่อการรันไม่สำเร็จ",
+      filesKept: "ไม่ได้คัดลอก: {names}",
+      filesKeptDescription: "ไฟล์ยังอยู่ในโฟลเดอร์เดิมของแชท ซึ่งโมเดลเปิดไม่ได้อีกแล้ว",
+      filesKeptOwnFolder: "โปรเจกต์นี้ทำงานในโฟลเดอร์ของคุณเอง จึงไม่ได้เพิ่มอะไรลงไป ไฟล์ยังอยู่ในโฟลเดอร์เดิมของแชท ซึ่งโมเดลเปิดไม่ได้อีกแล้ว",
+      filesRenamed: "คัดลอกด้วยชื่อใหม่: {names}",
+      filesRenamedDescription: "มีไฟล์อื่นใช้ชื่อเดิมอยู่แล้ว",
     },
   },
   settings: {

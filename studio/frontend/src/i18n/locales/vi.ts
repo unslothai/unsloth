@@ -1639,6 +1639,11 @@ export const vi = {
       failedToDeleteRun: "Không thể xóa lượt chạy",
       failedToRenameChat: "Không thể đổi tên cuộc trò chuyện",
       failedToRenameRun: "Không thể đổi tên lượt chạy",
+      filesKept: "Không được sao chép: {names}",
+      filesKeptDescription: "Các tệp vẫn ở thư mục trước đó của cuộc trò chuyện, nơi mô hình không mở được nữa.",
+      filesKeptOwnFolder: "Dự án này làm việc trong thư mục của riêng bạn nên không có gì được thêm vào đó. Các tệp vẫn ở thư mục trước đó của cuộc trò chuyện, nơi mô hình không mở được nữa.",
+      filesRenamed: "Đã sao chép với tên mới: {names}",
+      filesRenamedDescription: "Một tệp khác đã dùng tên cũ.",
     },
   },
   settings: {
