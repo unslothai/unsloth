@@ -29,6 +29,8 @@ _MIN_FILE_BYTES = 64 * _MIB
 _RESERVE_MIB = 8 * 1024
 # A load also reads its files and compiles: Krea-2 used 32 GB of free pages for 18 GB on the card.
 _LOAD_FACTOR = 1.25
+# Free pages never add up exactly, and taking memory always takes all of it: 3 s for a shortfall of 0.5%.
+_CLOSE_ENOUGH = 0.95
 _BLOCK_BYTES = 256 * _MIB
 _THREADS = 8
 # One load at a time: two would each take what is available.
@@ -271,7 +273,7 @@ def make_room(
             return None
         needed = int(int(need_mib) * _LOAD_FACTOR)
         want = min(needed, min(_memory_status_mib()) - _RESERVE_MIB)
-        if before >= want:
+        if before >= want * _CLOSE_ENOUGH:
             return None
         started = time.perf_counter()
         free, dropped, taken = before, 0, 0
@@ -287,7 +289,7 @@ def make_room(
         if free < want and not stopped():
             # Read again: other programs may have grown while the files were dropped.
             want = min(want, min(_memory_status_mib()) - _RESERVE_MIB)
-            if free < want:
+            if free < want * _CLOSE_ENOUGH:
                 taken = _take_and_give_back(want, stopped)
                 reading = free_pages_mib()
                 free = free if reading is None else reading

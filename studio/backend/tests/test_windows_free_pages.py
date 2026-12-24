@@ -63,6 +63,13 @@ def test_enough_free_pages_change_nothing(pc):
     assert not pc.dropped and not pc.taken
 
 
+def test_almost_enough_is_enough(pc):
+    pc.free = 24_000
+    assert W.make_room(20_000, ()) is None and not pc.taken
+    pc.free = 23_000
+    assert W.make_room(20_000, ())["taken_mib"] == 25_000
+
+
 def test_files_of_other_models_go_first_and_only_as_many_as_needed(pc):
     pc.add("other/model", "big", 40)
     pc.add("other/model", "small", 30)
