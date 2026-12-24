@@ -195,6 +195,112 @@ def test_a_load_the_band_already_caches_keeps_mains_plan(tmp_path, _moe_cache_ho
     assert [_flag(on, k) for k in keys] == [_flag(off, k) for k in keys]
 
 
+def test_a_band_load_mains_all_expert_check_refuses_falls_back_to_all_moe_mapped_cache(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    fit = LlamaCppBackend._fit_derived_load_mode
+    cap = 30 * GIB
+
+    def fit_shortfall_only(self, **kw):
+        if kw.get("host_only_bytes", 0) > cap:
+            return None
+        return fit(self, **kw)
+
+    def keeps_shortfall_only(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        extra = int(fit_kwargs.get("_avail_host_expert_extra", 0) or 0)
+        return fit_kwargs.get("host_only_bytes", 0) + extra + growth_bytes <= cap
+
+    monkeypatch.setattr(LlamaCppBackend, "_fit_derived_load_mode", fit_shortfall_only)
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps_shortfall_only)
+    (tmp_path / "on").mkdir()
+    (tmp_path / "off").mkdir()
+    backend, on = _spilled_arch(
+        tmp_path / "on", "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8
+    )
+    assert backend._moe_cache_follow_main is False
+    assert _flag(on, "--load-mode") != "none", on
+    assert placement._has_moe_cache(on), on
+
+    monkeypatch.setenv(lc._MOE_CACHE_ALL_FOLLOW_MAIN_RAM_ENV, "off")
+    backend_off, off = _spilled_arch(
+        tmp_path / "off", "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8
+    )
+    assert backend_off._moe_cache_follow_main is True
+    assert _flag(off, "--load-mode") == "none", off
+    assert not placement._has_moe_cache(off), off
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_a_refused_band_load_keeps_its_plan_when_ram_cannot_hold_the_expert_copy(
+    tmp_path, _moe_cache_host, monkeypatch, room
+):
+    fit = LlamaCppBackend._fit_derived_load_mode
+    cap = 30 * GIB
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_fit_derived_load_mode",
+        lambda self, **kw: None if kw.get("host_only_bytes", 0) > cap else fit(self, **kw),
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, kw, growth, *, announce = True: kw.get("host_only_bytes", 0)
+        + int(kw.get("_avail_host_expert_extra", 0) or 0)
+        + growth
+        <= cap,
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_mapped_expert_copy_has_room", lambda *a: room)
+    _backend, cmd = _spilled_arch(tmp_path, "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8)
+    assert placement._has_moe_cache(cmd) is room, cmd
+    assert (_flag(cmd, "--load-mode") == "none") is not room, cmd
+
+
+def test_the_expert_copy_needs_available_ram_and_commit(monkeypatch):
+    mib = 1024**2
+    monkeypatch.setattr(LlamaCppBackend, "_cuda_copies_mapped_experts", lambda *a: True)
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._architecture = "nemochonk"
+    fit = {"host_only_bytes": (816 + 3251) * mib, "mmproj_pinned_bytes": 3184 * mib}
+    env = {}
+    toolkit = commit = None
+    pagefile = lc._WindowsPagefile("custom", 4096)
+    monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: commit)
+    monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: pagefile)
+    monkeypatch.setattr(lc, "_llama_lib_dir", lambda *a: None)
+    monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a: toolkit)
+
+    def has_room(avail_mib, named = 0):
+        monkeypatch.setattr(LlamaCppBackend, "_host_ram_budget_mib", lambda self: avail_mib)
+        return backend._mapped_expert_copy_has_room(
+            None, False, fit, 45_696 * mib, 3251 * mib, named * mib, 30_000, env
+        )
+
+    assert has_room(int(55.9 * 1024))
+    assert not has_room(int(55.8 * 1024))
+    assert not has_room(None)
+    assert has_room(int(59.4 * 1024), 4096) and not has_room(int(59.3 * 1024), 4096)
+    # Windows with a small page file: the commit also has to hold the 30,000 MiB of GPU memory.
+    commit = 86_000
+    assert has_room(64 * 1024)
+    commit = 76_000
+    assert not has_room(64 * 1024)
+    commit = None
+    env = {lc._MOE_CACHE_DEVICE_ENV: "0"}
+    assert not has_room(64 * 1024)
+    env, toolkit = {}, (12, 6)
+    assert not has_room(64 * 1024)
+    toolkit = (12, 8)
+    assert has_room(64 * 1024)
+    monkeypatch.setattr(LlamaCppBackend, "_cuda_copies_mapped_experts", lambda *a: False)
+    assert has_room(None)
+
+
 @pytest.mark.parametrize("ram_holds_full_raise", [True, False])
 def test_the_completed_raise_is_priced_on_the_host(
     tmp_path, _moe_cache_host, monkeypatch, ram_holds_full_raise
@@ -336,3 +442,48 @@ def test_a_cuda_cache_pin_discounts_a_lazy_table_only_once(tmp_path, _moe_cache_
     assert placement._has_moe_cache(cmd), cmd
     assert _flag(cmd, "--lazy-mode") != "off", cmd
     assert len(calls) >= 2 and all(c[1] == calls[0][1] for c in calls), calls
+
+
+@pytest.mark.parametrize(
+    "arch, ident, rocm_pin_env, answered, expected_pin",
+    [
+        ("qwen4exp", "unsloth/Qwen4-GGUF", None, True, True),
+        ("qwen4exp", "unsloth/Qwen4-GGUF", "off", True, False),
+        # No torch to tell an APU from a discrete card: the install keeps its plan (#21766).
+        ("qwen4exp", "unsloth/Qwen4-GGUF", None, False, False),
+        ("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", None, True, False),
+    ],
+)
+def test_a_rocm_pin_refused_with_default_cache_retries_with_lazy_cache_pin(
+    tmp_path, _moe_cache_host, monkeypatch, arch, ident, rocm_pin_env, answered, expected_pin
+):
+    # #24172: when the resident lookup table + default prompt cache exceed the ROCm pin margin,
+    # Qwen4 retries the cache pin with the table read lazily and a smaller prompt cache; unmeasured
+    # MoE families and UNSLOTH_ROCM_MOE_PIN=off keep mmap.
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_classification_answered", staticmethod(lambda: answered)
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_moe_pin_ignores_share", lambda self, gpus = (): rocm_pin_env != "off"
+    )
+    if rocm_pin_env is not None:
+        monkeypatch.setenv("UNSLOTH_ROCM_MOE_PIN", rocm_pin_env)
+
+    def keeps(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        # Simulate refusing the initial full-growth (8 GiB prompt cache) pin while admitting the
+        # cache-floor pin once the lazy table is dropped.
+        return growth_bytes <= 2 * GIB
+
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)
+    _backend, cmd = _spilled_arch(tmp_path, arch, ident, expert_used = 8)
+    assert (_flag(cmd, "--load-mode") == "none") is expected_pin, cmd
+    if expected_pin:
+        assert placement._has_moe_cache(cmd), cmd
+        assert _flag(cmd, "--lazy-mode") != "off", cmd

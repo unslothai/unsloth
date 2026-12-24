@@ -15,7 +15,7 @@ import {
   quoteState,
 } from "@/lib/markdown-list-columns";
 
-export const RELEASE_NOTES_PREVIEW_ITEMS = 4;
+export const RELEASE_NOTES_PREVIEW_ITEMS = 6;
 const PREVIEW_ITEM_MAX_CHARS = 120;
 const NESTED_INDENT_TOLERANCE = 1;
 const TAB_WIDTH = 4;

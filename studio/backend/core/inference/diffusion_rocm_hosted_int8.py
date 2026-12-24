@@ -11,10 +11,12 @@ it instead (``diffusion_native_hosted.load_native_from_hosted``, which refuses a
 Only a load whose runtime build would be W8A8 qualifies, since the hosted file is W8A8 only: an explicit int8 request on
 the compiled RDNA tier (``rdna_explicit_int8_reason``) for a family whose explicit or AUTO table measured W8A8
 (``rdna_explicit_w8a8`` / ``rdna_auto_w8a8``), or with ``UNSLOTH_NATIVE_INT8_ACT=1``; off Linux, with no compiled tier,
-the eager RDNA Triton W8A8 tier (``rdna_eager_w8a8_reason``), which reads only this file and never quantises at load. AUTO is never changed and
-weight-only families keep the dense shards. Only the target card's measured archs take the route
-(``ROCM_IMAGE_HOSTED_INT8_ARCHS``, gfx1151): other RDNA3 / RDNA4 cards keep the at-load build. Kill switch
-``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``; ``UNSLOTH_NATIVE_INT8_ACT=0`` also keeps the old path. Torch-free at import."""
+the eager RDNA Triton W8A8 tier (``rdna_eager_w8a8_reason``), which reads only this file and never quantises at load. AUTO
+reads it where its own row picks W8A8 on the compiled tier (FLUX.3 Klein, Z-Image, Qwen-Image-2.1 / Turbo;
+``UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO=0`` keeps Qwen-Image-2.1 on the at-load build); weight-only families keep the
+dense shards. Only measured archs take the route (``rocm_hosted_int8_archs_for``); other cards keep the at-load build.
+Kill switch ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``; ``UNSLOTH_NATIVE_INT8_ACT=0`` also keeps the old path. Torch-free at
+import."""
 
 from __future__ import annotations
 
@@ -22,9 +24,31 @@ import os
 from typing import Any, Optional
 
 ROCM_IMAGE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
+# ``0`` keeps arch-free rdna_auto_w8a8 families (Qwen-Image-2.1 / Turbo) on the dense at-load AUTO build.
+ROCM_IMAGE_HOSTED_INT8_AUTO_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO"
+# ``0``: RDNA4 cards quantise Qwen-Image-2.1's dense shards at load.
+ROCM_QWEN21_DISCRETE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_QWEN21_DISCRETE_HOSTED_INT8"
 
-# Hosted W8A8 measured only on gfx1151; other gfx11xx/gfx12xx cards keep the at-load build.
+# Shared hosted W8A8 base arch (gfx1151); MiniMax-H3 video and FLUX.3 / Z-Image / Krea-2 read this directly.
 ROCM_IMAGE_HOSTED_INT8_ARCHS = frozenset({"gfx1151"})
+# Families also measured on RDNA4 cards (gfx1200: RX 9060 XT, gfx1201: R9700).
+_QWEN21_FAMILY_NAME = "qwen-image-2.1"
+ROCM_HOSTED_INT8_EXTRA_ARCHS: dict[str, frozenset[str]] = {
+    _QWEN21_FAMILY_NAME: frozenset({"gfx1200", "gfx1201"}),
+    # Not the 32 GB gfx1201 (R9700): the first image after a start took 39.5 s, 30.6 s with bf16.
+    "flux.3-klein": frozenset({"gfx1200"}),
+}
+# RX 9070 / 9070 XT (16 GB): the bf16 DiT cannot stay on the card, so AUTO would build the slower weight-only int8.
+# Measured on an R9700 held to 16 GB, not on an RX 9070.
+ROCM_HOSTED_INT8_SMALL_CARD_ARCHS: dict[str, frozenset[str]] = {
+    "flux.3-klein": frozenset({"gfx1201"}),
+}
+ROCM_HOSTED_INT8_SMALL_CARD_GIB = 20
+# An int8 the user picked, any memory size: the weight-only build runs at bf16 speed on the R9700 (6.9 s per image,
+# 4.9 s with the hosted file). AUTO keeps bf16 there for its faster first image.
+ROCM_HOSTED_INT8_PICKED_ARCHS: dict[str, frozenset[str]] = {
+    "flux.3-klein": frozenset({"gfx1201"}),
+}
 
 
 def rocm_image_hosted_int8_enabled() -> bool:
@@ -32,17 +56,58 @@ def rocm_image_hosted_int8_enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
-def _target_arch_measured(target: Any) -> bool:
-    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. Never raises."""
+def rocm_image_hosted_int8_auto_enabled() -> bool:
+    raw = (os.environ.get(ROCM_IMAGE_HOSTED_INT8_AUTO_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_qwen21_discrete_hosted_int8_enabled() -> bool:
+    raw = (os.environ.get(ROCM_QWEN21_DISCRETE_HOSTED_INT8_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_hosted_int8_archs_for(family_name: Optional[str] = None) -> frozenset[str]:
+    name = str(family_name or "").strip().lower()
+    if name == _QWEN21_FAMILY_NAME and not rocm_qwen21_discrete_hosted_int8_enabled():
+        return ROCM_IMAGE_HOSTED_INT8_ARCHS
+    return ROCM_IMAGE_HOSTED_INT8_ARCHS | ROCM_HOSTED_INT8_EXTRA_ARCHS.get(name, frozenset())
+
+
+def rocm_hosted_int8_card_measured(
+    torch: Any,
+    arch: str,
+    ordinal: Optional[int],
+    family_name: Optional[str],
+    *,
+    picked: bool = False,
+) -> bool:
+    """Whether card ``ordinal`` (current device when None) of ``arch`` is measured for the family's hosted file; a
+    small-card arch also needs that card's own memory. ``picked``: the user chose int8. May raise what torch raises."""
+    if arch in rocm_hosted_int8_archs_for(family_name):
+        return True
+    name = str(family_name or "").strip().lower()
+    if picked and arch in ROCM_HOSTED_INT8_PICKED_ARCHS.get(name, frozenset()):
+        return True
+    if arch not in ROCM_HOSTED_INT8_SMALL_CARD_ARCHS.get(name, frozenset()):
+        return False
+    index = torch.cuda.current_device() if ordinal is None else ordinal
+    total = int(torch.cuda.get_device_properties(index).total_memory)
+    return 0 < total < ROCM_HOSTED_INT8_SMALL_CARD_GIB * 2**30
+
+
+def _target_arch_measured(target: Any, family_name: Optional[str] = None) -> bool:
+    """Whether ``target``'s own card (its ordinal, not the current device) is measured, an int8 the user picked
+    included: AUTO asks ``rdna_auto_w8a8_reason`` first. Never raises."""
     try:
         import torch
 
         from .rocm_bf16 import _device_gfx_arch
-        return (
-            _device_gfx_arch(torch, getattr(target, "ordinal", None))
-            in ROCM_IMAGE_HOSTED_INT8_ARCHS
+
+        ordinal = getattr(target, "ordinal", None)
+        return rocm_hosted_int8_card_measured(
+            torch, _device_gfx_arch(torch, ordinal), ordinal, family_name, picked = True
         )
-    except Exception:  # noqa: BLE001 - an unreadable arch keeps the dense shards
+    except Exception:  # noqa: BLE001 - an unreadable card keeps the dense shards
         return False
 
 
@@ -160,7 +225,7 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
             compiled = rdna_explicit_int8_reason(target, name) is not None
         if not compiled and eager is None:
             return None
-        if not _target_arch_measured(target):
+        if not _target_arch_measured(target, name):
             return None
         if not compiled:
             return eager

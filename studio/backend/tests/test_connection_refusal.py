@@ -120,7 +120,9 @@ def _post(
     upstream = "/v1/chat/completions",
 ):
     def handle(request):
-        assert request.url.path == upstream
+        if request.method == "GET" and request.url.path == "/v1/models":
+            return httpx.Response(200, json = {"object": "list", "data": []})
+        assert request.method == "POST" and request.url.path == upstream
         assert json.loads(request.content)["stream"] is True
         if upstream == "/v1/responses":
             text = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)

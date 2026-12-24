@@ -149,11 +149,10 @@ def register_ops() -> bool:
 
     import_flashinfer()
     from flashinfer import diffusion_ops as fd
-    from torch.nn.attention import SDPBackend, sdpa_kernel
 
-    _T.update(
-        {"torch": torch, "F": F, "cudnn": SDPBackend.CUDNN_ATTENTION, "sdpa_kernel": sdpa_kernel}
-    )
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
+
+    _T.update({"torch": torch, "F": F, "cudnn": CUDNN, "pinned_sdpa": pinned_sdpa})
 
     @torch.library.custom_op(
         f"{_NS}::pre",
@@ -563,8 +562,7 @@ def _fi_one(self: Any, x: Any, mods: tuple, idx64: Any, cos: Any, sin: Any) -> A
         q, k = _rope(q, cos, sin), _rope(k, cos, sin)
     qp, kp, vp = (t[None].permute(0, 2, 1, 3) for t in (q, k, v))
     if _CFG["cudnn"]:
-        with _T["sdpa_kernel"](_T["cudnn"]):
-            o = F.scaled_dot_product_attention(qp, kp, vp, dropout_p = 0.0, is_causal = False)
+        o = _T["pinned_sdpa"](_T["cudnn"], qp, kp, vp)
     else:
         o = F.scaled_dot_product_attention(qp, kp, vp, dropout_p = 0.0, is_causal = False)
     o = o.permute(0, 2, 1, 3)[0].reshape(x.shape[0], -1).to(torch.bfloat16)

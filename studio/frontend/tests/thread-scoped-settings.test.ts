@@ -17,10 +17,10 @@ import {
 test("a full snapshot survives the round trip", () => {
   const settings = sanitizeThreadScopedSettings({
     reasoningEnabled: true,
+    codexFastMode: true,
     reasoningEffort: "high",
     toolsEnabled: true,
     codeToolsEnabled: false,
-    imageToolsEnabled: false,
     webFetchToolsEnabled: true,
     deepResearchEnabled: false,
     mcpEnabledForChat: false,
@@ -35,10 +35,10 @@ test("a full snapshot survives the round trip", () => {
 
   assert.deepEqual(settings, {
     reasoningEnabled: true,
+    codexFastMode: true,
     reasoningEffort: "high",
     toolsEnabled: true,
     codeToolsEnabled: false,
-    imageToolsEnabled: false,
     webFetchToolsEnabled: true,
     deepResearchEnabled: false,
     mcpEnabledForChat: false,
@@ -206,4 +206,22 @@ test("the context and the model are not per-chat", () => {
     sanitizeThreadScopedSettings({ maxTokens: 4096, checkpoint: "some/model" }),
     {},
   );
+});
+
+test("a chat keeps explicit connector selections, including an empty selection", () => {
+  for (const ids of [[], ["one", "two"]]) {
+    const saved = { mcpChatServerIds: ids };
+    assert.deepEqual(sanitizeThreadScopedSettings(saved), saved);
+  }
+  assert.deepEqual(sanitizeThreadScopedSettings({ mcpChatServerIds: false }), {});
+});
+
+test("oversized saved app lists and image turns respect the inference scope limit", async () => {
+  const { boundedMcpServerIds } = await import("../src/features/chat/utils/thread-scoped-settings.ts");
+  const apps = Array.from({ length: 64 }, (_, i) => String(i));
+  const oversized = ["x".repeat(257), apps[0], ...apps, "image"];
+  assert.deepEqual(sanitizeThreadScopedSettings({ mcpChatServerIds: oversized }).mcpChatServerIds, apps);
+  assert.deepEqual(boundedMcpServerIds(oversized, "image"), [...apps.slice(0, 63), "image"]);
+  assert.deepEqual(boundedMcpServerIds([...apps, "other"], "excluded"), apps);
+  assert.deepEqual(boundedMcpServerIds([], "excluded"), []);
 });

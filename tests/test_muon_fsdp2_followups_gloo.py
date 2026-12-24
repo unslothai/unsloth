@@ -134,9 +134,9 @@ def _worker(rank, world, port, out, case):
             seen = []
             original = M.UnslothMuon._graph_step
 
-            def recording(self, group, ps, gs, bs, lr):
+            def recording(self, group, ps, gs, bs, lr, *rest):
                 seen.append((tuple(map(id, ps)), tuple(map(id, bs))))
-                return original(self, group, ps, gs, bs, lr)
+                return original(self, group, ps, gs, bs, lr, *rest)
 
             M.UnslothMuon._graph_step = recording
             for step in range(3):

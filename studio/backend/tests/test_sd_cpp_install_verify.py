@@ -9,6 +9,7 @@ import io
 import os
 import re
 import sys
+import time
 import types
 import zipfile
 from pathlib import Path
@@ -253,6 +254,27 @@ def test_a_bundle_that_starts_still_replaces_the_previous_one(tmp_path, monkeypa
     assert not list(root.parent.glob(".sd-cpp-verify-*"))
 
 
+def test_an_install_removes_day_old_leftovers_of_a_killed_one(tmp_path, monkeypatch):
+    root = _managed_root(tmp_path, monkeypatch)
+    _working_vulkan_install(root)
+    old_dir, new_dir = (root.parent / f".sd-cpp-verify-{name}" for name in ("killed00", "running0"))
+    old_zip, new_zip = root / "sd-older-release.zip", root / "sd-being-downloaded.zip"
+    for folder in (old_dir, new_dir):
+        folder.mkdir()
+        (folder / _CLI).write_bytes(b"unpacked")
+    for archive in (old_zip, new_zip):
+        archive.write_bytes(b"half a download")
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    for path in (old_dir, old_zip):
+        os.utime(path, (two_days_ago, two_days_ago))
+    _stub_release(monkeypatch, {"rocm": _bundle(_starting_binary())})
+
+    sdmod.install(install_dir = root, accelerator = "rocm")
+
+    assert not old_dir.exists() and not old_zip.exists()
+    assert new_dir.is_dir() and new_zip.is_file()
+
+
 def test_the_kill_switch_restores_the_unverified_install(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_SD_CPP_VERIFY_INSTALL", "0")
     root = _managed_root(tmp_path, monkeypatch)
@@ -436,6 +458,17 @@ def test_without_hip_path_the_default_location_is_searched_newest_7x_first(hip_s
     # A 6.x hipblas.dll binds amdhip64_6.dll, not the bundle's HIP 7 runtime.
     _dll_dir(rocm / "6.4" / "bin", "hipblas.dll", "amdhip64_6.dll")
     assert sdmod.windows_hip_sdk_bin_dirs() == [str(hip_sdk.bin), str(older)]
+
+
+def test_a_rocm_10_hip_sdk_is_found_and_sorts_ahead_of_7x(hip_sdk, monkeypatch):
+    monkeypatch.delenv("HIP_PATH")
+    rocm10 = _dll_dir(
+        hip_sdk.program_files / "AMD" / "ROCm" / "10.1" / "bin",
+        "hipblas.dll",
+        "rocblas.dll",
+        "amdhip64_7.dll",
+    )
+    assert sdmod.windows_hip_sdk_bin_dirs() == [str(rocm10), str(hip_sdk.bin)]
 
 
 def test_no_hip_sdk_finds_nothing(tmp_path, monkeypatch):

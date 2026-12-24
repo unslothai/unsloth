@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,19 +33,29 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { isModEnter } from "@/features/settings/lib/keyboard-shortcuts";
+import { MarkdownPreview } from "@/components/markdown/markdown-preview";
+import { skillMentionText } from "@/components/assistant-ui/skill-mention-token";
+import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useT } from "@/i18n";
 import {
   ChevronLeftStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
+import { useRevealLabel } from "@/features/library/reveal";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { FolderOpenIcon } from "@/lib/folder-icons";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
+  ArrowUpRight01Icon,
+  BubbleChatIcon,
   Cancel01Icon,
+  Copy01Icon,
   Download01Icon,
+  Edit03Icon,
   MoreHorizontalIcon,
   PlusSignIcon,
   Refresh01Icon,
@@ -53,6 +64,7 @@ import {
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   type ChangeEvent,
   type ReactElement,
@@ -68,30 +80,41 @@ import {
   deleteSkill,
   exportSkill,
   getSkillManifest,
-  importSkills,
+  getSkillSource,
   isValidSkillName,
   listSkills,
-  setAllSkillsEnabled,
+  saveSkillSource,
   setSkillEnabled,
+  showSkillFile,
   type SkillDraft,
-  type SkillImportResult,
   type SkillManifest,
   type SkillRecord,
   updateSkill,
   useSkillsCatalog,
 } from "../api/skills-api";
+import { noteRecentSkills } from "../api/recent-skills";
+import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 
 type EditDraft = { description: string; instructions: string };
-type View = { kind: "library" } | { kind: "new" } | { kind: "skill"; key: string };
+export type SkillsDialogView = { kind: "new" } | { kind: "skill"; key: string };
 
 const EMPTY_DRAFT: SkillDraft = { name: "", description: "", instructions: "" };
-const LIBRARY: View = { kind: "library" };
-const SECTIONS: ReadonlyArray<SkillRecord["source"]> = ["agents", "claude", "bundled"];
-// `*` is the bulk-change sentinel because skill names cannot contain it.
-const ALL_SKILLS = "*";
+
+export function SkillIcon({ className }: { className?: string }): ReactElement {
+  return (
+    <span
+      className={cn(
+        "flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-background text-muted-foreground dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]",
+        className,
+      )}
+    >
+      <HugeiconsIcon icon={Scroll01Icon} strokeWidth={1.75} className="size-5" />
+    </span>
+  );
+}
 
 // Shadowed rows share a name, so skills are keyed by source too.
-const keyOf = (skill: SkillRecord) => `${skill.source}:${skill.name}`;
+export const skillKey = (skill: SkillRecord) => `${skill.source}:${skill.name}`;
 
 function describe(cause: unknown): string | undefined {
   return cause instanceof Error ? cause.message : undefined;
@@ -101,48 +124,18 @@ function isEditable(skill: SkillRecord): boolean {
   return skill.valid && skill.source === "agents" && !skill.linked;
 }
 
-function ImportResultList({ imported, failed }: SkillImportResult): ReactElement {
-  return (
-    <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto rounded-md border border-border/60 px-2.5 py-2">
-      {/* Failures first, so the scroll cap never hides the rows that need attention. */}
-      {failed.map((failure) => (
-        <li key={`failed:${failure.name}`} className="min-w-0">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <HugeiconsIcon
-              icon={Cancel01Icon}
-              strokeWidth={2}
-              className="size-3.5 shrink-0 text-destructive"
-            />
-            <span className="truncate">{failure.name}</span>
-          </div>
-          <p className="pl-5 text-xs break-words text-muted-foreground">{failure.error}</p>
-        </li>
-      ))}
-      {imported.map((skill) => (
-        <li key={keyOf(skill)} className="flex min-w-0 items-center gap-1.5">
-          <HugeiconsIcon
-            icon={Tick02Icon}
-            strokeWidth={2}
-            className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-500"
-          />
-          <span className="truncate">{skill.name}</span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 export function ChatSkillsDialog({
-  open,
-  onOpenChange,
+  target,
+  onClose,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  target: SkillsDialogView | null;
+  onClose: () => void;
 }): ReactElement {
   const t = useT();
-  const { skills, loading, error } = useSkillsCatalog();
-  const [searchQuery, setSearchQuery] = useState("");
-  const [view, setView] = useState<View>(LIBRARY);
+  const navigate = useNavigate();
+  const open = target !== null;
+  const { skills, loading } = useSkillsCatalog();
+  const [view, setView] = useState<SkillsDialogView>(target ?? { kind: "new" });
   const [newDraft, setNewDraft] = useState<SkillDraft>(EMPTY_DRAFT);
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [manifests, setManifests] = useState<ReadonlyMap<string, SkillManifest>>(
@@ -152,33 +145,31 @@ export function ChatSkillsDialog({
   // Bumped on catalog change so a stale read cannot land after it.
   const manifestGeneration = useRef(0);
   const [pending, setPending] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [sourceDirty, setSourceDirty] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [changing, setChanging] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState<SkillRecord | null>(null);
   const [confirmingDiscard, setConfirmingDiscard] = useState<(() => void) | null>(null);
-  const [confirmingReset, setConfirmingReset] = useState(false);
   // Reseeded on render so the first frame after opening is already reset.
-  const [seenOpen, setSeenOpen] = useState(open);
-  if (open !== seenOpen) {
-    setSeenOpen(open);
-    if (open) {
-      setSearchQuery("");
-      setView(LIBRARY);
+  const [seenTarget, setSeenTarget] = useState(target);
+  if (target !== seenTarget) {
+    setSeenTarget(target);
+    if (target) {
+      setView(target);
       setNewDraft(EMPTY_DRAFT);
       setDraft(null);
+      setEditing(false);
+      setSourceDirty(false);
       setManifests(new Map());
       setConfirmingDelete(null);
       setConfirmingDiscard(null);
-      setConfirmingReset(false);
     }
   }
   useEffect(() => {
     if (open) void listSkills(true).catch(() => undefined);
   }, [open]);
-
   const sourceLabel = (source: SkillRecord["source"]) =>
     source === "agents"
       ? t("skills.sourceAgents")
@@ -186,26 +177,11 @@ export function ChatSkillsDialog({
         ? t("skills.sourceClaude")
         : t("skills.sourceBundled");
 
-  const query = searchQuery.trim();
-  const narrowed = query !== "";
-  const filtered = useMemo(() => {
-    const terms = searchTerms(query);
-    return skills.filter((skill) =>
-      matchesSearch(terms, skill.name, skill.description),
-    );
-  }, [skills, query]);
-  const sections = SECTIONS.map((source) => ({
-    source,
-    skills: filtered.filter((skill) => skill.source === source),
-  })).filter((section) => section.skills.length > 0 || (section.source === "agents" && !narrowed));
-
   const selected =
-    view.kind === "skill" ? (skills.find((skill) => keyOf(skill) === view.key) ?? null) : null;
-  if (open && view.kind === "skill" && !loading && selected === null) {
-    setView(LIBRARY);
-    setDraft(null);
-  }
+    view.kind === "skill" ? (skills.find((skill) => skillKey(skill) === view.key) ?? null) : null;
   const readable = selected !== null && selected.valid && !selected.shadowed;
+  const broken =
+    selected !== null && !selected.valid && selected.source === "agents" && !selected.linked;
 
   const readManifest = (skill: SkillRecord, replace = false) => {
     const name = skill.name;
@@ -222,9 +198,7 @@ export function ChatSkillsDialog({
       .catch((cause: unknown) => {
         if (generation !== manifestGeneration.current) return;
         toast.error(t("skills.openError"), { description: describe(cause) });
-        setView((current) =>
-          current.kind === "skill" && current.key === keyOf(skill) ? LIBRARY : current,
-        );
+        onClose();
       })
       .finally(() => {
         inflight.current.delete(name);
@@ -248,10 +222,11 @@ export function ChatSkillsDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the catalog alone
   }, [skills]);
   const editable = selected !== null && isEditable(selected);
+  const reading = selected !== null && !broken && !editing;
   const newStarted =
     newDraft.name !== "" || newDraft.description !== "" || newDraft.instructions !== "";
-  const dirty = view.kind === "new" ? newStarted : draft !== null;
-  const busy = pending !== null || creating || importing || exporting;
+  const dirty = view.kind === "new" ? newStarted : draft !== null || sourceDirty;
+  const busy = pending !== null || creating || exporting;
 
   const trimmedName = newDraft.name.trim();
   const nameInvalid = trimmedName.length > 0 && !isValidSkillName(trimmedName);
@@ -266,66 +241,50 @@ export function ChatSkillsDialog({
     draft.description.trim().length > 0 &&
     draft.instructions.trim().length > 0;
 
-  const leaveTo = (next: () => void) => {
-    if (dirty) setConfirmingDiscard(() => next);
-    else next();
-  };
-  const goLibrary = () =>
-    leaveTo(() => {
-      setView(LIBRARY);
-      setDraft(null);
-      setNewDraft(EMPTY_DRAFT);
-    });
-  const openSkill = (skill: SkillRecord) =>
-    leaveTo(() => {
-      setDraft(null);
-      setNewDraft(EMPTY_DRAFT);
-      setView({ kind: "skill", key: keyOf(skill) });
-      if (!manifests.has(skill.name)) readManifest(skill);
-    });
-  const openNew = () =>
-    leaveTo(() => {
-      setDraft(null);
-      setView({ kind: "new" });
-    });
-
   function handleOpenChange(next: boolean) {
     if (!next && busy) return;
     if (!next && dirty) {
-      setConfirmingDiscard(() => () => onOpenChange(false));
+      setConfirmingDiscard(() => onClose);
       return;
     }
-    onOpenChange(next);
+    if (!next) onClose();
   }
-
-  const refresh = () => {
-    setManifests(new Map());
-    void listSkills(true).catch(() => undefined);
-    if (selected) readManifest(selected);
-  };
-
-  const usable = skills.filter((skill) => skill.valid && !skill.shadowed);
-  const toggleAll = async (enabled: boolean | null) => {
-    setChanging(ALL_SKILLS);
-    try {
-      await setAllSkillsEnabled(enabled);
-    } catch (cause) {
-      toast.error(t("skills.updateError"), { description: describe(cause) });
-    } finally {
-      setChanging(null);
-    }
-  };
 
   const toggle = async (name: string, enabled: boolean) => {
     setChanging(name);
     try {
       await setSkillEnabled(name, enabled);
+      return true;
     } catch (cause) {
       toast.error(t("skills.updateError"), { description: describe(cause) });
+      return false;
     } finally {
       setChanging(null);
     }
   };
+
+  async function showFile(name: string, action: "open" | "reveal") {
+    try {
+      await showSkillFile(name, action);
+    } catch (cause) {
+      toast.error(t("skills.openError"), { description: describe(cause) });
+    }
+  }
+
+  async function copyMarkdown(markdown: string) {
+    if (await copyToClipboard(markdown)) toast.success(t("settings.agents.copied"));
+    else toast.error(t("linkMenu.copyFailed"));
+  }
+
+  async function tryNow(skill: SkillRecord) {
+    if (!skill.enabled && !(await toggle(skill.name, true))) return;
+    const skillsSwitch = useSkillsSwitchStore.getState();
+    if (skillsSwitch.on === false) skillsSwitch.setOn(true);
+    noteRecentSkills([skill.name]);
+    onClose();
+    useSettingsDialogStore.getState().closeDialog();
+    void navigate({ to: "/chat", search: { q: skillMentionText("", skill.name) } });
+  }
 
   const editDraft = (patch: Partial<EditDraft>) => {
     if (!manifest) return;
@@ -354,6 +313,7 @@ export function ChatSkillsDialog({
         new Map(prev).set(name, { ...manifest, description, instructions }),
       );
       setDraft(null);
+      setEditing(false);
       toast.success(t("skills.saved", { name }));
     } catch (cause) {
       toast.error(t("skills.saveError"), { description: describe(cause) });
@@ -375,47 +335,12 @@ export function ChatSkillsDialog({
         description: created.path ?? undefined,
       });
       setNewDraft(EMPTY_DRAFT);
-      setView({ kind: "skill", key: keyOf(created) });
+      setView({ kind: "skill", key: skillKey(created) });
       readManifest(created);
     } catch (cause) {
       toast.error(t("skills.saveError"), { description: describe(cause) });
     } finally {
       setCreating(false);
-    }
-  }
-
-  async function importFile(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    // Lets the same file fire change again.
-    event.target.value = "";
-    if (!file || importing) return;
-    setImporting(true);
-    try {
-      const { imported, failed } = await importSkills(file);
-      const count = imported.length;
-      if (failed.length === 0) {
-        toast.success(t(count === 1 ? "skills.importedOne" : "skills.importedMany", { count }), {
-          description: <ImportResultList imported={imported} failed={failed} />,
-        });
-        if (count === 1) {
-          // Never pull the user out of a skill they opened during the upload.
-          setView((current) =>
-            current.kind === "library" ? { kind: "skill", key: keyOf(imported[0]) } : current,
-          );
-          readManifest(imported[0]);
-        }
-      } else if (count === 0 && failed.length === 1) {
-        toast.error(t("skills.importError"), { description: failed[0].error });
-      } else {
-        const notify = count > 0 ? toast.warning : toast.error;
-        notify(t("skills.importPartial", { added: count, total: count + failed.length }), {
-          description: <ImportResultList imported={imported} failed={failed} />,
-        });
-      }
-    } catch (cause) {
-      toast.error(t("skills.importError"), { description: describe(cause) });
-    } finally {
-      setImporting(false);
     }
   }
 
@@ -439,14 +364,14 @@ export function ChatSkillsDialog({
     if (pending !== null) return;
     setPending(skill.name);
     try {
-      await deleteSkill(skill.name);
+      await deleteSkill(skill.name, !skill.valid);
       setManifests((prev) => {
         const map = new Map(prev);
         map.delete(skill.name);
         return map;
       });
       setDraft(null);
-      setView(LIBRARY);
+      onClose();
       toast.success(t("skills.deleted", { name: skill.name }));
     } catch (cause) {
       toast.error(t("skills.deleteError"), { description: describe(cause) });
@@ -462,180 +387,35 @@ export function ChatSkillsDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="rounded-3xl shadow-border ring-0 max-sm:flex max-sm:flex-col max-sm:overflow-hidden sm:max-w-2xl">
-        {view.kind === "library" ? (
-          <>
-            <DialogHeader>
-              <div className="flex items-center gap-2">
-                <HugeiconsIcon icon={Scroll01Icon} strokeWidth={1.75} className="size-5 text-primary" />
-                <DialogTitle>{t("skills.title")}</DialogTitle>
-              </div>
-              <DialogDescription>{t("skills.description")}</DialogDescription>
-            </DialogHeader>
-
-            {/* Phones: search takes its own row, the actions wrap under it. */}
-            <div className="flex items-center gap-2 max-sm:flex-wrap max-sm:justify-end">
-              <div className="relative min-w-0 flex-1 max-sm:basis-full">
-                <HugeiconsIcon
-                  icon={Search01Icon}
-                  strokeWidth={2}
-                  className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground/60"
-                />
-                <Input
-                  value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape" && searchQuery) {
-                      event.stopPropagation();
-                      setSearchQuery("");
-                    }
-                  }}
-                  placeholder={t("skills.search")}
-                  aria-label={t("skills.search")}
-                  className="h-8 pl-8 text-sm"
-                />
-              </div>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                disabled={loading}
-                onClick={refresh}
-                aria-label={t("skills.refresh")}
-                title={t("skills.refresh")}
-              >
-                {loading ? <Spinner /> : <HugeiconsIcon icon={Refresh01Icon} strokeWidth={2} />}
-              </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild={true}>
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    disabled={loading || usable.length === 0 || changing !== null}
-                    aria-label={t("skills.bulkActions")}
-                    title={t("skills.bulkActions")}
-                  >
-                    {changing === ALL_SKILLS ? (
-                      <Spinner />
-                    ) : (
-                      <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
-                    )}
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem
-                    disabled={usable.every((skill) => skill.enabled)}
-                    onSelect={() => void toggleAll(true)}
-                  >
-                    {t("skills.enableAll")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    disabled={!usable.some((skill) => skill.enabled)}
-                    onSelect={() => void toggleAll(false)}
-                  >
-                    {t("skills.disableAll")}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => setConfirmingReset(true)}>
-                    {t("skills.resetAll")}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".zip,application/zip"
-                className="hidden"
-                onChange={(event) => void importFile(event)}
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={importing}
-                // Icon-only below sm, where the icon sets no height: a circle as tall as New skill.
-                className="max-sm:size-[calc(1lh_+_14px*var(--ui-space-scale,1)_+_2px)] max-sm:p-0"
-                aria-label={t("skills.import")}
-                title={t("skills.import")}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {importing ? <Spinner /> : <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} />}
-                <span className="max-sm:hidden">{t("skills.import")}</span>
-              </Button>
-              <Button variant="secondary" type="button" size="sm" onClick={openNew}>
-                <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
-                {t("skills.newSkill")}
-              </Button>
-            </div>
-
-            {/* -mr-7 pr-7 spans the dialog's right padding, so the scrollbar sits on its edge. */}
-            <div className="hover-scrollbar min-h-0 max-h-[min(58dvh,520px)] -mr-7 space-y-5 overflow-y-auto pr-7 max-sm:flex-1 max-sm:max-h-none">
-              {error ? (
-                <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
-                  {error}
-                </div>
-              ) : null}
-              {sections.some((section) => section.skills.length > 0) ? (
-                sections
-                  .filter((section) => section.skills.length > 0)
-                  .map((section) => (
-                    <section key={section.source} className="space-y-3">
-                      <div className="flex min-w-0 items-baseline gap-2 px-1">
-                        <h3 className="shrink-0 text-xs font-medium text-muted-foreground">
-                          {t(`skills.section${sectionSuffix(section.source)}`)}
-                        </h3>
-                        <p className="truncate text-ui-11 text-muted-foreground/70">
-                          {t(`skills.section${sectionSuffix(section.source)}Hint`)}
-                        </p>
-                      </div>
-                      {section.skills.map((skill) => (
-                        <SkillRow
-                          key={keyOf(skill)}
-                          skill={skill}
-                          changing={changing !== null}
-                          onOpen={() => openSkill(skill)}
-                          onToggle={(enabled) => void toggle(skill.name, enabled)}
-                        />
-                      ))}
-                    </section>
-                  ))
-              ) : loading ? (
-                <div className="flex justify-center p-6">
-                  <Spinner />
-                </div>
-              ) : narrowed ? (
-                <div className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
-                  {t("skills.noMatch", { query: searchQuery.trim() })}{" "}
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery("")}
-                    className="text-primary hover:underline"
-                  >
-                    {t("skills.clearSearch")}
-                  </button>
-                </div>
-              ) : (
-                <div className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
-                  {t("skills.empty")}
-                </div>
-              )}
-            </div>
-          </>
+        {reading ? (
+          <SkillView
+            skill={selected}
+            path={manifest?.path ?? selected.path ?? null}
+            instructions={manifest?.instructions ?? null}
+            loading={readable && !manifest}
+            busy={busy || changing !== null}
+            exporting={exporting}
+            notice={
+              !selected.valid
+                ? (selected.error ?? t("skills.invalid"))
+                : selected.shadowed
+                  ? t("skills.shadowedBy", {
+                      source: selected.shadowed_by ? sourceLabel(selected.shadowed_by) : "",
+                    })
+                  : null
+            }
+            onToggle={(checked) => void toggle(selected.name, checked)}
+            onShowFile={readable ? (action) => void showFile(selected.name, action) : undefined}
+            onCopy={manifest ? () => void copyMarkdown(manifest.markdown) : undefined}
+            onEdit={editable && manifest ? () => setEditing(true) : undefined}
+            onExport={readable ? () => void exportSelected() : undefined}
+            onDelete={editable ? () => setConfirmingDelete(selected) : undefined}
+            onTry={readable && selected.user_invocable !== false ? () => void tryNow(selected) : undefined}
+          />
         ) : (
           <>
-            <DialogHeader className="pr-8">
+            <DialogHeader className="min-w-0 pr-8">
               <div className="flex min-w-0 items-center gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  disabled={busy}
-                  onClick={goLibrary}
-                  aria-label={t("skills.title")}
-                  className="-ml-2 shrink-0"
-                >
-                  <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={2} />
-                </Button>
                 <DialogTitle className="truncate">
                   {view.kind === "new" ? t("skills.newSkill") : (selected?.name ?? "")}
                 </DialogTitle>
@@ -656,7 +436,7 @@ export function ChatSkillsDialog({
               </DialogDescription>
             </DialogHeader>
 
-            <div className="hover-scrollbar min-h-0 max-h-[min(62dvh,640px)] -mr-7 overflow-y-auto pr-7 max-sm:flex-1 max-sm:max-h-none">
+            <div className="hover-scrollbar min-h-0 min-w-0 max-h-[min(62dvh,640px)] -mr-7 overflow-y-auto pr-7 max-sm:flex-1 max-sm:max-h-none">
               {view.kind === "new" ? (
                 <Editor
                   formId="skill-new-form"
@@ -687,7 +467,6 @@ export function ChatSkillsDialog({
                   }
                   description={newDraft.description}
                   instructions={newDraft.instructions}
-                  readOnly={false}
                   disabled={creating}
                   onDescription={(value) => setNewDraft((prev) => ({ ...prev, description: value }))}
                   onInstructions={(value) =>
@@ -695,83 +474,34 @@ export function ChatSkillsDialog({
                   }
                   onSubmit={() => void create()}
                 />
+              ) : selected && broken ? (
+                <BrokenSkill
+                  key={skillKey(selected)}
+                  skill={selected}
+                  disabled={pending !== null}
+                  onDirty={setSourceDirty}
+                  onSaved={(name) => {
+                    setSourceDirty(false);
+                    toast.success(t("skills.saved", { name }));
+                  }}
+                />
               ) : selected ? (
-                readable && !manifest ? (
-                  <div className="flex justify-center p-10">
-                    <Spinner />
-                  </div>
-                ) : (
-                  <Editor
-                    formId="skill-edit-form"
-                    description={draft?.description ?? manifest?.description ?? selected.description}
-                    instructions={draft?.instructions ?? manifest?.instructions ?? ""}
-                    readOnly={!editable}
-                    disabled={pending === selected.name}
-                    notice={
-                      !selected.valid
-                        ? { tone: "error", text: selected.error ?? t("skills.invalid") }
-                        : selected.shadowed
-                          ? {
-                              tone: "muted",
-                              text: t("skills.shadowedBy", {
-                                source: selected.shadowed_by
-                                  ? sourceLabel(selected.shadowed_by)
-                                  : "",
-                              }),
-                            }
-                          : editable
-                            ? null
-                            : {
-                                tone: "muted",
-                                text: selected.linked
-                                  ? t("skills.readOnlyLinked")
-                                  : selected.source === "claude"
-                                    ? t("skills.readOnlyClaude")
-                                    : t("skills.readOnlyBundled"),
-                              }
-                    }
-                    onDescription={(value) => editDraft({ description: value })}
-                    onInstructions={(value) => editDraft({ instructions: value })}
-                    details={detailsOf(selected, t)}
-                    onSubmit={() => void save()}
-                  />
-                )
+                <Editor
+                  formId="skill-edit-form"
+                  description={draft?.description ?? manifest?.description ?? selected.description}
+                  instructions={draft?.instructions ?? manifest?.instructions ?? ""}
+                  disabled={pending === selected.name}
+                  onDescription={(value) => editDraft({ description: value })}
+                  onInstructions={(value) => editDraft({ instructions: value })}
+                  onSubmit={() => void save()}
+                />
               ) : null}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {selected ? (
-                <label className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Switch
-                    checked={selected.valid && !selected.shadowed && selected.enabled}
-                    disabled={
-                      !selected.valid ||
-                      selected.shadowed ||
-                      changing !== null
-                    }
-                    aria-label={t(selected.enabled ? "skills.disable" : "skills.enable", {
-                      name: selected.name,
-                    })}
-                    onCheckedChange={(checked) => void toggle(selected.name, checked)}
-                  />
-                  {t("skills.enabledLabel")}
-                </label>
-              ) : null}
-              <div className="ml-auto flex items-center gap-2">
-                {readable ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => void exportSelected()}
-                  >
-                    {exporting ? <Spinner /> : <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />}
-                    {t("common.export")}
-                  </Button>
-                ) : null}
+            <div className="flex flex-wrap items-center justify-end gap-2">
                 {view.kind === "new" ? (
                   <>
-                    <Button type="button" variant="ghost" disabled={creating} onClick={goLibrary}>
+                    <Button type="button" variant="ghost" disabled={creating} onClick={() => handleOpenChange(false)}>
                       {t("common.cancel")}
                     </Button>
                     <Button variant="secondary" type="submit" form="skill-new-form" disabled={creating || !canCreate}>
@@ -780,33 +510,40 @@ export function ChatSkillsDialog({
                       {t("skills.create")}
                     </Button>
                   </>
-                ) : editable && selected ? (
+                ) : broken ? (
                   <>
                     <Button
                       type="button"
                       variant="destructive"
-                      disabled={pending !== null}
+                      disabled={busy}
                       onClick={() => setConfirmingDelete(selected)}
-                      aria-label={t("skills.delete", { name: selected.name })}
                       className="text-destructive hover:text-destructive"
                     >
                       {t("common.delete")}
                     </Button>
+                    <Button type="submit" form={BROKEN_FORM} disabled={busy || !sourceDirty}>
+                      {t("skills.save")}
+                    </Button>
+                  </>
+                ) : (
+                  <>
                     <Button
                       type="button"
-                      variant="outline"
-                      disabled={!dirty || pending !== null}
-                      onClick={() => setDraft(null)}
+                      variant="ghost"
+                      disabled={pending !== null}
+                      onClick={() => {
+                        setDraft(null);
+                        setEditing(false);
+                      }}
                     >
-                      {t("skills.revert")}
+                      {t("common.cancel")}
                     </Button>
                     <Button type="submit" form="skill-edit-form" disabled={pending !== null || !canSave}>
                       {pending !== null ? <Spinner /> : null}
                       {t("skills.save")}
                     </Button>
                   </>
-                ) : null}
-              </div>
+                )}
             </div>
           </>
         )}
@@ -841,27 +578,6 @@ export function ChatSkillsDialog({
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={open && confirmingReset} onOpenChange={setConfirmingReset}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("skills.resetTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>{t("skills.resetDescription")}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                setConfirmingReset(false);
-                void toggleAll(null);
-              }}
-            >
-              {t("skills.reset")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
       <AlertDialog
         open={open && confirmingDiscard !== null}
         onOpenChange={(next) => {
@@ -884,6 +600,7 @@ export function ChatSkillsDialog({
               onClick={() => {
                 const next = confirmingDiscard;
                 setConfirmingDiscard(null);
+                setSourceDirty(false);
                 setDraft(null);
                 setNewDraft(EMPTY_DRAFT);
                 next?.();
@@ -898,8 +615,272 @@ export function ChatSkillsDialog({
   );
 }
 
-function sectionSuffix(source: SkillRecord["source"]): "Agents" | "Claude" | "Bundled" {
-  return source === "agents" ? "Agents" : source === "claude" ? "Claude" : "Bundled";
+function SkillView({
+  skill,
+  path,
+  instructions,
+  loading,
+  busy,
+  exporting,
+  notice,
+  onToggle,
+  onShowFile,
+  onCopy,
+  onEdit,
+  onExport,
+  onDelete,
+  onTry,
+}: {
+  skill: SkillRecord;
+  path: string | null;
+  instructions: string | null;
+  loading: boolean;
+  busy: boolean;
+  exporting: boolean;
+  notice: string | null;
+  onToggle: (enabled: boolean) => void;
+  onShowFile?: (action: "open" | "reveal") => void;
+  onCopy?: () => void;
+  onEdit?: () => void;
+  onExport?: () => void;
+  onDelete?: () => void;
+  onTry?: () => void;
+}): ReactElement {
+  const t = useT();
+  const usable = skill.valid && !skill.shadowed;
+  const on = usable && skill.enabled;
+  const details = detailsOf(skill, t);
+  const revealLabel = useRevealLabel();
+  return (
+    <>
+      <DialogHeader className="min-w-0 gap-4">
+        <div className="flex items-start justify-between pr-9">
+          <SkillIcon className="size-11" />
+          <div className="-mt-2.5 flex h-8 items-center gap-2">
+            <Switch
+              checked={on}
+              disabled={!usable || busy}
+              aria-label={t(skill.enabled ? "skills.disable" : "skills.enable", { name: skill.name })}
+              onCheckedChange={onToggle}
+            />
+            {onShowFile || onCopy || onEdit || onExport ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild={true}>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={`${t("library.menu.moreActions")} · ${skill.name}`}
+                  >
+                    {exporting ? <Spinner /> : <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {onShowFile && revealLabel ? (
+                    <>
+                      <DropdownMenuItem onSelect={() => onShowFile("open")}>
+                        <HugeiconsIcon icon={ArrowUpRight01Icon} strokeWidth={1.75} />
+                        {t("shell.search.footer.open")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => onShowFile("reveal")}>
+                        <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.75} />
+                        {revealLabel}
+                      </DropdownMenuItem>
+                    </>
+                  ) : null}
+                  {onCopy ? (
+                    <DropdownMenuItem onSelect={onCopy}>
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} />
+                      {t("skills.copyMarkdown")}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {onCopy && (onEdit || onExport) ? <DropdownMenuSeparator /> : null}
+                  {onEdit ? (
+                    <DropdownMenuItem onSelect={onEdit}>
+                      <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} />
+                      {t("settings.apiKeys.audioApi.edit")}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {onExport ? (
+                    <DropdownMenuItem onSelect={onExport}>
+                      <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} />
+                      {t("common.export")}
+                    </DropdownMenuItem>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <DialogTitle className="min-w-0 text-xl [overflow-wrap:anywhere]">{skill.name}</DialogTitle>
+            {on ? null : <Badge variant="outline">{t("skills.off")}</Badge>}
+            {skill.user_invocable === false ? (
+              <Badge variant="outline" title={t("skills.agentOnlyHint")}>
+                {t("skills.agentOnly")}
+              </Badge>
+            ) : null}
+            <span className="text-xl text-muted-foreground">{t("skills.one")}</span>
+          </div>
+          <DialogDescription className="line-clamp-3 text-sm" title={skill.description}>
+            {skill.description}
+          </DialogDescription>
+        </div>
+      </DialogHeader>
+      {notice ? (
+        <p
+          className={cn(
+            "rounded-lg px-4 py-3 text-xs leading-relaxed",
+            skill.valid
+              ? "bg-muted/50 text-muted-foreground"
+              : "border border-destructive/30 bg-destructive/5 text-destructive",
+          )}
+        >
+          {notice}
+        </p>
+      ) : null}
+      {loading ? (
+        <div className="flex h-[min(26rem,46dvh)] items-center justify-center rounded-2xl border border-border bg-muted/60 dark:border-border/60 dark:bg-muted/20">
+          <Spinner />
+        </div>
+      ) : instructions === null ? null : (
+        <div className="flex h-[min(26rem,46dvh)] min-h-0 flex-col rounded-2xl border border-border bg-muted/60 py-3 pe-1.5 dark:border-border/60 dark:bg-muted/20 max-sm:h-auto max-sm:flex-1">
+          <MarkdownPreview
+            markdown={instructions}
+            inert={true}
+            className="min-h-0 max-h-none flex-1 rounded-none border-0 bg-transparent px-5 py-2 text-ui-13"
+          />
+        </div>
+      )}
+      {path || details.length > 0 ? (
+        <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+          {path ? <span className="truncate font-mono" title={path}>{path}</span> : null}
+          {details.length > 0 ? (
+            <dl className="flex flex-wrap gap-x-6 gap-y-1">
+              {details.map(([label, value]) => (
+                <div key={label} className="flex min-w-0 gap-2">
+                  <dt className="shrink-0">{label}</dt>
+                  <dd className="truncate text-foreground">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+        </div>
+      ) : null}
+      {onDelete || onTry ? (
+        <div className="flex items-center justify-between gap-2">
+          {onDelete ? (
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={busy}
+              onClick={onDelete}
+              aria-label={t("skills.delete", { name: skill.name })}
+            >
+              {t("common.delete")}
+            </Button>
+          ) : (
+            <span className="text-xs text-muted-foreground">{readOnlyReason(skill, t)}</span>
+          )}
+          {onTry ? (
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={onTry}
+              data-skill-try=""
+              className="bg-action text-background hover:bg-action hover:text-background hover:opacity-90"
+            >
+              <HugeiconsIcon icon={BubbleChatIcon} strokeWidth={2} data-icon="inline-start" />
+              {t("skills.tryNow")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function readOnlyReason(skill: SkillRecord, t: ReturnType<typeof useT>): string {
+  if (skill.linked) return t("skills.readOnlyLinked");
+  return skill.source === "claude" ? t("skills.readOnlyClaude") : t("skills.readOnlyBundled");
+}
+
+const BROKEN_FORM = "skill-source-form";
+
+function BrokenSkill({
+  skill,
+  disabled,
+  onDirty,
+  onSaved,
+}: {
+  skill: SkillRecord;
+  disabled: boolean;
+  onDirty: (dirty: boolean) => void;
+  onSaved: (name: string) => void;
+}): ReactElement {
+  const t = useT();
+  const [saved, setSaved] = useState<{ content: string; path: string } | null>(null);
+  const [content, setContent] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(skill.error ?? t("skills.invalid"));
+  useEffect(() => {
+    let stopped = false;
+    getSkillSource(skill.name).then(
+      (source) => {
+        if (stopped) return;
+        setSaved(source);
+        setContent(source.content);
+      },
+      (cause: unknown) => !stopped && setError(describe(cause) ?? t("skills.openError")),
+    );
+    return () => {
+      stopped = true;
+    };
+  }, [skill.name, t]);
+  return (
+    <form
+      id={BROKEN_FORM}
+      className="flex flex-col gap-4 py-1"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (saving || disabled || !saved) return;
+        setSaving(true);
+        saveSkillSource(skill.name, content)
+          .then(
+            (record) => {
+              onSaved(record.name);
+              if (!record.valid) setError(record.error ?? t("skills.invalid"));
+            },
+            (cause: unknown) => setError(describe(cause) ?? t("skills.saveError")),
+          )
+          .finally(() => setSaving(false));
+      }}
+    >
+      <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-xs leading-relaxed text-destructive">
+        {error}
+      </p>
+      {saved ? (
+        <Field htmlFor="skill-source" label="SKILL.md" hint={saved.path}>
+          <ScrollField htmlFor="skill-source">
+            <Textarea
+              id="skill-source"
+              value={content}
+              fieldSizing="fixed"
+              disabled={saving || disabled}
+              spellCheck={false}
+              onChange={(event) => {
+                setContent(event.target.value);
+                onDirty(event.target.value !== saved.content);
+              }}
+              className={cn(SCROLL_FIELD_TEXTAREA, "h-[min(24rem,42dvh)] font-mono text-ui-12 leading-relaxed md:text-ui-12")}
+            />
+          </ScrollField>
+        </Field>
+      ) : null}
+    </form>
+  );
 }
 
 function detailsOf(
@@ -916,72 +897,6 @@ function detailsOf(
       : []),
     ...Object.entries(skill.metadata ?? {}).map(([key, value]) => [key, value] as [string, string]),
   ];
-}
-
-function SkillRow({
-  skill,
-  changing,
-  onOpen,
-  onToggle,
-}: {
-  skill: SkillRecord;
-  changing: boolean;
-  onOpen: () => void;
-  onToggle: (enabled: boolean) => void;
-}): ReactElement {
-  const t = useT();
-  const usable = skill.valid && !skill.shadowed;
-  const descriptionId = useId();
-  return (
-    <div
-      className={cn(
-        "group pointer-events-none relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-10 gap-y-1.5 rounded-lg border border-border/60 bg-muted/20 px-5 py-4 transition-colors hover:bg-muted/50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]",
-        skill.shadowed && "opacity-60",
-      )}
-    >
-      <button
-        type="button"
-        onClick={onOpen}
-        aria-label={skill.name}
-        aria-describedby={descriptionId}
-        title={(skill.valid ? skill.description : skill.error) ?? undefined}
-        className="pointer-events-auto absolute inset-0 cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      />
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="truncate font-medium text-ui-14">{skill.name}</span>
-        <HugeiconsIcon
-          icon={ChevronRightStandardIcon}
-          strokeWidth={2}
-          aria-hidden="true"
-          className="-ml-1 size-4 shrink-0 text-muted-foreground/50 transition-colors group-hover:text-foreground"
-        />
-        {skill.shadowed ? <Badge variant="secondary">{t("skills.shadowed")}</Badge> : null}
-        {skill.linked ? <Badge variant="outline">{t("skills.linked")}</Badge> : null}
-        {skill.user_invocable === false ? (
-          <Badge variant="outline" title={t("skills.agentOnlyHint")}>
-            {t("skills.agentOnly")}
-          </Badge>
-        ) : null}
-        {skill.valid ? null : <Badge variant="destructive">{t("skills.invalid")}</Badge>}
-      </div>
-      <Switch
-        className="pointer-events-auto self-start mt-[calc(var(--text-ui-14)*0.3865)] text-ui-14"
-        checked={usable && skill.enabled}
-        disabled={!usable || changing}
-        aria-label={t(skill.enabled ? "skills.disable" : "skills.enable", { name: skill.name })}
-        onCheckedChange={onToggle}
-      />
-      <p
-        id={descriptionId}
-        className={cn(
-          "line-clamp-2 text-ui-13",
-          skill.valid ? "text-muted-foreground" : "text-destructive",
-        )}
-      >
-        {skill.valid ? skill.description : skill.error}
-      </p>
-    </div>
-  );
 }
 
 // Fill and padding live on the wrapper so the scrollbar clears the rounded corners.
@@ -1039,10 +954,7 @@ function Editor({
   nameField,
   description,
   instructions,
-  readOnly,
   disabled,
-  notice,
-  details,
   onDescription,
   onInstructions,
   onSubmit,
@@ -1051,10 +963,7 @@ function Editor({
   nameField?: ReactNode;
   description: string;
   instructions: string;
-  readOnly: boolean;
   disabled: boolean;
-  notice?: { tone: "muted" | "error"; text: string } | null;
-  details?: Array<[string, string]>;
   onDescription: (value: string) => void;
   onInstructions: (value: string) => void;
   onSubmit: () => void;
@@ -1066,37 +975,15 @@ function Editor({
       className="flex flex-col gap-4 py-1"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!readOnly) onSubmit();
+        onSubmit();
       }}
       onKeyDown={(event) => {
-        if (isModEnter(event) && !readOnly) {
+        if (isModEnter(event)) {
           event.preventDefault();
           onSubmit();
         }
       }}
     >
-      {notice ? (
-        <p
-          className={cn(
-            "rounded-lg px-4 py-3 text-xs leading-relaxed",
-            notice.tone === "error"
-              ? "border border-destructive/30 bg-destructive/5 text-destructive"
-              : "bg-muted/50 text-muted-foreground",
-          )}
-        >
-          {notice.text}
-        </p>
-      ) : null}
-      {details && details.length > 0 ? (
-        <dl className="flex flex-wrap gap-x-6 gap-y-1 text-xs">
-          {details.map(([label, value]) => (
-            <div key={label} className="flex min-w-0 gap-2">
-              <dt className="shrink-0 text-muted-foreground">{label}</dt>
-              <dd className="truncate">{value}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
       {nameField}
       <Field
         htmlFor={`${formId}-description`}
@@ -1114,7 +1001,6 @@ function Editor({
             value={description}
             rows={2}
             maxLength={1024}
-            readOnly={readOnly}
             disabled={disabled}
             aria-label={t("skills.descriptionLabel")}
             placeholder={t("skills.descriptionPlaceholder")}
@@ -1122,7 +1008,6 @@ function Editor({
             className={cn(
               SCROLL_FIELD_TEXTAREA,
               "max-h-[min(12rem,30vh)] min-h-[calc(3rem*var(--ui-space-scale,1))] overflow-y-auto leading-relaxed",
-              readOnly && "text-muted-foreground",
             )}
           />
         </ScrollField>
@@ -1142,7 +1027,6 @@ function Editor({
             id={`${formId}-instructions`}
             value={instructions}
             fieldSizing="fixed"
-            readOnly={readOnly}
             disabled={disabled}
             spellCheck={false}
             aria-label={t("skills.instructionsLabel")}
@@ -1151,7 +1035,6 @@ function Editor({
             className={cn(
               SCROLL_FIELD_TEXTAREA,
               "h-[min(13.5rem,29dvh)] min-h-22 font-mono text-ui-12 leading-relaxed md:text-ui-12",
-              readOnly && "text-muted-foreground",
             )}
           />
         </ScrollField>

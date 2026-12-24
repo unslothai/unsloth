@@ -11,6 +11,7 @@ import {
   getInferenceStatus,
   isExternalModelId,
   isSpeechOnlyStatus,
+  newChatsStartTemporary,
   resolveInferenceCheckpointId,
   useChatRuntimeStore,
 } from "@/features/chat";
@@ -20,11 +21,14 @@ import { useHubInfiniteScroll } from "@/features/hub";
 import { useOnlineStatus } from "@/features/hub/hooks/use-online-status";
 import {
   type ModelConfigHandoffRequest,
+  ModelDefaultsPanel,
+  adoptLegacyConfigKey,
   clearModelConfigHandoff,
   createModelConfigHandoffRequestId,
   hfModelFitsDevice,
   isServedByMlx,
   loadScopedGpu,
+  withMediaLoadRam,
   requestModelConfigHandoff,
 } from "@/features/model-picker";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
@@ -120,7 +124,8 @@ import {
   isConfiguredHiddenModelId,
   isHiddenModelId,
 } from "./lib/hidden-models";
-import { inventoryRowMatches, tokenizeQuery } from "./lib/inventory-search";
+import { inventoryRowMatches } from "./lib/inventory-search";
+import { modelSearchTerms } from "./lib/search-text";
 import { routableToMediaPage } from "./lib/local-path";
 import { residentModelIdMatches } from "./lib/model-identity";
 import {
@@ -439,7 +444,7 @@ export function ModelsPage() {
     (result: HfModelResult) => {
       const mediaRow = studioPageForTask(result.pipelineTag) !== undefined;
       const source = loadScopedGpu(
-        mediaRow || !result.isGguf ? gpu : inferenceGpu,
+        mediaRow ? withMediaLoadRam(gpu) : result.isGguf ? inferenceGpu : gpu,
         mediaRow,
       );
       return hfModelFitsDevice(result, source, {
@@ -1391,8 +1396,20 @@ export function ModelsPage() {
   const selectionResults = isFeedMode ? feedResults : visibleResults;
 
   const inventoryTokens = useMemo(
-    () => (isDiscoverTab ? [] : tokenizeQuery(deferredDebouncedQuery)),
-    [isDiscoverTab, deferredDebouncedQuery],
+    () =>
+      isDiscoverTab
+        ? []
+        : modelSearchTerms(deferredDebouncedQuery, (typed) =>
+            [...effectiveCachedRows, ...effectiveLocalRows].some((row) =>
+              inventoryRowMatches(row, typed),
+            ),
+          ),
+    [
+      isDiscoverTab,
+      deferredDebouncedQuery,
+      effectiveCachedRows,
+      effectiveLocalRows,
+    ],
   );
   // Server rows already apply variant-aware infra hiding; optimistic rows are not confirmed.
   const isVisibleInventoryRow = useCallback(
@@ -1600,6 +1617,10 @@ export function ModelsPage() {
     modelId: string;
     controller: AbortController;
   } | null>(null);
+  const [defaultConfig, setDefaultConfig] = useState<{
+    modelId: string;
+    request: ModelConfigHandoffRequest;
+  } | null>(null);
   useEffect(() => {
     return () => runConfigOpenCoordinator.cancel();
   }, [runConfigOpenCoordinator, selectedId]);
@@ -1619,6 +1640,7 @@ export function ModelsPage() {
   const handleCloseDetail = useCallback(() => {
     runConfigOpenCoordinator.cancel();
     setRunConfigOpening(null);
+    setDefaultConfig(null);
     autoPreviewIdRef.current = null;
     // From split view, "Back to Hub" returns to the main hub feed (not the filtered list): leave
     // split mode, reset discover state, and clear the inline preview and channel.
@@ -1865,7 +1887,7 @@ export function ModelsPage() {
       const chatRuntime = useChatRuntimeStore.getState();
       chatRuntime.setActiveThreadId(null);
       chatRuntime.setActiveProjectId(null);
-      chatRuntime.setIncognito(false);
+      chatRuntime.setIncognito(newChatsStartTemporary());
       requestModelConfigHandoff(request);
       const { requestId } = request;
       void navigate({ to: "/chat", search: { new: requestId } }).catch(() => {
@@ -2013,14 +2035,73 @@ export function ModelsPage() {
     ],
   );
 
+  const [configureIntent, setConfigureIntent] = useState<{
+    rowId: string;
+    nonce: number;
+  } | null>(null);
+  const handleConfigureRow = useCallback(
+    (rowId: string) => {
+      handleSelect(rowId);
+      setConfigureIntent({ rowId, nonce: Date.now() });
+    },
+    [handleSelect],
+  );
+  if (defaultConfig && defaultConfig.modelId !== selectedModel?.id) {
+    setDefaultConfig(null);
+  }
+  const handleConfigure = useCallback(
+    (selection: HubModelRunSelection) => {
+      if (!selectedModel) {
+        return;
+      }
+      const request = createHubModelConfigHandoff({
+        requestId: createModelConfigHandoffRequestId(),
+        model: selectedModel,
+        selection,
+      });
+      if (!request) {
+        toast.error("Couldn't open default config.", {
+          description:
+            "The model or selected quantization is no longer available.",
+        });
+        return;
+      }
+      const { loadId, ggufVariant } = request.meta;
+      if (request.meta.source === "hub" && loadId?.trim() && loadId !== request.id) {
+        adoptLegacyConfigKey(request.id, loadId, ggufVariant);
+      }
+      setDefaultConfig({ modelId: selectedModel.id, request });
+      setConfigureIntent(null);
+    },
+    [selectedModel],
+  );
+  const closeDefaultConfig = useCallback(() => setDefaultConfig(null), []);
+  const handleDefaultConfigRun = useCallback(() => {
+    if (!defaultConfig) {
+      return;
+    }
+    openRunSettingsInChat({
+      ...defaultConfig.request,
+      requestId: createModelConfigHandoffRequestId(),
+    });
+  }, [defaultConfig, openRunSettingsInChat]);
+
   const inspectorActions = useMemo(
     () => ({
       onInventoryChange: refreshInventory,
       onSearchHub: handleSearchHub,
       onRun: handleRun,
+      onConfigure: handleConfigure,
+      configureIntent:
+        configureIntent && configureIntent.rowId === selectedId
+          ? configureIntent.nonce
+          : undefined,
       runConfigPending: runConfigOpening?.modelId === selectedModel?.id,
     }),
     [
+      configureIntent,
+      selectedId,
+      handleConfigure,
       handleRun,
       handleSearchHub,
       refreshInventory,
@@ -2127,8 +2208,10 @@ export function ModelsPage() {
       onRetry: handleRetrySearch,
       onInventoryChange: refreshInventory,
       onSwitchDevice: handleSwitchDevice,
+      onConfigure: handleConfigureRow,
     }),
     [
+      handleConfigureRow,
       handleSelect,
       fetchMoreDiscoverManually,
       handleClearFilters,
@@ -2389,6 +2472,20 @@ export function ModelsPage() {
                     onSearchHub={handleSearchHub}
                   />
                 </HubDetailShell>
+              ) : defaultConfig ? (
+                <HubDetailShell
+                  key={defaultConfig.request.requestId}
+                  onBack={closeDefaultConfig}
+                  backLabel="Back to model"
+                  endPadding="pb-6"
+                  compact={true}
+                >
+                  <ModelDefaultsPanel
+                    request={defaultConfig.request}
+                    onBack={closeDefaultConfig}
+                    onRun={handleDefaultConfigRun}
+                  />
+                </HubDetailShell>
               ) : (
               <HubDetailView
                 model={selectedModel}
@@ -2416,6 +2513,20 @@ export function ModelsPage() {
               data-tour="hub-detail"
               className="hub-canvas absolute inset-0 z-20 flex min-h-0 flex-col"
             >
+              {defaultConfig ? (
+                <HubDetailShell
+                  key={defaultConfig.request.requestId}
+                  onBack={closeDefaultConfig}
+                  backLabel="Back to model"
+                  endPadding="pb-6"
+                >
+                  <ModelDefaultsPanel
+                    request={defaultConfig.request}
+                    onBack={closeDefaultConfig}
+                    onRun={handleDefaultConfigRun}
+                  />
+                </HubDetailShell>
+              ) : (
               <HubDetailView
                 model={selectedModel}
                 preferredGgufFile={preferredGgufFile}
@@ -2428,6 +2539,7 @@ export function ModelsPage() {
                 actions={inspectorActions}
                 onBack={handleCloseDetail}
               />
+              )}
             </div>
           )
         )}

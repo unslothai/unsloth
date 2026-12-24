@@ -3,8 +3,8 @@
 
 """Ulysses context parallelism for Inkling 2 (transformers >= 5.24): attention runs on head shards
 over the whole sequence so results match one process; short convolutions exchange a halo with the
-previous rank; packed rows, KV cache, attention dropout and shards shorter than the halo are
-refused."""
+previous rank (or, for shards shorter than the halo, gather the history from every earlier rank); packed
+rows, KV cache and attention dropout are refused."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ __all__ = [
     "ulysses_inkling2_attention_forward",
     "ulysses_inkling2_conv_forward",
     "previous_rank_halo",
+    "preceding_ranks_history",
 ]
 
 INKLING2_ATTENTION_CLASSES = (
@@ -125,6 +126,38 @@ def previous_rank_halo(tail, group):
     return _PreviousRankHalo.apply(tail, group)
 
 
+class _PrecedingRanksHistory(torch.autograd.Function):
+    """[B, n, C] whole shard of every rank (n < halo) -> the halo tokens before this shard, gathered from all
+    earlier ranks and left padded with zeros at the sequence start. Backward sums every later rank's use of a
+    token back onto the rank that owns it (one all-reduce; every rank joins, rank 0 included)."""
+
+    @staticmethod
+    def forward(ctx, shard, halo, group):
+        rank = dist.get_rank(group)
+        local = shard.shape[1]
+        start = max(rank * local - halo, 0)
+        ctx.group, ctx.rank, ctx.local, ctx.start = group, rank, local, start
+        ctx.world = dist.get_world_size(group)
+        # Every rank joins the gather (rank 0 included), then keeps the earlier ranks' tokens.
+        history = torch.cat(_all_gather(shard, group)[:rank] + [shard[:, :0]], dim = 1)[:, start:]
+        return torch.nn.functional.pad(history, (0, 0, halo - history.shape[1], 0))
+
+    @staticmethod
+    def backward(ctx, grad):
+        local, start, halo = ctx.local, ctx.start, grad.shape[1]
+        used = ctx.rank * local - start
+        full = grad.new_zeros(grad.shape[0], ctx.world * local, grad.shape[2])
+        full[:, start : start + used] = grad[:, halo - used :]
+        dist.all_reduce(full, group = ctx.group)
+        return full[:, ctx.rank * local : (ctx.rank + 1) * local].clone(), None, None
+
+
+def preceding_ranks_history(shard, halo, group):
+    if dist.get_world_size(group) == 1:
+        return shard.new_zeros(shard.shape[0], halo, shard.shape[2])
+    return _PrecedingRanksHistory.apply(shard, halo, group)
+
+
 def ulysses_inkling2_conv_forward(
     module,
     forward,
@@ -158,18 +191,19 @@ def ulysses_inkling2_conv_forward(
             **kwargs,
         )
     batch, local, _ = hidden_states.shape
-    if local < halo:
-        raise ValueError(
-            f"Unsloth: Ulysses context parallelism needs at least {halo} tokens per shard for the Inkling 2 short "
-            f"convolutions (kernel size {module.conv_kernel_size}), got {local}: use a longer sequence or a "
-            "smaller context_parallel_size."
-        )
-    tail = hidden_states[:, local - halo :]
+    # Peers hold equal shards (the manager pads the sequence to a multiple of the group size), so every
+    # rank takes the same branch below.
+    count = min(local, halo)
+    tail = hidden_states[:, local - count :]
     if conv_mask is not None:
         # The sender masks its padding as the convolution would; the halo rows are then marked real.
-        tail = (tail * conv_mask[:, local - halo :, None]).to(tail.dtype)
+        tail = (tail * conv_mask[:, local - count :, None]).to(tail.dtype)
         conv_mask = torch.cat([conv_mask.new_ones(batch, halo), conv_mask], dim = 1)
-    extended = torch.cat([previous_rank_halo(tail, group), hidden_states], dim = 1)
+    if count == halo:
+        prefix = previous_rank_halo(tail, group)
+    else:
+        prefix = preceding_ranks_history(tail, halo, group)
+    extended = torch.cat([prefix, hidden_states], dim = 1)
     if dynamic_input is not None and "Dynamic" in name:
         # Per-token taps of the halo rows: only their outputs use them, and those rows are dropped.
         zeros = dynamic_input.new_zeros(batch, halo, dynamic_input.shape[-1])

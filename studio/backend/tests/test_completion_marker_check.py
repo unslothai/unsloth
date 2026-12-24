@@ -85,9 +85,11 @@ def test_family_markers_train_replies_and_end_of_turn_only(name):
 
     probe = build_marker_probe(tokenizer, tokenizer)
     assert probe is not None and probe["eot"]
-    chosen = calls[0]
     assert (
-        marker_problems(tokenizer, probe, chosen["instruction_part"], chosen["response_part"]) == []
+        marker_problems(
+            tokenizer, probe, calls[0].get("instruction_part"), calls[0].get("response_part")
+        )
+        == []
     )
 
     text, trained = _trained_text(tokenizer, trainer.mask)
@@ -165,13 +167,40 @@ def test_unknown_template_with_glued_detection_gets_template_markers():
     assert trained.count("<|close|><|stop|>") == 3 and "question" not in trained
 
 
-def test_no_verified_pair_keeps_previous_choice_with_warning():
+def test_harmony_trains_assistant_call_and_answer_but_not_result(monkeypatch):
+    import sys
+    from core.training.token_preview_worker import _mask
+
+    tokenizer = family_tokenizer("unsloth/gpt-oss-20b")
+    tokenizer.add_tokens(["<|call|>"], special_tokens = True)
+    _, _, trainer = _run(tokenizer, "org/renamed")
+    call = {"type": "function", "function": {"name": "lookup", "arguments": {"id": 72}}}
+    text, trained = _trained_text(
+        tokenizer,
+        trainer.mask,
+        [
+            {"role": "user", "content": "My question"},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "content": "External result"},
+            {"role": "assistant", "content": "My answer"},
+        ],
+    )
+    assert "72}<|call|>" in trained and "My answer<|return|>" in trained
+    assert "External result" not in trained and "My question" not in trained
+    monkeypatch.setitem(sys.modules, "unsloth.chat_templates", zoo)
+    batch = {"input_ids": [tokenizer(text, add_special_tokens = False)["input_ids"]]}
+    labels, info = _mask(tokenizer, "org/renamed", batch)
+    assert labels == trainer.mask(batch)["labels"]
+    assert (info["instruction_part"], info["response_part"]) == zoo.get_chat_template_parts(
+        tokenizer
+    )
+
+
+def test_roleless_chat_template_stops_when_no_pair_passes():
     template = "{% for m in messages %}<|msg|>{{ m.content }}<|end|>{% endfor %}"
     tokenizer = byte_level_tokenizer(template, ["<|msg|>", "<|end|>"], eos_token = "<|end|>")
-    calls, notes, _ = _run(tokenizer, "org/roleless", detect_fn = lambda p: ("<|msg|>", "<|end|>"))
-
-    assert calls == [{"instruction_part": "<|msg|>", "response_part": "<|end|>"}]
-    assert any("no marker pair passed" in w for w in _objective_warnings(notes))
+    with pytest.raises(ValueError, match = "no marker pair passed"):
+        _run(tokenizer, "org/roleless", detect_fn = lambda p: ("<|msg|>", "<|end|>"))
 
 
 def test_unrenderable_template_skips_the_check():

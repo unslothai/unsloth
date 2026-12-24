@@ -19,6 +19,7 @@ export interface ModelOption {
 }
 
 export interface LoraModelOption extends ModelOption {
+  isStrataPle?: boolean;
   baseModel?: string;
   updatedAt?: number;
   source?: "training" | "exported" | "local";
@@ -40,6 +41,7 @@ export interface ExternalModelOption extends ModelOption {
 }
 
 export interface ModelSelectorChangeMeta {
+  isStrataPle?: boolean;
   source: "hub" | "lora" | "exported" | "local" | "external";
   isLora: boolean;
   ggufVariant?: string;
@@ -80,6 +82,8 @@ export type ModelDownloadFootprintResolver = (
 export interface ModelPickTarget {
   id: string;
   displayName: string;
+  /** Which export of a run this is; the title shows it apart so a long run name cannot clip it. */
+  nameTag?: { name: string; tag: string };
   ggufVariant?: string | null;
   isGguf: boolean;
   apiLoadable?: boolean;

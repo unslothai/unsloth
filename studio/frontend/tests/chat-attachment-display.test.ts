@@ -286,6 +286,11 @@ test("audio or video attached before a model loaded is checked when sent", () =>
     }),
     null,
   );
+  const two = { ...base, audio: true, audioCount: 2, video: false };
+  const omni = { activeModel: { hasAudioInput: true, isMlx: true, chatAudio: true } };
+  assert.equal(attachedMediaUnavailableReason({ ...two, ...omni }), null);
+  const mono = { activeModel: { ...omni.activeModel, chatAudio: false } };
+  assert.match(attachedMediaUnavailableReason({ ...two, ...mono }) ?? "", /takes one audio/);
   assert.equal(
     attachedMediaUnavailableReason({
       ...base,
@@ -347,6 +352,8 @@ test("audio caps cover a message's clips together", () => {
     new RegExp(`Up to ${MAX_AUDIO_FILES} audio files`),
   );
   assert.equal(maxAudioFilesFor({ isMlx: true }), 1);
+  assert.equal(maxAudioFilesFor({ isMlx: true, chatAudio: true }), MAX_AUDIO_FILES);
+  assert.equal(maxAudioFilesFor({ isMlx: true, chatAudio: true, speaks: true }), 1);
   assert.equal(maxAudioFilesFor(undefined), MAX_AUDIO_FILES);
   assert.match(
     getAudioAddError(1, 0, 1, maxAudioFilesFor({ isMlx: true })) ?? "",
@@ -412,7 +419,7 @@ test("an image card in the composer shares the file card border but has no fill"
   );
   assert.match(
     card,
-    /<CardImageOrBody name=\{name\} kind=\{kind\} src=\{src\} onRatio=\{setRatio\} \/>/,
+    /<CardImageOrBody name=\{name\} kind=\{kind\} src=\{src\} onRatio=\{setRatio\} busy=\{reading\} failed=\{failed\} \/>/,
   );
 });
 

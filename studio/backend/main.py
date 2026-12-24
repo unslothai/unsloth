@@ -84,6 +84,11 @@ if sys.platform == "win32":
                 pass
     del _win_stream
 
+    # Before torch and bitsandbytes load their DLLs.
+    from utils.subprocess_compat import turn_windows_loader_error_boxes_off
+
+    turn_windows_loader_error_boxes_off()
+
 _SYSTEM_GPU_CACHE_TTL_SECONDS = 10.0
 _system_gpu_cache_lock = threading.Lock()
 _system_gpu_cache: Optional[tuple[float, tuple[dict[str, Any], dict[str, Any]]]] = None
@@ -510,6 +515,7 @@ from routes import (
     inference_router,
     inference_studio_router,
     mcp_servers_router,
+    mcp_servers_public_router,
     openai_fine_tuning_router,
     skills_router,
     computer_use_router,
@@ -533,7 +539,14 @@ from routes.unsloth_instance import router as unsloth_instance_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
 from routes.npu import router as npu_router
+from routes.system_live import router as system_live_router
 from routes.preview import router as preview_router
+from routes.editor_preview import (
+    FRAME_UPLOAD_PATH,
+    MAX_FRAME as EDITOR_PREVIEW_MAX_FRAME,
+    adapter_upload_allowed,
+    router as editor_preview_router,
+)
 from hub.routes import (
     inventory_router as hub_inventory_router,
     datasets_router as hub_datasets_router,
@@ -547,11 +560,15 @@ from hub.utils.download_registry import (
     terminate_active_downloads as terminate_hub_downloads,
 )
 from routes.settings import router as settings_router
+from routes.claude_desktop import router as claude_desktop_router
 from routes.sandbox_capability import router as sandbox_capability_router
 from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
 from routes.prompts import router as prompts_router
 from routes.scheduled_tasks import router as scheduled_tasks_router
+from routes.characters import chats_router as character_chats_router
+from routes.characters import personas_router
+from routes.characters import router as characters_router
 from routes.library import router as library_router
 from routes.profile_stats import router as profile_stats_router
 from auth import policy as auth_policy, storage
@@ -707,7 +724,7 @@ def _run_llama_cpp_startup_probes(app: FastAPI) -> None:
             and not _caps.get("mtp_probe_inconclusive")
         ):
             _msg = (
-                "llama.cpp prebuilt lacks MTP support "
+                "Unsloth optimized llama.cpp prebuilt lacks MTP support "
                 "(--spec-type mtp/draft-mtp). Run `unsloth studio update`. "
                 "MTP GGUFs will load without speculative decoding."
             )
@@ -1199,6 +1216,20 @@ async def lifespan(app: FastAPI):
             + "\n"
         )
 
+    def _claude_desktop(step: str, *args) -> None:
+        try:
+            from routes import claude_desktop
+            getattr(claude_desktop, step)(*args)
+        except Exception as exc:
+            _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
+
+    threading.Thread(
+        target = _claude_desktop,
+        args = ("recover", getattr(app.state, "server_port", None)),
+        name = "claude-desktop-recover",
+        daemon = True,
+    ).start()
+
     # Last, so it never contends for the GIL before the socket binds; its stages wait for the first response.
     _first_response_sent.clear()
     if _ml_warmup_enabled():
@@ -1238,11 +1269,16 @@ async def lifespan(app: FastAPI):
         _invalidate_detection()
     _first_response_sent.set()
 
+    await asyncio.to_thread(_claude_desktop, "shutdown")
+
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
 
     from core.inference.openai_codex_auth import shutdown_flows
 
     await shutdown_flows()
+    from core.inference.mcp_connectors import shutdown_flows as shutdown_mcp_sign_ins
+
+    await shutdown_mcp_sign_ins()
     try:
         from core.rag.folder_sync import stop_auto_sync
         stop_auto_sync()
@@ -1281,6 +1317,12 @@ async def lifespan(app: FastAPI):
     from core.systemone.laya_runtime import shutdown as shutdown_decisions
 
     await asyncio.to_thread(shutdown_decisions)
+
+    try:
+        from core.inference.tool_tasks import stop_all as _stop_tool_tasks
+        await asyncio.to_thread(_stop_tool_tasks)
+    except Exception as exc:
+        logger.warning("stopping background tool tasks failed at shutdown: %s", exc)
 
     await run_lifespan_shutdown(
         terminate_hub_downloads,
@@ -1851,6 +1893,8 @@ def _get_upload_passthrough_request_max_bytes(path: str) -> int:
 
 
 def _get_request_body_max_bytes(path: str) -> int:
+    if FRAME_UPLOAD_PATH.fullmatch(path):
+        return EDITOR_PREVIEW_MAX_FRAME
     if path.startswith("/api/inference/audio/transcribe/raw"):
         return STT_AUDIO_RAW_MAX_BYTES
     if path.startswith("/api/inference/audio/transcribe"):
@@ -2202,6 +2246,15 @@ from core.inference.llama_keepwarm import LlamaKeepWarmMiddleware  # noqa: E402
 
 app.add_middleware(LlamaKeepWarmMiddleware)
 
+
+async def _large_body_caller_allowed(scope, path: str) -> bool:
+    frame_upload = FRAME_UPLOAD_PATH.fullmatch(path)
+    if frame_upload is not None and scope["method"] == "POST":
+        # This route accepts the paired adapter's credential instead of a Studio login.
+        return adapter_upload_allowed(Request(scope), *frame_upload.groups())
+    return await caller_may_send_large_body_async(scope, path)
+
+
 app.add_middleware(
     MaxBodyMiddleware,
     max_bytes_getter = default_request_body_limit_bytes,
@@ -2213,7 +2266,7 @@ app.add_middleware(
     chunked_upload_exact_paths = _CHUNKED_UPLOAD_EXACT_PATHS,
     upload_passthrough_pattern = _UPLOAD_PASSTHROUGH_RE,
     preauth_max_bytes = PREAUTH_BODY_MAX_BYTES,
-    large_body_caller_check = caller_may_send_large_body_async,
+    large_body_caller_check = _large_body_caller_allowed,
 )
 
 
@@ -2353,6 +2406,11 @@ app.include_router(
     prefix = "/api/inference/chat-runs",
     tags = ["inference"],
 )
+app.include_router(
+    __import__("routes.tool_tasks", fromlist = ["router"]).router,
+    prefix = "/api/inference/tool-tasks",
+    tags = ["inference"],
+)
 app.include_router(inference_router, prefix = "/api/inference", tags = ["inference"])
 # Unsloth-only inference endpoints (cancel, etc.) are not on the /v1 OpenAI-compat prefix.
 app.include_router(inference_studio_router, prefix = "/api/inference", tags = ["inference"])
@@ -2376,12 +2434,19 @@ app.include_router(providers_router, prefix = "/api/providers", tags = ["provide
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
+app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(mcp_servers_public_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(editor_preview_router, prefix = "/api/editor-preview", tags = ["editor-preview"])
 app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
 app.include_router(computer_use_router, prefix = "/api/computer-use", tags = ["computer-use"])
 app.include_router(prompts_router, prefix = "/api/prompts", tags = ["prompts"])
 app.include_router(scheduled_tasks_router, prefix = "/api/scheduled-tasks", tags = ["scheduled-tasks"])
+# Before characters_router, whose /{character_id} would otherwise match "personas" and "chats".
+app.include_router(personas_router, prefix = "/api/characters/personas", tags = ["characters"])
+app.include_router(character_chats_router, prefix = "/api/characters/chats", tags = ["characters"])
+app.include_router(characters_router, prefix = "/api/characters", tags = ["characters"])
 app.include_router(library_router, prefix = "/api/library", tags = ["library"])
 app.include_router(profile_stats_router, prefix = "/api/profile", tags = ["profile"])
 app.include_router(datasets_router, prefix = "/api/datasets", tags = ["datasets"])
@@ -2390,6 +2455,7 @@ app.include_router(llama_router, prefix = "/api/llama", tags = ["llama"])
 app.include_router(engines_router, prefix = "/api/engines", tags = ["engines"])
 app.include_router(whisper_router, prefix = "/api/whisper", tags = ["whisper"])
 app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
+app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])
 app.include_router(rag_router, prefix = "/api/rag", tags = ["rag"])
@@ -2700,6 +2766,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     platform_map = {"darwin": "mac", "win32": "windows", "linux": "linux"}
     device_type = platform_map.get(sys.platform, sys.platform)
     # Separate from device_type: Intel Macs spill to system RAM; Apple Silicon has one pool.
+    from state.tool_policy import tool_calls_paused
     from utils.hardware import is_apple_silicon
     from utils.paths.file_manager import file_manager_kind
 
@@ -2711,6 +2778,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "cloudflare_url": getattr(request.app.state, "cloudflare_url", None),
         "server_url": getattr(request.app.state, "server_url", None),
         "secure": bool(getattr(request.app.state, "secure", False)),
+        "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
     }
     if snapshot is not None:
         # Why chat_only is set; fingerprints the host, so keep it authed. One snapshot for all three.
@@ -2858,6 +2926,26 @@ def _schedule_shutdown(request: Request) -> dict:
     return {"status": "shutting_down"}
 
 
+def _flag_rocm_gpus_without_llama_kernels(devices: list) -> None:
+    """Flags ROCm rows the llama.cpp prebuilt has no kernels for (the GGUF load's own gate); fails open."""
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        archs = LlamaCppBackend._installed_llama_gfx_archs()
+        if archs is None:
+            return
+        arch_by_id = LlamaCppBackend._rocm_arch_by_physical_id()
+    except Exception as e:
+        logger.debug(f"Could not read llama.cpp GPU arch coverage: {e}")
+        return
+    for dev in devices:
+        if dev.get("index_kind") != "physical":
+            continue
+        arch = arch_by_id.get(dev.get("index"))
+        if arch and arch not in archs:
+            dev["no_llama_kernels"] = True
+
+
 _SYSTEM_GPU_MIN_AGE_SECONDS = 1.0
 # Slow probes (about 1.5 s on Windows ROCm) space fast polls out.
 _SYSTEM_GPU_PROBE_SPACING = 4.0
@@ -3002,6 +3090,8 @@ def _get_cached_system_gpu_info(
         } == {d.get("index") for d in enriched_devices}
 
         llama_uses_vulkan, gpu_ids_supported = _gguf_pin_support(logger, refresh = not within_window)
+        if not llama_uses_vulkan and visibility_backend == "rocm":
+            _flag_rocm_gpus_without_llama_kernels(enriched_devices)
         # physical_devices and mismatch hold GPUs the OS sees but PyTorch cannot open; devices is usable.
         gpu_info = {
             **visibility_info,
@@ -3041,8 +3131,12 @@ def _get_cached_system_gpu_info(
                 except Exception as e:
                     logger.debug(f"Could not match Vulkan devices to the displayed GPUs: {e}")
             elif cross_vendor_info is not None:
-                # SMI row numbers, not the ordinals a pin is applied in.
-                inference_gpu_info = {**cross_vendor_info, "gguf_gpu_ids_supported": False}
+                # SMI row numbers are pin ids only without torch (#22649).
+                inference_gpu_info = {
+                    **cross_vendor_info,
+                    "gguf_gpu_ids_supported": cross_vendor_info.get("gguf_gpu_ids_supported")
+                    is True,
+                }
             else:
                 inference_gpu_info = get_apple_metal_inference_gpu_info() or gpu_info
             if vulkan_info is None:
@@ -3191,15 +3285,39 @@ def _quantised_streaming() -> bool:
     return bool(_quantised_streaming_capability)
 
 
-def _diffusers_offload_tiers() -> dict:
+def _nvidia_backend() -> bool:
+    """CUDA, not ROCm. Torch-free once the hardware is detected."""
+    try:
+        from utils.hardware import get_device
+        from utils.hardware.hardware import _backend_label
+        return _backend_label(get_device()) == "cuda"
+    except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
+        return False
+
+
+def _diffusers_offload_tiers(gpu_info = None) -> dict:
     """Extra picker fit tiers per curated Diffusers repo (lower-cased id), in the picker's GiB units.
     Torch-free; the picker unions them with the catalog's own tiers, so they can only widen."""
+    nvidia = _nvidia_backend()
+    found: dict = {}
+    # Each on its own: a picker hint must never break the polled route, nor take the other one along.
     try:
         from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
-        tiers = h3_diffusers_fit_tiers()
-    except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
-        return {}
-    return {"minimaxai/minimax-h3": tiers} if tiers else {}
+
+        names = [str(d.get("name") or "") for d in (gpu_info or {}).get("devices") or []]
+        tiers = h3_diffusers_fit_tiers(
+            nvidia = nvidia, laptop = any("laptop" in name.lower() for name in names)
+        )
+        if tiers:
+            found["minimaxai/minimax-h3"] = tiers
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from core.inference.media_fit_rows import measured_fit_tiers
+        found.update(measured_fit_tiers(nvidia = nvidia))
+    except Exception:  # noqa: BLE001
+        pass
+    return found
 
 
 def _nvfp4_diffusion_enabled() -> bool:
@@ -3344,6 +3462,9 @@ def get_system_info(
     # Media probes run only when the picker asks; polls must not import torchao or diffusers.
     if probe_media:
         # Like an image or video load: the probes import torchao and diffusers, which must not race Dynamo.
+        from utils.lean_media_imports import install_lean_media_imports
+
+        install_lean_media_imports()
         gate_torch_stack_import("media capability probe", logger)
         with background_media_import() as window_open:
             if window_open:
@@ -3386,6 +3507,13 @@ def get_system_info(
             )
     except Exception as e:
         logger.debug(f"Failed to read the cgroup memory limit: {e}")
+
+    # What Studio unloads before an image or video load: the media lists judge by free RAM plus this, as the load does.
+    from core.inference.gpu_residency import media_load_frees_host_mib
+
+    media_load_frees = min(
+        media_load_frees_host_mib() * 1024**2, max(0, memory_total - memory_available)
+    )
 
     swap_gb = _swap_usage_gb()
 
@@ -3444,6 +3572,7 @@ def get_system_info(
         "memory": {
             "total_gb": round(memory_total / 1024**3, 2),
             "available_gb": round(memory_available / 1024**3, 2),
+            "media_load_frees_gb": round(media_load_frees / 1024**3, 2),
             "percent_used": memory_percent,
             "process_used_mb": process_used_mb,
             "process_tree_used_mb": process_tree_used_mb,
@@ -3469,7 +3598,7 @@ def get_system_info(
         # The streamed MiniMax-H3 tier needs group offload that swaps torchao weights.
         "quantised_streaming": _quantised_streaming(),
         # Backend-measured offload tiers the picker unions with the catalog's. Additive key.
-        "diffusers_offload_tiers": _diffusers_offload_tiers(),
+        "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
         # Torch-free env read, safe on this polled route.
         "nvfp4_diffusion": _nvfp4_diffusion_enabled(),
         # Prequantized FP8 / NVFP4 LLM checkpoints this host runs natively. Additive key.
@@ -3657,6 +3786,13 @@ def get_hardware_info(
             }
             for d in sorted(devices, key = lambda d: d.get("visible_ordinal", 0))
         ]
+        try:
+            from utils.hardware.nvidia import get_row_remap_health
+
+            # Diagnostics only: spawns nvidia-smi, so keep it off the default path.
+            body["gpu_health"] = get_row_remap_health() if get_device() == DeviceType.CUDA else None
+        except Exception:
+            body["gpu_health"] = None
         body["llama_cpp"] = get_installed_llama_version()
         body["audio_cpp"] = get_installed_audio_cpp_version()
     return body

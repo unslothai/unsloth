@@ -624,6 +624,26 @@ def _hip_wavefront(index):
     return lanes if lanes in (32, 64) else None
 
 
+# gfx1152 at head_dim 128: 32 rows/program gives wrong rows; 16 is bit-exact and as fast as 32.
+_HIP_MULTIROW_MAX_ROWS = {("gfx1152", 128): 16}
+
+
+@functools.lru_cache(maxsize = None)
+def _hip_multirow_caps(index):
+    try:
+        arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", ""))
+    except Exception:
+        return {}
+    arch = arch.split(":")[0].lower()
+    return {block: rows for (name, block), rows in _HIP_MULTIROW_MAX_ROWS.items() if name == arch}
+
+
+def _hip_multirow_max_rows(index, block_size):
+    # block_size is a SymInt under dynamic tracing (unhashable): only a capped arch reads it.
+    caps = _hip_multirow_caps(index)
+    return caps.get(int(block_size)) if caps else None
+
+
 def _multirow_settings(n_cols, device = None):
     # Only widths 33..128 (one element per lane) can replay the one-row order; others stay one-row.
     if not _MULTIROW:
@@ -633,15 +653,15 @@ def _multirow_settings(n_cols, device = None):
         return None
     if is_rocm_torch(torch):
         index = device.index if device is not None and device.index is not None else None
-        lanes = _hip_wavefront(torch.cuda.current_device() if index is None else index)
+        index = torch.cuda.current_device() if index is None else index
+        lanes = _hip_wavefront(index)
         if lanes is None:
             return None
-        return (
-            BLOCK_SIZE,
-            _MULTIROW_ELEMENTS // BLOCK_SIZE,
-            BLOCK_SIZE // lanes,
-            _MULTIROW_NUM_WARPS,
-        )
+        rows = _MULTIROW_ELEMENTS // BLOCK_SIZE
+        max_rows = _hip_multirow_max_rows(index, BLOCK_SIZE)
+        if max_rows is not None:
+            rows = min(rows, max_rows)
+        return (BLOCK_SIZE, rows, BLOCK_SIZE // lanes, _MULTIROW_NUM_WARPS)
     return BLOCK_SIZE, _MULTIROW_ELEMENTS // BLOCK_SIZE, BLOCK_SIZE // 32, _MULTIROW_NUM_WARPS
 
 
@@ -1142,6 +1162,13 @@ if _TRACEABLE:
     _tag_compile_cache(__file__)
 
 
+def _host_rms_layernorm(X, W, eps, gemma):
+    hidden = X.to(torch.float32)
+    hidden = hidden * torch.rsqrt(hidden.square().mean(-1, keepdim = True) + eps)
+    scale = W.to(torch.float32)
+    return (hidden * (scale + 1.0 if gemma else scale)).to(X.dtype)
+
+
 @torch.compiler.disable
 def _fast_rms_layernorm_untraced(
     X,
@@ -1165,6 +1192,8 @@ def fast_rms_layernorm(
     eps: float = (
         layernorm.variance_epsilon if hasattr(layernorm, "variance_epsilon") else layernorm.eps
     )
+    if X.is_cpu:
+        return _host_rms_layernorm(X, W, eps, gemma)
     if not torch.compiler.is_compiling():
         if save_output and _SAVE_OUTPUT:
             _watch_loads(layernorm)

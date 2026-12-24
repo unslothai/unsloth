@@ -19,9 +19,12 @@ import {
 } from "@/components/ui/select";
 import { useLocale, useT } from "@/i18n";
 import { type FormEvent, useId, useMemo, useState } from "react";
+import { zoneLabel } from "../../scheduled-tasks/schedule";
 import { sleepSlotTime, sleepTimeSlots } from "../utils/chat-sleep";
 
 const MORNING_MINUTES = 9 * 60;
+const FOOTER_BUTTON =
+  "h-auto px-[calc(18px*var(--ui-space-scale,1))] py-[calc(9px*var(--ui-space-scale,1))] text-ui-15";
 
 export function SleepUntilDialog({
   open,
@@ -37,7 +40,7 @@ export function SleepUntilDialog({
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
-        className="sm:max-w-[calc(26rem*var(--ui-space-scale,1))]"
+        className="px-9 pt-9 pb-8 sm:max-w-[calc(28rem*var(--ui-space-scale,1))]"
       >
         <SleepUntilForm onOpenChange={onOpenChange} onConfirm={onConfirm} />
       </DialogContent>
@@ -74,6 +77,11 @@ function SleepUntilForm({
       { weekday: "short", month: "short", day: "numeric", calendar: "gregory" }),
     [locale],
   );
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone = useMemo(
+    () => zoneLabel(timeZone, locale, until ?? now.getTime()),
+    [timeZone, locale, until, now],
+  );
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -83,21 +91,21 @@ function SleepUntilForm({
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
-      <DialogHeader>
-        <DialogTitle aria-live="polite">
-          {until === null
-            ? t("shell.sleep.dialogTitle")
-            : t("shell.sleep.dialogTitleAt", {
-                date: dayFormat.format(until),
-                time: timeFormat.format(until),
-              })}
-        </DialogTitle>
+    <form onSubmit={submit} className="grid gap-5">
+      <DialogHeader className="gap-1">
+        <DialogTitle>{t("shell.sleep.dialogTitle")}</DialogTitle>
         {until === null ? (
-          <p role="alert" className="text-sm text-muted-foreground">
+          <p role="alert" className="text-ui-15 text-muted-foreground">
             {t("shell.sleep.dialogNoTimeLeft")}
           </p>
-        ) : null}
+        ) : (
+          <p aria-live="polite" className="text-ui-15 text-muted-foreground">
+            {t("shell.sleep.dialogWhen", {
+              date: dayFormat.format(until),
+              time: timeFormat.format(until),
+            })}
+          </p>
+        )}
       </DialogHeader>
       <Calendar
         mode="single"
@@ -119,10 +127,15 @@ function SleepUntilForm({
           onValueChange={(value) => setPicked(Number(value))}
           disabled={slots.length === 0}
         >
-          <SelectTrigger id={timeId} className="w-36 tabular-nums">
-            <SelectValue />
+          <SelectTrigger id={timeId} title={timeZone} className="min-w-36 tabular-nums">
+            <SelectValue>
+              {until === null ? null : `${timeFormat.format(until)} ${zone}`}
+            </SelectValue>
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent
+            scrollButtons={false}
+            className="max-h-[min(--spacing(72),var(--radix-select-content-available-height))]"
+          >
             {slots.map((slot) => (
               <SelectItem key={slot} value={String(slot)} className="tabular-nums">
                 {timeFormat.format(sleepSlotTime(day, slot))}
@@ -131,11 +144,16 @@ function SleepUntilForm({
           </SelectContent>
         </Select>
       </div>
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+      <DialogFooter className="gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          className={FOOTER_BUTTON}
+          onClick={() => onOpenChange(false)}
+        >
           {t("shell.sleep.cancel")}
         </Button>
-        <Button type="submit" variant="dark" disabled={until === null}>
+        <Button type="submit" variant="dark" className={FOOTER_BUTTON} disabled={until === null}>
           {t("shell.sleep.confirm")}
         </Button>
       </DialogFooter>

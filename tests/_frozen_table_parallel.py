@@ -129,6 +129,77 @@ def make_checkpoint(
     return path
 
 
+def _fused_4bit_experts():
+    """The patches Unsloth's loaders install: a fused expert stack is quantized, saved and loaded as one 4-bit tensor."""
+    from unsloth_zoo.temporary_patches import moe_utils_bnb4bit
+    for patch in moe_utils_bnb4bit.TEMPORARY_PATCHES:
+        patch()
+
+
+def make_bnb4_fp8_checkpoint(path):
+    """The tiny Qwen4Exp in bitsandbytes 4-bit with its table as F8_E4M3 shards and one BF16 weight_scale, as
+    unsloth/Qwen4-35B-A3B-unsloth-bnb-4bit stores it."""
+    from safetensors.torch import save_file
+    from transformers import BitsAndBytesConfig, Qwen4ExpForCausalLM
+
+    config = BitsAndBytesConfig(
+        load_in_4bit = True,
+        bnb_4bit_quant_type = "nf4",
+        bnb_4bit_use_double_quant = True,
+        bnb_4bit_compute_dtype = torch.bfloat16,
+        # What the released model leaves in 16-bit: only the expert stacks are 4-bit.
+        llm_int8_skip_modules = (
+            "lm_head embed_tokens q_proj k_proj v_proj o_proj index_qk_proj in_proj_qkv in_proj_z in_proj_a in_proj_b "
+            "out_proj shared_expert shared_expert_gate mlp.gate router key_proj value_proj input_mix_weight_down "
+            "input_mix_weight_up block_inject_weight"
+        ).split(),
+    )
+    _fused_4bit_experts()
+    os.environ["UNSLOTH_FROZEN_TABLE"] = (
+        "gpu"  # an earlier load in this process may have left "disk"
+    )
+    model = Qwen4ExpForCausalLM.from_pretrained(
+        make_checkpoint(path + "_16bit"),
+        dtype = torch.bfloat16,
+        device_map = {"": "cpu"},
+        quantization_config = config,
+    )
+    # Written by hand: transformers cannot save a fused 4-bit expert stack. Layout of the released files.
+    tensors, scale = {}, None
+    for name, value in model.state_dict().items():
+        param = model.get_parameter(name) if name in packed_names(model) else None
+        if param is not None:
+            tensors[name] = param.data
+            for stat, t in param.quant_state.as_dict(packed = True).items():
+                tensors[f"{name}.{stat}"] = t
+        elif name.endswith(".ngram_embedding.weight"):
+            base = name[: -len(".weight")]
+            scale = (value.float().abs().max() * 1.01 / 448.0).to(torch.bfloat16)
+            rows = (value.float() / scale.float()).to(torch.float8_e4m3fn)
+            for k, part in enumerate(rows.chunk(CONFIG["split_ngram_parts"])):
+                tensors[f"{base}.shard_{k}.weight"] = part
+            tensors[f"{base}.weight_scale"] = scale
+        else:
+            tensors[name] = value
+    assert scale is not None and any(".experts." in k and k.endswith("__nf4") for k in tensors)
+    os.makedirs(path)
+    names = sorted(tensors)
+    weight_map = {}
+    for k in range(3):
+        file = f"model-{k + 1:05d}-of-00003.safetensors"
+        part = {n: tensors[n].contiguous().clone() for n in names[k::3]}
+        save_file(part, os.path.join(path, file), metadata = {"format": "pt"})
+        weight_map.update(dict.fromkeys(part, file))
+    with open(os.path.join(path, "model.safetensors.index.json"), "w") as f:
+        json.dump({"metadata": {}, "weight_map": weight_map}, f)
+    model.config.save_pretrained(path)
+    return path
+
+
+def packed_names(model):
+    return {n for n, p in model.named_parameters() if type(p).__name__ == "Params4bit"}
+
+
 def _headers(path):
     out = {}
     for f in sorted(os.listdir(path)):
@@ -164,6 +235,11 @@ def reference_table(path):
     for k in keys:
         with safe_open(files[k], framework = "pt") as f:
             parts.append(f.get_tensor(k))
+    scales = [k for k in _headers(path) if k.endswith(".ngram_embedding.weight_scale")]
+    if scales:  # fp8 rows and one scale
+        with safe_open(_headers(path)[scales[0]], framework = "pt") as f:
+            scale = f.get_tensor(scales[0])
+        parts = [p.float() * scale.float() for p in parts]
     return torch.cat(parts)
 
 
@@ -235,6 +311,8 @@ def load(path, mode):
     patch_qwen4_exp()
     recorder = _ReadRecorder().install()
     cfg = AutoConfig.from_pretrained(path)
+    if getattr(cfg, "quantization_config", None):
+        _fused_4bit_experts()
     cfg._attn_implementation = "eager"
     try:
         model = Qwen4ExpForCausalLM.from_pretrained(path, config = cfg, dtype = torch.float32)

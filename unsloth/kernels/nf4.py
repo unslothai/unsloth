@@ -396,6 +396,11 @@ def dequantize_nf4(
         raise ValueError(f"Unsloth: dequantize_nf4 needs power-of-two blocksizes, got {blocksize}")
     if out is not None and (out.dtype != dtype or out.numel() != math.prod(shape)):
         raise ValueError("Unsloth: dequantize_nf4 out has the wrong dtype or size")
+    if out is not None and (not out.is_contiguous() or out.device != W.device):
+        tmp = dequantize_nf4(
+            W, absmax, code2, absmax2, offset, code, blocksize, blocksize2, shape, dtype, out = None
+        )
+        return out.copy_(tmp.view(out.shape))
     if torch.compiler.is_compiling():
         if out is None:
             return torch.ops.unsloth.dequantize_nf4(

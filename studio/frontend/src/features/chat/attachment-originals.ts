@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { CompleteAttachment, PendingAttachment } from "@assistant-ui/react";
+import type {
+  CompleteAttachment,
+  ExportedMessageRepository,
+  PendingAttachment,
+} from "@assistant-ui/react";
 import { fileToBase64 } from "@/lib/audio-utils";
 import { decodeBase64Bytes } from "@/lib/base64-bytes";
 import { fetchChatAttachmentBlob, uploadChatAttachmentOriginal } from "./api/chat-api";
@@ -12,13 +16,14 @@ export interface ChatAttachmentOriginal {
 }
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
-const ORIGINAL_EXTENSIONS = /\.(pdf|docx|xlsx|xlsm|pptx)$/i;
+const ORIGINAL_EXTENSIONS = /\.(pdf|docx|xlsx|xlsm|pptx|ipynb)$/i;
 const ORIGINAL_TYPES: Record<string, string> = {
   "application/pdf": "pdf",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
   "application/vnd.ms-excel.sheet.macroenabled.12": "xlsm",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+  "application/x-ipynb+json": "ipynb",
 };
 
 function originalUpload(file: File): File | null {
@@ -78,6 +83,51 @@ export async function persistAttachmentOriginals(
       }
     }),
   );
+}
+
+/** Originals a save wrote, keyed by message id, then attachment id. */
+export type SavedAttachmentOriginals = Map<string, Map<string, ChatAttachmentOriginal>>;
+
+export function savedAttachmentOriginals(
+  records: readonly { id: string; attachments?: readonly unknown[] }[],
+): SavedAttachmentOriginals {
+  const saved: SavedAttachmentOriginals = new Map();
+  for (const { id, attachments } of records) {
+    for (const attachment of attachments ?? []) {
+      const original = attachmentOriginal(attachment);
+      const attachmentId = (attachment as { id?: unknown }).id;
+      if (!original || typeof attachmentId !== "string") continue;
+      if (!saved.has(id)) saved.set(id, new Map());
+      saved.get(id)!.set(attachmentId, original);
+    }
+  }
+  return saved;
+}
+
+/** The open thread with the saved originals added, or null when none is missing; the next autosave would drop them. */
+export function withSavedAttachmentOriginals(
+  exported: ExportedMessageRepository,
+  saved: SavedAttachmentOriginals,
+): ExportedMessageRepository | null {
+  let changed = false;
+  const messages = exported.messages.map((item) => {
+    const originals = saved.get(item.message.id);
+    if (!originals || item.message.role !== "user") return item;
+    let messageChanged = false;
+    const attachments = (item.message.attachments ?? []).map((attachment) => {
+      const original = originals.get(attachment.id);
+      if (!original || attachmentOriginal(attachment)) return attachment;
+      messageChanged = true;
+      // The original replaces the in-memory file, as in persistAttachmentOriginals.
+      const kept = { ...attachment, original } as CompleteAttachment & { file?: unknown };
+      delete kept.file;
+      return kept;
+    });
+    if (!messageChanged) return item;
+    changed = true;
+    return { ...item, message: { ...item.message, attachments } };
+  });
+  return changed ? { ...exported, messages } : null;
 }
 
 function backupAttachments(messages: readonly unknown[]) {

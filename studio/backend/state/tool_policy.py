@@ -161,6 +161,14 @@ def needs_tool_confirmation(
 
         # Per conversation: a project's chats share session_id, and each asks for itself.
         return computer_policy.needs_confirmation(arguments, thread_id or session_id)
+    if name.startswith("mcp__"):
+        from core.inference.mcp_permissions import needs_approval
+        return needs_approval(
+            name,
+            arguments,
+            permission_mode,
+            lambda: _classify(is_high_risk, name, arguments, sandbox_level, python_analyses),
+        )
     if permission_mode == "off":
         return off_mode_still_gates(name, sandbox_level, session_id) and _classify(
             is_high_risk, name, arguments, sandbox_level, python_analyses
@@ -250,6 +258,20 @@ def get_tool_policy() -> Optional[bool]:
     if _force_disabled.get() or _tunnel_blocks_tools():
         return False
     return _tool_policy
+
+
+def tool_calls_paused() -> bool:
+    return get_cli_tool_policy() is not False and _tunnel_blocks_tools()
+
+
+TOOL_CALLS_PAUSED_MESSAGE = (
+    "Tool calls are paused while Cloudflare HTTPS is on. "
+    "Turn on Allow tool calls in the Cloudflare HTTPS settings to run them."
+)
+
+
+def tools_off_message() -> str:
+    return TOOL_CALLS_PAUSED_MESSAGE if tool_calls_paused() else "Tools are disabled on this server"
 
 
 def get_tool_policy_default() -> Optional[bool]:

@@ -135,6 +135,9 @@ def _case_parity(
         for m in (ref, model):
             for p in m.parameters():
                 p.requires_grad_(False)
+    if (lora_kwargs or {}).get("bias") == "lora_only":
+        from unsloth.import_fixes import patch_peft_lora_only_bias
+        patch_peft_lora_only_bias()
     ref_dir, tp_dir = os.path.join(tmp, f"ref{rank}"), os.path.join(tmp, "tp")
     ref.save_pretrained(ref_dir, **(save_kwargs or {}))
     tpn.save_tp_adapter(model, tp_dir, **(save_kwargs or {}))
@@ -1129,10 +1132,101 @@ def _case_sampler_resume(rank, world, tmp, dp, strategy):
     return {"full": full, "resumed": resumed}
 
 
+def _case_load_best(rank, world, tmp, dp, lora):
+    import transformers
+
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth.models import fsdp2_native, tp_native
+    from unsloth.models._utils import patch_gradient_accumulation_fix
+
+    patch_gradient_accumulation_fix(transformers.Trainer)
+    tp = world // dp
+    mesh = init_device_mesh("cpu", (dp, tp), mesh_dim_names = ("dp", "tp"))
+    model = build(LLAMA, lora = lora)
+    if (
+        not lora
+    ):  # The tiny config's pad_token_id = -1 fails GenerationConfig validation in full checkpoints.
+        model.generation_config.pad_token_id = None
+    data = _Rows(list(_batch(model, bsz = 12 * dp, seq = 9)))
+    tp_native.apply_tensor_parallel(model, mesh["tp"])
+    if dp > 1:
+        try:
+            fsdp2_native.shard_model(
+                model, fsdp2_native.FSDP2Config(param_dtype = torch.float32, mesh = mesh["dp"])
+            )
+        except Exception as e:
+            if "torch < 2.7" in str(e) or "torch 2.7+" in str(e):
+                return {"skip": "torch < 2.7: tensor parallel x FSDP2 is refused"}
+            raise
+
+    def local():
+        return {
+            n: (p._local_tensor if hasattr(p, "_local_tensor") else p).detach().clone()
+            for n, p in model.named_parameters()
+            if p.requires_grad
+        }
+
+    snaps = {}
+
+    class Snap(transformers.TrainerCallback):
+        def on_step_end(self, args, state, control, **kwargs):
+            snaps[state.global_step] = local()
+
+    def args(**overrides):
+        # Highest eval loss = best: the loss falls, so the best checkpoint is an early one, not the last.
+        return _trainer_args(
+            os.path.join(tmp, "ckpt"),
+            2,
+            max_steps = 4,
+            save_strategy = "steps",
+            save_steps = 1,
+            eval_strategy = "steps",
+            eval_steps = 1,
+            load_best_model_at_end = True,
+            metric_for_best_model = "eval_loss",
+            greater_is_better = True,
+            save_total_limit = 2,
+            **overrides,
+        )
+
+    refused = _raised(
+        lambda: transformers.Trainer(
+            model = model, args = args(save_only_model = True), train_dataset = data, eval_dataset = data
+        )
+    )
+    trainer = transformers.Trainer(
+        model = model, args = args(), train_dataset = data, eval_dataset = data, callbacks = [Snap()]
+    )
+    mapped = []
+    load_mapped = tp_native._load_payload_mapped
+    tp_native._load_payload_mapped = lambda path: mapped.append(path) or load_mapped(path)
+    try:
+        trainer.train()
+    finally:
+        tp_native._load_payload_mapped = load_mapped
+    best = trainer.state.best_global_step
+    steps = sorted({int(s["step"]) for s in trainer.optimizer.state.values() if "step" in s})
+    return {
+        "best": best,
+        "final": local(),
+        "snaps": snaps,
+        "optimizer_steps": steps,
+        "cached": "_unsloth_tp_resume" in trainer.__dict__,
+        "evals": [h["eval_loss"] for h in trainer.state.log_history if "eval_loss" in h],
+        "refused": refused,
+        "mapped": len(mapped),
+    }
+
+
 def _case_teardown_abort(rank, world, tmp):
     """Stands in for a C++ thread that aborts the interpreter's teardown after the work is done."""
     import atexit
 
+    # This case has no collective to keep rank 0 alive while peers finish Gloo setup.
+    torch.distributed.barrier()
     atexit.register(os.abort)
     return {"rank": rank}
 
@@ -1331,11 +1425,49 @@ def _case_coalesce_disagreement(rank, world, tmp):
     return res
 
 
+def _case_kv_spread_reload(rank, world, tmp, arch, overrides):
+    """Parity, then the tp-saved adapter reloaded into one process and into a fresh tp model."""
+    from peft import PeftModel
+    from torch.distributed.device_mesh import init_device_mesh
+
+    res = _case_parity(rank, world, tmp, arch, overrides = overrides)
+    import torch.distributed as dist
+
+    dist.barrier()  # rank 0 wrote the tp adapter
+    repo, base_overrides = ARCHS[arch]
+    overrides = {**base_overrides, **overrides}
+    tp_dir, ref_dir = os.path.join(tmp, "tp"), os.path.join(tmp, f"ref{rank}")
+    ids = _batch(build(repo, overrides, lora = False), seed = 3)
+    with torch.no_grad():
+        ref = PeftModel.from_pretrained(
+            build(repo, overrides, lora = False), ref_dir, torch_device = "cpu"
+        )
+        one = PeftModel.from_pretrained(
+            build(repo, overrides, lora = False), tp_dir, torch_device = "cpu"
+        )
+        model = PeftModel.from_pretrained(
+            build(repo, overrides, lora = False), tp_dir, torch_device = "cpu"
+        )
+        mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+        tpn.apply_tensor_parallel(model, mesh["tp"])
+        res["reload"] = {
+            name: m(input_ids = ids, use_cache = False).logits.detach().clone()
+            for name, m in (("ref", ref), ("one", one), ("tp", model))
+        }
+    k = tpn._unwrap(model).model.layers[0].self_attn
+    res["local_heads"] = (
+        k.__dict__.get("num_key_value_heads"),
+        k.__dict__.get("num_key_value_groups"),
+    )
+    return res
+
+
 CASES = {
     "coalesced_adapter_gather": _case_coalesced_adapter_gather,
     "coalesce_disagreement": _case_coalesce_disagreement,
     "replica_adapters_tight_memory": _case_replica_adapters_tight_memory,
     "parity": _case_parity,
+    "kv_spread_reload": _case_kv_spread_reload,
     "save_subgroup": _case_save_subgroup,
     "fused": _case_fused,
     "guards": _case_guards,
@@ -1353,6 +1485,7 @@ CASES = {
     "sharded_random_lora_init": _case_sharded_random_lora_init,
     "sampler": _case_sampler,
     "sampler_resume": _case_sampler_resume,
+    "load_best": _case_load_best,
     "teardown_abort": _case_teardown_abort,
 }
 
@@ -1378,6 +1511,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     try:
         res = CASES[case](rank, world, tmp, **kwargs)
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
+        dist.barrier()  # a case that never talks: a rank that leaves first can cut off a joining peer
         finished = True
     finally:
         dist.destroy_process_group()
@@ -1414,7 +1548,12 @@ def _spawn(
         ]
 
 
-def _check_parity(results, world):
+def _check_parity(
+    results,
+    world,
+    saved_atol = 1e-5,
+    drift_rel = 1e-5,
+):
     for rank, res in enumerate(results):
         ref_logits, ref_grads, ref_losses, ref_norms = res["ref"]
         logits, grads, losses, norms = res["tp"]
@@ -1422,8 +1561,26 @@ def _check_parity(results, world):
         assert set(grads) == set(ref_grads), sorted(set(grads) ^ set(ref_grads))[:6]
         for name in ref_grads:
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-4, atol = 1e-6, msg = name)
-        assert losses == pytest.approx(ref_losses, rel = 1e-5, abs = 1e-6), (rank, losses, ref_losses)
-        assert norms == pytest.approx(ref_norms, rel = 1e-5), (rank, norms, ref_norms)
+        # Step 0 runs on identical weights, so its loss and grad norm match tightly. Later steps run on weights the
+        # optimizer already moved; where Adam amplifies fp32 summation-order noise (see _KV_SPREAD_SAVED_ATOL) the
+        # caller passes the matching drift_rel for them.
+        assert losses[:1] == pytest.approx(ref_losses[:1], rel = 1e-5, abs = 1e-6), (
+            rank,
+            losses,
+            ref_losses,
+        )
+        assert norms[:1] == pytest.approx(ref_norms[:1], rel = 1e-5), (rank, norms, ref_norms)
+        assert len(losses) == len(ref_losses) and len(norms) == len(ref_norms) > 1, (
+            rank,
+            losses,
+            norms,
+        )
+        assert losses[1:] == pytest.approx(ref_losses[1:], rel = drift_rel, abs = 1e-6), (
+            rank,
+            losses,
+            ref_losses,
+        )
+        assert norms[1:] == pytest.approx(ref_norms[1:], rel = drift_rel), (rank, norms, ref_norms)
         assert "does not compose with Unsloth tensor parallelism" in (res["fsdp2_refused"] or "")
         local, full, dim = res["local_q"]
         assert local[dim] * world == full[dim] and local[1 - dim] == full[1 - dim]
@@ -1431,7 +1588,9 @@ def _check_parity(results, world):
     assert set(saved_tp) == set(saved_ref)
     for key in saved_ref:
         assert saved_tp[key].shape == saved_ref[key].shape, key
-        torch.testing.assert_close(saved_tp[key], saved_ref[key], rtol = 1e-4, atol = 1e-5, msg = key)
+        torch.testing.assert_close(
+            saved_tp[key], saved_ref[key], rtol = 1e-4, atol = saved_atol, msg = key
+        )
 
 
 @pytest.mark.parametrize("arch", ["llama", "llama_bias", "qwen3", "phi3", "stablelm", "gemma2"])
@@ -1494,6 +1653,41 @@ def test_tp2_mlp_dropout_between_column_and_row_matches_one_process(quantized):
 def test_tp4_gqa_matches_one_process():
     overrides = {"num_attention_heads": 8, "num_key_value_heads": 4, "intermediate_size": 64}
     _check_parity(_spawn("parity", 4, arch = "qwen3", overrides = overrides), 4)
+
+
+# num_key_value_heads not a multiple of tp (and tp not a multiple of it): each rank computes the key / value head
+# of each of its query heads from the replicated key / value projections.
+_KV_SPREAD = {"hidden_size": 96, "head_dim": 8, "intermediate_size": 64}
+# Step 0 grads match to ~1e-7; Adam normalizes a few near-zero (~1e-7) grad entries whose fp32 sums run in another
+# order, so after 3 steps those adapter entries differ by up to ~5e-5.
+_KV_SPREAD_SAVED_ATOL = 1e-4
+# The same drift reaches the grad norms of steps 1 and 2: a 12 / 3 llama run measured a relative gap of 1.02e-5 on
+# its last norm. Step 0 stays at 1e-5.
+_KV_SPREAD_DRIFT_REL = 1e-4
+
+
+@pytest.mark.parametrize("arch", ["llama", "qwen3"])
+@pytest.mark.parametrize("heads,kv_heads", [(12, 6), (12, 3)])
+def test_tp4_kv_heads_not_split_by_tp_match_one_process(arch, heads, kv_heads):
+    skip_unsupported(arch)
+    overrides = {**_KV_SPREAD, "num_attention_heads": heads, "num_key_value_heads": kv_heads}
+    _check_parity(
+        _spawn("parity", 4, arch = arch, overrides = overrides),
+        4,
+        _KV_SPREAD_SAVED_ATOL,
+        _KV_SPREAD_DRIFT_REL,
+    )
+
+
+def test_tp4_kv_spread_adapter_reloads_into_one_process_and_tp():
+    overrides = {**_KV_SPREAD, "num_attention_heads": 12, "num_key_value_heads": 6}
+    results = _spawn("kv_spread_reload", 4, arch = "llama", overrides = overrides)
+    _check_parity(results, 4, _KV_SPREAD_SAVED_ATOL, _KV_SPREAD_DRIFT_REL)
+    for rank, res in enumerate(results):
+        assert res["local_heads"] == (3, 1), (rank, res["local_heads"])
+        logits = res["reload"]
+        torch.testing.assert_close(logits["one"], logits["ref"], rtol = 1e-5, atol = 1e-5)
+        torch.testing.assert_close(logits["tp"], logits["ref"], rtol = 1e-5, atol = 1e-5)
 
 
 def test_fused_lora_functions_read_local_shards():
@@ -1563,10 +1757,10 @@ def test_tp2_adapter_save_matches_peft_selection(lora_kwargs, save_kwargs):
     )
     _check_parity(results, 2)
     saved = results[0]["saved_tp"]
-    if (
-        lora_kwargs.get("bias") == "all"
-    ):  # "lora_only" saves no base_layer bias on PEFT 0.18 (1 process too)
+    if lora_kwargs.get("bias") == "all":
         assert any("o_proj" in k and k.endswith("bias") for k in saved), sorted(saved)[:8]
+    if lora_kwargs.get("bias") == "lora_only":
+        assert any(k.endswith("base_layer.bias") for k in saved), sorted(saved)[:8]
     if "modules_to_save" in lora_kwargs:
         assert any("modules_to_save" in k or "lm_head" in k for k in saved), sorted(saved)[:8]
 
@@ -1929,6 +2123,29 @@ def test_trainer_length_samplers_resume_like_an_uninterrupted_run(dp, strategy):
         for k, seen in res["resumed"].items():
             assert seen == peer["resumed"][k], (rank, k, seen, peer["resumed"][k])
             assert seen == res["full"][2 * k :], (rank, k, seen, res["full"][2 * k :])
+
+
+@pytest.mark.parametrize("dp,lora", [(1, True), (1, False), (2, True)])
+def test_trainer_load_best_model_at_end_restores_every_rank(dp, lora):
+    results = _spawn("load_best", 2 * dp, dp = dp, lora = lora)
+    if "skip" in results[0]:
+        pytest.skip(results[0]["skip"])
+    for rank, res in enumerate(results):
+        evals = res["evals"]
+        assert len(evals) == 4 and res["best"] == 1 + evals.index(max(evals)) < 4, (
+            rank,
+            res["best"],
+            evals,
+        )
+        assert res["best"] == results[0]["best"], (rank, res["best"])
+        best, last = res["snaps"][res["best"]], res["snaps"][4]
+        assert set(res["final"]) == set(best) and res["final"], rank
+        for name, value in res["final"].items():
+            assert torch.equal(value, best[name]), (rank, name)
+        assert any(not torch.equal(res["final"][n], last[n]) for n in last), rank
+        assert res["optimizer_steps"] == [4] and not res["cached"], (rank, res["optimizer_steps"])
+        assert "save_only_model" in (res["refused"] or ""), res["refused"]
+        assert res["mapped"] == 1, (rank, res["mapped"])
 
 
 def test_a_rank_that_finished_is_not_failed_by_an_abort_in_teardown():

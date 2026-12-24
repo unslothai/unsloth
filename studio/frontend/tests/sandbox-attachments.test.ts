@@ -144,7 +144,8 @@ test("a document outside the kept types is uploaded only for the python tool", a
   assert.ok("file" in (await send("a.pdf", false, true)));
   assert.ok("file" in (await send("a.pdf", true, true)));
   await send("t.parquet", true, false, { original });
-  assert.deepEqual(uploads, ["data.csv"]);
+  assert.deepEqual((await send("train.ipynb", false) as { original?: unknown }).original, original);
+  assert.deepEqual(uploads, ["data.csv", "train.ipynb"]);
 });
 
 test("a queued text file is uploaded before the python sandbox request", async () => {
@@ -182,7 +183,7 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
   const adapter = read("api/chat-adapter.ts");
   assert.match(
     adapter,
-    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = renderedMessages/,
+    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = (?:characterOutbound\(characterRun, )?renderedMessages/,
   );
   assert.equal(adapter.split("{ sandbox_attachments: sandboxAttachments }").length, 3);
   for (const extension of TOOL_ONLY_ATTACHMENT_EXTENSIONS.split(",")) {

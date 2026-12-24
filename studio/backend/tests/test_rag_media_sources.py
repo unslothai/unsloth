@@ -242,7 +242,7 @@ def test_transparent_image_keeps_its_content(tmp_path):
         assert out.getpixel((2, 2))[0] > 240 and out.getpixel((32, 32))[0] < 16
 
 
-def test_media_exts_stay_out_of_linked_folders_and_chat():
+def test_media_exts_stay_out_of_linked_folder_extensions():
     assert not (config.MEDIA_SOURCE_EXTS & config.UPLOAD_EXTS)
     assert ".png" in config.MEDIA_SOURCE_EXTS and ".mp4" in config.MEDIA_SOURCE_EXTS
 
@@ -316,6 +316,37 @@ def test_upload_routes_accept_media(rag_home):
 
     with pytest.raises(HTTPException):
         rag_routes._resolve_document_upload(_Bad(), None, config.MEDIA_SOURCE_EXTS)
+
+
+@pytest.mark.parametrize("kind", ["image", "video"])
+def test_chat_rag_upload_indexes_media_in_the_thread(rag_home, stub_media, tmp_path, kind):
+    from fastapi import UploadFile
+    from routes import rag as rag_routes
+
+    path = Path(_png(tmp_path / "beach.png") if kind == "image" else _mp4(tmp_path / "beach.mp4"))
+    with path.open("rb") as handle:
+        result = rag_routes.upload_thread_document(
+            "T1",
+            file = UploadFile(file = handle, filename = path.name),
+            native_path_lease = None,
+            ocr = None,
+            caption = None,
+            subject = "test",
+        )
+    assert _wait(result["jobId"])["status"] == "completed"
+    conn = rag_db.get_connection()
+    try:
+        scope = store.thread_scope("T1")
+        documents = store.list_documents(conn, scope)
+        assert [doc["id"] for doc in documents] == [result["documentId"]]
+        rows = conn.execute(
+            "SELECT kind FROM chunks WHERE document_id=?", (result["documentId"],)
+        ).fetchall()
+        assert rows and all(row["kind"] == kind for row in rows)
+        assert store.search_lexical(conn, scope, "beach", 10)
+        assert not store.search_lexical(conn, store.thread_scope("T2"), "beach", 10)
+    finally:
+        conn.close()
 
 
 def test_reembed_reloads_pixels_for_media_documents(rag_home, stub_media, tmp_path):

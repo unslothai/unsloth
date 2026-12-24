@@ -666,11 +666,27 @@ def test_a_failed_rocm_listing_keeps_the_training_inventory(monkeypatch):
     assert inference_gpu is gpu
 
 
-def test_a_hip_mask_keeps_the_training_inventory(monkeypatch):
-    """Under a mask llama-server's ordinals are not physical ids, so the listing is not used."""
+def test_a_hip_mask_reports_the_amd_card_under_its_physical_id(monkeypatch):
+    """llama-server renumbers the cards a mask leaves from 0; other_vendor_devices rows use physical ids."""
+    import utils.hardware.amd as amd
+
+    _mixed_host(monkeypatch, torch_rocm = False, llama_backend = "rocm")
+    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: ["gfx1201", "gfx1201"])
+    _rocm_llama_server_lists(monkeypatch, [_R9700_LISTED])
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1")
+
+    gpu, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
+
+    assert gpu["backend"] == "cuda"
+    assert inference_gpu["backend"] == "rocm"
+    assert [d["index"] for d in inference_gpu["devices"]] == [1]
+
+
+def test_an_unmappable_hip_mask_keeps_the_training_inventory(monkeypatch):
+    """Under a UUID mask llama-server's ordinals have no provable physical ids, so the listing is not used."""
     _mixed_host(monkeypatch, torch_rocm = False, llama_backend = "rocm")
     calls = _rocm_llama_server_lists(monkeypatch, [_R9700_LISTED])
-    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "GPU-0123456789abcdef")
 
     gpu, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
 

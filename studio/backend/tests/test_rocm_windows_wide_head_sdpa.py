@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Windows ROCm: SDPA calls with a head wider than 256 (Gemma 4's global layers) must run on the math backend, since
-the fused kernels that take them there compute them wrong. Heads up to 256 and every other platform are untouched."""
+the fused kernels that take them there compute them wrong (Linux on gfx11: test_rocm_gfx11_wide_head_linux.py). Heads
+up to 256 are untouched."""
 
 import shutil
 import sys
@@ -13,7 +14,7 @@ import pytest
 torch = pytest.importorskip("torch")
 attention = pytest.importorskip("torch.nn.attention")
 
-from core import _rocm_windows_sdpa as G  # noqa: E402
+from core import _rocm_wide_head_sdpa as G  # noqa: E402
 
 
 def _q(head_dim, device = "cuda"):
@@ -91,15 +92,16 @@ def test_install_wraps_sdpa_on_windows_rocm_only(monkeypatch):
     stock = F.scaled_dot_product_attention
     monkeypatch.setattr(F, "scaled_dot_product_attention", stock)
     monkeypatch.setattr(sys, "platform", "linux")
-    assert G.install_windows_rocm_wide_head_sdpa_guard() is False
+    monkeypatch.setattr(G, "_linux_may_have_gfx11", lambda: False)  # also on a gfx11 test host
+    assert G.install_rocm_wide_head_sdpa_guard() is False
     assert F.scaled_dot_product_attention is stock
 
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(torch.version, "hip", "7.14.0", raising = False)
-    assert G.install_windows_rocm_wide_head_sdpa_guard() is True
+    assert G.install_rocm_wide_head_sdpa_guard() is True
     wrapped = F.scaled_dot_product_attention
     assert getattr(wrapped, "_unsloth_windows_rocm_wide_head_guard", False)
-    assert G.install_windows_rocm_wide_head_sdpa_guard() is True
+    assert G.install_rocm_wide_head_sdpa_guard() is True
     assert F.scaled_dot_product_attention is wrapped  # idempotent: no double wrap
 
     # A real CPU call still computes the stock answer through the wrapper.
@@ -112,9 +114,9 @@ def test_llm_workers_install_the_guard(worker):
     from pathlib import Path
 
     src = (Path(__file__).resolve().parents[1] / worker).read_text(encoding = "utf-8")
-    assert "install_windows_rocm_wide_head_sdpa_guard(" in src
+    assert "install_rocm_wide_head_sdpa_guard(" in src
     # Before transformers or unsloth load the model: right after the torchao stub.
-    assert src.index("install_windows_rocm_wide_head_sdpa_guard(") > src.index(
+    assert src.index("install_rocm_wide_head_sdpa_guard(") > src.index(
         "install_torchao_windows_rocm_stub()"
     )
 

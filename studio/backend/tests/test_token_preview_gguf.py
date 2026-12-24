@@ -115,8 +115,15 @@ def test_a_safetensors_model_has_no_gguf_file(captured):
     assert captured[-1][1].get("gguf_file") is None
 
 
+def _needs_unsloth():
+    # The worker reads a GGUF tokenizer through unsloth._gguf_load, whose package import needs unsloth_zoo
+    # (absent from the main backend suite; the workflow's unsloth_zoo step runs this file).
+    pytest.importorskip("unsloth._gguf_load", exc_type = ImportError)
+
+
 def test_the_worker_reads_the_tokenizer_from_the_gguf(tmp_path):
     pytest.importorskip("transformers")
+    _needs_unsloth()
     path, tokens = _tiny_gguf(tmp_path / "model")
     vocab = len(tokens)
     tokenizer = token_preview_worker._load_tokenizer(
@@ -292,6 +299,8 @@ def test_a_cached_repo_previews_the_snapshot_start_trains(tmp_path, captured, mo
 
 def test_the_worker_reads_the_gguf_tokenizer_in_the_packed_scope(monkeypatch, tmp_path):
     import contextlib
+
+    _needs_unsloth()
 
     from unsloth import _gguf_load
 

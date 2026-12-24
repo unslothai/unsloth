@@ -330,6 +330,78 @@ def test_generation_message_writes_are_run_bound_and_monotonic(chat_home):
     assert preserved["responseDetails"] == {"durationMs": 1}
 
 
+def _settled_by_another_window():
+    _create()
+    token = runs_db.get_worker_token("run-1")
+    assert runs_db.mark_running("run-1", token)
+    assert runs_db.finish_run("run-1", worker_token = token, status = "completed", finish_reason = "stop")
+    row = studio_db.get_chat_message("thread-1", "assistant-1")
+    row["metadata"].update(
+        {
+            "generationSeq": runs_db.get_run("run-1", "alice")["lastEventSeq"],
+            "generationStatus": "completed",
+            "generationSettled": True,
+            "timing": {"totalStreamTime": 1098, "totalChunks": 22},
+            "responseDetails": {"modelId": "model", "durationMs": 1098},
+        }
+    )
+    studio_db.upsert_chat_message(row)
+    return studio_db.get_chat_message("thread-1", "assistant-1")
+
+
+_SENDER_FINISH = {
+    "modelStamp": {"modelId": "model", "label": "Model"},
+    "reasoningDuration": 3,
+    "timing": {"totalStreamTime": 1378, "totalChunks": 22, "tokensPerSecond": 18.9},
+    "responseDetails": {"modelId": "model", "durationMs": 1378, "tools": {"search": False}},
+}
+
+
+def test_sending_window_adds_its_finish_details_to_a_reply_another_window_settled(chat_home):
+    settled = _settled_by_another_window()
+    sender = {**settled, "metadata": {**settled["metadata"], **_SENDER_FINISH}}
+    for _ in range(2):
+        saved = studio_db.upsert_chat_message(sender)
+        assert saved["metadata"] == sender["metadata"]
+        assert saved["content"] == settled["content"]
+
+    # The other window has nothing to add, so it cannot take them back.
+    _assert_protected(settled)
+    assert studio_db.get_chat_message("thread-1", "assistant-1")["metadata"] == sender["metadata"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"content": [{"type": "text", "text": "rewritten"}]},
+        {"parentId": "other"},
+        {"createdAt": 99},
+        {"attachments": [{"id": "a"}]},
+        {"generationRunId": "other-run"},
+        {"generationSeq": 0},
+        {"generationStatus": "failed"},
+        {"generationSettled": False},
+        {"incomplete": {"reason": "empty"}},
+        {"serverManaged": False},
+    ],
+)
+def test_finish_details_are_only_added_to_the_same_settled_reply(chat_home, change):
+    settled = _settled_by_another_window()
+    row_fields = {"content", "parentId", "createdAt", "attachments"}
+    _assert_protected(
+        {
+            **settled,
+            **{k: v for k, v in change.items() if k in row_fields},
+            "metadata": {
+                **settled["metadata"],
+                **_SENDER_FINISH,
+                **{k: v for k, v in change.items() if k not in row_fields},
+            },
+        }
+    )
+    assert studio_db.get_chat_message("thread-1", "assistant-1") == settled
+
+
 def test_settled_generation_response_can_be_explicitly_edited(chat_home):
     _create()
     token = runs_db.get_worker_token("run-1")
@@ -1098,3 +1170,305 @@ def test_an_ordinary_text_thread_is_still_admitted():
     legacy stream and the whole feature would quietly stop working while these tests stayed green."""
     messages = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
     assert _sanitize_request(_model(messages = messages))["stream"] is True
+
+
+def test_a_character_reply_keeps_its_speaker_through_a_cancel(chat_home):
+    speaker = {
+        "roleplay": {
+            "kind": "reply",
+            "speakerId": "mira",
+            "speakerName": "Mira",
+            "plan": ["mira", "bo"],
+        }
+    }
+    runs_db.create_run(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        request_payload = _request(),
+        roleplay = speaker["roleplay"],
+    )
+    stored = studio_db.get_chat_message("thread-1", "assistant-1")
+    assert stored["metadata"]["roleplay"] == speaker["roleplay"]
+    assert stored["metadata"]["generationRunId"] == "run-1"
+    runs_db.request_cancel("run-1", "alice")
+    stored = studio_db.get_chat_message("thread-1", "assistant-1")
+    assert stored["metadata"]["roleplay"] == speaker["roleplay"]
+
+
+def test_a_speaker_record_is_validated():
+    fields = dict(
+        runId = "run-1",
+        threadId = "thread-1",
+        userMessageId = "user-1",
+        assistantMessageId = "assistant-1",
+        requestPayload = _request(),
+    )
+    with pytest.raises(ValueError):
+        CreateChatGenerationRun(
+            **fields, assistantRoleplay = {"kind": "reply", "speakerId": "", "speakerName": "x"}
+        )
+    model = CreateChatGenerationRun(
+        **fields, assistantRoleplay = {"kind": "reply", "speakerId": "mira", "speakerName": "Mira"}
+    )
+    assert model.assistantRoleplay.speakerId == "mira"
+
+
+def _speaker_client():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from auth.authentication import get_current_subject
+    from routes.chat_generation_runs import router
+
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/chat-generation-runs")
+    app.dependency_overrides[get_current_subject] = lambda: "alice"
+    return TestClient(app)
+
+
+def _run_body(**overrides):
+    body = {
+        "runId": "run-1",
+        "threadId": "thread-1",
+        "userMessageId": "user-1",
+        "assistantMessageId": "assistant-1",
+        "requestPayload": _request(),
+    }
+    body.update(overrides)
+    return body
+
+
+def test_the_route_stores_the_speaker_on_the_reply(chat_home):
+    speaker = {"kind": "reply", "speakerId": "mira", "speakerName": "Mira", "plan": ["mira", "bo"]}
+    with _speaker_client() as client:
+        response = client.post(
+            "/api/chat-generation-runs", json = _run_body(assistantRoleplay = speaker)
+        )
+        assert response.status_code == 202, response.text
+        stored = studio_db.get_chat_message("thread-1", "assistant-1")
+        assert stored["metadata"]["roleplay"] == speaker
+        assert stored["metadata"]["generationRunId"] == "run-1"
+        # The same run id with another speaker is a different request, not a silent replay.
+        other = {**speaker, "speakerId": "bo", "speakerName": "Bo"}
+        retry = client.post("/api/chat-generation-runs", json = _run_body(assistantRoleplay = other))
+        assert retry.status_code == 409
+        same = client.post("/api/chat-generation-runs", json = _run_body(assistantRoleplay = speaker))
+        assert same.status_code == 202 and same.json()["created"] is False
+
+
+@pytest.mark.parametrize(
+    "speaker",
+    [
+        {"kind": "reply", "speakerId": "mira", "extra": 1},
+        {"kind": "reply", "speakerId": "mira", "plan": ["x"] * 17},
+        {"kind": "reply", "speakerId": "m" * 65},
+        {"kind": "opening", "speakerId": "mira"},
+    ],
+)
+def test_the_route_refuses_a_malformed_speaker(chat_home, speaker):
+    with _speaker_client() as client:
+        response = client.post(
+            "/api/chat-generation-runs", json = _run_body(assistantRoleplay = speaker)
+        )
+    assert response.status_code == 422
+
+
+def test_a_run_without_a_speaker_hashes_as_before():
+    args = dict(
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        request_payload = _request(),
+    )
+    assert runs_db.canonical_request(**args) == runs_db.canonical_request(**args, roleplay = None)
+    assert (
+        runs_db.canonical_request(**args)[1]
+        != runs_db.canonical_request(**args, roleplay = {"speakerId": "m"})[1]
+    )
+
+
+def test_a_plain_run_drops_a_speaker_left_on_its_reply(chat_home):
+    studio_db.upsert_chat_message(
+        {
+            "id": "assistant-1",
+            "threadId": "thread-1",
+            "parentId": "user-1",
+            "role": "assistant",
+            "content": [],
+            "metadata": {"roleplay": {"kind": "reply", "speakerId": "old"}, "keep": 1},
+            "createdAt": 3,
+        }
+    )
+    runs_db.create_run(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        request_payload = _request(),
+    )
+    metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    assert "roleplay" not in metadata and metadata["keep"] == 1
+
+
+def test_a_speaker_cannot_overwrite_the_run_fields(chat_home):
+    runs_db.create_run(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        request_payload = _request(),
+        roleplay = {"speakerId": "m", "generationRunId": "forged"},
+    )
+    metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    assert metadata["generationRunId"] == "run-1"
+
+
+def test_research_handoff_is_bound_to_armed_generation():
+    from fastapi import HTTPException
+
+    request = _model(deep_research_armed = True)
+    request.researchSettings = {"inferenceRequest": {"model": "local"}}
+    assert _sanitize_request(request)["research_handoff"] == request.researchSettings
+    request.researchSettings = {"inferenceRequest": {"api_key": "must not be saved"}}
+    with pytest.raises(HTTPException, match = "Invalid research"):
+        _sanitize_request(request)
+
+
+@pytest.mark.parametrize("armed", [True, False])
+def test_stop_after_completion_only_fences_a_pending_research_handoff(chat_home, armed):
+    from storage import research_runs_db
+
+    request = _request()
+    if armed:
+        request["research_handoff"] = {"inferenceRequest": {"model": "local"}}
+    _create(request = request)
+    token = runs_db.get_worker_token("run-1")
+    assert runs_db.mark_running("run-1", token)
+    event = {
+        "type": "tool_end",
+        "tool_name": "deep_research",
+        "result": "Deep Research has started",
+    }
+    runs_db.finish_run(
+        "run-1",
+        worker_token = token,
+        status = "completed",
+        pending_events = [("chunk", {"_toolEvent": event})] if armed else [],
+    )
+    stopped = runs_db.request_cancel("run-1", "alice")
+    assert stopped["status"] == "completed"
+    assert stopped["cancelRequested"] is armed
+    if armed:
+        with pytest.raises(research_runs_db.ResearchConflictError):
+            research_runs_db.create_run(
+                run_id = "late-follower",
+                owner_subject = "alice",
+                thread_id = "thread-1",
+                user_message_id = "user-1",
+                assistant_message_id = "assistant-1",
+                recovered_generation_id = "run-1",
+                config = {},
+            )
+        with pytest.raises(research_runs_db.ResearchConflictError):
+            research_runs_db.create_run(
+                run_id = "late-live",
+                owner_subject = "alice",
+                thread_id = "thread-1",
+                user_message_id = "user-1",
+                assistant_message_id = "assistant-1",
+                config = {},
+            )
+        assert not research_runs_db.has_thread_claim("thread-1")
+
+
+def test_research_handoff_accepts_json_prompt_text_but_still_checks_config():
+    from fastapi import HTTPException
+
+    request = _model(deep_research_armed = True)
+    example = '{"token":"placeholder"}'
+    request.researchSettings = {"instructions": example, "inferenceRequest": {"model": "local"}}
+    assert _sanitize_request(request)["research_handoff"]["instructions"] == example
+    for invalid in [{"instructions": {"token": "placeholder"}}, {"inferenceRequest": example}]:
+        request.researchSettings = invalid
+        with pytest.raises(HTTPException, match = "Invalid research"):
+            _sanitize_request(request)
+
+
+@pytest.mark.parametrize(("matching", "retried"), [(True, False), (False, False), (True, True)])
+def test_stop_during_replay_cancels_only_the_matching_research_turn(chat_home, matching, retried):
+    from types import SimpleNamespace
+    from routes.chat_generation_runs import cancel_chat_generation_run
+    from storage import research_runs_db
+
+    _create(request = _request(research_handoff = {"inferenceRequest": {"model": "local"}}))
+    token = runs_db.get_worker_token("run-1")
+    assert runs_db.mark_running("run-1", token)
+    event = {
+        "type": "tool_end",
+        "tool_name": "deep_research",
+        "result": "Deep Research has started",
+    }
+    runs_db.finish_run(
+        "run-1",
+        worker_token = token,
+        status = "completed",
+        pending_events = [("chunk", {"_toolEvent": event})],
+    )
+    research_runs_db.create_run(
+        run_id = "early-follower",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1" if matching else "other",
+        recovered_generation_id = "run-1" if matching else None,
+        config = {},
+    )
+    if retried:
+        research_runs_db.request_cancel("early-follower", expected_attempt = 0)
+        research_runs_db.claim_next("worker")
+        research_runs_db.finish("early-follower", "worker", "cancelled")
+        assert research_runs_db.retry("early-follower") == "planning"
+    cancelled = []
+    supervisor = SimpleNamespace(cancel = cancelled.append)
+    request = SimpleNamespace(
+        app = SimpleNamespace(state = SimpleNamespace(research_supervisor = supervisor))
+    )
+    cancel_chat_generation_run("run-1", request, "alice")
+    should_cancel = matching and not retried
+    assert research_runs_db.get_run("early-follower")["cancelRequested"] is should_cancel
+    assert cancelled == (["early-follower"] if should_cancel else [])
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_stop_cancels_live_research_before_the_acknowledgement_finishes(chat_home, running):
+    from types import SimpleNamespace
+    from routes.chat_generation_runs import cancel_chat_generation_run
+    from storage import research_runs_db
+
+    _create(request = _request(research_handoff = {"inferenceRequest": {"model": "local"}}))
+    if running:
+        token = runs_db.get_worker_token("run-1")
+        assert runs_db.mark_running("run-1", token)
+        event = {
+            "type": "tool_end",
+            "tool_name": "deep_research",
+            "result": "Deep Research has started",
+        }
+        runs_db.append_events("run-1", token, [("chunk", {"_toolEvent": event})])
+    research_runs_db.create_run(
+        run_id = "live",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        config = {},
+    )
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    stopped = cancel_chat_generation_run("run-1", request, "alice")
+    assert stopped["status"] == ("cancelling" if running else "cancelled")
+    assert research_runs_db.get_run("live")["cancelRequested"] is True

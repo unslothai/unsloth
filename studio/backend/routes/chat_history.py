@@ -13,11 +13,13 @@ from typing import Annotated, Any, Literal, Optional, Union
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.routing import APIRoute
+from fastapi.responses import StreamingResponse
 from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
+    StringConstraints,
     TypeAdapter,
     ValidationError,
     field_serializer,
@@ -28,6 +30,7 @@ from pydantic import (
 from auth.authentication import get_current_subject
 from core import chat_originals
 from auth import policy
+from routes.project_git import router as project_git_router
 from routes.sidebar_sections import router as sidebar_sections_router
 from routes.chat_generation_runs import cancel_account_run
 from core.inference.llama_server_args import (
@@ -50,6 +53,7 @@ from storage.studio_db import (
     MAX_PINNED_CHAT_ID_LENGTH,
     ChatMessageConflictError,
     ChatMessageProtectedError,
+    ChatMessagesMissingError,
     ChatThreadDeletedError,
     ChatThreadPreconditionFailed,
     CorruptSettingsError,
@@ -60,6 +64,7 @@ from storage.studio_db import (
     clear_chat_history_with_replay_status,
     mark_clear_operation_caches_cleared,
     record_clear_operation_reap_scope,
+    reclaim_free_space,
     unreaped_clear_operation_image_ids,
     count_chat_threads,
     count_forks_for_message,
@@ -74,6 +79,7 @@ from storage.studio_db import (
     get_chat_project,
     chat_revision_probe,
     chat_revision_span,
+    chat_settings_in_conn,
     get_chat_history_revisions,
     get_chat_thread,
     get_chat_pins,
@@ -111,6 +117,7 @@ from storage.studio_db import (
 
 router = APIRouter()
 router.include_router(sidebar_sections_router)
+router.include_router(project_git_router)
 
 logger = get_logger(__name__)
 
@@ -152,17 +159,20 @@ class ChatThreadSettings(BaseModel):
     # Reject NaN: it would be stored as a token strict readers can't parse.
     model_config = ConfigDict(extra = "forbid", allow_inf_nan = False)
 
+    codexFastMode: Optional[bool] = None
     reasoningEnabled: Optional[bool] = None
     reasoningEffort: Optional[
         Literal["none", "minimal", "low", "medium", "high", "max", "xhigh"]
     ] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
     artifactsEnabled: Optional[bool] = None
     mcpEnabledForChat: Optional[bool] = None
+    mcpChatServerIds: Optional[list[str]] = None
     # Never "full": Full access granted to this chat is the separate flag below.
     permissionMode: Optional[Literal["ask", "auto", "off"]] = None
     fullAccess: Optional[bool] = None
@@ -192,6 +202,7 @@ class ChatThreadSettings(BaseModel):
     topKEdited: Optional[bool] = None
     minPEdited: Optional[bool] = None
     presencePenaltyEdited: Optional[bool] = None
+    autoCompactPercent: Optional[int] = Field(default = None, ge = 10, le = 100)
     seed: SamplingSeed = None
     # Not length-capped: truncating would silently change the chat's prompt.
     systemPrompt: Optional[str] = None
@@ -298,6 +309,43 @@ def _settings_write_from_patch(patch: dict) -> Optional[dict]:
     }
 
 
+_PERMISSION_RANK = {"ask": 0, "auto": 1, "off": 2}
+
+
+def _permission_rank(settings: dict, inherited: int = _PERMISSION_RANK["auto"]) -> int:
+    mode = settings.get("permissionMode")
+    if mode is None and settings.get("confirmToolCalls") is not None:
+        mode = "ask" if settings["confirmToolCalls"] else "off"
+    return _PERMISSION_RANK.get(mode, inherited)
+
+
+def _refuse_looser_permissions(before: dict, after: dict, **inherited: int) -> None:
+    if (
+        (after.get("fullAccess") is True and before.get("fullAccess") is not True)
+        or (after.get("sandboxLevel") == "low" and before.get("sandboxLevel") != "low")
+        or (after.get("confirmToolCalls") is False and before.get("confirmToolCalls") is not False)
+        or _permission_rank(after, **inherited) > _permission_rank(before, **inherited)
+    ):
+        raise HTTPException(
+            status_code = 403, detail = "Tool permissions can only be loosened from the Unsloth UI."
+        )
+
+
+def _check_api_thread_settings(conn, before: dict, after: dict) -> None:
+    _refuse_looser_permissions(
+        before, after, inherited = _permission_rank(chat_settings_in_conn(conn))
+    )
+
+
+def _check_api_chat_settings(_conn, before: dict, after: dict) -> None:
+    _refuse_looser_permissions(before, after)
+
+
+def _api_check(check):
+    """``check`` for storage to run inside the write, so a key cannot race the owner's change."""
+    return check if policy.api_full_access_refused() else None
+
+
 class ChatThreadPatch(BaseModel):
     title: Optional[str] = None
     # Apply only while the row still holds this title, so a rename beats a background rewrite.
@@ -340,12 +388,21 @@ class ChatMessage(BaseModel):
     createdAt: SqliteInt
 
 
+ProjectMemoryMode = Literal["default", "project_only", "off"]
+
+
+_SkillName = Annotated[str, Field(max_length = 64)]
+SkillChoices = Annotated[dict[_SkillName, bool], Field(max_length = 1000)]
+
+
 class ChatProject(BaseModel):
     id: str
     name: str
     instructions: str = ""
     # None inherits account defaults. An empty selection disables MCP servers in this project.
     mcpServerIds: Optional[list[str]] = None
+    skillChoices: SkillChoices = Field(default_factory = dict)
+    folderSkills: bool = False
     rootPath: Optional[str] = None
     sandboxPath: Optional[str] = None
     # Read only: a saved record cannot set the folder.
@@ -354,6 +411,8 @@ class ChatProject(BaseModel):
     workingFolderDisplay: Optional[str] = None
     workingFolderBranch: Optional[str] = None
     sandboxWorkingFolder: bool = False
+    # Default: personal and project facts; project_only: this project's facts only; off: none.
+    memoryMode: ProjectMemoryMode = "default"
     archived: bool = False
     createdAt: SqliteInt
     updatedAt: SqliteInt
@@ -376,6 +435,11 @@ class ChatProjectWorkingFolder(BaseModel):
 
 class ChatProjectFolderAccess(BaseModel):
     serverPath: bool = False
+
+
+class StudioDevice(BaseModel):
+    name: Optional[str] = None
+    platform: Literal["mac", "windows", "linux"]
 
 
 class ChatProjectCreate(ChatProject):
@@ -411,12 +475,22 @@ class ProjectFileSearch(BaseModel):
 class ProjectChange(BaseModel):
     path: str
     status: Literal["modified", "added", "deleted", "renamed", "untracked", "conflicted"]
+    oldPath: Optional[str] = None
+    added: Optional[int] = None
+    removed: Optional[int] = None
 
 
 class ProjectChanges(BaseModel):
     repo: bool
     branch: Optional[str] = None
+    base: Optional[str] = None
     changes: list[ProjectChange]
+    truncated: bool
+
+
+class ProjectFileDiff(BaseModel):
+    diff: str
+    binary: bool
     truncated: bool
 
 
@@ -434,7 +508,15 @@ class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
+    # Merged into the saved ones; null puts a skill back to its switch in Settings.
+    skillChoices: Optional[Annotated[dict[_SkillName, Optional[bool]], Field(max_length = 1000)]] = (
+        None
+    )
+    folderSkills: Optional[bool] = None
+    # The folder that yes was given for: a yes for any other folder leaves them off.
+    folderSkillsFor: Optional[str] = None
     sandboxWorkingFolder: Optional[bool] = None
+    memoryMode: Optional[ProjectMemoryMode] = None
     archived: Optional[bool] = None
     createdAt: Optional[SqliteInt] = None
     updatedAt: Optional[SqliteInt] = None
@@ -514,6 +596,7 @@ class ChatMessageSyncRequest(BaseModel):
     messages: list[ChatMessage]
     pruneMissing: bool = False
     deletedMessageIds: list[str] = Field(default_factory = list)
+    storedMessageIds: list[str] = Field(default_factory = list)
 
 
 class ChatDeleteRequest(BaseModel):
@@ -665,6 +748,7 @@ class ChatSettingsPayload(BaseModel):
     reasoningEnabled: Optional[bool] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
@@ -701,6 +785,13 @@ class ChatSettingsPayload(BaseModel):
     fitOnDeviceOnly: Optional[bool] = None
     # Off omits context_overflow, so a full window errors. contextPolicy/headroom override UNSLOTH_CONTEXT_POLICY and ROLLING_COMPACTION_HEADROOM_RATIO.
     autoCompactEnabled: Optional[bool] = None
+    autoCompactPercent: Optional[int] = Field(default = None, ge = 0, le = 100)
+    autoCompactPercentByModel: Optional[
+        dict[
+            Annotated[str, StringConstraints(min_length = 1, max_length = 1024)],
+            Annotated[int, Field(ge = 0, le = 100)],
+        ]
+    ] = None
     # Off: a chat or Deep Research run stops once no tab follows it (state/unattended_runs.py).
     keepRunningWhenTabClosed: Optional[bool] = None
     contextPolicy: Optional[Literal["inherit", "checkpoint", "rolling"]] = None
@@ -864,7 +955,11 @@ def _set_revision_header(response: Optional[Response], probe: dict) -> None:
 
 
 def _conflict_headers(exc: Exception) -> dict:
-    kind = "protected" if isinstance(exc, ChatMessageProtectedError) else "thread-collision"
+    kind = "thread-collision"
+    if isinstance(exc, ChatMessageProtectedError):
+        kind = "protected"
+    elif isinstance(exc, ChatMessagesMissingError):
+        kind = "missing"
     return {CONFLICT_KIND_HEADER: kind}
 
 
@@ -954,7 +1049,9 @@ def save_thread(
         raise _missing_project_error(payload.projectId)
     try:
         with chat_revision_probe(payload.id) as probe:
-            saved = upsert_chat_thread(payload.model_dump())
+            saved = upsert_chat_thread(
+                payload.model_dump(), check_settings = _api_check(_check_api_thread_settings)
+            )
         _set_revision_header(response, probe)
         return thread_from_row(saved)
     except ChatThreadDeletedError as exc:
@@ -1014,6 +1111,8 @@ def patch_thread(
     if patch.get("projectId") and get_chat_project(patch["projectId"]) is None:
         raise _missing_project_error(patch["projectId"])
     settings_write = _settings_write_from_patch(patch)
+    if settings_write is not None:
+        settings_write["check_settings"] = _api_check(_check_api_thread_settings)
     try:
         with chat_revision_probe(thread_id) as probe:
             thread = update_chat_thread(
@@ -1112,6 +1211,12 @@ def _cancel_active_generations(thread_ids: list[str]) -> None:
     if not thread_ids:
         return
     try:
+        # Before the sandbox goes: each task holds its session in flight until it exits.
+        from core.inference.tool_tasks import stop_threads
+        stop_threads(thread_ids)
+    except Exception:  # noqa: BLE001 - never block a delete on this
+        logger.warning("Could not stop background tasks of deleted chats", exc_info = True)
+    try:
         from state import active_generations
     except Exception:  # noqa: BLE001 - never block a delete on this
         return
@@ -1154,8 +1259,24 @@ async def delete_threads(
     removed, kept = await _remove_sandboxes(payload.ids, payload.delete_files)
     # Archives and uploads are keyed by thread id; drop them so each deleted chat does not leak a scope.
     await run_in_threadpool(_remove_thread_rag_data, payload.ids, cutoff = cutoff)
+    await run_in_threadpool(_forget_claude_agent_sessions, payload.ids)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
+
+
+def _forget_claude_agent_sessions(thread_ids) -> None:
+    if not is_owner_context():
+        return
+    try:
+        from core.inference import claude_agent_sessions
+    except Exception:
+        return
+    for thread_id in thread_ids or []:
+        try:
+            claude_agent_sessions.forget(str(thread_id))
+        except Exception:
+            logger.warning("Could not remove the Claude Agent session for %s", thread_id)
 
 
 def _archive_cutoff() -> str:
@@ -1462,6 +1583,7 @@ def delete_attachment(
     if not deleted:
         raise HTTPException(status_code = 404, detail = "Attachment not found")
     chat_originals.sweep()
+    reclaim_free_space()
     return {"ok": True}
 
 
@@ -1512,11 +1634,21 @@ def _project_workspace_unavailable_error(exc: ProjectWorkspaceUnavailableError) 
     )
 
 
+def _require_ui_for_project_skills() -> None:
+    if via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "Changing a project's skills requires a UI session."
+        )
+
+
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
     lease = getattr(payload, "nativePathLease", None)
     if lease is not None and not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
+    # A resave keeps the stored choices, so only a new project can bring its own.
+    if payload.skillChoices and get_chat_project(payload.id) is None:
+        _require_ui_for_project_skills()
     try:
         project = payload.model_dump(exclude = {"nativePathLease", "reuseExisting"})
         if lease is None:
@@ -1606,7 +1738,16 @@ def patch_project(
     current_subject: str = Depends(get_current_subject),
 ):
     patch = payload.model_dump(exclude_unset = True)
-    for field in ("name", "archived", "sandboxWorkingFolder", "createdAt", "updatedAt"):
+    for field in (
+        "name",
+        "archived",
+        "sandboxWorkingFolder",
+        "skillChoices",
+        "folderSkills",
+        "memoryMode",
+        "createdAt",
+        "updatedAt",
+    ):
         if field in patch and patch[field] is None:
             raise HTTPException(status_code = 400, detail = f"{field} cannot be null")
     # Sandboxed code can reach loopback as a keyless caller; it must not lift its own boundary.
@@ -1614,6 +1755,8 @@ def patch_project(
         raise HTTPException(
             status_code = 403, detail = "The folder sandbox can only be changed from the Unsloth UI."
         )
+    if {"skillChoices", "folderSkills"} & patch.keys():
+        _require_ui_for_project_skills()
     try:
         project = ensure_chat_project_workspace(project_id)
     except ProjectWorkspaceUnavailableError as exc:
@@ -1639,6 +1782,7 @@ def _resolve_project_working_folder(lease: str) -> tuple[str, tuple[int, int]]:
             expected_kind = "document-folder",
             expected_path_type = "directory",
         )
+        _refuse_reserved_project_folder(os.path.realpath(str(grant.canonical_path)))
         path = folder_sync.validate_folder_path(str(grant.canonical_path))
     except (NativePathLeaseError, ValueError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
@@ -1658,6 +1802,7 @@ def _resolve_server_working_folder(server_path: str) -> tuple[str, tuple[int, in
             ),
         )
     target = _resolve_browse_target(server_path, _build_browse_allowlist())
+    _refuse_reserved_project_folder(os.path.realpath(str(target)))
     try:
         path = folder_sync.validate_folder_path(str(target))
     except ValueError as exc:
@@ -1665,7 +1810,7 @@ def _resolve_server_working_folder(server_path: str) -> tuple[str, tuple[int, in
     return _checked_project_folder(path)
 
 
-def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
+def _refuse_reserved_project_folder(path: str) -> None:
     """Studio's own roots are reserved: they hold every account's data."""
     from core.inference.tools import shared_sandbox_root
     from utils.project_workspace_settings import (
@@ -1708,10 +1853,22 @@ def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
                 status_code = 400,
                 detail = "Unsloth's own folders cannot be used as a project folder.",
             )
+
+
+def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
+    _refuse_reserved_project_folder(path)
     if not os.access(path, os.W_OK):
         raise HTTPException(status_code = 400, detail = "The folder is not writable.")
     st = os.stat(path)
     return path, (st.st_dev, st.st_ino)
+
+
+@router.get("/device", response_model = StudioDevice)
+def get_studio_device(current_subject: str = Depends(get_current_subject)):
+    from core.device_name import device_name, device_platform
+    return StudioDevice(
+        name = device_name() if is_owner_context() else None, platform = device_platform()
+    )
 
 
 @router.get("/project-folder-access", response_model = ChatProjectFolderAccess)
@@ -1812,22 +1969,124 @@ def search_project_files(
     project_id: str,
     q: str = Query("", max_length = 512),
     limit: int = Query(50),
+    show_hidden: bool = Query(False),
     current_subject: str = Depends(get_current_subject),
 ):
     """Files in the project's folder whose relative path matches q, best match first."""
     from core import project_files
+    from core.inference.tools import _INTERNAL_SANDBOX_FILES
 
-    root, _ = _project_files_root(project_id)
-    return ProjectFileSearch(**project_files.search_files(root, q, limit))
+    root, chosen = _project_files_root(project_id)
+    return ProjectFileSearch(
+        **project_files.search_files(
+            root,
+            q,
+            limit,
+            show_hidden = show_hidden,
+            skip_names = frozenset() if chosen else _INTERNAL_SANDBOX_FILES,
+        )
+    )
 
 
-@router.get("/projects/{project_id}/changes", response_model = ProjectChanges)
-def get_project_changes(project_id: str, current_subject: str = Depends(get_current_subject)):
+# Anything but an image is a download, so a file never runs as a page.
+_PROJECT_FILE_IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+}
+
+
+@router.get("/projects/{project_id}/files/content")
+def read_project_file(
+    project_id: str,
+    path: str = Query(..., min_length = 1, max_length = 4096),
+    current_subject: str = Depends(get_current_subject),
+):
+    from urllib.parse import quote
+
+    from core import project_files
+    from core.inference.tools import _INTERNAL_SANDBOX_FILES
+
+    root, chosen = _project_files_root(project_id)
+    try:
+        handle, size = project_files.open_file(
+            root, path, skip_names = frozenset() if chosen else _INTERNAL_SANDBOX_FILES
+        )
+    except project_files.ProjectPathError as exc:
+        raise HTTPException(status_code = 404, detail = "File not found") from exc
+    if size > project_files.FILE_MAX_BYTES:
+        os.close(handle)
+        raise HTTPException(status_code = 413, detail = "The file is too large to open here.")
+    name = os.path.basename(path.replace("\\", "/").rstrip("/"))
+    media_type = _PROJECT_FILE_IMAGE_TYPES.get(os.path.splitext(name)[1].lower())
+    headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Length": str(size),
+    }
+    if media_type is None:
+        media_type = "application/octet-stream"
+        ascii_name = name.encode("ascii", "replace").decode("ascii").replace('"', "_")
+        headers["Content-Disposition"] = (
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
+        )
+
+    def _read():
+        # Never past Content-Length: a tool can still append.
+        remaining = size
+        with os.fdopen(handle, "rb") as opened:
+            while remaining > 0:
+                chunk = opened.read(min(64 * 1024, remaining))
+                if not chunk:
+                    return
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(_read(), media_type = media_type, headers = headers)
+
+
+@router.get(
+    "/projects/{project_id}/changes",
+    response_model = ProjectChanges,
+    response_model_exclude_unset = True,
+)
+def get_project_changes(
+    project_id: str,
+    scope: Literal["uncommitted", "branch"] = "uncommitted",
+    counts: bool = False,
+    current_subject: str = Depends(get_current_subject),
+):
     """Changed files when the project's folder is the root of a git repository."""
     from core import project_files
 
     root, _ = _project_files_root(project_id)
-    return ProjectChanges(**project_files.git_changes(root))
+    return ProjectChanges(**project_files.git_changes(root, scope, counts))
+
+
+@router.get("/projects/{project_id}/changes/diff", response_model = ProjectFileDiff)
+def get_project_file_diff(
+    project_id: str,
+    path: str = Query(..., min_length = 1, max_length = 4096),
+    scope: Literal["uncommitted", "branch"] = "uncommitted",
+    current_subject: str = Depends(get_current_subject),
+):
+    import subprocess
+
+    from core import project_files
+    from core.inference.tools import _INTERNAL_SANDBOX_FILES
+
+    root, chosen = _project_files_root(project_id)
+    skip_names = frozenset() if chosen else _INTERNAL_SANDBOX_FILES
+    try:
+        return ProjectFileDiff(**project_files.git_file_diff(root, path, skip_names, scope))
+    except project_files.ProjectPathError as exc:
+        raise HTTPException(status_code = 404, detail = "File not found") from exc
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise HTTPException(status_code = 503, detail = "Git could not read this change.") from exc
 
 
 def _delete_project_rag_sources(project_id: str) -> None:
@@ -1896,7 +2155,9 @@ async def delete_project(
         logger.warning("failed to delete RAG sources for project %s", project_id, exc_info = True)
     # The project's chats go with it, so their archives and documents have to as well.
     await run_in_threadpool(_remove_thread_rag_data, member_ids, cutoff = cutoff)
+    await run_in_threadpool(_forget_claude_agent_sessions, member_ids)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     if project.get("sandboxPath"):
         from core.inference.tools import (
             finish_workspace_delete_when_idle,
@@ -2392,13 +2653,18 @@ def replace_thread_messages(
                 messages,
                 prune_missing = payload.pruneMissing,
                 deleted_message_ids = payload.deletedMessageIds,
+                stored_message_ids = payload.storedMessageIds,
                 return_rows = echo_messages,
             )
     except sqlite3.IntegrityError as exc:
         if get_chat_thread(thread_id) is None:
             raise _missing_thread_error(thread_id) from exc
         raise
-    except (ChatMessageConflictError, ChatMessageProtectedError) as exc:
+    except (
+        ChatMessageConflictError,
+        ChatMessageProtectedError,
+        ChatMessagesMissingError,
+    ) as exc:
         raise log_and_http_error(
             exc,
             409,
@@ -2521,7 +2787,11 @@ async def clear_history(
     await run_in_threadpool(
         _remove_thread_rag_data, list(dict.fromkeys(thread_ids + cleared)), cutoff = cutoff
     )
+    await run_in_threadpool(
+        _forget_claude_agent_sessions, list(dict.fromkeys(thread_ids + cleared))
+    )
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     # delete_files off by default, as in DELETE /threads: the files are the user's.
     removed, kept = await _remove_sandboxes(list(dict.fromkeys(thread_ids + cleared)), delete_files)
     # Reap uses the original clear's snapshot so a replay can't reach newer chats' images.
@@ -2575,6 +2845,7 @@ def compare_and_set_settings(
             operation_id = parsed.operationId,
             unpinned_chat_ids = parsed.unpinnedChatIds,
             cancelled_operation_ids = parsed.cancelledOperationIds,
+            check_settings = _api_check(_check_api_chat_settings),
         )
         return ConditionalChatSettingsResponse(settings = settings, applied = applied)
     except CorruptSettingsError as exc:
@@ -2597,7 +2868,10 @@ def put_settings(payload: dict[str, Any], current_subject: str = Depends(get_cur
     # Atomic read + deep-merge + write in one BEGIN IMMEDIATE so concurrent updates don't clobber.
     try:
         return ChatSettingsResponse(
-            settings = upsert_chat_settings_merge(parsed.model_dump(exclude_unset = True))
+            settings = upsert_chat_settings_merge(
+                parsed.model_dump(exclude_unset = True),
+                check_settings = _api_check(_check_api_chat_settings),
+            )
         )
     except CorruptSettingsError as exc:
         raise log_and_http_error(
@@ -2702,6 +2976,7 @@ def fork_thread(
     """
     import uuid
 
+    from core.inference.tools import session_sandbox_has_files
     from hub.services.models import account_access
     from state import active_generations
 
@@ -2734,9 +3009,12 @@ def fork_thread(
     if forked is None:
         # Source can be deleted concurrently; report 404, not 500.
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} or fork message not found")
-    # Stub: v1 always starts a fresh container and surfaces the same warning for every provider.
     warning: Optional[str] = None
-    if source.get("openaiCodeExecContainerId") or source.get("anthropicCodeExecContainerId"):
+    if (
+        source.get("openaiCodeExecContainerId")
+        or source.get("anthropicCodeExecContainerId")
+        or (not source.get("projectId") and session_sandbox_has_files(thread_id))
+    ):
         warning = "Sandbox starts fresh in fork; files from parent are not carried over."
     created_before = _fork_document_cutoff(
         thread_id, forked.get("forkedFromMessageId"), payload.createdAt
@@ -2801,10 +3079,37 @@ def export_history(
 
 
 @router.get("/memory-context")
-def get_memory_context(
+async def get_memory_context(
+    request: Request,
     thread_id: str,
-    context_length: int = Query(4096, ge = 1, le = 10000000),
+    context_length: Optional[int] = Query(None, ge = 1, le = 10000000),
+    provider_type: Optional[str] = Query(None, max_length = 64),
+    provider_id: Optional[str] = Query(None, max_length = 256),
+    model: Optional[str] = Query(None, max_length = 512),
     current_subject: str = Depends(get_current_subject),
+    compaction_percent: Optional[int] = Query(None, ge = 10, le = 100),
+    context_window: Optional[int] = Query(None, ge = 1, le = 10000000),
 ):
-    from core.chat_memory import context
-    return context(thread_id, context_length)
+    from core.chat_memory import context, thread_context
+
+    # Mirrors apply_to_request on a connection chat so the preview lists the facts sent.
+    window = None
+    if (provider_type or provider_id) and await run_in_threadpool(thread_context, thread_id):
+        from routes.inference import connection_memory_window
+        window = await run_in_threadpool(
+            connection_memory_window, provider_type, provider_id, model
+        )
+        if window is None and provider_id and model:
+            from routes.inference import served_memory_window
+            from routes.providers import chat_served_window
+            window = await served_memory_window(
+                provider_type,
+                context_window,
+                context_length,
+                compaction_percent / 100 if compaction_percent else None,
+                lambda: chat_served_window(provider_id, model, thread_id, request),
+            )
+    requested = context_length or window or 4096
+    return await run_in_threadpool(
+        context, thread_id, min(requested, window) if window else requested
+    )

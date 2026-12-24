@@ -22,6 +22,8 @@ import pytest
 import torch
 
 LLAMA = pathlib.Path(__file__).resolve().parent.parent / "unsloth" / "models" / "llama.py"
+# llama.py imports its RoPE config helpers from here.
+ROPE_SCALING = LLAMA.with_name("_rope_scaling.py")
 
 DIM = 8
 MAX_POSITION = 1 << 17
@@ -73,6 +75,7 @@ def _llama():
     from transformers.utils import logging
 
     tree = ast.parse(LLAMA.read_text(encoding = "utf-8"))
+    tree.body += ast.parse(ROPE_SCALING.read_text(encoding = "utf-8")).body
     names = [
         "_get_rope_theta",
         "_rope_scaling_as_dict",

@@ -40,6 +40,7 @@ from fastapi.responses import StreamingResponse
 from typing import Dict, Literal, Optional, Any
 import structlog
 from loggers import get_logger
+from loggers.job_errors import log_job_error
 import asyncio
 from datetime import datetime
 import uuid as _uuid
@@ -1083,8 +1084,8 @@ def _gguf_training_preflight(
         refused.append("image or audio datasets")
     if request.is_embedding or request.is_decision:
         refused.append("embedding or decision training")
-    if request.use_dora or request.use_loftq:
-        refused.append("DoRA or LoftQ")
+    if request.use_dora or request.use_loftq or request.use_pissa:
+        refused.append("DoRA, LoftQ or PiSSA")
     if request.drafter is not None and request.drafter.enabled:
         refused.append("drafter training")
     if refused:
@@ -1104,6 +1105,46 @@ def _gguf_training_preflight(
         "Training a LoRA on GGUF %s (architecture %s)", gguf_file, gguf_architecture(gguf_file)
     )
     return _ModelPreflightResult(model_name, model_local_path, None, gguf_file = gguf_file)
+
+
+def _loads_mapped_repo(request: TrainingStartRequest) -> bool:
+    """Embedding and decision runs load the picked repo itself, never the copy Unsloth maps a name to."""
+    return not (
+        getattr(request, "is_embedding", False)
+        or getattr(request, "is_decision", False)
+        or _is_decision_checkpoint(request)
+    )
+
+
+def _offline_model_snapshot(
+    request: TrainingStartRequest,
+    model_local_path: Optional[str],
+    *,
+    use_mirror: bool = True,
+) -> tuple[str, Optional[str]]:
+    from core.training.training import resolve_offline_model_snapshot
+    found = resolve_offline_model_snapshot(
+        request.model_name,
+        model_local_path,
+        request.load_in_4bit,
+        use_mirror = use_mirror and _loads_mapped_repo(request),
+    )
+    return found or (canonical_model_repo_id(request.model_name), None)
+
+
+def _missing_model_download(request: TrainingStartRequest) -> str:
+    """What an offline start lacks, by the repo that would be downloaded."""
+    from core.training.training import should_use_mlx_training_backend
+    from utils.models.unsloth_mirror import unsloth_public_mirror
+
+    name = canonical_model_repo_id(request.model_name)
+    mirror = None
+    if _loads_mapped_repo(request) and not should_use_mlx_training_backend():
+        mirror = unsloth_public_mirror(name, request.load_in_4bit)
+    if mirror is None:
+        return f"{name} is missing or incomplete"
+    kind = "4-bit" if request.load_in_4bit else "16-bit"
+    return f"{mirror}, the {kind} copy of {name} that Unsloth loads, is missing or incomplete"
 
 
 def _reject_untrainable_model_request(
@@ -1165,6 +1206,7 @@ def _reject_untrainable_model_request(
         )
 
         snapshot = None
+        picked_repo = snapshot_repo = canonical_model_repo_id(request.model_name)
         offline_mode = hf_env_offline()
         if request.resume_from_checkpoint and request.model_snapshot_path:
             snapshot = latest_snapshot_from_cache_path(
@@ -1173,7 +1215,11 @@ def _reject_untrainable_model_request(
                 canonical_model_repo_id(actual_model_repo_id or request.model_name),
                 with_load_subdirs(request.model_name, ("config.json", "adapter_config.json")),
             )
-        elif request.model_known_cached or request.model_local_path or offline_mode:
+        elif offline_mode:
+            snapshot_repo, snapshot = _offline_model_snapshot(request, model_local_path)
+            if snapshot and (snapshot_repo != picked_repo or not model_local_path):
+                _authorize_cache_fallback(snapshot_repo)
+        elif request.model_known_cached or request.model_local_path:
             from core.training.training import _resolve_model_snapshot
             snapshot = _resolve_model_snapshot(
                 request.model_name,
@@ -1184,15 +1230,16 @@ def _reject_untrainable_model_request(
         if snapshot:
             path = Path(snapshot)
             if offline_mode and not request.resume_from_checkpoint:
-                cached_model_pin = (
-                    canonical_model_repo_id(request.model_name),
-                    snapshot,
-                )
+                cached_model_pin = (snapshot_repo, snapshot)
         from hub.utils.hf_cache_state import repo_cache_has_usable_snapshot
         from utils.security import load_scan_target
 
+        # Access is asked for the repo whose files are read: the public copy, not the gated name it stands in for.
         authorization_repo, _ = load_scan_target(
-            canonical_model_repo_id(actual_model_repo_id or request.model_name), ()
+            snapshot_repo
+            if snapshot_repo != picked_repo
+            else canonical_model_repo_id(actual_model_repo_id or request.model_name),
+            (),
         )
 
         def has_cached_model():
@@ -1205,11 +1252,11 @@ def _reject_untrainable_model_request(
                 with_load_subdirs(request.model_name, ("config.json", "adapter_config.json")),
             )
 
-        def refuse_unauthorized_cache(is_cached):
+        def refuse_unauthorized_cache(is_cached, repo_id = authorization_repo):
             # HF can reuse cached weights even when remote metadata/HEAD denies access.
             if cached_read_refused(
                 hf_token,
-                repo_id = authorization_repo,
+                repo_id = repo_id,
                 is_cached = is_cached,
                 offline = offline_mode,
             ):
@@ -1251,8 +1298,9 @@ def _reject_untrainable_model_request(
             "hf_model_not_cached_offline",
             (
                 "Offline mode is enabled, but the selected model is not available in the "
-                "local cache. Disable offline mode to download it, or select an on-device "
-                "model before starting training."
+                f"local cache: {_missing_model_download(request)}. Disable offline mode and "
+                "connect to the internet to download it, or select an on-device model before "
+                "starting training."
             ),
         )
     metadata_error: Optional[HTTPException] = None
@@ -1262,10 +1310,11 @@ def _reject_untrainable_model_request(
             if _hub_unreachable():
                 raise _hf_preflight_error(
                     503,
-                    "hf_model_metadata_unavailable",
+                    "hf_model_not_cached_offline",
                     (
-                        "Hugging Face model metadata is temporarily unavailable. "
-                        "Retry before starting training."
+                        "Hugging Face cannot be reached, and the selected model is not on this "
+                        f"computer: {_missing_model_download(request)}. Connect to the internet to "
+                        "download it, or select an on-device model before starting training."
                     ),
                 )
             # A decision checkpoint is checked at its subfolder below, whatever the repo root holds.
@@ -1280,23 +1329,23 @@ def _reject_untrainable_model_request(
             )
         except HTTPException as error:
             metadata_error = error
-            from core.training.training import _resolve_model_snapshot
-
-            snapshot = _resolve_model_snapshot(
-                request.model_name,
+            # Only a Hub that did not answer: a refused or unknown repo is never swapped for its public copy.
+            snapshot_repo, snapshot = _offline_model_snapshot(
+                request,
                 model_local_path,
+                use_mirror = error.status_code == 429 or error.status_code >= 500,
             )
             if snapshot is None:
                 raise
             # The snapshot can land while the metadata probe is in flight.
-            refuse_unauthorized_cache(lambda: True)
-            # Independent axes: caller's HF token access vs managed-account grant.
-            _authorize_cache_fallback(request.model_name)
-            path = Path(snapshot)
-            cached_model_pin = (
-                canonical_model_repo_id(request.model_name),
-                snapshot,
+            refuse_unauthorized_cache(
+                lambda: True,
+                authorization_repo if snapshot_repo == picked_repo else snapshot_repo,
             )
+            # Independent axes: caller's HF token access vs managed-account grant.
+            _authorize_cache_fallback(snapshot_repo)
+            path = Path(snapshot)
+            cached_model_pin = (snapshot_repo, snapshot)
         else:
             if remote_format is None:
                 if _is_decision_checkpoint(request) and not is_decision_model(
@@ -1475,6 +1524,16 @@ def _validate_training_platform(request: TrainingStartRequest) -> None:
             status_code = 400,
             detail = "LoftQ is not supported for MLX training yet.",
         )
+    if request.use_pissa:
+        raise HTTPException(
+            status_code = 400,
+            detail = "PiSSA is not supported for MLX training yet.",
+        )
+    if request.loraplus_lr_ratio is not None:
+        raise HTTPException(
+            status_code = 400,
+            detail = "LoRA+ (loraplus_lr_ratio) is not supported for MLX training yet.",
+        )
 
 
 def _validate_low_precision_platform(request: TrainingStartRequest, training_kwargs: dict) -> None:
@@ -1523,6 +1582,59 @@ def _core_lora_precision_refusal(choice: str) -> Optional[str]:
     if entry.get("supported", True):
         return None
     return (entry.get("reason") or "refused by Unsloth").rstrip(".")
+
+
+def _validate_regularizers(request: TrainingStartRequest) -> None:
+    """Label smoothing and NEFTune reach the supervised (SFT / CPT) trainers only; refuse them elsewhere."""
+    active = [
+        name
+        for name, value in (
+            ("label_smoothing_factor", request.label_smoothing_factor),
+            ("neftune_noise_alpha", request.neftune_noise_alpha),
+        )
+        if value
+    ]
+    if not active:
+        return
+    from core.training.training import should_use_mlx_training_backend
+
+    if should_use_mlx_training_backend():
+        where = "MLX training"
+    elif request.is_embedding:
+        where = "embedding model training"
+    elif request.is_decision:
+        where = "decision model training"
+    elif request.rl_method is not None:
+        where = f"{str(request.rl_method).upper()} training"
+    else:
+        return
+    raise HTTPException(
+        status_code = 400,
+        detail = f"{' and '.join(active)} applies to supervised text, vision and audio training; "
+        f"{where} does not use it. Leave it unset.",
+    )
+
+
+def _validate_lora_init_and_loraplus(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    if request.use_pissa:
+        if request.is_embedding:
+            raise HTTPException(
+                status_code = 400,
+                detail = "PiSSA is not available for embedding model training. Choose LoRA, rsLoRA or DoRA.",
+            )
+        if training_kwargs.get("load_in_4bit"):
+            raise HTTPException(
+                status_code = 400,
+                detail = "PiSSA rewrites the base weights into a residual, so it needs a 16-bit model and "
+                "cannot train on a 4-bit (QLoRA) load. Set load_in_4bit to false (LoRA 16-bit), or "
+                "choose another LoRA variant.",
+            )
+    if request.loraplus_lr_ratio is not None and (request.is_embedding or request.is_decision):
+        raise HTTPException(
+            status_code = 400,
+            detail = "LoRA+ (loraplus_lr_ratio) applies to text, vision and audio LoRA training; "
+            "embedding and decision models train without it. Leave loraplus_lr_ratio unset.",
+        )
 
 
 def _validate_gguf_int8_base(request: TrainingStartRequest, training_kwargs: dict) -> None:
@@ -1614,10 +1726,10 @@ def _validate_decision_request(request: TrainingStartRequest, via_api_key: bool 
                 status_code = 400,
                 detail = "Clef repos hold one checkpoint, so model_subfolder must be left out.",
             )
-        if request.use_dora or request.use_loftq:
+        if request.use_dora or request.use_loftq or request.use_pissa:
             raise HTTPException(
                 status_code = 400,
-                detail = "Decision models train with plain LoRA, so DoRA and LoftQ are not "
+                detail = "Decision models train with plain LoRA, so DoRA, LoftQ and PiSSA are not "
                 "available for them.",
             )
         if llm:
@@ -1657,10 +1769,10 @@ def _validate_decision_request(request: TrainingStartRequest, via_api_key: bool 
             status_code = 400,
             detail = f"Invalid checkpoint subfolder {subfolder!r} for {request.model_name}.",
         )
-    if request.use_dora or request.use_loftq:
+    if request.use_dora or request.use_loftq or request.use_pissa:
         raise HTTPException(
             status_code = 400,
-            detail = "Decision models train with plain LoRA, so DoRA and LoftQ are not "
+            detail = "Decision models train with plain LoRA, so DoRA, LoftQ and PiSSA are not "
             "available for them.",
         )
     request.load_in_4bit = False
@@ -1710,6 +1822,8 @@ _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     "use_rslora",
     "use_loftq",
     "use_dora",
+    "use_pissa",
+    "loraplus_lr_ratio",
     "finetune_vision_layers",
     "finetune_language_layers",
     "finetune_attention_modules",
@@ -1717,6 +1831,11 @@ _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     "optim",
     "lr_scheduler_type",
     "embedding_learning_rate",
+    # A GRPO checkpoint resumes as GRPO, with the rewards and generation settings it was saved with.
+    "rl_method",
+    "grpo",
+    # A DPO / ORPO / KTO checkpoint resumes with the method, columns and loss it was saved with.
+    "preference",
 )
 
 
@@ -1779,8 +1898,17 @@ def _prepare_resume_resource_provenance(
             continue
         value = stored[field]
         setattr(request, field, list(value) if isinstance(value, list) else value)
+    if "rl_method" not in stored:
+        # Runs from before GRPO were supervised: their checkpoints resume as such.
+        request.rl_method = None
+        request.grpo = None
+        request.preference = None
+    elif "preference" not in stored:
+        # Runs from before preference training carry no preference settings.
+        request.preference = None
     request.lora_base_precision = stored.get("lora_base_precision") or "default"
     request.qat_scheme = stored.get("qat_scheme") or None
+    request.qat_distill = stored.get("qat_distill")
     request.full_finetuning_precision = stored.get("full_finetuning_precision") or "default"
 
     stored_dataset = _normalized_optional_string(stored.get("hf_dataset"))
@@ -1882,8 +2010,7 @@ async def get_drafter_capability(
     via_api_key: bool = Depends(authenticated_via_api_key),
     hf_token: Optional[str] = Depends(get_hf_token),
 ):
-    """Which speculative-decoding drafter the Train tab can train for `model_name`: the native MTP head
-    when the checkpoint ships one, else an EAGLE-3 drafter where vLLM or llama.cpp can run it."""
+    """Drafter for `model_name`: native MTP if shipped, else EAGLE-3; `dspark` says if it can be asked for by name."""
     from core.training.drafter import drafter_capability
 
     from models.inference import resolve_inventory_handle
@@ -1909,6 +2036,7 @@ async def get_drafter_capability(
                 "reason": "This model is not available to this account.",
                 "vllm": False,
                 "llama_cpp": False,
+                "dspark": False,
             }
     # The caller's own token comes in the header; without one, ambient credentials for the owner
     # only, anonymous for API keys and managed accounts (the owner's token must not answer for them).
@@ -2333,6 +2461,8 @@ def _background_video_generation_active() -> bool:
 
 async def _prepare_training_request(request: TrainingStartRequest, via_api_key: bool) -> None:
     await asyncio.to_thread(_validate_decision_request, request, via_api_key)
+    _validate_grpo_request(request)
+    _validate_preference_request(request)
     if request.drafter is not None and request.drafter.enabled:
         from core.training.training import should_use_mlx_training_backend
         if should_use_mlx_training_backend():
@@ -2352,6 +2482,249 @@ async def _prepare_training_request(request: TrainingStartRequest, via_api_key: 
         if not directory or not Path(directory).is_absolute():
             request.tensorboard_dir = str(tensorboard_root() / (directory or ""))
         validate_job_paths(request.model_dump())
+    await asyncio.to_thread(_refuse_dspark_for_other_targets, request, via_api_key)
+
+
+def _grpo_refusal(detail: str) -> HTTPException:
+    return HTTPException(status_code = 400, detail = detail)
+
+
+def _validate_grpo_request(request: TrainingStartRequest) -> None:
+    """GRPO phase 1: text LoRA on one GPU process with built-in rewards; everything else is a clear 400."""
+    if request.rl_method != "grpo":
+        return
+    from core.training import grpo as _grpo
+    from core.training.training import should_use_mlx_training_backend
+    from utils.hardware import hardware as _hw
+
+    settings = request.grpo
+    if should_use_mlx_training_backend():
+        raise _grpo_refusal("GRPO training is not available on Apple Silicon (MLX) yet.")
+    if getattr(_hw.DEVICE, "value", None) == "cpu":
+        raise _grpo_refusal("GRPO training needs a GPU; this Studio trains on the CPU.")
+    if request.is_embedding or request.is_decision:
+        raise _grpo_refusal(
+            "GRPO trains text generation models; embedding and decision models are not supported."
+        )
+    if request.is_dataset_image or request.is_dataset_audio:
+        raise _grpo_refusal(
+            "GRPO in Studio trains on text prompts only; image and audio datasets are not supported yet."
+        )
+    if request.dataset_streaming:
+        raise _grpo_refusal("GRPO needs the whole prompt dataset; turn off dataset_streaming.")
+    # Evaluation (eval_steps > 0 with eval_split / local_eval_datasets, else a held-out slice of the prompts)
+    # scores the rewards on held-out prompts; it stays off unless eval_steps is set.
+    if request.early_stopping_patience:
+        raise _grpo_refusal(
+            "Early stopping watches the eval loss, which does not track GRPO's rewards; set "
+            "early_stopping_patience to 0."
+        )
+    if request.drafter is not None and request.drafter.enabled:
+        raise _grpo_refusal(
+            "Drafter training follows supervised fine-tuning; it is not available with GRPO."
+        )
+    if request.offload_layers:
+        raise _grpo_refusal(
+            "Layer offloading is not planned for GRPO generation yet; set offload_layers to 0."
+        )
+    if request.lora_base_precision != "default" or request.qat_scheme is not None:
+        raise _grpo_refusal(
+            "GRPO trains on a 16-bit or 4-bit (QLoRA) base; lora_base_precision and qat_scheme are not available with it."
+        )
+    if request.parallel_mode not in _grpo.SINGLE_PROCESS_MODES or request.parallel_spec:
+        raise _grpo_refusal(
+            "GRPO runs in one training process: use parallel_mode 'auto' or 'single' (multi-GPU GRPO layouts are not "
+            "planned by Studio yet)."
+        )
+    group = request.batch_size * request.gradient_accumulation_steps
+    if group % settings.num_generations:
+        raise _grpo_refusal(
+            f"batch_size x gradient_accumulation_steps ({request.batch_size} x {request.gradient_accumulation_steps} = "
+            f"{group}) must be a multiple of grpo.num_generations ({settings.num_generations}), so every step holds "
+            "whole groups of completions."
+        )
+    if settings.max_completion_length >= request.max_seq_length:
+        raise _grpo_refusal(
+            f"grpo.max_completion_length ({settings.max_completion_length}) leaves no room for the prompt in "
+            f"max_seq_length ({request.max_seq_length})."
+        )
+    if (
+        settings.max_prompt_length is not None
+        and settings.max_prompt_length + settings.max_completion_length > request.max_seq_length
+    ):
+        raise _grpo_refusal(
+            f"grpo.max_prompt_length + grpo.max_completion_length ({settings.max_prompt_length} + "
+            f"{settings.max_completion_length}) exceeds max_seq_length ({request.max_seq_length})."
+        )
+    try:
+        _grpo.validate_rewards([r.model_dump() for r in settings.rewards])
+    except _grpo.GRPOConfigError as exc:
+        raise _grpo_refusal(str(exc)) from None
+    if settings.use_vllm:
+        if request.use_dora or request.use_loftq or request.use_pissa:
+            # PiSSA trains on a residual base that vLLM's copy of the weights does not have.
+            raise _grpo_refusal(
+                "vLLM generation serves plain LoRA adapters on the original base weights; "
+                "DoRA, LoftQ and PiSSA need use_vllm off."
+            )
+        import importlib.util
+
+        if importlib.util.find_spec("vllm") is None:
+            raise _grpo_refusal(
+                "use_vllm needs vLLM, which is not installed in Studio's environment. Turn use_vllm off to "
+                "generate with Hugging Face generate."
+            )
+        if request.gpu_ids and len(request.gpu_ids) > 1:
+            raise _grpo_refusal("GRPO with vLLM runs on one GPU; pick a single gpu_ids entry.")
+    elif settings.vllm_gpu_memory_utilization is not None:
+        raise _grpo_refusal("grpo.vllm_gpu_memory_utilization applies only with use_vllm on.")
+    if settings.importance_sampling_correction is not None and not settings.use_vllm:
+        raise _grpo_refusal(
+            "grpo.importance_sampling_correction corrects for vLLM sampling and applies only with use_vllm on."
+        )
+
+
+def _validate_grpo_admitted(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    """Checks that need the resolved model and the multi-GPU plan."""
+    if request.rl_method != "grpo":
+        return
+    # Again here: a resume restores the source run's settings after the first check.
+    _validate_grpo_request(request)
+    if training_kwargs.get("gguf_file"):
+        raise _grpo_refusal(
+            "GRPO cannot train on a GGUF base yet; pick the Hugging Face (safetensors) model."
+        )
+    plan = training_kwargs.get("parallel") or {}
+    if plan.get("launcher") == "multi_process" or (plan.get("world_size") or 1) > 1:
+        raise _grpo_refusal(
+            f"Studio planned {plan.get('mode')} across {plan.get('world_size')} processes, and GRPO runs in one "
+            "process; set parallel_mode to 'single'."
+        )
+
+
+def _validate_preference_request(request: TrainingStartRequest) -> None:
+    """DPO / ORPO / KTO: text LoRA in one GPU process, no eval yet; everything else is a clear 400."""
+    from models.training import PREFERENCE_METHODS
+
+    if request.rl_method not in PREFERENCE_METHODS:
+        return
+    from core.training import grpo as _grpo
+    from core.training.training import should_use_mlx_training_backend
+    from utils.hardware import hardware as _hw
+
+    label = request.rl_method.upper()
+    settings = request.preference
+    if should_use_mlx_training_backend():
+        raise _grpo_refusal(f"{label} training is not available on Apple Silicon (MLX) yet.")
+    if getattr(_hw.DEVICE, "value", None) == "cpu":
+        raise _grpo_refusal(f"{label} training needs a GPU; this Studio trains on the CPU.")
+    if request.is_embedding or request.is_decision:
+        raise _grpo_refusal(
+            f"{label} trains text generation models; embedding and decision models are not supported."
+        )
+    if request.is_dataset_image or request.is_dataset_audio:
+        raise _grpo_refusal(
+            f"{label} in Studio trains on text pairs only; image and audio datasets (and vision models) are "
+            "not supported yet."
+        )
+    if request.dataset_streaming:
+        raise _grpo_refusal(
+            f"{label} needs the whole preference dataset; turn off dataset_streaming."
+        )
+    if request.local_eval_datasets or request.eval_split or evaluation_enabled(request.eval_steps):
+        raise _grpo_refusal(
+            f"{label} runs in Studio do not evaluate yet: set eval_steps to 0 and leave out eval_split and "
+            "local_eval_datasets."
+        )
+    if request.early_stopping_patience:
+        raise _grpo_refusal(
+            f"Early stopping watches the eval loss, which {label} runs in Studio do not have yet; set "
+            "early_stopping_patience to 0."
+        )
+    if request.drafter is not None and request.drafter.enabled:
+        raise _grpo_refusal(
+            f"Drafter training follows supervised fine-tuning; it is not available with {label}."
+        )
+    if request.lora_base_precision != "default" or request.qat_scheme is not None:
+        raise _grpo_refusal(
+            f"{label} trains on a 16-bit or 4-bit (QLoRA) base; lora_base_precision and qat_scheme are not "
+            "available with it."
+        )
+    if request.parallel_mode not in _grpo.SINGLE_PROCESS_MODES or request.parallel_spec:
+        raise _grpo_refusal(
+            f"{label} runs in one training process: use parallel_mode 'auto' or 'single' (multi-GPU "
+            "preference layouts are not planned by Studio yet)."
+        )
+    if request.rl_method in ("dpo", "kto") and (request.use_pissa or request.use_loftq):
+        raise _grpo_refusal(
+            f"{label} scores its reference with the adapter turned off, and PiSSA / LoftQ rewrite the base "
+            "weights into a residual, so that reference would not be the original model. Choose LoRA, "
+            "rsLoRA or DoRA (ORPO has no reference model and allows them)."
+        )
+    if (
+        request.rl_method == "kto"
+        and request.batch_size < 2
+        and (settings is None or settings.loss_type in (None, "kto"))
+    ):
+        raise _grpo_refusal(
+            "KTO estimates its KL term from mismatched pairs inside a batch, so batch_size must be at least 2."
+        )
+    if (
+        settings is not None
+        and settings.max_prompt_length is not None
+        and settings.max_prompt_length >= request.max_seq_length
+    ):
+        raise _grpo_refusal(
+            f"preference.max_prompt_length ({settings.max_prompt_length}) leaves no room for the response in "
+            f"max_seq_length ({request.max_seq_length})."
+        )
+
+
+def _validate_preference_admitted(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    """Checks that need the resolved model and the multi-GPU plan."""
+    from models.training import PREFERENCE_METHODS
+
+    if request.rl_method not in PREFERENCE_METHODS:
+        return
+    # Again here: a resume restores the source run's settings after the first check.
+    _validate_preference_request(request)
+    label = request.rl_method.upper()
+    if training_kwargs.get("gguf_file"):
+        raise _grpo_refusal(
+            f"{label} cannot train on a GGUF base yet; pick the Hugging Face (safetensors) model."
+        )
+    plan = training_kwargs.get("parallel") or {}
+    if plan.get("launcher") == "multi_process" or (plan.get("world_size") or 1) > 1:
+        raise _grpo_refusal(
+            f"Studio planned {plan.get('mode')} across {plan.get('world_size')} processes, and {label} runs in "
+            "one process; set parallel_mode to 'single'."
+        )
+
+
+def _refuse_dspark_for_other_targets(request: TrainingStartRequest, via_api_key: bool) -> None:
+    """Refuse a DSpark drafter on a non-Qwen3 target before the fine-tune; an unreadable config passes."""
+    drafter = request.drafter
+    if drafter is None or not drafter.enabled or drafter.strategy != "dspark":
+        return
+    try:
+        from core.training.drafter import _DSPARK_TARGETS, _text_config
+        token = hf_token_arg(
+            request.hf_token,
+            allow_ambient_token = not (via_api_key is True or managed_account()),
+        )
+        config, _ = _text_config(request.model_name, token)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("DSpark target check skipped for %s: %s", request.model_name, exc)
+        return
+    model_type = getattr(config, "model_type", None)
+    if model_type not in _DSPARK_TARGETS:
+        raise HTTPException(
+            status_code = 400,
+            detail = (
+                f"DSpark drafters train only for Qwen3 targets; this model is `{model_type}`. "
+                "Choose Auto to train an MTP head or EAGLE-3 drafter instead."
+            ),
+        )
 
 
 def _refuse_unsupported_training_env_toggles(request: TrainingStartRequest) -> None:
@@ -2668,6 +3041,8 @@ async def _admit_training_request(
         "save_total_limit": request.save_total_limit,
         "weight_decay": request.weight_decay,
         "max_grad_norm": request.max_grad_norm,
+        "adam_beta1": request.adam_beta1,
+        "adam_beta2": request.adam_beta2,
         "max_grad_value": request.max_grad_value,
         "max_grad_leaf_norm": request.max_grad_leaf_norm,
         "cast_norm_output_to_input_dtype": request.cast_norm_output_to_input_dtype,
@@ -2686,16 +3061,25 @@ async def _admit_training_request(
         "offload_layers": request.offload_layers,
         "offload_vram_gb": request.offload_vram_gb,
         "offload_vram_gb_per_device": request.offload_vram_gb_per_device,
+        "offload_expert_lora_lower_rank": request.offload_expert_lora_lower_rank,
         "prefetch_depth": request.prefetch_depth,
         "gguf_int8_base": request.gguf_int8_base,
         "lora_base_precision": request.lora_base_precision,
         "qat_scheme": request.qat_scheme,
+        "qat_distill": request.qat_distill,
         "full_finetuning_precision": request.full_finetuning_precision,
         "offload_optimizer_state": request.offload_optimizer_state,
         "async_checkpoint": request.async_checkpoint,
+        "nvtx_ranges": request.nvtx_ranges,
+        "fp8_experts_keep_sm80": request.fp8_experts_keep_sm80,
+        "block_cuda_graphs": request.block_cuda_graphs,
+        "label_smoothing_factor": request.label_smoothing_factor,
+        "neftune_noise_alpha": request.neftune_noise_alpha,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
+        "use_pissa": request.use_pissa,
+        "loraplus_lr_ratio": request.loraplus_lr_ratio,
         "train_on_completions": request.train_on_completions,
         "finetune_vision_layers": request.finetune_vision_layers,
         "finetune_language_layers": request.finetune_language_layers,
@@ -2705,6 +3089,9 @@ async def _admit_training_request(
         "is_dataset_audio": request.is_dataset_audio,
         "is_embedding": request.is_embedding,
         "is_decision": request.is_decision,
+        "rl_method": request.rl_method,
+        "grpo": request.grpo.model_dump() if request.grpo is not None else None,
+        "preference": request.preference.model_dump() if request.preference is not None else None,
         "model_subfolder": request.model_subfolder,
         "decision_layout": request.decision_layout,
         "decision_head": request.decision_head,
@@ -2789,6 +3176,10 @@ async def _admit_training_request(
         await _plan_parallel_training(request, training_kwargs, hf_token)
     _validate_low_precision_platform(request, training_kwargs)
     _validate_gguf_int8_base(request, training_kwargs)
+    _validate_lora_init_and_loraplus(request, training_kwargs)
+    _validate_regularizers(request)
+    _validate_grpo_admitted(request, training_kwargs)
+    _validate_preference_admitted(request, training_kwargs)
     refusal = _async_checkpoint_refusal(training_kwargs) if request.async_checkpoint else None
     if refusal is not None:
         raise HTTPException(status_code = 400, detail = refusal)
@@ -2898,6 +3289,13 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
         )
         if key in plan
     }
+    if getattr(request, "fsdp2_row_sharded_embedding", False) and plan["mode"] == "fsdp2":
+        from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
+
+        # launch_ranks setdefaults plan env, so a value exported on the server still wins.
+        env = dict(training_kwargs["parallel"].get("env") or {})
+        env[ROW_SHARDED_EMBEDDING_ENV] = "1"
+        training_kwargs["parallel"]["env"] = env
     if pin:
         # The worker's mask lists these ids in this order, so rank r runs on gpu_ids[r].
         training_kwargs["gpu_ids"] = list(plan["gpu_ids"])
@@ -2961,6 +3359,7 @@ async def start_training(
             if reservation == "existing":
                 return _start_request_response(record)
             if reservation == "conflict":
+                log_job_error("training start", record.message, record.job_id)
                 return _start_request_response(record)
             reserved_start_request_id = request.start_request_id
 
@@ -2991,6 +3390,7 @@ async def start_training(
                 reserved_start_request_id,
                 "Training already active",
             )
+            log_job_error("training start", "Training already active", existing_job_id)
             return TrainingJobResponse(
                 job_id = existing_job_id or "",
                 status = "error",
@@ -3012,6 +3412,7 @@ async def start_training(
                 reserved_start_request_id,
                 message,
             )
+            log_job_error("training start", message)
             return TrainingJobResponse(
                 job_id = "",
                 status = "error",
@@ -3165,12 +3566,12 @@ async def start_training(
                         message = "Training job queued and starting in subprocess",
                     )
             else:
-                progress_error = backend.trainer.training_progress.error
-                _reject_start_request(
-                    backend,
-                    reserved_start_request_id,
-                    progress_error or "Failed to start training subprocess",
+                failure_message = (
+                    backend.trainer.training_progress.error or "Failed to start training subprocess"
                 )
+                # Logged here, not after the shielded await, so a disconnected client does not lose it.
+                log_job_error("training start", failure_message, job_id)
+                _reject_start_request(backend, reserved_start_request_id, failure_message)
             return success
 
         def _run_backend_start() -> bool:
@@ -3179,6 +3580,7 @@ async def start_training(
                 with _diffusion_gpu_admission():
                     return _run_backend_start_without_admission()
             except _DiffusionStartInFlight as exc:
+                log_job_error("training start", str(exc), job_id)
                 _reject_start_request(
                     backend,
                     reserved_start_request_id,
@@ -3244,11 +3646,13 @@ async def start_training(
         )
         raise
     except ValueError as e:
-        logger.warning("Rejected training GPU selection: %s", e)
         # Deliberate user-facing GPU-selection validation message.
         validation_message = str(e)
         _reject_start_request(backend, reserved_start_request_id, validation_message)
-        raise HTTPException(status_code = 400, detail = validation_message)
+        log_job_error("training start", validation_message)
+        rejection = HTTPException(status_code = 400, detail = validation_message)
+        rejection._unsloth_error_logged = True
+        raise rejection
     except Exception as e:
         _reject_start_request(
             backend,
@@ -3553,6 +3957,7 @@ def _build_training_status(
             "grad_norm_steps": list(getattr(backend, "grad_norm_step_history", [])),
             "eval_loss": list(backend.eval_loss_history),
             "eval_steps": list(backend.eval_step_history),
+            "rl": list(getattr(backend, "rl_metric_history", [])),
         }
 
     return TrainingStatus(
@@ -3729,6 +4134,7 @@ async def stream_training_progress(
             progress: Optional[Any] = None,
             grad_norm_override: Optional[float] = None,
             eval_loss_override: Optional[float] = None,
+            rl_metrics_override: Optional[dict] = None,
         ) -> TrainingProgress:
             total = max(total_steps, 0)
             if step < 0 or total == 0:
@@ -3762,6 +4168,9 @@ async def stream_training_progress(
                 num_tokens = num_tokens,
                 eval_loss = eval_loss,
                 memory_peaks = getattr(progress, "memory_peaks", None) if progress else None,
+                rl_metrics = rl_metrics_override
+                if rl_metrics_override is not None
+                else (getattr(progress, "rl_metrics", None) if progress else None),
             )
 
         def format_sse(
@@ -3794,6 +4203,10 @@ async def stream_training_progress(
                     getattr(backend, "grad_norm_history", []),
                 )
             }
+            rl_by_step = {
+                record.get("step"): {k: v for k, v in record.items() if k != "step"}
+                for record in getattr(backend, "rl_metric_history", [])
+            }
             for i, step_val in enumerate(backend.step_history):
                 if not is_current_job():
                     return
@@ -3815,6 +4228,7 @@ async def stream_training_progress(
                         epoch_replay,
                         progress = tp_replay,
                         grad_norm_override = grad_norm_by_step.get(step_val),
+                        rl_metrics_override = rl_by_step.get(step_val),
                     )
                     if not is_current_job():
                         return
