@@ -275,6 +275,21 @@ def test_a_lora_picked_before_the_load_works_without_an_int8_build(tmp_path, mon
     assert status["load_lora_specs"] == [{"id": "style", "weight": 1.0}]
     assert np.array_equal(picture(loras = style), switched_on_later)
     assert np.array_equal(picture(), plain)
+    # a LoRA of another model is named, and the model stays loaded
+    from core.inference.diffusion_lora import LoraSelectionError
+    from safetensors.torch import save_file
+
+    other = {"A": torch.zeros(2, 8), "B": torch.zeros(8, 2)}
+    save_file(
+        {f"transformer.other.0.to_other.lora_{ab}.weight": t for ab, t in other.items()},
+        str(tmp_path / "style.safetensors"),
+    )
+    backend.load_pipeline(str(picks), loras = style, **load)
+    with pytest.raises(
+        LoraSelectionError, match = "The LoRA style was made for another model than z-image"
+    ):
+        picture(loras = style)
+    assert backend.status()["loaded"] is True and np.array_equal(picture(), plain)
 
 
 def test_base_z_image_on_a_new_install_downloads_no_16_bit_weights_and_runs_in_int8(

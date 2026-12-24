@@ -20169,6 +20169,12 @@ class DiffusionBackend:
             invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
             if isinstance(exc, LoraSelectionError):
                 raise  # the caller's to fix (400), not a failed load (500)
+            # PEFT's words when none of the file's layers exist here
+            if "not found in the base model" in str(exc):
+                raise LoraSelectionError(
+                    f"The LoRA {name} was made for another model than {state.family.name}. "
+                    "Remove it or pick a LoRA for this model."
+                ) from exc
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
         pipe._unsloth_loras = desired
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)
