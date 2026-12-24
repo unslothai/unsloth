@@ -278,7 +278,7 @@ _ANNOUNCED_ANSWER = re.compile(
     r"(?:process\s+(?:\w+\s+){0,3}?(?:results?|outputs?|findings|information)\s+(?:and|to)\s+)?"
     r"(?:present|provide|report(?!\s+back\b)|state|say|summari[sz]e|recap|answer"
     # "Give the server a restart" and "compile the kernel" are work.
-    r"|(?:give|compile)\s+(?:\w+\s+){0,4}?(?:them|answers?|results?|outputs?|totals?|lists?|codes?|values?|numbers?|names?|figures?"
+    r"|(?:give|compile)\s+(?:\w+\s+){0,4}?(?:them|answers?|results?|outputs?|totals?|lists?|codes|values?|numbers?|names?|figures?"
     r"|facts?|findings|details|summary|overview|breakdown|table|report|reply|response)(?!\s+(?:an?|another)\b)"
     r"|write\s+(?:down|out|them)\b(?![^.!?\n]*\b(?:to|into)\b)"
     # Listing files is what `ls` does; the same for packages, containers, ...

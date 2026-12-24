@@ -451,7 +451,7 @@ CODES = "\n\n1. 39bee1\n2. 80cdf5\n3. f06b27\n4. b0c0c6\n5. 462fba\n6. b66b03"
             True,
         ),
         (
-            "I'll compile the kernel module:\nThe tree holds the driver and a Makefile for each target.",
+            "I'll compile the code:\nThe tree holds the driver and a Makefile for each target.",
             True,
         ),
         (
