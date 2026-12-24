@@ -9,7 +9,6 @@ export type ToolOutputBuffer = {
   flush(): void;
 };
 
-/** One store write per frame, made just before that frame paints. */
 export function createToolOutputBuffer(store: {
   has(key: string): boolean;
   append(key: string, text: string): void;
