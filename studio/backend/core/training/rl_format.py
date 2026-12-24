@@ -161,7 +161,6 @@ def warmup_callback(
     on_step: Optional[Callable[[int, int], None]] = None,
 ):
     from transformers import TrainerCallback
-
     class _WarmupProgress(TrainerCallback):
         def on_step_end(self, _args, state, control, **_kw):
             if on_step is not None:
