@@ -3,6 +3,7 @@
 
 """Windows: keeps `import unsloth` alive when Smart App Control refuses a library. Stdlib only; Studio loads it by path."""
 
+import atexit
 import copy
 import hashlib
 import importlib.machinery
@@ -265,7 +266,54 @@ def _use_signed_triton_helper(build):
     setattr(build, entry, compile_module)
 
 
+def _smart_app_control_is_on():
+    """Keep identical to import_fixes.py, which this file cannot import."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
+            return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
+def _load_cloud_storage_on_first_use(run, module):
+    """pyarrow.fs loads its S3 and Google Cloud libraries at import, whether or not they are used. Smart App Control
+    can refuse them, with a notification for each try in each process."""
+    parts = {part: names for part, names in _CLOUD_STORAGE.items() if part not in sys.modules}
+    sys.modules.update(dict.fromkeys(parts))
+    try:
+        run(module)
+    finally:
+        for part in parts:
+            sys.modules.pop(part, None)
+    original = getattr(module, "__getattr__", None)
+
+    def __getattr__(name):
+        for part, names in parts.items():
+            if name in names:
+                loaded = importlib.import_module(part)
+                if (
+                    part == "pyarrow._s3fs"
+                ):  # as pyarrow.fs does: without it the process crashes at exit
+                    atexit.register(loaded.ensure_s3_finalized)
+                vars(module).update(
+                    {each: getattr(loaded, each) for each in names if hasattr(loaded, each)}
+                )
+                return getattr(loaded, name)
+        if original is None:
+            raise AttributeError(f"module {module.__name__!r} has no attribute {name!r}")
+        return original(name)
+
+    module.__getattr__ = __getattr__
+
+
 def _execute(name, run, module):
+    if name == _PYARROW_FS and _smart_app_control_is_on():
+        _load_cloud_storage_on_first_use(run, module)
+        return
     # Python drops a module from sys.modules when its import fails, so the absent ones go back in.
     sys.modules.update(_absent)
     try:
@@ -299,6 +347,22 @@ def _execute(name, run, module):
 
 _HUB_RUNTIME = "huggingface_hub.utils._runtime"
 _TRITON_BUILD = "triton.runtime.build"
+_PYARROW_FS = "pyarrow.fs"
+_CLOUD_STORAGE = {
+    "pyarrow._gcsfs": ("GcsFileSystem",),
+    "pyarrow._s3fs": (
+        "AwsDefaultS3RetryStrategy",
+        "AwsStandardS3RetryStrategy",
+        "S3FileSystem",
+        "S3LogLevel",
+        "S3RetryStrategy",
+        "ensure_s3_finalized",
+        "ensure_s3_initialized",
+        "finalize_s3",
+        "initialize_s3",
+        "resolve_s3_region",
+    ),
+}
 _LIBHIP = re.compile(rb'hipLibSearchPaths\[\] = \{"([^"]*)"\}')
 
 
@@ -334,7 +398,7 @@ class _Finder:
         target = None,
     ):
         if not (
-            name in ("torch", _HUB_RUNTIME, _TRITON_BUILD)
+            name in ("torch", _HUB_RUNTIME, _TRITON_BUILD, _PYARROW_FS)
             or name.startswith(("transformers.", "trl."))
         ):
             return None

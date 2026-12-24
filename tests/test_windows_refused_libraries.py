@@ -11,10 +11,12 @@ import importlib.util
 import inspect
 import os
 import pickle
+import re
 import subprocess
 import sys
 import textwrap
 import time
+import types
 import zipfile
 from importlib.machinery import ExtensionFileLoader, ModuleSpec, SourceFileLoader
 from pathlib import Path
@@ -601,3 +603,80 @@ def _raise_for(name, original):
         return original(spec)
 
     return module_from_spec
+
+
+_CLOUD = """
+import importlib.util, os, sys
+import pyarrow as pa
+spec = importlib.util.spec_from_file_location("refused", os.environ["MODULE"])
+refused = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(refused)
+refused._smart_app_control_is_on = lambda: os.environ["SAC"] == "1"
+sys.meta_path.insert(0, refused._Finder())
+import pyarrow.parquet as pq, pyarrow.dataset as ds, pyarrow.fs as fs
+cloud = lambda: sorted(name for name in sys.modules if name in ("pyarrow._gcsfs", "pyarrow._s3fs"))
+pq.write_table(pa.table({"a": [1, 2]}), "a.parquet")
+print("READ", pq.read_table("a.parquet")["a"].to_pylist(), ds.dataset("a.parquet").count_rows(), fs.LocalFileSystem().type_name)
+print("AT IMPORT", cloud())
+from pyarrow.fs import S3FileSystem, S3LogLevel
+print("S3", S3FileSystem(anonymous = True, region = "us-east-1").type_name, fs.S3FileSystem is S3FileSystem, cloud())
+try:
+    fs.nothing_of_this_name
+except AttributeError as error:
+    print("UNKNOWN", error)
+"""
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+def test_pyarrow_loads_cloud_storage_only_when_it_is_used(tmp_path, enforced):
+    """Smart App Control refuses arrow_s3.dll and arrow_gcs.dll; reading a local file needs neither."""
+    for part in ("pyarrow._s3fs", "pyarrow._gcsfs"):
+        _needs(part)
+    done = subprocess.run(
+        [sys.executable, "-c", _CLOUD],
+        env = dict(os.environ, MODULE = str(MODULE), SAC = str(int(enforced))),
+        cwd = tmp_path,
+        capture_output = True,
+        text = True,
+        timeout = 300,
+    )
+    # S3 that is not shut down crashes the process at its end.
+    assert done.returncode == 0 and "FinalizeS3" not in done.stderr, done.stderr[-3000:]
+    both = ["pyarrow._gcsfs", "pyarrow._s3fs"]
+    assert done.stdout.splitlines() == [
+        "READ [1, 2] 2 local",
+        f"AT IMPORT {[] if enforced else both}",
+        f"S3 s3 True {both[1:] if enforced else both}",
+        "UNKNOWN module 'pyarrow.fs' has no attribute 'nothing_of_this_name'",
+    ]
+
+
+def test_a_refused_cloud_library_is_named_when_it_is_used(windows, monkeypatch):
+    monkeypatch.setitem(sys.modules, "pyarrow._gcsfs", None)
+    del sys.modules["pyarrow._gcsfs"]
+    fs = types.ModuleType("pyarrow.fs")
+    seen = []
+    windows.module._load_cloud_storage_on_first_use(
+        lambda module: seen.append(sys.modules["pyarrow._gcsfs"]), fs
+    )
+    assert seen == [None] and "pyarrow._gcsfs" not in sys.modules
+
+    def refuse(name):
+        raise _refusal(name)
+
+    monkeypatch.setattr(windows.module.importlib, "import_module", refuse)
+    with pytest.raises(ImportError, match = "_gcsfs"):
+        fs.GcsFileSystem  # noqa: B018
+
+
+def test_both_files_read_the_same_switch():
+    """_windows_refused_libraries.py cannot import import_fixes.py, which loads torch."""
+    bodies = [
+        re.search(
+            r"def _smart_app_control_is_on\(\):\n    \"\"\".*?\"\"\"\n(.*?)\n\n\n",
+            path.read_text("utf-8"),
+            re.S,
+        )[1]
+        for path in (MODULE, ROOT / "unsloth" / "import_fixes.py")
+    ]
+    assert bodies[0] == bodies[1]
