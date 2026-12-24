@@ -15685,7 +15685,13 @@ def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:
 
 
 def _mcp_search_limit(limit) -> int:
-    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not math.isfinite(limit):
+    # Some models write 0 for what they leave out.
+    if (
+        not limit
+        or not isinstance(limit, (int, float))
+        or limit is True
+        or not math.isfinite(limit)
+    ):
         return _MCP_TOOL_SEARCH_LIMIT
     return max(1, min(_MCP_TOOL_SEARCH_MAX_LIMIT, int(limit)))
 
