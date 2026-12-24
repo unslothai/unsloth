@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
-import { type ViteDevServer, createServer } from "vite";
+import ts from "./helpers/typescript.mjs";
+import type { ViteDevServer } from "vite";
 import type { ParsedConversation } from "../src/features/chat/types.ts";
 import {
   COMBINED_CSV_HEADER,
@@ -17,15 +17,13 @@ import { canMergeConversationExport } from "../src/features/chat/utils/ndjson.ts
 import { planChatItemSources } from "../src/features/chat/utils/project-source-plan.ts";
 
 import { readSrc } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 let vite: ViteDevServer;
 let parseImportText: (text: string, filename: string) => ParsedConversation[];
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   const loaded = await vite.ssrLoadModule("/src/features/chat/utils/chat-import.ts");
   parseImportText = loaded.parseImportText as typeof parseImportText;
 });
@@ -112,6 +110,24 @@ test("a role,content CSV still imports as one chat named after the file", () => 
       ],
     },
   ]);
+});
+
+test("CSV developer rows import as system, unknown roles as user, with or without a header", () => {
+  const rows = [row("Developer", "Answer in one word."), row("narrator", "Once."), row("assistant", "Paris.")];
+  const roles = (doc: string) =>
+    summary(parseImportText(doc, "chat.csv"))[0].messages.map(({ role, text }) => [role, text]);
+  const expected = [
+    ["system", "Answer in one word."],
+    ["user", "Once."],
+    ["assistant", "Paris."],
+  ];
+  assert.deepEqual(roles(csvDocument(["role,content", ...rows])), expected);
+  assert.deepEqual(roles(rows.join("\n")), expected);
+  assert.deepEqual(
+    summary(parseImportText(csvDocument([COMBINED_CSV_HEADER, row("1", "Quiz", "developer", "Be brief.")]), "all.csv"))[0]
+      .messages[0].role,
+    "system",
+  );
 });
 
 const SOURCE = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx");

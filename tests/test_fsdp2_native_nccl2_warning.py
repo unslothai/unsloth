@@ -121,6 +121,9 @@ def test_no_warning_where_nccl2_is_the_default(gpus, capsys, monkeypatch, versio
         ("2.15.0", None, True),
         ("2.15.0", "1", True),
         ("2.15.0", "0", False),
+        # torch 2.16 OSS builds no legacy ProcessGroupNCCL, so =0 cannot select it.
+        ("2.16.0.dev20261126+cu132", None, True),
+        ("2.16.0", "0", True),
     ],
 )
 def test_name_fallback_follows_the_torch_default(monkeypatch, version, env, expected):

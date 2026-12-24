@@ -9,6 +9,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -17,7 +18,11 @@ register("./store-settings-resolver.mjs", import.meta.url);
 const { settingsHttp, deepMerge } = await import(
   "./helpers/store-stubs/settings-http.ts"
 );
-const { useChatRuntimeStore, beginThreadScopedPairing } = await import(
+const {
+  awaitStartedThreadScopedSettingsWrites,
+  beginThreadScopedPairing,
+  useChatRuntimeStore,
+} = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
 const {
@@ -29,6 +34,7 @@ const {
 const { DEFAULT_INFERENCE_PARAMS } = await import(
   "../src/features/chat/types/runtime.ts"
 );
+const { REMEMBERED_MAX_TOKENS_MAX } = await import("../src/features/chat/lib/per-model-params.ts");
 
 type Preset = (typeof BUILTIN_PRESETS)[number];
 
@@ -71,7 +77,8 @@ function pickPreset(preset: Preset): void {
   store.setParams(applyPresetForProvider(store.params, preset, null), {
     minPChoiceEdited: true,
     fromPreset: true,
-  } as never);
+    pinsSampling: getPresetSource(preset.name) === "custom",
+  });
   store.setActivePreset(preset.name);
   store.setActivePresetSource(getPresetSource(preset.name));
 }
@@ -92,9 +99,9 @@ function sampling() {
 
 const AUTOMATIC = { temperature: 1, topP: 0.9, topK: 64, systemPrompt: "" };
 
-async function settled(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 600));
-}
+// A chat's settings are written through an import, which no timer covers.
+const elapse = mockElapsedTime(awaitStartedThreadScopedSettingsWrites);
+const settled = () => elapse(600);
 
 test.before(async () => {
   settingsHttp.settings = {};
@@ -255,6 +262,117 @@ test("an edit after a preset pick does not file the preset for the model", () =>
   assert.equal(useChatRuntimeStore.getState().params.fastMode, true);
 });
 
+const SWITCHES = {
+  cloud: ["external::demo::model-a", "external::demo::model-b", (id: string) =>
+    useChatRuntimeStore.getState().setCheckpoint(id, null)],
+  local: [GEMMA, QWEN, loadOrPoll],
+} as const;
+
+for (const [path, [a, b, switchTo]] of Object.entries(SWITCHES)) {
+  test(`a ${path} switch replays the destination's edits over the selected preset`, () => {
+    const live = useChatRuntimeStore.getState;
+    const bEdits = {
+      temperature: 0.8, topP: 0.5, topK: 5, minP: 0.2, minPMode: "custom" as const,
+      repetitionPenalty: 1.3, presencePenalty: 0.7, maxTokens: 777, systemPrompt: "Be brief.",
+      systemVariables: "{\"tone\": \"dry\"}", seed: 42,
+    };
+    const keys = Object.keys(bEdits) as (keyof typeof bEdits)[];
+    const shown = () => Object.fromEntries(keys.map((key) => [key, live().params[key]]));
+    useChatRuntimeStore.setState({ paramsByModel: { [a]: { temperature: 0.2 }, [b]: bEdits } });
+    live().setCustomPresets([CUSTOM]);
+    switchTo(a);
+    assert.equal(live().params.temperature, 0.2);
+    pickPreset(CUSTOM);
+    const onA = shown();
+    assert.equal(onA.temperature, CUSTOM.params.temperature);
+
+    switchTo(b);
+    assert.deepEqual(shown(), bEdits);
+    switchTo(a);
+    assert.equal(live().activePreset, CUSTOM.name);
+    assert.deepEqual(shown(), onA);
+    assert.deepEqual(presetOwnedKeys(live().paramsByModel[a]), []);
+
+    live().setActiveThreadId("pinned-chat");
+    try {
+      live().applyThreadScopedSettings("pinned-chat", { temperature: 0.4 });
+      switchTo(b);
+      assert.equal(live().params.temperature, 0.4);
+      switchTo(a);
+      assert.equal(live().params.temperature, 0.4);
+    } finally {
+      live().setActiveThreadId(null);
+      live().applyThreadScopedSettings(null, null);
+    }
+    switchTo(b);
+    assert.deepEqual(shown(), bEdits);
+    switchTo(a);
+    assert.deepEqual(shown(), onA);
+
+    // An edit filed since the pick replays over the preset; the other keys still come from it.
+    useChatRuntimeStore.setState({ paramsByModel: { ...live().paramsByModel, [a]: { topK: 3 } } });
+    switchTo(b);
+    switchTo(a);
+    assert.deepEqual(shown(), { ...onA, topK: 3 });
+  });
+
+  test(`a preset picked in a chat stays out of a ${path} switch outside it`, async () => {
+    const live = useChatRuntimeStore.getState;
+    live().setCustomPresets([CUSTOM]);
+    switchTo(a);
+    const outside = sampling();
+    live().setActiveThreadId("pinned-chat");
+    live().applyThreadScopedSettings("pinned-chat", {});
+    pickPreset(CUSTOM);
+    live().setActiveThreadId(null);
+    live().applyThreadScopedSettings(null, null);
+    await settled();
+    settingsHttp.puts.length = 0;
+    switchTo(b);
+    switchTo(a);
+    assert.deepEqual(sampling(), outside);
+    await settled();
+    const defaults = Object.assign({}, ...settingsHttp.puts.map((put) => put.inferenceParams));
+    assert.deepEqual([defaults.temperature, defaults.systemPrompt], [undefined, undefined]);
+  });
+}
+
+test("a model remembered at Max keeps the on-screen budget under a custom preset", () => {
+  const live = useChatRuntimeStore.getState;
+  const [a, b] = ["external::demo::model-a", "external::demo::model-b"];
+  live().setCustomPresets([CUSTOM]);
+  live().setCheckpoint(a, null);
+  pickPreset(CUSTOM);
+  useChatRuntimeStore.setState({
+    params: { ...live().params, maxTokens: 32768 },
+    paramsByModel: { [b]: { maxTokens: REMEMBERED_MAX_TOKENS_MAX } },
+  });
+  live().setCheckpoint(b, null);
+  assert.equal(live().params.maxTokens, 32768);
+});
+
+// chat-adapter's background autoload, which puts the visible model's params back afterwards.
+test("a background load under a custom preset leaves the installation defaults alone", async () => {
+  const live = useChatRuntimeStore.getState;
+  const visible = "external::demo::model-x";
+  live().setCustomPresets([CUSTOM]);
+  live().setCheckpoint("external::demo::model-y", null);
+  pickPreset(CUSTOM);
+  useChatRuntimeStore.setState({ paramsByModel: { [visible]: { temperature: 0.8, topK: 5 } } });
+  live().setCheckpoint(visible, null);
+  await settled();
+  const shown = { ...live().params };
+  settingsHttp.puts.length = 0;
+  live().setCheckpoint(GEMMA, undefined, { trackQueuedSettings: false });
+  live().setParams(live().params, {
+    persist: false, trackQueuedSettings: false, fromModelDefaults: true, maxTokensCap: CONTEXT,
+  });
+  live().setCheckpoint(visible, undefined, { trackQueuedSettings: false, persist: false });
+  useChatRuntimeStore.setState({ params: shown });
+  await settled();
+  assert.deepEqual(settingsHttp.puts.filter((put) => put.inferenceParams), []);
+});
+
 // The memory itself still works: a slider moved on a model is that model's and outlasts a switch.
 test("a slider edit is still remembered per model over its recommendation", () => {
   loadOrPoll(GEMMA);
@@ -377,7 +495,7 @@ test("saving a preset hands the loaded model's sampling to it, as a pick does", 
   assert.ok(save, "savePresetWithName");
   assert.match(save, /const live = useChatRuntimeStore\.getState\(\)\.params;/);
   assert.match(save, /params: toPresetParams\(saved\),/);
-  assert.match(save, /setParams\(saved, \{ fromPreset: true \}\);/);
+  assert.match(save, /setParams\(saved, \{ fromPreset: true, pinsSampling: true \}\);/);
   assert.doesNotMatch(save, /paramsWithCommittedSeed/);
 });
 
@@ -400,4 +518,83 @@ test("a preset picked inside a chat leaves the model's remembered sampling alone
   const entry = useChatRuntimeStore.getState().paramsByModel[GEMMA] ?? {};
   assert.equal(entry.fastMode, fastMode);
   assert.ok("maxTokens" in entry, "a whole snapshot, not only the moved key");
+});
+
+test("explicit model sampling saved from a paired chat reaches New chat", () => {
+  loadOrPoll(GEMMA);
+  const store = useChatRuntimeStore.getState;
+  store().setActiveThreadId("edited-thread");
+  store().applyThreadScopedSettings("edited-thread", {});
+  store().setActivePresetSource("modified", "temperature");
+  store().setParams({ ...store().params, temperature: 0.23, topP: 0.62 });
+  store().setRememberedParamsForModel(GEMMA, { temperature: 0.23, topP: 0.62 });
+
+  store().setActiveThreadId("new-thread");
+  store().applyThreadScopedSettings(null, null);
+  assert.equal(store().params.temperature, 0.23);
+  assert.equal(store().params.topP, 0.62);
+  loadOrPoll(QWEN);
+  loadOrPoll(GEMMA);
+  assert.equal(store().params.temperature, 0.23);
+  assert.equal(store().params.topP, 0.62);
+});
+
+test("New chat restores ordinary sampling edits made since the model loaded", () => {
+  loadOrPoll(GEMMA);
+  const store = useChatRuntimeStore.getState;
+  store().setActivePresetSource("modified", "temperature");
+  store().setParams({ ...store().params, temperature: 0.23 });
+  assert.equal(store().paramsByModel[GEMMA]?.temperature, 0.23);
+
+  store().setActiveThreadId("existing-thread");
+  store().applyThreadScopedSettings("existing-thread", { temperature: 0.75 });
+  assert.equal(store().params.temperature, 0.75);
+
+  store().setActiveThreadId("new-thread");
+  store().applyThreadScopedSettings(null, null);
+  assert.equal(store().params.temperature, 0.23);
+});
+
+test("a remembered Max limit reaches the loaded model as its window, not the marker", () => {
+  loadOrPoll(GEMMA);
+  const store = useChatRuntimeStore.getState;
+  store().setRememberedParamsForModel(GEMMA, { maxTokens: REMEMBERED_MAX_TOKENS_MAX });
+  assert.equal(store().paramsByModel[GEMMA]?.maxTokens, REMEMBERED_MAX_TOKENS_MAX);
+  assert.equal(store().params.maxTokens, CONTEXT);
+  store().setRememberedParamsForModel(GEMMA, { maxTokens: CONTEXT * 2 });
+  assert.equal(store().params.maxTokens, CONTEXT);
+});
+
+test("Codex speed stays with a chat across model changes and starts off for new chats", () => {
+  const live = useChatRuntimeStore.getState;
+  live().setActiveThreadId("codex-draft");
+  live().applyThreadScopedSettings(null, null);
+  live().setCodexFastMode(true);
+  live().applyThreadScopedSettings("codex-draft", null);
+  assert.equal(live().codexFastMode, true);
+  loadOrPoll(GEMMA);
+  loadOrPoll(QWEN);
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-other");
+  live().applyThreadScopedSettings("codex-other", { reasoningEnabled: true });
+  assert.equal(live().codexFastMode, false);
+  live().setActiveThreadId("codex-draft");
+  live().applyThreadScopedSettings("codex-draft", { codexFastMode: true });
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-new");
+  live().applyThreadScopedSettings(null, null);
+  assert.equal(live().codexFastMode, false);
+});
+
+test("Codex speed chosen on an unsaved chat survives its first send", () => {
+  const live = useChatRuntimeStore.getState;
+  live().setActiveThreadId(null);
+  live().applyThreadScopedSettings(null, null);
+  live().setCodexFastMode(true);
+  live().setActiveThreadId("codex-first-send", { draftMaterialized: true });
+  assert.equal(live().codexFastMode, true);
+  live().applyThreadScopedSettings("codex-first-send", null);
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-elsewhere");
+  assert.equal(live().codexFastMode, false);
 });

@@ -145,8 +145,9 @@ def test_other_sources_take_a_plain_folder_name_only(route, tmp_path):
         ({"resume_from_checkpoint": "outputs/run"}, "cannot be resumed"),
         ({"dataset_streaming": True, "max_steps": 10}, "dataset_streaming"),
         ({"load_in_4bit": True}, "QLoRA is not available"),
-        ({"use_dora": True}, "DoRA and LoftQ are not available"),
-        ({"use_loftq": True}, "DoRA and LoftQ are not available"),
+        ({"use_dora": True}, "LoftQ and PiSSA are not available"),
+        ({"use_loftq": True}, "LoftQ and PiSSA are not available"),
+        ({"use_pissa": True}, "LoftQ and PiSSA are not available"),
     ],
 )
 def test_start_refuses_what_the_recipe_cannot_run(route, request_overrides, expected):

@@ -107,10 +107,16 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
       } else {
         const updated = await updateBlenderMcp({ ...settings, is_enabled: action === "enable", consent });
         if (!mounted.current) return;
-        if (updated.is_enabled) useChatRuntimeStore.getState().setMcpEnabledForChat(true);
         setConfig(updated);
+        if (updated.is_enabled && updated.server_id &&
+            !useChatRuntimeStore.getState().includeMcpServer(updated.server_id)) {
+          setMessage("Settings saved. Uncheck another app to use this one in this chat.");
+          return;
+        }
         setMessage(updated.is_enabled
-          ? "Blender MCP enabled for this chat. Scene tools require a connected Blender add-on."
+          ? updated.hosted
+            ? "Blender MCP connected. This chat can edit the open scene."
+            : "Blender MCP enabled, and MCP is on in this chat. In other chats, turn on MCP from the + menu. Keep Blender open with the add-on running."
           : "Settings saved; Blender is disabled.");
       }
     } catch (err) {
@@ -148,21 +154,23 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
           {!config ? "Loading…" : config.is_enabled ? "Enabled" : !config.available ? "Unavailable" : "Disabled"}
         </span>
       </div>
-      {!config?.is_enabled && <p className="text-sm leading-relaxed text-muted-foreground">
+      {config?.available && !config.is_enabled && <p className="text-sm leading-relaxed text-muted-foreground">
         Unsloth downloads and sets up MCP on first use. Internet is needed once; the Blender add-on is installed separately.
       </p>}
       {config?.installed === false && !config.is_enabled && (
         <div className="flex flex-wrap items-center gap-2">
-          <p className="text-xs leading-relaxed text-muted-foreground">Blender was not found on this computer. Install it, or set its path in Advanced settings.</p>
+          <p className="text-xs leading-relaxed text-muted-foreground">Blender was not found on this computer. If it is already open with the MCP add-on, Test connection finds it. Otherwise install it, or set its path in Advanced settings.</p>
           <Button size="sm" variant="outline" disabled={locked} onClick={() => openInstallGuide("blender", onClose)}>Guide to Install</Button>
         </div>
       )}
-      {duplicate && <p className="text-xs leading-relaxed text-amber-600">A custom Blender server also exists. Disable it in Manage MCP servers if you prefer Unsloth’s managed setup.</p>}
-      {config && !config.is_enabled && (
+      {duplicate && <p className="text-xs leading-relaxed text-amber-600">A custom Blender server also exists. Turn it off in Settings &gt; Apps &amp; skills if you prefer Unsloth’s managed setup.</p>}
+      {config?.available && !config.is_enabled && (
         <div className="flex items-start gap-3">
           <Checkbox id="blender-mcp-consent" className="mt-0.5" checked={consent} disabled={locked} onCheckedChange={(checked) => setConsent(checked === true)} />
           <Label htmlFor="blender-mcp-consent" className="text-xs font-normal leading-relaxed">
-            Allow unsandboxed Python, scene changes and background Blender tool processes. Results may be sent to your model provider. Cancelling may not undo changes.
+            {config.hosted
+              ? "Allow this chat to inspect and change the open Blender scene. Your model provider may receive tool results."
+              : "Allow unsandboxed Python, scene changes and background Blender tool processes. Results may be sent to your model provider. Cancelling may not undo changes."}
           </Label>
         </div>
       )}
@@ -188,12 +196,15 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
             <li>Drag the website’s install button into Blender to add the <strong className="font-medium text-foreground">Blender Lab</strong> repository.</li>
             <li>Drag it in again and confirm the add-on installation. Or, after adding the repository, search <strong className="font-medium text-foreground">MCP</strong> in Preferences → Get Extensions.</li>
           </ol>
-          <p>Enable the add-on, keep Blender open, then test the connection above.</p>
+          <p>{config?.hosted
+            ? "Start the add-on bridge on the Studio host at 127.0.0.1:9876, keep Blender open, then test the connection above."
+            : "Enable the add-on, keep Blender open, then test the connection above."}</p>
+          <p>The live viewport in chat is a separate add-on: open <strong className="font-medium text-foreground">Editor preview</strong> and pair it. Scene edits from chat do not need it.</p>
         </div>
         </CollapsibleContent>
       </Collapsible>
 
-      <Collapsible className="border-t pt-3">
+      {!config?.hosted && <Collapsible className="border-t pt-3">
         <CollapsibleTrigger className="group flex w-full items-center justify-between rounded-full py-1 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           Advanced settings
           <HugeiconsIcon icon={ChevronDownStandardIcon} aria-hidden="true" className="size-4 text-muted-foreground transition-transform duration-200 group-data-[state=open]:rotate-180 motion-reduce:transition-none" />
@@ -214,7 +225,7 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
           <Button size="sm" variant="outline" disabled={locked || !config || !validPort} onClick={() => void act("save")}>Save &amp; disable</Button>
         </div>
         </CollapsibleContent>
-      </Collapsible>
+      </Collapsible>}
       {config?.unavailable_reason && <p className="text-xs text-muted-foreground">{config.unavailable_reason}</p>}
       {message && <p role="status" className="text-xs">{message}</p>}
       {(error || loadError) && <div role="alert" className="text-xs text-destructive">{error || loadError}{loadError && <Button size="sm" variant="ghost" onClick={() => void refresh()}>Retry</Button>}</div>}

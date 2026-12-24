@@ -9,6 +9,7 @@ import io
 import os
 import re
 import sys
+import time
 import types
 import zipfile
 from pathlib import Path
@@ -179,7 +180,7 @@ def _build_version_mismatch(tmp: Path) -> Optional[Path]:
 def test_probe_refuses_a_real_elf_whose_library_lacks_the_needed_version(tmp_path):
     exe = _build_version_mismatch(tmp_path)
     if exe is None:
-        pytest.skip("needs a Linux C toolchain")
+        pytest.skip(reason = "building an ELF with a missing DT_NEEDED needs a Linux C toolchain")
     assert sdmod.probe_binary_starts(exe)
 
 
@@ -251,6 +252,27 @@ def test_a_bundle_that_starts_still_replaces_the_previous_one(tmp_path, monkeypa
     assert not old_server.exists()
     assert sdmod.read_install_record(root).get("accelerator") == "rocm"
     assert not list(root.parent.glob(".sd-cpp-verify-*"))
+
+
+def test_an_install_removes_day_old_leftovers_of_a_killed_one(tmp_path, monkeypatch):
+    root = _managed_root(tmp_path, monkeypatch)
+    _working_vulkan_install(root)
+    old_dir, new_dir = (root.parent / f".sd-cpp-verify-{name}" for name in ("killed00", "running0"))
+    old_zip, new_zip = root / "sd-older-release.zip", root / "sd-being-downloaded.zip"
+    for folder in (old_dir, new_dir):
+        folder.mkdir()
+        (folder / _CLI).write_bytes(b"unpacked")
+    for archive in (old_zip, new_zip):
+        archive.write_bytes(b"half a download")
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    for path in (old_dir, old_zip):
+        os.utime(path, (two_days_ago, two_days_ago))
+    _stub_release(monkeypatch, {"rocm": _bundle(_starting_binary())})
+
+    sdmod.install(install_dir = root, accelerator = "rocm")
+
+    assert not old_dir.exists() and not old_zip.exists()
+    assert new_dir.is_dir() and new_zip.is_file()
 
 
 def test_the_kill_switch_restores_the_unverified_install(tmp_path, monkeypatch):
@@ -438,6 +460,17 @@ def test_without_hip_path_the_default_location_is_searched_newest_7x_first(hip_s
     assert sdmod.windows_hip_sdk_bin_dirs() == [str(hip_sdk.bin), str(older)]
 
 
+def test_a_rocm_10_hip_sdk_is_found_and_sorts_ahead_of_7x(hip_sdk, monkeypatch):
+    monkeypatch.delenv("HIP_PATH")
+    rocm10 = _dll_dir(
+        hip_sdk.program_files / "AMD" / "ROCm" / "10.1" / "bin",
+        "hipblas.dll",
+        "rocblas.dll",
+        "amdhip64_7.dll",
+    )
+    assert sdmod.windows_hip_sdk_bin_dirs() == [str(rocm10), str(hip_sdk.bin)]
+
+
 def test_no_hip_sdk_finds_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "Program Files"))
     monkeypatch.delenv("HIP_PATH", raising = False)
@@ -497,3 +530,125 @@ def test_windows_rocm_without_any_hip_sdk_still_starts_at_vulkan(
     monkeypatch.delenv("ROCM_PATH", raising = False)
     assert windows_path_only.windows_hip_runtime_missing_dlls() == ["hipblas.dll"]
     assert windows_path_only.preferred_accelerator("rocm") == "vulkan"
+
+
+_VK_MODULE = "ggml-vulkan.dll" if _WIN else "libggml-vulkan.so"
+
+
+def _vulkan_bundle(module: bytes) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name in (_CLI, _SERVER):
+            zf.writestr(name, _starting_binary())
+        zf.writestr(_VK_MODULE, module)
+        zf.writestr("ggml-cpu-x64.dll" if _WIN else "libggml-cpu-x64.so", b"payload")
+    return buf.getvalue()
+
+
+def _shared_lib(tmp: Path, needs_missing: bool) -> Optional[bytes]:
+    import shutil
+    import subprocess
+
+    if _WIN:
+        if needs_missing:
+            return None
+        return (
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "version.dll"
+        ).read_bytes()
+    cc = shutil.which("cc") or shutil.which("gcc")
+    if sys.platform == "darwin" or not cc:
+        return None
+    (tmp / "m.c").write_text("int ggml_backend_init(void) { return 0; }\n")
+    cmd = [cc, "-shared", "-fPIC", "-o", str(tmp / "m.so"), str(tmp / "m.c")]
+    if needs_missing:
+        (tmp / "dep.c").write_text("int dep(void) { return 0; }\n")
+        subprocess.run(
+            [
+                cc,
+                "-shared",
+                "-fPIC",
+                "-o",
+                str(tmp / "libvulkan_absent_for_test.so"),
+                str(tmp / "dep.c"),
+            ],
+            check = True,
+            capture_output = True,
+        )
+        cmd += ["-Wl,--no-as-needed", f"-L{tmp}", "-lvulkan_absent_for_test"]
+    try:
+        subprocess.run(cmd, check = True, capture_output = True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    data = (tmp / "m.so").read_bytes()
+    (tmp / "libvulkan_absent_for_test.so").unlink(missing_ok = True)
+    return data
+
+
+def _vulkan_names_only(monkeypatch, module: bytes):
+    _stub_release(monkeypatch, {"vulkan": _vulkan_bundle(module)})
+
+
+def test_a_vulkan_module_that_cannot_load_is_a_refusal(tmp_path, monkeypatch):
+    root = _managed_root(tmp_path, monkeypatch)
+    old_server = _working_vulkan_install(root)
+    before = old_server.read_bytes()
+    _vulkan_names_only(monkeypatch, b"not a shared library")
+
+    with pytest.raises(sdmod.UnrunnableBuildError, match = re.escape(_VK_MODULE)) as info:
+        sdmod.install(install_dir = root, accelerator = "vulkan")
+
+    assert info.value.accelerator == "vulkan"
+    assert old_server.is_file() and old_server.read_bytes() == before
+    assert not list(root.parent.glob(".sd-cpp-verify-*"))
+
+
+def test_a_vulkan_module_in_a_rocm_bundle_is_not_probed(tmp_path, monkeypatch):
+    root = _managed_root(tmp_path, monkeypatch)
+    _stub_release(monkeypatch, {"rocm": _vulkan_bundle(b"not a shared library")})
+
+    cli = sdmod.install(install_dir = root, accelerator = "rocm")
+
+    assert cli == root / _CLI
+    assert sdmod.read_install_record(root).get("accelerator") == "rocm"
+
+
+def test_a_vulkan_module_missing_the_vulkan_loader_is_a_refusal(tmp_path, monkeypatch):
+    lib_dir = tmp_path / "lib"
+    lib_dir.mkdir()
+    module = _shared_lib(lib_dir, needs_missing = True)
+    if module is None:
+        pytest.skip(reason = "building an ELF with a missing DT_NEEDED needs a Linux C toolchain")
+    root = _managed_root(tmp_path, monkeypatch)
+    _vulkan_names_only(monkeypatch, module)
+
+    with pytest.raises(sdmod.UnrunnableBuildError, match = "libvulkan_absent_for_test"):
+        sdmod.install(install_dir = root, accelerator = "vulkan")
+
+
+def test_a_vulkan_module_that_loads_installs(tmp_path, monkeypatch):
+    lib_dir = tmp_path / "lib"
+    lib_dir.mkdir()
+    module = _shared_lib(lib_dir, needs_missing = False)
+    if module is None:
+        pytest.skip(reason = "building a loadable shared library needs a C toolchain")
+    root = _managed_root(tmp_path, monkeypatch)
+    _vulkan_names_only(monkeypatch, module)
+
+    cli = sdmod.install(install_dir = root, accelerator = "vulkan")
+
+    assert cli == root / _CLI
+    assert (root / _VK_MODULE).is_file()
+    assert sdmod.read_install_record(root).get("accelerator") == "vulkan"
+
+
+def test_the_module_probe_reads_the_loader_error(tmp_path):
+    bad = tmp_path / _VK_MODULE
+    bad.write_bytes(b"not a shared library")
+    assert sdmod.probe_module_loads(bad)
+    good_bytes = _shared_lib(tmp_path, needs_missing = False)
+    if good_bytes is None:
+        pytest.skip(reason = "building a loadable shared library needs a C toolchain")
+    good = tmp_path / "good" / _VK_MODULE
+    good.parent.mkdir()
+    good.write_bytes(good_bytes)
+    assert sdmod.probe_module_loads(good) is None

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Per-architecture NF4 GEMV row cap and the T4 handoff to bitsandbytes gemm_4bit."""
+"""Per-architecture NF4 GEMV row cap and the handoff to bitsandbytes gemm_4bit above it."""
 
 import pytest
 import torch
@@ -14,13 +14,17 @@ def _fresh(monkeypatch, arch):
     monkeypatch.setattr(U, "_GEMV_ROWS_BNB_FROM", {})
     monkeypatch.setattr(U, "_GEMV_MAX_ROWS", 4)
     monkeypatch.setattr(torch.version, "hip", None)
+    # Also drop the ROCm version tag: is_rocm_torch falls back to it.
+    monkeypatch.setattr(
+        torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
+    )
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: arch)
 
 
 @pytest.mark.parametrize(
     "arch, cap, bnb_from",
     [
-        ((7, 5), 4, 4),
+        ((7, 5), 4, 5),
         ((8, 0), 2, 3),
         ((8, 9), 4, 5),
         ((12, 0), 4, 5),
@@ -35,6 +39,24 @@ def test_gemv_rows_cap_per_architecture(arch, cap, bnb_from, monkeypatch):
     assert U._GEMV_ROWS_BNB_FROM[0] == bnb_from
 
 
+@pytest.mark.parametrize(
+    "name, cap",
+    [
+        ("NVIDIA GeForce RTX 3070", 4),
+        ("NVIDIA GeForce RTX 3060", 4),
+        # Same chips, never measured: as before.
+        ("NVIDIA A10G", 1),
+        ("NVIDIA RTX A6000", 1),
+    ],
+)
+def test_rtx_30_reads_packed_weights_for_up_to_4_answers(name, cap, monkeypatch):
+    _fresh(monkeypatch, (8, 6))
+    monkeypatch.delenv("UNSLOTH_GEMV_MAX_ROWS", raising = False)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
+    assert U._gemv_rows_cap(torch.device("cuda", 0)) == cap
+    assert U._GEMV_ROWS_BNB_FROM[0] == cap + 1
+
+
 def test_gemv_rows_env_override_keeps_t4_batch_4_on_the_gemv(monkeypatch):
     _fresh(monkeypatch, (7, 5))
     monkeypatch.setenv("UNSLOTH_GEMV_MAX_ROWS", "4")
@@ -42,7 +64,7 @@ def test_gemv_rows_env_override_keeps_t4_batch_4_on_the_gemv(monkeypatch):
     assert U._GEMV_ROWS_BNB_FROM[0] == 5
 
 
-def test_t4_batch_4_steps_aside_when_the_bnb_gemm_applies(monkeypatch):
+def test_rows_from_a_bnb_handoff_step_aside_when_the_bnb_gemm_applies(monkeypatch):
     _fresh(monkeypatch, (7, 5))
     monkeypatch.delenv("UNSLOTH_GEMV_MAX_ROWS", raising = False)
     asked = []

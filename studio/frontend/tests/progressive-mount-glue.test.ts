@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The mount window glue lives in .tsx, which node type stripping cannot import, so assert on
-// source. The window maths it calls is tested directly in thread-window.test.ts.
+// Node stripping cannot import .tsx glue: asserts on source; maths in thread-window.test.ts.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -40,8 +39,7 @@ const GLUE_WINDOW = () =>
   );
 
 test("the thread renders rows through MessageByIndex, never ThreadPrimitive.Messages", () => {
-  // Upstream renders MessageByIndexProvider, RenderChildrenWithAccessor, then children, while this
-  // row map skips the accessor; switching between them would remount every message.
+  // This row map skips upstream's accessor; switching between them would remount all messages.
   assert.match(
     GLUE,
     /<AuiProvider key=\{index\} value=\{gate\.row\(index\)\}>\s*<MessageByIndexProvider index=\{index\}>/,
@@ -90,10 +88,11 @@ test("the window is only ever set to what a planner returned", () => {
   assert.match(GLUE, /const followed = followCount\(win, previousCount, count\);\s*if \(followed !== win\) setWin\(followed\);/);
   const step = section(GLUE, "const step = useCallback(", "stepRef.current = step;");
   assert.match(step, /next = planFill\(current, total, chunk, heightOf\);/);
-  assert.match(step, /next = planSlide\(\{/);
+  assert.match(step, /const slide = \(letGo: boolean\) =>\s*holdTailTurn\(\s*planSlide\(\{/);
+  assert.match(step, /next = slide\(true\);/);
   assert.match(step, /const next = holdTailTurn\(\s*planEngage\(/);
   // A window at the tail holds the last prompt too, from the first open on.
-  assert.match(step, /next = holdTailTurn\(next, total, lookup\.tailTurn\);/);
+  assert.match(step, /trim: letGo,\s*\}\),\s*total,\s*lookup\.tailTurn,\s*\);/);
   assert.match(GLUE, /return holdTailTurn\(opened, metas\.length, tailTurn\);/);
   assert.match(step, /if \(sameWindow\(next, current\)\)/);
   const reveal = section(GLUE, "const reveal = useCallback(", "[aui, readMetas, viewportRef],");
@@ -110,7 +109,7 @@ test("a run keeps the window, and the reply being written keeps its row", () => 
   );
   // The streaming row's effects run the stream; scrolling away must not unmount it.
   assert.match(GLUE, /const tail = aui\.thread\(\)\.getState\(\)\.isRunning === true \? total - 1 : null;/);
-  assert.match(GLUE, /if \(dialog \|\| index === tail \|\| isPinned\(child, selection\)\) pins\.push\(index\);/);
+  assert.match(GLUE, /if \(index === tail \|\| \(dialog \?\?= document\.querySelector\(OPEN_DIALOG\) !== null\) \|\| isPinned\(child, selection\)\) \{\s*pins\.push\(index\);/);
 });
 
 test("rows the reader is working in are not unmounted", () => {
@@ -120,10 +119,8 @@ test("rows the reader is working in are not unmounted", () => {
   assert.match(pinned, /if \(!media\.paused\) return true;/);
   assert.match(GLUE, /const PINNED_CONTENT = "textarea, \[contenteditable=true\], iframe";/);
   assert.match(pinned, /if \(selection\?\.some\(\(range\) => range\.intersectsNode\(row\)\)\) return true;/);
-  // A selection reaching into the thread, or a held pointer, holds every mounted row.
-  assert.match(GLUE, /trim: \(trim =\s*heldSelection\(viewport\) === null &&\s*!inputPointerHeld\(\) &&\s*document\.querySelector\(OPEN_DIALOG\) === null\),/);
-  // A dialog a row opened is portaled out of it; while one is open every mounted row stays.
-  assert.match(GLUE, /const dialog = document\.querySelector\(OPEN_DIALOG\) !== null;/);
+  // A selection reaching into the thread, a held pointer or an open dialog holds every mounted row.
+  assert.match(GLUE, /if \(next != null && \(next\.start > current\.start \|\| next\.end < current\.end \|\| current\.pins\?\.length\)\) \{\s*trim =\s*heldSelection\(viewport\) === null &&\s*!inputPointerHeld\(\) &&\s*document\.querySelector\(OPEN_DIALOG\) === null;\s*if \(!trim\) next = slide\(false\);/);
   assert.match(
     section(GLUE, "function heldSelection(", "\n}\n"),
     // Every range, not the first: Firefox's Ctrl-drag selects several messages apart.
@@ -160,8 +157,7 @@ test("a spacer is keyed by where it sits among the rows", () => {
   assert.match(GLUE, /height: gapHeight\(slot\.from, slot\.to\),\s*counterIncrement: counterIncrement\(slot\.from, slot\.to\),/);
   // The leading spacer holds no slack where it stands for no rows: at the first row, or at a pin.
   assert.match(GLUE, /const atFirstRow = win == null \|\| win\.start <= spacerRows\(win, count\)\.topFrom;/);
-  // A spacer node this commit created is sized before any row's layout effect can read layout,
-  // or the browser clamps scrollTop to a thread that is a few rows long for that moment.
+  // Size new spacers before any row's layout effect reads layout, or scrollTop gets clamped.
   const early = section(GLUE, "useInsertionEffect(() => {", "}, [atFirstRow, spacers, viewportRef]);");
   assert.match(early, /const leading = atFirstRow \? 0 : Math\.max\(0, spacers\.top \+ slackRef\.current\);/);
   assert.match(early, /spacer\("top"\)\?\.style\.setProperty\("height", `\$\{leading\}px`\);/);
@@ -200,8 +196,7 @@ test("a full mount is paced like the old background mount, and waits for a quiet
   );
   // The frontier is the window's first row, not a pinned row far above it.
   assert.match(step, /const frontier = inWindow\.length > 0 \? -inWindow\[0\]\.top : null;/);
-  // Rows alone do not bound a pass: 32 very long replies in one commit held input for seconds
-  // after select all. The pass is given the heights so it can stop at its budget.
+  // Rows alone do not bound a pass: 32 long replies held input; heights let it stop at budget.
   assert.match(step, /const heightOf = \(index: number\) => heights\.heightOf\(lookup\.metas\[index\]\);/);
   assert.match(step, /next = planFill\(current, total, chunk, heightOf\);/);
   // A commit interrupts native wheel momentum; scrolling by row does not wait, a full mount does.
@@ -278,7 +273,6 @@ test("the leading spacer takes a height surprise before scrollTop does", () => {
   // React must not own the heights: a re-render would put the pre-correction value back.
   assert.match(effect, /top\.style\.height = `\$\{spacer\}px`;/);
   assert.match(effect, /bottom\.style\.height = `\$\{spacers\.bottom\}px`;/);
-  // React owns only flexShrink and the equation counters on these two, never their heights.
   assert.match(GLUE, /data-thread-spacer="top" aria-hidden="true" style=\{\{ flexShrink: 0, counterIncrement: counterIncrement\(slot\.from, slot\.to\) \}\}/);
   assert.match(GLUE, /data-thread-spacer="bottom" aria-hidden="true" style=\{\{ flexShrink: 0, counterIncrement: counterIncrement\(slot\.from, slot\.to\) \}\}/);
   // What the spacer took on is folded into scrollTop only once input has gone quiet.
@@ -297,8 +291,7 @@ test("the hook pins a follower during the prepend commit", () => {
 });
 
 test("the hook's correction is instant, because the viewport is scroll-smooth", () => {
-  // With scroll-smooth on the viewport, an animated write would still be in flight at the next
-  // commit's write.
+  // With scroll-smooth, an animated write would still be in flight at the next commit's write.
   assert.match(THREAD, /scroll-smooth/);
   const body = section(HOOK, "adjustImplRef.current = (", "const onWheel = ");
   assert.match(body, /behavior: "instant"/);
@@ -357,8 +350,7 @@ test("a hidden thread is left as it is", () => {
 });
 
 test("a full mount that ends without a signal is looked at again", () => {
-  // A selection cleared, a pointer lifted and the release time passing fire nothing the window
-  // listens to, so without this a thread mounted whole for one copy stays whole.
+  // Selection clear and pointer release fire nothing the window listens to; a timer rechecks.
   const step = section(GLUE, "const step = useCallback(", "stepRef.current = step;");
   assert.match(
     step,
@@ -373,8 +365,7 @@ test("a copy that runs across a spacer mounts the rows it stands in for first", 
   assert.match(copy, /spacer\.offsetHeight > 0 && selection\.containsNode\(spacer, true\)/);
   // Synchronous: the browser reads the selection when this handler returns.
   assert.match(copy, /commit\(null, true\);/);
-  // WebKit serialises the selection it resolved before the mount (measured: 19,434 characters
-  // of a 1,985,002 character thread), so the selection is set again, ends back on the spacers.
+  // WebKit serialises the pre-mount selection, so it is set again to end on the spacers.
   assert.match(copy, /range\.compareBoundaryPoints\(Range\.START_TO_START, edge\) > 0/);
   // Rows, read after the mount: a spacer keyed by a pin is replaced by it.
   assert.match(copy, /const \{ topFrom, bottomTo \} = spacerRows\(winRef\.current, lookup\.metas\.length\);\s*modeRef/);
@@ -417,8 +408,7 @@ test("a settled window withholds rows without counting as a pending mount", () =
 test("a hidden thread holds no reader up", () => {
   // A hidden thread must not count as a pending reader, or its turn rail blocks every Compare pane.
   assert.match(GLUE, /const hidden = useCallback\(\(\) => viewportRef\.current\?\.clientHeight === 0, \[viewportRef\]\);/);
-  // And a reader that asks a hidden thread for every row is answered at once: the waiter would
-  // never be resolved, and the request must not turn into a full mount when the thread is shown.
+  // Answered at once, as its waiter would never resolve; no full mount may follow when shown.
   const complete = section(GLUE, "const complete = useCallback(", "[hidden, schedule],");
   const answered = complete.indexOf("if (hidden()) {");
   assert.notEqual(answered, -1);
@@ -438,11 +428,10 @@ test("a full mount nobody is waiting for is dropped", () => {
 test("a jump asks for its row instead of for the whole thread", () => {
   assert.match(GLUE, /export function revealProgressiveRow\(viewport: HTMLElement, messageId: string\): boolean/);
   const reveal = section(GLUE, "const reveal = useCallback(", "[aui, readMetas, viewportRef],");
-  // Mounted already: in the window, or pinned outside it.
   assert.match(reveal, /\(index >= current\.start && index < current\.end\) \|\|\s*current\.pins\?\.includes\(index\)\s*\) \{\s*return true;/);
   // Synchronous, so the caller finds the row in the DOM when this returns.
   assert.match(reveal, /flushSync\(\(\) => \{\s*setWin\(next\);\s*\}\);/);
-  const jump = section(TURNS, "const jumpToTurn = useCallback(", "[viewportRef, detachFromBottom],");
+  const jump = section(TURNS, "async function jumpToMessageIn(", "shineTurn(target);");
   assert.ok(
     jump.indexOf("revealProgressiveRow(viewport, messageId)") < jump.indexOf("completeProgressiveMounts("),
     "the turn rail reveals one row before falling back to a full mount",
@@ -452,9 +441,7 @@ test("a jump asks for its row instead of for the whole thread", () => {
 });
 
 test("the viewport comes from a ref, not a document-wide query", () => {
-  // The Compare panes each mount their own Thread, so a document-wide query finds whichever
-  // viewport comes first rather than the one these rows are in.
-  // Open dialogs are the one document-wide read: they are portaled out of every thread.
+  // Each Compare pane mounts a Thread, so only OPEN_DIALOG may be queried document-wide.
   assert.doesNotMatch(GLUE, /document\.querySelector\((?!OPEN_DIALOG\))/);
   assert.match(GLUE, /viewportRef\.current/);
 });

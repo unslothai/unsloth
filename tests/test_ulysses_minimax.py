@@ -188,3 +188,31 @@ def test_lightning_refuses_packing_and_cache():
         uh.ulysses_lightning_forward(lightning, h, packed_seq_lengths = torch.tensor([4]), group = None)
     with pytest.raises(RuntimeError, match = "cache"):
         uh.ulysses_lightning_forward(lightning, h, past_key_values = object(), group = None)
+
+
+def _graph_ops(out):
+    seen, stack, names = set(), [out.grad_fn], []
+    while stack:
+        node = stack.pop()
+        if node is None or node in seen:
+            continue
+        seen.add(node)
+        names.append(type(node).__name__)
+        stack.extend(next_fn for next_fn, _ in node.next_functions)
+    return names
+
+
+def _lightning_graph_worker(rank, world):
+    lightning = _model("m1").model.layers[0].self_attn
+    h = torch.randn(1, 13, 32, requires_grad = True)
+    out, _ = uh.ulysses_lightning_forward(lightning, h, group = dist.group.WORLD)
+    names = _graph_ops(out)
+    # Four SplitBackward0: the qkv split, then one block split each for q / k / v.
+    assert names.count("SliceBackward0") == 0, names.count("SliceBackward0")
+    assert names.count("SplitBackward0") == 4, names.count("SplitBackward0")
+    out.float().square().sum().backward()
+    assert torch.isfinite(h.grad).all()
+
+
+def test_lightning_splits_blocks_once():
+    _spawn(_lightning_graph_worker, 1)

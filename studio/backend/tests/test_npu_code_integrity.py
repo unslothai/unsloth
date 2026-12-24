@@ -96,7 +96,8 @@ def test_a_refused_lemond_names_the_policy_and_is_not_retried(backend, popen, wi
 
 def test_the_policy_text_alone_is_recognised(backend, popen):
     popen(_refusal(None, text = "An Application Control policy has blocked this file"))
-    with pytest.raises(nb.NpuError, match = "administers this device"):
+    # Smart App Control raises this wording too (#20702), so both remedies are named.
+    with pytest.raises(nb.NpuError, match = "If Smart App Control is on"):
         backend._ensure_running()
 
 
@@ -110,7 +111,7 @@ def test_the_policy_text_alone_is_recognised(backend, popen):
 )
 def test_other_spawn_errors_are_a_plain_npu_error(backend, popen, exc):
     popen(exc)
-    with pytest.raises(nb.NpuError, match = "Lemonade could not start") as info:
+    with pytest.raises(nb.NpuError, match = "The NPU runtime could not start") as info:
         backend._ensure_running()
     assert info.value.__cause__ is exc
     assert "Smart App Control" not in str(info.value)

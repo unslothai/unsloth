@@ -114,10 +114,14 @@ export function orderBySelectedBranch<T extends ParentLinkedMessage>(
 export function resolveSavedBranchHead<T extends ParentLinkedMessage>(
   messages: T[],
   savedHeadId: string | null | undefined,
+  options: { explicitParents?: boolean } = {},
 ): string | undefined {
   if (!savedHeadId) return undefined;
   const sorted = messages.slice().sort(compareStoredMessages);
-  const resolveParent = createParentResolver();
+  // Runtime links are already normalized; legacy inference would chain sibling roots.
+  const resolveParent = options.explicitParents
+    ? (message: T) => message.parentId ?? null
+    : createParentResolver();
   const children = new Map<string, string[]>();
   const order = new Map<string, number>();
   sorted.forEach((message, index) => {

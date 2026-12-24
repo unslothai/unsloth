@@ -133,6 +133,14 @@ def test_cpu_lookup_returns_on_the_ids_device():
     assert torch.equal(out, torch.nn.functional.embedding(ids, table.weight))
 
 
+def _offloaded(module):
+    state = module._get_fsdp_state()
+    groups = getattr(state, "_fsdp_param_groups", None)
+    if groups is None:
+        groups = [state._fsdp_param_group]
+    return any(getattr(fp, "offload_to_cpu", False) for g in groups if g for fp in g.fsdp_params)
+
+
 def _worker(
     rank,
     world,
@@ -142,6 +150,7 @@ def _worker(
     gather = "float32",
     device_bytes = None,
     fraction = None,
+    offload_units = None,
 ):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
@@ -177,8 +186,12 @@ def _worker(
         )
         if fraction is not None:
             config.replicate_io_tables = fraction
+        if offload_units is not None:
+            config.cpu_offload = True
+            config.cpu_offload_units = None if offload_units == "all" else offload_units
         native.shard_model(model, config)
         units = list(model._unsloth_fsdp2_units)
+        offloaded = [_offloaded(u) for u in [*units, model]]
         unit_bytes = [_group_bytes(u) for u in units]
         root_bytes = _group_bytes(model)
         embed, head = model.get_input_embeddings(), model.get_output_embeddings()
@@ -221,6 +234,7 @@ def _worker(
                 "unit_bytes": unit_bytes,
                 "root_bytes": root_bytes,
                 "sharded": sharded,
+                "offloaded": offloaded,
                 "loss_diff": abs(float(loss) - float(ref_loss)),
                 "grad_diff": diff,
                 "missing": missing,
@@ -238,6 +252,7 @@ def _run(
     gather = "float32",
     device_bytes = None,
     fraction = None,
+    offload_units = None,
 ):
     import torch.multiprocessing as mp
 
@@ -245,7 +260,7 @@ def _run(
     out = ctx.Queue()
     mp.start_processes(
         _worker,
-        args = (2, _free_port(), out, replicate, gather, device_bytes, fraction),
+        args = (2, _free_port(), out, replicate, gather, device_bytes, fraction, offload_units),
         nprocs = 2,
         join = True,
         start_method = "spawn",
@@ -291,6 +306,31 @@ def test_old_fraction_keeps_gptoss_share_tables_in_the_root():
 def test_default_on_a_cpu_mesh_keeps_the_layout():
     for r in _run(None):
         assert r["sharded"] == {"embed": True, "head": True}, r
+
+
+def test_partial_cpu_offload_keeps_io_tables_out_of_the_root():
+    tables = 2 * VOCAB * HIDDEN * 4
+    for r in _run(None, device_bytes = _gptoss_share_device(), offload_units = 1):
+        assert r["offloaded"] == [False, False, True, False], r
+        assert r["sharded"] == {"embed": False, "head": False}, r
+        assert r["root_bytes"] < tables // 8, r
+        assert not r["missing"], r
+        assert r["loss_diff"] < 1e-5 and r["grad_diff"] < 1e-5, r
+
+
+def test_auto_offload_resolving_to_all_units_still_trains():
+    for r in _run(None, device_bytes = _gptoss_share_device(), offload_units = "auto"):
+        assert r["offloaded"] == [True, True, True, True], r
+        assert r["sharded"] == {"embed": False, "head": False}, r
+        assert not r["missing"], r
+        assert r["loss_diff"] < 1e-5 and r["grad_diff"] < 1e-5, r
+
+
+def test_full_cpu_offload_still_shards_io_tables_in_the_root():
+    for r in _run(None, device_bytes = _gptoss_share_device(), offload_units = "all"):
+        assert r["offloaded"] == [True, True, True, True], r
+        assert r["sharded"] == {"embed": True, "head": True}, r
+        assert r["loss_diff"] < 1e-5 and r["grad_diff"] < 1e-5, r
 
 
 def test_root_still_gathers_io_tables_when_disabled():

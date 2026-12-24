@@ -10,6 +10,7 @@ import json
 import os
 import re
 import struct
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -17,7 +18,10 @@ from typing import Any, Callable, Optional
 import numpy as np
 
 CONVERTER_VERSION = "1"
-MFLUX_VERSION = "0.22.0"
+# mflux 0.24 requires Python 3.11.
+MFLUX_VERSION = "0.24.0" if sys.version_info >= (3, 11) else "0.22.0"
+# Both share the Z-Image weight layout, so a converted GGUF serves either.
+MFLUX_COMPATIBLE_VERSIONS = frozenset({"0.22.0", "0.24.0"})
 GROUP_SIZE = 32
 OUTPUT_FILENAME = "0.safetensors"
 MARKER_FILENAME = "unsloth_mlx_convert.json"
@@ -532,13 +536,20 @@ def _header_bytes(entries: list[tuple[str, str, list[int]]], metadata: dict[str,
     return blob
 
 
+def _open_gguf(path: os.PathLike | str) -> Any:
+    from gguf import GGUFReader
+
+    from utils.gguf_dims import read_padded_ggufs
+
+    read_padded_ggufs()
+    return GGUFReader(str(path))
+
+
 def planned_output_bytes(
     gguf_path: os.PathLike | str, dense_bits_options: tuple[int, ...] = (0, 8, 4)
 ) -> dict[int, int]:
     """Exact size of the converted transformer per ``dense_bits``, from the GGUF header alone (no tensor data read)."""
-    from gguf import GGUFReader
-
-    reader = GGUFReader(str(gguf_path))
+    reader = _open_gguf(gguf_path)
     _check_types(reader)
     sizes: dict[int, int] = {}
     for bits in dense_bits_options:
@@ -557,15 +568,13 @@ def convert_gguf_to_mflux(
     progress: Optional[Callable[[int, int], None]] = None,
 ) -> dict[str, Any]:
     """Refuses unsupported types before writing; lands the file atomically, marker last."""
-    from gguf import GGUFReader
-
     if dense_bits not in (0, 4, 8):
         raise ValueError(f"dense_bits must be 0, 4 or 8, not {dense_bits}")
     if scale_dtype not in ("bf16", "f16"):
         raise ValueError(f"scale_dtype must be 'bf16' or 'f16', not {scale_dtype!r}")
     started = time.perf_counter()
     gguf_path = Path(gguf_path)
-    reader = GGUFReader(str(gguf_path))
+    reader = _open_gguf(gguf_path)
     counts = _check_types(reader)
     jobs, bits_count = _plan(reader, dense_bits = dense_bits, scale_dtype = scale_dtype)
     entries = [entry for job in jobs for entry in job.outputs]

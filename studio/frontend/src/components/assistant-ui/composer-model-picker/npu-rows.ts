@@ -33,11 +33,18 @@ export function npuPickerRows(
     }));
 }
 
-/** Whether Discover shows the NPU notice: setup before the runtime is ready, or a failed listing after. */
+/** NPU notice: setup pending, listing loading (else it vanishes after Enable), or it failed. */
 export function npuNoticeShown(
-  catalog: { ready: boolean; listError: string | null } | null,
+  catalog: {
+    ready: boolean;
+    listError: string | null;
+    models: readonly unknown[] | null;
+  } | null,
 ): boolean {
-  return catalog !== null && (!catalog.ready || catalog.listError !== null);
+  return (
+    catalog !== null &&
+    (!catalog.ready || catalog.listError !== null || catalog.models === null)
+  );
 }
 
 /** Org whose Hugging Face avatar marks an NPU row: its repo's owner, else FastFlowLM. */

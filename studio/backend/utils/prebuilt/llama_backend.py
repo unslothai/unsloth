@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Mapping, Optional
 
 # The standalone installer imports this map, so both share one vocabulary.
@@ -17,6 +18,7 @@ INSTALL_KIND_BACKENDS: dict[str, str] = {
     "linux-rocm": "rocm",
     "windows-hip": "rocm",
     "windows-rocm": "rocm",
+    "linux-sycl": "sycl",
     "linux-vulkan": "vulkan",
     "windows-vulkan": "vulkan",
     "windows-arm64-vulkan": "vulkan",
@@ -31,9 +33,28 @@ INSTALL_KIND_BACKENDS: dict[str, str] = {
 # metal is absent: it is the only macOS build, so there is nothing to choose.
 REQUESTABLE_BACKENDS = ("auto", "cpu", "cuda", "rocm", "vulkan")
 
+# One replaced build per backend: switching back is a rename, not a download.
+BACKEND_CACHE_DIR_NAME = ".backend-cache"
+PARKABLE_BACKENDS = tuple(sorted(set(INSTALL_KIND_BACKENDS.values())))
+
+
+def backend_cache_root(install_dir: Path) -> Path:
+    inner = Path(install_dir) / BACKEND_CACHE_DIR_NAME
+    return inner if inner.is_dir() else Path(install_dir).parent / BACKEND_CACHE_DIR_NAME
+
+
+def backend_cache_slot(
+    install_dir: Path,
+    backend: str,
+    root: Optional[Path] = None,
+) -> Path:
+    return (root or backend_cache_root(install_dir)) / f"{Path(install_dir).name}.{backend}"
+
+
 # Longest-token-first, so "cuda13-older" cannot read as something else.
 _ASSET_BACKEND_TOKENS = (
     ("vulkan", "vulkan"),
+    ("sycl", "sycl"),
     ("cuda", "cuda"),
     ("rocm", "rocm"),
     ("hip", "rocm"),
@@ -43,13 +64,12 @@ _ASSET_BACKEND_TOKENS = (
 
 
 def normalize_backend(value: Any) -> Optional[str]:
-    """Return a canonical backend name, or None for an unknown value."""
     if not isinstance(value, str) or not value.strip():
         return None
     backend = value.strip().lower()
     if backend == "hip":
         return "rocm"
-    if backend in REQUESTABLE_BACKENDS or backend == "metal":
+    if backend in REQUESTABLE_BACKENDS or backend in ("metal", "sycl"):
         return backend
     return None
 
@@ -61,7 +81,6 @@ def normalize_backend_request(value: Any) -> Optional[str]:
 
 
 def is_requestable_backend(value: Any) -> bool:
-    """Whether this build knows how to install ``value``."""
     return normalize_backend_request(value) is not None
 
 
@@ -72,7 +91,6 @@ def backend_for_install_kind(install_kind: Any) -> Optional[str]:
 
 
 def install_kinds_for_backend(backend: Any) -> frozenset[str]:
-    """Return every install kind that satisfies ``backend``."""
     normalized = normalize_backend(backend)
     if normalized is None:
         return frozenset()
@@ -108,7 +126,6 @@ def backend_from_asset_name(asset: Any) -> Optional[str]:
 
 
 def marker_backend(marker: Optional[Mapping[str, Any]]) -> Optional[str]:
-    """What the install described by ``marker`` runs on, or None if unknowable."""
     if not marker:
         return None
     recorded = normalize_backend(marker.get("backend"))

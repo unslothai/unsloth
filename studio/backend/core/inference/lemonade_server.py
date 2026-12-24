@@ -12,6 +12,7 @@ import re
 import secrets
 import socket
 import subprocess
+import sys
 import threading
 import time
 import weakref
@@ -103,6 +104,7 @@ class LemonadeServer:
         flm_model_dir: Path,
         log_dir: Optional[Path] = None,
         flm_config_path: Optional[Path] = None,
+        flm_binary: Optional[Path] = None,
     ) -> None:
         self.binary = Path(binary)
         self.log_dir = Path(log_dir) if log_dir is not None else None
@@ -114,6 +116,7 @@ class LemonadeServer:
         self.flm_model_dir = Path(flm_model_dir)
         # FastFlowLM's model_list.json with Studio's converted model added; None keeps FastFlowLM's.
         self.flm_config_path = Path(flm_config_path) if flm_config_path else None
+        self.flm_binary = flm_binary
         self.port: Optional[int] = None
         self.api_key: Optional[str] = None
         self._process: Optional[subprocess.Popen] = None
@@ -294,7 +297,7 @@ class LemonadeServer:
                 return
             self._stop_requested.clear()
             if is_process_shutting_down():
-                raise LemonadeUnavailable("Unsloth is shutting down; not starting Lemonade.")
+                raise LemonadeUnavailable("Unsloth is shutting down; not starting the NPU runtime.")
             self.cache_dir.mkdir(parents = True, exist_ok = True)
             self.flm_model_dir.mkdir(parents = True, exist_ok = True)
             self._write_config()
@@ -312,13 +315,15 @@ class LemonadeServer:
                     )
                     if is_process_shutting_down():
                         raise LemonadeUnavailable(
-                            "Unsloth is shutting down; not starting Lemonade."
+                            "Unsloth is shutting down; not starting the NPU runtime."
                         )
                     continue
                 if self.last_returncode is None and not self._stop_requested.is_set():
-                    message = f"Lemonade did not answer its health check within {timeout:g} s."
+                    message = (
+                        f"The NPU runtime did not answer its health check within {timeout:g} s."
+                    )
                 else:
-                    message = "Lemonade did not start."
+                    message = "The NPU runtime did not start."
                 error = LemonadeUnavailable(f"{message} Last output:\n{tail}")
                 error.returncode = self.last_returncode
                 raise error
@@ -328,15 +333,30 @@ class LemonadeServer:
         port = self._find_free_port()
         api_key = secrets.token_urlsafe(32)
         env = child_env_without_native_path_secret()
+        try:
+            from utils.hf_cache_settings import get_hf_cache_paths
+
+            # lemond pulls ONNX models into HF_HUB_CACHE: follow a Models folder changed since startup.
+            env = get_hf_cache_paths().child_env(env)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not read the Hugging Face cache setting for lemond: %s", exc)
         # Lemonade CI mode forces debug even when config.json specifies info.
         env.pop("LEMONADE_CI_MODE", None)
         env["LEMONADE_API_KEY"] = api_key
         env["FLM_MODEL_PATH"] = str(self.flm_model_dir)
         env["FLM_DISABLE_UPDATE_CHECK"] = "1"
+        if self.flm_binary is not None:
+            env["LEMONADE_FLM_NPU_BIN"] = str(self.flm_binary)
         if self.flm_config_path is not None:
             env["FLM_CONFIG_PATH"] = str(self.flm_config_path)
+        # flm_host.py stands in for lemond where it would be refused; it runs on Studio's Python.
+        launcher = (
+            [sys.executable, str(self.binary)]
+            if self.binary.suffix == ".py"
+            else [str(self.binary)]
+        )
         cmd = [
-            str(self.binary),
+            *launcher,
             str(self.cache_dir),
             str(self.config_dir),
             "--port",
@@ -377,7 +397,7 @@ class LemonadeServer:
             # Shutdown may have swept children before this process was adopted.
             if is_process_shutting_down():
                 self._kill_locked()
-                raise LemonadeUnavailable("Unsloth is shutting down; not starting Lemonade.")
+                raise LemonadeUnavailable("Unsloth is shutting down; not starting the NPU runtime.")
         except BaseException:
             self._close_log_file(log_file)
             raise
@@ -495,7 +515,7 @@ class LemonadeServer:
         timeout: float = 60.0,
     ) -> httpx.Response:
         if not self.is_alive():
-            raise LemonadeUnavailable("Lemonade is not running.")
+            raise LemonadeUnavailable("The NPU runtime is not running.")
         try:
             # The load owns its window; of the reads only a catalog listing makes lemond print.
             other = path != "/v1/load" and (
@@ -515,7 +535,7 @@ class LemonadeServer:
                 detail = " (process exited)"
                 if path != "/v1/load":
                     detail += f". Last output:\n{self.log_tail()}"
-            raise LemonadeUnavailable(f"Lemonade request {path} failed: {exc}{detail}") from exc
+            raise LemonadeUnavailable(f"NPU runtime request {path} failed: {exc}{detail}") from exc
 
     @contextmanager
     def stream(
@@ -528,7 +548,7 @@ class LemonadeServer:
     ):
         """``httpx.Client.stream`` against lemond, for server-sent progress."""
         if not self.is_alive():
-            raise LemonadeUnavailable("Lemonade is not running.")
+            raise LemonadeUnavailable("The NPU runtime is not running.")
         with (
             self._other_operation(),
             self._client.stream(

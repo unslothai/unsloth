@@ -5,8 +5,10 @@
 
 import { normalizeTensorSplit, reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { authFetch } from "@/features/auth";
+import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { GpuIndexKind } from "@/hooks/gpu-selection";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import { dropShadowedExtraArgs } from "../model-config/llama-extra-args";
 import {
   normalizeGgufVariantIdentity,
   normalizeModelIdentity,
@@ -27,10 +29,12 @@ const OVERRIDES_URL = "/api/settings/openai-auto-switch/overrides";
 export interface ApiModelOverride {
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
+  engine_mtp?: "auto" | "on" | "off";
+  engine_parallel_requests?: number | null;
   // biome-ignore lint/style/useNamingConvention: API schema
   llama_extra_args?: string[];
   // biome-ignore lint/style/useNamingConvention: API schema
@@ -46,6 +50,7 @@ export interface ApiModelOverride {
   mlx_int8_prefill?: boolean;
   mlx_ane_prefill?: boolean;
   mlx_fast_verify?: boolean;
+  mlx_preserve_dtype?: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
   mlx_ple_offload?: "off" | number | null;
   // biome-ignore lint/style/useNamingConvention: API schema
@@ -283,6 +288,53 @@ export async function fetchLoadExtraArgs(
   return resolvedFrom(resolved ?? {});
 }
 
+export const PICK_OVERRIDE_TIMEOUT_MS = 3_000;
+
+/**
+ * The config a plain pick loads with. A row with load settings is the whole config, as the API
+ * auto-switch reads it: a save omits defaults, so filling gaps locally would revive a field another
+ * client cleared. Launch flags stay local: sent explicitly, a stored flag would skip the stripping
+ * of flags its own fields shadow. No row, an error or a timeout loads the local copy.
+ */
+export async function resolvePickConfig(
+  loadId: string,
+  aliasId: string,
+  ggufVariant: string | null | undefined,
+  readLocal: () => PerModelConfig | null,
+): Promise<PerModelConfig | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let row: ApiModelOverride | null;
+  try {
+    row = await Promise.race([
+      fetchLoadModelOverride(loadId, aliasId, ggufVariant),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Saved model settings timed out")),
+          PICK_OVERRIDE_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } catch {
+    return readLocal();
+  } finally {
+    clearTimeout(timer);
+  }
+  const local = readLocal();
+  const tuning = { ...row };
+  delete tuning.llama_extra_args;
+  if (!presentOverride(tuning)) {
+    return local;
+  }
+  const config = fromApiOverride(tuning, {
+    ...DEFAULT_PER_MODEL_CONFIG,
+    llamaExtraArgs: local?.llamaExtraArgs,
+  });
+  if (config.llamaExtraArgs) {
+    config.llamaExtraArgs = dropShadowedExtraArgs(config.llamaExtraArgs, config);
+  }
+  return config;
+}
+
 /** llama-server arguments only apply to GGUF loads. */
 export function panelOverrideRow(
   override: ApiModelOverride | null,
@@ -341,6 +393,9 @@ export function fromApiOverride(
       override.engine_gpu_memory_utilization ??
       local.engineGpuMemoryUtilization ??
       null,
+    engineMtp: override.engine_mtp ?? local.engineMtp ?? "auto",
+    engineParallelRequests:
+      override.engine_parallel_requests ?? local.engineParallelRequests ?? null,
     customContextLength: serverStatesPin
       ? (override.custom_context_length ?? null)
       : local.customContextLength,
@@ -372,6 +427,7 @@ export function fromApiOverride(
     mlxInt8Prefill: override.mlx_int8_prefill ?? local.mlxInt8Prefill,
     mlxAnePrefill: override.mlx_ane_prefill ?? local.mlxAnePrefill,
     mlxFastVerify: override.mlx_fast_verify ?? local.mlxFastVerify,
+    mlxPreserveDtype: override.mlx_preserve_dtype ?? local.mlxPreserveDtype,
     mlxPleOffload: override.mlx_ple_offload ?? local.mlxPleOffload,
     mlxExpertOffload: override.mlx_expert_offload ?? local.mlxExpertOffload,
     npuPowerMode: override.npu_power_mode ?? local.npuPowerMode,
@@ -411,6 +467,8 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
     engine_kv_cache_dtype: config.engineKvCacheDtype ?? "auto",
     engine_seed: config.engineSeed ?? null,
     engine_gpu_memory_utilization: config.engineGpuMemoryUtilization ?? null,
+    engine_mtp: config.engineMtp ?? "auto",
+    engine_parallel_requests: config.engineParallelRequests ?? null,
     // Sent even at Auto: the server keeps a stored knob the payload omits.
     mlx_ple_offload: config.mlxPleOffload ?? null,
     mlx_expert_offload: config.mlxExpertOffload ?? null,
@@ -487,6 +545,9 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
   if (config.mlxFastVerify) {
     payload.mlx_fast_verify = true;
   }
+  if (config.mlxPreserveDtype) {
+    payload.mlx_preserve_dtype = true;
+  }
   if (config.loadIn4bit === false) {
     payload.load_in_4bit = false;
   }
@@ -513,8 +574,7 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
     const tensorSplit = normalizeTensorSplit(config.tensorSplit, config.selectedGpuIds);
     // Explicit null clears a saved split; an older client omitting it keeps its value.
     payload.tensor_split = tensorSplit;
-    // Sent only when it is not the legacy default, so a physical pin's payload is
-    // unchanged from before this field.
+    // Sent only when not the legacy default, so physical pins keep their pre-field payload.
     if (gpuIndexKind !== "physical") {
       payload.gpu_index_kind = gpuIndexKind;
     }

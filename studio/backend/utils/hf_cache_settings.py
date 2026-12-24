@@ -72,6 +72,10 @@ class HuggingFaceCachePaths:
         env["HF_HUB_CACHE"] = str(self.hub_cache)
         env["HF_XET_CACHE"] = str(self.xet_cache)
         env.pop("HUGGINGFACE_HUB_CACHE", None)
+        from utils.hf_xet_fallback import xet_data_patience
+
+        # Loaders in a worker call unsloth_zoo directly, which reads its stall window from the environment.
+        env["UNSLOTH_XET_STALL_TIMEOUT"] = str(xet_data_patience())
         return env
 
 
@@ -429,6 +433,20 @@ def download_cache_paths(download_dir: Optional[str]) -> HuggingFaceCachePaths:
     return HuggingFaceCachePaths(
         home,
         home / "hub",
+        _canonical(xet) if xet else home / "xet",
+        "studio",
+    )
+
+
+def paths_for_known_hub_cache(hub_cache: Path) -> HuggingFaceCachePaths:
+    active = get_hf_cache_paths()
+    if _canonical(active.hub_cache) == hub_cache:
+        return active
+    home = hub_cache.parent
+    xet = _EXPLICIT_CACHE_ENV.get("HF_XET_CACHE")
+    return HuggingFaceCachePaths(
+        home,
+        hub_cache,
         _canonical(xet) if xet else home / "xet",
         "studio",
     )

@@ -57,6 +57,7 @@ export function ConnectedModelInfoDialog({
   modelId,
   displayName,
   providerName,
+  providerId,
   providerType,
   apiType,
   baseUrl,
@@ -68,6 +69,7 @@ export function ConnectedModelInfoDialog({
   modelId: string;
   displayName: string;
   providerName: string;
+  providerId?: string;
   providerType: string;
   apiType?: ProviderApiType;
   baseUrl?: string | null;
@@ -85,6 +87,7 @@ export function ConnectedModelInfoDialog({
     apiType,
   });
   const reasoning = getExternalReasoningCapabilities(providerType, modelId, {
+    id: providerId,
     isReasoningProvider,
     reasoningConfig,
     baseUrl,
@@ -124,7 +127,7 @@ export function ConnectedModelInfoDialog({
             {/* break-all, not break-words: an id has no spaces to break at. */}
             <span className="break-all font-mono">{modelId}</span>
           </Field>
-          <Field label="Connection">{providerName}</Field>
+          <Field label="Provider">{providerName}</Field>
           {baseUrl ? (
             <Field label="Endpoint">
               <span className="break-all font-mono">{baseUrl}</span>
@@ -147,7 +150,7 @@ export function ConnectedModelInfoDialog({
             {publishedMaxOutput ? (
               <span className="tabular-nums">{tokens(publishedMaxOutput)}</span>
             ) : (
-              <Unset>Follows the connection</Unset>
+              <Unset>Follows the provider</Unset>
             )}
           </Field>
           <Field label="Reasoning">

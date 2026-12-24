@@ -14,6 +14,8 @@ if str(_BACKEND) not in sys.path:
 
 from core.inference.chat_eos import (  # noqa: E402
     chat_eos_repair,
+    merge_chat_eos_ids,
+    post_tool_suppress_ids,
     resolve_chat_turn_end_eos_ids,
     resolve_chat_turn_end_eos_ids_using,
 )
@@ -125,3 +127,52 @@ def test_repair_noop_when_already_covered():
 
 def test_repair_noop_when_no_turn_end_ids():
     assert chat_eos_repair(248044, []) is None
+
+
+def test_merge_keeps_checkpoint_stops():
+    # Gemma 4: the template names <turn|> (106) but not the tool handoff (50).
+    assert merge_chat_eos_ids([1, 106, 50], [106]) == [1, 50, 106]
+
+
+def test_merge_without_checkpoint_stops_keeps_turn_end_ids():
+    assert merge_chat_eos_ids(None, [248044, 248046]) == [248044, 248046]
+
+
+def test_merge_accepts_a_single_checkpoint_stop():
+    assert merge_chat_eos_ids(2, [7]) == [2, 7]
+
+
+_GEMMA4_TOK = _FakeTokenizer(106, token_ids = {"<|tool_response>": 50}, unk_token_id = 3)
+_GEMMA4_RESULT = (
+    "<|turn>model\n<|tool_call>call:f{}<tool_call|><|tool_response>response:f{}<tool_response|>"
+)
+
+
+def test_post_tool_prompt_suppresses_the_handoff_stop():
+    assert post_tool_suppress_ids(_GEMMA4_TOK, _GEMMA4_RESULT, [1, 50, 106]) == [50]
+
+
+def test_handoff_stop_stays_available_everywhere_else():
+    for prompt in (
+        "<|turn>user\nhi<turn|>\n<|turn>model\n",
+        "<|turn>model\n<|tool_call>call:f{}<tool_call|>",  # a continued reply ending in a complete call
+        "<|turn>model\n<|channel>thought\n",
+        _GEMMA4_RESULT + "The answer",
+        _GEMMA4_RESULT + "<|channel>thought\n",
+        "<tool_response|><turn|>\n<|turn>model\n",
+        "",
+        None,
+    ):
+        assert post_tool_suppress_ids(_GEMMA4_TOK, prompt, [1, 50, 106]) == []
+
+
+def test_handoff_suppression_needs_the_handoff_to_be_a_stop():
+    assert post_tool_suppress_ids(_GEMMA4_TOK, _GEMMA4_RESULT, [106]) == []
+    unknown = _FakeTokenizer(2, unk_token_id = 3)
+    assert post_tool_suppress_ids(unknown, _GEMMA4_RESULT, [2, 7]) == []
+
+
+def test_handoff_suppression_never_blocks_eos_through_a_shared_unk_id():
+    # The marker is absent, so the lookup returns unk, which is also the eos here.
+    tok = _FakeTokenizer(2, unk_token_id = 2)
+    assert post_tool_suppress_ids(tok, _GEMMA4_RESULT, [2]) == []

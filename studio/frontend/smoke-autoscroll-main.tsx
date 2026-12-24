@@ -88,6 +88,7 @@ function Harness(): ReactElement {
     <IntentAwareScrollProvider value={context}>
       <div
         data-smoke="viewport"
+        className="aui-stream-viewport"
         ref={(element) => {
           viewportRef.current = element;
           ref(element);
@@ -97,7 +98,6 @@ function Harness(): ReactElement {
           width: "760px",
           overflowY: "auto",
           padding: "16px",
-          paddingBottom: "var(--aui-scroll-stabilizer, 0px)",
         }}
       >
         {blocks.map((id) => (
@@ -109,6 +109,7 @@ function Harness(): ReactElement {
           {tail}
         </p>
         <div ref={spacerRef} data-smoke="spacer" style={{ height: "0px" }} />
+        <div className="aui-scroll-stabilizer" aria-hidden={true} />
       </div>
     </IntentAwareScrollProvider>
   );

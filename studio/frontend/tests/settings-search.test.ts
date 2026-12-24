@@ -5,30 +5,40 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  SETTINGS_SEARCH_INDEX,
   SETTINGS_SEARCH_KEYWORDS,
   createSettingsSearchIndex,
   renderedSearchEntries,
+  searchRowMatches,
+  searchTabMatches,
+  settingsSearchRows,
 } from "../src/features/settings/settings-search.ts";
 import { OWNER_ONLY_SETTINGS_TABS } from "../src/features/settings/settings-tab-visibility.ts";
 import { en } from "../src/i18n/locales/en.ts";
+import { foldSearchText as normalizeSearchText, searchTerms as searchTokens } from "../src/lib/search-match.ts";
 
 const UPDATE_ENTRY = "settings.about.updates";
 const INTERFACE_SCALE_ENTRY = "settings.appearance.custom.interfaceScale.label";
 
-test("composer searches route to Chat, with no stale Appearance results", () => {
+test("composer behavior searches route to Chat, composer layout to Appearance", () => {
   const keys = [
     "composerSettings.title",
     "composerSettings.sendShortcut",
     "composerSettings.followUp",
     "composerSettings.shareDraft",
-    "composerSettings.plainText",
+    "composerSettings.draftPreview",
     "composerSettings.richPaste",
     "settings.chat.pastedTextThreshold",
     "composerSettings.showContext",
+    "settings.appearance.custom.sentAttachments.label",
+  ];
+  const appearanceKeys = [
+    "settings.appearance.composer.title",
     "settings.appearance.custom.chatWidth.label",
     "settings.chat.composerPosition",
     "chatBackground.outline",
-    "settings.appearance.custom.sentAttachments.label",
+    "settings.chat.modelPickerSize.title",
+    "settings.chat.modelSelection.pickerMonochromeIcons",
   ];
   for (const desktop of [false, true]) {
     const index = createSettingsSearchIndex({ desktop, closeToTray: desktop, menuBarIcon: false });
@@ -38,7 +48,12 @@ test("composer searches route to Chat, with no stale Appearance results", () => 
       );
       assert.deepEqual(tabs, ["chat"], `${key} has exactly one destination`);
     }
-    assert.ok(!index.appearance.includes("settings.appearance.composer.title"));
+    for (const key of appearanceKeys) {
+      const tabs = Object.entries(index).flatMap(([tab, entries]) =>
+        entries.filter((entry) => entry === key).map(() => tab),
+      );
+      assert.deepEqual(tabs, ["appearance"], `${key} has exactly one destination`);
+    }
   }
 });
 
@@ -99,6 +114,7 @@ test("model memory rows are reachable by the terms the feature is about", () => 
 const DESKTOP_STARTUP_ENTRIES = [
   "settings.general.startup.sectionTitle",
   "settings.general.startup.launchAtLogin",
+  "settings.general.desktopApp.serverPort",
 ] as const;
 const CLOSE_TO_TRAY_ENTRY = "settings.general.startup.closeToTray";
 const CURRENT_DATE_ENTRY = "settings.chat.currentDate.label";
@@ -160,9 +176,11 @@ test("menu bar icon is searchable only when the platform supports it", () => {
   const windows = createSettingsSearchIndex({ desktop: true, closeToTray: true, menuBarIcon: false });
   const browser = createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false });
 
-  assert.ok(mac.general.includes(MENU_BAR_ICON_ENTRY));
-  assert.ok(!windows.general.includes(MENU_BAR_ICON_ENTRY));
-  assert.ok(!browser.general.includes(MENU_BAR_ICON_ENTRY));
+  for (const entry of [MENU_BAR_ICON_ENTRY, "settings.general.startup.hideFromDock"] as const) {
+    assert.ok(mac.general.includes(entry));
+    assert.ok(!windows.general.includes(entry));
+    assert.ok(!browser.general.includes(entry));
+  }
 });
 
 test("the endpoint rows are searchable only while Hugging Face serves, as they render", () => {
@@ -272,5 +290,102 @@ test("ML startup warmup is searchable in General for the owner on web and deskto
       assert.ok(renderedSearchEntries(index, "general", "huggingface", true).includes(entry));
       assert.ok(!renderedSearchEntries(index, "general", "huggingface", false).includes(entry));
     }
+  }
+});
+
+const translate = (key: string): string =>
+  key
+    .split(".")
+    .reduce<unknown>(
+      (node, part) => (node as Record<string, unknown>)?.[part],
+      en,
+    ) as string;
+
+function searchTab(tab: "personalization" | "resources", query: string): string[] {
+  const index = createSettingsSearchIndex({
+    desktop: false,
+    closeToTray: false,
+    menuBarIcon: false,
+  });
+  const rows = settingsSearchRows(
+    renderedSearchEntries(index, tab, "huggingface"),
+    tab,
+    translate,
+  );
+  const tabHaystack = normalizeSearchText(
+    tab === "personalization" ? "Personalization" : "System",
+  );
+  const tokens = searchTokens(query);
+  return rows
+    .filter((row) => searchRowMatches(row, tabHaystack, tokens))
+    .map((row) => row.label);
+}
+
+test("searching memory finds the learned memory rows, in render order", () => {
+  const hits = searchTab("personalization", "Memory");
+  for (const label of [
+    "Memory",
+    "Use memory",
+    "Memories for",
+    "Custom instructions",
+  ]) {
+    assert.ok(hits.includes(label), `"Memory" finds ${label}`);
+  }
+  assert.ok(hits.indexOf("Memory") < hits.indexOf("Custom instructions"));
+  assert.ok(searchTab("personalization", "remember facts").includes("Use memory"));
+  assert.ok(searchTab("personalization", "memories").includes("Use memory"));
+});
+
+test("every learned memory label is a rendered scroll target", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(
+    new URL(
+      "../src/features/settings/components/learned-memory-section.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  for (const label of ["Memory", "Use memory", "Memories for"]) {
+    assert.match(source, new RegExp(`(title|label)="${label}"`));
+  }
+});
+
+test("words match in any order and may name the tab", () => {
+  assert.ok(
+    searchTab("resources", "memory gpu").includes(
+      en.settings.resources.modelMemory.keepResident,
+    ),
+  );
+  assert.ok(searchTab("personalization", "personalization memory").includes("Use memory"));
+  assert.equal(searchTab("personalization", "personalization").length < 15, true);
+  assert.deepEqual(searchTab("personalization", "memory zzzz"), []);
+});
+
+test("search ignores case and accents", () => {
+  assert.equal(normalizeSearchText("Mémoire ÉLÈVE"), "memoire eleve");
+  assert.deepEqual(searchTokens("  Use   MEMORY "), ["use", "memory"]);
+  assert.ok(
+    searchTabMatches(normalizeSearchText("API keys"), searchTokens("keys api")),
+  );
+  assert.equal(searchTabMatches(normalizeSearchText("API keys"), []), false);
+});
+
+test("llama.cpp searches find the engine rows and the custom folder on System", () => {
+  const index = createSettingsSearchIndex({ desktop: true, closeToTray: true, menuBarIcon: false });
+  const rows = settingsSearchRows(index.resources, "resources", translate);
+  const tabHaystack = normalizeSearchText("System");
+  const hits = (query: string) =>
+    rows.filter((row) => searchRowMatches(row, tabHaystack, searchTokens(query))).map((row) => row.label);
+  for (const query of ["llama", "llama.cpp", "custom llama", "llama-server"]) {
+    assert.ok(hits(query).includes("Custom llama.cpp folder"), `${query}: ${hits(query).join(", ")}`);
+  }
+  assert.ok(hits("gguf engine").includes("GGUF inference engine"));
+});
+
+test("MCP and provider searches lead to the Connectors header", () => {
+  const [row] = settingsSearchRows(SETTINGS_SEARCH_INDEX.connectors, "connectors", (key) => key);
+  assert.equal(row.label, "settings.tabs.connectors");
+  for (const term of ["mcp", "oauth", "github", "gmail", "google workspace", "notion"]) {
+    assert.ok(row.haystack.includes(term), term);
   }
 });

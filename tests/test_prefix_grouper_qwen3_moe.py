@@ -291,11 +291,87 @@ def test_grads_match_per_row(monkeypatch):
     assert worst <= GRAD_TOL
 
 
+def _vllm_rebuilt(model):
+    # Mimics unsloth_zoo copy_attributes: per-module config deepcopy.
+    from copy import deepcopy
+    from transformers.configuration_utils import PretrainedConfig
+
+    for module in model.modules():
+        config = module.__dict__.get("config", None)
+        if isinstance(config, PretrainedConfig):
+            module.config = deepcopy(config)
+    model.config.unsloth_version = "test"  # the loader edits the root copy afterwards
+    return model
+
+
+def test_fast_inference_rebuilt_model_is_covered():
+    model = _vllm_rebuilt(_model(_config()))
+    attn = model.model.layers[0].self_attn
+    assert attn.config is not model.config
+    assert pg.prefix_seg_info_applied(model) is True
+    assert getattr(model, pghf.MOE_OK_ATTR, False) is True
+    worst = _max_diff(model, _groups(seed = 11))
+    print(f"[pg-moe] vLLM-rebuilt max |PG - per-row| = {worst:.3e} nats")
+    assert worst <= TOL
+
+
+def test_rebuilt_model_with_a_different_layer_config_stays_off():
+    model = _vllm_rebuilt(_model(_config()))
+    model.model.layers[1].self_attn.config.sliding_window = 4
+    assert pg.prefix_seg_info_applied(model) is False
+    assert not getattr(model, pghf.MOE_OK_ATTR, False)
+
+
 def test_moe_needs_opt_in(monkeypatch):
     monkeypatch.setenv(pghf.MOE_ENV, "0")
     model = _model(_config())
     assert pg.prefix_seg_info_applied(model) is False
     assert not getattr(model, pghf.MOE_OK_ATTR, False)
+
+
+@pytest.mark.parametrize(
+    "device_type, quant, zoo_replays, expected",
+    [
+        ("cuda", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, True, True),
+        ("cuda", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, False, True),
+        ("cuda", "bnb_config_object", True, True),
+        ("cuda", None, True, True),
+        ("cuda", None, False, False),
+        ("cuda", {"load_in_8bit": True, "quant_method": "bitsandbytes"}, True, False),
+        ("cuda", {"quant_method": "fp8"}, True, False),
+        ("hip", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, True, False),
+        ("hip", None, True, False),
+        ("xpu", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, True, False),
+        ("cpu", None, True, False),
+    ],
+)
+def test_moe_default_on_for_4bit_and_16bit_on_nvidia_cuda_only(
+    monkeypatch, device_type, quant, zoo_replays, expected
+):
+    """Unset: on for 4-bit and unquantized loads on NVIDIA CUDA (where the GRPO A/B gained speed and peak); 16-bit
+    only with a zoo whose PG forward replays the expert GEMMs. Other quantized loads, ROCm and other devices stay
+    off."""
+    monkeypatch.delenv(pghf.MOE_ENV, raising = False)
+    monkeypatch.setitem(
+        sys.modules, "unsloth.device_type", types.SimpleNamespace(DEVICE_TYPE = device_type)
+    )
+    monkeypatch.setattr(pghf, "_zoo_replays_16bit_experts", lambda: zoo_replays)
+    config = _config()
+    if quant == "bnb_config_object":
+        from transformers import BitsAndBytesConfig
+        quant = BitsAndBytesConfig(load_in_4bit = True)
+    if quant is not None:
+        config.quantization_config = quant
+    assert pghf.moe_opt_in(config) is expected
+    assert pghf.moe_opt_in() is False
+    model = _model(config)
+    assert pg.prefix_seg_info_applied(model) is expected
+    assert bool(getattr(model, pghf.MOE_OK_ATTR, False)) is expected
+    # Explicit values win for every load and device.
+    monkeypatch.setenv(pghf.MOE_ENV, "1")
+    assert pghf.moe_opt_in() is True and pghf.moe_opt_in(config) is True
+    monkeypatch.setenv(pghf.MOE_ENV, "0")
+    assert pghf.moe_opt_in(config) is False
 
 
 def test_routing_replay_keeps_it_off(monkeypatch):

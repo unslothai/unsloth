@@ -24,10 +24,13 @@ from __future__ import annotations
 
 import os
 import threading
+import weakref
 from functools import lru_cache
 from typing import Any, Optional
 
 from . import diffusion_vae_fused as fused
+from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 STRIPS_ENV = "UNSLOTH_FLUX_VAE_STRIPS"
 FULL_MAP_ENV = "UNSLOTH_FLUX_VAE_FULL_MAP"
@@ -71,16 +74,22 @@ def _portable() -> bool:
     return bool(getattr(_LOCAL, "portable", False))
 
 
+def _fold_allowed() -> bool:
+    # False on a decoder whose strip decode or fold already failed (``full_map_decode``)
+    return bool(getattr(_LOCAL, "fold", True))
+
+
 def strips_forced() -> bool:
     return os.environ.get(STRIPS_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 # (major, minor) compute capabilities where every strip decode measured within A/A noise of the fused one or faster:
 # with the upsample written into the strip and its bias carried (``CARRY_CAPS``: FLUX.1 / SDXL / FLUX.2 decoders at
-# 1024 and 2048 px, 3.5-7.4% faster than the fused decode on T4, A100, L4 and RTX PRO 6000), else the older upsample
-# (``ALWAYS_CAPS``: A100 3% slower). Other cards (H100, B200) take strips only for decodes the fused path would not fit.
+# 1024 and 2048 px, 3.5-7.4% faster than the fused decode on T4, A100, L4, RTX PRO 6000 (sm_120) and Blackwell GB10
+# (sm_121)), else the older upsample (``ALWAYS_CAPS``: A100 3% slower). Other cards (H100, B200) take strips only for
+# decodes the fused path would not fit.
 ALWAYS_CAPS = frozenset({(7, 5), (8, 9)})
-CARRY_CAPS = frozenset({(7, 5), (8, 0), (8, 9), (12, 0)})
+CARRY_CAPS = frozenset({(7, 5), (8, 0), (8, 9), (12, 0), (12, 1)})
 
 
 def strip_caps() -> frozenset:
@@ -276,7 +285,12 @@ def decoder_ok(decoder: Any, kernels: bool = True) -> bool:
 
 
 def _steps(rows: int, elems: int) -> int:
-    strip = STRIP_ELEMS or getattr(_LOCAL, "strip", None) or 1 << 24
+    strip = (
+        getattr(_LOCAL, "check_strip", None)
+        or STRIP_ELEMS
+        or getattr(_LOCAL, "strip", None)
+        or 1 << 24
+    )
     pieces = max(1, -(-int(elems) // strip))
     return max(1, -(-int(rows) // pieces))
 
@@ -307,9 +321,28 @@ def _stats(
     return fused.group_norm_stats(x.unsqueeze(2), norm, in_bias)
 
 
+# MPS converts the dtype of a row band that does not start at row 0 of a channels-last map wrongly (unsloth#23730):
+# the read (``.float()``) on torch 2.10 / 2.11, the write (a converting ``copy_``) on 2.14. On MPS a band is made
+# dense before it is widened and a result is narrowed before it is written; elsewhere both are the plain view / copy.
+def _dense(t: Any) -> Any:
+    return t.contiguous() if t.device.type == "mps" else t
+
+
+def _rows(x: Any, a: int, n: int) -> Any:
+    """Rows [a, a + n) of ``x``: the view (a dense copy on MPS)."""
+    return _dense(x.narrow(2, a, n))
+
+
+def _put(dst: Any, v: Any) -> None:
+    """``dst.copy_(v)``, with ``v`` cast to ``dst``'s dtype first on MPS."""
+    if dst.device.type == "mps" and v.dtype != dst.dtype:
+        v = v.to(dst.dtype)
+    dst.copy_(v)
+
+
 def _group_rows(x: Any, a: int, b: int, g: int, in_bias: Any) -> Any:
     """fp32 rows [a, b) of ``x + in_bias`` as (G, C/G, rows, W)."""
-    seg = x.narrow(2, a, b - a).float()
+    seg = _rows(x, a, b - a).float()
     if in_bias is not None:
         seg = seg + in_bias.float().view(1, -1, 1, 1)
     _, c, n, w = seg.shape
@@ -429,7 +462,7 @@ def _conv_to(padded: Any, conv: Any, dst: Any) -> None:
             return
         except (RuntimeError, AttributeError, TypeError, NotImplementedError):
             pass
-    dst.copy_(_conv_rows(padded, conv, False))
+    _put(dst, _conv_rows(padded, conv, False))
 
 
 _CUDNN_OUT = True
@@ -444,12 +477,12 @@ def _add_rows(
 ) -> None:
     """dst = (res + y + bias) / scale (``res`` defaults to ``dst``), fp32 sum, one rounding; row strips."""
     if _portable():
-        v = (dst if res is None else res).float() + y.float()
+        v = _dense(dst if res is None else res).float() + y.float()
         if bias is not None:
             v = v + bias.float().view(1, -1, 1, 1)
         if float(scale) != 1.0:
             v = v * (1.0 / float(scale))
-        dst.copy_(v)
+        _put(dst, v)
         return
     k = _residual_kernel()
     res = dst if res is None else res
@@ -601,6 +634,150 @@ def _up_rows(
         )  # fmt: skip
 
 
+# Nearest 2x + conv3x3(p1) as one ConvTranspose2d(k4, s2, p1) whose taps are the 3x3 taps summed in fp32 (rounded once
+# to the conv dtype): 2.25x fewer MACs and the 2x map is never written. Rounding-level only (1024 px decode vs the 2x
+# path: LPIPS 7e-5 bf16, 1e-6 fp16 T4; PSNR vs fp32 -0.04 to -0.28 dB). Measured on the FLUX.1 / Z-Image / FLUX.2 VAEs
+# (strip decode, cuDNN 9.24), 1024 / 2048 px: T4 fp16 1.11-1.14x, A100 1.06-1.12x, L4 1.05-1.11x, RTX PRO 6000
+# 1.07-1.13x per decode. ``UNSLOTH_VAE_UPSAMPLE_FOLD``: ``0`` off, ``1`` on any device (CUDA, ROCm, MPS, CPU); unset:
+# the measured CUDA cards; other NVIDIA cards with a stored race verdict (applied from the next load); the measured ROCm archs (MPS transposed convs unmeasured).
+UPSAMPLE_FOLD_ENV = "UNSLOTH_VAE_UPSAMPLE_FOLD"
+_FOLD_CAPS = frozenset({(7, 5), (8, 0), (8, 9), (12, 0), (12, 1)})
+# gfx1151 (Radeon 8060S, MIOpen): FLUX.2 VAE whole-map strip decode, fold vs the 2x path, LPIPS 3e-5: Linux ROCm 7.13
+# 2.71 -> 2.56 s at 1024 px, 12.28 -> 11.41 s at 2048 px; Windows ROCm 7.14 2.86 -> 2.70 s, 12.74 -> 11.82 s.
+_FOLD_ROCM_ARCHS = frozenset({"gfx1151"})
+# Output elements up to which one transposed conv covers the whole map (the measured shape: FLUX.1 1024 px's last
+# upsample is 2^28); larger maps fold strip by strip (bounded workspace, one copy into the output). ROCm always folds
+# in strips (``_fold_full_max``): MIOpen's whole-map transposed conv doubled the FLUX.2 1024 px decode peak on gfx1151
+# (1.55 -> 3.10 GiB), which ``full_map_decode_mib`` does not price; strips held it at 2048 px (3.67 -> 3.68 GiB).
+FOLD_FULL_MAX_ELEMS = 1 << 28
+_FOLD_TAPS = {0: (2,), 1: (1, 2), 2: (0, 1), 3: (0,)}
+# conv -> ((data_ptr, dtype, device, shape, version), folded): dies with the conv, and a ``.data`` swap (Studio's fp32
+# retry, module.to) changes the key, which weight identity + version alone miss.
+_FOLD_CACHE: Any = weakref.WeakKeyDictionary()
+_FOLD_FINITE: Any = weakref.WeakKeyDictionary()
+_FOLD_CALLS = [0]
+
+
+def _fold_mode() -> str:
+    raw = os.environ.get(UPSAMPLE_FOLD_ENV, "").strip().lower()
+    if raw in fused._FALSE:
+        return "off"
+    return "force" if raw in ("1", "on", "true", "yes", "force") else "auto"
+
+
+def _fold_on(x: Any, conv: Any = None) -> bool:
+    mode = _fold_mode()
+    if mode == "off":
+        return False
+    if mode == "force":
+        return True
+    raced = getattr(_LOCAL, "fold_race", None)
+    if raced is not None:
+        return bool(raced)
+    torch = fused._torch()
+    if not x.is_cuda:
+        return False
+    try:
+        if is_rocm_torch(torch):
+            arch = str(getattr(torch.cuda.get_device_properties(x.device), "gcnArchName", "") or "")
+            return arch.split(":")[0] in _FOLD_ROCM_ARCHS
+        if tuple(torch.cuda.get_device_capability(x.device)) in _FOLD_CAPS:
+            return True
+        if conv is None:
+            return False
+        from . import diffusion_vae_fold_race as race
+
+        # other NVIDIA cards: a stored idle-race verdict for this shape, if any
+        return (not race.race_disabled()) and bool(race.verdict(x, conv))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def folded_upsample_weight(conv: Any) -> Any:
+    """The ConvTranspose2d(k4, s2, p1) kernel equal to nearest_2x then ``conv`` (3x3, p1): taps summed in fp32, one
+    rounding to the conv dtype, channels-last like the conv. Cached per conv while its weight tensor and version hold."""
+    torch = fused._torch()
+    w = conv.weight
+    key = (w.data_ptr(), w.dtype, w.device, tuple(w.shape), w._version)
+    hit = _FOLD_CACHE.get(conv)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    wf = w.detach().float()
+    cout, cin = wf.shape[:2]
+    wt = wf.new_zeros(cin, cout, 4, 4)
+    for a in range(4):
+        for b in range(4):
+            acc = wf.new_zeros(cout, cin)
+            for i in _FOLD_TAPS[a]:
+                for j in _FOLD_TAPS[b]:
+                    acc += wf[:, :, i, j]
+            wt[:, :, a, b] = acc.t()
+    wt = wt.to(w.dtype).contiguous(memory_format = torch.channels_last)
+    _FOLD_CACHE[conv] = (key, wt)
+    return wt
+
+
+def fold_finite(conv: Any) -> bool:
+    """Summing up to four fp16 taps can overflow to inf where the 2x conv stays finite; such a conv is not folded."""
+    torch = fused._torch()
+    w = conv.weight
+    key = (w.data_ptr(), w.dtype, w.device, tuple(w.shape), w._version)
+    hit = _FOLD_FINITE.get(conv)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    finite = bool(torch.isfinite(folded_upsample_weight(conv)).all())
+    _FOLD_FINITE[conv] = (key, finite)
+    return finite
+
+
+def _fold_ok(conv: Any, x: Any) -> bool:
+    return (
+        tuple(conv.kernel_size) == (3, 3)
+        and tuple(conv.stride) == (1, 1)
+        and tuple(conv.padding) == (1, 1)
+        and tuple(conv.dilation) == (1, 1)
+        and conv.groups == 1
+        and conv.padding_mode == "zeros"
+        and x.dim() == 4
+        and x.dtype == conv.weight.dtype
+    )
+
+
+def _fold_upsample(
+    conv: Any,
+    x: Any,
+    bias: Any,
+    full_max: Optional[int] = None,
+) -> Any:
+    """conv(nearest_2x(x)) (+ ``bias``) via the folded transposed conv: one call over the map up to ``full_max`` output
+    elements, else per strip of input rows with a one-row halo (rows [a - 1, b + 1) give output rows [2a, 2b))."""
+    F = fused._torch().nn.functional
+    wt = folded_upsample_weight(conv)
+    _FOLD_CALLS[0] += 1
+    _, _, h, w = x.shape
+    elems = conv.out_channels * 4 * h * w
+    if elems <= (FOLD_FULL_MAX_ELEMS if full_max is None else full_max):
+        return _owned_cl(F.conv_transpose2d(x, wt, bias, stride = 2, padding = 1))
+    out = _empty_cl(conv.out_channels, 2 * h, 2 * w, x)
+    for a, b in _strips(h, elems):
+        lo, hi = max(0, a - 1), min(h, b + 1)
+        # padding 0 on rows: strip output row o' is full output row 2 lo + o' - 1
+        ys = F.conv_transpose2d(x.narrow(2, lo, hi - lo), wt, bias, stride = 2, padding = (0, 1))
+        first = 2 * (a - lo) + 1
+        _put(out.narrow(2, 2 * a, 2 * (b - a)), ys.narrow(2, first, 2 * (b - a)))
+    return out
+
+
+def _fold_full_max(x: Any) -> Optional[int]:
+    """Whole-map fold limit for ``x``: one strip on ROCm (bounded MIOpen workspace), else ``FOLD_FULL_MAX_ELEMS``."""
+    try:
+        if x.is_cuda and is_rocm_torch(fused._torch()):
+            return strip_elems(x.device)
+    except Exception:  # noqa: BLE001 - unanswerable: strips, the bounded peak
+        return 0
+    return None
+
+
 def _upsample(
     up: Any,
     x: Any,
@@ -608,8 +785,14 @@ def _upsample(
 ) -> tuple:
     """(conv(nearest_2x(x)) in strips of input rows, the conv bias still to add). The 2x rows are written straight
     into the padded strip; ``defer_bias``: cuDNN writes the bias-free conv into the output and the bias is returned
-    for the next stage to fold in, else the bias is added here."""
+    for the next stage to fold in, else the bias is added here. On the fold's cards one transposed conv replaces both
+    (``UPSAMPLE_FOLD_ENV``), except on a decoder whose strip decode or fold failed (``full_map_decode``'s retry and
+    later decodes), so a failing fold is not run again."""
     conv = up.conv
+    if _fold_allowed() and _fold_on(x, conv) and _fold_ok(conv, x) and fold_finite(conv):
+        _LOCAL.folded = True
+        out = _fold_upsample(conv, x, None if defer_bias else conv.bias, full_max = _fold_full_max(x))
+        return out, (conv.bias if defer_bias else None)
     _, c, h, w = x.shape
     out = _empty_cl(conv.out_channels, 2 * h, 2 * w, x)
     for a, b in _strips(h, out.numel()):
@@ -624,7 +807,7 @@ def _upsample(
         if defer_bias:
             _conv_to(padded, conv, dst)
         else:
-            dst.copy_(_conv_rows(padded, conv, True))
+            _put(dst, _conv_rows(padded, conv, True))
     return out, (conv.bias if defer_bias else None)
 
 
@@ -670,8 +853,9 @@ def _decode_one(decoder: Any, z: Any) -> Any:
     out = _empty_cl(conv.out_channels, hh, ww, h)
     stats = _stats(h, decoder.conv_norm_out, pending)
     for a, b in _strips(hh, h.numel()):
-        out.narrow(2, a, b - a).copy_(
-            _conv_rows(_norm_rows(h, a, b, decoder.conv_norm_out, stats, pending), conv, True)
+        _put(
+            out.narrow(2, a, b - a),
+            _conv_rows(_norm_rows(h, a, b, decoder.conv_norm_out, stats, pending), conv, True),
         )
     return out
 
@@ -749,10 +933,16 @@ def full_map_ok(vae: Any) -> bool:
     )
 
 
-def _full_map_run(decoder: Any, z: Any, portable: bool) -> Any:
+def _full_map_run(
+    decoder: Any,
+    z: Any,
+    portable: bool,
+    fold: bool = True,
+) -> Any:
     torch = fused._torch()
-    prev = getattr(_LOCAL, "portable", False)
-    _LOCAL.portable = portable
+    prev = (getattr(_LOCAL, "portable", False), getattr(_LOCAL, "fold", True))
+    # ``folded`` stays set after the run: whether a failure happened with the fold engaged
+    _LOCAL.portable, _LOCAL.fold, _LOCAL.folded = portable, fold, False
     try:
         # The mid block attends over every latent: where no fused SDPA takes head dim 512 (ROCm, MPS), Studio's
         # chunked mode bounds the score matrix, else the math path holds all of it (65,536 tokens at 2048 px: 8 GiB per bf16 copy).
@@ -770,7 +960,7 @@ def _full_map_run(decoder: Any, z: Any, portable: bool) -> Any:
                 del one
             return out
     finally:
-        _LOCAL.portable = prev
+        _LOCAL.portable, _LOCAL.fold = prev
 
 
 def full_map_decode(vae: Any, z: Any) -> Any:
@@ -780,21 +970,94 @@ def full_map_decode(vae: Any, z: Any) -> Any:
     if getattr(vae, "post_quant_conv", None) is not None:
         z = vae.post_quant_conv(z.to(vae.post_quant_conv.weight.dtype))
     z = z.to(dtype)
-    # A strip decode that already failed on this decoder (same kernels) or fails here: the torch ops, not the tiles.
-    kernels = _kernels_ok(decoder, z) and not decoder.__dict__.get(
-        "_unsloth_vae_strips_failed", False
-    )
+    # After a strip-decode failure: torch ops, not the tiles. After a strip-decode or fold failure: no fold (it may be
+    # what failed), from then on. Portable hosts keep the fold until it fails on them.
+    failed = decoder.__dict__.get("_unsloth_vae_strips_failed", False)
+    kernels = _kernels_ok(decoder, z) and not failed
+    fold = not (failed or decoder.__dict__.get("_unsloth_vae_fold_failed", False))
     try:
-        out = _full_map_run(decoder, z, portable = not kernels)
+        out = _full_map_run(decoder, z, portable = not kernels, fold = fold)
     except Exception as exc:  # noqa: BLE001
-        if not kernels or fused._is_oom(exc):
+        if fused._is_oom(exc):
             raise
-        decoder._unsloth_vae_strips_failed = True
+        if kernels:
+            decoder._unsloth_vae_strips_failed = True
+        elif getattr(_LOCAL, "folded", False):
+            decoder._unsloth_vae_fold_failed = True
+        else:
+            raise
         out = None
     if out is None:
-        out = _full_map_run(decoder, z, portable = True)
+        out = _full_map_run(decoder, z, portable = True, fold = False)
     vae._unsloth_vae_full_map_calls = vae.__dict__.get("_unsloth_vae_full_map_calls", 0) + 1
     return out
+
+
+# One-time self-check of the torch strip decode off CUDA (unsloth#23730: on MPS every strip past row 0 came out wrong
+# and no hosted CI runner has MPS to catch it): the first whole-map strip decode on a (device, dtype) first decodes a
+# 4 x 4 random latent through the strips (a reduced budget: several strips at non-zero row offsets) and through the
+# decoder's stock forward. A mismatch turns the strips off for that device and dtype in this process. ``0`` skips it.
+SELF_CHECK_ENV = "UNSLOTH_VAE_STRIP_SELF_CHECK"
+SELF_CHECK_LATENT = 4
+_SELF_CHECK: dict = {}
+
+
+def self_check_disabled() -> bool:
+    return os.environ.get(SELF_CHECK_ENV, "").strip().lower() in fused._FALSE
+
+
+def _self_check_run(decoder: Any, z: Any) -> tuple:
+    """(max |strips - stock|, max |stock|) over a 4 x 4 random latent."""
+    torch = fused._torch()
+    dtype = decoder.conv_in.weight.dtype
+    n = SELF_CHECK_LATENT
+    g = torch.Generator().manual_seed(0)
+    z0 = torch.randn(1, decoder.conv_in.in_channels, n, n, generator = g).to(z.device, dtype)
+    with torch.no_grad():
+        # the class forward: the stock decode, past any per-instance strip routing
+        ref = type(decoder).forward(decoder, z0).float()
+        prev = getattr(_LOCAL, "check_strip", None)
+        _LOCAL.check_strip = max(1, largest_pass_elems(decoder, n, n) // 8)
+        try:
+            fold = not decoder.__dict__.get("_unsloth_vae_fold_failed", False)
+            out = _full_map_run(decoder, z0, portable = True, fold = fold).float()
+        finally:
+            _LOCAL.check_strip = prev
+    return float((out - ref).abs().nan_to_num(float("inf")).max()), float(ref.abs().max())
+
+
+def strips_verified(
+    vae: Any,
+    z: Any,
+    logger: Any = None,
+) -> bool:
+    """Whether the torch strip decode matches the stock forward on ``z``'s device and the decoder's dtype (checked once
+    per process; CUDA, where the Triton path and its own tests run, is not checked)."""
+    if z.device.type == "cuda" or self_check_disabled():
+        return True
+    decoder = vae.decoder
+    key = (z.device.type, z.device.index, str(decoder.conv_in.weight.dtype))
+    hit = _SELF_CHECK.get(key)
+    if hit is not None:
+        return hit
+    try:
+        err, scale = _self_check_run(decoder, z)
+        ok = err <= 0.05 * scale + 1e-3
+        detail = f"max error {err:.3g} vs output scale {scale:.3g}"
+    except Exception as exc:  # noqa: BLE001
+        if fused._is_oom(exc):
+            return True  # no verdict under memory pressure: decode as before, check next time
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    _SELF_CHECK[key] = ok
+    if not ok and logger is not None:
+        logger.warning(
+            "diffusion.vae_strips: the strip decode does not match the stock decode on %s %s (%s): whole-map strip "
+            "decode off for this device and dtype (unsloth#23730)",
+            z.device,
+            key[2],
+            detail,
+        )
+    return ok
 
 
 def _attention_bound() -> Any:
@@ -870,7 +1133,7 @@ def _call_ok(decoder: Any, z: Any) -> bool:
         and decoder.conv_out.weight.device == z.device
         and not decoder.training
         and not torch.is_grad_enabled()
-        and not torch.compiler.is_compiling()
+        and not _thread_compiling()
     )
 
 

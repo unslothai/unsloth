@@ -4,6 +4,8 @@
 import { Button } from "@/components/ui/button";
 import { LlamaUpdateChangelogPanel } from "@/components/update/llama-update-changelog-panel";
 import { resyncInferenceStatusAfterServerModelChange } from "@/features/chat/hooks/resync-inference-status-lazy";
+// eslint-disable-next-line no-restricted-imports -- The hub index would put the Hub pages in the startup bundle.
+import { formatBytes } from "@/features/hub/lib/format";
 import { LLAMA_BACKEND_LABELS } from "@/features/settings/lib/llama-backend-labels";
 import {
   llamaUpdateOffered,
@@ -28,9 +30,11 @@ import {
   updateBannerAllowed,
   updateBannerComponents,
   updateComponentKey,
+  updateComponentName,
   updateComponentsLabel,
   updateToastTag,
 } from "@/lib/llama-job-lifecycle";
+import { trackEngineUpdate } from "@/lib/desktop-update-activity";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -39,6 +43,7 @@ import {
   type ReactElement,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -122,7 +127,7 @@ interface LlamaUpdateBannerProps {
 
 function sizeLabelOf(sizeBytes: number | null | undefined): string | null {
   return sizeBytes && sizeBytes > 0
-    ? `${Math.round(sizeBytes / (1024 * 1024))} MB`
+    ? formatBytes(sizeBytes)
     : null;
 }
 
@@ -150,11 +155,14 @@ function VersionLine({
   ];
   const rowSize = bundled ? sizeLabelOf(row.sizeBytes) : null;
   const sizeSuffix = rowSize ? ` · ${rowSize}` : "";
-  // no audio.cpp runtime yet, so the offer is a first install.
   const lead =
-    row.component === "audio.cpp" && row.installedTag === null
-      ? t("runtimeUpdate.installAudio")
-      : null;
+    row.installedTag !== null
+      ? null
+      : row.component === "audio.cpp"
+        ? t("runtimeUpdate.installAudio")
+        : row.component === "whisper.cpp"
+          ? updateComponentName(row.component)
+          : null;
   return (
     <p
       // one row per line keeps the changelog height calculation exact.
@@ -164,14 +172,16 @@ function VersionLine({
       )}
       title={
         bundled
-          ? `${lead ?? `${row.component} ${from} \u2192`} ${to}${sizeSuffix}`
+          ? `${lead ?? `${updateComponentName(row.component)} ${from} \u2192`} ${to}${sizeSuffix}`
           : undefined
       }
       data-testid="llama-update-version-line"
     >
       {lead ? `${lead} ` : null}
       {bundled && !lead ? (
-        <span className="text-foreground">{row.component} </span>
+        <span className="text-foreground">
+          {updateComponentName(row.component)}{" "}
+        </span>
       ) : null}
       {lead ? null : <>{from} &rarr; </>}
       <span className="font-medium text-foreground">{to}</span>
@@ -207,6 +217,12 @@ export function LlamaUpdateBanner({
       enabled,
       onReloadRequired: resyncInferenceStatusAfterServerModelChange,
     });
+  // The desktop update screen names the engine when it starts while this install runs.
+  const trackerId = useId();
+  useEffect(() => {
+    trackEngineUpdate(trackerId, applying);
+    return () => trackEngineUpdate(trackerId, false);
+  }, [trackerId, applying]);
   // whisper.cpp rides along with llama.cpp and audio.cpp; it opens the card only to retry its own failed phase.
   const whisperRetry =
     status?.job.state === "error" && status.job.whisperFailed;
@@ -262,7 +278,9 @@ export function LlamaUpdateBanner({
   const toastLabel = updateComponentsLabel(components);
   const label =
     components.length > 1
-      ? new Intl.ListFormat(locale, { type: "conjunction" }).format(components)
+      ? new Intl.ListFormat(locale, { type: "conjunction" }).format(
+          components.map(updateComponentName),
+        )
       : toastLabel;
   const bundled = rows.length > 1;
   const llamaRow = rows.find((row) => row.component === "llama.cpp") ?? null;
@@ -407,8 +425,8 @@ export function LlamaUpdateBanner({
   // Bundles leave versions and the restart note to What's new so the line fits.
   const releaseOf = (row: UpdateRow) =>
     !bundled && row.versionChanged && row.latestTag
-      ? `${row.component} ${row.latestTag.replace(/^(b\d+)-.+$/, "$1")}`
-      : row.component;
+      ? `${updateComponentName(row.component)} ${row.latestTag.replace(/^(b\d+)-.+$/, "$1")}`
+      : updateComponentName(row.component);
   const releases = new Intl.ListFormat(locale, { type: "conjunction" }).format(
     rows.map(releaseOf),
   );
@@ -439,7 +457,7 @@ export function LlamaUpdateBanner({
     title =
       phaseIndex >= 0
         ? t("runtimeUpdate.installingPhase", {
-            component: rows[phaseIndex].component,
+            component: updateComponentName(rows[phaseIndex].component),
             current: phaseIndex + 1,
             total: rows.length,
           })
@@ -684,19 +702,10 @@ function SkippedNotice({
       }}
       data-testid="llama-update-skipped"
     >
-      <div className="toast-surface relative flex items-center gap-3 rounded-full bg-white py-2.5 pl-5 pr-3 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
-        <button
-          type="button"
-          onClick={onExpire}
-          aria-label={t("common.close")}
-          className="absolute -right-1.5 -top-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-white text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-card"
-          data-testid="llama-update-skipped-close"
-        >
-          <HugeiconsIcon icon={Cancel01Icon} aria-hidden="true" className="size-3" strokeWidth={2.25} />
-        </button>
+      <div className="toast-surface relative flex items-center gap-1 rounded-[calc(var(--radius-lg)+2px)] bg-white py-2.5 pl-5 pr-[calc(44px*var(--ui-space-scale,1))] shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
         {/* <output> carries the implicit status role, so screen readers announce the skip. */}
         <output
-          className="block min-w-0 grow truncate text-ui-13 text-foreground"
+          className="mr-2 block min-w-0 grow truncate text-ui-13 text-foreground"
           title={message}
         >
           {message}
@@ -705,12 +714,22 @@ function SkippedNotice({
           ref={undoRef}
           size="sm"
           variant="ghost"
-          className="h-auto shrink-0 whitespace-nowrap rounded-full px-2.5 py-2 text-ui-13 font-medium text-foreground"
+          className="h-auto shrink-0 whitespace-nowrap rounded-full px-2.5 py-1.5 text-ui-13 font-medium text-foreground"
           onClick={onUndo}
           data-testid="llama-update-undo-skip"
         >
           {t("runtimeUpdate.undo")}
         </Button>
+        <button
+          type="button"
+          onClick={onExpire}
+          aria-label={t("common.close")}
+          // Sonner's toast close button, as Toaster styles it (index.css [data-close-button]).
+          className="absolute top-[calc(11px*var(--ui-space-scale,1))] right-3 flex size-5 items-center justify-center rounded-full text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          data-testid="llama-update-skipped-close"
+        >
+          <HugeiconsIcon icon={Cancel01Icon} aria-hidden="true" className="size-3" strokeWidth={2.25} />
+        </button>
       </div>
     </div>
   );

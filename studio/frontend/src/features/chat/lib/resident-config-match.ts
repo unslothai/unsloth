@@ -21,6 +21,7 @@ import {
 } from "@/lib/speculative-modes";
 
 import type { InferenceStatusResponse } from "../types/api";
+import { isGgufEngine, isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
 import { isCpuFallbackReason } from "./gpu-placement";
 
 type ResidentRuntime = Pick<
@@ -31,6 +32,8 @@ type ResidentRuntime = Pick<
   | "engine_kv_cache_dtype"
   | "engine_seed"
   | "engine_gpu_memory_utilization"
+  | "engine_mtp"
+  | "engine_parallel_requests"
   | "load_in_4bit"
   | "context_length"
   | "requested_context_length"
@@ -39,6 +42,7 @@ type ResidentRuntime = Pick<
   | "mlx_int8_prefill_requested"
   | "mlx_ane_prefill_requested"
   | "mlx_fast_verify_requested"
+  | "mlx_preserve_dtype"
   | "mlx_offload"
   | "speculative_type"
   | "spec_draft_n_max"
@@ -261,6 +265,12 @@ const SETTING_CHECKS: SettingCheck[] = [
       Boolean(c.mlxFastVerify) === (s.mlx_fast_verify_requested === true),
   },
   {
+    mlxComparable: true,
+    pinned: () => true,
+    agrees: (c, s) =>
+      Boolean(c.mlxPreserveDtype) === (s.mlx_preserve_dtype === true),
+  },
+  {
     // The request, not the applied fraction: Auto stays Auto whatever it picked.
     mlxComparable: true,
     pinned: () => true,
@@ -410,8 +420,9 @@ const SETTING_CHECKS: SettingCheck[] = [
     mlxComparable: true,
     pinned: () => true,
     agrees: (c, s) =>
+      isManagedEngineId(s.engine) ||
       cleanTemplate(c.chatTemplateOverride) ===
-      cleanTemplate(s.chat_template_override),
+        cleanTemplate(s.chat_template_override),
   },
   {
     // undefined: never read. null: cleared, agrees only with no pass-through args.
@@ -589,18 +600,34 @@ export function residentRuntimeMatchesConfig(
     status.load_in_4bit !== (config.loadIn4bit !== false)
   )
     return false;
-  if (status.engine === "vllm" || status.engine === "sglang") {
+  if (
+    status.engine === "strata" &&
+    ((status.engine_mtp ?? "auto") !== (config.engineMtp ?? "auto") ||
+      (status.engine_parallel_requests ?? null) !==
+        (config.engineParallelRequests ?? null))
+  )
+    return false;
+  if (isManagedEngineId(status.engine) && status.is_gguf !== true) {
     if (
-      (status.engine_precision ?? "auto") !== (config.enginePrecision ?? "auto") ||
+      isStackEngine(status.engine) &&
+      ((status.engine_precision ?? "auto") !== (config.enginePrecision ?? "auto") ||
       (status.engine_parallelism ?? "tensor") !== (config.engineParallelism ?? "tensor") ||
       (status.engine_kv_cache_dtype ?? "auto") !==
         (config.engineKvCacheDtype ?? "auto") ||
       (status.engine_seed ?? null) !== (config.engineSeed ?? null) ||
       (status.engine_gpu_memory_utilization ?? null) !==
-        (config.engineGpuMemoryUtilization ?? null)
+        (config.engineGpuMemoryUtilization ?? null))
     )
       return false;
-    if (
+    if (isGgufEngine(status.engine)) {
+      // A GGUF load reads only customContextLength, and 0 asks for Auto.
+      if (
+        standing.resolveContextLength(config.customContextLength ?? null) !==
+        (status.requested_context_length ?? 0)
+      ) {
+        return false;
+      }
+    } else if (
       config.maxSeqLength != null &&
       config.maxSeqLength > 0 &&
       config.maxSeqLength !==

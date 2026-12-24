@@ -20,6 +20,7 @@ import pytest
 SOURCE_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl_replacements.py"
 NAMES = (
     "_unsloth_rollout_scope",
+    "_unsloth_tail_cut_scope",
     "_unsloth_wrap_generate_in_rollout_scope",
     "_unsloth_patch_grpo_truncation_check",
     "_guard_vllm_sync_reload_for_shared_weights",
@@ -30,7 +31,14 @@ NAMES = (
 def _load():
     tree = ast.parse(SOURCE_PATH.read_text(encoding = "utf-8"))
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in NAMES]
-    namespace = {"re": re, "os": os, "textwrap": textwrap, "ast": ast}
+    # The per-rollout sleep scope has its own tests and imports the unsloth package: a no-op keeps these CPU only.
+    namespace = {
+        "re": re,
+        "os": os,
+        "textwrap": textwrap,
+        "ast": ast,
+        "_unsloth_rollout_sleep_scope": lambda trainer: contextlib.nullcontext(),
+    }
     exec(compile(ast.Module(body = nodes, type_ignores = []), str(SOURCE_PATH), "exec"), namespace)
     return namespace
 
@@ -161,3 +169,29 @@ def test_real_trl_generate_is_wrapped_and_still_compiles():
         )
         # Idempotent: a second pass does not nest another wrapper.
         assert ns["_unsloth_wrap_generate_in_rollout_scope"](patched) == patched
+
+
+async def _async_tool(x):
+    return x
+
+
+@pytest.mark.parametrize("where", ["tools", "per_batch_dicts"])
+def test_scope_stays_off_with_an_async_tool(where):
+    # An async tool runs on TRL's event-loop thread while _generate waits on it; a held fold keeps the merged-rollout
+    # lock, so an async tool calling a vLLM engine would deadlock. Each engine call folds on its own instead.
+    pytest.importorskip("unsloth_zoo.vllm_utils").vllm_rollout_scope
+    ns = _load()
+    if where == "tools":
+        trainer, llm = _make(ns, tools = [lambda x: x, _async_tool])
+    else:
+        trainer, llm = _make(ns, _async_tool_dicts = [{}, {"_async_tool": _async_tool}])
+    trainer._generate(["p"])
+    assert llm.inside == [False, False, False]
+
+
+def test_scope_still_on_with_sync_tools_only():
+    pytest.importorskip("unsloth_zoo.vllm_utils").vllm_rollout_scope
+    ns = _load()
+    trainer, llm = _make(ns, _async_tool_dicts = [{}, {}])
+    trainer._generate(["p"])
+    assert llm.inside == [True, True, True]

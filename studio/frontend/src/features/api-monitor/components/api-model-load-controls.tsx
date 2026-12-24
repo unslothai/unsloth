@@ -13,6 +13,7 @@ import {
 import {
   DOWNLOAD_KIND,
   downloadManager,
+  ggufVariantsMatch,
   publicModelId,
   useDeviceInventorySources,
   useRepoDownload,
@@ -23,6 +24,7 @@ import {
   type ModelOption,
   type ModelSelectorChangeMeta,
   currentRuntimePerModelConfig,
+  resolvePickConfig,
   resolveResidentInitialConfig,
   useActiveModelConfig,
 } from "@/features/model-picker";
@@ -37,6 +39,7 @@ import {
   useState,
 } from "react";
 import { monitorSelection } from "../use-resident-run-target";
+import { ModelLoadError } from "./model-load-error";
 
 // A pick superseded by a newer one rejects too; the newer pick owns the outcome.
 function loadErrorMessage(err: unknown, fallback: string): string | null {
@@ -83,12 +86,22 @@ function localSelection(
   value: string,
   meta: ModelSelectorChangeMeta | undefined,
 ): SelectModelInput {
-  const remembered = resolveResidentInitialConfig(
-    value,
-    meta?.ggufVariant ?? null,
-  );
-  const config =
-    meta?.config ?? (remembered.remembered ? remembered.config : undefined);
+  const readLocal = () => {
+    const resolved = resolveResidentInitialConfig(
+      value,
+      meta?.ggufVariant ?? null,
+    );
+    return resolved.remembered ? resolved.config : null;
+  };
+  const saved = async () =>
+    meta?.nativePathToken
+      ? readLocal()
+      : resolvePickConfig(
+          meta?.loadId ?? value,
+          value,
+          meta?.ggufVariant,
+          readLocal,
+        );
   return {
     id: value,
     loadId: meta?.loadId,
@@ -101,9 +114,10 @@ function localSelection(
     isGguf: meta?.isGguf,
     isVision: meta?.isVision,
     isDiffusion: meta?.isDiffusion,
-    config,
+    config: meta?.config,
+    loadConfig: meta?.config ? undefined : saved,
     // As in Chat: a per-model config's speculative mode must not become the global preference.
-    keepSpeculative: config !== undefined,
+    keepSpeculative: meta?.config !== undefined,
     nativePathToken: meta?.nativePathToken,
     nativePathExpiresAtMs: meta?.nativePathExpiresAtMs,
     forceReload: meta?.forceReload,
@@ -211,6 +225,8 @@ export function ApiModelLoadControls({
   const lorasFromStore = useChatRuntimeStore((s) => s.loras);
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const loadedContextLength = useChatRuntimeStore((s) => s.loadedContextLength);
+  const runtimeVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
+  const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
   const { checkpoint: runtimeCheckpoint, config: runtimeConfig } =
     useActiveModelConfig();
   const localModelInventory = useDeviceInventorySources(["localModels"]);
@@ -259,6 +275,7 @@ export function ApiModelLoadControls({
       updatedAt: lora.updatedAt,
       source: lora.source,
       exportType: lora.exportType,
+      ggufBase: lora.ggufBase,
     }));
     return [
       ...fromLoras,
@@ -285,7 +302,7 @@ export function ApiModelLoadControls({
       }
       setPendingDownload(null);
       if (meta?.source === "external" || isExternalModelId(value)) {
-        setActionError("External provider models are not served by the API.");
+        setActionError("Manage API access for external models under Connected models.");
         onSettled();
         return;
       }
@@ -348,7 +365,9 @@ export function ApiModelLoadControls({
   const runtimeIsResident =
     isLoaded &&
     runtimeCheckpoint != null &&
-    publicModelId(runtimeCheckpoint) === effectiveModel;
+    publicModelId(runtimeCheckpoint) === effectiveModel &&
+    (!(runtimeVariant && activeGgufVariant) ||
+      ggufVariantsMatch(runtimeVariant, activeGgufVariant));
 
   const pickerSource = useMemo<ComposerModelPickerSource>(
     () => ({
@@ -381,6 +400,11 @@ export function ApiModelLoadControls({
       },
       deleteDisabled: modelLoading,
       activeModelConfig: runtimeIsResident ? runtimeConfig : null,
+      // Only the file the server holds: two files can share the monitor's stem.
+      activeModelCheckpoint:
+        runtimeIsResident && runtimeCheckpoint === residentCheckpoint
+          ? runtimeCheckpoint
+          : null,
       loadedContextLength: runtimeIsResident ? loadedContextLength : null,
       loaded: isLoaded,
       connections: false,
@@ -408,6 +432,8 @@ export function ApiModelLoadControls({
       modelLoading,
       runtimeIsResident,
       runtimeConfig,
+      runtimeCheckpoint,
+      residentCheckpoint,
       loadedContextLength,
       isLoaded,
       effectiveModel,
@@ -423,12 +449,10 @@ export function ApiModelLoadControls({
         </ComposerModelPickerContext.Provider>
       </div>
       {actionError ? (
-        <span
-          role="alert"
-          className="basis-full break-words text-ui-12 text-red-600 dark:text-red-400"
-        >
-          {actionError}
-        </span>
+        <ModelLoadError
+          message={actionError}
+          onDismiss={() => setActionError(null)}
+        />
       ) : null}
     </div>
   );

@@ -58,6 +58,7 @@ MENTIONS = [
     "`<｜tool▁calls▁begin｜>`",
     "`<|tool_calls_section_begin|>`",
     "`<|tool_call_begin|>`",
+    "`<seed:tool_call>`",
 ]
 
 PROSE = [
@@ -447,6 +448,8 @@ def test_route_sse_stream_releases_a_held_tag_at_a_turn_boundary(
     monkeypatch, backend_kind, boundary
 ):
     first, second = "Checking `[ARGS]", "Done with `<tool_call>"
+    # API clients get no tool card, so a tool round is marked by a blank line in the text.
+    between = "\n\n" if boundary == "tool_start" else ""
     if boundary == "status":
         reset = [{"type": "status", "text": ""}]
     else:
@@ -461,7 +464,7 @@ def test_route_sse_stream_releases_a_held_tag_at_a_turn_boundary(
         ]
     events = _turn_events(first) + reset + _turn_events(second)
     visible = _route_sse_visible(monkeypatch, backend_kind, events)
-    assert visible == _route(first) + _route(second)
+    assert visible == _route(first) + between + _route(second)
 
 
 def _messages_stream_text(events):
@@ -584,3 +587,9 @@ def test_mention_survives_a_real_call_quoting_a_backticked_tag():
     stream = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = NAMES)
     for i in range(len(sentence), len(text) + 1):
         assert stream.strip(_hold_pending_mention(text[:i], True)).startswith(sentence), i
+
+
+@pytest.mark.parametrize("collect", [_messages_stream_text, _messages_reduced_text])
+@pytest.mark.parametrize("text", ["Use `search[AR", "Use `search[ARGS]{", "Use `search[ARGS]{} x"])
+def test_messages_api_releases_a_held_rehearsal_at_the_end(collect, text):
+    assert collect(_turn_events(text)) == _guard_full(text)

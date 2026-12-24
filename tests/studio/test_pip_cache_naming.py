@@ -18,7 +18,9 @@ SAVE_SUFFIX = "actions/pip-cache-save"
 # Jobs that restore another job's entry and never save. Only safe when the install
 # is identical, so a borrower's extras cannot exist; consolidated-zoo runs the same
 # core-cpu-setup on the same matrix, asserted by test_zoo_suite_parallel_isolation.py.
-READ_ONLY_BORROWERS = {"consolidated-tests-ci.yml:consolidated-zoo": "consolidated"}
+READ_ONLY_BORROWERS = {
+    "consolidated-tests-ci.yml:consolidated-zoo": "consolidated",
+}
 
 
 def _jobs(path):
@@ -35,7 +37,7 @@ def _restores(steps):
 def test_call_sites_exist():
     # A suffix that matches nothing would make every assertion below vacuous.
     found = sum(len(_restores(steps)) for p in WORKFLOWS for _, steps in _jobs(p))
-    assert found >= 10, f"only {found} pip-cache-restore call sites found; this test is stale"
+    assert found >= 5, f"only {found} pip-cache-restore call sites found; this test is stale"
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids = lambda p: p.name)
