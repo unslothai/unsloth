@@ -201,8 +201,11 @@ def test_other_devices_render_as_before(card, monkeypatch, case):
         monkeypatch.setattr(video_stream_residency, "oversubscribing_host", lambda: True)
     if case == "off":
         monkeypatch.setenv(R.ROOM_ENV, "0")
-    with R.card_room({"cpu": "cpu", "none": None}.get(case, "cuda")):
+    device, pipe = {"cpu": "cpu", "none": None}.get(case, "cuda"), SimpleNamespace()
+    with R.card_room(device):
         assert card.fraction == 1.0 and not R.give_up("cuda")
+    with R.render_room(SimpleNamespace(device = device, pipe = pipe)):
+        assert card.fraction == 1.0 and not vars(pipe)
     assert not card.emptied
 
 

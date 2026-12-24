@@ -182,16 +182,19 @@ def render_room(
     """Around one picture request or clip: room while a load still brings new kernels (its first renders, and the first
     one with other LoRAs), after that, or once a render needed the whole card, PyTorch may fill it. ``counts`` False:
     a pass inside a picture (Hires fix, Detailer)."""
+    index = _state_card(state)
+    if index is None:
+        yield
+        return
     done = _done(state)
     names = tuple(str(entry[0]) for entry in loras or ())
     new = not done["whole"] and (done["renders"] < _FIRST_RENDERS or names != done["loras"])
-    index = _state_card(state) if new else None
-    with card_room(index, logger = logger):
+    with card_room(index if new else None, logger = logger):
         try:
             yield
         finally:
             entry = _LIMITED.get(index)
-            if entry is not None and not entry[1]:
+            if new and entry is not None and not entry[1]:
                 done["whole"] = True
     if counts:  # not after an error or a stop: its kernels may still be missing
         done["renders"] += 1
