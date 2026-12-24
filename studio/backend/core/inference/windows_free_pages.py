@@ -14,6 +14,7 @@ takes and gives back the rest (0.3 s per GB, cached pages only)."""
 
 from __future__ import annotations
 
+import mmap
 import os
 import stat
 import sys
@@ -126,36 +127,27 @@ def _take_and_give_back(mib: int, stopped: Callable[[], bool] = lambda: False) -
     """Touches one byte per page of ``mib`` MiB and frees it; MiB taken. Free pages go first, then the file cache.
     ``stopped`` is asked four times a second and ends it after the blocks being touched, as does another program that
     needs the reserve meanwhile."""
-    import ctypes
-    from ctypes import wintypes
-
     import numpy as np
 
-    k32 = ctypes.WinDLL("kernel32")
-    k32.VirtualAlloc.restype = ctypes.c_void_p
-    k32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
-    k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD]
-    blocks: list[int] = []
-    touched: list[int] = []
+    # Not the kernel32 calls: reserving memory, filling it and starting threads through ctypes looks like malware.
+    blocks: list[mmap.mmap] = []
+    touched: list[mmap.mmap] = []
     running: list[threading.Thread] = []
     stop = threading.Event()
 
-    def touch(part: list[int]) -> None:
-        for address in part:
+    def touch(part: list[mmap.mmap]) -> None:
+        for block in part:
             if stop.is_set():
                 return
-            view = (ctypes.c_ubyte * _BLOCK_BYTES).from_address(address)
-            np.frombuffer(view, np.uint8)[::4096] = 1
-            touched.append(address)
+            np.frombuffer(block, np.uint8)[::4096] = 1
+            touched.append(block)
 
     try:
         for _ in range(mib * _MIB // _BLOCK_BYTES):
-            address = k32.VirtualAlloc(
-                None, _BLOCK_BYTES, 0x3000, 4
-            )  # commit + reserve, read-write
-            if not address:
+            try:
+                blocks.append(mmap.mmap(-1, _BLOCK_BYTES))
+            except OSError:  # no commit left
                 break
-            blocks.append(address)
         for i in range(_THREADS):
             thread = threading.Thread(target = touch, args = (blocks[i::_THREADS],), daemon = True)
             thread.start()
@@ -168,12 +160,12 @@ def _take_and_give_back(mib: int, stopped: Callable[[], bool] = lambda: False) -
                 ):
                     stop.set()
     finally:
-        # A thread still touching a freed block would crash Studio.
+        # A block a thread still touches cannot be closed.
         stop.set()
         for thread in running:
             thread.join()
-        for address in blocks:
-            k32.VirtualFree(address, 0, 0x8000)
+        for block in blocks:
+            block.close()
     return len(touched) * _BLOCK_BYTES // _MIB
 
 

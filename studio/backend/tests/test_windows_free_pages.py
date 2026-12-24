@@ -219,19 +219,19 @@ def test_a_second_load_waits_for_the_first_and_can_be_stopped(pc):
 
 @pytest.fixture
 def ram(monkeypatch):
-    """VirtualAlloc and VirtualFree over ctypes buffers."""
-    import ctypes
+    """Real memory, with a record of what was closed when."""
+    import mmap
 
-    state = types.SimpleNamespace(held = {}, freed = [], alive = [], threads = [], refuse_after = None)
+    state = types.SimpleNamespace(opened = 0, alive = [], threads = [], refuse_after = None)
 
-    def alloc(_address, size, _kind, _protect):
-        buffer = (ctypes.c_ubyte * size)()
-        state.held[ctypes.addressof(buffer)] = buffer
-        return ctypes.addressof(buffer)
+    class Block(mmap.mmap):
+        def __new__(cls, *args):
+            state.opened += 1
+            return super().__new__(cls, *args)
 
-    def free(address, _size, _kind):
-        state.alive.append(any(t.is_alive() for t in state.threads))
-        state.freed.append(state.held.pop(address))
+        def close(self):
+            super().close()
+            state.alive.append(any(t.is_alive() for t in state.threads))
 
     real = threading.Thread
 
@@ -246,8 +246,7 @@ def ram(monkeypatch):
             state.threads.append(late)
         return late
 
-    kernel32 = types.SimpleNamespace(VirtualAlloc = alloc, VirtualFree = free)
-    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: kernel32, raising = False)
+    monkeypatch.setattr(W.mmap, "mmap", Block)
     monkeypatch.setattr(W, "_BLOCK_BYTES", 1 << 20)
     monkeypatch.setattr(W, "_memory_status_mib", lambda: (100_000, 100_000))
     monkeypatch.setattr(W.threading, "Thread", thread)
@@ -256,7 +255,7 @@ def ram(monkeypatch):
 
 def test_taken_memory_is_given_back(ram):
     assert W._take_and_give_back(32) == 32
-    assert len(ram.freed) == 32 and not ram.held and not any(ram.alive)
+    assert len(ram.alive) == ram.opened == 32 and not any(ram.alive)
 
 
 def test_memory_is_given_back_only_after_every_thread_ended(ram):
@@ -264,7 +263,21 @@ def test_memory_is_given_back_only_after_every_thread_ended(ram):
     ram.refuse_after = 3
     with pytest.raises(RuntimeError, match = "new thread"):
         W._take_and_give_back(64)
-    assert len(ram.freed) == 64 and not ram.held and not any(ram.alive)
+    assert len(ram.alive) == ram.opened == 64 and not any(ram.alive)
+
+
+def test_no_memory_left_takes_what_there_is(monkeypatch):
+    import mmap
+
+    monkeypatch.setattr(W, "_BLOCK_BYTES", 1 << 20)
+    monkeypatch.setattr(W, "_memory_status_mib", lambda: (100_000, 100_000))
+    left = [mmap.mmap(-1, 1 << 20) for _ in range(3)]
+    monkeypatch.setattr(
+        W.mmap,
+        "mmap",
+        lambda *_a: left.pop() if left else (_ for _ in ()).throw(OSError(1455, "paging file")),
+    )
+    assert W._take_and_give_back(8) == 3
 
 
 def test_a_stopped_load_ends_the_step(pc, monkeypatch):
