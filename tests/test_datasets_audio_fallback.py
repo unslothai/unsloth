@@ -308,13 +308,145 @@ def test_the_load_failure_is_classified_for_the_warning(monkeypatch):
     assert import_fixes._torchcodec_load_failure(ffmpeg_gone) == "ffmpeg"
     monkeypatch.setattr(import_fixes, "_ffmpeg_on_loader_path", lambda: True)
     assert import_fixes._torchcodec_load_failure(ffmpeg_gone) == "native"
+    refused = raised(
+        "Could not load libtorchcodec. FFmpeg version 6: [WinError 4551] Eine Richtlinie hat die Datei blockiert"
+    )
+    assert import_fixes._torchcodec_load_failure(refused) == "refused"
     assert (
         import_fixes._torchcodec_load_failure(
             raised("DLL load failed while importing _core", ImportError)
         )
         == "broken"
     )
-    assert set(import_fixes._TORCHCODEC_FALLBACK_NOTES) == {"ffmpeg", "native", "broken"}
+    assert set(import_fixes._TORCHCODEC_FALLBACK_NOTES) == {"ffmpeg", "native", "refused", "broken"}
+
+
+@pytest.mark.parametrize(
+    "policy, ffmpeg, tried",
+    [(1, False, False), (1, True, True), (0, False, True), (2, False, True), (None, False, True)],
+    ids = ["blocking", "blocking-with-ffmpeg", "off", "evaluation", "no-such-value"],
+)
+def test_smart_app_control_is_not_asked_about_a_codec_that_cannot_work(
+    broken_torchcodec, monkeypatch, tmp_path, policy, ffmpeg, tried
+):
+    import contextlib
+    import sys
+    import types
+    import warnings
+
+    def query(key, name):
+        assert name == "VerifiedAndReputablePolicyState"
+        if policy is None:
+            raise FileNotFoundError(name)
+        return policy, 4
+
+    fake = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE = 0,
+        OpenKey = lambda *a: contextlib.nullcontext(),
+        QueryValueEx = query,
+    )
+    mark = tmp_path / "tried"
+    pkg = tmp_path / "torchcodec"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        f"open({str(mark)!r}, 'w').close()\nraise RuntimeError('libtorchcodec')\n",
+        encoding = "utf-8",
+    )
+    for name in [n for n in sys.modules if n == "torchcodec" or n.startswith("torchcodec.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    monkeypatch.setattr(import_fixes.sys, "platform", "win32")
+    monkeypatch.setattr(import_fixes, "_ffmpeg_on_loader_path", lambda: ffmpeg)
+    monkeypatch.setattr(import_fixes, "_torchcodec_version_mismatch_hint", lambda: None)
+    monkeypatch.setattr(import_fixes, "_torchcodec_provenance_hint", lambda: None)
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter("always")
+        import_fixes.patch_torchcodec_audio_decoder()
+        import_fixes.disable_torchcodec_if_broken()
+    assert mark.exists() is tried
+    assert sys.modules["torchcodec"] is None
+    said = [str(w.message) for w in caught if "torchcodec is installed but" in str(w.message)]
+    assert len(said) == 1 and "soundfile and PyAV" in said[0]
+    assert ("FFmpeg libraries;" in said[0]) is not ffmpeg
+
+
+_LAZY_CORE = {
+    "raises": "def load_core_libraries():\n    raise RuntimeError('Could not load libtorchcodec.')\n",
+    "works": "def load_core_libraries():\n    return (7, 'core')\n",
+    "absent": "",
+}
+
+
+@pytest.mark.parametrize("core", list(_LAZY_CORE))
+def test_a_torchcodec_that_only_fails_on_the_first_decode_is_replaced(
+    broken_torchcodec, monkeypatch, tmp_path, core
+):
+    """0.16 and later import without FFmpeg."""
+    import sys
+    import warnings
+
+    pkg = tmp_path / "torchcodec"
+    pkg.mkdir()
+    (pkg / "_internally_replaced_utils.py").write_text(_LAZY_CORE[core], encoding = "utf-8")
+    (pkg / "__init__.py").write_text(
+        "from . import _internally_replaced_utils, decoders\n", encoding = "utf-8"
+    )
+    (pkg / "decoders.py").write_text("class AudioDecoder:\n    pass\n", encoding = "utf-8")
+    for name in list(sys.modules):
+        if name.split(".")[0] == "torchcodec" or name == "datasets.features._torchcodec":
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(import_fixes, "_torchcodec_version_mismatch_hint", lambda: None)
+    monkeypatch.setattr(import_fixes, "_torchcodec_provenance_hint", lambda: None)
+    installed = []
+    monkeypatch.setattr(
+        import_fixes,
+        "patch_datasets_audio_decoding_without_torchcodec",
+        lambda: installed.append(1) or True,
+    )
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter("always")
+        import_fixes.disable_torchcodec_if_broken()
+    broken = core == "raises"
+    assert (sys.modules["torchcodec"] is None) is broken
+    assert bool(installed) is broken
+    assert any("torchcodec is installed but" in str(w.message) for w in caught) is broken
+
+
+def test_an_audio_column_decodes_when_torchcodec_is_not_installed(broken_torchcodec, monkeypatch):
+    """Studio does not install it on Linux and Windows without FFmpeg."""
+    import sys
+
+    from datasets import Audio, Dataset
+
+    monkeypatch.setitem(sys.modules, "torchcodec", None)
+    monkeypatch.setattr(import_fixes, "_torchcodec_version_mismatch_hint", lambda: None)
+    ds = Dataset.from_dict({"audio": [{"path": "a.wav", "bytes": _wav_bytes()}]})
+    ds = ds.cast_column("audio", Audio())
+    for _ in range(2):
+        import_fixes.disable_torchcodec_if_broken()
+        assert len(ds[0]["audio"]["array"]) == 1600
+
+
+def test_a_torchcodec_that_already_loaded_is_kept(monkeypatch):
+    """os.add_dll_directory before `import torchcodec` works without FFmpeg on PATH."""
+    import contextlib
+    import sys
+    import types
+
+    monkeypatch.setattr(import_fixes.sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "torchcodec", types.ModuleType("torchcodec"))
+    policy = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE = 0,
+        OpenKey = lambda *a: contextlib.nullcontext(),
+        QueryValueEx = lambda *a: (1, 4),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", policy)
+    monkeypatch.setattr(import_fixes, "_ffmpeg_on_loader_path", lambda: False)
+    assert import_fixes._torchcodec_would_only_be_refused() is False
+    monkeypatch.delitem(sys.modules, "torchcodec")
+    assert import_fixes._torchcodec_would_only_be_refused() is True
 
 
 def test_a_missing_index_picks_the_default_track_not_the_first(broken_torchcodec, tmp_path):
@@ -392,3 +524,43 @@ def test_a_decoded_row_leaves_no_ffmpeg_threads_behind(monkeypatch):
         assert not [o for o in gc.get_objects() if isinstance(o, av.filter.Graph)]
     finally:
         gc.enable()
+
+
+def test_a_mac_without_ffmpeg_decodes_audio_and_says_nothing(
+    broken_torchcodec, monkeypatch, tmp_path
+):
+    import sys
+    import warnings
+
+    from datasets import Audio, Dataset, config
+
+    pkg = tmp_path / "torchcodec"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding = "utf-8")
+    (pkg / "decoders.py").write_text(
+        "raise OSError('Could not load this library: libtorchcodec_core4.dylib')\n",
+        encoding = "utf-8",
+    )
+    for name in [n for n in sys.modules if n == "torchcodec" or n.startswith("torchcodec.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(config, "TORCHCODEC_AVAILABLE", True)
+    monkeypatch.setattr(import_fixes, "_ffmpeg_on_loader_path", lambda: False)
+    # It loads trl and peft, which cost `import unsloth` 0.8 s on a Mac.
+    monkeypatch.setattr(import_fixes, "patch_torchcodec_audio_decoder", lambda: pytest.fail("slow"))
+
+    source = (_REPO / "unsloth" / "__init__.py").read_text(encoding = "utf-8")
+    [mlx_branch] = [
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "_IS_MLX"
+    ][:1]
+    [fix] = [n for n in mlx_branch.body if "disable_torchcodec_if_broken" in ast.unparse(n)]
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter("always")
+        exec(ast.unparse(fix), {"__name__": "unsloth", "__package__": "unsloth"})
+
+    row = Dataset.from_dict({"audio": [{"bytes": _wav_bytes(), "path": None}]})
+    decoded = row.cast_column("audio", Audio(sampling_rate = 16000))[0]["audio"]
+    assert len(decoded["array"]) == 1600 and sys.modules["torchcodec"] is None
+    assert not [str(w.message) for w in caught if "torchcodec" in str(w.message)]

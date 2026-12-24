@@ -503,6 +503,28 @@ def _a2a(x, send, recv, group):
     return out
 
 
+def _own_rows(split, group):
+    """(start, stop) of this rank's own rows in an exchange buffer laid out by `split`."""
+    import torch.distributed as dist
+
+    rank = dist.get_rank(group)
+    start = sum(split[:rank])
+    return start, start + split[rank]
+
+
+def _remote_rows(out, recv, group):
+    """The rows the other ranks sent, copied out of an all-to-all result (this rank's own stay with it)."""
+    start, stop = _own_rows(recv, group)
+    return torch.cat([out[:start], out[stop:]])
+
+
+def _from_kept(x, send, recv, group, remote):
+    """The all-to-all result rebuilt from the kept remote rows and this rank's own rows of `x`."""
+    start, stop = _own_rows(recv, group)
+    own, end = _own_rows(send, group)
+    return torch.cat([remote[:start], x[own:end], remote[start:]])
+
+
 class _Exchange(torch.autograd.Function):
     """All-to-all of rows (send[i] rows to rank i); the backward sends the gradients back the same way. Several
     tensors in one node, so every rank runs their backward exchanges in the same order."""
@@ -516,6 +538,78 @@ class _Exchange(torch.autograd.Function):
     def backward(ctx, *grads):
         send, recv, group = ctx.split
         return (None, None, None) + tuple(_a2a(g, recv, send, group) for g in grads)
+
+
+class _KeptExchange(torch.autograd.Function):
+    """_Exchange in a checkpoint replay whose first pass kept the remote rows: the same result and the same backward
+    without asking for the rows again (every rank does so, or none)."""
+
+    @staticmethod
+    def forward(ctx, send, recv, group, kept, *tensors):
+        ctx.split = (send, recv, group)
+        return tuple(_from_kept(t, send, recv, group, k) for t, k in zip(tensors, kept))
+
+    @staticmethod
+    def backward(ctx, *grads):
+        return (None,) + _Exchange.backward(ctx, *grads)
+
+
+def _exchange(send, recv, group, kept, *tensors):
+    if kept is None:
+        return _Exchange.apply(send, recv, group, *tensors)
+    return _KeptExchange.apply(send, recv, group, kept, *tensors)
+
+
+# A checkpointed block sends every routed row three times each way: first pass, recompute, backward. The recompute's
+# rows equal the first pass's, so they are kept on the GPU while it has the room for them.
+_KEEP_ROWS_ENV = "UNSLOTH_EP_KEEP_ROWS"
+# Keyed by the checkpoint's own frame (one per block call): the recompute takes the rows out, and the rows of a pass
+# that never runs backward go with its graph.
+_KEPT_ROWS = weakref.WeakKeyDictionary()
+EP_KEPT_STATS = {"kept": 0, "reused": 0}
+
+
+def _new_keep_state():
+    return {"steps": 0, "peak": 0, "asked": None, "keep": False, "need": 0, "held": 0}
+
+
+def _expert_shards(model):
+    shards = (m.__dict__.get("_unsloth_tp_expert_shard") for m in model.modules())
+    return [s for s in shards if s is not None and hasattr(s, "keep_state")]
+
+
+def _reset_keep_state(model):
+    """Each trainer measures its own steps: nothing carries over from an earlier trainer or another model."""
+    state = _new_keep_state()
+    for shard in _expert_shards(model):
+        shard.keep_state = state
+
+
+def _room_for_rows(shard, x):
+    """Whether this rank wants to keep the exchanged rows of all its blocks until their recompute: the GPU memory that
+    was still free at the peak of the earlier steps (so never in the first one) holds them with a margin."""
+    value = os.environ.get(_KEEP_ROWS_ENV, "auto").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return False
+    if value in ("1", "true", "yes", "on"):
+        return True
+    blocks, state = getattr(shard, "blocks", 0), getattr(shard, "keep_state", None)
+    if not blocks or state is None or not state["steps"] or x.device.type != "cuda":
+        return False
+    asked = (state["steps"], x.shape[0])
+    if state["asked"] == asked:
+        return state["keep"]
+    # Up to every token's row from each other rank, on the way in and on the way back.
+    need = 2 * blocks * (shard.ep - 1) * x.shape[0] * x.shape[1] * x.element_size()
+    try:
+        state["peak"] = max(state["peak"], torch.cuda.max_memory_allocated(x.device))
+        free = torch.cuda.mem_get_info(x.device)[0] + torch.cuda.memory_reserved(x.device)
+    except Exception:
+        return False
+    # The rows kept before are part of that peak.
+    keep = free - state["peak"] + state["held"] > 1.25 * need + 2**30
+    state.update(asked = asked, keep = keep, need = need)
+    return keep
 
 
 def _compiler_disable(fn):
@@ -794,6 +888,20 @@ def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
     return y_got
 
 
+def _keep_rows(shard, call, rows_in, y_back, send, group):
+    if rows_in is None:
+        return
+    state = getattr(shard, "keep_state", None)
+    if state is not None:  # only rows that every rank agreed to keep are part of the peak
+        state["held"] = max(state["held"], state["need"])
+    with torch.no_grad():
+        _KEPT_ROWS.setdefault(call[0], {})[call[1]] = (
+            *rows_in,
+            [_remote_rows(y_back, send, group)],
+        )
+    EP_KEPT_STATS["kept"] += 1
+
+
 # Data-dependent splits and all_to_all: kept out of Dynamo graphs.
 @_compiler_disable
 def _ep_experts(shard, prior, hidden, index, weights):
@@ -826,9 +934,11 @@ def _ep_experts(shard, prior, hidden, index, weights):
         EP_PADDING_STATS["pad_rows"] = EP_PADDING_STATS["pad_rows"] + (~keep).sum()
     dest, token = need.t().nonzero(as_tuple = True)  # grouped by destination rank
     call = _routing_call() if os.environ.get(_REPLAY_COUNTS_ENV, "1") != "0" else None
-    split = None
+    split, keeping, kept = None, False, (None, None, None)
     if call is not None and call[0].replaying:
         split = _SPLIT_COUNTS.get(call[0], {}).get(call[1])
+        kept = _KEPT_ROWS.get(call[0], {}).pop(call[1], kept)
+        EP_KEPT_STATS["reused"] += kept[0] is not None
         if split is not None and sum(split[0]) != dest.numel():
             raise RuntimeError(
                 "Unsloth: an expert parallel checkpoint replay routed a different number of rows than its first "
@@ -838,18 +948,28 @@ def _ep_experts(shard, prior, hidden, index, weights):
         send, recv = split
         EP_REPLAY_STATS["counts_reused"] += 1
     else:
-        send = torch.bincount(dest, minlength = ep)
+        first = call is not None and not call[0].replaying
+        # The lowest bit asks to keep the rows for the recompute: all ranks do, or none.
+        send = torch.bincount(dest, minlength = ep) * 2 + int(first and _room_for_rows(shard, x))
         counts = torch.empty_like(send)
         dist.all_to_all_single(counts, send, group = group)
         send, recv = send.tolist(), counts.tolist()
-        if call is not None and not call[0].replaying:
+        keeping = first and all(n & 1 for n in recv)
+        send, recv = [n >> 1 for n in send], [n >> 1 for n in recv]
+        if first:
             _SPLIT_COUNTS.setdefault(call[0], {})[call[1]] = (send, recv)
             EP_REPLAY_STATS["counts_stored"] += 1
     EP_PADDING_STATS["pairs_sent"] += sum(send)
-    (got_index,) = _Exchange.apply(send, recv, group, index.index_select(0, token))
-    got_x, got_w = _Exchange.apply(
-        send, recv, group, tpn._rows_gather(x, token), tpn._rows_gather(weights, token)
+    (got_index,) = _exchange(send, recv, group, kept[0], index.index_select(0, token))
+    got_x, got_w = _exchange(
+        send, recv, group, kept[1], tpn._rows_gather(x, token), tpn._rows_gather(weights, token)
     )
+    rows_in = None
+    if keeping:
+        with torch.no_grad():
+            rows_in = [
+                [_remote_rows(t, recv, group) for t in ts] for ts in ((got_index,), (got_x, got_w))
+            ]
     lo, hi = shard.lo, shard.hi
     row, slot = ((got_index >= lo) & (got_index < hi)).nonzero(as_tuple = True)
     chunk = _ep_expert_rows()
@@ -864,7 +984,8 @@ def _ep_experts(shard, prior, hidden, index, weights):
             got_w[row, slot].unsqueeze(1),
             chunk,
         )
-        (y_back,) = _Exchange.apply(recv, send, group, y_got)
+        (y_back,) = _exchange(recv, send, group, kept[2], y_got)
+        _keep_rows(shard, call, rows_in, y_back, send, group)
         y = tpn._rows_sum(tokens, token, y_back)
         return y.reshape(*shape[:-1], y.shape[-1])
     idle = row.numel() == 0
@@ -907,7 +1028,8 @@ def _ep_experts(shard, prior, hidden, index, weights):
             y_got.requires_grad_()
     else:
         y_got = y_got + yc[:0].sum()
-    (y_back,) = _Exchange.apply(recv, send, group, y_got)
+    (y_back,) = _exchange(recv, send, group, kept[2], y_got)
+    _keep_rows(shard, call, rows_in, y_back, send, group)
     y = tpn._rows_sum(tokens, token, y_back)
     return y.reshape(*shape[:-1], y.shape[-1])
 
@@ -1226,6 +1348,7 @@ def _apply_expert_parallel(model, mesh, preflight):
     tagged = {
         n for n, p in model.named_parameters() if getattr(p, "_unsloth_auto_bf16_lora", False)
     }
+    keep_state = _new_keep_state()
     for block in sharded:
         for wrapper in tpn._experts_chain(block)[
             :-1
@@ -1233,7 +1356,8 @@ def _apply_expert_parallel(model, mesh, preflight):
             for adapter in getattr(wrapper, "lora_A", {}):
                 wrapper.lora_B[adapter].__dict__[_EP_LORA_B] = tpn._lora_b_layout(wrapper, adapter)
         shard = tpn._shard_moe_experts(block, ep_mesh, rank, ep, make_forward = _ep_experts_forward)
-        shard.ep, shard.calls = ep, 0
+        shard.ep, shard.calls, shard.blocks = ep, 0, len(sharded)
+        shard.keep_state = keep_state
         _localize(shard, ep)
         plain = _BLOCK_FORWARDS.get(type(block).__name__)
         if plain is not None:
@@ -2421,6 +2545,11 @@ def _cast_auto_bf16_adapters(trainer):
     wraps the model, as DDP's buckets keep the dtype they were built with (a later cast leaves each rank its own
     gradient of the other adapters). Only for the AdamW kinds that step bfloat16 weights with stochastic rounding;
     the tags always go, so nothing casts these adapters once DDP holds them."""
+    tagged = [
+        p for p in trainer.model.parameters() if p.__dict__.pop("_unsloth_auto_bf16_lora", False)
+    ]
+    if not tagged:
+        return  # also keeps unsloth.optimizers (it needs the whole package) out of a plain torch process
     from ..optimizers.bf16_stochastic_rounding import (
         _innermost_optimizer,
         _kind,
@@ -2440,8 +2569,8 @@ def _cast_auto_bf16_adapters(trainer):
         or any(_callers_method(trainer, name) for name in _OPTIMIZER_FACTORIES)
     ):
         rounds = False
-    for p in trainer.model.parameters():
-        if p.__dict__.pop("_unsloth_auto_bf16_lora", False) and rounds and p.dtype == torch.float32:
+    for p in tagged:
+        if rounds and p.dtype == torch.float32:
             p.data = p.data.to(torch.bfloat16)
 
 
@@ -2463,6 +2592,8 @@ def ep_trainer_setup(trainer):
     if getattr(trainer, "model_init", None) is not None:
         raise NotImplementedError(_MODEL_INIT_REFUSAL)
     _cast_auto_bf16_adapters(trainer)
+    _reset_keep_state(model)
+    shards = _expert_shards(model)
     mesh = _mesh(model)
     group = mesh.get_group()
     accelerator = trainer.accelerator
@@ -2488,6 +2619,8 @@ def ep_trainer_setup(trainer):
         # UNSLOTH_TOKEN_BUDGET's earlier chunks of a step: the replicas are summed once, after the last one.
         if accelerator.sync_gradients and not trainer.__dict__.get("_unsloth_token_budget_partial"):
             ep_sync_expert_grads(model)
+            if shards:  # the optimizer steps next: its memory is part of the peak from here on
+                shards[0].keep_state["steps"] += 1
             scaler = getattr(accelerator, "scaler", None)
             if scaler is not None and scaler.is_enabled():
                 _sync_nonfinite(model, None)
