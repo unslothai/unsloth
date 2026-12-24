@@ -94,9 +94,14 @@ def adapter_to_gguf(
 ):
     """Write the saved adapter (adapter_config.json + adapter_model.safetensors) as a GGUF adapter. LoRAs on the expert
     stacks are read from the live `model`: PEFT's file does not say which stack a nested one belongs to."""
-    import numpy as np
     import gguf
     from safetensors.torch import load_file
+
+    from ..deepseek_v41.lora_gguf import _encode
+
+    outtype = "f16" if outtype == "auto" else outtype
+    if outtype == "q8_0":
+        import gguf.quants  # noqa: F401
 
     with open(os.path.join(adapter_dir, "adapter_config.json"), encoding = "utf-8") as f:
         adapter = json.load(f)
@@ -141,14 +146,9 @@ def adapter_to_gguf(
 
     def add(name, a, b):
         for part, tensor in (("lora_a", a), ("lora_b", b)):
-            array = tensor.contiguous().numpy()
-            writer.add_tensor(f"{name}.{part}", array.astype(np.float16) if half else array)
+            data, dtype = _encode(gguf, tensor, outtype)
+            writer.add_tensor(f"{name}.{part}", data, raw_dtype = dtype)
 
-    half = outtype in ("f16", "auto")
-    if outtype not in ("f16", "auto", "f32"):
-        raise ValueError(
-            f"Unsloth: a NemoChonk GGUF adapter is written as f16 or f32, not {outtype!r}."
-        )
     for module in sorted(pairs):
         a, b = pairs[module]["A"], pairs[module]["B"]
         name, block, leaf = gguf_tensor_name(module)

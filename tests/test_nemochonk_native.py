@@ -222,6 +222,30 @@ def test_gguf_adapter_reorders_the_householder_rows(checkpoint, tmp_path):
     assert torch.equal(tensors["blk.2.attn_k.weight.lora_b"], full.detach().float())
 
 
+@pytest.mark.parametrize("outtype", ["f16", "bf16", "q8_0", "auto"])
+def test_gguf_adapter_is_written_in_every_lora_outtype(checkpoint, tmp_path, outtype):
+    gguf = pytest.importorskip("gguf")
+    from unsloth.models.nemochonk.gguf_adapter import adapter_to_gguf
+
+    _, converted, _, _ = checkpoint
+    model = _lora_model(converted)
+    model.save_pretrained(str(tmp_path / "adapter"))
+    read = {}
+    for kind in ("f32", outtype):
+        path = str(tmp_path / f"{kind}.gguf")
+        adapter_to_gguf(
+            str(tmp_path / "adapter"), path, model.base_model.model.config, outtype = kind
+        )
+        read[kind] = {t.name: t for t in gguf.GGUFReader(path).tensors}
+    assert read["f32"].keys() == read[outtype].keys()
+    kinds = {t.tensor_type.name for t in read[outtype].values()}
+    assert {"auto": "F16"}.get(outtype, outtype.upper()) in kinds
+    for name, tensor in read[outtype].items():
+        got = torch.from_numpy(gguf.quants.dequantize(tensor.data, tensor.tensor_type).copy())
+        want = torch.from_numpy(read["f32"][name].data.copy())
+        assert (got - want).abs().max() <= want.abs().max() / 100, name
+
+
 def test_config_refuses_what_the_model_does_not_implement():
     from unsloth.models.nemochonk.configuration import config_from_params
 
