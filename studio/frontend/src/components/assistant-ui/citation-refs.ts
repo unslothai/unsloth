@@ -255,18 +255,25 @@ export function passageMatcher(
 const PLAIN_LINE =
   /^(?!\s*(?:#{1,6}\s|```|~~~|\||>|<|\$\$|!\[|-{3,}\s*$|\*{3,}\s*$|\[[^\]]+\]:)).*[\p{L}\p{N}]/u;
 
-/** 1-based lines inside code blocks, indented ones included; an indented list item is not code. */
-function codeLines(markdown: string): Set<number> {
-  const lines = new Set<number>();
+const UNBROKEN = new Set(["inlineCode", "link", "linkReference", "image"]);
+
+/** Where a number would change what is written: 1-based lines of code blocks, and offsets of inline spans. */
+function untouchable(markdown: string) {
+  const codeLines = new Set<number>();
+  const spans: { start: number; end: number }[] = [];
   const visit = (node: Nodes) => {
-    if (node.type === "code" && node.position) {
+    if (node.position) {
       const { start, end } = node.position;
-      for (let line = start.line; line <= end.line; line++) lines.add(line);
+      if (node.type === "code")
+        for (let line = start.line; line <= end.line; line++)
+          codeLines.add(line);
+      else if (UNBROKEN.has(node.type))
+        spans.push({ start: start.offset ?? 0, end: end.offset ?? 0 });
     }
     if ("children" in node) node.children.forEach(visit);
   };
   visit(fromMarkdown(markdown));
-  return lines;
+  return { codeLines, spans };
 }
 
 export function addMissingCitations(
@@ -275,12 +282,25 @@ export function addMissingCitations(
 ): string {
   if (passages.length === 0) return markdown;
   const match = passageMatcher(passages);
-  const code = codeLines(markdown);
+  const { codeLines, spans } = untouchable(markdown);
+  let lineStart = 0;
   return markdown
     .split("\n")
     .map((line, index) => {
-      if (code.has(index + 1) || !PLAIN_LINE.test(line)) return line;
-      const sentences = splitSentences(line);
+      let at = lineStart;
+      lineStart += line.length + 1;
+      if (codeLines.has(index + 1) || !PLAIN_LINE.test(line)) return line;
+      const sentences: string[] = [];
+      let open = "";
+      for (const piece of splitSentences(line)) {
+        const end = at + piece.trimEnd().length;
+        at += piece.length;
+        open += piece;
+        if (spans.some((span) => span.start < end && end < span.end)) continue;
+        sentences.push(open);
+        open = "";
+      }
+      if (open) sentences.push(open);
       const cited = sentences.map((sentence) => match(sentence));
       return sentences
         .map((sentence, i) => {

@@ -100,6 +100,13 @@ test("a reply without numbers gets only the ones it plainly comes from", () => {
     ),
     /grams\. \[4\]$/,
   );
+  for (const [open, close] of [
+    ["`", "`"],
+    ["[", "](/a)"],
+  ]) {
+    const text = `Intro.\n${open}The Falcon speaker has a mass of 495 grams. Falcon grams${close}.`;
+    assert.equal(addMissingCitations(text, PASSAGES), `${text} [4]`);
+  }
   for (const text of [
     "The documents do not say how long the Falcon speaker is under guarantee.",
     "```\nFalcon speaker mass 495 grams strap attached\n```",
