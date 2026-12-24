@@ -743,6 +743,48 @@ def test_capabilities_say_which_drafters_can_run_before_any_load(monkeypatch):
     assert "drafters" not in client.get("/api/benchmarks/capabilities").json()
 
 
+def test_capabilities_answer_for_the_model_asked_about(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import llama_cpp as lc, model_slots
+    from core.inference.llama_cpp import LlamaCppBackend
+    from core.inference.orchestrator import routed_slot
+    import routes.inference as inference_routes
+
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls: {"found": True, "supports_dspark": True, "supports_dflash": True}),
+    )
+
+    def loaded(repo):
+        return SimpleNamespace(is_loaded = True, _gguf_path = None, _hf_repo = repo)
+
+    primary, kept = loaded("unsloth/A-GGUF"), loaded("unsloth/B-GGUF")
+    slot = SimpleNamespace(llama = kept, last_used = 1.0)
+    monkeypatch.setattr(model_slots, "visible", lambda: [slot])
+
+    def current():
+        return routed_slot.get().llama if routed_slot.get() else primary
+
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", current)
+    monkeypatch.setattr(
+        inference_routes, "_loaded_satisfies", lambda name: current()._hf_repo == name
+    )
+    files = {"unsloth/A-GGUF": [], "unsloth/B-GGUF": ["dflash-B-Q8_0.gguf"]}
+    monkeypatch.setattr(lc, "_companion_repo_files", lambda repo, token: files[repo])
+
+    def dflash(**params):
+        answer = _client().get(
+            "/api/benchmarks/capabilities", params = {"drafters": "true", **params}
+        )
+        return answer.json()["drafters"]["dflash"]["available"]
+
+    assert dflash() is False
+    assert dflash(model = "unsloth/B-GGUF") is True
+    assert dflash(model = "unsloth/A-GGUF") is False
+
+
 def test_a_dflash_sidecar_under_mtp_counts_only_for_qwen4(monkeypatch, tmp_path):
     from types import SimpleNamespace
 

@@ -7,7 +7,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   type InferenceStatusResponse,
   fetchGgufStagedMetadata,
-  getInferenceStatus,
 } from "@/features/chat";
 import { authFetch } from "@/features/auth";
 import { BenchmarkPage } from "@/features/benchmark/benchmark-page";
@@ -26,7 +25,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { adoptLoadedModel } from "./api/chat-base";
+import { adoptLoadedModel, getChatModelStatus } from "./api/chat-base";
 import { HistoryGrid } from "./components/history-grid";
 import { RunResults } from "./components/results-panel";
 import { RunPreviewCard } from "./components/run-preview";
@@ -53,7 +52,7 @@ function useLoadedModel(paused: boolean): InferenceStatusResponse | null {
     if (paused) return;
     const controller = new AbortController();
     const read = () =>
-      getInferenceStatus(controller.signal)
+      getChatModelStatus(controller.signal)
         .then(async (next) => {
           await adoptLoadedModel(next);
           if (!controller.signal.aborted) setStatus(next);

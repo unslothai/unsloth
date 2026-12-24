@@ -7,18 +7,19 @@
 import {
   applyActiveModelStatusToStore,
   getInferenceStatus,
+  isExternalModelId,
   loadModel,
   useChatRuntimeStore,
 } from "@/features/chat";
 import { type Variant, variantLoad } from "../lib/bench-math";
-import { chatBaseLoad } from "./chat-base";
+import { adoptLoadedModel, chatBaseLoad, getChatModelStatus, loadedModelKey } from "./chat-base";
 
 export async function applyVariantToChat(
   variant: Variant,
   modelPath?: string | null,
   ggufVariant?: string | null,
 ): Promise<void> {
-  const status = await getInferenceStatus();
+  const status = await getChatModelStatus();
   const target = modelPath ?? status.active_model;
   if (!target) throw new Error("Load a model in chat first.");
   const same =
@@ -50,5 +51,10 @@ export async function applyVariantToChat(
     useChatRuntimeStore.setState(rollback);
     throw err;
   }
-  applyActiveModelStatusToStore(await getInferenceStatus());
+  const applied = await getInferenceStatus(
+    undefined,
+    loadedModelKey(payload.model_path, payload.gguf_variant),
+  );
+  if (isExternalModelId(prev.params.checkpoint)) applyActiveModelStatusToStore(applied);
+  else await adoptLoadedModel(applied);
 }

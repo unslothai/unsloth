@@ -20,6 +20,8 @@ const LOAD = "/api/inference/load";
 const UNLOAD = "/api/inference/unload";
 let calls: Call[] = [];
 let status: Body = {};
+/** Models kept loaded beside the primary, by the name a status is asked for. */
+let kept: Record<string, Body> = {};
 let onLoad: (body: Body, signal?: AbortSignal) => Promise<Body>;
 
 const page = Object.assign(new EventTarget(), {
@@ -76,7 +78,7 @@ const chat = {
     chatState.chatTemplateOverride = String(st.chat_template_override ?? "");
     chatState.kvCacheDtype = (st.cache_type_kv ?? null) as string | null;
   },
-  getInferenceStatus: async () => ({ ...status }),
+  getInferenceStatus: async (_: unknown, model?: string) => ({ ...(kept[model ?? ""] ?? status) }),
   loadModel: async (body: Body, options: { signal?: AbortSignal; headers?: unknown }) => {
     record(LOAD, body, options);
     return onLoad(body, options.signal);
@@ -100,6 +102,7 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
 const api = (name: string) => new URL(`../src/features/benchmarks/api/${name}.ts`, import.meta.url);
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "@/features/chat": chat,
+  "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
   "zustand/react/shallow": {},
   "../lib/bench-math": math,
 });
@@ -149,6 +152,7 @@ beforeEach(() => {
   calls = [];
   onLoad = loaded;
   onChat = null;
+  kept = {};
   adopted = [];
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
@@ -317,4 +321,21 @@ test("a slots sweep judges its one-slot row on wall time, as it does the others"
   const variants = [1, 2].map((n) => ({ label: `${n}`, load: { n_parallel: n } }));
   const { outcomes } = await run({ sweep: "parallel", variants });
   assert.deepEqual(outcomes.map((o) => o.state), ["done", "done"]);
+});
+
+test("a picked model kept loaded beside the primary is the one measured", async () => {
+  const other = "unsloth/other-GGUF";
+  kept[`${other}:Q8_0`] = { active_model: other, gguf_variant: "Q8_0", is_gguf: true };
+  const result = await run({ tuneModel: other, tuneVariant: "Q8_0" });
+  assert.equal(result.model, other);
+  assert.deepEqual(loads().map((c) => c.body.model_path), [other, other, MODEL]);
+});
+
+test("Benchmarks reads chat's own model, not the primary one", async () => {
+  const mine = "unsloth/mine-GGUF";
+  chatState.params.checkpoint = mine;
+  kept[mine] = kept[`${mine}:Q4_K_M`] = { active_model: mine, gguf_variant: "Q4_K_M", is_gguf: true };
+  await run();
+  assert.equal(chatState.params.checkpoint, mine);
+  assert.deepEqual(loads().map((c) => c.body.model_path), [mine, mine]);
 });

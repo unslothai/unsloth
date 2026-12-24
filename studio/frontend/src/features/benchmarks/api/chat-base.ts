@@ -7,12 +7,14 @@
 import {
   type InferenceStatusResponse,
   applyActiveModelStatusToStore,
+  getInferenceStatus,
   isExternalModelId,
   isSpeechOnlyStatus,
   type loadModel,
   resolveInferenceCheckpointId,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { servedCheckpoint } from "@/features/hub";
 import { useShallow } from "zustand/react/shallow";
 import { type BaseSetting, fmtTokens } from "../lib/bench-math";
 
@@ -187,6 +189,23 @@ export function chatSampling(s: ChatState): ChatSampling {
     repetition_penalty: p.repetitionPenalty,
     presence_penalty: p.presencePenalty,
   };
+}
+
+/** Chat's own model. With several kept loaded, an unqualified status describes the primary one. */
+export function getChatModelStatus(signal?: AbortSignal): Promise<InferenceStatusResponse> {
+  const { loadedModels, params, activeGgufVariant } = useChatRuntimeStore.getState();
+  const selected = params.checkpoint;
+  return getInferenceStatus(
+    signal,
+    selected && !isExternalModelId(selected)
+      ? servedCheckpoint(loadedModels, selected, activeGgufVariant)
+      : undefined,
+  );
+}
+
+/** The name the server matches a load by, so its status comes from the slot that took it. */
+export function loadedModelKey(path: string, variant: string | null | undefined): string {
+  return variant ? `${path}:${variant}` : path;
 }
 
 /**
