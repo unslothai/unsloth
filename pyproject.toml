@@ -182,6 +182,8 @@ studio = [
     "websockets>=15.0.1",
     "backports.zstd>=1.0.0 ; python_version >= '3.10' and python_version < '3.14'",
     "fastmcp>=4.1.5,<5",
+    # Mirrors studio.txt: caio 1.0.0 has no wheel for native ARM64 Python on Windows or for Intel Macs.
+    "caio<1 ; python_version >= '3.11' and (sys_platform == 'win32' or (sys_platform == 'darwin' and platform_machine == 'x86_64'))",
     "microsoft-copilot-sdk==2.0.3 ; python_version >= '3.11'",
     "gguf==0.19.0 ; python_version >= '3.10'",
     "gguf==0.18.0 ; python_version < '3.10'",
@@ -212,7 +214,7 @@ triton = [
 ]
 
 huggingfacenotorch = [
-    "unsloth_zoo>=2026.12.11",
+    "unsloth_zoo>=2026.12.12",
     "wheel>=0.42.0",
     "packaging",
     "numpy",
@@ -262,7 +264,7 @@ audio-torch280 = [
 ]
 huggingface = [
     "unsloth[huggingfacenotorch]",
-    "unsloth_zoo>=2026.12.11",
+    "unsloth_zoo>=2026.12.12",
     "torchvision",
     "unsloth[triton]",
 ]
@@ -572,7 +574,7 @@ cu130onlytorch2121 = [
     "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-manylinux_2_28_x86_64.whl ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
     "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
 ]
-# torch 2.13 / 2.14 also ship on cu126/cu130 only; torchaudio stops at 2.11.0.
+# torch 2.13 / 2.14 on cu126/cu130: torchaudio stops at 2.11.0 there. cu132 follows below.
 cu126onlytorch2130 = [
     "torch==2.13.0+cu126",
     "torchvision==0.28.0+cu126",
@@ -612,6 +614,66 @@ cu130onlytorch2141 = [
     "torch==2.14.1+cu130",
     "torchvision==0.29.1+cu130",
     "torchaudio==2.11.0+cu130",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-manylinux_2_28_x86_64.whl ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
+# CUDA 13.2+: torchaudio 2.11.1 is one build for every Python. torch 2.15+ needs Python 3.11.
+# These indexes only have xformers 0.0.36, which needs an mslk built for the same torch. The CUDA 13.0 build of
+# 0.0.35 loads with torch 2.13 to 2.16 on every CUDA 13 build.
+cu132onlytorch2130 = [
+    "torch==2.13.0+cu132",
+    "torchvision==0.28.0+cu132",
+    "torchaudio==2.11.1+cu132",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-manylinux_2_28_x86_64.whl ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
+cu132onlytorch2140 = [
+    "torch==2.14.0+cu132",
+    "torchvision==0.29.0+cu132",
+    "torchaudio==2.11.1+cu132",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-manylinux_2_28_x86_64.whl ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
+cu132onlytorch2141 = [
+    "torch==2.14.1+cu132",
+    "torchvision==0.29.1+cu132",
+    "torchaudio==2.11.1+cu132",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-manylinux_2_28_x86_64.whl ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
+cu132onlytorch2150 = [
+    "torch==2.15.0+cu132",
+    "torchvision==0.29.2+cu132",
+    "torchaudio==2.11.1+cu132",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-manylinux_2_28_x86_64.whl ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
+cu132onlytorch2160 = [
+    "torch==2.16.0+cu132",
+    "torchvision==0.29.2+cu132",
+    "torchaudio==2.11.1+cu132",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-manylinux_2_28_x86_64.whl ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
+cu134onlytorch2150 = [
+    "torch==2.15.0+cu134",
+    "torchvision==0.29.2+cu134",
+    "torchaudio==2.11.1+cu134",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-manylinux_2_28_x86_64.whl ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
+cu134onlytorch2160 = [
+    "torch==2.16.0+cu134",
+    "torchvision==0.29.2+cu134",
+    "torchaudio==2.11.1+cu134",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-manylinux_2_28_x86_64.whl ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+]
+# The cu135 index lists the cu134 torchvision and no torchaudio 2.11.1; both only compare the CUDA major version.
+cu135onlytorch2160 = [
+    "torch==2.16.0+cu135",
+    "torchvision==0.29.2+cu134",
+    "torchaudio==2.11.1",
     "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-manylinux_2_28_x86_64.whl ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
     "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
 ]
@@ -888,6 +950,46 @@ cu130-torch2141 = [
     "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
     "unsloth[cu130onlytorch2141]",
 ]
+cu132-torch2130 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2130]",
+]
+cu132-torch2140 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2140]",
+]
+cu132-torch2141 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2141]",
+]
+cu132-torch2150 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2150]",
+]
+cu132-torch2160 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2160]",
+]
+cu134-torch2150 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu134onlytorch2150]",
+]
+cu134-torch2160 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu134onlytorch2160]",
+]
+cu135-torch2160 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu135onlytorch2160]",
+]
 kaggle = [
     "unsloth[huggingface]",
 ]
@@ -925,7 +1027,7 @@ colab-ampere-torch220 = [
     "flash-attn>=2.6.3 ; ('linux' in sys_platform)",
 ]
 colab-new = [
-    "unsloth_zoo>=2026.12.11",
+    "unsloth_zoo>=2026.12.12",
     "packaging",
     "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
     "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<=5.2.0",
@@ -1253,6 +1355,46 @@ cu130-ampere-torch2141 = [
     "unsloth[huggingface]",
     "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
     "unsloth[cu130onlytorch2141]",
+]
+cu132-ampere-torch2130 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2130]",
+]
+cu132-ampere-torch2140 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2140]",
+]
+cu132-ampere-torch2141 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2141]",
+]
+cu132-ampere-torch2150 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2150]",
+]
+cu132-ampere-torch2160 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu132onlytorch2160]",
+]
+cu134-ampere-torch2150 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu134onlytorch2150]",
+]
+cu134-ampere-torch2160 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu134onlytorch2160]",
+]
+cu135-ampere-torch2160 = [
+    "unsloth[huggingface]",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "unsloth[cu135onlytorch2160]",
 ]
 flashattentiontorch260abiFALSEcu12x = [
     "flash-attn @ https://github.com/Dao-AILab/flash-attention/releases/download/v2.7.4.post1/flash_attn-2.7.4.post1+cu12torch2.6cxx11abiFALSE-cp39-cp39-linux_x86_64.whl ; ('linux' in sys_platform) and python_version == '3.9'",

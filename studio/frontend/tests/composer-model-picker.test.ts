@@ -1523,7 +1523,7 @@ test("a resident with no row of its own: a standalone GGUF keys Run settings by 
   assert.match(picker, /isGguf: row\.format !== "mlx" && Boolean\(row\.loadedQuant\)/);
 });
 
-test("an empty Connected tab offers Add connection, ChatGPT and Anthropic", async () => {
+test("an empty Connected tab offers Add provider, ChatGPT and Anthropic", async () => {
   const { newConnectionRequest, newConnectionRequestType } = await import(
     "../src/features/chat/external-providers.ts"
   );
@@ -1556,7 +1556,7 @@ test("an empty Connected tab offers Add connection, ChatGPT and Anthropic", asyn
     picker,
     /label: t\("composerModelPicker\.empty\.addConnection"\),\s*primary: true,\s*row: 0,\s*run: \(\) => connectFrom\(\)/,
   );
-  assert.equal(enText("composerModelPicker.empty.addConnection"), "Add connection");
+  assert.equal(enText("composerModelPicker.empty.addConnection"), "Add provider");
   // Beside it, for owners: the Agents settings that connect coding agents to a local model.
   assert.match(
     picker,

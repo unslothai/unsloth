@@ -165,7 +165,7 @@ test("custom TTS sends nothing once connections are switched off", async () => {
   const { adapter, posted } = load(false);
   await assert.rejects(
     adapter.generateCustomTtsAudio("secret assistant reply"),
-    /Connections are disabled/,
+    /Model providers are turned off/,
   );
   assert.deepEqual(posted, []);
 });
@@ -204,7 +204,7 @@ test("custom TTS rejects a deleted provider even when Voice settings is unmounte
   const { adapter, posted, clearedProviderIds } = load(true, { providers: [] });
   await assert.rejects(
     adapter.generateCustomTtsAudio("must stay local"),
-    /connection.*no longer exists/i,
+    /provider.*no longer exists/i,
   );
   assert.deepEqual(posted, []);
   assert.deepEqual(clearedProviderIds, [""]);
@@ -226,7 +226,7 @@ test("custom TTS rechecks the global switch after legacy-key encryption", async 
   setConnectionsEnabled(false);
   releaseEncryption?.("enc(sk-legacy)");
 
-  await assert.rejects(pending, /Connections are disabled/);
+  await assert.rejects(pending, /Model providers are turned off/);
   assert.deepEqual(posted, []);
 });
 
@@ -264,7 +264,7 @@ test("custom TTS does not send a captured legacy key after the connection change
   ]);
   releaseEncryption?.("enc(sk-legacy)");
 
-  await assert.rejects(pending, /connection changed/i);
+  await assert.rejects(pending, /provider changed/i);
   assert.deepEqual(posted, []);
 });
 
@@ -277,7 +277,7 @@ test("custom TTS rechecks the connection switch before an authenticated retry", 
 
   await assert.rejects(
     loaded.adapter.generateCustomTtsAudio("secret assistant reply"),
-    /Connections are disabled/,
+    /Model providers are turned off/,
   );
   assert.deepEqual(loaded.posted, []);
 });
@@ -333,11 +333,11 @@ test("authFetch invokes its policy guard after refresh and before retry", async 
         { method: "POST" },
         {
           beforeRetry: () => {
-            throw new Error("Connections are disabled");
+            throw new Error("Model providers are turned off");
           },
         },
       ),
-      /Connections are disabled/,
+      /Model providers are turned off/,
     );
     assert.deepEqual(fetched, [
       "/api/inference/audio/speech",
@@ -430,11 +430,11 @@ test("a character's connection without a model, or one that was removed, fails w
   });
   await assert.rejects(
     adapter.generateCustomTtsAudio("hello", undefined, "", { providerId: "macbook" }),
-    /This character's connection has no speech model/,
+    /This character's provider has no speech model/,
   );
   await assert.rejects(
     adapter.generateCustomTtsAudio("hello", undefined, "", { providerId: "gone", providerModel: "kokoro" }),
-    /This character's connection no longer exists/,
+    /This character's provider no longer exists/,
   );
   assert.deepEqual(posted, []);
   assert.deepEqual(clearedProviderIds, []);

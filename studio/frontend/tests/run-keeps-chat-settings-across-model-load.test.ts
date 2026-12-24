@@ -198,6 +198,7 @@ const selectRunRuntime = new Function(
   "withRunThreadScopedSettings",
   "withLoadedModelOverrides",
   "mergeQueuedModelCapabilities",
+  "queuedEmptyModelSampling",
   `let runtime;\n${ts.transpileModule(ADAPTER.slice(selectionStart, selectionEnd), {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText}\nreturn runtime;`,
@@ -238,6 +239,24 @@ test("the adapter keeps the sent chat's settings when another chat is on screen"
   assert.equal(run.params.temperature, 0.2);
   assert.equal(run.params.checkpoint, "unsloth/new-model-GGUF");
   assert.equal(run.supportsTools, true);
+});
+
+test("a turn queued before its model resolved runs on that model's engine", () => {
+  const runQueued = (queuedOn: string, loadedOn: string, resolved: object | null) => {
+    const live = loadedB({ loadedEngine: loadedOn });
+    const queued = { ...chatState({}, { checkpoint: "" }), loadedEngine: queuedOn };
+    return selectRunRuntime(
+      { getState: () => live }, queued, resolved, live, live, "chat-a",
+      withRunThreadScopedSettings, (run: unknown) => run, () => [],
+      () => ({}),
+    ) as unknown as { loadedEngine: string };
+  };
+  for (const [stale, loaded] of [["auto", "vllm"], ["vllm", "auto"]]) {
+    const resolved = { checkpoint: "org/next", loadedEngine: loaded };
+    // An external chat stays on screen with its own engine field; the resolved model's wins.
+    assert.equal(runQueued(stale, stale, resolved).loadedEngine, loaded);
+    assert.equal(runQueued(stale, loaded, null).loadedEngine, loaded);
+  }
 });
 
 test("the adapter reads the live store while the sent chat is still on screen", () => {

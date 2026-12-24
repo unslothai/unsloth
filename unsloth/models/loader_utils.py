@@ -548,21 +548,8 @@ def planner_kwargs_with_max_memory(planner_kwargs, loader_kwargs):
 _BNB_CPU_SPILL_PREFIX = "Some modules are dispatched on the CPU or the disk"
 
 
-def raise_if_bnb_cpu_spill(
-    error,
-    model_name,
-    offload_layers = None,
-    device_map = None,
-    load_in_8bit = False,
-    quantization_config = None,
-    max_memory = None,
-):
-    """Replace transformers' bitsandbytes CPU-spill error with what to do in Unsloth (#1629). Its advice, `llm_int8_enable_fp32_cpu_offload`, keeps the spilled weights unquantized in fp32 on the CPU, which is no route to training; `offload_layers = "auto"` is. Returns for any other error, and for a caller's own dict or CPU map (that placement is a choice, and transformers' advice is the relevant one), so the caller re-raises it unchanged. `offload_layers`, `quantization_config` and `max_memory` are what the caller passed, before the loader added its own."""
-    if not isinstance(error, ValueError) or not str(error).startswith(_BNB_CPU_SPILL_PREFIX):
-        return
-    # On transformers 4.x an all-CPU map raises this too unless bitsandbytes' multi-backend is on.
-    if isinstance(device_map, dict) or str(device_map).split(":")[0] in ("cpu", "disk"):
-        return
+def _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory):
+    """(the free memory of the current card in brackets, what helps a bitsandbytes load that does not fit it)."""
     free = ""
     try:
         # The current card only: probing others would open a CUDA context on cards the caller may have withheld.
@@ -595,10 +582,107 @@ def raise_if_bnb_cpu_spill(
             "much free system RAM), "
             "load a smaller model, or free GPU memory held by other programs."
         )
+    return free, hint
+
+
+def raise_if_bnb_cpu_spill(
+    error,
+    model_name,
+    offload_layers = None,
+    device_map = None,
+    load_in_8bit = False,
+    quantization_config = None,
+    max_memory = None,
+):
+    """Replace transformers' bitsandbytes CPU-spill error with what to do in Unsloth (#1629). Its advice, `llm_int8_enable_fp32_cpu_offload`, keeps the spilled weights unquantized in fp32 on the CPU, which is no route to training; `offload_layers = "auto"` is. Returns for any other error, and for a caller's own dict or CPU map (that placement is a choice, and transformers' advice is the relevant one), so the caller re-raises it unchanged. `offload_layers`, `quantization_config` and `max_memory` are what the caller passed, before the loader added its own."""
+    if not isinstance(error, ValueError) or not str(error).startswith(_BNB_CPU_SPILL_PREFIX):
+        return
+    # On transformers 4.x an all-CPU map raises this too unless bitsandbytes' multi-backend is on.
+    if isinstance(device_map, dict) or str(device_map).split(":")[0] in ("cpu", "disk"):
+        return
+    free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
     raise ValueError(
         f"Unsloth: {model_name} does not fit in GPU memory{free}, so transformers placed "
         f"part of it on the CPU, which bitsandbytes cannot quantize. {hint}"
     ) from error
+
+
+def _is_on_cpu(model):
+    return all(parameter.device.type == "cpu" for parameter in model.parameters())
+
+
+def note_all_cpu_bnb_load(
+    model,
+    model_name,
+    offload_layers = None,
+    device_map = None,
+    load_in_8bit = False,
+    quantization_config = None,
+    max_memory = None,
+):
+    """transformers 5 refuses a bitsandbytes load that lands on the CPU in part, but not one that lands there as a
+    whole: no module fits beside the largest one. Such a model generates on the CPU, so say it once and let it load;
+    training would move it to the GPU and run out of memory, so refuse_training_all_cpu_load stops that. A device map
+    of the caller, or a max_memory without a GPU, is a choice."""
+    withheld = max_memory and not any(
+        str(device) not in ("cpu", "disk") and size not in (0, "0", None)
+        for device, size in max_memory.items()
+    )
+    if (
+        DEVICE_TYPE_TORCH != "cuda"
+        or withheld
+        or not isinstance(device_map, str)
+        or device_map not in AUTOMATIC_DEVICE_MAPS
+        or not (
+            getattr(model, "is_loaded_in_4bit", False) or getattr(model, "is_loaded_in_8bit", False)
+        )
+        or not _is_on_cpu(model)
+    ):
+        return
+    free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
+    model._unsloth_all_cpu_load = (
+        f"Unsloth: {model_name} does not fit in GPU memory{free}, so all of it is on the CPU. "
+        f"It can generate there, slowly, but it cannot be trained. {hint}"
+    )
+    print(model._unsloth_all_cpu_load)
+    _check_models_of_new_trainers()
+
+
+def refuse_training_all_cpu_load(model, args = None):
+    """Stop before training a model note_all_cpu_bnb_load marked, unless it has been moved to the GPU since, or the
+    trainer's `args` ask for the CPU."""
+    if not isinstance(model, torch.nn.Module):
+        return
+    for module in model.modules():
+        message = module.__dict__.get("_unsloth_all_cpu_load")
+        if message and _is_on_cpu(module):
+            # Read only here: it sets up the accelerator.
+            if getattr(getattr(args, "device", None), "type", None) == "cpu":
+                return
+            raise ValueError(message)
+
+
+def _check_models_of_new_trainers():
+    """A loaded adapter reaches its trainer without get_peft_model. Installed by the first model that needs it."""
+    from transformers import Trainer
+
+    original = Trainer.__init__
+    if getattr(original, "_unsloth_checks_all_cpu_load", False):
+        return
+
+    @functools.wraps(original)
+    def __init__(
+        self,
+        model = None,
+        args = None,
+        *rest,
+        **kwargs,
+    ):
+        refuse_training_all_cpu_load(model, args)
+        return original(self, model, args, *rest, **kwargs)
+
+    __init__._unsloth_checks_all_cpu_load = True
+    Trainer.__init__ = __init__
 
 
 def unmarked_device_map(device_map):
@@ -754,8 +838,8 @@ def exclude_no_placement_params(device_map, model_class, config):
             return device_map
         base = {"": index}
     try:
-        from accelerate import init_empty_weights
-        with init_empty_weights():
+        from ._meta_init import init_empty_weights_no_alloc
+        with init_empty_weights_no_alloc():
             meta = model_class._from_config(config)
     except Exception as error:
         print(
@@ -2719,10 +2803,159 @@ def checkpoint_folder_quant_method(folder):
     return ""
 
 
+_PREQUANTIZED_SUFFIX = re.compile(r"-(?:unsloth-(?:dynamic-)?)?bnb-4bit$", re.IGNORECASE)
+_TEXT_NORM = re.compile(r"(?:^|\.)(?:\w*norm\w*|ln_f)\.weight$")
+_NOT_TEXT_NORM = re.compile(r"(?:^|\.)(?:layers|blocks|h|mtp)\.|vision|visual|audio|projector")
+
+
+_LAYER_WEIGHT = re.compile(r"(?:^|\.)((?:layers|blocks|h)\.(\d+)\..*?(\w+)\.weight)$")
+# Qwen4's 4-bit repo holds its n-gram embedding tables in FP8.
+_NOT_COMPARED = re.compile(r"embedding|vision|visual|audio|projector|(?:^|\.)mtp\.")
+# fmt: off
+_NF4_VALUES = (
+    -1.0, -0.6961928009986877, -0.5250730514526367, -0.39491748809814453, -0.28444138169288635,
+    -0.18477343022823334, -0.09105003625154495, 0.0, 0.07958029955625534, 0.16093020141124725,
+    0.24611230194568634, 0.33791524171829224, 0.44070982933044434, 0.5626170039176941, 0.7229568362236023, 1.0,
+)
+# fmt: on
+
+
+def _nf4_codes(weight):
+    """The packed codes bitsandbytes stores for a flat `weight` of whole 64-value blocks."""
+    levels = torch.tensor(_NF4_VALUES)
+    blocks = weight.view(-1, 64)
+    scale = blocks.abs().amax(1, keepdim = True)
+    blocks = blocks / scale.where(scale > 0, torch.ones_like(scale))
+    codes = torch.bucketize(blocks, (levels[1:] + levels[:-1]) / 2).view(-1, 2)
+    return (codes[:, 0] * 16 + codes[:, 1]).to(torch.uint8)
+
+
+class _CheckpointSlices:
+    """Slices of the tensors of a local folder or a Hub repo, by byte range: no shard is downloaded."""
+
+    def __init__(self, source):
+        from huggingface_hub.utils import EntryNotFoundError
+
+        self.source, self.local, self.files = source, os.path.isdir(source), {}
+        self.config = self._json("config.json")
+        try:
+            self.files_of = self._json("model.safetensors.index.json")["weight_map"]
+        except (EntryNotFoundError, FileNotFoundError):
+            header = self._file("model.safetensors")[2]
+            self.files_of = {k: "model.safetensors" for k in header if k != "__metadata__"}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for f, _, _ in self.files.values():
+            f.close()
+
+    def _json(self, filename):
+        from huggingface_hub import hf_hub_download
+        path = (
+            os.path.join(self.source, filename)
+            if self.local
+            else hf_hub_download(self.source, filename)
+        )
+        with open(path, "r", encoding = "utf-8") as f:
+            return json.load(f)
+
+    def _file(self, filename):
+        from huggingface_hub import HfFileSystem, try_to_load_from_cache
+        if filename not in self.files:
+            path = (
+                os.path.join(self.source, filename)
+                if self.local
+                else try_to_load_from_cache(self.source, filename)
+            )
+            if isinstance(path, str):
+                f = open(path, "rb")
+            else:
+                f = HfFileSystem().open(f"{self.source}/{filename}", "rb", block_size = 2**20)
+            size = int.from_bytes(f.read(8), "little")
+            self.files[filename] = f, 8 + size, json.loads(f.read(size))
+        return self.files[filename]
+
+    def read(
+        self,
+        key,
+        values = None,
+    ):
+        f, base, header = self._file(self.files_of[key])
+        info = header[key]
+        from .bnb_sharded_load import _SAFETENSORS_DTYPES
+
+        dtype = _SAFETENSORS_DTYPES[info["dtype"]]
+        start, end = info["data_offsets"]
+        if values is not None:
+            end = min(end, start + values * dtype.itemsize)
+        f.seek(base + start)
+        tensor = torch.frombuffer(bytearray(f.read(end - start)), dtype = dtype)
+        return tensor.float() if dtype.is_floating_point else tensor
+
+    def text_norm(self):
+        return self.read(
+            min(k for k in self.files_of if _TEXT_NORM.search(k) and not _NOT_TEXT_NORM.search(k))
+        )
+
+    def layer_weights(self):
+        """{name from the layer on, which every transformers version shares: (layer, module, key)}"""
+        found = ((_LAYER_WEIGHT.search(k), k) for k in self.files_of if not _NOT_COMPARED.search(k))
+        return {m[1]: (int(m[2]), m[3], k) for m, k in found if m}
+
+
+def _same_layer_weights(quantized, original):
+    """A merged LoRA leaves every norm alone, so also compare the start of one weight per kind of layer module."""
+    ours, theirs = quantized.layer_weights(), original.layer_weights()
+    compared = set()
+    for name in sorted(ours.keys() & theirs.keys(), key = lambda name: (ours[name][0], name)):
+        _, module, key = ours[name]
+        if module in compared:
+            continue
+        compared.add(module)
+        weight = original.read(theirs[name][2], 2**16)
+        if f"{key}.quant_state.bitsandbytes__nf4" in quantized.files_of:
+            weight = _nf4_codes(weight[: len(weight) // 64 * 64])
+        if not torch.equal(quantized.read(key, len(weight)), weight):
+            return False
+    return bool(compared)
+
+
+@functools.lru_cache(maxsize = 32)
+def _quantized_from(source, original):
+    """Whether the bnb checkpoint `source` (repo or folder) came from today's `original`: a same-named repo can hold newer weights (unsloth/Cosmos-Reason1-7B does), so compare weights."""
+    with _CheckpointSlices(source) as ours, _CheckpointSlices(original) as theirs:
+        methods = [
+            (c.config.get("quantization_config") or {}).get("quant_method") for c in (ours, theirs)
+        ]
+        if methods[0] != "bitsandbytes" or methods[1] not in (None, "mxfp4"):
+            return False
+        if ours.config.get("model_type") != theirs.config.get("model_type"):
+            return False
+        return torch.equal(ours.text_norm(), theirs.text_norm()) and _same_layer_weights(
+            ours, theirs
+        )
+
+
+def get_16bit_model_name(model_name, snapshot = None):
+    """Hub id of the 16-bit weights for `model_name`: the mapper's answer, else the verified original of an unlisted bnb-4bit repo, else the name. `snapshot`: the folder with the weights in use, verified instead of the repo's current ones."""
+    name = get_model_name(model_name, load_in_4bit = False)
+    if not isinstance(name, str) or not name.lower().startswith("unsloth/") or os.path.isdir(name):
+        return name
+    original = _PREQUANTIZED_SUFFIX.sub("", name)
+    if original == name:
+        return name
+    try:
+        return original if _quantized_from(snapshot or name, original) else name
+    except Exception:
+        return name
+
+
 def prequantized_snapshot_original(path):
     """Hub id of the 16-bit checkpoint a cached pre-quantized bitsandbytes snapshot was made from, else None.
 
-    `path` must be a hub cache snapshot of a repo the mapper lists as a pre-quantized copy of an original, and the
+    `path` must be a hub snapshot of a pre-quantized copy whose original `get_16bit_model_name` knows; its
     answer is the one a merge of the repo id gets. Any other folder, even one named like the repo, is not mapped: its
     tensors are not provably the repo's."""
     if not os.path.isdir(str(path)):
@@ -2730,7 +2963,7 @@ def prequantized_snapshot_original(path):
     snapshot = hub_cache_snapshot_repo(path)
     if snapshot is None or checkpoint_folder_quant_method(path) != "bitsandbytes":
         return None
-    original = get_model_name(snapshot[0], load_in_4bit = False)
+    original = get_16bit_model_name(snapshot[0], snapshot = str(path))
     if not isinstance(original, str) or original.lower() == snapshot[0].lower():
         return None
     return original
@@ -3199,6 +3432,19 @@ def _keep_fp8_checkpoint_for_int8(
     return isinstance(block_size, (list, tuple)) and len(block_size) == 2
 
 
+def _checkpoint_quant_config(config, model_name, revision, token):
+    quant = getattr(config, "quantization_config", None) or getattr(
+        getattr(config, "text_config", None), "quantization_config", None
+    )
+    if quant:
+        return quant
+    from .modelopt_fp8 import attach_hf_quant_config
+
+    if attach_hf_quant_config(config, token = token, model_name = model_name, revision = revision):
+        return config.quantization_config
+    return None
+
+
 def _fp8_load_as_is(
     model_name,
     revision = None,
@@ -3223,10 +3469,7 @@ def _fp8_load_as_is(
     except Exception:
         # Unreadable here (a Mistral-format checkpoint, say): leave it to the loader's own fallbacks.
         return True
-    text_config = getattr(config, "text_config", None)
-    quant = getattr(config, "quantization_config", None) or getattr(
-        text_config, "quantization_config", None
-    )
+    quant = _checkpoint_quant_config(config, model_name, revision, token)
     if (
         quant
         and not _is_fp8_weight_quant_config(quant)
@@ -3256,9 +3499,7 @@ def _fp8_checkpoint_is_prequantized(
         )
     except Exception:
         return False
-    quant = getattr(config, "quantization_config", None) or getattr(
-        getattr(config, "text_config", None), "quantization_config", None
-    )
+    quant = _checkpoint_quant_config(config, model_name, revision, token)
     return bool(quant) and _is_fp8_weight_quant_config(quant)
 
 
@@ -3680,7 +3921,8 @@ def _route_compressed_tensors_fp8_to_unsloth(
         scheme = getattr(module, "quantization_scheme", None)
         if scheme is None or getattr(scheme, "weights", None) is None:
             continue
-        if module is lm_head:
+        # A packed embedding table (Gemma 4 E2B / E4B) must not cost the attention layers their FP8 kernels.
+        if module is lm_head or isinstance(module, torch.nn.Embedding):
             decompress.append(module)
             continue
         block = None
@@ -3703,7 +3945,8 @@ def _route_compressed_tensors_fp8_to_unsloth(
                 for module in decompress:
                     _decompress_like_a_full_load(module)
                     _remove_same_device_compressed_tensors_offload(module)
-        except Exception:
+        except Exception as e:
+            _raise_out_of_memory(e)
             return 0
     converted = 0
     compute_dtype = _fp8_dequant_target_dtype(model)
@@ -3950,6 +4193,10 @@ def _decompress_like_a_full_load(module, dense = None):
     except ImportError:
         decompress_module = None  # compressed-tensors < 0.13
     with torch.inference_mode(False), torch.no_grad():
+        if dense is None and _is_packed_int8_embedding(module):
+            # Its cache would keep the packed table alive on the card.
+            _remove_same_device_compressed_tensors_offload(module)
+            dense = _decode_packed_int8_embedding(module)
         if dense is not None:
             module._parameters.pop("weight_packed", None)
             module.weight = torch.nn.Parameter(dense, requires_grad = False)
@@ -3975,6 +4222,71 @@ def _decompress_like_a_full_load(module, dense = None):
         ct_config.ignore = []
     if name not in ct_config.ignore:
         ct_config.ignore.append(name)
+
+
+def _is_packed_int8_embedding(module):
+    """The `embed_tokens_per_layer` of the Gemma 4 E2B / E4B NVFP4 files: int8 codes in int32 words, a scale per row."""
+    weights = getattr(getattr(module, "quantization_scheme", None), "weights", None)
+    if weights is None or not isinstance(module, torch.nn.Embedding):
+        return False
+    packed, scale, shape = (
+        getattr(module, name, None) for name in ("weight_packed", "weight_scale", "weight_shape")
+    )
+    return (
+        all(isinstance(t, torch.Tensor) for t in (packed, scale, shape))
+        and str(getattr(weights.type, "value", weights.type)) == "int"
+        and weights.num_bits == 8
+        and weights.symmetric
+        and packed.device.type != "meta"
+        and packed.dtype == torch.int32
+        and packed.dim() == 2
+        and scale.is_floating_point()
+        and tuple(scale.shape) == (packed.shape[0], 1)
+        and int(shape[0]) == packed.shape[0]
+    )
+
+
+_EMBEDDING_DECODE_VALUES = 64 << 20
+
+
+def _decode_packed_int8_embedding(module):
+    """The table in its scale's dtype, a block of rows at a time. compressed-tensors decodes it in one float32 piece:
+    10.5 GiB for E4B, more than a 16 GB card has left. Where the packed and the decoded table do not fit the card
+    together, the packed one is read from host RAM."""
+    packed, scale = module.weight_packed.data, module.weight_scale.data
+    rows, columns = (int(n) for n in module.weight_shape)
+    device, dtype = packed.device, scale.dtype
+    if device.type == "cuda":
+        from ._utils import usable_cuda_bytes
+        room = rows * columns * dtype.itemsize + 8 * _EMBEDDING_DECODE_VALUES
+        if usable_cuda_bytes(device) < room:
+            packed = packed.cpu()
+            module._parameters.pop("weight_packed", None)
+            torch.cuda.empty_cache()
+    try:
+        weight = torch.empty((rows, columns), dtype = dtype, device = device)
+    except torch.cuda.OutOfMemoryError as error:
+        name = getattr(module, "_unsloth_ct_name", None) or "an embedding table"
+        size = rows * columns * dtype.itemsize / 2**30
+        raise torch.cuda.OutOfMemoryError(
+            f"`{name}` needs {size:.2f} GiB in 16-bit. {error}"
+        ) from error
+    step = max(_EMBEDDING_DECODE_VALUES // max(columns, 1), 1)
+    for start in range(0, rows, step):
+        block = slice(start, min(start + step, rows))
+        codes = packed[block].to(device).contiguous().view(torch.uint8)[:, :columns]
+        # Stored with 128 added. A float32 product of 8-bit factors is exact, so this rounds once.
+        weight[block] = codes.to(torch.float32).sub_(128).mul_(scale[block].to(torch.float32))
+    return weight
+
+
+def _raise_out_of_memory(error):
+    """A layer decoded halfway leaves a model that fails later and elsewhere: stop at the cause."""
+    if isinstance(error, torch.cuda.OutOfMemoryError):
+        raise torch.cuda.OutOfMemoryError(
+            "Unsloth: not enough GPU memory to decode the quantized layers of this checkpoint after loading it. "
+            f"Free GPU memory or use a card with more. {error}"
+        ) from error
 
 
 def _dequantize_in_place_without_compressed_tensors(module):
@@ -4386,6 +4698,7 @@ def _route_compressed_tensors_nvfp4_to_unsloth(model):
                     _decompress_like_a_full_load(module)
                     _remove_same_device_compressed_tensors_offload(module)
         except Exception as e:
+            _raise_out_of_memory(e)
             print(f"Unsloth: could not decompress the non-NVFP4 compressed-tensors layers ({e}).")
             return 0
     for module in nvfp4:
@@ -4952,6 +5265,8 @@ def _decompress_compressed_tensors_model(model):
         return True
 
     def _decompress(module, *args):
+        for embedding in [m for m in module.modules() if _is_packed_int8_embedding(m)]:
+            _decompress_like_a_full_load(embedding)
         with torch.inference_mode(False), torch.no_grad():
             compressor.decompress_model(module)
         _remove_same_device_compressed_tensors_offload(module)
@@ -4972,6 +5287,7 @@ def _decompress_compressed_tensors_model(model):
     try:
         _decompress(model)
     except Exception as e:
+        _raise_out_of_memory(e)
         print(f"Unsloth: could not decompress the compressed-tensors checkpoint after load: {e}")
         return False
     return True
@@ -5688,9 +6004,12 @@ def check_and_disable_bitsandbytes_loading(
             return True, False, None
 
     if str(quant_method).lower() == "modelopt":
-        # Whoever loads the weights (vLLM included), a merged_16bit save must dequantize them.
+        # Whoever loads the weights (vLLM included), a merged_16bit save must dequantize them, or refuse NVFP4.
         from .modelopt_fp8 import enable_modelopt_merged_save
+        from .modelopt_nvfp4 import refuse_modelopt_nvfp4_merged_save
+
         enable_modelopt_merged_save(model_config)
+        refuse_modelopt_nvfp4_merged_save()
     if rewrite_modelopt and str(quant_method).lower() == "modelopt":
         from .modelopt_nvfp4 import arm_modelopt_nvfp4_loading
         if arm_modelopt_nvfp4_loading(model_config, verbose = verbose) is not None:

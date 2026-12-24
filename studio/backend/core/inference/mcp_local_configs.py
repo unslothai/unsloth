@@ -299,7 +299,7 @@ def discover(env, warnings: list[str], sources: dict[str, str]):
             for name, spec in config["mcpServers"].items():
                 try:
                     entries, errors = parse_local({name: spec}, env)
-                    if errors:
+                    if errors or entries[0].missing:
                         warnings.append(
                             f"{app} · {name} could not be imported. Check variables and supported options."
                         )

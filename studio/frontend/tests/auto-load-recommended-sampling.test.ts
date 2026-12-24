@@ -29,7 +29,7 @@ const { loadedContextFields } = await import(
 const reasoningPin = await import(
   "../src/features/model-picker/components/model-selector/reasoning-enabled-pin.ts"
 );
-const { reasoningCapsFromLoad } = await import(
+const { engineParamsFrom, reasoningCapsFromLoad } = await import(
   "../src/features/chat/lib/apply-inference-status-to-store.ts"
 );
 
@@ -173,6 +173,8 @@ function autoLoad(commit: string, modelId: string, response: object): boolean {
     localMaxTokensCeiling: policy.localMaxTokensCeiling,
     unreportedWindowMaxTokens: policy.unreportedWindowMaxTokens,
     replayMaxTokensCap: policy.replayMaxTokensCap,
+    engineParamsFrom,
+    request: { load_in_4bit: true },
     loadedContextFields,
   });
   return reasoningEnabled;

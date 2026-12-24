@@ -18,9 +18,7 @@ from storage import studio_db
 @pytest.fixture(autouse = True)
 def _registrable_tmp(monkeypatch):
     # macOS denies /private/var, where pytest keeps tmp_path.
-    from hub.storage import scan_folders
     monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
-    monkeypatch.setattr(scan_folders, "_denied_path_prefixes", lambda: [])
 
 
 def _gguf(path: Path) -> Path:
@@ -129,14 +127,20 @@ def test_storage_round_trips_and_updates_the_flag(tmp_path):
     assert studio_db.list_scan_folders()[0]["recursive"] is False
 
 
-def test_hub_storage_shares_the_flag(tmp_path):
-    from hub.storage import scan_folders
-
-    folder = tmp_path / "models"
+def test_a_folder_added_before_its_location_was_denied_keeps_its_switch(tmp_path, monkeypatch):
+    folder, other = tmp_path / "models", tmp_path / "other"
     folder.mkdir()
-    row, _ = scan_folders.add_scan_folder_with_status(str(folder), True)
-    assert scan_folders.list_scan_folders()[0]["recursive"] is True
-    assert studio_db.list_scan_folders()[0]["id"] == row["id"]
+    other.mkdir()
+    row = studio_db.add_scan_folder(str(folder))
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [os.path.realpath(tmp_path)])
+
+    changed, _ = studio_db.add_scan_folder_with_status(row["path"], True)
+    assert changed["id"] == row["id"] and changed["recursive"]
+    with pytest.raises(ValueError, match = "is not allowed"):
+        studio_db.add_scan_folder(str(other))
+    assert studio_db.remove_scan_folder(row["id"])
+    with pytest.raises(ValueError, match = "is not allowed"):
+        studio_db.add_scan_folder(str(folder))
 
 
 def test_an_existing_table_gains_the_column(tmp_path):

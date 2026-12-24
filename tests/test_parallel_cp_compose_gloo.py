@@ -736,6 +736,8 @@ def _case_train(
         disable_tqdm = True,
         dataset_kwargs = {"skip_prepare_dataset": True},
         gradient_checkpointing = False,
+        # Not only below: the config fixes accelerate's precision when it is created.
+        **({"bf16": False} if fp32 else {}),
     )
     if eval_only:
         args.loss_type = "nll"
@@ -835,6 +837,7 @@ def _case_train(
         manager = getattr(trainer, "_context_parallel_manager", None)
         return {
             "eval_loss": metrics["eval_loss"],
+            "mixed_precision": trainer.accelerator.mixed_precision,
             "cp_aux_calls": len(eval_aux_calls),
             "router_aux_scale": getattr(manager, "router_aux_scale", None),
             "rows_read": rows_read,
@@ -1064,6 +1067,8 @@ def _worker(rank, world, port, case, tmp, env, kwargs):
         os.environ.pop(key, None)
     os.environ.update(env)
     torch.set_num_threads(1)
+    import datetime
+
     import torch.distributed as dist
 
     try:
@@ -1075,6 +1080,12 @@ def _worker(rank, world, port, case, tmp, env, kwargs):
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
     finally:
         if dist.is_initialized():
+            try:
+                # A refused case never talks: a rank that leaves first can cut off a joining peer. Bounded, as after
+                # an error on one rank the other may never come.
+                dist.monitored_barrier(timeout = datetime.timedelta(seconds = 60))
+            except Exception:
+                pass
             try:
                 dist.destroy_process_group()
             except Exception:
@@ -1096,8 +1107,11 @@ def _spawn(
     port = _free_port()
     with tempfile.TemporaryDirectory() as tmp:
         kwargs["ckpt"] = _checkpoint(tmp, kwargs.get("arch", "llama"))
+        env = dict(env or {})
+        if kwargs.get("compile"):
+            env.setdefault("UNSLOTH_COMPILE_DISABLE", "0")  # CI sets 1 for the whole run
         procs = [
-            ctx.Process(target = _worker, args = (r, world, port, case, tmp, env or {}, kwargs))
+            ctx.Process(target = _worker, args = (r, world, port, case, tmp, env, kwargs))
             for r in range(world)
         ]
         for p in procs:

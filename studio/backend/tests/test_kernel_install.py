@@ -1069,7 +1069,7 @@ def _process_gone(pid):
         return True
     try:
         with open(f"/proc/{pid}/stat") as stat:
-            return stat.read().split()[2] == "Z"
+            return stat.read().split()[2] in ("Z", "X", "x")
     except (FileNotFoundError, ProcessLookupError):
         return True
 

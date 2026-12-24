@@ -10,13 +10,11 @@ import {
 } from "@/lib/managed-engine";
 import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
-  engineLaunchFieldsFrom,
   engineLaunchFieldsFromParams,
   nonStackEngineFields,
 } from "./lib/engine-launch-fields";
 import { useChatArtifactsStore } from "./artifacts/store";
 import { MemoryMenuItem } from "./memory-menu-item";
-import { mlxRuntimeStateFrom } from "./lib/mlx-runtime-state";
 import { offloadCountsFrom, offloadWarning } from "./lib/partial-offload";
 import { llamaServerLoadFields } from "./lib/load-request";
 import {
@@ -34,6 +32,7 @@ import {
   composerSubmitIntent,
   composerShortcutLabels,
   composerKeyEventForImeSubmit,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
 } from "./utils/composer-preferences";
 import { Button } from "@/components/ui/button";
@@ -121,7 +120,7 @@ import { isTauri } from "@/lib/api-base";
 import { classifiedAttachmentFiles, isVideoFile } from "@/lib/video-utils";
 import { newAttachmentId } from "./audio-attachment-adapter";
 import { isDownloadCancelled } from "@/lib/native-files";
-import { isMultimodalResponse, type LoadModelRequest } from "./types/api";
+import type { LoadModelRequest } from "./types/api";
 import { getImageInputUnavailableReason } from "./utils/image-input-support";
 import {
   CHAT_IMAGE_ACCEPT,
@@ -201,17 +200,25 @@ import {
 } from "./api/prompts-api";
 import { PromptCountBadge } from "./prompt-storage/prompt-count-badge";
 import { insertSavedPrompt } from "./prompt-storage/insert-prompt";
+import { openAppsPage } from "@/features/connectors";
 import { McpComposerButton, useMcpMenu } from "./mcp-composer-button";
-import { ChatSkillsDialog } from "./components/chat-skills-dialog";
 import { SkillsComposerButton, useSkillsSwitch } from "./skills-composer-button";
 import { PermissionModeComposerPill } from "./permission-mode-select";
-import { reasoningCapsFromLoad } from "./lib/apply-inference-status-to-store";
+import {
+  committedReasoningBudget,
+  engineParamsFrom,
+  loadedModelState,
+  reasoningCapsFromLoad,
+} from "./lib/apply-inference-status-to-store";
 import {
   type ComparePaneKey,
   useCompareReasoningStore,
   withComparePaneReasoning,
 } from "./stores/compare-reasoning-store";
-import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
+import {
+  resyncInferenceStatusAfterServerModelChange,
+  syncModelCapabilities,
+} from "./hooks/use-chat-model-runtime";
 import { KnowledgeBaseComposerButton } from "@/features/rag/components/knowledge-base-composer-button";
 import { NewProjectDialog } from "./components/lazy-project-dialogs";
 import { ChatAudioUploadMount } from "./components/chat-audio-upload-mount";
@@ -231,8 +238,11 @@ import {
 } from "@/features/model-picker";
 import { managedEngineFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
-import { fetchLoadExtraArgs } from "@/features/model-picker/api/model-overrides";
-import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
+import { fetchLoadExtraArgs, resolvePickConfig } from "@/features/model-picker/api/model-overrides";
+import {
+  dropShadowedExtraArgs,
+  sanitizeStoredExtraArgs,
+} from "@/features/model-picker/model-config/llama-extra-args";
 import { usePlatformStore } from "@/config/env";
 import {
   confirmTransformersUpgradeIfNeeded,
@@ -287,10 +297,7 @@ import {
   shouldPinDiffusionPlacement,
 } from "./lib/gpu-placement";
 import {
-  loadedGpuMemoryFields,
   reconcilePersistedGpuIds,
-  resolveLoadedSpeculativeSettings,
-  resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   persistGpuMemoryModeOnLoad,
   resolveSpeculativeSettingsForLoad,
@@ -619,6 +626,7 @@ type CompareModelSelection = {
   ggufVariant?: string;
   isDiffusion?: boolean;
   config?: PerModelConfig;
+  configIsSaved?: boolean;
 };
 
 function cleanCompareChatTemplate(
@@ -811,7 +819,6 @@ export function SharedComposer({
   const [overBox, setOverBox] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  const [skillsOn, setSkillsOn] = useSkillsSwitch();
   const [promptStorageOpen, setPromptStorageOpen] = useState(false);
   const [recentPrompts, setRecentPrompts] = useState<PromptEntry[]>([]);
   const [recentLists, setRecentLists] = useState<PromptListEntry[]>([]);
@@ -1666,12 +1673,6 @@ export function SharedComposer({
         }
         const currentStore = useChatRuntimeStore.getState();
         const config = sel.config ?? null;
-        // Never the other pane's config; no saved config means all-null defaults.
-        const resolved = config
-          ? { config, remembered: true }
-          : resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null);
-        const ownConfig = resolved.config;
-        const ownRemembered = resolved.remembered;
         const isAlreadyActive =
           currentStore.params.checkpoint === sel.id &&
           (currentStore.activeGgufVariant ?? null) ===
@@ -1680,6 +1681,19 @@ export function SharedComposer({
           applyCompareStopDecision();
           return "ready";
         }
+        // Never the other pane's config.
+        const local = config
+          ? { config, remembered: true }
+          : resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null);
+        const saved =
+          config && !sel.configIsSaved
+            ? config
+            : await resolvePickConfig(sel.id, sel.id, sel.ggufVariant, () =>
+                local.remembered ? local.config : null,
+              );
+        throwIfCompareCancelled(compareSignal);
+        const ownConfig = saved ?? local.config;
+        const ownRemembered = saved !== null;
         const targetIsGguf =
           (sel.ggufVariant ?? null) != null ||
           sel.id.toLowerCase().endsWith(".gguf");
@@ -1725,7 +1739,7 @@ export function SharedComposer({
                 sel.id,
                 sel.ggufVariant ?? null,
               );
-              const cleaned = clean(resolvedArgs.tokens);
+              const cleaned = dropShadowedExtraArgs(clean(resolvedArgs.tokens), ownConfig);
               if (cleaned.length > 0) {
                 ownConfig.llamaExtraArgs = cleaned;
               } else if (resolvedArgs.explicit) {
@@ -2031,6 +2045,9 @@ export function SharedComposer({
               ? effectiveMaxSeqLength
               : null),
         );
+        // Before the checkpoint, which New chat saves with this path; the previous model's path would
+        // also make Apply reload that model.
+        useChatRuntimeStore.setState({ activeLoadId: resp.model === sel.id ? null : sel.id });
         store.setCheckpoint(
           resp.model,
           resp.is_gguf ? (sel.ggufVariant ?? undefined) : null,
@@ -2070,6 +2087,7 @@ export function SharedComposer({
               loadedContextLength: loadedContextFields(resp).loadedContextLength,
             }),
             ...paneQwenParams,
+            ...engineParamsFrom(resp, paneEngineFields.load_in_4bit),
             ...(targetIsGguf
               ? {}
               : {
@@ -2111,45 +2129,13 @@ export function SharedComposer({
             ? (ownConfig.nUbatch ?? null)
             : null;
         useChatRuntimeStore.setState({
-          supportsReasoning: resp.supports_reasoning ?? false,
-          reasoningAlwaysOn: resp.reasoning_always_on ?? false,
-          ...reasoningCapsFromLoad(resp),
-          supportsPreserveThinking: resp.supports_preserve_thinking ?? false,
-          preserveThinking: resolvePreserveThinkingOnLoad(resp),
-          supportsTools: resp.supports_tools ?? false,
+          ...loadedModelState(resp),
           deepResearchEnabled: resolveToolsEnabledOnLoad(
             resp.supports_tools ?? false,
           ).deepResearchEnabled,
-          kvCacheDtype: resp.cache_type_kv ?? null,
-          loadedKvCacheDtype: resp.cache_type_kv ?? null,
-          loadedEffectiveKvCacheDtype: resp.effective_cache_type_kv ?? resp.cache_type_kv ?? null,
-          ...mlxRuntimeStateFrom(resp),
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
-          reasoningBudget:
-            (targetIsGguf || targetIsMlx) && !(resp.is_diffusion ?? false)
-              ? (resp.reasoning_budget ?? ownConfig.reasoningBudget)
-              : -1,
-          loadedReasoningBudget:
-            (targetIsGguf || targetIsMlx) && !(resp.is_diffusion ?? false)
-              ? (resp.reasoning_budget ?? ownConfig.reasoningBudget)
-              : -1,
-          reasoningBudgetMessage:
-            (targetIsGguf || targetIsMlx) && !(resp.is_diffusion ?? false)
-              ? (resp.reasoning_budget_message ??
-                ownConfig.reasoningBudgetMessage)
-              : "",
-          loadedReasoningBudgetMessage:
-            (targetIsGguf || targetIsMlx) && !(resp.is_diffusion ?? false)
-              ? (resp.reasoning_budget_message ??
-                ownConfig.reasoningBudgetMessage)
-              : "",
-          loadedReasoningBudgetRequested: (targetIsGguf || targetIsMlx) && !resp.is_diffusion
-            ? (resp.requested_reasoning_budget ?? ownConfig.reasoningBudget)
-            : -1,
-          loadedReasoningBudgetMessageRequested: (targetIsGguf || targetIsMlx) && !resp.is_diffusion
-            ? (resp.requested_reasoning_budget_message ?? ownConfig.reasoningBudgetMessage)
-            : "",
+          ...committedReasoningBudget(resp, targetIsGguf || targetIsMlx ? ownConfig : null),
           nBatch: committedNBatch,
           loadedNBatch: committedNBatch,
           nUbatch: committedNUbatch,
@@ -2164,61 +2150,17 @@ export function SharedComposer({
             resp.requested_llama_extra_args !== undefined
               ? (resp.requested_llama_extra_args ?? [])
               : (ownConfig.llamaExtraArgs ?? null),
-          tensorParallel: resp.tensor_parallel ?? false,
-          loadedTensorParallel: resp.tensor_parallel ?? false,
-          loadedEngine: resp.engine ?? "auto",
-          loadedEnginePrecision: resp.engine_precision ?? "auto",
-          loadedEngineParallelism: resp.engine_parallelism ?? "tensor",
-          loadedEngineLaunch: engineLaunchFieldsFrom(resp),
-          loadedDisableVision: resp.disable_vision ?? false,
-          disableVision: resp.disable_vision ?? false,
-          defaultChatTemplate: resp.chat_template ?? null,
           chatTemplateOverride: effectiveChatTemplateOverride,
           loadedChatTemplateOverride: effectiveChatTemplateOverride,
-          loadedCustomContextLength: keepCustomCtx,
-          ...loadedGpuMemoryFields(resp),
-          loadedIsDiffusion: resp.is_diffusion ?? false,
-          loadedIsMultimodal: isMultimodalResponse(resp),
-          loadedVisionDisabledByUser: resp.vision_disabled_by_user ?? false,
-          mmprojFallbackReason: resp.mmproj_fallback_reason ?? null,
-          activeModelIsLocal: resp.is_local_model ?? false,
           customContextLength: keepCustomCtx,
-          ...loadedContextFields(resp),
+          loadedCustomContextLength: keepCustomCtx,
           // Compare loads carry no native lease; clear any stale token/expiry.
           activeNativePathToken: null,
           activeNativePathExpiresAtMs: null,
-          ...resolveLoadedSpeculativeSettings(resp),
         });
         loadedFromConfig = config != null;
         // /api/models/list can lag the model's actual state.
-        const currentModels = useChatRuntimeStore.getState().models;
-        const idx = currentModels.findIndex((m) => m.id === sel.id);
-        const synced = {
-          isVision: Boolean(resp.is_vision),
-          isGguf: Boolean(resp.is_gguf),
-          isMlx: Boolean(resp.is_mlx),
-          isAudio: Boolean(resp.is_audio),
-          audioType: resp.audio_type ?? null,
-          hasAudioInput: Boolean(resp.has_audio_input),
-          hasVideoInput: Boolean(resp.has_video_input),
-          speaks: Boolean(resp.speaks),
-          chatAudio: Boolean(resp.chat_audio),
-        };
-        if (idx === -1) {
-          store.setModels([
-            ...currentModels,
-            {
-              id: sel.id,
-              name: resp.display_name ?? sel.id,
-              isLora: sel.isLora,
-              ...synced,
-            },
-          ]);
-        } else {
-          const next = [...currentModels];
-          next[idx] = { ...next[idx], ...synced };
-          store.setModels(next);
-        }
+        syncModelCapabilities(sel.id, { ...resp, is_lora: sel.isLora });
         return resp.status;
       }
 
@@ -2438,18 +2380,19 @@ export function SharedComposer({
       ) {
         composingRef.current = true;
         refreshStuckImeTimer();
+        if (enterClosesImeSession(e)) imeSessionOpenRef.current = false;
         return;
       }
       setCompositionState(false);
     }
-    // Non-IME key while composingRef is stuck; mirrors the fix in thread.tsx.
+    // Mirrors thread.tsx: Enter is swallowed once per composition, any other key releases the ref.
     if (composingRef.current) {
-      // Candidate-confirming Enter can arrive as non-composing; keep it gated.
-      if (e.key === "Enter") {
+      if (e.key === "Enter" && (imeSessionOpenRef.current || e.repeat)) {
         if (!e.shiftKey) {
           e.preventDefault();
         }
         refreshStuckImeTimer();
+        imeSessionOpenRef.current = false;
         return;
       }
       setCompositionState(false);
@@ -2536,11 +2479,8 @@ export function SharedComposer({
     () => setPlusMenuOpen(true),
   );
   const searchOn = (on: boolean) => search.query !== "" || !on;
-  // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const connectorsShown = supportsTools;
-  const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
-  const [skillsDialogNew, setSkillsDialogNew] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
@@ -2680,7 +2620,7 @@ export function SharedComposer({
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
-    skills: <PlusSkillsSubmenu onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
+    skills: <PlusSkillsSubmenu onClose={() => setPlusMenuOpen(false)} />,
     // Two chats at once, so this is the account-wide switch only.
     memory: <MemoryMenuItem />,
     savedPrompts: (
@@ -2898,16 +2838,17 @@ export function SharedComposer({
     ...Object.keys(contextualRows).filter((key) => contextualRows[key].after === id),
   ];
   const connectors =
-    connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+    connectorsShown && !search.pasting ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
+    search.pasting,
   );
-  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const addSkillShown = !search.pasting && matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: true })
-    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
+    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter((key) => search.pasting ? key === "skillList" && skillMatches.length > 0 : rowShown(key)) }))
     .filter((group) => group.rows.length > 0);
   const sectionNode = (key: string) =>
     key === "connectedApps" ? (
@@ -2915,9 +2856,9 @@ export function SharedComposer({
     ) : (
       <>
         {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
-        <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />
+        <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} pasting={search.pasting} />
         {addSkillShown ? (
-          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => { setSkillsDialogNew(true); setSkillsDialogOpen(true); })} />
+          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => openAppsPage({ add: true, tab: "skills" }))} />
         ) : null}
       </>
     );
@@ -3056,14 +2997,6 @@ export function SharedComposer({
               onOpenChange={setNewProjectOpen}
             />
             {mcpMenu.dialogs}
-            <ChatSkillsDialog
-        open={skillsDialogOpen}
-        onOpenChange={(open) => {
-          setSkillsDialogOpen(open);
-          if (!open) setSkillsDialogNew(false);
-        }}
-        startNew={skillsDialogNew}
-      />
             {/* Same + menu as single-chat (ComposerToolsMenu), wired to the compare composer's own file/audio
                 inputs and tools. */}
             <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen} modal={false}>
@@ -3224,7 +3157,7 @@ export function SharedComposer({
                 <span>{t("chatComposer.fetchPill")}</span>
               </button>
             )}
-            {mcpEnabledForChat ? <McpComposerButton side="top" /> : null}
+            <McpComposerButton side="top" />
             <SkillsComposerButton side="top" />
           </div>
           <div
@@ -3259,6 +3192,7 @@ export function SharedComposer({
                   setCompositionState(true);
                 }}
                 onCompositionUpdate={() => {
+                  imeSessionOpenRef.current = true;
                   refreshStuckImeTimer();
                 }}
                 onCompositionEnd={(e: CompositionEvent<HTMLTextAreaElement>) => {

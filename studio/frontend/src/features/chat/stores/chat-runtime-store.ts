@@ -18,6 +18,7 @@ import {
 } from "../utils/chat-full-access.ts";
 import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
+import { onMcpDataCleared } from "../api/mcp-server-mutation-tracker";
 import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
 import {
@@ -1741,6 +1742,48 @@ function revokeChatFullAccessAndForget(state: ChatRuntimeStore): ChatFullAccessG
   return revokeChatFullAccess(state.chatFullAccessGrants, state.activeThreadId, state.chatFullAccessPendingRunId);
 }
 
+/** A picked level also ends the Full access of the open chat's side chats. */
+function revokeFullAccessForPick(state: ChatRuntimeStore): ChatFullAccessGrants {
+  let grants = revokeChatFullAccessAndForget(state);
+  for (const thread of sideChatThreads) {
+    const id = thread();
+    if (!id || !hasChatFullAccess(grants, id)) continue;
+    saveChatFullAccess(id, false, true);
+    grants = revokeChatFullAccess(grants, id);
+  }
+  return grants;
+}
+
+const sideChatThreads = new Set<() => string | undefined>();
+
+/** `thread` gives the side chat's id while its own chat is open. */
+export function shareLevelWithSideChat(thread: () => string | undefined): () => void {
+  sideChatThreads.add(thread);
+  return () => void sideChatThreads.delete(thread);
+}
+
+// When the open chat does not keep the level (none open, unsent, temporary), it is the default, so it covers every chat.
+function withoutAlwaysAllowed({ activeThreadId, alwaysAllowToolsBySession }: ChatRuntimeStore) {
+  if (!threadCapturesSampling()) return new Map<string, Map<string, string>>();
+  const asking = [activeThreadId, ...Array.from(sideChatThreads, (thread) => thread())];
+  return new Map(
+    [...alwaysAllowToolsBySession].filter(([scope]) => !asking.some((id) => scope.endsWith(`:${id}`))),
+  );
+}
+
+/** For a thread about to hold another conversation; the new version stops a late answer from recording a grant. */
+export function forgetChatPermissions(threadId: string): void {
+  useChatRuntimeStore.setState((state) => ({
+    alwaysAllowToolsBySession: new Map(
+      [...state.alwaysAllowToolsBySession].filter(([scope]) => !scope.endsWith(`:${threadId}`)),
+    ),
+    chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
+  }));
+  if (!hasChatFullAccess(useChatRuntimeStore.getState().chatFullAccessGrants, threadId)) return;
+  saveChatFullAccess(threadId, false, true);
+  dropChatGrants(threadId);
+}
+
 /** Every grant for the chat, restored or made here: one left behind would write the flag back. */
 function dropChatGrants(threadId: string): void {
   useChatRuntimeStore.setState((state) => {
@@ -2480,7 +2523,7 @@ function isHeldThreadScopedField(field: string): boolean {
 }
 
 // Reports whether the edit was taken; with no chat open the caller persists globally as before.
-/** Whether a sampling edit made now goes to the open chat, as captureThreadScopedEdit decides it. */
+/** Whether a chat-scoped edit made now goes to the open chat, as captureThreadScopedEdit decides it. */
 function threadCapturesSampling(): boolean {
   const threadId = useChatRuntimeStore.getState().activeThreadId;
   return (
@@ -3571,6 +3614,7 @@ type ChatRuntimeStore = {
   setSandboxLevel: (level: SandboxLevel) => void;
   setBypassConfirmOpen: (open: boolean) => void;
   allowToolAlways: (sessionId: string, toolName: string, connection?: string) => void;
+  forgetToolsAllowed: (toolPrefix: string) => void;
   setToolConfirmation: (
     toolCallId: string,
     approvalId: string,
@@ -5345,6 +5389,127 @@ function scheduleLegacyQwenDefaultsRetry(
   });
 }
 
+/** The store with no local model: its initial state, and what clearCheckpoint returns it to. */
+function unloadedModelState() {
+  return {
+    activeGgufVariant: null,
+    // Unknown, not null: null reads as "was evicted".
+    residentCheckpoint: undefined,
+    activeModelIsLocal: false,
+    activeLoadId: null,
+    activeNativePathToken: null,
+    activeNativePathExpiresAtMs: null,
+    ...loadedContextFields(null),
+    loadedEngine: "auto",
+    loadedEnginePrecision: "auto",
+    loadedEngineParallelism: "tensor",
+    loadedEngineLaunch: DEFAULT_ENGINE_LAUNCH_FIELDS,
+    modelRequiresTrustRemoteCode: false,
+    contextUsage: null,
+    supportsReasoning: false,
+    reasoningAlwaysOn: false,
+    reasoningStyle: "enable_thinking",
+    supportsReasoningOff: false,
+    reasoningEffortLevels: ["low", "medium", "high"],
+    reasoningEffortDefault: null,
+    supportsPreserveThinking: false,
+    supportsTools: false,
+    supportsBuiltinWebSearch: false,
+    supportsBuiltinCodeExecution: false,
+    supportsBuiltinImageGeneration: false,
+    supportsBuiltinWebFetch: false,
+    kvCacheDtype: null,
+    mlxKvQuant: null,
+    loadedMlxKvQuantRequested: null,
+    mlxKvQuantReason: null,
+    chatTemplateOverrideReason: null,
+    mlxKvQuantNote: null,
+    mlxInt8Prefill: false,
+    loadedMlxInt8PrefillRequested: false,
+    mlxAnePrefill: false,
+    loadedMlxAnePrefillRequested: false,
+    mlxFastVerify: false,
+    loadedMlxFastVerifyRequested: false,
+    mlxPreserveDtype: false,
+    loadedMlxPreserveDtype: false,
+    npuPowerMode: null,
+    npuPrefillChunkLen: null,
+    npuImgPreResize: null,
+    mlxPleOffload: null,
+    mlxExpertOffload: null,
+    loadedMlxPleOffloadRequested: null,
+    loadedMlxExpertOffloadRequested: null,
+    loadedMlxPleOffload: null,
+    loadedMlxExpertOffload: null,
+    mlxPleOffloadReason: null,
+    mlxExpertOffloadReason: null,
+    loadedMlxOffloadDiskBytes: null,
+    loadedKvCacheDtype: null,
+    loadedEffectiveKvCacheDtype: null,
+    speculativeType: readPersistedSpeculativeType(),
+    loadedSpeculativeType: null,
+    specFallbackReason: null,
+    mmprojFallbackReason: null,
+    loadedPlacement: null,
+    specDrafterKind: null,
+    specDraftNMax: null,
+    loadedSpecDraftNMax: null,
+    specDraftModel: null,
+    loadedSpecDraftModel: null,
+    nParallel: null,
+    loadedNParallel: null,
+    reasoningBudget: -1,
+    loadedReasoningBudget: null,
+    loadedReasoningBudgetRequested: null,
+    reasoningBudgetMessage: "",
+    loadedReasoningBudgetMessage: null,
+    loadedReasoningBudgetMessageRequested: null,
+    nBatch: null,
+    loadedNBatch: null,
+    loadedLlamaExtraArgs: null,
+    nUbatch: null,
+    loadedNUbatch: null,
+    specDraftCacheDtype: null,
+    loadedSpecDraftCacheDtype: null,
+    loadMode: null,
+    loadedLoadMode: null,
+    ctxCheckpoints: null,
+    loadedCtxCheckpoints: null,
+    cacheRam: null,
+    loadedCacheRam: null,
+    engramPrecision: null,
+    loadedEngramPrecision: null,
+    tensorParallel: false,
+    loadedTensorParallel: null,
+    loadedDisableVision: null,
+    disableVision: false,
+    loadedVisionDisabledByUser: null,
+    gpuMemoryMode: readPersistedGpuMemoryMode(),
+    loadedGpuMemoryMode: null,
+    loadedCpuFallback: false,
+    gpuLayers: GPU_LAYERS_AUTO,
+    loadedGpuLayers: null,
+    nCpuMoe: 0,
+    loadedNCpuMoe: null,
+    splitRatio: null,
+    loadedSplitRatio: null,
+    ggufLayerCount: null,
+    moeLayerCount: null,
+    selectedGpuIds: null,
+    selectedGpuIndexKind: null,
+    loadedGpuIds: null,
+    loadedGpuIndexKind: null,
+    loadedIsMultimodal: false,
+    loadedIsDiffusion: false,
+    customContextLength: null,
+    loadedCustomContextLength: null,
+    defaultChatTemplate: null,
+    chatTemplateOverride: null,
+    loadedChatTemplateOverride: null,
+    pendingImageEditReference: null,
+  } satisfies Partial<ChatRuntimeStore>;
+}
+
 export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   settingsHydrated: false,
   threadScopedSettingsPending: false,
@@ -5376,45 +5541,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   modelsError: null,
   lastModelLoadError: null,
   failedModelLoad: null,
-  activeGgufVariant: null,
+  ...unloadedModelState(),
   newChatModel: { ...NO_NEW_CHAT_MODEL, modelId: loadLastExternalCheckpoint() ?? "" },
   chatOwnsModel: false,
-  residentCheckpoint: undefined,
   loadedModels: [],
-  activeModelIsLocal: false,
-  loadedContextLength: null,
-  maxContextLength: null,
-  nativeContextLength: null,
-  loadedEngine: "auto",
-  loadedEnginePrecision: "auto",
-  loadedEngineParallelism: "tensor",
-  loadedEngineLaunch: DEFAULT_ENGINE_LAUNCH_FIELDS,
-  loadedIsGguf: null,
-  loadedIsMlx: null,
-  loadedContextEnforced: null,
-  loadedContextUnboundedWhenBatched: false,
-  loadedParallelSlots: null,
-  loadedEffectiveNBatch: null,
-  loadedEffectiveNUbatch: null,
-  loadedNpuContextFit: null,
-  loadedContextBudget: null,
-  modelRequiresTrustRemoteCode: false,
-  supportsReasoning: false,
-  reasoningAlwaysOn: false,
   reasoningEnabled: loadBool(CHAT_REASONING_ENABLED_KEY, true),
-  reasoningStyle: "enable_thinking",
   reasoningEffort: "medium",
-  supportsReasoningOff: false,
-  reasoningEffortLevels: ["low", "medium", "high"],
-  reasoningEffortDefault: null,
   lastOpenRouterChosenModel: null,
-  supportsPreserveThinking: false,
   preserveThinking: false,
-  supportsTools: false,
-  supportsBuiltinWebSearch: false,
-  supportsBuiltinCodeExecution: false,
-  supportsBuiltinImageGeneration: false,
-  supportsBuiltinWebFetch: false,
   toolsEnabled: loadBool(CHAT_TOOLS_ENABLED_KEY, pillDefault("toolsEnabled")),
   keepModelsLoaded: false,
   localImageModelReady: false,
@@ -5490,100 +5624,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   keepRunningWhenTabClosed: DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED,
   maxToolCallsPerMessage: DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE,
   toolCallTimeout: 10,
-  kvCacheDtype: null,
-  mlxKvQuant: null,
-  loadedMlxKvQuantRequested: null,
-  mlxKvQuantReason: null,
-  chatTemplateOverrideReason: null,
-  mlxKvQuantNote: null,
-  mlxInt8Prefill: false,
-  loadedMlxInt8PrefillRequested: false,
-  mlxAnePrefill: false,
-  loadedMlxAnePrefillRequested: false,
-  mlxFastVerify: false,
-  loadedMlxFastVerifyRequested: false,
-  mlxPreserveDtype: false,
-  loadedMlxPreserveDtype: false,
-  npuPowerMode: null,
-  npuPrefillChunkLen: null,
-  npuImgPreResize: null,
-  mlxPleOffload: null,
-  mlxExpertOffload: null,
-  loadedMlxPleOffloadRequested: null,
-  loadedMlxExpertOffloadRequested: null,
-  loadedMlxPleOffload: null,
-  loadedMlxExpertOffload: null,
-  mlxPleOffloadReason: null,
-  mlxExpertOffloadReason: null,
-  loadedMlxOffloadDiskBytes: null,
-  loadedKvCacheDtype: null,
-  loadedEffectiveKvCacheDtype: null,
-  speculativeType: readPersistedSpeculativeType(),
-  loadedSpeculativeType: null,
-  specFallbackReason: null,
-  mmprojFallbackReason: null,
-  loadedPlacement: null,
-  specDrafterKind: null,
-  specDraftNMax: null,
-  loadedSpecDraftNMax: null,
-  specDraftModel: null,
-  loadedSpecDraftModel: null,
-  nParallel: null,
-  loadedNParallel: null,
-  reasoningBudget: -1,
-  loadedReasoningBudget: null,
-  loadedReasoningBudgetRequested: null,
-  reasoningBudgetMessage: "",
-  loadedReasoningBudgetMessage: null,
-  loadedReasoningBudgetMessageRequested: null,
-  nBatch: null,
-  loadedNBatch: null,
-  loadedLlamaExtraArgs: null,
-  nUbatch: null,
-  loadedNUbatch: null,
-  specDraftCacheDtype: null,
-  loadedSpecDraftCacheDtype: null,
-  loadMode: null,
-  loadedLoadMode: null,
-  ctxCheckpoints: null,
-  loadedCtxCheckpoints: null,
-  cacheRam: null,
-  loadedCacheRam: null,
-  engramPrecision: null,
-  loadedEngramPrecision: null,
-  tensorParallel: false,
-  loadedTensorParallel: null,
-  loadedDisableVision: null,
-  disableVision: false,
-  loadedVisionDisabledByUser: null,
-  gpuMemoryMode: readPersistedGpuMemoryMode(),
-  loadedGpuMemoryMode: null,
-  loadedCpuFallback: false,
-  gpuLayers: GPU_LAYERS_AUTO,
-  loadedGpuLayers: null,
-  nCpuMoe: 0,
-  loadedNCpuMoe: null,
-  splitRatio: null,
-  loadedSplitRatio: null,
-  ggufLayerCount: null,
-  moeLayerCount: null,
-  selectedGpuIds: null,
-  selectedGpuIndexKind: null,
-  loadedGpuIds: null,
-  loadedGpuIndexKind: null,
   expandQuantizations: loadBool(CHAT_EXPAND_QUANTIZATIONS_KEY, true),
   showAllQuantizations: loadBool(CHAT_SHOW_ALL_QUANTIZATIONS_KEY, false),
   showMemoryBar: loadBool(CHAT_SHOW_MEMORY_BAR_KEY, false),
   pickerExpandLoaded: loadBool(PICKER_EXPAND_LOADED_KEY, false),
   pickerMonochromeIcons: loadBool(PICKER_MONOCHROME_ICONS_KEY, false),
   fitOnDeviceOnly: loadBool(MODELS_FIT_ON_DEVICE_ONLY_KEY, false),
-  loadedIsMultimodal: false,
-  loadedIsDiffusion: false,
-  customContextLength: null,
-  loadedCustomContextLength: null,
-  defaultChatTemplate: null,
-  chatTemplateOverride: null,
-  loadedChatTemplateOverride: null,
   activeThreadId: null,
   activeThreadEpoch: 0,
   mcpChatEpoch: 0,
@@ -5594,15 +5640,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   editingMessageId: null,
   pendingAudioBase64: null,
   pendingAudioName: null,
-  pendingImageEditReference: null,
-  contextUsage: null,
   contextUsageByThreadId: {},
   externalContextWindows: {},
   modelLoading: false,
   loadingModelPick: null,
-  activeLoadId: null,
-  activeNativePathToken: null,
-  activeNativePathExpiresAtMs: null,
   hydratePersistedSettings: async () => {
     if (get().settingsHydrated) {
       return;
@@ -6721,16 +6762,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         ...state.params,
         checkpoint: "",
       },
-      activeGgufVariant: null,
-      // Unknown, not null: null reads as "was evicted".
-      residentCheckpoint: undefined,
-      activeModelIsLocal: false,
-      activeLoadId: null,
-      activeNativePathToken: null,
-      activeNativePathExpiresAtMs: null,
-      ...loadedContextFields(null),
-      modelRequiresTrustRemoteCode: false,
-      contextUsage: null,
+      ...unloadedModelState(),
       ...(options?.preserveChatRuns ? {} : {
         contextUsageByThreadId: {},
         toolStatusByThreadId: {},
@@ -6739,115 +6771,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         activeDiffusionCanvasByThreadId: {},
         liveGenerationByThreadId: {},
       }),
-      supportsReasoning: false,
-      reasoningAlwaysOn: false,
       reasoningEnabled: true,
-      reasoningStyle: "enable_thinking",
       reasoningEffort: restoredEffort ?? state.reasoningEffort,
-      supportsReasoningOff: false,
-      reasoningEffortLevels: ["low", "medium", "high"],
-      reasoningEffortDefault: null,
-      supportsPreserveThinking: false,
-      supportsTools: false,
-      supportsBuiltinWebSearch: false,
-      supportsBuiltinCodeExecution: false,
-      supportsBuiltinImageGeneration: false,
-      supportsBuiltinWebFetch: false,
       toolsEnabled: pillPreference("toolsEnabled"),
       codeToolsEnabled: pillPreference("codeToolsEnabled"),
       webFetchToolsEnabled: pillPreference("webFetchToolsEnabled"),
       deepResearchEnabled:
         state.permissionMode !== "full" && !state.incognito &&
         !hasPinnedResearchConflict() && pillPreference("deepResearchEnabled"),
-      kvCacheDtype: null,
-      mlxKvQuant: null,
-      loadedMlxKvQuantRequested: null,
-      mlxKvQuantReason: null,
-      chatTemplateOverrideReason: null,
-      mlxKvQuantNote: null,
-      mlxInt8Prefill: false,
-      loadedMlxInt8PrefillRequested: false,
-      mlxAnePrefill: false,
-      loadedMlxAnePrefillRequested: false,
-      mlxFastVerify: false,
-      loadedMlxFastVerifyRequested: false,
-      mlxPreserveDtype: false,
-      loadedMlxPreserveDtype: false,
-      npuPowerMode: null,
-      npuPrefillChunkLen: null,
-      npuImgPreResize: null,
-      mlxPleOffload: null,
-      mlxExpertOffload: null,
-      loadedMlxPleOffloadRequested: null,
-      loadedMlxExpertOffloadRequested: null,
-      loadedMlxPleOffload: null,
-      loadedMlxExpertOffload: null,
-      mlxPleOffloadReason: null,
-      mlxExpertOffloadReason: null,
-      loadedMlxOffloadDiskBytes: null,
-      loadedKvCacheDtype: null,
-      loadedEffectiveKvCacheDtype: null,
-      speculativeType: readPersistedSpeculativeType(),
-      loadedSpeculativeType: null,
-      specFallbackReason: null,
-      mmprojFallbackReason: null,
-      loadedPlacement: null,
-      specDrafterKind: null,
-      specDraftNMax: null,
-      loadedSpecDraftNMax: null,
-      specDraftModel: null,
-      loadedSpecDraftModel: null,
-      nParallel: null,
-      loadedNParallel: null,
-      reasoningBudget: -1,
-      loadedReasoningBudget: null,
-      loadedReasoningBudgetRequested: null,
-      reasoningBudgetMessage: "",
-      loadedReasoningBudgetMessage: null,
-      loadedReasoningBudgetMessageRequested: null,
-      nBatch: null,
-      loadedNBatch: null,
-      loadedLlamaExtraArgs: null,
-      nUbatch: null,
-      loadedNUbatch: null,
-      specDraftCacheDtype: null,
-      loadedSpecDraftCacheDtype: null,
-      loadMode: null,
-      loadedLoadMode: null,
-      ctxCheckpoints: null,
-      loadedCtxCheckpoints: null,
-      cacheRam: null,
-      loadedCacheRam: null,
-      engramPrecision: null,
-      loadedEngramPrecision: null,
-      tensorParallel: false,
-      loadedTensorParallel: null,
-  loadedDisableVision: null,
-      disableVision: false,
-      loadedVisionDisabledByUser: null,
-      gpuMemoryMode: readPersistedGpuMemoryMode(),
-      loadedGpuMemoryMode: null,
-      loadedCpuFallback: false,
-      gpuLayers: GPU_LAYERS_AUTO,
-      loadedGpuLayers: null,
-      nCpuMoe: 0,
-      loadedNCpuMoe: null,
-      splitRatio: null,
-      loadedSplitRatio: null,
-      ggufLayerCount: null,
-      moeLayerCount: null,
-      selectedGpuIds: null,
-      selectedGpuIndexKind: null,
-      loadedGpuIds: null,
-      loadedGpuIndexKind: null,
-      loadedIsMultimodal: false,
-      loadedIsDiffusion: false,
-      customContextLength: null,
-      loadedCustomContextLength: null,
-      defaultChatTemplate: null,
-      chatTemplateOverride: null,
-      loadedChatTemplateOverride: null,
-      pendingImageEditReference: null,
     }));
   },
   setReasoningEnabled: (reasoningEnabled, options) =>
@@ -7215,6 +7146,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         confirmToolCalls,
         permissionMode,
+        ...(confirmToolCalls && {
+          alwaysAllowToolsBySession: withoutAlwaysAllowed(state),
+          chatFullAccessGrants: revokeFullAccessForPick(state),
+        }),
         chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
@@ -7246,9 +7181,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       saveBool(CHAT_CONFIRM_TOOL_CALLS_KEY, confirmToolCalls);
       return {
         permissionMode,
+        ...(permissionMode === "ask" && { alwaysAllowToolsBySession: withoutAlwaysAllowed(state) }),
         chatFullAccessPreviousMode: null,
         chatFullAccessPendingRunId: null,
-        chatFullAccessGrants: revokeChatFullAccessAndForget(state),
+        chatFullAccessGrants: revokeFullAccessForPick(state),
         bypassPermissions: false,
         confirmToolCalls,
         codeToolsDeclinedUnderFullAccess: false,
@@ -7278,6 +7214,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     if (isHeldThreadScopedField("permissionMode")) {
       hydratedDefaultsByHeldField.set("permissionMode", permissionMode);
     }
+    if (permissionMode === "ask") set({ alwaysAllowToolsBySession: new Map() });
     get().setPermissionMode(permissionMode);
   },
   setBypassPermissions: (bypassPermissions) =>
@@ -7303,7 +7240,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         permissionMode,
         chatFullAccessPreviousMode: null,
         chatFullAccessPendingRunId: null,
-        chatFullAccessGrants: revokeChatFullAccessAndForget(state),
+        chatFullAccessGrants: revokeFullAccessForPick(state),
         confirmToolCalls: permissionMode === "ask" || permissionMode === "auto",
         codeToolsDeclinedUnderFullAccess: false,
         chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
@@ -7389,6 +7326,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       next.set(sessionId, new Map(current ?? []).set(toolName, connection));
       return { alwaysAllowToolsBySession: next };
     }),
+  forgetToolsAllowed: (toolPrefix) =>
+    set((state) => ({
+      alwaysAllowToolsBySession: new Map(
+        [...state.alwaysAllowToolsBySession].map(([session, tools]) => [
+          session,
+          new Map([...tools].filter(([tool]) => !tool.startsWith(toolPrefix))),
+        ]),
+      ),
+    })),
   setToolConfirmation: (
     toolCallId,
     approvalId,
@@ -8725,3 +8671,5 @@ export function clearDeletedProviderSelection(providerId: string): void {
     runtime.clearCheckpoint({ persist: false, preserveChatRuns: true });
   }
 }
+
+onMcpDataCleared((toolPrefix) => useChatRuntimeStore.getState().forgetToolsAllowed(toolPrefix));

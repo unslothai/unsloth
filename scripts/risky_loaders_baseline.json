@@ -627,6 +627,14 @@
       "reason": "import_pinned_module: the source is fetched at a pinned revision and sha256-verified before import."
     },
     {
+      "file": "studio/backend/utils/torch_native_fallback.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "ec45cbbaaab60043",
+      "count": 1,
+      "reason": "Loads torch_native_fallback.py from the installed unsloth package, located via find_spec."
+    },
+    {
       "file": "studio/backend/utils/torch_warmup.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -1265,6 +1273,14 @@
       "digest": "64638e81faf798ab",
       "count": 1,
       "reason": "Loads studio/install_manifest.py from this checkout or install, not a download."
+    },
+    {
+      "file": "unsloth_cli/_studio_package.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "389adfd9f2911a0a",
+      "count": 1,
+      "reason": "use_own_studio_package() loads Studio's own studio/__init__.py from a fixed path next to this package (Path(__file__).parents[1]); no user, network or checkpoint input chooses the file."
     },
     {
       "file": "unsloth_cli/commands/eval.py",

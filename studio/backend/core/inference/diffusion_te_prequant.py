@@ -25,6 +25,7 @@ None and the caller falls back to the dense download + cast. Inert with nothing 
 
 from __future__ import annotations
 
+import functools
 import re
 import sys
 from contextlib import contextmanager
@@ -33,7 +34,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Iterable, Optional
 
 # Reuse the DiT module's operator allowlist for local paths: one env var, one policy.
-from .diffusion_batched import HostMemoryLoadError, is_host_memory_error
+from .diffusion_batched import HostMemoryLoadError, is_host_memory_error, host_memory_load_error
 from .diffusion_prequant import (
     ALLOW_LOCAL_PREQUANT_PATH_ENV,
     _local_prequant_path_allowed,
@@ -878,6 +879,11 @@ _TE_INT8_FP32_FAMILIES = frozenset(
     }
 )
 
+TE_FP8_NO_BF16_ENV = "UNSLOTH_TE_FP8_NO_BF16"
+# Families whose hosted fp8 encoder was compared with the full one on a T4 (LTX-2.3: Gemma 3, a 15 GB file against
+# 49 GB, clips 14 to 18% faster). Wan stays out: its small encoder renders no faster there and changes the pictures.
+_TE_FP8_NO_BF16_FAMILIES = frozenset({"ltx-2"})
+
 
 # One encoder pick per load on a card without bf16: ``_run_load`` decides it before staging (the planner then skips the
 # dense shards only when it picked int8) and hands it to ``load_pipeline``, which runs under the same pick, so
@@ -906,6 +912,26 @@ def fp16_te_pick_applies(fam: Any, target: Any, te_quant_mode: Any) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return _te_int8_switch(fam) is None and _fp16_family_target(fam, target)
+
+
+def fp8_te_runs_without_bf16(fam: Any, target: Any) -> bool:
+    """Whether ``fam``'s hosted fp8 encoder runs on this NVIDIA card without bf16. Its weights are only stored in fp8;
+    they widen on the card, per call, to the float32 or float16 the family computes in there."""
+    import os
+
+    if (os.environ.get(TE_FP8_NO_BF16_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if str(getattr(fam, "name", fam) or "").strip().lower() not in _TE_FP8_NO_BF16_FAMILIES:
+        return False
+    try:
+        import torch
+        return (
+            hasattr(torch, "float8_e4m3fn")
+            and _no_bf16_compute_dtype(fam, target) is not None
+            and _no_bf16_card_tested(target)
+        )
+    except Exception:  # noqa: BLE001 - no torch: the dense encoder
+        return False
 
 
 def _te_int8_env(fam: Any) -> str:
@@ -1022,19 +1048,24 @@ def dense_fp16_encoder_fits_host(
 
         from .diffusion_fp16_guard import fp16_promotes_to_fp32
         from .diffusion_small_host import dense_load_fits, host_commit_mib, host_ram_mib
+        from .gpu_residency import outgoing_host_mib
         from .safetensors_pread import pread_available
 
         comps, source = _base_components(fam, base, supplied)
         if "text_encoder" not in comps:
             return None, "text encoder size unknown"
         total, available = host_ram_mib()
+        commit = host_commit_mib()
+        outgoing = outgoing_host_mib()
+        available = None if available is None else available + outgoing
+        commit = None if commit is None else commit + outgoing
         dtype = torch.float32 if fp16_promotes_to_fp32(fam) else torch.float16
         fits, dense = dense_load_fits(
             comps,
             dtype,
             host_total_mib = total,
             host_available_mib = available,
-            host_commit_mib = host_commit_mib(),
+            host_commit_mib = commit,
             pread_libraries = ("transformers",) if pread_available() else (),
         )
         return fits, (
@@ -1352,7 +1383,9 @@ def te_prequant_sources(
         if callable(denied) and denied(family, mode):
             return {}
         # int8 falls back to the fp8 file, so it needs fp8; MPS runs the int8 file alone and drops the fp8 names.
-        fp8_runs = te_quant_supported(target, TE_QUANT_FP8)
+        fp8_runs = te_quant_supported(target, TE_QUANT_FP8) or (
+            mode == TE_QUANT_FP8 and fp8_te_runs_without_bf16(fam, target)
+        )
         if not fp8_runs and not (
             mode == "int8"
             and (
@@ -1636,9 +1669,7 @@ def load_prequant_text_encoder(
     pipeline itself assembles from, which a cache-only load may have resolved under another cache root. ``base``
     stays the canonical id the checkpoint is validated against. ``drop_vision`` builds the encoder without its vision
     tower and never reads the tower's tensors (``diffusion_te_vision``), for a family that never runs it.
-    ``on_host_memory_error(exc)``: raised instead on system-memory exhaustion (the dense encoder needs more)."""
-    import functools
-
+    ``on_host_memory_error(exc)``: the error to raise instead on system-memory exhaustion, None for the usual fallback."""
     # The same read without the load-time tail skip, for a probe that does not confirm it (diffusion_te_preload).
     reload_whole = functools.partial(
         load_prequant_text_encoder,
@@ -1829,12 +1860,18 @@ def load_prequant_text_encoder(
         # Install the runtime upcast hooks, else fp8 weights meet bf16 activations.
         from .diffusion_precision import _cast_fp8
 
-        class _Target:
-            pass
+        if dtype in (torch.float16, torch.float32) and _keeps_bf16_weights_mapped():
+            # No bf16 here: fp8 and bf16 weights stay as stored and widen on the card, the rest converts now.
+            from .diffusion_small_host import prepare_streamed_encoder_
+            prepare_streamed_encoder_(encoder, dtype)
+        else:
 
-        target = _Target()
-        target.dtype = dtype
-        _cast_fp8(encoder, target)
+            class _Target:
+                pass
+
+            target = _Target()
+            target.dtype = dtype
+            _cast_fp8(encoder, target)
         setattr(encoder, TE_PREQUANT_SCHEME_ATTR, "fp8")
         _tag_weight_files(encoder, path)
         _tag_full_reload(encoder, reload_whole)
@@ -1851,8 +1888,13 @@ def load_prequant_text_encoder(
         return encoder
     except Exception as exc:  # noqa: BLE001 - fall back to the dense download + cast
         _warn(logger, f"{scheme}:{component}:{source.kind}", exc)
-        if on_host_memory_error is not None and is_host_memory_error(exc):
-            raise on_host_memory_error(exc) from exc
+        short = (
+            on_host_memory_error(exc)
+            if on_host_memory_error is not None and is_host_memory_error(exc)
+            else None
+        )
+        if short is not None:
+            raise short from exc
         if failures is not None:
             # text only: the exception's traceback would pin this frame's checkpoint through the fp8 retry
             failures.append(str(exc))
@@ -1942,6 +1984,21 @@ class _CachedEncoderUnavailable(RuntimeError):
     pass
 
 
+def unless_full_size_cached(
+    fam: Any,
+    part: str,
+    source: str,
+    component: str,
+    exc: BaseException,
+    *,
+    twins: bool = False,
+) -> Optional[Exception]:
+    """An ``on_host_memory_error``: the error when the full-size ``part`` would be downloaded, None when it is on disk."""
+    if _dense_component_cached(source, component, twins = twins):
+        return None
+    return host_memory_load_error(fam, part, exc)
+
+
 def _te_prequant_pipe_kwargs(
     fam: Any,
     base: str,
@@ -1985,6 +2042,14 @@ def _te_prequant_pipe_kwargs(
             if component in skip_components:
                 continue
             failures.clear()
+            short = on_host_memory_error or functools.partial(
+                unless_full_size_cached,
+                fam,
+                "text encoder",
+                dense_source or base,
+                component,
+                twins = dense_twins,
+            )
             trim = component == "text_encoder" and family_trims_lm_head(getattr(fam, "name", None))
             drop_vision = component == "text_encoder" and family_drops_vision_tower(
                 getattr(fam, "name", None)
@@ -2004,7 +2069,7 @@ def _te_prequant_pipe_kwargs(
                 failures = failures,
                 config_source = config_source,
                 drop_vision = drop_vision,
-                on_host_memory_error = on_host_memory_error,
+                on_host_memory_error = short,
             )
             fp8_names = tuple(
                 n for n in te_candidate_filenames(source) if n != getattr(source, "filename", None)
@@ -2036,7 +2101,7 @@ def _te_prequant_pipe_kwargs(
                     failures = failures,
                     config_source = config_source,
                     drop_vision = drop_vision,
-                    on_host_memory_error = on_host_memory_error,
+                    on_host_memory_error = short,
                 )
             if encoder is None and getattr(source, "cached_bytes", 0):
                 # The staged file disappeared or failed to build. Never start a second download.
@@ -2537,7 +2602,11 @@ def _tag_full_reload(encoder: Any, reload_whole: Any) -> None:
 
 def _tag_weight_files(encoder: Any, path: Any) -> None:
     """Record the source file so a release reloads matching tensors from it instead of snapshotting."""
+    from . import page_read_ahead
+
+    page_read_ahead.note((path,))
     from .diffusion_te_release import WEIGHT_FILES_ATTR
+
     if str(path).endswith(".safetensors"):
         setattr(encoder, WEIGHT_FILES_ATTR, (str(path),))
 

@@ -22,6 +22,8 @@ import {
   ToolApprovalGoneError,
 } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { mcpToolFromProvenance } from "@/features/chat/utils/mcp-tool-name";
+import { alwaysAllowMcpTool } from "@/features/chat/mcp-tool-permission";
 import { alwaysAllowComputerUseApp } from "@/features/computer-use/store";
 import { COMPUTER_USE_TOOL, alwaysAllowableApp } from "@/features/computer-use/summary";
 import { useT } from "@/i18n";
@@ -43,11 +45,13 @@ import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
 export function ToolConfirmationControls({
   toolCallId,
   toolName,
+  mcpTool,
   result,
   status,
 }: {
   toolCallId?: string;
   toolName: string;
+  mcpTool?: string;
   result: unknown;
   status?: ToolCallMessagePartStatus;
 }) {
@@ -118,8 +122,8 @@ export function ToolConfirmationControls({
           fullAccess,
         );
         if (ok && getAuthSessionEpoch() === epoch) {
-          if (fullAccess && confirmation.runId &&
-            useChatRuntimeStore.getState().chatPermissionChoiceVersion === choiceVersion) {
+          const sameChoice = useChatRuntimeStore.getState().chatPermissionChoiceVersion === choiceVersion;
+          if (fullAccess && confirmation.runId && sameChoice) {
             // Autosave may adopt the first turn while the POST is in flight.
             const current = useChatRuntimeStore.getState().toolConfirmations[toolCallId];
             const target = current?.approvalId === confirmation.approvalId ? current : confirmation;
@@ -130,7 +134,8 @@ export function ToolConfirmationControls({
             });
           }
           // Only after the backend accepted, or a failed press auto-approves.
-          if (alsoAlways && autoAllowKey) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
+          if (alsoAlways && autoAllowKey && sameChoice) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
+          if (alsoAlways) void alwaysAllowMcpTool(toolName, mcpTool);
           if (alwaysApp) void alwaysAllowComputerUseApp(alwaysApp).catch(() => undefined);
           setDecided(true);
           clearToolConfirmation(toolCallId);
@@ -151,6 +156,7 @@ export function ToolConfirmationControls({
       grantChatFullAccess,
       autoAllowKey,
       toolName,
+      mcpTool,
     ],
   );
 
@@ -333,6 +339,7 @@ export function withToolConfirmation(
       <ToolConfirmationControls
         toolCallId={props.toolCallId}
         toolName={props.toolName}
+        mcpTool={mcpToolFromProvenance((props as { provenance?: unknown }).provenance)}
         result={props.result}
         status={props.status}
       />

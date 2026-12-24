@@ -8363,7 +8363,7 @@ def test_a_failed_connection_listing_does_not_load_the_name(fake_studio, status)
         start.start_app, ["opencode", "--no-launch", "--model", "gemini-2.5-flash"]
     )
     assert result.exit_code == 1
-    assert "Couldn't list Connections" in result.output
+    assert "Couldn't list model providers" in result.output
     assert _loads(fake_studio) == []
 
 

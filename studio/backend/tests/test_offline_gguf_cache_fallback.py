@@ -1603,7 +1603,7 @@ class TestEnvOfflineSkipsTheProbe:
         )
         with llama_cpp._hf_offline_if_unreachable() as engaged:
             assert engaged is True
-            assert hf_constants.HF_HUB_OFFLINE is True
+            assert hf_constants.HF_HUB_OFFLINE == True  # noqa: E712 - a stand-in while a window is open
 
     def test_hub_offline_zero_still_opts_out(self, monkeypatch):
         """HF_HUB_OFFLINE=0 is an explicit "stay online" and outranks TRANSFORMERS_OFFLINE."""
@@ -1714,7 +1714,7 @@ class TestConcurrentGuardsHoldTheirOwnReference:
                 seen["engaged"] = engaged
                 b_in.set()
                 a_done.wait(5)
-                seen["offline_after_a_exit"] = hf_constants.HF_HUB_OFFLINE
+                seen["offline_after_a_exit"] = bool(hf_constants.HF_HUB_OFFLINE)
                 seen["env_after_a_exit"] = os.environ.get("HF_HUB_OFFLINE")
 
         ta, tb = threading.Thread(target = worker_a), threading.Thread(target = worker_b)
@@ -1783,6 +1783,130 @@ class TestConcurrentGuardsHoldTheirOwnReference:
             if owner_thread is not None:
                 owner_thread.join(10)
         assert owner_thread is not None
+
+
+class TestOneRequestsOfflineIsNotAnothersVerdict:
+    """A load answered "Unsloth is offline" with the Hub reachable, because another request held an offline window."""
+
+    @staticmethod
+    def _load(monkeypatch, unreachable):
+        import core.inference.llama_cpp as lc
+        from utils.models import model_config as mc
+
+        monkeypatch.setattr(lc, "_hf_unreachable", unreachable)
+        monkeypatch.setattr(
+            mc,
+            "detect_gguf_model_remote",
+            lambda *a, **kw: None if hf_constants.HF_HUB_OFFLINE else "new-Q4_K_M.gguf",
+        )
+        monkeypatch.setattr(
+            mc.ModelConfig,
+            "_from_audio_cpp_identifier",
+            classmethod(lambda cls, *a, gguf_hint = None, **kw: "online" if gguf_hint else None),
+        )
+
+        def load():
+            try:
+                with lc._hf_offline_if_unreachable_for("org/new-GGUF"):
+                    return mc.ModelConfig.from_identifier("org/new-GGUF", gguf_variant = "Q4_K_M")
+            except mc.GgufRepoUnreadableError as exc:
+                return str(exc)
+
+        return load
+
+    @staticmethod
+    def _during(other_request, call):
+        import threading
+
+        opened, release = threading.Event(), threading.Event()
+
+        def inside():
+            opened.set()
+            release.wait(20)
+
+        thread = threading.Thread(target = other_request, args = (inside,))
+        thread.start()
+        try:
+            assert opened.wait(20)
+            return call()
+        finally:
+            release.set()
+            thread.join(20)
+
+    def test_a_memory_estimate_does_not_take_a_load_offline(self, monkeypatch, clean_offline_env):
+        import routes.inference as ri
+
+        load = self._load(monkeypatch, lambda: False)
+        offline = []
+
+        def estimate(inside):
+            def resolve(**kw):
+                offline.append(bool(hf_constants.HF_HUB_OFFLINE))
+                inside()
+                return _types.SimpleNamespace()
+
+            monkeypatch.setattr(ri, "ModelConfig", _types.SimpleNamespace(from_identifier = resolve))
+            ri._cached_estimate_config("org/downloaded", None, None, False)
+
+        monkeypatch.setattr(ri, "_estimate_target_is_on_this_disk", lambda ident: True)
+        ri._estimate_config_cache.clear()
+        assert self._during(estimate, load) == "online"
+        assert offline == [True], "the estimate no longer reads only the cache"
+        assert hf_constants.HF_HUB_OFFLINE is False
+
+    def test_a_load_that_began_offline_does_not_hold_a_later_one_offline(
+        self, monkeypatch, clean_offline_env
+    ):
+        import core.inference.llama_cpp as lc
+
+        verdict = {"unreachable": True}
+        load = self._load(monkeypatch, lambda: verdict["unreachable"])
+        seen = []
+
+        def slow_offline_load(inside):
+            with lc._hf_offline_if_unreachable() as offline:
+                verdict["unreachable"] = False
+                inside()
+                seen.append((offline, bool(hf_constants.HF_HUB_OFFLINE)))
+
+        assert self._during(slow_offline_load, load) == "online"
+        assert seen == [(True, True)], "the first load lost its own offline window"
+        assert hf_constants.HF_HUB_OFFLINE is False and "HF_HUB_OFFLINE" not in os.environ
+
+    def test_an_unreachable_hub_still_reads_the_cache_and_says_so(
+        self, monkeypatch, clean_offline_env
+    ):
+        answer = self._load(monkeypatch, lambda: True)()
+        assert "Unsloth is offline and the repo is not in the local cache" in answer
+
+    def test_the_users_offline_mode_still_wins(self, monkeypatch, clean_offline_env):
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", True)
+        answer = self._load(monkeypatch, lambda: pytest.fail("probed an offline user"))()
+        assert "Unsloth is offline and the repo is not in the local cache" in answer
+
+    def test_transformers_own_flag_follows_the_request(self, monkeypatch, clean_offline_env):
+        """transformers 4.57 keeps its own copy of the hub's constant."""
+        import sys
+        from utils.utils import force_hf_offline, hub_scope
+
+        flag = _types.SimpleNamespace(_is_offline_mode = False)
+        monkeypatch.setitem(sys.modules, "transformers.utils.hub", flag)
+        with hub_scope(True):
+            assert flag._is_offline_mode
+        with force_hf_offline(), hub_scope(False):
+            assert not flag._is_offline_mode
+        assert flag._is_offline_mode is False
+
+    def test_a_reachable_verdict_does_not_lift_the_users_offline_mode(
+        self, monkeypatch, clean_offline_env
+    ):
+        from utils.utils import hf_env_offline, hub_scope
+
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", True)
+        with hub_scope(False):
+            assert hf_constants.HF_HUB_OFFLINE and hf_env_offline()
 
 
 class TestSpawnEnvironmentDoesNotInheritScopedOffline:
