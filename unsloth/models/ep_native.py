@@ -2276,7 +2276,7 @@ def _save_rank_state(
     weights = {n: _held(p).detach().cpu() for n, p in model.named_parameters() if p.requires_grad}
     optim = optimizer.state_dict() if optimizer is not None else None
     if optim is not None and _is_fsdp2(model):
-        optim = _tpn()._optimizer_local_state(optimizer)
+        optim = _tpn()._optimizer_local_state(optimizer, optim)
     payload = {"layout": _layout(model), "weights": weights, "optimizer": optim}
     tpn = _tpn()
 
