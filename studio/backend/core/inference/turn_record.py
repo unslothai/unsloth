@@ -81,6 +81,7 @@ _CUT_FILE = re.compile(r"[Ff]ull output saved to (\S+?\.txt)")
 _CUT_NOTICE_CHARS = 2000
 _DIGITS = re.compile(r"\d+")
 _FURTHER = re.compile(r"^\[character (\d+)\] ", re.MULTILINE)
+_MORE = 'Also on the page, not shown here. Read each with its "start": '
 _LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5
 _RARE_ENOUGH = 0.25
@@ -229,7 +230,8 @@ def _further(exchange: _Exchange) -> list[tuple[int, str, str]]:
     from core.inference.tools import _PAGE_READ_ON_RE
 
     notice = _PAGE_READ_ON_RE.search(exchange.body)
-    parts = _FURTHER.split(notice.group("matches") or "")[1:] if notice else []
+    quotes = (notice.group("matches") or "").partition("\n" + _MORE)[0] if notice else ""
+    parts = _FURTHER.split(quotes)[1:]
     found = []
     for at, text in zip(parts[::2], parts[1::2]):
         lead, under = _headed(text.strip())
