@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A spawned test process ends cleanly although something in it aborts during Python's shutdown, as a gloo thread of
-torch.distributed does now and then; its results, atexit handlers, errors and exit codes arrive as before."""
-
 import atexit
 import multiprocessing
 import os

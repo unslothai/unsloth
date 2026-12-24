@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ends a spawned test process that imported torch with os._exit, once its work and its atexit handlers are done.
-
-A process that used torch.distributed can still own a joinable gloo thread when Python shuts down. The C++ runtime
-then aborts it ("terminate called without an active exception", SIGABRT), so a test whose ranks all finished fails now
-and then. Ranks started by rank_zygote.py leave the same way.
-"""
+"""Exit spawned test ranks via os._exit after atexit: a joinable gloo thread can abort Python's shutdown (SIGABRT)."""
 
 from __future__ import annotations
 
@@ -41,7 +36,6 @@ def _rebuild(data):
 
 
 def install() -> bool:
-    """Patch this pytest process's spawn starts; False on Windows and inside a spawned process."""
     import multiprocessing
 
     if sys.platform == "win32" or multiprocessing.parent_process() is not None:
