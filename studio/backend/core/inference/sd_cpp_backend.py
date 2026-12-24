@@ -718,12 +718,30 @@ def _layer_split_supported(binary: Optional[str]) -> bool:
     return text is not None and "--max-vram" in text and _AUTO_FIT_ON_OFF.search(text) is not None
 
 
-def sd_cpp_supports_sage_attn(binary: Optional[str]) -> bool:
-    """fails closed because sd-cli rejects unknown flags (u13b9d92 predates --sage-attn)."""
+# How --help names the device classes that have SageAttention kernels ("use native CUDA SageAttention ...", later builds
+# "CUDA, HIP or Vulkan SageAttention ..."). A class it does not name refuses the model at start.
+_SAGE_HELP_NAMES = {"cuda": "CUDA", "rocm": "HIP", "vulkan": "Vulkan", "metal": "Metal"}
+_SAGE_HELP_ENTRY = re.compile(r"^\s*--sage-attn\b(.*(?:\n\s{8,}(?!-).*)*)", re.MULTILINE)
+SAGE_CUDA_MIN_CC = (8, 0)
+
+
+def sage_cuda_card_ok(accelerator: Optional[str], cuda_cc: "Optional[tuple[int, int]]") -> bool:
+    """False only for a CUDA card known to be older than RTX 30 (sm80)."""
+    return (
+        _accelerator_class_of(accelerator) != "cuda"
+        or cuda_cc is None
+        or tuple(cuda_cc) >= SAGE_CUDA_MIN_CC
+    )
+
+
+def sd_cpp_supports_sage_attn(binary: Optional[str], accelerator: Optional[str]) -> bool:
+    """Whether ``binary`` has ``--sage-attn`` kernels for this device class, which its own help names. Without the
+    option sd-cli rejects the whole command."""
     if not binary:
         return False
-    text = _sd_cpp_probe_output(binary, "--help")
-    return text is not None and "--sage-attn" in text
+    entry = _SAGE_HELP_ENTRY.search(_sd_cpp_probe_output(binary, "--help") or "")
+    name = _SAGE_HELP_NAMES.get(_accelerator_class_of(accelerator))
+    return bool(entry and name and re.search(rf"\b{name}\b", entry.group(1)))
 
 
 def sd_cpp_lists_accelerator_device(binary: Optional[str]) -> bool:

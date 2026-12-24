@@ -3542,7 +3542,7 @@ def _h3_budgeted_launch_flags(
         with_max_vram_budget,
     )
 
-    out = list(flags)
+    out = [f for f in flags if f != "--sage-attn" or not getattr(runtime, "sage_refused", False)]
     # Never replace a UMA pinned-weight reserve (-17.05): it would hand sd.cpp the memory those weights take.
     if not max_vram_is_placeholder(max_vram_value(out)):
         return out
@@ -3798,6 +3798,43 @@ def _pairs(flags: "Sequence[str]") -> "list[tuple[str, str]]":
     return [(items[i], items[i + 1]) for i in range(len(items) - 1) if items[i].startswith("--")]
 
 
+H3_SAGE_UNAVAILABLE = (
+    "SageAttention (Speed Max) is not available on this device in this sd.cpp build"
+)
+_SAGE_REFUSED = re.compile(r"SageAttention\S* (?:is unavailable on|requires) ")
+
+
+def _h3_sage_refused(runtime: Any, flags: "Optional[Sequence[str]]", error_text: str) -> bool:
+    """True once when the engine refused ``--sage-attn`` on this device; every later launch then leaves it out."""
+    if (
+        "--sage-attn" not in (flags or ())
+        or getattr(runtime, "sage_refused", False)
+        or not _SAGE_REFUSED.search(error_text)
+    ):
+        return False
+    object.__setattr__(runtime, "sage_refused", True)
+    logger.warning(
+        "video.h3_native_sage_refused: this device has no SageAttention in sd.cpp; continuing with flash attention: %s",
+        error_text[-300:],
+    )
+    return True
+
+
+def _h3_settle_refused_sage(state: Any) -> None:
+    """The status names what ran: flash attention instead of the SageAttention the load planned."""
+    if not getattr(state.pipe, "sage_refused", False) or state.attention_backend != "sage":
+        return
+    object.__setattr__(state, "attention_backend", "flash")
+    object.__setattr__(state, "speed_mode", SPEED_OFF)
+    resolved = dict(getattr(state, "resolved", None) or {})
+    for key, value in (("attention_backend", "flash"), ("speed_mode", SPEED_OFF)):
+        if isinstance(resolved.get(key), dict):
+            resolved[key] = {**resolved[key], "value": value, "reason": H3_SAGE_UNAVAILABLE}
+            if resolved[key].get("source") == "explicit":
+                resolved[key]["status"] = RESOLVED_FELL_BACK
+    object.__setattr__(state, "resolved", resolved)
+
+
 def _h3_one_shot_with_vram_retry(
     runtime: Any,
     run: "Callable[[list[str]], Any]",
@@ -3818,6 +3855,8 @@ def _h3_one_shot_with_vram_retry(
                 "encoder on the CPU: %s",
                 str(exc)[:300],
             )
+            return _h3_one_shot_with_vram_retry(runtime, run, render_flags, cancel)
+        if _h3_sage_refused(runtime, launch, str(exc)):
             return _h3_one_shot_with_vram_retry(runtime, run, render_flags, cancel)
         cap = _h3_retry_vram_cap(launch, str(exc))
         if cap is None:
@@ -10390,6 +10429,7 @@ class VideoBackend:
             sd_cpp_device_name_for_ordinal,
             sd_cpp_graph_cut_options,
             sd_cpp_listed_device,
+            sage_cuda_card_ok,
             sd_cpp_supports_sage_attn,
             sd_cpp_vulkan_device_is_uma,
         )
@@ -10662,14 +10702,6 @@ class VideoBackend:
             graph_cut_options = (
                 sd_cpp_graph_cut_options(binary) if native_device != "cpu" else frozenset()
             )
-            # Lossy (INT8 QK^T), so only on an explicit speed_mode="max".
-            h3_sage = (
-                native_device != "cpu"
-                and str(speed_mode or "").strip().lower() == "max"
-                and os.environ.get("UNSLOTH_H3_SAGE_ATTN", "").strip().lower()
-                not in ("0", "false", "no", "off")
-                and sd_cpp_supports_sage_attn(binary)
-            )
             native_ordinal = None if native_device == "cpu" else gpu_ordinal
             # Under the claim like every other probe here; None on the CPU fallback
             native_device_name = (
@@ -10705,6 +10737,22 @@ class VideoBackend:
                 if native_device != "cpu"
                 else (None, None)
             )
+            # The build's own listing first: the install record names only builds Studio installed.
+            native_class = (
+                native_listed_class
+                or (decided_accelerator if isinstance(decided_accelerator, str) else None)
+                or accelerator
+            )
+            # Lossy (INT8 QK^T), so only on an explicit speed_mode="max".
+            h3_sage_asked = (
+                native_device != "cpu"
+                and str(speed_mode or "").strip().lower() == "max"
+                and os.environ.get("UNSLOTH_H3_SAGE_ATTN", "").strip().lower()
+                not in ("0", "false", "no", "off")
+            )
+            h3_sage = h3_sage_asked and sd_cpp_supports_sage_attn(
+                binary, "metal" if native_device == "mps" else native_class
+            )
         requested_mode = normalize_memory_mode(memory_mode) or "auto"
         policy = {
             "auto": "none" if native_device == "cpu" else "group",
@@ -10723,8 +10771,6 @@ class VideoBackend:
             if "--offload-to-cpu" in native_offload and "--stream-layers" in graph_cut_options:
                 native_offload += GRAPH_CUT_STREAM_FLAGS
         native_env: tuple[tuple[str, str], ...] = ()
-        if h3_sage:
-            native_offload += ("--sage-attn",)
         if native_device != "cpu":
             from .video_minimax_h3 import h3_quant_cublas_env
             native_env += h3_quant_cublas_env(native_cuda_cc, sage = h3_sage)
@@ -10785,6 +10831,15 @@ class VideoBackend:
         if h3_split is not None:
             native_ordinal = h3_split.primary
             native_device_name = h3_split.primary_device
+        if h3_sage:
+            # The denoiser's card: a split moves only the encoder, and unpinned runs on CUDA0, not on the lowest card.
+            sage_cc = sd_cpp_cuda_compute_capability(
+                binary, native_device_name or "CUDA0", probe = False
+            )
+            h3_sage = sage_cuda_card_ok(native_class, sage_cc or native_cuda_cc)
+        if h3_sage:
+            native_offload += ("--sage-attn",)
+        h3_max_declined = h3_sage_asked and not h3_sage
         # Before the pin, so a CPU-moved text encoder is pinned there; Auto commits nothing (a render may go resident).
         native_fit_note: Optional[str] = None
         native_fit_flags: Optional[tuple[str, ...]] = None
@@ -10807,12 +10862,7 @@ class VideoBackend:
                 except OSError:
                     return 0
 
-            # The build's own listing first: the install record names only builds Studio installed.
-            fit_accelerator = (
-                native_listed_class
-                or (decided_accelerator if isinstance(decided_accelerator, str) else None)
-                or accelerator
-            )
+            fit_accelerator = native_class
             check_gtt = fit_accelerator == "vulkan" and vulkan_device_is_amd(
                 native_listed_description
             )
@@ -11013,19 +11063,22 @@ class VideoBackend:
                                 "speed_mode": (
                                     speed_mode,
                                     SPEED_MAX if h3_sage else SPEED_OFF,
-                                    {
+                                    (f"{H3_SAGE_UNAVAILABLE}; " if h3_max_declined else "")
+                                    + {
                                         (True, True): "sd.cpp SageAttention + BF16 cuBLAS",
                                         (True, False): "sd.cpp SageAttention",
                                         (False, True): "sd.cpp BF16 cuBLAS matmuls",
                                         (False, False): "sd.cpp exact kernels",
                                     }[(bool(h3_sage), bool(h3_quant_cublas))],
+                                    RESOLVED_FELL_BACK if h3_max_declined else None,
                                 ),
                                 "attention_backend": (
                                     None,
                                     "sage" if h3_sage else "flash",
                                     "sd.cpp SageAttention (speed_mode=max)"
                                     if h3_sage
-                                    else "sd.cpp diffusion flash attention",
+                                    else "sd.cpp diffusion flash attention"
+                                    + (f"; {H3_SAGE_UNAVAILABLE}" if h3_max_declined else ""),
                                 ),
                                 **(
                                     {
@@ -21877,6 +21930,10 @@ class VideoBackend:
                     if retry_cap is not None and is_device_oom_text(str(exc)):
                         slot.stop("render failed")
                         raise
+                    if _h3_sage_refused(runtime, render_flags, str(exc)) and _h3_restart_for_retry(
+                        slot, "SageAttention is not available on this device"
+                    ):
+                        continue
                     # A start-time device OOM gets one smaller retry instead of disabling the server.
                     cap = _h3_retry_vram_cap(getattr(slot, "attempted_flags", None), str(exc))
                     if cap is not None and _h3_restart_for_retry(
@@ -21932,6 +21989,10 @@ class VideoBackend:
                     if retry_cap is not None and is_device_oom_text(str(exc)):
                         slot.stop("render failed")
                         raise
+                    if _h3_sage_refused(runtime, render_flags, str(exc)) and _h3_restart_for_retry(
+                        slot, "SageAttention is not available on this device"
+                    ):
+                        continue
                     if (
                         not server.is_alive()
                         and metal_te_cpu_rung(
@@ -22275,6 +22336,7 @@ class VideoBackend:
                     "baked_loras": video_lora.baked_lora_names(state.pipe),
                 }
             finally:
+                _h3_settle_refused_sage(state)
                 output_path.unlink(missing_ok = True)
 
     @staticmethod
