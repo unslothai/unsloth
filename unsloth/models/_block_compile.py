@@ -4064,6 +4064,9 @@ def pipeline_step(stage, group, micro):
         session["per_step"] = max(micro, passes)
         passes = micro
     session["running"] = (now, passes)
+    if stage.__dict__.get("_unsloth_packs_windows") and session["why"] is None:
+        # Any later accumulation window may come as packed rows, which end the graphs right after they were recorded.
+        session["why"] = "accumulation windows may be packed under PP"
     if not session["done"]:
         auto = session["auto"]
         session["switching"] = False

@@ -168,8 +168,9 @@ def path(tmp_path_factory):
 
 @pytest.mark.parametrize("ga", [1, 2])
 def test_both_stages_switch_in_one_step_and_pad_alike(ga, path, tmp_path):
-    off = _run(str(tmp_path), "off", path, {"ga": ga}, UNSLOTH_BLOCK_CUDAGRAPHS = "0")
-    res = _run(str(tmp_path), "on", path, {"ga": ga})
+    pack = {"UNSLOTH_PP_PACK": "0"}  # windows of padded rows only
+    off = _run(str(tmp_path), "off", path, {"ga": ga}, UNSLOTH_BLOCK_CUDAGRAPHS = "0", **pack)
+    res = _run(str(tmp_path), "on", path, {"ga": ga}, **pack)
     steps = [_by_step(r) for r in res]
     assert steps[0] == steps[1]
     kinds = [steps[0][i][0] for i in range(6)]
@@ -201,6 +202,12 @@ def test_stages_that_keep_the_activations_of_waiting_micro_batches_stay_plain(pa
     res = _run(str(tmp_path), "keep", path, {"checkpoint": False})
     for r in res:
         assert r["phase"] == "off" and "reentrant gradient checkpointing" in r["why"]
+        assert not any(":graphs:" in key for key in r["calls"])
+
+
+def test_accumulation_windows_that_may_be_packed_record_no_graphs(path, tmp_path):
+    for r in _run(str(tmp_path), "packs", path, {"ga": 2}):
+        assert r["phase"] == "off" and r["done"] and "may be packed" in r["why"], r["why"]
         assert not any(":graphs:" in key for key in r["calls"])
 
 

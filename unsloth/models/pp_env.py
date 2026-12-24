@@ -1469,7 +1469,8 @@ def _window_rows(stage, window):
         plan_lengths = lengths
     plan = _fold_plan(plan_lengths, per_mb, p, floor, cap)
     packed = None
-    if _pack_requested() and _packs_documents(stage) and _dp_agree(stage, _plain_rows(rows), 0):
+    stage.__dict__["_unsloth_packs_windows"] = _pack_requested() and _packs_documents(stage)
+    if stage._unsloth_packs_windows and _dp_agree(stage, _plain_rows(rows), 0):
         # The documents packed back to back into equal-length rows when that is cheaper than the length
         # groups. Planned from the dp-shared lengths: every replica's i-th longest row is at most the shared
         # i-th, so its rows fit the same bins.
