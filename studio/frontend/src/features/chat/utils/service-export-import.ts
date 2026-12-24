@@ -269,17 +269,17 @@ const UNLINKABLE =
 
 function withCitedLinks(text: string, citations: unknown): string {
   // Claude counts an emoji as one character.
-  const characters = [...text];
+  const offsets = [0];
+  for (const character of text) offsets.push(offsets[offsets.length - 1] + character.length);
+  const ranges = [...text.matchAll(UNLINKABLE)].map(({ index, 0: range }) => [index, index + range.length]);
   const links = new Map<number, Set<string>>();
   for (const { details, end_index: end } of objects(citations)) {
     const link = isObject(details) ? webLinkMarkdown(details.url) : "";
     if (!link) continue;
-    const claim = characters.slice(0, end as number).join("");
+    let at = offsets[end as number] ?? text.length;
     // Before a closing space or table bar.
-    let at = claim.replace(/[\s|]+$/, "").length;
-    for (const { index, 0: range } of text.matchAll(UNLINKABLE)) {
-      if (index < at && at < index + range.length) at = index + range.length;
-    }
+    while (at > 0 && /[\s|]/.test(text[at - 1])) at--;
+    at = ranges.find(([from, to]) => from < at && at < to)?.[1] ?? at;
     links.set(at, (links.get(at) ?? new Set()).add(link));
   }
   let linked = text;

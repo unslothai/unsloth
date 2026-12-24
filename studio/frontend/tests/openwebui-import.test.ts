@@ -1207,6 +1207,17 @@ test("the numbers in a web answer link to the sources Open WebUI shows for them"
   );
 });
 
+test("a reference link the answer defines keeps its own address", () => {
+  const sources = [webSource("https://a.example/1", "https://b.example/2")];
+  const content = "See [docs][1] and [2].\n\n[1]: https://own.example/";
+  assert.deepEqual(answerWith({ content, sources }), [
+    {
+      type: "text",
+      text: "See [docs][1] and [[2]](<https://b.example/2>).\n\n[1]: https://own.example/\n\n([a.example](<https://a.example/1>))",
+    },
+  ]);
+});
+
 test("a source keeps the number Open WebUI saved with it", () => {
   assert.deepEqual(
     answerWith({ content: "Corner [5].", sources: [{ ...webSource("https://a.example/1"), citation_ids: [5] }] }),

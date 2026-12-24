@@ -463,11 +463,15 @@ function linkSources(parts: unknown[], sources: unknown): void {
     JSON.stringify(parts).match(/https?:\/\/[^\s"'<>()[\]\\]+/g),
   );
   for (const part of texts) {
+    // [1] with a definition of its own is a link the answer wrote.
+    const defined = new Set(
+      [...(part.text as string).matchAll(/^ {0,3}\[(\d+)\]:/gm)].map(([, number]) => Number(number)),
+    );
     part.text = (part.text as string).replace(
       SOURCE_MARKS,
       (whole, code: string | undefined, _ticks: string | undefined, marks: string) => {
         const cited = code ? [] : marks.split(/,\s*/).map((mark) => Number.parseInt(mark, 10));
-        if (!cited.some((number) => urls.has(number))) return whole;
+        if (!cited.some((number) => urls.has(number)) || cited.some((number) => defined.has(number))) return whole;
         return cited
           .map((number) => {
             const url = urls.get(number);
