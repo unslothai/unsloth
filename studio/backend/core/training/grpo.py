@@ -287,6 +287,84 @@ def _trailing_fraction(text: str, number_end: int):
     return False
 
 
+# A standalone multiple of pi or a square root is a number, as is a quotient of
+# these values. Match the whole answer so a subexpression never replaces a sum.
+_DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_ROOT_OR_PI = _re.compile(
+    rf"([+-]?)\s*(?:({_DECIMAL})\s*(?:[×*·]|\\times|\\cdot)?\s*)?"
+    rf"(?:(?:\\pi|π|pi)|(?:\\sqrt|sqrt|√)\s*(?:\{{(-?{_DECIMAL})\}}|\((-?{_DECIMAL})\)|(-?{_DECIMAL})))"
+)
+
+
+def _root_or_pi_number(text: str):
+    """Use False for unsupported symbolic expressions and None for invalid real values."""
+    markers = ("sqrt", "√", "pi", "π")
+    if not any(mark in text for mark in markers):
+        return parse_number(text)
+    answer = text.replace("\N{MINUS SIGN}", "-").strip().rsplit("\n", 1)[-1].rstrip(".,").strip()
+    if answer.endswith("</answer>"):
+        answer = answer[:-9].rpartition("<answer>")[2].strip()
+    answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
+    # Bound the work for long free-form replies. Only a short scalar is in scope.
+    if not any(mark in answer for mark in markers):
+        return parse_number(text)
+    if len(answer) > 256:
+        return False
+    for left, right in (
+        ("$$", "$$"),
+        ("$", "$"),
+        (r"\(", r"\)"),
+        (r"\[", r"\]"),
+        (r"\boxed{", "}"),
+    ):
+        if answer.startswith(left) and answer.endswith(right):
+            answer = answer[len(left) : -len(right)].strip()
+    answer = answer.replace(r"\,", " ")
+    fraction = _re.fullmatch(r"([+-]?)\s*\\[dt]?frac\s*\{(.+)\}\s*\{(.+)\}", answer)
+    if fraction:
+        sign, top, bottom = fraction.groups()
+    else:
+        top, slash, bottom = answer.partition("/")
+        sign = ""
+        if not slash:
+            bottom = "1"
+
+    def factor(part):
+        part = part.strip()
+        if _re.fullmatch(rf"[+-]?{_DECIMAL}", part):
+            return float(part)
+        match = _ROOT_OR_PI.fullmatch(part)
+        if not match:
+            return False
+        prefix, scale, braced, parenthesized, bare = match.groups()
+        root = braced or parenthesized or bare
+        value = math.pi if root is None else math.sqrt(float(root))
+        return (-1 if prefix == "-" else 1) * float(scale or 1) * value
+
+    try:
+        a, b = factor(top), factor(bottom)
+        if a is False or b is False:
+            # Plain "pi" can also occur in prose ("spin", "pi is about 3.14").
+            if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
+                return parse_number(text)
+            return False
+        if not b or not math.isfinite(b):
+            return None
+        value = (-a if sign == "-" else a) / b
+        return value if math.isfinite(value) else None
+    except ValueError:
+        return None
+
+
+def _numeric_values(reference: str, text: str):
+    # Compare like with like. If either symbolic answer is outside the grammar
+    # (e.g. a product of two radicals), keep the existing extraction for both.
+    want, got = _root_or_pi_number(reference), _root_or_pi_number(text)
+    if want is False or got is False:
+        return parse_number(reference), parse_number(text)
+    return want, got
+
+
 def parse_number(value: Any) -> Optional[float]:
     """The last number in value: commas, a currency sign and a trailing % are tolerated."""
     text = _completion_text(value) if not isinstance(value, (int, float)) else value
@@ -372,10 +450,9 @@ def _numeric_match(spec: dict) -> Callable:
         scores = []
         for completion, answer in zip(completions, _answers(kwargs, len(completions))):
             reference = extract_answer(answer, "auto") if answer is not None else ""
-            want = parse_number(reference)
             # last_number takes the full text: parse_number needs the context around the number.
             text = extract_answer(completion, "full" if mode == "last_number" else mode)
-            got = parse_number(text)
+            want, got = _numeric_values(reference, text)
             if want is None or got is None:
                 scores.append(0.0)
                 continue
