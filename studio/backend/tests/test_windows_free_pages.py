@@ -278,15 +278,13 @@ def test_a_stopped_load_ends_the_step(pc, monkeypatch):
     assert W.make_room_for_load(60_000, "cuda:0", (), None, check = check) is None
 
 
-def test_every_load_asks_before_it_reads_weights():
+def test_every_image_load_asks_before_it_reads_weights():
     from core.inference import diffusion, diffusion_minimax_h3_image, video
 
     source = inspect.getsource(diffusion.DiffusionBackend.load_pipeline)
     assert source.index("make_room_for_load(") < source.index("start_load_prefetch(")
-    assert "make_room_for_load(" in inspect.getsource(video.VideoBackend.load_pipeline)
-    assert "make_room_for_load(" in inspect.getsource(
-        video.VideoBackend._raise_on_modular_unified_shortfall
-    )
+    # Not for video: LTX-2.5 loads took 26 s longer and each clip only about 6 s less.
+    assert "make_room_for_load" not in inspect.getsource(video)
     h3 = inspect.getsource(diffusion_minimax_h3_image.load_minimax_h3_image_pipeline)
     assert h3.index("make_room_for_load(") < h3.index("load_h3_image_text_encoder(")
 
