@@ -1261,7 +1261,7 @@ def _smart_app_control_on() -> bool:
             winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\CI\Policy"
         ) as key:
             return winreg.QueryValueEx(key, "VerifiedAndReputablePolicyState")[0] == 1
-    except OSError:
+    except (ImportError, OSError):
         return False
 
 

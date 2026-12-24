@@ -1333,6 +1333,7 @@ class TestAHostedTorchcodecIsInstalledByItsStep:
             _wheelhouse_hosts = lambda name: hosted is not None,
             _wheelhouse_torchcodec_version = lambda torch_version: hosted,
             _probe_installed_torch_version = lambda: "2.10.0+cu134",
+            _torchcodec_blocker = lambda: None,
             _progress = Mock(),
             _note = Mock(),
             pip_install_try = lambda label, *a, **kw: calls.append((a, kw)) or True,
