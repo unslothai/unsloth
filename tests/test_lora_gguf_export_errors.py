@@ -137,7 +137,7 @@ def _writer(
         "_lora_gguf_conversion_error",
         "_local_base_config_dir",
         "_live_base_config_dir",
-        "_with_mtp_layer_count",
+        "_converter_base_config",
         "_converter_text_only_config",
         "_place_gguf_output",
         "_partial_gguf_path",
@@ -229,6 +229,34 @@ def test_a_newer_converter_replaces_only_the_converter_in_the_command(tmp_path):
     save.__globals__["_newer_lora_gguf_converter"] = lambda *args: str(newer)
     gguf = save(_Peft(), None, str(tmp_path / "export"), outtype = "q8_0")
     assert json.loads(pathlib.Path(gguf).read_text(encoding = "utf-8"))["base"] == base
+
+
+@pytest.mark.parametrize("source", ("local", "hub", "live"))
+def test_a_text_only_base_gives_the_converter_the_published_class(tmp_path, source):
+    # A LoRA on a merged text-only save: the converter knows only the image + text class.
+    pytest.importorskip("unsloth.models.muse_glimmer")
+    folder = tmp_path / "base"
+    folder.mkdir()
+    config = {
+        "model_type": "muse_glimmer_text",
+        "architectures": ["MuseGlimmerForCausalLM"],
+        "hidden_size": 64,
+    }
+    original = json.dumps(config)
+    (folder / "config.json").write_text(original, encoding = "utf-8")
+    save = _writer(
+        tmp_path, _CONVERTER_READS_BASE, base = str(folder) if source == "local" else "me/merged"
+    )
+    save.__globals__["__package__"] = "unsloth"
+    if source == "hub":
+        hub = tmp_path / "hub"
+        shutil.copytree(folder, hub)
+        save.__globals__["_base_config_dir"] = lambda base, token: str(hub)
+    out = save(_GgufPeft(config, "MuseGlimmerForCausalLM"), None, str(tmp_path / "out"))
+    seen = json.loads(pathlib.Path(out).read_text(encoding = "utf-8"))
+    assert seen["config"]["architectures"] == ["MuseGlimmerForConditionalGeneration"]
+    assert seen["config"]["text_config"]["hidden_size"] == 64
+    assert (folder / "config.json").read_text(encoding = "utf-8") == original
 
 
 class _GgufPeft(_Peft):

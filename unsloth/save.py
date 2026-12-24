@@ -7210,27 +7210,30 @@ def _live_base_config_dir(model):
                 "gate_rank": part["loop_gate_rank"],
                 "is_varloop": False,
             }
-    config = _converter_text_only_config(config) or config
     directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
     with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, ensure_ascii = False, default = str)
     return directory
 
 
-def _with_mtp_layer_count(base, temp_dir):
-    """Return (base, temp_dir) for --base with a placeholder MTP layer count on Qwen configs: llama.cpp's Qwen converters assert one, and an adapter has no MTP tensors."""
+def _converter_base_config(base, temp_dir):
+    """(base, temp_dir) for --base, in a temporary copy when llama.cpp's converters need another config: the published
+    class for a text-only one, and a placeholder MTP layer count on Qwen (they assert one; an adapter has none)."""
     import json
     import tempfile
 
     with open(os.path.join(base, "config.json"), encoding = "utf-8") as f:
-        config = json.load(f)
+        original = json.load(f)
+    config = _converter_text_only_config(original) or original
     text = config.get("text_config")
     text = text if isinstance(text, dict) else config
-    if not str(text.get("model_type") or config.get("model_type")).startswith(
+    needs_mtp = str(text.get("model_type") or config.get("model_type")).startswith(
         ("qwen3_5", "qwen3_next", "qwen4_exp", "qwen4_moe")
-    ) or {**config, **text}.get("mtp_num_hidden_layers"):
+    ) and not {**config, **text}.get("mtp_num_hidden_layers")
+    if config is original and not needs_mtp:
         return base, temp_dir
-    text["mtp_num_hidden_layers"] = 1
+    if needs_mtp:
+        text["mtp_num_hidden_layers"] = 1
     temp_dir = temp_dir or tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
     with open(os.path.join(temp_dir, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, ensure_ascii = False)
@@ -8074,7 +8077,7 @@ def _unsloth_save_lora_gguf(
                 if local_base is None:
                     local_base = base_config_dir = _live_base_config_dir(model)
             if local_base is not None:
-                local_base, base_config_dir = _with_mtp_layer_count(local_base, base_config_dir)
+                local_base, base_config_dir = _converter_base_config(local_base, base_config_dir)
                 cmd += ["--base", local_base]
             else:
                 cmd += ["--base-model-id", base_model_id]
