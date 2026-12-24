@@ -42,10 +42,9 @@ _job: dict = _flow.new_job()
 
 _rocm_install_args = _flow.rocm_install_args
 
-# setup.sh / setup.ps1 install no managed whisper.cpp when one of these is set, so an update does not either.
+# setup.sh / setup.ps1 skip a managed whisper.cpp when these are set, so an update does too.
 _SETUP_SKIP_VARS = ("WHISPER_SERVER_PATH", "UNSLOTH_WHISPER_CPP_PATH")
-# In the Studio home, holding one word: "installed" once a managed whisper.cpp was seen here, "skipped" from a setup
-# told to leave it out. Either way a runtime that is missing now is missing on purpose. Setup removes it on a normal run.
+# Studio-home record ("installed" or setup's "skipped"): if present, a missing whisper.cpp is missing on purpose.
 _CHOICE_RECORD_NAME = ".whisper-cpp-choice"
 
 
@@ -470,17 +469,16 @@ def _choice_record() -> Path:
 
 
 def _record_installed() -> None:
-    """Remember that a managed whisper.cpp was here, so deleting it later is not undone by the next llama.cpp update."""
     try:
         record = _choice_record()
         if record.parent.is_dir() and not record.exists():
             record.write_text("installed\n", encoding = "utf-8")
-    except Exception as exc:  # noqa: BLE001 - a read-only home only loses the reminder
+    except Exception as exc:  # noqa: BLE001
         logger.debug("whisper update: could not record the install", error = str(exc))
 
 
 def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
-    """No whisper.cpp at all: install it beside the new llama.cpp, as setup would have. Setup leaves it out when no whisper.cpp release pairs with the llama.cpp it installed, and the next pair arrives with a llama.cpp update. Otherwise ``plan`` stays not_installed."""
+    """No whisper.cpp yet: install it beside the new llama.cpp, as setup does once a release pairs."""
     from core.inference.stt_ggml_sidecar import _managed_whisper_cpp_dir
 
     if (
@@ -491,7 +489,7 @@ def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
     ):
         return plan
     install_dir = _managed_whisper_cpp_dir()
-    # A folder without a runnable server is a broken or foreign tree, which only setup may judge.
+    # Only an absent or empty folder is ours to fill; a broken or foreign one is setup's to judge.
     if os.path.lexists(install_dir) and not (
         install_dir.is_dir() and not any(install_dir.iterdir())
     ):
@@ -525,7 +523,6 @@ def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
 
 
 def _host_slim_asset(name: str) -> bool:
-    """Whether ``name`` is the slim whisper.cpp bundle for this OS and architecture."""
     system = {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux")
     machine = platform.machine().lower()
     arch = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(machine)
@@ -535,7 +532,7 @@ def _host_slim_asset(name: str) -> bool:
 def chained_phase_plan(
     *, force_refresh: bool = False, paired_llama_will_update: bool = False
 ) -> dict:
-    """Whisper's side of the combined llama+whisper update item. Returns {status, update_available, skip_reason, phase}: `status` is the marker-path status dict (or a minimal one when whisper is skipped), `update_available` says the chained apply would run a whisper phase, and `phase` carries what run_chained_phase needs. Only marker-managed installs are chained: local links, source builds and unmanaged/pinned paths are silently skipped so whisper can never block a llama update. Never raises; failures degrade to a skip."""
+    """Whisper's side of the combined llama+whisper update. Returns {status, update_available, skip_reason, phase}; only marker-managed installs chain, so whisper never blocks a llama update. Never raises; failures degrade to a skip."""
     binary = _find_binary()
     if _active_install_is_local_link(binary):
         return {
@@ -553,18 +550,17 @@ def chained_phase_plan(
             "skip_reason": "source_build" if binary else "not_installed",
             "phase": None,
         }
-        # A first install pairs with the llama.cpp being installed, so it only ever rides with one.
         if binary is None and paired_llama_will_update:
             try:
                 return _first_install_plan(plan, force_refresh = force_refresh)
-            except Exception as exc:  # noqa: BLE001 - never blocks the llama update
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("whisper update: first install plan failed", error = str(exc))
         return plan
     _record_installed()
     status = get_update_status(force_refresh = force_refresh)
     plan: dict = {"status": status, "update_available": False, "skip_reason": None, "phase": None}
     if not status.get("update_available"):
-        # Skew note: a slim install keeps hardlinks to the OLD llama ggml inodes, still the exact build whisper was installed against, so skipping is correct and needs no re-wiring. A whisper phase that does run re-wires via the installer (prepare_runtime_payload).
+        # Skew note: a slim install's hardlinks to the old llama ggml inodes are still the build whisper was installed against, so skipping needs no re-wiring.
         plan["skip_reason"] = "up_to_date"
         return plan
     if marker.get("install_kind") == "slim" and not paired_llama_will_update:
@@ -636,14 +632,14 @@ def run_chained_phase_after_llama(phase: dict, set_progress) -> dict:
 
 
 def run_first_install_phase(phase: dict, set_progress) -> dict:
-    """Install a missing whisper.cpp after the llama phase. The user asked for a llama.cpp update, which has landed, so no failure here may turn the job into an error."""
+    """The llama.cpp update has already landed, so no failure here may fail the job."""
     # The llama asset names the AMD arch the installer's own probe can miss.
     phase = {**phase, "asset": _installed_llama_bundle()[1]}
     try:
         result = run_chained_phase_after_llama(phase, set_progress)
         if not result.get("skipped") and not result.get("to_tag"):
             raise RuntimeError("the installer finished without leaving a whisper.cpp runtime")
-    except Exception as exc:  # noqa: BLE001 - see above
+    except Exception as exc:  # noqa: BLE001
         logger.warning("whisper update: first install failed", error = str(exc)[-500:])
         return {
             "skipped": True,

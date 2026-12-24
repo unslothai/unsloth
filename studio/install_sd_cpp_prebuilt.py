@@ -1313,7 +1313,7 @@ def _should_verify(chosen: str) -> bool:
 
 
 def _remove_stale_leftovers(target: Path) -> None:
-    """Remove trial folders and archives of killed installs. Installs share no lock file, so only day-old ones."""
+    """Remove day-old leftovers of killed installs: installs share no lock file, so age is the only guard."""
     cutoff = time.time() - _STALE_LEFTOVER_SECONDS
     found = list(target.parent.glob(".sd-cpp-verify-*"))
     found += [p for pattern in ("*.zip", "*.tar.gz") for p in target.glob(pattern)]

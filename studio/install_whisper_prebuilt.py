@@ -1624,7 +1624,7 @@ def _release_plan_for_host(
         try:
             bundle = _fetch_release_candidate(published_repo, release_tag)
         except PrebuiltFallback as exc:
-            # A 404 or a bad manifest is about that release; a retryable URL error is the connection.
+            # A 404 or bad manifest is about one release and breaks the streak; only a retryable URL error counts.
             cause = exc.__cause__
             retryable = isinstance(cause, Exception) and core.is_retryable_url_error(cause)
             failed_fetches = failed_fetches + 1 if retryable else 0

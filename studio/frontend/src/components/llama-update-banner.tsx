@@ -155,7 +155,6 @@ function VersionLine({
   ];
   const rowSize = bundled ? sizeLabelOf(row.sizeBytes) : null;
   const sizeSuffix = rowSize ? ` · ${rowSize}` : "";
-  // no runtime yet, so the offer is a first install and there is no version to come from.
   const lead =
     row.installedTag !== null
       ? null

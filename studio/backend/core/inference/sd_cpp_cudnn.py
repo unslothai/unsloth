@@ -469,7 +469,7 @@ def ensure_library(
 
 
 def _remove_stale_staging(root: Path) -> None:
-    """Remove staging dirs of killed installs. Call only while holding the lock file, so none is in use."""
+    """Call only while holding the lock file: then no other install is using a staging dir."""
     for path in root.glob(".staging-*"):
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path, ignore_errors = True)

@@ -1225,7 +1225,6 @@ def test_update_checks_disabled_refuses_before_planning_audio(monkeypatch, tmp_p
     assert plans == []
 
 
-# whisper.cpp missing: setup found no release that pairs, so the llama.cpp update installs it.
 _NEW_WHISPER = "v1.9.6-unsloth.18"
 _WHISPER_ASSETS = {
     f"whisper-{_NEW_WHISPER}-{host}": size
@@ -1244,7 +1243,6 @@ _WHISPER_ASSETS = {
 
 
 def _patch_whisper_installer(monkeypatch, install):
-    """Both phases share stream_installer, so only the whisper.cpp command is replaced."""
     stream = wupd._flow.stream_installer
 
     def _stream(cmd, env, **kw):
@@ -1257,7 +1255,6 @@ def _patch_whisper_installer(monkeypatch, install):
 
 @pytest.fixture
 def missing_whisper(monkeypatch, tmp_path):
-    """llama.cpp behind, whisper.cpp never installed. Returns (whisper dir, installer commands)."""
     home = tmp_path / "studio_home"
     home.mkdir()
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(home))
@@ -1312,7 +1309,6 @@ def test_llama_update_installs_the_missing_whisper(missing_whisper):
     assert f"Installed whisper.cpp {_NEW_WHISPER} for dictation." in job["message"]
     (cmd,) = commands
     assert cmd[cmd.index("--install-dir") + 1] == str(whisper_dir)
-    # As setup runs it: the installer detects the backend and picks the release that pairs.
     assert "--backend" not in cmd and "--published-release-tag" not in cmd
 
 
@@ -1335,7 +1331,6 @@ def test_a_failed_first_install_never_fails_the_llama_update(missing_whisper, mo
     assert job["phases"]["whisper"]["state"] == "skipped"
     assert job["phases"]["whisper"]["reason"] == "install_failed"
     assert "unsloth studio update" in job["message"]
-    # Still missing by accident, so the next update tries again.
     assert not wupd._choice_record().exists()
 
 
@@ -1354,7 +1349,6 @@ def test_no_release_that_pairs_is_a_quiet_skip(missing_whisper, monkeypatch):
 
 def test_deleting_whisper_is_respected(missing_whisper):
     whisper_dir, commands = missing_whisper
-    # Studio saw a managed install at least once; an install from before this record counts too.
     _write_whisper_install(whisper_dir, _NEW_WHISPER)
     upd.get_update_status(force_refresh = True)
     for path in sorted(whisper_dir.rglob("*"), reverse = True):
