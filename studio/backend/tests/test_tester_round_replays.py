@@ -166,7 +166,6 @@ def _h3_video_default_gate():
         speed_on = True,
         hosted_int8 = True,
         comfy_checkpoint = False,
-        adapters = bool(fields["loras"].default),
         capability = h3.cuda_capability("cuda:0"),
     )
     accepted = inspect.signature(h3.h3_int8_load_gate).parameters
