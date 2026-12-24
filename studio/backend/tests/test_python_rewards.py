@@ -468,7 +468,7 @@ def test_nan_and_none_scores_become_none(worker_factory):
     assert worker.score(["odd"], [], [[{"content": ""}]] * 3, {})["odd"] == [None, None, 1.0]
 
 
-def test_a_reward_can_define_a_dataclass_with_postponed_annotations(monkeypatch):
+def test_a_reward_can_define_a_dataclass_with_postponed_annotations(monkeypatch, tmp_path):
     from core.training import reward_worker_main as worker_main
 
     monkeypatch.setattr(sys, "modules", dict(sys.modules))
@@ -481,7 +481,8 @@ def test_a_reward_can_define_a_dataclass_with_postponed_annotations(monkeypatch)
         "def score(completions, **kwargs):\n"
         "    return [Parsed().value for _ in completions]\n"
     )
-    funcs, errors = worker_main._load([{"name": "my-reward", "code": code, "entry": "score"}])
+    spec = {"name": "my-reward", "code": code, "entry": "score"}
+    funcs, errors = worker_main._load([spec], str(tmp_path))
     assert errors == {}
     assert worker_main._score(funcs["my-reward"], {"completions": ["a", "b"]}) == [1.5, 1.5]
 
@@ -1216,6 +1217,20 @@ def test_isolation_status_route_reports_what_start_would_say(client, monkeypatch
     assert client.get("/api/rewards/python-isolation?mode=auto").json() == {"refusal": "no (auto)"}
 
 
+def test_a_reward_can_use_its_own_helper_in_a_spawned_pool(worker_factory):
+    code = (
+        "import multiprocessing\n"
+        "from concurrent.futures import ProcessPoolExecutor\n\n"
+        "def helper(text):\n    return float(len(text))\n\n"
+        "def reward(completions, **kw):\n"
+        "    spawn = multiprocessing.get_context('spawn')\n"
+        "    with ProcessPoolExecutor(1, mp_context = spawn) as pool:\n"
+        "        return list(pool.map(helper, [c[0]['content'] for c in completions]))\n"
+    )
+    worker = worker_factory([_spec("my-pool", code)])
+    assert worker.score(["my-pool"], [], [[{"content": "abc"}]], {}) == {"my-pool": [3.0]}
+
+
 @pytest.mark.skipif(os.name == "nt", reason = "process groups are POSIX")
 def test_closing_a_worker_kills_what_its_rewards_started(worker_factory):
     # A reward that starts a child and returns: the worker exits cleanly, the child must not.
@@ -1426,7 +1441,7 @@ def test_the_worker_caps_itself_before_loading_any_reward(monkeypatch, tmp_path)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(worker_main, "_cap_own_memory", lambda limit: order.append(("cap", limit)))
 
-    def load(specs):
+    def load(specs, workdir):
         order.append(("load", len(specs)))
         (tmp_path / "stop").touch()
         return {}, {}
@@ -1464,7 +1479,7 @@ def test_a_windows_worker_that_cannot_cap_itself_loads_no_reward(monkeypatch, tm
     monkeypatch.setattr(worker_main, "_cap_own_memory", lambda limit: False)
     loaded = []
 
-    def load(specs):
+    def load(specs, workdir):
         loaded.extend(specs)
         (tmp_path / "stop").touch()
         return {}, {}

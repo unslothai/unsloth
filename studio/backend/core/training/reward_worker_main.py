@@ -115,7 +115,7 @@ def _install_unsloth_helpers(path):
     sys.modules["unsloth"] = shim
 
 
-def _load(specs):
+def _load(specs, workdir):
     funcs, errors = {}, {}
     for spec in specs:
         name = spec["name"]
@@ -124,6 +124,10 @@ def _load(specs):
         sys.modules[module.__name__] = module
         namespace = module.__dict__
         try:
+            # A spawned process pool (the Windows and macOS default) imports it from this folder.
+            path = os.path.join(workdir, module.__name__ + ".py")
+            with open(path, "w", encoding = "utf-8") as f:
+                f.write(spec["code"])
             code = compile(spec["code"], "<reward " + name + ">", "exec")
             exec(code, namespace)
             fn = namespace.get(spec["entry"])
@@ -480,7 +484,7 @@ def main(watch_host = False):
         _install_unsloth_helpers(setup.get("unsloth_helpers"))
     except Exception as exc:  # noqa: BLE001 - only rewards that use them will fail, by name
         print("Could not load the unsloth notebook helpers:", _error_line(exc))
-    funcs, errors = _load(specs)
+    funcs, errors = _load(specs, workdir)
     errors.update(refused)
     put(os.path.join(workdir, "ready.json"), {"loaded": sorted(funcs), "errors": errors})
     seq = 0
