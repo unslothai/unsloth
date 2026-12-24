@@ -76,7 +76,8 @@ def test_deepseek_v41_dense_base_keeps_the_engram_tables(tmp_path):
     _reload_matches(model, out, t._VOCAB, t._TOKEN_MAP)
 
 
-def test_qwen4exp_dense_base_keeps_the_ngram_table(tmp_path):
+@pytest.mark.parametrize("little_ram", [False, True])
+def test_qwen4exp_dense_base_keeps_the_ngram_table(tmp_path, monkeypatch, little_ram):
     import test_gguf_packed_qwen4exp as t
 
     t._skip_unless_supported()
@@ -88,7 +89,22 @@ def test_qwen4exp_dense_base_keeps_the_ngram_table(tmp_path):
     paths = t._write_split(tmp_path, kv, tensors)
     model = t._gguf_load(paths)
     out = str(tmp_path / "dense_base")
+    if little_ram:
+        # A PC whose free RAM is smaller than the decoded table: it is decoded into a file beside the export.
+        from unsloth_zoo import frozen_table_store as fts
+
+        if not hasattr(fts, "decoded_table_buffer"):
+            pytest.skip(reason = "needs an unsloth_zoo with decoded_table_buffer")
+        monkeypatch.setattr(fts, "_available_host_bytes", lambda: 1000)
+        monkeypatch.setattr(fts, "_SMALL_TABLE_BYTES", 0)
+        files, temporary = [], fts.tempfile.TemporaryFile
+        monkeypatch.setattr(
+            fts.tempfile, "TemporaryFile", lambda **kw: files.append(kw["dir"]) or temporary(**kw)
+        )
     gp.write_gguf_dense_base(model, out)
+    if little_ram:
+        assert files == [out]
+        monkeypatch.undo()
     saved = _saved(out)
     table_name = next(n for n in state if n.endswith("ngram_embedding.weight"))
     ngram = next(m for m in model.modules() if hasattr(m, "ngram_heads_offsets"))

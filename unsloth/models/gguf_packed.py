@@ -6940,7 +6940,7 @@ def _base_state_items_of(base, dtype, resident):
             continue
         seen.add(name)
         _check_host_room(name, out_dtype, nbytes)
-        value = torch.empty((module.num_embeddings, *module.row_shape), dtype = out_dtype)
+        value = _decoded_table_buffer((module.num_embeddings, *module.row_shape), out_dtype)
         row_bytes = math.prod(module.row_shape) * value.element_size()
         chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
         for lo in range(0, module.num_embeddings, chunk):
@@ -6978,11 +6978,34 @@ def _frozen_tables(base, dtype):
     return tables
 
 
+def _decoded_table_buffer(shape, dtype):
+    try:
+        from unsloth_zoo.frozen_table_store import decoded_table_buffer
+    except ImportError:  # an older unsloth_zoo
+        return torch.empty(shape, dtype = dtype)
+    return decoded_table_buffer(shape, dtype)
+
+
+def _decoded_tables_beside(directory):
+    try:
+        from unsloth_zoo.frozen_table_store import decoded_tables_beside
+    except ImportError:
+        return contextlib.nullcontext()
+    return decoded_tables_beside(directory)
+
+
 def _check_host_room(name, out_dtype, nbytes):
     try:
         from unsloth_zoo.frozen_table_store import _available_host_bytes
     except ImportError:
         return
+    try:
+        from unsloth_zoo.frozen_table_store import _decoded_table_folder
+    except ImportError:
+        pass
+    else:
+        if _decoded_table_folder(nbytes) is not None:
+            return  # decoded into a file beside the export
     available = _available_host_bytes()
     if available and nbytes > 0.9 * available:
         raise RuntimeError(
@@ -7070,6 +7093,16 @@ def write_gguf_dense_base(
 ):
     """Write the dequantized 16-bit base of a packed GGUF model (safetensors shards + index + config.json), one
     tensor on the GPU at a time. Returns `directory`."""
+    with _decoded_tables_beside(directory):
+        return _write_gguf_dense_base(model, directory, dtype, max_shard_bytes)
+
+
+def _write_gguf_dense_base(
+    model,
+    directory,
+    dtype = None,
+    max_shard_bytes = 4 << 30,
+):
     import json
 
     from safetensors.torch import save_file
