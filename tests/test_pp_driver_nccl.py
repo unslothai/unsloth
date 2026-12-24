@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Packed SFT, DPO, KTO, ORPO and GRPO at their defaults (offloaded checkpointing, compiled blocks where they are on)
+over two GPUs (UNSLOTH_PARALLEL=pp=2) against the same run on one GPU. NCCL, fp32, tiny checkpoints."""
+
+import os
+import sys
+
+import pytest
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pp_gloo_train import checkpoint, same_training, train  # noqa: E402
+
+needs_two_gpus = pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.cuda.device_count() < 2,
+    reason = "two pipeline stages over NCCL need two CUDA GPUs",
+)
+GRPO = dict(
+    num_generations = 4, max_completion_length = 12, max_prompt_length = 64, beta = 0.1, learning_rate = 1e-2
+)
+CASES = {
+    "sft_padding_free": (
+        "sft",
+        dict(padding_free = True, packing = False, per_device_train_batch_size = 12),
+    ),
+    "sft_packing": ("sft", dict(packing = True, per_device_train_batch_size = 2, max_length = 48)),
+    "sft_label_smoothing": ("sft", dict(label_smoothing_factor = 0.1)),
+    "dpo": ("dpo", dict(gradient_accumulation_steps = 2)),
+    "kto": ("kto", {}),
+    "orpo": ("orpo", {}),
+    "grpo": ("grpo", GRPO),
+}
+
+
+@needs_two_gpus
+@pytest.mark.parametrize("family", ["qwen3", "gemma3_text", "qwen3_moe"])
+@pytest.mark.parametrize("case", list(CASES))
+def test_pp2_default_run_matches_one_gpu(case, family, tmp_path):
+    pytest.importorskip("trl")
+    trainer, args = CASES[case]
+    checkpoint(family, str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = dict(args, router_aux_loss_coef = 0.0 if trainer == "grpo" else 0.001)
+    kw = dict(trainer = trainer, args = args, rows = 80, gc = "default", max_seq_length = 1024)
+    [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = "0,1", **kw)
+    for rank, res in enumerate(two):
+        assert f"stage {rank}" in res["stage"], res["stage"]
+    if trainer == "sft" and "padding_free" in args or "packing" in args:
+        assert two[0]["fold"].get("packed", 0) >= 1, two[0]["fold"]
+    else:
+        assert two[1]["driver"]["microbatches"] > two[1]["driver"]["forwards"], two[1]["driver"]
+    same_training(two, one, limit = 3e-2, loss = 5e-3)

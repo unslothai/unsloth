@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """One plain Unsloth training script, run in one process or as the ranks of a layout (UNSLOTH_PARALLEL), on CPU
-gloo and fp32 with tiny random checkpoints. Used by the test_pp_*_gloo.py files, which compare losses, gradients,
+gloo or GPUs, fp32, with tiny random checkpoints. Used by the test_pp_*_gloo.py and _nccl.py files, which compare losses, gradients,
 weights and logged metrics of the two."""
 
 import json
@@ -24,7 +24,7 @@ DENSE = {
 }
 
 RUN = r"""
-import json, os, sys
+import json, os, sys, time
 import torch
 torch.set_num_threads(1)
 import unsloth
@@ -34,8 +34,8 @@ from transformers import TrainerCallback
 cfg = json.loads(sys.argv[1])
 path, out, kind = cfg["path"], cfg["out"], cfg["trainer"]
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
-four = cfg.get("four", False)
-if four:
+four, gpu = cfg.get("four", False), torch.cuda.is_available()
+if four and not gpu:
     from unsloth_zoo.temporary_patches.common import TEMPORARY_PATCHES
     for patch in list(TEMPORARY_PATCHES):
         patch()
@@ -49,13 +49,16 @@ if not cfg.get("full"):
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
         target_modules = cfg["targets"].split(","), **gc,
     )
-grads = {}
+grads, times = {}, []
 def named():
     return {n: p for n, p in model.named_parameters() if p.requires_grad}
 class Record(TrainerCallback):
     def on_step_begin(self, args, state, control, **kwargs):
         torch.manual_seed(1000 + state.global_step)  # rollouts: the rank that samples has a rank's own seed
     def on_pre_optimizer_step(self, args, state, control, **kwargs):
+        if gpu:
+            torch.cuda.synchronize()
+        times.append(time.perf_counter())
         grads[state.global_step] = {n: None if p.grad is None else p.grad.cpu().clone() for n, p in named().items()}
 evaluated = []
 def words(start, n):
@@ -130,8 +133,10 @@ if cfg.get("save"):
     trainer.save_model(out + "_saved")
 stage = getattr(trainer, "_unsloth_pipeline_parallel", None)
 log = [x for x in trainer.state.log_history if "loss" in x]
+from unsloth.models._block_compile import get_block_compile_stats
 torch.save(
     dict(
+        times = times, compiled = {k: dict(v) for k, v in get_block_compile_stats().items()},
         loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen, evaluated = evaluated,
         weights = {n: p.detach().cpu().clone() for n, p in named().items()},
         stage = str(stage), fold = dict(getattr(stage, "__dict__", {}).get("_unsloth_fold_stats") or {}),
@@ -189,6 +194,7 @@ def train(
     world = 1,
     env = None,
     timeout = 900,
+    gpus = "",
     **cfg,
 ):
     """The script's result of every rank. `layout` is UNSLOTH_PARALLEL (empty: one process)."""
@@ -201,7 +207,7 @@ def train(
     )
     full = {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("UNSLOTH_P")}
     full.update(
-        CUDA_VISIBLE_DEVICES = "",
+        CUDA_VISIBLE_DEVICES = gpus,
         HIP_VISIBLE_DEVICES = "",
         TEST_REPO = REPO,
         PYTHONPATH = os.pathsep.join([REPO, *filter(None, [os.environ.get("PYTHONPATH")])]),
