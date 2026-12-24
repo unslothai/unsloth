@@ -1180,6 +1180,8 @@ VULKAN_WHOLE_VAE_FAMILIES = frozenset(
 )
 # Decoders with group normalization: the FLUX.1 and FLUX.2 VAEs.
 GROUP_NORM_VAE_FAMILIES = frozenset(WHOLE_VAE_DECODE_MIB) - {"qwen-image-2.1"}
+# Not measured on Metal.
+METAL_UNMEASURED_VAE_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base"})
 # Margin on the measured buffer: the card retries a failed allocation with halved tiles, the CPU has no retry.
 GPU_WHOLE_VAE_MARGIN = 1.15
 CPU_WHOLE_VAE_MARGIN = 1.3
@@ -1203,6 +1205,8 @@ def whole_vae_tiles(
     name = (family or "").strip().lower()
     chunked = vae_attn_chunked(binary)
     where = (backend or "").strip().lower()
+    if where == "metal" and name in METAL_UNMEASURED_VAE_FAMILIES:
+        return ()
     small: tuple[tuple[int, int], ...] = ()
     if name in GROUP_NORM_VAE_FAMILIES and where != "metal":
         small = _FLUX_VAE_SMALL_MIB_CPU if where == "cpu" else _FLUX_VAE_SMALL_MIB

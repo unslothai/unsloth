@@ -6,6 +6,7 @@ that measured whole decode; otherwise, and for unmeasured families, the per-tile
 
 from __future__ import annotations
 
+import sys
 import types
 from types import SimpleNamespace
 
@@ -79,7 +80,8 @@ SMALL = {1024: 3315, 768: 1865, 512: 829}
 def test_measured_families_try_the_whole_image_tiles(family):
     small = [1024, 768, 512] if family in FLUX_VAE else []
     assert [side for side, _ in whole_vae_tiles(family)] == [2048, 1536, *small]
-    assert [side for side, _ in whole_vae_tiles(family, "metal")] == [2048, 1536]
+    metal = [] if family.startswith("flux.3") else [2048, 1536]
+    assert [side for side, _ in whole_vae_tiles(family, "metal")] == metal
     assert whole_vae_tiles(family.upper()) == whole_vae_tiles(family)
 
 
@@ -200,15 +202,46 @@ def test_the_request_carries_the_tile():
     assert "vae_tiling_params" not in args_mod.build_img_gen_request(prompt = "x")
 
 
-def test_the_cpu_backend_keeps_its_own_tile(pixel_tiles):
+def test_the_cpu_backend_keeps_its_own_tile(pixel_tiles, monkeypatch):
     """After a move to the CPU the server runs with a tile sized from RAM; the state still has the card's flags."""
     state = SimpleNamespace(
         device = "cuda", offload_flags = (*FLAGS, "1024"), family = SimpleNamespace(name = "z-image")
     )
     engine = SimpleNamespace(binary = "new")
+    monkeypatch.setattr(sys, "platform", "linux")
     assert backend_mod._vae_tile(state, engine, 1536, 640) == (1536, 640)
+    # References are encoded in the same tile: a square one would be cut at 640 px.
+    assert backend_mod._vae_tile(state, engine, 1536, 640, True) is None
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert backend_mod._vae_tile(state, engine, 1536, 640) is None
+    monkeypatch.setattr(sys, "platform", "linux")
     state.device = "cpu"
     assert backend_mod._vae_tile(state, engine, 1536, 640) is None
+
+
+@pytest.mark.parametrize(
+    "platform, accelerator, env, want",
+    [
+        ("linux", "cuda", None, 1024),
+        ("linux", "vulkan", None, 1024),
+        # im2col needs more than twice the buffer, and the CPU has no retry.
+        ("linux", "rocm", None, 768),
+        ("linux", "cuda", "0", 768),
+        ("darwin", "cpu", None, 768),
+    ],
+)
+def test_the_cpu_price_needs_direct_conv(
+    pixel_tiles, monkeypatch, platform, accelerator, env, want
+):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(backend_mod, "_offload_host_spare_mib", lambda files: 4000)
+    monkeypatch.setattr(backend_mod, "binary_accelerator", lambda binary: accelerator)
+    monkeypatch.setattr(args_mod, "sd_cpp_supports_conv_direct_mode", lambda binary: True)
+    if env:
+        monkeypatch.setenv("UNSLOTH_SD_CPP_CONV_DIRECT", env)
+    else:
+        monkeypatch.delenv("UNSLOTH_SD_CPP_CONV_DIRECT", raising = False)
+    assert backend_mod._cpu_vae_tile_size(None, "new", "flux.3-klein") == want
 
 
 @pytest.mark.parametrize("family", ["qwen-image-2.1"])
