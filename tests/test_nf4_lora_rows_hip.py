@@ -110,6 +110,25 @@ def test_a_failure_turns_it_off(monkeypatch, taken, capsys):
     assert capsys.readouterr().out.count("is off") == 1
 
 
+def test_the_build_is_kept_and_a_failed_write_leaves_nothing(monkeypatch, tmp_path):
+    from unsloth.kernels import hip_runtime as H
+
+    built = []
+    monkeypatch.setenv("UNSLOTH_HIP_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(H, "_compiler_version", lambda: "7.1")
+    monkeypatch.setattr(H, "_compile", lambda source, options: built.append(source) or b"code")
+
+    def full(*args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(H.os, "replace", full)
+        assert H._build("a", []) == b"code" and not list(tmp_path.iterdir())
+    assert H._build("a", []) == H._build("a", []) == b"code" and len(built) == 2
+    next(tmp_path.iterdir()).write_bytes(b"damaged")
+    assert H._build("a", []) == b"code" and len(built) == 3
+
+
 def _radeon():
     if torch.version.hip is None or not torch.cuda.is_available():
         return False

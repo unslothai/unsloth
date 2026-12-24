@@ -3,6 +3,7 @@
 """Kernels in HIP C++ for AMD Radeon, built at the first use by the runtime compiler that comes with torch's ROCm wheels:
 nothing is installed, no file Windows could refuse. The result is kept on disk (UNSLOTH_HIP_CACHE_DIR)."""
 
+import contextlib
 import ctypes
 import functools
 import hashlib
@@ -80,12 +81,11 @@ def library(kind):
 
 
 def _find_library(kind):
-    major = (torch.version.hip or "0").split(".")[0]
     if sys.platform == "win32":
         names = _loaded_windows(kind)
         load = ctypes.WinDLL
     else:
-        names = _mapped_linux(kind) + [f"lib{kind}.so.{major}", f"lib{kind}.so"]
+        names = _mapped_linux(kind) + [f"lib{kind}.so{end}" for end in (".7", ".6", "")]
         load = ctypes.CDLL
     for name in names:
         try:
@@ -187,7 +187,7 @@ def _compile(source, options):
 
 
 def _build(source, options):
-    key = "\0".join([source, torch.version.hip or "", _compiler_version(), *options]).encode()
+    key = "\0".join([source, torch.version.__version__, _compiler_version(), *options]).encode()
     path = None
     try:
         path = os.path.join(_cache_folder(), f"{hashlib.sha256(key).hexdigest()[:32]}.co")
@@ -199,13 +199,16 @@ def _build(source, options):
         pass
     data = _compile(source, options)
     if path is not None:
+        fresh = None
         try:
             handle, fresh = tempfile.mkstemp(dir = os.path.dirname(path))
             with os.fdopen(handle, "wb") as out:
                 out.write(hashlib.sha256(data).digest() + data)
             os.replace(fresh, path)
         except OSError:
-            pass
+            if fresh is not None:
+                with contextlib.suppress(OSError):
+                    os.remove(fresh)
     return data
 
 

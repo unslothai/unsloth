@@ -844,7 +844,7 @@ if (
     except Exception:
         pass
 _nf4_lora_linear = None
-if torch.version.hip is not None:
+if _is_rocm_torch(torch):
     try:
         from .nf4_lora_rows_hip import nf4_lora_linear as _nf4_lora_linear
     except Exception:

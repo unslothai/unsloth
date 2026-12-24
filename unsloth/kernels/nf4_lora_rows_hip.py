@@ -14,6 +14,7 @@ import threading
 
 import torch
 
+from ..rocm_build import is_rocm_torch
 from . import hip_runtime as H
 
 __all__ = ["nf4_lora_rows", "nf4_lora_linear", "MAX_ROWS", "STATS"]
@@ -188,7 +189,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
 
 
 def _takes(index):
-    if _ENV == "0" or torch.version.hip is None:
+    if _ENV == "0" or not is_rocm_torch(torch):
         return False
     return H.arch(index).startswith(_FAMILIES if _ENV == "all" else _MEASURED)
 
