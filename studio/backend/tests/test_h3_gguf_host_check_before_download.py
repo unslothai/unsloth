@@ -88,6 +88,7 @@ def host(monkeypatch):
         monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda *a: listing)
         monkeypatch.setattr(host_platform, "system", lambda: platform[0])
         monkeypatch.setattr(host_platform, "machine", lambda: platform[1])
+        monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_host_system", lambda: platform[0])
 
     _set()
     return _set

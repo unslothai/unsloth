@@ -9,6 +9,7 @@ import pytest
 from core.inference import diffusion_small_host, sd_cpp_args, sd_cpp_backend, sd_cpp_multigpu
 from core.inference import video as v
 from core.inference import video_minimax_h3 as h3
+from utils import host_memory
 
 GIB = 1024**3
 AUTO = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1")
@@ -230,3 +231,19 @@ def test_a_restart_on_the_cpu_leaves_the_choice_to_the_build():
         ["--offload-to-cpu", "--diffusion-fa", "--mmap", "--backend", "CUDA0"], None, None
     )
     assert flags == ["--offload-to-cpu", "--diffusion-fa"]
+
+
+def test_h3_next_clip_is_not_refused_for_the_weights_its_own_server_maps(monkeypatch, tmp_path):
+    monkeypatch.delenv(h3.H3_NATIVE_FIT_ENV, raising = False)
+    monkeypatch.setattr(host_memory, "CGROUP_ROOT", str(tmp_path))
+    monkeypatch.setattr(host_memory, "PROC_SELF_CGROUP", str(tmp_path / "self"))
+    monkeypatch.setattr(host_memory, "system_available_mib", lambda: 64 * 1024)
+    (tmp_path / "self").write_text("0::/\n")
+    (tmp_path / "memory.max").write_text(str(8 * GIB))
+    (tmp_path / "memory.current").write_text(str(7 * GIB))
+    stat = f"inactive_file 0\nactive_file {5 * GIB}\nfile_mapped {5 * GIB}\n"
+    (tmp_path / "memory.stat").write_text(stat)
+    assert h3.h3_native_render_overhead_refusal()
+    assert h3.h3_native_render_overhead_refusal(from_disk = True) is None
+    (tmp_path / "memory.stat").write_text(stat + f"file_dirty {4 * GIB}\n")
+    assert h3.h3_native_render_overhead_refusal(from_disk = True)
