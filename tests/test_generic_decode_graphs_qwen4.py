@@ -320,7 +320,7 @@ def test_qwen4_frozen_ngram_table_replays(host, model, bsz, pads, on_card):
     assert s["captures"] == 1 and s["validations"] == 1 and s["replays"] == new - 2, s
     assert s["refusals"] == {} and s["check"]["mismatches"] == 0, s
     assert outside == ([] if on_card else [module])
-    assert first is not None and (on_card or other != first)  # another table re-captures
+    assert first is not None and other != first  # another table re-captures
 
 
 @host_only
