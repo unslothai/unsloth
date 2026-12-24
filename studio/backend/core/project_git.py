@@ -104,7 +104,7 @@ _REROUTES = re.compile(
 _SECRET = re.compile(
     r"\.env(rc|\.(?!(example|sample|template|dist|defaults?)\Z).+)?|.+\.env|[._]netrc|\.pypirc|\.git-credentials"
     r"|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|.+\.(pem|key|p12|pfx|jks|keystore|ppk)|\.npmrc"
-    r"|((application_default_)?credentials|service[-_]?account([-_]?key)?|client_secret(_.+)?|token)\.json",
+    r"|((application_default_)?credentials|service[-_]?account([-_]?key)?|client_secrets?(_.+)?|token)\.json|secrets\.toml",
     re.I,
 )
 _LINKS_ALLOWED = frozenset({"hooks", "info", "lfs", "modules", "worktrees"})
