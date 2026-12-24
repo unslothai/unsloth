@@ -4,6 +4,7 @@
 """A Windows installer VirusTotal flags is held back before it is published (#25581)."""
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -163,14 +164,18 @@ INSTALLERS = ["Windows-ARM64.exe", "Windows-x64.exe", "Windows.exe"]
 
 
 def _run_gate(tmp_path, monkeypatch, answer):
-    """Run the gate on a fake clock, `answer(method, url)` being VirusTotal. Returns the exit code and the seconds it took."""
+    """Run the gate on a fake clock, `answer(method, url)` being VirusTotal and None a request that hangs. Returns the exit code and the seconds it took."""
     now = [0.0]
 
     def transport(method, url, headers, body, timeout):
         if "up.example" in url:
             name = re.search(rb'filename="([^"]+)"', body)[1].decode()
             return 200, json.dumps({"data": {"id": name}}).encode()
-        return answer(method, url)
+        reply = answer(method, url)
+        if reply is None:
+            sleep(timeout)
+            raise TimeoutError("timed out")
+        return reply
 
     def sleep(seconds):
         now[0] += seconds
@@ -188,25 +193,30 @@ def _run_gate(tmp_path, monkeypatch, answer):
     return vt.main([str(tmp_path), *options]), now[0]
 
 
-@pytest.mark.parametrize("detections, code", [(0, 0), (4, 1)])
-def test_a_stalled_analysis_does_not_hide_the_verdict_of_the_others(
-    tmp_path, monkeypatch, capsys, detections, code
+@pytest.mark.parametrize("malicious, code", [(0, 0), (4, 1)])
+@pytest.mark.parametrize("stuck_at", ["/files/", "/analyses/"])
+@pytest.mark.parametrize("stuck", INSTALLERS)
+def test_one_stuck_installer_does_not_hide_the_verdict_of_the_others(
+    tmp_path, monkeypatch, capsys, stuck, stuck_at, malicious, code
 ):
+    ids = (stuck, hashlib.sha256(stuck.encode()).hexdigest())
+
     def answer(method, url):
+        is_stuck = stuck_at in url and url.rsplit("/", 1)[1] in ids
         if url.endswith("/upload_url"):
             return 200, b'{"data": "https://up.example/x"}'
         if "/analyses/" not in url:
-            return 404, b"{}"
-        done = not url.endswith("ARM64.exe")
-        stats = {"malicious": detections if url.endswith("/Windows.exe") else 0, "undetected": 60}
-        attributes = {"status": "completed" if done else "queued", "stats": stats}
+            return None if is_stuck else (404, b"{}")
+        status = "queued" if is_stuck else "completed"
+        attributes = {"status": status, "stats": {"malicious": malicious, "undetected": 60}}
         return 200, json.dumps({"data": {"attributes": attributes}}).encode()
 
     exit_code, seconds = _run_gate(tmp_path, monkeypatch, answer)
     out = capsys.readouterr().out
     assert exit_code == code and seconds <= 1200
-    assert re.findall(r"asset=(\S+) .*source='uploaded'", out) == INSTALLERS[1:]
-    assert re.findall(r"asset=(\S+) .*not checked", out) == INSTALLERS[:1]
+    others = [name for name in INSTALLERS if name != stuck]
+    assert re.findall(r"asset=(\S+) .*source='uploaded'", out) == others
+    assert re.findall(r"asset=(\S+) .*not checked", out) == [stuck]
 
 
 def test_a_used_up_quota_ends_in_time_and_does_not_read_as_clean(tmp_path, monkeypatch, capsys):

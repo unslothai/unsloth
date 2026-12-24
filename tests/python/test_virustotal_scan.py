@@ -401,7 +401,8 @@ class TestDeadlineEnforcement:
             now[0] = 100.0
             client.poll_analysis("an-1", deadline = 50.0)
 
-    def test_a_scan_reports_a_timeout_row_rather_than_raising(self, tmp_path):
+    def test_a_bundle_past_the_deadline_is_skipped_unread(self, tmp_path, monkeypatch):
+        monkeypatch.delattr(vt, "sha256_of")
         bundle = tmp_path / "a.exe"
         bundle.write_bytes(b"payload")
         client = vt.VirusTotalClient(
@@ -412,7 +413,7 @@ class TestDeadlineEnforcement:
             clock = lambda: 1000.0,
         )
         report = next(vt.scan_files(client, [bundle], deadline = 0.0))
-        assert report.source == "timed out"
+        assert report.source == "skipped"
         assert report.note
 
     def test_summary_is_still_written_when_every_asset_times_out(self, tmp_path, monkeypatch):

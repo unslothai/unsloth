@@ -526,8 +526,14 @@ def _degrading(report: FileReport) -> Iterator[None]:
 def submit_file(
     client: VirusTotalClient, path: Path, deadline: float
 ) -> tuple[FileReport, str | None]:
-    """Look one bundle up and upload it if VirusTotal has never seen it. Returns its row and the analysis still to wait for, if any."""
+    """Look one bundle up and upload it if VirusTotal has never seen it. Returns its row and the analysis still to wait for, if any. Takes at most half of the time left, so one that hangs leaves some for the others and for the verdicts."""
     report = FileReport(name = path.name, size = path.stat().st_size)
+    now = client._clock()
+    if now >= deadline:
+        report.source = "skipped"
+        report.note = "overall scan timeout reached before this asset was submitted"
+        return report, None
+    deadline = now + (deadline - now) / 2
     report.sha256 = sha256_of(path)
 
     with _degrading(report):
