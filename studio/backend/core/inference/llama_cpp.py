@@ -68065,9 +68065,9 @@ class LlamaCppBackend:
         return (self._llama_post_json("/apply-template", body) or {}).get("prompt")
 
     def _reopens_thoughts(self, context_overflow: Optional[str]) -> bool:
+        # Not only where the template has a thinking switch: some models always think and theirs says nothing.
         return bool(
-            self._supports_reasoning
-            and self._reopens_replies(context_overflow)
+            self._reopens_replies(context_overflow)
             and os.environ.get("UNSLOTH_CHECKPOINT_REASONING", "unlimited") == "unlimited"
         )
 
