@@ -1550,11 +1550,13 @@ def run_safetensors_tool_loop(
                 and not final_attempt_done
                 and _calls_freely
             ):
-                from core.inference.tools import save_cut_call
+                from core.inference.tools import save_beside_output
                 _names = {"terminal", "python", "edit_file"} & set(_active_tool_names(active_tools))
                 turn = cut_replies.stands_for(
                     tool_calls,
-                    save = lambda body: (save_cut_call(body, session_id) if _names else (None, True)),
+                    save = lambda body: (
+                        save_beside_output(body, session_id) if _names else (None, True)
+                    ),
                 )
             if turn:
                 logger.info("Safetensors: the window cut a tool call that does not go on")

@@ -377,7 +377,7 @@ _SCRIPT = "".join(
 def test_a_call_that_begins_again_is_kept_and_the_run_goes_on(monkeypatch, style):
     saved = []
     monkeypatch.setattr(
-        "core.inference.tools.save_cut_call",
+        "core.inference.tools.save_beside_output",
         lambda text, session: saved.append((text, session)) or (".unsloth/kept.txt", True),
     )
     writer = _Writer([_call(style, _SCRIPT * 9), _call(style, "short"), "Finished."], 4096)
@@ -509,7 +509,7 @@ def test_a_model_whose_calls_never_end_stops(monkeypatch):
 
 @pytest.mark.parametrize("cap", [1978, 1979, 1990, 2100])
 def test_notes_leave_some_of_the_callers_cap(monkeypatch, cap):
-    writer, caps = _Writer([f"<think>{_THOUGHT * 3}"], 2048), []
+    writer, caps, spent = _Writer([f"<think>{_THOUGHT * 3}"], 2048), [], []
 
     def reply(*, messages, stats_holder, max_new_tokens, **kwargs):
         caps.append(max_new_tokens)
@@ -518,9 +518,11 @@ def test_notes_leave_some_of_the_callers_cap(monkeypatch, cap):
         )
         if "The context is almost full" in str(messages[-1]["content"]):
             stats_holder["stats"]["usage"]["completion_tokens"] = max_new_tokens
+        spent.append(stats_holder["stats"]["usage"]["completion_tokens"])
 
     writer.run(monkeypatch, reply = reply, max_tokens = cap)
-    assert len(caps) == 3 and min(caps) > 0
+    # The notes and what follows them share what is left, and each gets something.
+    assert len(caps) == 3 and min(caps) > 0 and caps[1] + caps[2] <= max(2, cap - spent[0])
 
 
 @pytest.mark.parametrize("words", ["", "more words"])
@@ -577,17 +579,23 @@ def test_a_reply_is_not_taken_up_for_ever(monkeypatch, whole, asked, least, most
     assert least <= len(writer.prompts) <= most
 
 
-def test_a_forced_tool_is_still_forced_after_a_cut_thought(monkeypatch):
-    writer, forced = _Writer([_THINKS + _call("json", "short"), "Finished."], 2048), []
+@pytest.mark.parametrize("cut_in", ["thought", "call"])
+def test_a_tool_is_forced_only_where_its_call_begins(monkeypatch, cut_in):
+    whole = _THINKS + _call("json", "short") if cut_in == "thought" else _call("json", _PAGE)
+    writer, forced = _Writer([whole, "Finished."], 2048), []
 
     def reply(**kwargs):
         forced.append(kwargs.get("forced_tools"))
         yield from writer.reply(**kwargs)
 
     ran, _shown = writer.run(monkeypatch, reply = reply, tool_choice = "required")
+    assert len(ran) == 1 and len(forced) > 3
     names = {"names": ["save_page"], "parallel": True}
-    # The part of the thought, its notes, the rest with the call, and the answer.
-    assert ran == [{"content": "short"}] and forced == [names, None, names, None]
+    if cut_in == "thought":
+        # The part of the thought, its notes, the rest with the call, and the answer.
+        assert forced == [names, None, names, None]
+    else:
+        assert forced[0] == names and not any(forced[1:])
 
 
 def test_the_callers_own_partial_keeps_room_for_its_answer(monkeypatch):
@@ -677,3 +685,18 @@ def test_thoughts_cut_again_and_again_leave_room(monkeypatch):
         assert len(whole) <= 1
         # The question and the newest step stay whatever they take; everything older makes room.
         assert len(prompt) <= 3 or _count(prompt, [_TOOL]) <= 4096 * 3 // 4 + 64
+
+
+def test_a_full_prompt_gives_up_the_last_part_of_a_cut_thought_first(monkeypatch):
+    ideas = " ".join(f"idea{n}" for n in range(3000))
+    calls = [_call("json", f"page {n} " + "word " * 120) for n in range(12)]
+    writer = _Writer([f"<think>{ideas}</think>\n\n{calls[0]}", *calls[1:], "Finished."], 4096)
+    ran, _shown = writer.run(monkeypatch, max_tool_iterations = 20)
+    first = next(n for n, prompt in enumerate(writer.prompts) if len(prompt) > 1)
+    prompts = writer.prompts[first:]
+    whole = ["The last part of my reasoning" in prompt[1]["content"] for prompt in prompts]
+    gone = whole.index(False)
+    assert len(ran) == 12 and all(whole[:gone]) and gone > 3
+    # Nothing else has to go for it: the notes and every step so far are there.
+    assert prompts[gone][1]["content"] == _NOTES
+    assert prompts[gone][2 : len(prompts[gone - 1])] == prompts[gone - 1][2:]
