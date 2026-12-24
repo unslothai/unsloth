@@ -5427,6 +5427,33 @@ def _gguf_param_names(header, config):
     }
 
 
+def _gguf_row_order(header, config, name, rows):
+    """order[r]: the file row of GGUF tensor `name` at model row r; None if rows are kept or not a plain reorder."""
+    import copy
+
+    import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
+
+    permute = getattr(mapping_module, "PermuteRows", None)
+    mapping = None if permute is None else _arch_mapping(header, config)
+    if mapping is None:
+        return None
+    mapping = copy.deepcopy(mapping)
+    renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
+    converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
+    pattern = rename_source_key(name, renamings, converters)[1]
+    converter = next((c for c in converters if pattern in c.source_patterns), None)
+    if converter is None or len(converter.source_patterns) != 1:
+        return None
+    order = torch.arange(rows, device = "cpu")
+    for op in converter.operations:
+        if isinstance(op, permute):
+            if op.offset + op.permutation.numel() != rows:
+                return None
+            order = torch.cat([order[: op.offset], order[op.offset :][op.permutation.cpu()]])
+    return None if torch.equal(order, torch.arange(rows, device = "cpu")) else order
+
+
 def _load_holds(model, dtype):
     """(param name, ggml type, shape) -> "packed" | "float32" | "dtype" | "discarded": how the packed load holds a
     tensor of the meta `model` (None: unresolved). Mirrors `_replace_with_packed_modules_factory` (exact
