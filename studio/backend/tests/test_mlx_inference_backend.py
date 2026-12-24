@@ -15199,6 +15199,7 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
         dict(prompt_n = 11, limit = 9, max_tokens = 9, enable_thinking = False),
     ]
     expected[0]["resumes_thought"], expected[1]["resumes_thought"] = False, True
+    expected = [dict(kw, goes_on = False) for kw in expected]
     assert seen == (expected if rows_take_processors else [{}, {}])
 
     seen.clear()
@@ -15208,7 +15209,7 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
     plan = text._plan_text_row([], **row)
     assert mlx_inference._with_budget(plan, list(range(30)))[-1] == "B"
     expected = dict(prompt_n = 30, limit = 9, max_tokens = 9, enable_thinking = None)
-    assert seen == [dict(expected, resumes_thought = False)]
+    assert seen == [dict(expected, resumes_thought = False, goes_on = False)]
     seen.clear()
     row = mlx_inference._row_kwargs({"max_new_tokens": 9, "continue_final_message": True})
     mlx_inference._with_budget(text._plan_text_row(resumed, **row), list(range(30)))
@@ -15252,7 +15253,7 @@ def test_a_single_vision_reply_sizes_its_budget_from_the_limit_it_runs_with(monk
     kwargs = _drive_vlm_generation(backend, monkeypatch, max_new_tokens = None, enable_thinking = True)
     assert kwargs["logits_processors"][-1] is budget
     expected = dict(prompt_n = 5, limit = 2048, max_tokens = None, enable_thinking = True)
-    assert seen == [dict(expected, resumes_thought = False)]
+    assert seen == [dict(expected, resumes_thought = False, goes_on = False)]
     pytest.importorskip("mlx.core")
     assert list(backend.generate_completion([1, 2, 3], max_new_tokens = 4))
     assert seen[1]["prompt_n"] is None

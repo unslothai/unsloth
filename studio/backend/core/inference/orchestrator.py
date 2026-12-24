@@ -1692,6 +1692,7 @@ class InferenceOrchestrator:
         grammar: Optional[str] = None,
         forced_tools: Optional[dict] = None,
         n_probs: int = 0,
+        thought_goes_on: bool = False,
     ) -> dict:
         """Build the 'generate' command shared by the locked and dispatched paths."""
         cmd = {
@@ -1752,6 +1753,8 @@ class InferenceOrchestrator:
             cmd["grammar"] = grammar
         if forced_tools:
             cmd["forced_tools"] = forced_tools
+        if thought_goes_on:
+            cmd["thought_goes_on"] = True
         if n_probs:
             cmd["n_probs"] = int(n_probs)
         return cmd
@@ -2040,6 +2043,7 @@ class InferenceOrchestrator:
         grammar: Optional[str] = None,
         forced_tools: Optional[dict] = None,
         n_probs: int = 0,
+        thought_goes_on: bool = False,
     ) -> Generator[Any, None, None]:
         """Skips _gen_lock so compare-mode requests can queue; the subprocess still serializes GPU work."""
         if not self._ensure_subprocess_alive():
@@ -2098,6 +2102,7 @@ class InferenceOrchestrator:
             penalty_window = penalty_window,
             grammar = grammar,
             forced_tools = forced_tools,
+            thought_goes_on = thought_goes_on,
             n_probs = n_probs,
         )
 
@@ -3806,6 +3811,7 @@ class InferenceOrchestrator:
         diffusion_frames: bool = False,
         perf_callback: Optional[Callable[[dict], None]] = None,
         forced_tools: Optional[dict] = None,
+        thought_goes_on: bool = False,
     ) -> Generator[str, None, None]:
         """stats_holder is per request so concurrent streams never read each other stats; presence_penalty 0 disables it."""
         stream = self._generate_inner(
@@ -3841,6 +3847,7 @@ class InferenceOrchestrator:
             diffusion_frames = diffusion_frames,
             perf_callback = perf_callback,
             forced_tools = forced_tools,
+            thought_goes_on = thought_goes_on,
         )
         yield from joined_to_partial(stream, messages, continue_final_message)
 
@@ -3990,8 +3997,11 @@ class InferenceOrchestrator:
             active_tools: Optional[list[dict]] = None,
             tool_protocol_active: Optional[bool] = None,
             forced_tools: Optional[dict] = None,
+            resumes: Optional[dict] = None,
         ):
+            """``resumes``: the output cap of the rest of a reply, and whether ``conv`` ends in it."""
             # conv already holds any system message; active_tools drops one-shot tools like render_html later.
+            continues = continue_final_message or bool(resumes and resumes["goes_on"])
             turn_tools = active_tools if active_tools is not None else tools
             turn_stats.clear()
             common_kwargs = dict(
@@ -4004,7 +4014,7 @@ class InferenceOrchestrator:
                 top_p = top_p,
                 top_k = top_k,
                 min_p = min_p,
-                max_new_tokens = max_new_tokens,
+                max_new_tokens = resumes["max_tokens"] if resumes else max_new_tokens,
                 repetition_penalty = repetition_penalty,
                 cancel_event = cancel_event,
                 tools = turn_tools,
@@ -4012,7 +4022,7 @@ class InferenceOrchestrator:
                 reasoning_effort = reasoning_effort,
                 preserve_thinking = preserve_thinking,
                 # Self-limiting: a tool call leaves a tool result last, so later turns render as ordinary turns.
-                continue_final_message = continue_final_message,
+                continue_final_message = continues,
                 tool_protocol_active = tool_protocol_active,
                 # Reported per turn and summed below, since the whole loop answers one request.
                 stats_holder = turn_stats,
@@ -4023,6 +4033,7 @@ class InferenceOrchestrator:
                 stop = stop,
                 perf_callback = perf_callback,
                 forced_tools = forced_tools,
+                thought_goes_on = cut_replies.takes_up_thoughts,
             )
             if use_adapter is not None:
                 stream = self.generate_with_adapter_control(
@@ -4059,8 +4070,7 @@ class InferenceOrchestrator:
                             reasoning_prefilled
                             and getattr(last, "thought_spans", None) is None
                             and not (
-                                continue_final_message
-                                and trailing_assistant_resume_kind(conv) == "content"
+                                continues and trailing_assistant_resume_kind(conv) == "content"
                             )
                         ):
                             last = "<think>" + last
@@ -4083,6 +4093,17 @@ class InferenceOrchestrator:
         # Resolved BEFORE the profile: the mapper installs its template during the render.
         _mapped_tpl = mapped_chat_template(_model_info, self.active_model_name)
 
+        from core.inference.context_window import goes_on_from_notes
+        from core.inference.cut_replies import CutReplies
+
+        _fits = context_overflow == "truncate_oldest" and fits_prompts(_model_info, tool_loop = True)
+        cut_replies = CutReplies(
+            # An engine of its own renders prompts itself.
+            _model_info.get("context_length")
+            if _fits and getattr(self, "_managed_engine", None) is None
+            else None,
+            max_tokens = max_new_tokens,
+        )
         _request_branch = list(initial)
         _request_ids = {id(message) for message in initial}
         _sticky_boundary_applied = False
@@ -4108,7 +4129,12 @@ class InferenceOrchestrator:
                 _rolling_anchor_ids.add(id(message))
                 break
 
-        def _fit_iteration(conversation: list, active_tools: list, live_branch: list) -> dict:
+        def _fit_iteration(
+            conversation: list,
+            active_tools: list,
+            live_branch: list,
+            reply_room = None,
+        ) -> dict:
             nonlocal _sticky_boundary_applied, _conversation_recall_done, _loop_cut
             nonlocal _live, _current, _recall_released
             _live, _current = live_branch, conversation
@@ -4116,6 +4142,9 @@ class InferenceOrchestrator:
             pinned = _rolling_anchor_ids
             for index in range(len(conversation) - 1, -1, -1):
                 message = conversation[index]
+                if goes_on_from_notes(message):
+                    # The model has thought about the results before this, and its notes are here.
+                    break
                 if message.get("role") == "tool" and id(message) not in _request_ids | pinned:
                     asked = [id(m) for m in conversation[:index] if m.get("role") == "user"]
                     pinned = pinned | {id(message), *asked[-1:]}
@@ -4126,7 +4155,9 @@ class InferenceOrchestrator:
                 context_overflow = context_overflow,
                 context_policy = context_policy,
                 compaction_headroom_ratio = compaction_headroom_ratio,
-                compaction_percent = compaction_percent,
+                compaction_percent = reply_room.percent(compaction_percent)
+                if reply_room
+                else compaction_percent,
                 max_tokens = max_new_tokens,
                 thread_id = thread_id,
                 cancel_event = cancel_event,
@@ -4188,6 +4219,13 @@ class InferenceOrchestrator:
             except Exception:
                 logger.debug("Counting the next prompt failed", exc_info = True)
                 return None
+
+        def _thoughts_shown() -> bool:
+            """Whether the template keeps the thought of a message that also has text."""
+            asked, said = {"role": "user", "content": "x"}, {"role": "assistant", "content": "x"}
+            plain = _count_prompt([asked, said], [])
+            thinks = _count_prompt([asked, {**said, "reasoning_content": "word " * 64}], [])
+            return bool(plain and thinks and thinks > plain + 32)
 
         def _reset_preview(conversation: list, active_tools: list) -> Optional[int]:
             nonlocal _current
@@ -4315,13 +4353,14 @@ class InferenceOrchestrator:
             # Sink indexes of the caller's own images, never evicted by the loop cap; empty without vision.
             caller_image_indexes = tuple(caller_image_indexes) if loop_images else (),
             context_fitter = _fit_iteration,
+            cut_replies = cut_replies,
+            thoughts_shown = _thoughts_shown,
             tool_choice = tool_choice,
             disable_parallel_tool_use = disable_parallel_tool_use,
             mcp_match_exchange = mcp_match_exchange,
             client_tool_names = client_tool_names,
-            reset_preview = _reset_preview
-            if context_overflow == "truncate_oldest" and _counts
-            else None,
+            # Only a fit that drops old results gives a new one their room.
+            reset_preview = _reset_preview if _fits else None,
             count_prompt = _count_prompt if _counts else None,
             count_text = _count_text if _counts else None,
         )
@@ -4398,6 +4437,7 @@ class InferenceOrchestrator:
         grammar: Optional[str] = None,
         forced_tools: Optional[dict] = None,
         n_probs: int = 0,
+        thought_goes_on: bool = False,
     ) -> Generator[Any, None, None]:
         """Inner generation logic: sends the command to the subprocess and yields tokens. Serialized
         by _gen_lock (one generation at a time) so concurrent readers don't consume each other's
@@ -4412,6 +4452,7 @@ class InferenceOrchestrator:
                 "diffusion_frames",
                 "perf_callback",
                 "n_probs",
+                "thought_goes_on",
             ):
                 kwargs.pop(key, None)
             from .engine_transport import EngineHTTPError
@@ -4476,6 +4517,7 @@ class InferenceOrchestrator:
                 penalty_window = penalty_window,
                 grammar = grammar,
                 forced_tools = forced_tools,
+                thought_goes_on = thought_goes_on,
                 n_probs = n_probs,
             )
             return
@@ -4525,6 +4567,7 @@ class InferenceOrchestrator:
                 penalty_window = penalty_window,
                 grammar = grammar,
                 forced_tools = forced_tools,
+                thought_goes_on = thought_goes_on,
                 n_probs = n_probs,
             )
 

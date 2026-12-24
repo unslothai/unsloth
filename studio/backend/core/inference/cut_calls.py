@@ -25,6 +25,7 @@ _CIRCLE_CHARS = 2_400
 _QUOTES_BACK = 6
 # A save is worth a file only when the two ends shown do not already cover it.
 _WHOLE_CHARS = 640
+AFTER_CUT_CALL_STATUS = "Continuing after an interrupted tool call..."
 _NOT_RUN = (
     "This call did not run: the context window was full before it was completely written, so it "
     "was cut off."

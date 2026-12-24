@@ -193,6 +193,7 @@ MAX_ACT_REPROMPTS = 3
 REPROMPT_MAX_CHARS = 2000
 # Composer badge shown while a hidden re-prompt regenerates, else the UI looks hung; matched exactly by utils/tool-status.ts, keep in sync.
 NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
+CONTINUE_AFTER_LENGTH_STATUS = "Continuing after a long thought..."
 
 
 # A "?" closed by a quote, backtick or bracket is a query, not a question to the user.
