@@ -476,7 +476,7 @@ def test_a_decode_tries_the_whole_card_before_a_slower_route(monkeypatch, limite
     session = SimpleNamespace(free_others = lambda pipe: True, offload_vae = lambda: True)
     stats, tried = {}, []
 
-    def attempt(tiled, eager):
+    def attempt(tiled, eager, name):
         tried.append(tiled)
         if not limited and not tiled:
             raise _FakeOutOfMemoryError("CUDA out of memory")

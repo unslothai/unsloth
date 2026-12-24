@@ -348,6 +348,7 @@ from .diffusion_memory import (
     restore_in_background,
     start_host_copy_build,
     cheap_encoder_release_mib,
+    _DEFER_TOLERANCE_MIB,
     encoder_placed_mib,
     pause_background_restore,
     take_background_restore,
@@ -476,6 +477,7 @@ from .diffusion_batched import (
     chunk_jobs,
     host_memory_load_error,
     is_oom_error,
+    oom_split_blocked,
     raise_if_host_memory_error,
     resolve_batch_jobs,
     split_chunk,
@@ -5251,6 +5253,30 @@ def _activation_guard_batch(chunks: Sequence[Sequence[Any]]) -> int:
     if sys.platform != "win32":
         return 1
     return max((len(chunk) for chunk in chunks), default = 1)
+
+
+def _guard_refuses(guard_kwargs: dict) -> bool:
+    verdict = image_activation_verdict(**{k: v for k, v in guard_kwargs.items() if k != "logger"})
+    return verdict.action == ACTIVATION_REFUSE
+
+
+def _place_for_one_image(
+    pipe: Any, restore: Optional[Callable], need_mib: int, solo_kwargs: dict, logger: Any
+) -> tuple[Optional[Callable[[], None]], bool]:
+    """``(restore still owed, moved)``: pins back what ``restore`` streamed out for a whole batch, except the
+    ``need_mib`` one image needs, unless the guard would then refuse that image."""
+    memory = solo_kwargs["device_memory"]
+    back_mib = int(getattr(restore, "released_mib", 0) or 0) - need_mib
+    if back_mib <= _DEFER_TOLERANCE_MIB or memory.free_mib is None:
+        return restore, False
+    after = replace(memory, free_mib = int(memory.free_mib) - back_mib)
+    if _guard_refuses({**solo_kwargs, "device_memory": after}):
+        return restore, False
+    restore()
+    if need_mib <= 0:
+        return None, True
+    need_mib = max(need_mib, cheap_encoder_release_mib(pipe))
+    return release_resident_groups(pipe, need_mib, logger), True
 
 
 def _inplace_torchao_placement(
@@ -10398,7 +10424,7 @@ class DiffusionBackend:
             with diffusion_device_scope(gpu_ordinal):
                 target = self._target_for_ordinal(fam, gpu_ordinal)
                 if not dense_transformer_supported(target):
-                    if lora or balanced:
+                    if balanced:
                         return None
                     # ROCm seeds no torchao checkpoint; an explicit int8 RDNA pick still reads the hosted int8 file.
                     return self._rocm_hosted_int8_seed(
@@ -13227,6 +13253,7 @@ class DiffusionBackend:
                         turing_auto_int8,
                     )
                     transformer_quant = transformer_quant_pinned = TQ_INT8
+                # With a LoRA too (not ROCM_DISCRETE_LORA_KEEPS_BF16): the 16-bit model would stream in every step.
                 rocm_discrete_auto_int8 = (
                     self._rocm_discrete_auto_int8(
                         plan,
@@ -13241,12 +13268,12 @@ class DiffusionBackend:
                         fetch_base = fetch_base,
                         base_local_dir = _base_local_dir,
                         text_encoder_quant = text_encoder_quant,
+                        lora = _has_active_lora(loras),
                     )
                     if turing_auto_int8 is None
                     and transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and pipeline_seed_scheme is None
-                    and not _has_active_lora(loras)
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
                     else None
                 )
@@ -15998,6 +16025,7 @@ class DiffusionBackend:
                         and speed_mode is None
                         and effective_speed == SPEED_OFF
                         and not comfy_compile
+                        and not _has_active_lora(loras)
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
                         and not fp16_compile_explicit_only(target)
                     ):
@@ -16006,10 +16034,12 @@ class DiffusionBackend:
                             "place of the INT8 default, which compiled from render 1 too)"
                         )
                         effective_speed = SPEED_DEFAULT
-                    # A family whose eager path is measured far slower than compiled skips the deferred profile.
+                    # A family whose eager path is measured far slower than compiled skips the deferred profile. Not with a
+                    # LoRA in the load: a compiled 16-bit model takes none, so every picture would be refused.
                     compile_first_reason = (
                         compile_from_render_one_reason(fam)
                         if speed_mode is None
+                        and not _has_active_lora(loras)
                         and effective_speed == SPEED_OFF
                         and transformer_quant_engaged is None
                         and not comfy_compile
@@ -18510,10 +18540,12 @@ class DiffusionBackend:
         fetch_base: Optional[str] = None,
         base_local_dir: Optional[str] = None,
         text_encoder_quant: Optional[str] = None,
+        lora: bool = False,
     ) -> Optional[str]:
         """Reason AUTO picks native int8 for this load (int8 plan priced as an int8 request's replan), else None."""
         try:
             from .diffusion_rocm_discrete import (
+                ROCM_DISCRETE_LORA_KEEPS_BF16,
                 rocm_discrete_auto_int8_reason,
                 rocm_discrete_enabled,
                 rocm_discrete_int8_family,
@@ -18523,6 +18555,7 @@ class DiffusionBackend:
                 kind != "pipeline"
                 or plan is None
                 or not rocm_discrete_enabled()
+                or (lora and fam.name in ROCM_DISCRETE_LORA_KEEPS_BF16)
                 or getattr(target, "backend", None) != "rocm"
                 or not rocm_discrete_int8_family(fam, target)
                 or plan_keeps_transformer_resident(plan)
@@ -21818,40 +21851,45 @@ class DiffusionBackend:
                     if guard_quadratic and edit_takes_extra_images(fam):
                         # the measured price of a picture holds only where attention memory grows linearly
                         guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
-                    guard_cfg, extra_mib = split_aware_request_extra(
-                        state.pipe,
-                        guard_cfg,
-                        workflow,
-                        lambda cfg: measured_request_extra_mib(
+
+                    def _request_extra(guard_cfg: Optional[bool]) -> tuple:
+                        guard_cfg, extra_mib = split_aware_request_extra(
                             state.pipe,
-                            width = guard_width,
-                            height = guard_height,
-                            batch_size = guard_batch,
-                            condition_pixels = guard_condition_pixels,
-                            cfg = cfg,
-                            unpriced_references = guard_unpriced_refs,
-                            workflow = _peak_workflow(fam, workflow),
-                            reference_pixels = guard_reference_pixels,
-                            quadratic_attention = guard_quadratic,
-                            tier_peak_mib = _tier_request_peak(
-                                state,
+                            guard_cfg,
+                            workflow,
+                            lambda cfg: measured_request_extra_mib(
+                                state.pipe,
                                 width = guard_width,
                                 height = guard_height,
                                 batch_size = guard_batch,
+                                condition_pixels = guard_condition_pixels,
                                 cfg = cfg,
+                                unpriced_references = guard_unpriced_refs,
                                 workflow = _peak_workflow(fam, workflow),
+                                reference_pixels = guard_reference_pixels,
+                                quadratic_attention = guard_quadratic,
+                                tier_peak_mib = _tier_request_peak(
+                                    state,
+                                    width = guard_width,
+                                    height = guard_height,
+                                    batch_size = guard_batch,
+                                    cfg = cfg,
+                                    workflow = _peak_workflow(fam, workflow),
+                                ),
                             ),
-                        ),
-                        step_cache = auto_step_cache_on,
-                    )
-                    if workflow == "controlnet" and getattr(
-                        state.pipe, "_unsloth_measured_reserve", None
-                    ):
-                        # the measured reserve never saw the ControlNet blocks that stream beside the denoiser
-                        extra_mib = int(extra_mib) + _controlnet_window_mib(pipe)
-                    if guard_kv_mib and getattr(state.pipe, "_unsloth_measured_reserve", None):
-                        # the measured reserve never saw the cache: stream that much more of the denoiser
-                        extra_mib = int(extra_mib) + guard_kv_mib
+                            step_cache = auto_step_cache_on,
+                        )
+                        if workflow == "controlnet" and getattr(
+                            state.pipe, "_unsloth_measured_reserve", None
+                        ):
+                            # the measured reserve never saw the ControlNet blocks that stream beside the denoiser
+                            extra_mib = int(extra_mib) + _controlnet_window_mib(pipe)
+                        if guard_kv_mib and getattr(state.pipe, "_unsloth_measured_reserve", None):
+                            # the measured reserve never saw the cache: stream that much more of the denoiser
+                            extra_mib = int(extra_mib) + guard_kv_mib
+                        return guard_cfg, extra_mib
+
+                    guard_cfg, extra_mib = _request_extra(guard_cfg)
                     if batch_idle_race.racing() and guard_batch > 1 and int(extra_mib or 0) > 0:
                         # The idle race never moves the resident model: refused before anything is released.
                         from .diffusion_batch_race import MemoryRefused
@@ -21888,17 +21926,22 @@ class DiffusionBackend:
                         te_bg_left = _chain_restores(te_bg_left, te_yield)
 
                     # The measured row the placement was sized from: the load's reserve, else the same row the plan read.
-                    guard_flux3_denoise = _flux3_guard_denoise_mib(
-                        fam,
-                        state,
-                        guard_target,
-                        init_pil is not None,
-                        len(ref_extra),
-                        guard_width,
-                        guard_height,
-                        guard_batch,
-                        prompt_bytes = max((len(str(p).encode("utf-8")) for p, _ in jobs), default = 0),
-                    )
+                    def _flux3_denoise_mib(rows: int) -> Optional[int]:
+                        return _flux3_guard_denoise_mib(
+                            fam,
+                            state,
+                            guard_target,
+                            init_pil is not None,
+                            len(ref_extra),
+                            guard_width,
+                            guard_height,
+                            rows,
+                            prompt_bytes = max(
+                                (len(str(p).encode("utf-8")) for p, _ in jobs), default = 0
+                            ),
+                        )
+
+                    guard_flux3_denoise = _flux3_denoise_mib(guard_batch)
                     guard_measured = placement_measured_activation(state.pipe)
                     if guard_measured is None and getattr(state, "calibrated_placement", False):
                         try:
@@ -22095,6 +22138,61 @@ class DiffusionBackend:
                     guard_kwargs = _release_graphs_for_guard(
                         state, guard_kwargs, _guard_kwargs, logger
                     )
+                    if (
+                        guard_batch > 1
+                        and not batch_idle_race.racing()
+                        # a cohort admitted only at this size: its caller splits it
+                        and not oom_split_blocked()
+                        and _guard_refuses(guard_kwargs)
+                    ):
+                        solo = dict(
+                            batch_size = 1,
+                            persistent_mib = guard_kv_mib
+                            and reference_kv_cache_mib(pipe, [init_pil, *ref_extra], batch_size = 1),
+                            controlnet_mib = None
+                            if guard_controlnet_mib is None
+                            else _controlnet_request_mib(
+                                pipe,
+                                guard_width,
+                                guard_height,
+                                1,
+                                streams = self._cn_streams,
+                                quadratic = guard_quadratic,
+                            ),
+                            conditioned_denoise_mib = _flux3_denoise_mib(1),
+                        )
+                        solo_kwargs = _release_graphs_for_guard(
+                            state,
+                            {**guard_kwargs, **solo},
+                            lambda: {**_guard_kwargs(), **solo},
+                            logger,
+                        )
+                        if not _guard_refuses(solo_kwargs):
+                            logger.info(
+                                "diffusion.generate: %d images of %dx%d do not fit in one call; rendering them one "
+                                "after the other",
+                                guard_batch,
+                                guard_width,
+                                guard_height,
+                            )
+                            chunks = [[job] for chunk in chunks for job in chunk]
+                            guard_batch, guard_kwargs = 1, solo_kwargs
+                            guard_kv_mib = solo["persistent_mib"]
+                            guard_controlnet_mib = solo["controlnet_mib"]
+                            guard_flux3_denoise = solo["conditioned_denoise_mib"]
+                            guard_cfg, extra_mib = _request_extra(guard_cfg)
+                            if getattr(state.pipe, TIER_MOVED_ATTR, False):
+                                extra_mib = _hold_captured_release(state, extra_mib)
+                            solo_release_mib = extra_mib
+                            _, extra_mib = take_deferred_restore(state.pipe, extra_mib)
+                            extra_mib = max(0, int(extra_mib) - te_yield_mib)
+                            restore_resident, moved = _place_for_one_image(
+                                state.pipe, restore_resident, extra_mib, guard_kwargs, logger
+                            )
+                            if moved:
+                                guard_kwargs = _guard_kwargs()
+                                if guard_capture_gen is not None:
+                                    guard_release_mib = solo_release_mib
                     try:
                         verdict = raise_on_image_activation_shortfall(**guard_kwargs)
                     except ImageActivationShortfallError:
@@ -22752,8 +22850,6 @@ class DiffusionBackend:
                                     logger = logger,
                                 ):
                                     graphs_held = True  # as much given back: a single image gets its retry too
-                            from .diffusion_batched import oom_split_blocked
-
                             if oom and not cancel.is_set() and rocm_card_room.give_up(state.device):
                                 # Once more at the same size, on the whole card; then as before.
                                 from .image_request_batching import _drop_tracebacks
