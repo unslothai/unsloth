@@ -754,10 +754,20 @@ def test_int8_first_yields_to_load_anyway_the_kill_switch_and_other_chips(monkey
     assert _planned_quant(monkeypatch) is None
 
 
-@pytest.mark.parametrize("platform", ["win32", "darwin"])
-def test_int8_first_is_linux_only(monkeypatch, platform):
+def test_int8_first_on_windows_too_where_a_bf16_clip_ends_the_server(monkeypatch, caplog):
+    """A 128 GB PC: the bf16 weights pass the check, then the first denoise step needs more than Windows gives the card."""
     _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
-    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(sys, "platform", "win32")
+    with caplog.at_level("INFO"):
+        assert _planned_quant(monkeypatch) == "int8"
+    assert "more memory than Windows gives this chip" in caplog.text
+    # an explicit 16-bit pick stays one
+    assert _planned_quant(monkeypatch, "none") == "none"
+
+
+def test_int8_first_is_for_linux_and_windows_only(monkeypatch):
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
+    monkeypatch.setattr(sys, "platform", "darwin")
     assert _planned_quant(monkeypatch) is None
 
 

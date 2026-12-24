@@ -6080,20 +6080,27 @@ def _video_hosted_read_dit_gb(
 
 # "0" restores the refusal: auto on unified memory never switches to the hosted int8 DiT.
 VIDEO_UNIFIED_AUTO_INT8_ENV = "UNSLOTH_VIDEO_UNIFIED_AUTO_INT8"
-# Linux chips where auto takes the hosted int8 DiT although bf16 fits: measured faster and as close to bf16 (LPIPS) as
-# bf16 is to its own eager maths.
+# Chips where auto takes the hosted int8 DiT although the bf16 weights fit. Linux: measured faster and as close to bf16
+# (LPIPS) as bf16 is to its own eager maths. Windows: the bf16 weights pass the memory check, then the clip needs more
+# than Windows gives the card (68 of the 77 GiB HIP reports on a 128 GB PC) and the driver error ends the process.
 VIDEO_UNIFIED_INT8_FIRST: dict[str, frozenset] = {"ltx-2.5": frozenset({"gfx1151"})}
+VIDEO_UNIFIED_INT8_FIRST_WHY = {
+    "linux": "measured faster than bf16 on this chip",
+    "win32": "a bf16 clip needs more memory than Windows gives this chip",
+}
 
 
-def _video_unified_int8_first(fam: Any, target: Any) -> bool:
+def _video_unified_int8_first(fam: Any, target: Any) -> Optional[str]:
+    """Why auto prefers the hosted int8 DiT to a bf16 one that fits, or None."""
     archs = VIDEO_UNIFIED_INT8_FIRST.get(str(getattr(fam, "name", "") or ""))
-    if not archs or not sys.platform.startswith("linux"):
-        return False
+    why = VIDEO_UNIFIED_INT8_FIRST_WHY.get(sys.platform)
+    if not archs or why is None:
+        return None
     import torch
 
     from .rocm_bf16 import _device_gfx_arch
 
-    return _device_gfx_arch(torch, _target_ordinal(target)) in archs
+    return why if _device_gfx_arch(torch, _target_ordinal(target)) in archs else None
 
 
 def _video_encoder_worker_mib(pipe: Any, ordinal: Optional[int] = None) -> int:
@@ -6154,8 +6161,8 @@ def _video_unified_auto_int8(
     hosted_ready: Callable[[], bool] = lambda: False,
 ) -> bool:
     """Whether an auto load runs as an explicit int8 one: on unified memory, where the hosted int8 file fits, read
-    without its dense shards, and the dense bf16 DiT would be refused (no offload to fall back on) or is measured
-    slower (``VIDEO_UNIFIED_INT8_FIRST``; ``hosted_ready``: this load can read the file). Never raises."""
+    without its dense shards, and the dense bf16 DiT would be refused (no offload to fall back on) or is the worse
+    pick there (``VIDEO_UNIFIED_INT8_FIRST``; ``hosted_ready``: this load can read the file). Never raises."""
     try:
         raw = (os.environ.get(VIDEO_UNIFIED_AUTO_INT8_ENV) or "").strip().lower()
         if raw in ("0", "off", "false", "no") or kind != "pipeline":
@@ -6200,28 +6207,24 @@ def _video_unified_auto_int8(
             return unified_memory_shortfall_message(plan, family = getattr(fam, "name", None))
 
         # "Load anyway" asks for bf16.
-        faster = (
-            not _unified_oversize_override()
-            and _video_unified_int8_first(fam, target)
-            and hosted_ready()
-        )
+        first = None if _unified_oversize_override() else _video_unified_int8_first(fam, target)
+        if first and not hosted_ready():
+            first = None
         # An allowed oversized load reports no shortfall, so it keeps bf16.
-        if not faster and _shortfall(None) is None:
+        if not first and _shortfall(None) is None:
             return False
-        if not faster or _shortfall(TQ_INT8) is not None:
+        if not first or _shortfall(TQ_INT8) is not None:
             memory = settled_snapshot_device_memory(
                 target
             )  # the last load's memory may still be coming back
-            if not faster and _shortfall(None) is None:
+            if not first and _shortfall(None) is None:
                 return False
             if _shortfall(TQ_INT8) is not None:
                 return False
         logger.info(
             "video.transformer_quant: auto takes the hosted int8 DiT for %s: %s",
             getattr(fam, "name", None),
-            "measured faster than bf16 on this chip"
-            if faster
-            else "the bf16 DiT does not fit this unified-memory device",
+            first or "the bf16 DiT does not fit this unified-memory device",
         )
         return True
     except Exception as exc:  # noqa: BLE001 -- unanswerable: the bf16 load and its guard, as before
