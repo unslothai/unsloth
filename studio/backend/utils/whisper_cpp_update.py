@@ -480,7 +480,6 @@ def _record_installed() -> None:
 
 
 def first_install_dir() -> Optional[Path]:
-    """Where Studio may install a missing whisper.cpp by itself, or None when it must not."""
     from core.inference.stt_ggml_sidecar import _managed_whisper_cpp_dir
 
     if (
@@ -500,7 +499,6 @@ def first_install_dir() -> Optional[Path]:
 
 
 def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
-    """No whisper.cpp yet: install it beside the new llama.cpp, as setup does once a release pairs."""
     install_dir = first_install_dir()
     if install_dir is None:
         return plan

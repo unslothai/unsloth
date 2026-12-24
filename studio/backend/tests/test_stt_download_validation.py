@@ -121,7 +121,6 @@ def test_resolve_serving_stt_engine_falls_back_when_whisper_server_absent(monkey
 
 @pytest.mark.parametrize("whisper_cpp_runs", [False, True])
 def test_a_transcription_logs_when_transformers_replaces_whisper_cpp(monkeypatch, whisper_cpp_runs):
-    """The reply is a 200 either way, so the log is the only trace of the engine swap."""
     warned: list[str] = []
     monkeypatch.setattr(ri.logger, "warning", lambda message, *args: warned.append(message % args))
     binary = "whisper-server" if whisper_cpp_runs else None

@@ -287,7 +287,6 @@ def runtime_inference_failure() -> Optional[str]:
 
 
 def unavailable_reason() -> Optional[str]:
-    """Why whisper.cpp cannot serve (``not_installed``, ``incomplete`` or ``failed``); None when it can."""
     binary = find_whisper_server_binary()
     if binary is None:
         return "not_installed"

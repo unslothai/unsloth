@@ -30290,7 +30290,6 @@ def _log_stt_engine_fallback(requested_engine: Optional[str], serving_engine: st
 
 
 def _whisper_cpp_problem() -> Optional[str]:
-    """For Settings: ``unavailable_reason``, or ``pending`` when Studio will install it by itself."""
     from core.inference import stt_ggml_sidecar
 
     reason = stt_ggml_sidecar.unavailable_reason()
@@ -30299,7 +30298,7 @@ def _whisper_cpp_problem() -> Optional[str]:
     try:
         from utils.whisper_cpp_update import first_install_dir
         return "pending" if first_install_dir() is not None else reason
-    except Exception:  # noqa: BLE001 - a status poll must not fail on a probe
+    except Exception:  # noqa: BLE001
         return reason
 
 

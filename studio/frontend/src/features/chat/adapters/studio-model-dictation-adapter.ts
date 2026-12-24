@@ -292,7 +292,6 @@ export interface SttDownloadStatus {
   bytes_done: number | null;
 }
 
-/** `pending`: Studio installs it by itself once a release fits. */
 export type WhisperCppProblem =
   | "pending"
   | "not_installed"
@@ -301,7 +300,6 @@ export type WhisperCppProblem =
 
 export interface SttEngineStatus {
   available: boolean;
-  /** Only whisper.cpp reports it; absent on older servers. */
   unavailable_reason?: WhisperCppProblem | null;
   loaded_model: string | null;
   /** resident audiocpp quant; absent for other engines */
@@ -373,7 +371,6 @@ export function sttEngineStatusFor(
   return status.transformers;
 }
 
-/** Why Transformers serves a model that was meant for whisper.cpp; null when it does not. */
 export function whisperCppFallbackReason(
   status: SttStatus,
   model: string,

@@ -40,7 +40,6 @@ test("no notice when nothing was replaced or the server does not say", () => {
   const works = { available: true, unavailable_reason: null };
   assert.equal(reason(status(works), "small"), null);
   assert.equal(reason(status(missing), "owner/whisper"), null);
-  // Neither engine works: the row already says the model is unavailable.
   assert.equal(reason(status(missing, false), "small"), null);
   assert.equal(reason(status({ available: false }), "small"), null);
   assert.equal(reason(status(undefined), "small"), null);
@@ -53,7 +52,6 @@ test("Voice settings shows the notice under the chosen model", () => {
     /setWhisperCppProblem\(whisperCppFallbackReason\(status, sttModel\)\);/,
   );
   assert.match(tab, /\{whisperCppProblem \? \([\s\S]{0,250}WHISPER_CPP_NOTICE\[whisperCppProblem\]/);
-  // The desktop app has no `unsloth studio update`.
   assert.match(
     tab,
     /whisperCppProblem === "incomplete" && !isTauri\s*\? ` \$\{t\("settings\.voice\.dictation\.sttWhisperCppRepair"\)\}`/,
