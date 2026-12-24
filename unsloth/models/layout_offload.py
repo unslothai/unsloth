@@ -8,7 +8,9 @@ it goes first and the swap second: from_pretrained / get_peft_model under such a
 (`take`, `note`), and `install` runs after the last cut:
 - tensor / expert parallel: at the end of get_peft_model; each rank swaps its own shard or its own experts;
 - pipeline parallel: in Trainer.__init__ after the split; offload_layers = N names the same N layers one process
-  would swap, and each stage swaps those it owns ("auto": each stage plans for itself);
+  would swap, and each stage swaps those it owns ("auto": each stage plans for itself). A checkpoint larger than the
+  GPU is read per stage (models/pp_load.py), and then `StageHost` puts those layers in host RAM as they are read, so a
+  stage may be larger than its GPU too;
 - native FSDP2: `fsdp2_config` hands the count to FSDP2's own CPU offload, which keeps one copy of the frozen weights
   over all ranks in host RAM; composed with tensor / pipeline parallel (frozen weights not sharded by FSDP2) the
   swapper runs after shard_model.
@@ -16,6 +18,7 @@ Data and context parallel do not cut the model: they swap at load as one process
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 
@@ -185,6 +188,137 @@ def refuse_swapped(model, what):
             "a swapped layer is an empty placeholder. Set UNSLOTH_PARALLEL before from_pretrained, which then swaps "
             "after the cut, or load with offload_layers = 0."
         )
+
+
+class StageHost:
+    """The layers of a pipeline stage that go to host RAM while the stage is read: `ids` / `take_in` for the reader,
+    `install` once the model is loaded. "auto" keeps what a training step needs free, from the checkpoint's size: the
+    adapters do not exist yet, and the Trainer moves more layers out when its batch needs it."""
+
+    def __init__(
+        self,
+        request,
+        layers,
+        owned,
+        layer_bytes,
+        device,
+        config,
+        seq_len = None,
+    ):
+        count, self.depth = request
+        self.auto = count == "auto"
+        owned = sorted(owned)
+        if self.auto:
+            count = self._auto_count(layers, owned, layer_bytes, device, config, seq_len)
+            from unsloth_zoo.block_swap import swap_indices
+            self.indices = [owned[i] for i in swap_indices(len(owned), count, "spread")]
+        else:
+            self.indices = [i for i in _own_layers(layers, count) if i in owned]
+        self.layers, self.device, self.bytes = layers, device, 0
+        self.budget = self._budget()
+        self.check(int(layer_bytes) * len(self.indices))
+
+    def _auto_count(self, layers, owned, layer_bytes, device, config, seq_len):
+        from unsloth_zoo.block_swap import lora_param_count
+
+        from . import _utils
+
+        mine = [layers[i] for i in owned]
+        # A float32 adapter, its gradient and two 8-bit moments; every plan leaves room for two rows.
+        extra = lora_param_count(mine) * 10
+        reserve = _utils.estimate_training_reserve_bytes(
+            config, seq_len or 2048, batch_size = _utils._AUTO_OFFLOAD_BATCH_SIZE, extra_bytes = extra
+        )
+        short = layer_bytes * len(owned) + reserve - _utils.usable_cuda_bytes(device)
+        if short <= 0:
+            return 0
+        slots = _utils.auto_plan_depth(self.depth) + 1
+        return min(len(owned) - 1, -(-int(short) // int(layer_bytes)) + slots)
+
+    @staticmethod
+    def _budget():
+        from ._utils import host_offload_budget_bytes
+        return None if host_offload_budget_bytes is None else host_offload_budget_bytes()
+
+    def check(self, nbytes):
+        if self.budget is not None and nbytes > self.budget:
+            raise ValueError(
+                f"Unsloth: offload_layers would keep {nbytes / 2**30:.1f} GiB of this pipeline stage in host RAM, but "
+                f"this rank's share of the free memory is {self.budget / 2**30:.1f} GiB. Lower offload_layers, or use "
+                "more pipeline stages."
+            )
+
+    def ids(self):
+        return {id(p) for i in self.indices for p in self.layers[i].parameters()}
+
+    def take_in(self, p):
+        """A weight of a swapped layer, just read onto the GPU."""
+        if p.device.type in ("cpu", "meta"):
+            return
+        with torch.no_grad():
+            p.data = p.data.to("cpu")
+        self.bytes += p.data.nbytes
+        self.check(self.bytes)
+
+    def install(self, model):
+        from . import _utils
+
+        if not self.indices:
+            if self.auto:
+                note(
+                    model, ("auto", self.depth)
+                )  # the Trainer still plans for its real batch, after the split
+            return None
+        for i in self.indices:
+            self.layers[i].requires_grad_(False)
+        swapper = _utils._new_block_swap(
+            self.layers, self.indices, self.depth, device = self.device, placement = "spread"
+        )
+        self.layers._unsloth_block_swap = swapper
+        model._unsloth_block_swap = swapper
+        model.__dict__[INSTALLED] = True
+        if self.auto:
+            _utils.mark_auto_offload_for_ddp(model, True)
+        return _report(model, swapper)
+
+
+# from_pretrained's request while a pipeline stage loads: [request, max_seq_length, StageHost or None].
+_LOADING = []
+
+
+@contextlib.contextmanager
+def stage_loading(request, seq_len = None):
+    """Around a pipeline parallel from_pretrained; yields the entry whose last item is the StageHost that took the
+    request, or None when the model was read whole."""
+    entry = [request, seq_len, None]
+    _LOADING.append(entry)
+    try:
+        yield entry
+    finally:
+        _LOADING.remove(entry)
+
+
+def stage_host(layers, owned, load_bytes, device, config):
+    """The StageHost of the load in progress, or None. load_bytes: a callable with the whole checkpoint's size."""
+    if not _LOADING or _LOADING[-1][0] is None or device.type != "cuda":
+        return None
+    entry = _LOADING[-1]
+    entry[2] = StageHost(
+        entry[0], layers, owned, max(1, load_bytes() // len(layers)), device, config, entry[1]
+    )
+    return entry[2]
+
+
+@contextlib.contextmanager
+def shaped(model):
+    """Swapped layers show their weights' shapes, for code that counts them (the pipeline split)."""
+    from ._utils import _wrapper_chain
+
+    swapper = next(
+        (s for m in _wrapper_chain(model) if (s := m.__dict__.get("_unsloth_block_swap"))), None
+    )
+    with swapper.shaped() if swapper is not None and swapper.indices else contextlib.nullcontext():
+        yield
 
 
 def installed(model):

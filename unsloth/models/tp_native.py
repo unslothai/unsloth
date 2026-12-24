@@ -7094,12 +7094,14 @@ def _fill_from_checkpoint(
     fallback = "full load, then apply_tensor_parallel",
     host = (),
     stacked_experts = False,
+    take_in = None,
 ):
     """Fill a meta model from its safetensors checkpoint. `read_local(old, reader, key)` returns this rank's
     Parameter for a sharded tensor (reading only its bytes) or None, and then the tensor is read whole.
     A bitsandbytes Linear4bit weight (pre-quantized checkpoint) is `reader.quant.module(old)`; read whole it is
     the Params4bit transformers builds. Whole 16-bit tensors are read in row slices (no whole-table host copy);
-    those whose id is in `host` go to host memory instead of `device`. Meta buffers come from the checkpoint
+    those whose id is in `host` go to host memory instead of `device` (4-bit ones through `take_in`, which moves a
+    weight just built on `device`). Meta buffers come from the checkpoint
     or a meta-parameter skeleton of the same class (RoPE tables). Returns (reader, sharded numel, whole numel)."""
     from .bnb_sharded_load import QuantReads, quantized_weights
 
@@ -7181,6 +7183,8 @@ def _fill_from_checkpoint(
         if new is None and quantized_module is not None:
             new = reader.quant.whole(key, quantized_module, device)
             full_numel += old.numel()
+            if take_in is not None and id(old) in host:
+                take_in(new)
         elif new is None:
             target = torch.device("cpu") if id(old) in host else device
             value = reader.full_to(key, old.dtype, target)

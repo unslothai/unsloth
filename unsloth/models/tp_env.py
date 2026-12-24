@@ -182,9 +182,15 @@ def tensor_parallel_env_load(fn):
             from . import layout_offload
             request = layout_offload.take(kwargs)
             if request is not None:
-                # The layout cuts the model first; the layers it leaves on this rank are swapped after that.
-                out = from_pretrained(*args, **kwargs)
-                layout_offload.note(_model_of(out), request)
+                # The layout cuts the model first; the layers it leaves on this rank are swapped after that. A stage
+                # read on its own (larger than the GPU) puts them in host RAM as they come.
+                seq_len = _bound(fn, args, kwargs).get("max_seq_length")
+                with layout_offload.stage_loading(request, seq_len) as entry:
+                    out = from_pretrained(*args, **kwargs)
+                if entry[2] is not None:
+                    entry[2].install(_model_of(out))
+                else:
+                    layout_offload.note(_model_of(out), request)
                 return out
         layout = env_layout()
         if layout is None and not _DEPTH["load"]:
