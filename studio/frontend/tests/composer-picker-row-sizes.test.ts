@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Opt-in GB and params on composer picker rows, from the same data the header picker used.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  quantsOnDiskBytes,
   rowOwnBytes,
   rowSizeMeta,
 } from "../src/components/assistant-ui/composer-model-picker/picker-model.ts";
@@ -97,7 +96,6 @@ test("Discover rows show the repo's weights, never a GGUF repo's", () => {
     }),
     { params: "8.2B", size: "16 GB" },
   );
-  // A GGUF repo holds several quants, so it has no one size.
   assert.deepEqual(
     rowSizeMeta({
       kind: "hub",
@@ -108,7 +106,6 @@ test("Discover rows show the repo's weights, never a GGUF repo's", () => {
     }),
     { params: "8B", size: null },
   );
-  // Discover takes params from the search result only, not from the id.
   assert.deepEqual(rowSizeMeta({ kind: "hub", id: "a/Qwen3-8B" }), {
     params: null,
     size: null,
@@ -123,6 +120,17 @@ test("a favorite quant row sizes that quant, and only that quant", () => {
   assert.equal(rowOwnBytes(undefined, null, 3 * GB, 9 * GB), 3 * GB);
   assert.equal(rowOwnBytes(undefined, null, null, 9 * GB), 9 * GB);
   assert.equal(rowOwnBytes(undefined, null, null, undefined), null);
+});
+
+test("several finished quants add up, with a shared companion counted once", () => {
+  const quant = (weights: number, companion = 0) => ({
+    size_bytes: weights * GB,
+    download_size_bytes: (weights + companion) * GB,
+  });
+  assert.equal(quantsOnDiskBytes([quant(2), quant(4)]), 6 * GB);
+  assert.equal(quantsOnDiskBytes([quant(2, 1), quant(4, 1)]), 7 * GB);
+  assert.equal(quantsOnDiskBytes([{ size_bytes: 2 * GB, download_size_bytes: 0 }]), 2 * GB);
+  assert.equal(quantsOnDiskBytes([]), null);
 });
 
 test("an NPU row reads params from its lemonade id", () => {
@@ -175,18 +183,14 @@ test("rows only draw the columns when the setting is on", () => {
   assert.match(picker, /const rowSize = rowSizeMeta\(/);
   assert.match(picker, /const sizeMeta = showModelSizes \? rowSize : null;/);
   assert.match(picker, /\{sizeMeta && row\.kind !== "external" \? \(\s*<RowSizeColumns/);
-  // Off: Discover keeps its param chip exactly as before; on, the column carries it instead.
   assert.match(picker, /\{paramLabel && !sizeMeta \? \(/);
-  // Judged on the rows that survive the format and fit filters, and not at all with the setting off.
   assert.match(
     picker,
     /const hubHasSizes = useMemo\(\s*\(\) =>\s*showModelSizes &&\s*shownRows\.some\(\s*\(row\) =>\s*row\.kind === "hub" &&\s*rowSizeMeta\(/,
   );
-  // The same sizes main's MLX and Safetensors filters show (hub-repo-size).
   assert.match(picker, /sizeBytes: hubSizeOf\(row\.id\),/);
   assert.match(picker, /\[showModelSizes, shownRows, hubSizeOf\]/);
   assert.match(picker, /\{sizeLabel && !sizeMeta \? \(/);
-  // A favorited quant is looked up on disk once, for every row kind, local GGUF folders too.
   assert.match(
     picker,
     /const favoriteOnDisk = row\.favoriteQuant\s*\?\s*onDisk\.find\(/,
@@ -194,7 +198,7 @@ test("rows only draw the columns when the setting is on", () => {
   assert.match(picker, /row\.favoriteQuant\s*\?\s*favoriteOnDisk\s*:/);
   assert.match(
     picker,
-    /sizeBytes: rowOwnBytes\(\s*row\.favoriteQuant,\s*favoriteOnDisk \? quantBytes\(favoriteOnDisk\) : null,\s*onDisk\.length === 1 \? quantBytes\(onDisk\[0\]\) : null,\s*row\.kind === "hub"\s*\?\s*hubBytes\s*:\s*\(row\.sizeBytes \?\?\s*\(row\.lora\?\.source === "local" \? row\.lora\.sizeBytes : undefined\)\),\s*\)/,
+    /sizeBytes: rowOwnBytes\(\s*row\.favoriteQuant,\s*favoriteOnDisk \? quantBytes\(favoriteOnDisk\) : null,\s*(?:\/\/[^\n]*\s*)?onDisk\.length === 1\s*\?\s*quantBytes\(onDisk\[0\]\)\s*:\s*row\.kind === "gguf"\s*\?\s*quantsOnDiskBytes\(onDisk\)\s*:\s*null,\s*row\.kind === "hub"\s*\?\s*hubBytes\s*:\s*\(row\.sizeBytes \?\?\s*\(row\.lora\?\.source === "local" \? row\.lora\.sizeBytes : undefined\)\),\s*\)/,
   );
 });
 
@@ -218,20 +222,19 @@ test("the Details menu shows the row's own size and params", () => {
     picker.indexOf("const task =", picker.indexOf("function modelFacts(")),
   );
   assert.match(facts, /sized: ReturnType<typeof rowSizeMeta>/);
-  assert.match(facts, /facts\.push\(\[translate\("composerModelPicker\.facts\.diskSpace"\), sized\.size\]\)/);
+  assert.match(facts, /facts\.push\(\[translate\("composerModelPicker\.facts\.diskSpace"\), size\]\)/);
   assert.match(facts, /facts\.push\(\[translate\("composerModelPicker\.facts\.parameters"\), sized\.params\]\)/);
-  // No second derivation that could drift from the row.
-  assert.doesNotMatch(facts, /quantBytes|extractParamLabel|row\.sizeBytes/);
+  // A partial's row is blank, but Details keeps the listed size.
+  assert.match(facts, /sized\.size \?\?\s*\(row\.partial && row\.sizeBytes \? formatBytes\(row\.sizeBytes\) : null\)/);
+  assert.doesNotMatch(facts, /quantBytes|extractParamLabel/);
   assert.match(
     picker,
     /<ModelFacts\s+facts=\{modelFacts\([\s\S]*?\),\s*rowSize,\s*\)\}/,
   );
-  // Computed whether or not the setting is on, so Details matches the row either way.
   assert.doesNotMatch(picker, /showModelSizes\s*\?\s*rowSizeMeta\(/);
 });
 
 test("Details and the row agree for a favorited quant and a folder model", () => {
-  // Favorite Q4 with Q8 also on disk: the quant's bytes, not the repo total.
   const fav = rowSizeMeta({
     kind: "gguf",
     id: "unsloth/Qwen3-4B-GGUF",
@@ -239,7 +242,6 @@ test("Details and the row agree for a favorited quant and a folder model", () =>
     sizeBytes: rowOwnBytes("Q4_K_M", 2.5 * GB, null, 6.8 * GB),
   });
   assert.deepEqual(fav, { params: "4B", size: "2.5 GB" });
-  // LM Studio folder: inventory bytes, params from the id.
   assert.deepEqual(
     rowSizeMeta({
       kind: "local",
@@ -258,7 +260,6 @@ test("a fit mark's tooltip gives the memory it was judged with", () => {
     fitMemoryText(enText, "offload", 9.2, 8),
     "~9.2 GiB memory. Might be slower with RAM offloading.",
   );
-  // A measured offload tier names the free RAM it asks for.
   assert.equal(
     fitMemoryText(enText, "offload", 60, 8, 24),
     "Needs ~24 GiB of free RAM. Might be slower with RAM offloading.",
@@ -271,7 +272,6 @@ test("a fit mark's tooltip gives the memory it was judged with", () => {
   );
   // Streamed keeps its disk caveat; the size counts tables that stay on disk.
   assert.match(fitMemoryText(enText, "streamed", 40, 24) ?? "", /lookup tables streamed from disk/);
-  // No GPU or no estimate: the generic hint stays.
   assert.equal(fitMemoryText(enText, "oom", 40, 0), null);
   assert.equal(fitMemoryText(enText, "oom", undefined, 24), null);
   assert.equal(fitMemoryText(enText, null, 40, 24), null);
@@ -295,7 +295,6 @@ test("composer fit marks carry the estimate on Discover rows and quant rows", ()
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   assert.match(picker, /fitMemoryText\(t, status, needGb, gpuGb\)\) \?\? t\(verdict\.hintKey\)\}/);
-  // The same smallest-quant bytes the verdict was reached with.
   assert.match(picker, /map\.set\(id, fitOf\(smallestQuantBytes\(r\)\)\);/);
   assert.match(picker, /map\.set\(r\.id\.toLowerCase\(\), requiredGgufMemoryGb\(bytes\)\);/);
   // A checkpoint is judged by a load estimate the row lacks, so it keeps the plain hint.
@@ -308,7 +307,6 @@ test("composer fit marks carry the estimate on Discover rows and quant rows", ()
     picker,
     /<FitBadge\s+status=\{fit\}\s+needGb=\{requiredGgufMemoryGb\(ggufVariantJudgedBytes\(variant, fit\)\)\}\s+gpuGb=\{inferenceGpu\.memoryTotalGb\}/,
   );
-  // The header picker's rows read the same text.
   assert.match(
     readSrc("features/model-picker/components/model-selector/pickers.tsx"),
     /: fitMemoryText\(t, vramStatus, vramEst, gpuGb, offloadRamGb\)/,

@@ -746,16 +746,34 @@ export interface RowSizeInput {
 export function rowOwnBytes(
   favoriteQuant: string | undefined,
   favoriteBytes: number | null,
-  soleQuantBytes: number | null,
+  quantBytes: number | null,
   repoBytes: number | null | undefined,
 ): number | null {
   if (favoriteQuant) {
     return favoriteBytes;
   }
-  return soleQuantBytes ?? repoBytes ?? null;
+  return quantBytes ?? repoBytes ?? null;
 }
 
-/** "Model size and parameters" setting. Unknown stays blank: no guessing past the data. */
+/** Finished quants on disk. A companion (mmproj) is shared by all of them, so it counts once. */
+export function quantsOnDiskBytes(
+  quants: readonly { size_bytes: number; download_size_bytes?: number }[],
+): number | null {
+  if (quants.length === 0) {
+    return null;
+  }
+  let weights = 0;
+  let companion = 0;
+  for (const quant of quants) {
+    weights += quant.size_bytes;
+    companion = Math.max(
+      companion,
+      (quant.download_size_bytes ?? 0) - quant.size_bytes,
+    );
+  }
+  return weights + companion;
+}
+
 export function rowSizeMeta(row: RowSizeInput): {
   params: string | null;
   size: string | null;

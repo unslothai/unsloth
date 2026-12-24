@@ -303,6 +303,7 @@ import {
   pickerSide,
   expandQuantFavorites,
   favoritePinKey,
+  quantsOnDiskBytes,
   quantUpdateCachePath,
   readBounded,
   repoSection,
@@ -1716,9 +1717,12 @@ function modelFacts(
   } else if (format) {
     facts.push([translate("composerModelPicker.facts.format"), format]);
   }
-  // The row's own size and params, so the two never disagree.
-  if (sized.size) {
-    facts.push([translate("composerModelPicker.facts.diskSpace"), sized.size]);
+  // The row's own size and params, so the two never disagree. Only a partial's row leaves size blank.
+  const size =
+    sized.size ??
+    (row.partial && row.sizeBytes ? formatBytes(row.sizeBytes) : null);
+  if (size) {
+    facts.push([translate("composerModelPicker.facts.diskSpace"), size]);
   }
   if (sized.params) {
     facts.push([translate("composerModelPicker.facts.parameters"), sized.params]);
@@ -2385,7 +2389,6 @@ export function ComposerModelPicker({
     }
     return map;
   }, [hubResults, fitOf, listedFits]);
-  // The memory the fit mark was judged with, for its tooltip.
   const hubNeedGb = useMemo(() => {
     const map = new Map<string, number>();
     for (const r of hubResults) {
@@ -5170,7 +5173,12 @@ export function ComposerModelPicker({
       sizeBytes: rowOwnBytes(
         row.favoriteQuant,
         favoriteOnDisk ? quantBytes(favoriteOnDisk) : null,
-        onDisk.length === 1 ? quantBytes(onDisk[0]) : null,
+        // The repo total can count an interrupted quant at its full expected size.
+        onDisk.length === 1
+          ? quantBytes(onDisk[0])
+          : row.kind === "gguf"
+            ? quantsOnDiskBytes(onDisk)
+            : null,
         row.kind === "hub"
           ? hubBytes
           : (row.sizeBytes ??
@@ -5414,7 +5422,6 @@ export function ComposerModelPicker({
             {sizeMeta && row.kind !== "external" ? (
               <RowSizeColumns
                 params={sizeMeta.params}
-                // An NPU offer already prints its size.
                 size={npuOffer || npuProgress ? null : sizeMeta.size}
                 sizeSlot={
                   row.kind !== "hub" ||
