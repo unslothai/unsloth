@@ -51,6 +51,9 @@ _MAX_ATTEMPTS = 4
 # Small: each retry re-sends 40+ MB and spends two requests of quota.
 _UPLOAD_ATTEMPTS = 2
 _SOCKET_TIMEOUT = 300.0
+# A poll is one short attempt: the other analyses get their turn before it is repeated.
+_POLL_FAILURES = 8
+_POLL_TIMEOUT = 60.0
 
 Transport = Callable[[str, str, "dict[str, str]", "bytes | None", float], "tuple[int, bytes]"]
 
@@ -329,6 +332,7 @@ class VirusTotalClient:
         allow_status: Sequence[int] = (),
         max_attempts: int = _MAX_ATTEMPTS,
         deadline: float | None = None,
+        timeout: float = _SOCKET_TIMEOUT,
     ) -> tuple[int, object]:
         """Issue one API call, retrying 429s and transient network errors. Returns (status, decoded_json_or_None). Raises RuntimeError once the retry budget is spent so the caller can degrade to a warning row. `max_attempts = 1` disables retrying, which is mandatory for a POST to a single-use signed upload URL: replaying it can only ever be rejected. `deadline` is checked BEFORE each attempt, since one attempt can block for the full socket timeout and a loop that only checks afterwards can overrun the caller's budget by minutes and get the whole step killed before it writes a summary."""
         headers = {"x-apikey": self._api_key, "accept": "application/json"}
@@ -347,7 +351,7 @@ class VirusTotalClient:
                     f"deadline reached while pacing before {method} {_redact_url(url)}"
                 )
             try:
-                socket_timeout = _SOCKET_TIMEOUT
+                socket_timeout = timeout
                 if deadline is not None:
                     socket_timeout = max(1.0, min(socket_timeout, deadline - self._clock()))
                 status, payload = self._transport(method, url, headers, body, socket_timeout)
@@ -453,13 +457,17 @@ class VirusTotalClient:
         """Return the analysis once it has completed, or None while it is still running."""
         if self._clock() >= deadline:
             raise TimeoutError(f"analysis {analysis_id} did not complete before the deadline")
-        _, payload = self.request("GET", f"{API_ROOT}/analyses/{analysis_id}", deadline = deadline)
-        if _attributes(payload).get("status") == "completed":
-            return payload
         if self._request_interval <= 0:
             # With throttling disabled (premium key) the caller's loop would otherwise spin.
             self._sleep(1.0)
-        return None
+        _, payload = self.request(
+            "GET",
+            f"{API_ROOT}/analyses/{analysis_id}",
+            max_attempts = 1,
+            deadline = deadline,
+            timeout = _POLL_TIMEOUT,
+        )
+        return payload if _attributes(payload).get("status") == "completed" else None
 
 
 def _build_multipart(path: Path) -> tuple[bytes, str]:
@@ -554,19 +562,26 @@ def submit_file(
 def scan_files(
     client: VirusTotalClient, paths: Sequence[Path], deadline: float
 ) -> Iterator[FileReport]:
-    """Scan the bundles, yielding each row once it is final. All are submitted before any is waited for, so VirusTotal can work on them side by side: one alone can take half the budget. They are polled in turn, so a stalled analysis cannot hide the verdict of a finished one."""
-    pending: deque[tuple[FileReport, str]] = deque()
+    """Scan the bundles, yielding each row once it is final. All are submitted before any is waited for, so VirusTotal can work on them side by side: one alone can take half the budget. They are polled in turn, so a stalled or failing one cannot hide the verdict of the others."""
+    pending: deque[tuple[FileReport, str, int]] = deque()
     for report, analysis_id in [submit_file(client, path, deadline) for path in paths]:
         if analysis_id is None:
             yield report
         else:
-            pending.append((report, analysis_id))
+            pending.append((report, analysis_id, 0))
     while pending:
-        report, analysis_id = pending.popleft()
+        report, analysis_id, failures = pending.popleft()
         with _degrading(report):
-            analysis = client.poll_analysis(analysis_id, deadline)
+            try:
+                analysis = client.poll_analysis(analysis_id, deadline)
+                failures = 0
+            except RuntimeError:
+                analysis = None
+                failures += 1
+                if failures >= _POLL_FAILURES:
+                    raise
             if analysis is None:
-                pending.append((report, analysis_id))
+                pending.append((report, analysis_id, failures))
                 continue
             attributes = _attributes(analysis)
             _record(

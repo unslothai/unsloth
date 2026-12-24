@@ -3,6 +3,7 @@
 
 """A Windows installer VirusTotal flags is held back before it is published (#25581)."""
 
+import collections
 import functools
 import hashlib
 import json
@@ -194,20 +195,26 @@ def _run_gate(tmp_path, monkeypatch, answer):
 
 
 @pytest.mark.parametrize("malicious, code", [(0, 0), (4, 1)])
-@pytest.mark.parametrize("stuck_at", ["/files/", "/analyses/"])
+@pytest.mark.parametrize("fault", ["lookup hangs", "poll hangs", "analysis never ends"])
 @pytest.mark.parametrize("stuck", INSTALLERS)
 def test_one_stuck_installer_does_not_hide_the_verdict_of_the_others(
-    tmp_path, monkeypatch, capsys, stuck, stuck_at, malicious, code
+    tmp_path, monkeypatch, capsys, stuck, fault, malicious, code
 ):
-    ids = (stuck, hashlib.sha256(stuck.encode()).hexdigest())
+    sha256 = hashlib.sha256(stuck.encode()).hexdigest()
+    polls = collections.Counter()
 
     def answer(method, url):
-        is_stuck = stuck_at in url and url.rsplit("/", 1)[1] in ids
         if url.endswith("/upload_url"):
             return 200, b'{"data": "https://up.example/x"}'
         if "/analyses/" not in url:
-            return None if is_stuck else (404, b"{}")
-        status = "queued" if is_stuck else "completed"
+            return None if fault == "lookup hangs" and url.endswith(sha256) else (404, b"{}")
+        polls[url] += 1
+        is_stuck = url.endswith(f"/{stuck}")
+        if is_stuck and fault == "poll hangs":
+            return None
+        if polls[url] == 1:
+            return 503, b""
+        status = "queued" if is_stuck or polls[url] == 2 else "completed"
         attributes = {"status": status, "stats": {"malicious": malicious, "undetected": 60}}
         return 200, json.dumps({"data": {"attributes": attributes}}).encode()
 
