@@ -23,6 +23,7 @@ def _pipe(device, *names):
 
     def enable_model_cpu_offload(device = device):
         pipe.enabled += 1
+        pipe._all_hooks = []
         prev = None
         for module in comps.values():
             hooks.remove_hook_from_module(module)
@@ -30,6 +31,7 @@ def _pipe(device, *names):
             hook = hooks.CpuOffload(execution_device = device, prev_module_hook = prev)
             hooks.add_hook_to_module(module, hook)
             prev = hooks.UserCpuOffloadHook(module, hook)
+            pipe._all_hooks.append(prev)
 
     pipe.enable_model_cpu_offload = enable_model_cpu_offload
     for name, module in comps.items():
@@ -60,6 +62,26 @@ def test_hooks_rebuilt_by_a_later_enable_are_wrapped_too():
     for _ in range(3):
         pipe.enable_model_cpu_offload()
         assert _wrapped(pipe.transformer)
+
+
+def test_the_text_encoder_leaves_before_an_input_picture_is_encoded(monkeypatch):
+    """Stock offloads only the denoiser before the VAE: a 1 MP encode then needs 2.7 GB beside a 9.5 GB encoder."""
+    pipe = _pipe("cpu", "text_encoder", "transformer", "vae")
+    pipe.enable_model_cpu_offload()
+    dm.keep_cpu_weights_on_offload(pipe)
+    on_card, left = {id(pipe.text_encoder)}, []
+    monkeypatch.setattr(dm, "_on_device", lambda module: id(module) in on_card)
+    monkeypatch.setattr(hooks.UserCpuOffloadHook, "offload", lambda hook: left.append(hook.model))
+    for _ in range(2):  # the hooks are rebuilt after every call
+        left.clear()
+        pipe.vae(torch.ones(1, 8))
+        assert left == [pipe.text_encoder]
+        pipe.enable_model_cpu_offload()
+    left.clear()
+    on_card.clear()
+    pipe.vae(torch.ones(1, 8))
+    pipe.text_encoder(torch.ones(1, 8))
+    assert left == []
 
 
 def test_a_device_that_hands_back_new_parameters_takes_the_stock_path():

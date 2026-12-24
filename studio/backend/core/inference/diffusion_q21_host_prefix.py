@@ -19,19 +19,19 @@ FAMILY = "qwen-image-2.1"
 _ACTIVE_ATTR = "_unsloth_q21_host_prefix"
 _HOME_ATTR = "_unsloth_home_device"
 
-# 2,479 MiB at 2048 x 2048 without pictures (``_MEASURED_IMAGE_ACTIVATION_MIB``). A picture's tokens cost the same while
-# they are read: gfx1151 measured 545 MiB per 1024 x 1024 picture beside its stored keys and values.
-_ACTIVATION_MIB_PER_MP = 2_479 / 4
-_MARGIN = 1.1
+# 2,479 MiB at 2048 x 2048 without pictures (``_MEASURED_IMAGE_ACTIVATION_MIB``); while the pictures are read, gfx1151
+# measured 545 to 560 MiB more per 1024 x 1024 picture beside its stored keys and values.
+_OUTPUT_MIB_PER_MP = 2_479 / 4
+_PICTURE_MIB_PER_MP = 560
 # Blocks on the card at once while the denoiser streams: the running one and the prefetched ones.
 _STREAMED_BLOCKS = 3
 _HOST_RESERVE_MIB = 4096
 
 
 class Need(NamedTuple):
-    """MiB of one edit, the denoiser's weights not included."""
+    """MiB of one edit, the denoiser's weights not included. No margin: the budget it is held against keeps 2 GiB."""
 
-    on_card: int  # with the store on the card, no margin
+    on_card: int  # with the store on the card
     card: int  # with the store in system memory
     host: int
 
@@ -109,12 +109,15 @@ def need_mib(
     mp = 1024 * 1024
     tokens = reference_pixels / _reference_pixels_per_token(pipe)
     stored = tokens * _prefix_kv_bytes_per_token(pipe, itemsize) / mp
-    activations = _ACTIVATION_MIB_PER_MP * (width * height + reference_pixels) / mp * itemsize / 2
+    activations = (
+        _OUTPUT_MIB_PER_MP * width * height + _PICTURE_MIB_PER_MP * reference_pixels
+    ) / mp
+    activations *= itemsize / 2
     # the running block's share per branch, and the next one's while it is copied
     shares = (branches + 1) * stored / pipe.transformer.config.num_layers
     return Need(
         int(activations + branches * stored),
-        int(activations * _MARGIN + shares),
+        int(activations + shares),
         int(branches * stored * 1.05),  # 5%: the prompt's own keys and values
     )
 
@@ -129,8 +132,8 @@ def admit(
     logger: Any,
 ) -> tuple[Any, Optional[Callable[[], None]]]:
     """``(verdict, undo)`` for an edit that the card can only run with the store in system memory: the request check
-    refuses it, or it counted the store of a guided edit once although each branch keeps its own. ``(None, None)``
-    leaves the check's own answer. Too little free system memory: the refusal says how much would do."""
+    refuses it, or lets it in although the measured need is higher (it counts a guided edit's store once, and nothing
+    beyond a plain picture's plan on 8 GB). ``(None, None)`` leaves the check's own answer. Too little free system memory: the refusal says how much would do."""
     from . import diffusion_memory as dm
 
     # the slow fallback attention needs memory with the square of the tokens: not priced here
@@ -151,16 +154,15 @@ def admit(
             itemsize = itemsize,
         )
         room = int(verdict.budget_mib) - _weights_to_come_mib(pipe.transformer)
-        if verdict.action != dm.ACTIVATION_REFUSE and (not cfg or need.on_card <= room):
-            return None, None
-        if need.card > room:
+        refused = verdict.action == dm.ACTIVATION_REFUSE
+        if need.card > room if refused else need.on_card <= room:
             return None, None
         free_host = dm._available_system_memory_mib() or 0
     except Exception as exc:  # noqa: BLE001 - the check's own answer stands
         logger.debug("diffusion.host_prefix: not priced (%s)", exc)
         return None, None
     if need.host + _HOST_RESERVE_MIB > free_host:
-        if verdict.action != dm.ACTIVATION_REFUSE:
+        if not refused:
             return None, None
         logger.error("diffusion.memory: refusing oversized generation: %s", verdict.message)
         raise dm.ImageActivationShortfallError(

@@ -277,6 +277,12 @@ def _wrap_cpu_offload_hooks(
                     type(module).__name__,
                     exc,
                 )
+    vae = components.get("vae")
+    if getattr(getattr(vae, "_hf_hook", None), _KEEP_ATTR, False):
+        # The stock VAE hook offloads the denoiser only: an edit's encode ran beside the text encoder, which leaves
+        # before the denoise anyway.
+        others = [h for h in getattr(pipe, "_all_hooks", None) or () if h.model is not vae]
+        vae.__dict__[_KEEP_ATTR]["evicts"] = others
     return wrapped
 
 
@@ -1144,6 +1150,13 @@ def _wrap_cpu_offload_hook(
         return out
 
     def _pre_forward(mod: Any, *args: Any, **kwargs: Any) -> Any:
+        evicted = [other for other in state.get("evicts", ()) if _on_device(other.model)]
+        for other in evicted:
+            other.offload()
+        if evicted:
+            # the VAE and its latents must not settle in the encoder's chunks: the denoiser needs those whole
+            from accelerate.utils.memory import clear_device_cache
+            clear_device_cache()
         # `host` gate: an all-subclass module (torchao) never fills `version`, so would rescan every forward.
         onload = not version and not buffer_version and bool(host or buffer_host)
         if onload:

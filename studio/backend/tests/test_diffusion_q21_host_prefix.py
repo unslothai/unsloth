@@ -173,10 +173,21 @@ def test_pictures_the_card_has_room_for_are_not_refused(on_card, card, pictures)
     assert backend._state.pipe.stores == [True]
 
 
-@pytest.mark.parametrize("card, pictures", [("8 GB", 1), ("16 GB", 2), ("24 GB", 4)])
+@pytest.mark.parametrize("card, pictures", [("10 GB", 1), ("16 GB", 2), ("24 GB", 4)])
 def test_what_passed_before_keeps_the_store_on_the_card(on_card, card, pictures):
     backend = on_card(CARDS[card])
     _edit(backend, pictures)
+    assert backend._state.pipe.stores == [False]
+
+
+def test_one_picture_that_the_check_lets_in_although_it_does_not_fit(on_card):
+    """8 GB: the check compares one picture with the load plan, not with the free memory."""
+    held = 700  # by the model itself, as measured on a card held to 8 GB
+    backend = on_card(CARDS["8 GB"] - held)
+    _edit(backend, 1)
+    assert backend._state.pipe.stores == [True]
+    backend = on_card(CARDS["8 GB"] - held, ram = 2_000)
+    _edit(backend, 1)
     assert backend._state.pipe.stores == [False]
 
 
@@ -349,8 +360,12 @@ def _real_sizes():
     return types.SimpleNamespace(transformer = _Qwen21(), vae_scale_factor = 16)
 
 
-@pytest.mark.parametrize("pictures, measured", [(1, 4_828), (2, 7_428), (3, 10_034)])
-def test_the_price_covers_what_a_radeon_measured(pictures, measured):
+@pytest.mark.parametrize(
+    "pictures, measured, streamed",
+    [(1, 4_828, 3_444), (2, 7_428, 3_982), (3, 10_034, 4_603)],
+)
+def test_the_price_covers_what_a_radeon_measured(pictures, measured, streamed):
+    """``streamed``: with the store in system memory and the 16-bit denoiser (424 MiB a block) streamed."""
     from core.inference import diffusion_q21_host_prefix as hp
 
     sizes = dict(width = 2048, height = 2048, reference_pixels = pictures * REF)
@@ -358,5 +373,6 @@ def test_the_price_covers_what_a_radeon_measured(pictures, measured):
     need = hp.need_mib(_real_sizes(), **sizes, branches = 1)
     assert stored <= need.host <= 1.1 * stored
     assert measured <= need.on_card <= 1.1 * measured
-    assert measured - stored <= need.card <= 1.35 * (measured - stored)
+    assert measured - stored <= need.card <= 1.2 * (measured - stored)
+    assert streamed <= need.card + hp._STREAMED_BLOCKS * 424
     assert hp.need_mib(_real_sizes(), **sizes, branches = 2).on_card == need.on_card + stored
