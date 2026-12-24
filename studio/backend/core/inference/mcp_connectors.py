@@ -230,6 +230,18 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
     ),
     _popular(
+        "magic-hour",
+        "Magic Hour",
+        "Create and edit videos, images and audio.",
+        "https://mcp.magichour.ai/",
+        "https://docs.magichour.ai/integration/model-context-protocol",
+        auth = "token",
+        token_header = "Authorization",
+        token_prefix = "Bearer ",
+        token_hint = "Create an API key in Magic Hour. Creating or editing media uses your Magic Hour credits.",
+        token_url = "https://magichour.ai/developer?tab=api-keys",
+    ),
+    _popular(
         "dropbox",
         "Dropbox",
         "Find, browse and read files in Dropbox.",
