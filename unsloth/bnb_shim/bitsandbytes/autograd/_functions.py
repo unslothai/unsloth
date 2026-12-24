@@ -105,6 +105,12 @@ def _packed_state(dtype, absmax, code, code2, absmax2, offset, N, K, blocksize, 
     return state
 
 
+def _without_memory(W):
+    """Compiled graphs check the shape and strides of what an op returns."""
+    W.untyped_storage().resize_(0)
+    return W
+
+
 @torch.library.custom_op("unsloth_bnb_shim::nf4_matmul", mutates_args = ())
 def _nf4_matmul(
     A: torch.Tensor,
@@ -121,7 +127,7 @@ def _nf4_matmul(
     blocksize2: int,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """A @ W.T (+ bias) as one step of a compiled graph, and what the backward needs of W: the decoded weight while the
-    GPU has room for it, else one value without content, and the backward decodes again."""
+    GPU has room for it, else the same tensor with its memory given back, and the backward decodes again."""
     state = _packed_state(
         A.dtype, absmax, code, code2, absmax2, offset, N, K, blocksize, blocksize2
     )
@@ -130,12 +136,10 @@ def _nf4_matmul(
         if kernels is not None and kernels.applies(A, state):
             out = kernels.nf4_linear(A.reshape(-1, K), B, state, bias)
             if out is not None:
-                return out.reshape(*A.shape[:-1], N), A.new_empty((1, 1)).expand(N, K)
+                return out.reshape(*A.shape[:-1], N), _without_memory(A.new_empty((N, K)))
     W = F._dequantize_4bit_impl(B.reshape(-1, 1), state)
     out = F_nn.linear(A, W, bias)
-    if not _room_to_keep(W):
-        W = A.new_empty((1, 1)).expand(N, K)
-    return out, W
+    return out, W if _room_to_keep(W) else _without_memory(W)
 
 
 @_nf4_matmul.register_fake
@@ -158,7 +162,7 @@ def _nf4_matmul_backward(
     blocksize: int,
     blocksize2: int,
 ) -> torch.Tensor:
-    if W.untyped_storage().nbytes() < N * K * W.element_size():
+    if W.untyped_storage().nbytes() == 0:
         state = _packed_state(
             G.dtype, absmax, code, code2, absmax2, offset, N, K, blocksize, blocksize2
         )

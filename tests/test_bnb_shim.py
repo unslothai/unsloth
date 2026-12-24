@@ -735,6 +735,36 @@ def test_torch_compile_does_not_keep_the_decoded_weights(route):
     assert out == [True, 0, True, True, decoded]
 
 
+@pytest.mark.parametrize("route", ["room", "no room", "kernel"])
+def test_the_compiled_4bit_step_returns_the_layout_it_announces(route):
+    """torch.compile refuses a tensor of another shape or stride at run time."""
+    out = run(
+        """
+        assert shim.install()
+        import os, torch, bitsandbytes.functional as F
+        from bitsandbytes.autograd import _functions as M
+        w, x = torch.randn(64, 128), torch.randn(2, 3, 128)
+        packed, state = F.quantize_4bit(w, quant_type = "nf4", compress_statistics = True)
+        W = F.dequantize_4bit(packed, state)
+        M._room_to_keep = lambda W: os.environ["ROUTE"] == "room"
+        class Kernel:
+            applies = staticmethod(lambda A, state: True)
+            nf4_linear = staticmethod(lambda A, B, state, bias: A @ W.T)
+        M._radeon_kernels = lambda: Kernel if os.environ["ROUTE"] == "kernel" else None
+        tensors, sizes = M._operands(state)
+        out, kept = M._nf4_matmul(x, packed, *tensors, None, *sizes)
+        fake = M._nf4_matmul_fake(x, packed, *tensors, None, *sizes)
+        G = torch.randn_like(out)
+        back = M._nf4_matmul_backward(G, kept, packed, *tensors, *sizes)
+        print("OUT " + json.dumps([
+            [(a.shape, a.stride()) == (b.shape, b.stride()) for a, b in zip((out, kept), fake)],
+            kept.untyped_storage().nbytes(), torch.allclose(out, x @ W.T, atol = 1e-5), torch.allclose(back, G @ W, atol = 1e-5)]))
+        """,
+        extra_env = {"ROUTE": route},
+    )
+    assert out == [[True, True], 64 * 128 * 4 if route == "room" else 0, True, True]
+
+
 def test_decoded_weights_stay_only_while_half_of_the_gpu_is_free():
     out = run(
         """
