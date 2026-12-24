@@ -2446,6 +2446,12 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_transformers_nemochonk_native as _fix_nemochonk
+        _fix_nemochonk()
+        del _fix_nemochonk
+    except Exception:
+        pass
+    try:
         from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
         _patch_max_steps_none()
         del _patch_max_steps_none
