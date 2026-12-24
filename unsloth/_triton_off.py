@@ -145,6 +145,7 @@ def switch_off():
             import triton  # noqa: F401
         except Exception as error:
             if not came_from_refusal(error):
+                # Not installed or broken: the rest of `import unsloth` handles and reports it.
                 return False
             _say_refused(error)
         else:

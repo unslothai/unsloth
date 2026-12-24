@@ -10813,7 +10813,7 @@ def _torchcodec_load_failure(exc):
 
 
 def _smart_app_control_is_on():
-    """Keep identical to studio/backend/utils/code_integrity.py."""
+    """Reads one registry value. The same as in studio/backend/utils/code_integrity.py."""
     if sys.platform != "win32":
         return False
     try:
