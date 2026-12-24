@@ -194,10 +194,7 @@ _BACK = "_unsloth_offload_layers_back"  # (indices, prefetch depth) of a swap `b
 
 
 def _swapper(model):
-    from ._utils import _wrapper_chain
-    return next(
-        (s for m in _wrapper_chain(model) if (s := m.__dict__.get("_unsloth_block_swap"))), None
-    )
+    return next((s for m in model.modules() if (s := m.__dict__.get("_unsloth_block_swap"))), None)
 
 
 def _point_at(model, swapper):
