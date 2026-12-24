@@ -187,6 +187,18 @@ def test_asking_for_a_part_already_read_reads_on(research_home, monkeypatch):
     ]
 
 
+def test_a_round_start_reads_on_from_a_cut_between_lines(research_home, monkeypatch):
+    page = "".join(f"Paragraph {i:04}. The survey covers site {i:04}.\n" for i in range(1000))
+    _create()
+    finished, calls, _ = _process(
+        monkeypatch, [_fetch(start = 12000)] * 3, pages = [("text", LINKED, page)]
+    )
+
+    assert [call.get("start", 0) for call in calls if "url" in call] == [0, 11970, 23940, 35910]
+    excerpts = [step["result"]["excerpt"].split("\n", 1)[1] for step in finished["steps"][:4]]
+    assert "".join(excerpts) == page
+
+
 @pytest.mark.parametrize(
     "start", ["12000", 12000.0, 999_999, float("inf"), -5, "next", [12000], None]
 )
