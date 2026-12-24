@@ -17289,6 +17289,27 @@ def _last_searchable_text(messages):
     return None
 
 
+_FOLLOW_UP_QUESTIONS = 2
+_FOLLOW_UP_CHARS = 300
+# "And how much is it?" names less than a full question, so it scores lower against the right passage.
+_FOLLOW_UP_FLOOR_SLACK = 0.08
+
+
+def _earlier_questions(conversation: list[dict]) -> list[str]:
+    """The user turns just before the latest one, newest first, that name something to search for."""
+    from core.inference import instruction_pin
+
+    out: list[str] = []
+    users = [m for m in conversation if m.get("role") == "user"]
+    for message in reversed(users[:-1]):
+        text = _last_user_text([message])[:_FOLLOW_UP_CHARS]
+        if text and text not in out and not instruction_pin.is_thin_query(text):
+            out.append(text)
+            if len(out) == _FOLLOW_UP_QUESTIONS:
+                break
+    return out
+
+
 def _last_user_text(conversation: list[dict]) -> str:
     """Plain text of the most recent user turn (text parts only)."""
     for msg in reversed(conversation):
@@ -17522,7 +17543,7 @@ def build_rag_autoinject(
     *,
     whole_document_only: bool = False,
 ) -> dict | None:
-    """Pre-retrieves the latest turn for models that skip search_knowledge_base. Toggle rag_scope.autoinject or RAG_AUTOINJECT; floor RAG_AUTOINJECT_MIN_SCORE."""
+    """Pre-retrieves the latest turn, read in light of the ones before it, for models that skip search_knowledge_base. Toggle rag_scope.autoinject or RAG_AUTOINJECT; floor RAG_AUTOINJECT_MIN_SCORE."""
     try:
         from core.rag.retrieval import query_vector_memo
     except Exception:  # noqa: BLE001 - the build reports an unavailable RAG stack itself
@@ -17613,6 +17634,9 @@ def _build_rag_autoinject(
 
     floor_override = rag_scope.get("autoinject_min_score")
     floor = float(floor_override) if floor_override is not None else _autoinject_floor()
+    context = _earlier_questions(conversation)
+    if context:
+        floor = max(0.0, floor - _FOLLOW_UP_FLOOR_SLACK)
     lean_k = _autoinject_top_k()
     sidebar_k = _opt_int(rag_scope.get("default_top_k"))
     # Zero or below is no limit to the search, which then returns its own default count.
@@ -17666,6 +17690,7 @@ def _build_rag_autoinject(
                         scope_project_id = project_id,
                         top_k = top_k,
                         min_dense_score = floor,
+                        context = context,
                         **_scope_retrieval_kwargs(rag_scope),
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -17683,7 +17708,7 @@ def _build_rag_autoinject(
         return None
 
     def retrieve(*, max_tokens = None, **scope):
-        found = search_for_autoinject(query = query, top_k = top_k, **scope)
+        found = search_for_autoinject(query = query, top_k = top_k, context = context, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
     thread_docs = _thread_document_ids(thread_id) if whole_doc_requested and text is None else set()
@@ -17783,7 +17808,13 @@ def _build_rag_autoinject(
                     bool(found)
                     and thread_docs is not None
                     and any(s.get("documentId") in thread_docs for s in found[1])
+                    # Beside project hits, a scrap of the attachment can ride in without matching itself.
+                    and _strong_thread_match()
                 )
+                if found and thread_docs and not grounded and rag_scope.get("project_id"):
+                    others = [s for s in found[1] if s.get("documentId") not in thread_docs]
+                    if len(others) < len(found[1]):
+                        found = (render_sources(others), others) if others else None
                 if (
                     whole_doc_requested
                     and (not found or rag_scope.get("project_id"))

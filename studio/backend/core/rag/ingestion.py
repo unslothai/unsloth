@@ -9,6 +9,7 @@ from __future__ import annotations
 from core.training.account_jobs import account_is_retired, account_key, account_path
 from utils.account_context import account_thread, current_account
 import hashlib
+import json
 import logging
 import os
 import queue
@@ -375,6 +376,23 @@ def _embed_all(
     return vectors, identity
 
 
+def _mostly_unread(unread: int, pages: list) -> bool:
+    """A cover photo or a few scans must not cost the file; half a file passed off as the whole must fail."""
+    return unread > 0 and 2 * unread > len(pages)
+
+
+def _scans_readable(ocr_on: bool) -> bool:
+    return ocr_on and (captioner.vision_endpoint() is not None or pdf_ocr.local_ocr_configured())
+
+
+def _skipped_scans_now_readable(doc: dict, ocr: bool | None) -> bool:
+    """Whether a document left pages out only because nothing could read scans when it was indexed."""
+    unread = doc.get("unread_pages")
+    if not unread or json.loads(unread)["ocr_tried"]:
+        return False
+    return _scans_readable(config.OCR_SCANNED if ocr is None else ocr)
+
+
 def _ocr_scanned_pages(
     pages: list,
     stored_path: str,
@@ -653,11 +671,12 @@ def _run(
             can_caption = caption_on and captioner.vision_endpoint() is not None
             # pages_with_figures checks the limit after appending the first page.
             caption_limit = max(1, config.CAPTION_MAX_PAGES) if can_caption else 0
-            if len(scanned_pages) > limit + caption_limit:
-                if ocr_on:
-                    _progress(conn, job_id, "ocr", 0.25)
-                elif can_caption:
-                    _progress(conn, job_id, "captioning", 0.4)
+            if ocr_on:
+                _progress(conn, job_id, "ocr", 0.25)
+            elif can_caption:
+                _progress(conn, job_id, "captioning", 0.4)
+            # Too little would be read either way, so say so before spending minutes on OCR.
+            if _mostly_unread(len(scanned_pages) - limit - caption_limit, pages):
                 covered = set(sorted(scanned_pages)[:limit])
                 if can_caption:
                     try:
@@ -674,6 +693,9 @@ def _run(
                     conn.rollback()
                     raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
                 raise pdf_ocr.unreadable_pages_error(scanned_pages - covered)
+            if _abort_if_document_deleted(conn, job_id, document_id):
+                return
+            conn.rollback()
         if is_pdf:
             pages, ocred = _ocr_scanned_pages(pages, stored_path, conn, job_id, ocr = ocr)
         # Skip all figure work (PDF rasterization included) without a vision model.
@@ -730,13 +752,17 @@ def _run(
                 pages = captioner.splice_captions(pages, captions)
                 ocred.update(complete_captions)
 
-        if scanned_pages - ocred:
+        unread = scanned_pages - ocred
+        if _mostly_unread(len(unread), pages):
             if _abort_if_document_deleted(conn, job_id, document_id):
                 return
             if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
                 conn.rollback()
                 raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
-            raise pdf_ocr.unreadable_pages_error(scanned_pages - ocred)
+            raise pdf_ocr.unreadable_pages_error(unread)
+        store.set_document_unread_pages(
+            conn, document_id, unread, ocr_tried = _scans_readable(ocr_on)
+        )
 
         _progress(conn, job_id, "chunking", 0.6)
         count = embeddings.token_counter(model_name)
@@ -902,8 +928,9 @@ def start_ingestion(
                     doc.get("embedding_model"), effective_identity
                 )
             )
-            if empty_completed or stale_model or in_progress:
-                # Retry empty, stale or orphaned documents; keep the old copy until success.
+            unread_scans = doc is not None and _skipped_scans_now_readable(doc, ocr)
+            if empty_completed or stale_model or in_progress or unread_scans:
+                # Retry empty, stale, orphaned or partly read documents; keep the old copy until success.
                 replaces = (existing, doc.get("stored_path"))
             else:
                 job_id = _new_job(conn, existing, scope, status = "completed", progress = 1.0)
@@ -923,7 +950,7 @@ def start_ingestion(
 
         if reuse_identical and not dedupe:
             donor = store.reusable_document_by_hash(conn, scope, sha, ext, effective_identity)
-            if donor is not None:
+            if donor is not None and not _skipped_scans_now_readable(donor, ocr):
                 conn.execute("SAVEPOINT reuse_identical")
                 reused_id = store.create_document(
                     conn,
@@ -961,8 +988,8 @@ def start_ingestion(
                 else:
                     conn.execute("RELEASE reuse_identical")
                     conn.execute(
-                        "UPDATE documents SET num_chunks=? WHERE id=?",
-                        (donor_chunks, reused_id),
+                        "UPDATE documents SET num_chunks=?, unread_pages=? WHERE id=?",
+                        (donor_chunks, donor.get("unread_pages"), reused_id),
                     )
                     job_id = _new_job(conn, reused_id, scope, status = "completed", progress = 1.0)
                     with _jobs_lock:

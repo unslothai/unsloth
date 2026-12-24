@@ -1784,6 +1784,14 @@ def _reconcile_folder(job_id: str) -> None:
             ).fetchall()
         }
 
+    @cache
+    def ocr_available() -> bool:
+        if (
+            config.OCR_SCANNED or config.CAPTION_IMAGES
+        ) and captioner.vision_endpoint() is not None:
+            return True
+        return config.OCR_SCANNED and pdf_ocr.local_ocr_configured()
+
     rebuild = job["kind"] == "rebuild"
     missing = set(known) - set(current)
     new = set(current) - set(known)
@@ -1796,6 +1804,13 @@ def _reconcile_folder(job_id: str) -> None:
         or _file_identity(current[rel]) != (known[rel]["device"], known[rel]["inode"])
     }
     changed = set(current) & set(known) if rebuild else materially_changed
+    readable_now: set[str] = set()
+    if not rebuild:
+        with closing(rag_db.get_connection()) as conn:
+            waiting = store.paths_waiting_for_ocr(conn, folder["id"])
+        if waiting and ocr_available():
+            readable_now = waiting & set(current) & set(known)
+            changed |= readable_now
     work = sorted(new | changed)
     missing_by_content: dict[tuple[str, str], list[str]] = {}
     if not rebuild:
@@ -1805,14 +1820,6 @@ def _reconcile_folder(job_id: str) -> None:
                 key = (content_hash, os.path.splitext(rel)[1].lower())
                 missing_by_content.setdefault(key, []).append(rel)
     already_withheld = _load_withheld(folder)
-
-    @cache
-    def ocr_available() -> bool:
-        if (
-            config.OCR_SCANNED or config.CAPTION_IMAGES
-        ) and captioner.vision_endpoint() is not None:
-            return True
-        return config.OCR_SCANNED and pdf_ocr.local_ocr_configured()
 
     known_failed = {} if rebuild else _load_failed(folder, ocr_available)
     if any(
@@ -2028,6 +2035,7 @@ def _reconcile_folder(job_id: str) -> None:
                         if (
                             not rebuild
                             and rel in changed
+                            and rel not in readable_now
                             and content_hash == known[rel].get("content_hash")
                         ):
                             _check_root_identity(folder["path"], scanned_identity)

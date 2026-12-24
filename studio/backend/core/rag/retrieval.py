@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Lexical (FTS5) and dense (vec0 cosine) retrieval fused by Reciprocal Rank Fusion; dense_score is
-kept so callers can apply a similarity floor."""
+"""Lexical (FTS5) and dense (vec0 cosine) retrieval, fused by rank (RRF) or, for documents, by weighted
+score; dense_score is kept so callers can apply a similarity floor."""
 
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ import contextlib
 import contextvars
 import logging
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
+
+import numpy as np
 
 from . import config, embeddings, reembed, store
 
@@ -67,6 +70,18 @@ def retrieve_lexical(
     ]
 
 
+def _query_vector(query: str, model: str):
+    memo = _query_vectors.get()
+    key = (model, query)
+    if memo is not None and key in memo:
+        return memo[key]
+    # Take identity from the encode, not the process: a concurrent ST failure may have swapped it.
+    vectors, identity = embeddings.encode_with_identity([query], model_name = model, normalize = True)
+    if memo is not None:
+        memo[key] = (vectors[0], identity)
+    return vectors[0], identity
+
+
 def retrieve_dense(
     conn: sqlite3.Connection,
     scope: str | list[str],
@@ -74,21 +89,19 @@ def retrieve_dense(
     k: int | None = None,
     *,
     model_name: str | None = None,
+    context: Sequence[str] = (),
 ) -> list[Hit]:
+    """``context`` leans the query vector toward earlier questions, so scores are against the blend."""
     k = k or config.TOP_K_DENSE
     effective = model_name or config.effective_embedding_model()
-    memo = _query_vectors.get()
-    key = (effective, query)
-    if memo is not None and key in memo:
-        vec, identity = memo[key]
-    else:
-        # Take identity from the encode, not the process: a concurrent ST failure may have swapped it.
-        vectors, identity = embeddings.encode_with_identity(
-            [query], model_name = effective, normalize = True
-        )
-        vec = vectors[0]
-        if memo is not None:
-            memo[key] = (vec, identity)
+    vec, identity = _query_vector(query, effective)
+    if context:
+        vec = np.asarray(vec, dtype = np.float32)
+        for earlier in context:
+            other, other_identity = _query_vector(earlier, effective)
+            if other_identity == identity:
+                vec = vec + config.CONTEXT_WEIGHT * np.asarray(other, dtype = np.float32)
+        vec = vec / (float(np.linalg.norm(vec)) or 1.0)
     _warn_once_on_untagged(conn)
     try:
         reembed.start_after_backend_change(identity)
@@ -150,6 +163,81 @@ def _rrf(
     return filter_min_score(out, min_score)[:top_k]
 
 
+def _spread(hits: list[Hit], key: str) -> dict[str, float]:
+    """Each hit's score as its place between the leg's worst (0) and best (1)."""
+    scores = {h.chunk_id: float(getattr(h, key)) for h in hits}
+    low, high = min(scores.values(), default = 0.0), max(scores.values(), default = 0.0)
+    return {cid: (s - low) / (high - low) if high > low else 1.0 for cid, s in scores.items()}
+
+
+def _weighted(
+    lexical: list[Hit],
+    dense: list[Hit],
+    dense_weight: float,
+    top_k: int,
+    min_score: float = 0.0,
+) -> list[Hit]:
+    """Unlike RRF this keeps how far ahead a hit is, so a clear best match in one leg outranks passages that
+    merely appear in both."""
+    if not dense or not lexical:
+        dense_weight = 1.0 if dense else 0.0
+    by_meaning, by_word = _spread(dense, "dense_score"), _spread(lexical, "lexical_score")
+    dense_scores = {h.chunk_id: h.dense_score for h in dense}
+    lexical_scores = {h.chunk_id: h.lexical_score for h in lexical}
+    out = [
+        Hit(
+            cid,
+            dense_weight * by_meaning.get(cid, 0.0) + (1.0 - dense_weight) * by_word.get(cid, 0.0),
+            lexical_scores.get(cid),
+            dense_scores.get(cid),
+        )
+        for cid in dict.fromkeys([*dense_scores, *lexical_scores])
+    ]
+    out.sort(key = lambda h: h.score, reverse = True)
+    return filter_min_score(out, min_score)[:top_k]
+
+
+def _with_context(conn, scope, lexical: list[Hit], context: Sequence[str], k: int) -> list[Hit]:
+    """The lexical leg with each earlier question's matches added at ``CONTEXT_WEIGHT``."""
+    scores = {h.chunk_id: h.lexical_score or 0.0 for h in lexical}
+    for earlier in context:
+        for h in retrieve_lexical(
+            conn, scope, earlier, k, match_query = store.content_match_query(earlier)
+        ):
+            scores[h.chunk_id] = scores.get(h.chunk_id, 0.0) + config.CONTEXT_WEIGHT * (
+                h.lexical_score or 0.0
+            )
+    ranked = sorted(scores.items(), key = lambda kv: kv[1], reverse = True)
+    return [Hit(cid, s, lexical_score = s) for cid, s in ranked]
+
+
+def retrieve_documents(
+    conn: sqlite3.Connection,
+    scope: str | list[str],
+    query: str,
+    *,
+    k: int | None = None,
+    model_name: str | None = None,
+    mode: str = "hybrid",
+    min_score: float = 0.0,
+    context: Sequence[str] = (),
+) -> list[Hit]:
+    """``retrieve_hybrid`` as uploaded documents are searched: question words ignored, legs fused by score, and
+    ``context`` (earlier questions) settling which of several equal matches a follow-up means."""
+    return retrieve_hybrid(
+        conn,
+        scope,
+        query,
+        k = k,
+        model_name = model_name,
+        mode = mode,
+        lexical_query = store.content_match_query(query),
+        min_score = min_score,
+        dense_weight = config.DENSE_WEIGHT,
+        context = context,
+    )
+
+
 def retrieve_hybrid(
     conn: sqlite3.Connection,
     scope: str | list[str],
@@ -162,25 +250,37 @@ def retrieve_hybrid(
     lexical_k: int | None = None,
     dense_k: int | None = None,
     min_score: float = 0.0,
+    dense_weight: float | None = None,
+    context: Sequence[str] = (),
 ) -> list[Hit]:
     """lexical_query changes only the FTS5 leg; the dense leg always encodes the natural-language query.
+    dense_weight fuses by weighted score instead of RRF.
     lexical_k / dense_k size the legs (default TOP_K_LEXICAL / TOP_K_DENSE): fused output never exceeds their sum."""
     k = k if k is not None else config.TOP_K_HYBRID
     k = int(k)  # tool-call / scope top_k may arrive as a float; LIMIT + slice need int
     if mode == "lexical":
-        return retrieve_lexical(conn, scope, query, k, match_query = lexical_query)
+        lexical = retrieve_lexical(conn, scope, query, k, match_query = lexical_query)
+        return _with_context(conn, scope, lexical, context, k)[:k] if context else lexical
     if mode == "dense":
-        return retrieve_dense(conn, scope, query, k, model_name = model_name)
-    lexical = retrieve_lexical(
-        conn, scope, query, lexical_k or config.TOP_K_LEXICAL, match_query = lexical_query
-    )
+        return retrieve_dense(conn, scope, query, k, model_name = model_name, context = context)
+    lexical_k = lexical_k or config.TOP_K_LEXICAL
+    lexical = retrieve_lexical(conn, scope, query, lexical_k, match_query = lexical_query)
+    if context:
+        lexical = _with_context(conn, scope, lexical, context, lexical_k)
     try:
         dense = retrieve_dense(
-            conn, scope, query, dense_k or config.TOP_K_DENSE, model_name = model_name
+            conn,
+            scope,
+            query,
+            dense_k or config.TOP_K_DENSE,
+            model_name = model_name,
+            context = context,
         )
     except embeddings.EmbeddingModelDownloadRequiredError as exc:
         logger.info("hybrid search is keyword-only until the embedder is ready: %s", exc)
         dense = []
+    if dense_weight is not None:
+        return _weighted(lexical, dense, dense_weight, k, min_score)
     return _rrf([lexical, dense], config.RRF_K, k, min_score)
 
 

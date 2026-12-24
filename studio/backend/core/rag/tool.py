@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from xml.sax.saxutils import quoteattr
 
 from storage import rag_db
@@ -392,7 +393,11 @@ def search_knowledge_base_with_sources(
         )
         if documents:
             pool = max(pool, config.TOP_K_LEXICAL + config.TOP_K_DENSE)
-        hits = retrieval.retrieve_hybrid(
+        # The conversation archive keeps the rank fusion its own recall was tuned with.
+        search = (
+            retrieval.retrieve_hybrid if scope_conversation_id else retrieval.retrieve_documents
+        )
+        hits = search(
             conn,
             scope,
             query,
@@ -417,6 +422,16 @@ def store_rows(conn, hits):
     return store.chunks_by_id(conn, [h.chunk_id for h in hits])
 
 
+def _clears_floor(conn, scope, query, hits, floor, model_name, context) -> bool:
+    """Whether the best passage for ``query`` alone is close enough for the turn to be about these documents."""
+    scores = [h.dense_score for h in hits if h.dense_score is not None]
+    if hits and (context or not scores):
+        # Scores against a blended query, or none at all in keyword mode, need the plain question's own.
+        probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
+        scores = [h.dense_score for h in probe if h.dense_score is not None]
+    return bool(scores) and max(scores) >= floor
+
+
 def search_for_autoinject(
     *,
     query: str,
@@ -428,42 +443,37 @@ def search_for_autoinject(
     model_name: str | None = None,
     mode: str = "hybrid",
     name_thread_documents: bool = True,
+    context: Sequence[str] = (),
 ) -> tuple[str, list[dict]] | None:
-    """Returns None, meaning inject nothing, unless some hit's cosine clears min_dense_score."""
+    """Returns None, meaning inject nothing, unless some hit's cosine clears min_dense_score. The floor only
+    decides whether to add passages: filtering them by it dropped parts of an answer that scored just under."""
     if not query or not query.strip():
         return None
     scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)
     if scope is None:
         return None
     k = int(top_k or config.TOP_K_HYBRID)
-    # Floor before cap: fused keyword-only hits carry no cosine and would take capped slots.
     conn = rag_db.get_connection()
     try:
         documents = _documents_for_overview(conn, query, scope_kb_id, scope_project_id, k)
         pool = _candidate_pool(mode, k)
-        hits = retrieval.retrieve_hybrid(
+        hits = retrieval.retrieve_documents(
             conn,
             scope,
             query,
             k = max(pool, config.TOP_K_LEXICAL + config.TOP_K_DENSE) if documents else pool,
             model_name = model_name,
             mode = mode,
+            context = context,
         )
         admitted = (
             hits
             if min_dense_score is None
-            else [h for h in hits if h.dense_score is not None and h.dense_score >= min_dense_score]
+            or _clears_floor(conn, scope, query, hits, min_dense_score, model_name, context)
+            else []
         )
         if documents:
             admitted = _cover_documents(conn, documents, hits, admitted[:k], k)
-        if min_dense_score is not None and not admitted and hits and mode == "lexical":
-            probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
-            if (
-                probe
-                and probe[0].dense_score is not None
-                and (probe[0].dense_score >= min_dense_score)
-            ):
-                admitted = hits
         strong = admitted[:k]
         if strong or min_dense_score is None:
             # Below the floor callers fall back to unfloored searches, which reserve the named file themselves.

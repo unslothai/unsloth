@@ -3,6 +3,8 @@
 
 """Image-only PDFs must yield searchable text or an actionable upload error."""
 
+import json
+
 import pytest
 import pymupdf
 
@@ -106,9 +108,10 @@ def test_recipe_missing_ocr_rejects_incomplete_pdf(monkeypatch, tmp_path, mixed)
     assert _block_files(route) == []
 
 
+@pytest.mark.parametrize("typed_page", [False, True])
 @pytest.mark.parametrize("vision_failure", [False, True])
-def test_chat_unreadable_pdf_emits_error(
-    rag_conn, stub_embeddings, monkeypatch, tmp_path, vision_failure
+def test_unread_scans_fail_a_pure_scan_and_are_listed_beside_readable_pages(
+    rag_conn, stub_embeddings, monkeypatch, tmp_path, vision_failure, typed_page
 ):
     monkeypatch.setattr(config, "OCR_SCANNED", True)
     monkeypatch.setattr(config, "CAPTION_IMAGES", False)
@@ -118,14 +121,19 @@ def test_chat_unreadable_pdf_emits_error(
     monkeypatch.setattr(captioner, "_ocr_one", lambda *a: None)
     monkeypatch.setattr(pdf_ocr, "ocr_pages", lambda *a: {})
     pdf = tmp_path / "scan.pdf"
-    scanned_pdf(pdf, mixed = True)
+    scanned_pdf(pdf, mixed = typed_page)
     doc_id, job_id = ingestion.start_ingestion(
         store.thread_scope("t1"), None, "t1", pdf.name, str(pdf)
     )
     events = list(ingestion.job_events(job_id))
     doc = store.get_document(rag_conn, doc_id)
+    if typed_page:
+        assert doc["status"] == "completed", doc["error"]
+        assert json.loads(doc["unread_pages"]) == {"pages": [2], "ocr_tried": vision_failure}
+        assert store.search_lexical(rag_conn, store.thread_scope("t1"), "quokka", 5)
+        return
     assert doc["status"] == "failed"
-    assert "scanned PDF pages: 2" in doc["error"]
+    assert "scanned PDF pages: 1" in doc["error"]
     assert not doc["num_chunks"]
     assert any(e["type"] == "error" for e in events)
     assert not any(e["type"] == "complete" for e in events)
@@ -157,11 +165,43 @@ def test_ocr_page_cap_does_not_silently_drop_pages(
         error = result.error
     else:
         doc = _ingest(rag_conn, "t1", pdf.name, pdf)
-        assert doc["status"] == "failed"
-        error = doc["error"]
+        assert json.loads(doc["unread_pages"])["pages"] == [2]
+        error = "scanned PDF pages: 2"
     assert "scanned PDF pages: 2" in error
-    # Ingestion fails a scan past the cap before OCR; the one-shot recipe upload still reads page 1.
-    assert local_ocr == ([1] if recipe else [])
+    assert local_ocr == [1]
+
+
+def test_a_photo_cover_does_not_cost_the_file(rag_conn, stub_embeddings, monkeypatch, tmp_path):
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: None)
+    monkeypatch.setattr(pdf_ocr, "ocr_pages", lambda *a: {})
+    monkeypatch.setattr(pdf_ocr, "local_ocr_configured", lambda: False)
+    path = tmp_path / "manual.pdf"
+    with pymupdf.open() as doc:
+        photo = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 60))
+        photo.clear_with(90)
+        doc.new_page().insert_image(pymupdf.Rect(0, 0, 595, 842), pixmap = photo)
+        for number in range(5):
+            doc.new_page().insert_text((72, 100), f"Chapter {number} quokka")
+        doc.save(str(path))
+    scope = store.kb_scope("K")
+
+    def upload():
+        doc_id, job_id = ingestion.start_ingestion(scope, "K", None, path.name, str(path))
+        list(ingestion.job_events(job_id))
+        return store.get_document(rag_conn, doc_id)
+
+    first = upload()
+    assert first["status"] == "completed", first["error"]
+    assert json.loads(first["unread_pages"]) == {"pages": [1], "ocr_tried": False}
+    assert upload()["id"] == first["id"]
+
+    # Uploading it again once scans can be read replaces the partial copy.
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
+    monkeypatch.setattr(captioner, "_ocr_one", lambda *a: "Cover wombat")
+    again = upload()
+    assert again["id"] != first["id"]
+    assert again["unread_pages"] is None
+    assert store.search_lexical(rag_conn, scope, "wombat", 5)
 
 
 def test_blank_separator_needs_no_ocr(tmp_path):

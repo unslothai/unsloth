@@ -156,6 +156,12 @@ def _match_query(query: str) -> str:
     return _or_terms(_TOKEN.findall(query.lower()))
 
 
+def content_match_query(query: str) -> str:
+    """``_match_query`` without the words that only phrase a question; all of them when nothing else is left."""
+    tokens = _TOKEN.findall(query.lower())
+    return _or_terms([t for t in tokens if t not in _ARCHIVE_STOPWORDS] or tokens)
+
+
 # Fixed list for reproducibility; 'no'/'not' deliberately excluded (they carry meaning).
 _ARCHIVE_STOPWORDS = frozenset(
     """
@@ -347,6 +353,33 @@ def set_document_status(
     conn.commit()
 
 
+def set_document_unread_pages(
+    conn: sqlite3.Connection,
+    document_id: str,
+    pages,
+    *,
+    ocr_tried: bool = False,
+) -> None:
+    """Scanned pages left out of a document's index; ``ocr_tried`` stops a folder rereading them forever."""
+    value = json.dumps({"pages": sorted(pages), "ocr_tried": ocr_tried}) if pages else None
+    conn.execute(
+        "UPDATE documents SET unread_pages=? WHERE id=? AND unread_pages IS NOT ?",
+        (value, document_id, value),
+    )
+    conn.commit()
+
+
+def paths_waiting_for_ocr(conn: sqlite3.Connection, folder_id: str) -> set[str]:
+    """A linked folder's files whose scanned pages were skipped because nothing could read them yet."""
+    rows = conn.execute(
+        "SELECT ff.relative_path, d.unread_pages FROM linked_folder_files ff "
+        "JOIN documents d ON d.id=ff.document_id "
+        "WHERE ff.folder_id=? AND d.unread_pages IS NOT NULL",
+        (folder_id,),
+    ).fetchall()
+    return {r["relative_path"] for r in rows if not json.loads(r["unread_pages"])["ocr_tried"]}
+
+
 def set_document_embedding_model(
     conn: sqlite3.Connection, document_id: str, embedding_model: str
 ) -> None:
@@ -363,7 +396,7 @@ def set_document_embedding_model(
 def list_documents(conn: sqlite3.Connection, scope: str) -> list[dict]:
     rows = conn.execute(
         "SELECT id, scope, kb_id, thread_id, project_id, filename, sha256, status, error, "
-        "num_chunks, created_at, linked_folder_id "
+        "num_chunks, created_at, linked_folder_id, unread_pages "
         "FROM documents d WHERE scope=? AND NOT EXISTS "
         "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope) "
         "ORDER BY created_at DESC",
@@ -376,7 +409,7 @@ def list_all_documents(conn: sqlite3.Connection) -> list[dict]:
     """Lists uploaded documents across scopes; archived turns are excluded, since no user uploaded them."""
     rows = conn.execute(
         "SELECT id, scope, kb_id, thread_id, project_id, filename, sha256, status, error, "
-        "num_chunks, stored_path, created_at, linked_folder_id "
+        "num_chunks, stored_path, created_at, linked_folder_id, unread_pages "
         "FROM documents d WHERE NOT EXISTS "
         "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope) "
         "AND d.scope NOT LIKE 'convarchive#_%' ESCAPE '#' "
@@ -920,7 +953,8 @@ def copy_documents(
         )
         document_ids[source["id"]] = document_id
         conn.execute(
-            "UPDATE documents SET num_chunks=? WHERE id=?", (source["num_chunks"], document_id)
+            "UPDATE documents SET num_chunks=?, unread_pages=? WHERE id=?",
+            (source["num_chunks"], source.get("unread_pages"), document_id),
         )
         chunk_ids.update(_copy_chunk_rows(conn, source["id"], document_id, scope))
     if chunk_ids and rag_db.vec_table_exists(conn):

@@ -242,6 +242,7 @@ def _doc_view(row: dict) -> dict:
         "filename": row["filename"],
         "status": row["status"],
         "error": row.get("error"),
+        "unreadPages": json.loads(row.get("unread_pages") or "{}").get("pages") or [],
         "numChunks": row.get("num_chunks") or 0,
         "kbId": row.get("kb_id"),
         "threadId": row.get("thread_id"),
@@ -978,6 +979,7 @@ def job_status(job_id: str, subject: str = Depends(get_current_subject)) -> dict
         "stage": row.get("stage"),
         "progress": row.get("progress") or 0.0,
         "error": row.get("error"),
+        "unreadPages": json.loads(row.get("unread_pages") or "{}").get("pages") or [],
         "numChunks": row.get("num_chunks") or 0,
     }
 
@@ -1373,14 +1375,14 @@ def search(payload: SearchRequest, subject: str = Depends(get_current_subject)) 
                 )
             scope = scopes[0] if len(scopes) == 1 else scopes
 
-        if payload.mode == "lexical":
-            hits = retrieval.retrieve_lexical(conn, scope, payload.query, payload.top_k)
-        elif payload.mode == "dense":
-            hits = retrieval.retrieve_dense(conn, scope, payload.query, payload.top_k)
-        else:
-            hits = retrieval.retrieve_hybrid(
-                conn, scope, payload.query, k = payload.top_k, min_score = payload.min_score
-            )
+        hits = retrieval.retrieve_documents(
+            conn,
+            scope,
+            payload.query,
+            k = payload.top_k,
+            mode = payload.mode,
+            min_score = payload.min_score,
+        )
         hits = retrieval.filter_min_score(hits, payload.min_score)
         rows = store.chunks_by_id(conn, [h.chunk_id for h in hits])
         results = []
