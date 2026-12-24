@@ -22,7 +22,8 @@ pytestmark = pytest.mark.xdist_group("moe_pin_sized_cache")
 
 SWITCH = "UNSLOTH_MOE_PIN_SIZED_CACHE"
 INKLING = "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|ink24"
-# More MoEs, and Windows: only on request.
+GEMMA = "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|avail24"
+# More cards and MoEs, and Windows: only on request.
 ON_REQUEST = [
     "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|avail24",
     "cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r64|avail24",
@@ -32,6 +33,10 @@ SAME = [
     "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|ink18",  # RAM for the mapped experts only
     "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|auto",
     "cuda-win|inkling2_mini_q4kxl|v08|g4|r64|ink24",
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v08|g4|r64|lend24",
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|avail18",
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|other24",  # 4 GB of the 24 belong to another loaded model
+    "cuda-win|gemma4_26b_a4b_q4kxl|v10|g4|r64|avail22",
     "rocm-linux|inkling2_mini_q4kxl|v16|g4|r64|avail24",
 ]
 KEPT = ("--parallel", "--spec-type", "--cache-type-k", "--ctx-checkpoints")
@@ -41,10 +46,12 @@ KEPT = ("--parallel", "--spec-type", "--cache-type-k", "--ctx-checkpoints")
 def plans(tmp_path_factory):
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
-    cells = [INKLING, *ON_REQUEST, *SAME]
+    cells = [INKLING, GEMMA, *ON_REQUEST, *SAME]
     # A build that plans one-slot Inkling 2 without the KQ mask.
     profiles = {f"ink{gb}": {**H.PROFILES["ink_r15"], "avail_mib": gb * 1024} for gb in (18, 24)}
-    profiles["avail24"] = {"avail_mib": 24 * 1024}
+    profiles |= {f"avail{gb}": {"avail_mib": gb * 1024} for gb in (18, 22, 24)}
+    profiles["other24"] = {"avail_mib": 24 * 1024, "other_cache_mib": 4096}
+    profiles["lend24"] = {"pin_oi_lib": True, "avail_mib": 24 * 1024}
     envs = ({SWITCH: "0"}, {}, {SWITCH: "on"})
     return H.plan_variants(tmp_path_factory.mktemp("pin"), [(cells, e) for e in envs], profiles)
 
@@ -68,8 +75,13 @@ def test_inkling_2_pins_its_experts_and_keeps_the_full_prompt_step(plans):
     assert _flags(auto[INKLING], "--ubatch-size") == ["2048"]
 
 
+def test_gemma_4_on_10_gb_pins_its_experts_beside_a_smaller_prompt_cache(plans):
+    off, auto, _ = plans
+    _pinned_beside_a_prompt_cache(off[GEMMA], auto[GEMMA])
+
+
 @pytest.mark.parametrize("cell", ON_REQUEST)
-def test_other_models_and_windows_only_on_request(plans, cell):
+def test_other_cards_models_and_windows_only_on_request(plans, cell):
     off, auto, on = plans
     assert auto[cell][2] == off[cell][2]
     _pinned_beside_a_prompt_cache(off[cell], on[cell])

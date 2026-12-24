@@ -305,3 +305,39 @@ def test_dropping_a_package_on_woa_drops_it_nowhere_else(extra):
                 f"pyproject[{extra}] {req.name} is dropped on {plat[0]}/{plat[2]}/"
                 f"py{py} too, which is not what the ARM64 marker is for"
             )
+
+
+@pytest.mark.parametrize(
+    "arm64_pc, native, pinned",
+    [
+        (True, False, True),
+        (True, True, False),  # native: only the wheels install.ps1 brings
+        (False, False, False),
+    ],
+)
+def test_x64_python_on_an_arm64_pc_gets_the_x64_pyarrow(monkeypatch, arm64_pc, native, pinned):
+    """Its markers say ARM64, whose open row takes a pyarrow that Smart App Control does not know yet."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "studio"))
+    import install_python_stack as stack
+
+    monkeypatch.setattr(stack, "_is_windows_arm64", lambda: arm64_pc)
+    monkeypatch.setattr(stack, "_is_win_arm64_interpreter", lambda: native)
+    # Python asks Windows for the processor and can get no answer, unlike uv a moment before.
+    monkeypatch.setattr(stack.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(stack, "_torchvision_lacks_videoreader", lambda version = None: pinned)
+    path, temps = stack._effective_constraints()
+    try:
+        rows = _rows(path)
+        live = [_live(rows, _env(WOA, py)) for py in PYTHONS]
+    finally:
+        for temp in temps:
+            temp.unlink()
+    x64 = _live(_rows(REQ_FILES[2]), _env(("win32", "Windows", "AMD64", "nt"), "3.13"))
+    pin = next(str(r.specifier) for r in x64 if r.name == "pyarrow")
+    assert pin.startswith("==")
+    for selected in live:
+        found = [str(r.specifier) for r in selected if r.name == "pyarrow"]
+        assert found == ([pin] if pinned else [">=21.0.0"])
+    # Nothing else moves, and the datasets rewrite still applies on top.
+    names = lambda some: sorted(r.name for r in some if r.name != "pyarrow")
+    assert names(rows) == names(_rows(REQ_FILES[2])) and len(temps) == (2 if pinned else 0)

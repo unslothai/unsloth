@@ -319,6 +319,7 @@ from .diffusion_memory import (
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
+    OVERSIZED_GENERATE_SETTING_LABEL,
     offload_after_failed_render,
     refine_memory_plan_for_components,
     stream_two_tower_plan,
@@ -4079,6 +4080,86 @@ def _controlnet_streams(state: Any) -> bool:
     )
 
 
+def _controlnet_fits_beside(state: Any, target: Any, size_mib: int, request: tuple) -> bool:
+    """Whether ``size_mib`` of ControlNet weights fit beside the model and request. Unknown, unified or U-Net: yes."""
+    from .diffusion_memory import _resident_only_hint, cuda_graph_held_bytes
+    try:
+        if _resident_only_hint(getattr(state, "variant_hint", None)):
+            return True
+        memory = reclaimable_snapshot_device_memory(target)
+        if memory.is_unified or memory.device != "cuda" or memory.free_mib is None:
+            return True
+        width, height, batch = request
+        vae = getattr(state.pipe, "vae", None)
+        # the step graphs' held memory serves this request too, else a second picture finds less room
+        free = memory.free_mib + (cuda_graph_held_bytes(_peak_device_index(state)) >> 20) - size_mib
+        call = dict(
+            device_memory = replace(memory, free_mib = max(0, free)),
+            width = width,
+            height = height,
+            batch_size = batch,
+            family = getattr(state, "variant_hint", None),
+            vae_tile_side = vae_tile_side(vae),
+            vae_sliced = vae_can_slice(vae),
+            controlnet = True,
+        )
+        plan = image_activation_verdict(**call)
+        needs = [n for n in (plan.needed_mib, plan.tiled_needed_mib) if n is not None]
+        if needs and plan.budget_mib is not None and min(needs) > plan.budget_mib:
+            return False
+        quadratic = _quadratic_attention(
+            target, getattr(state, "attention_backend", None), state.pipe
+        )
+        guard = image_activation_verdict(**call, quadratic_attention = quadratic)
+        return guard.action != ACTIVATION_REFUSE
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _controlnet_window_mib(pipe: Any) -> int:
+    """Streamed ControlNet's card memory: its prefetcher's window, else its largest adjacent block pair (one runs, one arrives)."""
+    from .diffusion_offload_prefetch import PREFETCHER_ATTR
+    try:
+        prefetcher = getattr(pipe.controlnet, PREFETCHER_ATTR, None)
+        if prefetcher is not None:
+            return int(prefetcher.window) >> 20
+        sizes = [
+            sum(p.nbytes for p in block.parameters())
+            for name, blocks in pipe.controlnet.named_children()
+            if name.endswith("transformer_blocks")
+            for block in blocks
+        ]
+        return max((sum(sizes[i : i + 2]) for i in range(len(sizes))), default = 0) >> 20
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _controlnet_request_mib(
+    pipe: Any, width: Any, height: Any, batch: int, *, streams: bool, quadratic: bool
+) -> Optional[int]:
+    """What a ControlNet adds to this request, or None where only the guard's flat price is known to hold."""
+    if quadratic:
+        return None
+    from .diffusion_memory import controlnet_denoise_mib
+
+    need = controlnet_denoise_mib(pipe, width, height, batch)
+    if need is None:
+        return None
+    return need + (_controlnet_window_mib(pipe) if streams else 0)
+
+
+def _controlnet_ram_short(size_mib: Optional[int]) -> Optional[int]:
+    from .diffusion_memory import _available_system_memory_mib
+    for retry in (True, False):
+        free = _available_system_memory_mib() if size_mib else None
+        if free is None or size_mib + 1024 <= free:
+            return None
+        if retry:
+            # on unified memory cached card memory is system memory too, so release it and re-read
+            _release_failed_load_memory()
+    return free
+
+
 def _measured_target(target: Any) -> bool:
     """Whether ``target`` is where the activation tables were measured: NVIDIA CUDA with a sub-quadratic SDPA kernel seen
     to run. Math-only attention, ROCm and an unanswered probe are not."""
@@ -4118,6 +4199,39 @@ def _guard_condition_pixels(
     if area and has_source:
         return int((1 + extra) * area * weight)
     return int(extra * EDIT_EXTRA_IMAGE_AREA * weight)
+
+
+def _whole_denoiser_mib(state: Any) -> int:
+    """Size of the denoiser a whole-module offload brings to the card for the steps, 0 for every other placement. The
+    activation guard runs while it is still in RAM and counts its room as free."""
+    if getattr(state, "offload_policy", OFFLOAD_NONE) != OFFLOAD_MODEL:
+        return 0
+    try:
+        from itertools import chain
+
+        from .diffusion_prequant import tensor_payload_bytes
+
+        denoiser = state.pipe.transformer
+        # not _module_storage_bytes: it counts torchao INT8 weights at their logical bf16 size, twice what they hold
+        return (
+            sum(tensor_payload_bytes(t) for t in chain(denoiser.parameters(), denoiser.buffers()))
+            >> 20
+        )
+    except Exception:  # noqa: BLE001 - unknown size: the guard prices the request as for any other placement
+        return 0
+
+
+def _pictures_beside_denoiser_message(
+    pictures: int, denoiser_mib: int, need_mib: int, free_mib: int
+) -> str:
+    return (
+        f"An edit with {pictures} input images needs about {(denoiser_mib + need_mib) / 1024:.1f} GB on this GPU, because "
+        f"the main part of the model ({denoiser_mib / 1024:.1f} GB) stays on it as a whole, but only about "
+        f"{free_mib / 1024:.1f} GB is free. Set Memory to Low VRAM under Advanced and press Reapply to use {pictures} "
+        "input images, or use fewer. To try anyway, turn on "
+        f"'{OVERSIZED_GENERATE_SETTING_LABEL}' under Advanced on the Images page "
+        "(API callers of /api/inference/images/generate can send allow_oversized)."
+    )
 
 
 def _area_reference_extra_mib(pipe: Any, extra_mib: int, verdict: Any, device: Any) -> int:
@@ -6756,6 +6870,7 @@ class DiffusionBackend:
         # Loaded ControlNets and their from_pipe pipelines, reusing resident modules
         self._cn_models: dict[str, Any] = {}
         self._cn_pipes: dict[tuple[str, str], Any] = {}
+        self._cn_streams = False
 
     @property
     def is_loaded(self) -> bool:
@@ -19836,8 +19951,19 @@ class DiffusionBackend:
                 self._aux_pipes[class_name] = pipe
         return pipe
 
-    def _controlnet_pipe(self, state: _LoadState, resolved_cn: Any, cancel: threading.Event) -> Any:
-        """Built from resident pipe, no recast; ValueError if family lacks ControlNet classes."""
+    def _drop_controlnet(self) -> None:
+        self._cn_models.clear()
+        self._cn_pipes.clear()
+        _release_failed_load_memory()
+
+    def _controlnet_pipe(
+        self,
+        state: _LoadState,
+        resolved_cn: Any,
+        cancel: threading.Event,
+        request: Optional[tuple] = None,
+    ) -> Any:
+        """Built from the resident pipe, no recast; ``request`` (width, height, images) decides whether it streams."""
         fam = state.family
         pipe_cls_name = getattr(fam, "controlnet_pipeline_class", None)
         model_cls_name = getattr(fam, "controlnet_model_class", None)
@@ -19845,7 +19971,40 @@ class DiffusionBackend:
             raise ValueError(f"ControlNet is not supported for the '{fam.name}' model family.")
         import diffusers
 
+        from . import diffusion_controlnet
+
         cn_model = self._cn_models.get(resolved_cn.id)
+        streams = _controlnet_streams(state)
+        resident = cn_model is not None
+        if not resident and (self._cn_models or self._cn_pipes) and not cancel.is_set():
+            self._drop_controlnet()  # gone before the memory is read, or its weights count against this one
+        target = self._state_device_target(state) if request is not None else None
+        if request is not None and not (
+            resident
+            and (self._cn_streams or streams or _controlnet_fits_beside(state, target, 0, request))
+        ):
+            size_mib = diffusion_controlnet.weights_mib(resolved_cn, state.hf_token or None)
+            no_room = not streams and (
+                resident
+                or bool(size_mib and not _controlnet_fits_beside(state, target, size_mib, request))
+            )
+            streams = streams or no_room
+            memory = reclaimable_snapshot_device_memory(target)
+            short = _controlnet_ram_short(size_mib) if streams or memory.is_unified else None
+            if short is not None and no_room and (resident or (memory.free_mib or 0) > size_mib):
+                streams, short = False, None  # nowhere to stream from: on the card, as before
+            if short is not None and diffusion_controlnet.is_quantized_load(
+                getattr(state, "kind", None), getattr(state, "transformer_quant", None)
+            ):
+                raise ValueError(
+                    f"The ControlNet {resolved_cn.id} needs about {(size_mib + 1024) / 1024:.1f} GB of free "
+                    f"system memory beside this model, and {short / 1024:.1f} GB is free. Close other "
+                    "applications, pick a smaller ControlNet, or generate without it."
+                )
+            if resident and streams:
+                logger.info("diffusion.controlnet: no room beside this request, streaming it")
+                cn_model = None
+                self._drop_controlnet()
         if cn_model is None:
             if cancel.is_set():
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
@@ -19856,11 +20015,6 @@ class DiffusionBackend:
                 _cn_fs = evaluate_file_security(resolved_cn.path, hf_token = state.hf_token or None)
                 if _cn_fs.blocked:
                     raise ValueError(_cn_fs.reason)
-            # Keep at most one ControlNet resident, else swapping ControlNets accumulates until OOM.
-            if self._cn_models or self._cn_pipes:
-                self._cn_models.clear()
-                self._cn_pipes.clear()
-                clear_gpu_cache()
             import torch
 
             # state.dtype is the display string ("bfloat16"), so pass the real dtype and avoid a float32 load.
@@ -19882,7 +20036,6 @@ class DiffusionBackend:
             calibrated = bool(getattr(state, "calibrated_placement", False))
             from .diffusion_multigpu import is_split
 
-            streams = _controlnet_streams(state)
             if streams:
                 # the ControlNet's pin limit reads the free RAM: what the denoiser still locks must be gone from it
                 finish_background_pins(state.pipe, cancel)
@@ -19903,6 +20056,7 @@ class DiffusionBackend:
                 del cn_model
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
             self._cn_models[resolved_cn.id] = cn_model
+            self._cn_streams = streams
         key = (pipe_cls_name, resolved_cn.id)
         pipe = self._cn_pipes.get(key)
         if pipe is None:
@@ -21243,9 +21397,9 @@ class DiffusionBackend:
                             transformer_quant = state.transformer_quant,
                         ):
                             raise ValueError(
-                                "ControlNet is not supported for this model/quantisation on the "
-                                "diffusers engine (needs a bf16 or bnb-4bit load of a family with a "
-                                "ControlNet pipeline; not GGUF-via-diffusers or torchao fp8/int8)."
+                                "ControlNet is not supported for this model on this load. It runs on "
+                                "FLUX.1 and Qwen-Image (16-bit, FP8, INT8, bitsandbytes 4-bit and GGUF on "
+                                "the Diffusers engine) and on SDXL checkpoints that are not a GGUF."
                             )
                         # Decode the control image first so a bad one 400s before any CN download, at the OUTPUT size.
                         src = decode_b64_image(cn_image_b64, mode = "RGB")
@@ -21259,7 +21413,10 @@ class DiffusionBackend:
                         except FileNotFoundError as exc:
                             # An unknown CN id -> 400, not 500 (the route maps ValueError).
                             raise ValueError(str(exc)) from exc
-                        pipe = self._controlnet_pipe(state, resolved_cn, cancel)
+                        cn_batch = _activation_guard_batch(chunk_jobs(jobs, batch_size))
+                        pipe = self._controlnet_pipe(
+                            state, resolved_cn, cancel, (width, height, cn_batch)
+                        )
                         workflow = "controlnet"
                         cn_scale, cn_gstart, cn_gend = cn_strength, cn_gs, cn_ge
                         # Flux Union CN selects its head by an integer control_mode; map the type.
@@ -21658,6 +21815,9 @@ class DiffusionBackend:
                     guard_quadratic = _quadratic_attention(
                         guard_target, getattr(state, "attention_backend", None), pipe
                     )
+                    if guard_quadratic and edit_takes_extra_images(fam):
+                        # the measured price of a picture holds only where attention memory grows linearly
+                        guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
                     guard_cfg, extra_mib = split_aware_request_extra(
                         state.pipe,
                         guard_cfg,
@@ -21684,6 +21844,11 @@ class DiffusionBackend:
                         ),
                         step_cache = auto_step_cache_on,
                     )
+                    if workflow == "controlnet" and getattr(
+                        state.pipe, "_unsloth_measured_reserve", None
+                    ):
+                        # the measured reserve never saw the ControlNet blocks that stream beside the denoiser
+                        extra_mib = int(extra_mib) + _controlnet_window_mib(pipe)
                     if guard_kv_mib and getattr(state.pipe, "_unsloth_measured_reserve", None):
                         # the measured reserve never saw the cache: stream that much more of the denoiser
                         extra_mib = int(extra_mib) + guard_kv_mib
@@ -21743,6 +21908,17 @@ class DiffusionBackend:
                         except Exception:  # noqa: BLE001 - unknown keeps the flat estimate
                             guard_measured = None
 
+                    guard_controlnet_mib = None
+                    if workflow == "controlnet":
+                        guard_controlnet_mib = _controlnet_request_mib(
+                            pipe,
+                            guard_width,
+                            guard_height,
+                            guard_batch,
+                            streams = self._cn_streams,
+                            quadratic = guard_quadratic,
+                        )
+
                     def _guard_kwargs() -> dict:
                         return dict(
                             # Not the settled snapshot: its empty_cache() is wrong per generation (re-mallocs activations).
@@ -21766,10 +21942,34 @@ class DiffusionBackend:
                             ),
                             controlnet = workflow == "controlnet" and control_pil is not None,
                             measured_activation = guard_measured,
+                            controlnet_mib = guard_controlnet_mib,
                             persistent_mib = guard_kv_mib,
                             conditioned_denoise_mib = guard_flux3_denoise,
                             logger = logger,
                         )
+
+                    pictures_refusal = None
+                    whole_mib = (
+                        _whole_denoiser_mib(state)
+                        if ref_extra and edit_takes_extra_images(fam)
+                        else 0
+                    )
+                    if whole_mib:
+                        probe = {k: v for k, v in _guard_kwargs().items() if k != "logger"}
+                        fits = image_activation_verdict(**probe)
+                        need_mib = int(fits.tiled_needed_mib or fits.needed_mib or 0)
+                        free_mib = probe["device_memory"].free_mib
+                        if free_mib is not None and whole_mib + need_mib > int(free_mib):
+                            # The measured price does not fit beside the denoiser: the guard below decides by the flat
+                            # one, which lets a second picture through and stops a third (measured at 12 GB).
+                            guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
+                            if (
+                                fits.action != ACTIVATION_REFUSE
+                                and state.memory_mode != MEMORY_MODE_LOW_VRAM
+                            ):
+                                pictures_refusal = _pictures_beside_denoiser_message(
+                                    1 + len(ref_extra), whole_mib, need_mib, int(free_mib)
+                                )
 
                     if extra_mib > 0 and guard_reference_pixels > 0:
                         reference_need = load_covered_reference_need_mib(
@@ -21895,7 +22095,12 @@ class DiffusionBackend:
                     guard_kwargs = _release_graphs_for_guard(
                         state, guard_kwargs, _guard_kwargs, logger
                     )
-                    verdict = raise_on_image_activation_shortfall(**guard_kwargs)
+                    try:
+                        verdict = raise_on_image_activation_shortfall(**guard_kwargs)
+                    except ImageActivationShortfallError:
+                        if pictures_refusal is None:
+                            raise
+                        raise ImageActivationShortfallError(pictures_refusal) from None
                     if _hires_pass is not None and _hires_pass.preflight is not None:
                         _hires_pass.preflight(guard_kwargs)
                     _guard_layer_cards(
