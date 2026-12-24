@@ -6382,6 +6382,10 @@ export function createOpenAIStreamAdapter(
       const isManagedEngineForCompaction =
         !isExternalModelId(params.checkpoint) && runtime.loadedEngine !== "auto";
       const isNpuForCompaction = isNpuModelId(params.checkpoint);
+      const isTransformersForCompaction =
+        !isExternalModelId(params.checkpoint) &&
+        runtime.loadedIsGguf === false &&
+        runtime.loadedIsMlx === false;
       const isCloudForCompaction = isExternalModelId(params.checkpoint);
       // Taken once, so a retried request still carries it and the next turn does not.
       const compactNow =
@@ -7845,6 +7849,7 @@ export function createOpenAIStreamAdapter(
               isMlx: isMlxForCompaction,
               isManagedEngine: isManagedEngineForCompaction,
               isNpu: isNpuForCompaction,
+              isTransformers: isTransformersForCompaction,
               autoCompactEnabled: runtime.autoCompactEnabled,
               rolling: characterRun != null,
               compactNow,

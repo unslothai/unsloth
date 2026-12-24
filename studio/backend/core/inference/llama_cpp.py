@@ -5463,11 +5463,13 @@ def _pick_mmproj(
 
 
 def _mmproj_picker(
-    model: Optional[str], weight_path: Optional[str] = None
+    model: Optional[str],
+    weight_path: Optional[str] = None,
+    vision_on_cpu: bool = False,
 ) -> Callable[[list[str]], Optional[str]]:
     from utils.models.model_config import mmproj_order
 
-    order = mmproj_order(model, weight_path)
+    order = mmproj_order(model, weight_path, vision_on_cpu = vision_on_cpu)
     if not order:
         return _pick_mmproj
     weight = Path(weight_path).name if weight_path else None
@@ -17583,6 +17585,9 @@ _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
 _UNUSED_MTP_HEAD_ENV = "UNSLOTH_UNUSED_MTP_HEAD"
 # Smaller caches lost prefill (Qwen3.6-35B-A3B, 2.9 GB cache: 0.89-0.93x).
 _MOE_CACHE_ALL_MIN_MIB = 3072
+# Full micro-batch where only the smaller one keeps the band's 0.25 share (32 GB card, about 31 GB free). auto: Flash-Next,
+# "on": every MoE, "0": none.
+_MOE_CACHE_ALL_STEP_ENV = "UNSLOTH_MOE_CACHE_ALL_STEP"
 # gpt-oss-20b decoded 0.88x with the cache on an 8 GB card.
 _MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
 # Draft depth for the same models when their routed experts spill (#22618): 2 beats 1 on chat and code on every
@@ -33691,6 +33696,18 @@ class LlamaCppBackend:
             return False
         return not LlamaCppBackend._llama_server_runs_on_rocm()
 
+    def _moe_cache_takes_full_step(self, model_path: Optional[str]) -> bool:
+        """All_moe models, and by _MOE_CACHE_ALL_STEP_ENV those the band admitted first (_moe_cache_follow_main)."""
+        if self._moe_cache_all_moe(model_path):
+            return True
+        switch = _moe_switch(_MOE_CACHE_ALL_STEP_ENV)
+        if switch == "off" or not self._moe_cache_follow_main:
+            return False
+        return switch == "on" or (
+            getattr(self, "_architecture", None) == _MOE_CACHE_ANY_SPILL_ARCH
+            and not self._is_qwen4_model(model_path)
+        )
+
     def _moe_cache_all_min_share(self, model_path: Optional[str]) -> float:
         """Smallest resident share the all_moe gate admits: a few tokens' routed experts and llama.cpp's
         smallest cache (see _MOE_CACHE_ALL_MIN_TOKEN_SETS); 1.0 (nothing) when the experts are unpriced."""
@@ -38311,6 +38328,7 @@ class LlamaCppBackend:
         cancel_event: Optional[threading.Event] = None,
         near_path: Optional[str] = None,
         skip_fetch: Optional[Callable[[str], bool]] = None,
+        vision_on_cpu: bool = False,
     ) -> Optional[str]:
         """Downloads the mmproj, preferring mmproj-F16.gguf; falls back to a hand-added projector beside the cached weight only if the repo publishes none; else None."""
 
@@ -38318,18 +38336,24 @@ class LlamaCppBackend:
         if cancel_event.is_set():
             return None
 
-        from utils.models.model_config import mmproj_f16_unsafe, mmproj_precision
+        from utils.models.model_config import (
+            cached_f16_mmproj_unsafe,
+            mmproj_precision,
+            nemochonk_mmproj,
+        )
 
         names = (hf_repo, near_path)
-        pick = _mmproj_picker(hf_repo, near_path)
-        f16_unsafe = any(mmproj_f16_unsafe(n) for n in names)
+        pick = _mmproj_picker(hf_repo, near_path, vision_on_cpu)
+        f16_unsafe = any(cached_f16_mmproj_unsafe(n, vision_on_cpu) for n in names)
+        cached_f16: Optional[str] = None
         if f16_unsafe and near_path:
-            # Only a cached MiMo-VL F16 projector is broken; a cached BF16 / F32 one is reused as usual.
             cached = _companion_snapshot_sibling(near_path, pick)
             with contextlib.suppress(OSError):
-                if cached and mmproj_precision(cached) != "f16" and Path(cached).stat().st_size > 0:
-                    logger.info("Reusing cached mmproj: %s", cached)
-                    return cached
+                if cached and Path(cached).stat().st_size > 0:
+                    if mmproj_precision(cached) != "f16":
+                        logger.info("Reusing cached mmproj: %s", cached)
+                        return cached
+                    cached_f16 = cached
         outcome: dict = {}
         resolved = self._download_companion_gguf(
             hf_repo = hf_repo,
@@ -38351,6 +38375,15 @@ class LlamaCppBackend:
                 return resolved
             logger.info("Ignoring an empty mmproj resolved for %s: %s", hf_repo, resolved)
         elif outcome.get("listed_live") is True:
+            # Unlike MiMo-VL's, NemoChonk's F16 still reads most images on Vulkan: better than no vision.
+            if (
+                cached_f16
+                and skip_fetch is None
+                and not cancel_event.is_set()
+                and any(map(nemochonk_mmproj, names))
+            ):
+                logger.warning("mmproj download failed; using the cached %s", cached_f16)
+                return cached_f16
             # The fetch dropped: retry next Apply rather than launch a hand-added file. Offline falls back.
             return None
         if not near_path or cancel_event.is_set():
@@ -43187,6 +43220,11 @@ class LlamaCppBackend:
                                 **(
                                     {"skip_fetch": _vision_off_skips_projector}
                                     if disable_vision
+                                    else {}
+                                ),
+                                **(
+                                    {"vision_on_cpu": True}
+                                    if _resolved_mmproj_offload(extra_args) is False
                                     else {}
                                 ),
                             )
@@ -54171,7 +54209,7 @@ class LlamaCppBackend:
                         _all_moe_raise_ok
                         and _moe_cache_candidate
                         and _moe_cache_ram_ok
-                        and self._moe_cache_all_moe(model_path)
+                        and self._moe_cache_takes_full_step(model_path)
                         # Only a raise the band rules already started (a partial one) is completed.
                         and n_ubatch is not None
                         and n_ubatch != _full_raise[1]

@@ -10812,20 +10812,25 @@ def _torchcodec_load_failure(exc):
     return "refused" if "WinError 4551" in str(exc) else "native"
 
 
-def _torchcodec_would_only_be_refused():
-    """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
-    Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
-    if sys.platform != "win32" or "torchcodec" in sys.modules:
+def _smart_app_control_is_on():
+    """Reads one registry value. The same as in studio/backend/utils/code_integrity.py."""
+    if sys.platform != "win32":
         return False
     try:
         import winreg
         key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
-            if winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] != 1:
-                return False
-    except OSError:
+            return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
         return False
-    return not _ffmpeg_on_loader_path()
+
+
+def _torchcodec_would_only_be_refused():
+    """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
+    Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
+    if sys.platform != "win32" or "torchcodec" in sys.modules:
+        return False
+    return _smart_app_control_is_on() and not _ffmpeg_on_loader_path()
 
 
 _TORCHCODEC_FALLBACK_NOTES = {
