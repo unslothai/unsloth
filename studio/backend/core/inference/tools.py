@@ -17213,7 +17213,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     transcript = (
         query == ""
         or arguments.get("exact") is True
-        or any(key in arguments for key in ("role", "turn", "end_turn", "context", "cursor"))
+        or any(arguments.get(key) for key in ("role", "turn", "end_turn", "context", "cursor"))
     )
     if not isinstance(query, str) or (not transcript and not query.strip()):
         return "Error: query is empty."
