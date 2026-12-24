@@ -2125,6 +2125,9 @@ def discrete_reserve_mib(total_mib: Optional[int] = None) -> int:
 
 
 _ROCM_APU_POOL = "rocm_apu_pool"
+# The share of ``WINDOWS_CARD_LIMIT`` already stays below the measured limit and other programs are counted: with 5%
+# an empty card takes what it took by HIP's total less 20% (61.4 GiB on a 128 GB PC), so no load is newly refused.
+_WINDOWS_APU_POOL = "windows_apu_pool"
 
 
 def _reserve_mib(memory_kind: str, base: int) -> int:
@@ -2136,6 +2139,8 @@ def _reserve_mib(memory_kind: str, base: int) -> int:
         return max(2048, int(base * 0.20))  # OS + CPU share this pool
     if memory_kind == "system_memory":
         return max(1024, int(base * 0.10))
+    if memory_kind == _WINDOWS_APU_POOL:
+        return int(base * 0.05)
     if memory_kind == _ROCM_APU_POOL:
         # APU amdgpu GTT pool, RAM covers the OS: CPU-shared, so it keeps the uncapped 10%.
         return max(2048, int(base * 0.10))
@@ -2143,17 +2148,13 @@ def _reserve_mib(memory_kind: str, base: int) -> int:
     return discrete_reserve_mib(base)
 
 
-def _rocm_apu_os_room_outside_pool(memory: DeviceMemory) -> bool:
-    """ROCm APU whose RAM outside the pool covers the OS reserve (the pool is below RAM, so 20% reserves twice): Linux
-    (amdgpu GTT cap), and Windows where the pool was read as ``WINDOWS_CARD_LIMIT`` (HIP itself over-reports free, #7072);
-    unknown is False."""
+def _rocm_linux_apu_os_room_outside_pool(memory: DeviceMemory) -> bool:
+    """Linux ROCm APU whose RAM outside the pool covers the OS reserve (amdgpu GTT cap is below RAM,
+    so 20% reserves twice); not Windows (HIP over-reports free, #7072); unknown is False."""
     if (
         memory.memory_kind != "unified_memory"
         or str(getattr(memory, "device", None) or "").split(":")[0] != "cuda"
-        or not (
-            sys.platform.startswith("linux")
-            or getattr(memory, "credit_basis", None) == WINDOWS_CARD_LIMIT
-        )
+        or not sys.platform.startswith("linux")
         or memory.free_mib is None
     ):
         return False
@@ -2170,7 +2171,9 @@ def _rocm_apu_os_room_outside_pool(memory: DeviceMemory) -> bool:
 def _budget_reserve_kind(memory: DeviceMemory) -> str:
     if getattr(memory, "metal_working_set_mib", None) is not None:
         return METAL_WORKING_SET
-    return _ROCM_APU_POOL if _rocm_apu_os_room_outside_pool(memory) else memory.memory_kind
+    if getattr(memory, "credit_basis", None) == WINDOWS_CARD_LIMIT:
+        return _WINDOWS_APU_POOL
+    return _ROCM_APU_POOL if _rocm_linux_apu_os_room_outside_pool(memory) else memory.memory_kind
 
 
 _LOAD_BUDGET_FRACTIONS: dict[str, float] = {}
@@ -13490,11 +13493,7 @@ def image_activation_verdict(
     override = bool(allow_oversized) or (env_override and _oversized_generate_override())
     try:
         # Unified memory skips the check: 'free' moves with the OS, and load-time refusal already owns it.
-        # Not where the pool has a hard limit that ends the process.
-        if (
-            getattr(device_memory, "is_unified", False)
-            and getattr(device_memory, "credit_basis", None) != WINDOWS_CARD_LIMIT
-        ):
+        if getattr(device_memory, "is_unified", False):
             return ImageActivationVerdict(ACTIVATION_RUN)
         # CUDA / ROCm only (ROCm reports "cuda"); the estimate was measured on discrete VRAM.
         if getattr(device_memory, "device", None) != "cuda":

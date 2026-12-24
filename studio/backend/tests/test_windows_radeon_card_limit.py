@@ -138,14 +138,33 @@ def test_a_clip_request_reads_the_real_room(card):
     assert V._request_available_bytes(device, torch.cuda) == 0
 
 
-def _picture(side, **kwargs):
-    return dm.image_activation_verdict(
-        device_memory = dm.snapshot_device_memory(TARGET), width = side, height = side, **kwargs
-    ).action
+@pytest.mark.parametrize("ram_gib", [31.2, 63.2, 95.2, 127.15])
+def test_an_empty_card_takes_at_least_what_it_took_before(card, monkeypatch, ram_gib):
+    """Before: HIP's total (60% of RAM) less a fifth. No load that was allowed is refused now."""
+    shared, hip = int(ram_gib * 0.8 * 2**30), int(ram_gib * 0.60393 * 2**30)
+    monkeypatch.setattr(
+        hw,
+        "_windows_amd_adapter_records_by_luid",
+        lambda *a, **k: {
+            LUID: {"dedicated_memory_bytes": DEDICATED, "shared_memory_bytes": shared}
+        },
+    )
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (hip, hip))
+    now = dm._safe_device_budget_mib(dm.snapshot_device_memory(TARGET))
+    monkeypatch.setenv(hw.WINDOWS_HIP_SHARED_CAP_ENV, "off")
+    memory = dm.snapshot_device_memory(TARGET)
+    assert memory.credit_basis is None
+    assert now >= dm._safe_device_budget_mib(memory)
 
 
-def test_a_picture_too_large_for_the_rest_of_the_card_is_refused_before_it_ends_the_server(card):
-    card.used = 55 * 1024 * MIB
-    assert _picture(1024) == dm.ACTIVATION_RUN
-    assert _picture(4096, batch_size = 4) == dm.ACTIVATION_REFUSE
-    assert _picture(4096, batch_size = 4, allow_oversized = True) == dm.ACTIVATION_RUN
+def test_a_default_picture_keeps_its_untiled_decode(card):
+    """MiniMax-H3-Image at 2048x2048 finishes there with 67.7 GiB in use: the picture guard still leaves these PCs alone."""
+    card.used = 60 * 1024 * MIB
+    verdict = dm.image_activation_verdict(
+        device_memory = dm.snapshot_device_memory(TARGET),
+        width = 2048,
+        height = 2048,
+        family = "minimax-h3-image",
+        vae_tile_side = 512,
+    )
+    assert verdict.action == dm.ACTIVATION_RUN

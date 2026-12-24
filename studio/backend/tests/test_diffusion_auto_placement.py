@@ -549,7 +549,7 @@ def test_partly_used_big_card_places_the_companion_split_with_the_fixed_reserve(
 
 def test_the_apu_pool_keeps_the_uncapped_reserve(monkeypatch):
     memory = dm.DeviceMemory("cuda", "cuda:0", "unified_memory", 31 * GIB, 96 * GIB)
-    monkeypatch.setattr(dm, "_rocm_apu_os_room_outside_pool", lambda m: True)
+    monkeypatch.setattr(dm, "_rocm_linux_apu_os_room_outside_pool", lambda m: True)
     assert dm._safe_device_budget_mib(memory) == 31 * GIB - int(96 * GIB * 0.10)
 
 
