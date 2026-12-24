@@ -38,6 +38,7 @@ SCANNED_SCRIPTS = ENTRY_POINTS + (
     "studio/install_python_stack.py",
     "studio/install_q4nx_converter.py",
     "studio/install_sd_cpp_prebuilt.py",
+    "studio/install_second_torch.py",
     "studio/install_whisper_prebuilt.py",
     "studio/nvidia_probe.py",
     "studio/precompile_bytecode.py",
