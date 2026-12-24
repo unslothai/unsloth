@@ -10,7 +10,7 @@ import copy
 import json
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Collection, Literal, Mapping, Sequence
 from urllib.parse import urlparse
 
@@ -1874,6 +1874,16 @@ class ToolLoopController:
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
         result_text = self._cap_result(result_text, decision.tool_name)
+        address = decision.arguments.get("url") if decision.tool_name == "web_search" else None
+        # The end of a page read on from "start" is not all of it.
+        if address and not failed and "start" not in decision.arguments:
+            if _CUT_RESULT.search(result_text):
+                # What a cut page shows depends on the words, so it answers only for its own.
+                if self._whole_pages.pop(address, None):
+                    own_key = canonical_tool_call_key(decision.tool_name, decision.arguments)
+                    decision = replace(decision, key = own_key)
+            else:
+                self._whole_pages[address] = decision.key
         output = hash(result_text) if decision.output is None else decision.output
         outcome = (decision.key, output)
         # A reworded search is another call each time, so only the note on its result tells.
@@ -1954,13 +1964,6 @@ class ToolLoopController:
         if not failed:
             self._successful_keys.add(decision.key)
             self._results[decision.key] = completion.model_message()
-            address = decision.arguments.get("url") if decision.tool_name == "web_search" else None
-            # The end of a page read on from "start" is not all of it.
-            if address and "start" not in decision.arguments:
-                if _CUT_RESULT.search(result_text):
-                    self._whole_pages.pop(address, None)
-                else:
-                    self._whole_pages[address] = decision.key
             if self._mcp_search and decision.tool_name == MCP_TOOL_SEARCH_NAME:
                 names = {
                     _tool_name_from_schema(spec)

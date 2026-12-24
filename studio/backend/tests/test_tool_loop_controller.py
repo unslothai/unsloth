@@ -317,8 +317,12 @@ def test_a_whole_page_that_comes_back_cut_can_be_read_for_other_words():
     controller.messages_to_send([])
     again = read("call_b", "ticket prices")
     assert again.action == "execute"
-    controller.record_result(again, "Page" + _PAGE_READ_ON_NOTICE.format(9000, 4000))
+    cut = controller.record_result(again, "Page" + _PAGE_READ_ON_NOTICE.format(9000, 4000))
     assert read("call_c", "parking").action == "execute"
+    assert read("call_d", "ticket prices").action == "duplicate"
+    # Its own result is gone and the new one quotes the page for other words.
+    controller.messages_to_send([cut.model_message()])
+    assert read("call_e", "opening hours").action == "execute"
 
 
 def test_reading_on_from_the_same_place_is_a_duplicate_whatever_is_looked_for():
