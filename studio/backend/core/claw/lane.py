@@ -403,7 +403,9 @@ class ChatLane:
         await self.tell_small_window(context, state.get("context"))
 
         def read_history() -> list[dict]:
-            return prompt.history_messages(thread_id, with_tools = with_tools)
+            return prompt.history_messages(
+                thread_id, with_tools = with_tools, window = state.get("context")
+            )
 
         history = await asyncio.to_thread(read_history)
         seen = "\n".join(str(m["content"]) for m in history if m["role"] == "user")

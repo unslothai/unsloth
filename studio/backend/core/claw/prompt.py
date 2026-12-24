@@ -320,28 +320,47 @@ def _assistant_messages(
     return out
 
 
-def history_messages(thread_id: str, *, with_tools: bool = True) -> list[dict]:
+def _while_away(reports: list[tuple[dict, str]], limit: int) -> str:
+    """A night of reports can be longer than the window: the newest ones, and how many came before."""
+    kept: list[str] = []
+    for delivery, text in reversed(reports):
+        note = delivery_note(delivery, text if len(text) <= limit else text[:limit] + "\n[... cut]")
+        if kept and sum(map(len, kept)) + len(note) > limit:
+            break
+        kept.append(note)
+    if left := len(reports) - len(kept):
+        jobs = ", ".join(dict.fromkeys(str(d.get("job") or "a job") for d, _ in reports[:left]))
+        kept.append(f"[Not shown here: {left} earlier reports ({jobs}). The owner has them.]")
+    return "\n\n".join(reversed(kept))
+
+
+def history_messages(
+    thread_id: str,
+    *,
+    with_tools: bool = True,
+    window: Optional[int] = None,
+) -> list[dict]:
     from core.scheduled_tasks.scheduler import _shown_branch
     from storage import studio_db
 
     branch = _shown_branch(studio_db.list_chat_messages(thread_id))
     turns: list[dict] = []
     counter = [0]
-    away: list[str] = []
+    away: list[tuple[dict, str]] = []
     for message in branch:
         role = message.get("role")
         delivery = ((message.get("metadata") or {}).get("claw") or {}).get("delivery")
         if role == "assistant" and isinstance(delivery, dict):
             text = _text_of(message.get("content"))
             if text:
-                away.append(delivery_note(delivery, text))
+                away.append((delivery, text))
             continue
         if role == "user":
             text = user_text(message)
             if not text:
                 continue
             if away:
-                text = "\n\n".join([*away, text])
+                text = f"{_while_away(away, fit.away_chars(window))}\n\n{text}"
                 away = []
             if turns and turns[-1]["role"] == "user":
                 turns[-1]["content"] += "\n\n" + text

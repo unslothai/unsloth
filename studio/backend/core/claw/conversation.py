@@ -236,7 +236,7 @@ class Conversation:
         context = claw.context("chat")
         files = await asyncio.to_thread(memory_view.held, thread_id)
         system = await asyncio.to_thread(claw.system_prompt, "chat", context, None, window, files)
-        history = await asyncio.to_thread(prompt.history_messages, thread_id)
+        history = await asyncio.to_thread(prompt.history_messages, thread_id, window = window)
         messages = [{"role": "system", "content": system}, *history]
         if len(messages) == 1:
             messages.append({"role": "user", "content": "."})

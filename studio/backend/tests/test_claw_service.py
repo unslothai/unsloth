@@ -788,3 +788,20 @@ async def test_the_owners_earlier_words_come_with_a_question(claw):
     await _send_in_window(service, "Is the cat asleep?")
     assert script.calls[-1]["messages"][: len(asked)] == asked
     assert "Biscuit" not in script.calls[-1]["messages"][-1]["content"]
+
+
+async def test_a_night_of_reports_leaves_room_for_the_question(claw):
+    from core.claw import fit, prompt
+
+    service, _, _ = claw
+    await _send_in_window(service, "Good night")
+    thread = store.get_state("thread_id")
+    for number in range(60):
+        item = {"id": uuid.uuid4().hex, "kind": "finding", "job": "disk", "jobKind": "job", "at": number}
+        service.conversation.write_delivery(thread, {**item, "text": f"Report {number}: " + "x " * 200})
+    await _send_in_window(service, "Anything new?")
+    short = prompt.history_messages(thread, window = 8192)[-2]["content"]
+    assert len(short) < fit.away_chars(8192) + 1000
+    assert "Report 59:" in short and "Report 0:" not in short and short.endswith("Anything new?")
+    assert "earlier reports (disk)" in short
+    assert "Report 0:" in prompt.history_messages(thread)[-2]["content"]

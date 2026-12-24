@@ -14,6 +14,7 @@ MEMORY_SHARE = 0.4
 SHORT_INTRO_BELOW = 9216
 LAST_REPLY_SHARE = 0.25
 REPLY_END_TOKENS = 500
+AWAY_SHARE = 0.12
 STUDIO_GUIDANCE_TOKENS = 320
 
 _OPTIONAL: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -103,6 +104,10 @@ def end_of(text: str, limit: int) -> str:
     kept = text[low:]
     line = kept.find("\n") + 1
     return kept[line:] if line < len(kept) // 2 else kept
+
+
+def away_chars(window: Optional[int]) -> int:
+    return int((room(window) if window else 200_000) * AWAY_SHARE * 3.6)
 
 
 def memory_tokens(window: int, used: int) -> int:
