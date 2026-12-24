@@ -256,13 +256,19 @@ def test_rows_that_place_the_picture_with_the_models_own_token(as_list, first):
 
 @pytest.mark.parametrize("mapped", [False, True], ids = ["detected", "mapped"])
 @pytest.mark.parametrize("cell", [lambda: _image(), lambda: [_image()]], ids = ["single", "list"])
-def test_the_models_own_token_gets_its_picture_from_any_column(cell, mapped):
+@pytest.mark.parametrize(
+    "image_column, column", [("image", "messages"), ("images", "texts"), ("images", "dialog")]
+)
+def test_the_models_own_token_gets_its_picture_from_any_column(image_column, column, cell, mapped):
+    if column == "dialog" and not mapped:
+        pytest.skip("only a mapping names this column")
     text = "<|vision_start|><|image_pad|><|vision_end|>Why?"
-    rows = Dataset.from_list([{"image": cell(), "messages": _messages(text)}] * 2)
+    rows = Dataset.from_list([{image_column: cell(), column: _messages(text)}] * 2)
     tokenizer = SimpleNamespace(chat_template = "x", image_token = "<|image_pad|>")
 
-    result = _run(rows, {"image": "image", "messages": "text"} if mapped else None, tokenizer)
+    result = _run(rows, {image_column: "image", column: "text"} if mapped else None, tokenizer)
 
+    assert result["success"], result["errors"]
     for row in result["dataset"]:
         assert row["messages"][0]["content"] == [{"type": "text", "text": text}]
         assert [image.getpixel((0, 0)) for image in row["images"]] == [RED]

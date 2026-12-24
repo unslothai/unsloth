@@ -16,6 +16,7 @@ from .format_detection import (
     detect_video_structure,
     video_sample,
     first_cell,
+    is_image_chat,
     is_text_chat,
     _VIDEO_TEXT_KEYWORDS,
 )
@@ -1131,7 +1132,12 @@ def format_and_template_dataset(
             if (
                 user_vlm_image_column in first
                 and user_vlm_text_column in first
-                and is_text_chat(first_cell(dataset, user_vlm_text_column, 100), ("text", "image"))
+                and is_image_chat(
+                    first_cell(dataset, user_vlm_text_column, 100),
+                    user_vlm_image_column,
+                    user_vlm_text_column,
+                    ("text", "image"),
+                )
             ):
                 vlm_structure = {
                     "format": "sharegpt_with_images",

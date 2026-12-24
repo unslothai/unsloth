@@ -1128,6 +1128,17 @@ def is_text_chat(
     return True
 
 
+def is_image_chat(
+    value,
+    image_column,
+    chat_column,
+    part_types = ("text",),
+) -> bool:
+    # The collator itself pairs a model's own token with `images`, for the two chat columns it reads.
+    collated = image_column == "images" and chat_column in ("messages", "conversations")
+    return is_text_chat(value, part_types, own_tokens = not collated)
+
+
 def _image_column(row, columns):
     def _holds_picture(value):
         if isinstance(value, dict) and "bytes" in value and not value["bytes"]:
@@ -1181,8 +1192,7 @@ def _find_image_chat(dataset):
             if images and all(_is_picture(value, col in named) for value in images):
                 found.append(col)
         image_col = _image_column(row, found) if found else None
-        # The collator itself pairs the model's own token with `images`, and only that column.
-        if image_col and (image_col != "images" or is_text_chat(row[chat_col])):
+        if image_col and is_image_chat(row[chat_col], image_col, chat_col):
             return image_col, chat_col
     return None
 
