@@ -18,14 +18,13 @@ import { ArrowRight01Icon, Rocket01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { useChatSettings } from "../api/chat-base";
-import { chatSessionFields, userMessage } from "../api/chat-session";
+import { snapshotChatTurn } from "../api/chat-session";
 import {
   type BaseSetting,
   type ChatFeatures,
   chatFeaturesText,
   modelShort,
   SESSION_PROMPT_ID,
-  SESSION_THREADS,
   pinnedFields,
   variedFields,
 } from "../lib/bench-math";
@@ -70,7 +69,7 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
     const read = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        chatSessionFields([userMessage("preview", SESSION_THREADS[0][0])])
+        snapshotChatTurn()
           .then((r) => alive && setFeatures(r.features))
           .catch(() => alive && setFeatures(null));
       }, 250);

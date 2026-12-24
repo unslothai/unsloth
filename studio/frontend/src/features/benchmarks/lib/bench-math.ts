@@ -565,7 +565,6 @@ const SPEC_MODE_BOOL_FLAGS = ["--spec-default"];
 const DRAFT_SOURCE_FLAGS = ["--spec-draft-model", "-md", "--model-draft", "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft"];
 const NO_MODEL_DRAFTER: ReadonlySet<Family> = new Set(["off", "ngram"]);
 const CONTEXT_FLAGS = ["-c", "--ctx-size"];
-const PARALLEL_FLAGS = ["-np", "--parallel"];
 const KV_CACHE_FLAGS = ["-ctk", "--cache-type-k", "-ctv", "--cache-type-v"];
 const DRAFT_CACHE_FLAGS = [
   "-ctkd",
@@ -576,11 +575,10 @@ const DRAFT_CACHE_FLAGS = [
   "--spec-draft-type-v",
 ];
 
-/** The flag as the loader reads it: underscores fold to hyphens in long flags, and -np8 is -np. */
+/** The flag as the loader reads it: underscores fold to hyphens in long flags. */
 function flagName(arg: string): string {
   const name = arg.trim().split("=", 1)[0];
-  if (name.startsWith("--")) return name.replace(/_/g, "-");
-  return /^-np[-+]?\d/.test(name) ? "-np" : name;
+  return name.startsWith("--") ? name.replace(/_/g, "-") : name;
 }
 
 function stripFlags(
@@ -592,8 +590,7 @@ function stripFlags(
   for (let i = 0; i < args.length; i++) {
     const name = flagName(args[i]);
     if (valueFlags.includes(name)) {
-      const attached = args[i].includes("=") || (name === "-np" && args[i].trim() !== "-np");
-      if (!attached) i++;
+      if (!args[i].includes("=")) i++;
       continue;
     }
     if (boolFlags.includes(name)) continue;
@@ -626,7 +623,6 @@ export function variantLoad<T extends LoadPayload>(
     );
   if (extra?.some((a) => NGRAM_FLAGS.includes(a))) baseArgs = stripFlags(baseArgs, NGRAM_FLAGS);
   if (load.max_seq_length !== undefined) baseArgs = stripFlags(baseArgs, CONTEXT_FLAGS);
-  if (load.n_parallel !== undefined) baseArgs = stripFlags(baseArgs, PARALLEL_FLAGS);
   if (load.cache_type_kv !== undefined) baseArgs = stripFlags(baseArgs, KV_CACHE_FLAGS);
   if (load.spec_draft_cache_type !== undefined) baseArgs = stripFlags(baseArgs, DRAFT_CACHE_FLAGS);
   return {
@@ -862,56 +858,6 @@ export interface PromptSet {
 
 // Several per set: ngram's cache learns a repeated answer, so one prompt would measure copying.
 // Each turn replays the whole history the way chat does. See api/chat-session.ts.
-
-export interface SessionToolCall {
-  id: string;
-  name: string;
-  args: Record<string, unknown>;
-  argsText: string;
-  result?: string;
-  provenance?: unknown;
-}
-
-/** One piece of a session reply, kept in the order it streamed, as chat replays it. */
-export type SessionPart =
-  | { type: "text"; text: string }
-  | { type: "reasoning"; text: string }
-  | { type: "tool-call"; call: SessionToolCall };
-
-export function notePartText(parts: SessionPart[], type: "text" | "reasoning", text: string): void {
-  if (!text) return;
-  const last = parts.at(-1);
-  if (last?.type === type) last.text += text;
-  else parts.push({ type, text });
-}
-
-export function toolCallsOf(parts: readonly SessionPart[]): SessionToolCall[] {
-  return parts.flatMap((p) => (p.type === "tool-call" ? [p.call] : []));
-}
-
-/** Record a server tool event. A large call starts twice under one id: a provisional start with no
- *  arguments, then the real one. Ids can repeat across rounds, so only a call without a result matches. */
-export function noteToolEvent(parts: SessionPart[], event: Record<string, unknown>): void {
-  const tools = toolCallsOf(parts);
-  const open = tools.find((t) => t.id === event.tool_call_id && t.result === undefined);
-  if (event.type === "tool_end") {
-    if (open) open.result = typeof event.result === "string" ? event.result : "";
-    return;
-  }
-  const args =
-    event.arguments && typeof event.arguments === "object"
-      ? (event.arguments as Record<string, unknown>)
-      : {};
-  const call: SessionToolCall = {
-    id: String(event.tool_call_id ?? `tool-${tools.length}`),
-    name: String(event.tool_name ?? ""),
-    args,
-    argsText: typeof event.arguments_text === "string" ? event.arguments_text : JSON.stringify(args),
-    provenance: event.provenance,
-  };
-  if (open) Object.assign(open, call);
-  else parts.push({ type: "tool-call", call });
-}
 
 /** A session turn's request body from chat's builders. Drops what ties it to a chat (thread id, Max
  *  Tokens) and the history's own `rolling` flag, which rides in the extras, not the body. */

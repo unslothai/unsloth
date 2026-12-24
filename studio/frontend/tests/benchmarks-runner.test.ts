@@ -37,6 +37,8 @@ const page = Object.assign(new EventTarget(), {
 globalThis.window = page as unknown as Window & typeof globalThis;
 
 let adopted: Body[] = [];
+let snapshots = 0;
+let deleted: { ids: string[]; deleteFiles?: boolean } | null = null;
 let caps: Body = {};
 let onChat: ((signal: AbortSignal) => Response) | null = null;
 const chatState = {
@@ -85,6 +87,10 @@ const chat = {
     record(LOAD, body, options);
     return onLoad(body, options.signal);
   },
+  deleteChatThreads: async (ids: string[], args: { deleteFiles?: boolean }) => {
+    deleted = { ids: [...ids], ...args };
+    return [];
+  },
   unloadModel: async (body: Body, headers: unknown) => void record(UNLOAD, body, { headers }),
 };
 const authFetch = async (path: string, init: RequestInit = {}) => {
@@ -117,7 +123,19 @@ const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "@/lib/keepalive-budget": { isUnderKeepaliveBudget: () => true },
   "@/hooks/gpu-memory-display": { gpuMemoryDisplay: () => ({}) },
   "@/hooks/gpu-vram": { resolveGpuVramUsedGb: () => null },
-  "./chat-session": {},
+  "./chat-session": {
+    createReplyRecorder: () => ({ add() {}, content: () => [], toolNames: () => [] }),
+    snapshotChatTurn: async () => {
+      snapshots++;
+      return { fields: { enable_tools: true }, system: null, features: { tools: ["python"] } };
+    },
+    sessionTurnFields: async (_: unknown, history: unknown[], id: string) => ({
+      session_id: id,
+      messages: history,
+    }),
+    userMessage: (id: string) => ({ id }),
+    assistantMessage: (id: string) => ({ id }),
+  },
   "../lib/chat-hold": hold,
   "./chat-base": chatBase,
   "../lib/bench-math": math,
@@ -379,4 +397,16 @@ test("an ngram sweep skips the combined rows a legacy build would run identicall
   caps = { ngram_mod_flavor: "new" };
   const current = await run({ sweep: "ngram", variants });
   assert.deepEqual(current.outcomes.map((o) => o.state), ["done", "done"]);
+});
+
+test("a chat-session sweep reads chat once and gives each conversation its own sandbox", async () => {
+  snapshots = 0;
+  const finished = await run({ promptSet: "session", repetitions: 2 });
+  assert.equal(snapshots, 1);
+  assert.deepEqual(finished.meta.chat, { tools: ["python"] });
+  const turns = calls.filter((c) => c.path === "/v1/chat/completions").map((c) => String(c.body.session_id));
+  const ids = [...new Set(turns)];
+  assert.ok(ids.length > 1);
+  for (const id of ids) assert.equal(turns.filter((x) => x === id).length, math.SESSION_TURNS);
+  assert.deepEqual(deleted, { ids, deleteFiles: true });
 });
