@@ -45,7 +45,6 @@ def _pin_inventory(
         {"vendor": "amd", "name": "AMD Radeon(TM) 8060S Graphics"},
         {"vendor": "amd", "name": "AMD Radeon(TM) 8050S Graphics"},
         {"vendor": "amd", "name": "AMD Radeon(TM) Graphics", "gfx": "gfx1151"},
-        {"vendor": "amd", "name": None, "gfx_candidates": ["gfx1151"]},
     ],
 )
 def test_a_strix_halo_igpu_is_recognised_from_the_inventory(monkeypatch, device):
@@ -66,7 +65,7 @@ def test_other_gpus_are_not_strix_halo(monkeypatch, device):
     assert hw.strix_halo_gpu_present() is False
 
 
-def test_linux_without_rocm_userspace_falls_back_to_kfd(monkeypatch):
+def test_linux_reads_the_arch_from_kfd(monkeypatch):
     nameless = {"vendor": "amd", "name": None}
     _pin_inventory(monkeypatch, _inventory(nameless), system = "Linux", kfd = ["gfx1151"])
     assert hw.strix_halo_gpu_present() is True
@@ -92,6 +91,17 @@ def test_a_nameless_amd_gpu_with_no_kfd_answer_is_unknown_not_no(monkeypatch):
     _pin_inventory(
         monkeypatch, _inventory(nameless, dict(nameless)), system = "Linux", kfd = ["gfx1150"]
     )
+    assert hw.strix_halo_gpu_present() is None
+
+
+def test_rocminfo_candidates_do_not_identify_an_adapter(monkeypatch):
+    # HSA_OVERRIDE_GFX_VERSION=11.5.1 on a Strix Point.
+    spoofed = {"vendor": "amd", "name": None, "gfx_candidates": ["gfx1151"]}
+    _pin_inventory(monkeypatch, _inventory(spoofed), system = "Linux", kfd = ["gfx1150"])
+    assert hw.strix_halo_gpu_present() is False
+    # ROCm exposes only the dGPU, and its arch is copied onto the iGPU's row.
+    shared = {"vendor": "amd", "name": None, "gfx_candidates": ["gfx1201"]}
+    _pin_inventory(monkeypatch, _inventory(shared, dict(shared)), system = "Linux", kfd = None)
     assert hw.strix_halo_gpu_present() is None
 
 

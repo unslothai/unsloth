@@ -1319,40 +1319,30 @@ def _rocm_supported_gfx_from_gpu_name(name: str) -> Optional[str]:
 def strix_halo_gpu_present() -> Optional[bool]:
     """Whether an AMD GPU on this host is Strix Halo (gfx1151), or None when the AMD probes could not say or have not run yet. Never waits on a probe: it runs on a request path."""
     inventory = get_physical_gpu_inventory(block = False)
-    name_pattern = next(pattern for pattern, arch in _GPU_NAME_GFX_TABLE if arch == "gfx1151")
-    unclassified = 0
-    for device in inventory.get("devices") or []:
-        if device.get("vendor") != "amd":
-            continue
-        archs = [
-            str(arch).lower()
-            for arch in (device.get("gfx"), *(device.get("gfx_candidates") or []))
-            if arch
-        ]
-        if "gfx1151" in archs or re.search(name_pattern, device.get("name") or "", re.IGNORECASE):
-            return True
-        named = any(
-            re.search(p, device.get("name") or "", re.IGNORECASE)
-            for p, _arch in _GPU_NAME_GFX_TABLE
-        )
-        unclassified += not (archs or named)
+    amd_devices = [d for d in inventory.get("devices") or [] if d.get("vendor") == "amd"]
     if platform.system() == "Linux":
-        # sysfs carries no name and rocminfo may not exist; amdkfd names the arch regardless.
+        # Not gfx_candidates: rocminfo's host-wide list, which HSA_OVERRIDE_GFX_VERSION rewrites.
         from . import amd
-        targets = amd.amd_kfd_gpu_gfx_targets()
-        if targets is not None and "gfx1151" in targets:
-            return True
-        # Blank: the node has no gfx_target_version.
-        if targets and "" in targets:
-            return None
-        if unclassified and len(targets or []) >= unclassified:
-            return False
-    if unclassified:
-        # Not False, which the caller caches.
-        return None
+        archs = [arch or None for arch in amd.amd_kfd_gpu_gfx_targets() or []]
+        archs += [None] * (len(amd_devices) - len(archs))
+    else:
+        archs = [
+            device.get("gfx")
+            or next(
+                (
+                    arch
+                    for pattern, arch in _GPU_NAME_GFX_TABLE
+                    if re.search(pattern, device.get("name") or "", re.IGNORECASE)
+                ),
+                None,
+            )
+            for device in amd_devices
+        ]
+    if "gfx1151" in archs:
+        return True
     unanswered = inventory.get("unanswered") or []
     # Unknown with no vendor named is the cold cache.
-    if "amd" in unanswered or (inventory.get("unknown") and not unanswered):
+    if None in archs or "amd" in unanswered or (inventory.get("unknown") and not unanswered):
         return None
     return False
 
