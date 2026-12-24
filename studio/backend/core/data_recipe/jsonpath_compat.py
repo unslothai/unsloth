@@ -34,7 +34,7 @@ _MULTI_LINE = re.compile(r"(?<!\\)\(\?[a-zA-Z]*m")
 _PATTERN_SECONDS = 5
 
 
-# What a step finds: () is a path that is not there, [] a search that found nothing. count() and length() tell them apart.
+# As the library: a tuple is one node, or none if the path is not there. A list is a search, also with one node or none.
 def _children(node):
     if isinstance(node, dict):
         node = list(node.values())
@@ -131,11 +131,11 @@ def _finds(whole):
 
 
 def _one(nodes):
-    return nodes[0] if len(nodes) == 1 else _NOTHING
+    return nodes[0] if nodes and isinstance(nodes, tuple) else _NOTHING
 
 
 def _length(nodes):
-    if nodes != () and len(nodes) != 1:
+    if isinstance(nodes, list):
         return len(nodes)  # As the library.
     value = _one(nodes)
     return len(value) if isinstance(value, (str, list, dict)) else _NOTHING
@@ -157,7 +157,7 @@ def _with_two(ask, first = object):
 _FUNCTIONS = {
     "length": ("value", 1, _length),
     "count": ("value", 1, lambda nodes: _NOTHING if nodes == () else len(nodes)),
-    "value": ("nodes", 1, lambda nodes: nodes if len(nodes) == 1 else []),
+    "value": ("nodes", 1, lambda nodes: tuple(nodes) if len(nodes) == 1 else ()),
     "match": ("logical", 2, _finds(whole = True)),
     "search": ("logical", 2, _finds(whole = False)),
     "in": ("logical", 2, _with_two(lambda value, there: there(value))),
@@ -238,7 +238,7 @@ class _Parser:
                         return ()
                     several = len(found) > 1 or isinstance(found[0], list)
                 nodes = [each for some in found for each in some]
-            return nodes
+            return nodes if several else tuple(nodes)
 
         return run, single
 
@@ -411,7 +411,7 @@ class _Parser:
     def as_nodes(self, kind, run):
         if kind == "logical":
             self.fail("a value or a query")
-        return lambda *at: [value for value in [run(*at)] if value is not _NOTHING]
+        return lambda *at: tuple(value for value in [run(*at)] if value is not _NOTHING)
 
 
 def _there(nodes):
