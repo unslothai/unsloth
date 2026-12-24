@@ -20970,7 +20970,10 @@ class LlamaCppBackend:
             or _extra_args_set_any_flag(extra_args, {"--no-jinja"})
         ):
             return repaired
-        return open_inkling_answer_without_thinking(repaired or self._chat_template) or repaired
+        from core.inference.template_capabilities import show_tools
+
+        current = repaired or self._chat_template
+        return open_inkling_answer_without_thinking(current) or show_tools(current) or repaired
 
     @property
     def supports_reasoning(self) -> bool:
