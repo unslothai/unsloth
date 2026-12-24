@@ -270,6 +270,57 @@ def test_qwen4_host_ngram_table_replays(host, model, monkeypatch, bsz, pads):
 
 
 @host_only
+@pytest.mark.parametrize("bsz,pads", [(1, ()), (3, (3, 0, 5))])
+def test_qwen4_frozen_ngram_table_replays(host, model, monkeypatch, bsz, pads):
+    # GGUF and large checkpoints load the table as unsloth_zoo's parameter-free class, whose host read cannot be
+    # recorded either: its rows are looked up before the replay too.
+    frozen = pytest.importorskip("unsloth_zoo.frozen_table_store")
+    (module,) = [m for m in model.modules() if hasattr(m, "ngram_embedding")]
+    real = module.ngram_embedding
+
+    class Store:
+        num_rows = real.num_embeddings
+
+        def resident_on(self, device):
+            return True
+
+        def gather(
+            self,
+            ids,
+            dtype = None,
+            host_ids = None,
+        ):
+            if host.recording:
+                raise RuntimeError("a host read cannot be recorded")
+            return torch.nn.functional.embedding(ids, real.weight).to(dtype)
+
+    table = frozen.UnslothFrozenTableEmbedding(
+        real.num_embeddings, real.embedding_dim, dtype = real.weight.dtype
+    )
+    table.frozen_table_store = Store()
+    ids, mask = _ids(bsz, pads = pads)
+    new = 24
+    eager = _generate(model, ids, mask, False, new, [])
+    for name in (GG._ATTR, GG._NGRAM_MODULES):
+        model.__dict__.pop(name, None)
+    module.ngram_embedding = table
+    try:
+        graphed = _generate(model, ids, mask, True, new, [])
+        s = GG.stats(model)
+        first = GG._fingerprint(model)
+        table.frozen_table_store = Store()
+        other = GG._fingerprint(model)
+    finally:
+        module.ngram_embedding = real
+        for name in (GG._ATTR, GG._NGRAM_MODULES):
+            model.__dict__.pop(name, None)
+    assert torch.equal(eager, graphed), s
+    assert s["captures"] == 1 and s["validations"] == 1 and s["replays"] == new - 2, s
+    assert s["refusals"] == {} and s["check"]["mismatches"] == 0, s
+    assert first is not None and other != first  # another table re-captures
+
+
+@host_only
 def test_qwen4_host_ngram_rows_are_validated(host, model, monkeypatch):
     # Rows that differ from the forward's own lookup fail validation: the key stays eager, tokens unchanged.
     model.__dict__.pop(GG._ATTR, None)
