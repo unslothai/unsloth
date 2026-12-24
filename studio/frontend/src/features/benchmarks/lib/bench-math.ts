@@ -872,9 +872,27 @@ export interface SessionToolCall {
   provenance?: unknown;
 }
 
+/** One piece of a session reply, kept in the order it streamed, as chat replays it. */
+export type SessionPart =
+  | { type: "text"; text: string }
+  | { type: "reasoning"; text: string }
+  | { type: "tool-call"; call: SessionToolCall };
+
+export function notePartText(parts: SessionPart[], type: "text" | "reasoning", text: string): void {
+  if (!text) return;
+  const last = parts.at(-1);
+  if (last?.type === type) last.text += text;
+  else parts.push({ type, text });
+}
+
+export function toolCallsOf(parts: readonly SessionPart[]): SessionToolCall[] {
+  return parts.flatMap((p) => (p.type === "tool-call" ? [p.call] : []));
+}
+
 /** Record a server tool event. A large call starts twice under one id: a provisional start with no
  *  arguments, then the real one. Ids can repeat across rounds, so only a call without a result matches. */
-export function noteToolEvent(tools: SessionToolCall[], event: Record<string, unknown>): void {
+export function noteToolEvent(parts: SessionPart[], event: Record<string, unknown>): void {
+  const tools = toolCallsOf(parts);
   const open = tools.find((t) => t.id === event.tool_call_id && t.result === undefined);
   if (event.type === "tool_end") {
     if (open) open.result = typeof event.result === "string" ? event.result : "";
@@ -892,7 +910,7 @@ export function noteToolEvent(tools: SessionToolCall[], event: Record<string, un
     provenance: event.provenance,
   };
   if (open) Object.assign(open, call);
-  else tools.push(call);
+  else parts.push({ type: "tool-call", call });
 }
 
 /** A session turn's request body from chat's builders. Drops what ties it to a chat (thread id, Max

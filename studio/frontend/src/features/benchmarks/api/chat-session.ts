@@ -7,9 +7,9 @@
 // tool loop. No thread id is sent, so nothing lands in chat's history, memory or search.
 
 import type { ThreadMessage } from "@assistant-ui/react";
-import { useChatRuntimeStore } from "@/features/chat";
+import { parseAssistantContent, useChatRuntimeStore } from "@/features/chat";
 import { modelReadsSamplingSeed } from "@/features/chat/types/runtime";
-import { type ChatFeatures, type SessionToolCall, sessionRequestBody } from "../lib/bench-math";
+import { type ChatFeatures, type SessionPart, sessionRequestBody } from "../lib/bench-math";
 
 export function userMessage(id: string, text: string): ThreadMessage {
   return {
@@ -22,12 +22,7 @@ export function userMessage(id: string, text: string): ThreadMessage {
   } as unknown as ThreadMessage;
 }
 
-export function assistantMessage(
-  id: string,
-  text: string,
-  reasoning: string,
-  tools: readonly SessionToolCall[],
-): ThreadMessage {
+export function assistantMessage(id: string, parts: readonly SessionPart[]): ThreadMessage {
   return {
     id,
     role: "assistant",
@@ -35,17 +30,23 @@ export function assistantMessage(
     status: { type: "complete", reason: "stop" },
     metadata: { custom: {} },
     content: [
-      ...(reasoning ? [{ type: "reasoning", text: reasoning }] : []),
-      ...tools.map((t) => ({
-        type: "tool-call",
-        toolCallId: t.id,
-        toolName: t.name,
-        args: t.args,
-        argsText: t.argsText,
-        ...(t.result !== undefined ? { result: t.result } : {}),
-        ...(t.provenance ? { provenance: t.provenance } : {}),
-      })),
-      ...(text ? [{ type: "text", text }] : []),
+      ...parts.flatMap((p): object[] => {
+        // Thinking can arrive as <think> markup in the text; chat splits it out the same way.
+        if (p.type === "text") return parseAssistantContent(p.text);
+        if (p.type === "reasoning") return [p];
+        const t = p.call;
+        return [
+          {
+            type: "tool-call",
+            toolCallId: t.id,
+            toolName: t.name,
+            args: t.args,
+            argsText: t.argsText,
+            ...(t.result !== undefined ? { result: t.result } : {}),
+            ...(t.provenance ? { provenance: t.provenance } : {}),
+          },
+        ];
+      }),
     ],
   } as unknown as ThreadMessage;
 }
