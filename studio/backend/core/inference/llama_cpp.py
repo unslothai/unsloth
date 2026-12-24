@@ -16462,6 +16462,19 @@ def _hip_prompt_gfx11_moe(arch: str, cmd: Sequence[str], env: Mapping[str, str])
     return tuple(dims.get(key) for key in keys) == _HIP_PROMPT_GFX11_MOE[arch][0]
 
 
+def _argv_gguf_ints_match(
+    cmd: Sequence[str], env: Mapping[str, str], *measured: Mapping[str, int]
+) -> bool:
+    """The GGUF header of the launch has every value of one of ``measured``; False if unreadable."""
+    model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    if not model:
+        return False
+    from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
+
+    found = read_gguf_ints(str(model), {key for want in measured for key in want})
+    return any(all(found.get(key) == n for key, n in want.items()) for want in measured)
+
+
 def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
     """Both halves of the one-bit selection mask: libllama builds it, the ROCm attention kernel reads it."""
     return (
@@ -16630,6 +16643,18 @@ def _cpu_has_avx512_vnni() -> bool:
     except OSError:
         pass
     return False
+
+
+def _qwen38_27b_with_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured on Linux only: whole on the card, drafting with the MTP layer in the model file."""
+    return (
+        sys.platform.startswith("linux")
+        and _argv_fully_gpu_resident(cmd, env)
+        and _extra_args_requests_mtp(cmd, env)
+        and _argv_gguf_ints_match(
+            cmd, env, {"qwen35.embedding_length": 5120, "qwen35.nextn_predict_layers": 1}
+        )
+    )
 
 
 _PIN_OPT_INS = (
@@ -17004,6 +17029,18 @@ _PIN_OPT_INS = (
         single_gpu = False,
         when = _argv_keeps_projector_on_gpu,
     ),
+    # Matrix products of checked drafts. Qwen3.8-27B (qwen35) with MTP on one R9700, Linux: time per step -10% with MULTI,
+    # prompts level, KLD to the CPU unchanged. Other sizes, models and Radeon generations stay as they are.
+    _PinOptIn(
+        "GGML_HIP_MMVQ_WIDE",
+        "UNSLOTH_HIP_MMVQ_WIDE",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        frozenset({"qwen35"}),
+        backends = frozenset({"rocm"}),
+        when = _qwen38_27b_with_mtp,
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1201"}),
+    ),
     # MULTI measured no gain on gfx1200 or gfx1151, so only gfx1201 takes it.
     _PinOptIn(
         "GGML_HIP_MMVQ_MULTI",
@@ -17012,6 +17049,18 @@ _PIN_OPT_INS = (
         _QWEN4_ARCHS | _GEMMA4_ARCHS,
         backends = frozenset({"rocm"}),
         when = _extra_args_requests_mtp,
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1201"}),
+    ),
+    # Measured only together with WIDE.
+    _PinOptIn(
+        "GGML_HIP_MMVQ_MULTI",
+        "UNSLOTH_HIP_MMVQ_MULTI",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        frozenset({"qwen35"}),
+        backends = frozenset({"rocm"}),
+        requires = ("GGML_HIP_MMVQ_WIDE",),
+        when = _qwen38_27b_with_mtp,
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
     ),
