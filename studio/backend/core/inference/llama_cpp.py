@@ -16568,6 +16568,97 @@ def _kv_lend_10gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+# Below 256 MiB free at the lowest with the planned 512: reading a long prompt takes memory that fit does not count.
+# UNSLOTH_MEASURED_RESERVE=0 keeps the plan.
+_MEASURED_RESERVE_SWITCH = "UNSLOTH_MEASURED_RESERVE"
+_LM_GROW_FLOOR_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
+
+
+class _MeasuredReserve(NamedTuple):
+    """One launch measured on Linux CUDA: the --fit-target it needs, and what llama.cpp's prompt groups must leave free."""
+
+    card_mib: tuple  # (low, high] total memory: llama.cpp's own floor differs from 15 GiB on
+    archs: frozenset
+    quant: str
+    ctx: tuple  # (low, high] -c
+    ubatch: str
+    mtp: bool
+    lends: bool
+    fit_target: int
+    grow_floor: Optional[int] = None
+
+
+_MEASURED_RESERVES = (
+    # RTX 5060 Ti: 512 left 216 MiB free, 576 with the floor 266. The floor alone slowed 8K prompts by 5%.
+    _MeasuredReserve(
+        (15872, 16384),
+        _GEMMA4_ARCHS,
+        "26b-a4b-it-ud-q4_k_xl",
+        (65536, 262144),
+        "2048",
+        True,
+        True,
+        576,
+        288,
+    ),
+)
+
+
+def _measured_reserve(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    total_mib: Optional[Sequence[int]],
+) -> Optional[_MeasuredReserve]:
+    """The row of ``_MEASURED_RESERVES`` this launch is, or None."""
+    if (
+        _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
+        or not _x86_64_linux()
+        or total_mib is None
+        or len(total_mib) != 1
+    ):
+        return None
+    try:
+        ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+        lends = int(env.get("LLAMA_KV_LEND") or 0) > 0
+    except ValueError:
+        return None
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    for row in _MEASURED_RESERVES:
+        if (
+            arch in row.archs
+            and row.card_mib[0] < total_mib[0] <= row.card_mib[1]
+            and row.quant in model
+            and row.ctx[0] < ctx <= row.ctx[1]
+            and ubatch == row.ubatch
+            and lends == row.lends
+            and _extra_args_requests_mtp(cmd, env) == row.mtp
+            and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) == "512"
+            and _argv_loads_pinned(cmd, env)
+            and _moe_cache_on(cmd, env)
+            and fit_is_effectively_on(cmd, env)
+        ):
+            return row
+    return None
+
+
+def _measured_reserve_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    total_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    """``cmd`` with the measured --fit-target, or None. A row with a floor needs that floor in ``env``."""
+    row = _measured_reserve(cmd, env, arch, total_mib)
+    if row is None or (row.grow_floor and env.get(_LM_GROW_FLOOR_ENV) != str(row.grow_floor)):
+        return None
+    out = list(cmd)
+    flags = ("--fit-target", "-fitt")
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(row.fit_target)
+    return out
+
+
 def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """A KV lend launch of the one quant measured (a smaller one caches most experts without lending)."""
     model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
@@ -42249,7 +42340,7 @@ class LlamaCppBackend:
             return _hip_listed_arch_for_load(cmd[0], env)
 
         _env = dict(env)
-        if not _pin_opt_in_env(
+        _set = _pin_opt_in_env(
             cmd,
             _env,
             architecture = _arch,
@@ -42258,9 +42349,18 @@ class LlamaCppBackend:
             weights_on_cpu = _pin_weights_on_cpu,
             gpu_free_mib = getattr(self, "_detected_gpu_free_mib", None),
             hip_arch = _pin_hip_arch,
+        )
+        row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
+        if (
+            row is not None
+            and row.grow_floor
+            and _LM_GROW_FLOOR_ENV not in _env
+            and _pin_backend() == "cuda"
+            and _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
         ):
-            return None
-        return _env
+            _env[_LM_GROW_FLOOR_ENV] = str(row.grow_floor)
+            return _env
+        return _env if _set else None
 
     def _fp4_act_prec_spawn_env(
         self,
@@ -42335,8 +42435,10 @@ class LlamaCppBackend:
         raised = None
         if backend == "cuda":
             free_mib = getattr(self, "_detected_gpu_free_mib", None)
+            total_mib = getattr(self, "_detected_gpu_total_mib", None)
             raised = (
-                _card24_fit_target_argv(cmd, env, arch, free_mib)
+                _measured_reserve_argv(cmd, env, arch, total_mib)
+                or _card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _cache_fit_target_argv(cmd, env, arch)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
             )
@@ -44117,9 +44219,13 @@ class LlamaCppBackend:
                     gpus, _detected_gpus = list(rows), list(rows)
                     self._detected_gpu_count = len(rows)
                     self._detected_gpu_free_mib = tuple(int(free) for _idx, free in rows)
+                    self._detected_gpu_total_mib = tuple(
+                        int(_probed_total_by_idx.get(idx, 0)) for idx, _free in rows
+                    )
 
                 self._detected_gpu_count = 0
                 self._detected_gpu_free_mib = None
+                self._detected_gpu_total_mib = None
                 self._detected_host_avail_mib = None
                 _shared_gpu_ids: set[int] = set()
                 _vulkan_igpu_ids: frozenset[int] = frozenset()
@@ -44414,6 +44520,9 @@ class LlamaCppBackend:
                     _detected_gpus = list(gpus)
                     self._detected_gpu_count = len(_detected_gpus)
                     self._detected_gpu_free_mib = tuple(int(free) for _idx, free in _detected_gpus)
+                    self._detected_gpu_total_mib = tuple(
+                        int(total_by_idx.get(idx, 0)) for idx, _free in _detected_gpus
+                    )
                     self._detected_host_avail_mib = self._available_system_memory_mib()
                     _auto_tp_reason = auto_tensor_split_reason(
                         platform = sys.platform,

@@ -202,3 +202,93 @@ def test_text_only_retry_is_raised_too(tmp_path):
     row = H.plan_variants(tmp_path, [([cell], {}, {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"})])[0][cell][0]
     assert row["retry_via_start"]
     assert [H.flag(row[k], "--fit-target") for k in ("argv", "retry_argv")] == ["1024"] * 2
+
+
+FLOOR = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
+G16 = "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"
+CARD16 = (16311,)  # RTX 5060 Ti
+
+
+def _g16(
+    model = G16,
+    ctx = "135680",
+    ubatch = "2048",
+    ft = "512",
+    spec = MTP,
+    cache = CACHE,
+    load = "none",
+):
+    argv = [
+        "llama-server",
+        "-m",
+        model,
+        "-c",
+        ctx,
+        "--ubatch-size",
+        ubatch,
+        "--fit",
+        "on",
+        "--fit-target",
+        ft,
+    ]
+    return [*argv, "--load-mode", load, *spec, *cache]
+
+
+@pytest.fixture
+def linux(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+
+
+def test_gemma_on_16gb_gets_its_reserve_and_the_floor(monkeypatch, linux):
+    row = L._measured_reserve(_g16(), KEEP, "gemma4", CARD16)
+    done = {**KEEP, FLOOR: str(row.grow_floor)}
+    want = _g16(ft = str(row.fit_target))
+    assert L._measured_reserve_argv(_g16(), done, "gemma4", CARD16) == want
+    assert L._measured_reserve_argv(want, done, "gemma4", CARD16) is None
+    # A build that does not read the floor, or a floor the user set, keeps the plan.
+    assert L._measured_reserve_argv(_g16(), KEEP, "gemma4", CARD16) is None
+    assert L._measured_reserve_argv(_g16(), {**KEEP, FLOOR: "0"}, "gemma4", CARD16) is None
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
+
+
+def test_the_measured_reserve_stays_off_on_windows(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
+    assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
+
+
+@pytest.mark.parametrize(
+    "cmd, env, arch, card",
+    [
+        (_g16(), KEEP, "gemma4", (12288,)),
+        (_g16(), KEEP, "gemma4", (24576,)),
+        (_g16(), KEEP, "gemma4", (0,)),
+        (_g16(), KEEP, "gemma4", CARD16 * 2),
+        (_g16(), KEEP, "gemma4", None),
+        (_g16(), KEEP, "qwen4exp", CARD16),
+        (_g16(), {}, "gemma4", CARD16),
+        (_g16(ft = "1024"), KEEP, "gemma4", CARD16),
+        (_g16(ctx = "65536"), KEEP, "gemma4", CARD16),
+        (_g16(ubatch = "1536"), KEEP, "gemma4", CARD16),
+        (_g16(spec = ()), KEEP, "gemma4", CARD16),
+        (_g16(cache = ()), KEEP, "gemma4", CARD16),
+        (_g16(load = "mmap"), KEEP, "gemma4", CARD16),
+        (_g16(model = G16.replace("Q4_K_XL", "Q3_K_XL")), KEEP, "gemma4", CARD16),
+    ],
+)
+def test_other_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
+    assert L._measured_reserve(cmd, env, arch, card) is None
+
+
+@pytest.mark.parametrize("reads, floor", [(True, "288"), (False, None)])
+def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor):
+    b = object.__new__(L.LlamaCppBackend)
+    b._architecture = "gemma4"
+    b._detected_gpu_total_mib = CARD16
+    monkeypatch.setattr(
+        L, "_pin_opt_in_env", lambda cmd, env, **kw: env.update(KEEP) or ["LLAMA_KV_LEND"]
+    )
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda binary: "cuda", raising = False)
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *a: reads)
+    env = b._pin_opt_in_spawn_env(_g16(), {}, (0,))
+    assert env["LLAMA_KV_LEND"] == "8192" and env.get(FLOOR) == floor
