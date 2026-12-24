@@ -7,7 +7,15 @@ import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { useRequestLogSplit } from "./request-log-split";
 import { apiMonitorTourSteps } from "./tour";
 
+import { isFollowingTail } from "@/components/tauri/log-follow";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -19,10 +27,11 @@ import {
 import { useSidebar } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
 import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { trackNewChatModelEject, useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { type ApiMonitorEntry, useChatModelRuntime } from "@/features/chat";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
 import { isExternalModelId } from "@/features/chat/external-providers";
@@ -32,6 +41,7 @@ import {
   createModelConfigHandoffRequestId,
 } from "@/features/model-picker";
 import { useIsAccountOwner } from "@/features/auth";
+import { loadedModelLabel } from "@/features/loaded-models";
 import { isNpuModelId, useNpuDisplayNames } from "@/features/npu";
 import {
   loadLanAccess,
@@ -50,6 +60,9 @@ import { DecisionApiSection } from "@/features/settings/components/decision-api-
 import { MediaApiExamples } from "@/features/settings/components/media-api-examples";
 import { useApiTunnelPref } from "@/features/settings/components/usage-examples";
 import { remoteApiOrigin } from "@/features/settings/api/remote-access-state";
+import { RemoteAccessSection } from "@/features/settings/components/remote-access-section";
+import { ConnectedModelsPanel } from "./components/connected-models-panel";
+import { MultiModelPanel } from "./components/multi-model-panel";
 import { getApiBase, isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -62,6 +75,7 @@ import {
   CodeIcon,
   ComputerTerminal01Icon,
   FileSearchIcon,
+  MoreHorizontalIcon,
   PlusSignIcon,
   Refresh01Icon,
   RemoveCircleIcon,
@@ -78,8 +92,10 @@ import {
   type ReactElement,
   type ReactNode,
   memo,
+  useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -96,7 +112,10 @@ import { isLifecycleEntry, lifecycleLabel } from "./lifecycle";
 import { useApiMonitorOverlayStore } from "./overlay-store";
 import { useSingleLine } from "./use-single-line";
 import { PAYLOAD_SHOW_ALL_MAX_CHARS, payloadPreview } from "./payload-preview";
+import { replyView } from "./reply-view";
 import { ToolbarTooltip } from "./components/toolbar-tooltip";
+import { confirmStopRunningChatsIfNeeded, type StopRunningChatsDecision } from "@/features/chat/utils/confirm-stop-running-chats";
+import { requestScopedLocalPromptQueueStop } from "@/features/chat/utils/prompt-queue-boundary";
 import { unloadResident } from "./unload-resident";
 import { useApiModelReload } from "./use-api-model-reload";
 import { ContextUsageBar as ContextUsageChip } from "@/features/chat/components/context-usage-bar";
@@ -118,8 +137,13 @@ import {
   filterEntries,
   useApiMonitor,
 } from "./use-api-monitor";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { useFreshApiKeyStore } from "@/features/settings/stores/fresh-api-key-store";
+import { useTranscriptionModels } from "./use-transcription-models";
+import {
+  idleMonitorStatus,
+  transcriptionRowStatus,
+} from "./transcription-status";
 
 const API_INFERENCE_PREFIX_RE = /^\/api\/inference/;
 const V1_PREFIX_RE = /^\/v1\//;
@@ -137,12 +161,14 @@ const STATUS_FILTERS: { value: MonitorStatusFilter; label: string }[] = [
 ];
 
 const SERVER_STATUS: Record<
-  ApiMonitorResponse["status"],
+  ApiMonitorResponse["status"] | "loading" | "checking",
   { label: string; dot: string }
 > = {
   generating: { label: "Serving", dot: "bg-blue-500 animate-pulse" },
   ready: { label: "Ready", dot: "bg-emerald-500" },
-  idle: { label: "No model loaded", dot: "bg-muted-foreground/60" },
+  loading: { label: "Loading model", dot: "bg-amber-500 animate-pulse" },
+  checking: { label: "Checking models…", dot: "bg-muted-foreground/60" },
+  idle: { label: "No local model loaded", dot: "bg-muted-foreground/60" },
 };
 
 const PANE_HEIGHT =
@@ -331,55 +357,6 @@ function openApiSettings(): void {
   useSettingsDialogStore.getState().openDialog("api-keys");
 }
 
-function MultiModelHint({
-  servedCount,
-}: {
-  servedCount: number;
-}): ReactElement | null {
-  const keepLoaded = useChatRuntimeStore((s) => s.keepModelsLoaded);
-  const isOwner = useIsAccountOwner();
-  // Store defaults to off: without the read the hint flashes for users who have it on.
-  const [known, setKnown] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    loadMultiModelEnabled("Failed to read the multiple models setting").then(
-      (enabled) => {
-        if (cancelled) return;
-        useChatRuntimeStore.getState().setKeepModelsLoaded(enabled);
-        setKnown(true);
-      },
-      () => undefined,
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  if (!known || keepLoaded || servedCount > 1) return null;
-  return (
-    <>
-      {" · "}
-      {isOwner ? (
-        <>
-          Enable loading multiple models in{" "}
-          <button
-            type="button"
-            className="font-medium text-foreground underline underline-offset-2 hover:text-primary"
-            onClick={() =>
-              useSettingsDialogStore.getState().openDialog("resources", {
-                scrollTarget: "resources-model-memory",
-              })
-            }
-          >
-            Settings
-          </button>
-        </>
-      ) : (
-        "One model at a time"
-      )}
-    </>
-  );
-}
-
 function Stat({
   label,
   value,
@@ -420,15 +397,7 @@ function CopyButton({
   label: string;
   revealOnHover?: boolean;
 }): ReactElement {
-  const [copied, setCopied] = useState(false);
-  // Cancel on cleanup, or navigating away mid-flash sets state after unmount.
-  const timerRef = useRef<number | undefined>(undefined);
-  useEffect(
-    () => () => {
-      if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
+  const { copied, copy } = useCopyFeedback(1800);
   return (
     <ToolbarTooltip label={copied ? "Copied" : label}>
       <Button
@@ -436,15 +405,7 @@ function CopyButton({
         variant="ghost"
         size="sm"
         aria-label={label}
-        onClick={async () => {
-          if (await copyToClipboard(value)) {
-            setCopied(true);
-            if (timerRef.current !== undefined) {
-              window.clearTimeout(timerRef.current);
-            }
-            timerRef.current = window.setTimeout(() => setCopied(false), 1800);
-          }
-        }}
+        onClick={() => void copy(value)}
         className={cn(
           "size-7 shrink-0 rounded-full p-0",
           revealOnHover &&
@@ -557,23 +518,91 @@ function ContextUsageBar({ value }: { value?: number | null }): ReactElement {
   );
 }
 
+const ROW_HOVER =
+  "hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]";
+const ROW_SELECTED =
+  "bg-[color-mix(in_oklab,var(--foreground)_calc(7%*var(--contrast-wash-gain,1)),transparent)]";
+
+function RequestRowMenu({
+  entry,
+  onDelete,
+  onOpenChange,
+}: {
+  entry: ApiMonitorEntry;
+  onDelete: (id: string) => void;
+  onOpenChange: (open: boolean) => void;
+}): ReactElement {
+  const running = entry.status === "running";
+  return (
+    <DropdownMenu onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label="Request options"
+          className="flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,color] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-hover/req:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100"
+        >
+          <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-4" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-52">
+        <DropdownMenuItem onSelect={() => void copyToClipboard(entry.id)}>
+          <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} className="size-4" />
+          Copy request ID
+        </DropdownMenuItem>
+        {entry.model ? (
+          <DropdownMenuItem onSelect={() => void copyToClipboard(entry.model)}>
+            <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} className="size-4" />
+            Copy model name
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuSeparator />
+        {/* A running request keeps its row, as Clear does: dropping it loses the live count. */}
+        <DropdownMenuItem
+          variant="destructive"
+          disabled={running}
+          onSelect={() => onDelete(entry.id)}
+        >
+          <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-4" />
+          {running ? "Delete when finished" : "Delete"}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 const RequestRow = memo(function RequestRow({
   entry,
   selected,
   onSelect,
+  onDelete,
   now,
 }: {
   entry: ApiMonitorEntry;
   selected: boolean;
   onSelect: (id: string) => void;
+  onDelete: (id: string) => void;
   now: number;
 }): ReactElement {
   useTimeFormat();
   const model = useNpuDisplayNames(false)(entry.model) ?? entry.model;
-  const age = (
-    <span title={formatFullTime(entry.started_at)}>
-      {formatAgo(entry.started_at, now)}
-    </span>
+  // State, not group-has-*: a :has() rule restyles the whole list on every change.
+  const [menuOpen, setMenuOpen] = useState(false);
+  // The menu takes the age's place on hover, so the first line keeps its width.
+  const corner = (
+    <div className="absolute right-2 top-2 flex h-7 items-center">
+      <span
+        title={formatFullTime(entry.started_at)}
+        className={cn(
+          "pr-1.5 text-ui-11 tabular-nums text-muted-foreground transition-opacity group-hover/req:opacity-0 pointer-coarse:hidden",
+          menuOpen && "opacity-0",
+        )}
+      >
+        {formatAgo(entry.started_at, now)}
+      </span>
+      <div className="absolute right-0">
+        <RequestRowMenu entry={entry} onDelete={onDelete} onOpenChange={setMenuOpen} />
+      </div>
+    </div>
   );
   const preview =
     entry.error ||
@@ -582,108 +611,88 @@ const RequestRow = memo(function RequestRow({
     (entry.status === "running" ? "Waiting for output…" : "No preview");
   if (isLifecycleEntry(entry)) {
     return (
-      <div className="flex w-full min-w-0 flex-col gap-0.5 rounded-md px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              statusDotClass(entry.status),
-            )}
-            aria-hidden={true}
-          />
-          <span className="truncate text-ui-12 text-muted-foreground">
-            {lifecycleLabel(entry)}
-          </span>
-          <span className="ml-auto shrink-0 text-ui-11 tabular-nums text-muted-foreground">
-            {age}
-          </span>
-        </div>
-        <div className="min-w-0 truncate pl-3.5 text-ui-11 text-muted-foreground/80">
-          {model}
-        </div>
-        {entry.error ? (
-          // Backend error text can quote the request, so keep it out too.
-          <div
-            data-reload-snapshot-sensitive
-            className="min-w-0 break-words pl-3.5 text-ui-11 text-red-600 dark:text-red-400"
-          >
-            {entry.error}
+      <div className={cn("group/req relative rounded-xl transition-colors", ROW_HOVER)}>
+        <div className="flex w-full min-w-0 flex-col gap-0.5 px-3.5 py-2.5 pr-16">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              className={cn("size-1.5 shrink-0 rounded-full", statusDotClass(entry.status))}
+              aria-hidden={true}
+            />
+            <span className="truncate text-ui-12 text-muted-foreground">{lifecycleLabel(entry)}</span>
           </div>
-        ) : null}
+          <div className="min-w-0 truncate pl-4 text-ui-11 text-muted-foreground/80">{model}</div>
+          {entry.error ? (
+            // Backend error text can quote the request, so keep it out too.
+            <div
+              data-reload-snapshot-sensitive
+              className="min-w-0 break-words pl-4 text-ui-11 text-red-600 dark:text-red-400"
+            >
+              {entry.error}
+            </div>
+          ) : null}
+        </div>
+        {corner}
       </div>
     );
   }
   const speed = formatTokPerSec(entry.tok_per_sec);
   return (
-    <button
-      type="button"
-      data-entry-id={entry.id}
-      onClick={() => onSelect(entry.id)}
-      aria-current={selected}
+    <div
       className={cn(
-        "flex w-full min-w-0 flex-col gap-1 rounded-md px-3 py-2.5 text-left outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring/70",
-        selected ? "bg-muted" : "hover:bg-muted/50",
+        "group/req relative rounded-xl transition-colors",
+        selected ? ROW_SELECTED : ROW_HOVER,
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <span
-          className={cn(
-            "size-2 shrink-0 rounded-full",
-            statusDotClass(entry.status),
-          )}
-          aria-hidden={true}
-        />
-        <span className="truncate font-mono text-ui-12 font-medium text-foreground">
-          {compactEndpoint(entry.endpoint)}
-        </span>
-        <span className="ml-auto shrink-0 text-ui-11 tabular-nums text-muted-foreground">
-          {age}
-        </span>
-      </div>
-      <div className="flex min-w-0 items-center gap-2 pl-4">
-        <span className="truncate text-ui-11 text-muted-foreground">
-          {model}
-        </span>
-        <span className="ml-auto flex shrink-0 items-center gap-2.5 text-ui-11 tabular-nums text-muted-foreground">
-          <span
-            className="flex items-center gap-1"
-            title={
-              entry.prompt_tokens != null || entry.completion_tokens != null
-                ? `Total time: queue wait, prompt processing and generation\nTokens: ${optionalCount(entry.prompt_tokens)} in, ${optionalCount(entry.completion_tokens)} out`
-                : "Total time: queue wait, prompt processing and generation"
-            }
-          >
-            <HugeiconsIcon
-              icon={Clock01Icon}
-              strokeWidth={1.75}
-              className="size-3"
-            />
-            {entryDuration(entry)}
-          </span>
-          {speed ? (
-            <span className="flex items-center gap-1" title="Generation speed">
-              <HugeiconsIcon
-                icon={SpeedMeterIcon}
-                strokeWidth={1.75}
-                className="size-3"
-              />
-              {speed}
-            </span>
-          ) : null}
-        </span>
-      </div>
-      <p
-        data-reload-snapshot-sensitive
-        className={cn(
-          "line-clamp-2 pl-4 text-ui-11 leading-[1.45]",
-          entry.error
-            ? "text-red-600 dark:text-red-400"
-            : "text-muted-foreground",
-        )}
+      <button
+        type="button"
+        data-entry-id={entry.id}
+        onClick={() => onSelect(entry.id)}
+        aria-current={selected}
+        className="flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-xl px-3.5 py-3 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring/70"
       >
-        {preview}
-      </p>
-    </button>
+        <div className="flex min-w-0 items-center gap-2.5 pr-14">
+          <span
+            className={cn("size-2 shrink-0 rounded-full", statusDotClass(entry.status))}
+            aria-hidden={true}
+          />
+          <span className="truncate text-ui-13 font-medium text-foreground">
+            {compactEndpoint(entry.endpoint)}
+          </span>
+        </div>
+        <div className="flex min-w-0 items-center gap-2 pl-4.5">
+          <span className="truncate text-ui-12 text-muted-foreground">{model}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-2.5 text-ui-11 tabular-nums text-muted-foreground">
+            <span
+              className="flex items-center gap-1"
+              title={
+                entry.prompt_tokens != null || entry.completion_tokens != null
+                  ? `Total time: queue wait, prompt processing and generation\nTokens: ${optionalCount(entry.prompt_tokens)} in, ${optionalCount(entry.completion_tokens)} out`
+                  : "Total time: queue wait, prompt processing and generation"
+              }
+            >
+              <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-3" />
+              {entryDuration(entry)}
+            </span>
+            {speed ? (
+              <span className="flex items-center gap-1" title="Generation speed">
+                <HugeiconsIcon icon={SpeedMeterIcon} strokeWidth={1.75} className="size-3" />
+                {speed}
+              </span>
+            ) : null}
+          </span>
+        </div>
+        <p
+          data-reload-snapshot-sensitive
+          className={cn(
+            "line-clamp-2 pl-4.5 text-ui-12 leading-[1.5]",
+            entry.error ? "text-red-600 dark:text-red-400" : "text-muted-foreground",
+          )}
+        >
+          {preview}
+        </p>
+      </button>
+      {corner}
+    </div>
   );
 });
 
@@ -693,19 +702,37 @@ function PayloadBlock({
   truncated,
   loading,
   tone,
+  live,
 }: {
   title: string;
   body: string;
   truncated?: boolean;
   loading?: boolean;
   tone?: "error";
+  live?: boolean;
 }): ReactElement {
   const [showAll, setShowAll] = useState(false);
   const preview = payloadPreview(body);
   const canShowAll =
     !truncated && preview !== body && body.length <= PAYLOAD_SHOW_ALL_MAX_CHARS;
   const shown = showAll && canShowAll ? body : preview;
-  const [boxRef, singleLine] = useSingleLine<HTMLPreElement>();
+  const [measureRef, singleLine] = useSingleLine<HTMLPreElement>();
+  const box = useRef<HTMLPreElement | null>(null);
+  const boxRef = useCallback(
+    (element: HTMLPreElement | null) => {
+      box.current = element;
+      measureRef(element);
+    },
+    [measureRef],
+  );
+  // A ref, not state: scroll events fire too often to set state on each.
+  const following = useRef(Boolean(live));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: shown is the trigger, not a read
+  useLayoutEffect(() => {
+    if (following.current && box.current) {
+      box.current.scrollTop = box.current.scrollHeight;
+    }
+  }, [shown]);
   const copyable = Boolean(body) && !truncated;
   return (
     <section className="flex min-w-0 flex-col gap-1.5">
@@ -736,6 +763,9 @@ function PayloadBlock({
         {/* Prompt and reply bodies, so keep them out of the reload snapshot. */}
         <pre
           ref={boxRef}
+          onScroll={(event) => {
+            following.current = isFollowingTail(event.currentTarget);
+          }}
           data-reload-snapshot-sensitive
           className={cn(
             "max-h-72 overflow-auto whitespace-pre-wrap break-words scroll-rounded p-3 text-ui-11 leading-[1.55]",
@@ -824,15 +854,8 @@ function RequestDetail({
 }): ReactElement {
   const model = useNpuDisplayNames(false)(entry.model) ?? entry.model;
   useTimeFormat();
-  // Prefer the detail only once it is as fresh as the list row, or the panel rewinds.
-  const detailIsCurrent =
-    detail != null &&
-    detail.status === entry.status &&
-    detail.updated_at >= entry.updated_at;
   const prompt = detail?.prompt ?? entry.prompt_preview;
-  const reply = detailIsCurrent
-    ? (detail.reply ?? entry.reply_preview)
-    : entry.reply_preview;
+  const { reply, truncated: replyTruncated } = replyView(entry, detail);
 
   return (
     <div className="flex min-w-0 flex-col gap-5 p-5">
@@ -936,8 +959,9 @@ function RequestDetail({
         key={`${entry.id}:reply`}
         title="Reply"
         body={reply}
-        truncated={entry.reply_truncated && !detailIsCurrent}
+        truncated={replyTruncated}
         loading={loading}
+        live={entry.status === "running"}
       />
     </div>
   );
@@ -1058,10 +1082,16 @@ export function ApiMonitorPage(): ReactElement {
     setPaused,
     refresh,
     clear,
+    remove,
     details,
     loadingDetails,
     requestDetail,
   } = useApiMonitor();
+  const {
+    models: transcriptionModels,
+    checking: checkingTranscription,
+    confirmingLoad: confirmingTranscriptionLoad,
+  } = useTranscriptionModels();
   const reloadReadySent = useRef(false);
   useEffect(() => {
     if (loading || reloadReadySent.current) {
@@ -1072,6 +1102,7 @@ export function ApiMonitorPage(): ReactElement {
   }, [loading, signalReady]);
   const serverUrl = usePlatformStore((s) => s.serverUrl);
   const cloudflareUrl = usePlatformStore((s) => s.cloudflareUrl);
+  const isOwner = useIsAccountOwner();
   const lanUrls = usePlatformStore((s) => s.lanUrls);
   const runtime = useChatModelRuntime();
   const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
@@ -1120,9 +1151,17 @@ export function ApiMonitorPage(): ReactElement {
 
   // read status for /unload's internal id; recheck because an API auto-switch can make it a no-op.
   const unloadActiveModel = async (): Promise<void> => {
+    const lifecycleLease = useChatRuntimeStore.getState().beginModelLoading("unloading");
+    if (lifecycleLease === null) return;
     setUnloading(true);
     try {
-      const { unloadedAliases, stillResident } = await unloadResident({
+      let decision: StopRunningChatsDecision | null = null;
+      const noteEjected = trackNewChatModelEject();
+      const { unloadedAliases, stillResident, declined } = await unloadResident({
+        confirmUnload: async (checkpoint) => {
+          decision = await confirmStopRunningChatsIfNeeded("Unloading this model", "unloadOne", checkpoint);
+          return decision.proceed;
+        },
         readResident: async () => {
           const status = await getInferenceStatus();
           const checkpoint = servedInferenceCheckpointId(status);
@@ -1137,11 +1176,15 @@ export function ApiMonitorPage(): ReactElement {
             ),
           };
         },
-        unload: (checkpoint) => unloadModel({ model_path: checkpoint }),
+        unload: (checkpoint) => {
+          requestScopedLocalPromptQueueStop(decision?.promptQueueThreadIds ?? []);
+          return unloadModel({ model_path: checkpoint, force_cancel_active: decision?.forceCancelActive ?? false });
+        },
       });
       // Only clear when the store holds the model just unloaded: an external provider may be selected.
       const store = useChatRuntimeStore.getState();
       const selected = store.params.checkpoint;
+      noteEjected(unloadedAliases);
       if (
         selected &&
         !isExternalModelId(selected) &&
@@ -1150,7 +1193,7 @@ export function ApiMonitorPage(): ReactElement {
         store.clearCheckpoint();
       }
       setUnloadError(
-        stillResident
+        !declined && stillResident
           ? `The API loaded "${stillResident}" while unloading, so it is still using memory. Unload again to release it.`
           : null,
       );
@@ -1161,6 +1204,7 @@ export function ApiMonitorPage(): ReactElement {
       );
     } finally {
       setUnloading(false);
+      useChatRuntimeStore.getState().endModelLoading(lifecycleLease);
     }
   };
   const [statusFilter, setStatusFilter] = useState<MonitorStatusFilter>("all");
@@ -1168,6 +1212,13 @@ export function ApiMonitorPage(): ReactElement {
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const deleteEntry = useCallback(
+    (id: string) => {
+      setSelectedId((current) => (current === id ? null : current));
+      void remove(id);
+    },
+    [remove],
+  );
   const listRef = useRef<HTMLDivElement>(null);
   const split = useRequestLogSplit();
 
@@ -1315,12 +1366,24 @@ export function ApiMonitorPage(): ReactElement {
   // Labels only: API examples keep the id a client sends.
   const servedName = (model: ServedModel): string =>
     npuName(model.checkpoint) ?? model.name;
-  const serverStatus =
-    SERVER_STATUS[
-      data?.status === "idle" && served.length > 0
-        ? "ready"
-        : (data?.status ?? "idle")
-    ];
+  const modelCount = served.length + transcriptionModels.length;
+  const transcriptionResidency = {
+    checking: checkingTranscription,
+    confirmingLoad: confirmingTranscriptionLoad,
+  };
+  const transcriptionRows = transcriptionModels.map((model) => ({
+    model,
+    status: transcriptionRowStatus(model, transcriptionResidency),
+  }));
+  let status: keyof typeof SERVER_STATUS = data?.status ?? "idle";
+  if (status === "idle") {
+    status = idleMonitorStatus(
+      served.length,
+      transcriptionRows.map((row) => row.status),
+      checkingTranscription,
+    );
+  }
+  const serverStatus = SERVER_STATUS[status];
   // older backends omit the field, so only explicit `false` disables recording.
   const loggingDisabled = data?.logging_enabled === false;
   const queued = data?.queue?.queued ?? 0;
@@ -1443,7 +1506,9 @@ export function ApiMonitorPage(): ReactElement {
       ? `Eject all ${served.length} models and free their memory`
       : served.length === 1
         ? `Eject ${servedName(served[0])} and free its memory`
-        : "No model is loaded";
+        : checkingTranscription || transcriptionModels.length > 0
+          ? "No chat model to eject"
+          : "No model is loaded";
   const rowFacts = (model: ServedModel): ReactElement => {
     const { id } = model;
     // Since the latest completed load: an earlier one may have had another window; a failed one changed nothing.
@@ -1588,15 +1653,15 @@ export function ApiMonitorPage(): ReactElement {
                   aria-hidden={true}
                 />
                 {serverStatus.label}
-                {served.length > 1 ? (
+                {modelCount > 1 ? (
                   <span className="text-muted-foreground">
-                    · {served.length} models
+                    · {modelCount} models
                   </span>
                 ) : null}
               </span>
             </div>
             <p className="text-sm text-muted-foreground">
-              Serve your local models to any OpenAI-compatible client and watch
+              Use local and connected models in OpenAI-compatible clients and watch
               each request live.
             </p>
           </div>
@@ -1725,18 +1790,19 @@ export function ApiMonitorPage(): ReactElement {
             ) : null}
           </div>
           <div className={cn("border-t px-5 pt-3.5 pb-5", DIVIDER)}>
-            {served.length === 0 ? (
+            {modelCount === 0 ? (
               <p className="text-ui-12 text-muted-foreground">
-                No models loaded
-                <MultiModelHint servedCount={0} />
+                {checkingTranscription
+                  ? SERVER_STATUS.checking.label
+                  : "No local models loaded"}
               </p>
-            ) : (
+            ) : null}
+            {served.length > 0 ? (
               <div className="@container/served flex flex-col gap-2">
                 <p className="text-ui-12 text-muted-foreground">
                   {served.length === 1
                     ? "1 model answering requests"
                     : `${served.length} models answering requests`}
-                  <MultiModelHint servedCount={served.length} />
                 </p>
                 {/* Not fixed widths: they left a short value's slack before the next column. */}
                 <div className="flex flex-col gap-3 @3xl/served:grid @3xl/served:grid-cols-[minmax(0,max-content)_auto_auto_auto_auto_1fr] @3xl/served:items-center @3xl/served:gap-x-10 @3xl/served:gap-y-1.5">
@@ -1766,9 +1832,59 @@ export function ApiMonitorPage(): ReactElement {
                   ))}
                 </div>
               </div>
-            )}
+            ) : null}
+            {transcriptionModels.length > 0 ? (
+              <div
+                className={cn("flex flex-col gap-2", served.length > 0 && "mt-3")}
+              >
+                <p className="text-ui-12 text-muted-foreground">Speech-to-text</p>
+                <ul className="flex flex-col gap-2">
+                  {transcriptionRows.map(({ model, status: rowStatus }) => (
+                    <li
+                      key={model.id}
+                      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-12"
+                    >
+                      <span
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          SERVER_STATUS[rowStatus].dot,
+                        )}
+                        aria-hidden={true}
+                      />
+                      <span className="min-w-0 break-all font-mono text-foreground">
+                        {loadedModelLabel(model)}
+                      </span>
+                      <span className="text-muted-foreground">
+                        {rowStatus === "checking"
+                          ? SERVER_STATUS.checking.label
+                          : model.detail}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
           </div>
+          <div className={cn("border-t px-6 py-1", DIVIDER)}>
+            <MultiModelPanel />
+          </div>
+          {isOwner ? (
+            <div className={cn("border-t", DIVIDER)}>
+              <ConnectedModelsPanel
+                copyButton={(id) => <CopyButton value={id} label="Copy connected model ID" />}
+              />
+            </div>
+          ) : null}
         </section>
+
+        {isOwner ? (
+          <section
+            aria-label="Global HTTPS"
+            className={cn("flex flex-col px-5 py-1", SURFACE)}
+          >
+            <RemoteAccessSection title="Global HTTPS" inline={true} />
+          </section>
+        ) : null}
 
         {error ? <Banner>{error}</Banner> : null}
         {unloadError ? (
@@ -2050,6 +2166,7 @@ export function ApiMonitorPage(): ReactElement {
                       entry={entry}
                       selected={entry.id === selectedId}
                       onSelect={setSelectedId}
+                      onDelete={deleteEntry}
                       now={now}
                     />
                   ))

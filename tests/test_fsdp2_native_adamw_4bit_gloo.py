@@ -51,7 +51,8 @@ def _full_params(model):
 
 
 def _kinds(opt):
-    four = sum("m_codes" in st for st in opt.state.values())
+    # Low-bit state: 4-bit codes, or the 8-bit blockwise state embeddings keep by default.
+    four = sum("m_codes" in st or "state1" in st for st in opt.state.values())
     return four, len(opt.state) - four
 
 

@@ -545,6 +545,22 @@ def _xlsx_sheet(
     return _zip(path, members)
 
 
+def test_xlsx_preserves_uncached_numeric_formulas(tmp_path):
+    path = _zip(
+        tmp_path / "uncached.xlsx",
+        {
+            "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="Formulas" sheetId="1" r:id="rId1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+            "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData><row r="1">'
+            '<c r="A1"><f>2+3</f></c><c r="C1" t="n"><f>3+4</f><v/></c></row>'
+            '<row r="2"><c r="A2"><f>10+20</f><v>30</v></c>'
+            '<c r="B2" t="str"><f>IF(TRUE,"","x")</f><v/></c><c r="C2"><v>11</v></c>'
+            "</row></sheetData></worksheet>",
+        },
+    )
+    assert _text(path) == "Sheet: Formulas\n=2+3 |  | =3+4\n30 |  | 11"
+
+
 def test_xlsx_places_out_of_order_cells_by_column_reference(tmp_path):
     path = _xlsx_sheet(
         tmp_path / "unordered.xlsx",
@@ -660,6 +676,29 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
     ]
 
 
+def test_odt_skips_inline_image_data_but_keeps_text(tmp_path):
+    path = _odf(
+        tmp_path / "image.odt",
+        "<office:text><text:p>Status: "
+        '<draw:frame text:anchor-type="as-char"><draw:image>'
+        "<office:binary-data>iVBORw0KGgo=</office:binary-data>"
+        "<text:p>Approved</text:p></draw:image></draw:frame>"
+        " until March.</text:p></office:text>",
+    )
+    assert _text(path) == "Status: Approved until March."
+
+
+def test_odt_keeps_ruby_base_and_surrounding_text(tmp_path):
+    path = _odf(
+        tmp_path / "ruby.odt",
+        "<office:text><text:p>Guide: "
+        "<text:ruby><text:ruby-base><text:span>東京</text:span></text:ruby-base>"
+        "<text:ruby-text>とうきょう</text:ruby-text></text:ruby>"
+        "都の交通</text:p></office:text>",
+    )
+    assert _text(path) == "Guide: 東京都の交通"
+
+
 def test_odt_reads_paragraphs_spaces_notes_and_tables(tmp_path):
     assert _text(build_odt(tmp_path / "memo.odt")) == (
         "Quarterly report\nRevenue  increased [see appendix].\nZebramarker | 1200"
@@ -725,6 +764,7 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         (3, '"day" 0', "day 3"),
         (0.25, "0%", "25%"),
         (0.125, "0.0%", "12.5%"),
+        (0.285, "0%", "29%"),
         (123, "000000", "000123"),
         (12345678, "000-00-0000", "012-34-5678"),
         (21341234, "00000-0000", "02134-1234"),
@@ -755,6 +795,7 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         (0, "0\\;;-0;;@", ""),
         (12345.678, "0.00E+00", "1.23E+04"),
         (12345.678, "##0.0E+0", "12.3E+3"),
+        (0.000285, "0.0E+0", "2.9E-4"),
         (1234.5, '"$"#,##0', "$1,235"),
         (1234.5, "[$\u20ac-407]#,##0.00", "\u20ac1,234.50"),
         (0.5, "#.##", ".5"),
@@ -1099,6 +1140,24 @@ def test_epub_follows_the_spine_and_skips_navigation(tmp_path):
     text = _text(build_epub(tmp_path / "book.epub"))
     assert "navmarker" not in text
     assert text.index("Revenue increased") < text.index("Zebramarker ends the book")
+
+
+@pytest.mark.parametrize("extension", [".xhtml", ".epub"])
+def test_print_page_markers_stay_out_of_document_text(tmp_path, extension):
+    chapter = (
+        '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+        '<body><p>The quick <span epub:type="pagebreak">12</span>brown fox.</p>'
+        '<p>inter<span role="doc-pagebreak">13</span>rupted</p></body></html>'
+    )
+    path = tmp_path / ("chapter" + extension)
+    if extension == ".epub":
+        with zipfile.ZipFile(build_epub(tmp_path / "original.epub")) as book:
+            members = {name: book.read(name) for name in book.namelist()}
+        members["OEBPS/text/c2.xhtml"] = chapter
+        _zip(path, members)
+    else:
+        path.write_text(chapter, encoding = "utf-8")
+    assert "The quick brown fox.\ninterrupted" in _text(path)
 
 
 def test_epub_uses_the_html_fallback_for_unsupported_spine_items(tmp_path):

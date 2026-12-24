@@ -60,6 +60,8 @@ import {
 } from "@/components/assistant-ui/thread-message-slot";
 import { useAdjustForContentInsertedAbove } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
+// eslint-disable-next-line no-restricted-imports -- pure helpers; the barrel would pull character components into the thread.
+import { isHiddenRoleplayTurn } from "@/features/characters/meta";
 import { inputPointerHeld } from "@/lib/input-pointer-state";
 import { isWebKitGTK } from "@/components/ui/theme-view-transition";
 
@@ -252,6 +254,7 @@ type ThreadMessage = {
   role?: ThreadMessageRole;
   content?: readonly { type?: string; text?: string }[];
   composer?: { isEditing?: boolean };
+  metadata?: unknown;
 };
 
 type Metas = {
@@ -267,8 +270,11 @@ function metaOf(message: ThreadMessage, index: number, expanded: Expanded): RowM
   if (cached?.expanded === expanded) return cached.meta;
   const role = message.role ?? "assistant";
   // Unknown shapes count as rendering: room for a row that turns out empty costs nothing.
+  // A character chat's hidden turns mount no row to measure: estimated as prompts, a long group chat's
+  // spacers would grow and shrink by them as the reader scrolls. The opening's 28px gap is left out.
   const renders =
-    message.role == null || rendersAsRow(message.role, message.composer?.isEditing === true);
+    (message.role == null || rendersAsRow(message.role, message.composer?.isEditing === true)) &&
+    !isHiddenRoleplayTurn(message);
   const meta: RowMeta = {
     id: message.id ?? `#${index}`,
     role,
@@ -429,12 +435,14 @@ function keepPinned(
   tail: number | null,
 ): RowWindow {
   const selection = heldSelection(viewport);
-  const dialog = document.querySelector(OPEN_DIALOG) !== null;
+  let dialog: boolean | undefined;
   const pins: number[] = [];
   for (const child of viewport.children) {
     const index = rowIndex(child, lookup);
     if (index === undefined || (index >= next.start && index < next.end)) continue;
-    if (dialog || index === tail || isPinned(child, selection)) pins.push(index);
+    if (index === tail || (dialog ??= document.querySelector(OPEN_DIALOG) !== null) || isPinned(child, selection)) {
+      pins.push(index);
+    }
   }
   return withPins(next, pins, lookup.metas.length);
 }
@@ -726,21 +734,31 @@ function useThreadWindow(
       if (streaming) next = planFill(current, total, 1, heightOf);
     } else {
       chunkRef.current = 0;
-      next = planSlide({
-        win: current,
-        count: total,
-        rows: inWindow,
-        viewHeight: viewport.clientHeight,
-        threadTop: measured.threadTop,
-        slack: slackRef.current,
-        heightOf,
-        maxStep: SLIDE_STEP,
-        trim: (trim =
+      const slide = (letGo: boolean) =>
+        holdTailTurn(
+          planSlide({
+            win: current,
+            count: total,
+            rows: inWindow,
+            viewHeight: viewport.clientHeight,
+            threadTop: measured.threadTop,
+            slack: slackRef.current,
+            heightOf,
+            maxStep: SLIDE_STEP,
+            trim: letGo,
+          }),
+          total,
+          lookup.tailTurn,
+        );
+      next = slide(true);
+      // Searching the page for a dialog walks all of it: only when a row could go.
+      if (next != null && (next.start > current.start || next.end < current.end || current.pins?.length)) {
+        trim =
           heldSelection(viewport) === null &&
           !inputPointerHeld() &&
-          document.querySelector(OPEN_DIALOG) === null),
-      });
-      next = holdTailTurn(next, total, lookup.tailTurn);
+          document.querySelector(OPEN_DIALOG) === null;
+        if (!trim) next = slide(false);
+      }
     }
     if (next != null) next = keepPinned(viewport, lookup, next, tail);
     if (sameWindow(next, current)) {

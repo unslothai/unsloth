@@ -170,6 +170,7 @@ def test_linux_working_folder_survives_a_new_device_number(env, monkeypatch):
     monkeypatch.setattr(os, "lstat", lambda *a, **k: moved(lstat(*a, **k)))
     monkeypatch.setattr(os, "fstat", lambda *a, **k: moved(fstat(*a, **k)))
     monkeypatch.setattr(os, "fstatvfs", lambda fd: SimpleNamespace(f_fsid = fsid))
+    monkeypatch.setattr(project_folder_identity, "_overlay_handle", lambda fd: None)
     studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
 
     shift = 1
@@ -189,6 +190,94 @@ def test_linux_working_folder_survives_a_new_device_number(env, monkeypatch):
     assert studio_db.project_working_folder_status(without_fsid) == "replaced"
 
 
+@pytest.mark.skipif(not hasattr(os, "fstatvfs"), reason = "needs POSIX statvfs")
+def test_overlay_folder_survives_a_new_inode_but_not_a_replacement(env, monkeypatch):
+    from utils.paths import project_folder_identity
+
+    path = str(env.repo)
+    device, inode = _identity(path)
+    shift, handle = 0, "1.aa"
+    lstat, fstat = os.lstat, os.fstat
+
+    def moved(info):
+        if info.st_ino != inode:
+            return info
+        return SimpleNamespace(st_mode = info.st_mode, st_dev = device, st_ino = inode + shift)
+
+    def status():
+        return studio_db.project_working_folder_status(
+            studio_db.get_chat_project(env.project["id"])
+        )
+
+    monkeypatch.setattr(project_folder_identity.sys, "platform", "linux")
+    monkeypatch.setattr(os, "lstat", lambda *a, **k: moved(lstat(*a, **k)))
+    monkeypatch.setattr(os, "fstat", lambda *a, **k: moved(fstat(*a, **k)))
+    monkeypatch.setattr(os, "fstatvfs", lambda fd: SimpleNamespace(f_fsid = 0xABC))
+    monkeypatch.setattr(project_folder_identity, "_overlay_handle", lambda fd: None)
+    studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+    monkeypatch.setattr(project_folder_identity, "_overlay_handle", lambda fd: handle)
+    assert status() == "ok"
+    shift = 1
+    assert status() == "ok"
+    shift, handle = 0, "1.bb"
+    assert status() == "replaced"
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or shutil.which("sudo") is None,
+    reason = "needs overlayfs and sudo",
+)
+def test_real_overlay_keeps_the_folder_when_its_inode_changes(env, repo_parent):
+    root = repo_parent.resolve() / "overlay"
+    lower, upper, merged = (root / name for name in ("lower", "upper", "merged"))
+    merged.mkdir(parents = True)
+
+    def sudo(*args):
+        return subprocess.run(["sudo", "-n", *map(str, args)], capture_output = True).returncode
+
+    def mount():
+        dirs = f"xino=off,lowerdir={lower},upperdir={upper}/up,workdir={upper}/work"
+        return sudo("mount", "-t", "overlay", "overlay", "-o", dirs, merged)
+
+    lower.mkdir()
+    upper.mkdir()
+    try:
+        # Layers on two filesystems are what make the inode numbers temporary.
+        if sudo("mount", "-t", "tmpfs", "tmpfs", lower):
+            pytest.skip("cannot mount here")
+        (lower / "image").mkdir()
+        (upper / "up").mkdir()
+        (upper / "work").mkdir()
+        if mount():
+            pytest.skip("cannot mount an overlay here")
+        repo, twin, image = (merged / name for name in ("repo", "twin", "image"))
+        repo.mkdir()
+        twin.mkdir()
+        inode = _identity(repo)[1]
+        for folder in (repo, image):
+            project = {"id": folder.name, "name": folder.name, "createdAt": 1, "updatedAt": 1}
+            studio_db.upsert_chat_project(project, working_folder = (str(folder), _identity(folder)))
+
+        def status(id):
+            return studio_db.project_working_folder_status(studio_db.get_chat_project(id))
+
+        (image / "first.txt").write_text("x")
+        assert status("image") == "ok"
+        assert sudo("umount", merged) == 0 and mount() == 0
+        for path in (twin, image, repo):
+            os.stat(path)
+        if _identity(repo)[1] == inode:
+            pytest.skip("the inode number did not change")
+        assert (status("repo"), status("image")) == ("ok", "ok")
+        repo.rmdir()
+        twin.rename(repo)
+        assert status("repo") == "replaced"
+    finally:
+        sudo("umount", "-l", merged)
+        sudo("umount", "-l", lower)
+        sudo("rm", "-rf", upper / "work")
+
+
 def test_stable_identity_reads_the_real_filesystem(tmp_path):
     from utils.paths.project_folder_identity import project_working_folder_stable_identity
 
@@ -197,7 +286,7 @@ def test_stable_identity_reads_the_real_filesystem(tmp_path):
     if sys.platform == "darwin":
         assert got is not None and got.startswith("apfs:") and f":{st.st_ino}:" in got
     elif sys.platform.startswith("linux") and os.statvfs(tmp_path).f_fsid:
-        assert got == f"fsid:{os.statvfs(tmp_path).f_fsid:x}:{st.st_ino}"
+        assert got.partition("@")[0] == f"fsid:{os.statvfs(tmp_path).f_fsid:x}:{st.st_ino}"
     else:
         assert got is None
     assert project_working_folder_stable_identity(str(tmp_path), (st.st_dev, st.st_ino + 1)) is None
@@ -605,7 +694,7 @@ def test_selected_project_folder_disappearing_is_not_recreated(env, monkeypatch,
 
 
 @pytest.mark.parametrize("managed_available", [False, True])
-def test_linked_folder_disappearing_during_resolution_checks_managed_fallback(
+def test_linked_folder_disappearing_during_resolution_names_the_missing_folder(
     env, monkeypatch, managed_available
 ):
     _use_repo(env)
@@ -626,13 +715,10 @@ def test_linked_folder_disappearing_during_resolution_checks_managed_fallback(
 
     monkeypatch.setattr(studio_db, "available_project_working_folder", disconnect_after_first_check)
 
-    if managed_available:
-        assert env.tools._get_workdir("project-p1") == env.project["sandboxPath"]
-    else:
-        with pytest.raises(studio_db.ProjectWorkspaceUnavailableError) as caught:
-            env.tools._get_workdir("project-p1")
-        assert caught.value.path == os.path.realpath(root)
-        assert not root.exists()
+    with pytest.raises(studio_db.ProjectWorkspaceUnavailableError) as caught:
+        env.tools._get_workdir("project-p1")
+    assert caught.value.path == str(env.repo)
+    assert root.exists() is managed_available
     assert calls >= 2
     assert not env.repo.exists()
     assert (env.repo.with_name("repo-offline") / "main.py").is_file()
@@ -681,15 +767,32 @@ def test_a_saved_record_cannot_set_or_drop_the_folder(env):
     assert project["workingFolder"] == str(env.repo)
 
 
-def test_a_moved_or_replaced_folder_falls_back_to_the_managed_one(env):
+@pytest.mark.parametrize("replaced", [False, True])
+def test_tools_stop_when_the_chosen_folder_is_gone_instead_of_writing_elsewhere(
+    env, monkeypatch, replaced
+):
+    from auth import policy
+    from core.inference import gallery_projects
+
     _use_repo(env)
+    env.repo.rename(env.repo.with_name("repo-moved"))
+    if replaced:
+        env.repo.mkdir()
+    for tool, args in (
+        ("edit_file", {"path": "new.md", "edits": [{"old_string": "", "new_string": "hi"}]}),
+        ("terminal", {"command": "echo hi > new.md"}),
+        ("python", {"code": "open('new.md', 'w').write('hi')"}),
+        ("view_image", {"path": "a.png"}),
+    ):
+        result = str(env.tools.execute_tool(tool, args, session_id = "project-p1"))
+        assert "rror:" in result and "choose the folder again" in result
+    with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+        gallery_projects._sandbox_dir("p1")
     managed = os.path.realpath(env.project["sandboxPath"])
-    moved = env.repo.with_name("repo-moved")
-    env.repo.rename(moved)
+    assert not list(Path(managed).rglob("new.md")) and not (env.repo / "new.md").exists()
+
+    monkeypatch.setattr(policy, "api_full_access_refused", lambda: True)
     assert env.tools._get_project_workdir("project-p1") == managed
-    env.repo.mkdir()
-    assert env.tools._get_project_workdir("project-p1") == managed
-    assert not os.path.exists(env.repo / "main.py")
 
 
 def test_the_users_folder_keeps_its_mode(env):
@@ -1040,9 +1143,8 @@ def test_a_folder_reached_through_a_new_ancestor_link_is_not_followed(env):
         moved.rename(parent)
         pytest.skip("symlinks unavailable")
     try:
-        workdir = env.tools._get_project_workdir("project-p1")
-        assert workdir == os.path.realpath(env.project["sandboxPath"])
-        assert workdir != os.path.realpath(env.repo)
+        with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+            env.tools._get_project_workdir("project-p1")
     finally:
         parent.unlink()
         moved.rename(parent)
@@ -1185,6 +1287,36 @@ def test_the_route_reads_the_folder_from_the_requests_session(env):
         assert not asyncio.run(_tools_run_in_user_folder(request_type(**base), code))
         # Nothing can look in the folder, so the project row is not read at all.
         assert not asyncio.run(_tools_run_in_user_folder(project, web))
+
+
+@pytest.mark.parametrize(
+    "module, route, gallery, owned",
+    [
+        ("inference", "add_gallery_image_to_project", "image_gallery", "owned_image_path"),
+        ("inference", "add_gallery_audio_to_project", "audio_gallery", "owned_audio_path"),
+        ("video", "add_gallery_video_to_project", "video_gallery", "owned_video_path"),
+    ],
+)
+def test_add_to_project_says_the_chosen_folder_is_gone(
+    env, tmp_path, monkeypatch, module, route, gallery, owned
+):
+    import asyncio
+    import importlib
+
+    from models.inference import GalleryProjectRequest
+
+    routes = importlib.import_module(f"routes.{module}")
+    source = tmp_path / "made.bin"
+    source.write_bytes(b"x")
+    monkeypatch.setattr(
+        importlib.import_module(f"core.inference.{gallery}"), owned, lambda _id: source
+    )
+    _use_repo(env)
+    env.repo.rename(env.repo.with_name("repo-moved"))
+    body = GalleryProjectRequest(project_id = "p1")
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(getattr(routes, route)("made", body, "u"))
+    assert caught.value.status_code == 503 and "choose the folder again" in caught.value.detail
 
 
 def test_add_to_project_lands_where_the_tools_run(env, tmp_path):
@@ -1450,3 +1582,67 @@ def test_route_refuses_a_bad_grant(env, monkeypatch):
     with pytest.raises(HTTPException) as exc:
         chat_history.set_project_working_folder("p1", body, current_subject = "u")
     assert exc.value.status_code == 400
+
+
+class _PlannerCalled(Exception):
+    pass
+
+
+@pytest.mark.parametrize("sandboxed", [True, False], ids = ["keeps-sandbox", "host-folder"])
+def test_approved_host_path_call_in_a_sandboxed_project_stays_jailed(
+    env, repo_parent, monkeypatch, sandboxed
+):
+    from core.inference import os_sandbox
+
+    _use_repo(env)
+    outside = repo_parent / "outside.txt"
+    outside.write_text("host-secret")
+    code = f"print(open({str(outside)!r}).read())"
+    seen = []
+
+    def planner(plan):
+        seen.append(plan)
+        raise _PlannerCalled()
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", planner)
+    plan = os_sandbox.ToolLaunchPlan(
+        argv = (sys.executable, "-c", code),
+        workdir = str(env.repo),
+        env = {},
+        requested_mode = "auto",
+        execution_kind = "python",
+    )
+    launch = lambda: env.tools._prepare_tool_launch(
+        plan,
+        host_access_approved = True,
+        user_folder = True,
+        host_paths = ("python", code),
+        folder_sandboxed = sandboxed,
+    )
+    if not sandboxed:
+        # A folder the owner did not ask to sandbox keeps running approved calls on the host.
+        prepared = launch()
+        assert prepared.execution_record.os_isolation is False
+        assert seen == []
+        return
+    # The owner asked for the sandbox here: approval grants paths, it never unjails the call.
+    with pytest.raises(os_sandbox.SandboxBuildError):
+        launch()
+    assert len(seen) == 1
+    assert seen[0].requested_mode == "required"
+
+
+def test_approval_card_lists_grants_for_a_sandboxed_project(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    _use_repo(env)
+    monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda name: (True, "test"))
+    monkeypatch.setattr(env.tools, "_reaches_host_paths", lambda name, text: True)
+    monkeypatch.setattr(
+        env.tools, "_approved_host_grants", lambda name, text: (("/host/read",), (), ())
+    )
+    args = {"code": "print(open('/host/read').read())"}
+    assert env.tools.approval_sandbox_paths("python", args, session_id = "project-p1") is None
+    _keep_sandbox(env, True)
+    paths = env.tools.approval_sandbox_paths("python", args, session_id = "project-p1")
+    assert paths is not None and paths["read"]

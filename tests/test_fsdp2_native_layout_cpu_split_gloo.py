@@ -38,6 +38,14 @@ from test_fsdp2_native_guards_gloo import _tiny_llama  # noqa: E402
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost")
 
 
+def _layout_flags(calls):
+    # shard_model agrees the layout in one multi-flag call; other agreements (frozen-encoder
+    # replication, GGUF capacity) are single flags, so the last call is not the layout one.
+    layout = [c for c in calls if len(c) >= 4]
+    assert len(layout) == 1, calls
+    return layout[0]
+
+
 def _case_split(
     native,
     frozen = False,
@@ -84,17 +92,18 @@ def _case_cpu_mesh(native):
     torch.cuda.get_device_properties = lambda device = None: types.SimpleNamespace(
         total_memory = 80 << 30
     )
-    agreed = {}
+    calls = []
     original = native._agree_over_ranks
 
     def record(*args, **kwargs):
-        agreed["flags"] = original(*args, **kwargs)
-        return agreed["flags"]
+        out = original(*args, **kwargs)
+        calls.append(list(out))
+        return out
 
     native._agree_over_ranks = record
     cfg = native.FSDP2Config(param_dtype = torch.float32, device = "cpu", mesh = mesh)
     model = native.shard_model(model, cfg)
-    fits, replicate_frozen, root_only, prefetch = agreed["flags"][:4]
+    fits, replicate_frozen, root_only, prefetch = _layout_flags(calls)[:4]
     return {
         "fits": fits,
         "replicate_frozen": replicate_frozen,

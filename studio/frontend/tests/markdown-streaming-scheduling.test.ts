@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 const MARKDOWN_TEXT_PATH = new URL(
   "../src/components/assistant-ui/markdown-text.tsx",
@@ -172,11 +172,13 @@ test("streaming reparses only the active Markdown tail", () => {
   assert.equal(
     jsxAttribute(streamdown, "remend")?.initializer?.getText(source),
     "{\n" +
-      "              !cut\n" +
-      "                ? FINISHED_TEXT_STREAMDOWN_REMEND\n" +
-      "                : hasIncompleteLinkRepair(processedText)\n" +
-      "                  ? LITERAL_LINK_STREAMDOWN_REMEND\n" +
-      "                  : DEFAULT_STREAMDOWN_REMEND\n" +
+      "              settledFragment\n" +
+      "                ? SETTLED_FRAGMENT_REMEND\n" +
+      "                : !cut\n" +
+      "                  ? FINISHED_TEXT_STREAMDOWN_REMEND\n" +
+      "                  : hasIncompleteLinkRepair(processedText)\n" +
+      "                    ? LITERAL_LINK_STREAMDOWN_REMEND\n" +
+      "                    : DEFAULT_STREAMDOWN_REMEND\n" +
       "            }",
   );
   assert.equal(

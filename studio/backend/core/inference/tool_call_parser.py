@@ -9,11 +9,13 @@ from __future__ import annotations
 import ast
 import json
 import bisect
+import os
 import re
 from typing import Any, Optional
 
 # Qwen/Hermes, Qwen3.5 XML and Gemma 4 live in core.tool_healing; this module adds the rest
 from core import tool_healing as _tool_healing
+from core.inference import stream_call_filter as _stream_call_filter
 from core.inference.relaxed_json import relaxed_allowed_at, relaxed_json_object, relaxed_object_end
 
 # Shared with tool_healing so every markerless parse path applies the same guard; wrapped and marker forms are unaffected.
@@ -25,6 +27,7 @@ _markerless_execution_class = _tool_healing._markerless_execution_class
 # Flip the streaming buffer STREAMING->DRAINING so partial markup never leaks.
 TOOL_XML_SIGNALS = (
     "<tool_call>",
+    "<seed:tool_call>",
     "<function=",
     '<function name="',
     "<|python_tag|>",
@@ -134,14 +137,12 @@ BUDGET_EXHAUSTED_NUDGE = (
     "any more tools."
 )
 
-# The exact-args dup guard misses paraphrased re-searches, so also cap KB searches per turn
-RAG_MAX_SEARCHES_PER_TURN = 3
-# Retrieved passages land in the protected current exchange, so uncapped searches overflow.
 RAG_SEARCH_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
-RAG_SEARCH_CAP_NUDGE = (
-    "You have already searched the knowledge base several times this turn. "
-    "Do not search again. Answer the question using the passages already "
-    "retrieved above; if they do not contain the answer, say so plainly."
+# Exact-args dedup misses paraphrased re-searches; count consecutive searches that find nothing new.
+RAG_STALE_SEARCH_LIMIT = 3
+RAG_STALE_SEARCH_NUDGE = (
+    "\n\nYour last few searches found no new passages. Answer the question using "
+    "the passages you have; if they do not contain the answer, say so plainly."
 )
 
 
@@ -184,7 +185,10 @@ INTENT_SIGNAL = re.compile(
     r"|"
     r"\bhere['\u2019]?s (?:my |the |a )?(?:plan|approach)"
     r"|"
-    r"\b(?:now i|next i)\b"
+    # "Now I have both files in sync." is a result; "Now I have the search results." as the last words is not.
+    r"\b(?:now i|next i)\b(?!\s+have\b(?!\s+to\b)(?!\s+(?:enough|sufficient|everything|what|all\s+the"
+    r"|a\s+(?:clear|good|full|complete|better)|the\s+(?:\w+\s+)?(?:results?|info(?:rmation)?|data|details|contents?|context|output))"
+    r"\b[^.!?\n]*[.!:…\s]*\Z))"
     r")"
 )
 # Matches the GGUF default of 3 re-prompts; the safetensors and MLX loops inherit this cap from here.
@@ -194,9 +198,141 @@ REPROMPT_MAX_CHARS = 2000
 NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
 
 
-def is_short_intent_without_action(text: str) -> bool:
+# A "?" closed by a quote, backtick or bracket is a query, not a question to the user.
+_ENDS_WITH_QUESTION = re.compile(r"[?？](?:[^\w?？.!。！\"'`”’)\]}]|_)*\Z")
+_SENTENCE_END = re.compile(r"[.!?。！？\n]")
+_LOOKUP_VERB = re.compile(r"(?i)\b(?:search|look(?:ing)?\s+up|google|query|browse|check)\b")
+_BEFORE_LAST_SENTENCE = re.compile(r"(?s).*(?:[.!?](?=\s)|[。！？\n](?=[^.!?。！？\n]))")
+_YOUR_INPUT = r"your\s+(?:reply|response|answer|input|decision|choice|feedback|instructions?|call|word|go-?ahead|ok(?:ay)?|approval|confirmation)\b"
+_HAND_BACK = re.compile(
+    r"(?i)\blet me know\s+(?:if|whether|when|once|how)\b.{0,40}?"
+    r"\b(?:(?:like|want|prefer)\s+me\s+to|approve|agree|ready|proceed|go ahead|ok(?:ay)?|fine|good)\b(?!-)"
+    r"|\b(?:please|kindly)\s+(?:confirm|approve)\b|^\W*confirm\s*(?:[.!,:]|\Z|(?:and|if|when|to\s+(?:proceed|continue|go ahead))\b)"
+    r"|\b(?:once|when|if|after|until|as soon as)\s+you(?:['’]ve|\s+have)?\s+"
+    r"(?:confirm|approve|agree|say so|say yes|say go|okay|ok|green-?light|sign off|are ready|['’]re ready"
+    r"|give\s+(?:me\s+)?(?:the\s+|your\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod|approval|permission))\b"
+    r"|\b(?:once|when|if|after|until|as soon as)\s+you(?:['’]ve|\s+have)?\s+"
+    r"(?:reply|respond|answer|decide|choose|pick|tell me|let me know|review(?:ed)?|had\s+a\s+(?:look|chance))\b"
+    r"(?:(?:\s+(?:it|them|this|that|these|those))?\s*(?:[.!,;:)]|\Z)|[^.!?\n]{0,60}?,\s*(?:i['’]ll|i\s+will)\b)"
+    r"|(?:^\W*|\b(?:please|just|simply|kindly|you(?:\s+can|\s+could)?)\s+)(?:reply|respond|answer|type|say)\s+(?:with\s+)?[\"'“‘`]?(?:yes|go|ok(?:ay)?|proceed|confirm)\b"
+    r"|\bsay the word\b|\bready when you are\b|\bwait(?:ing)?\s+(?:(?:for|on)\s+you\b|(?:until|till)\s+you\b|(?:for|on)\s+"
+    + _YOUR_INPUT
+    + r")"
+    r"|(?:^\W*|(?:[,;:—–]|\s-)\s*|\b(?:please|just|simply|kindly|you(?:\s+can|\s+could)?)\s+)(?:let me know|tell me)\b(?!\s+(?:if|whether)\b)[^.!?\n]{0,60}?\b(?:and|then)\s+(?:i['’]ll|i\s+will)\b"
+    r"|^\W*if\s+(?:you(?:['’]d|\s+would)?\s+(?:like|want|prefer)(?:\s+me\s+to|(?=\s*,))|you(?:['’]re|\s+are)\s+(?:ok(?:ay)?|happy|fine|good)"
+    r"|(?:that|this|these|those)\s+(?:works\s+for\s+you|looks?\s+(?:good|right|ok(?:ay)?|fine)\s+to\s+you|sounds?\s+(?:good|right|ok(?:ay)?|fine))|(?:that|this)(?:\s+is|['’]s)\s+(?:ok(?:ay)?|fine)\s+(?:with|for|by)\s+you)\b"
+    r"(?=[^.!?\n]{0,60}?\b(?:i['’]ll|i\s+will)\b(?!\s+also\b))"
+    r"|\b(?:i['’]ll|i\s+will)\b(?!\s+also\b)(?:(?!\b(?:i['’]ll|i\s+will|also)\b)[^.!?\n]){0,120}?\bif\s+you(?:['’]d|\s+would)?\s+(?:like|want|prefer)(?:\s+me\s+to)?\W*\Z"
+    r"|\b(?:i['’]ll|i\s+will|i['’]m|i\s+am)\s+(?:hold(?:ing)?\s+off|stand(?:ing)?\s+by)\W*\Z"
+    r"|\b(?:hold(?:ing)?\s+off|stand(?:ing)?\s+by)\b(?:[^.!?\n]{0,60}?\b(?:(?:until|till)\s+you\b|(?:for|on)\s+"
+    + _YOUR_INPUT
+    + r"))"
+    r"|\bhear\s+(?:back\s+)?from\s+you\b|(?:^\W*|\bi['’]ll\s+|\bi\s+will\s+)wait\s+to\s+hear(?:\s+back)?\W*\Z"
+    r"|\b(?:(?:i['’]ll|i\s+will)\s+wait|(?:i['’]m|i\s+am)\s+waiting)(?:\s+here)?\W*\Z"
+    r"|^[^\w\"'“‘`]*(?:approve(?:\s+(?:it|them|this|these|those))?,?\s+(?:and|then)\s+(?:i['’]ll|i\s+will)|give\s+me\s+(?:the\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod))\b"
+    r"|\b(?:need|require|get|await|awaiting|wait(?:ing)?\s+for|without|until|after|pending|on)\s+your\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)"
+    r"(?=\s*(?:[.!,;:)]|\Z|before\b|first\b|to\b|and\b))"
+    r"|\b(?:would you like|do you want)\s+me\s+to\b|^\W*(?:want me to|shall i|should i)\b"
+)
+_IF_SO = re.compile(r"(?i)\W*if\s+(?:so|yes)\b")
+_ASKS_USER = re.compile(
+    r"(?i)\byour?\b|^\W*(?:(?:does|do|is|are)\s+)?(?:(?:that|this|these|those)(?:\s+\w+)?\s+)?(?:look|sound|seem)s?\s+(?:good|right|ok(?:ay)?|fine)\b"
+    r"|^\W*(?:are\s+we\s+)?(?:ready|good)\s+to\s+(?:go|proceed|continue|apply)\b"
+)
+# Quoted text is content (a query, a file line), not a request: masked at equal length, keeping the first word for 'reply "yes"'.
+_QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`|(?<!\w)'(?:[^'\n]|(?<=\w)'(?=\w))*'(?!\w)")
+
+
+def _mask_quote(match: re.Match) -> str:
+    quoted = match.group(0)
+    first = re.match(r"[\w'’-]*", quoted[1:-1]).group()
+    return (quoted[0] + first).ljust(len(quoted) - 1) + quoted[-1]
+
+
+# A promise about later replies ("I'll remember that", "from now on I'll ...") is not work left in this one.
+# "I'll save that for future chats" is, so after the promise's verb only habits ("keep", "be", ...) count.
+_LATER = (
+    r"\b(?:from\s+now\s+on|going\s+forward|(?<!the\s)next\s+time"
+    r"|in\s+(?:all\s+|any\s+)?future\s+(?:repl(?:y|ies)|answers?|messages?|sessions?|chats?|turns?))\b"
+)
+_STANDING_PROMISE = re.compile(
+    r"(?i)\b(?:i['’]ll|i\s+will)\s+(?:(?:also|always|definitely)\s+)?"
+    r"(?:remember\b(?!\s+to\b)|(?:keep|bear)\s+(?:that|this|it|them|these|those)\s+in\s+mind\b)"
+    r"(?![^.!?\n]*\b(?:and|then|by|let me|now)\b(?!\s+on\b))"
+    r"|(?<![^.!?\n])(?![^.!?\n]*\b(?:let me|now|sav(?:e|ing)|stor(?:e|ing)|memory)\b(?!\s+on\b))"
+    # A second "I'll" may be the work itself: "From now on I'll use tabs, and I'll update the file."
+    r"(?![^.!?\n]*\bi(?:['’]ll|\s+will)\b[^.!?\n]*\bi(?:['’]ll|\s+will|['’]m|\s+am)\b)"
+    r"(?:(?!\bi(?:['’]ll|\s+will|['’]m|\s+am)\b)[^.!?\n\"`“])*"
+    r"(?:\bi(?:['’]ll|\s+will)\s+(?:(?:also|always|definitely)\s+)?"
+    r"(?:keep(?!\s+an?\b)|be|avoid|stick|follow|do|answer|reply|respond)\b[^.!?\n\"`“]*)?"
+    + _LATER
+    + r"[^.!?\n]*"
+)
+
+
+def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     stripped = text.strip()
-    return 0 < len(stripped) < REPROMPT_MAX_CHARS and INTENT_SIGNAL.search(stripped) is not None
+    if not 0 < len(stripped) < REPROMPT_MAX_CHARS:
+        return False
+    stripped = _STANDING_PROMISE.sub("", stripped).strip()
+    if INTENT_SIGNAL.search(stripped) is None:
+        return False
+    # A nudge would answer a shown request as yes, even with "(yes/no)" after it (#21660); reasoning-only is still nudged.
+    tail = stripped if shown else ""
+    masked = _QUOTED.sub(_mask_quote, tail)
+    while tail:
+        question = _ENDS_WITH_QUESTION.search(tail)
+        if question is not None:
+            last = _SENTENCE_END.split(tail[: question.start()])[-1]
+            return bool(INTENT_SIGNAL.search(last) and _LOOKUP_VERB.search(last))
+        head = _BEFORE_LAST_SENTENCE.match(masked)
+        start = head.end() if head else 0
+        if _HAND_BACK.search(masked[start:]):
+            return False
+        # "If so" is a hand-back only when the question before it asks the user.
+        if _IF_SO.match(masked[start:]):
+            asked = masked[:start].rstrip()
+            if asked.endswith(("?", "？")):
+                before = _BEFORE_LAST_SENTENCE.match(asked[:-1])
+                question = asked[before.end() if before else 0 :]
+                if _HAND_BACK.search(question) or _ASKS_USER.search(question):
+                    return False
+        if INTENT_SIGNAL.search(tail[start:]):
+            return True
+        tail = tail[:start].rstrip()
+        masked = masked[: len(tail)]
+    return True
+
+
+# Their results tell the user nothing, so a reply written before them can stand as the answer.
+_RECORD_ONLY_TOOLS = frozenset({"edit_file", "update_memory", "update_todos", "create_skill"})
+_NARRATION = re.compile(
+    r"(?i)(?:^|[.!?\n])\s*(?:now\s+)?[a-z]+ing\b(?:[^.!?\n]|[.!?](?=\w))*[.!?…]*\Z|(?:[:…]|\.\.\.)\Z"
+)
+
+
+def answered_before_tools(conversation, reply: str | None = None) -> bool:
+    """The last tool round came with a finished reply and only recorded something, so a turn that
+    then only thinks has nothing left to say. ``reply`` overrides the replayed text."""
+    index = len(conversation)
+    while index and conversation[index - 1].get("role") == "tool":
+        index -= 1
+        result = str(conversation[index].get("content") or "").lstrip()
+        if result.startswith(TOOL_ERROR_PREFIXES):
+            return False
+        if result.startswith("Task list updated:") and "All steps are done." not in result:
+            return False
+    if index in (0, len(conversation)):
+        return False
+    message = conversation[index - 1]
+    names = {(call.get("function") or {}).get("name") for call in message.get("tool_calls") or []}
+    if not names or not names <= _RECORD_ONLY_TOOLS:
+        return False
+    text = message.get("content") if reply is None else reply
+    if not isinstance(text, str):
+        return False
+    text = re.sub(r"(?s)<think>.*?(?:</think>|\Z)", "", text).strip()
+    return bool(text) and not is_short_intent_without_action(text) and not _NARRATION.search(text)
 
 
 # Leading marks are kept unless quotes/brackets, so ".NET", "C++" and "C#" stay distinct.
@@ -292,11 +428,9 @@ def reasoning_cap_spent_message(max_tokens: Optional[int] = None) -> str:
 
 
 def continue_after_length_message() -> str:
-    """Appended when a turn ends mid-reasoning: act now; more thinking would repeat the ending."""
     return (
-        "You ran out of room while thinking, so nothing was produced. Stop thinking and "
-        "act: call a tool or answer now. If it will not all fit, deliver the first part "
-        "and continue after."
+        "The previous turn reached the context limit during reasoning. Continue the user's "
+        "task from the progress above. Check existing results before repeating any work."
     )
 
 
@@ -312,7 +446,6 @@ _TC_FUNC_CLOSE_RE = _tool_healing._TC_FUNC_CLOSE_RE
 _TC_PARAM_START_RE = re.compile(
     r'<(?:parameter|param)(?:=([\w\.\-]+)|\s+name="([\w\.\-]+)")>[^\S\n]*'
 )
-_TC_PARAM_CLOSE_RE = re.compile(r"\s*</(?:parameter|param)>\s*$")
 
 # Llama-3 ``<|python_tag|>NAME.call(...)``.
 _LLAMA3_PYTHON_TAG = "<|python_tag|>"
@@ -387,9 +520,10 @@ _GEMMA_TC_END = "<tool_call|>"
 # skip_special_tokens strips the wrapper, so streamed Gemma calls arrive bare.
 # A value OPENED by Gemma's string delimiter (``key:<|"|>``); a literal one inside another quote is data.
 _GEMMA_QUOTED_VALUE_RE = re.compile(r'(?:^|[{,\[])\s*[A-Za-z_][\w.\-]*\s*:\s*<\|"\|>')
-_GEMMA_BARE_TC_RE = re.compile(r"(?<!\w)call\s*:\s*([\w\.\-]+)\s*\{")
+# The word-boundary lookbehind sits after the literal: leading it, it stops sre's literal-prefix scan (10x slower).
+_GEMMA_BARE_TC_RE = re.compile(r"call(?<!\wcall)\s*:\s*([\w\.\-]+)\s*\{")
 # Partial prefix so the streaming buffer holds it instead of leaking visible text.
-_GEMMA_BARE_TC_PREFIX_RE = re.compile(r"(?<!\w)call\s*(?::\s*[\w\.\-]*)?$")
+_GEMMA_BARE_TC_PREFIX_RE = re.compile(r"call(?<!\wcall)\s*(?::\s*[\w\.\-]*)?$")
 # Keys start with a letter/underscore so ``10:00, 11:00`` in a value isn't misread as a new key
 _GEMMA_KEY_RE = re.compile(r"\s*([A-Za-z_][\w.\-]*)\s*:")
 # JSON number literals only, as tool_healing decides for the wrapped form (int()/float() take "007", "+1", "nan").
@@ -903,18 +1037,12 @@ def _inference_wrapper_spans(text: str) -> list:
     return spans
 
 
+_GEMMA_BARE_TRIGGER_RE = re.compile(r"call\s*:")
+
+
 def _has_gemma_bare_trigger(text: str) -> bool:
     """C-level pre-check: the word call alone matches too often, so also require the regex's colon."""
-    n = len(text)
-    at = text.find(_GEMMA_BARE_SENTINEL)
-    while at >= 0:
-        i = at + len(_GEMMA_BARE_SENTINEL)
-        while i < n and text[i].isspace():
-            i += 1
-        if i < n and text[i] == ":":
-            return True
-        at = text.find(_GEMMA_BARE_SENTINEL, at + 1)
-    return False
+    return _GEMMA_BARE_TRIGGER_RE.search(text) is not None
 
 
 # A fenced json block is a real call for some templates, so skip the fence and mask inside.
@@ -942,6 +1070,7 @@ def _has_execution_class_hint(text: str) -> bool:
     return "\\" in text or any(hint in text for hint in _EXECUTION_CLASS_HINTS)
 
 
+@_tool_healing._remember_last
 def _blocked_markerless_body_spans(text: str, enabled_tool_names) -> list:
     """Whole balanced body of each blocked call, raw Gemma values included; an unclosed body runs to EOF."""
     spans: list = []
@@ -1332,6 +1461,20 @@ def _strip_minimax_calls(text: str, *, final: bool) -> str:
     return "".join(out)
 
 
+def _strip_seed_calls(text: str, *, final: bool) -> str:
+    """Strip <seed:tool_call> wrappers; an unclosed one takes its tail with it only when ``final``."""
+    out, pos = [], 0
+    while (start := text.find("<seed:tool_call>", pos)) >= 0:
+        end = text.find("</seed:tool_call>", start)
+        if end < 0:
+            out.append(text[pos:start] if final else text[pos:])
+            return "".join(out)
+        out.append(text[pos:start])
+        pos = end + len("</seed:tool_call>")
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def strip_segment(
     segment: str,
     *,
@@ -1351,6 +1494,7 @@ def strip_segment(
     seg = _strip_function_xml_calls(seg, final = seg_final)
     # GLM 4.x: scan to the real </tool_call> so a literal one inside a value is data; Qwen <tool_call>{json} is left to the regex arms.
     seg = _strip_glm_calls(seg, final = seg_final)
+    seg = _strip_seed_calls(seg, final = seg_final)
     pats = _TOOL_ALL_PATS if seg_final else _TOOL_CLOSED_PATS
     required_pairs = (
         ("</tool_call>", "<tool_call>"),
@@ -1437,6 +1581,7 @@ _STRIP_SENTINELS = (
     "<|python_tag|>",  # Llama-3 built-in tools
     "<|content_invoke_tool_json|>",
     "<minimax:tool_call>",
+    "<seed:tool_call>",
     "<｜",  # DeepSeek's full-width pipe opens every one of its markers
     "<think",  # reasoning segmentation
     "</think",
@@ -1460,6 +1605,7 @@ _OPEN_CALL_TRIGGERS = (
     "[TOOL_CALLS]",
     "[ARGS]",
     "<minimax:tool_call>",
+    "<seed:tool_call>",
     "<｜",
     "<think",
     "</think",
@@ -1486,6 +1632,241 @@ def _promotable_gemma_call_pos(text: str, start: int, enabled_tool_names) -> int
     return -1
 
 
+# Streaming scans skip trigger literals that cannot start a call (``#include <functional>``,
+# a ``call: dict`` annotation, an orphan ``</param>``). UNSLOTH_STUDIO_STREAM_SCAN_FAST=0
+# restores the literal searches exactly. Read once at import; the route imports this value.
+_STREAM_SCAN_FAST = os.environ.get("UNSLOTH_STUDIO_STREAM_SCAN_FAST", "1").strip() != "0"
+# A word continuation as in #include <functional> cannot open an XML call.
+# At end of buffer, wait for the next character. Both streaming scans overlap
+# by more than len("<function"), so a split '=' or whitespace is still seen.
+_STREAM_FUNCTION_MARKER = re.compile(r"<function(?=\W)")
+_STREAM_XML_PREFIX = (
+    _STREAM_SCAN_FAST and os.environ.get("UNSLOTH_STUDIO_STREAM_XML_PREFIX", "1").strip() != "0"
+)
+_STREAM_XML_FUNCTION = re.compile(r"<function(?=[=\s])")
+# Reprs like <function f at 0x...> are not calls. Decisions span ≤16 chars, within scanner overlap.
+_STREAM_FUNCTION_REPR = os.environ.get("UNSLOTH_STUDIO_STREAM_FUNCTION_REPR", "1").strip() != "0"
+_STREAM_XML_FUNCTION_REPR = re.compile(r'<function(?==|\s(?:\s|name="))')
+_STREAM_XML_TOOL_CALL = re.compile(r"<tool_call(?=>|\|>)")
+
+
+# Usage synopses ("COMMAND [ARGS]...") pass without full strips; real calls still fall back.
+_STREAM_PLAIN_ARGS = os.environ.get("UNSLOTH_STUDIO_STREAM_PLAIN_ARGS", "1").strip() != "0"
+_JSON_NAME_OFFSETS = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_OFFSET", "1").strip() != "0"
+_STREAM_NAMED_CALL = os.environ.get("UNSLOTH_STUDIO_STREAM_NAMED_CALL", "1").strip() != "0"
+_PLAIN_ARGS_OTHER = tuple(s for s in _STRIP_SENTINELS if s not in ("[ARGS]", "call")) + (
+    "</tool_call",
+    "</function",
+    "[/TOOL_CALLS]",
+    "</param",
+    _BLOCKED_BODY_MASK,
+)
+_PLAIN_ARGS_OVERLAP = max(map(len, _PLAIN_ARGS_OTHER)) - 1
+# A name before [ARGS], or a bare "call" (its colon may follow any whitespace), can open a call.
+_PLAIN_ARGS_AMBIGUOUS = re.compile(r"(?<=[\w-])\[ARGS\]|call(?<!\wcall)")
+
+
+def _stream_plain_args_until(checked: int, text: str) -> int:
+    """Length proved unchanged by both strips, or -1 to defer to them until reset."""
+    if not checked and "[ARGS]" not in text:
+        return -1
+    start = max(0, checked - _PLAIN_ARGS_OVERLAP)
+    if any(text.find(other, start) >= 0 for other in _PLAIN_ARGS_OTHER):
+        return -1
+    # Search on the original string so the lookbehind can see before start.
+    if _PLAIN_ARGS_AMBIGUOUS.search(text, start) is not None:
+        return -1
+    return len(text)
+
+
+_STREAM_NONCALL_MARKERS = (
+    _STREAM_SCAN_FAST
+    and os.environ.get("UNSLOTH_STUDIO_STREAM_NONCALL_MARKERS", "1").strip() != "0"
+)
+_THINK_PREFIX_TO_EXACT = {
+    "<think": "<think>",
+    "</think": "</think>",
+    "[THINK": "[THINK]",
+    "[/THINK": "[/THINK]",
+}
+_DEEPSEEK_TOOL_PREFIX = "<｜tool"
+_NONCALL_ARGS_OTHER = tuple(
+    _DEEPSEEK_TOOL_PREFIX if s == "<｜" else _THINK_PREFIX_TO_EXACT.get(s, s)
+    for s in _PLAIN_ARGS_OTHER
+    if s != "<function"
+)
+_PLAIN_ARGS_WORD_PREFIX_RE = re.compile(r"(?<=[\w-])\[ARGS\]")
+_SENTINEL_FINDS = tuple(s for s in _STRIP_SENTINELS if s != _GEMMA_BARE_SENTINEL)
+_SENTINEL_FINDS_NARROW = tuple(
+    _DEEPSEEK_TOOL_PREFIX if s == "<｜" else _THINK_PREFIX_TO_EXACT.get(s, s)
+    for s in _SENTINEL_FINDS
+)
+
+
+def _args_prefix_may_promote(start_idx: int, text: str, enabled_tool_names) -> bool:
+    """True if ``text[:start_idx]`` ends with a ``NAME`` (or ``[CALL_ID]`` id) that a strip arm may promote.
+
+    ``text[:start_idx]`` is immutable once ``[ARGS]`` arrives, so an unpromotable name never edits later.
+    """
+    i = start_idx
+    while i > 0 and (text[i - 1].isalnum() or text[i - 1] in "_-"):
+        i -= 1
+    if i >= 9 and text[i - 9 : i] == "[CALL_ID]":
+        return True
+    raw = text[i:start_idx].lstrip("-")
+    if not raw:
+        return False
+    if _tool_healing._markerless_promotable(raw, enabled_tool_names):
+        return True
+    if "-" in raw:
+        idx = raw.find("-")
+        while idx >= 0:
+            cand = raw[idx + 1 :].lstrip("-")
+            if cand and _tool_healing._markerless_promotable(cand, enabled_tool_names):
+                return True
+            idx = raw.find("-", idx + 1)
+    return False
+
+
+def _stream_args_until(
+    checked: int,
+    text: str,
+    enabled_tool_names = None,
+) -> int:
+    """Incremental ``[ARGS]`` check with non-call marker and inactive-name rehearsal filtering."""
+    if not (_STREAM_SCAN_FAST and _STREAM_NONCALL_MARKERS):
+        return _stream_plain_args_until(checked, text)
+    if not checked and "[ARGS]" not in text:
+        return -1
+    start = max(0, checked - _PLAIN_ARGS_OVERLAP)
+    if _stream_function_pos(text, start) >= 0:
+        return -1
+    if any(text.find(other, start) >= 0 for other in _NONCALL_ARGS_OTHER):
+        return -1
+    call = _MENTION_CALL.search(text, start)
+    if call is not None and call.end() < len(text):
+        return -1
+    for match in _PLAIN_ARGS_WORD_PREFIX_RE.finditer(text, start):
+        if _args_prefix_may_promote(match.start(), text, enabled_tool_names):
+            return -1
+    if call is not None:
+        return min(len(text), call.start() + _PLAIN_ARGS_OVERLAP)
+    return len(text)
+
+
+_STREAM_TAG_MENTIONS = (
+    _STREAM_SCAN_FAST and os.environ.get("UNSLOTH_STUDIO_STREAM_TAG_MENTIONS", "1").strip() != "0"
+)
+_MENTION_TRIGGERS = _PLAIN_ARGS_OTHER + ("[ARGS]",)
+_MENTION_CALL = re.compile(r"call(?<!\wcall)\s*(?=:|\Z)")
+
+
+class _StreamTagMentions:
+    """Unchanged only while all triggers sit inside completed mentions; closed spans stay closed."""
+
+    __slots__ = ("seen", "resume", "checks", "misses", "hits", "names", "local")
+
+    def __init__(self):
+        self.seen = self.checks = self.misses = self.hits = 0
+        self.resume = -1
+        self.names = None
+        self.local = (
+            _stream_call_filter.MentionFloor() if _stream_call_filter.STREAM_CALL_NAME else None
+        )
+
+    def _clean(self, text: str, start: int) -> bool:
+        if _stream_call_filter.STREAM_CALL_NAME:
+            ok, resume = _stream_call_filter.mention_clean_fast(
+                text,
+                start,
+                self.names,
+                overlap = _PLAIN_ARGS_OVERLAP,
+                function_pos = _stream_function_pos,
+            )
+            if not ok:
+                return False
+        else:
+            if any(text.find(s, start) >= 0 for s in _MENTION_TRIGGERS):
+                return False
+            # A Gemma colon can follow any amount of whitespace, so keep a pending ``call`` in range.
+            call = _MENTION_CALL.search(text, start)
+            if call is not None and call.end() < len(text):
+                return False
+            resume = max(start, len(text) - _PLAIN_ARGS_OVERLAP)
+            if call is not None:
+                resume = min(resume, call.start())
+        self.resume = resume
+        self.hits += 1
+        if self.hits == 1:
+            import logging
+            logging.getLogger(__name__).debug("Studio stream tag mentions: incremental hits=1")
+        return True
+
+    def unchanged(self, text: str) -> bool:
+        old, self.seen = self.seen, len(text)
+        if self.resume >= 0 and self._clean(text, self.resume):
+            return True
+        local = self.local
+        if local is not None and self.resume >= 0:
+            # Everything before ``resume`` is clean, so its whole lines can settle.
+            local.advance(text, self.resume)
+        self.resume = -1
+        # 16 misses in a row (real markup) stop all checks; a new mention needs a new backtick.
+        if self.misses >= 16 or text.find("`", old) < 0:
+            return False
+        self.checks += 1
+        self.misses += 1
+        if local is not None and local.usable:
+            return self._unchanged_from_floor(text, local)
+        spans = _tool_healing.tag_mention_spans(text)
+        if not spans or _BLOCKED_BODY_MASK in text:
+            return False
+        parts = []
+        prev = 0
+        for lo, hi in spans:
+            parts.append(text[prev:lo])
+            parts.append(" " * (hi - lo))
+            prev = hi
+        parts.append(text[prev:])
+        if not self._clean("".join(parts), 0):
+            return False
+        self.resume = max(prev, self.resume)
+        self.misses = 0
+        return True
+
+    def _unchanged_from_floor(self, text: str, local) -> bool:
+        floor = local.floor
+        sub = text[floor:]
+        spans = [(lo + floor, hi + floor) for lo, hi in _tool_healing.tag_mention_spans(sub)]
+        local.spans = spans
+        if not (spans or local.settled_spans) or _BLOCKED_BODY_MASK in text:
+            return False
+        parts = [text[:floor]]
+        prev = floor
+        for lo, hi in spans:
+            parts.append(text[prev:lo])
+            parts.append(" " * (hi - lo))
+            prev = hi
+        parts.append(text[prev:])
+        if not self._clean("".join(parts), floor):
+            return False
+        last = spans[-1][1] if spans else local.settled_end
+        self.resume = max(last, self.resume)
+        self.misses = 0
+        return True
+
+
+def _stream_function_pos(text: str, start: int) -> int:
+    if not _STREAM_SCAN_FAST:
+        return text.find("<function", start)
+    if _STREAM_XML_PREFIX:
+        marker = _STREAM_XML_FUNCTION_REPR if _STREAM_FUNCTION_REPR else _STREAM_XML_FUNCTION
+    else:
+        marker = _STREAM_FUNCTION_MARKER
+    match = marker.search(text, start)
+    return match.start() if match else -1
+
+
 def _first_sentinel(
     text: str,
     start: int,
@@ -1493,10 +1874,17 @@ def _first_sentinel(
 ) -> int:
     """Lowest index >= start of a strip sentinel, or -1. A bare call counts if its name is removable or still partial, else prose forces a full strip per token."""
     best = -1
-    for sentinel in _STRIP_SENTINELS:
-        if sentinel == _GEMMA_BARE_SENTINEL:
-            continue
-        found = text.find(sentinel, start)
+    literals = (
+        _SENTINEL_FINDS_NARROW if _STREAM_SCAN_FAST and _STREAM_NONCALL_MARKERS else _SENTINEL_FINDS
+    )
+    for sentinel in literals:
+        if sentinel == "<function":
+            found = _stream_function_pos(text, start)
+        elif sentinel == "<tool_call" and _STREAM_SCAN_FAST and _STREAM_XML_PREFIX:
+            match = _STREAM_XML_TOOL_CALL.search(text, start)
+            found = match.start() if match else -1
+        else:
+            found = text.find(sentinel, start)
         if found >= 0 and (best < 0 or found < best):
             best = found
     at = start
@@ -1592,6 +1980,9 @@ class StreamingMarkupStripper:
         "_seen_head",
         "_seen_mid",
         "_seen_tail",
+        "_mentions",
+        "_args_checked",
+        "_pipe_checked",
         "_gate_on",
         "_gate_out",
         "_gate_dead",
@@ -1625,6 +2016,17 @@ class StreamingMarkupStripper:
         self._open_at = -1
         self._open_scanned = 0
         # Length and both end samples of the last buffer, never the buffer itself: see ``_note``
+        self._mentions = _StreamTagMentions() if _STREAM_TAG_MENTIONS else None
+        if self._mentions is not None:
+            self._mentions.names = self._enabled_tool_names
+        self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
+        self._pipe_checked = (
+            0
+            if _STREAM_NONCALL_MARKERS
+            and _STREAM_SCAN_FAST
+            and _stream_call_filter.STREAM_PIPE_CALLS
+            else -1
+        )
         self._seen_len = -1
         self._seen_head = ""
         self._seen_mid = ""
@@ -1852,6 +2254,12 @@ class StreamingMarkupStripper:
                 return out
 
         if self._degenerate:
+            # Keep the original first sentinel and settled prefix. A later
+            # mention or partial opener must see exactly the same history.
+            if not self._floor and self._pipe_checked >= 0:
+                self._pipe_checked = _stream_call_filter.pipe_text_until(self._pipe_checked, text)
+                if self._pipe_checked == len(text):
+                    return self._unchanged(text)
             # Guard on ``_floor``: with nothing settled both arms match, so the check would only add two scans.
             if self._floor and not self._needs_whole_buffer(text):
                 seg = self._full_strip(text[self._floor :])
@@ -1881,6 +2289,14 @@ class StreamingMarkupStripper:
                     self._scanned_upto = found
                     return self._unchanged(text)
                 self._first = found - self._floor
+            if self._args_checked >= 0 and not self._floor:
+                self._args_checked = _stream_args_until(
+                    self._args_checked, text, self._enabled_tool_names
+                )
+                if self._args_checked >= 0:
+                    return self._unchanged(text)
+            if self._mentions is not None and not self._floor and self._mentions.unchanged(text):
+                return self._unchanged(text)
             state = self._think_block(text, self._floor + self._first)
             if state == "open":
                 return self._unchanged(text)
@@ -2093,9 +2509,13 @@ def _first_foreign_tool_signal(content: str) -> int | None:
     ``<|python_tag|>``, which also runs before the Mistral parser)."""
     first = None
     for sig in ("<tool_call>", "<|tool_call>", "<function=", "<|python_tag|>"):
-        p = content.find(sig)
+        # Only an earlier hit matters, so each scan stops where one could still start before first.
+        p = content.find(sig, 0, len(content) if first is None else first + len(sig) - 1)
         if p >= 0 and (first is None or p < first):
             first = p
+    # Both patterns below open with "<", so neither can start before a first signal with no "<" ahead of it.
+    if first is not None and content.find("<", 0, first) < 0:
+        return first
     attr = _ATTR_FUNC_OPEN_RE.search(content)
     if attr is not None and (first is None or attr.start() < first):
         first = attr.start()
@@ -2182,7 +2602,11 @@ def _inside_leading_markerless_body(
     cursor = 0
     while True:
         gem = _GEMMA_BARE_TC_RE.search(content, cursor)
-        reh = _tool_healing._REHEARSAL_RE.search(content, cursor)
+        reh = (
+            _tool_healing._REHEARSAL_RE.search(content, cursor)
+            if content.find("[ARGS]", cursor) >= 0
+            else None
+        )
         m = min((x for x in (gem, reh) if x is not None), key = lambda x: x.start(), default = None)
         if m is None or m.start() > signal:
             return False
@@ -2564,6 +2988,8 @@ def _parse_tool_call_json(
 
 # Identical to the healer's copy; imported so the two cannot drift.
 _trim_param_value = _tool_healing._trim_param_value
+_strip_param_close = _tool_healing._strip_param_close
+_PARAM_CLOSE_TAGS = ("</parameter>", "</param>")
 _json_object_body = _tool_healing._json_object_body
 
 
@@ -2628,10 +3054,10 @@ def _parse_function_xml(
         if len(param_starts) == 1:
             pm = param_starts[0]
             raw_val = body[pm.end() :]
-            param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+            param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
             if not param_closed:
                 param_unclosed = True
-            val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+            val = _strip_param_close(raw_val, _PARAM_CLOSE_TAGS) if param_closed else raw_val
             args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
         else:
             for pidx, pm in enumerate(param_starts):
@@ -2640,10 +3066,10 @@ def _parse_function_xml(
                     param_starts[pidx + 1].start() if pidx + 1 < len(param_starts) else len(body)
                 )
                 raw_val = body[val_start:next_param]
-                param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+                param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
                 if not param_closed:
                     param_unclosed = True
-                val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+                val = _strip_param_close(raw_val, _PARAM_CLOSE_TAGS) if param_closed else raw_val
                 args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
 
         # Strict mode: a dangling parameter means the call was cut off; a closed zero-parameter call stays valid.
@@ -3177,7 +3603,7 @@ def _parse_gemma_tool_calls(
     # A blocked rehearsal's body is argument text too. One forward pass; restarting is quadratic.
     blocked_spans = []
     _reh_cursor = 0
-    _reh_last_close = content.rfind("}")
+    _reh_last_close = content.rfind("}") if "[ARGS]" in content else -1
     while _reh_last_close >= 0:
         _reh = _tool_healing._REHEARSAL_RE.search(content, _reh_cursor)
         if _reh is None or _reh.end() > _reh_last_close:
@@ -3309,10 +3735,14 @@ def _gemma_body_brace_end(text: str, brace_pos: int) -> int | None:
 _BARE_JSON_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
 
 
+_STREAM_JSON_ARRAY = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_ARRAY", "1").strip() != "0"
+
+
 def _top_level_bare_json_name(probe: str) -> Optional[str]:
     """Top-level name of a bare-JSON object, skipping nested ones; truncated tail yields the name so far."""
     if not probe.startswith("{"):
         return None
+    # Passing a start index to raw_decode avoids a suffix copy per field of long objects.
     decoder = json.JSONDecoder()
     function_value = None  # the ``"function"`` alias, used only if no ``"name"`` key
     name_value = None  # last top-level ``"name"``, which is the one json.loads keeps
@@ -3327,12 +3757,15 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
         if probe[i] != '"':
             return name_value or function_value
         try:
-            key, consumed = decoder.raw_decode(probe[i:])
+            if _JSON_NAME_OFFSETS:
+                key, i = decoder.raw_decode(probe, i)
+            else:
+                key, consumed = decoder.raw_decode(probe[i:])
+                i += consumed
         except (json.JSONDecodeError, ValueError):
             return name_value or function_value
         if not isinstance(key, str):
             return name_value or function_value
-        i += consumed
         while i < n and probe[i] in " \t\r\n":
             i += 1
         if i >= n or probe[i] != ":":
@@ -3342,22 +3775,28 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
             i += 1
         if key == "name" and i < n:
             try:
-                value, consumed = decoder.raw_decode(probe[i:])
+                if _JSON_NAME_OFFSETS:
+                    value, i = decoder.raw_decode(probe, i)
+                else:
+                    value, consumed = decoder.raw_decode(probe[i:])
+                    i += consumed
             except (json.JSONDecodeError, ValueError):
                 return name_value or function_value
             # Recorded, not returned: json.loads keeps the LAST duplicate, and a falsey last name still
             # overwrites, matching ``obj.get("name") or obj.get("function")``.
             name_value = value if isinstance(value, str) else ""
-            i += consumed
             continue
         if key == "function" and i < n:
             # Like ``name``, the last duplicate ``function`` is the one json.loads keeps.
             try:
-                value, consumed = decoder.raw_decode(probe[i:])
+                if _JSON_NAME_OFFSETS:
+                    value, i = decoder.raw_decode(probe, i)
+                else:
+                    value, consumed = decoder.raw_decode(probe[i:])
+                    i += consumed
             except (json.JSONDecodeError, ValueError):
                 return name_value or function_value
             function_value = value if isinstance(value, str) else ""
-            i += consumed
             continue
         # A truncated value cannot prove a further name exists; report what was found.
         if i < n and probe[i] == "{":
@@ -3366,13 +3805,20 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
                 return name_value or function_value
             i = end + 1
         elif i < n and probe[i] == "[":
+            # Only ']' can close the array, so with no ']' ahead it never closes.
+            if _STREAM_JSON_ARRAY and probe.find("]", i + 1) < 0:
+                return name_value or function_value
             end = _balanced_bracket_end(probe, i)
             if end is None:
                 return name_value or function_value
             i = end + 1
         else:
             try:
-                _value, consumed = decoder.raw_decode(probe[i:])
+                if _JSON_NAME_OFFSETS:
+                    _value, i = decoder.raw_decode(probe, i)
+                else:
+                    _value, consumed = decoder.raw_decode(probe[i:])
+                    i += consumed
             except (json.JSONDecodeError, ValueError):
                 # Resync instead of giving up: junk before the name key hid a blocked call.
                 nxt = _next_top_level_comma(probe, i, n)
@@ -3380,7 +3826,6 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
                     return name_value or function_value
                 i = nxt + 1
                 continue
-            i += consumed
     return name_value or function_value
 
 
@@ -4457,10 +4902,10 @@ def _parse_minimax_tool_calls(
             for pidx, pm in enumerate(params):
                 next_param = params[pidx + 1].start() if pidx + 1 < len(params) else len(body)
                 raw_val = body[pm.end() : next_param]
-                param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+                param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
                 if not param_closed:
                     param_unclosed = True
-                val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+                val = _strip_param_close(raw_val, _PARAM_CLOSE_TAGS) if param_closed else raw_val
                 args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
             if param_unclosed and not allow_incomplete:
                 continue

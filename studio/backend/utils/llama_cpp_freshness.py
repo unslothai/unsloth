@@ -23,9 +23,10 @@ STALENESS_THRESHOLD_DAYS = 3
 
 _INSTALL_MARKER_NAME = "UNSLOTH_PREBUILT_INFO.json"
 
-_marker_cache: dict[str, Optional[dict]] = {}
+_marker_cache: dict[str, tuple] = {}
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
-_release_failed_at: dict[str, float] = {}
+_release_failed_at: dict[str, tuple[float, float]] = {}
+_OWNER = "llama.cpp"
 # Newest-release asset sizes (name -> bytes), memoized like the tag (24h TTL).
 _assets_memo: dict[str, tuple[float, dict[str, int]]] = {}
 
@@ -59,7 +60,7 @@ def _fetch_latest_release_tag(repo: str, timeout: float = 5.0) -> Optional[str]:
     """Newest release tag for `repo` by publish time (not /releases/latest, see freshness_flow); also caches its asset sizes so the picker needs no second GitHub read."""
     gen = single_flight.generation(_assets_memo)
     newest = _flow._newest_published_release_in_pass(
-        repo, timeout, log_message = "freshness fetch failed"
+        repo, timeout, log_message = "freshness fetch failed", owner = _OWNER
     )
     if newest is None:
         return None
@@ -69,7 +70,6 @@ def _fetch_latest_release_tag(repo: str, timeout: float = 5.0) -> Optional[str]:
 
 
 def latest_published_release(repo: str, *, force_refresh: bool = False) -> Optional[str]:
-    """Latest release tag with 24h success and 60s failure caches."""
     return _flow.latest_published_release(
         repo,
         force_refresh = force_refresh,
@@ -84,7 +84,7 @@ def latest_published_release(repo: str, *, force_refresh: bool = False) -> Optio
 def _fetch_latest_release_assets(repo: str, timeout: float = 5.0) -> Optional[dict[str, int]]:
     """Asset name -> size (bytes) for the newest published release of `repo`, selected exactly like _fetch_latest_release_tag. None on any failure."""
     return _flow.fetch_latest_release_assets(
-        repo, timeout, log_message = "freshness asset fetch failed"
+        repo, timeout, log_message = "freshness asset fetch failed", owner = _OWNER
     )
 
 
@@ -187,7 +187,7 @@ def check_prebuilt_freshness(
 
 def format_stale_warning(info: dict) -> str:
     """Human-readable one-liner for stale prebuilt info."""
-    return _flow.format_stale_warning(info, component = "llama.cpp")
+    return _flow.format_stale_warning(info, component = "Unsloth optimized llama.cpp")
 
 
 def reset_caches(*, drop_disk: bool = False) -> None:
@@ -196,4 +196,5 @@ def reset_caches(*, drop_disk: bool = False) -> None:
         (_marker_cache, _release_memo, _release_failed_at, _assets_memo),
         drop_disk = drop_disk,
         cache_dir = lambda: _cache_dir(),
+        owner = _OWNER,
     )

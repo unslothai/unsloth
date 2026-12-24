@@ -38,7 +38,7 @@ _VISION_TYPES = ("qwen4_moe", "qwen4_moe_vision")
 _LM_MODULE = "mlx_lm.models.qwen4_moe"
 _EXPERT_RE = re.compile(r"^(.*\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj|down_proj)\.weight$")
 # Outside the language model (vision tower, MTP head): the layout checks skip them and conversions pass them through.
-_PASSTHROUGH_PREFIXES = ("vision_tower.", "model.visual.", "mtp.")
+_PASSTHROUGH_PREFIXES = ("vision_tower.", "model.visual.", "model.vision_tower.", "mtp.")
 
 
 def _normalize_text_config(text_config: dict) -> dict:
@@ -166,6 +166,17 @@ def _build_mlx_lm_module() -> types.ModuleType:
     return module
 
 
+def _root_tokenizer_needs_remote_code(path) -> bool:
+    # Re-quants keep the base repo's remote-code tokenizer (needs xgrammar) beside a root tokenizer.json.
+    try:
+        with open(os.path.join(path, "tokenizer_config.json"), encoding = "utf-8") as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        return False
+    auto_map = config.get("auto_map") if isinstance(config, dict) else None
+    return isinstance(auto_map, dict) and "AutoTokenizer" in auto_map
+
+
 def _compat_tokenizer_path(model_path):
     try:
         path = os.fspath(model_path)
@@ -174,8 +185,11 @@ def _compat_tokenizer_path(model_path):
     compat = os.path.join(path, _TOKENIZER_COMPAT_DIR)
     if (
         os.path.isdir(path)
-        and not os.path.exists(os.path.join(path, "tokenizer.json"))
         and os.path.exists(os.path.join(compat, "tokenizer.json"))
+        and (
+            not os.path.exists(os.path.join(path, "tokenizer.json"))
+            or _root_tokenizer_needs_remote_code(path)
+        )
     ):
         return compat if isinstance(model_path, str) else type(model_path)(compat)
     return model_path
@@ -279,7 +293,7 @@ def _patch_vlm_text_config(cfg_mod) -> None:
     @wraps(original)
     def __post_init__(self, *args, **kwargs):
         # mlx-vlm <= 0.8.1 qwen4_exp rejects indexed_attention and output_gate_type=None that transformers writes.
-        if getattr(self, "model_type", None) in QWEN4_MOE_MODEL_TYPES:
+        if str(getattr(self, "model_type", "") or "").lower() in QWEN4_MOE_MODEL_TYPES:
             if self.layer_types:
                 self.layer_types = [
                     "full_attention" if t == "indexed_attention" else t for t in self.layer_types
@@ -325,8 +339,11 @@ def _from_mlx_lm_layout(model, weights):
     out, derived = {}, []
     for k, v in weights.items():
         if k.startswith(_PASSTHROUGH_PREFIXES):
-            # Not in mlx-lm's layout; mlx-vlm maps or drops these itself.
-            out[k] = v
+            # Mapped as mlx-vlm 0.8.5 maps them: converting first would hide them from it.
+            if k.startswith("mtp."):
+                out[k] = v
+            elif hasattr(model, "vision_tower"):
+                out[k.removeprefix("model.") if k.startswith("model.vision_tower.") else k] = v
             continue
         if k.endswith(_LM_FOLDED_NORMS):
             v = v.astype(mx.float32) - 1
@@ -411,10 +428,14 @@ def _mlx_lm_quantization_paths(path: str, injects: set, bound: bool) -> tuple:
     """mlx-lm's quantization key for a module it merged (block_inject_weight, into input_mix_weight_down) or stored
     per head (n-gram shards)."""
     short = path.removeprefix("language_model.")
-    if path in injects:
-        return (short[: -len("block_inject_weight")] + "input_mix_weight_down",)
     head, sep, index = short.rpartition(".ngram_embedding.shards.")
-    return (f"{head}.ngram_embedding.{index}",) if sep and bound else ()
+    if path in injects:
+        alias = short[: -len("block_inject_weight")] + "input_mix_weight_down"
+    elif sep and bound:
+        alias = f"{head}.ngram_embedding.{index}"
+    else:
+        return ()
+    return alias, "language_model." + alias
 
 
 def _patch_vlm_sanitize(model_cls) -> None:
@@ -424,14 +445,18 @@ def _patch_vlm_sanitize(model_cls) -> None:
 
     @wraps(original)
     def sanitize(self, weights):
+        bound = False
         # unsloth-zoo also replays sanitize on stand-ins without the model's modules; those only rename.
         if (
-            getattr(self.config, "model_type", None) in QWEN4_MOE_MODEL_TYPES
+            str(getattr(self.config, "model_type", "") or "").lower() in QWEN4_MOE_MODEL_TYPES
             and getattr(self, "language_model", None) is not None
         ):
             # The MTP head (mtp.*) is the drafter's, read from the checkpoint by its own loader; mlx-vlm drops it too.
             weights = {k: v for k, v in weights.items() if not k.startswith("mtp.")}
-            lm_layout = _is_mlx_lm_layout(weights)
+            # unsloth-zoo's GGUF export replays sanitize to measure norm offsets; unfolding norms there reads as one.
+            lm_layout = _is_mlx_lm_layout(weights) and not getattr(
+                self, "_unsloth_measuring_norm_offsets", False
+            )
             if lm_layout:
                 weights = _from_mlx_lm_layout(self, weights)
             bound = _bind_per_head_ngram_tables(self, weights, required = lm_layout)
@@ -444,7 +469,14 @@ def _patch_vlm_sanitize(model_cls) -> None:
                 *(upstream(path) if upstream else ()),
                 *_mlx_lm_quantization_paths(path, injects, bound),
             )
-        return original(self, weights)
+        if not (bound and getattr(self.config, "model_path", None)):
+            return original(self, weights)
+        # mlx-vlm >= 0.8.3 reads float n-gram tables back from disk by the names given here, not per-head tables' names.
+        model_path, self.config.model_path = self.config.model_path, None
+        try:
+            return original(self, weights)
+        finally:
+            self.config.model_path = model_path
 
     sanitize._unsloth_qwen4_moe = True
     model_cls.sanitize = sanitize
@@ -458,9 +490,11 @@ _FUSED_DIR = Path(__file__).resolve().parents[2] / "vendor" / "omlx_qwen4_exp"
 _VLM_PACKAGES: dict = {}
 
 
-def fused_qwen4_enabled() -> bool:
-    """On by default; UNSLOTH_MLX_QWEN4_FUSED=0 keeps mlx-vlm's own qwen4_exp."""
-    return os.environ.get(FUSED_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+def fused_qwen4_enabled(default: bool = True) -> bool:
+    value = os.environ.get(FUSED_ENV)
+    if value is None:
+        return default
+    return value.strip().lower() not in ("0", "false", "no", "off")
 
 
 def _is_fused(module) -> bool:
@@ -756,18 +790,61 @@ def _patch_vlm_mtp() -> None:
             _select_vlm_qwen4_exp(True)
 
 
-def _patch_mlx_vlm() -> bool:
+# mlx-vlm >= 0.8.3: these subclass qwen4_exp's classes at import and import ple_storage from it lazily.
+_NATIVE_MODULES = ("mlx_vlm.models.qwen4_moe", "mlx_vlm.models.qwen4_moe_text")
+_STOCK_LAZY_MODULES = (_VLM_PACKAGE + ".ple_storage",)
+
+
+def _has_native_qwen4_moe() -> bool:
+    if sys.modules.get(_NATIVE_MODULES[0]) is not None:
+        return True
+    try:
+        return importlib.util.find_spec(_NATIVE_MODULES[0]) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _import_native_on_stock() -> list:
+    names = _NATIVE_MODULES + _STOCK_LAZY_MODULES
+    fused = _is_fused(sys.modules.get(_VLM_PACKAGE))
+    if all(n in sys.modules for n in names) or (fused and not _select_vlm_qwen4_exp(False)):
+        return [sys.modules[n] for n in names if n in sys.modules]
+    try:
+        modules = []
+        for name in names:
+            try:
+                modules.append(importlib.import_module(name))
+            except ImportError:
+                pass
+        return modules
+    finally:
+        if fused:
+            _select_vlm_qwen4_exp(True)
+
+
+def _keep_stock_only_modules() -> None:
+    vendored = {p.stem for p in _FUSED_DIR.iterdir()}
+    for name, module in _VLM_PACKAGES.get(False, {}).items():
+        if name.startswith(_VLM_PACKAGE + ".") and name.split(".")[3] not in vendored:
+            sys.modules.setdefault(name, module)
+
+
+def _patch_mlx_vlm(fused_default: bool = True) -> bool:
     try:
         import mlx_vlm.utils as vlm_utils
     except Exception:  # noqa: BLE001
         return False
-    if fused_qwen4_enabled():
+    has_native = _has_native_qwen4_moe()
+    if fused_qwen4_enabled(fused_default):
         try:
-            # Before the vendored package is served, so a first patch need not switch back to mlx-vlm's for it.
             _patch_vlm_mtp()
         except Exception as exc:  # noqa: BLE001
             _log_mtp_failure(exc)
-    fused = fused_qwen4_enabled() and _select_vlm_qwen4_exp(True)
+        if has_native:
+            _import_native_on_stock()
+    fused = fused_qwen4_enabled(fused_default) and _select_vlm_qwen4_exp(True)
+    if fused and has_native:
+        _keep_stock_only_modules()
     if not fused:
         _select_vlm_qwen4_exp(False)
     elif hasattr(vlm_utils, "get_model_and_args"):
@@ -781,16 +858,15 @@ def _patch_mlx_vlm() -> bool:
         _patch_vlm_processor()
     except Exception:  # noqa: BLE001
         pass
-    try:
-        native = importlib.import_module("mlx_vlm.models.qwen4_moe")
-    except ImportError:
-        native = None
-    if native is not None:
-        # Native qwen4_moe still reads only its own layout, not mlx-lm's.
-        if (model_cls := getattr(native, "Model", None)) is not None:
-            _patch_vlm_sanitize(model_cls)
-        return True
     remap = getattr(vlm_utils, "MODEL_REMAPPING", None)
+    if has_native:
+        for module in _import_native_on_stock():
+            if (model_cls := getattr(module, "Model", None)) is not None:
+                _patch_vlm_sanitize(model_cls)
+        if not fused:
+            if isinstance(remap, dict) and remap.get("qwen4_moe") == "qwen4_exp":
+                del remap["qwen4_moe"]
+            return True
     if not isinstance(remap, dict):
         return False
     remap.setdefault("qwen4_moe", "qwen4_exp")
@@ -809,7 +885,7 @@ def _patch_mlx_vlm() -> bool:
         @wraps(original)
         def __post_init__(self, *args, **kwargs):
             # The Qwen3-VL tower allowlists qwen4_exp_vision; the qwen4_moe tower is the same ViT.
-            if getattr(self, "model_type", None) in _VISION_TYPES:
+            if str(getattr(self, "model_type", "") or "").lower() in _VISION_TYPES:
                 self.model_type = "qwen4_exp_vision"
             return original(self, *args, **kwargs)
 
@@ -818,5 +894,5 @@ def _patch_mlx_vlm() -> bool:
     return True
 
 
-def patch_qwen4_moe() -> dict:
-    return {"mlx_lm": _patch_mlx_lm(), "mlx_vlm": _patch_mlx_vlm()}
+def patch_qwen4_moe(fused_default: bool = True) -> dict:
+    return {"mlx_lm": _patch_mlx_lm(), "mlx_vlm": _patch_mlx_vlm(fused_default)}

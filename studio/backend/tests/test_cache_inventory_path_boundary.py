@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from hub.routes import inventory as inventory_routes
 from hub.schemas.inventory import (
-    OrphanCompanionInfo,
+    CachedCopyInfo,
     LocalModelListResponse,
     ModelsFolderResponse,
     OrphanCompanionsResponse,
@@ -444,7 +444,7 @@ def test_orphan_companions_keep_their_repo_ids(monkeypatch):
     async def _response():
         return OrphanCompanionsResponse(
             companions = [
-                OrphanCompanionInfo(
+                CachedCopyInfo(
                     repo_id = "org/vae",
                     size_bytes = 12,
                     cache_path = f"{HOST_ROOT}/models--org--vae",
@@ -502,12 +502,14 @@ def test_download_progress_hides_the_cache_dir_it_measured(
 _ROUTES_WITHOUT_HOST_PATHS = {
     "remove_scan_folder_endpoint": "status and id only",
     "get_gguf_variants": "filenames and quant labels, no directory",
+    "get_checkpoint_update": "the repo id and a boolean",
     "is_sdxl_checkpoint": "a boolean; repo_id must be a Hub id",
     "download_model": "job id and status",
     "cancel_download_model": "job id and status",
     "get_active_downloads": "repo ids and byte counts",
     "delete_impact": "repo ids, byte counts and blockers",
     "delete_cached_model": "status, repo id and variant",
+    "delete_engram_table": "status, repo id, precision and a byte count",
     "reveal_local_model": "status only",
     "delete_local_model": "status only",
 }
@@ -861,6 +863,7 @@ def test_a_cache_reference_can_delete_the_copy_it_names(monkeypatch, client, rou
         hf_token,
         cache_path,
         only_if_orphan = None,
+        delete_with = (),
     ):
         seen.update(repo_id = repo_id, variant = variant, cache_path = cache_path)
         return {"status": "deleted", "repo_id": repo_id, "variant": variant}

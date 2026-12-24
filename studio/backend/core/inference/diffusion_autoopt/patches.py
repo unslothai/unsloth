@@ -481,6 +481,15 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_flux3_half_attn import uninstall
         uninstall()
 
+    def moss_fp16_attn(ctx: PatchContext) -> bool:
+        from ..diffusion_fp16_attention import install_image
+        device = getattr(ctx.target, "torch_device", None) or ctx.device
+        return install_image(ctx.pipe, device, ctx.logger, bool(ctx.explicit_off))
+
+    def moss_fp16_attn_uninstall() -> None:
+        from ..diffusion_fp16_attention import uninstall
+        uninstall()
+
     def flux3_qk_rope(ctx: PatchContext) -> bool:
         from ..diffusion_flux3_qk_rope import install_for_pipe
         return install_for_pipe(ctx.pipe, ctx.device, ctx.logger) > 0
@@ -589,6 +598,17 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_flux_convrot_fused import uninstall
         uninstall()
 
+    def flux_convrot_fused_load(ctx: PatchContext) -> Any:
+        from ..diffusion_flux_convrot_fused import install_eager_rdna, uninstall
+
+        off = ctx.explicit_off
+        if off is None:
+            off = str(ctx.speed_mode or "").strip().lower() == "off"
+        if off or _env_off("UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED"):
+            uninstall()
+            return None
+        return install_eager_rdna(getattr(ctx.pipe, "transformer", None), ctx.logger)
+
     def moss_fused(ctx: PatchContext) -> Any:
         from ..diffusion_moss_fused import install
         return install(
@@ -684,6 +704,16 @@ def _builtin_specs() -> list[PatchSpec]:
             env = "UNSLOTH_DIFFUSION_FLUX3_FP16_ATTN",
         ),
         PatchSpec(
+            "moss_fp16_attn",
+            STAGE_LOAD,
+            moss_fp16_attn,
+            moss_fp16_attn_uninstall,
+            group = GROUP_FUSED_DIT,
+            classes = ("Krea2Transformer2DModel", "MOSSImageTransformer"),
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_FP16_ATTENTION",
+        ),
+        PatchSpec(
             "flux3_qk_rope",
             STAGE_LOAD,
             flux3_qk_rope,
@@ -710,6 +740,18 @@ def _builtin_specs() -> list[PatchSpec]:
             group = GROUP_FUSED_DIT,
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_MPS_GLUE",
+        ),
+        # ``flux_convrot_fused`` at load for eager RDNA W8A8 forwards; the compile path's install is then a no-op.
+        PatchSpec(
+            "flux_convrot_fused_load",
+            STAGE_LOAD,
+            flux_convrot_fused_load,
+            flux_convrot_fused_uninstall,
+            group = GROUP_FUSED_DIT,
+            classes = ("Flux3Transformer2DModel",),
+            backends = ("image",),
+            warn = "flux convrot quant sharing at load",
+            env = "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED",
         ),
         PatchSpec(
             "wan_fused",

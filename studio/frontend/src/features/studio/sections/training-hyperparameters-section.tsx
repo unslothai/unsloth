@@ -90,6 +90,10 @@ function formatSchedulerLabel(
       return t("studio.params.lrSchedulerOptions.linear");
     case "cosine":
       return t("studio.params.lrSchedulerOptions.cosine");
+    case "constant_with_warmup":
+      return t("studio.params.lrSchedulerOptions.constantWithWarmup");
+    case "constant":
+      return t("studio.params.lrSchedulerOptions.constant");
     default:
       return fallback;
   }
@@ -110,7 +114,6 @@ export function TrainingHyperparametersSection({
     useShallow((state) => ({
       epochs: state.epochs,
       isDecision: state.modelType === "decision",
-      isEmbedding: state.isEmbeddingModel || state.modelType === "embeddings",
       optimizerType: state.optimizerType,
       lrSchedulerType: state.lrSchedulerType,
       batchSize: state.batchSize,
@@ -494,7 +497,7 @@ export function TrainingHyperparametersSection({
                 className="w-28 font-mono"
               />
             </ParamsRow>
-            {!store.isDecision && !store.isEmbedding && (
+            {!store.isDecision && (
               <ParamsRow
                 label={t("studio.params.earlyStoppingPatience")}
                 tooltip={t("studio.params.earlyStoppingPatienceTooltip")}

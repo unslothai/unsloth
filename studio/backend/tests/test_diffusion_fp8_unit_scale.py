@@ -247,19 +247,28 @@ def test_unit_scale_switches_key_the_compile_cache(monkeypatch):
         assert us._min_rows() == (int(keyed) if keyed else us._DEFAULT_MIN_ROWS)
 
 
-def test_comfy_prequant_load_installs_the_dispatch():
-    # The ComfyUI branch of load_prequantized_transformer bypasses _load_prequant_checkpoint.
+def test_comfy_quant_loads_install_the_dispatch_only_for_fp8_on_torchao():
+    # The loader installs the dispatch only for fp8 on torchao; the hosted branch no longer installs it for int8 files.
     import ast
     import inspect
 
+    from core.inference import diffusion_comfy_quant as cq
     from core.inference import diffusion_prequant as dp
 
+    tree = ast.parse(inspect.getsource(cq.load_comfy_quant_transformer))
+    guarded = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "TQ_FP8 in on_torchao"
+    ]
+    assert guarded, "fp8-on-torchao guard not found"
+    calls = [ast.unparse(n.func) for n in ast.walk(guarded[0]) if isinstance(n, ast.Call)]
+    assert "_install_fp8_unit_scale" in calls
     tree = ast.parse(inspect.getsource(dp.load_prequantized_transformer))
     for node in ast.walk(tree):
         if isinstance(node, ast.If) and "comfy_scan is not None" in ast.unparse(node.test):
             calls = [ast.unparse(n.func) for n in ast.walk(node) if isinstance(n, ast.Call)]
-            assert "load_comfy_prequant" in calls and "_install_fp8_unit_scale" in calls
-            assert calls.index("load_comfy_prequant") < calls.index("_install_fp8_unit_scale")
+            assert "load_comfy_prequant" in calls and "_install_fp8_unit_scale" not in calls
             return
     raise AssertionError("ComfyUI branch not found")
 

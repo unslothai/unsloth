@@ -334,61 +334,52 @@ def rejected_conv_direct_mode(
 # ``=force`` skips the build check. Apple Silicon only: Intel Metal CONV_2D was ~5x slower and tripped the watchdog.
 METAL_VAE_CONV_DIRECT_ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
 METAL_VAE_CONV_DIRECT_MODE = "off,vae=on"
-# Unsloth prebuilts carrying the implicit GEMM Metal CONV_2D. Every later sd.cpp master build (> 982) does too.
-METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
-    {
-        "master-982-0518b34-u9455ee1",
-        "master-982-0518b34-u6bc0f39",
-        "master-982-0518b34-ub6ed0ee",
-        "master-982-0518b34-u9213d05",
-        "master-982-0518b34-u626b0cc",
-        "master-982-0518b34-uf22ff38",
-        "master-982-0518b34-u0c69df2",
-        "master-982-0518b34-ue027360",
-        "master-982-0518b34-udcf9aa9",
-        "master-982-0518b34-ucfeb012",
-    }
+# Unsloth master-982 releases, oldest first, up to the first build with the newest feature; later pins need no entry.
+_FORK_982_RELEASES = (
+    "d331c66",
+    "aba3a1c",
+    "ba6ac30",
+    "a575c4b",
+    "eb0e729",
+    "67cba2c",
+    "b627f20",
+    "2217753",
+    "27b9ddc",
+    "9455ee1",
+    "e9c73ec",
+    "6bc0f39",
+    "b6ed0ee",
+    "9213d05",
+    "fb9acea",
+    "626b0cc",
+    "f22ff38",
+    "c4b0713",
+    "0c69df2",
+    "e027360",
 )
-METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
 
 
-def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
-    """True when ``binary`` is an Unsloth prebuilt (``-u<id>`` tag recorded by the installer) carrying the implicit GEMM
-    Metal CONV_2D: an allowlisted tag, or an sd.cpp master build past 982. Fails closed on an unrecorded binary
-    (``SD_CLI_PATH``, PATH, a source build), an upstream tag, or an older Unsloth prebuilt."""
+def _fork_release_since(binary: Optional[str], first: str) -> bool:
     import re
 
     tag = _installed_sd_cpp_tag(str(binary)) if binary else None
-    if not tag or not re.search(r"-u[0-9a-f]+$", tag):
-        return False
-    if tag in METAL_IMPLICIT_GEMM_CONV_TAGS:
-        return True
+    m = re.search(r"-u([0-9a-f]+)$", tag or "")
     build = sd_cpp_build_number(tag)
-    return build is not None and build >= METAL_IMPLICIT_GEMM_CONV_MIN_BUILD
+    if m is None or build is None:
+        return False
+    if build != 982:
+        return build > 982
+    return m[1] not in _FORK_982_RELEASES[: _FORK_982_RELEASES.index(first)]
 
 
-# Unsloth prebuilts whose Vulkan --offload-to-cpu keeps offloaded weights in pageable RAM, not GTT
-# (unslothai/stable-diffusion.cpp#106, upstream #2450). Older pins keep them in GTT.
-VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
-    {
-        "master-982-0518b34-u6bc0f39",
-        "master-982-0518b34-ub6ed0ee",
-        "master-982-0518b34-u9213d05",
-        "master-982-0518b34-u626b0cc",
-        "master-982-0518b34-uf22ff38",
-        "master-982-0518b34-u0c69df2",
-        "master-982-0518b34-ue027360",
-        "master-982-0518b34-udcf9aa9",
-        "master-982-0518b34-ucfeb012",
-    }
-)
+def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
+    """Implicit GEMM Metal CONV_2D (fork #103)."""
+    return _fork_release_since(binary, "9455ee1")
 
 
 def vulkan_pageable_offload(binary: Optional[str]) -> bool:
-    """True when ``binary`` is an allowlisted Unsloth prebuilt that keeps Vulkan-offloaded weights in pageable RAM.
-    Fails closed on an unrecorded binary (``SD_CLI_PATH``, PATH, a source build) or any other tag."""
-    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
-    return bool(tag) and tag in VULKAN_PAGEABLE_OFFLOAD_TAGS
+    """Whether Vulkan --offload-to-cpu keeps weights in pageable RAM, not GTT (fork #106, upstream #2450)."""
+    return _fork_release_since(binary, "6bc0f39")
 
 
 def metal_vae_conv_direct_decision(
@@ -810,15 +801,39 @@ def _cpu_mmap_repack_in_help(binary: str, size: int, mtime_ns: int) -> bool:
     return text is not None and CPU_MMAP_REPACK_HELP in text
 
 
+def gpu_offload_maps_weights(
+    binary: Optional[str],
+    offload: Sequence[str] = (),
+    *,
+    to_install: bool = False,
+) -> bool:
+    """Whether the build maps offloaded weights from disk; no binary plus ``to_install`` answers for the install.
+    Modules that ``offload`` runs on the CPU need a build whose --mmap keeps their repack."""
+    import sys
+
+    if sys.platform == "darwin":
+        return False
+    if os.environ.get(SD_CPP_MMAP_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if not binary:
+        return to_install
+    if not sd_cpp_supports_flag(binary, "--mmap"):
+        return False
+    on_cpu = "--clip-on-cpu" in offload or "--vae-on-cpu" in offload
+    return not on_cpu or sd_cpp_mmap_keeps_cpu_repack(binary)
+
+
 def mmap_flags(
     binary: Optional[str],
     extra_args: Optional[Sequence[str]] = None,
     backend_args: Optional[Sequence[str]] = None,
 ) -> list[str]:
     """``--mmap`` on macOS Metal-mmap builds and on CPU renders whose --mmap still repacks CPU weights (keeps
-    unrepacked weights file-backed: ~4.6 GB vs 13.3 GB anonymous, pixel-identical). GPU renders are left alone."""
+    unrepacked weights file-backed: ~4.6 GB vs 13.3 GB anonymous, pixel-identical)."""
     import sys
 
+    if "--mmap" in (backend_args or ()):
+        return []
     if sys.platform == "darwin":
         return mac_mmap_flags(binary, extra_args)
     if "--mmap" in (extra_args or ()):
@@ -1139,9 +1154,6 @@ WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
 }
 # Query-chunked VAE attention (unslothai/stable-diffusion.cpp#113). FLUX.1 shares the mid block, measured on FLUX.2 klein.
 # Vulkan rows price unified memory as VRAM + RAM buffers (Windows' 2 GiB buffer cap keeps upsample tensors in RAM).
-VAE_ATTN_CHUNKED_TAGS = frozenset(
-    {"master-982-0518b34-ue027360", "master-982-0518b34-udcf9aa9", "master-982-0518b34-ucfeb012"}
-)
 _FLUX2_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
 _FLUX1_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
 WHOLE_VAE_DECODE_MIB_CHUNKED: dict[str, tuple[tuple[int, int], ...]] = {
@@ -1164,9 +1176,7 @@ CPU_WHOLE_VAE_MARGIN = 1.3
 
 
 def vae_attn_chunked(binary: Optional[str]) -> bool:
-    """Allowlisted Unsloth prebuilts only; unrecorded binaries (SD_CLI_PATH, PATH, source builds) fail closed."""
-    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
-    return bool(tag) and tag in VAE_ATTN_CHUNKED_TAGS
+    return _fork_release_since(binary, "e027360")
 
 
 def whole_vae_tiles(

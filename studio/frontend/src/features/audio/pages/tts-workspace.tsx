@@ -30,7 +30,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { PauseIcon, StopIcon } from "@/lib/media-control-icons";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { AiSpeechIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { addAudioClipToProject, type AudioGalleryClip } from "../api";
@@ -917,7 +917,7 @@ export function TtsOutput({
                             clip.id === selectedId && "text-foreground",
                           )}
                         />
-                        <PlayIcon className="absolute ml-0.5 size-4 fill-current opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible/play:opacity-100 pointer-coarse:opacity-100" />
+                        <PlayIcon className="absolute ml-px size-4 fill-current opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible/play:opacity-100 pointer-coarse:opacity-100" />
                       </>
                     )}
                   </button>

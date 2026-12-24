@@ -92,5 +92,12 @@ fi
   echo "AppDir has no usr/bin/unsloth-studio to copy for host mode" >&2
   exit 1
 }
+# gdk_refresh_rate.rs works only as a dynamic symbol. Checked here, not in the verifier, which also
+# audits already shipped releases.
+readelf -W --dyn-syms "$appdir/usr/bin/unsloth-studio" |
+  awk '$NF == "gdk_monitor_get_refresh_rate" && $7 != "UND" { found = 1 } END { exit !found }' || {
+  echo "unsloth-studio does not export gdk_monitor_get_refresh_rate" >&2
+  exit 1
+}
 install -D -m 755 "$appdir/usr/bin/unsloth-studio" "$host_copy"
 printf 'Finalized AppImage runtime with %d $ORIGIN RUNPATHs: %s\n' "$patched" "$appdir"

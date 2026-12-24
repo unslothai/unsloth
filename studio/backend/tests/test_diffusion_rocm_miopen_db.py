@@ -267,3 +267,58 @@ def test_shipped_dbs_are_package_data():
     root = Path(md.__file__).resolve().parents[4]
     text = (root / "pyproject.toml").read_text(encoding = "utf-8")
     assert '"backend/core/inference/rocm_miopen_db/*/*"' in text
+
+
+def test_seed_process_keeps_miopen_db_across_pipe_release_and_honors_opt_out(env, monkeypatch):
+    import os
+
+    _ship(env / "shipped")
+    assert md.seed_process()
+    dest = os.environ.get(md.USER_DB_ENV)
+    assert dest and Path(dest) == env / "cache" / "miopen_db" / "gfx1151_win_test"
+    # An earlier pipeline loading and unloading must not clear the process-seeded db before Wan loads.
+    p1 = _pipe()
+    assert md.install_for_pipe(p1)
+    md.release(p1)
+    assert os.environ.get(md.USER_DB_ENV) == dest
+    assert md.is_active()
+    # Opting out restores the variable cleanly.
+    monkeypatch.setenv(md.MIOPEN_DB_ENV, "0")
+    assert not md.seed_process()
+    assert md.USER_DB_ENV not in os.environ and not md.is_active()
+
+
+def test_warm_hardware_and_h3_image_seed_miopen_db_before_first_conv(monkeypatch):
+    from utils import torch_warmup
+    from utils import hardware
+    from core.inference import diffusion_minimax_h3_image_speed as h3_speed
+    from core.inference import diffusion_speed as ds
+    from core.inference import rocm_bf16
+
+    events = []
+    detected = {"device": hardware.DeviceType.CUDA}
+    monkeypatch.setattr(
+        hardware,
+        "ensure_hardware_detected",
+        lambda epoch = None: events.append("hw") or detected["device"],
+    )
+    monkeypatch.setattr(
+        md, "seed_process", lambda device = None, logger = None: events.append(("seed", device)) or True
+    )
+    torch_warmup._warm_hardware(None)
+    assert events == ["hw", ("seed", None)]
+    # A retired pass (None) or a non-CUDA host never probes torch for the seed.
+    for device in (None, hardware.DeviceType.MLX, hardware.DeviceType.CPU):
+        events.clear()
+        detected["device"] = device
+        torch_warmup._warm_hardware(None)
+        assert events == ["hw"]
+
+    events.clear()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _t: True)
+    monkeypatch.setattr(
+        ds, "_enable_miopen_immediate", lambda logger = None: events.append("imm") or True
+    )
+    assert h3_speed._rocm_miopen_immediate("cuda", None) is True
+    assert events == [("seed", "cuda"), "imm"]

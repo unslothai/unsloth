@@ -83,10 +83,50 @@ def test_served_by_default_and_opt_out_restores_mlx_vlm(monkeypatch):
     assert importlib.import_module(_PACKAGE + ".config").__file__.startswith(
         str(Path(stock.__file__).parent)
     )
-    assert V.get_model_and_args({"model_type": "qwen4_moe"})[0] is stock
+    native = sys.modules.get("mlx_vlm.models.qwen4_moe") if Q._has_native_qwen4_moe() else None
+    assert V.get_model_and_args({"model_type": "qwen4_moe"})[0] is (native or stock)
     # Switching back reuses the loaded vendored package; repeated patching is idempotent.
     assert _serve(monkeypatch, True) is fused
     assert _serve(monkeypatch, True) is fused
+
+
+def test_studio_skips_the_fused_runtime_the_bare_patch_serves(monkeypatch, packs):
+    import mlx_vlm.utils as V
+    from core.inference.mlx_model_support import install_mlx_model_aliases
+
+    monkeypatch.delenv(Q.FUSED_ENV, raising = False)
+    install_mlx_model_aliases()
+    assert not Q._is_fused(sys.modules[_PACKAGE])
+    for value, fused in (("1", True), ("0", False)):
+        monkeypatch.setenv(Q.FUSED_ENV, value)
+        install_mlx_model_aliases()
+        assert Q._is_fused(sys.modules[_PACKAGE]) is fused
+    monkeypatch.delenv(Q.FUSED_ENV)
+    monkeypatch.setattr(
+        V, "MODEL_REMAPPING", {k: v for k, v in V.MODEL_REMAPPING.items() if k != "qwen4_moe"}
+    )
+    for name in Q._NATIVE_MODULES:
+        monkeypatch.setitem(sys.modules, name, None)
+    assert not Q._has_native_qwen4_moe()
+    assert Q.patch_qwen4_moe()["mlx_vlm"] is True
+    assert Q._is_fused(sys.modules[_PACKAGE])
+    loaded = sys.modules[type(V.load_model(packs / "vlm")).__module__]
+    assert Path(loaded.__file__).resolve().is_relative_to(Q._FUSED_DIR)
+
+
+def test_native_families_stay_on_mlx_vlm_qwen4_exp_while_fused_is_served(monkeypatch):
+    import mlx_vlm.utils as V
+
+    if not Q._has_native_qwen4_moe():
+        pytest.skip("installed mlx-vlm has no native qwen4_moe")
+    _serve(monkeypatch, True)
+    stock = Q._VLM_PACKAGES[False]
+    for name in ("mlx_vlm.models.qwen4_moe", "mlx_vlm.models.qwen4_moe_text"):
+        assert importlib.import_module(name).Model.sanitize.__wrapped__ is (
+            stock[_PACKAGE + ".qwen4_exp"].Model.sanitize.__wrapped__
+        )
+    assert importlib.import_module(_PACKAGE + ".ple_storage") is stock[_PACKAGE + ".ple_storage"]
+    assert V.get_model_and_args({"model_type": "qwen4_moe"})[0] is sys.modules[_PACKAGE]
 
 
 def test_a_broken_vendored_package_falls_back_to_mlx_vlm(monkeypatch, tmp_path):

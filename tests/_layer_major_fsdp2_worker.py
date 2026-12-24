@@ -224,6 +224,7 @@ def train(
         for step in range(STEPS):
             bs = batches(step)
             g0, r0 = counter.gathers, counter.reduces
+            z0 = native.FSDP2_UNUSED_ZERO_FILLS[0]
             ran = False
             # step 0 is standard: FSDP2 initialises in its first forward, and its draws set the rng plan
             if window and step > 0:
@@ -268,7 +269,13 @@ def train(
                 model.set_requires_gradient_sync(True)
             losses.append(step_losses)
             grads.append(full_grads(model))
-            per_step.append({"gathers": counter.gathers - g0, "reduces": counter.reduces - r0})
+            per_step.append(
+                {
+                    "gathers": counter.gathers - g0,
+                    "reduces": counter.reduces - r0,
+                    "zero_fills": native.FSDP2_UNUSED_ZERO_FILLS[0] - z0,
+                }
+            )
             opt.step()
             opt.zero_grad(set_to_none = True)
     finally:

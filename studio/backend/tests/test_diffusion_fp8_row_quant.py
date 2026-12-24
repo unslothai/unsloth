@@ -53,6 +53,12 @@ def _run(code: str, **env) -> str:
     return out.stdout
 
 
+@pytest.fixture(autouse = True)
+def _no_stored_verdicts(monkeypatch):
+    # Faked checks must neither read nor store a verdict on a real GPU (test_diffusion_act_quant_persisted covers it).
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
+
+
 @pytest.fixture
 def frq(monkeypatch):
     from core.inference import diffusion_fp8_row_quant as mod
@@ -460,6 +466,7 @@ def test_a_compile_on_another_thread_keeps_this_threads_fast_path(frq, monkeypat
     monkeypatch.setattr(
         diffusion_compiling, "_OPEN", [1]
     )  # a counted session open on another thread
+    monkeypatch.setitem(diffusion_compiling._STATE, "per_thread", False)  # torch before 2.16
     assert not diffusion_compiling.thread_compiling()
     assert lin(x) != "stock" and len(fake.quant) == 1
     monkeypatch.setattr(diffusion_compiling._TLS, "depth", 1, raising = False)  # this thread compiles
@@ -742,3 +749,66 @@ def test_a_streamer_can_swap_a_routed_weight(frq, monkeypatch):
     torch.utils.swap_tensors(lin.weight, other.weight)
     lin(x)
     assert fake.quant[-1][1] == pytest.approx(1e-12) and len(fake.quant) == 3
+
+
+def test_h3_video_uncompiled_load_wires_fp8_row_quant(frq, monkeypatch):
+    """Uncompiled MiniMax-H3 video loads wire diffusion_fp8_row_quant.install on the render denoiser (transformer or
+    transformer_ref), while compiled loads and speed=off skip it."""
+    import textwrap
+    import types
+    from core.inference.diffusion_speed import SPEED_OFF
+
+    video_path = Path(frq.__file__).with_name("video.py")
+    src = video_path.read_text(encoding = "utf-8")
+    marker = "# Uncompiled FP8 Linears:"
+    end_marker = 'speed_optims += ("fp8_row_quant",)'
+    assert marker in src and end_marker in src
+    i = src.index(marker)
+    j = src.index(end_marker, i) + len(end_marker)
+    snippet = textwrap.dedent(src[src.rindex("\n", 0, i) + 1 : j]).replace(
+        "from . import diffusion_fp8_row_quant",
+        "from core.inference import diffusion_fp8_row_quant",
+    )
+
+    seen = []
+
+    def fake_install(
+        root,
+        device = None,
+        logger = None,
+    ):
+        seen.append((root, device))
+        return 6
+
+    monkeypatch.setattr(frq, "install", fake_install)
+    denoiser = object()
+
+    for speed in ("eager", "default", "max"):
+        seen.clear()
+        ns = {
+            "effective_speed": speed,
+            "SPEED_OFF": SPEED_OFF,
+            "speed_optims": ("h3_strided_attn", "h3_row_mod"),
+            "pipe": types.SimpleNamespace(transformer_ref = denoiser),
+            "denoiser_component": "transformer_ref",
+            "device": "cuda:0",
+            "logger": None,
+        }
+        exec(compile(snippet, str(video_path), "exec"), ns)  # noqa: S102
+        assert seen == [(denoiser, "cuda:0")]
+        assert ns["speed_optims"][-1] == "fp8_row_quant"
+
+    for speed, optims in (("default", ("compiled",)), ("off", ())):
+        seen.clear()
+        ns = {
+            "effective_speed": speed,
+            "SPEED_OFF": SPEED_OFF,
+            "speed_optims": optims,
+            "pipe": types.SimpleNamespace(transformer = denoiser),
+            "denoiser_component": "transformer",
+            "device": "cuda:0",
+            "logger": None,
+        }
+        exec(compile(snippet, str(video_path), "exec"), ns)  # noqa: S102
+        assert seen == []
+        assert "fp8_row_quant" not in ns["speed_optims"]

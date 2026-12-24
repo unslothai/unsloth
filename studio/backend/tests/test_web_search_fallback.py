@@ -149,6 +149,39 @@ def test_primary_success_keeps_full_provider_timeout(provider, search_clock, tim
     provider.wiki.assert_not_called()
 
 
+@pytest.mark.parametrize("mixed", [True, False])
+def test_long_extract_leaves_room_for_the_current_source(provider, mixed):
+    wiki = dict(FALLBACK_RESULT[0], body = "History of the railway. " * 350)
+    current = dict(PRIMARY_RESULT[0], body = "The green line reopens on Friday.")
+    provider.respond = lambda client, query, backend, **kw: (
+        [wiki, current] if mixed else [wiki] if backend == "wikipedia" else [current]
+    )
+    result = tools.execute_tool(
+        "web_search", {"query": "rail service"}, context_tokens = 2048, result_budget_tokens = 1024
+    )
+    assert len(provider.calls) == (1 if mixed else 2)
+    assert result.index(wiki["href"]) < result.index(current["href"])
+    assert "History of the railway" in result and current["body"] in result
+    assert len(result) <= 2048
+
+
+def test_tight_search_keeps_short_notices_before_fetch_instructions(provider):
+    notices = [
+        dict(
+            title = "Timetable",
+            href = f"https://rail.example/{i}",
+            body = f"Route {i} now travels to gate {i + 12}.",
+        )
+        for i in range(4)
+    ]
+    provider.respond = lambda *a, **kw: [dict(FALLBACK_RESULT[0], body = "History. " * 500), *notices]
+    result = tools.execute_tool(
+        "web_search", {"query": "rail timetable"}, context_tokens = 2048, result_budget_tokens = 256
+    )
+    assert all(item["body"] in result for item in notices)
+    assert "web_search" in result and len(result) <= 512
+
+
 @pytest.mark.parametrize("blocked", [False, True])
 def test_primary_late_success_is_not_replaced(provider, search_clock, blocked):
     def respond(client, query, **kwargs):

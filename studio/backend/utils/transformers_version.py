@@ -430,6 +430,11 @@ _VENV_LLMCOMPRESSOR_DIR = str(_studio_root() / ".venv_llmcompressor")
 # runtime on the first GGUF run. Its hub / tokenizers floors are newer than the env's, so they ride along.
 TRANSFORMERS_GGUF_VERSION = "5.18.0"
 _VENV_T5_GGUF_DIR = str(_studio_root() / ".venv_t5_gguf")
+# GGUF architectures whose model types ship after that pin train in a second fixed sidecar on the first release
+# with them (same hub / tokenizers floors); every other GGUF stays on the pin above.
+TRANSFORMERS_GGUF_524_VERSION = "5.24.0"
+_VENV_T5_GGUF_524_DIR = str(_studio_root() / ".venv_t5_gguf_524")
+_GGUF_524_ARCHITECTURES = frozenset({"inkling2", "inkling2_loop"})
 
 # User-consented "latest transformers" sidecar (utils/transformers_latest.py); pinned version in a marker file.
 _VENV_T5_LATEST_DIR = str(_studio_root() / ".venv_t5_latest")
@@ -453,17 +458,39 @@ def get_transformers_activation_tier(model_name: str, hf_token: str | None = Non
     return tier
 
 
-def gguf_training_transformers_ready() -> tuple[bool, str]:
+def _gguf_sidecar(gguf_file = None, architecture = None) -> tuple[str, str, tuple[str, ...]]:
+    """(transformers version, sidecar dir, packages) that train *gguf_file*, from its `general.architecture`
+    (or *architecture*, the one a run recorded, when the file is not on disk)."""
+    if gguf_file and architecture is None:
+        from utils.models.gguf_metadata import read_gguf_architecture
+        architecture = read_gguf_architecture(os.fspath(gguf_file))
+    if architecture in _GGUF_524_ARCHITECTURES:
+        return TRANSFORMERS_GGUF_524_VERSION, _VENV_T5_GGUF_524_DIR, _VENV_T5_GGUF_524_PACKAGES
+    return TRANSFORMERS_GGUF_VERSION, _VENV_T5_GGUF_DIR, _VENV_T5_GGUF_PACKAGES
+
+
+def gguf_training_transformers_version(gguf_file = None) -> str:
+    return _gguf_sidecar(gguf_file)[0]
+
+
+def gguf_training_transformers_ready(gguf_file = None) -> tuple[bool, str]:
     """(True, version) when training on a GGUF can run now or install its sidecar on start; else (False, why).
     The sidecar is installed on the first GGUF run, so only an offline machine without it is refused."""
-    if _venv_dir_is_valid_and_undamaged(_VENV_T5_GGUF_DIR, _VENV_T5_GGUF_PACKAGES):
-        return True, TRANSFORMERS_GGUF_VERSION
+    version, venv_dir, packages = _gguf_sidecar(gguf_file)
+    # transformers 5.24 requires Python >= 3.11; the installer still accepts 3.10 for the 5.18 sidecar.
+    if venv_dir == _VENV_T5_GGUF_524_DIR and sys.version_info < (3, 11):
+        return False, (
+            f"Training on this GGUF needs transformers {version}, which needs Python 3.11 or newer; this "
+            f"Unsloth runs Python {sys.version_info[0]}.{sys.version_info[1]}. Reinstall Unsloth with Python 3.11+."
+        )
+    if _venv_dir_is_valid_and_undamaged(venv_dir, packages):
+        return True, version
     if hf_env_offline():
         return False, (
-            f"Training on a GGUF needs transformers {TRANSFORMERS_GGUF_VERSION}, which Unsloth installs on the "
-            "first GGUF run, but offline mode is on. Turn it off for that first run."
+            f"Training on this GGUF needs transformers {version}, which Unsloth installs on the "
+            "first run, but offline mode is on. Turn it off for that first run."
         )
-    return True, TRANSFORMERS_GGUF_VERSION
+    return True, version
 
 
 def _disable_hub_kernels() -> None:
@@ -492,34 +519,44 @@ def _activate_latest_sidecar() -> None:
     os.environ["PYTHONPATH"] = _VENV_T5_LATEST_DIR + (os.pathsep + _pp if _pp else "")
 
 
-def activate_transformers_for_gguf_training() -> None:
+def activate_transformers_for_gguf_training(gguf_file = None, architecture = None) -> None:
     """Training on a GGUF (gguf_packed) needs transformers' GGUF quantizer (>= 5.18): its own fixed sidecar,
     installed here on the first GGUF run. Must run before ML imports."""
-    if not _ensure_venv_t5_gguf_exists():
+    version, venv_dir, packages = _gguf_sidecar(gguf_file, architecture)
+    if not _ensure_venv_t5_gguf_exists(gguf_file, architecture):
         raise RuntimeError(
-            f"Cannot install transformers {TRANSFORMERS_GGUF_VERSION} for training on a GGUF into "
-            f"{_VENV_T5_GGUF_DIR}; see the Unsloth logs."
+            f"Cannot install transformers {version} for training on a GGUF into "
+            f"{venv_dir}; see the Unsloth logs."
         )
-    if _VENV_T5_GGUF_DIR not in sys.path:
-        sys.path.insert(0, _VENV_T5_GGUF_DIR)
+    if venv_dir != _VENV_T5_GGUF_DIR:
+        # Its loads run local_files_only; a Hub kernel lookup there fails rather than falls back.
+        _disable_hub_kernels()
+    if venv_dir not in sys.path:
+        sys.path.insert(0, venv_dir)
     logger.info(
         "Prepended transformers %s venv to sys.path from %s for GGUF training",
-        TRANSFORMERS_GGUF_VERSION,
-        _VENV_T5_GGUF_DIR,
+        version,
+        venv_dir,
     )
     _pp = os.environ.get("PYTHONPATH", "")
-    os.environ["PYTHONPATH"] = _VENV_T5_GGUF_DIR + (os.pathsep + _pp if _pp else "")
+    os.environ["PYTHONPATH"] = venv_dir + (os.pathsep + _pp if _pp else "")
 
 
 def activate_transformers_for_subprocess(model_name: str, hf_token: str | None = None) -> None:
     """Must run before ML imports; token forwarded for gated repos; full checkpoints tier by local config.json, since _name_or_path may be unreachable."""
     try:
-        from utils.models.gguf_training import gguf_training_base
+        from utils.models.gguf_training import gguf_training_base, gguf_training_origin
     except ImportError:
-        gguf_training_base = lambda _path: None  # noqa: E731
+        gguf_training_base = gguf_training_origin = lambda _path: None  # noqa: E731
     # An adapter trained on a GGUF reloads its base the packed way, which only the GGUF sidecar can.
-    if gguf_training_base(model_name) is not None:
-        activate_transformers_for_gguf_training()
+    base_gguf = gguf_training_base(model_name)
+    if base_gguf is not None:
+        activate_transformers_for_gguf_training(base_gguf)
+        return
+    origin = gguf_training_origin(model_name)
+    if origin is not None:
+        # Its base left the cache: export downloads it again, so the sidecar follows the recorded architecture.
+        activate_transformers_for_gguf_training(architecture = origin.get("architecture"))
         return
     tier = get_transformers_activation_tier(model_name, hf_token)
 
@@ -2301,6 +2338,11 @@ _VENV_T5_GGUF_PACKAGES = (
     "tiktoken",
 )
 
+_VENV_T5_GGUF_524_PACKAGES = (
+    f"transformers=={TRANSFORMERS_GGUF_524_VERSION}",
+    *_VENV_T5_GGUF_PACKAGES[1:],
+)
+
 # transformers 4.57.6 refuses to import next to huggingface_hub 1.x.
 _VENV_T4_457_PACKAGES = (
     f"transformers=={TRANSFORMERS_457_VERSION}",
@@ -3327,12 +3369,9 @@ def _ensure_venv_t5_510_exists() -> bool:
     )
 
 
-def _ensure_venv_t5_gguf_exists() -> bool:
-    return _ensure_venv_dir(
-        _VENV_T5_GGUF_DIR,
-        _VENV_T5_GGUF_PACKAGES,
-        f"transformers {TRANSFORMERS_GGUF_VERSION} (GGUF training)",
-    )
+def _ensure_venv_t5_gguf_exists(gguf_file = None, architecture = None) -> bool:
+    version, venv_dir, packages = _gguf_sidecar(gguf_file, architecture)
+    return _ensure_venv_dir(venv_dir, packages, f"transformers {version} (GGUF training)")
 
 
 def _ensure_venv_t4_457_exists() -> bool:

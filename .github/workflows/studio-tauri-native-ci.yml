@@ -17,6 +17,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'studio/src-tauri/**'
+      # Compile and run parts of the installer template on Windows.
+      - 'tests/studio/test_windows_reinstall_page.py'
+      - 'tests/studio/test_windows_uninstall_hf_cache.py'
+      - '.github/scripts/prefetch-tauri-windows-tools.ps1'
       # Tauri spawns `unsloth studio`; the Rust tests read unsloth_cli/_system_dir_guard.py.
       - 'unsloth_cli/**'
       - '.github/workflows/studio-tauri-native-ci.yml'
@@ -37,6 +41,12 @@ on:
       - 'studio/frontend/tsconfig*.json'
       # Imported by vite-plugin-locale-preload.ts, so it runs in `vite build`.
       - 'studio/frontend/src/i18n/locale-tags.ts'
+      # Imported by vite-plugin-english-split.ts, so they run in `vite build`.
+      - 'studio/frontend/src/i18n/en/split.ts'
+      - 'studio/frontend/src/i18n/locales/en.ts'
+      - 'studio/frontend/src/i18n/types.ts'
+      # Imported by vite-plugin-pdf-data.ts, so it runs in `vite build`.
+      - 'studio/frontend/src/lib/pdf-data-dir.ts'
       # Frontend files the Rust tests embed with include_str!.
       - 'studio/frontend/src/features/auth/api.ts'
       - 'studio/frontend/src/features/settings/api/debug-logs.ts'
@@ -53,6 +63,9 @@ on:
     # Same list as the PR filter, to spare the account-wide macOS slots.
     paths:
       - 'studio/src-tauri/**'
+      - 'tests/studio/test_windows_reinstall_page.py'
+      - 'tests/studio/test_windows_uninstall_hf_cache.py'
+      - '.github/scripts/prefetch-tauri-windows-tools.ps1'
       # Tauri spawns `unsloth studio`; the Rust tests read unsloth_cli/_system_dir_guard.py.
       - 'unsloth_cli/**'
       - '.github/workflows/studio-tauri-native-ci.yml'
@@ -74,6 +87,12 @@ on:
       - 'studio/frontend/tsconfig*.json'
       # Imported by vite-plugin-locale-preload.ts, so it runs in `vite build`.
       - 'studio/frontend/src/i18n/locale-tags.ts'
+      # Imported by vite-plugin-english-split.ts, so they run in `vite build`.
+      - 'studio/frontend/src/i18n/en/split.ts'
+      - 'studio/frontend/src/i18n/locales/en.ts'
+      - 'studio/frontend/src/i18n/types.ts'
+      # Imported by vite-plugin-pdf-data.ts, so it runs in `vite build`.
+      - 'studio/frontend/src/lib/pdf-data-dir.ts'
       # Frontend files the Rust tests embed with include_str!.
       - 'studio/frontend/src/features/auth/api.ts'
       - 'studio/frontend/src/features/settings/api/debug-logs.ts'
@@ -106,7 +125,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '24'
 
@@ -121,6 +140,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
+
+      # The runner image has no NSIS, and without one these tests skip: use the one Tauri bundles with.
+      - name: Installer and uninstaller page tests (NSIS)
+        shell: pwsh
+        run: |
+          .github/scripts/prefetch-tauri-windows-tools.ps1 -TauriCliVersion 'tauri-cli 2.10.1'
+          $env:PATH = "$env:LOCALAPPDATA\tauri\NSIS;$env:PATH"
+          Get-Command makensis -ErrorAction Stop
+          python -m pip install --quiet pytest
+          python -m pytest tests/studio/test_windows_reinstall_page.py tests/studio/test_windows_uninstall_hf_cache.py -q -rs
 
       - name: Lockfile supply-chain audit (pre-install scan)
         run: python scripts/lockfile_supply_chain_audit.py
@@ -186,6 +215,49 @@ jobs:
           if ($auto -match '--disable-gpu') { throw "Auto: --disable-gpu present" }
           Write-Host "Off passes --disable-gpu with wry's defaults; Auto leaves the arguments alone"
 
+      # A killed renderer must fire ProcessFailed and reload the page, not leave it blank.
+      - name: Renderer crash reloads the window
+        shell: pwsh
+        run: |
+          $bin = Resolve-Path "studio/src-tauri/target/debug/unsloth-studio.exe"
+          $out = Join-Path $env:RUNNER_TEMP "recovery-out.log"
+          $err = Join-Path $env:RUNNER_TEMP "recovery-err.log"
+          function Get-WebView($type) {
+            Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+              Where-Object { $_.CommandLine -match "--type=$type" }
+          }
+          function Get-Browser {
+            Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+              Where-Object { $_.CommandLine -notmatch '--type=' -and $_.CommandLine -match 'ai\.unsloth\.studio\\EBWebView' }
+          }
+          function Count-Log($pattern) {
+            @(Get-Content $out, $err -ErrorAction SilentlyContinue | Select-String -SimpleMatch $pattern).Count
+          }
+          function Wait-Until($seconds, $test) {
+            for ($i = 0; $i -lt $seconds * 2; $i++) { if (& $test) { return $true }; Start-Sleep -Milliseconds 500 }
+            return $false
+          }
+          $app = Start-Process -FilePath $bin -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          try {
+            if (-not (Wait-Until 120 { (Count-Log 'desktop_preflight completed') -ge 1 })) { throw "the page never ran its first preflight" }
+            $old = @(Get-WebView 'renderer' | ForEach-Object { $_.ProcessId })
+            if ($old.Count -eq 0) { throw "no WebView2 renderer process to kill" }
+            $boots = Count-Log 'desktop_preflight completed'
+            Write-Host "killing renderer process(es): $($old -join ', ')"
+            $old | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+            if (-not (Wait-Until 60 { (Count-Log 'reloading the main window') -ge 1 })) { throw "no reload was logged after the renderer exited" }
+            if (-not (Wait-Until 60 { @(Get-WebView 'renderer' | Where-Object { $old -notcontains $_.ProcessId }).Count -ge 1 })) { throw "no new renderer process" }
+            if (-not (Wait-Until 120 { (Count-Log 'desktop_preflight completed') -gt $boots })) { throw "the reloaded page never ran its preflight" }
+            if ($app.HasExited) { throw "app exited (code $($app.ExitCode)) after the renderer crash" }
+            Write-Host "renderer exit -> ProcessFailed -> reload, page booted again"
+          } catch {
+            Get-Content $out, $err -ErrorAction SilentlyContinue | Select-Object -Last 60
+            throw
+          } finally {
+            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+            Get-Browser | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          }
+
   macos-unit-tests:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Rust unit tests (macos)
@@ -197,7 +269,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '24'
 
@@ -231,3 +303,42 @@ jobs:
       - name: Rust release type check (studio/src-tauri)
         working-directory: studio/src-tauri
         run: cargo check --all-targets --release
+
+      # Reuses the test profile's dependencies; the launch below needs the app itself.
+      - name: Debug build (studio/src-tauri)
+        working-directory: studio/src-tauri
+        run: cargo build
+
+      # WKWebView reports a dead WebContent process; the app must reload the main window.
+      - name: Renderer crash reloads the window
+        run: |
+          set -u
+          BIN="$PWD/studio/src-tauri/target/debug/unsloth-studio"
+          LOG="$RUNNER_TEMP/recovery.log"
+          "$BIN" > "$LOG" 2>&1 &
+          APP=$!
+          finish() { kill -TERM "$APP" 2>/dev/null || true; sleep 2; kill -KILL "$APP" 2>/dev/null || true; }
+          fail() { echo "::error::$1"; tail -60 "$LOG"; finish; exit 1; }
+          renderers() { pgrep -f 'com.apple.WebKit.WebContent' || true; }
+          count() { grep -c "$1" "$LOG" 2>/dev/null || true; }
+          wait_for() {
+            n=$(( $1 * 2 )); shift
+            for _ in $(seq 1 "$n"); do "$@" && return 0; sleep 0.5; done
+            return 1
+          }
+          page_booted() { [ "$(count 'desktop_preflight completed')" -gt "$1" ]; }
+          logged() { [ "$(count "$1")" -ge 1 ]; }
+          new_renderer() { for p in $(renderers); do case " $old " in *" $p "*) ;; *) return 0 ;; esac; done; return 1; }
+
+          wait_for 120 page_booted 0 || fail "the page never ran its first preflight"
+          old="$(renderers | tr '\n' ' ')"
+          [ -n "$old" ] || fail "no WebContent process to kill"
+          boots="$(count 'desktop_preflight completed')"
+          echo "killing WebContent process(es): $old"
+          kill -KILL $old
+          wait_for 60 logged "reloading the main window" || fail "no reload was logged after the WebContent process died"
+          wait_for 60 new_renderer || fail "no new WebContent process"
+          wait_for 120 page_booted "$boots" || fail "the reloaded page never ran its preflight"
+          kill -0 "$APP" 2>/dev/null || fail "the app exited after the renderer crash"
+          echo "WebContent exit -> reload, page booted again"
+          finish

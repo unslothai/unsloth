@@ -63,6 +63,25 @@ test("the view splits the window into the counted parts and what is left", () =>
   assert.equal(view.prompt, null);
 });
 
+test("subdivides inclusive memory and tool totals without charging deferred tools", () => {
+  const view = deriveContextView({
+    input_tokens: 4000,
+    context_length: 16000,
+    breakdown: {
+      ...breakdown, memory_tokens: 210, skill_tokens: 150, mcp_tokens: 320,
+      mcp_names: ["mcp__docs__lookup"], tool_names: ["python", "mcp__docs__lookup"],
+      mcp_servers: ["Docs"], deferred_mcp_names: ["mcp__docs__scan"],
+    },
+  }, null)!;
+  assert.deepEqual(view.segments.map(({ key, tokens }) => [key, tokens]), [
+    ["system", 190], ["memory", 210], ["skills", 150], ["tools", 1130], ["mcp", 320], ["messages", 2000],
+  ]);
+  assert.deepEqual(view.segments.find(s => s.key === "tools")?.names, ["python"]);
+  assert.deepEqual(view.mcpServers, ["Docs"]);
+  assert.deepEqual(view.deferredMcp, ["mcp__docs__scan"]);
+  assert.equal(view.segments.reduce((total, row) => total + row.tokens, 0), view.used);
+});
+
 test("the view's fallback window, overfull cap, and missing parts", () => {
   const fallback = deriveContextView(
     { input_tokens: 4000, breakdown, compaction_budget: null },
@@ -126,7 +145,7 @@ type CountModule = {
     branch: readonly unknown[],
     threadId: string | undefined,
     readBranch: () => readonly unknown[],
-  ) => Promise<{ input_tokens: number } | null>;
+  ) => Promise<{ input_tokens: number; replayOnly?: boolean } | null>;
 };
 
 function loadCount(
@@ -153,7 +172,7 @@ function loadCount(
         buildLocalTokenCountReasoning: () => ({}),
         messagesContainImage: () => false,
         hasUncountableChatAudio: () => false,
-        findLatestUserVideoBase64: () => undefined,
+        hasUncountableChatVideo: () => false,
         ...media,
       },
       "./chat-api": {
@@ -289,7 +308,7 @@ const compacted = [
 for (const [name, media, loadedIsGguf, branch] of [
   ["an image", { messagesContainImage: () => true }, true, []],
   ["audio", { hasUncountableChatAudio: () => true }, true, []],
-  ["video", { findLatestUserVideoBase64: () => "AAAAIGZ0eXA=" }, true, []],
+  ["video", { hasUncountableChatVideo: () => true }, true, []],
   ["a compacted chat off GGUF", {}, false, compacted],
 ] as const) {
   test(`/context counts nothing for ${name}`, async () => {
@@ -320,6 +339,22 @@ test("/context counts a compacted GGUF chat, whose count is of the fitted prompt
   const { module } = loadCount(state, { input_tokens: 348 });
   await module.countContext(compacted, "t1", () => compacted);
   assert.equal(published.length, 1);
+});
+
+test("an oversized compacted replay stays available to /context without replacing measured usage", async () => {
+  const contextUsage = { contextTokens: 3437, totalTokens: 4891 };
+  for (const [branch, tokens, replayOnly] of [
+    [compacted, 7385, true],
+    [compacted, 3500, false],
+    [[...compacted, { id: "new", role: "user" }], 7385, false],
+  ] as const) {
+    const { state, published } = runtimeState({ loadedIsGguf: true, contextUsage });
+    const { module } = loadCount(state, { input_tokens: tokens, context_length: 4096 });
+    const result = await module.countContext(branch, "t1", () => branch);
+    assert.equal(result?.input_tokens, tokens);
+    assert.equal(!!result?.replayOnly, replayOnly);
+    assert.deepEqual(published, replayOnly ? [] : [{ ...contextUsage, recountedTokens: tokens }]);
+  }
 });
 
 test("/compact clears a /context report, whose numbers the reset makes stale", () => {

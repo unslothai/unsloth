@@ -20,6 +20,12 @@ from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 GGUF_MAGIC = 0x46554747
 
 
+@pytest.fixture(autouse = True)
+def _auto_dflash_opt_in(monkeypatch):
+    # Auto stopped promoting DFlash sidecars by default (12-10); these tests cover the opted-in Auto path.
+    monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", "1")
+
+
 def _gguf_bytes(
     *,
     arch: str | None,

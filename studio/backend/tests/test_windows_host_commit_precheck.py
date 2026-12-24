@@ -522,7 +522,8 @@ class TestPreLaunch:
 
 def test_load_model_refuses_before_the_spawn():
     src = inspect.getsource(LlamaCppBackend.load_model)
-    check = src.index("self._windows_host_commit_refusal(")
+    # The first call only asks whether a load mode the user chose can finish.
+    check = src.rindex("self._windows_host_commit_refusal(")
     assert check < src.index("launched_with_mmproj = ")
     assert check < src.index("_last_spawn_cmd = list(cmd)")
     # After the pageable rewrite, so it judges the load mode that actually launches.

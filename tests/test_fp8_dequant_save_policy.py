@@ -89,6 +89,14 @@ def _pair_classes():
     return PairConfig, Pair
 
 
+def _assert_dequantized_and_cleaned(model):
+    dropped = _helper()(model)
+    # transformers <= 5.2x keeps the Fp8Dequantize conversions for the helper to drop; newer releases
+    # delete them together with the config of a dequantizing load, leaving nothing to drop.
+    assert dropped > 0 or "_weight_conversions" not in vars(model)
+    assert getattr(model, "_unsloth_fp8_dequantized", False)
+
+
 def _quantize_checkpoint(src):
     from safetensors.torch import load_file, save_file
 
@@ -128,7 +136,7 @@ def test_composite_model_keeps_every_scoped_counterpart(tmp_path):
         src, device_map = "cpu", dtype = torch.bfloat16, quantization_config = qc
     )
     assert not any(p.dtype == torch.float8_e4m3fn for p in model.parameters())
-    assert _helper()(model) > 0
+    _assert_dequantized_and_cleaned(model)
 
     model.save_pretrained(tmp_path / "saved")
     model._weight_conversions = get_model_conversion_mapping(model, None, None)
@@ -210,7 +218,7 @@ def test_explicit_and_automatic_dequantize_reload(tmp_path, explicit, monkeypatc
     # On CPU transformers dequantizes by itself, as on pre-sm89 GPUs.
     model = LlamaForCausalLM.from_pretrained(src, device_map = "cpu", dtype = torch.bfloat16, **kwargs)
     assert not any(p.dtype == torch.float8_e4m3fn for p in model.parameters())
-    assert _helper()(model) > 0
+    _assert_dequantized_and_cleaned(model)
     before = {k: v.detach().clone() for k, v in model.state_dict().items()}
     model.save_pretrained(tmp_path / "saved")
     after = LlamaForCausalLM.from_pretrained(tmp_path / "saved", dtype = torch.bfloat16).state_dict()
@@ -250,7 +258,9 @@ def test_heterogeneous_composite_keeps_one_copy_of_an_unwrapped_converter(monkey
         FineGrainedFP8Config(dequantize = True, weight_block_size = [BLOCK, BLOCK])
     )
     quantizer.pre_quantized = True
-    model = SimpleNamespace(named_parameters = lambda: iter(()))
+    model = SimpleNamespace(
+        named_parameters = lambda: iter(()), config = SimpleNamespace(model_type = "qwen3_moe")
+    )
     # Zoo's subclass wrapper hides the model argument; the base interface retains it.
     if "model" in inspect.signature(HfQuantizer.update_weight_conversions).parameters:
         loaded = quantizer.update_weight_conversions(plain(), model)

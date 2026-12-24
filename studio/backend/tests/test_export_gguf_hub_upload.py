@@ -81,7 +81,9 @@ def _hub_doubles(calls, seen):
             filename,
             repo_type = None,
         ):
-            return seen.get("existing_files", {}).get(filename, False)
+            return repo_id == _RepoUrl.repo_id and seen.get("existing_files", {}).get(
+                filename, False
+            )
 
         def upload_file(
             self,

@@ -33,7 +33,6 @@ const LOCAL_TOOL_KEYS = [
 ] as const;
 const TOOL_KEYS = [
   ...LOCAL_TOOL_KEYS,
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
 ] as const;
 
@@ -76,7 +75,6 @@ for (const scope of ["defaults", "chat", "pending chat"] as const) {
         }
         store.getState().setToolsEnabled(search);
         store.getState().setCodeToolsEnabled(code);
-        store.getState().setImageToolsEnabled(search);
         store.getState().setWebFetchToolsEnabled(code);
         store.getState().setMcpEnabledForChat(search);
         store.getState().setRagEnabled(code);
@@ -289,7 +287,6 @@ test("suppressed Research remains scoped to its chat", async (t) => {
 const CLAMPED_TOOLS = [
   ["toolsEnabled", "setToolsEnabled"],
   ["codeToolsEnabled", "setCodeToolsEnabled"],
-  ["imageToolsEnabled", "setImageToolsEnabled"],
   ["webFetchToolsEnabled", "setWebFetchToolsEnabled"],
 ] as const;
 
