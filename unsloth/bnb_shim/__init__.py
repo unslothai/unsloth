@@ -129,8 +129,10 @@ _TRANSIENT_ERRORS = (
     "resource temporarily",
     "timed out",
     "interrupted",
+    # Windows Smart App Control often refuses an unsigned library once and allows it from then on.
+    "winerror 4551",
 )
-_PROBE_CACHE_FORMAT = 1
+_PROBE_CACHE_FORMAT = 2  # 1 also remembered a Smart App Control refusal
 # Environment that picks which native library bitsandbytes loads.
 _PROBE_ENV = ("BNB_CUDA_VERSION", "BNB_ROCM_VERSION", "LD_LIBRARY_PATH", "CUDA_HOME", "ROCM_PATH")
 
@@ -319,7 +321,11 @@ def _probe_real(device_type):
         from unsloth.bnb_availability import native_kernels_ready
     except Exception:
         return False, False
-    return not native_kernels_ready(bitsandbytes, device_type), True
+    if native_kernels_ready(bitsandbytes, device_type):
+        return False, True
+    # The import does not raise: bitsandbytes keeps the load error in the stub it leaves as `lib`.
+    lib = getattr(sys.modules.get(f"{_NAME}.cextension"), "lib", None)
+    return True, not _transient(getattr(lib, "error_msg", ""))
 
 
 def _real_unusable():

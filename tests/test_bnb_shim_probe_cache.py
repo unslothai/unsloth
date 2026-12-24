@@ -210,6 +210,40 @@ def test_transient_errors_are_not_remembered(tmp_path):
         assert imports(tmp_path) == before + 3, kind
 
 
+# What bitsandbytes >= 0.46 leaves when its library does not load: the import works, `lib` is a stub.
+STUB = """
+import os, sys, types
+with open(os.environ["FAKE_MARKER"], "a") as f:
+    f.write("import\\n")
+
+class _Stub:
+    error_msg = os.environ["FAKE_LOAD_ERROR"]
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+functional = types.ModuleType("bitsandbytes.functional")
+cextension = types.ModuleType("bitsandbytes.cextension")
+functional.lib = cextension.lib = _Stub()
+sys.modules["bitsandbytes.functional"] = functional
+sys.modules["bitsandbytes.cextension"] = cextension
+"""
+
+
+def test_a_smart_app_control_refusal_is_not_remembered(tmp_path):
+    site = fake_install(tmp_path, STUB)
+    refused = "[WinError 4551] An Application Control policy has blocked this file"
+    for count in (1, 2):
+        out = run(tmp_path, INSTALL, site, FAKE_LOAD_ERROR = refused)
+        # Windows may allow the file next time, so the next process has to look again.
+        assert out["active"] is True and out["probe"] != "disk"
+        assert imports(tmp_path) == count
+        assert cache_files(tmp_path) == []
+    # A library that is not there is still remembered.
+    missing = "Could not find module 'libbitsandbytes_rocm715.dll' (or one of its dependencies)"
+    assert run(tmp_path, INSTALL, site, FAKE_LOAD_ERROR = missing)["probe"] == "import"
+    assert run(tmp_path, INSTALL, site, FAKE_LOAD_ERROR = missing)["probe"] == "disk"
+
+
 def test_cache_off_and_missing_or_working_installs_write_nothing(tmp_path):
     site = fake_install(tmp_path, BROKEN)
     run(tmp_path, INSTALL, site, UNSLOTH_BNB_SHIM_CACHE = "0")
