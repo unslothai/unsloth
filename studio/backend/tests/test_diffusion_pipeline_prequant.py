@@ -432,9 +432,94 @@ def test_a_lora_load_keeps_the_dense_path_where_adapters_cannot_attach(monkeypat
     assert _settle(backend, loras = LORA) is None
 
 
-def test_balanced_keeps_the_released_weights(monkeypatch):
-    """balanced streams through group-offload hooks the preflight refuses torchao weights under."""
-    assert _settle(_settle_backend(monkeypatch), memory_mode = "balanced") is None
+def _balanced_backend(
+    monkeypatch,
+    *,
+    ram_pins_it,
+    full_size_on_disk = False,
+    int8_on_disk = False,
+    scheme = "int8",
+):
+    backend = _settle_backend(monkeypatch, scheme = scheme, offload = "group")
+    monkeypatch.setattr(
+        dmod,
+        "torchao_survives_plan",
+        lambda *_a, staged = False, **_k: scheme == "int8" and (staged or ram_pins_it),
+    )
+    monkeypatch.setattr(dmod, "plan_keeps_transformer_resident", lambda _plan: False)
+    monkeypatch.setattr(dmod, "native_quant_scheme", lambda *_a, **_k: None)
+    monkeypatch.setattr(dmod, "estimate_dense_quant", lambda *_a, **_k: _estimate())
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_released_transformer_cached",
+        staticmethod(lambda _repo: full_size_on_disk),
+    )
+    monkeypatch.setattr(dmod, "denoiser_prequant_cached", lambda *_a, **_k: int8_on_disk)
+    return backend
+
+
+@pytest.mark.parametrize(
+    "ram_pins_it, full_size, int8, expected",
+    [
+        (False, True, False, None),
+        (True, False, True, "int8"),
+        (False, True, True, "int8"),
+        (True, True, True, None),
+    ],
+)
+@pytest.mark.parametrize("offline", [False, True])
+def test_balanced_loads_what_is_on_disk(
+    monkeypatch, ram_pins_it, full_size, int8, expected, offline
+):
+    backend = _balanced_backend(
+        monkeypatch, ram_pins_it = ram_pins_it, full_size_on_disk = full_size, int8_on_disk = int8
+    )
+    monkeypatch.setattr(dmod, "denoiser_prequant_source", lambda *_a, **_k: ("repo", "int8"))
+    assert _settle(backend, memory_mode = "balanced", local_files_only = offline) == expected
+
+
+@pytest.mark.parametrize("takes_loras, expected", [(True, "int8"), (False, None)])
+def test_balanced_lora_follows_the_family(monkeypatch, takes_loras, expected):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = False)
+    monkeypatch.setattr(dmod, "hosted_int8_takes_loras", lambda _fam: takes_loras)
+    assert _settle(backend, memory_mode = "balanced", loras = LORA) == expected
+
+
+@pytest.mark.parametrize("ram_pins_it, expected", [(False, "int8"), (True, None)])
+def test_balanced_streams_the_hosted_int8_denoiser_where_ram_is_short(
+    monkeypatch, ram_pins_it, expected
+):
+    """Short of RAM for its own int8 build, the full-size denoiser would stream at up to twice the bytes."""
+    backend = _balanced_backend(monkeypatch, ram_pins_it = ram_pins_it)
+    assert _settle(backend, memory_mode = "balanced") == expected
+
+
+def test_auto_memory_seeds_whatever_the_ram(monkeypatch):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = True)
+    assert _settle(backend, memory_mode = "auto") == "int8"
+
+
+@pytest.mark.parametrize("why", ["switch", "precision off", "explicit int8", "speed off", "rocm"])
+def test_balanced_keeps_the_released_weights(monkeypatch, why):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = False)
+    kwargs = {"memory_mode": "balanced"}
+    if why == "switch":
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_BALANCED_HOSTED_INT8", "0")
+    elif why == "precision off":
+        kwargs["transformer_quant"] = "none"
+    elif why == "explicit int8":
+        kwargs["transformer_quant"] = "int8"
+    elif why == "speed off":
+        kwargs["speed_mode"] = "off"
+    else:
+        monkeypatch.setattr(dmod, "dense_transformer_supported", lambda _t: False)
+        monkeypatch.setattr(DiffusionBackend, "_rocm_hosted_int8_seed", lambda *_a, **_k: "int8")
+    assert _settle(backend, **kwargs) is None
+
+
+def test_balanced_leaves_a_scheme_that_cannot_stream(monkeypatch):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = False, scheme = "fp8")
+    assert _settle(backend, memory_mode = "balanced") is None
 
 
 def _forced_offload_backend(
