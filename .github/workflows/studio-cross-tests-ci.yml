@@ -122,7 +122,7 @@ jobs:
             soundfile librosa
           # pytest 9.2.0 breaks later torch config reads after monkeypatch.setattr undo; without soundfile and librosa a decode test skips silently.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11' 'torchaudio<2.11'
+            'torch>=2.4,<2.15' 'torchaudio<2.12'
           "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
           # peft is required, or importorskips of core/inference silently skip. Install after CPU torch.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
@@ -180,6 +180,8 @@ jobs:
             tests/test_training_optimizer_options.py
 
       - name: Decision model training and unsloth-backed early stopping tests
+        # Installs the unsloth_zoo later steps import, so it also runs after a failed step.
+        if: '!cancelled()'
         # Its worker imports unsloth; trl stays at Studio's pin, which keeps datasets at the studio.txt version.
         working-directory: studio/backend
         run: |
@@ -189,6 +191,7 @@ jobs:
             tests/test_training_offload_optimizer_async_checkpoint.py::test_progress_callback_overrides_on_save_only_for_gguf
 
       - name: Backend tests that need unsloth_zoo
+        if: '!cancelled()'
         working-directory: studio/backend
         env:
           # unsloth is not installed; the drafter capability probe imports it in a child process.
@@ -213,6 +216,7 @@ jobs:
             tests/test_vram_estimation_gpt_oss.py
 
       - name: Studio vs Core parity on tiny models
+        if: '!cancelled()'
         # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).
         working-directory: studio/backend
         run: |
@@ -221,6 +225,7 @@ jobs:
           python -m pytest -q -rs --tb=short --timeout=900 tests/test_studio_core_parity.py
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        if: '!cancelled()'
         with:
           node-version: '22'
 
@@ -328,6 +333,7 @@ jobs:
             tests/test_nf4_hybrid_experts_only.py \
             tests/test_ollama_hermes3_tulu3_template.py \
             tests/test_runtime_text_encoding.py \
+            tests/test_safetensors_dtype_names.py \
             tests/test_source_read_encoding.py \
             tests/test_stale_kernel_hint.py \
             tests/test_studio_install_workspace_guard.py \

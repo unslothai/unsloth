@@ -30,6 +30,7 @@ SWITCH = "UNSLOTH_DFLASH_SPILL_CHAIN"
 CHAIN_SWITCH = "UNSLOTH_DFLASH_NGRAM_CHAIN"
 MIB = 1024 * 1024
 TARGET = 15_249 * MIB  # 14,225 MiB of layers plus the 1 GiB KV floor
+CHAIN = "ngram-mod:24/48/64,dflash:3+md"
 CHAIN_CMD = ["llama-server", "--parallel", "1", "--spec-type", "ngram-mod,draft-dflash"]
 
 
@@ -205,6 +206,7 @@ CELLS = {
             "nospec",
             "user_spec",
             "user_batch",
+            "user_headroom",
             "user_ngl",
             "rtx5070",
             "two_cards",
@@ -228,6 +230,7 @@ CELLS = {
 
 
 def _plan(tmp_path_factory, cells, env_extra):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("spillchain")
     models_dir = root / "models"
     H.materialize(str(models_dir))
@@ -268,6 +271,7 @@ def _plan(tmp_path_factory, cells, env_extra):
         for cid, row in json.loads((cdir / "results.json").read_text(encoding = "utf-8")).items():
             summ = dict(kv.split("=", 1) for kv in H.summary(row, str(models_dir)).split())
             out[cid] = (H.normalize(row.get("argv") or [], str(models_dir)), summ)
+            out[cid + "/env"] = row.get("env_added") or {}
     return out
 
 
@@ -285,7 +289,7 @@ def test_small_cards_draft_with_both(plans, name):
         f"{'win' if name.startswith('win') else 'linux'}_v{8 if '8' in name else 12}_off"
     ]
     assert "dflash" not in base["spec"] and base["fit"] == "on" and base["b"] == "-"
-    assert summ["spec"] == "ngram-mod,dflash:3+md"
+    assert summ["spec"] == CHAIN
     assert summ["b"] == "512"
     assert argv[argv.index("--spec-draft-n-ubatch") + 1] == "64"
     # Same context, slots and free memory margin as without the drafter.
@@ -314,7 +318,7 @@ def test_larger_cards_keep_their_plan(plans, name):
 @pytest.mark.parametrize("name", ["t4", "16gb_busy", "8gb_desktop", "two_cards", "nospec", "rocm"])
 def test_other_launches_do_not_chain(plans, name):
     _argv, summ = plans[name]
-    assert summ["spec"] != "ngram-mod,dflash:3+md" and summ["b"] == "-"
+    assert not ("ngram-mod" in summ["spec"] and "dflash" in summ["spec"]) and summ["b"] == "-"
 
 
 def test_few_cores_keep_the_plan(plans):
@@ -337,8 +341,40 @@ def test_a_user_setting_wins(plans):
         plans["user_spec"][1]["spec"].startswith("ngram-mod")
         and "--model-draft" not in plans["user_spec"][0]
     )
-    assert (
-        plans["user_batch"][1]["spec"] == "ngram-mod,dflash:3+md"
-        and plans["user_batch"][1]["b"] == "1024"
-    )
+    assert plans["user_batch"][1]["spec"] == CHAIN and plans["user_batch"][1]["b"] == "1024"
     assert "--model-draft" not in plans["user_ngl"][0] and plans["user_ngl"][1]["ngl"] == "20"
+
+
+HEADROOM = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
+
+
+@pytest.mark.parametrize("name", ["linux_v8", "linux_v12", "rtx5070", "win_v8", "win_v12"])
+def test_the_plan_keeps_the_prompt_prefetch(plans, name):
+    assert plans[f"{name}/env"][HEADROOM] == "256"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "linux_v12_off",
+        "linux_v16",
+        "linux_v24",
+        "dflash",
+        "nospec",
+        "user_spec",
+        "user_batch",
+        "old_build",
+        "rocm",
+        "t4",
+    ],
+)
+def test_no_other_plan_sets_the_headroom(plans, name):
+    assert HEADROOM not in plans[f"{name}/env"]
+
+
+def test_a_users_headroom_wins(plans):
+    assert plans["user_headroom"][1]["spec"] == CHAIN
+    assert plans["user_headroom/env"].get(HEADROOM) in (None, "700")
+    assert lc._dflash_spill_chain_env({HEADROOM: "700"}) is None
+    assert lc._dflash_spill_chain_env({HEADROOM.lower(): "700"}) is None  # Windows ignores case
+    assert lc._dflash_spill_chain_env({"A": "1"}) == {"A": "1", HEADROOM: "256"}

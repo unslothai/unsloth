@@ -350,8 +350,8 @@ export function ModelsTable({
 }: { rows: readonly ModelRow[] }): ReactElement {
   const headers = [
     "Model",
-    "Active",
-    "Queued",
+    "In flight",
+    "Unknown phase",
     "Requests",
     "Latest tok/s",
     "Average tok/s",
@@ -400,7 +400,7 @@ export function ModelsTable({
                   {row.running}
                 </td>
                 <td className="px-3 py-2 text-right text-muted-foreground">
-                  {row.queued}
+                  {row.unknownPhase}
                 </td>
                 <td className="px-3 py-2 text-right text-foreground">
                   {row.requests}

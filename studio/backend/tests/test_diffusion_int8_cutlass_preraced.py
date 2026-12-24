@@ -21,6 +21,7 @@ from core.inference import diffusion_int8_cutlass as cut
 from core.inference import diffusion_int8_cutlass_defer as defer
 from core.inference import diffusion_int8_cutlass_preraced as pre
 from core.inference import diffusion_int8_gemm as g8
+from utils import wheel_utils
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_diffusion_int8_cutlass_defer import (  # noqa: F401 - the shared fixture resets the race state
@@ -419,12 +420,17 @@ def test_shipped_tables_match_this_race_code_and_tiles():
         assert pre.stale_reasons(doc) == [], f"{path.name}: re-export or drop it"
 
 
-@pytest.mark.parametrize("edit", ["race_code", "tiles", "key_code", "env"])
+@pytest.mark.parametrize("edit", ["race_code", "tiles", "key_code", "env", "library"])
 def test_the_staleness_guard_catches_an_edit(monkeypatch, edit):
     key = pre.seed_key(
         CKEY.replace("|8.6|", "|8.9|").replace("today=(64, 128)+()", "today=X+()"), 24
     )
-    doc = dict(_doc(key), race_code = g8._sources_digest(None), key_code = pre.key_code())
+    doc = dict(
+        _doc(key),
+        race_code = g8._sources_digest(None),
+        key_code = pre.key_code(),
+        library = wheel_utils.I8GEMM_VERSION,
+    )
     want = g8._ARCH_CONFIG[(8, 9)]
     doc["key"] = doc["key"].replace("today=X", f"today={want}")
     assert pre.stale_reasons(doc) == []
@@ -435,6 +441,8 @@ def test_the_staleness_guard_catches_an_edit(monkeypatch, edit):
         monkeypatch.setitem(g8._ARCH_CONFIG, (8, 9), (128, 64, 64, 4, 4, 2))
     elif edit == "key_code":
         monkeypatch.setattr(pre, "key_code", lambda: "edited")
+    elif edit == "library":
+        monkeypatch.setattr(wheel_utils, "I8GEMM_VERSION", "9.9.9")
     else:
         # an env switch on the checking host must not hide a tile edit
         monkeypatch.setenv(g8.INT8_GEMM_ENV, "0")
@@ -671,7 +679,7 @@ _SHARED = ((18432, 3072), (3072, 3072), (3072, 9216))
 
 
 @pytest.mark.parametrize(
-    "name", ["geforce_rtx_3090_24g_20ea20f3c8.json", "geforce_rtx_4090_24g_212a6a8a8c.json"]
+    "name", ["geforce_rtx_3090_24g_f51609535f.json", "geforce_rtx_4090_24g_0a8ba44476.json"]
 )
 def test_rtx_3090_4090_tables_cover_flux2_klein_4b_and_batch_4(name):
     doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
