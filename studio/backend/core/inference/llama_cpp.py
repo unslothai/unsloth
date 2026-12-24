@@ -5463,11 +5463,13 @@ def _pick_mmproj(
 
 
 def _mmproj_picker(
-    model: Optional[str], weight_path: Optional[str] = None
+    model: Optional[str],
+    weight_path: Optional[str] = None,
+    vision_on_cpu: bool = False,
 ) -> Callable[[list[str]], Optional[str]]:
     from utils.models.model_config import mmproj_order
 
-    order = mmproj_order(model, weight_path)
+    order = mmproj_order(model, weight_path, vision_on_cpu = vision_on_cpu)
     if not order:
         return _pick_mmproj
     weight = Path(weight_path).name if weight_path else None
@@ -38326,6 +38328,7 @@ class LlamaCppBackend:
         cancel_event: Optional[threading.Event] = None,
         near_path: Optional[str] = None,
         skip_fetch: Optional[Callable[[str], bool]] = None,
+        vision_on_cpu: bool = False,
     ) -> Optional[str]:
         """Downloads the mmproj, preferring mmproj-F16.gguf; falls back to a hand-added projector beside the cached weight only if the repo publishes none; else None."""
 
@@ -38333,18 +38336,24 @@ class LlamaCppBackend:
         if cancel_event.is_set():
             return None
 
-        from utils.models.model_config import mmproj_f16_unsafe, mmproj_precision
+        from utils.models.model_config import (
+            cached_f16_mmproj_unsafe,
+            mmproj_precision,
+            nemochonk_mmproj,
+        )
 
         names = (hf_repo, near_path)
-        pick = _mmproj_picker(hf_repo, near_path)
-        f16_unsafe = any(mmproj_f16_unsafe(n) for n in names)
+        pick = _mmproj_picker(hf_repo, near_path, vision_on_cpu)
+        f16_unsafe = any(cached_f16_mmproj_unsafe(n, vision_on_cpu) for n in names)
+        cached_f16: Optional[str] = None
         if f16_unsafe and near_path:
-            # Only a cached MiMo-VL F16 projector is broken; a cached BF16 / F32 one is reused as usual.
             cached = _companion_snapshot_sibling(near_path, pick)
             with contextlib.suppress(OSError):
-                if cached and mmproj_precision(cached) != "f16" and Path(cached).stat().st_size > 0:
-                    logger.info("Reusing cached mmproj: %s", cached)
-                    return cached
+                if cached and Path(cached).stat().st_size > 0:
+                    if mmproj_precision(cached) != "f16":
+                        logger.info("Reusing cached mmproj: %s", cached)
+                        return cached
+                    cached_f16 = cached
         outcome: dict = {}
         resolved = self._download_companion_gguf(
             hf_repo = hf_repo,
@@ -38366,6 +38375,15 @@ class LlamaCppBackend:
                 return resolved
             logger.info("Ignoring an empty mmproj resolved for %s: %s", hf_repo, resolved)
         elif outcome.get("listed_live") is True:
+            # Unlike MiMo-VL's, NemoChonk's F16 still reads most images on Vulkan: better than no vision.
+            if (
+                cached_f16
+                and skip_fetch is None
+                and not cancel_event.is_set()
+                and any(map(nemochonk_mmproj, names))
+            ):
+                logger.warning("mmproj download failed; using the cached %s", cached_f16)
+                return cached_f16
             # The fetch dropped: retry next Apply rather than launch a hand-added file. Offline falls back.
             return None
         if not near_path or cancel_event.is_set():
@@ -43202,6 +43220,11 @@ class LlamaCppBackend:
                                 **(
                                     {"skip_fetch": _vision_off_skips_projector}
                                     if disable_vision
+                                    else {}
+                                ),
+                                **(
+                                    {"vision_on_cpu": True}
+                                    if _resolved_mmproj_offload(extra_args) is False
                                     else {}
                                 ),
                             )

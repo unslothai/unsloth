@@ -2230,7 +2230,10 @@ def mmproj_matches_model_family(model_path: str, mmproj_path: str) -> bool:
 
 
 # MiMo-VL's F16 projector overflows to NaN on GPU: every image, then the rest of the chat, answers "!!!!".
-_F16_UNSAFE_MMPROJ_RE = _re.compile(r"mimo[-_ ]?vl", _re.IGNORECASE)
+# NemoChonk's does in its last vision layer, and the reply ends in "corrupted output".
+_F16_UNSAFE_MMPROJ_RE = _re.compile(r"mimo[-_ ]?vl|nemochonk", _re.IGNORECASE)
+# From this llama.cpp build on, NemoChonk's F16 works on CUDA/ROCm; Vulkan and Metal overflow on some images.
+_NEMOCHONK_F16_CUDA_BUILD = 13559
 _MMPROJ_PRECISION_RE = _re.compile(r"[-_.](bf16|f16|f32)(?:[-_.]mmproj)?\.gguf$", _re.IGNORECASE)
 _NAME_DELIMS = "-_. "
 _MMPROJ_PRECISION_TAIL_RE = _re.compile(r"(?:[-_.](?:bf16|f16|f32))?(?:[-_.]mmproj)?$")
@@ -2241,6 +2244,38 @@ MMPROJ_ORDER_NO_F16 = ("bf16", "f32", None, "f16")
 
 def mmproj_f16_unsafe(name: Optional[str]) -> bool:
     return bool(name) and _F16_UNSAFE_MMPROJ_RE.search(str(name)) is not None
+
+
+def nemochonk_mmproj(name: Optional[str]) -> bool:
+    return "nemochonk" in str(name or "").lower()
+
+
+def _llama_backend() -> Optional[str]:
+    try:
+        from utils.hardware.hardware import _installed_llama_backend
+        return _installed_llama_backend()
+    except Exception as e:
+        logger.debug(f"llama.cpp backend lookup failed: {e}")
+        return None
+
+
+def cached_f16_mmproj_unsafe(name: Optional[str], vision_on_cpu: bool = False) -> bool:
+    if not mmproj_f16_unsafe(name):
+        return False
+    if not nemochonk_mmproj(name):
+        return True
+    if vision_on_cpu:
+        return False
+    backend = _llama_backend()
+    if backend == "cpu":
+        return False
+    if backend in ("cuda", "rocm"):
+        try:
+            from core.inference.llama_cpp import LlamaCppBackend
+            return (LlamaCppBackend.probe_build_number() or 0) < _NEMOCHONK_F16_CUDA_BUILD
+        except Exception as e:
+            logger.debug(f"cached_f16_mmproj_unsafe probe failed: {e}")
+    return True
 
 
 @functools.lru_cache(maxsize = 1)
@@ -2264,9 +2299,13 @@ def device_mmproj_precision() -> str:
     return "f16"
 
 
-def mmproj_order(*model_names: Optional[str]) -> Optional[tuple]:
+def mmproj_order(*model_names: Optional[str], vision_on_cpu: bool = False) -> Optional[tuple]:
     """None keeps the F16-first default."""
-    if any(mmproj_f16_unsafe(n) for n in model_names):
+    unsafe = [n for n in model_names if mmproj_f16_unsafe(n)]
+    # On CPU, activations stay in F32, so NemoChonk's F16 cannot overflow there and is more exact.
+    if unsafe and not (
+        all(map(nemochonk_mmproj, unsafe)) and (vision_on_cpu or _llama_backend() == "cpu")
+    ):
         return MMPROJ_ORDER_NO_F16
     return MMPROJ_ORDER_BF16 if device_mmproj_precision() == "bf16" else None
 
@@ -2614,7 +2653,7 @@ def detect_mmproj_file(
         return None
 
     # Score, longest shared prefix past mmproj- (else all tie at zero), then shorter stem.
-    order = mmproj_order(str(p))
+    order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
     best = max(
         scored,
         key = lambda sc: (
