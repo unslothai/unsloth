@@ -225,16 +225,21 @@ def _placement(backend, request: LlamaBenchRequest) -> _Placement:
         value = _extra_args_device(argv, names)
         if value:
             flags += [flag, value.replace(",", "/")]
+    if _extra_args_set_any_flag(argv, {"--no-kv-offload", "-nkvo"}):
+        flags += ["-nkvo", "1"]
     if request.n_gpu_layers is not None:
         return _Placement(env, flags)
     fit = (_extra_args_device(argv, {"--fit", "-fit"}) or "").lower() in ("on", "1", "true")
-    if fit or _extra_args_set_any_flag(argv, {"--override-tensor", "-ot"}):
+    if fit or _extra_args_set_any_flag(argv, {"--override-tensor", "-ot", "--n-cpu-ffn", "-ncffn"}):
         margins = re.findall(r"\d+", _extra_args_device(argv, {"--fit-target", "-fitt"}) or "")
         return _Placement(env, [*flags, "-fitt", str(max(map(int, margins), default = 1024))])
     layers = _extra_args_device(argv, {"--n-gpu-layers", "--gpu-layers", "-ngl"})
     if layers and layers.isdigit():
         flags += ["-ngl", layers]
     moe = _extra_args_device(argv, {"--n-cpu-moe", "-ncmoe"})
+    if _extra_args_set_any_flag(argv, {"--cpu-moe", "-cmoe"}):
+        # llama-bench only takes a count; more than any model has means every layer.
+        moe = "999"
     if moe and moe.isdigit():
         flags += ["-ncmoe", moe]
     return _Placement(env, flags)

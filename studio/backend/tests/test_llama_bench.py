@@ -364,6 +364,12 @@ def test_the_run_uses_the_gpus_and_offload_chats_server_has():
     assert llama_bench._placement(spilled, request).flags == ["-fitt", "1024"]
     manual = _server("--gpu-layers", "20", "--fit", "off", "--n-cpu-moe", "4")
     assert llama_bench._placement(manual, request).flags == ["-ngl", "20", "-ncmoe", "4"]
+    experts = _server("--gpu-layers", "20", "--fit", "off", "--cpu-moe", "-nkvo")
+    assert llama_bench._placement(experts, request).flags == (
+        ["-nkvo", "1", "-ngl", "20", "-ncmoe", "999"]
+    )
+    dense = _server("--gpu-layers", "20", "--fit", "off", "--n-cpu-ffn", "4")
+    assert llama_bench._placement(dense, request).flags == ["-fitt", "1024"]
 
     # A layer count sent with the run wins.
     asked = llama_bench.LlamaBenchRequest(n_gpu_layers = 5)
