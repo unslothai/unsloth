@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Qwen4 prompt kernels of the ROCm library: set on Linux for a model that sits whole on one gfx1201 card, only when the
-installed libraries read each switch, and for the RX 9060 XT with the expert cache; 2048 prompt batches only where the one-bit selection mask pays for them."""
+installed libraries read each switch, and on gfx1200 with the automatic expert cache; 2048 prompt batches only where the
+one-bit selection mask pays for them."""
 
 from __future__ import annotations
 
