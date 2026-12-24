@@ -643,6 +643,8 @@ FACTORIES = {
 }
 
 SKIPPED = {
+    "routes.backup:DELETE:/{name}": "owner-only backup files; test_backup_routes.py covers access",
+    "routes.backup:POST:/{name}/restore": "owner-only backup files; test_backup_routes.py covers access",
     "routes.openai_codex_auth:POST:/{provider_id}/oauth/flows/{flow_id}/complete": (
         "completing a flow exchanges the pasted authorization code with auth.openai.com"
     ),

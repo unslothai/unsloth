@@ -1,0 +1,514 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Restore in two steps: stage() checks a backup and unpacks it beside the data, and
+apply_pending_restore() swaps it in at the next start, before any database is open.
+
+The marker file names every move before the first one is made, and each move is a rename inside the
+studio root, so a start after a crash can tell what is left to do from what is where.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import time
+import uuid
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Optional
+
+from core.backup import BackupBusy, BackupError, archive, contents
+from loggers import get_logger
+from utils.paths.storage_roots import studio_root
+
+logger = get_logger(__name__)
+
+FOLDER = ".restore"
+KEPT_PREFIX = "pre-restore-"
+_MARKER = "pending.json"
+_RESULT = "last.json"
+_LOCK = "lock"
+_STAGED, _SWAPPING, _UNDOING = "staged", "swapping", "undoing"
+_MAX_ATTEMPTS = 3
+_LOCK_TIMEOUT_SECONDS = 120
+_FAILED = "The backup could not be restored, so your data was left as it was."
+
+_LOCATIONS_SETTING = "library.locations"
+# These describe this computer, or who may reach it, so a restore keeps the current values.
+KEPT_SETTINGS = (
+    "backup",
+    "projects_home",
+    "projects_home_history",
+    "hugging_face_cache_home",
+    "hugging_face_cache_history",
+    "hugging_face_download_homes",
+    "custom_llama_cpp_path",
+    "trusted_tool_folders",
+    "network_settings",
+    "keyless_api_access_scope",
+    "keyless_api_access_tools",
+    "lan_access_auto_start",
+    "lan_access_port",
+    "lan_access_addresses",
+    "remote_access_auto_start",
+    "remote_access_allow_tools",
+    "remote_access_allow_mcp",
+    "cors_allowed_origins",
+    "cors_allow_loopback",
+    "preview_public_sharing_enabled",
+    "studio_mcp_enabled",
+    "studio_mcp_disabled_tools",
+    "managed_private_provider_urls_allowed",
+    "mxc_allow_dacl_fallback",
+    "mxc_persistent_read_grants",
+    "computer_use_enabled",
+    "computer_use_allowed_apps",
+    "computer_use_blocked_apps",
+)
+
+startup_error: Optional[str] = None
+
+
+def _write_json(path: Path, value: dict) -> None:
+    scratch = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(scratch, "w", encoding = "utf-8") as handle:
+            json.dump(value, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(scratch, path)
+        _sync_folder(path.parent)
+    finally:
+        scratch.unlink(missing_ok = True)
+
+
+def _read_json(path: Path) -> Optional[dict]:
+    try:
+        value = json.loads(path.read_text(encoding = "utf-8"))
+    except FileNotFoundError:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} is not a JSON object")
+    return value
+
+
+def _sync_folder(folder: Path) -> None:
+    if os.name == "nt":
+        return
+    try:
+        handle = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(handle)
+    except OSError:
+        pass
+    finally:
+        os.close(handle)
+
+
+def _marker(root: Path) -> Optional[dict]:
+    try:
+        return _read_json(root / FOLDER / _MARKER)
+    except (OSError, ValueError) as exc:
+        logger.error("restore.marker_unreadable", error = str(exc))
+        return None
+
+
+def pending_restore() -> Optional[str]:
+    marker = _marker(studio_root())
+    return marker["name"] if marker and marker.get("state") == _STAGED else None
+
+
+def last_restore() -> Optional[dict]:
+    try:
+        return _read_json(studio_root() / FOLDER / _RESULT)
+    except (OSError, ValueError):
+        return None
+
+
+def _refuse_unfinished(root: Path) -> None:
+    marker = root / FOLDER / _MARKER
+    if marker.exists() and (_marker(root) or {}).get("state") != _STAGED:
+        raise BackupBusy("An earlier restore is not finished. Restart Unsloth, then try again.")
+
+
+def _remove_staging(root: Path, keep: Optional[str] = None) -> None:
+    try:
+        entries = list((root / FOLDER).iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry.is_dir() and not entry.is_symlink() and entry.name != keep:
+            shutil.rmtree(entry, ignore_errors = True)
+
+
+def cancel_pending_restore() -> bool:
+    root = studio_root()
+    _refuse_unfinished(root)
+    if pending_restore() is None:
+        return False
+    (root / FOLDER / _MARKER).unlink(missing_ok = True)
+    _remove_staging(root)
+    return True
+
+
+def _point_documents_here(database: Path, uploads: Path) -> None:
+    present = database.parent / "uploads"
+    with closing(sqlite3.connect(database)) as conn:
+        try:
+            rows = conn.execute(
+                "SELECT id, stored_path FROM documents WHERE stored_path IS NOT NULL"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return
+        except sqlite3.DatabaseError as exc:
+            raise BackupError(archive.DAMAGED) from exc
+        moved = []
+        for document_id, stored in rows:
+            name = str(stored).replace("\\", "/").rsplit("/", 1)[-1]
+            if name and str(uploads / name) != stored and (present / name).is_file():
+                moved.append((str(uploads / name), document_id))
+        conn.executemany("UPDATE documents SET stored_path = ? WHERE id = ?", moved)
+        conn.commit()
+
+
+def stage(
+    path: Path,
+    *,
+    progress: archive.Progress = lambda _fraction: None,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> None:
+    root = studio_root()
+    _refuse_unfinished(root)
+    folder = root / FOLDER
+    folder.mkdir(mode = 0o700, exist_ok = True)
+    current = _marker(root)
+    _remove_staging(root, keep = current and current.get("token"))
+    token = uuid.uuid4().hex
+    staged = folder / token
+    try:
+        staged.mkdir(mode = 0o700)
+        manifest = archive.extract(
+            path,
+            staged,
+            known_accounts = contents.managed_account_ids(),
+            progress = progress,
+            cancelled = cancelled,
+        )
+        restored = [
+            None,
+            *(a for a in manifest.accounts if (staged / contents.ACCOUNTS / a).is_dir()),
+        ]
+        for account_id in restored:
+            prefix = contents.account_prefix(account_id)
+            if (staged / prefix / "studio.db").is_file():
+                archive.check_database(staged / prefix / "studio.db")
+            if (staged / prefix / "rag" / "rag.db").is_file():
+                _point_documents_here(
+                    staged / prefix / "rag" / "rag.db", root / prefix / "rag" / "uploads"
+                )
+        _write_json(
+            folder / _MARKER,
+            {
+                "version": 1,
+                "state": _STAGED,
+                "name": path.name,
+                "token": token,
+                "includes_media": manifest.includes_media,
+                "accounts": [account_id for account_id in restored if account_id],
+            },
+        )
+    except BaseException:
+        shutil.rmtree(staged, ignore_errors = True)
+        raise
+    _remove_staging(root, keep = token)
+
+
+def _current_settings(database: Path) -> dict[str, tuple]:
+    if not database.is_file():
+        return {}
+    keys = (*KEPT_SETTINGS, _LOCATIONS_SETTING)
+    try:
+        with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri = True)) as conn:
+            rows = conn.execute(
+                "SELECT key, value_json, updated_at FROM app_settings"
+                f" WHERE key IN ({', '.join('?' * len(keys))})",
+                keys,
+            ).fetchall()
+    except sqlite3.Error as exc:
+        # A damaged database is a reason to restore, not to refuse to.
+        logger.warning("restore.current_settings_unreadable", error = str(exc))
+        return {}
+    return {row[0]: row for row in rows}
+
+
+def _keep_current_settings(current: Path, staged: Path, includes_media: bool) -> None:
+    kept = _current_settings(current)
+    locations = kept.pop(_LOCATIONS_SETTING, None)
+    if locations is not None:
+        restored = {"uploads", *(contents.MEDIA_FOLDERS if includes_media else ())}
+        try:
+            chosen = json.loads(locations[1])
+        except ValueError:
+            chosen = None
+        chosen = chosen if isinstance(chosen, dict) else {}
+        chosen = {kind: place for kind, place in chosen.items() if kind not in restored}
+        if chosen:
+            kept[_LOCATIONS_SETTING] = (_LOCATIONS_SETTING, json.dumps(chosen), locations[2])
+    keys = (*KEPT_SETTINGS, _LOCATIONS_SETTING)
+    with closing(sqlite3.connect(staged)) as conn:
+        found = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
+        ).fetchone()
+        if found is None:
+            return
+        conn.executemany("DELETE FROM app_settings WHERE key = ?", [(key,) for key in keys])
+        conn.executemany(
+            "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+            list(kept.values()),
+        )
+        conn.commit()
+
+
+def _fold_log(database: Path) -> None:
+    """Leaves one file to move, so a swap cut short cannot part a database from its log."""
+    if not database.is_file():
+        return
+    try:
+        uri = f"{database.resolve().as_uri()}?mode=rw"
+        with closing(sqlite3.connect(uri, uri = True, timeout = 10.0)) as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    except sqlite3.Error as exc:
+        logger.warning("restore.log_not_folded", error = str(exc))
+
+
+def _with_sidecars(name: str) -> tuple[str, ...]:
+    if contents.split_account(name)[1] in contents.DATABASES:
+        return (name, *(name + suffix for suffix in contents.SQLITE_SIDECARS))
+    return (name,)
+
+
+def _move(source: Path, target: Path) -> None:
+    """Never onto something: a rename would replace a file without a word."""
+    if os.path.lexists(target):
+        raise FileExistsError(f"{target} is in the way")
+    target.parent.mkdir(parents = True, exist_ok = True)
+    for attempt in range(5):
+        try:
+            os.rename(source, target)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt == 4:
+                raise
+            time.sleep(0.5)
+
+
+class _Swap:
+    def __init__(self, root: Path, marker: dict):
+        self.root, self.marker = root, marker
+        # A server may have run on a half-finished swap, so what is in place can hold new work.
+        self.resumed = marker["state"] != _STAGED
+        self.staged = root / FOLDER / marker["token"]
+        self.kept = root / marker["kept"] if marker.get("kept") else None
+
+    def _save(self, **changes) -> None:
+        self.marker.update(changes)
+        _write_json(self.root / FOLDER / _MARKER, self.marker)
+
+    def plan(self) -> None:
+        media = bool(self.marker["includes_media"])
+        accounts = list(self.marker["accounts"])
+        if accounts:
+            known = set(contents.managed_account_ids())
+            accounts = [account_id for account_id in accounts if account_id in known]
+        names = [
+            contents.account_prefix(account_id) + name
+            for account_id in (None, *accounts)
+            for name in contents.item_names(media)
+        ]
+        _keep_current_settings(self.root / "studio.db", self.staged / "studio.db", media)
+        for account_id in (None, *accounts):
+            _fold_log(self.root / contents.account_prefix(account_id) / "studio.db")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        kept, copy = f"{KEPT_PREFIX}{stamp}", 1
+        while os.path.lexists(self.root / kept):
+            copy += 1
+            kept = f"{KEPT_PREFIX}{stamp}-{copy}"
+        self.kept = self.root / kept
+        self._save(
+            state = _SWAPPING,
+            kept = kept,
+            old = [
+                part
+                for name in names
+                for part in _with_sidecars(name)
+                if os.path.lexists(self.root / part)
+            ],
+            new = [name for name in names if os.path.lexists(self.staged / name)],
+        )
+
+    def _set_aside(self, name: str, *, old_may_remain: bool) -> None:
+        for part in _with_sidecars(name):
+            if not os.path.lexists(self.root / part):
+                continue
+            if (
+                old_may_remain
+                and part in self.marker["old"]
+                and not os.path.lexists(self.kept / part)
+            ):
+                continue
+            number = 1
+            while os.path.lexists(self.kept / f"interrupted-{number}" / part):
+                number += 1
+            _move(self.root / part, self.kept / f"interrupted-{number}" / part)
+
+    def _sync(self) -> None:
+        for folder in (self.root, self.kept, self.staged):
+            _sync_folder(folder)
+
+    def forward(self) -> None:
+        self._save(attempts = self.marker.get("attempts", 0) + 1)
+        self.kept.mkdir(mode = 0o700, exist_ok = True)
+        # One item missing from staging means every old one was kept already: that comes first.
+        if all(os.path.lexists(self.staged / name) for name in self.marker["new"]):
+            for name in self.marker["old"]:
+                if os.path.lexists(self.root / name) and not os.path.lexists(self.kept / name):
+                    _move(self.root / name, self.kept / name)
+            self._sync()
+        for name in self.marker["new"]:
+            if os.path.lexists(self.staged / name):
+                self._set_aside(name, old_may_remain = False)
+                _move(self.staged / name, self.root / name)
+        self._sync()
+
+    def _try_save(self, **changes) -> None:
+        # Renames need no space, so a full disk must not stop the old data from coming back.
+        try:
+            self._save(**changes)
+        except OSError as exc:
+            logger.warning("restore.marker_not_saved", error = str(exc))
+
+    def back(self) -> None:
+        self._try_save(state = _UNDOING)
+        for name in self.marker["new"]:
+            if not os.path.lexists(self.staged / name) and os.path.lexists(self.root / name):
+                if self.resumed:
+                    self._set_aside(name, old_may_remain = True)
+                else:
+                    _move(self.root / name, self.staged / name)
+        self._sync()
+        self._try_save(new = [])
+        for name in self.marker["old"]:
+            if os.path.lexists(self.kept / name):
+                self._set_aside(name, old_may_remain = True)
+                _move(self.kept / name, self.root / name)
+        self._sync()
+        _remove_empty(self.kept)
+
+
+def _remove_empty(folder: Path) -> None:
+    for parent, _folders, _files in os.walk(folder, topdown = False):
+        try:
+            os.rmdir(parent)
+        except OSError:
+            pass
+
+
+def _finish(root: Path, marker: dict, error: Optional[str]) -> dict:
+    result = {
+        "name": marker.get("name"),
+        "finished_at": datetime.now(timezone.utc).isoformat(timespec = "seconds"),
+        "ok": error is None,
+        "error": error,
+        "previous_data": str(root / marker["kept"]) if error is None else None,
+    }
+    try:
+        _write_json(root / FOLDER / _RESULT, result)
+    except OSError as exc:
+        logger.warning("restore.result_not_saved", error = str(exc))
+    # The marker before the staged files: without it they are only leftovers.
+    (root / FOLDER / _MARKER).unlink(missing_ok = True)
+    _remove_staging(root)
+    return result
+
+
+def _release_databases() -> None:
+    for name, module in list(sys.modules.items()):
+        try:
+            if name.endswith("storage.studio_db"):
+                module.close_wal_keeper()
+            elif name.endswith("storage.sqlite_gate"):
+                module.forget_setup_state()
+            elif name.endswith("utils.paths.relocations"):
+                module.forget_cache()
+            if "storage." in name and isinstance(getattr(module, "_schema_ready", None), set):
+                module._schema_ready.clear()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("restore.release_failed", module = name, error = str(exc))
+
+
+def _wait_for_others(other_instance: Callable[[], Optional[int]], seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while other_instance() is not None:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+    return True
+
+
+def _apply(root: Path) -> Optional[dict]:
+    marker = _marker(root)
+    if marker is None:
+        return None
+    swap = _Swap(root, marker)
+    if marker["state"] == _STAGED:
+        try:
+            swap.plan()
+        except Exception as exc:  # noqa: BLE001 -- nothing has moved yet
+            logger.error("restore.not_started", error = str(exc))
+            return _finish(root, marker, _FAILED)
+    try:
+        if marker["state"] == _SWAPPING and marker.get("attempts", 0) < _MAX_ATTEMPTS:
+            swap.forward()
+            return _finish(root, marker, None)
+        logger.error("restore.gave_up", attempts = marker.get("attempts", 0))
+    except Exception as exc:  # noqa: BLE001 -- any failure means the old data comes back
+        logger.error("restore.swap_failed", error = str(exc))
+    swap.back()
+    return _finish(root, marker, _FAILED)
+
+
+def apply_pending_restore(
+    other_instance: Callable[[], Optional[int]] = lambda: None, wait_seconds: float = 20.0
+) -> Optional[dict]:
+    global startup_error
+    try:
+        root = studio_root()
+        if not (root / FOLDER / _MARKER).exists():
+            return None
+        if not _wait_for_others(other_instance, wait_seconds):
+            logger.warning("restore.waiting: another Unsloth is running from the same folder")
+            return None
+        from filelock import FileLock
+
+        with FileLock(str(root / FOLDER / _LOCK), timeout = _LOCK_TIMEOUT_SECONDS):
+            _release_databases()
+            result = _apply(root)
+            _release_databases()
+        if result is not None:
+            startup_error = result["error"]
+            logger.info("restore.finished", ok = result["ok"], previous = result["previous_data"])
+        return result
+    except Exception as exc:  # noqa: BLE001
+        logger.error("restore.failed", error = str(exc))
+        startup_error = (
+            "A restore could not be finished. Restart Unsloth to try again. Nothing was deleted: "
+            f"data that is missing here is in a {KEPT_PREFIX}... folder in {studio_root()}."
+        )
+        return None

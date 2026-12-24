@@ -2616,6 +2616,17 @@ def _repair_pinned_diffusers(silent: bool) -> None:
         echo(f"  - diffusers self-heal skipped: {exc}")
 
 
+def _apply_pending_restore() -> None:
+    """After the startup marker, so two starts see each other, and before main, which opens databases."""
+    if _server_thread is not None and _server_thread.is_alive():
+        return
+    try:
+        from core.backup.restore import apply_pending_restore
+        apply_pending_restore(other_instance = live_sibling_backend)
+    except Exception as exc:  # noqa: BLE001 -- the server starts on whatever data is in place
+        logger.error("Could not check for a restore: %s", exc)
+
+
 @_drops_its_marker_on_failure
 def run_server(
     host: str = "127.0.0.1",
@@ -2780,6 +2791,7 @@ def run_server(
         # main.py seeds it too, and does not depend on this having worked.
         pass
     write_startup_marker()
+    _apply_pending_restore()
 
     import gc
 

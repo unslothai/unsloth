@@ -284,6 +284,12 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.uploadedFiles",
     "settings.library.dataStorage",
     "settings.chat.clearAllChats",
+    "settings.data.backup.sectionTitle",
+    "settings.data.backup.make",
+    "settings.data.backup.schedule",
+    "settings.data.backup.media",
+    "settings.data.backup.folder",
+    "settings.data.backup.list",
   ],
   "import-export": [
     "settings.importExport.title",
@@ -551,6 +557,12 @@ const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
   "settings.general.modelAutoSwitch.keepKv",
   "settings.chat.toolResultLimit",
   "settings.chat.firstTokenLabel",
+  "settings.data.backup.sectionTitle",
+  "settings.data.backup.make",
+  "settings.data.backup.schedule",
+  "settings.data.backup.media",
+  "settings.data.backup.folder",
+  "settings.data.backup.list",
 ]);
 
 export function renderedSearchEntries(
