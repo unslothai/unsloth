@@ -530,7 +530,6 @@ _heal_not_before = 0.0
 
 
 def heal_missing_install(model: Optional[str] = None) -> bool:
-    """Installs a missing whisper.cpp in the background; ``model`` is the one Transformers serves meanwhile."""
     global _heal_not_before
     try:
         if _find_binary() is not None or time.monotonic() < _heal_not_before:
@@ -563,7 +562,6 @@ def _heal(model: Optional[str]) -> None:
         if phase is None:
             return
         if _transformers_download_active() or (model is None and _transformers_only_models()):
-            # The next dictation names the model to fetch; do not make it wait out the retry time.
             _heal_not_before = 0.0
             return
         if not (_resolve_prebuilt_for_host(force_refresh = True) or {}).get("prebuilt_available"):
@@ -575,12 +573,10 @@ def _heal(model: Optional[str]) -> None:
             return
         from utils import llama_cpp_update
 
-        # A running update may be swapping the libraries whisper.cpp links to, and installs whisper.cpp itself.
         if not llama_cpp_update._operation_lock.acquire(blocking = False):
             _heal_not_before = 0.0
             return
         try:
-            # Again: a model fetched for Transformers since the first look would read as not downloaded.
             if _transformers_download_active() or _transformers_only_models():
                 _heal_not_before = 0.0
                 return
@@ -668,7 +664,6 @@ def chained_phase_plan(
     if marker.get("install_kind") == "slim" and not paired_llama_will_update:
         # A slim install can only be refreshed from a COMPLETED managed llama prebuilt, so ask the installer's read-only resolver: local links, markerless source builds and incomplete managed trees must not produce an Update button that can only fail.
         repo = marker.get("published_repo")
-        # The offered release first: /releases/latest can lag it. Unpinned then finds an older one that fits.
         for pin in (None,) if sys.platform == "darwin" else (pin_release_tag, None):
             resolved = _resolve_prebuilt_for_host(
                 force_refresh = force_refresh,

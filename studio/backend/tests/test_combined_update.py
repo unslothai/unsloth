@@ -478,7 +478,6 @@ def test_a_slim_whisper_updates_only_to_a_release_that_fits_the_installed_llama(
     newest = "v1.9.2-unsloth.1"
     assert asked[-2:] == [("someone/whisper.cpp", newest), ("someone/whisper.cpp", None)]
 
-    # /releases/latest still names the installed release, but the newest one fits.
     fitting["release_tag"], newest_fits = marker["release_tag"], True
     plan = wupd.chained_phase_plan(force_refresh = True)
     assert plan["phase"]["pin_release_tag"] == plan["status"]["latest_tag"] == newest
