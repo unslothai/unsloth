@@ -3,6 +3,7 @@
 
 import os
 import sys
+import threading
 
 import pytest
 import torch
@@ -137,3 +138,48 @@ def test_dora_still_reads_the_real_weight(kind):
     norm = layer.get_base_layer().dequantize_weight().norm(dim = 1)
     assert norm.min() > 0
     torch.testing.assert_close(magnitude.detach(), norm)
+
+
+class _DtypeBlock(_Block):
+    """Reads a projection's dtype off its weight, as Gemma 4's MLP does."""
+
+    def forward(self, x):
+        x = x.to(self.q_proj.weight.dtype)
+        return torch.tanh(self.q_proj(x)) * self.v_proj(x)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_checkpoint_recompute_in_autograd_thread_runs_the_forward_graph(kind):
+    # CUDA's backward, and with it the recompute, runs in a thread of its own, where the readers' thread-local is unset.
+    from torch._dynamo.backends.debugging import aot_eager_decomp_partition
+
+    graphs = []
+
+    def backend(gm, inputs):
+        graphs.append(gm)
+        return aot_eager_decomp_partition(gm, inputs)
+
+    model = peft.get_peft_model(_DtypeBlock(kind), _config())
+    torch._dynamo.reset()
+    run = torch.compile(model.base_model.model.forward, backend = backend)
+    errors = []
+
+    def backward(loss):
+        try:
+            loss.backward()
+        except Exception as e:
+            errors.append(e)
+
+    try:
+        for _ in range(2):
+            x = torch.randn(2, 3, COLS, requires_grad = True)
+            loss = torch.utils.checkpoint.checkpoint(run, x, use_reentrant = False).square().sum()
+            compiled = len(graphs)
+            thread = threading.Thread(target = backward, args = (loss,))
+            thread.start()
+            thread.join()
+            assert not errors
+            assert len(graphs) == compiled > 0
+    finally:
+        torch._dynamo.reset()
+    assert x.grad.abs().sum() > 0
