@@ -142,6 +142,8 @@ class MappedFileReader:
 
     def fill(self, view: memoryview, address: int, size: int) -> bool:
         import ctypes
+
+        from .diffusion_fast_load import read_exactly
         try:
             mapping = self._find(address)
             if (
@@ -153,13 +155,7 @@ class MappedFileReader:
             handle = self._file(mapping)
             if handle is None:
                 return False
-            handle.seek(address - mapping.base)
-            got = 0
-            while got < size:
-                read = handle.readinto(view[got:size])
-                if not read:
-                    return False
-                got += read
+            read_exactly(handle, address - mapping.base, view[:size])
             # The path may lead to another file by now: the mapping has the last word.
             edge = min(_SAMPLE_BYTES, size)
             for at in (0, size - edge):
