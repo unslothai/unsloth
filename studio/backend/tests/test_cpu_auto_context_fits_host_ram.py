@@ -716,20 +716,18 @@ def checkpoint_build(monkeypatch):
 @pytest.mark.parametrize(
     ("available_mib", "requested", "extra", "kept"),
     [
-        (40 * 1024, None, None, 5),  # room for all
-        (37_000, None, None, 4),  # as many as fit
-        (12 * 1024, None, None, 2),  # never below two; then the context gives way
-        (2 * 1024, None, None, 5),  # the weights alone do not fit: read from disk either way
+        (40 * 1024, None, None, 5),
+        (37_000, None, None, 4),
+        (12 * 1024, None, None, 2),
+        (2 * 1024, None, None, 5),
         (12 * 1024, 5, None, 5),
         (12 * 1024, None, ["--ctx-checkpoints", "4"], 4),
-        (12 * 1024, 32, None, 32),  # a chosen count costs no context below the floor
+        (12 * 1024, 32, None, 32),
     ],
 )
 def test_a_cpu_plan_counts_the_checkpoints_of_every_slot(
     tmp_path, monkeypatch, cache_ram_build, checkpoint_build, available_mib, requested, extra, kept
 ):
-    """Qwen3.8-27B with 25 GiB free: once four chats had filled five checkpoints each, the model file no
-    longer fitted beside them and replies fell from 1.7 to 0.1 tokens/s."""
     backend, ctx = _cpu_load(
         tmp_path,
         monkeypatch,
@@ -751,18 +749,18 @@ def test_a_cpu_plan_counts_the_checkpoints_of_every_slot(
         if ctx == 32768:
             return
         assert spare >= 512
-        if ctx < 200_000:  # no more context given up than needed
+        if ctx < 200_000:
             assert spare < 512 + 64
 
 
 @pytest.mark.parametrize(
     ("available_mib", "from_default", "slots", "ctx_kept"),
     [
-        (12 * 1024, True, "4", True),  # over 32768 with every slot: only the context gives way
+        (12 * 1024, True, "4", True),
         (10_000, True, "2", True),
         (9_800, True, "1", True),
-        (6_000, True, "1", False),  # not even the smallest context fits beside four slots
-        (10_000, False, "4", False),  # four slots set in the UI stay
+        (6_000, True, "1", False),
+        (10_000, False, "4", False),
     ],
 )
 def test_a_cpu_plan_gives_up_slots_before_its_context_falls_below_32768(
@@ -794,8 +792,7 @@ def test_a_cpu_plan_gives_up_slots_before_its_context_falls_below_32768(
 def test_another_models_prompt_cache_is_counted_at_a_fair_share(
     tmp_path, monkeypatch, cache_ram_build, checkpoint_build, limit
 ):
-    """A second model beside one whose prompt cache may still grow: at its full limit the context fell
-    from 262144 to 8192."""
+    """Counting another model's prompt cache at its full limit cut the context from 262144 to 8192."""
     load = dict(total_mib = 64 * 1024, n_ctx = 0, n_parallel = 4, kv_unified = True)
     _backend, alone = _cpu_load(tmp_path, monkeypatch, available_mib = 20 * 1024, **load)
     monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: limit)
@@ -809,8 +806,8 @@ def test_another_models_prompt_cache_is_counted_at_a_fair_share(
 @pytest.mark.parametrize(
     ("checkpoint_mib", "available_mib", "slots"),
     [
-        (0, 9000, "4"),  # slots without checkpoints cost no RAM
-        (160, 6000, "1"),  # neither four nor two slots fit, one does
+        (0, 9000, "4"),
+        (160, 6000, "1"),
     ],
 )
 def test_slots_beside_another_models_prompt_cache(

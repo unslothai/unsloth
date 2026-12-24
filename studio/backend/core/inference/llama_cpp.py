@@ -6233,8 +6233,7 @@ _APPLE_AUTO_CTX = 65536
 # CPU-only Auto may go past _APPLE_AUTO_CTX toward the native window while weights + KV + compute stay
 # within this share of total RAM (the rest is the OS, the prompt cache and other apps).
 _CPU_AUTO_RAM_SHARE = 0.5
-# Free RAM a CPU plan leaves beside its estimated peak. Qwen3.8-27B with less than its file left for
-# the page cache wrote 0.1 instead of 1.7 tokens/s.
+# Page cache RAM beside a CPU plan's peak: Qwen3.8-27B with less than its file left ran at 0.1 tokens/s, not 1.7.
 _CPU_FILE_CACHE_MARGIN_MIB = 512
 # Such a plan gives up serving slots before its context falls below this.
 _CPU_AUTO_MIN_CTX = 32768
@@ -42968,7 +42967,6 @@ class LlamaCppBackend:
                     )
 
                 def _auto_ckpt_count() -> bool:
-                    """The count of checkpoints per slot is Studio's own choice."""
                     return (
                         bool(server_caps.get("ctx_checkpoints_flag"))
                         and ctx_checkpoints is None
@@ -49160,8 +49158,7 @@ class LlamaCppBackend:
                                     - _LLAMA_SERVER_HOST_MIB
                                     - _CPU_FILE_CACHE_MARGIN_MIB
                                 )
-                                # Free RAM already lacks what another model's prompt cache holds now.
-                                # It may grow by half of what these weights leave, up to its limit.
+                                # Another model's cache may grow by half of what the weights leave, up to its limit.
                                 _cpu_other_cache_mib = min(
                                     self._other_sized_cache_mib(),
                                     max(0, _cpu_fit_budget_mib - model_size_fit // (1024 * 1024))
@@ -49780,8 +49777,7 @@ class LlamaCppBackend:
                             max_available_ctx = max(max_available_ctx or 0, effective_ctx)
 
                     if _cpu_fit_budget_mib is not None:
-                        # Every slot soon fills its checkpoints. Leave room for the fewest Auto keeps;
-                        # the count itself follows from what is left.
+                        # Size the context as if every slot fills its checkpoints, at the fewest Auto keeps.
                         def _cpu_ctx_with_checkpoints() -> int:
                             nonlocal _fit_ctx_checkpoints
                             _fit_ctx_checkpoints = _ctx_checkpoints_for_final_slots()
@@ -49789,7 +49785,6 @@ class LlamaCppBackend:
                                 _fit_ctx_checkpoints = min(
                                     _fit_ctx_checkpoints, CTX_CHECKPOINTS_MIN_USEFUL
                                 )
-                            # Below _FIT_MIN_CTX means that _FIT_MIN_CTX does not fit.
                             return _fit_host(effective_ctx, _cpu_fit_budget_mib, min_ctx = 256)
 
                         _cpu_ctx = _cpu_ctx_with_checkpoints()
@@ -49803,7 +49798,6 @@ class LlamaCppBackend:
                                     break
                                 _set_floor_slots(_s)
                                 _cpu_ctx_cut = _cpu_ctx_with_checkpoints()
-                                # Without checkpoints a slot of a unified KV cache costs no RAM.
                                 if _cpu_ctx_cut > _cpu_ctx:
                                     _cpu_slots, _cpu_ctx = _s, _cpu_ctx_cut
                             _set_floor_slots(_cpu_slots)
@@ -52160,11 +52154,9 @@ class LlamaCppBackend:
                         and _auto_ckpt_count()
                         # A MoE model reads few experts per token: no slowdown measured.
                         and (self._n_experts or 0) <= 1
-                        # Weights over the free RAM are read from disk anyway: one slot, set above.
+                        # Weights over the free RAM are read from disk anyway.
                         and not self._cpu_load_overflows_ram(model_size)
                     ):
-                        # A mapped model whose file no longer fits beside the private memory is read
-                        # from disk for every token, so some of the free RAM stays unplanned.
                         _ckpt_avail_mib = self._available_system_memory_mib()
                         _ckpt_peak = self._host_peak_bytes(
                             _fit_load_mode_kwargs, _LLAMA_SERVER_HOST_MIB * 1024 * 1024
