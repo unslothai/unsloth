@@ -8,6 +8,7 @@ import os
 
 import torch
 
+from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_depth
 from ..rocm_build import is_rocm_torch
 
 try:
@@ -427,12 +428,16 @@ def _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv
 
 
 def _plain(t):
-    return type(t) is torch.Tensor and t.layout == torch.strided and not t.is_neg()
+    return (
+        type(t) is torch.Tensor
+        and t.layout == torch.strided
+        and not t.is_neg()
+        and not (cpp_is_fake is not None and cpp_is_fake(t))
+    )
 
 
 _functorch_active = getattr(torch._C, "_are_functorch_transforms_active", lambda: False)
 _function_mode_on = getattr(torch._C, "_is_torch_function_mode_enabled", lambda: False)
-_dispatch_depth = getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)
 _jit_state = getattr(torch._C, "_get_tracing_state", lambda: None)
 _forward_ad = torch.autograd.forward_ad
 

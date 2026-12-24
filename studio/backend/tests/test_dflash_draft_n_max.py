@@ -226,16 +226,26 @@ def test_a_user_depth_wins(monkeypatch, tmp_path, backend_kind, amd_apu):
 
 
 @pytest.mark.parametrize(
-    "kind, amd_apu, expected",
+    "kind, amd_apu, vulkan, expected",
     [
-        ("unified", True, "apu"),
-        ("unified", False, "unified"),
-        ("rocm", True, "rocm"),
-        ("vulkan", True, "vulkan"),
+        ("unified", True, (), "apu"),
+        ("unified", False, (), "unified"),
+        ("rocm", True, (), "rocm"),
+        ("vulkan", True, (), "vulkan"),
+        ("vulkan", False, (("AMD Radeon RX 9070 XT", False),), "amd-vulkan"),
+        ("vulkan", True, (("AMD Radeon(TM) 8060S Graphics", True),), "amd-vulkan"),
+        ("vulkan", False, (("NVIDIA GeForce RTX 5090", False),), "vulkan"),
+        ("vulkan", False, (("Intel(R) Arc(TM) B580", False),), "vulkan"),
+        ("vulkan", False, (("AMD Radeon RX 9070 XT", False), ("Intel(R) Arc", False)), "vulkan"),
     ],
 )
-def test_the_dflash_backend_splits_unified_only(monkeypatch, kind, amd_apu, expected):
+def test_the_dflash_backend_names_the_amd_gpus(monkeypatch, kind, amd_apu, vulkan, expected):
     backend = _flags_backend(monkeypatch)
+    rows = [
+        {"index": i, "name": name, "is_igpu": igpu, "type_known": True}
+        for i, (name, igpu) in enumerate(vulkan)
+    ]
+    monkeypatch.setattr(lc.LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda _b = None: rows))
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: kind)
     monkeypatch.setattr(backend, "_amd_apu_wants_unified_memory", lambda gpu_indices = None: amd_apu)
     assert backend._dflash_draft_gpu_backend("/fake/llama-server") == expected

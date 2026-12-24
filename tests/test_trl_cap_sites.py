@@ -445,7 +445,8 @@ def _steps_exposed_to_the_powershell_default(workflows: Path) -> list[tuple[str,
         for job_name, job in (document.get("jobs") or {}).items():
             if not isinstance(job, dict):
                 continue
-            targets = f"{job.get('runs-on', '')}{job.get('strategy', '')}"
+            # A test file named in a shard (test_windows_*.py) is not a Windows runner.
+            targets = re.sub(r"tests/\S+", "", f"{job.get('runs-on', '')}{job.get('strategy', '')}")
             if "windows" not in targets.lower():
                 continue
             job_shell = ((job.get("defaults") or {}).get("run") or {}).get("shell")

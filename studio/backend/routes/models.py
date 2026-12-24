@@ -26,7 +26,7 @@ from core.inference.memory_contract import (
 )
 from core.inference.diffusion_prequant import cached_prequant_stands_in
 from core.inference.model_ids import display_model_name
-from hub.schemas.inventory import LocalArtifactKind
+from hub.schemas.inventory import LocalArtifactKind, ScanFolderInfo
 from hub.services.models import account_access
 from hub.services.models import catalog_classification as _catalog_classification
 from utils import gguf_archs as _gguf_archs
@@ -211,6 +211,7 @@ from hub.utils.hf_tokens import (
     normalize_token,
 )
 from hub.utils.host_paths import (
+    host_paths_visible,
     redact_host_paths,
     redact_inventory_host_paths,
     resolve_host_path_reference,
@@ -326,15 +327,13 @@ from models import (
     ModelListResponse,
 )
 from models.models import (
+    AddScanFolderRequest,
     BrowseEntry,
     BrowseFoldersResponse,
     BrowsePlace,
     ExportSizeResponse,
-    GgufVariantDetail,
     GgufVariantsResponse,
     ModelType,
-    ScanFolderInfo,
-    AddScanFolderRequest,
 )
 from models.responses import (
     LoRABaseModelResponse,
@@ -1769,7 +1768,13 @@ async def get_model_config(
                 model_name = resolved
 
             logger.info(f"Getting model config for: {model_name}")
-            from utils.models.model_config import detect_audio_type_checked
+            from utils.models.model_config import (
+                _offline_metadata_target,
+                detect_audio_type_checked,
+            )
+            from core.training.training import should_use_mlx_training_backend
+            from utils.models.unsloth_mirror import unsloth_public_mirror
+            from utils.utils import hf_env_offline
 
             inspection_target = _model_config_inspection_target(
                 model_name,
@@ -1777,6 +1782,11 @@ async def get_model_config(
                 local_path,
                 hf_token,
             )
+            offline_copy = False
+            if inspection_target == model_name and hf_env_offline():
+                # Only the copy Unsloth loads for this name is downloaded: describe the model from that one.
+                inspection_target = _offline_metadata_target(model_name, hf_token)
+                offline_copy = inspection_target != model_name
             config_dict = load_model_defaults(model_name)
             training_gguf_file, training_gguf_quant = _training_gguf_choice(
                 model_name, prefer_local_cache, local_path
@@ -1831,7 +1841,9 @@ async def get_model_config(
             except Exception:
                 pass
 
-            selected_snapshot = prefer_local_cache and inspection_target != model_name
+            selected_snapshot = (
+                prefer_local_cache and inspection_target != model_name and not offline_copy
+            )
             bnb_4bit = False
             config_read = False
             num_params = None
@@ -1846,8 +1858,10 @@ async def get_model_config(
                     config_read = True
                     num_params = language_model_params(_cfg)
                     quant = _cfg.get("quantization_config")
+                    # The picked name is not a 4-bit repo when only its copy is: both load modes stay open.
                     bnb_4bit = (
-                        isinstance(quant, dict)
+                        not offline_copy
+                        and isinstance(quant, dict)
                         and quant.get("quant_method") == "bitsandbytes"
                         and quant.get("load_in_4bit", quant.get("_load_in_4bit")) is True
                     )
@@ -1892,6 +1906,7 @@ async def get_model_config(
                 is_decision = is_decision,
                 num_params = num_params,
             )
+            loads_mapped = not (is_embedding or is_decision or should_use_mlx_training_backend())
             logger.info(
                 f"Model config result for {model_name}: is_vision={is_vision}, is_embedding={is_embedding}, audio_type={audio_type}, audio_type_known={audio_type_definitive}, is_lora={is_lora}, max_position_embeddings={max_position_embeddings}"
             )
@@ -1919,6 +1934,8 @@ async def get_model_config(
                     else _get_model_size_bytes(model_name, hf_token)
                 ),
                 bnb_4bit = bnb_4bit,
+                load_repo_4bit = unsloth_public_mirror(model_name, True) if loads_mapped else None,
+                load_repo_16bit = unsloth_public_mirror(model_name, False) if loads_mapped else None,
                 training_gguf_file = training_gguf_file,
                 training_gguf_quant = training_gguf_quant,
             )
@@ -1969,6 +1986,7 @@ async def scan_model_remote_code(
     model_snapshot_repo_id: Optional[str] = Body(None, embed = True),
     allow_ambient_token: bool = Depends(allow_ambient_hf_token),
     current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Scan a model's ``auto_map`` custom code so the UI can show findings before
     the user enables ``trust_remote_code``. Code-free: reads ``config.json`` and
@@ -2008,8 +2026,21 @@ async def scan_model_remote_code(
             model_snapshot_repo_id = model_snapshot_repo_id,
             allow_ambient_token = allow_ambient_token,
             current_subject = current_subject,
+            show_host_paths = host_paths_visible(via_api_key),
         ),
     )
+
+
+def _shorten_local_sources(payload: dict) -> None:
+    for entry in payload["code_sources"]:
+        source = entry["source"]
+        if not is_local_path(source):
+            continue
+        # Normalized first: on POSIX, Path.name keeps a Windows path whole.
+        entry["source"] = name = Path(normalize_path(source)).name
+        for finding in payload["findings"]:
+            if finding["file"].startswith(f"{source}/"):
+                finding["file"] = name + finding["file"][len(source) :]
 
 
 _remote_code_scan_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "remote-code-scan")
@@ -2025,6 +2056,7 @@ def _scan_model_remote_code_sync(
     model_snapshot_repo_id: Optional[str],
     allow_ambient_token: bool,
     current_subject: str,
+    show_host_paths: bool,
 ):
     # An absent token would read as ambient-authorized and leak private cached source.
     hf_token = hf_token_arg(hf_token, allow_ambient_token = allow_ambient_token)
@@ -2225,6 +2257,9 @@ def _scan_model_remote_code_sync(
             else []
         )
         payload["model_name"] = exact_snapshot_repo_id if exact_snapshot_path else model_name
+        payload["code_sources"] = getattr(decision, "code_sources", [])
+        if not show_host_paths:
+            _shorten_local_sources(payload)
         payload["requires_trust_remote_code"] = decision.has_remote_code
         # Prior approval lets the dialog be skipped; the scan still ran, so this is a real match.
         payload["already_approved"] = (
@@ -4129,7 +4164,6 @@ async def get_gguf_variants(
             include_cache_locations = include_cache_locations,
             hf_token = hf_token,
         )
-        response = answer.response
         # The copy the listing answered from, else the pin; both beat a repo-wide walk.
         context_model = (
             answer.context_source
@@ -4154,55 +4188,15 @@ async def get_gguf_variants(
         )
         context_lengths = dict(zip(read_models, context_values))
 
+        response = GgufVariantsResponse.model_validate(answer.response, from_attributes = True)
+        response.context_length = context_lengths.get(context_model)
+        for v in response.variants:
+            v.context_length = context_lengths.get(
+                variant_sources.get(v.quant.lower(), context_model)
+            )
+            v.download_size_bytes = v.download_size_bytes or v.size_bytes
         # The identifier is resolved on the way in, so it is referenced again on the way out, as in /hub.
-        return redact_host_paths(
-            GgufVariantsResponse(
-                repo_id = response.repo_id,
-                variants = [
-                    GgufVariantDetail(
-                        filename = v.filename,
-                        is_strata_ple = getattr(v, "is_strata_ple", False),
-                        quant = v.quant,
-                        cache_path = getattr(v, "cache_path", None),
-                        context_length = context_lengths.get(
-                            variant_sources.get(v.quant.lower(), context_model)
-                        ),
-                        # Path-qualified keys are not pickable labels; without display_label the row reads as its whole path.
-                        display_label = getattr(v, "display_label", None),
-                        size_bytes = v.size_bytes,
-                        download_size_bytes = int(
-                            getattr(v, "download_size_bytes", v.size_bytes) or v.size_bytes
-                        ),
-                        estimated_resident_gb = getattr(v, "estimated_resident_gb", None),
-                        lookup_table_bytes = int(getattr(v, "lookup_table_bytes", 0) or 0),
-                        pending_drafter_filename = getattr(v, "pending_drafter_filename", None),
-                        pending_drafter_size_bytes = int(
-                            getattr(v, "pending_drafter_size_bytes", 0) or 0
-                        ),
-                        downloaded = bool(v.downloaded),
-                        update_available = bool(getattr(v, "update_available", False)),
-                        partial = bool(getattr(v, "partial", False)),
-                        cleanable = bool(getattr(v, "cleanable", False)),
-                        engram_precision = getattr(v, "engram_precision", None),
-                        engram_ready = list(getattr(v, "engram_ready", None) or ()),
-                    )
-                    for v in response.variants
-                ],
-                has_vision = response.has_vision,
-                default_variant = response.default_variant,
-                context_length = context_lengths.get(context_model),
-                resolved_locally = bool(getattr(response, "resolved_locally", False)),
-                dependencies_resolved = bool(getattr(response, "dependencies_resolved", False)),
-                loadable_variants = getattr(response, "loadable_variants", None),
-                loadable = getattr(response, "loadable", None),
-                variant_format = getattr(response, "variant_format", None),
-                engram_tables = [
-                    table.model_dump() for table in getattr(response, "engram_tables", None) or ()
-                ],
-                engram_supported = getattr(response, "engram_supported", None),
-            ),
-            via_api_key = via_api_key,
-        )
+        return redact_host_paths(response, via_api_key = via_api_key)
     except HTTPException:
         raise
     except Exception as e:

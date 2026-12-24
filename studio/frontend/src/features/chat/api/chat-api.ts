@@ -38,6 +38,7 @@ import { validateRequestBody, wireLoadRequest } from "../lib/load-request";
 import type {
   MessageRecord,
   ModelType,
+  ProjectPatch,
   ProjectRecord,
   ThreadRecord,
 } from "../types";
@@ -777,11 +778,13 @@ export type ModelLoadPhase = "fit" | "mmap" | "ready" | null;
 export interface LoadProgressResponse {
   /** Load phase: "fit" while llama-server's --fit searches for a layer placement (no weights read
    *  yet), "mmap" while it pages weight shards into RAM, "ready" once healthy, or null when no
-   *  load is in flight; "downloading" has bytes while a managed engine downloads the model. */
+   *  load is in flight; "downloading" has bytes while a managed engine downloads the model, or
+   *  while the load fetches the projector or drafter named in `file`. */
   phase: ModelLoadPhase | "starting" | "downloading" | "loading_weights" | "warming_up";
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;
+  file?: string | null;
   /** Advisory recorded before the launch (Windows GPU commit), shown while the load runs. */
   warning?: string | null;
 }
@@ -1514,6 +1517,19 @@ export async function searchProjectFiles(
   return parseJsonOrThrow<ProjectFileSearch>(response);
 }
 
+export async function searchAllProjectFiles(
+  projectId: string,
+  q: string,
+  signal?: AbortSignal,
+): Promise<ProjectFileSearch> {
+  const query = new URLSearchParams({ q, show_hidden: "true" });
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "files/search")}?${query}`,
+    { signal },
+  );
+  return parseJsonOrThrow<ProjectFileSearch>(response);
+}
+
 export async function readProjectFile(
   projectId: string,
   path: string,
@@ -1532,18 +1548,32 @@ export async function readProjectFile(
   return response.blob();
 }
 
-export type ProjectChangeScope = "uncommitted" | "branch";
+export type ProjectChangeScope = "uncommitted" | "branch" | `commit:${string}`;
+
+function changesUrl(
+  projectId: string,
+  scope: ProjectChangeScope | undefined,
+  path?: string,
+): string {
+  const commit = scope?.startsWith("commit:")
+    ? `git/commits/${scope.slice("commit:".length)}`
+    : null;
+  const query = new URLSearchParams({
+    ...(scope && !commit ? { scope } : {}),
+    ...(path === undefined ? (scope && !commit ? { counts: "true" } : {}) : { path }),
+  }).toString();
+  return projectFilesUrl(
+    projectId,
+    `${commit ?? "changes"}${path === undefined ? "" : "/diff"}${query && `?${query}`}`,
+  );
+}
 
 export async function getProjectChanges(
   projectId: string,
   signal?: AbortSignal,
   counted?: ProjectChangeScope,
 ): Promise<ProjectChanges> {
-  const query = counted ? `?scope=${counted}&counts=true` : "";
-  const response = await authFetch(
-    projectFilesUrl(projectId, `changes${query}`),
-    { signal },
-  );
+  const response = await authFetch(changesUrl(projectId, counted), { signal });
   return parseJsonOrThrow<ProjectChanges>(response);
 }
 
@@ -1559,10 +1589,7 @@ export async function getProjectFileDiff(
   scope: ProjectChangeScope = "uncommitted",
   signal?: AbortSignal,
 ): Promise<ProjectFileDiff> {
-  const response = await authFetch(
-    `${projectFilesUrl(projectId, "changes/diff")}?${new URLSearchParams({ path, scope })}`,
-    { signal },
-  );
+  const response = await authFetch(changesUrl(projectId, scope, path), { signal });
   return parseJsonOrThrow<ProjectFileDiff>(response);
 }
 
@@ -1591,7 +1618,7 @@ export async function saveChatProject(
 
 export async function updateChatProject(
   projectId: string,
-  patch: Partial<ProjectRecord>,
+  patch: ProjectPatch,
 ): Promise<ProjectRecord> {
   const response = await authFetch(
     `/api/chat/projects/${encodeURIComponent(projectId)}`,

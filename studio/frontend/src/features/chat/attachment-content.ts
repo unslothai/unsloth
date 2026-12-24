@@ -2199,6 +2199,11 @@ async function pdfPageText(
   return text.join("");
 }
 
+const withPageNumbers = (pages: string[]): string =>
+  pages
+    .map((text, index) => (text.trim() ? `## Page ${index + 1}\n\n${text}` : text))
+    .join("\n\n");
+
 const UNREAD_SCANS_NOTE = "[Some scanned pages could not be read, so their text is missing here.]";
 
 export async function extractPdfAttachmentText(
@@ -2320,12 +2325,12 @@ export async function extractPdfAttachmentText(
       unreadScans = true;
     }
   }
-  const parts = rows.length ? normalizeExtractedText(tabled.join("\n\n")).split(PDF_ROW_MARK) : [];
+  const parts = rows.length ? normalizeExtractedText(withPageNumbers(tabled)).split(PDF_ROW_MARK) : [];
   // A NUL of the file's own would shift every row after it, so such a file keeps the plain join.
   const text =
     parts.length === rows.length + 1
       ? parts.map((part, index) => part + (rows[index] ?? "")).join("")
-      : normalizeExtractedText(pages.join("\n\n"));
+      : normalizeExtractedText(withPageNumbers(pages));
   return withNotes(unreadScans && text ? `${text}\n\n${UNREAD_SCANS_NOTE}` : text);
 }
 

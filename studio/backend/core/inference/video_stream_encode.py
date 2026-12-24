@@ -521,14 +521,18 @@ class StreamEncode:
                 if audio is not None and not self._failed and self.valid:
                     try:
                         import av
-                        from diffusers.utils.export_utils import _write_audio
 
-                        from .video_encode import write_reference_audio
+                        from .video_encode import write_audio
 
                         if self._container is None or self._audio_stream is None:
                             raise RuntimeError("no open container")
-                        (write_reference_audio if self.reference else _write_audio)(
-                            self._container, self._audio_stream, audio, self.audio_sample_rate, av
+                        write_audio(
+                            self._container,
+                            self._audio_stream,
+                            audio,
+                            self.audio_sample_rate,
+                            av,
+                            reference = self.reference,
                         )
                     except Exception as exc:  # noqa: BLE001 - the stock exporter writes the clip instead
                         self.invalidate(f"audio mux failed: {type(exc).__name__}")

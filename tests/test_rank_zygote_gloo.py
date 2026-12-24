@@ -84,6 +84,11 @@ def _rank_via_conftest(
 ):
     """The harness pattern: rank variables and the test's env, then the conftest by path, then unsloth."""
     os.environ.update(RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank))
+    # The harnesses hide the GPUs in their ranks in two ways, and both must reuse the zygote's import:
+    # CUDA_VISIBLE_DEVICES alone, or hide_accelerators(), which also sets ZE_AFFINITY_MASK=-1.
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    if rank == 1:
+        os.environ["ZE_AFFINITY_MASK"] = "-1"
     os.environ.update(env)
     if group_first:
         # As test_ep_moe_families_gloo's _worker: the group exists before the rank's first own import.
@@ -221,6 +226,7 @@ def _run(
         CUDA_VISIBLE_DEVICES = "",
         PYTHONPATH = os.pathsep.join(p for p in (HERE, REPO, env.get("PYTHONPATH")) if p),
         UNSLOTH_TEST_RANK_ZYGOTE_MAX = "4",  # a fixed cap, whatever the shard's worker count
+        UNSLOTH_TEST_RANK_ZYGOTE_MIN_FREE_GB = "0",  # nor how much memory its neighbours leave
     )
     for name in ("PYTEST_XDIST_TESTRUNUID", "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT"):
         env.pop(name, None)  # its own learning, not the observations of the shard around it

@@ -10,6 +10,7 @@ import threading
 from typing import Any, Optional
 
 from loggers import get_logger
+from utils.audio_resampler import AudioResampler
 
 logger = get_logger(__name__)
 
@@ -93,7 +94,7 @@ def _decode_with_av(source: Any, stream_index: Optional[int] = None) -> "tuple[A
                 rate = int(frame.sample_rate or 0)
                 if rate <= 0:
                     raise ValueError("decoded audio has an invalid sample rate")
-                resampler = av.AudioResampler(format = "flt", layout = "mono", rate = rate)
+                resampler = AudioResampler(av, format = "flt", layout = "mono", rate = rate)
             for out in resampler.resample(frame):
                 chunks.append(out.to_ndarray().reshape(-1))
         if resampler is not None:

@@ -14,6 +14,7 @@ from functools import lru_cache
 from typing import Any, Optional
 
 # ConvRot primitives shared with the denoiser's hosted INT8 checkpoint; re-exported here.
+from .diffusion_batched import HostMemoryLoadError, host_memory_load_error, is_host_memory_error
 from .diffusion_convrot import (  # noqa: F401  (re-export: callers and tests name them here)
     build_convrot_hadamard,
     rotate_convrot_activation,
@@ -476,6 +477,10 @@ def _validate_comfy_quant(blob: Any, name: str) -> None:
         )
 
 
+def h3_host_memory_error(part: str, dense_gb: float, exc: BaseException) -> HostMemoryLoadError:
+    return host_memory_load_error("MiniMax-H3", part, exc, dense_gb)
+
+
 def load_h3_quantized_text_encoder(
     base: str,
     scheme: str,
@@ -671,6 +676,9 @@ def load_h3_quantized_text_encoder(
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):
             raise
+        if is_host_memory_error(exc):
+            from .video_minimax_h3 import H3_TEXT_ENCODER_BF16_GB
+            raise h3_host_memory_error("text encoder", H3_TEXT_ENCODER_BF16_GB, exc) from exc
         if logger is not None:
             logger.warning(
                 "video.h3_te_quant: hosted %s conditioner unusable (%s); "
@@ -700,8 +708,11 @@ def _h3_gguf_state(encoder: Any, path: str, dtype: Any) -> tuple[dict, set, set]
     import gguf
     import torch
 
+    from utils.gguf_dims import read_padded_ggufs
+
     from .diffusion_weight_only_quant import gguf_tensor, gguf_weight_only_linear
 
+    read_padded_ggufs()
     reader = gguf.GGUFReader(path)
     state: dict = {}
     quantized: set = set()
@@ -1042,6 +1053,13 @@ def _host_rows_forward(self: Any, input: Any) -> Any:
         self.sparse,
     )
     return rows.to(self.__dict__[_HOST_ROWS_ATTR])
+
+
+def release_host_rows(target: Any) -> None:
+    """Undo ``keep_h3_embedding_on_host``: the lookup runs wherever the table is moved next."""
+    for sub in target.modules():
+        if sub.__dict__.pop(_HOST_ROWS_ATTR, None) is not None:
+            sub.__dict__.pop("forward", None)
 
 
 def _host_rows_table(target: Any) -> Any:

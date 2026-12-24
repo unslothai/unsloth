@@ -28,9 +28,7 @@ import {
 import { readSrc } from "./helpers/kit.ts";
 
 const MCP_SERVERS_API = readSrc("features/chat/api/mcp-servers-api.ts");
-const CHAT_MCP_SERVERS_DIALOG = readSrc(
-  "features/chat/chat-mcp-servers-dialog.tsx",
-);
+const SERVER_FORM = readSrc("features/connectors/server-form.tsx");
 const MCP_COMPOSER_BUTTON = readSrc("features/chat/mcp-composer-button.tsx");
 const SYSTEMONE_API = readSrc("features/settings/api/systemone.ts");
 const TOOL_PROFILE_DIALOG = readSrc(
@@ -134,24 +132,6 @@ test("a pasted command line is offered a split, a single executable is not", () 
 });
 
 test("a command line is only split by the backend after the offer is clicked", () => {
-  const split = sourceBetween(
-    CHAT_MCP_SERVERS_DIALOG,
-    "async function splitCommandLine",
-    "function handleOpenChange",
-  );
-  assert.match(
-    split,
-    /setCodecPending\(true\);[\s\S]*await decodeMcpStdioCommand\(form\.url\);\s*if \(formGenerationRef\.current !== generation\) return;\s*setCodecError\(null\);[\s\S]*url: decoded\.command,\s*arguments: argumentsFromStrings\(decoded\.arguments \?\? \[\]\)/,
-  );
-  assert.equal(
-    CHAT_MCP_SERVERS_DIALOG.match(/splitCommandLine\(\)/g)?.length,
-    2,
-    "only the offer's button may split the executable",
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /addressIsCommand &&\s*!decodingCommand &&\s*form\.arguments\.length === 0 &&\s*looksLikeCommandLine\(form\.url\) && \([\s\S]*?disabled=\{formPending\}\s*onClick=\{\(\) => void splitCommandLine\(\)\}[\s\S]*?Split into arguments/,
-  );
   assert.match(
     TOOL_PROFILE_DIALOG,
     /looksLikeCommandLine\(provider\.command \?\? ""\) &&[\s\S]*?onClick=\{\(\) => onSplitProviderCommand\(provider\)\}[\s\S]*?Split into arguments/,
@@ -177,238 +157,12 @@ test("a recipe split never overwrites arguments typed while it was pending", () 
   );
 });
 
-test("the dialog wires backend codec calls, stale guards, and a stdio-only editor", () => {
-  assert.match(MCP_SERVERS_API, /mcpRequest\("\/stdio\/decode"/);
-  assert.match(MCP_SERVERS_API, /mcpRequest\("\/stdio\/encode"/);
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /await decodeMcpStdioCommand\(server\.url\)/,
-  );
-  assert.match(CHAT_MCP_SERVERS_DIALOG, /await encodeMcpStdioCommand\(\{/);
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /formGenerationRef\.current !== generation/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /activeEditIdRef\.current !== server\.id/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /function handleOpenChange[\s\S]*formGenerationRef\.current \+= 1;[\s\S]*onOpenChange\(next\)/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /addressIsCommand && \(\s*<ArgumentsEditor/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /const addressIsCommand = form\.transport === "stdio"/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /function formWithAddress[\s\S]*transportFromAddress\([\s\S]*preservePartialHttp \? form\.credentialTransport : null[\s\S]*headers: transportChanged \? \[\] : form\.headers/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /queueMicrotask\(\(\) => \{\s*if \(cancelled\) return;[\s\S]*setView\(\{ kind: "list" \}\)/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /function ArgumentsEditor[\s\S]*\{ id: newRowId\(\), value: "" \}/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /form\.transport === "http" && \([\s\S]*Use OAuth sign-in/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /const decision = resolveMcpStdioUrl\(/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /decision\.kind === "reuse"[\s\S]*url = view\.kind === "edit" \? undefined : decision\.url/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /const url = stdio\s*\? await encodeStdioForGeneration\([\s\S]*testMcpServer\(\{\s*url,/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /return rows\.map\(\(row\) => row\.value\)/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /function ArgumentsEditor[\s\S]*data-reload-snapshot-sensitive/,
-  );
-  assert.match(
-    MCP_SERVERS_API,
-    /export function testMcpServer[\s\S]*body: \{\s*url:/,
-  );
-  assert.doesNotMatch(
-    CHAT_MCP_SERVERS_DIALOG,
-    /npx -y @modelcontextprotocol\/server-filesystem \/tmp/,
-  );
-  assert.match(CHAT_MCP_SERVERS_DIALOG, /URL or executable/);
-  assert.match(CHAT_MCP_SERVERS_DIALOG, /https:\/\/example\.com\/mcp or npx/);
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /Add local arguments in the Arguments rows/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /setForm\(\(prev\) => formWithAddress\(prev, url, true\)\)/,
-  );
-  assert.doesNotMatch(
-    CHAT_MCP_SERVERS_DIALOG,
-    /form\.url\.(?:split|join)\s*\(/,
-  );
-  assert.doesNotMatch(
-    CHAT_MCP_SERVERS_DIALOG,
-    /form\.arguments[^;\n]*\.join\s*\(/,
-  );
-});
-
-test("every mutable MCP form editor is locked for the full pending interval", () => {
-  const argumentsEditor = sourceBetween(
-    CHAT_MCP_SERVERS_DIALOG,
-    "function ArgumentsEditor",
-    "function HeadersEditor",
-  );
-  const headersEditor = sourceBetween(
-    CHAT_MCP_SERVERS_DIALOG,
-    "function HeadersEditor",
-    "export interface ChatMcpServersDialogProps",
-  );
-
-  assert.equal(
-    argumentsEditor.match(/disabled=\{disabled\}/g)?.length,
-    3,
-    "argument add, input, and remove must all be locked",
-  );
-  assert.equal(
-    headersEditor.match(/disabled=\{disabled\}/g)?.length,
-    4,
-    "header/env add, key, value, and remove must all be locked",
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /const formPending = importing \|\| codecPending \|\| testing \|\| saving/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /id="mcp-display-name"[\s\S]*?disabled=\{formPending\}[\s\S]*?\/>/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /id="mcp-url"[\s\S]*?disabled=\{formPending\}[\s\S]*?\/>/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /<ArgumentsEditor[\s\S]*?disabled=\{formPending\}[\s\S]*?\/>/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /id="mcp-oauth"[\s\S]*?disabled=\{formPending\}[\s\S]*?\/>/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /<HeadersEditor[\s\S]*?disabled=\{formPending\}[\s\S]*?\/>/,
-  );
-});
-
-test("a decode error is announced and executable edits unlock manual recovery", () => {
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /id="mcp-url"[\s\S]*?onChange=\{\(e\) => \{[\s\S]*?setCodecError\(null\)[\s\S]*?formWithAddress/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /role="alert"\s*aria-live="assertive"[\s\S]*?\{codecError\}/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /aria-busy=\{decodingCommand\}[\s\S]*role="status"\s*aria-live="polite"[\s\S]*Reading local command…/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /codecError && \([\s\S]*view\.kind === "edit"[\s\S]*void startEdit\(server\)[\s\S]*Retry/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /disabled=\{\s*formPending \|\|\s*codecError !== null \|\|\s*form\.transport === "unknown" \|\|\s*!form\.url\.trim\(\)/,
-  );
-});
-
-test("dialog actions and reconciliation stop when the dialog closes", () => {
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /useEffect\(\(\) => \{\s*if \(!open\) \{[\s\S]*subscribeToMcpServerMutationSettlements/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /actionGenerationRef\.current !== generation \|\| !openRef\.current/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /open=\{open && confirmingDelete !== null\}/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /<Button variant="secondary" size="sm" onClick=\{startCreate\} disabled=\{importing\}>/,
-  );
-});
-
-test("pending MCP actions remain keyed to their own server", () => {
-  assert.match(
-    MCP_COMPOSER_BUTTON,
-    /pendingUrlsRef = useRef\(new Set<string>\(\)\)/,
-  );
-  assert.match(
-    MCP_COMPOSER_BUTTON,
-    /pendingUrlsRef\.current\.delete\(norm\);\s*setPendingUrls\(new Set\(pendingUrlsRef\.current\)\)/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /refreshingIdsRef = useRef\(new Set<string>\(\)\)/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /togglingIdsRef = useRef\(new Set<string>\(\)\)/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /if \(!togglingIdsRef\.current\.has\(row\.id\)\) return row;[\s\S]*is_enabled: optimistic\.is_enabled/,
-  );
-});
-
-test("dialog closure is blocked while a CRUD mutation is in flight", () => {
-  const closeHandler = sourceBetween(
-    CHAT_MCP_SERVERS_DIALOG,
-    "function handleOpenChange",
-    "async function encodeStdioForGeneration",
-  );
-
-  assert.match(
-    closeHandler,
-    /if \(!next && \(\(saving && !codecPending\) \|\| busyIdsRef\.current\.size > 0\)\)[\s\S]*return;[\s\S]*if \(!next\) \{[\s\S]*formGenerationRef\.current \+= 1;/,
-    "the in-flight mutation guard must run before close invalidates the form generation",
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /<DialogContent[\s\S]*?showCloseButton=\{!\(saving && !codecPending\) && busyIds\.size === 0\}[\s\S]*?>/,
-    "the built-in close control must disappear during the same mutation window",
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /onClick=\{cancelForm\}[\s\S]*?disabled=\{saving && !codecPending\}/,
-    "the visible Cancel action must use the same mutation boundary",
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /async function encodeStdioForGeneration[\s\S]*setCodecPending\(true\);[\s\S]*await encodeMcpStdioCommand/,
-    "codec encoding remains distinguishable so it can still be cancelled before CRUD starts",
-  );
+test("servers added or switched on from a chat join that chat's apps", () => {
+  assert.match(MCP_COMPOSER_BUTTON, /openAppsPage\(serverId \? \{ serverId, signIn, chatEpoch \} : \{ add: true, chatEpoch \}\)/);
+  assert.match(MCP_COMPOSER_BUTTON, /openAppsPage\(\{ entryId, chatEpoch \}\)/);
+  const page = readSrc("features/connectors/connectors-page.tsx");
+  assert.equal(page.match(/void addMcpServersToChat\(\[[a-z_.]+\], chatEpoch\)/g)?.length, 10);
+  assert.doesNotMatch(readSrc("components/assistant-ui/tool-fallback.tsx"), /chatEpoch/);
 });
 
 test("composer applies new presets and keeps existing app choices local to the chat", () => {
@@ -441,107 +195,12 @@ test("composer applies new presets and keeps existing app choices local to the c
 
 test("MCP configuration remains reachable when the loaded model lacks tools", () => {
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /aria-disabled=\{true\}/);
-  assert.match(MCP_COMPOSER_BUTTON, /The loaded model cannot use MCP tools/);
+  assert.match(MCP_COMPOSER_BUTTON, /The loaded model cannot use tools/);
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /disabled=\{[^}]*!usable/);
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*openDialog\(\(\) => setDialogOpen\(true\)\);/,
+    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*openAppsPage\(\{ chatEpoch \}\);/,
   );
-});
-
-test("full unmount invalidates cancellable stdio encode continuations", async () => {
-  const refsAndCleanup = sourceBetween(
-    CHAT_MCP_SERVERS_DIALOG,
-    "const formGenerationRef = useRef(0)",
-    "const refresh = useCallback",
-  );
-  const openLifecycle = sourceBetween(
-    CHAT_MCP_SERVERS_DIALOG,
-    "useEffect(() => {\n    formGenerationRef.current += 1;",
-    "function startCreate",
-  );
-  const encode = sourceBetween(
-    CHAT_MCP_SERVERS_DIALOG,
-    "async function encodeStdioForGeneration",
-    "async function testConnection",
-  );
-  const testContinuation = sourceBetween(
-    CHAT_MCP_SERVERS_DIALOG,
-    "async function testConnection",
-    "async function submitForm",
-  );
-  const crudContinuation = sourceBetween(
-    CHAT_MCP_SERVERS_DIALOG,
-    "async function submitForm",
-    "async function onImportFile",
-  );
-
-  assert.match(
-    refsAndCleanup,
-    /useEffect\(\(\) => \{\s*return \(\) => \{\s*formGenerationRef\.current \+= 1;\s*actionGenerationRef\.current \+= 1;\s*activeEditIdRef\.current = null;[\s\S]*\};\s*\}, \[\]\)/,
-    "the component mount lifetime must invalidate the form identity on teardown",
-  );
-  assert.match(
-    openLifecycle,
-    /queueMicrotask\(\(\) => \{\s*if \(cancelled\) return;[\s\S]*setCodecPending\(false\);\s*setDecodingCommand\(false\);[\s\S]*setConfirmingDelete\(null\);[\s\S]*if \(!open\) return;/,
-    "route teardown must clear transient form state before a later reopen",
-  );
-  assert.match(
-    encode,
-    /await encodeMcpStdioCommand\([\s\S]*formGenerationRef\.current !== generation\) return null/,
-  );
-  assert.match(
-    testContinuation,
-    /await encodeStdioForGeneration\([\s\S]*if \(url === null \|\| formGenerationRef\.current !== generation\) return;[\s\S]*testMcpServer\(/,
-  );
-  assert.match(
-    crudContinuation,
-    /await encodeStdioForGeneration\([\s\S]*if \(encodedUrl === null\) return;[\s\S]*if \(formGenerationRef\.current !== generation\) return;[\s\S]*(?:updateMcpServer|createMcpServer)\(/,
-  );
-  assert.match(
-    crudContinuation,
-    /await updateMcpServer\([\s\S]*if \(formGenerationRef\.current !== generation\) return;\s*toast\.success\("MCP server updated"\)/,
-    "an unmounted edit must not emit a stale success toast",
-  );
-  assert.match(
-    crudContinuation,
-    /await createMcpServer\([\s\S]*if \(formGenerationRef\.current !== generation\) return;\s*toast\.success\("MCP server added"\)/,
-    "an unmounted create must not emit a stale success toast",
-  );
-
-  const generation = { current: 7 };
-  const activeEditId = { current: "server-1" as string | null };
-  const encoded = deferred<string>();
-  let testCalls = 0;
-  let createCalls = 0;
-  let updateCalls = 0;
-  let staleUiEffects = 0;
-
-  async function continueAfterEncode(kind: "test" | "create" | "update") {
-    const capturedGeneration = generation.current;
-    await encoded.promise;
-    if (generation.current !== capturedGeneration) return;
-    if (kind === "test") testCalls += 1;
-    if (kind === "create") createCalls += 1;
-    if (kind === "update") updateCalls += 1;
-    staleUiEffects += 1;
-  }
-
-  const continuations = [
-    continueAfterEncode("test"),
-    continueAfterEncode("create"),
-    continueAfterEncode("update"),
-  ];
-  generation.current += 1;
-  activeEditId.current = null;
-  encoded.resolve("encoded command");
-  await Promise.all(continuations);
-
-  assert.equal(activeEditId.current, null);
-  assert.equal(testCalls, 0);
-  assert.equal(createCalls, 0);
-  assert.equal(updateCalls, 0);
-  assert.equal(staleUiEffects, 0);
 });
 
 test("open-time reconciliation waits for every mutation across component lifetimes", async () => {
@@ -788,15 +447,10 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
     "export function listMcpServers",
     "export function createMcpServer",
   );
-  const dialogRefresh = sourceBetween(
-    CHAT_MCP_SERVERS_DIALOG,
-    "const refresh = useCallback",
-    "useEffect(() =>",
-  );
   const composerRefresh = sourceBetween(
     MCP_COMPOSER_BUTTON,
     "const refresh = useCallback",
-    "// Load the server list on mount",
+    "if (!watch || settingsOpen) return;",
   );
 
   const listOccurrences = typescriptFilesUnder(chatRoot)
@@ -812,9 +466,10 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
   assert.deepEqual(listOccurrences, [
     "api/chat-adapter.ts",
     "api/mcp-servers-api.ts",
-    "chat-mcp-servers-dialog.tsx",
-    "components/edit-project-dialog.tsx",
+    "components/project-mcp-section.tsx",
     "mcp-chat-selection.ts",
+    "mcp-chat-selection.ts",
+    "mcp-tool-permission.ts",
     "runtime-provider.tsx",
   ]);
 
@@ -848,10 +503,6 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
     /if \(mcpServerListRequest\) return mcpServerListRequest/,
   );
   assert.match(
-    dialogRefresh,
-    /await listMcpServers\(\{\s*waitForPendingMutations,\s*minimumMutationEpoch,\s*\}\)/,
-  );
-  assert.match(
     composerRefresh,
     /await listChatMcpServers\(\s*threadId, projectId, waitForPendingMutations, minimumMutationEpoch,/,
   );
@@ -861,31 +512,18 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
   );
   // Project edits need a settled list so a just-disabled server is never preselected.
   assert.match(
-    readFileSync(join(chatRoot, "components/edit-project-dialog.tsx"), "utf8"),
+    readFileSync(join(chatRoot, "components/project-mcp-section.tsx"), "utf8"),
     /\blistMcpServers\(\)/,
-  );
-  assert.match(
-    CHAT_MCP_SERVERS_DIALOG,
-    /subscribeToMcpServerMutationSettlements\(\(epoch\) => \{\s*void refresh\(false, epoch\)/,
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
     /subscribeToMcpServerMutationSettlements\(\(epoch\) => \{\s*void refresh\(false, epoch\)/,
   );
   assert.match(
-    dialogRefresh,
-    /listRefreshGenerationRef\.current !== generation/,
-  );
-  assert.match(
     composerRefresh,
     /listRefreshGenerationRef\.current !== generation/,
   );
-  assert.doesNotMatch(
-    CHAT_MCP_SERVERS_DIALOG,
-    /waitForPendingMcpServerMutations/,
-  );
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /waitForPendingMcpServerMutations/);
-  assert.doesNotMatch(CHAT_MCP_SERVERS_DIALOG, /await refresh\(\)/);
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /await refresh\(\)/);
 });
 
@@ -949,9 +587,11 @@ test("Unsloth Studio is the first preset, any loopback port, and never a custom 
   ];
   const studio = urls.map((u) => normalizeMcpUrl(u) === "studio:tools");
   assert.deepEqual(studio, [true, true, true, false, false, false]);
-  const presetThenFilter =
-    /const MCP_PRESETS: readonly McpPreset\[\] = \[\s*\{\s*id: "unsloth-studio",\s*displayName: "Unsloth",\s*url: UNSLOTH_STUDIO_TOOLS_MCP_URL,[\s\S]*const customServers = servers\.filter\([^;]*normalizeMcpUrl\(s\.url\) !== "studio:tools"/;
-  assert.match(MCP_COMPOSER_BUTTON, presetThenFilter);
+  assert.match(
+    readSrc("features/chat/mcp-presets.ts"),
+    /MCP_PRESETS: readonly McpPreset\[\] = \[\s*\{\s*id: "unsloth-studio",\s*displayName: "Unsloth",\s*url: UNSLOTH_STUDIO_TOOLS_MCP_URL,/,
+  );
+  assert.match(MCP_COMPOSER_BUTTON, /const customServers = servers\.filter\([^;]*normalizeMcpUrl\(s\.url\) !== "studio:tools"/);
 });
 
 test("an older Decision API settings response cannot replace a newer one", () => {

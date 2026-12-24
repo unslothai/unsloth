@@ -11,6 +11,8 @@ _FN=$(mktemp)
     sed -n '/^PYTHON_SKIP=/p' "$INSTALL_SH"
     sed -n '/^_python_skip_applies()/,/^}/p' "$INSTALL_SH"
     sed -n '/^_python_request()/,/^}/p' "$INSTALL_SH"
+    # The attempt before this request has its own test (test_linux_venv_managed_python.sh): here it found nothing.
+    echo '_uv_venv_managed_linux() { return 1; }'
     sed -n '/^_uv_venv_requested()/,/^}/p' "$INSTALL_SH"
 } > "$_FN"
 [ -s "$_FN" ] || { echo "  FAIL: _uv_venv_requested not found in install.sh"; exit 1; }

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { MessageRecord } from "../types";
+import { stripAudioPlayerTags } from "./audio-player-tag.ts";
 import { orderBySelectedBranch } from "./message-order.ts";
 
 const RAG_SOURCES_TAIL = "\n__RAG_SOURCES__:";
@@ -19,7 +20,7 @@ function partChars(part: unknown): number {
     result?: unknown;
     provenance?: { source?: unknown };
   } | null;
-  if (typeof value?.text === "string") return value.text.length;
+  if (typeof value?.text === "string") return stripAudioPlayerTags(value.text).length;
   if (value?.type !== "tool-call" || value.provenance?.source !== "local") return 0;
   const result = value.result as { text?: unknown } | string | null | undefined;
   const resultText =

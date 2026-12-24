@@ -52,6 +52,11 @@ class UntiledVae:
     output_scale: Optional[tuple[int, int]] = None
     bytes_per_frame_latent_pixel: Optional[float] = None
     temporal_scale: Optional[int] = None
+    # (factor, MiB) on top of the estimate, from the measured peak of an untiled 16-bit decode on an NVIDIA RTX card;
+    # None: the generic allowance
+    measured_margin: Optional[tuple[float, int]] = None
+    # largest measured (latent frames, latent pixels); a clip past either keeps the generic allowance
+    measured_up_to: tuple[int, int] = (0, 0)
 
 
 @dataclass(frozen = True)
@@ -74,6 +79,9 @@ class FamilyProfile:
     # int8 name tokens whose small-M Linears get activation rows PADDED to the ``_int_mm`` floor instead of excluded.
     int8_pad_tokens: tuple[str, ...] = ()
     int8_convrot: Optional[ConvRotSpec] = None
+    int8_rotate_hosted: tuple[str, ...] = ()
+    # Prefixes whose Linears keep int8 weights but take unquantised inputs.
+    int8_hosted_weight_only: tuple[str, ...] = ()
     # nvfp4 Linears reachable with an EMPTY activation (zero-row guard after quantization).
     nvfp4_zero_row_tokens: tuple[str, ...] = ()
     # Schemes denied per model (even explicit); a passing NVFP4 gate lifts nvfp4 deny per base.
