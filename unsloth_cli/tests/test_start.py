@@ -6043,7 +6043,6 @@ def _private_opencode_rules(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse = True)
 def _forget_probed_versions():
-    # Tests stub the probe for one path with several versions.
     getattr(start, "_probed_versions", {}).clear()
 
 
@@ -6323,7 +6322,6 @@ def _start_with_scripted_child(
     script,
     healthy = True,
 ):
-    """Run _start_studio_server on a fake clock; script maps a time to the bytes the child logs then, or to its exit code."""
     clock = SimpleNamespace(now = 0.0)
     events = SimpleNamespace(clock = clock, polls = [], health = [], exit_code = None)
     log_path = tmp_path / f"unsloth-start-server-{os.getpid()}.log"
@@ -6388,7 +6386,6 @@ def test_start_studio_server_returns_as_soon_as_the_model_is_loaded(monkeypatch,
     )
     assert events.key == "sk-unsloth-early"
     assert events.clock.now == pytest.approx(11.1, abs = 0.11)
-    # Nothing is asked for its health before it says it is ready, and progress keeps its 2 s pace.
     assert len(events.health) == 1
     gaps = [b - a for a, b in zip(events.polls, events.polls[1:])]
     assert gaps[:-1] == pytest.approx([2.0] * (len(gaps) - 1), abs = 0.11)
@@ -6462,7 +6459,7 @@ def test_agent_version_is_probed_once_until_the_executable_changes(
 
     failed = version()
     assert failed in (None, (0,)) and version() == failed
-    assert len(spawned) == 2  # A failure is asked again.
+    assert len(spawned) == 2
     answers.append(output)
     found = version()
     assert len(found) == 3 and version() == found
@@ -6495,7 +6492,6 @@ def test_installing_an_agent_forgets_probed_versions(monkeypatch, tmp_path):
     answers = ["0.130.0"]
     monkeypatch.setattr(start.subprocess, "check_output", lambda *a, **k: answers[-1])
     assert start._codex_executable_version(str(executable)) == (0, 130, 0)
-    # The npm shim itself is unchanged by the update.
     answers.append("0.150.0")
     monkeypatch.setattr(start.sys, "stdin", SimpleNamespace(isatty = lambda: True))
     monkeypatch.setattr(start.typer, "confirm", lambda *a, **k: True)

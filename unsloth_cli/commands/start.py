@@ -767,8 +767,6 @@ _probed_versions: dict = {}
 
 
 def _remember_version(probe):
-    """Run a `--version` probe once per unchanged executable in this process."""
-
     @functools.wraps(probe)
     def version(executable: str):
         try:
@@ -1789,8 +1787,6 @@ def _log_tail(path: Path, lines: int = 20) -> str:
 
 
 class _StartLogWatch:
-    """Wait between two looks at a starting server, cut short once a new log line can change the answer."""
-
     _MARKERS = (b"sk-unsloth-", b"Model loaded:")
 
     def __init__(self, path: Path) -> None:
@@ -1799,7 +1795,6 @@ class _StartLogWatch:
         self._partial = b""
 
     def _marker_arrived(self) -> bool:
-        # New bytes only: the log can be large and this runs ten times a second.
         try:
             with open(self._path, "rb") as log:
                 log.seek(self._offset)
@@ -1807,7 +1802,6 @@ class _StartLogWatch:
         except OSError:
             return False
         self._offset += len(new)
-        # Whole lines only, so a key is never read half written. Progress bars redraw one endless line, so keep just its end.
         lines, _, partial = (self._partial + new).rpartition(b"\n")
         self._partial = partial[-4096:]
         return any(marker in lines for marker in self._MARKERS)
@@ -2014,7 +2008,6 @@ def _start_studio_server(
             downloaded_bytes = bytes_now
             # New children emit an early key marker, so wait for the Model loaded banner; older ones print the key only after load.
             ready_signal = "Model loaded:" in tail if early_key_seen else "sk-unsloth-" in tail
-            # The log first: Windows can be slow to refuse a port nothing listens on yet.
             if ready_signal and _studio_healthy(base):
                 if progress is not None:
                     progress.complete()
