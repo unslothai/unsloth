@@ -960,6 +960,7 @@ def test_a_filter_sent_empty_is_no_filter(archived):
     search = tools_mod._search_conversation
     assert "bird" in search({"query": "pelicans", **empty}, {"thread_id": THREAD})
     assert "[1.1.2 user] …bird" in search({"query": "bird", **empty, "turn": 1}, scope)
+    assert "a bird" in search({"query": "bird", **empty, "turn": 1, "context": ""}, scope)
     assert "invalid" in search({"query": "bird", **empty, "turn": -1}, scope)
 
 

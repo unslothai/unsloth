@@ -2839,7 +2839,7 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     first = arguments.get("turn") or 1
     last = arguments.get("end_turn") or arguments.get("turn") or 1 << 60
     context = arguments.get("context")
-    context = 96 if context is None else context
+    context = 96 if context in (None, "") else context
     cursor = arguments.get("cursor") or "1.1.0"
     if (
         role not in (None, "user", "assistant", "tool")
