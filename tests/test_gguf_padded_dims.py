@@ -10,7 +10,7 @@ import torch
 
 gguf = pytest.importorskip("gguf")
 
-from test_gguf_load_fixes import _gguf_load, write_tiny_gguf_repo
+from tests.test_gguf_load_fixes import _gguf_load, write_tiny_gguf_repo
 
 NAME = "tiny.gguf"
 
