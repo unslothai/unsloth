@@ -141,6 +141,12 @@ export function ConnectedModelSettingsDialog({
       cap: null,
       effort: null,
     }),
+    [],
+    () => ({
+      prompt: remembered?.systemPrompt ?? "",
+      cap: String(remembered?.maxTokens ?? ""),
+      effort: pinnedEffort ?? null,
+    }),
   );
   const [promptDraft, setPromptDraft] = field("prompt");
   const [capDraft, setCapDraft] = field("cap");

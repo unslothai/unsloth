@@ -390,6 +390,37 @@ test("a kept task edit saves only what was typed, not what changed elsewhere sin
   assert.deepEqual(writes[1], { id: "7", tools: ["web_search"] });
 });
 
+const remember = (id: string, systemPrompt: string) =>
+  world.chat.setState((state: Props) => ({ paramsByModel: { ...state.paramsByModel, [id]: { systemPrompt } } }));
+const SAVE_ELSEWHERE: Record<string, (text: string) => void> = {
+  "scheduled task": (prompt) => { world.tasks[7] = { ...TASK, prompt }; },
+  "chat system prompt": (prompt) => { world.prompts.a = prompt; },
+  "model default prompt": (prompt) => remember("a", prompt),
+  "connected model settings": (prompt) => remember("a", prompt),
+};
+
+for (const [what, saveElsewhere] of Object.entries(SAVE_ELSEWHERE)) {
+  test(`${what}: text saved since shows instead of what was typed over the old one`, async () => {
+    const { show, ids: [id] } = CASES[what];
+    let view = await show(id);
+    await view.type("typed");
+    await view.esc();
+    saveElsewhere("newer");
+    view = await show(id);
+    assert.equal(view.box().value, "newer");
+    await view.esc();
+    saveElsewhere("saved");
+    view = await show(id);
+    assert.equal(view.box().value, "typed", "a model picked and left again keeps the edit");
+    await view.esc();
+    saveElsewhere("newer");
+    view = await show(id);
+    await view.type("newer, edited");
+    await view.esc();
+    assert.equal((await show(id)).box().value, "newer, edited");
+  });
+}
+
 test("a persona whose portrait failed is not created a second time", async () => {
   const { show } = CASES["new persona"];
   world.failures.portrait = true;

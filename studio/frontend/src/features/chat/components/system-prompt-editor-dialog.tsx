@@ -28,7 +28,24 @@ export type SystemPromptEditorValue = {
 };
 
 // Only what was edited, so the rest follows a change made elsewhere.
-export type SystemPromptEditorDraft = Partial<SystemPromptEditorValue> & { clearDefault?: boolean };
+export type SystemPromptEditorDraft = Partial<SystemPromptEditorValue> & {
+  clearDefault?: boolean;
+  over?: SystemPromptEditorValue;
+};
+
+/** An edit typed over another prompt (another model's, a preset picked since) must not cover this one. */
+function draftOver(
+  draft: SystemPromptEditorDraft | null | undefined,
+  saved: SystemPromptEditorValue,
+): SystemPromptEditorDraft | null | undefined {
+  const over = draft?.over;
+  if (!over) return draft;
+  return {
+    clearDefault: draft.clearDefault,
+    systemPrompt: over.systemPrompt === saved.systemPrompt ? draft.systemPrompt : undefined,
+    systemVariables: over.systemVariables === saved.systemVariables ? draft.systemVariables : undefined,
+  };
+}
 
 type SystemPromptEditorDialogProps = SystemPromptEditorValue & {
   open: boolean;
@@ -105,7 +122,7 @@ function SystemPromptEditorBody({
   canClearDefault,
   saveDisabled,
   saving,
-  draft,
+  draft: heldDraft,
   onDraftChange,
   onCancel,
   title,
@@ -115,6 +132,7 @@ function SystemPromptEditorBody({
   onCancel: () => void;
   saving: boolean;
 }) {
+  const [draft] = useState(() => draftOver(heldDraft, { systemPrompt, systemVariables }));
   const [promptDraft, setPromptState] = useState(
     draft?.systemPrompt ?? systemPrompt,
   );
@@ -132,6 +150,7 @@ function SystemPromptEditorBody({
       systemPrompt: prompt === opened.systemPrompt ? undefined : prompt,
       systemVariables: variables === opened.systemVariables ? undefined : variables,
       clearDefault: includeDefault,
+      over: opened,
     });
   const setPromptDraft = (value: string, includeDefault = clearDefault) => {
     setClearDefault(includeDefault);

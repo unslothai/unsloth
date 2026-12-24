@@ -38,6 +38,10 @@ export function useWindowDraft<T extends object>(key: string): T | null {
   return useWindowDraftsStore((drafts) => (drafts[key] as T | undefined) ?? null);
 }
 
+// What the kept fields were typed over.
+const OVER = Symbol("over");
+type Kept<T> = Partial<T> & { [OVER]?: Partial<T> };
+
 const isGroup = (value: unknown): value is object =>
   value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -50,6 +54,15 @@ const changedIn = <V>(saved: V, value: V): V =>
 const onto = <V>(saved: V, change: V): V =>
   isGroup(saved) && isGroup(change) ? { ...saved, ...change } : change;
 
+// A field saved again since it was typed shows the newer value, not the kept one.
+function stillOver<T extends object>(kept: Kept<T> | null, over: Partial<T>): Kept<T> {
+  const changes = { ...kept } as Kept<T>;
+  for (const name of Object.keys(changes) as (keyof T)[]) {
+    if (!isGroup(over[name]) && !same(kept?.[OVER]?.[name], over[name])) delete changes[name];
+  }
+  return changes;
+}
+
 // Only what differs from `saved` is kept, so an untouched field follows a change made elsewhere.
 // A null key is a closed window.
 export function useWindowForm<T extends object>(
@@ -57,12 +70,15 @@ export function useWindowForm<T extends object>(
   saved: () => T,
   // Groups whose settings stand on their own; any other group is kept as it was on screen.
   loose: readonly (keyof T)[] = [],
+  // The values now, where `saved` only marks a field untouched.
+  current: () => Partial<T> = saved,
 ) {
-  const open = () => ({
-    key,
-    saved: saved(),
-    changes: (key === null ? null : readWindowDraft<Partial<T>>(key)) ?? {},
-  });
+  const kept = (over: Partial<T>) =>
+    stillOver(key === null ? null : readWindowDraft<Kept<T>>(key), over);
+  const open = () => {
+    const over = current();
+    return { key, saved: saved(), over, changes: kept(over) };
+  };
   const [seen, setForm] = useState(open);
   let form = seen;
   if (seen.key !== key) {
@@ -73,12 +89,13 @@ export function useWindowForm<T extends object>(
 
   function set<K extends keyof T>(name: K, next: SetStateAction<T[K]>): void {
     if (key === null) return;
-    const changes: Partial<T> = { ...readWindowDraft<Partial<T>>(key) };
+    const changes = kept(form.over);
     const current = name in changes ? onto(form.saved[name], changes[name] as T[K]) : form.saved[name];
     const value =
       typeof next === "function" ? (next as (current: T[K]) => T[K])(current) : next;
     if (same(value, form.saved[name])) delete changes[name];
     else changes[name] = loose.includes(name) ? changedIn(form.saved[name], value) : value;
+    changes[OVER] = form.over;
     setWindowDraft(key, Object.keys(changes).length > 0 ? changes : null);
     setForm({ ...form, changes });
   }

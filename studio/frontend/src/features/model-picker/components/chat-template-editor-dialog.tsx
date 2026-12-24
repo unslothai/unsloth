@@ -48,6 +48,8 @@ export function ChatTemplateEditorDialog({
   const { field, forget } = useWindowForm(
     open && !readOnly ? `chat-template:${modelKey}` : null,
     (): { template: string | null } => ({ template: null }),
+    [],
+    () => ({ template: value }),
   );
   const [draft, setDraft] = field("template");
   const [error, setError] = useState<string | null>(null);
