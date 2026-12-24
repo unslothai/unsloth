@@ -66504,6 +66504,7 @@ class LlamaCppBackend:
                         can_reset = _can_reset,
                         **_unapplied_boundary(_can_reset),
                         force_reset = compact_context and not _sticky_boundary_applied,
+                        recovering_thought = recovering_thought,
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
                         **_compaction_fit_kwargs(
                             context_policy, compaction_headroom_ratio, compaction_percent
