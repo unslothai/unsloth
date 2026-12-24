@@ -23,34 +23,33 @@ def _load():
     return module
 
 
+HYPER_V = ("Microsoft Corporation", "Virtual Machine")
+
+
 def _machine(
     monkeypatch,
     saves,
-    highest = 0x1C,
-    palettes = 0,
+    model = HYPER_V,
 ):
     module = _load()
     monkeypatch.setattr(module.sys, "platform", "win32")
     monkeypatch.setattr(module, "_windows_saves_amx_state", lambda: saves)
-    leaves = {0: highest, 0x1D: palettes}
-    monkeypatch.setattr(module, "_cpuid_eax", lambda *names: [leaves[n] for n in names])
+    monkeypatch.setattr(module, "_maker_and_model", lambda: model)
     return module
 
 
 @pytest.mark.parametrize(
-    "saves, highest, palettes, capped",
+    "saves, model, capped",
     [
-        (True, 0x1C, 0, True),  # Xeon 8573C on windows-2022, 2026-12-24
-        (True, 0x1C, 7, True),  # above the highest leaf the answer is another leaf's
-        (True, 0x20, 0, True),
-        (True, 0x20, 1, False),  # AMX that works keeps its speed
-        (False, 0x1C, 0, False),  # the same processor with AMX hidden
-        (False, 0x0D, 0, False),  # AMD
+        (True, HYPER_V, True),
+        (False, HYPER_V, False),  # the same processor with AMX hidden, or AMD
+        (True, ("Dell Inc.", "Precision 7960 Tower"), False),  # a real AMX keeps its speed
+        (True, ("Microsoft Corporation", "Surface Laptop"), False),
     ],
 )
-def test_only_amx_without_tiles_is_capped(monkeypatch, saves, highest, palettes, capped):
+def test_only_a_hyper_v_machine_with_amx_on_is_capped(monkeypatch, saves, model, capped):
     env = {}
-    assert _machine(monkeypatch, saves, highest, palettes).install(env) is capped
+    assert _machine(monkeypatch, saves, model).install(env) is capped
     assert env == ({"ONEDNN_MAX_CPU_ISA": "AVX512_CORE_FP16"} if capped else {})
 
 
@@ -70,21 +69,31 @@ def test_other_systems_are_left_alone(monkeypatch):
 
 def test_a_failing_check_changes_nothing(monkeypatch):
     module = _machine(monkeypatch, True)
-    monkeypatch.setattr(module, "_cpuid_eax", lambda *names: 1 / 0)
+    monkeypatch.setattr(module, "_maker_and_model", lambda: 1 / 0)
     env = {}
     assert module.install(env) is False and env == {}
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason = "reads the Windows processor")
-def test_the_real_processor_is_read():
-    import platform
+def test_no_machine_code_or_process_memory_calls():
+    """Every Windows user gets this file, and antivirus software scores such calls."""
+    text = MODULE.read_text(encoding = "utf-8")
+    for banned in (
+        "VirtualAlloc",
+        "VirtualProtect",
+        "memmove",
+        "CFUNCTYPE",
+        "WriteProcessMemory",
+        "fromhex",
+    ):
+        assert banned not in text, banned
 
-    if platform.machine().upper() != "AMD64":
-        pytest.skip("x86-64 only")
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "reads Windows")
+def test_the_real_machine_is_read():
     module = _load()
-    highest, _ = module._cpuid_eax(0, 0x1D)
-    assert 1 <= highest < 0x100
-    assert module.amx_without_tiles() in (True, False)
+    maker, model = module._maker_and_model()
+    assert maker and model
+    assert module.amx_cannot_be_trusted() in (True, False)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "the crash is Windows only")
