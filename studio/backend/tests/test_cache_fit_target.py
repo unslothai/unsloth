@@ -115,6 +115,15 @@ def test_gemma_that_lends_on_10_or_12gb_raises_the_target_once(free):
     assert L._gemma_lend_fit_target_argv(_cmd("1024"), KEEP, "gemma4", free) is None
 
 
+def test_gemma_with_grouped_prompts_on_12gb_keeps_more_free():
+    env = {**KEEP, "LLAMA_MOE_LAYER_MAJOR_STRIDE": "all"}
+    want = str(L._GEMMA_12GB_FIT_TARGET_MIB + L._GEMMA_12GB_PROMPT_GROUPS_EXTRA_MIB)
+    assert L._gemma_lend_fit_target_argv(_cmd(), env, "gemma4", (11278,)) == _cmd(want)
+    assert L._gemma_lend_fit_target_argv(_cmd(want), env, "gemma4", (11278,)) is None
+    ten = _cmd(str(L._GEMMA_10GB_FIT_TARGET_MIB))
+    assert L._gemma_lend_fit_target_argv(_cmd(), env, "gemma4", (9872,)) == ten
+
+
 @pytest.mark.parametrize(
     "cmd, env, arch, free",
     [
