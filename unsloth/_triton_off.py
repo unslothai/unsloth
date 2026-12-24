@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A card whose Triton cannot build its C helper (no C compiler, no Python.h), or a Windows PC that refuses one of
-Triton's files (Smart App Control): no Triton kernel starts in this process.
+"""A card whose Triton cannot build its C helper (no C compiler, no Python.h): no Triton kernel starts in this process.
 
 ``switch_off`` then makes `import unsloth` take the route it has for a machine without Triton, once, before anything
 asks for a kernel. ``install_plain_kernels`` adds PyTorch versions of the kernels that route has none for. Where Triton
@@ -11,7 +10,6 @@ works, neither changes anything."""
 import atexit
 import os
 import sys
-import time
 
 import torch
 
@@ -56,80 +54,17 @@ def _libcuda_is_linked_later():
     return False
 
 
-def _load_triton():
-    import triton  # noqa: F401
-
-
-def _load_compiler():
-    """What a kernel's first build loads beside libtriton: ptxas.exe on NVIDIA, a code generator library on AMD."""
-    if torch.version.cuda is not None:
-        from triton.backends.nvidia.compiler import get_ptxas_version
-        get_ptxas_version()
-    else:
-        from triton.backends.amd import compiler
-
-        path = getattr(compiler, "get_amd_codegen_path", None)
-        load = getattr(compiler, "_load_amd_codegen", None)
-        if path is not None and load is not None:
-            load(path())
-
-
-def _error_on_windows(load, waits = (0.5, 1.5)):
-    """None when it loads, else the error. Smart App Control often allows a file it has just refused, so try again."""
-    from .bnb_shim import _no_loader_box
-
-    for wait in (*waits, None):
-        try:
-            with _no_loader_box():
-                load()
-            return None
-        except ModuleNotFoundError as error:
-            return error  # not installed, or a release without that file: waiting cannot help
-        except Exception as error:
-            last = error
-        if wait is not None:
-            time.sleep(wait)
-    return last
-
-
-def _refused_on_windows():
-    """The error when Windows lets Triton be installed but not run, else None."""
-    error = _error_on_windows(_load_triton)
-    if isinstance(error, ModuleNotFoundError):
-        return None  # not installed: handled, and said, by the rest of `import unsloth`
-    if error is None and _real_card():
-        error = _error_on_windows(_load_compiler)
-        if isinstance(error, (ModuleNotFoundError, AttributeError)):
-            return None
-    return error
-
-
 def switch_off():
     """Call before unsloth_zoo is imported. True when Triton is off."""
     global IS_OFF
-    if IS_OFF or os.environ.get("TRITON_INTERPRET", "0") == "1":
+    if IS_OFF or os.environ.get("TRITON_INTERPRET", "0") == "1" or not _real_card():
         return IS_OFF
-    if sys.platform == "win32":
-        error = _refused_on_windows()
-        if error is not None:
-            print(
-                "Unsloth: Windows did not let Triton load, so 4-bit, 8-bit and 16-bit models run on plain PyTorch: "
-                f"the same results, slower ({type(error).__name__}: {str(error)[:200]})."
-            )
-            return _hide_triton()
-    if not _real_card():
-        return False
     try:
         import triton  # noqa: F401
     except Exception:
         return False  # not installed or broken: handled, and said, by the rest of `import unsloth`
     if _libcuda_is_linked_later() or _driver_ready():
         return False
-    return _hide_triton()
-
-
-def _hide_triton():
-    global IS_OFF
     IS_OFF = True
     os.environ.update(_SWITCHES)
     if "torch._dynamo" in sys.modules:
@@ -143,13 +78,11 @@ def _hide_triton():
     sys.modules.update(
         dict.fromkeys(saved)
     )  # `import triton` raises ModuleNotFoundError from here on
-    sys.modules["triton"] = None  # a refused import leaves only its submodules behind
     if "torch.utils._triton" in sys.modules:  # its answers from before are cached
         for asked in vars(torch.utils._triton).values():
             getattr(asked, "cache_clear", int)()
     # Back at exit: Triton's library prints leak notices when Python cannot tear its modules down.
-    if "triton" in saved:
-        atexit.register(sys.modules.update, saved)
+    atexit.register(sys.modules.update, saved)
     return True
 
 
