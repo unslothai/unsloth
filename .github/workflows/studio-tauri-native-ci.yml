@@ -63,7 +63,6 @@ on:
     # Same list as the PR filter, to spare the account-wide macOS slots.
     paths:
       - 'studio/src-tauri/**'
-      # Compile and run parts of the installer template on Windows.
       - 'tests/studio/test_windows_reinstall_page.py'
       - 'tests/studio/test_windows_uninstall_hf_cache.py'
       - '.github/scripts/prefetch-tauri-windows-tools.ps1'
