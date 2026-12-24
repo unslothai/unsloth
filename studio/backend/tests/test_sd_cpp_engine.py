@@ -462,7 +462,12 @@ def test_runtime_env_adds_llama_cuda_runtime_dirs_for_a_runtime_less_cuda_bundle
     monkeypatch, tmp_path
 ):
     var = eng._lib_path_var()
-    monkeypatch.setattr(eng, "host_cuda_runtime_dirs", lambda _b: ["/venv/nvidia/cu13/lib"])
+    monkeypatch.setattr(eng, "_llama_server_binary", lambda: "/llama/llama-server")
+    monkeypatch.setattr(
+        eng,
+        "host_cuda_runtime_dirs",
+        lambda b: ["/venv/nvidia/cu13/lib"] if b == "/llama/llama-server" else [],
+    )
     binary = _bundle(tmp_path, _CUDA_LIB)
     parts = runtime_env(binary, {var: "/existing"})[var].split(os.pathsep)
     assert parts == [str(Path(binary).resolve().parent), "/venv/nvidia/cu13/lib", "/existing"]
@@ -486,7 +491,6 @@ def test_host_cuda_runtime_dirs_reuse_llama_server_env_minus_its_ggml(monkeypatc
 
     var = eng._lib_path_var()
     llama_dir = tmp_path / "llama" / "build" / "bin"
-    monkeypatch.setattr(eng, "_llama_server_binary", lambda: str(llama_dir / "llama-server"))
     monkeypatch.setattr(llama, "_llama_lib_dir", lambda _b: llama_dir)
     monkeypatch.setenv(var, "/inherited")
     monkeypatch.setattr(
@@ -498,7 +502,7 @@ def test_host_cuda_runtime_dirs_reuse_llama_server_env_minus_its_ggml(monkeypatc
             }
         ),
     )
-    dirs = eng.host_cuda_runtime_dirs("/sd/sd-server")
+    dirs = eng.host_cuda_runtime_dirs(str(llama_dir / "llama-server"))
     if sys.platform == "win32":
         assert dirs == [str(llama_dir), "/venv/nvidia/cu13/lib"]
     else:
@@ -521,9 +525,9 @@ def test_without_llama_cpp_the_cuda_build_gets_torchs_cuda_libraries(monkeypatch
     binary = _bundle(tmp_path, _CUDA_LIB)
     parts = runtime_env(binary, {var: "/existing"})[var].split(os.pathsep)
     bindir = str(Path(binary).resolve().parent)
-    assert parts[0] == bindir and parts.count(bindir) == 1 and parts[-1] == "/existing"
-    if sys.platform != "darwin":
-        assert str(torch_lib) in parts
+    # A toolkit the user put on the path comes first.
+    assert parts[:2] == [bindir, "/existing"] and parts.count(bindir) == 1
+    assert (str(torch_lib) in parts) == (sys.platform != "darwin")
 
 
 @pytest.mark.parametrize(
