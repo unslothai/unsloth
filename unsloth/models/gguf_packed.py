@@ -5102,7 +5102,11 @@ def _finish_arch_tables(quantizer, model, checkpoint_file):
 
 
 def _ignore_folded_keys(quantizer, model):
-    """Folded params (set by the after-load hook) have no file tensor: keep them out of the MISSING report."""
+    """Folded params (set by the after-load hook) have no file tensor: keep them out of the MISSING report, and the
+    activation scales `_weight_scale_tensors` accepts out of the UNEXPECTED one."""
+    model._keys_to_ignore_on_load_unexpected = set(
+        model._keys_to_ignore_on_load_unexpected or ()
+    ) | {r"\.input_scale$"}
     hooks = _arch_load_hooks(getattr(getattr(quantizer, "header", None), "architecture", None))
     if hooks is None or not hooks[1]:
         return
@@ -6479,11 +6483,19 @@ def _is_native_nvfp4(module):
     )
 
 
+def _native_nvfp4_under_lora(module):
+    """A LoRA layer over such a Linear, also after merge_adapter() or an init made it dense: the 16-bit base is still
+    only in memory, so exports write it out."""
+    base = module._modules.get("base_layer")
+    return base is not None and base.__dict__.get("_unsloth_gguf_native_nvfp4", False)
+
+
 def _dense_native_nvfp4(module, dtype):
     from ..kernels.nvfp4 import nvfp4_dequantize
     with torch.no_grad():
+        # The int8 LoRA base keeps the codes in host RAM while it trains; the scales stay on the GPU.
         return nvfp4_dequantize(
-            module.weight_packed,
+            module.weight_packed.to(module.weight_scale.device),
             module.weight_scale,
             module.weight_global_scale,
             dtype or module._unsloth_nvfp4_dtype,
@@ -6796,6 +6808,7 @@ def is_gguf_packed_model(model):
         or any(
             isinstance(module, UnslothGGUFLinear)
             or _is_native_nvfp4(module)
+            or _native_nvfp4_under_lora(module)
             or any(getattr(p, "packed_format", None) == "gguf" for p in module._parameters.values())
             for module in model.modules()
         )
@@ -6823,6 +6836,7 @@ def densify_gguf_packed_model(model, dtype = None):
             weight = _dense_native_nvfp4(module, dtype)
             module.dequantize_()
             module.weight = nn.Parameter(weight, requires_grad = False)
+            module._unsloth_gguf_native_nvfp4 = False
             count += 1
             continue
         for param_name, param in list(module._parameters.items()):
@@ -7520,7 +7534,11 @@ def _write_gguf_dense_base(
                 None,
             )
             or next(
-                (m._unsloth_nvfp4_dtype for m in base.modules() if _is_native_nvfp4(m)),
+                (
+                    m._unsloth_nvfp4_dtype
+                    for m in base.modules()
+                    if m.__dict__.get("_unsloth_gguf_native_nvfp4", False)
+                ),
                 None,
             )
             or next(

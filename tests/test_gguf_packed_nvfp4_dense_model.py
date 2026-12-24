@@ -173,6 +173,30 @@ def test_dense_base_for_exports_holds_every_weight(pair, tmp_path, merged):
         torch.testing.assert_close(got[name], value, rtol = 1e-5, atol = 1e-6)
 
 
+@pytest.mark.parametrize("unmerged", (False, True), ids = ("merged", "unmerged_again"))
+def test_merged_save_finds_its_base_after_merge_adapter(files, tmp_path, monkeypatch, unmerged):
+    # A 16-bit head and LoRA on every Linear: no packed layer is left, and the GGUF folder is no checkpoint.
+    peft = pytest.importorskip("peft")
+    monkeypatch.setattr(gp._gguf_packed_head(), "keep_head_packed", lambda *a, **k: False)
+    targets = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+    model = peft.get_peft_model(_load(files[0]), peft.LoraConfig(r = 4, target_modules = targets))
+    model.merge_adapter()
+    if unmerged:
+        model.unmerge_adapter()
+    assert not _linears(model)
+    with gp.gguf_dense_base_for_merge(model, str(tmp_path / "out")) as resolver:
+        assert resolver is not None
+
+
+def test_codes_in_host_memory_decode_on_the_scales_device(pair):
+    # As the int8 LoRA base leaves a layer while it trains; "meta" stands in for the GPU.
+    module = next(iter(_linears(pair[0]).values())).to("meta")
+    module.weight_packed = torch.nn.Parameter(
+        torch.zeros(module.weight_packed.shape, dtype = torch.uint8), requires_grad = False
+    )
+    assert gp._dense_native_nvfp4(module, torch.float32).device.type == "meta"
+
+
 def test_offload_sizes_count_packed_bytes(files):
     from transformers import AutoConfig
 
