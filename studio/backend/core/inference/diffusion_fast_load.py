@@ -988,7 +988,8 @@ def fast_upload(
 ) -> Iterator[int]:
     """Inside the block, Tensor.to from CPU goes through a ring upload; placement itself is unchanged."""
     staged: dict[int, tuple[Any, Any]] = {}
-    mode = None
+    mode = copies = None
+    failed = False
     try:
         if fast_upload_enabled():
             import torch
@@ -1068,7 +1069,10 @@ def fast_upload(
     except Exception as exc:  # noqa: BLE001 - the stock .to() still runs inside the block
         if logger is not None:
             logger.warning("diffusion.fast_upload: falling back to the stock copy (%s)", exc)
-        staged, mode = {}, None
+        failed = True
+    if failed:
+        # out here the traceback no longer holds the partial device copies: the stock copy needs that memory
+        staged, mode, copies = {}, None, None
         try:
             import torch
             torch.cuda.empty_cache()

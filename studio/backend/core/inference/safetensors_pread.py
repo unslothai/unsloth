@@ -393,19 +393,25 @@ def _install_diffusers() -> None:
             return
     except Exception:  # noqa: BLE001
         return
+    ours = {id(wrapper): original for original, wrapper in _diffusers_original.values()}
     for name in _DIFFUSERS_LOADERS:
         module = sys.modules.get(name)
         current = getattr(module, "load_state_dict", None)
         if module is None or module in _diffusers_original or not callable(current):
             continue
-        _diffusers_original[module] = current
-        module.load_state_dict = _with_pread_state_dict(current)
+        # imported inside a scope, it copied its sibling's wrapper
+        original = ours.get(id(current), current)
+        wrapper = _with_pread_state_dict(original)
+        _diffusers_original[module] = (original, wrapper)
+        module.load_state_dict = wrapper
 
 
 def _restore_diffusers() -> None:
-    for module, original in _diffusers_original.items():
-        if getattr(getattr(module, "load_state_dict", None), "__wrapped__", None) is original:
-            module.load_state_dict = original
+    ours = {id(wrapper): original for original, wrapper in _diffusers_original.values()}
+    for module in {*_diffusers_original, *map(sys.modules.get, _DIFFUSERS_LOADERS)}:
+        current = getattr(module, "load_state_dict", None)
+        if id(current) in ours:
+            module.load_state_dict = ours[id(current)]
     _diffusers_original.clear()
 
 

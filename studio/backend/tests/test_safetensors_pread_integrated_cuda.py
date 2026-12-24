@@ -432,3 +432,28 @@ def test_the_first_load_of_a_process_reads_diffusers_shards_through_pread(
     assert want in done.stdout, done.stdout[-2000:]
     if target == "discrete":
         assert "pread" not in done.stdout
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_a_loader_module_imported_inside_a_scope_is_put_back(monkeypatch, nested):
+    """modeling_utils copies ``load_state_dict`` from its sibling as it is imported: inside a scope, the wrapper."""
+    import sys
+    from types import ModuleType
+
+    def stock(checkpoint_file, map_location = "cpu"):
+        return {}
+
+    first, late = (ModuleType(name) for name in sp._DIFFUSERS_LOADERS)
+    first.load_state_dict = stock
+    monkeypatch.setattr(sp, "_import_diffusers_loaders", lambda: None)
+    monkeypatch.setattr(sp, "_supports_backend", lambda _fn: True)
+    monkeypatch.setitem(sys.modules, sp._DIFFUSERS_LOADERS[0], first)
+    monkeypatch.delitem(sys.modules, sp._DIFFUSERS_LOADERS[1], raising = False)
+    with sp.pread_safetensors(integrated_cuda = True):
+        assert first.load_state_dict.__wrapped__ is stock
+        late.load_state_dict = first.load_state_dict
+        monkeypatch.setitem(sys.modules, sp._DIFFUSERS_LOADERS[1], late)
+        if nested:
+            with sp.pread_safetensors(integrated_cuda = True):
+                assert late.load_state_dict.__wrapped__ is stock  # wrapped once, not twice
+    assert first.load_state_dict is stock and late.load_state_dict is stock
