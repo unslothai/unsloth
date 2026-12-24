@@ -6317,7 +6317,12 @@ def test_start_studio_server_reads_the_port_the_child_reported_once(monkeypatch)
     assert healthy == [base]
 
 
-def _start_with_scripted_child(monkeypatch, tmp_path, script, healthy = True):
+def _start_with_scripted_child(
+    monkeypatch,
+    tmp_path,
+    script,
+    healthy = True,
+):
     """Run _start_studio_server on a fake clock; script maps a time to the bytes the child logs then, or to its exit code."""
     clock = SimpleNamespace(now = 0.0)
     events = SimpleNamespace(clock = clock, polls = [], health = [], exit_code = None)
@@ -6356,7 +6361,9 @@ def _start_with_scripted_child(monkeypatch, tmp_path, script, healthy = True):
         lambda *a, **k: SimpleNamespace(pid = 4242, poll = lambda: events.exit_code),
     )
     monkeypatch.setattr(start, "_shutdown_server", lambda _server: None)
-    monkeypatch.setattr(start, "_studio_healthy", lambda _b: events.health.append(clock.now) or healthy)
+    monkeypatch.setattr(
+        start, "_studio_healthy", lambda _b: events.health.append(clock.now) or healthy
+    )
     monkeypatch.setattr(start, "_ModelDownloadProgress", FakeProgress)
     monkeypatch.setattr(
         start, "time", SimpleNamespace(monotonic = lambda: clock.now, sleep = sleep, time = time.time)
@@ -6384,7 +6391,7 @@ def test_start_studio_server_returns_as_soon_as_the_model_is_loaded(monkeypatch,
     # Nothing is asked for its health before it says it is ready, and progress keeps its 2 s pace.
     assert len(events.health) == 1
     gaps = [b - a for a, b in zip(events.polls, events.polls[1:])]
-    assert gaps[:-1] == pytest.approx([2.0] * (len(gaps) - 1))
+    assert gaps[:-1] == pytest.approx([2.0] * (len(gaps) - 1), abs = 0.11)
 
 
 def test_start_studio_server_reports_a_dead_child_at_once(monkeypatch, tmp_path, capsys):

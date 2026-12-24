@@ -1813,7 +1813,8 @@ class _StartLogWatch:
         return any(marker in lines for marker in self._MARKERS)
 
     def wait(self, server) -> None:
-        for _ in range(round(_SERVER_POLL_INTERVAL_S / _SERVER_LOG_CHECK_INTERVAL_S)):
+        until = time.monotonic() + _SERVER_POLL_INTERVAL_S
+        while time.monotonic() < until:
             time.sleep(_SERVER_LOG_CHECK_INTERVAL_S)
             if server.poll() is not None or self._marker_arrived():
                 return
