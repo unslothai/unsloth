@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Provider clients carry no connection from one test to the next (conftest._forget_provider_connections).
-
-Studio keeps each client for its one event loop. Tests run a loop each: a kept connection belongs to a closed loop, and
-the request that retires it fails with "Event loop is closed" in a test that has nothing to do with it.
-"""
 
 import asyncio
 import threading
@@ -35,7 +30,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture(scope = "module")
 def url():
-    # One address for every test: a request to the host of a stale connection fails at once.
+    # Module scope on purpose: a stale connection is only reused for the same origin, so every test hits this server.
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target = server.serve_forever, daemon = True).start()
     yield f"http://127.0.0.1:{server.server_port}/"

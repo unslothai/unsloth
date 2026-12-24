@@ -521,9 +521,7 @@ def _forget_hub_gguf_listings():
 
 @pytest.fixture(autouse = True)
 def _forget_provider_connections():
-    # Each test runs its own event loop. A pooled connection of a finished loop fails the next request that
-    # retires it with "Event loop is closed", so a client that has any is replaced. Before the test, not after:
-    # monkeypatch undoes later than this fixture, and a new client would keep the last test's proxy or fake httpx.
+    # Setup, not teardown: a client built while a test's patches are active would keep them (proxy, fake httpx).
     provider = sys.modules.get("core.inference.external_provider")
     if provider is None:
         return
