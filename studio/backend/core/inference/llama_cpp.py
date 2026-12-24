@@ -15835,8 +15835,7 @@ def _rocm_lend_fit_target_argv(
     return out
 
 
-# Radeon AI PRO R9700 held to 14.1 GiB, Gemma-4-26B UD-Q3_K_XL at 172K with MTP, lowest free: 512 left 46 to 106 MiB, 768
-# left 334 at 0.99x the speed.
+# R9700 held to 14.1 GiB, Gemma-4-26B UD-Q3_K_XL at 172K with MTP: 512 fell to 46 MiB free, 768 to 334.
 _GEMMA_ROCM_FIT_TARGET_MIB = 768
 
 
