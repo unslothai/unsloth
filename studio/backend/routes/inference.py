@@ -11193,9 +11193,10 @@ def _target_accepts_video_input(load_path: str) -> bool:
     if not _mlx_vlm_decodes_video():
         return False
     try:
-        config = json.loads(
-            (Path(load_path).expanduser() / "config.json").read_text(encoding = "utf-8")
-        )
+        from utils.checkpoint_config import read_checkpoint_config
+        config = read_checkpoint_config(Path(load_path).expanduser())
+        if config is None:
+            return True
     except Exception as exc:
         logger.debug("auto-switch: video probe failed for %s: %s", load_path, exc)
         return True
@@ -11265,16 +11266,10 @@ _NATIVE_CONTEXT_FIELDS = (
 
 
 def _local_config_context_length(load_path: str) -> Optional[int]:
-    import json
+    from utils.checkpoint_config import read_checkpoint_config
 
-    config_path = Path(os.path.expanduser(load_path))
-    if config_path.is_dir():
-        config_path = config_path / "config.json"
-    if not config_path.is_file():
-        return None
-    with open(config_path, encoding = "utf-8") as f:
-        config = json.load(f)
-    if not isinstance(config, dict):
+    config = read_checkpoint_config(os.path.expanduser(load_path))
+    if config is None:
         return None
     for candidate in (*(config.get(name) for name in _NATIVE_CONTEXT_SUBCONFIGS), config):
         if not isinstance(candidate, dict):
@@ -11607,22 +11602,15 @@ def _validate_image_base64(encoded: str) -> None:
 
 
 def _local_target_may_take_several_images(load_path: Optional[str]) -> bool:
-    import json
-
+    from utils.checkpoint_config import read_checkpoint_config
     from utils.hardware import DeviceType, get_device
     try:
         if get_device() != DeviceType.MLX:
             return False
         from mlx_vlm.prompt_utils import SINGLE_IMAGE_ONLY_MODELS
 
-        config_path = Path(os.path.expanduser(load_path or ""))
-        if config_path.is_dir():
-            config_path = config_path / "config.json"
-        if not config_path.is_file():
-            return False
-        with open(config_path, encoding = "utf-8") as f:
-            config = json.load(f)
-        model_type = config.get("model_type") if isinstance(config, dict) else None
+        config = read_checkpoint_config(os.path.expanduser(load_path or "")) or {}
+        model_type = config.get("model_type")
         return bool(model_type) and model_type not in SINGLE_IMAGE_ONLY_MODELS
     except BaseException:
         return False
@@ -18926,6 +18914,8 @@ def _the_revision_that_loads(snapshots: list, repo_id: str) -> list:
 
 
 def _local_mlx_model_dir(config: ModelConfig) -> Optional[str]:
+    from utils.checkpoint_config import has_checkpoint_config, read_checkpoint_config
+
     def _complete(directory: Path, shards) -> bool:
         named = [
             (Path(shard).parent, match)
@@ -18962,18 +18952,16 @@ def _local_mlx_model_dir(config: ModelConfig) -> Optional[str]:
 
     def _usable(path) -> bool:
         directory = Path(path)
-        if not directory.is_dir() or not (directory / "config.json").is_file():
+        if not directory.is_dir() or not has_checkpoint_config(directory):
             return False
         from core.inference.mlx_memory import mlx_shard_files
 
         try:
-            snapshot = json.loads((directory / "config.json").read_text(encoding = "utf-8"))
+            snapshot = read_checkpoint_config(directory)
         except Exception:
             snapshot = None
         try:
-            shards = mlx_shard_files(
-                str(directory), snapshot if isinstance(snapshot, dict) else None
-            )
+            shards = mlx_shard_files(str(directory), snapshot)
         except Exception:
             return False
         if not shards:
