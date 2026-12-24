@@ -48,6 +48,9 @@ def env(monkeypatch):
     ):
         monkeypatch.delenv(env_, raising = False)
     monkeypatch.setenv(defer.IDLE_ENV, "0")
+    # The T4 faked here, whatever card and INT8 library this machine has: no settled tiles, races against eager.
+    monkeypatch.setenv(cut.NATIVE_SETTLED_ENV, "0")
+    monkeypatch.setattr(cut, "native_served_kind", lambda index: "eager")
     defer._reset_for_tests()
     cut._NATIVE_PLAN.clear()
     cut._NATIVE_RACES.clear()
