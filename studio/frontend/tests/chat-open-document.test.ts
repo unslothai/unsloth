@@ -65,3 +65,14 @@ test("an attached spreadsheet keeps its filtered rows, hidden columns and hidden
     ].join("\n\n"),
   );
 });
+
+test("an inline image leaves its caption and the text around it, not its data", async () => {
+  const image =
+    '<draw:frame xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" text:anchor-type="as-char">' +
+    "<draw:image><office:binary-data>iVBORw0KGgo=</office:binary-data><text:p>Approved</text:p></draw:image></draw:frame>";
+  const file = odsFile(`<table:table table:name="Sales">${row("", `Status: ${image} until March.`)}</table:table>`);
+
+  const { text } = await readOpenDocumentAttachmentContent(file, file.name, file.type);
+
+  assert.equal(text, "[Sheet: Sales]\nStatus: Approved until March.");
+});

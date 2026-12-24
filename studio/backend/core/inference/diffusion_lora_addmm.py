@@ -47,6 +47,18 @@ def _enabled_now() -> bool:
     return _ENABLED[0] if _thread_compiling() else enabled()
 
 
+def _autocast_on(device_type: str) -> bool:
+    """``torch.is_autocast_enabled`` for a device type that may have no autocast (meta raises on the query)."""
+    import torch
+
+    # eager only: a traced call runs on a real device, and older dynamo may not trace the availability query
+    if not _thread_compiling():
+        available = getattr(getattr(torch, "amp", None), "is_autocast_available", None)
+        if available is not None and not available(device_type):
+            return False
+    return torch.is_autocast_enabled(device_type)
+
+
 def _hooked(module: Any) -> bool:
     """Whether a module's own forward does more than its matmul: offload / execution hooks (diffusers group or leaf
     offload, accelerate cpu / sequential offload) move its weights onto the device only inside that forward."""
@@ -111,10 +123,7 @@ def _forward(original: Any) -> Any:
             _count(1)
             return original(self, x, *args, **kwargs)
         device_type = x.device.type
-        if (
-            torch.is_autocast_enabled(device_type)
-            and torch.get_autocast_dtype(device_type) != x.dtype
-        ):
+        if _autocast_on(device_type) and torch.get_autocast_dtype(device_type) != x.dtype:
             # autocast would also recast the base output (a bf16 base overflows under fp16); defer to PEFT
             _count(1)
             return original(self, x, *args, **kwargs)

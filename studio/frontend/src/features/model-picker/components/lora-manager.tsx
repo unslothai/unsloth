@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useMemo, useState } from "react";
@@ -18,9 +19,12 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { usePlatformStore } from "@/config/env";
 import { useChatRuntimeStore } from "@/features/chat";
+import { useCachedLoraAdapters } from "@/features/hub";
+import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
   attachedLoraAdapters,
+  downloadedLoraRows,
   loraAdapterChoices,
   loraAdapterLabel,
   loraAdapterPathPlaceholder,
@@ -47,9 +51,6 @@ const SELECT_TRIGGER_CLASS =
 // A Select value no adapter path can equal.
 const OTHER_LORA_PATH = "__other_lora_path__";
 const MAX_SCALE = 2;
-
-const LORA_HINT =
-  "LoRA adapter GGUFs for this base model. Switch on several to stack them; each one's scale sets how strongly it applies. Reload the model to apply changes.";
 
 /** True when the adapters the panel asks for differ from the ones the running model loaded. */
 export function loraReloadPending(
@@ -129,9 +130,14 @@ export function LoraManager({
   reloadPending?: boolean;
   loadedArgs?: readonly string[] | null;
 }) {
+  const t = useT();
   const loras = useChatRuntimeStore((s) => s.loras);
   const deviceType = usePlatformStore((s) => s.deviceType);
-  const choices = useMemo(() => loraAdapterChoices(loras), [loras]);
+  const downloaded = useCachedLoraAdapters();
+  const choices = useMemo(
+    () => loraAdapterChoices([...loras, ...downloadedLoraRows(downloaded)]),
+    [loras, downloaded],
+  );
   const attached = attachedLoraAdapters(config.llamaExtraArgs);
   const [shelf, setShelf] = useState<ShelvedLora[]>(() => loadLoraShelf(modelKey));
   useEffect(() => setShelf(loadLoraShelf(modelKey)), [modelKey]);
@@ -170,7 +176,9 @@ export function LoraManager({
   // The dropdown's "Other path to LoRA" swaps it for the path field.
   const [otherOpen, setOtherOpen] = useState(false);
   const pathMode = available === 0 || otherOpen;
-  const pathPlaceholder = choices.length > 0 ? "Other path to LoRA" : "Path to LoRA";
+  const pathPlaceholder = choices.length > 0
+    ? t("modelConfigPage.lora.otherPath")
+    : t("modelConfigPage.lora.path");
 
   const commit = (entries: ShelvedLora[]) => {
     setShelf(entries);
@@ -209,11 +217,11 @@ export function LoraManager({
   return (
     <div className="space-y-2" data-lora-adapter-row="">
       <div className={`${ROW_CLASS} gap-2`}>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <span className={LABEL_CLASS_WRAP}>LoRA Adapters</span>
-          <InfoHint>{LORA_HINT}</InfoHint>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className={LABEL_CLASS_WRAP}>{t("modelConfigPage.lora.label")}</span>
+          <InfoHint>{t("modelConfigPage.lora.hint")}</InfoHint>
         </div>
-        <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+        <div className={`flex items-center justify-end gap-2 ${pathMode ? "min-w-0 flex-1" : "shrink-0"}`}>
           {pathMode ? (
             <>
               <input
@@ -224,8 +232,10 @@ export function LoraManager({
                 autoFocus={otherOpen}
                 placeholder={pathPlaceholder}
                 title={loraAdapterPathPlaceholder(deviceType)}
-                aria-label="LoRA adapter GGUF path"
+                aria-label={t("modelConfigPage.lora.pathAria")}
                 onChange={(event) => setPathDraft(event.target.value)}
+                // A download listed while this field is in use must not swap it for the dropdown.
+                onFocus={() => setOtherOpen(true)}
                 onBlur={() => {
                   if (!pathDraft.trim()) {
                     setOtherOpen(false);
@@ -241,11 +251,11 @@ export function LoraManager({
                     setOtherOpen(false);
                   }
                 }}
-                className="panel-field h-8 min-w-0 flex-1 truncate font-mono text-ui-12"
+                className="panel-field h-8 min-w-0 flex-1 truncate"
               />
               {pathDraft.trim() ? (
                 <Button type="button" variant="secondary" size="sm" onClick={attachDraft}>
-                  Attach
+                  {t("modelConfigPage.lora.attach")}
                 </Button>
               ) : null}
             </>
@@ -266,33 +276,33 @@ export function LoraManager({
                 icon={ChevronDownStandardIcon}
                 iconClassName="size-3.5"
                 className={SELECT_TRIGGER_CLASS}
-                aria-label="Add a LoRA adapter GGUF"
+                aria-label={t("modelConfigPage.lora.addAria")}
               >
-                <SelectValue placeholder="Add adapter" />
+                <SelectValue placeholder={t("modelConfigPage.lora.addAdapter")} />
               </SelectTrigger>
               <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
                 {matching.length > 0 && other.length > 0 ? (
                   <>
                     <SelectGroup>
-                      <SelectLabel>For this model</SelectLabel>
+                      <SelectLabel>{t("modelConfigPage.lora.forThisModel")}</SelectLabel>
                       {choiceItems(matching)}
                     </SelectGroup>
                     <SelectGroup>
-                      <SelectLabel>Other base models</SelectLabel>
+                      <SelectLabel>{t("modelConfigPage.lora.otherAdapters")}</SelectLabel>
                       {choiceItems(other)}
                     </SelectGroup>
                   </>
                 ) : (
                   choiceItems([...matching, ...other])
                 )}
-                <SelectItem value={OTHER_LORA_PATH}>Other path to LoRA</SelectItem>
+                <SelectItem value={OTHER_LORA_PATH}>{t("modelConfigPage.lora.otherPath")}</SelectItem>
               </SelectContent>
             </Select>
           )}
         </div>
       </div>
       {visible.length > 0 && (
-        <ul className="space-y-1" aria-label="LoRA adapters for this model">
+        <ul className="space-y-1" aria-label={t("modelConfigPage.lora.listAria")}>
           {visible.map((entry) => {
             const label = loraAdapterLabel(entry.path);
             const scalable = loraScaleSupported(entry.path);
@@ -308,7 +318,11 @@ export function LoraManager({
                   size="sm"
                   className="shrink-0"
                   checked={entry.enabled}
-                  aria-label={`${entry.enabled ? "Switch off" : "Switch on"} ${label}`}
+                  aria-label={
+                    entry.enabled
+                      ? t("modelConfigPage.lora.switchOff", { name: label })
+                      : t("modelConfigPage.lora.switchOn", { name: label })
+                  }
                   onCheckedChange={(on) => patchEntry(entry.path, { enabled: on })}
                 />
                 <span
@@ -322,15 +336,15 @@ export function LoraManager({
                   disabled={!scalable}
                   title={
                     scalable
-                      ? "Scale, 0 to 2. 1 applies the adapter as trained."
-                      : "llama.cpp can't scale a path with ':' in it (a Windows drive letter), so this adapter runs at 1."
+                      ? t("modelConfigPage.lora.scaleHint")
+                      : t("modelConfigPage.lora.scaleUnsupported")
                   }
-                  label={`Scale for ${label}`}
+                  label={t("modelConfigPage.lora.scaleAria", { name: label })}
                   onCommit={(scale) => patchEntry(entry.path, { scale })}
                 />
                 <button
                   type="button"
-                  aria-label={`Remove ${label}`}
+                  aria-label={t("modelConfigPage.lora.removeAria", { name: label })}
                   className="grid size-5 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-primary/15"
                   onClick={() => remove(entry.path)}
                 >
@@ -341,12 +355,12 @@ export function LoraManager({
           })}
           {reloadPending && (
             <li className="px-2 text-ui-11 font-medium text-control-accent" data-lora-pending="">
-              Reload model to apply.
+              {t("modelConfigPage.lora.reloadToApply")}
             </li>
           )}
           {enabledCount > 1 && (
             <li className="px-2 text-ui-11 text-muted-foreground" data-lora-stack-note="">
-              {enabledCount} adapters stacked on this model.
+              {t("modelConfigPage.lora.stacked", { count: enabledCount })}
             </li>
           )}
         </ul>

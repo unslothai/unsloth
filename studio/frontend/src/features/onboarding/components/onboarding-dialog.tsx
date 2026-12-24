@@ -108,7 +108,6 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
   const device = useDeviceSummary();
   const [index, setIndex] = useState(0);
   const [direction, setDirection] = useState(1);
-  const [tour, setTour] = useState(false);
   const seen = useRef(new Set<OnboardingPageId>());
   const cardRef = useRef<HTMLDivElement>(null);
   const primaryRef = useRef<HTMLButtonElement>(null);
@@ -126,12 +125,16 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
     close();
   }, [close]);
 
-  const finish = useCallback(() => {
+  const finish = useCallback((next: "chat" | "model" | "image" | "tour" = "chat") => {
     for (const p of pages) seen.current.add(p);
     record(page, true);
     close();
+    if (next === "image") {
+      void navigate({ to: "/images" });
+      return;
+    }
     void navigate({ to: "/chat" });
-    if (tour) {
+    if (next === "tour") {
       whenReady(() => {
         if (!isTourListening(CHAT_TOUR)) return false;
         window.dispatchEvent(
@@ -143,7 +146,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
       armPlusMenuHint();
       whenReady(() => triggerShortcut("openModelPicker"));
     }
-  }, [close, navigate, page, pages, record, tour]);
+  }, [close, navigate, page, pages, record]);
 
   // The exiting step stays clickable: one move per swap, or a double click skips a step.
   const swapping = useRef(false);
@@ -185,7 +188,12 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
     ) : id === "look" ? (
       <LookStep />
     ) : (
-      <DoneStep device={device} tour={tour} onTourChange={setTour} />
+      <DoneStep
+        device={device}
+        onTour={() => finish("tour")}
+        onPickModel={() => finish("model")}
+        onCreateImage={() => finish("image")}
+      />
     );
 
   const primaryLabel =

@@ -5,12 +5,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   attachedLoraAdapters,
+  downloadedLoraRows,
   loraAdapterChoices,
   loraAdapterLabel,
   withLoraAdapter,
   withoutLoraAdapter,
 } from "../src/features/model-picker/model-config/lora-adapter-args.ts";
 
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const A = "/home/me/exports/run/run-adapter-peft/Qwen3-0.6B-lora-q8_0.gguf";
@@ -91,6 +93,27 @@ test("labels and picker choices come from the scan rows that hold an adapter GGU
   ]);
 });
 
+test("Hub downloads join the choices, told apart by repo and folder", () => {
+  const downloaded = downloadedLoraRows([
+    { repo_id: "org/one", filename: "one-f16.gguf", path: "/hf/one-f16.gguf" },
+    { repo_id: "org/styles", filename: "a/lora.gguf", path: "/hf/a/lora.gguf" },
+    { repo_id: "org/styles", filename: "b/lora.gguf", path: "/hf/b/lora.gguf" },
+  ]);
+  assert.deepEqual(
+    loraAdapterChoices([{ name: "run", ggufAdapter: A }, ...downloaded]).map(
+      (c) => [c.path, c.label],
+    ),
+    [
+      [A, "run (Qwen3-0.6B-lora-q8_0)"],
+      ["/hf/one-f16.gguf", "org/one (one-f16)"],
+      ["/hf/a/lora.gguf", "org/styles/a (lora)"],
+      ["/hf/b/lora.gguf", "org/styles/b (lora)"],
+    ],
+  );
+  const manager = readSrc("features/model-picker/components/lora-manager.tsx");
+  assert.match(manager, /\.\.\.loras, \.\.\.downloadedLoraRows\(downloaded\)/);
+});
+
 test("the scan's gguf_adapter reaches the chat store", () => {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
   assert.match(runtime, /ggufAdapter: lora\.gguf_adapter \?\? null/);
@@ -100,19 +123,19 @@ test("the scan's gguf_adapter reaches the chat store", () => {
   );
 });
 
-test("GGUF run settings offer the LoRA manager outside Advanced", () => {
+test("GGUF run settings offer the LoRA manager inside Advanced", () => {
   const page = readSrc(
     "features/model-picker/components/model-config-page.tsx",
   );
   const row = page.indexOf("<LoraManager");
-  const toggle = page.indexOf("<AdvancedSettingsToggle", row);
+  const toggle = page.lastIndexOf("<AdvancedSettingsToggle", row);
   assert.ok(
-    row > 0 && toggle > row,
-    "the row renders before the Advanced toggle",
+    toggle > 0 && row > toggle,
+    "the row renders after the Advanced toggle",
   );
   assert.match(
     page,
-    /\{isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraManager\s+config=\{config\}\s+update=\{update\}\s+modelKey=\{target\.id\}/,
+    /\{showAdvanced && isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraManager\s+config=\{config\}\s+update=\{update\}\s+modelKey=\{target\.id\}/,
     "managed accounts are refused --lora, so only the owner sees the row",
   );
   const manager = readSrc("features/model-picker/components/lora-manager.tsx");
@@ -150,9 +173,17 @@ test("a --lora-scaled comma list is one adapter per entry, and detaching keeps t
 
 test("the LoRA row has one control: the dropdown ends in Other path to LoRA, and with nothing to pick it is the path field", () => {
   const row = readSrc("features/model-picker/components/lora-manager.tsx");
-  assert.match(row, /<SelectItem value=\{OTHER_LORA_PATH\}>Other path to LoRA<\/SelectItem>/);
+  assert.match(
+    row,
+    /<SelectItem value=\{OTHER_LORA_PATH\}>\{t\("modelConfigPage\.lora\.otherPath"\)\}<\/SelectItem>/,
+  );
+  assert.equal(enText("modelConfigPage.lora.otherPath"), "Other path to LoRA");
+  assert.equal(enText("modelConfigPage.lora.path"), "Path to LoRA");
   assert.match(row, /const pathMode = available === 0 \|\| otherOpen;/);
-  assert.match(row, /choices\.length > 0 \? "Other path to LoRA" : "Path to LoRA"/);
+  assert.match(
+    row,
+    /choices\.length > 0\s*\? t\("modelConfigPage\.lora\.otherPath"\)\s*: t\("modelConfigPage\.lora\.path"\)/,
+  );
   // The field no longer sits beside the dropdown; it replaces it.
   assert.match(row, /\{pathMode \? \(/);
 });

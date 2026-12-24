@@ -20,6 +20,7 @@ import {
   pruneRemovedLoras,
   saveLoraShelf,
 } from "../src/features/model-picker/model-config/lora-shelf.ts";
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const A = "/exports/qwen-pirate-lora-f16.gguf";
@@ -147,7 +148,8 @@ test("the manager puts the saved list back on the draft, and the page flags the 
   const manager = readSrc("features/model-picker/components/lora-manager.tsx");
   assert.match(manager, /const reconciled = withLoraCollection\(config\.llamaExtraArgs, collection\);/);
   assert.match(manager, /if \(drifted\) \{\s*update\(\{ llamaExtraArgs: reconciled \}\);/);
-  assert.match(manager, /data-lora-pending=""[^]*Reload model to apply\./);
+  assert.match(manager, /data-lora-pending=""[^]*t\("modelConfigPage\.lora\.reloadToApply"\)/);
+  assert.equal(enText("modelConfigPage.lora.reloadToApply"), "Reload model to apply.");
   const page = readSrc("features/model-picker/components/model-config-page.tsx");
   assert.match(page, /loraReloadPending\(\s*isActiveModel,\s*config\.llamaExtraArgs,\s*loadedConfig\?\.llamaExtraArgs,/);
   assert.match(page, /data-lora-reload-pending=\{loraPending \? "" : undefined\}/);

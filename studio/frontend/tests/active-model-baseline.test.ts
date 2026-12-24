@@ -9,7 +9,7 @@ import * as gpuTensorSplit from "../src/hooks/gpu-tensor-split.ts";
 import * as managedEngine from "../src/lib/managed-engine.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-function useActiveConfigFor(patch: Record<string, unknown>, gguf = true) {
+function useActiveStateFor(patch: Record<string, unknown>, gguf = true) {
   const state = {
     params: { checkpoint: "unsloth/Qwen3-0.6B-GGUF", maxSeqLength: 2048 },
     loadedLlamaExtraArgs: null,
@@ -42,8 +42,11 @@ function useActiveConfigFor(patch: Record<string, unknown>, gguf = true) {
       },
     },
   );
-  return useActiveModelConfig().config!;
+  return useActiveModelConfig();
 }
+
+const useActiveConfigFor = (patch: Record<string, unknown>, gguf = true) =>
+  useActiveStateFor(patch, gguf).config!;
 
 function configsEqual(persistedMode: string) {
   return loadWithStubs<{
@@ -182,4 +185,19 @@ test("a GPU model loaded after an NPU one does not carry the NPU settings", () =
   }, false);
   assert.equal(npu.npuPowerMode, "turbo");
   assert.equal(npu.npuPrefillChunkLen, 1024);
+});
+
+test("a GGUF loaded on Strata is a GGUF model with its context pin, though llama.cpp does not serve it", () => {
+  const params = { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF", engine: "strata", maxSeqLength: 262144 };
+  const strata = useActiveStateFor(
+    { params, loadedEngine: "strata", customContextLength: 262144 },
+    false,
+  );
+  assert.equal(strata.isGguf, false);
+  assert.equal(strata.isGgufModel, true);
+  assert.equal(strata.config?.customContextLength, 262144);
+  assert.equal(strata.config?.maxSeqLength, null);
+  const vllm = useActiveStateFor({ params: { ...params, engine: "vllm" }, loadedEngine: "vllm" }, false);
+  assert.equal(vllm.isGgufModel, false);
+  assert.equal(vllm.config?.maxSeqLength, 262144);
 });

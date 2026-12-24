@@ -12,6 +12,7 @@ import {
   normalizeCustomReasoningConfig,
 } from "../custom-reasoning";
 import {
+  CLAUDE_AGENT_PROVIDER_TYPE,
   type ExternalProviderConfig,
   getExternalProviderApiKey,
   isCustomProviderType,
@@ -245,6 +246,7 @@ export function resolveExternalRouting(
   const keyOptional =
     Boolean(provider.hasApiKey) ||
     provider.authKind === "chatgpt_oauth" ||
+    provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE ||
     isCustomProviderType(provider.providerType) ||
     (provider.providerType === "gemini" &&
       isGeminiCustomOpenAICompatBase(provider.baseUrl));
@@ -359,6 +361,7 @@ type TitleReasoningFields = Pick<
 function titleReasoningCaps(connection: ResolvedExternalConnection) {
   const { provider, modelId } = connection;
   return getExternalReasoningCapabilities(provider.providerType, modelId, {
+    id: provider.id,
     isReasoningProvider: provider.isReasoningModel === true,
     baseUrl: provider.baseUrl ?? null,
     apiType: provider.apiType,
@@ -466,6 +469,14 @@ function isTitleWord(word: string): boolean {
   return word.length >= 3 && !TITLE_STOPWORDS.has(word.toLowerCase()) && !/^\d+$/.test(word);
 }
 
+const THANKS_WORDS = new Set("gracias merci danke dank obrigado obrigada grazie спасибо धन्यवाद शुक्रिया".split(" "));
+const THANKS_INTENSIFIERS = new Set("muchas muchísimas mil beaucoup vielen herzlichen muito mille большое огромное बहुत".split(" "));
+
+function isOnlyThanks(text: string): boolean {
+  const words = (text.match(TITLE_WORD) ?? []).map((w) => w.toLowerCase());
+  return words.some((w) => THANKS_WORDS.has(w)) && words.every((w) => THANKS_WORDS.has(w) || THANKS_INTENSIFIERS.has(w));
+}
+
 /** Title without a model: the newest real user message's phrase the latest turns keep repeating. Open WebUI
  *  uses the first message instead, the topic a drifted chat has left. */
 export function heuristicChatTitle(messages: readonly MessageRecord[]): string | null {
@@ -493,7 +504,8 @@ export function heuristicChatTitle(messages: readonly MessageRecord[]): string |
   });
   const users = turns.filter((t) => t.role === "user").reverse();
   const anchor =
-    users.find((t) => (t.text.match(TITLE_WORD) ?? []).filter(isTitleWord).length >= 2) ?? users[0];
+    users.find((t) => !isOnlyThanks(t.text) && (t.text.match(TITLE_WORD) ?? []).filter(isTitleWord).length >= 2) ??
+    users[0];
   if (!anchor) return null;
   let best: { score: number; words: string[] } | null = null;
   for (const clause of anchor.text.split(/[.?!;:,\n()"“”]+/)) {
@@ -523,6 +535,25 @@ export function buildTitleRefreshRequest(
 }
 
 export async function buildTitleRequest(
+  checkpoint: string,
+  prompt: string,
+  systemPrompt: string = TITLE_SYSTEM_PROMPT,
+): Promise<OpenAIChatCompletionsRequest | null> {
+  const routing = resolveExternalRouting(checkpoint);
+  // Each request starts a whole Claude Code process, so its chats take the local title.
+  if (
+    routing.kind === "external" &&
+    routing.provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE
+  ) {
+    return null;
+  }
+  const request = await buildShortRequest(checkpoint, prompt, systemPrompt);
+  if (request && routing.kind === "local") request.unsloth_background = true;
+  return request;
+}
+
+/** A short, tool-free completion request; Translate uses it for every connection. */
+export async function buildShortRequest(
   checkpoint: string,
   prompt: string,
   systemPrompt: string = TITLE_SYSTEM_PROMPT,
@@ -610,7 +641,7 @@ export async function requestTitle(
 }
 
 export function normalizeTitle(raw: string): string | null {
-  let title = raw.split(/\r?\n/, 1)[0] ?? "";
+  let title = raw.trimStart().split(/\r?\n/, 1)[0] ?? "";
   title = title.replace(/^\s*title\s*:\s*/i, "");
   // U+200C (ZWNJ) is part of Persian spelling.
   title = title.replace(/[^\x20-\x7E\p{L}\p{M}\p{N}‌]+/gu, " ");

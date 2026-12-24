@@ -17,6 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -290,6 +292,48 @@ class TestHeaderScan:
         if second:
             _write(tmp_path / "m-00002-of-00002.gguf", _header("", [_DSV41_PLE]))
         assert glt.local_lookup_table_bytes(first) == want
+
+    def test_a_non_lazy_architecture_reads_only_its_first_key(self, tmp_path, monkeypatch):
+        path = _write(
+            tmp_path / "llama.gguf",
+            _header("llama", [(f"blk.{i}.w", [4096, 4096], F16) for i in range(4000)]),
+        )
+        assert os.path.getsize(path) > 64 << 10
+        reads = []
+        real_open = open
+
+        def spy_open(
+            file,
+            mode = "r",
+            *args,
+            **kwargs,
+        ):
+            handle = real_open(file, mode, *args, **kwargs)
+            if str(file) == path:
+                read = handle.read
+                handle.read = lambda n = -1: reads.append(n) or read(n)
+            return handle
+
+        monkeypatch.setattr("builtins.open", spy_open)
+        assert glt.local_lookup_info(path) == ("llama", 0)
+        assert reads and max(reads) <= 64 << 10, reads
+
+    def test_the_lookup_scan_answers_as_a_full_header_read(self, tmp_path):
+        fixtures = [
+            _dsv41(tmp_path),
+            _flash_next(tmp_path),
+            _gemma(tmp_path),
+            _gemma(tmp_path, "gemma4"),
+            _write(tmp_path / "s-00001-of-00002.gguf", _header("deepseek41", [_DSV41_EMBD])),
+            _write(tmp_path / "s-00002-of-00002.gguf", _header("", [_DSV41_PLE])),
+            _write(tmp_path / "plain.gguf", _header("qwen3", [_DSV41_EMBD])),
+        ]
+        for path in fixtures:
+            for mode in ("auto", "on"):
+                names = glt.shard_names(path)
+                full = glt._scan_shards(glt.header_of_local, names, mode, max_shards = None)
+                glt._LOCAL_CACHE.clear()
+                assert glt.local_lookup_info(path, mode) == full, (path, mode)
 
     def test_a_missing_shard_or_garbage_is_zero(self, tmp_path):
         assert glt.local_lookup_table_bytes(_write(tmp_path / "junk.gguf", b"not a gguf")) == 0
@@ -1077,6 +1121,148 @@ class TestEstimate:
         stale = breakdown(selected_gpu_ids = [0], llama_extra_args = ["--device", "Vulkan1"])
         assert stale.lookup_table_on_disk is False
 
+    @pytest.fixture
+    def igpu(self, monkeypatch):
+        _caps(
+            monkeypatch,
+            supports_lazy_mode = True,
+            supports_load_mode = True,
+            supports_load_mode_auto = True,
+        )
+        _static(monkeypatch, "_is_vulkan_backend", lambda b = None: True)
+        _static(monkeypatch, "_cgroup_available_memory_mib", lambda: None)
+        _gpus(monkeypatch, (0, 30000, 0))
+
+    @pytest.fixture
+    def carve_out(self, monkeypatch, igpu):
+        _gpus(monkeypatch, (0, 100_000, 0))
+        _ram(monkeypatch, 16)
+        _static(monkeypatch, "_total_system_memory_mib", lambda: 16 * 1024)
+
+    @pytest.mark.parametrize(
+        "ram_gib, kw, on_disk",
+        [
+            (16, {}, True),
+            (256, {}, False),
+            (16, {"llama_extra_args": ["-lzm", "off"]}, False),
+            (16, {"llama_extra_args": ["-lzm", "auto"]}, False),
+            (16, {"load_mode": "dio"}, False),
+            (16, {"load_mode": "none"}, True),
+            (16, {"llama_extra_args": ["--load-mode", "dio"]}, False),
+        ],
+        ids = ["oversized", "fits_ram", "lazy_off", "explicit_auto", "dio", "none", "extra_dio"],
+    )
+    def test_an_oversized_integrated_gpu_load_streams_the_table_as_the_launch_does(
+        self, breakdown, monkeypatch, igpu, ram_gib, kw, on_disk
+    ):
+        _ram(monkeypatch, ram_gib)
+        b = breakdown(**kw)
+        assert b.lookup_table_on_disk is on_disk
+        assert b.weights_bytes == int(round(self.WEIGHTS)) - (FLASH_NEXT_TABLE if on_disk else 0)
+
+    @pytest.mark.parametrize("ram_gib, on_disk", [(56, False), (16, True)])
+    def test_a_swapped_engram_table_sizes_the_paging_preflight(
+        self, breakdown, monkeypatch, igpu, ram_gib, on_disk
+    ):
+        _ram(monkeypatch, ram_gib)
+        b = breakdown(engram_table_bytes = 5 * GIB)
+        assert b.lookup_table_on_disk is on_disk
+
+    @pytest.mark.parametrize("gpu_layers, on_disk", [(5, False), (2, True)])
+    def test_manual_layers_size_the_paging_preflight_as_launched(
+        self, breakdown, carve_out, gpu_layers, on_disk
+    ):
+        """--fit off credits the iGPU pool only when N covers all 4 blocks."""
+        assert breakdown().lookup_table_on_disk is False
+        manual = breakdown(gpu_memory_mode = "manual", gpu_layers = gpu_layers)
+        assert manual.lookup_table_on_disk is on_disk
+
+    @pytest.mark.parametrize("gpu_layers, on_disk", [(5, False), (2, True)])
+    def test_a_pick_of_igpu_and_card_pins_the_paging_preflight_as_launched(
+        self, breakdown, monkeypatch, carve_out, gpu_layers, on_disk
+    ):
+        _gpus(monkeypatch, (0, 100_000, 0), (1, 4000, 8192))
+        manual = breakdown(gpu_memory_mode = "manual", gpu_layers = gpu_layers, selected_gpu_ids = [0, 1])
+        assert manual.lookup_table_on_disk is on_disk
+
+    @pytest.mark.parametrize("live_child, on_disk", [(False, True), (True, False)])
+    def test_a_live_child_does_not_count_against_its_own_paging_preflight(
+        self, breakdown, monkeypatch, igpu, live_child, on_disk
+    ):
+        _ram(monkeypatch, 16)
+        live = ri.get_llama_cpp_backend()
+        monkeypatch.setattr(live, "_launch_host_reading", (256 * 1024, {0: 30000}), raising = False)
+        monkeypatch.setattr(type(live), "is_loaded", property(lambda self: live_child))
+        assert breakdown().lookup_table_on_disk is on_disk
+
+    @pytest.mark.parametrize("live_gib", [60, 20])
+    def test_a_live_child_does_not_shrink_its_own_carve_out_credit(
+        self, breakdown, monkeypatch, igpu, live_gib
+    ):
+        _gpus(monkeypatch, (0, 100 * 1024, 0))
+        _static(monkeypatch, "_total_system_memory_mib", lambda: 64 * 1024)
+        _ram(monkeypatch, live_gib)
+        live = ri.get_llama_cpp_backend()
+        monkeypatch.setattr(
+            live, "_launch_host_reading", (60 * 1024, {0: 100 * 1024}), raising = False
+        )
+        monkeypatch.setattr(type(live), "is_loaded", property(lambda self: True))
+        assert breakdown().lookup_table_on_disk is False
+
+    @pytest.mark.parametrize("live_gib", [90, 20])
+    def test_a_live_child_does_not_shrink_its_own_cgroup_credit(
+        self, breakdown, monkeypatch, igpu, live_gib
+    ):
+        _gpus(monkeypatch, (0, 100 * 1024, 0))
+        _static(monkeypatch, "_total_system_memory_mib", lambda: 128 * 1024)
+        _static(monkeypatch, "_cgroup_available_memory_mib", lambda: live_gib * 1024)
+        _ram(monkeypatch, live_gib)
+        live = ri.get_llama_cpp_backend()
+        monkeypatch.setattr(
+            live, "_launch_host_reading", (90 * 1024, {0: 100 * 1024}), raising = False
+        )
+        monkeypatch.setattr(type(live), "is_loaded", property(lambda self: True))
+        assert breakdown().lookup_table_on_disk is False
+
+    def test_the_loaded_model_does_not_move_the_paging_preflight(
+        self, breakdown, monkeypatch, carve_out
+    ):
+        live = ri.get_llama_cpp_backend()
+        monkeypatch.setattr(live, "_n_layers", 12, raising = False)
+        monkeypatch.setattr(live, "_n_weight_layers", None, raising = False)
+        monkeypatch.setattr(
+            live, "_launch_ple", ("/elsewhere/model.gguf", "/elsewhere/table.gguf"), raising = False
+        )
+        manual = breakdown(gpu_memory_mode = "manual", gpu_layers = 5)
+        assert manual.lookup_table_on_disk is False
+
+    def test_manual_cpu_experts_size_the_paging_preflight_as_launched(
+        self, breakdown, tmp_path, carve_out
+    ):
+        tensors = [
+            ("token_embd.weight", [2048, 151936], IQ4_NL),
+            (PLE, [160, 320001536], IQ4_NL),
+            ("blk.0.ffn_up_exps.weight", [256, 256, 8], F16),
+        ]
+        moe = _write(
+            tmp_path / "moe" / "Qwen4-MoE.gguf",
+            _header("qwen4exp", tensors, {**_ATTN, "expert_count": 8, "expert_used_count": 2}),
+        )
+        kw = {"gguf": moe, "gpu_memory_mode": "manual", "gpu_layers": 5}
+        assert breakdown(**kw).lookup_table_on_disk is False
+        assert breakdown(**kw, n_cpu_moe = 1).lookup_table_on_disk is True
+
+    def test_an_engram_table_for_a_quant_without_its_own_streams_when_paged(
+        self, breakdown, tmp_path, monkeypatch, igpu
+    ):
+        _ram(monkeypatch, 16)
+        bare = _write(
+            tmp_path / "bare" / "Qwen4-NoTable.gguf",
+            _header("qwen4exp", [("token_embd.weight", [2048, 151936], IQ4_NL)], _ATTN),
+        )
+        b = breakdown(gguf = bare, engram_table_bytes = 14 * GIB)
+        assert (b.lookup_table_bytes, b.lookup_table_on_disk) == (14 * GIB, True)
+
     def test_an_explicit_lazy_mode_on_prices_every_flagged_table(self, breakdown, monkeypatch):
         modes = []
         real = glt.local_lookup_info
@@ -1163,7 +1349,7 @@ class TestHubDiscovery:
         path = tmp_path / "dsv41-last.gguf"
         with open(path, "wb") as f:
             f.write(header)
-            f.truncate(size)
+            extend_sparse(f, size)
         assert glt.local_lookup_info(str(path)) == ("deepseek41", DSV41_TABLE)
         got = glt.remote_lookup_info(
             "o/unknown-type",
@@ -1395,3 +1581,23 @@ class TestListingFollowups:
         backend = _stream_backend(monkeypatch, vulkan = True, gpus = [(0, 8000, 0)])
         _no_gpu_backend(monkeypatch, False)
         assert backend.lookup_tables_stream_by_default(None, env) is False
+
+
+def test_a_load_records_the_ram_it_read_for_the_paging_preview(monkeypatch, tmp_path):
+    from test_gpu_init_crash_message import _run_cpu_fallback_load
+
+    monkeypatch.setattr(
+        lc.LlamaCppBackend,
+        "_auto_vulkan_cpu_fallback_eligible",
+        classmethod(lambda cls, *a, **k: False),
+    )
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 12345)
+    )
+    backend, loaded, _launches, _sources = _run_cpu_fallback_load(
+        monkeypatch, tmp_path, returncodes = [None]
+    )
+    # The fake child's pid is not ours: never let a later teardown kill it.
+    reading, backend._process = backend._launch_host_reading, None
+    assert loaded is True
+    assert reading[0] == 12345

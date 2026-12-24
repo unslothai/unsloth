@@ -20,7 +20,10 @@ if (
     getattr(huggingface_hub, "set_client_factory", None) is None
 ):  # pragma: no cover - requests-era huggingface_hub
     pytest.skip("needs huggingface_hub's httpx client factory", allow_module_level = True)
-import httpx  # noqa: E402
+from huggingface_hub.utils import _http as _hub_http  # noqa: E402
+
+# The httpx flavour huggingface_hub's client is built on: httpx on 1.x, httpx2 on 2.x.
+httpx = getattr(_hub_http, "httpx2", None) or getattr(_hub_http, "httpx")
 
 REPO = "org/cached-pipe"
 
@@ -286,3 +289,22 @@ def test_a_cached_pick_loads_off_the_cache_only_while_the_hub_is_down(tmp_path, 
     assert (
         D._pick_cached_while_hub_unreachable(fam, "gguf", "org/gguf", "m.gguf", REPO, REPO) is False
     )
+
+
+@pytest.mark.parametrize("flavour", ["httpx", "httpx2"])
+def test_every_hub_error_reader_knows_both_httpx_flavours(flavour):
+    """huggingface_hub 1.x raises httpx errors and 2.x httpx2 ones; the two class trees are unrelated."""
+    lib = pytest.importorskip(flavour)
+    from core.inference.tokenizer_hub_probe import hub_probe_error
+    from hub.utils.hf_tokens import _is_probe_timeout
+
+    request = lib.Request("GET", "https://huggingface.co/api/models/org/model")
+    refused = lib.ConnectError("refused", request = request)
+    timed_out = lib.ReadTimeout("timed out", request = request)
+    reset = lib.ReadError("reset", request = request)
+    assert R.connection_failed(refused) and R.connection_failed(timed_out)
+    assert R.hub_unanswered(reset) and not R.connection_failed(reset)
+    proxy = lib.ProxyError("proxy", request = request)
+    assert not R.connection_failed(proxy) and not R.hub_unanswered(proxy)
+    assert hub_probe_error(refused) and hub_probe_error(timed_out)
+    assert _is_probe_timeout(refused) and _is_probe_timeout(timed_out)

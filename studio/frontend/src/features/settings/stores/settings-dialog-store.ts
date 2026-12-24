@@ -11,10 +11,13 @@ export const SETTINGS_TABS = [
   "appearance",
   "resources",
   "chat",
+  "characters",
+  "assistants",
   "personalization",
   "sandbox",
   "voice",
   "connections",
+  "connectors",
   "library",
   "knowledge",
   "data",
@@ -45,6 +48,7 @@ export type SettingsScrollTarget =
   | "chat-composer"
   | "chat-menu"
   | "chat-memory"
+  | "connections-remote-tools"
   | "browser-html-network"
   | "general-hub"
   | "general-rag-embedding"
@@ -125,7 +129,7 @@ interface SettingsDialogState {
   openDialog: (tab?: SettingsTab, options?: OpenDialogOptions) => void;
   openArchivedChats: () => void;
   openArchivedMedia: (shelf: Exclude<ArchivedShelf, "chats">) => void;
-  openConnectionSettings: (providerId: string) => void;
+  openConnectionSettings: (providerId: string, scrollTarget?: SettingsScrollTarget) => void;
   openAudioApi: (request: AudioApiRequest) => void;
   consumeAudioApiRequest: () => void;
   consumeArchivedChatsRequest: () => void;
@@ -196,6 +200,7 @@ const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "chat-composer": "chat",
   "chat-menu": "chat",
   "chat-memory": "personalization",
+  "connections-remote-tools": "connections",
   "about-updates": "about",
   "agents-mcp": "agents",
   "api-keys-audio-api": "api-keys",
@@ -334,11 +339,11 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       audioApiRequested: null,
       ...focusForOpen(state),
     })),
-  openConnectionSettings: (providerId) =>
+  openConnectionSettings: (providerId, scrollTarget) =>
     set((state) => ({
       open: true,
       activeTab: "connections",
-      scrollTarget: null,
+      scrollTarget: scrollTarget ?? null,
       memoryScopeRequested: null,
       archivedRequested: null,
       logFamilyRequested: null,

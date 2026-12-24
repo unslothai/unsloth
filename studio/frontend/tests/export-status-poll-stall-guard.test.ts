@@ -28,7 +28,7 @@ function stubDocument() {
 
 function loadLifecycle(
   state: Record<string, unknown>,
-  getExportStatus: () => Promise<unknown>,
+  getExportStatus: (runId?: string) => Promise<unknown>,
 ): ExportLifecycle & { cleanup: () => void } {
   let cleanup: (() => void) | undefined;
   const lifecycle = loadWithStubs<ExportLifecycle>(
@@ -149,6 +149,36 @@ test("an idle app polls export status slowly and not at all while hidden", async
     doc.dispatch();
     await settle();
     assert.equal(statusRequests, 3, "returning to the tab polls at once");
+  } finally {
+    lifecycle.cleanup();
+  }
+});
+
+test("a page following a run asks status for that run by id", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  stubDocument();
+  const asked: (string | undefined)[] = [];
+  const state = {
+    isExporting: true,
+    opId: "run-a",
+    backendActive: true,
+    lastSeq: 0,
+    applyBackendStatus: () => {},
+    setConnected: () => {},
+    appendLogs: () => {},
+    appendLog: () => {},
+  };
+  const lifecycle = loadLifecycle(state, async (runId?: string) => {
+    asked.push(runId);
+    return {};
+  });
+  try {
+    lifecycle.useExportRuntimeLifecycle();
+    await settle();
+    state.isExporting = false;
+    t.mock.timers.tick(STATUS_POLL_INTERVAL_MS);
+    await settle();
+    assert.deepEqual(asked.slice(0, 2), ["run-a", undefined]);
   } finally {
     lifecycle.cleanup();
   }

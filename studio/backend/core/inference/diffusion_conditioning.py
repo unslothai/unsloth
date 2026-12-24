@@ -17,6 +17,7 @@ MAX_CONDITION_SOURCE_PIXELS = 64_000_000
 MIN_OUTPUT_SIDE = 256
 # Largest family max_output_side; per-family bounds live in check_output_size.
 MAX_REQUEST_SIDE = 6272
+MAX_REQUEST_IMAGES = 10
 
 # Upstream QwenImage21Pipeline's own ``output_resolution`` default.
 DEFAULT_REFERENCE_RESOLUTION = 1024
@@ -159,6 +160,7 @@ def default_reference_pixels(fam: Any) -> int:
 
 def _decode_bounded(data: str, mode: str, budget: list[int], what: str) -> Any:
     from core.inference.diffusion import decode_b64_image
+    from .image_color import condition_srgb
 
     try:
         img = decode_b64_image(data, mode = mode, max_pixels = max(1, budget[0]))
@@ -170,7 +172,7 @@ def _decode_bounded(data: str, mode: str, budget: list[int], what: str) -> Any:
             ) from exc
         raise ValueError(f"{what}: {exc}") from exc
     budget[0] -= img.width * img.height
-    return img
+    return condition_srgb(img, in_place = True)
 
 
 def _to_source_geometry(img: Any, source: Any, what: str, resample: Any) -> Any:
@@ -239,6 +241,13 @@ def decode_condition_images(
         images = apply_localized_edit(source, localized, budget)
     for ref in refs:
         images.append(_decode_bounded(ref, mode, budget, f"Image {len(images) + 1}"))
+    if getattr(fam, "name", None) == "minimax-h3-image":
+        from .image_orientation import drop_orientation_sources, h3_upload_orientation_enabled
+
+        # Orientation is already applied on upload; drop the tags PIL keeps so H3 doesn't re-apply it.
+        if h3_upload_orientation_enabled():
+            for image in images:
+                drop_orientation_sources(image)
     return images
 
 
@@ -259,7 +268,9 @@ def conditioning_capabilities(fam: Any, workflows: Sequence[str]) -> dict[str, A
     # The page's unified Edit form (Image 1 + extras, output sized from Image 1) fits a reference-edit family too.
     unified = localized or (bool(getattr(fam, "reference_edit", False)) and "edit" in workflows)
     return {
-        "max_condition_images": int(getattr(fam, "max_condition_images", 4) or 4),
+        "max_condition_images": min(
+            MAX_REQUEST_IMAGES, int(getattr(fam, "max_condition_images", 4) or 4)
+        ),
         "alpha": (getattr(fam, "condition_image_mode", "RGB") or "RGB") == "RGBA",
         "dimension_multiple": int(getattr(fam, "dimension_multiple", 16) or 16),
         "max_output_side": int(getattr(fam, "max_output_side", 2048) or 2048),

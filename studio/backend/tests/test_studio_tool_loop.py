@@ -138,6 +138,7 @@ def _run(
     supports_vision = False,
     mcp_image = None,
     continue_final_message = False,
+    mcp_match_exchange = None,
     **policy_kwargs,
 ):
     policy_fields = {
@@ -163,6 +164,8 @@ def _run(
                 tool_choice = tool_choice,
                 supports_vision = supports_vision,
                 continue_final_message = continue_final_message,
+                mcp_match_exchange = mcp_match_exchange,
+                loaded_mcp_tools = tuple((mcp_match_exchange or {}).get("names", ())),
             ),
             policy = ToolLoopPolicy(**policy_fields),
             cancel_event = cancel_event,
@@ -708,9 +711,13 @@ def test_an_allowed_call_tells_every_follower_before_tool_end(executed, monkeypa
     gated = [e for e in _events(lines, "tool_start") if e.get("awaiting_confirmation")]
     approved = _events(lines, "tool_approved")
     assert len(gated) == 1 and len(_events(lines, "tool_end")) == 1, lines
+    end = _events(lines, "tool_end")[0]
+    assert "approval_outcome" not in gated[0]["provenance"]
     if verdict == "deny":
         assert approved == []
+        assert end["provenance"]["approval_outcome"] == "denied"
         return
+    assert "approval_outcome" not in end["provenance"]
     assert approved == [
         {
             "type": "tool_approved",
@@ -1032,6 +1039,28 @@ def test_usage_is_summed_into_one_chunk(executed):
     assert usages[0]["total_tokens"] == 42
     assert usages[0]["prompt_tokens_details"]["cached_tokens"] == 10
     assert usages[0]["context_tokens"] == 27
+
+
+def test_timings_on_the_finish_chunk_reach_the_usage_summary(executed):
+    """Strata sends llama.cpp's timings on the finish chunk and usage on its own chunk after it."""
+    timings = {"predicted_n": 7, "predicted_ms": 70.0, "predicted_per_second": 100.0}
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": "done"}),
+                _sse(finish = "stop", timings = timings),
+                _usage_line(20, 7),
+                _DONE,
+            ]
+        ]
+    )
+    summary = [
+        json.loads(line[6:])
+        for line in _run(transport)
+        if line.startswith("data: {") and '"usage"' in line
+    ]
+    assert len(summary) == 1
+    assert summary[0]["timings"] == timings
 
 
 def _usage_line(prompt, completion, **extra):
@@ -2301,6 +2330,115 @@ def test_a_trailing_image_turn_takes_the_notice_as_a_text_part():
     ]
 
 
+def test_mcp_match_follows_user_and_stays_callable_without_changing_prefix(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+    from core.inference.tools import build_synthetic_search_exchange
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    name = ping["function"]["name"]
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping} if name in names else {}
+    )
+    exchange = build_synthetic_search_exchange(
+        tool_name = "mcp_tool_search",
+        call_prefix = "mcp_auto_",
+        status_label = "Finding MCP tools",
+        query = "ping",
+        text = json.dumps(ping),
+        sources = None,
+    )
+    exchange["names"] = [name]
+    call = json.dumps({"name": name, "arguments": {"query": "ping"}})
+    transport = FakeTransport(
+        [
+            [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    transport.grammar_tools = None
+    messages = [{"role": "user", "content": "ping"}]
+    lines = _run(transport, messages = messages, tools = [search], mcp_match_exchange = exchange)
+    assert transport.grammar_tools == [search, ping]
+    assert transport.requests[0]["messages"] == messages + exchange["messages"]
+    assert [request["tools"] for request in transport.requests] == [[search], [search]]
+    assert [c["name"] for c in executed] == [name]
+    assert _events(lines, "tool_start")[0]["tool_name"] == "mcp_tool_search"
+
+
+def test_an_mcp_search_that_finds_nothing_new_declares_the_found_tools(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping, pong = _tool("mcp__srv1__ping"), _tool("mcp__srv1__pong")
+    specs = {tool["function"]["name"]: tool for tool in (ping, pong)}
+    found = iter([[ping], [pong], [ping]])
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda result: next(found))
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {n: specs[n] for n in names if n in specs}
+    )
+
+    def ask(query):
+        call = json.dumps({"name": "mcp_tool_search", "arguments": {"query": query}})
+        return [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE]
+
+    done = [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]
+    transport = FakeTransport([ask("ping"), ask("pong"), ask("send a ping"), done])
+    exchange = {"names": ["mcp__srv1__ping"]}
+    _run(transport, tools = [search], mcp_match_exchange = exchange)
+    assert [r["tools"] for r in transport.requests] == [[search]] * 3 + [[search, ping, pong]]
+
+
+def test_a_held_mcp_call_whose_text_was_lost_runs_once_the_tool_is_declared(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    name = "mcp__srv1__tag"
+    search, tag = _tool("mcp_tool_search"), _tool(name)
+    tag["function"]["parameters"] = {
+        "type": "object",
+        "properties": {"version": {"type": "string"}},
+    }
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: tag} if names else {}
+    )
+
+    def call(version):
+        function = {"name": name, "arguments": json.dumps({"version": version})}
+        delta = {"tool_calls": [{"index": 0, "id": "c", "function": function}]}
+        return [_sse(delta), _sse(finish = "tool_calls"), _DONE]
+
+    done = [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]
+    # A repeat before it counts as a fruitless round, and two of those end the reply.
+    transport = FakeTransport([call("3.9"), call("3.9"), call(3.1), call("3.10"), done])
+    _run(transport, tools = [search], mcp_match_exchange = {"names": [name]})
+    assert [r["tools"] for r in transport.requests] == [[search]] * 3 + [[search, tag]] * 2
+    assert "make the same call again" in json.dumps(transport.requests[3]["messages"])
+    assert [c["arguments"] for c in executed] == [{"version": "3.9"}, {"version": "3.10"}]
+
+
+@pytest.mark.parametrize(
+    "tool_choice, costs_thinking, knowledge_base, injected",
+    [
+        ({"type": "function", "function": {"name": "web_search"}}, False, False, False),
+        ("none", False, False, False),
+        (None, True, False, False),
+        (None, True, True, True),
+    ],
+)
+def test_mcp_match_stays_out_where_it_does_not_help(
+    monkeypatch, executed, tool_choice, costs_thinking, knowledge_base, injected
+):
+    found = {"events": [], "messages": [{"role": "tool", "content": "passage"}]}
+    monkeypatch.setattr(
+        loop_mod, "build_rag_autoinject", lambda *a, **k: found if knowledge_base else None
+    )
+    match = {"role": "tool", "content": "matches"}
+    transport = FakeTransport([[_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]])
+    exchange = {"events": [], "messages": [match], "costs_thinking": costs_thinking}
+    _run(transport, tool_choice = tool_choice, mcp_match_exchange = exchange)
+    assert (match in transport.requests[0]["messages"]) is injected
+
+
 def test_deferred_mcp_schema_reaches_external_transports(monkeypatch, executed):
     from core.inference import tool_loop_controller as controller_mod
 
@@ -2335,6 +2473,36 @@ def test_deferred_mcp_schema_reaches_external_transports(monkeypatch, executed):
     )
     _run(transport, tools = [search])
     assert transport.requests[1]["tools"] == [search, ping]
+
+
+@pytest.mark.parametrize("arguments", [{}, {"query": "ping"}])
+def test_a_searched_mcp_tool_called_as_text_is_healed(monkeypatch, executed, arguments):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda args: [ping])
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping for name in names}
+    )
+    search_call = {
+        "index": 0,
+        "id": "search",
+        "function": {"name": "mcp_tool_search", "arguments": '{"query":"ping"}'},
+    }
+    call = json.dumps({"name": "mcp__srv1__ping", "arguments": arguments})
+    transport = FakeTransport(
+        [
+            [_sse({"tool_calls": [search_call]}), _sse(finish = "tool_calls"), _DONE],
+            [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [search])
+    expected = [("mcp_tool_search", {"query": "ping"})]
+    if arguments:
+        expected.append(("mcp__srv1__ping", arguments))
+    assert [(c["name"], c["arguments"]) for c in executed] == expected
 
 
 def test_each_python_call_runs_with_the_analysis_its_own_classification_made(executed, monkeypatch):

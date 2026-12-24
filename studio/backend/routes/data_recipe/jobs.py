@@ -201,21 +201,29 @@ def _resolve_local_v1_endpoint(request: Request) -> str:
     return f"http://{host}:{int(port)}/v1"
 
 
-def _used_llm_model_aliases(recipe: dict[str, Any]) -> set[str]:
-    """Return model_aliases actually referenced by an LLM column. Narrows the "Chat model loaded" gate
-    so orphan model_config nodes don't block unrelated runs. The ``llm-`` prefix matches
-    ``service.py::_recipe_has_llm_columns`` and covers all LLM column types."""
+def _used_llm_model_aliases(recipe: dict[str, Any], *, image: bool = False) -> set[str]:
     aliases: set[str] = set()
     for column in recipe.get("columns", []):
         if not isinstance(column, dict):
             continue
         column_type = column.get("column_type")
-        if not isinstance(column_type, str) or not column_type.startswith("llm-"):
+        if not isinstance(column_type, str):
             continue
-        alias = column.get("model_alias")
-        if isinstance(alias, str) and alias:
-            aliases.add(alias)
+        if (column_type == "image") if image else column_type.startswith("llm-"):
+            alias = column.get("model_alias")
+            if isinstance(alias, str) and alias:
+                aliases.add(alias)
     return aliases
+
+
+def _is_image_model_config(model_config: dict[str, Any]) -> bool:
+    params = model_config.get("inference_parameters")
+    return isinstance(params, dict) and params.get("generation_type") == "image"
+
+
+def _local_image_model_loaded() -> bool:
+    from core.inference.diffusion_engine_router import get_active_diffusion_engine
+    return bool(get_active_diffusion_engine().status().get("loaded"))
 
 
 def _used_local_model_selections(
@@ -392,6 +400,9 @@ def _inject_local_structured_response_format(
         model_configs.extend(new_configs)
 
 
+_LOCAL_IMAGE_TIMEOUT_S = 600
+
+
 # Generation settings a recipe may send to the loaded model. Every other field Studio's own /v1 chat
 # request declares (tools, permission / sandbox level, provider rerouting, MCP) is control, not sampling:
 # a shared recipe must not set it behind a "Local model" label, nor a keyless caller reach it this way.
@@ -434,7 +445,7 @@ def _inject_local_providers(
     expect_gen: Optional[str] = None,
 ) -> Optional[int]:
     """Points is_local providers at this server and mints a short-lived sk-unsloth-* key; returns
-    its row id (caller revokes on completion) or None if no local provider."""
+    its row id (caller revokes on completion) or None if no LLM or image column uses a local provider."""
     providers = recipe.get("model_providers")
     if not providers:
         return None
@@ -455,20 +466,37 @@ def _inject_local_providers(
 
     # Orphan model_config nodes never reach /v1, so they must not block runs.
     local_names = {providers[i].get("name") for i in local_indices if providers[i].get("name")}
-    used_aliases = _used_llm_model_aliases(recipe)
-    referenced_providers = {
-        mc.get("provider")
-        for mc in recipe.get("model_configs", [])
-        if (isinstance(mc, dict) and mc.get("provider") and mc.get("alias") in used_aliases)
-    }
+
+    first = providers[0] if isinstance(providers[0], dict) else {}
+    default_name = first.get("name")
+    local_configs = []
+    for mc in recipe.get("model_configs", []):
+        if isinstance(mc, dict) and (mc.get("provider") or default_name) in local_names:
+            if not mc.get("provider"):
+                mc["provider"] = default_name
+            local_configs.append(mc)
+
+    local_aliases = {mc["alias"] for mc in local_configs if isinstance(mc.get("alias"), str)}
+    uses_local_chat = bool(local_aliases & _used_llm_model_aliases(recipe))
+    uses_local_image = bool(local_aliases & _used_llm_model_aliases(recipe, image = True))
+
+    if uses_local_image and not _local_image_model_loaded():
+        raise ValueError("No image model loaded. Load one on the Images page, then run the recipe.")
+    served, slot = None, None
+    if uses_local_chat:
+        try:
+            served, slot = _ensure_selected_local_model_loaded(recipe, local_names)
+        except ValueError as exc:
+            if not uses_local_image:
+                raise
+            raise ValueError(
+                f"{exc} This recipe needs a chat model and an image model at the same time: set "
+                "Keep multiple models loaded to When they fit in Settings, then load both."
+            ) from exc
 
     token = ""
     internal_key_id: Optional[int] = None
-    served, slot = None, None
-    if local_names & referenced_providers:
-        # Point-in-time check; /v1 still returns a clear 400 if the model changes later.
-        served, slot = _ensure_selected_local_model_loaded(recipe, local_names)
-
+    if uses_local_chat or uses_local_image:
         from auth import storage
 
         # Internal key, hidden from the user's list; revoked when the job ends.
@@ -491,39 +519,39 @@ def _inject_local_providers(
         providers[i].pop("extra_headers", None)
         providers[i].pop("extra_body", None)
 
-    # Data Designer sends a provider-less model config to the first provider, which can be local.
-    first = providers[0] if isinstance(providers[0], dict) else {}
-    default_name = first.get("name")
-
     # llama-server's /v1/models ids can differ from the selection, so skip the health check.
-    for mc in recipe.get("model_configs", []):
-        if not isinstance(mc, dict):
+    for mc in local_configs:
+        mc["skip_health_check"] = True
+        params = mc.get("inference_parameters")
+        if not isinstance(params, dict):
+            params = {}
+            mc["inference_parameters"] = params
+        extra_body = params.get("extra_body")
+        if not isinstance(extra_body, dict):
+            extra_body = {}
+        control = _local_extra_body_control_keys()
+        extra_body = {key: value for key, value in extra_body.items() if key not in control}
+        if _is_image_model_config(mc):
+            from core.data_recipe.service import DIFFUSION_ROUTE_KEY
+
+            mc[DIFFUSION_ROUTE_KEY] = True
+            params["extra_body"] = {**extra_body, "response_format": "b64_json"}
+            params.setdefault("timeout", _LOCAL_IMAGE_TIMEOUT_S)
             continue
-        if (mc.get("provider") or default_name) in local_names:
-            mc["skip_health_check"] = True
-            if served:
-                mc["model"] = served
-            # Disable thinking: <think> doubles tokens and breaks data_designer's json-fence regex.
-            params = mc.get("inference_parameters")
-            if not isinstance(params, dict):
-                params = {}
-                mc["inference_parameters"] = params
-            extra_body = params.get("extra_body")
-            if not isinstance(extra_body, dict):
-                extra_body = {}
-            control = _local_extra_body_control_keys()
-            extra_body = {key: value for key, value in extra_body.items() if key not in control}
-            tpl_kwargs = extra_body.get("chat_template_kwargs")
-            if not isinstance(tpl_kwargs, dict):
-                tpl_kwargs = {}
-            tpl_kwargs["enable_thinking"] = False
-            extra_body["chat_template_kwargs"] = tpl_kwargs
-            params["extra_body"] = extra_body
+        if served:
+            mc["model"] = served
+        # Disable thinking: <think> doubles tokens and breaks data_designer's json-fence regex.
+        tpl_kwargs = extra_body.get("chat_template_kwargs")
+        if not isinstance(tpl_kwargs, dict):
+            tpl_kwargs = {}
+        tpl_kwargs["enable_thinking"] = False
+        extra_body["chat_template_kwargs"] = tpl_kwargs
+        params["extra_body"] = extra_body
 
     # Only llama.cpp has a grammar engine; other backends refuse response_format.
     from core.inference import model_slots
 
-    if model_slots.in_slot(slot, _local_chat_serves_gguf):
+    if uses_local_chat and model_slots.in_slot(slot, _local_chat_serves_gguf):
         _inject_local_structured_response_format(recipe, local_names)
 
     return internal_key_id
@@ -739,6 +767,7 @@ def _build_in_memory_job_dataset_download(
                     job_id,
                     limit = _IN_MEMORY_DOWNLOAD_PAGE_SIZE,
                     offset = offset,
+                    raw = True,
                 )
                 if result is None:
                     raise HTTPException(status_code = 404, detail = "dataset not ready")

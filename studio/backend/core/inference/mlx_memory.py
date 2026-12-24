@@ -481,12 +481,13 @@ def _unread_vision_bytes(model_dir: str, config: dict) -> int:
         return 0
     try:
         model = _whole_model(config, _runtime_dtype())
+        tensors = _checkpoint_tensors(model_dir, config, None)
+        # Before detaching: a sanitize that drops vision tensors when the model has no tower would hide them.
+        if hasattr(model, "sanitize"):
+            tensors = model.sanitize(tensors)
         unread = _unread_vision(model)
         if not unread:
             return 0
-        tensors = _checkpoint_tensors(model_dir, config, None)
-        if hasattr(model, "sanitize"):
-            tensors = model.sanitize(tensors)
     except Exception as exc:
         logger.debug("MLX estimate keeps the vision weights of %s: %s", model_dir, exc)
         return 0
@@ -541,10 +542,21 @@ def _routes_to_diffusion(config: dict) -> bool:
 
 def _declines_to_chunk(model_class, model) -> bool:
     """Whether this model's runtime feeds the whole prompt to a single step."""
-    return bool(
-        getattr(model_class, "no_chunked_prefill", False)
-        or getattr(model, "no_chunked_prefill", False)
-    )
+    if getattr(model_class, "no_chunked_prefill", False) or getattr(
+        model, "no_chunked_prefill", False
+    ):
+        return True
+    if _DROPS_VISION.get():
+        return False
+    # mlx-vlm >= 0.8.5 Gemma 3 prefills image prompts whole; its chunked_prefill_policy returns False for them.
+    for host in (model, getattr(model, "language_model", None)):
+        policy = getattr(host, "chunked_prefill_policy", None)
+        try:
+            if callable(policy) and policy(prefill_kwargs = {"has_image_tokens": True}) is False:
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _tower_needs_parent(arch) -> bool:
@@ -889,6 +901,8 @@ def _entries(cache, quantized = None) -> list:
 
 _DEFERRED_EVAL = threading.local()
 _DEFERRABLE_LOCK = threading.Lock()
+_EVALUATORS = ("eval", "async_eval")
+_DEFERRING = {"active": 0, "installed": []}
 
 
 def _deferrable(evaluate):
@@ -897,23 +911,33 @@ def _deferrable(evaluate):
             return None
         return evaluate(*args, **kwargs)
 
-    call._unsloth_deferrable = True
     return call
 
 
 @contextlib.contextmanager
 def weightless_forward():
-    """Defers mx.eval and async_eval during weightless towers, which would materialize random weights."""
+    """Defers mx.eval and async_eval in this thread, so weightless towers don't materialize random weights."""
     import mlx.core as mx
 
     with _DEFERRABLE_LOCK:
-        if not getattr(mx.eval, "_unsloth_deferrable", False):
-            mx.eval, mx.async_eval = _deferrable(mx.eval), _deferrable(mx.async_eval)
+        if not _DEFERRING["active"]:
+            originals = [(name, getattr(mx, name)) for name in _EVALUATORS]
+            _DEFERRING["installed"] = [(n, f, _deferrable(f)) for n, f in originals]
+            for name, _, wrapper in _DEFERRING["installed"]:
+                setattr(mx, name, wrapper)
+        _DEFERRING["active"] += 1
     _DEFERRED_EVAL.depth = getattr(_DEFERRED_EVAL, "depth", 0) + 1
     try:
         yield
     finally:
         _DEFERRED_EVAL.depth -= 1
+        with _DEFERRABLE_LOCK:
+            _DEFERRING["active"] -= 1
+            if not _DEFERRING["active"]:
+                for name, original, wrapper in _DEFERRING["installed"]:
+                    if getattr(mx, name) is wrapper:
+                        setattr(mx, name, original)
+                _DEFERRING["installed"] = []
 
 
 def _turboquant_runs(model, make_prompt_cache, kv_bits) -> bool:

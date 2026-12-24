@@ -49,6 +49,7 @@ def _write_llama_gguf(
     types = None,
     scaled = (),
     norm_dtype = np.float32,
+    scale = 1.0,
 ):
     types = {**_TYPES, **(types or {})}
     gguf = pytest.importorskip("gguf")
@@ -80,7 +81,7 @@ def _write_llama_gguf(
         for leaf, (rows, cols) in _SHAPES.items():
             quantized(f"blk.{layer}.{leaf}.weight", rows, cols, types[leaf], 10 * layer + len(leaf))
             if leaf in scaled:
-                writer.add_tensor(f"blk.{layer}.{leaf}.scale", np.ones(1, dtype = np.float32))
+                writer.add_tensor(f"blk.{layer}.{leaf}.scale", np.full(1, scale, dtype = np.float32))
         for norm in ("attn_norm", "ffn_norm"):
             writer.add_tensor(
                 f"blk.{layer}.{norm}.weight",

@@ -61,7 +61,12 @@ import {
 import { ggufVariantsMatch } from "../lib/model-identity";
 import { confirmExternalLink } from "../stores/external-link-confirm";
 import { useHfTokenStore } from "../stores/hf-token-store";
-import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
+import {
+  DeleteImpactSummary,
+  deleteConfirmGate,
+  listedDependents,
+  useDeleteImpact,
+} from "./delete-impact";
 import { DotTag } from "./dot-tag";
 import { CHIP_BASE, CHIP_DEFAULT, QuantBadge } from "./gguf-download-card";
 import {
@@ -69,6 +74,7 @@ import {
   CardUpdateButton,
   DeleteConfirmDialog,
   ModelRunActionButton,
+  useConfigureIntent,
   UpdateConfirmDialog,
 } from "./download-card";
 import { PathInfoButton } from "./path-info-button";
@@ -87,6 +93,7 @@ interface LocalOnDeviceCardProps {
   sourceLabel: string;
   source: LocalModelInfo["source"];
   path: string;
+  isStrataPle?: boolean;
   /** False for media GGUFs: they run through the media planner, so the KV estimate is wrong. */
   showMemoryBar?: boolean;
   isGguf: boolean;
@@ -110,6 +117,8 @@ interface LocalOnDeviceCardProps {
   systemRamGb?: number;
   unsupportedReason?: string | null;
   onRun?: (selection: HubModelRunSelection) => void;
+  onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   runPending?: boolean;
   onChange?: () => void;
 }
@@ -238,6 +247,7 @@ export function LocalOnDeviceCard({
   sourceLabel,
   source,
   path,
+  isStrataPle,
   showMemoryBar = true,
   isGguf,
   requiresVariant = false,
@@ -260,6 +270,8 @@ export function LocalOnDeviceCard({
   systemRamGb,
   unsupportedReason,
   onRun,
+  onConfigure,
+  configureIntent,
   runPending = false,
   onChange,
 }: LocalOnDeviceCardProps) {
@@ -303,7 +315,14 @@ export function LocalOnDeviceCard({
       }
       if (!repoId) return;
       // Pass the cache snapshot path so delete targets this card's cache, not the active one.
-      await deleteCachedModel(repoId, undefined, hfToken || undefined, path);
+      await deleteCachedModel(
+        repoId,
+        undefined,
+        hfToken || undefined,
+        path,
+        false,
+        listedDependents(deleteImpact),
+      );
     },
     resourceName: "model",
     successMessage: () => `Deleted ${isCacheRow ? repoId : displayName}`,
@@ -496,8 +515,25 @@ export function LocalOnDeviceCard({
   const selectedVariantReady =
     !needsVariantSelection ||
     (selectedVariant?.downloaded === true && selectedVariant.partial !== true);
+  const pleTable = selectedVariant?.is_strata_ple ?? isStrataPle;
   const showRunAction =
-    Boolean(onRun) && selectedVariantReady && !updateJobActive && !isLoading;
+    !pleTable && Boolean(onRun) && selectedVariantReady && !updateJobActive && !isLoading;
+  const runSelection = (): HubModelRunSelection =>
+    needsVariantSelection && selectedVariant
+      ? {
+          ggufVariant: selectedVariant.quant,
+          ggufFilename: selectedVariant.filename,
+          expectedBytes:
+            selectedVariant.download_size_bytes &&
+            selectedVariant.download_size_bytes > 0
+              ? selectedVariant.download_size_bytes
+              : selectedVariant.size_bytes,
+        }
+      : {};
+  useConfigureIntent(
+    configureIntent,
+    showRunAction && onConfigure ? () => onConfigure(runSelection()) : null,
+  );
 
   return (
     <div className="flex w-full flex-col gap-2">
@@ -786,20 +822,9 @@ export function LocalOnDeviceCard({
             <ModelRunActionButton
               label={`Configure and run ${displayName.trim() || "this model"}`}
               loading={runPending}
-              onClick={() =>
-                onRun(
-                  needsVariantSelection && selectedVariant
-                    ? {
-                        ggufVariant: selectedVariant.quant,
-                        ggufFilename: selectedVariant.filename,
-                        expectedBytes:
-                          selectedVariant.download_size_bytes &&
-                          selectedVariant.download_size_bytes > 0
-                            ? selectedVariant.download_size_bytes
-                            : selectedVariant.size_bytes,
-                      }
-                    : {},
-                )
+              onClick={() => onRun(runSelection())}
+              onConfigure={
+                onConfigure ? () => onConfigure(runSelection()) : undefined
               }
             />
           )}
@@ -843,7 +868,7 @@ export function LocalOnDeviceCard({
         title={isCacheRow ? "Delete cached model?" : "Delete local model?"}
         deleting={deleting}
         // Same gate as the row menu: blocked deletes would otherwise just return a 400.
-        blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+        {...deleteConfirmGate(deleteImpact)}
         onConfirm={() => void runDelete()}
         description={
           isCacheRow ? (

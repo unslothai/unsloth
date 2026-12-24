@@ -53,6 +53,9 @@ def _worker(rank, world, port, out, mode):
         torch.set_num_threads(2)
         os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
         os.environ.pop("UNSLOTH_MUON_HALF_GRAM", None)
+        os.environ.pop("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT", None)
+        if mode == "offload_auto":
+            os.environ["UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT"] = "auto"
         import torch.distributed as dist
 
         dist.init_process_group(
@@ -104,6 +107,14 @@ def _worker(rank, world, port, out, mode):
         M._pin_half_gram_config = lambda kernel, key, index: pinned.append(index) or True
         torch.manual_seed(0)
         layer = torch.nn.Linear(48, 16, bias = False)
+        if mode in ("offload_auto", "offload_even"):
+            same = torch.nn.Linear(16, 16, bias = False)
+            layer = torch.nn.Sequential(
+                layer,
+                same,
+                torch.nn.Linear(16, 16, bias = False),
+                torch.nn.Linear(16, 16, bias = False),
+            )
         if mode in ("broken_later", "two_optimizers", "late_grad"):
             layer = torch.nn.Sequential(layer, torch.nn.Linear(16, 16, bias = False))
         if mode == "mixed_cards":
@@ -148,6 +159,21 @@ def _worker(rank, world, port, out, mode):
         g = torch.Generator().manual_seed(
             100 + rank
         )  # different data per rank, DDP averages the gradients
+        reduces = [0]
+        if mode in ("offload_auto", "offload_even"):
+            S = _load("_muon_hg_ddp_offload", "state_offload.py")
+            S._CHUNK_SAFE_MODULES = S._CHUNK_SAFE_MODULES + ("_muon_hg_ddp",)
+            offloader = S._StateOffloader(opt, pin_memory = False, chunk_bytes = 1 << 30)
+            opt.register_step_pre_hook(offloader._pre_step)
+            opt.register_step_post_hook(offloader._post_step)
+            opt._unsloth_state_offloader = offloader
+            all_reduce = dist.all_reduce
+
+            def counted(*args, **kwargs):
+                reduces[0] += 1
+                return all_reduce(*args, **kwargs)
+
+            dist.all_reduce = counted
         if mode == "dead_proxy":
 
             class _Gone:
@@ -166,6 +192,9 @@ def _worker(rank, world, port, out, mode):
             if mode in ("layouts_late", "dormant") and step == 0 and rank == 0:
                 params[1].grad = None
             opt.step()
+            if mode == "offload_auto" and step == 0 and rank == 1:
+                # Stands in for rank 1's resident set shrinking: one weight per chunk from here on.
+                offloader.chunk_bytes = 1
             for other in opts:
                 other.step()
         weight = next(model.parameters()).detach().clone()
@@ -176,6 +205,7 @@ def _worker(rank, world, port, out, mode):
                 rank = rank,
                 same = all(torch.equal(w, every[0]) for w in every),
                 calls = calls[0],
+                reduces = reduces[0],
                 triton = M._HALF_GRAM_CALLS["triton"],
                 pinned = pinned,
                 plans = [
@@ -313,3 +343,16 @@ def test_replicas_with_other_stack_layouts_agree_on_a_later_weight_together():
 def test_an_explicit_group_never_agrees_again_on_one_ranks_dormant_weight():
     rows = _spawn(2, "dormant")
     assert all(r["triton"] == STEPS - 1 for r in rows), rows
+
+
+def test_state_offload_with_per_rank_chunks_takes_cublas_without_hanging():
+    rows = _spawn(2, "offload_auto")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] == 0 and r["reduces"] == 0 for r in rows), rows
+
+
+def test_state_offload_with_even_chunks_keeps_the_half_gram():
+    rows = _spawn(2, "offload_even")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] > 0 for r in rows), rows
+    assert rows[0]["reduces"] == rows[1]["reduces"] == 1, rows

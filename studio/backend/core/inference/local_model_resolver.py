@@ -37,6 +37,8 @@ class _LocalGgufEntry:
     withheld: tuple[str, ...] = ()  # listed build keys that cannot be served (torn split sets)
     build_aliases: tuple[tuple[str, str], ...] = ()  # see _build_family_aliases
     exact_builds: bool = False  # custom folder: a build-shaped suffix names one file, never a tag
+    preferred_file: Optional[str] = None  # first shard of the quant the bare id selects
+    variant_files: tuple[tuple[str, str], ...] = ()
 
 
 _CACHE_TTL_S = 5.0
@@ -346,9 +348,10 @@ def _local_gguf_entry(
     try:
         if p.is_file():
             # Reject mmproj projectors: the standalone pass skips the filter the dir scan applies, so a switch could load one and evict the model.
-            if p.suffix.lower() != ".gguf" or detect_gguf_model(str(p)) is None:
+            selected = detect_gguf_model(str(p)) if p.suffix.lower() == ".gguf" else None
+            if selected is None:
                 return None
-            return _LocalGgufEntry(loader_id, str(p), ())
+            return _LocalGgufEntry(loader_id, str(p), (), preferred_file = selected)
         cache_repo_dir = None
         if getattr(info, "source", None) == "hf_cache":
             try:
@@ -461,6 +464,8 @@ def _local_gguf_entry(
                 pass
         if best and quants[0] != best:
             quants = (best, *(q for q in quants if q != best))
+        # Reversed, so the first file listed for a quant wins.
+        files = {v.quant: str(Path(load_dir) / v.filename) for v in reversed(variants)}
         return _LocalGgufEntry(
             loader_id,
             str(load_dir),
@@ -470,6 +475,8 @@ def _local_gguf_entry(
             withheld = withheld,
             build_aliases = _build_family_aliases(variants) if cache_repo_dir is None else (),
             exact_builds = cache_repo_dir is None,
+            preferred_file = files[quants[0]],
+            variant_files = tuple((quant, files[quant]) for quant in quants),
         )
     except Exception:
         return None
@@ -796,7 +803,41 @@ def local_servable_model(info) -> Optional[tuple[bool, tuple[str, ...]]]:
         return None
     if not _advertises_this_ollama_row(info):
         return None
+    # Off-loop catalog scan: read the file the bare id loads, never a cloud placeholder.
+    if entry.is_gguf and hasattr(info, "_scan_native_context_length"):
+        from utils.models.gguf_metadata import read_gguf_context_length
+        from utils.paths.path_utils import file_contents_available_locally
+
+        selected = entry.preferred_file
+        info._scan_native_context_length = (
+            read_gguf_context_length(selected)
+            if selected and file_contents_available_locally(selected)
+            else None
+        )
+        info._scan_chat_capabilities = _scan_chat_capabilities(info, entry)
     return (entry.is_gguf, entry.variants)
+
+
+def _scan_chat_capabilities(info, entry: _LocalGgufEntry) -> dict[Optional[str], dict]:
+    from core.inference.model_capabilities import unloaded_gguf_capabilities
+
+    files = entry.variant_files or ((None, entry.preferred_file),)
+    roots = local_gguf_companion_roots(entry.load_path, repo_level = entry.repo_level_companions)
+    model = getattr(info, "model_id", None) or getattr(info, "id", None)
+    found = {}
+    for variant, path in files:
+        if not path:
+            continue
+        try:
+            capabilities = unloaded_gguf_capabilities(
+                path, model, load_path = entry.load_path, companion_roots = roots
+            )
+        except Exception as exc:  # noqa: BLE001 - a listing never fails for one model's details
+            logger.debug("Could not read the capabilities of %s: %s", entry.loader_id, exc)
+            continue
+        if capabilities is not None:
+            found[variant] = capabilities
+    return found
 
 
 def _advertises_this_ollama_row(info) -> bool:

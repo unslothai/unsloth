@@ -36,6 +36,8 @@ If the CUDA kernel cannot be built or loaded on NVIDIA (no NVRTC, failed compile
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
 import os
 import threading
@@ -169,6 +171,9 @@ ROCM_KERNEL_CONFIGS: dict = {
         128: {"bm": 64, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
     },
 }
+# gfx1200 / gfx1100: gfx1201's config won or was within 3% of a 49-config sweep (Qwen-Image-2.1 1024^2, Triton 3.6).
+ROCM_KERNEL_CONFIGS["gfx1200"] = ROCM_KERNEL_CONFIGS["gfx1201"]
+ROCM_KERNEL_CONFIGS["gfx1100"] = ROCM_KERNEL_CONFIGS["gfx1201"]
 # Triton stand-in when the CUDA kernel cannot load, tuned on sm80 / sm89 / sm120 (sm86 = sm80, fits its 99 KB smem).
 # 16-bit P.V beat int8 P.V on every card; sm75 has no entry (Triton cannot compile its int8 dot).
 _TRITON_SM80: dict = {
@@ -216,6 +221,9 @@ _LOADED: dict = {}
 # (device index, head dim) -> why the CUDA kernel cannot run there (NVRTC, compile, module load or launch error)
 _CUDA_FAILED: dict = {}
 STATS = {"int8": 0, "native": 0, "triton": 0}
+_QUERY_FALLBACK: contextvars.ContextVar = contextvars.ContextVar(
+    "unsloth_int8_query_fallback", default = None
+)
 _OUT_KIND = {"torch.float16": 0, "torch.bfloat16": 1, "torch.float32": 2}
 _KINDS: dict = {}  # torch dtype -> _OUT_KIND, filled on first use (torch is imported lazily)
 # Card verdicts and long / mid race floors persist per card + toolchain + these sources; sink decisions stay per
@@ -226,6 +234,7 @@ PERSIST_SOURCES = (
     "diffusion_int8_attention_triton.py",
     "diffusion_int8_attention_dispatch.py",
     "diffusion_qwenimage21_attn.py",
+    "diffusion_race_timing.py",
 )
 _PERSISTED: list = [None]
 WARM_TOKENS = 128
@@ -1842,9 +1851,23 @@ def int8_attention_impl(
                     exc,
                 )
     STATS["native"] += 1
+    if fallback is None:
+        held = _QUERY_FALLBACK.get()
+        if held is not None and held[0] is q:
+            fallback = held[1]
     with torch.autocast(q.device.type, enabled = False):
         out = fallback() if fallback is not None else native_attention(q, k, v)
     return out if getattr(out, "dtype", v.dtype) == v.dtype else out.to(v.dtype)
+
+
+@contextlib.contextmanager
+def query_fallback(query: Any, fallback: Callable) -> Any:
+    """Eager calls on ``query`` that the kernel does not run call ``fallback()``, not torch attention on every row."""
+    token = _QUERY_FALLBACK.set((query, fallback))
+    try:
+        yield
+    finally:
+        _QUERY_FALLBACK.reset(token)
 
 
 def _tracing() -> bool:
@@ -1987,6 +2010,33 @@ def _median_ms(fns: dict, rounds: int = 5) -> dict:
     return {name: sorted(ts)[len(ts) // 2] for name, ts in times.items()}
 
 
+def _race_ms(fns: dict, burst: bool = True) -> dict:
+    """``_median_ms`` for a race whose verdict is stored: at working clocks, best of alternating rounds."""
+    from .diffusion_race_timing import BURST_S, time_arms
+
+    _RACE.path = False
+    try:
+        return time_arms(fns, BURST_S if burst else 0.0)
+    finally:
+        _RACE.path = None
+
+
+def _implausible(ms: dict) -> bool:
+    """A loss at the large race size that comes from the card's clocks, not the kernel: INT8 wins at the small size,
+    where its fixed costs weigh more, or grew faster than tokens squared. 49 of 2522 logged NVIDIA races, all on one
+    RTX 5090; the 13 real losses, on other cards, grew at most 6x."""
+    rows = [ms.get(tokens) for tokens in RACE_TOKENS]
+    if not all(isinstance(row, dict) and {"int8", "incumbent"} <= set(row) for row in rows):
+        return False
+    large, small = rows
+    if large["int8"] < RACE_MARGIN * large["incumbent"]:
+        return False
+    growth = (RACE_TOKENS[0] / RACE_TOKENS[1]) ** 2
+    return (
+        small["int8"] < RACE_MARGIN * small["incumbent"] or large["int8"] > growth * small["int8"]
+    )
+
+
 def _long_aligned_keys(config: dict) -> int:
     """First long key count with a full last key tile: EVEN_K (a constexpr) makes it its own Triton binary."""
     long_keys = int(config["long_keys"])
@@ -2001,6 +2051,20 @@ def _long_aligned_check(device: Any, dtype: Any, head_dim: int, config: dict, fo
     q, k, v = probe_inputs(device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys)
     q = q[:, :LONG_PROBE_QUERIES]
     out = int8_attention(q, k, v, config = config)
+    # The EVEN_K binary is held to the ragged probe's accuracy bars too, not only to its block V^T layout (a common-mode miss)
+    acc = accuracy(out, reference_attention(q, k, v)) if bool(torch.isfinite(out).all()) else None
+    sharp = int8_attention(q * SHARP_GAIN, k * SHARP_GAIN, v, config = config)
+    sharp_cos = (
+        accuracy(sharp, reference_attention(q * SHARP_GAIN, k * SHARP_GAIN, v))["cos"]
+        if bool(torch.isfinite(sharp).all())
+        else 0.0
+    )
+    del sharp
+    found.update(
+        aligned_cos = acc["cos"] if acc else 0.0,
+        aligned_rel_l1 = acc["rel_l1"] if acc else float("inf"),
+        aligned_sharp_cos = sharp_cos,
+    )
     if found.get("vblk_equal"):
         try:
             same = torch.equal(int8_attention(q, k, v, config = {**config, "vblk": 1}), out)
@@ -2066,6 +2130,9 @@ def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[d
             acc["cos"] >= MIN_COSINE
             and acc["rel_l1"] <= MAX_REL_L1
             and sharp_cos >= MIN_SHARP_COSINE
+            and found.get("aligned_cos", 1.0) >= MIN_COSINE
+            and found.get("aligned_rel_l1", 0.0) <= MAX_REL_L1
+            and found.get("aligned_sharp_cos", 1.0) >= MIN_SHARP_COSINE
         )
     if found["ok"]:
         _LONG_VERIFIED.add(key)
@@ -2087,10 +2154,92 @@ def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[d
             index,
             hd,
             impl,
-            found.get("error") or {x: found.get(x) for x in ("cos", "rel_l1", "sharp_cos")},
+            found.get("error")
+            or {
+                x: found.get(x)
+                for x in (
+                    "cos",
+                    "rel_l1",
+                    "sharp_cos",
+                    "aligned_cos",
+                    "aligned_rel_l1",
+                    "aligned_sharp_cos",
+                )
+                if x in found
+            },
         )
     _LONG_CHECKS[key] = found
     return found
+
+
+def _prebuild(
+    device: Any,
+    dtype: Any,
+    heads: int,
+    head_dim: int,
+    timed: bool,
+    stop: Any = None,
+) -> None:
+    """Compile the Triton kernels ``_check`` is about to launch on several threads (Triton compiles outside the GIL),
+    ROCm only. Never raises: a kernel that does not build here is built, and judged, by the check."""
+    from .diffusion_native_w8a8_rdna import parallel_build_workers
+
+    if not _is_rocm() or parallel_build_workers() < 2:
+        return
+    try:
+        import torch
+        from concurrent.futures import ThreadPoolExecutor
+        from . import diffusion_int8_attention_triton as triton_kernel
+
+        config = device_config(_device_index(torch.device(device)), head_dim, "triton")
+        short = select_config(config, 0)
+        jobs = [(1000, 1000, min(int(heads), 4), short)]
+        jobs += [(tokens, tokens, int(heads), short) for tokens in RACE_TOKENS if timed]
+        if config.get("long_keys"):
+            lengths = int(config["long_keys"]) + LONG_PROBE_EXTRA, _long_aligned_keys(config)
+            layouts = [config]
+            if config.get("long_vblk_heads") and vblk_enabled():
+                layouts.append({**config, "vblk": 1})
+            jobs += [
+                (LONG_PROBE_QUERIES, keys, LONG_PROBE_HEADS, c) for keys in lengths for c in layouts
+            ]
+
+        seen: dict = {}
+
+        def build(job: tuple) -> None:
+            if stop is not None and stop.is_set():
+                return
+            queries, keys, n, cfg = job
+            triton_kernel.BUILD.on, triton_kernel.BUILD.seen = True, seen
+            try:
+                x = torch.empty((1, keys, n, head_dim), device = device, dtype = dtype)
+                _run(x[:, :queries], x, x, "triton", config = cfg)
+            except Exception:  # noqa: BLE001 - the check launches it again and reports
+                pass
+            finally:
+                triton_kernel.BUILD.on, triton_kernel.BUILD.seen = False, None
+
+        with ThreadPoolExecutor(min(parallel_build_workers(), len(jobs))) as pool:
+            list(pool.map(build, jobs))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def prebuild_check_kernels(
+    index: int,
+    heads: int,
+    head_dim: int,
+    stop: Any = None,
+) -> None:
+    """``_prebuild`` ahead of the load that will run the check (bf16, timed); ``stop`` (an Event) skips what is left.
+    Never raises."""
+    try:
+        import torch
+        if implementation(index, head_dim) == "triton":
+            with torch.cuda.device(index):
+                _prebuild(torch.device("cuda", index), torch.bfloat16, heads, head_dim, True, stop)
+    except Exception:  # noqa: BLE001 - the check builds them
+        pass
 
 
 def _check(
@@ -2108,6 +2257,8 @@ def _check(
     import torch
 
     out: dict = {"ok": False, "ms": {}, "min_tokens": None, "impl": impl}
+    if impl == "triton":
+        _prebuild(device, dtype, heads, head_dim, timed)
     try:
         with torch.no_grad():
             q, k, v = probe_inputs(device, dtype, 1000, min(int(heads), 4), head_dim)
@@ -2135,25 +2286,59 @@ def _check(
             out["long"] = long
     if not out["ok"] or not timed:
         return out
-    wins = {}
-    for tokens in RACE_TOKENS:
-        with torch.no_grad():
-            q, k, v = probe_inputs(device, dtype, tokens, heads, head_dim, seed = tokens)
-            fns = {
-                "incumbent": (lambda: incumbent(q, k, v))
-                if incumbent
-                else (lambda: native_attention(q, k, v)),
-                "int8": lambda: int8_attention(q, k, v),
-            }
-            try:
-                ms = _median_ms(fns)
-            except torch.OutOfMemoryError:
-                raise
-            except Exception as exc:  # noqa: BLE001 -- an incumbent that cannot be timed is kept
-                out["error"] = repr(exc)[:300]
-                return out
-        out["ms"][tokens] = {name: round(value, 4) for name, value in ms.items()}
-        wins[tokens] = ms["int8"] < RACE_MARGIN * ms["incumbent"]
+    from .diffusion_race_timing import Times, settle
+
+    def arms(q: Any, k: Any, v: Any) -> dict:
+        return {
+            "incumbent": (lambda: incumbent(q, k, v))
+            if incumbent
+            else (lambda: native_attention(q, k, v)),
+            "int8": lambda: int8_attention(q, k, v),
+        }
+
+    # both sizes up front: the host needs up to half a second for them, long enough for the card's clocks to drop
+    fns = {
+        tokens: arms(*probe_inputs(device, dtype, tokens, heads, head_dim, seed = tokens))
+        for tokens in RACE_TOKENS
+    }
+
+    def measure(first: bool) -> Times:
+        got, steady = Times(), True
+        for tokens in RACE_TOKENS:
+            with torch.no_grad():
+                ms = _race_ms(fns[tokens], burst = first and tokens == RACE_TOKENS[0])
+            got.update({(tokens, name): value for name, value in ms.items()})
+            steady = steady and getattr(ms, "steady", True)
+            got.awake_s = getattr(ms, "awake_s", got.awake_s)
+        got.steady = steady
+        return got
+
+    def rows(got: dict) -> dict:
+        return {
+            tokens: {name: got[(tokens, name)] for name in ("incumbent", "int8")}
+            for tokens in RACE_TOKENS
+        }
+
+    def beats(row: dict) -> bool:
+        return row["int8"] < RACE_MARGIN * row["incumbent"]
+
+    try:
+        best = settle(
+            measure,
+            lambda got: all(beats(row) for row in rows(got).values()),
+            lambda got: not _implausible(rows(got)),
+        )
+    except torch.OutOfMemoryError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- an incumbent that cannot be timed is kept
+        out["error"] = repr(exc)[:300]
+        return out
+    out["ms"] = {
+        tokens: {name: round(value, 4) for name, value in row.items()}
+        for tokens, row in rows(best).items()
+    }
+    out["settled"] = bool(best.settled)
+    wins = {tokens: beats(row) for tokens, row in rows(best).items()}
     large, small = RACE_TOKENS
     if wins[large]:
         out["min_tokens"] = 0 if wins[small] else (large + small) // 2
@@ -2167,6 +2352,8 @@ def _verdict_key(key: tuple) -> str:
 
 def _storable(found: dict) -> bool:
     long = found.get("long") or {}
+    if found.get("settled") is False:  # timed on a disturbed card: raced again at the next start
+        return False
     if found.get("error") or found.get("failed") or long.get("failed") or long.get("vblk_error"):
         return False
     return not (
@@ -2243,6 +2430,8 @@ def _adopt_verdict(index: int, dtype: Any, head_dim: int, key: tuple) -> Optiona
     found["ms"] = {
         int(t): v for t, v in (found.get("ms") or {}).items()
     }  # JSON keys come back as strings
+    if _implausible(found["ms"]):
+        return None
     if found.get("ok"):
         try:
             _warm(index, dtype, head_dim, impl, found)
@@ -2384,24 +2573,23 @@ def int8_processors(transformer: Any) -> list:
 
 def _sdpa_incumbent(backend: Any) -> tuple:
     """(name, callable) for a processor's native backend: torch attention pinned the way the processor pins it."""
-    import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .diffusion_sdpa_pin import CUDNN, FLASH, pinned_sdpa
 
     value = str(getattr(backend, "value", backend)) if backend is not None else "native"
     kernel = {
-        "_native_cudnn": SDPBackend.CUDNN_ATTENTION,
-        "_native_flash": SDPBackend.FLASH_ATTENTION,
+        "_native_cudnn": CUDNN,
+        "_native_flash": FLASH,
     }.get(value)
     if kernel is None:
         return "native", native_attention
 
     def run(q: Any, k: Any, v: Any) -> Any:
-        with sdpa_kernel(kernel):
-            out = F.scaled_dot_product_attention(
-                q.to(v.dtype).permute(0, 2, 1, 3),
-                k.to(v.dtype).permute(0, 2, 1, 3),
-                v.permute(0, 2, 1, 3),
-            )
+        out = pinned_sdpa(
+            kernel,
+            q.to(v.dtype).permute(0, 2, 1, 3),
+            k.to(v.dtype).permute(0, 2, 1, 3),
+            v.permute(0, 2, 1, 3),
+        )
         return out.permute(0, 2, 1, 3)
 
     return value, run

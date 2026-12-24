@@ -282,6 +282,7 @@ def _run_padded_loop(*, returns_hidden_states, signal):
         ],
         "logits_to_keep": KEEP,
         "max_left_pad": MAX_LEFT_PAD,
+        "_sampling_support": None,
         "multiplier": MULTIPLIER,
         "logit_scale_multiply": 0,
         "logit_scale_divide": 0,

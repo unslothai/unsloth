@@ -54,9 +54,22 @@ _RANK_NEUTRAL_READS = {
         "unsloth/device_type.py:distributed_launch",
         "unsloth/models/_utils.py:<module>",
     ),
+    # _SHARED_BF16: only _bf16_on_device reads it, for a CUDA tensor's card.
+    (
+        "WORLD_SIZE",
+        "unsloth/device_type.py:distributed_launch",
+        "unsloth/utils/attention_dispatch.py:<module>",
+    ),
 }
 # Read by the CUDA / ROCm runtimes outside os.environ, so compared whatever the recorder saw.
-_DEVICE_MASKS = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+_DEVICE_MASKS = (
+    "CUDA_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "ZE_AFFINITY_MASK",
+)
+# Equal on a host with no GPU: hide_accelerators() sets -1 in some harnesses' ranks, the zygote has it unset.
+_HIDES_ALL = {"ZE_AFFINITY_MASK": (None, "", "-1")}
 # Environment scans during the import that only look at names with a prefix: (scanning function) -> prefix.
 _PREFIX_SCANS = {
     "unsloth_zoo/disk_utils.py:is_colab_environment": "COLAB_",
@@ -576,6 +589,8 @@ else:  # pragma: no cover
 def _no_gpu_host() -> bool:
     try:
         import torch
+        if hasattr(torch, "xpu") and torch.xpu.is_available():
+            return False
         return torch.cuda.device_count() == 0 and not getattr(torch.version, "hip", None)
     except Exception:
         return False
@@ -744,6 +759,24 @@ def _apply_globals(snap):
     sys.meta_path[:] = snap["meta_path"]
     sys.path_hooks[:] = snap["path_hooks"]
     sys.path_importer_cache.clear()
+
+
+def _stop_tqdm_monitor():
+    """Ends tqdm's monitor thread, the one Python thread the imports leave: with kernels installed (a
+    transformers >= 5.25 dependency) bitsandbytes fetches its CPU kernel from the Hub on import, and that
+    download's progress bar starts it. It only sleeps on an Event between bar checks; tqdm starts a new one
+    in the rank at its next bar. Found by thread, as the bar is a subclass (huggingface_hub's) that holds it."""
+    import threading
+
+    monitor_type = getattr(sys.modules.get("tqdm._monitor"), "TMonitor", None)
+    if monitor_type is None:
+        return
+    for thread in threading.enumerate():
+        if isinstance(thread, monitor_type):
+            thread.exit()
+            owner = getattr(thread, "tqdm_cls", None)
+            if owner is not None and owner.__dict__.get("monitor") is thread:
+                owner.monitor = None
 
 
 def _stdlib_imported_by_the_conftest() -> list:
@@ -919,6 +952,7 @@ def _preload(spec_path: str) -> None:
         )
         import threading
 
+        _stop_tqdm_monitor()
         # A live Python thread could hold a lock the forked rank waits on forever: no zygote.
         status["native_threads"] = len(os.listdir("/proc/self/task"))
         if threading.active_count() != 1:
@@ -1136,16 +1170,18 @@ def _why_not(module) -> str | None:
         if (
             key in _DEVICE_MASKS
             and _Z["spec"]["no_gpu_host"]
-            and env.get(key) in (None, "")
-            and value in (None, "")
+            and env.get(key) in _HIDES_ALL.get(key, (None, ""))
+            and value in _HIDES_ALL.get(key, (None, ""))
         ):
             continue
-        if _Z["rank_neutral"] and all(
-            (key, reader, caller) in _RANK_NEUTRAL_READS
+        unlisted = sorted(
+            f"{reader} from {caller}"
             for reader, caller in _Z["env_readers"].get(key, ())
-        ):
+            if (key, reader, caller) not in _RANK_NEUTRAL_READS
+        )
+        if _Z["rank_neutral"] and not unlisted:
             continue
-        return f"env {key}"
+        return f"env {key}" + (f" (read by {', '.join(unlisted)})" if unlisted else "")
     for scan in _Z["env_scans"]:
         prefix = _PREFIX_SCANS.get(scan)
         if prefix is None:
@@ -1420,4 +1456,10 @@ if os.environ.get(_SPEC_ENV) and __name__ == "rank_zygote":
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--summary":
-        print(json.dumps(summary(sys.argv[2]), indent = 2))
+        found = summary(sys.argv[2])
+        print(json.dumps(found, indent = 2))
+        if found["counts"]["respawn"] and not found["counts"]["hit"]:
+            # The tests still pass then, only slower, so nothing else shows it.
+            print(
+                "::warning title=Rank zygote unused::every forked rank that ran the conftest started again"
+            )

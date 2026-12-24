@@ -526,3 +526,75 @@ def test_substep_hook_stays_until_the_first_step_ends():
     # A step_end before any optimizer step (a resumed run's first callback) leaves the first-step reports on.
     callback.on_step_end(args, state, control)
     assert not _substep_hook_is_trainer_default(callback)
+
+
+class UnslothDataProgress:
+    def __init__(self, last_warning = None):
+        self.last_warning = last_warning
+
+
+LAYOUT_WARNING = (
+    "Unsloth: resuming at step 2 with 16 samples per optimizer step (per-device 4 x accumulation 4 x 1 "
+    "data-parallel processes), but the checkpoint was trained with 8."
+)
+
+
+def _drive_with_layout(
+    owner,
+    last_warning,
+    steps = 2,
+    start_step = 2,
+):
+    data_progress = UnslothDataProgress()
+    owner.trainer = SimpleNamespace(
+        callback_handler = SimpleNamespace(callbacks = [object(), data_progress])
+    )
+    callback = owner._create_progress_callback()
+    state = _state()
+    state.global_step = start_step
+    control = SimpleNamespace(should_training_stop = False)
+    # Core's on_train_begin runs after Studio's, so set its warning after Studio's begin.
+    callback.on_train_begin(None, state, control)
+    data_progress.last_warning = last_warning
+    for step in range(start_step + 1, start_step + steps + 1):
+        callback.on_step_begin(None, state, control)
+        state.global_step = step
+        callback.on_step_end(None, state, control)
+    callback.on_train_end(None, state, control)
+
+
+def test_resume_layout_warning_reaches_the_parent_once():
+    owner = _make_owner()
+    backend = TrainingBackend()
+    event_queue = _FakeQueue()
+    owner.add_progress_callback(_create_trainer_progress_callback(event_queue))
+
+    _drive_with_layout(owner, LAYOUT_WARNING, steps = 3)
+    for event in event_queue.events:
+        backend._handle_event(event)
+
+    warnings = [event["message"] for event in event_queue.events if event["type"] == "warning"]
+    assert warnings == [LAYOUT_WARNING]
+    assert backend._progress.warnings == [LAYOUT_WARNING]
+
+
+@pytest.mark.parametrize("last_warning", [None, ""])
+def test_unchanged_resume_layout_records_no_warning(last_warning):
+    owner = _make_owner()
+    _drive_with_layout(owner, last_warning)
+    assert owner.training_progress.warnings == []
+
+
+def test_resume_at_the_last_step_still_reports_the_layout_warning():
+    owner = _make_owner()
+    _drive_with_layout(owner, LAYOUT_WARNING, steps = 0)
+    assert owner.training_progress.warnings == [LAYOUT_WARNING]
+
+
+def test_older_core_without_the_layout_callback_records_nothing():
+    owner = _make_owner()
+    owner.trainer = SimpleNamespace(callback_handler = SimpleNamespace(callbacks = [object()]))
+    _drive(owner._create_progress_callback(), steps = 2)
+    owner.trainer = None
+    _drive(owner._create_progress_callback(), steps = 2)
+    assert owner.training_progress.warnings == []
