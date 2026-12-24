@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from loggers import get_logger
+from utils.checkpoint_config import read_checkpoint_config
 
 logger = get_logger(__name__)
 
@@ -93,16 +94,12 @@ class MlxMemoryBreakdown:
 
 
 def _snapshot_config(model_dir: str) -> Optional[dict]:
-    path = os.path.join(model_dir, "config.json")
     try:
-        with open(path, "r", encoding = "utf-8") as handle:
-            config = json.load(handle)
+        config = read_checkpoint_config(model_dir)
     except Exception as exc:
-        logger.debug("MLX estimate could not read %s: %s", path, exc)
+        logger.debug("MLX estimate could not read the config of %s: %s", model_dir, exc)
         return None
-    if not isinstance(config, dict):
-        return None
-    return _as_the_loader_reads_it(config)
+    return None if config is None else _as_the_loader_reads_it(config)
 
 
 def _as_the_loader_reads_it(config: dict) -> dict:
@@ -350,8 +347,7 @@ def _safetensors_header(shard: str) -> dict:
 
 def mlx_saved_16bit_dtype(model_dir: str, *, vision: bool) -> Optional[str]:
     try:
-        with open(os.path.join(model_dir, "config.json"), encoding = "utf-8") as handle:
-            config = json.load(handle)
+        config = read_checkpoint_config(model_dir)
         text_config = config.get("text_config") or {}
         if any(
             section.get(key)
