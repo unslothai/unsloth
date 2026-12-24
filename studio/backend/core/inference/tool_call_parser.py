@@ -185,7 +185,7 @@ INTENT_SIGNAL = re.compile(
     r"|"
     r"\bhere['\u2019]?s (?:my |the |a )?(?:plan|approach)"
     r"|"
-    r"\b(?:now i|next i)\b"
+    r"\b(?:now i|next i)\b(?!\s+have\b(?!\s+to\b))"
     r")"
 )
 # Matches the GGUF default of 3 re-prompts; the safetensors and MLX loops inherit this cap from here.
@@ -246,9 +246,22 @@ def _mask_quote(match: re.Match) -> str:
     return (quoted[0] + first).ljust(len(quoted) - 1) + quoted[-1]
 
 
+# A promise about later replies ("I'll remember that", "from now on I'll ...") is not work left in this one.
+_STANDING_PROMISE = re.compile(
+    r"(?i)\b(?:i['’]ll|i\s+will)\s+(?:(?:also|always|definitely)\s+)?"
+    r"(?:remember\b(?!\s+to\b)|(?:keep|bear)\s+(?:that|this|it|them|these|those)\s+in\s+mind\b)"
+    r"(?![^.!?\n]*\b(?:and|then|by|let me|now)\b(?!\s+on\b))"
+    r"|(?<![^.!?\n])(?![^.!?\n]*\blet me\b)[^.!?\n\"`“]*\b(?:from\s+now\s+on|going\s+forward|next\s+time"
+    r"|in\s+(?:all\s+|any\s+)?future\s+(?:repl(?:y|ies)|answers?|messages?|sessions?|chats?|turns?))\b[^.!?\n]*"
+)
+
+
 def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     stripped = text.strip()
-    if not 0 < len(stripped) < REPROMPT_MAX_CHARS or INTENT_SIGNAL.search(stripped) is None:
+    if not 0 < len(stripped) < REPROMPT_MAX_CHARS:
+        return False
+    stripped = _STANDING_PROMISE.sub("", stripped).strip()
+    if INTENT_SIGNAL.search(stripped) is None:
         return False
     # A nudge would answer a shown request as yes, even with "(yes/no)" after it (#21660); reasoning-only is still nudged.
     tail = stripped if shown else ""

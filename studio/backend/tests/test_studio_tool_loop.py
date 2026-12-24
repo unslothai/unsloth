@@ -1607,7 +1607,53 @@ def test_a_stalled_model_is_nudged_to_act(executed):
 
     assert [c["name"] for c in executed] == ["web_search"]
     second = transport.requests[1]["messages"]
-    assert second[-1]["role"] == "user"
+    assert [message["role"] for message in second] == ["user", "assistant", "user"]
+    assert second[0]["content"] == "hi"
+    assert second[1]["content"] == "I'll search for that now."
+
+
+def test_a_stall_after_a_tool_is_replayed_too(executed):
+    stall = "Let me check the second page."
+    transport = FakeTransport(
+        [
+            _shared_setup_1().turns[0],
+            [_sse({"content": stall}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "answer"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [PY], nudge_tool_calls = True)
+
+    last = transport.requests[-1]["messages"]
+    assert [message["role"] for message in last] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+    ]
+    assert last[3]["content"] == stall
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Got it. I'll remember that from now on.",
+        "Done. I'll keep that in mind for the next session.",
+        "The file is saved. Next time I'll run the tools first.",
+        "Fixed. Now I have both files in sync.",
+    ],
+)
+def test_a_finished_reply_with_a_promise_is_not_answered_again(executed, reply):
+    transport = FakeTransport(
+        [
+            [_sse({"content": reply}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "SECOND ANSWER"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport, nudge_tool_calls = True)
+
+    assert _visible_text(lines) == reply
+    assert len(transport.requests) == 1
 
 
 def test_a_stalled_model_is_not_nudged_by_default(executed, monkeypatch):

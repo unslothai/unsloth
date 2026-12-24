@@ -3401,6 +3401,33 @@ class TestGGUFSafetensorsHealingParity:
             assert not shared_re.search(plain), f"wrongly fired on {plain!r}"
             assert not shared_fn(plain), f"helper wrongly fired on {plain!r}"
 
+    def test_a_promise_about_later_replies_is_not_a_plan(self):
+        from core.inference.tool_call_parser import is_short_intent_without_action as shared_fn
+        for promise in (
+            "Got it. I'll remember that.",
+            "Noted, I will always remember this preference.",
+            "Done. I'll keep that in mind for the next session.",
+            "You're right, sorry. From now on I'll put tool calls before the reply.",
+            "Saved. Going forward I'll use British spelling and short sentences.",
+            "The file is written. Next time I'll run the tools first.",
+            "Understood. I'll keep the answers short in future replies.",
+            "Fixed. Now I have both files in sync.",
+        ):
+            assert not shared_fn(promise), f"nudged a finished reply: {promise!r}"
+
+        for plan in (
+            "I'll remember to check the logs, so let me look now.",
+            "I'll remember that. Let me save it to memory.",
+            "I'll remember that and save it to memory.",
+            "I'll remember that by updating the notes file.",
+            "From now on I'll use tabs, let me update the file.",
+            "Next time I'll ask first. For now I'll search the docs.",
+            'I\'ll search for "Next Time I Fall" lyrics.',
+            "Now I have to call web_search",
+            "Now I have the results, so I'll check the second page.",
+        ):
+            assert shared_fn(plan), f"missed the plan in {plan!r}"
+
     def test_a_turn_closing_on_a_question_to_the_user_is_not_a_plan(self):
         from core.inference.tool_call_parser import (
             INTENT_SIGNAL as shared_re,

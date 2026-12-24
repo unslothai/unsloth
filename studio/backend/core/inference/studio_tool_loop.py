@@ -2080,8 +2080,8 @@ async def _stream_with_studio_tools(
                 thought_nudged = thought_nudged or thought_only
                 last_reprompt_text = intent_text
                 stalled_hosted = turn.hosted_replay_text()
-                if stalled_hosted:
-                    # A hosted tool ran with no local call after it; this path skips the replay the reprompt relies on.
+                if stalled_hosted or visible_answer.strip():
+                    # Without its own reply in the prompt the model answers the same message again.
                     stalled_message: dict[str, Any] = {
                         "role": "assistant",
                         "content": visible_answer,
