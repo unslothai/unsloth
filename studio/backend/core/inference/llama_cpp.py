@@ -68529,7 +68529,7 @@ class LlamaCppBackend:
         )
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES
         from core.inference.tool_loop_controller import redact_studio_credentials
-        from core.inference.tools import save_cut_call
+        from core.inference.tools import save_beside_output
 
         _open_reply = OpenReply()
         _outlined = True
@@ -69112,8 +69112,8 @@ class LlamaCppBackend:
             )
 
         def _with_open_calls(calls, text, thought, carried, written, spent, prompt_tokens):
-            """The conversation ending in the cut reply, still open in its last call, and that reply,
-            or None when the server cannot go on with it or no window holds it."""
+            """The conversation ending in the cut reply, open in its last call, and that reply; None
+            when the server cannot go on with it or no window holds it."""
             window = self._effective_context_length
             base = list(conversation)
             if _resume_kind is not None and not _open_reply:
@@ -69181,7 +69181,7 @@ class LlamaCppBackend:
                 turn = cut_turn(
                     calls,
                     save = lambda body: (
-                        save_cut_call(body, session_id) if reads_files else (None, True)
+                        save_beside_output(body, session_id) if reads_files else (None, True)
                     ),
                     room_chars = int(float(f"{room * written / spent:.2g}")) if spent else 0,
                 )
@@ -71156,7 +71156,7 @@ class LlamaCppBackend:
                     # ── DRAINING path: assemble tool_calls ──
                     tool_calls = None
                     if _open_reply:
-                        # One reply again: what it said before the calls, and the calls as a whole.
+                        # One reply again.
                         content_accum = _open_reply.text + content_accum
                         reasoning_accum = _open_reply.thought + reasoning_accum
                         conversation[:] = conversation[:-1]
@@ -71167,8 +71167,7 @@ class LlamaCppBackend:
                             [tool_calls_acc[key] for key in (_taken_up, *_later)], _carried_args[-1]
                         )
                         if _copy:
-                            # It goes on from before the copy, once without an outline to copy. What it
-                            # called after that is for it to call again.
+                            # From before the copy once more, without an outline to copy.
                             _iter_finish_reason = "length"
                             _copied_alone = not (_outlined or _copy[1])
                             _outlined = _copied_alone
