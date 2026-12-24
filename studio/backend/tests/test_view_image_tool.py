@@ -85,6 +85,13 @@ def test_code_interpreter_prefix_maps_to_workdir(workdir, path):
     assert view_image("/mnt/data/../../etc/passwd", str(workdir)).startswith("Error:")
 
 
+def test_mounted_folder_is_not_mapped_to_workdir(workdir, tmp_path_factory, monkeypatch):
+    mount = tmp_path_factory.mktemp("workspace")
+    monkeypatch.setattr(tools, "_MISSING_PATH_PREFIXES", (str(mount),))
+    result = view_image(f"{mount}/image.png", str(workdir))
+    assert result == "Error: image is outside this conversation's working directory."
+
+
 @pytest.mark.parametrize("bypass", [False, True])
 def test_cannot_read_outside_even_with_full_access(workdir, bypass):
     outside = workdir.parent / "outside.png"

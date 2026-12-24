@@ -40,7 +40,7 @@ def _strip_habit_prefix(path: str, root: str) -> str:
     except ValueError:
         pass
     for prefix in _MISSING_PATH_PREFIXES:
-        if path == prefix or path.startswith(prefix + "/"):
+        if (path == prefix or path.startswith(prefix + "/")) and not os.path.exists(prefix):
             return path[len(prefix) :].lstrip("/") or "."
     return path
 

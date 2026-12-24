@@ -291,6 +291,25 @@ class TestReviewFindings:
         assert not result.startswith("Error:")
         assert (workdir / "out.txt").read_text() == "hi\n"
 
+    @pytest.fixture
+    def mount(self, tmp_path_factory, monkeypatch):
+        root = tmp_path_factory.mktemp("workspace")
+        monkeypatch.setattr(tools, "_MISSING_PATH_PREFIXES", (str(root), "/mnt/data"))
+        return root
+
+    def test_a_new_file_in_a_mounted_folder_is_not_reported_created(self, workdir, mount):
+        path = f"{mount}/host/notes.md"
+        result = _edit(path = path, old_string = "", new_string = "hi\n")
+        assert result.startswith(f"Error: '{path}' is outside")
+        assert "use python or terminal with that same path" in result
+        assert not (workdir / "host").exists()
+
+    def test_a_file_in_a_mounted_folder_is_not_reported_missing(self, workdir, mount):
+        (mount / "README.md").write_text("# A\n")
+        result = _edit(path = f"{mount}/README.md", old_string = "# A", new_string = "# B")
+        assert result.startswith("Error:") and "does not exist" not in result
+        assert (mount / "README.md").read_text() == "# A\n"
+
     def test_a_concurrent_write_is_not_silently_reverted(self, workdir):
         target = workdir / "s.py"
         target.write_text("A = 1\nB = 2\n")
