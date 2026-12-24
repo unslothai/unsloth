@@ -727,13 +727,15 @@ def _allows_null(schema: Any) -> bool:
     kind = schema.get("type")
     return (
         "type" not in schema
-        and not any(k in schema for k in ("anyOf", "oneOf", "enum", "const"))
+        and not any(k in schema for k in ("anyOf", "oneOf", "allOf", "enum", "const"))
         or kind == "null"
         or (isinstance(kind, list) and "null" in kind)
         or schema.get("nullable") is True
         or None in (schema.get("enum") or ())
         or ("const" in schema and schema["const"] is None)
         or any(_allows_null(s) for k in ("anyOf", "oneOf") for s in schema.get(k) or ())
+        or ("type" not in schema and bool(schema.get("allOf")))
+        and all(_allows_null(s) for s in schema["allOf"])
     )
 
 
@@ -742,7 +744,7 @@ def _resolved(
     root: dict,
     depth: int = 0,
 ) -> Any:
-    """The schema with its local $ref, and those of its anyOf/oneOf members, followed."""
+    """The schema with its local $ref, and those of its anyOf/oneOf/allOf members, followed."""
     if not isinstance(schema, dict) or depth > 16:
         return schema
     ref = schema.get("$ref")
@@ -756,7 +758,7 @@ def _resolved(
             return _resolved({**target, **rest}, root, depth + 1)
     members = {
         k: [_resolved(s, root, depth + 1) for s in schema[k]]
-        for k in ("anyOf", "oneOf")
+        for k in ("anyOf", "oneOf", "allOf")
         if isinstance(schema.get(k), list)
     }
     return {**schema, **members} if members else schema
@@ -765,12 +767,12 @@ def _resolved(
 def _with_members(schema: Any) -> list[dict]:
     if not isinstance(schema, dict):
         return []
-    members = [s for k in ("anyOf", "oneOf") for s in schema.get(k) or ()]
+    members = [s for k in ("anyOf", "oneOf", "allOf") for s in schema.get(k) or ()]
     return [schema] + [s for m in members for s in _with_members(m)]
 
 
 def _without_padding_in(value: Any, schemas: list, root: dict) -> Any:
-    """Drop the nulls no schema allows, at any depth. Objects without declared properties stay."""
+    """Drop the nulls no schema allows, at any depth. Objects whose schema names no keys stay."""
     known = [s for schema in schemas for s in _with_members(_resolved(schema, root))]
     if isinstance(value, list):
         items = [s["items"] for s in known if isinstance(s.get("items"), dict)]
@@ -778,11 +780,13 @@ def _without_padding_in(value: Any, schemas: list, root: dict) -> Any:
     if not isinstance(value, dict):
         return value
     declared = [s["properties"] for s in known if isinstance(s.get("properties"), dict)]
-    if not declared:
+    others = [s.get("additionalProperties") for s in known]
+    others = [{} if s is True else s for s in others if s is True or isinstance(s, dict)]
+    if not declared and not others:
         return value
     out = {}
     for k, v in value.items():
-        own = [props[k] for props in declared if k in props]
+        own = [props[k] for props in declared if k in props] or others
         if v is not None:
             out[k] = _without_padding_in(v, own, root)
         elif any(_allows_null(_resolved(s, root)) for s in own):
@@ -1366,10 +1370,15 @@ def build_rl_trainer(
             world = max(int(os.environ.get("WORLD_SIZE") or 1), 1)
         except ValueError:
             world = 1
+        from core.training.parallel_launch import data_parallel_size, world_size
+
+        # Tensor or context parallel peers train the same rows, so each rank needs whole groups.
+        peers = max(world_size() // data_parallel_size(), 1)
+        spread = world if peers == 1 else 1
         device_batch = int(grpo_base.get("per_device_train_batch_size") or 1)
         accumulation = int(grpo_base.get("gradient_accumulation_steps") or 1)
         if (
-            device_batch * world * accumulation
+            device_batch * spread * accumulation
         ) % num_generations and device_batch < num_generations:
             # As Unsloth's GRPOConfig does: a step trains whole prompt groups, as the notebooks do.
             device_batch = grpo_base["per_device_train_batch_size"] = num_generations
@@ -1378,13 +1387,14 @@ def build_rl_trainer(
                     f"GRPO trains whole groups of {num_generations} generations per step, so the "
                     f"batch size was raised to {num_generations}."
                 )
-        batch = device_batch * world
+        batch = device_batch * spread
         per_step = batch * accumulation
         if per_step % num_generations:
             # TRL wants a generation batch divisible by both the global batch and num_generations.
             group = batch * num_generations // math.gcd(batch, num_generations)
-            grpo_base["generation_batch_size"] = -(-per_step // group) * group
-        prompts = grpo_base.get("generation_batch_size", per_step) // num_generations
+            per_step = -(-per_step // group) * group
+            grpo_base["generation_batch_size"] = per_step * (world // spread)
+        prompts = per_step * (world // peers // spread) // num_generations
         try:
             rows = len(train_dataset)
         except TypeError:
@@ -1398,7 +1408,7 @@ def build_rl_trainer(
             )
         eval_batch = grpo_base.get("per_device_eval_batch_size")
         if eval_batch:
-            step = num_generations // math.gcd(world, num_generations)
+            step = num_generations // math.gcd(spread, num_generations)
             grpo_base["per_device_eval_batch_size"] = -(-int(eval_batch) // step) * step
         args = _build_config(
             trl.GRPOConfig,

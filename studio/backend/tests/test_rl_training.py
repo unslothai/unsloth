@@ -748,6 +748,57 @@ def test_grpo_generation_batch_counts_every_process(monkeypatch):
     assert kw["args"].generation_batch_size is None
 
 
+@pytest.mark.parametrize(
+    "layout, world, batch, accumulation, rows, trained, generation_batch",
+    [
+        ("tp=2", 2, 2, 4, 2, 2, None),
+        ("cp=2", 2, 2, 4, 2, 2, None),
+        ("dp=2,tp=2", 4, 2, 4, 4, 2, None),
+        # Half a group per rank would fit the two processes together, but not one of them.
+        ("tp=2", 2, 1, 2, 2, 4, None),
+        ("tp=2", 2, 6, 1, 3, 6, 24),
+        ("dp=2", 2, 2, 4, 4, 2, None),
+    ],
+)
+def test_grpo_prompt_groups_count_data_replicas(
+    monkeypatch, layout, world, batch, accumulation, rows, trained, generation_batch
+):
+    monkeypatch.setenv("WORLD_SIZE", str(world))
+    monkeypatch.setenv("UNSLOTH_STUDIO_PARALLEL_WORLD", str(world))
+    monkeypatch.setenv("UNSLOTH_PARALLEL", layout)
+    fake = types.SimpleNamespace(
+        GRPOConfig = _FakeGRPOConfigWithGenBatch, GRPOTrainer = lambda **kw: kw
+    )
+    monkeypatch.setitem(sys.modules, "trl", fake)
+    spec = {
+        "name": "len",
+        "rule": {"type": "length", "max_chars": 9, "score": {"over": -1.0, "under": 0.0}},
+    }
+
+    def build(count):
+        return build_rl_trainer(
+            "grpo",
+            model = None,
+            tokenizer = None,
+            train_dataset = Dataset.from_list([{"prompt": f"p{i}"} for i in range(count)]),
+            eval_dataset = None,
+            config_args = {
+                "output_dir": "o",
+                "max_seq_length": 512,
+                "per_device_train_batch_size": batch,
+                "gradient_accumulation_steps": accumulation,
+            },
+            settings = {"num_generations": 4},
+            reward_specs = [spec],
+        )
+
+    args = build(rows)["args"]
+    assert args.per_device_train_batch_size == trained
+    assert args.generation_batch_size == generation_batch
+    with pytest.raises(ValueError, match = f"at least {rows} prompts per step"):
+        build(rows - 1)
+
+
 def test_resume_refuses_a_changed_reward_set():
     from types import SimpleNamespace as S
 
@@ -2026,6 +2077,36 @@ def test_padding_inside_nested_tool_arguments_is_dropped():
         "note": {"text": None},
         "extra": {"x": None},
     }
+
+
+@pytest.mark.parametrize(
+    "schema, kept",
+    [
+        ({"additionalProperties": {"type": ["string", "null"]}}, True),
+        ({"additionalProperties": True}, True),
+        ({"additionalProperties": {"type": "string"}}, False),
+        ({"additionalProperties": False}, False),
+        ({}, False),
+    ],
+)
+def test_additional_tool_arguments_keep_the_nulls_their_schema_allows(schema, kept):
+    parameters = {"properties": {"query": {"type": "string"}}, **schema}
+    arguments = {"query": "Paris", "units": None}
+    expected = arguments if kept else {"query": "Paris"}
+    assert _tool_arguments(arguments, parameters) == expected
+    nested = {"properties": {"inner": parameters}}
+    assert _tool_arguments({"inner": arguments}, nested) == {"inner": expected}
+
+
+def test_all_of_tool_arguments_follow_the_referenced_schema():
+    parameters = {
+        "$defs": {"Place": {"type": "object", "properties": {"city": {"type": "string"}}}},
+        "properties": {
+            "home": {"allOf": [{"$ref": "#/$defs/Place"}]},
+            "work": {"allOf": [{"$ref": "#/$defs/Place"}]},
+        },
+    }
+    assert _tool_arguments({"home": {"city": None}, "work": None}, parameters) == {"home": {}}
 
 
 def test_json_string_tool_arguments_keep_their_nulls():
