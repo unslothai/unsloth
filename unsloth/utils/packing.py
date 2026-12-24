@@ -1065,6 +1065,9 @@ def _iter_mamba2_install_namespaces(mamba2_modules):
         ns = getattr(modeling, "__dict__", None)
         if take(ns):
             yield ns
+        home = _conv_home(ns) if isinstance(ns, dict) else None
+        if take(home):
+            yield home
     for name, mod in list(sys.modules.items()):
         lname = (name or "").lower()
         if not any(s in lname for s in _MAMBA2_NAMESPACE_SUBSTR):
@@ -1448,6 +1451,30 @@ def _hub_closure(fn) -> dict:
     return {}
 
 
+def _conv_home(namespace):
+    """The modeling globals a compiled copy lacks: transformers >= 5.26 mixers call `causal_conv1d_forward`, which reads
+    `causal_conv1d_fn` from the module it was defined in, and the copy imports only the names it uses."""
+    forward = namespace.get("causal_conv1d_forward")
+    if forward is None or callable(namespace.get("causal_conv1d_fn")):
+        return None
+    if not inspect.isfunction(forward):
+        # `kernels` turns the function into a module that holds it in a closure cell.
+        from ..models._block_compile import _hub_func_cell
+        cell = _hub_func_cell(getattr(type(forward), "forward", None))
+        try:
+            forward = cell.cell_contents if cell is not None else None
+        except ValueError:
+            forward = None
+    home = getattr(inspect.unwrap(forward), "__globals__", None) if callable(forward) else None
+    return home if home is not namespace else None
+
+
+def _mixer_globals(module) -> dict:
+    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
+    home = _conv_home(globs)
+    return globs if home is None else {**home, **globs}
+
+
 def _is_kwargs_mixer(module) -> bool:
     if hasattr(module, "cuda_kernels_forward") or "causal_conv1d_fn" in vars(module):
         return False
@@ -1457,8 +1484,7 @@ def _is_kwargs_mixer(module) -> bool:
         return False
     if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
         return False
-    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
-    return "implementation" in _hub_closure(globs.get("causal_conv1d_fn"))
+    return "implementation" in _hub_closure(_mixer_globals(module).get("causal_conv1d_fn"))
 
 
 # unsloth-zoo's Triton GDN conv looks like the hub "torch function" but honours seq_idx on all paths.
@@ -1518,7 +1544,7 @@ def _kwargs_kernels_available(modules, recurrent_ids = ()) -> Optional[str]:
     for module in modules:
         if type(module).__name__ in _KWARGS_SHORT_CONVS and _zoo_seq_idx_conv() is not None:
             continue
-        globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
+        globs = _mixer_globals(module)
         kernels = {n: globs[n] for n in _KWARGS_KERNELS if callable(globs.get(n))}
         if "causal_conv1d_fn" not in kernels:
             return f"{type(module).__name__}: no module-level conv kernel"
@@ -2161,8 +2187,7 @@ def _wrap_ple_boundaries(module) -> None:
 
 
 def _uses_hub_conv(module) -> bool:
-    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
-    return "implementation" in _hub_closure(globs.get("causal_conv1d_fn"))
+    return "implementation" in _hub_closure(_mixer_globals(module).get("causal_conv1d_fn"))
 
 
 def _varlen_from_position_ids(position_ids):
