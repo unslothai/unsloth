@@ -49,7 +49,7 @@ from core.inference.diffusion_multigpu import (
     with_load_selection,
 )
 from core.inference.sd_cpp_multigpu import split_for_load
-from core.inference import hub_replay, page_read_ahead, sd_cpp_replicas
+from core.inference import finished_images, hub_replay, page_read_ahead, sd_cpp_replicas
 from core.inference.diffusion_families import (
     krea2_raw_checkpoint,
     krea2_sd_cpp_flow_shift,
@@ -3669,6 +3669,26 @@ def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
     return _SdGen(total_steps = sum(passes), passes = passes if len(passes) > 1 else ())
 
 
+def _batch_one_by_one(state: Any) -> bool:
+    """Whether a batch may go to the server as one request per image. sd.cpp samples a batch one image after the other
+    and decodes them all at the end; a CPU or resident Metal server moves no weights between requests and keeps the
+    encoded prompt, so single requests give the same images in the same time, each as soon as it is done. 0 keeps one."""
+    if os.environ.get("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    if state.vram_budget is not None or without_device_backend_flags(state.offload_flags):
+        return False
+    # Short of memory, the engine reads what it dropped or could not place again for every request.
+    if getattr(state.server, "model_dropped", False):
+        return False
+    on_device = getattr(state.server, "weights_on_device", None)
+    return state.device == "cpu" or (state.device == "mps" and on_device is True)
+
+
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
     steps_since_first = step - 1
     if not first_step_at or steps_since_first <= 0:
@@ -5673,8 +5693,56 @@ class SdCppDiffusionBackend:
                         hf_token = state.hf_token,
                         cancel_event = cancel,
                     )
+
+                def result_for(images: list, seeds: list[int]) -> dict[str, Any]:
+                    return {
+                        "images": list(images),
+                        "seed": int(seed),
+                        "seeds": list(seeds),
+                        "negative_prompt": negative_prompt or None,
+                        "repo_id": state.display_repo_id or state.repo_id,
+                        # The repo id does not say which GGUF quant ran.
+                        "model_kind": "gguf",
+                        "gguf_filename": state.gguf_filename,
+                        # Offload is real (sd-cli flags), so record it; omitting it persisted null for every native image.
+                        "transformer_quant": None,
+                        "text_encoder_quant": None,
+                        "memory_mode": None,
+                        # Policy flags only: a --backend pin is a card choice, not offload.
+                        "offload_policy": (
+                            "active"
+                            if without_device_backend_flags(state.offload_flags)
+                            else "none"
+                        ),
+                        "speed_mode": state.native_speed,
+                        "cpu_offload": bool(without_device_backend_flags(state.offload_flags)),
+                        "workflow": workflow if conditioned else "txt2img",
+                        "reference_resolution": None,
+                        "localized_edit": getattr(localized_edit, "mode", None)
+                        if conditioned
+                        else None,
+                    }
+
                 text = _qwen_nfc_prompt(state, prompt)
                 negative = _qwen_nfc_prompt(state, negative_prompt)
+                layers = _layer_count(state.family) or None
+                finished = finished_images.current()
+                # Each request encodes its input images again (MiniMax-H3-Image with noise from its seed) and applies its
+                # adapters again: those batches stay one request. sd-cli runs once per image anyway.
+                if layers or (
+                    state.mode == "server"
+                    and (
+                        hires_plan is not None
+                        or ref_pngs
+                        or lora_resolved
+                        or not _batch_one_by_one(state)
+                    )
+                ):
+                    finished = None
+
+                def hand_over(images: list, seeds: list[int]) -> None:
+                    finished.offer(images, lambda: result_for(images, seeds))
+
                 try:
                     if state.mode == "server" and state.server is not None:
                         images, seeds = self._generate_server(
@@ -5691,8 +5759,9 @@ class SdCppDiffusionBackend:
                             lora_resolved = lora_resolved,
                             cancel = cancel,
                             ref_pngs = ref_pngs,
-                            layers = _layer_count(state.family) or None,
+                            layers = layers,
                             hires_plan = hires_plan,
+                            on_images = hand_over if finished is not None else None,
                         )
                     else:
                         images, seeds = self._generate_oneshot(
@@ -5709,7 +5778,8 @@ class SdCppDiffusionBackend:
                             lora_resolved = lora_resolved,
                             cancel = cancel,
                             ref_pngs = ref_pngs,
-                            layers = _layer_count(state.family) or None,
+                            layers = layers,
+                            on_images = hand_over if finished is not None else None,
                         )
                 except RuntimeError as exc:
                     # The mid-render hipBLAS death the video path records too; not a cancellation.
@@ -5732,31 +5802,7 @@ class SdCppDiffusionBackend:
                     if self._active_generate_cancel is cancel:
                         self._active_generate_cancel = None
                         self._active_generate_account = None
-                result = {
-                    "images": images,
-                    "seed": int(seed),
-                    "seeds": seeds,
-                    "negative_prompt": negative_prompt or None,
-                    "repo_id": state.display_repo_id or state.repo_id,
-                    # The repo id does not say which GGUF quant ran.
-                    "model_kind": "gguf",
-                    "gguf_filename": state.gguf_filename,
-                    # Offload is real (sd-cli flags), so record it; omitting it persisted null for every native image.
-                    "transformer_quant": None,
-                    "text_encoder_quant": None,
-                    "memory_mode": None,
-                    # Policy flags only: a --backend pin is a card choice, not offload.
-                    "offload_policy": (
-                        "active" if without_device_backend_flags(state.offload_flags) else "none"
-                    ),
-                    "speed_mode": state.native_speed,
-                    "cpu_offload": bool(without_device_backend_flags(state.offload_flags)),
-                    "workflow": workflow if conditioned else "txt2img",
-                    "reference_resolution": None,
-                    "localized_edit": getattr(localized_edit, "mode", None)
-                    if conditioned
-                    else None,
-                }
+                result = result_for(images, seeds)
                 if hires_plan is not None:
                     result["hires"] = diffusion_hires.result_block(hires_plan)
                 logger.info(
@@ -5843,8 +5889,10 @@ class SdCppDiffusionBackend:
         ref_pngs: Optional[list[bytes]] = None,
         layers: Optional[int] = None,
         hires_plan: Any = None,
+        on_images: Optional[Callable[[list, list[int]], None]] = None,
     ) -> tuple[list, list[int]]:
-        """Chunked at base+offset so per-image seeds reproduce; LoRA goes in the structured lora field, since the sdcpp API ignores lora tags in the prompt."""
+        """Chunked at base+offset so per-image seeds reproduce; LoRA goes in the structured lora field, since the sdcpp API ignores lora tags in the prompt.
+        ``on_images`` gets every finished image so far while more are left; the batch then goes out one image per request."""
         import io
         import os
         import shutil
@@ -5968,10 +6016,13 @@ class SdCppDiffusionBackend:
         try:
             lora_payload = _stage_loras(state.server)
             hires_payload = _stage_hires(state.server)
-            for offset in range(0, total, _MAX_SERVER_BATCH):
+            offset = 0
+            while offset < total:
                 if cancel.is_set():
                     raise SdCppCancelled("sd-server generation was cancelled.")
-                count = min(_MAX_SERVER_BATCH, total - offset)
+                # The first image may show that the engine drops the model for each decode: the rest is one request.
+                single = on_images is not None and not getattr(state.server, "model_dropped", False)
+                count = min(1 if single else _MAX_SERVER_BATCH, total - offset)
                 chunk_seed = (base_seed + offset) & ((1 << 63) - 1)
                 payload = build_img_gen_request(
                     prompt = prompt,
@@ -6086,6 +6137,9 @@ class SdCppDiffusionBackend:
                 seeds.extend(
                     (chunk_seed + i // max(1, per)) & ((1 << 63) - 1) for i in range(len(kept))
                 )
+                offset += count
+                if on_images is not None and offset < total:
+                    on_images(images, seeds)
         finally:
             for stage in lora_stages:
                 shutil.rmtree(stage, ignore_errors = True)
@@ -6377,6 +6431,7 @@ class SdCppDiffusionBackend:
         cancel: threading.Event,
         ref_pngs: Optional[list[bytes]] = None,
         layers: Optional[int] = None,
+        on_images: Optional[Callable[[list, list[int]], None]] = None,
     ) -> tuple[list, list[int]]:
         """One-shot sd-cli LoRA uses --lora-model-dir plus <lora:ALIAS:w> prompt tags that sd-cli
         parses out."""
@@ -6501,6 +6556,8 @@ class SdCppDiffusionBackend:
                     with Image.open(path) as im:
                         images.append(_native_output_image(state.family, im.copy()))
                     seeds.append(seed_i)
+                if on_images is not None and index + 1 < int(batch_size):
+                    on_images(images, seeds)
         return images, seeds
 
     def _on_log(self, line: str) -> None:

@@ -67,6 +67,8 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
         ("flux.2-klein", None, "flux-2-klein-9b-Q4_K_M.gguf", False),
         ("flux.2-klein", "/models/FLUX.2-klein-base-4B", "m-Q4_K_M.gguf", False),
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-base-9B", "m-Q4_K_M.gguf", False),
+        # either name is enough, whatever the other one says
+        ("flux.2-klein", "x/FLUX.2-klein-base-4B-ft", "flux-2-klein-4b-Q4_K_M.gguf", False),
         ("qwen-image-2.1", "Qwen/Qwen-Image-2.1", "m-Q4_K_M.gguf", True),
         ("qwen-image-2.1", "Qwen/Qwen-Image-2.1-Turbo", "m-Q4_K_M.gguf", True),
     ],
@@ -76,16 +78,16 @@ def test_a_family_member_without_compared_pictures_runs_as_stored(family, base, 
 
 
 @pytest.mark.parametrize(
-    "base, taken",
+    "base",
     [
-        ("Tongyi-MAI/Z-Image-Turbo", True),
-        ("unsloth/Z-Image-Turbo", True),
-        ("Tongyi-MAI/Z-Image", False),
-        ("unsloth/Z-Image-GGUF", False),
+        "Tongyi-MAI/Z-Image-Turbo",
+        "unsloth/Z-Image-Turbo",
+        "Tongyi-MAI/Z-Image",
+        "unsloth/Z-Image-GGUF",  # no hosted INT8 file: the GGUF route does not need one
     ],
 )
-def test_z_image_leaves_the_stored_path_as_turbo_only(base, taken):
-    assert gi8.takes(_BY_NAME["z-image"], _target(), "m-Q4_K_M.gguf", base) is taken
+def test_z_image_turbo_and_base_leave_the_stored_path(base):
+    assert gi8.takes(_BY_NAME["z-image"], _target(), "m-Q4_K_M.gguf", base)
 
 
 def test_every_other_card_format_and_family_keeps_the_gguf(monkeypatch):
