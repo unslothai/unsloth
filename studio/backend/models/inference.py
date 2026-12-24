@@ -6865,7 +6865,7 @@ class DiffusionDownloadPlanResponse(BaseModel):
     memory_notice: Optional[str] = Field(
         None,
         description = "What to know before the download of a pick that loads but runs slowly here: its weights do "
-        "not fit free RAM and are read from disk, or its chip needs over an hour per clip. Null when nothing is known.",
+        "not fit free RAM and are read from disk, or a clip may take an hour or more on its chip. Null when nothing is known.",
     )
     incompatible_code: Optional[str] = Field(
         None,

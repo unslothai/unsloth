@@ -2356,9 +2356,8 @@ class H3NativeFit:
 
 
 def h3_mac_speed_notice() -> Optional[str]:
-    """What to say before the download on a Mac where one default clip is expected to take over an hour, else None.
-    Measured: 43.5 s per step on an M5 Max, about 15 minutes a clip. The other chips are scaled from that by
-    llama.cpp's published prompt speeds (M4 about 1/14, M4 Pro about 1/7), so an unknown chip gets no answer."""
+    """What to say before the download on a Mac where a default clip may take an hour or more, else None. Only the M5
+    Max is measured; the other chips are scaled by llama.cpp's published prompt speeds (M4 about 1/14)."""
     from .diffusion_probe_cache import _mac_read
     from .sd_cpp_args import _runs_on_apple_metal
 
@@ -2368,8 +2367,8 @@ def h3_mac_speed_notice() -> Optional[str]:
     if not re.fullmatch(r"Apple M(?:[12](?: Pro| Max)?|[34](?: Pro)?|5)", chip):
         return None
     return (
-        f"One MiniMax-H3 video can take from one to several hours on this Mac ({chip}). An M5 Max needs about 15 "
-        f"minutes for a 5 second video at 864x480."
+        f"One MiniMax-H3 video may take an hour or more on this Mac ({chip}). This is an estimate, not a measurement "
+        f"on this chip: an M5 Max needs about 15 minutes for a 5 second video at 864x480."
     )
 
 

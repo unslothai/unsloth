@@ -308,11 +308,11 @@ def test_a_slow_mac_is_told_before_the_download_how_long_a_clip_takes(host, mac,
         assert "memory_notice" not in _plan()
     for chip in ("Apple M4", "Apple M4 Pro", "Apple M1 Max", "Apple M5"):
         mac(chip)
-        assert "several hours" in _plan()["memory_notice"] and chip in _plan()["memory_notice"]
+        assert "an hour or more" in _plan()["memory_notice"] and chip in _plan()["memory_notice"]
     _mac(host, 24, 17)
     mac("Apple M4")
     notice = _plan()["memory_notice"]
-    assert "from the disk" in notice and "several hours" in notice
+    assert "from the disk" in notice and "an hour or more" in notice
     # Already downloaded: said once, before the 31 GB.
     _mac(host, 48, 42)
     monkeypatch.setattr(

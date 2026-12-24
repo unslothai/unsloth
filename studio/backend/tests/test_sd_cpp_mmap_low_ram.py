@@ -312,6 +312,10 @@ def test_h3_mac_launch_budget_follows_free_ram(monkeypatch):
     assert render == list(AUTO)
     out = v._h3_budgeted_launch_flags(runtime, render)
     assert float(out[out.index("--max-vram") + 1]) == 12.0
+    # Plenty of RAM: the budget still holds the largest module whole, so nothing is cut.
+    monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda credit = 0: 48 * GIB)
+    out = v._h3_budgeted_launch_flags(runtime, render)
+    assert float(out[out.index("--max-vram") + 1]) == 46.0
     resident = ["--diffusion-fa", "--max-vram", "-1"]
     assert v._h3_budgeted_launch_flags(runtime, resident) == resident
 
