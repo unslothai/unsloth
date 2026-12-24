@@ -3,7 +3,11 @@
 
 /** Data exports' `conversations.json` records, in the `{title, created_at, messages}` shape the JSON importer reads. */
 
-import { webLinkMarkdown } from "./document-citation-source.ts";
+import {
+  isSafeNavigableSourceUrl,
+  webLinkMarkdown,
+} from "./document-citation-source.ts";
+import { FENCED_CODE } from "./fenced-code.ts";
 
 type Json = Record<string, unknown>;
 
@@ -311,10 +315,65 @@ function claudeBranch(chat: Json[]): Json[] {
   return branch.reverse();
 }
 
+const webResultUrl = (part: Json): string =>
+  part.type === "knowledge" ? isSafeNavigableSourceUrl(part.url) : "";
+
+// The form Studio's own search returns, which its card reads.
+function webResultsText(parts: Json[]): string {
+  return parts
+    .flatMap((part) => {
+      const text = typeof part.text === "string" ? part.text.trim() : "";
+      const url = webResultUrl(part);
+      if (!url) return text ? [text] : [];
+      const title =
+        typeof part.title === "string"
+          ? part.title.replace(/\s+/g, " ").trim()
+          : "";
+      return [
+        `Title: ${title || url}\nURL: ${url}${text && `\nSnippet: ${text}`}`,
+      ];
+    })
+    .join("\n---\n");
+}
+
 function toolResultText(content: unknown): string {
   if (typeof content === "string") return content;
+  const parts = objects(content);
+  if (parts.some(webResultUrl)) return webResultsText(parts);
   const text = joinedText(content);
   return text || (content === undefined ? "" : JSON.stringify(content));
+}
+
+// Code, formulas and links, which a link inside would break.
+const UNLINKABLE = new RegExp(
+  `${FENCED_CODE.source}|${/\$\$[\s\S]*?(?:\$\$|$)|(?<ticks>`+)(?!`)[^\n]*?[^`\n]\k<ticks>(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/.source}`,
+  "g",
+);
+
+function withCitedLinks(text: string, citations: unknown): string {
+  if (objects(citations).length === 0) return text;
+  // Claude counts an emoji as one character.
+  const offsets = [0];
+  for (const character of text) offsets.push(offsets[offsets.length - 1] + character.length);
+  const ranges = [...text.matchAll(UNLINKABLE)].map(({ index, 0: range }) => [index, index + range.length]);
+  const links = new Map<number, Set<string>>();
+  for (const { details, end_index: end } of objects(citations)) {
+    const link = isObject(details) ? webLinkMarkdown(details.url) : "";
+    if (!link) continue;
+    let at = offsets[end as number] ?? text.length;
+    // Before a closing space or table bar.
+    while (at > 0 && /[\s|]/.test(text[at - 1])) at--;
+    at = ranges.find(([from, to]) => from < at && at < to)?.[1] ?? at;
+    links.set(at, (links.get(at) ?? new Set()).add(link));
+  }
+  let linked = text;
+  for (const [at, cited] of [...links].sort(([a], [b]) => b - a)) {
+    const before = linked.slice(0, at);
+    // Text on a closing fence's line would keep the block open.
+    const gap = /(?:```|~~~|\$\$)$/.test(before) ? "\n\n" : " ";
+    linked = `${before}${gap}(${[...cited].join(", ")})${linked.slice(at)}`;
+  }
+  return linked;
 }
 
 function claudeToRecord(record: Json): OpenAIStyleRecord {
@@ -384,7 +443,10 @@ function claudeToRecord(record: Json): OpenAIStyleRecord {
         typeof block.text === "string" &&
         block.text.trim()
       ) {
-        parts.push({ type: "text", text: block.text });
+        parts.push({
+          type: "text",
+          text: withCitedLinks(block.text, block.citations),
+        });
       } else if (
         block.type === "thinking" &&
         typeof block.thinking === "string" &&

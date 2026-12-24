@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Which multi-rank test files a pull request can affect, and the fewest jobs that run them.
+"""Which test files of a suite a pull request can affect, and the fewest jobs that run them.
 
-The nightly and main runs of distributed-cpu-ci.yml record which functions of unsloth/ every test file runs, in every
-rank (tests/_shared/ran_record.py). `merge` joins those records, `plan` compares a pull request with them. Anything
-the record does not cover, and any error here, runs the test file or everything."""
+The nightly and main runs of distributed-cpu-ci.yml and core-repo-tests-ci.yml record which functions of unsloth/ every
+test file runs, in every process (tests/_shared/ran_record.py). `merge` joins those records, `plan` compares a pull
+request with them. Anything the record does not cover, and any error here, runs the test file or everything."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import ast
 import builtins
 import collections
 import contextlib
+import fnmatch
 import glob
 import gzip
 import hashlib
@@ -28,8 +29,14 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-WORKFLOW = ".github/workflows/distributed-cpu-ci.yml"
-LEGS = {"main": "distributed-cpu-tests", "floor": "cp-floor-pins"}
+# Suite: its workflow, and the jobs whose test files it plans ("floor": the same files at the lowest pins).
+SUITES = {
+    "distributed": (
+        ".github/workflows/distributed-cpu-ci.yml",
+        {"main": "distributed-cpu-tests", "floor": "cp-floor-pins"},
+    ),
+    "core": (".github/workflows/core-repo-tests-ci.yml", {"main": "core-repo-tests"}),
+}
 FORMAT = 1
 OLDEST_DAYS = 4
 # Decide how every test runs. Other shared helpers need no entry: what conftest loads counts for all.
@@ -38,19 +45,25 @@ EVERYTHING = (
     "tests/conftest.py",
     "tests/__init__.py",
     "tests/_shared/ran_record.py",
+    "tests/_shared/file_processes.py",
     "tests/_shared/rank_zygote.py",
     "tests/_shared/shard_split.py",
     ".github/scripts/distributed_ci_plan.py",
     ".github/actions/merge-ref-age/",
-    WORKFLOW,
 )
 REQUIREMENTS = "studio/backend/requirements/"
 TRAINER_WRITERS = ("unsloth/models/rl.py", "unsloth/models/rl_replacements.py")
 TRAINERS = r"unsloth_compiled_cache/Unsloth\w+Trainer\.py"
 SETUP_MINUTES = 1.7
-JOB_MINUTES = 9
+JOB_MINUTES = {"distributed": 9, "core": 15}
+RECORD_JOB_MINUTES = 18
+FILE_WORKERS = 4
+FILE_SECONDS = 2  # what a file costs beside its tests in tests/_shared/file_processes.py
 UNKNOWN_SECONDS = 40
 SMALL_MINUTES = 5
+SCANS_FROM_FILES = (
+    40  # a test that reads this many files of unsloth/ or tests/ also reads a new one
+)
 
 LOADED = re.compile(
     r"^\s*(?:from\s+[\w.]+\s+import\s+(?:\([^)]*\)|.*)|import\s.*|from\s+[\w.]+)|['\"/.]test_\w+(?:\.py)?['\"]",
@@ -490,6 +503,9 @@ class Git:
             self._trees[commit] = {row.split("\t", 1)[1]: row.split()[2] for row in rows if row}
         return self._trees[commit]
 
+    def has(self, commit: str, folder: str) -> bool:
+        return bool(self.run("ls-tree", "-d", commit, folder))
+
     def units(self, blob) -> dict:
         if blob is None:
             return {}
@@ -547,17 +563,24 @@ class Record:
             {},
         )
         table = data["names"]
-        kinds = ("ran", "modules", "reads", "lists", "source")
+        kinds = ("ran", "modules", "reads", "lists", "source", "programs")
         for kind in (*kinds, "imported"):
             setattr(self, kind, collections.defaultdict(set))
         for name, record in data["files"].items():
             tests = self.files if name == "-" else {name}
             for kind in kinds:
-                for i in record[kind]:
+                for i in record.get(kind, ()):
                     getattr(self, kind)[table[i]] |= tests
             for i in record["imports"]:
                 for j in data["imports"][str(i)]:
                     self.imported[table[j]] |= tests
+        files_read = collections.Counter(
+            (test, path.partition("/")[0]) for path, tests in self.reads.items() for test in tests
+        )
+        self.scanners = collections.defaultdict(set)
+        for (test, folder), count in files_read.items():
+            if count >= SCANS_FROM_FILES:
+                self.scanners[folder].add(test)
         self.trainers = set()
         self.copied = collections.defaultdict(set)
         self.of_module = collections.defaultdict(set)
@@ -609,8 +632,15 @@ def _module(path: str) -> str:
     return Path(path).parent.name if path.endswith("/__init__.py") else Path(path).stem
 
 
-def select(git: Git, base: str, head: str, record: Record) -> set:
+def select(
+    git: Git,
+    base: str,
+    head: str,
+    record: Record,
+    suite: str = "distributed",
+) -> set:
     """The recorded test files a change from base to head can affect."""
+    workflow, patterns = SUITES[suite][0], _trigger_paths(suite)
     changed, tests = git.changed(base, head), set()
     queue = []
     _with_helpers(git, head, record)
@@ -653,13 +683,23 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
     gone = set()
     names = collections.defaultdict(set)
     for path, before, after in changed:
-        if path.startswith(EVERYTHING) or path in _requirements():
+        if path.startswith(EVERYTHING) or path == workflow or path in _requirements():
+            raise Everything(path)
+        ours = path.startswith(("unsloth/", "tests/"))
+        if not ours and not path.startswith(REQUIREMENTS) and _triggers(path, patterns):
             raise Everything(path)
         tests |= record.reads.get(path, set())
         if before is None or after is None:
-            tests |= record.lists.get(os.path.dirname(path) or "./", set())
+            folder = os.path.dirname(path)
+            tests |= record.lists.get(folder or "./", set())
+            while folder and not git.has(base, folder) & git.has(head, folder):
+                folder = os.path.dirname(
+                    folder
+                )  # a new or removed folder is an entry of the one above
+                tests |= record.lists.get(folder or "./", set())
+            tests |= record.scanners.get(path.partition("/")[0], set())
         if path.startswith("tests/"):
-            tests |= _loaders(path, record)
+            tests |= _loaders(path, record) | record.modules.get(path, set())
         elif path.startswith("unsloth/") and path.endswith(".py"):
             tests |= record.source.get(f"{path}:*", set())
             old, new = git.units(before), git.units(after)
@@ -681,6 +721,8 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
             raise Everything(path)
         elif path in record.of_module:
             tests |= record.of_module[path] | record.named(_module(path), path)
+    # What a program the test starts on the checkout reads (git, a shell, a linter) is not recorded.
+    tests |= set().union(*record.programs.values())
     if not queue and not names:
         return tests
     # Merged after the record: such a function may call what this change touches, and no test is known to run it.
@@ -862,26 +904,87 @@ def _requirements() -> set:
     return found
 
 
-def shards() -> dict:
-    """{leg: [matrix entry with its files]}"""
+def _workflow(suite: str) -> dict:
     import yaml
+    return yaml.safe_load((REPO / SUITES[suite][0]).read_text(encoding = "utf-8"))
 
-    jobs = yaml.safe_load((REPO / WORKFLOW).read_text(encoding = "utf-8"))["jobs"]
+
+def _trigger_paths(suite: str) -> list:
+    return _workflow(suite)[True]["pull_request"]["paths"]  # YAML reads the key `on` as true
+
+
+def _triggers(path: str, patterns: list) -> bool:
+    """Whether GitHub starts the workflow for the path: the last pattern that matches wins."""
+    hit = False
+    for pattern in patterns:
+        negated, pattern = pattern.startswith("!"), pattern.lstrip("!")
+        if ("/" in pattern or "/" not in path) and fnmatch.fnmatch(
+            path, pattern.replace("**", "*")
+        ):
+            hit = not negated
+    return hit
+
+
+def _core_files(entry: dict) -> dict:
+    """A core matrix entry with the files its selection collects, by pytest's root and --ignore rules."""
+    words, roots, ignores, deselects = entry["selection"].split(), [], [], []
+    while words:
+        word = words.pop(0)
+        if word == "--deselect":
+            deselects.append(words.pop(0))
+        elif word.startswith(("--ignore=", "--ignore-glob=")):
+            ignores.append(word.partition("=")[2])
+        else:
+            roots.append(word)
+    files = set()
+    for root in (r for word in roots for r in glob.glob(word, root_dir = REPO)):
+        found = (
+            [root]
+            if root.endswith(".py")
+            else [
+                f"{root.rstrip('/')}/{f}"
+                for f in glob.glob("**/test_*.py", root_dir = REPO / root, recursive = True)
+            ]
+        )
+        ignored = lambda f: any(
+            f == i or f.startswith(i.rstrip("/") + "/") or "*" in i and fnmatch.fnmatch(f, i)
+            for i in ignores
+        )
+        files |= {f for f in found if not ignored(f)}
+    return {
+        **entry,
+        "files": sorted(files - set(deselects)),
+        "deselect": [d for d in deselects if "::" in d],
+    }
+
+
+def shards(suite: str = "distributed") -> dict:
+    """{leg: [matrix entry with its files]}"""
+    legs, jobs = SUITES[suite][1], _workflow(suite)["jobs"]
+    if suite == "core":
+        return {
+            "main": [_core_files(e) for e in jobs[legs["main"]]["strategy"]["matrix"]["include"]]
+        }
     found = lambda text: sorted(
         {f for word in re.findall(r"tests/[^\s'\"]+", text) for f in glob.glob(word, root_dir = REPO)}
     )
     main = [
         dict(e, files = found(e["selection"]))
-        for e in jobs[LEGS["main"]]["strategy"]["matrix"]["include"]
+        for e in jobs[legs["main"]]["strategy"]["matrix"]["include"]
     ]
     run = next(
-        s["run"] for s in jobs[LEGS["floor"]]["steps"] if "python -m pytest" in s.get("run", "")
+        s["run"] for s in jobs[legs["floor"]]["steps"] if "python -m pytest" in s.get("run", "")
     )
-    parts = jobs[LEGS["floor"]]["strategy"]["matrix"]["part"]
+    parts = jobs[legs["floor"]]["strategy"]["matrix"]["part"]
     return {"main": main, "floor": [{"files": found(run), "split": part} for part in parts]}
 
 
-def pack(tests: set, entries: list, seconds: dict) -> list:
+def pack(
+    tests: set,
+    entries: list,
+    seconds: dict,
+    job_minutes: float = JOB_MINUTES["distributed"],
+) -> list:
     """Matrix entries of the affected job: the files of one kind of shard (workers, zygote) share jobs."""
     kinds = {}
     for entry in entries:
@@ -910,34 +1013,75 @@ def pack(tests: set, entries: list, seconds: dict) -> list:
         kinds = {(fewest, "0"): everything}
     jobs = []
     for (workers, zygote), files in sorted(kinds.items()):
-        parts = max(1, math.ceil(minutes(files, workers) / JOB_MINUTES - 0.25))
+        parts = max(1, math.ceil(minutes(files, workers) / job_minutes - 0.25))
         jobs += [job(files, workers, zygote, k + 1, parts) for k in range(parts)]
     return [{"shard": f"affected-{i + 1}", **job} for i, job in enumerate(jobs)]
+
+
+def pack_files(
+    tests: set,
+    entries: list,
+    seconds: dict,
+    job_minutes: float,
+    prefix = "affected",
+    most = None,
+) -> list:
+    """Matrix entries for tests/_shared/file_processes.py: whole files, the longest first, in jobs of equal length."""
+    cost = {path: seconds.get(path, UNKNOWN_SECONDS) + FILE_SECONDS for path in tests}
+    if not cost:
+        return []
+    count = max(1, math.ceil(sum(cost.values()) / 60 / FILE_WORKERS / job_minutes - 0.25))
+    jobs = [[0.0, i, []] for i in range(min(count, len(cost), most or count))]
+    for path in sorted(cost, key = lambda path: (-cost[path], path)):
+        job = min(jobs)
+        job[0] += cost[path]
+        job[2].append(path)
+    deselects = sorted({d for entry in entries for d in entry.get("deselect", ())})
+    return [
+        {
+            "shard": f"{prefix}-{i + 1}",
+            "files": " ".join(files),
+            "deselect": " ".join(
+                f"--deselect {d}" for d in deselects if d.partition("::")[0] in files
+            ),
+        }
+        for _, i, files in sorted(jobs, key = lambda job: job[1])
+    ]
 
 
 def plan(
     event: str,
     record_path: str,
+    suite: str = "distributed",
     base: str = "HEAD^1",
     head: str = "HEAD",
 ) -> dict:
     everything = {"all": "true", "jobs": "[]", "floor": "[]"}
+    data = None
+    if os.path.isfile(record_path):
+        with gzip.open(record_path, "rt", encoding = "utf-8") as f:
+            data = json.load(f)
     if event != "pull_request":
+        if suite == "core":
+            # The jobs that record every test file in a process of its own, as a pull request runs them.
+            legs, files = shards(suite), (data or {}).get("files", {})
+            seconds = {name: value["seconds"] for name, value in files.items()}
+            tests = {path for entry in legs["main"] for path in entry["files"]}
+            jobs = pack_files(tests, legs["main"], seconds, RECORD_JOB_MINUTES, "record")
+            everything["jobs"] = json.dumps(jobs)
         return everything
-    if not os.path.isfile(record_path):
+    if data is None:
         print("no record", file = sys.stderr)
         return everything
-    with gzip.open(record_path, "rt", encoding = "utf-8") as f:
-        data = json.load(f)
     age = (time.time() - data.get("time", 0)) / 86400
     if data.get("format") != FORMAT or age > OLDEST_DAYS:
         print(f"record of format {data.get('format')}, {age:.1f} days old", file = sys.stderr)
         return everything
-    git, legs = Git(), shards()
+    git, legs = Git(), shards(suite)
     current = {
         prefix + path: path
         for leg, prefix in (("main", ""), ("floor", "floor:"))
-        for entry in legs[leg]
+        for entry in legs.get(leg, ())
         for path in entry["files"]
     }
     text = {
@@ -953,7 +1097,7 @@ def plan(
     }
     stale = {name for name, path in current.items() if name not in record.files or path in moved}
     try:
-        tests = select(git, base, head, record)
+        tests = select(git, base, head, record, suite)
         for path in moved:
             if path.startswith(EVERYTHING):
                 raise Everything(f"{path}, merged after the record")
@@ -970,11 +1114,19 @@ def plan(
     if len(tests) > 0.85 * len(current):
         return everything
     seconds = {name: value["seconds"] for name, value in data["files"].items()}
+    if (
+        suite == "core"
+    ):  # never more jobs than its shards: longer ones, up to the shards' own length
+        most = len(legs["main"])
+        jobs = pack_files(tests, legs["main"], seconds, JOB_MINUTES[suite], most = most)
+        for path in sorted(tests):
+            print("  " + path, file = sys.stderr)
+        return {"all": "false", "jobs": json.dumps(jobs), "floor": "[]"}
     jobs = pack({t for t in tests if ":" not in t}, legs["main"], seconds)
     floor = {t.partition(":")[2] for t in tests if ":" in t}
-    entry = [{"files": legs["floor"][0]["files"], "workers": 2}]
+    entry = [{"files": legs["floor"][0]["files"], "workers": 2}] if floor else []
     pinned = pack(floor, entry, {n[6:]: s for n, s in seconds.items() if n.startswith("floor:")})
-    limit = len(legs["main"]) + len(legs["floor"])
+    limit = sum(map(len, legs.values()))
     if len(jobs) + len(pinned) >= limit:
         return everything
     for path in sorted(tests):
@@ -998,7 +1150,7 @@ def merge(folder: str, out: str) -> None:
         return names[name]
 
     files, seen, bad = {}, collections.Counter(), set()
-    kinds = ("ran", "modules", "reads", "lists", "source", "imports")
+    kinds = ("ran", "modules", "reads", "lists", "source", "programs", "imports")
     for p in packs:
         prefix = "floor:" if p["leg"] == "floor" else ""
         parts = int(p["part"].partition("/")[2] or 1)
@@ -1015,7 +1167,7 @@ def merge(folder: str, out: str) -> None:
             mine = files.setdefault(name, {**{k: set() for k in kinds}, "seconds": 0})
             mine["seconds"] += r["seconds"]
             for k in kinds:
-                mine[k].update(r[k] if k == "imports" else map(index, r[k]))
+                mine[k].update(r[k] if k == "imports" else map(index, r.get(k, ())))
     whole = {n for n, share in seen.items() if abs(share - 1) < 1e-6} - bad
     keep = {n: r for n, r in files.items() if n in whole or n == "-"}
     number = {i: str(k) for k, i in enumerate(sorted(imports))}
@@ -1054,14 +1206,17 @@ def main(argv: list) -> int:
     if len(argv) == 4 and argv[1] == "merge":
         merge(argv[2], argv[3])
         return 0
-    if len(argv) != 4 or argv[1] != "plan":
-        print("usage: distributed_ci_plan.py plan EVENT RECORD | merge FOLDER OUT", file = sys.stderr)
+    if len(argv) not in (4, 5) or argv[1] != "plan" or argv[4:] and argv[4] not in SUITES:
+        print(
+            "usage: distributed_ci_plan.py plan EVENT RECORD [SUITE] | merge FOLDER OUT",
+            file = sys.stderr,
+        )
         return 2
     try:
         with contextlib.redirect_stdout(sys.stderr):  # stdout is the job's output
-            out = plan(argv[2], argv[3])
+            out = plan(*argv[2:])
     except Exception as e:  # noqa: BLE001 - any failure runs every test
-        print(f"::warning::running every multi-rank test: {type(e).__name__}: {e}", file = sys.stderr)
+        print(f"::warning::running every test: {type(e).__name__}: {e}", file = sys.stderr)
         out = {"all": "true", "jobs": "[]", "floor": "[]"}
     for name, value in out.items():
         print(f"{name}={value}")

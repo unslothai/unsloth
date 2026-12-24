@@ -7971,19 +7971,11 @@ export const tr = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Arka uç güncelleniyor...",
-    updatingUnslothAndBackend: "Unsloth ve arka uç güncelleniyor...",
-    downloadingApp: "Uygulama güncellemesi indiriliyor...",
-    installing: "Güncelleme yükleniyor...",
+    updatingUnslothAndBackend: "Unsloth ve arka uç güncelleniyor",
+    installing: "Güncelleme yükleniyor",
+    restartWhenDone: "Kurulum bittiğinde Unsloth yeniden başlatılacak.",
     failed: "Güncelleme başarısız oldu",
-    updating: "Güncelleniyor...",
-    updatingBackendDetail:
-      "Bu işlem birkaç dakika sürebilir. Uygulamayı kapatmayın.",
-    percentDownloaded: "%{percent} indirildi",
-    restartShortly: "Uygulama birazdan yeniden başlatılacak.",
     failedDetail: "Güncelleme sırasında bir sorun oluştu.",
-    downloadingFile: "İndiriliyor: {file}",
-    downloadingAppLabel: "Uygulama güncellemesi indiriliyor",
     skipRestart: "Atla ve Yeniden Başlat",
     banner: {
       dismiss: "Uygulama güncelleme bildirimini kapat",

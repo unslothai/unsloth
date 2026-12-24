@@ -7974,19 +7974,11 @@ export const vi = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Đang cập nhật backend...",
-    updatingUnslothAndBackend: "Đang cập nhật Unsloth và backend...",
-    downloadingApp: "Đang tải xuống bản cập nhật ứng dụng...",
-    installing: "Đang cài đặt bản cập nhật...",
+    updatingUnslothAndBackend: "Đang cập nhật Unsloth và backend",
+    installing: "Đang cài đặt bản cập nhật",
+    restartWhenDone: "Unsloth sẽ khởi động lại khi cài đặt xong.",
     failed: "Cập nhật thất bại",
-    updating: "Đang cập nhật...",
-    updatingBackendDetail:
-      "Quá trình này có thể mất vài phút. Không đóng ứng dụng.",
-    percentDownloaded: "Đã tải xuống {percent}%",
-    restartShortly: "Ứng dụng sẽ sớm khởi động lại.",
     failedDetail: "Đã xảy ra lỗi trong quá trình cập nhật.",
-    downloadingFile: "Đang tải xuống {file}",
-    downloadingAppLabel: "Đang tải xuống bản cập nhật ứng dụng",
     skipRestart: "Bỏ qua & Khởi động lại",
     banner: {
       dismiss: "Đóng thông báo cập nhật ứng dụng",
