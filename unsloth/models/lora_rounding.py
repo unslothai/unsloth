@@ -373,7 +373,7 @@ def merge_gguf_rows(
     first_row = 0,
 ):
     """`packed` GGUF rows (uint8) plus the float32 `delta`, in the same type. Blocks keep their scales, so the base stays
-    as it was; a block of zeros, or with a value more than a code out of reach, is quantized again. `first_row`: where
+    as it was; a block with a LoRA on a scale of 0, or a value more than a code out of reach, is quantized again. `first_row`: where
     in the tensor `key` the rows start."""
     from ..kernels.gguf_reference import GGML_BLOCK
     from .gguf_requant import REQUANT_TYPES, quantize_rows
@@ -390,9 +390,7 @@ def merge_gguf_rows(
     if ggml_type in REQUANT_TYPES and (lowest < low - 1 or highest > high + 1 or (step == 0).any()):
         codes = codes.reshape(-1, block)
         again = ((codes < low - 1) | (codes > high + 1)).any(dim = 1)
-        again |= (step == 0).reshape(-1, block).all(dim = 1) & (delta != 0).reshape(-1, block).any(
-            dim = 1
-        )
+        again |= ((step == 0) & (delta != 0)).reshape(-1, block).any(dim = 1)
         again = again.nonzero().flatten()
     if again.numel():
 

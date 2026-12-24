@@ -6331,7 +6331,6 @@ def _stream_merged_gguf_export(
         plan_stream_merge,
         write_stream_merged_gguf,
     )
-    from .tokenizer_utils import _tokenizer_objects
 
     try:
         plan, reason = plan_stream_merge(
@@ -6350,17 +6349,7 @@ def _stream_merged_gguf_export(
     os.makedirs(gguf_directory, exist_ok = True)
     output = os.path.join(gguf_directory, f"{model_name}.{plan['method'].upper()}.gguf")
     partial = _partial_gguf_path(output)
-    # The template the converter would write (BOS-deduplicated); the tokenizer is restored below.
-    old_chat_templates = [
-        (obj, getattr(obj, "chat_template", None)) for obj in _tokenizer_objects(tokenizer)
-    ]
-    try:
-        fix_bos_token, _ = fix_tokenizer_bos_token(tokenizer)
-        chat_template = getattr(tokenizer, "chat_template", None)
-    finally:
-        for owner, template in old_chat_templates:
-            if getattr(owner, "chat_template", None) != template:
-                owner.chat_template = template
+    fix_bos_token, chat_template = _gguf_chat_template(tokenizer)
     added = plan["added_bytes"]
     how = (
         "written back in their own types"
@@ -6375,7 +6364,7 @@ def _stream_merged_gguf_export(
         write_stream_merged_gguf(
             plan,
             partial,
-            chat_template = chat_template if isinstance(chat_template, str) else None,
+            chat_template = chat_template,
         )
     except StreamMergeFallback as error:
         _remove_if_exists(partial)
@@ -6424,6 +6413,23 @@ def _stream_merged_gguf_export(
         "is_vlm": False,
         "fix_bos_token": fix_bos_token,
     }
+
+
+def _gguf_chat_template(tokenizer):
+    """(whether a BOS was removed, the template the converter would write or None). The tokenizer stays as it was."""
+    from .tokenizer_utils import _tokenizer_objects
+
+    old_chat_templates = [
+        (obj, getattr(obj, "chat_template", None)) for obj in _tokenizer_objects(tokenizer)
+    ]
+    try:
+        fix_bos_token, _ = fix_tokenizer_bos_token(tokenizer)
+        chat_template = getattr(tokenizer, "chat_template", None)
+    finally:
+        for owner, template in old_chat_templates:
+            if getattr(owner, "chat_template", None) != template:
+                owner.chat_template = template
+    return fix_bos_token, chat_template if isinstance(chat_template, str) else None
 
 
 def _stream_merge_note(model, plan):

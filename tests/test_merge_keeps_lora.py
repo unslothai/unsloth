@@ -115,6 +115,17 @@ def test_a_block_of_zeros_takes_the_lora(ggml_type):
     assert 0.9 < _share(merged[:, :256], base[:, :256], delta[:, :256]) < 1.1
 
 
+def test_a_zero_part_of_a_q6_k_block_takes_the_lora():
+    weight = torch.randn(96, 1024, generator = torch.Generator().manual_seed(1)) * 0.02
+    weight[:, :16] = 0
+    packed = gguf_requant.quantize_rows(weight, 14)
+    base = dequantize_gguf(packed, 14, (96, 1024))
+    delta = torch.zeros(96, 1024)
+    delta[:, :16] = 0.01
+    merged = dequantize_gguf(lora_rounding.merge_gguf_rows(packed, 14, delta, "a"), 14, (96, 1024))
+    assert _share(merged, base, delta) > 0.9
+
+
 @pytest.mark.parametrize(
     "ggml_type", sorted(gguf_requant.REQUANT_TYPES.keys() & lora_rounding.GGUF_CODE_TYPES.keys())
 )
@@ -264,6 +275,18 @@ paths = model.save_pretrained_gguf(str(folder / "out"), quantization_method = "q
 _, merged = t._tensors(paths[0])
 _, source = t._tensors(folder / "tiny.gguf")
 same = [n for n in source if np.array_equal(np.asarray(source[n].data), np.asarray(merged[n].data))]
+(folder / "bos").mkdir()
+model_bos = t._packed_lora(folder / "bos", add_bos = True)
+from tokenizers import Tokenizer, models, processors
+from transformers import PreTrainedTokenizerFast
+backend = Tokenizer(models.WordLevel({f"t{i}": i for i in range(t._VOCAB)}, unk_token = "t0"))
+backend.post_processor = processors.TemplateProcessing(single = "t1 $A", special_tokens = [("t1", 1)])
+tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, bos_token = "t1")
+tokenizer.chat_template = template = "{{ bos_token }}{% for m in messages %}{{ m['content'] }}{% endfor %}"
+paths_bos = _cpu_init._cpu_stream_merged_gguf(model_bos, str(folder / "out_bos"), tokenizer, "q4_k_m", {})
+field = t._tensors(paths_bos[0])[0].fields["tokenizer.chat_template"]
+assert "bos_token" not in bytes(field.parts[field.data[0]]).decode()
+assert tokenizer.chat_template == template
 other = model.save_pretrained_gguf(str(folder / "out2"), quantization_method = "q8_0")
 print("PROBE " + json.dumps([[os.path.basename(p) for p in paths], len(source) - len(same), other, len(called), os.listdir(folder / "out")]))
 """

@@ -408,13 +408,12 @@ def _cpu_stream_merged_gguf(model, save_directory, tokenizer, quantization_metho
     stem = os.path.basename(os.path.normpath(folder)) or "model"
     output = os.path.join(folder, f"{stem}.{plan['method'].upper()}.gguf")
     partial = output + ".partial"
-    template = getattr(tokenizer, "chat_template", None)
+    save = _import_without_triton("save")
+    template = None if tokenizer is None else save._gguf_chat_template(tokenizer)[1]
     source = os.path.basename(plan["layout"]["path"])
     print(f"Unsloth (CPU): merging the LoRA into a copy of {source}.")
     try:
-        merge.write_stream_merged_gguf(
-            plan, partial, chat_template = template if isinstance(template, str) else None
-        )
+        merge.write_stream_merged_gguf(plan, partial, chat_template = template)
         os.replace(partial, output)
     except merge.StreamMergeFallback as error:
         print(f"Unsloth (CPU): merging the packed GGUF base through a 16-bit copy ({error}).")
@@ -422,7 +421,7 @@ def _cpu_stream_merged_gguf(model, save_directory, tokenizer, quantization_metho
     finally:
         if os.path.exists(partial):
             os.remove(partial)
-    note = _import_without_triton("save")._stream_merge_note(model, plan)
+    note = save._stream_merge_note(model, plan)
     if note:
         print(note)
     return [output]
