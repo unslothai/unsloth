@@ -430,7 +430,8 @@ mod follower {
             }
             // SAFETY: as above; the system owns the region once it is set.
             unsafe {
-                let window = open(PLAIN, WS_EX_LAYERED);
+                // Without a title bar: Windows cuts a layered window that has one to its rounded corners.
+                let window = open(POPUP, WS_EX_LAYERED);
                 for (alpha, hides) in [(u8::MAX, true), (200, false)] {
                     SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA);
                     assert_eq!(hides_what_is_below(window), hides, "alpha {alpha}");
