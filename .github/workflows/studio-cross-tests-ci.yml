@@ -122,7 +122,7 @@ jobs:
             soundfile librosa
           # pytest 9.2.0 breaks later torch config reads after monkeypatch.setattr undo; without soundfile and librosa a decode test skips silently.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11' 'torchaudio<2.11'
+            'torch>=2.4,<2.15' 'torchaudio<2.12'
           "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
           # peft is required, or importorskips of core/inference silently skip. Install after CPU torch.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"

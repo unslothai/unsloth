@@ -324,3 +324,64 @@ def test_the_shared_pool_is_counted_once_and_the_video_models_own_server_too(pc)
     assert backend._outgoing_host_mib(True) == (2 + 8 + 3 + 4) * GIB
     # The load asks after the image model is gone, before it replaces the video model.
     assert backend._outgoing_host_mib(False) == (2 + 3 + 4) * GIB
+
+
+def test_the_model_list_counts_what_the_load_gets_back(pc, client):
+    """/api/system tells the image and video lists how much RAM a load picked now frees, so they agree with it."""
+    frees = residency.media_load_frees_host_mib
+    assert frees() == 0
+    _chat(pc, 8)
+    assert frees() == 8 * GIB
+    # The list wants 26 GiB for this card: 17.7 free and 8 back are not enough, though the load takes it.
+    pc.private[77] = 9
+    row = next(r for r in vmh3.h3_diffusers_fit_tiers(nvidia = True) if r["gpu_gb"] == 22.0)
+    assert pc.free * GB / 2**30 < row["system_ram_gb"]
+    assert pc.free * GB / 2**30 + frees() / GIB >= row["system_ram_gb"]
+    assert _ask(client, "load")[0] == 200
+    assert frees() == 0
+
+
+@pytest.mark.parametrize("mode", ["fit", "always"])
+def test_the_model_list_counts_nothing_that_may_stay(pc, mode):
+    pc.idle = 1
+    _chat(pc, 8)
+    _image(pc, _pipe(3))
+    assert residency.media_load_frees_host_mib() == (8 + 3 + 1) * GIB
+    pc.mode = mode
+    assert residency.media_load_frees_host_mib() == 0
+
+
+@pytest.mark.parametrize("module", ["diffusion", "video"])
+def test_an_unload_waits_for_a_poll_that_still_holds_the_weights(module):
+    """A poll sizing the model when it is unloaded kept its VRAM reserved: empty_cache() ran before it let go."""
+    import inspect
+
+    from core.inference import diffusion as d
+
+    unload = (
+        d.DiffusionBackend._unload_locked
+        if module == "diffusion"
+        else v.VideoBackend._teardown_state_locked
+    )
+    source = inspect.getsource(unload)
+    freed = source.rindex("clear_gpu_cache()\n        ")
+    assert source.rindex("del state") < source.rindex("wait_for_sizing()") < freed
+
+
+def test_waiting_for_a_poll_lasts_until_it_let_go(pc, monkeypatch):
+    import threading
+
+    sizing, let_go, waited = threading.Event(), threading.Event(), threading.Event()
+    monkeypatch.setattr(
+        residency, "_media_load_frees_host_mib", lambda: (sizing.set(), let_go.wait(10), 0)[-1]
+    )
+    poll = threading.Thread(target = residency.media_load_frees_host_mib)
+    unload = threading.Thread(target = lambda: (residency.wait_for_sizing(), waited.set()))
+    poll.start()
+    assert sizing.wait(10)
+    unload.start()
+    assert not waited.wait(0.2)
+    let_go.set()
+    assert waited.wait(10)
+    poll.join()
+    unload.join()
