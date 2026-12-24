@@ -944,6 +944,9 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
   const threadId = item.target.getDocumentThreadId();
   try {
     if (threadId && item.target.usesThreadDocuments) {
+      if (knowledgeBaseUploadCount(threadId) > 0) {
+        return true;
+      }
       const documents = await listThreadDocuments(threadId);
       if (documents.some(indexingDocument)) {
         return true;

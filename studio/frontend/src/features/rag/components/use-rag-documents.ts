@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { getAuthSessionEpoch } from "@/features/auth";
 import {
   consumeNativePathToken,
   type NativeIntent,
@@ -97,12 +98,40 @@ function itemSignature(item: RagUploadItem): string {
 
 export type RagDocumentScope =
   | { type: "kb"; kbId: string }
-  | { type: "thread"; threadId: string }
+  | { type: "thread"; threadId: string; temporary?: boolean }
   | { type: "project"; projectId: string };
 
 type Lister = () => Promise<RagDocument[]>;
 
 const REFRESH_RETRIES = 3;
+
+// One job at a time: a stream per file would take the few connections the next page needs.
+let leftJobs = Promise.resolve();
+
+/** A failed file is not listed again, so its failure is told even after its page was left. */
+function reportFailureAfterLeaving(
+  jobId: string,
+  filename: string,
+  session: number,
+): void {
+  leftJobs = leftJobs.then(async () => {
+    try {
+      while (session === getAuthSessionEpoch()) {
+        const job = await getJob(jobId);
+        const status = terminalJobStatus(job.status);
+        if (status === "failed") {
+          toast.error(`Couldn't index ${filename}`, {
+            description: job.error ?? "Indexing failed",
+          });
+        }
+        if (status) return;
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+    } catch {
+      // Deleted meanwhile, or the server is gone.
+    }
+  });
+}
 
 export function useRagDocuments(
   scope: RagDocumentScope | null,
@@ -177,6 +206,10 @@ export function useRagDocuments(
       if (trackedJobs.current.has(jobId)) return;
       const controller = new AbortController();
       trackedJobs.current.set(jobId, controller);
+      const session = getAuthSessionEpoch();
+      controller.signal.addEventListener("abort", () =>
+        reportFailureAfterLeaving(jobId, filename, session),
+      );
       const generation = uploadGenerationRef.current;
       const stale = () =>
         controller.signal.aborted || generation !== uploadGenerationRef.current;
@@ -449,21 +482,28 @@ export function useRagDocuments(
     };
   }, [workScopeId]);
 
-  // A KB upload has no row until it lands: count it until a list read after it publishes or retries run out.
-  const [kbUploads, setKbUploads] = useState(0);
-  const kbScopeId = scope?.type === "kb" ? scope.kbId : null;
+  // An upload has no row until it lands: count it until a list read after it publishes or retries run out.
+  const [uploadsElsewhere, setUploadsElsewhere] = useState(0);
+  const uploadScopeId =
+    scope?.type === "kb"
+      ? scope.kbId
+      : scope?.type === "thread"
+        ? scope.threadId
+        : null;
   useEffect(() => {
     const read = () =>
-      setKbUploads(kbScopeId ? knowledgeBaseUploadCount(kbScopeId) : 0);
+      setUploadsElsewhere(
+        uploadScopeId ? knowledgeBaseUploadCount(uploadScopeId) : 0,
+      );
     read();
-    if (!kbScopeId) return;
+    if (!uploadScopeId) return;
     let live = true;
     let latest = 0;
     const onChanged = async (event: Event) => {
-      if ((event as CustomEvent<{ kbId?: string }>).detail?.kbId !== kbScopeId)
+      if ((event as CustomEvent<{ kbId?: string }>).detail?.kbId !== uploadScopeId)
         return;
       const ticket = ++latest;
-      if (knowledgeBaseUploadCount(kbScopeId) > 0) return read();
+      if (knowledgeBaseUploadCount(uploadScopeId) > 0) return read();
       for (let attempt = 0; attempt < REFRESH_RETRIES; attempt += 1) {
         const requestId = refreshSeq.current + 1;
         const ok = await refresh({ quiet: true, silentErrors: true });
@@ -484,11 +524,11 @@ export function useRagDocuments(
       window.removeEventListener(KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT, onChanged);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kbScopeId]);
+  }, [uploadScopeId]);
 
   const hasIndexing =
     workElsewhere > 0 ||
-    kbUploads > 0 ||
+    uploadsElsewhere > 0 ||
     documents.some((d) => d.status === "pending" || d.status === "running");
   useEffect(() => {
     if (!scopeKey || !hasIndexing) return;
@@ -525,11 +565,11 @@ export function useRagDocuments(
       activeScope: RagDocumentScope,
       tempId: string,
       generation: number,
-    ) => {
+      session: number,
+    ): Promise<boolean> => {
       const name = itemName(item);
       try {
         const { ocr, caption } = await resolveVisionOverrides();
-        if (generation !== uploadGenerationRef.current) return;
         // Leases are short-lived, so mint one per upload rather than at drop time.
         const file =
           item.kind === "file"
@@ -539,7 +579,7 @@ export function useRagDocuments(
                   await consumeNativePathToken(item.token, "attach")
                 ).nativePathLease,
               };
-        if (generation !== uploadGenerationRef.current) return;
+        if (session !== getAuthSessionEpoch()) return false;
         const result =
           activeScope.type === "kb"
             ? await uploadKnowledgeBaseDocument(
@@ -561,7 +601,10 @@ export function useRagDocuments(
                   ocr,
                   caption,
                 );
-        if (generation !== uploadGenerationRef.current) return;
+        if (generation !== uploadGenerationRef.current) {
+          reportFailureAfterLeaving(result.jobId, result.filename || name, session);
+          return true;
+        }
         sigByDocId.current.set(result.documentId, itemSignature(item));
         if (item.kind === "file") retryItems.current.set(result.documentId, item);
         setDocuments((rows) =>
@@ -580,9 +623,14 @@ export function useRagDocuments(
         );
         trackJob(result.jobId, result.documentId, result.filename || name);
       } catch (err) {
-        if (generation !== uploadGenerationRef.current) return;
         const message = err instanceof Error ? err.message : String(err);
-        if (item.kind === "file") {
+        if (generation !== uploadGenerationRef.current) {
+          const { status } = err as { status?: number };
+          // Signed out, or the chat, project or knowledge base was deleted.
+          if (session !== getAuthSessionEpoch() || status === 404 || status === 409) {
+            return false;
+          }
+        } else if (item.kind === "file") {
           retryItems.current.set(tempId, item);
           patchDoc(tempId, { status: "failed", error: message, progress: null });
         } else {
@@ -590,6 +638,7 @@ export function useRagDocuments(
         }
         toast.error(`Couldn't upload ${name}`, { description: message });
       }
+      return true;
     },
     [trackJob, patchDoc],
   );
@@ -604,6 +653,7 @@ export function useRagDocuments(
         | (() => Promise<RagDocumentScope | null>),
     ) => {
       const generation = uploadGenerationRef.current;
+      const session = getAuthSessionEpoch();
       const uploadToken = {};
       activeUploadsRef.current.add(uploadToken);
       // Set synchronously before awaiting the thread id so the scope-change effect leaves tracking alone.
@@ -619,9 +669,9 @@ export function useRagDocuments(
       if (uploadingProjectId) {
         noteProjectWork(uploadingProjectId, 1);
       }
-      const uploadingKbId = knownScope?.type === "kb" ? knownScope.kbId : null;
-      if (uploadingKbId) {
-        noteKnowledgeBaseUpload(uploadingKbId, 1);
+      let uploadingId = knownScope?.type === "kb" ? knownScope.kbId : null;
+      if (uploadingId) {
+        noteKnowledgeBaseUpload(uploadingId, 1);
       }
       try {
         const fresh: Array<{ tempId: string; item: RagUploadItem }> = [];
@@ -691,9 +741,17 @@ export function useRagDocuments(
           materializedKeyRef.current = resolvedKey;
         }
 
+        let endsWhenLeft = false;
+        if (activeScope.type === "thread") {
+          uploadingId = activeScope.threadId;
+          noteKnowledgeBaseUpload(uploadingId, 1);
+          endsWhenLeft = activeScope.temporary === true;
+        }
+
         for (const { tempId, item } of fresh) {
-          if (generation !== uploadGenerationRef.current) return;
-          await uploadOne(item, activeScope, tempId, generation);
+          if (endsWhenLeft && generation !== uploadGenerationRef.current) return;
+          if (!(await uploadOne(item, activeScope, tempId, generation, session)))
+            return;
         }
       } finally {
         activeUploadsRef.current.delete(uploadToken);
@@ -704,8 +762,8 @@ export function useRagDocuments(
         if (uploadingProjectId) {
           noteProjectWork(uploadingProjectId, -1);
         }
-        if (uploadingKbId) {
-          noteKnowledgeBaseUpload(uploadingKbId, -1);
+        if (uploadingId) {
+          noteKnowledgeBaseUpload(uploadingId, -1);
         }
       }
     },
