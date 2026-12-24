@@ -25,6 +25,7 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 import pytest
@@ -316,8 +317,15 @@ def safe_torch_swap():
     # What was first imported here bound the fake torch for good: later tests import it again.
     new = [n for n in set(sys.modules) - before if n.startswith(("transformers.", "diffusers."))]
     if any(getattr(sys.modules[n], "__dict__", {}).get("torch", real) is not real for n in new):
-        for name in new:
-            del sys.modules[name]
+        dropped = {name: sys.modules.pop(name) for name in new}
+        # The lazy packages that stay keep each name they resolved: forget those from a dropped module.
+        for package in list(sys.modules.values()):
+            if "_class_to_module" not in getattr(package, "__dict__", ()):
+                continue
+            for attr, value in list(vars(package).items()):
+                source = value.__name__ if isinstance(value, types.ModuleType) else None
+                if (source or getattr(value, "__module__", None)) in dropped:
+                    delattr(package, attr)
 
 
 @pytest.fixture(autouse = True)
