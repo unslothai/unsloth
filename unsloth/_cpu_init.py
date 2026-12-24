@@ -1438,9 +1438,6 @@ def _install_cpu_parallel_resume_guard():
 
     @functools.wraps(original)
     def _load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
-        if checkpoint is not None and getattr(self, "optimizer", None) is not None:
-            from .models.adafactor_sharded import refuse_adafactor_on_another_layout
-            refuse_adafactor_on_another_layout(self, checkpoint)
         if (
             checkpoint is not None
             and getattr(self, "optimizer", None) is not None
@@ -1451,6 +1448,9 @@ def _install_cpu_parallel_resume_guard():
                 os.path.isdir(os.path.join(checkpoint, d)) for d in ("unsloth_tp", "unsloth_ep")
             )
         ):
+            # Imported only for a run that stops here: unsloth.models patches expert LoRA layouts, too late for this model.
+            from .models.adafactor_sharded import refuse_adafactor_on_another_layout
+            refuse_adafactor_on_another_layout(self, checkpoint)
             raise RuntimeError(
                 f"Unsloth: {checkpoint} was written under tensor / pipeline / expert parallel without the "
                 "1-GPU optimizer.pt, so its optimizer state only resumes on the layout it was saved on. "
