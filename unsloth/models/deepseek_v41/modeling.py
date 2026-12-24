@@ -1561,6 +1561,7 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
         shared = None,
         engram_rows = None,
         engram_mask = None,
+        decode_cache = None,
         **kwargs,
     ):
         if shared is None:
@@ -1574,7 +1575,14 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
             attn_pre, attn_post, attn_comb = self.attn_hc(x)
             h = self.input_layernorm(hc_pre(x, pre_mix))
             # keyword: accelerate's offload hooks exempt `shared` (_skip_keys_device_placement)
-            h = self.self_attn(h, positions, shared = shared._d if hasattr(shared, "_d") else shared)
+            group = shared._d if hasattr(shared, "_d") else shared
+            if decode_cache is not None and not decode_cache.prefilling:
+                h = decode_cache.attend(self.self_attn, h)
+            else:
+                attn_input = h
+                h = self.self_attn(h, positions, shared = group)
+                if decode_cache is not None:
+                    decode_cache.capture(self.self_attn, attn_input, group)
             x = hc_post(h, residual, attn_post, attn_comb)
             residual = x
             ffn_pre, ffn_post, ffn_comb = self.ffn_hc(x)
@@ -2248,6 +2256,18 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     )
                 inputs_embeds = self.embed_tokens(input_ids)
             bsz, seqlen = inputs_embeds.shape[:2]
+            if use_cache and not output_hidden_states and not torch.is_grad_enabled():
+                out = self._cached_forward(
+                    input_ids, inputs_embeds, attention_mask, past_key_values
+                )
+                if out is not None:
+                    return out
+            # Another library's cache is ignored, as before: such a caller passes the whole sequence.
+            if type(past_key_values).__name__ == "DeepseekV41Cache":
+                raise ValueError(
+                    "Unsloth: this DeepSeek-V4.1 call cannot continue its cache; pass the whole sequence with "
+                    "use_cache = False."
+                )
             # Relayout runs outside the traced graph even under compile, else sequences attend across each other.
             segments = _sequence_segments_outside_trace(position_ids, attention_mask, bsz, seqlen)
             if segments is not None:
@@ -2282,6 +2302,73 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             return BaseModelOutputWithPast(
                 last_hidden_state = h, past_key_values = None, hidden_states = all_hidden
             )
+
+    def _cached_forward(self, input_ids, inputs_embeds, attention_mask, cache):
+        """The prompt (cache None) or one more token per row with a DeepseekV41Cache; None when the cache cannot
+        serve this call (right padding, packed rows, no token ids)."""
+        from .decode_cache import DeepseekV41Cache
+
+        if input_ids is None or (cache is None and any(l.training for l in self.layers)):
+            return None
+        bsz, seqlen = inputs_embeds.shape[:2]
+        device = inputs_embeds.device
+        dst = None
+        if cache is None:
+            lengths = torch.full((bsz,), seqlen, device = device)
+            token_mask, left_context = None, None
+            if attention_mask is not None:
+                mask = attention_mask.bool()
+                if mask.dim() != 2 or mask.shape != (bsz, seqlen):
+                    return None
+                lengths = mask.sum(-1).to(device)
+                # Only left padding: every row's tokens end at the last column.
+                if bool((mask[:, 1:] < mask[:, :-1]).any() | ~mask[:, -1].all()):
+                    return None
+            if bool((lengths < seqlen).any()):
+                column = torch.arange(seqlen, device = device).unsqueeze(0)
+                token_mask = column < lengths.unsqueeze(1)
+                source = (column + seqlen - lengths.unsqueeze(1)).clamp(max = seqlen - 1)
+                inputs_embeds = inputs_embeds.gather(
+                    1, source.unsqueeze(-1).expand(-1, -1, inputs_embeds.shape[-1])
+                )
+                input_ids = input_ids.gather(1, source.to(input_ids.device))
+                input_ids = input_ids.masked_fill(~token_mask.to(input_ids.device), 0)
+                dst = (column - seqlen + lengths.unsqueeze(1)).clamp_min(0)
+            n_context = max(1, int(self.config.engram_max_ngram_size or 1) - 1)
+            behind = lengths.unsqueeze(1) + torch.arange(-n_context, 0, device = device)
+            context = input_ids.gather(1, behind.clamp_min(0).to(input_ids.device))
+            context = context.masked_fill((behind < 0).to(context.device), -1)
+            cache = DeepseekV41Cache(lengths, seqlen, self.config.sliding_window, context)
+        else:
+            if not isinstance(cache, DeepseekV41Cache) or seqlen != 1:
+                return None
+            token_mask, left_context = None, cache.context_ids
+            cache.begin_step(input_ids)
+        positions = torch.arange(seqlen, device = device)
+        engram_rows = self.engram_rows(input_ids, token_mask, left_context)
+        h, pre_mix = self.stream_from_embeddings(inputs_embeds)
+        shared = _SharedState()
+        for layer in self.layers:
+            h, pre_mix = layer(
+                h,
+                pre_mix,
+                positions = positions,
+                shared = shared,
+                engram_rows = engram_rows.get(layer.layer_idx),
+                engram_mask = token_mask,
+                decode_cache = cache,
+            )
+        h = self.norm(hc_pre(h, pre_mix))
+        if cache.prefilling:
+            cache.prefilling = False
+        else:
+            cache.end_step()
+        if (
+            dst is not None
+        ):  # back to the caller's left-padded columns; padding gets zeros as without a cache
+            h = h.gather(1, dst.to(h.device).unsqueeze(-1).expand(-1, -1, h.shape[-1]))
+            h = h.masked_fill(~attention_mask.bool().to(h.device).unsqueeze(-1), 0)
+        return BaseModelOutputWithPast(last_hidden_state = h, past_key_values = cache)
 
     def engram_rows(
         self,
@@ -2509,6 +2596,8 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
             attention_mask = attention_mask,
             position_ids = position_ids,
             inputs_embeds = inputs_embeds,
+            past_key_values = past_key_values,
+            use_cache = use_cache and labels is None,
             output_hidden_states = output_hidden_states,
             engram_left_context = kwargs.pop("engram_left_context", None),
             packed_seq_lengths = kwargs.pop("packed_seq_lengths", None),
@@ -2532,7 +2621,10 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
                 logits = logits, labels = labels, vocab_size = self.vocab_size, **kwargs
             )
         return CausalLMOutputWithPast(
-            loss = loss, logits = logits, past_key_values = None, hidden_states = out.hidden_states
+            loss = loss,
+            logits = logits,
+            past_key_values = out.past_key_values,
+            hidden_states = out.hidden_states,
         )
 
     @staticmethod
@@ -2544,20 +2636,31 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
         kept = _keep_positions(shift_labels.unsqueeze(-1), logits_to_keep).squeeze(-1)
         return _keep_positions(hidden, logits_to_keep), kept.contiguous()
 
-    # No KV cache (sanity evaluation only); project only the last position's logits.
+    # Project only the last position's logits. UNSLOTH_DSV41_KV_CACHE=0 recomputes the whole prefix per token.
     def prepare_inputs_for_generation(
         self,
         input_ids,
         attention_mask = None,
         logits_to_keep = None,
+        past_key_values = None,
+        use_cache = None,
         **kwargs,
     ):
+        from .decode_cache import DeepseekV41Cache, cache_enabled
+
         if logits_to_keep is None:
             logits_to_keep = kwargs.get("num_logits_to_keep")
+        # Continue the cache only when it holds everything but the newest token; else start over.
+        if not (
+            isinstance(past_key_values, DeepseekV41Cache)
+            and past_key_values.columns == input_ids.shape[1] - 1
+        ):
+            past_key_values = None
         return {
-            "input_ids": input_ids,
+            "input_ids": input_ids if past_key_values is None else input_ids[:, -1:],
             "attention_mask": attention_mask,
-            "use_cache": False,
+            "past_key_values": past_key_values,
+            "use_cache": cache_enabled() and use_cache is not False,
             "logits_to_keep": 1 if logits_to_keep is None else logits_to_keep,
         }
 

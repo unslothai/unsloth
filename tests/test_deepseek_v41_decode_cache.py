@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team.
+"""DeepSeek-V4.1's router returns (logits, weights, indices) like transformers' TopKRouter modules, so GRPO routing
+replay (unsloth_zoo.routing_replay) can recompute its weights over forced experts. A (weights, indices) pair left
+every DeepSeek-V4.1 layer on natural routing with a warning."""
+
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+F = torch.nn.functional
+
+"""Generation with the native DeepSeek-V4.1's cache must equal recomputing the whole prefix for every token."""
+
+import os
+import sys
+
+import pytest
+import torch
+
+sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "_shared"))
+from test_deepseek_v41_native import _tiny_model  # noqa: E402
+
+from unsloth.models.deepseek_v41.decode_cache import DeepseekV41Cache  # noqa: E402
+
+
+def _batch(lengths, seed = 5):
+    generator, width = torch.Generator().manual_seed(seed), max(lengths)
+    ids = torch.zeros(len(lengths), width, dtype = torch.long)
+    mask = torch.zeros_like(ids)
+    for row, n in enumerate(lengths):
+        ids[row, width - n :] = torch.randint(3, 500, (n,), generator = generator)
+        mask[row, width - n :] = 1
+    return ids, mask
+
+
+def _model(**over):
+    model = _tiny_model(**over).eval()
+    model.generation_config.eos_token_id = None
+    model.generation_config.pad_token_id = 0
+    return model
+
+
+# The window is 8, the compress ratios are 2 and 1, the indexer keeps 3: lengths on both sides of each boundary.
+@pytest.mark.parametrize("lengths", [(1,), (2,), (3, 7), (1, 2, 9, 17), (16, 16), (5, 31, 12)])
+def test_every_cached_token_gives_the_logits_of_the_whole_prefix(lengths):
+    model = _model(index_n_heads = 16)
+    ids, mask = _batch(lengths)
+    generator, cache = torch.Generator().manual_seed(1), None
+    with torch.no_grad():
+        for _ in range(20):
+            out = model(
+                input_ids = ids if cache is None else ids[:, -1:],
+                attention_mask = mask,
+                past_key_values = cache,
+                use_cache = True,
+                logits_to_keep = 1,
+            )
+            cache = out.past_key_values
+            assert isinstance(cache, DeepseekV41Cache) and cache.get_seq_length() == ids.shape[1]
+            full = model(input_ids = ids, attention_mask = mask, use_cache = False, logits_to_keep = 1)
+            assert full.past_key_values is None
+            assert (out.logits - full.logits).abs().max() <= 1e-5 * full.logits.abs().max()
+            new = torch.randint(3, 500, (len(lengths), 1), generator = generator)
+            ids, mask = torch.cat([ids, new], 1), torch.cat([mask, torch.ones_like(new)], 1)
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"num_beams": 3}, {"num_return_sequences": 2, "do_sample": True}]
+)
+def test_generate_reads_one_token_per_step_and_gives_the_same_text(monkeypatch, kwargs):
+    model = _model()
+    ids, mask = _batch((4, 11))
+    seen = []
+    model.model.layers[0].register_forward_pre_hook(lambda m, args: seen.append(args[0].shape[1]))
+    texts = {}
+    for flag in ("0", "1"):
+        monkeypatch.setenv("UNSLOTH_DSV41_KV_CACHE", flag)
+        seen.clear()
+        torch.manual_seed(0)
+        texts[flag] = model.generate(
+            input_ids = ids, attention_mask = mask, max_new_tokens = 14, min_new_tokens = 14, **kwargs
+        )
+        assert seen == ([11] + [1] * 13 if flag == "1" else list(range(11, 25)))
+    assert torch.equal(texts["0"], texts["1"])
+
+
+def test_training_and_labels_never_build_a_cache():
+    model = _model()
+    ids, mask = _batch((6, 6))
+    with torch.no_grad():
+        assert model(input_ids = ids, labels = ids, use_cache = True).past_key_values is None
+        right_padded = model(
+            input_ids = ids,
+            attention_mask = mask.flip(0).index_fill(1, torch.tensor([5]), 0),
+            use_cache = True,
+        )
+        assert right_padded.past_key_values is None
+    assert model(input_ids = ids, use_cache = True).past_key_values is None  # gradients on
+    model.train()
+    with torch.no_grad():
+        assert model(input_ids = ids, use_cache = True).past_key_values is None
+
+
+def test_a_cache_that_does_not_fit_the_call_is_refused():
+    model = _model()
+    ids, _ = _batch((6,))
+    with torch.no_grad():
+        cache = model(input_ids = ids, use_cache = True).past_key_values
+        with pytest.raises(ValueError, match = "use_cache = False"):
+            model(input_ids = ids[:, :2], past_key_values = cache, use_cache = True)
+    with pytest.raises(NotImplementedError, match = "assisted"):
+        cache.crop(3)
