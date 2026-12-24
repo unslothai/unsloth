@@ -260,6 +260,8 @@ _STANDING_PROMISE = re.compile(
     r"(?:remember\b(?!\s+to\b)|(?:keep|bear)\s+(?:that|this|it|them|these|those)\s+in\s+mind\b)"
     r"(?![^.!?\n]*\b(?:and|then|by|let me|now)\b(?!\s+on\b))"
     r"|(?<![^.!?\n])(?![^.!?\n]*\b(?:let me|now|sav(?:e|ing)|stor(?:e|ing)|memory)\b(?!\s+on\b))"
+    # A second "I'll" may be the work itself: "From now on I'll use tabs, and I'll update the file."
+    r"(?![^.!?\n]*\bi(?:['’]ll|\s+will)\b[^.!?\n]*\bi(?:['’]ll|\s+will|['’]m|\s+am)\b)"
     r"(?:(?!\bi(?:['’]ll|\s+will|['’]m|\s+am)\b)[^.!?\n\"`“])*"
     r"(?:\bi(?:['’]ll|\s+will)\s+(?:(?:also|always|definitely)\s+)?"
     r"(?:keep(?!\s+an?\b)|be|avoid|stick|follow|do|answer|reply|respond)\b[^.!?\n\"`“]*)?"

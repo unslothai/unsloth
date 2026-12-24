@@ -3434,6 +3434,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll save that to memory so I can use it in future chats.",
             "I'll save this preference so it applies from now on.",
             "From now on I'll use tabs, saving that to memory.",
+            "From now on I'll use tabs, and I'll update the file.",
+            "Next time I'll ask first, but I'm going to search the docs.",
             "I'll update the config to use tabs going forward.",
             "I'll look up the next time the ISS passes over London.",
         ):
