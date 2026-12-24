@@ -69887,22 +69887,22 @@ class LlamaCppBackend:
                                     _share = int(
                                         self._effective_context_length * _PAGE_CONTEXT_SHARE
                                     )
-                                    _resets = (
-                                        _request_uses_checkpoint(context_policy)
-                                        and _iteration_can_reset
-                                        and not _archive_is_degraded()
-                                    )
                                     # The threshold only starts compaction, so a result may cross it (#25533):
                                     # up to what the next fit can keep, or half the room the window has left.
-                                    if _result_budget < (
-                                        _MIN_USEFUL_RESULT_TOKENS if _resets else _share
+                                    # A reset prices any useful room further down, and its health probe is slow.
+                                    if _result_budget < _share and (
+                                        _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                        or not _request_uses_checkpoint(context_policy)
+                                        or not _iteration_can_reset
+                                        or _archive_is_degraded()
                                     ):
                                         _price = _after_next_fit(_size_probe)
                                         _kept = 0
                                         if _price is not None:
-                                            _kept = _room(
-                                                _iteration_max_tokens, min(_spent, _price)
-                                            )
+                                            _price = min(_spent, _price)
+                                            _kept = _room(_iteration_max_tokens, _price)
+                                            if _result_budget < _MIN_USEFUL_RESULT_TOKENS:
+                                                _spent = _price  # recall below reads it too
                                         _fit_frees_room = _kept >= _MIN_USEFUL_RESULT_TOKENS
                                         _crossing = min(_window_room, max(_kept, _window_room // 2))
                                         if _crossing < _MIN_USEFUL_RESULT_TOKENS:

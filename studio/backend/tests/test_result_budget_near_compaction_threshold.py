@@ -406,3 +406,51 @@ def test_a_call_past_the_reply_floor_waits_for_the_compaction_too(monkeypatch):
     assert "elided to save room" not in json.dumps(sent)
     assert json.loads(sent[-2]["tool_calls"][0]["function"]["arguments"]) == big
     assert _count(sent) <= ctx * 3 // 4
+
+
+@pytest.mark.parametrize("filler, query, probes", [(100, 4, False), (2800, 4400, True)])
+def test_recall_is_priced_after_the_reset_and_health_is_probed_only_when_room_is_short(
+    monkeypatch, filler, query, probes
+):
+    tool = "search_conversation"
+    backend = _make_backend(
+        monkeypatch,
+        [[_call(tool, {"query": "q" * query}), _done()], [_sse({"content": "Done."}), _done()]],
+        [],
+    )
+    monkeypatch.setattr(backend, "count_chat_tokens", _count)
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda messages, *_a, **_k: dict(conversation = messages, counts = {}, recalled = False),
+    )
+    probed: list[bool] = []
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: bool(probed.append(True)))
+    seen: list[tuple] = []
+
+    def execute(*_a, **kwargs):
+        rooms = (kwargs["conversation_budget_tokens"], kwargs["result_budget_tokens"])
+        seen.append((min(rooms), bool(probed)))
+        return "found"
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = [
+                {"role": "user", "content": "a"},
+                {"role": "assistant", "content": "x" * 4 * filler},
+                {"role": "user", "content": "b"},
+            ],
+            tools = [_tool(tool)],
+            thread_id = "recall",
+            max_tool_iterations = 3,
+            max_tokens = 4096,
+            context_overflow = "truncate_oldest",
+            context_policy = "checkpoint",
+        )
+    )
+
+    ((room, probed_first),) = seen
+    assert room > 600
+    assert probed_first is probes
