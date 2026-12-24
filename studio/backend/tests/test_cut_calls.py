@@ -506,9 +506,10 @@ def test_functions_without_a_body_are_not_taken_for_code(ends):
     # What stood in the call before it was cut is the model's own.
     text = raw + whole + heads
     assert cut_calls.before_the_outline(text + ends, len(text)) == text + ends
-    calls = [{"function": {"arguments": written}} for written in (raw, raw + whole + heads + ends)]
+    later = '{"code": "' + whole
+    calls = [{"function": {"arguments": written}} for written in (raw, later + heads + ends)]
     assert cut_calls.without_the_copy(calls, len(raw))[0] == 1
-    assert [call["function"]["arguments"] for call in calls] == [raw, raw + whole]
+    assert [call["function"]["arguments"] for call in calls] == [raw, later]
 
 
 # A call that writes its text again
