@@ -85,4 +85,6 @@ def test_shared_kv_gradients_stay_right_when_a_step_reuses_graphs(monkeypatch):
     finally:
         torch._dynamo.reset()
     assert compiled
-    assert all(layer._unsloth_block_mode != bc._OFF for layer in model.model.layers)
+    # transformers <= 5.5 shares K/V through a cache stand-in Dynamo cannot trace: those layers fall back to eager.
+    if zoo._GEMMA3N_ATTENTION_FORWARD["mode"] != "cache":
+        assert all(layer._unsloth_block_mode != bc._OFF for layer in model.model.layers)
