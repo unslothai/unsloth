@@ -155,6 +155,9 @@ def make_bnb4_fp8_checkpoint(path):
         ).split(),
     )
     _fused_4bit_experts()
+    os.environ["UNSLOTH_FROZEN_TABLE"] = (
+        "gpu"  # an earlier load in this process may have left "disk"
+    )
     model = Qwen4ExpForCausalLM.from_pretrained(
         make_checkpoint(path + "_16bit"),
         dtype = torch.bfloat16,
