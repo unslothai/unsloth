@@ -106,6 +106,10 @@ test("a button's value stays in one piece, and its words apart", () => {
   assert.equal(says(kept("Total"), kept("2026")), "## Total 2026");
   assert.equal(says("In 2024,", "25 people"), "## In 2024, 25 people");
   assert.equal(says("1", "234"), "## 1 234");
+  assert.equal(says("1234.", "56"), "## 1234.56");
+  assert.equal(says("$", "1000,", "50/mo"), "## $1000,50/mo");
+  assert.equal(says("In 12024,", "25"), "## In 12024, 25");
+  assert.equal(says("2024.", "25 people"), "## 2024. 25 people");
   assert.equal(says("Weights:", "All"), "## Weights: All");
   assert.equal(says("Any fees?", "See prices"), "## Any fees? See prices");
   assert.equal(says("New", " ", "York"), "## New York");

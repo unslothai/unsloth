@@ -69,6 +69,8 @@ function named(node: PasteNode, ctx: Ctx): string {
 /** Whether a button's next part goes on with the value before it: 1 , 234 or $ 10 /mo or 12 : 30. `said` has a line per part. */
 function continues(said: string, next: string): boolean {
   if (/\s$/.test(said) || /^[\s.,:;!?%)\]]/.test(next) || /[\p{Sc}#@([]$/u.test(said)) return true;
+  // 1234. 56 is one amount only when neither part has words: In 2024, 25 people is not.
+  if (/(?:^|[\n\p{Sc}+−-])\p{N}+[.,]$/u.test(said) && /^\p{N}+(?!\p{N}|\s*\p{L})/u.test(next)) return true;
   if (/^\p{N}/u.test(next)) return /(?:\p{N}\n[.,:]|(?:^|\P{N})\p{N}{1,3}[.,]|(?:^|\s)[-+−±])$/u.test(said);
   return /\p{N}$/u.test(said) && /^\/\p{L}/u.test(next);
 }
@@ -300,7 +302,7 @@ function convert(node: PasteNode, parent: Ctx): string {
         const next = words.trim() ? text(part) : words;
         const apart = part.nodeType === 1 && parts[i - 1]?.nodeType === 1 && Boolean(said && next);
         const space = apart && !continues(said, next) ? " " : "";
-        said = `${said}${apart ? "\n" : ""}${next}`.slice(-6);
+        said = `${said}${apart ? "\n" : ""}${next}`.slice(-32);
         return space + words;
       });
       return ` ${inner.join("")} `;
