@@ -431,7 +431,6 @@ def export(
             # the race code alone (no library bytes): what ``stale_reasons`` checks on CPU
             "race_code": _sources_digest(None),
             "key_code": key_code(),
-            # its bytes are in the key: a table raced with another version matches no card
             "library": I8GEMM_VERSION,
             "race": race,
             "rows": kept_rows,
@@ -471,9 +470,7 @@ def key_code() -> str:
 
 
 def stale_reasons(doc: dict) -> list:
-    """Why a shipped table can no longer match this code (CPU only): its race code digest, its key code, the library
-    version Studio installs, or the Triton tiles its key names for a listed arch. [] = current. A card's library bytes,
-    torch and Triton are checked only at run time, by the exact key match."""
+    """Why a shipped table is stale on CPU ([] = current). The run-time key checks library bytes, torch and Triton."""
     from . import diffusion_int8_gemm as g8
     from utils.wheel_utils import I8GEMM_VERSION
 
