@@ -29,11 +29,22 @@ import torch
 
 from .indexer_score import lowest_index_topk, select_candidate_blocks
 
-__all__ = ["DeepseekV41Cache", "cache_enabled", "one_token_step"]
+__all__ = ["DeepseekV41Cache", "cache_enabled", "cache_pays", "one_token_step"]
+
+# From this many new tokens on, generate builds the cache by default.
+MIN_NEW_TOKENS = 0
 
 
 def cache_enabled():
     return os.environ.get("UNSLOTH_DSV41_KV_CACHE", "1") != "0"
+
+
+def cache_pays(new_tokens):
+    """Whether generate keeps a cache for up to ``new_tokens`` more tokens. UNSLOTH_DSV41_KV_CACHE=1 always does, 0
+    never."""
+    if "UNSLOTH_DSV41_KV_CACHE" in os.environ:
+        return cache_enabled()
+    return new_tokens >= MIN_NEW_TOKENS
 
 
 _EAGER_LOCK = threading.Lock()

@@ -87,6 +87,51 @@ def test_generate_reads_one_token_per_step_and_gives_the_same_text(monkeypatch, 
     assert torch.equal(texts["0"], texts["1"])
 
 
+@pytest.mark.parametrize(
+    "flag, new_tokens, cached",
+    [(None, 3, False), (None, 4, True), ("1", 3, True), ("0", 4, False)],
+)
+def test_short_answers_build_no_cache(monkeypatch, flag, new_tokens, cached):
+    from unsloth.models.deepseek_v41 import decode_cache
+
+    monkeypatch.setattr(decode_cache, "MIN_NEW_TOKENS", 4)
+    monkeypatch.delenv("UNSLOTH_DSV41_KV_CACHE", raising = False)
+    if flag is not None:
+        monkeypatch.setenv("UNSLOTH_DSV41_KV_CACHE", flag)
+    model = _model()
+    ids, mask = _batch((4, 11))
+    seen = []
+    model.model.layers[0].register_forward_pre_hook(lambda m, args: seen.append(args[0].shape[1]))
+    kwargs = {"max_new_tokens": new_tokens, "min_new_tokens": new_tokens}
+    model.generate(input_ids = ids, attention_mask = mask, **kwargs)
+    assert seen == [11] + ([1] * (new_tokens - 1) if cached else list(range(12, 11 + new_tokens)))
+    assert model.generation_config.use_cache is not False
+
+
+def test_generate_with_weights_accelerate_keeps_in_ram():
+    from accelerate.hooks import attach_align_device_hook
+
+    ids, mask = _batch((4, 11))
+    kwargs = dict(input_ids = ids, attention_mask = mask, max_new_tokens = 6, min_new_tokens = 6)
+    model = _model()
+    expected = model.generate(**kwargs)
+    # What device_map = "auto" does to the modules that do not fit on the card.
+    weights = {name: value.clone() for name, value in model.state_dict().items()}
+    attach_align_device_hook(
+        model,
+        execution_device = "cpu",
+        offload = True,
+        weights_map = weights,
+        offload_buffers = False,
+        skip_keys = model._skip_keys_device_placement,
+    )
+    assert model.model.layers[0].self_attn.sinks.device.type == "meta"
+    seen = []
+    model.model.layers[0].register_forward_pre_hook(lambda m, args: seen.append(args[0].shape[1]))
+    assert torch.equal(model.generate(**kwargs), expected)
+    assert seen == [11] + [1] * 5
+
+
 def test_the_cache_is_continued_under_both_argument_names():
     """transformers 5.24 renamed past_key_values to cache; an ignored cache reads one token as the whole text."""
     model = _model()

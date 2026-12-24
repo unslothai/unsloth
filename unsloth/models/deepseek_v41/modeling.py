@@ -770,7 +770,15 @@ class DeepseekV41Attention(nn.Module):
                 config.rope_yarn_beta_slow,
             )
 
-    def forward(self, x, positions, shared):
+    def forward(
+        self,
+        x,
+        positions,
+        shared,
+        decode_cache = None,
+    ):
+        if decode_cache is not None:
+            return decode_cache.attend(self, x)
         bsz, seqlen, _ = x.shape
         # is_inference_mode_enabled() is untraceable
         inference = False if torch.compiler.is_compiling() else torch.is_inference_mode_enabled()
@@ -1578,7 +1586,8 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
             # keyword: accelerate's offload hooks exempt `shared` (_skip_keys_device_placement)
             group = shared._d if hasattr(shared, "_d") else shared
             if decode_cache is not None and not decode_cache.prefilling:
-                h = decode_cache.attend(self.self_attn, h)
+                # Through the module: accelerate loads offloaded weights in its forward hook.
+                h = self.self_attn(h, None, None, decode_cache = decode_cache)
             else:
                 attn_input = h
                 h = self.self_attn(h, positions, shared = group)
@@ -2673,6 +2682,19 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
     @classmethod
     def _supports_default_dynamic_cache(cls):
         return False
+
+    # generate's own copy of the config, with max_length already resolved.
+    def _prepare_cache_for_generation(self, generation_config, model_kwargs, *args, **kwargs):
+        from .decode_cache import cache_pays
+
+        mask = model_kwargs.get("attention_mask")
+        given = model_kwargs.get("cache", model_kwargs.get("past_key_values"))
+        if given is None and mask is not None and generation_config.max_length is not None:
+            if not cache_pays(generation_config.max_length - mask.shape[1]):
+                generation_config.use_cache = False
+        return super()._prepare_cache_for_generation(
+            generation_config, model_kwargs, *args, **kwargs
+        )
 
 
 class DeepseekV41TextForCausalLM(DeepseekV41ForCausalLM):
