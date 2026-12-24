@@ -212,8 +212,26 @@ def test_a_thought_without_end_is_closed_once_for_the_answer(ask, path, window):
 def test_a_thought_that_repeats_itself_is_not_taken_up_again(ask, path):
     line = "Wait, I should check the gap once more. "
     loop = [_sse({"reasoning_content": line * 300}), _finish("length"), _usage(3000), _done()]
-    payloads, _, _ = ask(path, [loop, _ANSWER])
+    payloads, _, text = ask(path, [loop, _ANSWER])
     assert not _replies(payloads)[1] and len(json.dumps(payloads[-1]["messages"])) < 1500
+    # With tools it starts afresh from a short note.
+    assert len(payloads) == 1 + (path != "plain") and text.endswith("Finished.") == (
+        path != "plain"
+    )
+
+
+@_PATHS
+def test_older_turns_make_room_for_it(ask, path):
+    turns = [
+        {"role": "user", "content": "And this?"},
+        {"role": "assistant", "content": "so " * 480},
+    ]
+    payloads, _, text = ask(path, [*_cuts(3, 700), _ANSWER], messages = [*turns * 8, _QUESTION])
+    replies, _ = _replies(payloads)
+    assert len(replies) == 4 and text.endswith("Finished.")
+    for payload in replies[1:]:
+        assert _QUESTION in payload["messages"][:-2]
+        assert _count(payload["messages"], None, payload.get("tools")) <= 4096 - 256
 
 
 @_PATHS
