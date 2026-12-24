@@ -64,7 +64,7 @@ def _text(part: dict) -> str:
     return str(text.get("value") or "") if isinstance(text, dict) else str(text or "")
 
 
-def _parts(role: str, content) -> list[dict]:
+def _parts(role: str, content, errors: dict) -> list[dict]:
     parts: list[dict] = []
     for part in content if isinstance(content, list) else []:
         if not isinstance(part, dict):
@@ -86,6 +86,9 @@ def _parts(role: str, content) -> list[dict]:
                 },
             )
             output = part.get("output")
+            # A failed, denied or stopped call has no output; Jan keeps its text in metadata.toolErrors.
+            if output is None:
+                output = errors.get(str(part.get("tool_call_id") or ""))
             if output is not None:
                 call["result"] = (
                     output
@@ -100,6 +103,12 @@ def _parts(role: str, content) -> list[dict]:
     return parts
 
 
+def _tool_errors(record: dict) -> dict:
+    meta = record.get("metadata")
+    errors = meta.get("toolErrors") if isinstance(meta, dict) else None
+    return errors if isinstance(errors, dict) else {}
+
+
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     created, updated = file_times_ms(path)
     try:
@@ -111,7 +120,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         (
             str(record.get("id") or index),
             str(record.get("role") or ""),
-            _parts(str(record.get("role") or ""), record.get("content")),
+            _parts(str(record.get("role") or ""), record.get("content"), _tool_errors(record)),
             record.get("created_at") if isinstance(record.get("created_at"), int) else None,
         )
         for index, record in enumerate(read_jsonl(path))
