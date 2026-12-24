@@ -272,6 +272,34 @@ def _post_download_plan(client, **body):
     return client.post("/api/inference/images/download-plan", json = body)
 
 
+@pytest.mark.parametrize("post", [_post_download_plan, _post_load])
+def test_engine_prediction_runs_off_the_event_loop(client, monkeypatch, post):
+    # Looking for the native engine can run its binary (up to 20 s); every other request would wait for it.
+    import asyncio
+
+    import core.inference.diffusion_engine_router as engine_router
+
+    on_loop = []
+
+    def predict(fam, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return "diffusers"
+
+    monkeypatch.setattr(engine_router, "predict_engine", predict)
+    resp = post(
+        client,
+        model_path = "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_S.gguf",
+        base_repo = "unsloth/Z-Image-base",
+    )
+    assert resp.status_code == 200, resp.text
+    assert on_loop and not any(on_loop)
+
+
 def test_load_generate_status_unload_roundtrip(client):
     loaded = _post_load(
         client,
