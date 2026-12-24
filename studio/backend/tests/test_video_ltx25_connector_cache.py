@@ -427,3 +427,69 @@ def test_a_skipped_peak_nobody_measured_is_not_recorded(monkeypatch):
     card.arm(pipe)
     _render(pipe)
     assert pipe.connectors.calls == 1 and VR.record_request_peak(pipe) is None
+
+
+@pytest.mark.parametrize("kind", ["distilled", "dev"])
+def test_studios_ltx23_clips_run_the_connectors_once_per_prompt(monkeypatch, kind):
+    """LTX-2.0 / 2.3 through ``VideoBackend``: another seed or a start frame skips them, frames and sound the same."""
+    import dataclasses
+    import sys
+    from pathlib import Path
+
+    import numpy as np
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
+    import test_video_batch_ltx25 as base
+    import test_video_batch_ltx25_i2v as i2v
+    from core.inference.video_families import detect_video_family
+
+    encodes, clips = [], {}
+    backend = base._backend(monkeypatch, encodes)
+    monkeypatch.setattr(
+        base.video_gallery,
+        "save",
+        lambda mp4, meta, video_id = None: clips.update({video_id: base.pickle.loads(mp4)})
+        or {"id": video_id},
+    )
+    monkeypatch.setattr(base.video_gallery, "record_job_outcome", lambda *a, **k: None)
+    pipe = backend._state.pipe
+    pipe.scheduler = base._ltx2_modules().scheduler()
+    PC.install(pipe)
+    pipe.connectors.register_parameter("waits", torch.nn.Parameter(torch.empty(1, device = "meta")))
+    calls = []
+    pipe.connectors.register_forward_pre_hook(lambda *_a: calls.append("asked"))
+    inner = pipe.connectors.forward
+    pipe.connectors.forward = lambda *a, **k: calls.append("ran") or inner(*a, **k)
+    backend._state = dataclasses.replace(
+        backend._state,
+        family = detect_video_family("unsloth/LTX-2.3-GGUF"),
+        repo_id = "unsloth/LTX-2.3-GGUF",
+        gguf_filename = f"ltx-2.3-22b-{kind}-Q4_K_M.gguf",
+        variant_id = f"ltx-2.3-22b-{kind}",
+        kind = "gguf",
+    )
+    guided = dict(guidance = 4.0, steps = 4) if kind == "dev" else {}
+    fox = dict(guided, prompt = "a fox", negative_prompt = "blurry" if guided else None)
+    other = dict(fox, negative_prompt = "dark") if guided else dict(fox, prompt = "an owl")
+    plan = [("a", fox, 1), ("b", fox, 2), ("c", other, 3), ("d", dict(fox, first_frame = i2v.RED), 4)]
+
+    def render(tag: str) -> list:
+        ran = []
+        for name, call, seed in plan:
+            calls.clear()
+            backend.begin_generate(**{**base._SHAPE, **call}, seed = seed, video_id = tag + name)
+            base._wait_idle(backend)
+            assert not backend._gen.get("error"), backend._gen
+            assert calls.count("asked") == 1
+            ran.append(calls.count("ran"))
+        return ran
+
+    assert render("on ") == [1, 0, 1, 0]
+    monkeypatch.setenv(v25.CONNECTOR_CACHE_ENV, "0")
+    assert render("off ") == [1, 1, 1, 1]
+    for name, _call, _seed in plan:
+        assert all(
+            np.array_equal(x, y)
+            for x, y in zip(clips["on " + name], clips["off " + name], strict = True)
+        )
+    assert not np.array_equal(clips["on a"][0], clips["on b"][0])
