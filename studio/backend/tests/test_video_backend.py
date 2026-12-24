@@ -6016,6 +6016,7 @@ def _bin_404_only() -> BaseException:
 
 @pytest.fixture
 def _processor_classes():
+    """Transformers imports these on first use, which fails once the fake torch is in."""
     transformers = pytest.importorskip("transformers")
     return transformers.PreTrainedTokenizerBase, transformers.ProcessorMixin
 
