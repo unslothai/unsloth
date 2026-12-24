@@ -1941,6 +1941,7 @@ def _plan_or_defer(
     and ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` race at load, as before."""
     from . import diffusion_int8_cutlass as cut
     from . import diffusion_int8_cutlass_defer as defer
+    from .diffusion_int8_cutlass_preraced import confirm as _preraced_confirm
     from .diffusion_int8_cutlass_preraced import seed as _preraced_seed
 
     ready: list = []
@@ -1984,6 +1985,8 @@ def _plan_or_defer(
             # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
             # image and video loads are seeded, any load honours the kill switch
             _preraced_seed(index, logger, image_load, video_load = video_load)
+            if video_load:
+                _preraced_confirm(index, recs, logger)
         if image_load:
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
