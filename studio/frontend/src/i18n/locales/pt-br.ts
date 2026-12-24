@@ -8005,6 +8005,7 @@ export const ptBR = {
       droppedImagesFailed: "Não foi possível anexar as imagens soltas",
       droppedDocumentFailed: "Não foi possível anexar o documento solto",
       audioReadFailed: "Não foi possível ler esse arquivo de áudio.",
+      loadChatFailed: "Não foi possível carregar este chat",
       prepareAttachmentsFailed: "Não foi possível preparar os anexos",
       removeOrRetryFile: "Remova-o ou tente novamente e depois envie sua mensagem.",
       sendWithoutFile: "Enviar sem ele",

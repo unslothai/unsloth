@@ -578,6 +578,15 @@ function isAzureOpenAICloudBaseUrl(baseUrl: string | null | undefined): boolean 
   }
 }
 
+function isDeepSeekBaseUrl(baseUrl: string | null | undefined): boolean {
+  if (!baseUrl) return false;
+  try {
+    return new URL(baseUrl).hostname.toLowerCase() === "api.deepseek.com";
+  } catch {
+    return false;
+  }
+}
+
 function usesOpenAIHostedResponses(
   providerType: string | null | undefined,
   baseUrl: string | null | undefined,
@@ -1615,10 +1624,12 @@ export function reasoningFieldsAfterCatalogRefresh(
 export function providerModelReplaysReasoning(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  baseUrl?: string | null,
 ): boolean {
   return (
     providerType === "minimax" ||
     providerType === "deepseek" ||
+    (providerType === "custom" && isDeepSeekBaseUrl(baseUrl)) ||
     (providerType === "kimi" && isKimiK3(modelId))
   );
 }

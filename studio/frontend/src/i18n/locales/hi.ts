@@ -7981,6 +7981,7 @@ export const hi = {
       droppedImagesFailed: "छोड़ी गई इमेज अटैच नहीं हो सकीं",
       droppedDocumentFailed: "छोड़ा गया दस्तावेज़ अटैच नहीं हो सका",
       audioReadFailed: "यह ऑडियो फ़ाइल पढ़ी नहीं जा सकी।",
+      loadChatFailed: "यह चैट लोड नहीं हो सकी",
       prepareAttachmentsFailed: "अटैचमेंट तैयार नहीं हो सके",
       removeOrRetryFile: "इसे हटाएँ या फिर से कोशिश करें, फिर अपना संदेश भेजें।",
       sendWithoutFile: "इसके बिना भेजें",

@@ -113,6 +113,7 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
     assert profile["inferenceModels"] == [
         {"name": "claude-unsloth", "labelOverride": "unsloth/model"}
     ]
+    assert profile["toolSearchEnabled"] is True
     assert _json(library / "_meta.json")["appliedId"] == desktop.PROFILE_ID
     assert desktop.connected()
     assert desktop.state() == {"previous": None, "base": BASE, "key_id": 7}

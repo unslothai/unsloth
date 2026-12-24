@@ -8342,6 +8342,7 @@ export const fa = {
       droppedImagesFailed: "پیوست کردن تصاویر رهاشده ممکن نشد",
       droppedDocumentFailed: "پیوست کردن سند رهاشده ممکن نشد",
       audioReadFailed: "خواندن این فایل صوتی ممکن نشد.",
+      loadChatFailed: "بارگذاری این گفتگو ممکن نشد",
       prepareAttachmentsFailed: "آماده‌سازی پیوست‌ها ممکن نشد",
       removeOrRetryFile: "آن را حذف کنید یا دوباره تلاش کنید، سپس پیام را بفرستید.",
       sendWithoutFile: "ارسال بدون فایل",

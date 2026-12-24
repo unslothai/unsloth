@@ -8392,6 +8392,7 @@ export const cs = {
       droppedImagesFailed: "Přetažené obrázky se nepodařilo připojit",
       droppedDocumentFailed: "Přetažený dokument se nepodařilo připojit",
       audioReadFailed: "Tento zvukový soubor se nepodařilo přečíst.",
+      loadChatFailed: "Tento chat se nepodařilo načíst",
       prepareAttachmentsFailed: "Přílohy se nepodařilo připravit",
       removeOrRetryFile: "Odeberte ho nebo to zkuste znovu a pak zprávu odešlete.",
       sendWithoutFile: "Odeslat bez něj",

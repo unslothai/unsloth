@@ -7896,6 +7896,7 @@ export const ja = {
       droppedImagesFailed: "ドロップした画像を添付できませんでした",
       droppedDocumentFailed: "ドロップしたドキュメントを添付できませんでした",
       audioReadFailed: "その音声ファイルを読み取れませんでした。",
+      loadChatFailed: "このチャットを読み込めませんでした",
       prepareAttachmentsFailed: "添付ファイルを準備できませんでした",
       removeOrRetryFile: "削除するか再試行してから、メッセージを送信してください。",
       sendWithoutFile: "ファイルなしで送信",
