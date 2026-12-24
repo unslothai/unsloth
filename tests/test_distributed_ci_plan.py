@@ -351,6 +351,7 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
     assert packed["errors"] == 0 and packed["collected"] == ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
     assert files["tests/test_a.py"]["ran"] == ["unsloth/m.py:five", "unsloth/m.py:four", "unsloth/m.py:three", "unsloth/m.py:two"]
     assert files["tests/test_b.py"]["ran"] == ["unsloth/m.py:one"]
-    assert files["tests/test_b.py"]["reads"] == ["unsloth/m.py"]
+    # A pytest plugin may read the test file itself too.
+    assert set(files["tests/test_b.py"]["reads"]) - {"tests/test_b.py"} == {"unsloth/m.py"}
     assert [files[f"tests/test_{x}.py"]["done"] for x in "abc"] == [4, 1, 0]
     assert any("unsloth/__init__.py:at_import" in names for names in packed["imports"].values())
