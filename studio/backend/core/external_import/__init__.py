@@ -262,6 +262,7 @@ _STAMP_SETTLE_NS = 3 * 10**9
 
 
 def file_stamp(path: Path) -> Optional[tuple]:
+    """() if the file is missing, None while another write could go unseen."""
     try:
         info = path.stat()
     except FileNotFoundError:
@@ -718,7 +719,8 @@ def _import_session(
     return True
 
 
-# Each source's settled passes from the last background sync; guarded by sync._lock.
+# {source: {file: (what its last pass depended on, imported, skipped)}}; guarded by sync._lock.
+# A pass that wrote moved its chat's revision, so it never matches.
 _SETTLED: dict[str, dict[Path, tuple[tuple, bool, int]]] = {}
 
 
