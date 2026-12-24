@@ -27,9 +27,10 @@ def _cpu_quota(root = "/sys/fs/cgroup", proc_cgroup = "/proc/self/cgroup"):
     except (OSError, ValueError):
         pass
     limits = []
+    v1 = ("cpu.cfs_quota_us", "cpu.cfs_period_us")
     for base, controller, names in (
         (root, "", ("cpu.max",)),
-        (os.path.join(root, "cpu"), "cpu", ("cpu.cfs_quota_us", "cpu.cfs_period_us")),
+        *((os.path.join(root, name), "cpu", v1) for name in ("cpu", "cpu,cpuacct", "cpuacct,cpu")),
     ):
         folder = os.path.normpath(os.path.join(base, own.get(controller, "/").lstrip("/")))
         folders = [base]
