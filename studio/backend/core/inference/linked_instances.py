@@ -94,11 +94,15 @@ def _auth_headers(instance: dict) -> dict[str, str]:
 
 def _may_use_linked(request: Request) -> bool:
     from auth.authentication import request_admitted_without_credential
+    from core.inference.load_policy import LoadPolicy, current_load_policy
     from hub.services.models import account_access
 
     if request.headers.get(HOP_HEADER):
         return False
     if account_access.managed_account():
+        return False
+    # An inference only key: the linked server would see the owner's key, tools and model loads included.
+    if current_load_policy() is LoadPolicy.NEVER:
         return False
     return not request_admitted_without_credential(request)
 
@@ -112,7 +116,7 @@ async def resolve(request: Request, model: object) -> Optional[tuple[dict, str]]
     if not _may_use_linked(request):
         raise HTTPException(
             status_code = 403,
-            detail = "Linked instances need the owner's API key as Authorization: Bearer, or a UI session. Keyless callers can't use them.",
+            detail = "Linked instances need the owner's full access API key as Authorization: Bearer, or a UI session. Keyless callers and inference only keys can't use them.",
         )
     instance = await asyncio.to_thread(linked_instances_db.get_instance_by_name, name)
     if instance is None:

@@ -45,7 +45,8 @@ HISTORY_DIR = "~/.config/colab-cli/history"
 REPO_URL = os.environ.get("UNSLOTH_COLAB_REPO", "https://github.com/unslothai/unsloth.git")
 REPO_BRANCH = os.environ.get("UNSLOTH_COLAB_BRANCH", "main")
 
-ALLOCATE_TIMEOUT = 900
+# Past the CLI's own limit: four attempts of two 120 s requests, plus its backoff.
+ALLOCATE_TIMEOUT = 1200
 INSTALL_CELL_TIMEOUT = 3600
 START_CELL_TIMEOUT = 900
 STOP_TIMEOUT = 300
@@ -153,8 +154,8 @@ if "error" in data and os.path.exists(LOG):
 print("UNSLOTH_LINK " + json.dumps(data), flush=True)
 """
 
-# Read-only: never runs `colab sessions` without a saved credential, because the oauth2 provider
-# would then start its interactive sign-in and wait on stdin.
+# Asks the CLI itself: since 0.7.6 the oauth2 token is in the OS keyring, so no file shows a sign-in.
+# With stdin closed, a signed-out oauth2 provider prints its code prompt and exits instead of waiting.
 PROBE_SCRIPT = r"""
 command -v uv >/dev/null 2>&1 && echo "UNSLOTH_PROBE uv=yes"
 c=$(command -v colab 2>/dev/null) || { echo "UNSLOTH_PROBE cli=missing"; exit 0; }
@@ -163,13 +164,25 @@ py=$(head -n1 "$c" | sed -n 's/^#!\([^ ]*\).*/\1/p')
 if [ -n "$py" ] && ! "$py" -c "import jupyter_kernel_client as j, sys; sys.exit(0 if hasattr(j, 'KernelClient') and hasattr(j, 'JupyterSubprotocol') else 3)" >/dev/null 2>&1; then
   echo "UNSLOTH_PROBE kernel_client=bad"
 fi
-if [ -f "$HOME/.config/colab-cli/token.json" ]; then auth=oauth2
-elif [ -f "${GOOGLE_APPLICATION_CREDENTIALS:-$HOME/.config/gcloud/application_default_credentials.json}" ]; then auth=adc
-else echo "UNSLOTH_PROBE auth=none"; exit 0; fi
-echo "UNSLOTH_PROBE auth=$auth"
 # Stock macOS has no GNU timeout; without one, run_shell's own deadline still applies.
 deadline=$(command -v timeout || command -v gtimeout)
-out=$(${deadline:+"$deadline" 90} colab --auth "$auth" sessions </dev/null 2>&1); rc=$?
+list_sessions() {
+  auth=$1
+  out=$(${deadline:+"$deadline" 55} colab --auth "$auth" sessions </dev/null 2>&1); rc=$?
+  signed_in=yes
+  case "$out" in
+    *"Enter the authorization code"*) signed_in=no ;;
+    # Exits 0: the CLI swallows this one and reports no sessions.
+    *"No valid default credentials found"*) signed_in=no ;;
+  esac
+}
+list_sessions oauth2
+case "$out" in *"No recommended backend was available"*) echo "UNSLOTH_PROBE keyring=missing" ;; esac
+if [ "$signed_in" = no ] && [ -f "${GOOGLE_APPLICATION_CREDENTIALS:-$HOME/.config/gcloud/application_default_credentials.json}" ]; then
+  list_sessions adc
+fi
+if [ "$signed_in" = no ]; then echo "UNSLOTH_PROBE auth=none"; exit 0; fi
+echo "UNSLOTH_PROBE auth=$auth"
 echo "UNSLOTH_PROBE sessions_rc=$rc"
 printf '%s\n' "$out" | tail -n 8
 """
@@ -324,12 +337,16 @@ def setup_commands(
     *,
     has_uv: bool = True,
     cli: Optional[str] = None,
+    keyring: bool = True,
 ) -> list[str]:
     # A fresh uv lands in ~/.local/bin, which the terminal that ran its installer may not have
     # on PATH yet, so the commands after it name that directory.
     bin_dir = "" if has_uv else "~/.local/bin/"
     get_uv = [] if has_uv else ["curl -LsSf https://astral.sh/uv/install.sh | sh"]
-    install = [*get_uv, f"{bin_dir}uv tool install google-colab-cli"]
+    # The CLI keeps its sign-in in the OS keyring. WSL and headless Linux have none, and without
+    # keyrings.alt's file fallback every command there asks to sign in again.
+    package = "google-colab-cli --with keyrings.alt"
+    install = [*get_uv, f"{bin_dir}uv tool install {package}"]
     signin = [f"{bin_dir}colab --auth oauth2 sessions"]
     if state == "unsupported":
         # Typed into a Windows terminal, so the rest has to be sent into the new distro.
@@ -341,8 +358,14 @@ def setup_commands(
     if state == "kernel_client":
         return [
             *get_uv,
-            f"{bin_dir}uv tool install --force google-colab-cli --with "
+            f"{bin_dir}uv tool install --force {package} --with "
             "'jupyter-kernel-client @ git+https://github.com/googlecolab/jupyter-kernel-client.git'",
+        ]
+    if state == "signed_out" and not keyring:
+        return [
+            *get_uv,
+            f"{bin_dir}uv tool install --force {package}",
+            "~/.local/bin/colab --auth oauth2 sessions",
         ]
     if state == "signed_out":
         # The probe may have found colab only through the ~/.local/bin that Runner.argv adds.
@@ -405,6 +428,8 @@ def capability(runner: Optional[Runner] = None) -> dict:
         message = "The Colab CLI has the wrong jupyter-kernel-client, so running code on the VM would fail."
     elif facts.get("auth") in (None, "none"):
         state, message = "signed_out", "The Colab CLI is installed but not signed in to Google."
+        if facts.get("keyring") == "missing":
+            message = "The Colab CLI has no keyring here to save a Google sign-in in."
     elif facts.get("sessions_rc") != "0":
         state = "signed_out"
         message = "The Colab CLI's saved Google sign-in was rejected. Sign in again."
@@ -417,7 +442,9 @@ def capability(runner: Optional[Runner] = None) -> dict:
         "state": state,
         "ready": state == "ready",
         "message": message,
-        "setup": setup_commands(state, has_uv = has_uv, cli = facts.get("cli")),
+        "setup": setup_commands(
+            state, has_uv = has_uv, cli = facts.get("cli"), keyring = facts.get("keyring") != "missing"
+        ),
         "cli": facts.get("cli"),
     }
 
@@ -455,6 +482,14 @@ def session_alive(output: str, session: str) -> bool:
         re.search(r"\[%s\]\s*\S" % re.escape(session), output or "")
         and re.search(r"Hardware:\s*[A-Za-z0-9-]+", output or "")
     )
+
+
+def running_vms(output: str, gpu: str) -> set[str]:
+    """Endpoints of the *gpu* VMs in `colab sessions` output."""
+    found = re.findall(
+        r"^\[[^\]]*\] (\S+) \| Hardware: ([A-Za-z0-9-]+)", output or "", re.MULTILINE
+    )
+    return {endpoint for endpoint, hardware in found if hardware.upper() == gpu.upper()}
 
 
 def _colab(session: str, auth: Optional[str], *args: str) -> str:
@@ -561,8 +596,8 @@ def start_launch(gpu: str, name: str) -> dict:
 def cancel_launch() -> Optional[dict]:
     with _lock:
         job = _job
-    if job:
-        job.request_cancel()
+    if job and job.request_cancel() and job.stage == "allocating":
+        job.add("Cancelling once Colab answers, so a VM it already assigned can be stopped.")
     return current_job()
 
 
@@ -573,6 +608,7 @@ def _step(
     *,
     stdin: Optional[str] = None,
     timeout: float,
+    interruptible: bool = True,
 ) -> ShellResult:
     if job.cancel.is_set():
         raise Cancelled()
@@ -583,7 +619,12 @@ def _step(
             job.add(line)
 
     result = run_shell(
-        runner, script, stdin = stdin, timeout = timeout, on_line = on_line, cancel = job.cancel
+        runner,
+        script,
+        stdin = stdin,
+        timeout = timeout,
+        on_line = on_line,
+        cancel = job.cancel if interruptible else None,
     )
     if job.cancel.is_set():
         raise Cancelled()
@@ -604,7 +645,13 @@ def _run_job(job: LaunchJob) -> None:
         auth = cap["auth"]
         # Recorded before `colab new` returns: a timed-out allocation still bills and must be stoppable.
         linked_instances_db.record_colab_session(
-            job.session, job.name, job.gpu, auth = auth, runner = runner.kind, distro = runner.distro
+            job.session,
+            job.name,
+            job.gpu,
+            auth = auth,
+            runner = runner.kind,
+            distro = runner.distro,
+            vms_before = running_vms(cap["detail"], job.gpu),
         )
         allocated = True
         job.add(f"Allocating a Colab {job.gpu} VM ({job.session})...")
@@ -613,6 +660,8 @@ def _run_job(job: LaunchJob) -> None:
             runner,
             _colab(job.session, auth, "new", "-s", job.session, "--gpu", job.gpu),
             timeout = ALLOCATE_TIMEOUT,
+            # Killed between Google assigning the VM and the CLI saving it, `colab stop` can't find it.
+            interruptible = False,
         )
         if result.returncode != 0:
             kind = classify(result.output)
@@ -626,6 +675,8 @@ def _run_job(job: LaunchJob) -> None:
                 raise LaunchError("Colab rejected the saved Google sign-in. Sign in again.")
             raise LaunchError(f"colab new failed: {_last_line(result.output)}")
 
+        linked_instances_db.confirm_colab_session(job.session)
+
         job.stage = "installing"
         install = INSTALL_SCRIPT.format(repo = REPO_URL, branch = REPO_BRANCH)
         result = _step(
@@ -637,7 +688,6 @@ def _run_job(job: LaunchJob) -> None:
                 "exec",
                 "-s",
                 job.session,
-                "-",
                 "--timeout",
                 str(INSTALL_CELL_TIMEOUT),
             ),
@@ -658,7 +708,6 @@ def _run_job(job: LaunchJob) -> None:
             "exec",
             "-s",
             job.session,
-            "-",
             "--timeout",
             str(START_CELL_TIMEOUT),
         )
@@ -718,6 +767,21 @@ def _last_line(output: str) -> str:
     return lines[-1][:300] if lines else "no output"
 
 
+def _require_no_lost_vm(runner: Runner, record: dict) -> None:
+    """`colab new` never finished, so "not found" may only mean the CLI did not save the VM."""
+    listing = run_shell(
+        runner, _colab(record["session"], record["auth"], "sessions"), timeout = PROBE_TIMEOUT
+    )
+    if listing.timed_out or listing.returncode != 0:
+        raise LaunchError(f"colab sessions failed: {_last_line(listing.output)}")
+    lost = running_vms(listing.output, record["gpu"]) - set(record["vms_before"].split())
+    if lost:
+        raise LaunchError(
+            f"Colab lists a running {record['gpu']} VM the CLI did not save ({', '.join(sorted(lost))}), "
+            "so only Colab itself can stop it"
+        )
+
+
 def _stop_session(session: str, *, drop_link: bool) -> None:
     record = linked_instances_db.get_colab_session(session)
     runner = detect_runner()
@@ -736,6 +800,8 @@ def _stop_session(session: str, *, drop_link: bool) -> None:
         )
         if status.timed_out or status.returncode != 0 or session_alive(status.output, session):
             raise LaunchError(f"colab stop failed: {_last_line(result.output)}")
+    if record and record["vms_before"] is not None and gone in result.output.lower():
+        _require_no_lost_vm(runner, record)
     if record and drop_link and record.get("instance_id"):
         linked_instances_db.delete_instance(record["instance_id"])
         try:

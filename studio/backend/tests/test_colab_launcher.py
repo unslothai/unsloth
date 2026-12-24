@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import threading
@@ -69,6 +70,8 @@ class FakeColab:
         self.calls: list[tuple[str, str]] = []
         self.stop_rc = (0, "[colab] Session terminated.")
         self.status_rc = (0, "[colab] Session 'x' not found.")
+        self.sessions = (0, "[colab] No active sessions found on server.")
+        self.on_new = None
         self.on_install = None
         self.on_start = None
         self.start_timed_out = False
@@ -87,10 +90,14 @@ class FakeColab:
             kind, (rc, out) = "probe", (0, self.probe)
         elif " new " in script:
             kind, (rc, out) = "new", self.new
+            if self.on_new:
+                self.on_new(cancel)
         elif " stop " in script:
             kind, (rc, out) = "stop", self.stop_rc
         elif " status " in script:
             kind, (rc, out) = "status", self.status_rc
+        elif script.endswith(" sessions"):
+            kind, (rc, out) = "sessions", self.sessions
         elif stdin and cl.INSTALL_OK.split()[0] in stdin and "setup.sh" in stdin:
             kind, (rc, out) = "install", self.install
             if self.on_install:
@@ -200,7 +207,7 @@ def test_capability_with_uv_skips_the_uv_installer(monkeypatch):
         cl, "run_shell", FakeColab(probe = "UNSLOTH_PROBE uv=yes\nUNSLOTH_PROBE cli=missing")
     )
     assert cl.capability()["setup"] == [
-        "uv tool install google-colab-cli",
+        "uv tool install google-colab-cli --with keyrings.alt",
         "colab --auth oauth2 sessions",
     ]
 
@@ -237,7 +244,7 @@ def test_a_killed_start_step_still_drops_the_cli_history(monkeypatch, how):
 
 
 def test_colab_flags_are_global_and_auth_is_passed():
-    script = cl._colab("unsloth-a", "oauth2", "exec", "-s", "unsloth-a", "-")
+    script = cl._colab("unsloth-a", "oauth2", "exec", "-s", "unsloth-a")
     colab_part = script.split("&& ", 1)[1]
     assert colab_part.startswith(
         "colab --config ~/.config/unsloth-studio/colab/unsloth-a.json --auth oauth2 exec"
@@ -506,9 +513,6 @@ def test_the_probe_reads_a_signed_in_cli_without_gnu_timeout(tmp_path):
     (bindir / "colab").write_text(f"#!/bin/sh{NL}echo 'no sessions'{NL}")
     for script in bindir.iterdir():
         script.chmod(0o755)
-    token = tmp_path / ".config" / "colab-cli" / "token.json"
-    token.parent.mkdir(parents = True)
-    token.write_text("{}")
     out = subprocess.run(
         [shutil.which("bash"), "-c", cl.PROBE_SCRIPT],
         env = {
@@ -553,11 +557,11 @@ def test_a_fresh_uv_is_called_by_path_until_the_terminal_picks_it_up():
     # astral's installer writes ~/.local/bin, which the terminal that ran it may not have on PATH.
     assert cl.setup_commands("missing_cli", has_uv = False) == [
         "curl -LsSf https://astral.sh/uv/install.sh | sh",
-        "~/.local/bin/uv tool install google-colab-cli",
+        "~/.local/bin/uv tool install google-colab-cli --with keyrings.alt",
         "~/.local/bin/colab --auth oauth2 sessions",
     ]
     assert cl.setup_commands("missing_cli", has_uv = True) == [
-        "uv tool install google-colab-cli",
+        "uv tool install google-colab-cli --with keyrings.alt",
         "colab --auth oauth2 sessions",
     ]
     assert cl.setup_commands("signed_out", has_uv = False) == ["colab --auth oauth2 sessions"]
@@ -609,3 +613,130 @@ def test_a_colab_in_the_uv_bin_dir_is_found_without_it_on_path(tmp_path):
         timeout = 60,
     ).stdout
     assert out.strip().endswith(".local/bin/colab"), out
+
+
+def test_exec_reads_its_code_from_stdin_with_no_positional_argument(monkeypatch):
+    # The real `colab exec` takes options only and rejects "-" with "unexpected extra argument".
+    fake = FakeColab()
+    monkeypatch.setattr(cl, "run_shell", fake)
+    cl._run_job(_job())
+    execs = [
+        shlex.split(s.split(" exec ", 1)[1]) for k, s in fake.calls if k in ("install", "start")
+    ]
+    assert len(execs) == 2
+    for args in execs:
+        assert args[::2] == ["-s", "--timeout"] and len(args) == 4
+
+
+SIGN_IN_PROMPT = "Enter the authorization code: "
+NO_KEYRING = "Warning: Could not read the OAuth token (No recommended backend was available.)"
+
+
+def _probe_with_cli(
+    tmp_path,
+    cli: str,
+    *,
+    adc: bool = False,
+) -> dict:
+    """Runs the real probe against a stand-in colab; returns what it reported."""
+    local_bin = tmp_path / ".local" / "bin"
+    local_bin.mkdir(parents = True)
+    colab = local_bin / "colab"
+    colab.write_text(f"#!/bin/sh{NL}{cli}{NL}")
+    colab.chmod(0o755)
+    if adc:
+        creds = tmp_path / ".config" / "gcloud" / "application_default_credentials.json"
+        creds.parent.mkdir(parents = True)
+        creds.write_text("{}")
+    env = {k: v for k, v in os.environ.items() if k != "GOOGLE_APPLICATION_CREDENTIALS"}
+    out = subprocess.run(
+        [shutil.which("bash"), *cl.Runner("native").argv(cl.PROBE_SCRIPT)[1:]],
+        env = {**env, "HOME": str(tmp_path)},
+        capture_output = True,
+        text = True,
+        timeout = 60,
+    ).stdout
+    lines = [l[len(cl.PROBE_MARKER) :] for l in out.splitlines() if l.startswith(cl.PROBE_MARKER)]
+    return dict(l.split("=", 1) for l in lines)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason = "needs bash")
+@pytest.mark.parametrize(
+    "cli, adc, auth",
+    [
+        # Signed in through the OS keyring: no token.json anywhere.
+        ("echo '[colab] No active sessions found on server.'", False, "oauth2"),
+        (f"echo '{SIGN_IN_PROMPT}'; exit 1", False, "none"),
+        (f'[ "$2" = adc ] && exit 0; echo "{SIGN_IN_PROMPT}"; exit 1', True, "adc"),
+        # The CLI reports unusable ADC and still exits 0.
+        (
+            '[ "$2" = adc ] && echo "No valid default credentials found." && exit 0; '
+            f'echo "{SIGN_IN_PROMPT}"; exit 1',
+            True,
+            "none",
+        ),
+    ],
+)
+def test_the_probe_asks_the_cli_whether_it_is_signed_in(tmp_path, cli, adc, auth):
+    facts = _probe_with_cli(tmp_path, cli, adc = adc)
+    assert facts["auth"] == auth
+    assert facts.get("sessions_rc") == (None if auth == "none" else "0")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason = "needs bash")
+def test_a_machine_without_a_keyring_is_told_how_to_keep_a_sign_in(tmp_path, monkeypatch):
+    facts = _probe_with_cli(tmp_path, f"echo '{NO_KEYRING}'; echo '{SIGN_IN_PROMPT}'; exit 1")
+    assert facts["keyring"] == "missing"
+    # The stand-in is a shell script, so the probe's Python check on it always fails.
+    facts = {**facts, "uv": "yes", "kernel_client": "ok"}
+    probe = NL.join(f"{cl.PROBE_MARKER}{k}={v}" for k, v in facts.items())
+    monkeypatch.setattr(cl, "run_shell", FakeColab(probe = probe))
+    cap = cl.capability(cl.Runner("wsl"))
+    assert cap["state"] == "signed_out" and "keyring" in cap["message"]
+    assert cap["setup"] == [
+        "uv tool install --force google-colab-cli --with keyrings.alt",
+        "~/.local/bin/colab --auth oauth2 sessions",
+    ]
+
+
+def test_a_cancel_while_allocating_waits_for_the_vm_and_stops_it(monkeypatch):
+    fake = FakeColab()
+    job = _job()
+    monkeypatch.setattr(cl, "_job", job)
+
+    def on_new(cancel):
+        assert cancel is None
+        cl.cancel_launch()
+
+    fake.on_new = on_new
+    monkeypatch.setattr(cl, "run_shell", fake)
+    cl._run_job(job)
+    assert job.state == "cancelled" and fake.kinds() == ["probe", "new", "stop"]
+    assert cl.list_sessions() == []
+
+
+OTHER_VM = "[?] gpu-l4-other | Hardware: L4 | Shape: Standard | Variant: GPU"
+LOST_VM = "[?] gpu-l4-lost | Hardware: L4 | Shape: Standard | Variant: GPU"
+
+
+def test_a_vm_the_cli_never_saved_keeps_its_record_until_it_is_gone(monkeypatch):
+    fake = FakeColab(
+        probe = READY_PROBE + NL + OTHER_VM,
+        new = (1, "[colab] Allocation request for L4 timed out."),
+    )
+    fake.stop_rc = (1, "[colab] Session 'unsloth-colab-l4' not found.")
+    fake.sessions = (0, OTHER_VM + NL + LOST_VM)
+    monkeypatch.setattr(cl, "run_shell", fake)
+    job = _job()
+    cl._run_job(job)
+    assert job.state == "failed" and len(cl.list_sessions()) == 1
+    assert "gpu-l4-lost" in job.log[-1] and "gpu-l4-other" not in job.log[-1]
+
+    fake.sessions = (1, "ConnectionError: network down")
+    with pytest.raises(cl.LaunchError):
+        cl.stop_session(job.session)
+
+    # Only the VM that was already running before the launch is left.
+    fake.sessions = (0, OTHER_VM)
+    cl.stop_session(job.session)
+    assert cl.list_sessions() == []

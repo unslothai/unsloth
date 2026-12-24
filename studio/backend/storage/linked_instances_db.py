@@ -14,7 +14,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from storage import credential_secrets
 from storage.studio_db import connect_studio_db
@@ -45,6 +45,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         """
     )
     # Colab VMs this machine started; kept until stopped because they bill until then.
+    # vms_before: same-GPU VMs already running when `colab new` started; NULL once it saved this one.
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS colab_sessions (
@@ -55,6 +56,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             runner TEXT,
             distro TEXT,
             instance_id TEXT,
+            vms_before TEXT,
             created_at TEXT NOT NULL
         )
         """
@@ -207,7 +209,17 @@ def get_api_key(instance_id: str) -> Optional[str]:
     return credential_secrets.get_secret(LINKED_INSTANCE_API_KEY_KIND, instance_id)
 
 
-_COLAB_COLUMNS = ("session", "name", "gpu", "auth", "runner", "distro", "instance_id", "created_at")
+_COLAB_COLUMNS = (
+    "session",
+    "name",
+    "gpu",
+    "auth",
+    "runner",
+    "distro",
+    "instance_id",
+    "vms_before",
+    "created_at",
+)
 
 
 def record_colab_session(
@@ -218,15 +230,37 @@ def record_colab_session(
     auth: Optional[str] = None,
     runner: Optional[str] = None,
     distro: Optional[str] = None,
+    vms_before: Iterable[str] = (),
 ) -> None:
     conn = get_connection()
     try:
         with conn:
             conn.execute(
                 "INSERT OR REPLACE INTO colab_sessions "
-                "(session, name, gpu, auth, runner, distro, instance_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
-                (session, name, gpu, auth, runner, distro, datetime.now(timezone.utc).isoformat()),
+                "(session, name, gpu, auth, runner, distro, instance_id, vms_before, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+                (
+                    session,
+                    name,
+                    gpu,
+                    auth,
+                    runner,
+                    distro,
+                    " ".join(vms_before),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+    finally:
+        conn.close()
+
+
+def confirm_colab_session(session: str) -> None:
+    """`colab new` finished, so the CLI knows this VM by name."""
+    conn = get_connection()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE colab_sessions SET vms_before = NULL WHERE session = ?", (session,)
             )
     finally:
         conn.close()

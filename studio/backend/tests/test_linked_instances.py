@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -14,7 +15,9 @@ from starlette.requests import Request
 from auth import storage as auth_storage
 from core.inference import linked_instances
 from storage import credential_secrets, linked_instances_db
+from utils.account_context import bind_account, current_account, reset_account
 
+_REAL_MAY_USE_LINKED = linked_instances._may_use_linked
 REMOTE_KEY = "sk-unsloth-" + "a" * 32
 
 
@@ -205,6 +208,18 @@ def test_unknown_instance_is_a_404_and_a_forwarded_request_never_forwards_again(
         asyncio.run(linked_instances.resolve(hopped, "@nope/a"))
     assert exc.value.status_code == 403
     assert asyncio.run(linked_instances.catalog_objects(hopped)) == []
+
+
+@pytest.mark.parametrize("load_policy, ok", [("any", True), ("never", False)])
+def test_an_inference_only_key_cannot_use_linked_instances(monkeypatch, load_policy, ok):
+    # Forwarded with the owner's key, its request could run tools and load models on the remote.
+    monkeypatch.setattr(linked_instances, "_may_use_linked", _REAL_MAY_USE_LINKED)
+    account = replace(current_account(), via_api_key = True, load_policy = load_policy)
+    token = bind_account(account)
+    try:
+        assert linked_instances._may_use_linked(_request({})) is ok
+    finally:
+        reset_account(token)
 
 
 def test_local_model_ids_are_not_routed():
