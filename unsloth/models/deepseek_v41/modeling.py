@@ -1430,8 +1430,7 @@ def _engram_ids_of_tokens(
     input_ids,
     packed_seq_lengths = None,
 ):
-    """The rows a batch looks up in the ``index``-th engram table, so they can be read ahead: each document of a
-    packed row is hashed alone, as the relayout does."""
+    """Engram rows a batch reads, for read-ahead; each packed document is hashed alone, as the relayout does."""
     if not ngram_hash.bound:
         return input_ids.new_empty(0)
     parts = [input_ids]

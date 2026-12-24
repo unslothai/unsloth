@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The training dataloader tells the frozen tables which rows the next batch looks up. CPU only."""
-
 import pytest
 import torch
 

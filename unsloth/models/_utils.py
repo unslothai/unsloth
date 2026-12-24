@@ -8538,9 +8538,7 @@ def patch_gradient_accumulation_fix(Trainer):
 
 
 def _patch_dataloaders_table_read_ahead(Trainer):
-    """The n-gram tables of Qwen4 and DeepSeek-V4.1 stay on the drive when RAM cannot hold them. The loaders collate one
-    batch ahead: read that batch's rows in the background while the step before it runs
-    (unsloth_zoo.frozen_table_store)."""
+    """Hint frozen n-gram table rows from collate, one batch ahead of training, so they read in the background."""
 
     def reading_ahead(original):
         @functools.wraps(original)
@@ -8570,7 +8568,7 @@ def _read_tables_ahead(loader, model):
     base = getattr(loader, "base_dataloader", None)
     loader = loader if base is None else base
     collate = getattr(loader, "collate_fn", None)
-    # Worker processes collate on their own, further ahead, and may have to pickle the collator.
+    # Workers collate in child processes and may have to pickle the collator.
     if model is None or not callable(collate) or getattr(loader, "num_workers", 0):
         return False
     hint = frozen_table_read_ahead(model)

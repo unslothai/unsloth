@@ -993,7 +993,7 @@ def qwen4exp_finish_gguf_load(model, tensor_paths, metadata):
     table.bind(store)
     # A full save writes the decoded rows: the GGUF planes would not reload under the module's own name.
     table.export_decoded = "weight"
-    # What reads the rows of the next batch ahead (unsloth_zoo.frozen_table_store), hashed as this file says.
+    # Read-ahead (unsloth_zoo.frozen_table_store) calls ids_of_tokens, which must hash with these multipliers.
     ids_of_tokens = getattr(old, "_unsloth_ids_of_tokens", None)
     if ids_of_tokens is not None:
         ids_of_tokens.multipliers = multipliers
