@@ -42306,6 +42306,7 @@ class LlamaCppBackend:
         *,
         cpu_only: Optional[bool] = None,
         no_gpu: Optional[bool] = None,
+        user_args: Optional[Sequence[str]] = None,
     ) -> Optional[dict]:
         """``no_gpu`` None: the last load's GPU count, else whether the binary ships no GPU backend."""
         _arch = getattr(self, "_architecture", None)
@@ -42355,6 +42356,8 @@ class LlamaCppBackend:
             row is not None
             and row.grow_floor
             and _LM_GROW_FLOOR_ENV not in _env
+            # The floor without the raised target is slower, and a target the user set is not raised.
+            and fit_target_margin_in(user_args or (), os.environ) is None
             and _pin_backend() == "cuda"
             and _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
         ):
@@ -42510,7 +42513,7 @@ class LlamaCppBackend:
                 backend = _nc_backend,
                 n_gpus = _nemochonk_prefetch_n_gpus(child_gpu_physical_ids, detected_gpus),
             )
-        _pin_env = self._pin_opt_in_spawn_env(cmd, env, child_gpu_physical_ids)
+        _pin_env = self._pin_opt_in_spawn_env(cmd, env, child_gpu_physical_ids, user_args = user_args)
         if _pin_env is not None:
             env = _pin_env
         _fp4_env = self._fp4_act_prec_spawn_env(cmd, env, child_gpu_physical_ids)
@@ -59649,6 +59652,7 @@ class LlamaCppBackend:
                             _child_gpu_physical_ids,
                             cpu_only = _spawn_cpu_only,
                             no_gpu = not _detected_gpus or _child_has_no_gpu,
+                            user_args = extra_args,
                         )
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env

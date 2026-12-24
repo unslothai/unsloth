@@ -292,3 +292,21 @@ def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor)
     monkeypatch.setattr(L, "_lib_reads_env", lambda *a: reads)
     env = b._pin_opt_in_spawn_env(_g16(), {}, (0,))
     assert env["LLAMA_KV_LEND"] == "8192" and env.get(FLOOR) == floor
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_users_fit_target_gets_no_floor(tmp_path):
+    lib = {"pin_oi_lib": True}
+    profiles = {
+        **H.PROFILES,
+        "ft_arg": {**lib, "extra_args": ["--fit-target", "512"]},
+        "ft_env": {**lib, "env": {"LLAMA_ARG_FIT_TARGET": "512"}},
+    }
+    cell = "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|"
+    want = {"pin_oi_lib": ("576", "288"), "ft_arg": ("512", None), "ft_env": ("512", None)}
+    plans = H.plan_variants(tmp_path, [([cell + p for p in want], {}, {})], profiles)[0]
+    rows = {p: plans[cell + p][0] for p in want}
+    got = {
+        p: (H.flag(r["argv"], "--fit-target"), r["env_added"].get(FLOOR)) for p, r in rows.items()
+    }
+    assert got == want
