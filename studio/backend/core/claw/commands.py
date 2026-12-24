@@ -20,7 +20,7 @@ _COMMAND = re.compile(r"/[A-Za-z_]*(?:@\w+)?(?:\s|$)")
 
 
 def is_command(text: str) -> bool:
-    """A leading /word; a path such as /home/me/a.txt is a message."""
+    """A leading /word, or a lone / (answered with the list); /home/me/a.txt is a message."""
     return bool(_COMMAND.match(text))
 
 

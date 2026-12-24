@@ -53,7 +53,7 @@ def _changes(before: dict[str, str], after: dict[str, str]) -> str:
     return "\n".join(out)
 
 
-def _names(text: str) -> set[str]:
+def names(text: str) -> set[str]:
     """Numbers and names: what a note says about its subject. Hashed, so a forgotten one is not kept."""
     words = (w for w in re.findall(r"\w{3,}", text) if not w.islower() or not w.isalpha())
     return {hashlib.sha256(word.encode()).hexdigest()[:16] for word in words}
@@ -63,7 +63,7 @@ def gone() -> set[str]:
     """Names and numbers that were corrected or deleted in the memory files, by whoever did it."""
     text = "\n".join(workspace.shown_files().values())
     known = store.get_state(GONE_KEY) or {}
-    now, before = _names(text), set(known.get("now") or [])
+    now, before = names(text), set(known.get("now") or [])
     words = known.get("gone") or []
     if now != before:
         words = [w for w in words if w not in now] + sorted(before - now)
