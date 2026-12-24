@@ -299,7 +299,7 @@ test("the sidebar gates Train and Video on a measured verdict", async () => {
     );
   }
   assert.equal(
-    APP_SIDEBAR.match(/pending: capabilitiesUnknown && !detectionDeferred,/g)?.length,
+    APP_SIDEBAR.match(/pending: capabilitiesUnknown && !detectionDeferred(?:,| && !isMacHost,)/g)?.length,
     2,
     "Train and Video do not both mark themselves pending while the verdict is out",
   );

@@ -7065,6 +7065,7 @@ export const fr = {
       chatAboutThis: "Discuter de ce fichier",
       chatWithModel: "Discuter avec ce modèle",
       editImage: "Modifier l'image",
+      makeVideo: "Créer une vidéo",
       addToFavorites: "Ajouter aux favoris",
       regenerateTitle: "Régénérer le titre",
       removeFromFavorites: "Retirer des favoris",

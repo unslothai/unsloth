@@ -86,6 +86,9 @@ class SdCppModelFiles:
     llm_vision: Optional[str] = None
     qwen2vl: Optional[str] = None
     tokenizer: Optional[str] = None
+    # Wan2.2 A14B: ``diffusion_model`` is then the low-noise expert.
+    high_noise_diffusion_model: Optional[str] = None
+    embeddings_connectors: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -152,6 +155,34 @@ class SdCppVideoGenParams:
     scheduler: Optional[str] = None
     # Uncompressed AVI (BGR24 + float PCM) so Studio's x264 / AAC export is the only lossy step.
     lossless_output: bool = False
+
+
+@dataclass(frozen = True)
+class SdCppClipParams:
+    prompt: str
+    width: int
+    height: int
+    num_frames: int
+    fps: int = 24
+    steps: Optional[int] = None
+    cfg_scale: float = 1.0
+    # The high-noise expert's scale of a Wan2.2 A14B pair; sd-cli would otherwise run it at 7.
+    high_noise_cfg_scale: Optional[float] = None
+    moe_boundary: Optional[float] = None
+    negative_prompt: Optional[str] = None
+    seed: Optional[int] = None
+    flow_shift: Optional[float] = None
+    init_img: Optional[str] = None
+    end_img: Optional[str] = None
+    # How strongly LTX holds a conditioning frame; sd-cli's default is 0.75.
+    strength: Optional[float] = None
+    sigmas: tuple[float, ...] = ()
+    # LTX x2 latent upsampler file: ``width`` / ``height`` are then the first pass, half the clip's size.
+    hires_upscaler: Optional[str] = None
+    hires_sigmas: tuple[float, ...] = ()
+    sample_method: Optional[str] = "euler"
+    lossless_output: bool = False
+    preview_path: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -1589,6 +1620,109 @@ def build_sd_cpp_video_command(
         cmd += ["--seed", str(int(params.seed))]
     if params.lossless_output:
         cmd.append("--lossless-video")
+    cmd += ["--output", output_path]
+    if threads is not None:
+        cmd += ["--threads", str(int(threads))]
+    offload = list(offload or [])
+    if offload:
+        cmd += with_module_flash_attn(offload, binary)
+    cmd += metal_placement_flags(offload)
+    cmd += mmap_flags(binary, extra_args, offload)
+    if verbose:
+        cmd.append("-v")
+    if extra_args:
+        cmd += list(extra_args)
+    return cmd
+
+
+def _sigma_list(sigmas: Sequence[float]) -> str:
+    return ",".join(repr(float(s)) for s in (*sigmas, 0.0))
+
+
+def build_sd_cpp_clip_command(
+    binary: str,
+    files: SdCppModelFiles,
+    params: SdCppClipParams,
+    *,
+    output_path: str,
+    offload: Optional[list[str]] = None,
+    threads: Optional[int] = None,
+    verbose: bool = False,
+    extra_args: Optional[list[str]] = None,
+) -> list[str]:
+    for value, what in (
+        (files.diffusion_model, "diffusion_model path"),
+        (files.vae, "video VAE"),
+        (files.t5xxl or files.llm, "text encoder"),
+        ((params.prompt or "").strip(), "prompt"),
+    ):
+        if not value:
+            raise ValueError(f"{what} is required")
+    if params.width <= 0 or params.height <= 0 or params.num_frames <= 0:
+        raise ValueError("width, height, and num_frames must be positive")
+    cmd = [binary, "--mode", "vid_gen", "--diffusion-model", files.diffusion_model]
+    for flag, value in (
+        ("--high-noise-diffusion-model", files.high_noise_diffusion_model),
+        ("--vae", files.vae),
+        ("--audio-vae", files.audio_vae),
+        ("--t5xxl", files.t5xxl),
+        ("--llm", files.llm),
+        ("--embeddings-connectors", files.embeddings_connectors),
+        ("--init-img", params.init_img),
+        ("--end-img", params.end_img),
+    ):
+        if value:
+            cmd += [flag, value]
+    # Video has no LoRA selection, so no prompt tag is legitimate.
+    cmd += ["--prompt", strip_lora_tags(params.prompt)]
+    if (params.negative_prompt or "").strip():
+        cmd += ["--negative-prompt", strip_lora_tags(params.negative_prompt)]
+    cmd += [
+        "--cfg-scale",
+        _fmt_float(params.cfg_scale),
+        "--width",
+        str(int(params.width)),
+        "--height",
+        str(int(params.height)),
+        "--rng",
+        "cpu",
+        "--fps",
+        str(int(params.fps)),
+        "--video-frames",
+        str(int(params.num_frames)),
+    ]
+    if params.steps is not None:
+        cmd += ["--steps", str(int(params.steps))]
+    if params.sample_method:
+        cmd += ["--sampling-method", str(params.sample_method)]
+    if files.high_noise_diffusion_model:
+        high = (
+            params.cfg_scale if params.high_noise_cfg_scale is None else params.high_noise_cfg_scale
+        )
+        cmd += ["--high-noise-cfg-scale", _fmt_float(high)]
+        if params.sample_method:
+            cmd += ["--high-noise-sampling-method", str(params.sample_method)]
+        if params.moe_boundary is not None:
+            cmd += ["--moe-boundary", _fmt_float(params.moe_boundary)]
+    if params.flow_shift is not None:
+        cmd += ["--flow-shift", _fmt_float(params.flow_shift)]
+    if params.strength is not None and (params.init_img or params.end_img):
+        cmd += ["--strength", _fmt_float(params.strength)]
+    if params.sigmas:
+        cmd += ["--sigmas", _sigma_list(params.sigmas)]
+    if params.hires_upscaler:
+        folder, _, name = params.hires_upscaler.replace("\\", "/").rpartition("/")
+        # sd-cli takes the model's name without its extension, looked up in the folder.
+        cmd += ["--hires", "--hires-upscalers-dir", folder or "."]
+        cmd += ["--hires-upscaler", name.rpartition(".")[0] or name]
+        if params.hires_sigmas:
+            cmd += ["--hires-sigmas", _sigma_list(params.hires_sigmas)]
+    if params.seed is not None:
+        cmd += ["--seed", str(int(params.seed))]
+    if params.lossless_output:
+        cmd.append("--lossless-video")
+    if params.preview_path:
+        cmd += ["--preview", "proj", "--preview-path", params.preview_path]
     cmd += ["--output", output_path]
     if threads is not None:
         cmd += ["--threads", str(int(threads))]

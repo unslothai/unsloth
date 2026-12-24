@@ -7341,6 +7341,7 @@ export const id = {
       chatAboutThis: "Chat tentang ini",
       chatWithModel: "Chat dengan model ini",
       editImage: "Edit gambar",
+      makeVideo: "Buat video",
       addToFavorites: "Tambahkan ke Favorit",
       regenerateTitle: "Buat ulang judul",
       removeFromFavorites: "Hapus dari Favorit",

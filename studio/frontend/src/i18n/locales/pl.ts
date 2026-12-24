@@ -7396,6 +7396,7 @@ export const pl = {
       chatAboutThis: "Porozmawiaj o tym",
       chatWithModel: "Rozmawiaj z tym modelem",
       editImage: "Edytuj obraz",
+      makeVideo: "Utwórz wideo",
       addToFavorites: "Dodaj do ulubionych",
       regenerateTitle: "Wygeneruj tytuł ponownie",
       removeFromFavorites: "Usuń z ulubionych",

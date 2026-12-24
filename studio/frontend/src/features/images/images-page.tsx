@@ -192,6 +192,7 @@ import {
 } from "@/lib/last-prompt";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { useImageEditHandoffStore } from "@/stores/image-edit-handoff";
+import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import { isWorkflowEnabled, useImageWorkflowStore } from "./stores/image-workflow-store";
 import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
@@ -1772,6 +1773,7 @@ interface StripTileActions {
   addToProject: (id: string, projectId: string) => Promise<{ already: boolean }>;
   toggleFavorite: (key: string) => void;
   editImage: (image: GalleryImage) => void;
+  makeVideo: (image: GalleryImage) => void;
 }
 
 class StripTileActionsBox {
@@ -1784,12 +1786,18 @@ class StripTileActionsBox {
   }
 }
 
-function EditImageMenuItem({ onClick }: { onClick: () => void }) {
+function EditImageMenuItem({ onClick, onMakeVideo }: { onClick: () => void; onMakeVideo: () => void }) {
   return (
-    <DropdownMenuItem onClick={onClick}>
-      <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className="size-icon" />
-      Edit image
-    </DropdownMenuItem>
+    <>
+      <DropdownMenuItem onClick={onClick}>
+        <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className="size-icon" />
+        Edit image
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={onMakeVideo}>
+        <HugeiconsIcon icon={FlimSlateIcon} strokeWidth={1.75} className="size-icon" />
+        Make a video
+      </DropdownMenuItem>
+    </>
   );
 }
 
@@ -1886,6 +1894,7 @@ const GalleryStripTile = memo(function GalleryStripTile({
           leadingItems={
             <EditImageMenuItem
               onClick={() => actions.get().editImage(image)}
+              onMakeVideo={() => actions.get().makeVideo(image)}
             />
           }
         />
@@ -4652,6 +4661,20 @@ export function ImagesPage({
     },
     [applyEditSource],
   );
+  const makeVideoFrom = async (image: GalleryImage) => {
+    const claimed = ++editRequest.current;
+    try {
+      const dataUrl = await fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(image.url)), MAX_UPLOAD_IMAGE_SIDE);
+      if (claimed !== editRequest.current) return;
+      useVideoStartHandoffStore.getState().offer({ dataUrl });
+      void navigateToChat({ to: "/video" });
+    } catch (error) {
+      if (claimed !== editRequest.current) return;
+      toast.error("Could not open the image", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    }
+  };
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
   // Held until the loaded model's workflows are known, or a later snap to Create drops the source.
   const capabilitiesKnown = external
@@ -4692,6 +4715,7 @@ export function ImagesPage({
   const editImageItem = (image: GalleryImage) => (
     <EditImageMenuItem
       onClick={() => void editGalleryImage(image)}
+      onMakeVideo={() => void makeVideoFrom(image)}
     />
   );
   // Refreshed after every commit, read only from tile event handlers, so new page closures never re-render a tile.
@@ -4708,6 +4732,7 @@ export function ImagesPage({
       addToProject: addGalleryImageToProject,
       toggleFavorite,
       editImage: (image) => void editGalleryImage(image),
+      makeVideo: (image) => void makeVideoFrom(image),
     });
   });
   const { openCrop: openInpaintCrop, cropDialog: inpaintCropDialog } = useImageCrop(

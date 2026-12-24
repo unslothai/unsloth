@@ -7051,6 +7051,7 @@ export const he = {
       chatAboutThis: "שוחח על זה",
       chatWithModel: "שוחח עם מודל זה",
       editImage: "עריכת תמונה",
+      makeVideo: "יצירת סרטון",
       addToFavorites: "הוסף למועדפים",
       regenerateTitle: "יצירת כותרת מחדש",
       removeFromFavorites: "הסר מהמועדפים",

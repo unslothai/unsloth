@@ -322,6 +322,7 @@ class VideoFamily:
     accepts_last_frame: bool = True
     # Diffusers class serving a first-frame request over the loaded pipeline's components (video_i2v).
     i2v_pipeline_class: Optional[str] = None
+    native_frames: tuple[str, ...] = ()
     # False: the pipeline fits the first frame itself, so Studio passes the source image.
     i2v_fits_first_frame: bool = True
     i2v_pipeline_config: tuple[tuple[str, object], ...] = field(default_factory = tuple)
@@ -1714,20 +1715,25 @@ def validate_video_request_shape(
 
 def video_family_accepts_first_frame(fam: VideoFamily) -> bool:
     return bool(
-        getattr(fam, "supports_keyframes", False) or getattr(fam, "i2v_pipeline_class", None)
+        getattr(fam, "supports_keyframes", False)
+        or getattr(fam, "i2v_pipeline_class", None)
+        or "first" in (getattr(fam, "native_frames", None) or ())
     )
 
 
 def video_family_accepts_last_frame(fam: VideoFamily) -> bool:
+    if "last" in (getattr(fam, "native_frames", None) or ()):
+        return True
     return bool(getattr(fam, "supports_keyframes", False)) and bool(
         getattr(fam, "accepts_last_frame", True)
     )
 
 
 def video_family_uses_i2v_pipeline(fam: VideoFamily) -> bool:
-    return bool(getattr(fam, "i2v_pipeline_class", None)) and not getattr(
-        fam, "supports_keyframes", False
-    )
+    """True also for ``native_frames``: both take the preset nearest the frame's aspect and centre-crop onto it."""
+    return bool(
+        getattr(fam, "i2v_pipeline_class", None) or getattr(fam, "native_frames", None)
+    ) and not getattr(fam, "supports_keyframes", False)
 
 
 def _identifier_blob(identifiers: tuple[Optional[str], ...]) -> list[str]:

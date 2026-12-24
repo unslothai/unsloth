@@ -7316,6 +7316,7 @@ export const fa = {
       chatAboutThis: "گفتگو دربارهٔ این مورد",
       chatWithModel: "گفتگو با این مدل",
       editImage: "ویرایش تصویر",
+      makeVideo: "ساخت ویدیو",
       addToFavorites: "افزودن به موردعلاقه‌ها",
       regenerateTitle: "تولید دوبارهٔ عنوان",
       removeFromFavorites: "برداشتن از موردعلاقه‌ها",

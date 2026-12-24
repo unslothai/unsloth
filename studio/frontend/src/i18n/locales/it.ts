@@ -7045,6 +7045,7 @@ export const it = {
       chatAboutThis: "Chatta su questo",
       chatWithModel: "Chatta con questo modello",
       editImage: "Modifica immagine",
+      makeVideo: "Crea un video",
       addToFavorites: "Aggiungi ai preferiti",
       regenerateTitle: "Rigenera titolo",
       removeFromFavorites: "Rimuovi dai preferiti",

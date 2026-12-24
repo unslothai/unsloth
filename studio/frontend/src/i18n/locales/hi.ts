@@ -6984,6 +6984,7 @@ export const hi = {
       chatAboutThis: "इसके बारे में चैट करें",
       chatWithModel: "इस मॉडल से चैट करें",
       editImage: "छवि संपादित करें",
+      makeVideo: "वीडियो बनाएँ",
       addToFavorites: "पसंदीदा में जोड़ें",
       regenerateTitle: "शीर्षक फिर से बनाएं",
       removeFromFavorites: "पसंदीदा से हटाएँ",

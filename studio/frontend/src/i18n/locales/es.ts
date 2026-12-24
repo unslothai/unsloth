@@ -7050,6 +7050,7 @@ export const es = {
       chatAboutThis: "Chatear sobre esto",
       chatWithModel: "Chatear con este modelo",
       editImage: "Editar imagen",
+      makeVideo: "Crear un vídeo",
       addToFavorites: "Añadir a Favoritos",
       regenerateTitle: "Regenerar título",
       removeFromFavorites: "Quitar de Favoritos",

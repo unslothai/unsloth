@@ -7016,6 +7016,7 @@ export const en = {
       chatAboutThis: "Chat about this",
       chatWithModel: "Chat with this model",
       editImage: "Edit image",
+      makeVideo: "Make a video",
       addToFavorites: "Add to Favorites",
       regenerateTitle: "Regenerate title",
       removeFromFavorites: "Remove from Favorites",

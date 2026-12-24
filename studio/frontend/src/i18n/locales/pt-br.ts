@@ -7005,6 +7005,7 @@ export const ptBR = {
       chatAboutThis: "Conversar sobre isto",
       chatWithModel: "Conversar com este modelo",
       editImage: "Editar imagem",
+      makeVideo: "Criar um vídeo",
       addToFavorites: "Adicionar aos Favoritos",
       regenerateTitle: "Regenerar título",
       removeFromFavorites: "Remover dos Favoritos",

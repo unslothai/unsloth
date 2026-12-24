@@ -7028,6 +7028,7 @@ export const zhTW = {
       chatAboutThis: "針對此項目聊天",
       chatWithModel: "與此模型聊天",
       editImage: "編輯圖片",
+      makeVideo: "製作影片",
       addToFavorites: "加入我的最愛",
       regenerateTitle: "重新產生標題",
       removeFromFavorites: "從我的最愛移除",

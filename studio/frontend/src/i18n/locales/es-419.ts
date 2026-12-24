@@ -7429,6 +7429,7 @@ export const es419 = {
       chatAboutThis: "Chatear sobre esto",
       chatWithModel: "Chatear con este modelo",
       editImage: "Editar imagen",
+      makeVideo: "Crear un video",
       addToFavorites: "Agregar a Favoritos",
       regenerateTitle: "Regenerar título",
       removeFromFavorites: "Quitar de Favoritos",

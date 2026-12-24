@@ -7394,6 +7394,7 @@ export const nl = {
       chatAboutThis: "Hierover chatten",
       chatWithModel: "Chatten met dit model",
       editImage: "Afbeelding bewerken",
+      makeVideo: "Video maken",
       addToFavorites: "Toevoegen aan favorieten",
       regenerateTitle: "Titel opnieuw genereren",
       removeFromFavorites: "Verwijderen uit favorieten",

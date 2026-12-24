@@ -7340,6 +7340,7 @@ export const tr = {
       chatAboutThis: "Bunun hakkında sohbet et",
       chatWithModel: "Bu modelle sohbet et",
       editImage: "Görseli düzenle",
+      makeVideo: "Video oluştur",
       addToFavorites: "Sık Kullanılanlara ekle",
       regenerateTitle: "Başlığı yeniden oluştur",
       removeFromFavorites: "Sık Kullanılanlardan kaldır",

@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { buildExternalModelId, parseExternalModelId } from "../chat/external-providers.ts";
+import type { ConnectedVideoModel, VideoGenerateProgress, VideoGenerateRequest } from "./api.ts";
+
+export interface ConnectedVideoSettings {
+  duration: number | null;
+  ratio: string | null;
+  choices: Readonly<Record<string, string>>;
+}
+
+export const NO_CONNECTED_SETTINGS: ConnectedVideoSettings = { duration: null, ratio: null, choices: {} };
+
+export function connectedVideoId(model: Pick<ConnectedVideoModel, "provider_id" | "id">): string {
+  return buildExternalModelId(model.provider_id, model.id);
+}
+
+export function findConnectedVideo(
+  models: readonly ConnectedVideoModel[],
+  id: string | null | undefined,
+): ConnectedVideoModel | null {
+  const parsed = id ? parseExternalModelId(id) : null;
+  if (!parsed) return null;
+  return models.find((m) => m.provider_id === parsed.providerId && m.id === parsed.modelId) ?? null;
+}
+
+export function connectedVideoSettings(
+  model: ConnectedVideoModel,
+  kept: ConnectedVideoSettings,
+): { duration: number; ratio: string; choices: Record<string, string> } {
+  return {
+    duration:
+      kept.duration !== null && model.durations.includes(kept.duration) ? kept.duration : model.default_duration,
+    ratio: kept.ratio !== null && model.ratios.includes(kept.ratio) ? kept.ratio : model.default_ratio,
+    choices: Object.fromEntries(
+      model.choices.map((c) => [c.field, c.options.includes(kept.choices[c.field]) ? kept.choices[c.field] : c.default]),
+    ),
+  };
+}
+
+export function connectedVideoRequest(
+  model: ConnectedVideoModel,
+  kept: ConnectedVideoSettings,
+  inputs: { prompt: string; negativePrompt: string; firstFrame: string | null; lastFrame: string | null },
+): VideoGenerateRequest {
+  const { duration, ratio, choices } = connectedVideoSettings(model, kept);
+  const changed = Object.fromEntries(
+    model.choices.filter((c) => choices[c.field] !== c.default).map((c) => [c.field, choices[c.field]]),
+  );
+  const first = model.supports_first_frame ? (inputs.firstFrame ?? undefined) : undefined;
+  return {
+    generator: connectedVideoId(model),
+    prompt: inputs.prompt,
+    negative_prompt: (model.supports_negative_prompt && inputs.negativePrompt.trim()) || undefined,
+    duration_s: duration,
+    aspect_ratio: ratio,
+    first_frame: first,
+    last_frame: first && model.supports_last_frame ? (inputs.lastFrame ?? undefined) : undefined,
+    ...(Object.keys(changed).length > 0 ? { connection_options: changed } : {}),
+  };
+}
+
+const PHASES: Readonly<Record<string, string>> = {
+  submitting: "Sending the request…",
+  downloading: "Downloading the clip…",
+  saving: "Saving the clip…",
+};
+
+export function connectedPhaseLabel(progress: Pick<VideoGenerateProgress, "phase" | "provider">): string {
+  const phase = progress.phase ?? "";
+  if (phase in PHASES) return PHASES[phase];
+  const provider = progress.provider || "The provider";
+  return phase === "queued" ? `Waiting in ${provider}'s queue…` : `${provider} is making the clip…`;
+}

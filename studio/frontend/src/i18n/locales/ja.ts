@@ -6904,6 +6904,7 @@ export const ja = {
       chatAboutThis: "これについてチャット",
       chatWithModel: "このモデルとチャット",
       editImage: "画像を編集",
+      makeVideo: "動画を作成",
       addToFavorites: "お気に入りに追加",
       regenerateTitle: "タイトルを再生成",
       removeFromFavorites: "お気に入りから削除",

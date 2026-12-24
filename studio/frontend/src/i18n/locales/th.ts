@@ -7086,6 +7086,7 @@ export const th = {
       chatAboutThis: "แชทเกี่ยวกับรายการนี้",
       chatWithModel: "แชทกับโมเดลนี้",
       editImage: "แก้ไขรูปภาพ",
+      makeVideo: "สร้างวิดีโอ",
       addToFavorites: "เพิ่มในรายการโปรด",
       regenerateTitle: "สร้างชื่อใหม่",
       removeFromFavorites: "นำออกจากรายการโปรด",

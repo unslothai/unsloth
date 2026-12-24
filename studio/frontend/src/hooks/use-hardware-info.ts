@@ -52,6 +52,7 @@ export interface HardwareInfo {
     // True when video is supported only because Developer mode admitted a CPU-only host; the
     // Video page keeps a warning up while it is. False against an older backend.
     videoCpuExperimental: boolean;
+    videoNativeOnly: boolean;
     loaded: boolean;
 }
 
@@ -78,6 +79,7 @@ const DEFAULT: HardwareInfo = {
     videoUnsupportedReason: null,
     videoUnsupportedMessage: null,
     videoCpuExperimental: false,
+    videoNativeOnly: false,
     loaded: false,
 };
 
@@ -144,6 +146,7 @@ async function fetchOnce(): Promise<HardwareInfo> {
                 videoUnsupportedReason: data?.video_unsupported_reason ?? null,
                 videoUnsupportedMessage: data?.video_unsupported_message ?? null,
                 videoCpuExperimental: data?.video_cpu_experimental === true,
+                videoNativeOnly: data?.video_native_only === true,
                 loaded: true,
             };
             if (generation === cacheGeneration) {

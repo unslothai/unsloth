@@ -1582,6 +1582,7 @@ export function AppSidebar() {
   // Everything without a hint reaches VideoPage, which answers from the backend's video verdict.
   const videoDisabledHint = videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining);
   const videoDisabled = videoDisabledHint !== undefined;
+  const isMacHost = usePlatformStore((s) => s.deviceType === "mac");
 
   // MLX self-heal or late detection can change the verdict after first health; re-poll.
   useEffect(() => {
@@ -3684,7 +3685,8 @@ export function AppSidebar() {
       active: pathname === "/video" || pathname.startsWith("/video/"),
       disabled: videoDisabled,
       tooltip: videoDisabledHint,
-      pending: capabilitiesUnknown && !detectionDeferred,
+      // A Mac makes video with or without PyTorch, so its row does not wait for the check.
+      pending: capabilitiesUnknown && !detectionDeferred && !isMacHost,
       pendingTooltip: t("shell.navigation.videoChecking"),
       onClick: () => {
         navigateFromRow({ to: "/video" });

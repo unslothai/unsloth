@@ -240,7 +240,12 @@ def test_frontend_reads_the_new_fields():
     hook = (_BACKEND.parent / "frontend" / "src" / "hooks" / "use-hardware-info.ts").read_text(
         encoding = "utf-8"
     )
-    for field in ("video_supported", "video_unsupported_reason", "video_unsupported_message"):
+    for field in (
+        "video_supported",
+        "video_unsupported_reason",
+        "video_unsupported_message",
+        "video_native_only",
+    ):
         assert field in hook, f"{field} is not consumed by use-hardware-info.ts"
 
 
@@ -346,3 +351,60 @@ def test_apple_silicon_no_torch_install_points_at_the_full_install(monkeypatch):
     cap = hw.video_capability()
     assert cap["video_unsupported_reason"] == "pytorch_not_installed"
     assert "--no-torch" in cap["video_unsupported_message"]
+
+
+@pytest.mark.parametrize("apple", [True, False])
+@pytest.mark.parametrize("chat_only_reason", ["no_torch", None])
+def test_no_torch_with_a_gpu_for_sd_cpp_runs_gguf_video(monkeypatch, apple, chat_only_reason):
+    _patch(
+        monkeypatch,
+        torch = False,
+        device = hw.DeviceType.CPU,
+        apple = apple,
+        chat_only_reason = chat_only_reason,
+        installed_without_torch = chat_only_reason is not None,
+    )
+    monkeypatch.setattr(hw, "_native_video_available", lambda: True)
+    cap = hw.video_capability()
+    assert cap["video_supported"] is True and cap["video_native_only"] is True
+    assert cap["video_unsupported_reason"] is None and cap["video_cpu_experimental"] is False
+
+
+@pytest.mark.parametrize(
+    "host, reason",
+    [
+        (dict(torch = False, apple = True, torch_import_error = "OSError"), "detection_failed"),
+        (dict(torch = True, apple = True, mps = False), "mps_unavailable"),
+        (dict(torch = False, apple = False, system = "Darwin", rosetta = True), "rosetta"),
+        (dict(torch = False, apple = False, system = "Darwin"), "macos_unsupported"),
+        (dict(torch = True, apple = False), "no_accelerator"),
+    ],
+)
+def test_the_native_engine_lifts_no_other_refusal(monkeypatch, host, reason):
+    _patch(monkeypatch, device = hw.DeviceType.CPU, **host)
+    monkeypatch.setattr(hw, "_native_video_available", lambda: True)
+    cap = hw.video_capability()
+    assert cap["video_supported"] is False and cap["video_native_only"] is False
+    assert cap["video_unsupported_reason"] == reason
+
+
+@pytest.mark.parametrize(
+    "platform, accelerator, virtual, device",
+    [
+        ("linux", "cuda", False, "cuda"),
+        ("win32", "vulkan", False, "vulkan"),
+        ("linux", "auto", False, "cpu"),
+        ("darwin", "auto", False, "mps"),
+        ("darwin", "auto", True, "cpu"),
+    ],
+)
+def test_the_native_engine_needs_a_gpu_build(monkeypatch, platform, accelerator, virtual, device):
+    from core.inference import sd_cpp_args, video_sd_cpp
+
+    monkeypatch.setattr(video_sd_cpp, "torch_absent", lambda: True)
+    monkeypatch.setattr(video_sd_cpp.sys, "platform", platform)
+    monkeypatch.setattr(video_sd_cpp, "_native_accelerator", lambda: accelerator)
+    monkeypatch.setattr(sd_cpp_args, "apple_silicon_machine", lambda: True)
+    monkeypatch.setattr(sd_cpp_args, "metal_is_paravirtual", lambda: virtual)
+    assert video_sd_cpp.host_device() == device
+    assert hw._native_video_available() is (device != "cpu")

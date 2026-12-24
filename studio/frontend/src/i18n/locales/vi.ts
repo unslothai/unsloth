@@ -7335,6 +7335,7 @@ export const vi = {
       chatAboutThis: "Trò chuyện về mục này",
       chatWithModel: "Trò chuyện với mô hình này",
       editImage: "Sửa hình ảnh",
+      makeVideo: "Tạo video",
       addToFavorites: "Thêm vào Yêu thích",
       regenerateTitle: "Tạo lại tiêu đề",
       removeFromFavorites: "Xóa khỏi Yêu thích",

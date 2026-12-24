@@ -6971,6 +6971,7 @@ export const ar = {
       chatAboutThis: "الدردشة حول هذا",
       chatWithModel: "الدردشة مع هذا النموذج",
       editImage: "تعديل الصورة",
+      makeVideo: "إنشاء فيديو",
       addToFavorites: "إضافة إلى المفضلة",
       regenerateTitle: "إعادة إنشاء العنوان",
       removeFromFavorites: "إزالة من المفضلة",

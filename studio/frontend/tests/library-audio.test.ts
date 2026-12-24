@@ -136,6 +136,7 @@ function chatWithModelFor(lora: { audio_type: string; export_type: string }, dev
     "@/lib/image-fit": {},
     "@/lib/native-files": {},
     "@/stores/image-edit-handoff": {},
+    "@/stores/video-start-handoff": {},
     "@/lib/toast": { toast: (title: unknown) => toasts.push(title) },
     "@/lib/video-utils": {},
     "./api": {},

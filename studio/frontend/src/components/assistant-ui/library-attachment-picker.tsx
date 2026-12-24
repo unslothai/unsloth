@@ -235,6 +235,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
     openFolder: noop,
     chatAbout: noop,
     editImage: noop,
+    makeVideo: noop,
     toggleFavorite: noop,
     download: noop,
     rename: noop,

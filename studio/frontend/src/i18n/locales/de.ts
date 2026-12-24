@@ -7053,6 +7053,7 @@ export const de = {
       chatAboutThis: "Darüber chatten",
       chatWithModel: "Mit diesem Modell chatten",
       editImage: "Bild bearbeiten",
+      makeVideo: "Video erstellen",
       addToFavorites: "Zu Favoriten hinzufügen",
       regenerateTitle: "Titel neu generieren",
       removeFromFavorites: "Aus Favoriten entfernen",

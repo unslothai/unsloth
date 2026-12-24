@@ -7384,6 +7384,7 @@ export const uk = {
       chatAboutThis: "Обговорити в чаті",
       chatWithModel: "Почати чат із цією моделлю",
       editImage: "Редагувати зображення",
+      makeVideo: "Створити відео",
       addToFavorites: "Додати до вибраного",
       regenerateTitle: "Згенерувати назву повторно",
       removeFromFavorites: "Вилучити з вибраного",

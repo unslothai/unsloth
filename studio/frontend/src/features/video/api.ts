@@ -148,6 +148,7 @@ export interface VideoGenerateProgress {
   error?: string | null;
   // The job this progress belongs to; absent on older backends.
   video_id?: string | null;
+  provider?: string | null;
 }
 
 export interface VideoLoadProgress {
@@ -204,6 +205,7 @@ export interface VideoLoadRequest {
   // Text-encoder precision. Omit for the family default (the hosted quantized encoder ComfyUI's template matches);
   // "none" keeps the dense bf16 encoder. An explicit scheme is refused with a 409 when the host cannot run it.
   text_encoder_quant?: "none" | "fp8" | "fp8_dynamic" | "int8" | "nvfp4";
+  local_files_only?: boolean;
   // Omitted = refuse as usual; withAllowOversizedLoad fills it from the persisted setting.
   allow_oversized_load?: boolean;
   // Catalog ids merged into the bf16 denoiser at load, so a new set or weight needs a reload. Pipeline loads only.
@@ -222,6 +224,10 @@ export interface VideoReferenceVideo {
 
 export interface VideoGenerateRequest {
   prompt: string;
+  generator?: string;
+  connection_options?: Record<string, string>;
+  duration_s?: number;
+  aspect_ratio?: string;
   // Omitted = the server default (on).
   live_preview?: boolean;
   negative_prompt?: string;
@@ -261,15 +267,19 @@ export interface GalleryVideo {
   num_frames: number;
   fps: number;
   duration_s: number;
-  steps: number;
-  guidance: number;
-  seed: number;
+  steps: number | null;
+  guidance: number | null;
+  seed: number | null;
   has_audio: boolean;
   // Absent on older clips.
   conditioning?: string | null;
   flow_shift?: number | null;
   audio_flow_shift?: number | null;
   model?: string | null;
+  provider?: string | null;
+  generator?: string | null;
+  connection_options?: Record<string, string> | null;
+  aspect_ratio?: string | null;
   // ENGAGED load-time values, so the recipe names its precision after unload. Absent on older sidecars.
   model_kind?: string | null;
   gguf_filename?: string | null;
@@ -311,7 +321,47 @@ export interface VideoQueueJob {
   created_at: number;
   source: "page" | "api" | "chat";
   error: string | null;
+  provider?: string | null;
 }
+
+export interface VideoCloudRunning {
+  video_id: string;
+  prompt: string;
+  created_at: number;
+  provider: string;
+  generator: string;
+}
+
+export interface ConnectedVideoChoice {
+  field: string;
+  label: string;
+  options: string[];
+  default: string;
+  hint: string;
+}
+
+export interface ConnectedVideoModel {
+  provider_id: string;
+  provider_name: string;
+  provider_type: string;
+  id: string;
+  label: string;
+  note: string;
+  durations: number[];
+  default_duration: number;
+  ratios: string[];
+  default_ratio: string;
+  choices: ConnectedVideoChoice[];
+  supports_first_frame: boolean;
+  supports_last_frame: boolean;
+  supports_negative_prompt: boolean;
+  supports_seed: boolean;
+  has_audio: boolean;
+}
+
+export type VideoFileSettings = Partial<
+  Omit<GalleryVideo, "id" | "url" | "pinned" | "archived" | "order_at" | "provider" | "generator">
+>;
 
 async function parseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
@@ -400,6 +450,32 @@ export async function getVideoQueue(signal?: AbortSignal): Promise<VideoQueueJob
     await authFetch("/api/inference/video/queue", { signal }),
   );
   return body.jobs ?? [];
+}
+
+export async function getVideoCloudRunning(signal?: AbortSignal): Promise<VideoCloudRunning[]> {
+  const body = await parseJson<{ running?: VideoCloudRunning[] }>(
+    await authFetch("/api/inference/video/queue", { signal }),
+  );
+  return body.running ?? [];
+}
+
+export async function listConnectedVideoModels(
+  signal?: AbortSignal,
+): Promise<ConnectedVideoModel[]> {
+  const body = await parseJson<{ models: ConnectedVideoModel[] }>(
+    await authFetch("/api/inference/video/connected-models", { signal }),
+  );
+  return body.models ?? [];
+}
+
+export async function readVideoSettings(
+  file: File,
+): Promise<{ settings: VideoFileSettings | null; source: "unsloth" | "comfyui" | null }> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return parseJson(
+    await authFetch("/api/inference/video/read-settings", { method: "POST", body: form }),
+  );
 }
 
 /** Best-effort: stops at the next step boundary; the caller maps the sentinel to a 409.

@@ -7364,6 +7364,7 @@ export const cs = {
       chatAboutThis: "Chatovat o tomto",
       chatWithModel: "Chatovat s tímto modelem",
       editImage: "Upravit obrázek",
+      makeVideo: "Vytvořit video",
       addToFavorites: "Přidat do oblíbených",
       regenerateTitle: "Znovu vygenerovat název",
       removeFromFavorites: "Odebrat z oblíbených",

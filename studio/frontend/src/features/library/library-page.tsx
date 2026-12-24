@@ -43,6 +43,7 @@ import {
   chatAboutItems,
   chatWithModel,
   editLibraryImage,
+  makeVideoFromLibraryImage,
   downloadLibraryItem,
   downloadLibraryItems,
 } from "./actions";
@@ -537,6 +538,7 @@ function LibraryView({
         ? chatAbout(target.item)
         : void chatAboutItems(navigate, filesInFolder(target.folder.id)),
     editImage: (item) => void editLibraryImage(navigate, item),
+    makeVideo: (item) => void makeVideoFromLibraryImage(navigate, item),
     toggleFavorite: (item) =>
       void patchItem(item.id, { favorite: !item.favorite }).catch(fail(t("library.toast.favoritesFailed"))),
     download: (item) => void downloadLibraryItem(item),

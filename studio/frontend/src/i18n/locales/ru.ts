@@ -7002,6 +7002,7 @@ export const ru = {
       chatAboutThis: "Обсудить в чате",
       chatWithModel: "Чат с этой моделью",
       editImage: "Редактировать изображение",
+      makeVideo: "Создать видео",
       addToFavorites: "Добавить в избранное",
       regenerateTitle: "Создать название заново",
       removeFromFavorites: "Удалить из избранного",
