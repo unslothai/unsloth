@@ -1212,6 +1212,8 @@ _TIMED_OUT = re.compile(r"^Execution timed out after \d+ seconds\.$", re.M)
 # Failed calls (not polls) and stale searches in a row, with nothing new between.
 _SAME_FAILURES = 10
 _SAME_RESULTS = 200
+# The same for calls that differ, all with an error the tool gave before: more, since each can be a try of its own.
+_SAME_ERRORS = 30
 
 
 def _reruns_after_new_work(tool_name: Any) -> bool:
@@ -1531,6 +1533,8 @@ class ToolLoopController:
         self._outcomes: set[tuple[str, int]] = set()
         self._failed_again = 0
         self._nothing_new = 0
+        self._errors: set[tuple[str, int]] = set()
+        self._same_errors = 0
         self._awaiting_user = False
         self._asked_user = False
 
@@ -1880,6 +1884,15 @@ class ToolLoopController:
                 or self._failed_again >= _SAME_FAILURES
                 or self._nothing_new >= _SAME_RESULTS
             )
+        if failed:
+            error = (decision.tool_name, output)
+            self._same_errors += error in self._errors and not decision.waited
+            self._errors.add(error)
+            self._force_final_answer = (
+                self._force_final_answer or self._same_errors >= _SAME_ERRORS
+            )
+        elif not self._failed_again:
+            self._same_errors = 0
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,

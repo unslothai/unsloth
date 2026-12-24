@@ -2834,11 +2834,13 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
                     if isinstance(part, dict) and part.get("type") == "tool-call"
                 ]
     query = arguments["query"]
-    role = arguments.get("role")
-    first = arguments.get("turn", 1)
-    last = arguments.get("end_turn", arguments.get("turn", 1 << 60))
-    context = arguments.get("context", 96)
-    cursor = arguments.get("cursor", "1.1.0")
+    # A model that spells out every optional argument sends "", 0 or null, not nothing.
+    role = arguments.get("role") or None
+    first = arguments.get("turn") or 1
+    last = arguments.get("end_turn") or arguments.get("turn") or 1 << 60
+    context = arguments.get("context")
+    context = 96 if context is None else context
+    cursor = arguments.get("cursor") or "1.1.0"
     if (
         role not in (None, "user", "assistant", "tool")
         or any(type(n) is not int for n in (first, last, context))
