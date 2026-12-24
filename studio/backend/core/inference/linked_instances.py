@@ -276,6 +276,11 @@ async def forward(
         if value := request.headers.get(name):
             headers[name] = value
 
+    def unreachable(exc: httpx.HTTPError) -> HTTPException:
+        message = f"Linked instance '{instance['name']}' is unreachable ({type(exc).__name__})."
+        api_monitor.fail(entry_id, message)
+        return HTTPException(status_code = 502, detail = message)
+
     client = _client()
     upstream_request = client.build_request(
         "POST",
@@ -287,14 +292,14 @@ async def forward(
     try:
         upstream = await client.send(upstream_request, stream = True)
     except httpx.HTTPError as exc:
-        message = f"Linked instance '{instance['name']}' is unreachable ({type(exc).__name__})."
-        api_monitor.fail(entry_id, message)
-        raise HTTPException(status_code = 502, detail = message) from exc
+        raise unreachable(exc) from exc
 
     media_type = upstream.headers.get("content-type", "application/json")
     if not stream or upstream.status_code >= 400:
         try:
             content = await upstream.aread()
+        except httpx.HTTPError as exc:
+            raise unreachable(exc) from exc
         finally:
             await upstream.aclose()
         try:

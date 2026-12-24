@@ -12150,6 +12150,7 @@ async def _refuse_ignored_alias_load_settings(
         request.url.path.rstrip("/").endswith("/embeddings")
         or connection_api.is_published_id(alias["model"])
         or _connection_model_ref(alias["model"]) is not None
+        or linked_instances.split_model(alias["model"]) is not None
     )
     if not ignored:
         from core.inference.local_model_resolver import local_target_is_gguf

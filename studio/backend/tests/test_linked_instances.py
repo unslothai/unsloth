@@ -508,3 +508,25 @@ def test_the_callers_hugging_face_token_reaches_the_remote(monkeypatch):
     asyncio.run(run({"X-Unsloth-HF-Token": "hf_mine"}))
     asyncio.run(run({}))
     assert [h.get("x-unsloth-hf-token") for h in seen] == ["hf_mine", None]
+
+
+def test_a_reply_cut_off_after_its_headers_is_a_502(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monitor = ApiMonitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+
+    async def body():
+        yield b"{"
+        raise httpx.ReadError("reset")
+
+    _remote(lambda r: httpx.Response(200, content = body()), monkeypatch)
+    request = _request({"model": "@wsl/x"})
+
+    async def run():
+        target = await linked_instances.resolve(request, "@wsl/x")
+        await linked_instances.forward(request, "chat/completions", target)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(run())
+    assert exc.value.status_code == 502
+    assert [e.status for e in monitor._entries] == ["error"]
