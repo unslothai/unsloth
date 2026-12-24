@@ -333,7 +333,7 @@ def _torch_is_rocm_build() -> bool:
 def gate_torch_compile_on_windows(log: logging.Logger) -> None:
     if sys.platform != "win32":
         return
-    from ._triton_guard import refused_before, _too_old_for_smart_app_control  # noqa: PLC0415
+    from ._triton_guard import is_refusal, refused_before, _too_old_for_smart_app_control  # noqa: PLC0415
 
     off = _too_old_for_smart_app_control()
     if off is None and refused_before():
@@ -356,8 +356,15 @@ def gate_torch_compile_on_windows(log: logging.Logger) -> None:
             logger.debug("The torch preload failed; probing triton anyway", exc_info = True)
     try:
         import triton  # noqa: F401, PLC0415
-    except ImportError:
+    except ImportError as exc:
         os.environ["TORCHDYNAMO_DISABLE"] = "1"
+        if is_refusal(exc):
+            # Not passed on yet: `import unsloth` tries again for a while, and Windows may allow the file by then.
+            log.warning(
+                "Windows Smart App Control blocked Triton — torch.compile disabled. Nothing to install: "
+                "Windows may allow the file later."
+            )
+            return
         log.warning(
             "Triton not found on Windows — torch.compile disabled. "
             f'Install for better performance: pip install "{_triton_windows_spec()}"'

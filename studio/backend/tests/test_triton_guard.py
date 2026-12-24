@@ -472,6 +472,35 @@ out(verdicts = verdicts, builds = len(builds), held = [held.triton is None, held
     assert got["held"] == [True, False] and got["compile"] is False
 
 
+@pytest.mark.parametrize("text", ["cuda_utils", "libtriton"])
+def test_a_refusal_in_windows_own_words_is_one(text):
+    """Without the retry hook the error is the loader's; Triton's import can be refused as well as its helper."""
+    raise_it = f"""raise ImportError("DLL load failed while importing {text}: "
+        "An Application Control policy has blocked this file.")"""
+    refuse = f"def build():\n    {raise_it}\n"
+    if text == "libtriton":
+        refuse = f"""
+class Refuse:
+    def find_spec(self, name, path = None, target = None):
+        if name == "triton":
+            {raise_it}
+sys.meta_path.insert(0, Refuse())
+del sys.modules["triton"], sys.modules["triton.runtime"]
+"""
+    got = _run(
+        _STUB_TRITON
+        + refuse
+        + """
+out(verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()], warnings = records,
+    told = os.environ.get("UNSLOTH_TRITON_REFUSED"), hidden = sys.modules["triton"] is None)
+""",
+        {"UNSLOTH_TRITON_REFUSED": ""},
+    )
+    assert got["verdicts"] == [False, False] and got["told"] == "1" and got["hidden"]
+    assert len(got["warnings"]) == 1 and "Smart App Control" in got["warnings"][0]
+    assert "Visual Studio" not in got["warnings"][0]
+
+
 def test_image_training_asks_before_its_first_step():
     """The trainer runs in a process of its own that never imports unsloth."""
     got = _run(

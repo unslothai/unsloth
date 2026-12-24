@@ -55,6 +55,12 @@ def _driver_ready():
     if ready is not None:
         return ready
     with _LOCK:
+        if _DRIVER["ready"] is None and os.environ.get(REFUSED_ENV) == "1":
+            _DRIVER["ready"] = False
+            _DRIVER["log"].info(
+                "Unsloth: Windows refused Triton earlier in this session, so PyTorch's standard kernels are used "
+                "(same maths, slower)."
+            )
         if _DRIVER["ready"] is None:
             try:
                 from triton.runtime import driver

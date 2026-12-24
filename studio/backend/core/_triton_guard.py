@@ -50,11 +50,12 @@ def refused_before() -> bool:
     return os.environ.get(REFUSED_ENV) == "1"
 
 
-def _is_refusal(exc: BaseException | None) -> bool:
+def is_refusal(exc: BaseException | None) -> bool:
+    from utils.code_integrity import is_policy_refusal  # noqa: PLC0415
     for _ in range(20):
         if exc is None:
             return False
-        if getattr(exc, "winerror", None) == 4551 or _BLOCKED in str(exc):
+        if _BLOCKED in str(exc) or is_policy_refusal(exc):
             return True
         exc = exc.__cause__ or exc.__context__
     return False
@@ -152,9 +153,9 @@ def _compiler_error() -> str | None:
 
 def _explain(exc: BaseException) -> tuple[str, str]:
     """(what is missing, how to fix it)."""
-    if _is_refusal(exc):
+    if is_refusal(exc):
         return (
-            "Windows Smart App Control blocked its helper file",
+            "Windows Smart App Control blocked one of its files",
             "Wait a while (Windows may allow the file later)",
         )
     if sys.platform.startswith("linux"):
@@ -234,6 +235,18 @@ def _too_old_for_smart_app_control() -> str | None:
     )
 
 
+def _give_up(exc: BaseException, log: logging.Logger) -> None:
+    reason, fix = _explain(exc)
+    _switch_off(reason)
+    log.warning(
+        "Triton cannot build GPU kernels on this machine: %s. Pictures and videos still work, only "
+        "slower. %s, then restart Studio.",
+        reason,
+        fix,
+    )
+    log.debug("Triton could not start", exc_info = exc)
+
+
 def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
     """Call before a load uses the GPU. False: Triton cannot start a kernel here and is off until Studio restarts.
 
@@ -266,7 +279,15 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
                 log.info("Triton stays off: %s. Restart Studio to try again.", off)
                 _CHECKED = True
                 return False
-            import triton  # noqa: PLC0415
+            try:
+                import triton  # noqa: PLC0415
+            except Exception as exc:  # noqa: BLE001
+                if not is_refusal(exc):
+                    raise
+                os.environ[REFUSED_ENV] = "1"
+                _give_up(exc, log)
+                _CHECKED = True
+                return False
 
             usable = callable(getattr(triton, "jit", None))
         except Exception as exc:  # noqa: BLE001 - no Triton: every path has handled that already
@@ -286,19 +307,11 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
         except Exception as exc:  # noqa: BLE001
             if _is_out_of_memory(exc):
                 raise
-            refused = _is_refusal(exc)
+            refused = is_refusal(exc)
             if refused:
                 os.environ[REFUSED_ENV] = "1"
             if refused or not _repaired_on_windows():
-                reason, fix = _explain(exc)
-                _switch_off(reason)
-                log.warning(
-                    "Triton cannot build GPU kernels on this machine: %s. Pictures and videos still work, only "
-                    "slower. %s, then restart Studio.",
-                    reason,
-                    fix,
-                )
-                log.debug("Triton's driver could not be created", exc_info = exc)
+                _give_up(exc, log)
         _CHECKED = True
         return _OFF_REASON is None
 
