@@ -274,6 +274,36 @@ def test_a_cut_thought_goes_on_from_the_models_notes(monkeypatch, drops, prefill
     assert writer.flags == [True] * len(writer.prompts)
 
 
+@pytest.mark.parametrize("drops", [False, True], ids = ["shown", "dropped by the template"])
+@pytest.mark.parametrize(
+    "rest", ["The answer is 7.", _CALLS["json"]("short")], ids = ["said", "call"]
+)
+def test_a_thought_the_engine_closes_where_it_is_cut_goes_on(monkeypatch, drops, rest):
+    """A native reasoning channel is closed at the end of every reply."""
+    ideas = [f"idea{n}" for n in range(3000)]
+    whole = f"<think>{' '.join(ideas)}</think>\n\n{rest}"
+    writer = _Writer([whole, "Finished."], 2048, drops_thoughts = drops)
+    given = writer.engine.generate_chat_response
+
+    def reply(**kwargs):
+        part = ""
+        for part in given(**kwargs):
+            yield part
+        if part.startswith("<think>") and "</think>" not in part:
+            yield part + "</think>"
+
+    writer.engine.generate_chat_response = reply
+    ran, events = writer.run(monkeypatch)
+    shown = [text for text in _shown(events) if text != "Finished."]
+    assert all(b.startswith(a) for a, b in zip(shown, shown[1:]))
+    thought, _, said = shown[-1].rpartition("</think>")
+    assert "".join(_words(thought.replace("</think>", " "))) == "".join(ideas)
+    assert len(writer.asked) > 2 and ran == ([] if "7" in rest else [{"content": "short"}])
+    # A chunk can end inside the tag of a call.
+    assert said.strip() == "The answer is 7." or rest.startswith(said.strip())
+    assert all(len(prompt) <= 5 for prompt in writer.prompts)
+
+
 def test_without_notes_the_last_half_of_the_thought_is_there(monkeypatch):
     whole = f"<think>{_THOUGHT}</think>\n\nThe answer is 7."
     writer = _Writer([whole], 2048, notes = RuntimeError("out of memory"))

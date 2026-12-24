@@ -234,11 +234,12 @@ class CutReplies:
         part = part.lstrip()
         if _OPEN.startswith(part[: len(_OPEN)]) and len(part) < len(_OPEN):
             return self.text
+        closed = self.text.endswith(_CLOSE)
         if part.startswith(_OPEN):
             part = part[len(_OPEN) :].lstrip()
         elif not self._prefilled:
-            return f"{self.text}\n{_CLOSE}\n\n{part}"
-        return f"{self.text}\n\n{part}"
+            return self.text + ("" if closed else f"\n{_CLOSE}") + f"\n\n{part}"
+        return self.text + (_OPEN if closed else "") + f"\n\n{part}"
 
     def ended(
         self,
@@ -246,7 +247,8 @@ class CutReplies:
         cut: bool = False,
     ) -> None:
         self.room.replied(tokens, cut = cut)
-        self._told = self.text[: self._noted].replace(_OPEN, "").strip()
+        told = self.text[: self._noted].replace(_OPEN, "").replace(_CLOSE, "")
+        self._told = told.strip()
         self.text, self.message, self.thought, self._notes = "", None, None, []
         self._noted = self._shown = self._cuts = self._tokens = self._taken = 0
         self._outlined = True
@@ -369,9 +371,13 @@ class CutReplies:
 
     def _parts(self, text: str, prefilled: bool) -> tuple[str, str]:
         own = text[self._noted :]
-        if self._noted or prefilled and not own.lstrip().startswith(_OPEN):
+        goes_on = self._noted and not text[: self._noted].endswith(_CLOSE)
+        if goes_on or prefilled and not own.lstrip().startswith(_OPEN):
             own = _OPEN + own
         thought, said = _in_parts(own)
+        if not (thought or said) and own.endswith(_CLOSE):
+            # A native reasoning channel is closed where the window cuts it.
+            thought = own.removesuffix(_CLOSE).rpartition(_OPEN)[2]
         return thought.strip(), said.strip()
 
     def stands_for(self, calls: list[dict], *, save: Callable) -> Optional[CutTurn]:
