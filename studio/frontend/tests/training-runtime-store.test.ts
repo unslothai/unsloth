@@ -667,7 +667,7 @@ test("a status poll that repeats the RL history keeps the same array", () => {
   ];
   const poll = () => JSON.parse(JSON.stringify(current)) as typeof current;
   assert.equal(mergeRlHistory(current, poll()), current);
-  // The status may lag the stream: fewer rows or fewer keys add nothing either.
+  // A lagging status (fewer rows or keys) must not change anything.
   assert.equal(mergeRlHistory(current, poll().slice(0, 1)), current);
   assert.equal(
     mergeRlHistory(current, [{ step: 2, reward: 0.7 }]),
@@ -691,7 +691,6 @@ test("a changed or new RL point still merges and leaves the others alone", () =>
     { step: 3, reward: 0.7, eval_reward: 2, rewards: { format: 1, correct: 0 } },
   ]);
   assert.equal(merged[0], current[0]);
-  // A reward that is no longer reported is a change too.
   assert.notEqual(
     mergeRlHistory(current, [{ step: 1, reward: 0.5, rewards: {} }]),
     current,

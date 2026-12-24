@@ -182,7 +182,6 @@ function sameRlValue(a: unknown, b: unknown): boolean {
   );
 }
 
-/** True when merging `point` over `existing` would leave it as it is. */
 function hasRlPoint(existing: RlMetricPoint, point: RlMetricPoint): boolean {
   for (const key in point) {
     const name = key as keyof RlMetricPoint;
@@ -193,7 +192,7 @@ function hasRlPoint(existing: RlMetricPoint, point: RlMetricPoint): boolean {
   return true;
 }
 
-/** Each status poll repeats the whole history: with nothing new, `current` comes back so the charts do not rebuild. */
+/** Returns `current` itself when nothing changed, so the charts do not rebuild on each poll. */
 export function mergeRlHistory(
   current: RlMetricPoint[],
   incoming: RlMetricPoint[] | undefined,

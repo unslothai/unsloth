@@ -3984,7 +3984,6 @@ async def get_training_status(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """The status as an object, for callers in this process. The HTTP route is ``read_training_status``."""
     try:
         backend = get_training_backend()
         for _ in range(3):
@@ -3995,7 +3994,6 @@ async def get_training_status(
                 continue
             status = _build_training_status(backend, identity, is_active)
             if _training_status_identity(backend) == identity:
-                # A long run's history takes the redactor a while, so it walks it off the event loop.
                 return await asyncio.to_thread(
                     lambda: redact_host_paths(status, via_api_key = via_api_key)
                 )
@@ -4012,21 +4010,15 @@ async def get_training_status(
         )
 
 
-# Named after the in-process function so the OpenAPI operation keeps its id and summary.
+# Keeps the OpenAPI operation id and summary of the in-process function.
 @router.get("/status", name = "get_training_status")
 async def read_training_status(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """
-    Get the current training status.
-
-    Redacted for an API-key caller like every other route that can name a host path: the
-    worker's own progress line quotes the model it is loading, and for a local model that is
-    an absolute path, which would hand back what the inventory took the trouble to hide.
-    """
+    """Get the current training status; host paths are redacted for API-key callers."""
     status = await get_training_status(current_subject = current_subject, via_api_key = via_api_key)
-    # FastAPI's own encoder walks every history value on the event loop, so each poll of a long run stalled chat streams.
+    # Encode off the event loop; FastAPI's encoder would walk the whole history on it.
     body = await asyncio.to_thread(to_json, status, inf_nan_mode = "null")
     return Response(body, media_type = "application/json")
 

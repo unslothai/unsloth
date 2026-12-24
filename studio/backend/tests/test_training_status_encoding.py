@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GET /api/train/status sends the JSON FastAPI's own encoder would, without running that encoder on the event loop."""
-
 from __future__ import annotations
 
 import asyncio
@@ -62,7 +60,7 @@ def _get(via_api_key = False):
 
 
 def _ordered(body):
-    # Pairs keep the key order; repr tells 1 from 1.0 and -0.0 from 0.0.
+    # Ordered pairs; repr tells 1 from 1.0, -0.0 from 0.0.
     return repr(json.loads(body, object_pairs_hook = lambda pairs: ("object", pairs)))
 
 
