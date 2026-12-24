@@ -260,6 +260,40 @@ def test_a_resident_load_never_copies_tokenizers_it_cannot_batch_with(family):
     assert backend.coalesce_plan("a red fox", False) is None
 
 
+@pytest.mark.parametrize("speed", [{"speed_optims": ("compiled",)}, {"cuda_graphs": (object(),)}])
+def test_a_resident_compiled_or_graphed_load_keys_its_first_render_for_the_idle_race(speed):
+    from core.inference import diffusion
+
+    family = types.SimpleNamespace(name = "flux.1", textual_inversion = None)
+    tok = _FastWords()
+    backend = types.SimpleNamespace()
+    _plan(backend, family, types.SimpleNamespace(tokenizer_2 = tok), offload_policy = "none")
+    for k, v in speed.items():
+        object.__setattr__(backend._state, k, v)
+    diffusion.prime_coalesce_tokenizers_for(backend._state)
+    assert tok in diffusion._KEY_TOKENIZERS
+    assert diffusion._idle_race_signature(backend._state, "a red fox", None, 1.0) is not None
+    assert tok.calls == 0, "the key reads the private copy"
+
+
+def test_an_idle_race_kill_switch_keeps_a_resident_compiled_load_from_copying(monkeypatch):
+    from core.inference import diffusion
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE", "0")
+    tok = _CopyCounted()
+    _CopyCounted.copies = 0
+    backend = types.SimpleNamespace()
+    _plan(
+        backend,
+        types.SimpleNamespace(name = "flux.1", textual_inversion = None),
+        types.SimpleNamespace(tokenizer_2 = tok),
+        offload_policy = "none",
+    )
+    object.__setattr__(backend._state, "speed_optims", ("compiled",))
+    diffusion.prime_coalesce_tokenizers_for(backend._state)
+    assert _CopyCounted.copies == 0 and tok not in diffusion._KEY_TOKENIZERS
+
+
 def test_a_group_load_primes_only_while_its_denoiser_streams(monkeypatch):
     from core.inference import diffusion
     from core.inference.diffusion_memory import DENOISER_PARTIAL, DENOISER_RESIDENT
@@ -276,6 +310,9 @@ def test_a_group_load_primes_only_while_its_denoiser_streams(monkeypatch):
     assert backend.request_batching()["mode"] == "serial"
     placement[0] = DENOISER_PARTIAL
     diffusion.prime_coalesce_tokenizers_for(backend._state)
+    assert _CopyCounted.copies == 0, "no request asked for a batch key yet"
+    assert backend.coalesce_plan("a red fox", False) is None
+    diffusion.prime_coalesce_tokenizers_for(backend._state)
     assert _CopyCounted.copies == 1
     assert backend.request_batching()["mode"] == "any"
 
@@ -289,6 +326,7 @@ def test_a_streamed_load_still_primes_and_keys_as_before(offload_policy):
     diffusion.prime_coalesce_tokenizers(family, types.SimpleNamespace(tokenizer_2 = direct))
     backend = types.SimpleNamespace()
     _plan(backend, family, types.SimpleNamespace(tokenizer_2 = primed), offload_policy = offload_policy)
+    assert backend.coalesce_plan("a red fox", False) is None
     diffusion.prime_coalesce_tokenizers_for(backend._state)
     assert primed in diffusion._KEY_TOKENIZERS
     prompts = ["a red fox", "a blue car", " ".join(["fox"] * 300)]

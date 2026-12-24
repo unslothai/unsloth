@@ -40,6 +40,7 @@ export function LiveTrainingView(): ReactElement {
     useShallow((state) => ({
       jobId: state.jobId,
       phase: state.phase,
+      drafterProgress: state.drafterProgress,
       message: state.message,
       error: state.error,
       warnings: state.warnings,
@@ -64,6 +65,7 @@ export function LiveTrainingView(): ReactElement {
       lrHistory: state.lrHistory,
       gradNormHistory: state.gradNormHistory,
       evalLossHistory: state.evalLossHistory,
+      rlHistory: state.rlHistory,
       firstStepReceived: state.firstStepReceived,
       isStarting: state.isStarting,
     })),
@@ -79,6 +81,7 @@ export function LiveTrainingView(): ReactElement {
   );
 
   // Show the active run's saved config, not the editable form store.
+  const [hiddenJobId, setHiddenJobId] = useState<string | null>(null);
   const [fetchedRunConfig, setFetchedRunConfig] = useState<{
     jobId: string;
     override: RunConfigOverride | undefined;
@@ -130,6 +133,7 @@ export function LiveTrainingView(): ReactElement {
 
   const viewData: TrainingViewData = {
     phase: runtime.phase,
+    drafterProgress: runtime.drafterProgress,
     currentStep: runtime.currentStep,
     totalSteps: runtime.totalSteps,
     currentLoss: runtime.currentLoss,
@@ -169,10 +173,12 @@ export function LiveTrainingView(): ReactElement {
     runtime.phase === "configuring";
   const isWaitingForFirstStep =
     runtime.phase === "training" && !runtime.firstStepReceived;
+  const overlayHidden = hiddenJobId !== null && hiddenJobId === runtime.jobId;
   const showOverlay =
-    runtime.isStarting ||
-    isPreparingPhase ||
-    (isWaitingForFirstStep && runtime.currentStep <= 0);
+    !overlayHidden &&
+    (runtime.isStarting ||
+      isPreparingPhase ||
+      (isWaitingForFirstStep && runtime.currentStep <= 0));
 
   return (
     <div className={cn("relative", showOverlay && "min-h-[72dvh]")}>
@@ -200,12 +206,14 @@ export function LiveTrainingView(): ReactElement {
           lrHistory={viewData.lrHistory}
           gradNormHistory={viewData.gradNormHistory}
           evalLossHistory={viewData.evalLossHistory}
+          rlHistory={runtime.rlHistory}
         />
       </div>
       {showOverlay ? (
         <TrainingStartOverlay
           message={runtime.message}
           currentStep={runtime.currentStep}
+          onHide={runtime.jobId ? () => setHiddenJobId(runtime.jobId) : undefined}
         />
       ) : null}
     </div>

@@ -162,6 +162,10 @@ class _BookTextParser(HTMLParser):
                 self.parts.append("\n")
             elif tag in {"td", "th"}:
                 self.parts.append(" ")
+            elif tag == "math" and (alttext := attrs.get("alttext", "").strip()):
+                # Flattening a fraction joins its numerator and denominator. Emit the alternative once.
+                self.handle_data(alttext)
+                hidden = True
         if tag not in _VOID:
             if not hidden and (
                 "pagebreak" in (attrs.get("epub:type") or "").split()

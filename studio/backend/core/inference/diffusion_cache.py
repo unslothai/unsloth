@@ -241,6 +241,153 @@ def register_unregistered_transformer_blocks(logger: Any = None) -> tuple:
     return tuple(added)
 
 
+_FBC_STREAM_NAMES = ("hidden_states", "encoder_hidden_states")
+
+
+def _fbcache_argument_names(metadata: Any) -> dict:
+    return {
+        "hidden_states": getattr(metadata, "hidden_states_argument_name", None) or "hidden_states",
+        "encoder_hidden_states": getattr(metadata, "encoder_hidden_states_argument_name", None)
+        or "encoder_hidden_states",
+    }
+
+
+class _FBCacheMetadataView:
+    """Remaps stream names for this hook only; the registry metadata MagCache/SeaCache read stays as is."""
+
+    def __init__(self, metadata: Any, names: dict):
+        self.__dict__["_unsloth_metadata"] = metadata
+        self.__dict__["_unsloth_names"] = names
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.__dict__["_unsloth_metadata"], name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self.__dict__["_unsloth_metadata"], name, value)
+
+    def _get_parameter_from_args_kwargs(
+        self,
+        identifier: str,
+        args = (),
+        kwargs = None,
+    ):
+        identifier = self.__dict__["_unsloth_names"].get(identifier, identifier)
+        return self.__dict__["_unsloth_metadata"]._get_parameter_from_args_kwargs(
+            identifier, args, kwargs
+        )
+
+
+def _view_fbcache_metadata(hook: Any) -> None:
+    metadata = getattr(hook, "_metadata", None)
+    if metadata is None or isinstance(metadata, _FBCacheMetadataView):
+        return
+    names = _fbcache_argument_names(metadata)
+    if all(names[k] == k for k in _FBC_STREAM_NAMES):
+        return
+    hook._metadata = _FBCacheMetadataView(metadata, names)
+
+
+def install_fbcache_argument_names() -> bool:
+    """Stock FBCache hooks read ``"hidden_states"`` literally. Idempotent; must run before ``enable_cache``."""
+    try:
+        from diffusers.hooks.first_block_cache import FBCBlockHook, FBCHeadBlockHook
+    except Exception:  # noqa: BLE001
+        return False
+    for cls in (FBCHeadBlockHook, FBCBlockHook):
+        original = cls.__dict__.get("initialize_hook")
+        if original is None:
+            return False
+        if getattr(original, "_unsloth_argument_names", False):
+            continue
+
+        def initialize_hook(
+            self,
+            module,
+            _original = original,
+        ):
+            module = _original(self, module)
+            _view_fbcache_metadata(self)
+            return module
+
+        initialize_hook._unsloth_argument_names = True
+        initialize_hook._unsloth_original = original
+        cls.initialize_hook = initialize_hook
+    return True
+
+
+def _view_adopted_fbcache_metadata(transformer: Any) -> None:
+    try:
+        from diffusers.hooks.first_block_cache import _FBC_BLOCK_HOOK, _FBC_LEADER_BLOCK_HOOK
+    except Exception:  # noqa: BLE001
+        return
+    modules = getattr(transformer, "modules", None)
+    if not callable(modules):
+        return
+    try:
+        for module in modules():
+            registry = getattr(module, "_diffusers_hook", None)
+            hooks = getattr(registry, "hooks", None) if registry is not None else None
+            if not isinstance(hooks, dict):
+                continue
+            for name in (_FBC_LEADER_BLOCK_HOOK, _FBC_BLOCK_HOOK):
+                if name in hooks:
+                    _view_fbcache_metadata(hooks[name])
+    except Exception:  # noqa: BLE001 - best effort; diffusers internals moved
+        pass
+
+
+def _block_takes_cache_arguments(block_cls: Any, metadata: Any) -> bool:
+    import inspect
+
+    forward = getattr(block_cls, "forward", None)
+    try:
+        params = inspect.signature(forward).parameters
+    except (TypeError, ValueError):
+        return True
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return True
+    names = _fbcache_argument_names(metadata)
+    needed = [names["hidden_states"]]
+    if getattr(metadata, "return_encoder_hidden_states_index", None) is not None:
+        needed.append(names["encoder_hidden_states"])
+    return all(name in params for name in needed)
+
+
+def _cache_blocks(transformer: Any) -> Optional[list]:
+    try:
+        import torch
+        from diffusers.hooks._common import _ALL_TRANSFORMER_BLOCK_IDENTIFIERS
+    except Exception:  # noqa: BLE001
+        return None
+    named_children = getattr(transformer, "named_children", None)
+    if not callable(named_children):
+        return None
+    return [
+        getattr(block, "_orig_mod", block)
+        for name, child in named_children()
+        if name in _ALL_TRANSFORMER_BLOCK_IDENTIFIERS and isinstance(child, torch.nn.ModuleList)
+        for block in child
+    ]
+
+
+def _cache_blocks_take_arguments(transformer: Any) -> bool:
+    try:
+        from diffusers.hooks._helpers import TransformerBlockRegistry
+    except Exception:  # noqa: BLE001
+        return True
+    blocks = _cache_blocks(transformer)
+    if not blocks:
+        return True
+    for cls in {type(block) for block in blocks}:
+        try:
+            metadata = TransformerBlockRegistry.get(cls)
+        except Exception:  # noqa: BLE001 - unregistered: enable_cache / the registry probe decide
+            continue
+        if not _block_takes_cache_arguments(cls, metadata):
+            return False
+    return True
+
+
 def _invalidate_child_registry_cache(transformer: Any) -> None:
     """Clears the cached child-registry list, otherwise a cached forward dies: No context is set."""
     registry = getattr(transformer, "_diffusers_hook", None)
@@ -389,28 +536,24 @@ def _pipeline_opens_cache_context(pipe: Any) -> bool:
 def _transformer_blocks_registered(transformer: Any, logger: Any = None) -> bool:
     """True when the registry cannot be read, so enable_cache stays the judge."""
     try:
-        import torch
-        from diffusers.hooks._common import _ALL_TRANSFORMER_BLOCK_IDENTIFIERS
         from diffusers.hooks._helpers import TransformerBlockRegistry
     except Exception:  # noqa: BLE001 - no registry to ask
         return True
-    named_children = getattr(transformer, "named_children", None)
-    if not callable(named_children):
+    if not callable(getattr(transformer, "named_children", None)):
         return True
     register_unregistered_transformer_blocks(logger)
     _register_layer_split_blocks(transformer)
-    blocks = [
-        getattr(block, "_orig_mod", block)
-        for name, child in named_children()
-        if name in _ALL_TRANSFORMER_BLOCK_IDENTIFIERS and isinstance(child, torch.nn.ModuleList)
-        for block in child
-    ]
+    blocks = _cache_blocks(transformer)
+    if blocks is None:
+        return True
     # FBCache needs a head and a tail block.
     if len(blocks) < 2:
         return False
     try:
         for cls in {type(block) for block in blocks}:
-            TransformerBlockRegistry.get(cls)
+            metadata = TransformerBlockRegistry.get(cls)
+            if not _block_takes_cache_arguments(cls, metadata):
+                return False
     except Exception:  # noqa: BLE001 - unregistered, or the registry itself failed to load
         return False
     return True
@@ -811,6 +954,17 @@ def apply_step_cache(
     register_unregistered_transformer_blocks(logger)
     # FLUX.2's dual-stream head + single-stream tail crashes the stock tail hook on the first step.
     install_fbcache_mixed_stream_tail()
+    install_fbcache_argument_names()
+    if not _cache_blocks_take_arguments(transformer):
+        _warn(
+            logger,
+            mode,
+            RuntimeError(
+                "a transformer block's forward does not take the stream arguments its cache "
+                "registry entry names; running uncached"
+            ),
+        )
+        return None
     thr = (
         threshold
         if threshold is not None
@@ -852,6 +1006,7 @@ def apply_step_cache(
             # May be foreign: both idempotent; skipping first strands the child-registry list.
             _invalidate_child_registry_cache(transformer)
             _rebind_fbcache_block_hooks(transformer)
+            _view_adopted_fbcache_metadata(transformer)
             _compile_hooked_block_inners(transformer, logger)
             try:
                 transformer._unsloth_step_cache = f"{mode}@{thr}"
@@ -900,6 +1055,7 @@ def apply_step_cache(
             # Low-level FBCache install: register_hook refused the duplicate, so hooks are intact.
             _invalidate_child_registry_cache(transformer)
             _rebind_fbcache_block_hooks(transformer)
+            _view_adopted_fbcache_metadata(transformer)
             _compile_hooked_block_inners(transformer, logger)
             # Marker before success: it keeps the CUDA graph wrapper eager over live hooks.
             try:

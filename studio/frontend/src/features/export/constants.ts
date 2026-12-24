@@ -60,9 +60,10 @@ export const QUANT_OPTIONS: {
 
 /**
  * Merged-export backends: "plain" (16-bit), "compressed" (compressed-tensors, NVIDIA only),
- * "torchao" (portable FP8/INT8). `needsNvidia` entries are hidden elsewhere.
+ * "torchao" (portable FP8/INT8), "qat" (torchao in a QAT run's trained scheme, shown only for
+ * such runs). `needsNvidia` entries are hidden elsewhere.
  */
-export type MergedBackend = "plain" | "compressed" | "torchao";
+export type MergedBackend = "plain" | "compressed" | "torchao" | "qat";
 
 export type MergedFormatOption = {
   value: string;
@@ -194,6 +195,16 @@ export const MERGED_FORMATS: MergedFormatOption[] = [
     needsCalibration: true,
     hint: "NVIDIA FP4 (W4A4) for vLLM. Calibrates on data.",
   },
+  {
+    value: "qat",
+    label: "Trained QAT scheme",
+    bits: 4,
+    backend: "qat",
+    group: "QAT",
+    common: true,
+    needsNvidia: false,
+    hint: "Quantized with torchao in the scheme this run trained with (QAT), so it keeps the accuracy QAT trained for. Saved to a folder ending in -torchao.",
+  },
 ];
 
 export function findMergedFormat(value: string): MergedFormatOption | undefined {
@@ -271,10 +282,46 @@ export function buildQuantSizeLabels(
 export const MOE_GGUF_ADAPTER_HINT =
   "This adapter trains MoE expert weights. If your llama.cpp cannot convert those yet, the export stops and says so; the full-model GGUF export works either way.";
 
+export interface AdapterSizeInfo {
+  params?: number | null;
+  bytes?: number | null;
+  rank?: number | null;
+  ggufOuttype?: string | null;
+}
+
+// lora_A always quantizes to Q8_0; lora_B (rank-long rows) only when rank is a multiple of 32.
+function loraGgufBytesPerParam(outtype: string, rank: number | null | undefined): number | null {
+  switch (outtype.toLowerCase()) {
+    case "q8_0":
+      return rank != null && rank % 32 === 0 ? 34 / 32 : (34 / 32 + 2) / 2;
+    case "f16":
+    case "bf16":
+      return 2;
+    case "f32":
+      return 4;
+    default:
+      return null;
+  }
+}
+
+export function estimateAdapterBytes(adapter: AdapterSizeInfo | null | undefined): number | null {
+  if (!adapter) {
+    return null;
+  }
+  if (adapter.ggufOuttype) {
+    const perParam = loraGgufBytesPerParam(adapter.ggufOuttype, adapter.rank);
+    return perParam != null && adapter.params && adapter.params > 0
+      ? Math.round(adapter.params * perParam)
+      : null;
+  }
+  return adapter.bytes && adapter.bytes > 0 ? adapter.bytes : null;
+}
+
 export function getEstimatedSize(
   method: ExportMethod | null,
   quantLevels: string[],
   fp16Bytes: number | null | undefined,
+  adapter?: AdapterSizeInfo | null,
 ): string {
   if (method === "gguf" && quantLevels.length > 0) {
     const perQuant = quantLevels.map((q) => estimateQuantBytes(fp16Bytes, q));
@@ -294,7 +341,10 @@ export function getEstimatedSize(
     return fp16Bytes && fp16Bytes > 0 ? `~${formatBytes(fp16Bytes)}` : "";
   }
   if (method === "lora") {
-    // Adapter size is bounded by LoRA rank, not the base model size.
+    const adapterBytes = estimateAdapterBytes(adapter);
+    if (adapterBytes != null) {
+      return `~${formatBytes(adapterBytes)}`;
+    }
     return "~100 MB";
   }
   return "";
@@ -305,6 +355,8 @@ export const METHOD_LABELS: Record<TrainingMethod, string> = {
   lora: "LoRA",
   full: "Full Fine-tune",
   cpt: "Continued Pretraining",
+  grpo: "GRPO",
+  preference: "Preference (DPO / ORPO / KTO)",
 };
 
 export const GUIDE_STEPS = [

@@ -68,6 +68,7 @@ from core.training.diffusion_h3_clips import (
     h3_packed_sequence_length,
     h3_train_canvas,
     h3_video_latent_frames,
+    open_clip,
 )
 from core.training.diffusion_gc_budget import (
     OUT_OF_MEMORY,
@@ -597,7 +598,7 @@ def run_h3_lora_training(
 
 
 # Bump when what a clip entry holds (or how it is encoded) changes.
-_H3_CLIP_CACHE_VERSION = "1"
+_H3_CLIP_CACHE_VERSION = "2"
 
 
 def _open_h3_cache(cfg, on_event):
@@ -628,8 +629,39 @@ def _open_h3_cache(cfg, on_event):
         return None
 
 
+def _pixel_aspect_key(path) -> tuple[str, ...]:
+    """Empty for square pixels, so those entries stay valid; others were cached squeezed before the correction."""
+    import av
+
+    from core.inference.video_frames import pixel_aspect
+
+    try:
+        with open_clip(av, path) as container:
+            aspect = pixel_aspect(container.streams.video[0])
+    except Exception:  # noqa: BLE001 -- decode_clip raises the real error
+        return ()
+    return () if aspect == 1.0 else (f"par{aspect:.4f}",)
+
+
+def _hdr_key(path) -> tuple[str, ...]:
+    """Empty for SDR clips, so their cache entries stay valid; HDR clips were cached before the conversion."""
+    import av
+
+    from core.inference.video_color import hdr_transfer
+
+    try:
+        with open_clip(av, path) as container:
+            next(
+                container.decode(video = 0), None
+            )  # some HEVC clips carry the HLG tag only in the frame data
+            transfer = hdr_transfer(container.streams.video[0])
+    except Exception:  # noqa: BLE001 -- decode_clip raises the real error
+        return ()
+    return (f"sdr{transfer}",) if transfer else ()
+
+
 def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> Optional[str]:
-    """Covers canvas, frames, fps, audio layout and clip bytes; None if uncached or unreadable."""
+    """Covers canvas, frames, fps, audio layout, pixel aspect and clip bytes; None if uncached or unreadable."""
     if pcache is None:
         return None
     try:
@@ -643,6 +675,8 @@ def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> 
             f"sr{H3_AUDIO_SAMPLING_RATE}",
             f"ch{H3_AUDIO_CHANNELS}",
             f"a{num_audio_latents}",
+            *_pixel_aspect_key(path),
+            *_hdr_key(path),
         )
     except OSError:
         # decode_clip raises the real error for an unreadable clip.
@@ -831,6 +865,17 @@ def _prepare_h3_conditioning(
     return caption_embeds, cache
 
 
+def _compile_h3_transformer(transformer, cfg, device, on_event, base_precision) -> bool:
+    """int8 stays eager: this base is torchao weight-only (cannot trace); ``_should_compile`` answers for DiT's W8A8."""
+    if base_precision == "int8":
+        return False
+    from core.training.diffusion_dit_trainer import _maybe_compile_transformer
+
+    return _maybe_compile_transformer(
+        transformer, cfg, base_precision == "nf4", device, on_event, base_precision
+    )
+
+
 def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _save_on_stop):
     import torch
     import torch.nn.functional as F
@@ -844,7 +889,6 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
         _dynamo_compile_counters,
         _int8_quantize_base,
         _make_optimizer,
-        _maybe_compile_transformer,
     )
 
     out_dir = Path(cfg.output_dir).expanduser()
@@ -926,10 +970,7 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
         lora_params = [p for p in transformer.parameters() if p.requires_grad]
 
     ema = LoRAEMA(transformer, decay = cfg.ema_decay) if getattr(cfg, "ema_decay", 0.0) else None
-    # dynamic=True keeps one graph per block across caption lengths; int8 stays eager like the DiT families.
-    compiled = _maybe_compile_transformer(
-        transformer, cfg, base_precision == "nf4", device, on_event, base_precision
-    )
+    compiled = _compile_h3_transformer(transformer, cfg, device, on_event, base_precision)
     optimizer = _make_optimizer(lora_params, cfg.learning_rate)
     lr_sched = get_scheduler(
         cfg.lr_scheduler,
@@ -1188,9 +1229,11 @@ def _dataset_canvas(clip_path: str, short_edge: int) -> tuple[int, int]:
     """The one canvas the run trains on, from the first clip's DISPLAYED aspect ratio."""
     import av
 
-    with av.open(str(clip_path)) as container:
+    from core.inference.video_frames import pixel_aspect
+
+    with open_clip(av, clip_path) as container:
         stream = container.streams.video[0]
-        source_w = int(stream.codec_context.width)
+        source_w = stream.codec_context.width * pixel_aspect(stream)
         source_h = int(stream.codec_context.height)
         # A rotated clip's coded size differs from its displayed size; the matrix travels per frame.
         theta = 0

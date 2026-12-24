@@ -26,12 +26,16 @@ _GUARDED = (
     "unsloth/kernels/nf4_quantize.py",
     "unsloth/kernels/nvfp4.py",
     "unsloth/kernels/qat_int4.py",
+    "unsloth/kernels/triton_launch.py",
     "unsloth/kernels/utils.py",
+    "unsloth/models/_block_compile.py",
     "unsloth/models/_uma_safetensors.py",
     "unsloth/models/_windows_safetensors.py",
     "unsloth/models/float8_training.py",
     "unsloth/models/onthefly_quant.py",
+    "unsloth/optimizers/state_offload.py",
     "unsloth/parallel_auto.py",
+    "unsloth/utils/prefix_grouper_kernel.py",
 )
 _HELPERS = {"is_rocm_torch", "_is_rocm_torch"}
 
@@ -69,6 +73,41 @@ def test_guarded_files_never_read_version_hip_directly():
     assert not any(raw.values()), f"use unsloth.rocm_build.is_rocm_torch: {raw}"
 
 
+def _torch_version_str_calls(path):
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
+    helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in _HELPERS]
+    return sorted(
+        node.lineno
+        for helper in helpers
+        for node in ast.walk(helper)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", None) == "str"
+        and len(node.args) == 1
+        and isinstance(node.args[0], ast.Attribute)
+        and node.args[0].attr == "__version__"
+        and getattr(node.args[0].value, "id", None) == "torch"
+    )
+
+
+def _kernel_files():
+    return sorted(
+        p.relative_to(ROOT).as_posix()
+        for p in (ROOT / "unsloth").rglob("*.py")
+        if "kernels" in p.relative_to(ROOT / "unsloth").parts[:1]
+        or "@triton.jit" in p.read_text(encoding = "utf-8")
+    )
+
+
+def test_every_kernel_file_is_guarded():
+    raw = {p: lines for p in _kernel_files() if (lines := _raw_hip_reads(ROOT / p))}
+    assert not raw, f"use unsloth.rocm_build.is_rocm_torch: {raw}"
+
+
+def test_rocm_helpers_never_str_a_torch_version():
+    calls = {p: _torch_version_str_calls(ROOT / p) for p in _GUARDED}
+    assert not any(calls.values()), f"read torch.version.__version__ (plain str) instead: {calls}"
+
+
 def test_the_raw_read_check_can_fail(tmp_path):
     p = tmp_path / "x.py"
     p.write_text(
@@ -76,10 +115,12 @@ def test_the_raw_read_check_can_fail(tmp_path):
         "a = torch.version.hip is None\n"
         "b = getattr(torch.version, 'hip', None)\n"
         "def _is_rocm_torch(torch):\n"
-        "    return torch.version.hip\n",
+        "    return torch.version.hip or str(torch.__version__)\n"
+        "c = str(torch.__version__)\n",
         encoding = "utf-8",
     )
     assert _raw_hip_reads(p) == [2, 3]
+    assert _torch_version_str_calls(p) == [5]
 
 
 def _load(rel):

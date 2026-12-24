@@ -149,6 +149,47 @@ def test_message_start_leads_and_the_stream_is_unchanged(monkeypatch):
     assert text.startswith("event: message_start\n")
 
 
+def test_disconnect_during_thought_budget_count_stops_the_stream(monkeypatch):
+    release_count = threading.Event()
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        counting = asyncio.Event()
+        disconnected = asyncio.Event()
+        cancel = threading.Event()
+
+        def count(
+            *_args,
+            strict = False,
+            **_kwargs,
+        ):
+            if strict:
+                loop.call_soon_threadsafe(counting.set)
+                release_count.wait(timeout = 5)
+            return 77
+
+        async def is_disconnected(_request):
+            return disconnected.is_set()
+
+        monkeypatch.setattr(_Request, "is_disconnected", is_disconnected)
+        backend = _Backend(count)
+        backend.supports_reasoning = True
+        backend._window_thinking_budget = lambda *_a, **_k: 20
+        upstream = _install_upstream(monkeypatch)
+        stream = asyncio.create_task(_stream_text(backend, cancel))
+        try:
+            await asyncio.wait_for(counting.wait(), timeout = 3)
+            disconnected.set()
+            assert await asyncio.wait_for(asyncio.shield(stream), timeout = 2) == ""
+            assert cancel.is_set()
+            assert upstream == []
+        finally:
+            release_count.set()
+            await asyncio.gather(stream, return_exceptions = True)
+
+    asyncio.run(run())
+
+
 def test_count_failure_reports_zero_and_still_streams(monkeypatch):
     def count(*_args, **_kwargs):
         raise RuntimeError("tokenizer unavailable")

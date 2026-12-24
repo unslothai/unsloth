@@ -10,14 +10,13 @@ from typing import List, Literal, Optional
 from pydantic import BaseModel
 
 from .diffusion_families import _FAMILIES as IMAGE_FAMILIES
-from .diffusion_families import family_selectable, mirror_repo
+from .diffusion_families import family_selectable, mirror_repo, pipeline_device_refused
 from .diffusion_inference_info import family_inference_infos
+from .video_families import _FAMILIES as VIDEO_FAMILIES
 from .video_families import pipeline_available_video_families
 
 
 class MediaCatalogModel(BaseModel):
-    """One image or video model: a family's base repo, or a video family's GGUF repo."""
-
     id: str
     kind: Literal["image", "video"]
     family: str
@@ -56,19 +55,24 @@ def _row(
 
 
 def media_catalog_payload(device: Optional[str] = None) -> MediaCatalogResponse:
-    """Every selectable image family, then every video family ``device`` can run and its GGUF repo, in registry order."""
     bf16_gb = {
         info["family"]: info["estimated_resident_gb"].get("bf16")
         for info in family_inference_infos()
     }
-    rows = [
-        _row("image", fam.name, fam.base_repo, bf16_gb.get(fam.name))
-        for fam in IMAGE_FAMILIES
-        if family_selectable(fam)
-    ]
-    for fam in pipeline_available_video_families(device = device):
-        sizes = fam.bf16_components_gb
-        rows.append(_row("video", fam.name, fam.base_repo, sum(sizes) if sizes else None))
+    rows = []
+    for fam in IMAGE_FAMILIES:
+        if family_selectable(fam) and not pipeline_device_refused(fam, device):
+            rows.append(_row("image", fam.name, fam.base_repo, bf16_gb.get(fam.name)))
+        if fam.catalog_gguf_repo:
+            rows.append(_row("image", fam.name, fam.catalog_gguf_repo, None, low_vram = True))
+    # A pipeline this device refuses (modular workflow on MPS) drops only its row: the GGUF still loads natively.
+    runnable = {fam.name for fam in pipeline_available_video_families(device = device)}
+    for fam in VIDEO_FAMILIES:
+        if not family_selectable(fam):
+            continue
+        if fam.name in runnable:
+            sizes = fam.bf16_components_gb
+            rows.append(_row("video", fam.name, fam.base_repo, sum(sizes) if sizes else None))
         if fam.gguf_repo:
             rows.append(_row("video", fam.name, fam.gguf_repo, None, low_vram = True))
     return MediaCatalogResponse(models = rows)

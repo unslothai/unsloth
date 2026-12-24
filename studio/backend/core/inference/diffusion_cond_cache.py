@@ -100,6 +100,9 @@ def install(
     try:
         # Lazy: core.training imports parts of core.inference, so a module-level import would be circular.
         from core.training.diffusion_train_extras import PersistentConditioningCache
+
+        from .diffusion_te_fp32 import te_compute_tag
+
         signature = inspect.signature(encode)
         cache = PersistentConditioningCache(root, family, 0)
     except Exception as exc:  # noqa: BLE001 - cache is best-effort
@@ -137,7 +140,10 @@ def install(
             }
             if not all(_json_safe(v) for v in keyed.values()):
                 return encode(*args, **kwargs)
-            payload = json.dumps({"load": load_fp, "args": keyed}, sort_keys = True, default = str)
+            # Per call: placement decides it after this install, and an overflow changes it.
+            te_compute = te_compute_tag(pipe)
+            load = {**load_fp, "te_compute": te_compute} if te_compute else load_fp
+            payload = json.dumps({"load": load, "args": keyed}, sort_keys = True, default = str)
             key = cache.text_key(
                 f"inference::{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
             )
@@ -151,7 +157,7 @@ def install(
             return encode(*args, **kwargs)
         result = encode(*args, **kwargs)
         try:
-            flat = _flatten(result)
+            flat = _flatten(result) if te_compute_tag(pipe) == te_compute else None
             if flat is not None:
                 cache.put(key, flat)
                 stats["misses"] += 1

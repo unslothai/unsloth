@@ -261,7 +261,7 @@ def test_a_tool_enabled_chat_starts_from_the_saved_boundary(monkeypatch):
     monkeypatch.setattr(
         llama_cpp,
         "_sticky_compaction_details",
-        lambda thread_id, *a, **k: (20 if thread_id else 0, False, False, False),
+        lambda thread_id, *a, **k: (20 if thread_id else 0, False, False),
     )
     monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda thread_id: False)
 
@@ -284,6 +284,46 @@ def test_a_tool_enabled_chat_starts_from_the_saved_boundary(monkeypatch):
     )
     assert sent["tools"]
     assert len(_long_chat()) - len(sent["messages"]) == 20
+
+
+def test_an_external_checkpoint_reset_restates_the_previous_reply(monkeypatch):
+    """Connections that reset epochs (local tools, managed engines) keep the reply a follow-up
+    points at, as GGUF chats do."""
+    from core.inference import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda _thread_id: True)
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_k: (0, False, False)
+    )
+    monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: 0)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda fitted, *_a, **_k: dict(conversation = fitted, counts = {}, recalled = False),
+    )
+    previous = [
+        {"role": "user", "content": "Write the garden invitation."},
+        {"role": "assistant", "content": "Bring a seed packet on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Shorten that."}
+    messages = [*_long_chat()[:-1], *previous, followup]
+    payload = ChatCompletionRequest(
+        messages = messages,
+        provider_type = "openrouter",
+        model = "a-model",
+        context_overflow = "truncate_oldest",
+        context_policy = "checkpoint",
+        compaction_threshold = 6_000,
+        thread_id = "external-thread",
+        max_tokens = 256,
+    )
+
+    fitted, truncation, _ = ri._fit_external_context(messages, payload, can_reset = True)
+
+    assert truncation["checkpoint_started"] is True and truncation["kept_turns"] == 1
+    assert [m for m in fitted if m["role"] != "system"] == [*previous, followup]
 
 
 def test_external_fit_reserves_image_embeddings():
@@ -348,6 +388,7 @@ class _ServedWindowHandler(_Handler):
     models: list[dict] = []
     props: dict | None = None
     ps: list[dict] | None = None
+    lmstudio: list[dict] | None = None
     key: str | None = None
     gets: list[str] = []
 
@@ -361,6 +402,8 @@ class _ServedWindowHandler(_Handler):
             status, body = 200, self.props
         elif self.path == "/api/ps" and self.ps is not None:
             status, body = 200, {"models": self.ps}
+        elif self.path == "/api/v1/models" and self.lmstudio is not None:
+            status, body = 200, {"models": self.lmstudio}
         else:
             status, body = 404, {"error": "not found"}
         raw = json.dumps(body).encode()
@@ -490,6 +533,35 @@ def test_a_server_that_reports_no_window_gets_the_whole_chat():
     )
     assert len(sent["messages"]) == len(_long_chat())
     assert _truncations(chunks) == []
+
+
+def test_a_custom_connection_to_lm_studio_compacts_to_the_loaded_context():
+    lm_studio = _served(
+        models = [
+            {"id": "qwen05", "object": "model", "owned_by": "organization_owner"},
+            {"id": "qwen2.5-0.5b-instruct", "object": "model", "owned_by": "organization_owner"},
+        ],
+        lmstudio = [
+            {
+                "type": "llm",
+                "key": "qwen2.5-0.5b-instruct",
+                "max_context_length": 32_768,
+                "loaded_instances": [{"id": "qwen05", "config": {"context_length": 4_096}}],
+            }
+        ],
+    )
+    chunks, sent = _proxy(
+        "custom",
+        _long_chat(),
+        handler = lm_studio,
+        model = "qwen05",
+        context_overflow = "truncate_oldest",
+    )
+    assert len(sent["messages"]) < len(_long_chat())
+    assert sent["messages"][-1]["content"] == "latest question"
+    assert _fits(sent, 4_096)
+    assert len(_truncations(chunks)) == 1
+    assert lm_studio.gets == ["/v1/models", "/api/v1/models"]
 
 
 def test_auto_compact_off_never_reads_the_served_window():

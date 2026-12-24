@@ -438,6 +438,9 @@ class Finding:
 def check_pth_file(content: str, filename: str, package: str) -> list[Finding]:
     """Run all .pth-specific checks. Executable .pth files run on every Python startup, so any suspicious pattern in a .pth is CRITICAL."""
     findings = []
+    # Python 3.13+ site.py decodes .pth as utf-8-sig, so a leading BOM still runs a first `import` line.
+    if content.startswith("\ufeff"):
+        content = content[1:]
 
     import_lines = [line for line in content.splitlines() if RE_PTH_IMPORT.match(line)]
     if not import_lines:

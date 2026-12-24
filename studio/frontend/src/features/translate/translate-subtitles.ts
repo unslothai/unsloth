@@ -169,6 +169,7 @@ type BatchOptions = {
     part: number;
     parts: number;
   }) => void;
+  annotate?: (text: string, source: string) => string;
 };
 
 /** Texts go out in numbered batches; a batch whose reply does not number every text goes again one by one.
@@ -183,11 +184,14 @@ export async function translateTexts(
 ): Promise<string[]> {
   const { signal, onPhase, onBatch } = options;
   const eol = options.eol ?? "\n";
+  const annotate = options.annotate ?? ((text: string) => text);
   const texts: Array<string | null> = sources.map(() => null);
   const batches = subtitleBatches(sources);
   const single = async (index: number) => {
     const translated = cueText(await complete(sources[index]), eol);
-    texts[index] = translated || sources[index];
+    texts[index] = translated
+      ? annotate(translated, sources[index])
+      : sources[index];
   };
   for (const [part, batch] of batches.entries()) {
     signal.throwIfAborted();
@@ -208,7 +212,7 @@ export async function translateTexts(
       );
       if (reply) {
         batch.forEach((index, i) => {
-          texts[index] = cueText(reply[i], eol);
+          texts[index] = annotate(cueText(reply[i], eol), sources[index]);
         });
       } else {
         for (const index of batch) {
@@ -234,6 +238,7 @@ export async function translateSubtitles(
     {
       signal: options.signal,
       onPhase: options.onPhase,
+      annotate: options.annotate,
       eol: doc.eol,
       onBatch: (partial, done) =>
         options.onOutput(rebuildSubtitles(doc, partial, done)),

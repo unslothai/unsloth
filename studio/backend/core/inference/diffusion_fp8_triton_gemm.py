@@ -7,7 +7,7 @@ Epilogue = ``_scale_epilogue``'s fp32 ops in the same order, each ``mul.rn.f32``
 nearest, denormals kept, never contracted to an FMA), rounded once to the output dtype. The accumulator is not cuBLAS's:
 a request kind (output dtype x fast / precise accumulate) takes the kernel only where its error vs fp64 is within
 1.05x of the tensorwise path it replaces, or under a floor far below the output rounding (``verify_accuracy``).
-sm_89 is eager only (up to 1.24x slower than the compiled fallback). ``=0`` keeps the fallback. Triton >= 3.2."""
+sm_89 is eager only (up to 1.24x slower than the compiled fallback)."""
 
 from __future__ import annotations
 
@@ -24,13 +24,21 @@ _OFF_WORDS = ("0", "off", "false", "no", "none")
 _MAX_ELEMS = (1 << 31) - 1
 # Autotune key: rows rounded up to a power of two (capped), so a new resolution reuses a tuned config.
 _MAX_BUCKET = 8192
-# Row bucket of a traced call whose row count is symbolic: one fixed key, no per-M tuning, no guard.
-_TRACED_BUCKET = 0
 # Older Triton: Triton 3.0 compile failures can kill the process; 3.2 is the oldest the kernel was built against.
 _MIN_TRITON = (3, 2)
 # An autotune that hit an OOM retries the shape after this many seconds, doubling up to the cap.
 _SKIP_RETRY_S = 30.0
 _SKIP_RETRY_MAX_S = 960.0
+
+# Only weights shift down: shifting activation rows rounds their ordinary values away.
+ACC16_ENV = "UNSLOTH_DIFFUSION_FP8_SHORT_SUMS"
+_ACC16_K = 128
+_ACC16_LIMIT = 64000.0
+# Fixed, not autotuned: a race would store clock noise.
+_TILE16_SMALL = (128, 128, 8, 4, 4)
+_TILE16_LARGE = (256, 128, 8, 8, 3)
+_TILE16_ELEMS = 1 << 25
+_ACC16_CAPS = frozenset({(12, 0)})
 
 _LOCK = threading.RLock()
 _STATE: dict = {
@@ -41,6 +49,10 @@ _STATE: dict = {
     "skip": {},
     "unfit": {},
     "check": {},
+    "acc16": {},
+    "acc16_calls": 0,
+    "acc16_unshifted": 0,
+    "shifted": {},
     "accuracy": {},
     # (card, check) verdicts adopted from the on-disk cache instead of measured in this process
     "persisted": set(),
@@ -206,9 +218,243 @@ if triton is not None:
         configs = _configs(), key = ["M_BUCKET", "N", "K", "ARCH"], **_autotune_kwargs()
     )(_fp8_rowwise_gemm_kernel)
 
+    @triton.jit(do_not_specialize = ["M", "stride_sa", "stride_sb"])
+    def _fp8_rowwise_gemm16_kernel(
+        a_desc,
+        w_desc,
+        sa_ptr,
+        sb_ptr,
+        bias_ptr,
+        c_ptr,
+        M,
+        N,
+        K,
+        stride_sa,
+        stride_sb,
+        stride_cm,
+        HAS_BIAS: tl.constexpr,
+        PIN_RN: tl.constexpr,
+        BLOCK_M: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        BLOCK_K: tl.constexpr,
+        GROUP_M: tl.constexpr,
+    ):
+        # K a multiple of BLOCK_K: no tail mask.
+        pid = tl.program_id(0)
+        num_m = tl.cdiv(M, BLOCK_M)
+        num_n = tl.cdiv(N, BLOCK_N)
+        group = GROUP_M * num_n
+        first_m = (pid // group) * GROUP_M
+        group_rows = min(num_m - first_m, GROUP_M)
+        off_m = (first_m + ((pid % group) % group_rows)) * BLOCK_M
+        off_n = ((pid % group) // group_rows) * BLOCK_N
+        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
+        for k in range(0, tl.cdiv(K, BLOCK_K)):
+            a = a_desc.load([off_m, k * BLOCK_K])
+            w = w_desc.load([off_n, k * BLOCK_K])
+            acc += tl.dot(a, w.T, out_dtype = tl.float16).to(tl.float32)
+        # fp16 overflow (inf / NaN): repeat in fp32, so an unshifted weight stays right.
+        if tl.max(tl.max(tl.where(tl.abs(acc) <= 3.0e38, 0, 1), axis = 1), axis = 0) != 0:
+            acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
+            for k in range(0, tl.cdiv(K, BLOCK_K)):
+                a = a_desc.load([off_m, k * BLOCK_K])
+                w = w_desc.load([off_n, k * BLOCK_K])
+                acc = tl.dot(a, w.T, acc)
+        rm = off_m + tl.arange(0, BLOCK_M)
+        rn = off_n + tl.arange(0, BLOCK_N)
+        sa = tl.load(sa_ptr + rm * stride_sa, mask = rm < M, other = 0.0).to(tl.float32)
+        sb = tl.load(sb_ptr + rn * stride_sb, mask = rn < N, other = 0.0).to(tl.float32)
+        if PIN_RN:
+            out = _mul_rn(_mul_rn(acc, sa[:, None]), sb[None, :])
+        else:
+            out = acc * sa[:, None] * sb[None, :]
+        if HAS_BIAS:
+            bias = tl.load(bias_ptr + rn, mask = rn < N, other = 0.0).to(tl.float32)
+            if PIN_RN:
+                out = _add_rn(out, bias[None, :])
+            else:
+                out = out + bias[None, :]
+        c_ptrs = c_ptr + rm[:, None] * stride_cm + rn[None, :]
+        tl.store(c_ptrs, out.to(c_ptr.dtype.element_ty), mask = (rm[:, None] < M) & (rn[None, :] < N))
+
 
 def enabled() -> bool:
     return (os.environ.get(ENV) or "").strip().lower() not in _OFF_WORDS
+
+
+def acc16_enabled(cap: Any = None) -> bool:
+    word = (os.environ.get(ACC16_ENV) or "").strip().lower()
+    return word not in _OFF_WORDS and (bool(word) or cap is None or tuple(cap) in _ACC16_CAPS)
+
+
+def acc16_eligible(a: Any) -> bool:
+    return int(a.shape[1]) % _ACC16_K == 0
+
+
+def _rows_loadable(t: Any) -> bool:
+    return (
+        t.stride(1) == 1
+        and t.stride(0) >= t.shape[1]
+        and t.stride(0) % 16 == 0
+        and int(t.data_ptr()) % 16 == 0
+    )
+
+
+def _tile16(m: int, n: int) -> tuple:
+    return _TILE16_LARGE if m * n >= _TILE16_ELEMS else _TILE16_SMALL
+
+
+def _launch16(
+    a: Any,
+    a_scale: Any,
+    b: Any,
+    b_scale: Any,
+    bias: Optional[Any],
+    output_dtype: Any,
+    tile: Optional[tuple] = None,
+) -> Any:
+    from triton.tools.tensor_descriptor import TensorDescriptor
+
+    m, k = a.shape
+    n = b.shape[1]
+    w = b.t()
+    bm, bn, group, warps, stages = tile or _tile16(m, n)
+    c = _output(a, m, n, output_dtype)
+    _fp8_rowwise_gemm16_kernel[(-(-m // bm) * -(-n // bn),)](
+        TensorDescriptor.from_tensor(a, [bm, _ACC16_K]),
+        TensorDescriptor.from_tensor(w, [bn, _ACC16_K]),
+        a_scale,
+        b_scale,
+        bias if bias is not None else a_scale,
+        c,
+        m,
+        n,
+        k,
+        a_scale.stride(0),
+        b_scale.stride(1),
+        n,
+        HAS_BIAS = bias is not None,
+        PIN_RN = not _INTERPRET,
+        BLOCK_M = bm,
+        BLOCK_N = bn,
+        BLOCK_K = _ACC16_K,
+        GROUP_M = group,
+        num_warps = warps,
+        num_stages = stages,
+    )
+    return c
+
+
+def _largest_sum(w: Any) -> Any:
+    return w.abs().unflatten(1, (-1, _ACC16_K)).sum(2).amax(1, keepdim = True)
+
+
+def acc16_weight(w: Any, w_scale: Any) -> tuple:
+    """Rows shifted down by the fewest powers of two keeping 448 x their largest run-sum under _ACC16_LIMIT."""
+    import torch
+
+    f = w.to(torch.float32)
+    steps = torch.log2(_largest_sum(f) * (448.0 / _ACC16_LIMIT)).ceil().clamp(0, 15)
+    down = torch.exp2(-torch.nan_to_num(steps, nan = 0.0))
+    return (f * down).to(w.dtype), w_scale.to(torch.float32) / down
+
+
+def acc16_operands(b: Any, b_scale: Any) -> tuple:
+    w, s = acc16_weight(b.t().contiguous(), b_scale.t())
+    return w.t(), s.t().contiguous()
+
+
+def _within(w: Any) -> bool:
+    import torch
+    top = _ACC16_LIMIT / 448.0 * 1.01
+    return all(bool((_largest_sum(part.to(torch.float32)) <= top).all()) for part in w.split(2048))
+
+
+def _known(w: Any) -> Optional[bool]:
+    ref, ok = _STATE["shifted"].get(int(w.data_ptr()), (None, None))
+    # A reused address keeps only a False: streamed weights get new storage per onload.
+    return None if ok and ref.cdata != w.untyped_storage()._cdata else ok
+
+
+def _note(w: Any, ok: bool) -> None:
+    from torch.multiprocessing.reductions import StorageWeakRef
+    _STATE["shifted"][int(w.data_ptr())] = (StorageWeakRef(w.untyped_storage()), ok)
+
+
+def weight_shifted(w: Any) -> bool:
+    known = _known(w)
+    if known is None:
+        if _capturing(w.device):
+            return False
+        known = _within(w)
+        _note(w, known)
+    return known
+
+
+def acc16_ready(a: Any, w: Any) -> bool:
+    ok = bool(
+        _STATE["acc16"].get(a.device.index, {}).get("ok")
+        and _rows_loadable(a)
+        and _rows_loadable(w)
+        and weight_shifted(w)
+    )
+    _STATE["acc16_unshifted"] += not ok
+    return ok
+
+
+def _shift_(w: Any, s: Any) -> None:
+    for part, scale in zip(w.split(2048), s.split(2048)):
+        codes, up = acc16_weight(part, scale)
+        part.copy_(codes)
+        scale.copy_(up)
+    _note(w, True)
+
+
+def weight_written(weight: Any) -> None:
+    """Shift a prepared weight rewritten in place (LoRA re-merge): recorded graphs keep the short-sum kernel. Never raises."""
+    import torch
+    try:
+        w, s = getattr(weight, "qdata", None), getattr(weight, "scale", None)
+        if w is not None and s is not None and _known(w):
+            with torch.no_grad():
+                _shift_(w, s)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def shift_weights(
+    modules: Any,
+    indices: Any,
+    skip: Any = (),
+) -> int:
+    import torch
+
+    n = 0
+    for ptr, (ref, _ok) in list(_STATE["shifted"].items()):
+        if ref.expired():
+            _STATE["shifted"].pop(ptr, None)
+    with torch.no_grad():
+        for m in modules:
+            for p in list(getattr(m, "_parameters", {}).values()):
+                w, s = getattr(p, "qdata", None), getattr(p, "scale", None)
+                if (
+                    type(p).__name__ != "Float8Tensor"
+                    or id(p) in skip
+                    or w is None
+                    or s is None
+                    or w.dtype != torch.float8_e4m3fn
+                    or w.dim() != 2
+                    or tuple(s.shape) != (w.shape[0], 1)
+                    or s.dtype != torch.float32
+                    or w.device.type != "cuda"
+                    or w.device.index not in indices
+                    or w.shape[1] % _ACC16_K
+                    or _known(w)
+                ):
+                    continue
+                _shift_(w, s)
+                n += 1
+    return n
 
 
 def available() -> bool:
@@ -229,7 +475,6 @@ def card_paths(cap: Any) -> tuple:
 
 
 def source_digest() -> str:
-    """Short sha256 of this file: torch's FX / AOT caches key a triton_op without its kernel source."""
     try:
         with open(__file__, "rb") as fh:
             return hashlib.sha256(fh.read()).hexdigest()[:12]
@@ -237,15 +482,11 @@ def source_digest() -> str:
         return "unknown"
 
 
-def _bucket(m: Any) -> int:
-    # A symbolic row count (dynamic-shape trace) gets one fixed key: Inductor tunes a user kernel once per compiled
-    # graph anyway, and a SymInt key would re-tune per M wherever Triton's own autotuner runs it. No guard either way.
-    if isinstance(m, int):
-        b = 1
-        while b < m and b < _MAX_BUCKET:
-            b *= 2
-        return b
-    return _TRACED_BUCKET
+def _bucket(m: int) -> int:
+    b = 1
+    while b < m and b < _MAX_BUCKET:
+        b *= 2
+    return b
 
 
 _ARCH: dict = {}
@@ -303,17 +544,27 @@ def eligible(
         return False
 
 
+def _output(a: Any, m: int, n: int, output_dtype: Any) -> Any:
+    import torch
+    try:
+        return torch.empty((m, n), device = a.device, dtype = output_dtype)
+    except Exception as exc:
+        # Output OOM, not autotuning's: fallbacks need that memory too, so eager_gemm must not back off.
+        try:
+            exc._fp8_gemm_output_oom = True
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+
+
 def _launch(
     kernel: Any, a: Any, a_scale: Any, b: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
 ) -> Any:
-    import torch
-
     m, k = a.shape
     n = b.shape[1]
-    c = torch.empty((m, n), device = a.device, dtype = output_dtype)
+    c = _output(a, m, n, output_dtype)
 
     def grid(meta: dict) -> tuple:
-        # -(-x // y): SymInt-safe ceil division
         return (-(-m // meta["BLOCK_M"]) * -(-n // meta["BLOCK_N"]),)
 
     kernel[grid](
@@ -345,8 +596,6 @@ def _launch(
 def _key(
     a: Any, a_scale: Any, b: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
 ) -> tuple:
-    """What Triton's autotuner (sizes in its key + every tensor argument's dtype) and JIT specialization (strides
-    equal to 1 / divisible by 16) tell apart: a launch matching a recorded key neither tunes nor compiles."""
     return (
         a.device.index,
         _bucket(int(a.shape[0])),
@@ -359,10 +608,20 @@ def _key(
         b_scale.dtype,
         None if bias is None else bias.dtype,
         tuple(
-            int(x) == 1 or int(x) % 16 == 0
+            (int(x) == 1, int(x) % 16 == 0)
             for x in (a.stride(0), b.stride(1), a_scale.stride(0), b_scale.stride(1))
         ),
+        tuple(_ptr_aligned(t) for t in (a, b, a_scale, b_scale, bias)),
     )
+
+
+def _ptr_aligned(t: Any) -> Optional[bool]:
+    if t is None:
+        return None
+    try:
+        return int(t.data_ptr()) % 16 == 0
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _capturing(device: Any) -> bool:
@@ -387,7 +646,13 @@ def _is_fatal(exc: BaseException) -> bool:
 
 
 def eager_gemm(
-    a: Any, a_scale: Any, b: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
+    a: Any,
+    a_scale: Any,
+    b: Any,
+    b_scale: Any,
+    bias: Optional[Any],
+    output_dtype: Any,
+    acc16: bool = False,
 ) -> Optional[Any]:
     """The fused GEMM for an eager call, or None (tensorwise fallback). A launch failure turns it off for the card."""
     import torch
@@ -395,7 +660,9 @@ def eager_gemm(
     index = a.device.index
     if triton is None or _STATE["failed"].get(index):
         return None
-    key = _key(a, a_scale, b, b_scale, bias, output_dtype)
+    # tile follows the exact row count, which ``_key`` rounds up: the tile joins the key
+    tile = _tile16(int(a.shape[0]), int(b.shape[1])) if acc16 else None
+    key = _key(a, a_scale, b, b_scale, bias, output_dtype) + (tile,)
     skip = _STATE["skip"].get(key)
     if skip is not None and time.monotonic() < skip[0]:
         return None
@@ -411,9 +678,16 @@ def eager_gemm(
         # The autotuner keeps per-call state on itself: one untuned (benchmarking) launch at a time.
         with _LOCK if key not in _STATE["tuned"] else contextlib.nullcontext():
             with torch.cuda.device(a.device) if other_card else contextlib.nullcontext():
-                out = _launch(_fp8_rowwise_gemm, a, a_scale, b, b_scale, bias, output_dtype)
+                if acc16:
+                    out = _launch16(a, a_scale, b, b_scale, bias, output_dtype)
+                else:
+                    out = _launch(_fp8_rowwise_gemm, a, a_scale, b, b_scale, bias, output_dtype)
     except Exception as exc:  # noqa: BLE001
-        if key not in _STATE["tuned"] and _is_oom(exc):
+        if (
+            key not in _STATE["tuned"]
+            and _is_oom(exc)
+            and not getattr(exc, "_fp8_gemm_output_oom", False)
+        ):
             # Autotuning's benchmark buffers did not fit: this shape keeps the fallback for a while, then tunes again
             # (memory frees between renders), backing off 30 s, 60 s, ... up to 16 min.
             delay = _SKIP_RETRY_S if skip is None else min(2 * skip[1], _SKIP_RETRY_MAX_S)
@@ -421,40 +695,111 @@ def eager_gemm(
             return None
         if _is_fatal(exc):
             raise
+        if acc16:
+            _STATE["acc16"][index] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500]}
+            return eager_gemm(a, a_scale, b, b_scale, bias, output_dtype)
         _STATE["failed"][index] = f"{type(exc).__name__}: {exc}"[:2000]
         return None
+    _STATE["acc16_calls"] += bool(acc16)
     _STATE["tuned"].add(key)
     _STATE["skip"].pop(key, None)
     return out
 
 
+_OP_NAME = "unsloth_studio::fp8_rowwise_gemm_rt"
+
+
+def _tensorwise(
+    a: Any,
+    a_scale: Any,
+    b: Any,
+    b_scale: Any,
+    bias: Optional[Any],
+    output_dtype: Any,
+    fast_accum: bool,
+    acc_fp32: bool,
+) -> Any:
+    import torch
+    from .diffusion_fp8_unit_scale import _scale_epilogue
+
+    one = torch.ones((), device = a.device, dtype = torch.float32)
+    acc = torch._scaled_mm(
+        a,
+        b,
+        scale_a = one,
+        scale_b = one,
+        out_dtype = torch.float32 if acc_fp32 else torch.bfloat16,
+        use_fast_accum = fast_accum,
+    )
+    if isinstance(acc, tuple):  # torch < 2.5 returns (out, amax)
+        acc = acc[0]
+    return _scale_epilogue(acc, a_scale, b_scale, bias, output_dtype)
+
+
+def _run_op(
+    a: Any,
+    a_scale: Any,
+    w: Any,
+    b_scale: Any,
+    bias: Optional[Any],
+    output_dtype: Any,
+    fast_accum: bool,
+    acc_fp32: bool,
+    acc16: bool = False,
+) -> Any:
+    # w is the [N, K] weight: the op takes no strided view, so Inductor has no layout to change.
+    b = w.t()
+    extra = {"acc16": True} if acc16 and acc16_ready(a, w) else {}
+    out = eager_gemm(a, a_scale, b, b_scale, bias, output_dtype, **extra)
+    if out is None:
+        out = _tensorwise(a, a_scale, b, b_scale, bias, output_dtype, fast_accum, acc_fp32)
+    return out
+
+
 def _build_op() -> Any:
+    """Opaque to Inductor: a ``triton_op`` is inlined and ran at about half the eager speed on Windows sm_12x."""
     if _STATE["op"] is not None or _STATE["op_error"] is not None:
         return _STATE["op"]
     try:
         import torch
-        from torch.library import triton_op, wrap_triton
 
-        name = "unsloth_studio::fp8_rowwise_gemm"
+        custom_op = torch.library.custom_op
 
-        def fp8_rowwise_gemm(a, a_scale, b, b_scale, bias, output_dtype):
-            return _launch(
-                wrap_triton(_fp8_rowwise_gemm), a, a_scale, b, b_scale, bias, output_dtype
-            )
+        @custom_op(
+            _OP_NAME,
+            mutates_args = (),
+            schema = "(Tensor a, Tensor a_scale, Tensor w, Tensor b_scale, Tensor? bias, ScalarType output_dtype, "
+            "bool fast_accum, bool acc_fp32, bool acc16=False) -> Tensor",
+        )
+        def _fp8_rowwise_gemm_rt(
+            a,
+            a_scale,
+            w,
+            b_scale,
+            bias,
+            output_dtype,
+            fast_accum,
+            acc_fp32,
+            acc16 = False,
+        ):
+            return _run_op(a, a_scale, w, b_scale, bias, output_dtype, fast_accum, acc_fp32, acc16)
 
-        # Real types, not this module's postponed (string) annotations: the schema is inferred from them.
-        fp8_rowwise_gemm.__annotations__ = {
-            "a": torch.Tensor,
-            "a_scale": torch.Tensor,
-            "b": torch.Tensor,
-            "b_scale": torch.Tensor,
-            "bias": Optional[torch.Tensor],
-            "output_dtype": torch.dtype,
-            "return": torch.Tensor,
-        }
-        triton_op(name, mutates_args = {})(fp8_rowwise_gemm)
-        _STATE["op"] = torch.ops.unsloth_studio.fp8_rowwise_gemm.default
-    except Exception as exc:  # noqa: BLE001 - torch < 2.6 (no triton_op) or a re-registration: compiled keeps the fallback
+        @_fp8_rowwise_gemm_rt.register_fake
+        def _(
+            a,
+            a_scale,
+            w,
+            b_scale,
+            bias,
+            output_dtype,
+            fast_accum,
+            acc_fp32,
+            acc16 = False,
+        ):
+            return a.new_empty((a.shape[0], w.shape[0]), dtype = output_dtype)
+
+        _STATE["op"] = torch.ops.unsloth_studio.fp8_rowwise_gemm_rt.default
+    except Exception as exc:  # noqa: BLE001
         _STATE["op_error"] = f"{type(exc).__name__}: {exc}"[:2000]
     return _STATE["op"]
 
@@ -464,12 +809,27 @@ def traced_available() -> bool:
 
 
 def traced_gemm(
-    a: Any, a_scale: Any, b: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
+    a: Any,
+    a_scale: Any,
+    b: Any,
+    b_scale: Any,
+    bias: Optional[Any],
+    output_dtype: Any,
+    fast_accum: bool = False,
+    acc_fp32: bool = True,
+    acc16: bool = False,
 ) -> Any:
-    """The fused GEMM inside a Dynamo / AOTAutograd trace: a triton_op Inductor inlines (no graph break). Inductor
-    benchmarks the configs once, at the compiled graph's first launch, and keeps that config for every row count; an
-    OOM there raises out of the compiled graph like any other OOM in it (no fallback can run inside a graph)."""
-    return _STATE["op"](a, a_scale, b, b_scale, bias, output_dtype)
+    return _STATE["op"](
+        a,
+        a_scale,
+        b.t(),
+        b_scale,
+        bias,
+        output_dtype,
+        bool(fast_accum),
+        bool(acc_fp32),
+        bool(acc16),
+    )
 
 
 # Self-check K: 7 / 13 iterations of BLOCK_K 128 / 64, past every config's num_stages (3-4) prologue, so the
@@ -599,6 +959,8 @@ def verify(index: int, output_dtype: Any) -> bool:
 # Accuracy check shapes (M, K, N): Flux-class token rows at 512^2 / 1024^2, attention / FF-out K.
 _ACC_SHAPES = ((512, 3072, 3072), (512, 9216, 3072), (4096, 3072, 3072), (4096, 9216, 3072))
 _ACC_RATIO = 1.05
+# Short sums: the multiply's own error may grow this much; the total keeps _ACC_RATIO.
+_ACC16_CODE_RATIO = 1.25
 # Absolute floor on the mean relative error vs fp64: 1/64 of half an ulp of the output dtype (bf16 2**-8, fp16
 # 2**-11). An fp32-level difference that small changes about 1 in 64 output roundings or fewer, by one ulp; a reduced
 # precision (Hopper-style 14-bit) accumulator sits around 2**-12 and fails it.
@@ -614,14 +976,26 @@ def _kind(dtype: Any, fast: Any) -> str:
     return f"{_dtype_name(dtype)}:{'fast' if fast else 'precise'}"
 
 
-def _accuracy_operands(device: str, m: int, k: int, n: int, seed: int) -> tuple:
+def _accuracy_operands(
+    device: str,
+    m: int,
+    k: int,
+    n: int,
+    seed: int,
+    unquantised: bool = False,
+) -> tuple:
     """Production-like operands: activation rows spread over ~e^+-2 in magnitude, small weights, each quantised to
-    e4m3 with its own amax / 448 scale (row-wise a [M, 1], column-wise b [1, N]), bf16 bias."""
+    e4m3 with its own amax / 448 scale. ``unquantised``: the same fp32 values before quantising, at unit scales."""
     import torch
 
     g = torch.Generator(device = device).manual_seed(seed)
     x = torch.randn(m, k, generator = g, device = device)
     x.mul_(torch.exp(torch.randn(m, 1, generator = g, device = device)))
+    if unquantised:
+        w = torch.randn(n, k, generator = g, device = device) * 0.02
+        bias = (torch.randn(n, generator = g, device = device) * 0.5).to(torch.bfloat16)
+        one = torch.ones(1, 1, device = device)
+        return x, one, w.t(), one, bias
     sa = x.abs().amax(1, keepdim = True).clamp_min(1e-12) / 448
     a = (x / sa).to(torch.float8_e4m3fn)
     del x
@@ -748,6 +1122,91 @@ def verify_accuracy(index: int) -> bool:
     return any(info["ok"].values())
 
 
+def _acc16_close(row: dict) -> bool:
+    return bool(
+        row["total_short"] <= _ACC_RATIO * row["total_fp32"]
+        and row["codes_short"] <= _ACC16_CODE_RATIO * row["codes_fp32"]
+    )
+
+
+def verify_acc16(index: int) -> bool:
+    import torch
+
+    if index in _STATE["acc16"]:
+        return bool(_STATE["acc16"][index].get("ok"))
+    if (
+        triton is None
+        or not acc16_enabled(torch.cuda.get_device_capability(index))
+        or not verified(index, torch.bfloat16)
+    ):
+        return False
+    slot = f"acc16tma|{_ACC16_K}|{_ACC16_LIMIT}"
+    stored = _persisted(index, slot)
+    if isinstance(stored, dict) and stored.get("ok") is True:
+        _STATE["acc16"][index] = stored
+        _STATE["persisted"].add((index, slot))
+        return True
+    info: dict = {"ok": False, "shapes": []}
+    try:
+        with _LOCK, _on_card(index):
+            dev = _device(index)
+
+            def outputs(a, sa, b, sb, bias, dtype):
+                for tile in (_TILE16_SMALL, _TILE16_LARGE):
+                    yield _launch16(a, sa, b, sb, bias, dtype, tile)
+
+            a, sa, b, sb, bias = _check_operands(dev)
+            k = a.shape[1] // _ACC16_K * _ACC16_K
+            a, b = a[:, :k].contiguous(), b.t()[:, :k].contiguous().t()
+            bias = bias.to(torch.bfloat16)
+            want = ((a.float() * sa) @ (b.float() * sb) + bias.float()).to(torch.bfloat16)
+            b16, sb16 = acc16_operands(b, sb)
+            got = [torch.equal(o, want) for o in outputs(a, sa, b16, sb16, bias, torch.bfloat16)]
+            info["exact"] = bool(got) and all(got)
+            top_a, top_w = torch.full_like(a, 448.0), torch.full_like(b.t(), 448.0)
+            one, small = torch.ones_like(sa), torch.full_like(sb, 2.0**-20)
+            most = k * 448.0 * 448.0 * 2.0**-20
+            low, up = acc16_operands(top_w.t(), small)
+            info["finite"] = all(
+                bool(((o.float() - most).abs() <= most / 128).all())
+                for codes, scale in ((low, up), (top_w.t(), small))
+                for o in outputs(top_a, one, codes, scale, None, torch.bfloat16)
+            )
+            ok = info["exact"] and info["finite"]
+            for seed, (m, k, n) in enumerate(_ACC_SHAPES):
+                if not ok:
+                    break
+                refs = []
+                for unquantised in (True, False):
+                    a, sa, b, sb, bias = _accuracy_operands(dev, m, k, n, seed, unquantised)
+                    ref = _fp64_reference(a, sa, b, sb, bias)
+                    refs.append((ref, float(ref.abs().sum()) or 1.0))
+
+                def errors(out):
+                    return [_rel_error(out, ref, denom) for ref, denom in refs]
+
+                cfg = _ConfigLaunch(_fp8_rowwise_gemm.configs[2])
+                fp32 = errors(_launch(cfg, a, sa, b, sb, bias, torch.bfloat16))
+                b, sb = acc16_operands(b, sb)
+                short = [errors(o) for o in outputs(a, sa, b, sb, bias, torch.bfloat16)]
+                row = {"shape": [m, k, n]}
+                for i, name in enumerate(("total", "codes")):
+                    row[f"{name}_fp32"], row[f"{name}_short"] = fp32[i], max(e[i] for e in short)
+                info["shapes"].append(row)
+                ok = _acc16_close(row)
+                del a, b, ref, refs
+            info["ok"] = ok
+    except Exception as exc:  # noqa: BLE001
+        if _is_oom(exc):
+            return False
+        info["ok"] = False
+        info["error"] = f"{type(exc).__name__}: {exc}"[:500]
+    _STATE["acc16"][index] = info
+    if info["ok"]:
+        _persist(index, slot, info)
+    return bool(info["ok"])
+
+
 def _stored_accuracy(index: int, existing_acc: str) -> Optional[dict]:
     """The persisted accuracy verdict for this card, or None (missing, stale, malformed, or measured against another
     existing-path accumulator). Never raises."""
@@ -785,8 +1244,10 @@ def _persist_extra() -> dict:
         "check_k": _CHECK_K,
         "acc_shapes": [list(s) for s in _ACC_SHAPES],
         "acc_ratio": _ACC_RATIO,
+        "acc16_code_ratio": _ACC16_CODE_RATIO,
         "acc_floor": dict(_ACC_FLOOR),
         "configs": [str(c) for c in _fp8_rowwise_gemm.configs] if triton is not None else None,
+        "tiles16": [_TILE16_SMALL, _TILE16_LARGE],
         "interpret": _INTERPRET,
     }
 
@@ -861,6 +1322,9 @@ def describe() -> dict:
         "unfit": {i: list(v) for i, v in _STATE["unfit"].items()},
         "accuracy": {i: dict(v) for i, v in _STATE["accuracy"].items()},
         "persisted": sorted(f"{i}:{slot}" for i, slot in _STATE["persisted"]),
+        "acc16": {i: dict(v) for i, v in _STATE["acc16"].items()},
+        "acc16_calls": _STATE["acc16_calls"],
+        "acc16_unshifted": _STATE["acc16_unshifted"],
         "skipped_shapes": len(_STATE["skip"]),
         "op_error": _STATE["op_error"],
     }

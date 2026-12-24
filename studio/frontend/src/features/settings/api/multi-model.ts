@@ -3,6 +3,11 @@
 
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import {
+  AUTO_SWITCH_UPDATED_EVENT,
+  loadOpenAIAutoSwitchSettings,
+  updateOpenAIAutoSwitchSettings,
+} from "./openai-auto-switch";
 
 export async function loadMultiModelEnabled(
   fallbackMessage: string,
@@ -72,4 +77,19 @@ export async function updateMultiModelMode(
     throw new Error(await readFastApiError(res, fallbackMessage));
   }
   return normaliseMultiModelMode(await res.json());
+}
+
+/**
+ * Allowing several models goes with letting requests pick them: turns on "Switch model by request"
+ * and "Switch image and video model by request". Download missing models and the idle timers are
+ * left as the user set them. Writes only what is off, so a model that is already on costs one read.
+ */
+export async function enableSwitchingForMultiModel(): Promise<void> {
+  const current = await loadOpenAIAutoSwitchSettings();
+  if (current.enabled && current.mediaAutoSwitchModel) return;
+  await updateOpenAIAutoSwitchSettings({
+    enabled: true,
+    mediaAutoSwitchModel: true,
+  });
+  window.dispatchEvent(new Event(AUTO_SWITCH_UPDATED_EVENT));
 }

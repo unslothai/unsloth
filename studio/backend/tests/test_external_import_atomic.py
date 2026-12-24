@@ -65,7 +65,7 @@ def _reject_checkpoint():
 @pytest.fixture
 def source_path(tmp_path, monkeypatch):
     home = tmp_path / "claude"
-    monkeypatch.setenv(claude.SOURCE.home_env, str(home))
+    monkeypatch.setenv(claude.SOURCE.home_env[0], str(home))
     path = home / "projects" / "-Users-me-app" / "s1.jsonl"
     _write(path, [_turn("user", "u1", "first")])
     return path

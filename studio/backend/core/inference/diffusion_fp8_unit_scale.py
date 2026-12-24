@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import time
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 UNIT_SCALE_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE"
 MIN_ROWS_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE_MIN_ROWS"
@@ -53,6 +54,8 @@ _STATE: dict = {
 }
 # device index -> True (row-wise kernel runs), False (only tensorwise runs), None (neither / unknown); per process.
 _ROWWISE: dict = {}
+# Set only in the scheme probe child: skips the fused GEMM self-check (sm_12x cold start); serving still runs it.
+_PROBE_CHILD = False
 
 
 def _mode() -> str:
@@ -76,8 +79,7 @@ def _min_rows() -> int:
 def _compiling() -> bool:
     # Counters are eager-only: a module-global mutated inside a traced region makes Dynamo guard on it and recompile.
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001 - no torch.compiler: nothing is being traced
         return False
 
@@ -305,6 +307,7 @@ _FP32_OUT: dict = {}  # device index -> whether the tensorwise fp8 GEMM writes f
 
 
 def _fp32_out_runs(index: int) -> bool:
+    """An OOM answers False uncached: it says nothing about the card."""
     if index not in _FP32_OUT:
         ok = False
         try:
@@ -316,7 +319,9 @@ def _fp32_out_runs(index: int) -> bool:
             out = torch._scaled_mm(a, a.t(), scale_a = one, scale_b = one, out_dtype = torch.float32)
             out = out[0] if isinstance(out, tuple) else out
             ok = out.dtype == torch.float32 and float(out[0, 0]) == 32.0
-        except Exception:  # noqa: BLE001 - bf16 accumulator then
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                return False
             ok = False
         _FP32_OUT[index] = ok
     return _FP32_OUT[index]
@@ -438,7 +443,7 @@ def _triton_cards(
     = (card, dtype, fast) a trace sends to it: self-checked dtypes only, since no check can run inside a trace. Cards
     used later rejoin on the next install."""
     none = (frozenset(), frozenset(), frozenset(), None)
-    if not in_use:
+    if not in_use or _PROBE_CHILD:
         return none
     try:
         from core._torchao_stub import torch_is_rocm
@@ -490,6 +495,31 @@ def _triton_status_kinds(tg: Any, index: Any) -> str:
         if tg.accurate(index, dtype, fast)
     ]
     return "+".join(names) or "none"
+
+
+def shift_weights_for_short_sums(pipe: Any, logger: Any = None) -> int:
+    """Shift fp8 weights on short-sum cards, except host-copied ones: a later pin restores their unshifted codes."""
+    cards = _STATE.get("triton_acc16") or ()
+    if not cards:
+        return 0
+    try:
+        from . import diffusion_fp8_triton_gemm as tg
+
+        parts = [
+            c
+            for c in dict(getattr(pipe, "components", None) or {}).values()
+            if hasattr(c, "modules")
+        ]
+        from .diffusion_memory import host_copied_ids
+
+        n = tg.shift_weights((m for c in parts for m in c.modules()), cards, host_copied_ids(parts))
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.warning("fp8: weights not prepared for short sums: %s", exc)
+        return 0
+    if logger is not None:
+        logger.info("fp8: %d weight(s) prepared for short fp16 sums", n)
+    return n
 
 
 def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
@@ -567,6 +597,15 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
             frozenset(),
             None,
         )
+    triton_acc16 = frozenset()
+    if tg is not None:
+        triton_acc16 = frozenset(i for i in sorted(triton_compiled) if tg.verify_acc16(i))
+        if logger is not None and triton_acc16:
+            logger.info(
+                "fp8: short fp16 sums on cuda:%s (%s=0 disables)",
+                ",".join(str(i) for i in sorted(triton_acc16)),
+                tg.ACC16_ENV,
+            )
     # Live eager set: an OOM-deferred self-check that passes later joins it from an eager call, and eager calls read
     # the accuracy verdicts live. Traced calls read only the frozen install-time kinds, which the compile tag names.
     live_eager = set(triton_eager)
@@ -644,7 +683,24 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     and tg.eligible(a_data, a_scale, b_data, b_scale, bias, output_dtype)
                     and not tg.card_failed(index)
                 ):
-                    return tg.traced_gemm(a_data, a_scale, b_data, b_scale, bias, output_dtype)
+                    short = (
+                        {"acc16": True}
+                        if index in triton_acc16
+                        and output_dtype == torch.bfloat16
+                        and tg.acc16_eligible(a_data)
+                        else {}
+                    )
+                    return tg.traced_gemm(
+                        a_data,
+                        a_scale,
+                        b_data,
+                        b_scale,
+                        bias,
+                        output_dtype,
+                        fast_accum = bool(use_fast_accum),
+                        acc_fp32 = index in fp32_acc,
+                        **short,
+                    )
             else:
                 if index in pending["eager"] or index in pending["accuracy"]:
                     retry_pending(index, a_data.device)
@@ -653,7 +709,17 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     and tg.accurate(index, output_dtype, use_fast_accum)
                     and tg.eligible(a_data, a_scale, b_data, b_scale, bias, output_dtype)
                 ):
-                    out = tg.eager_gemm(a_data, a_scale, b_data, b_scale, bias, output_dtype)
+                    short = (
+                        {"acc16": True}
+                        if index in triton_acc16
+                        and output_dtype == torch.bfloat16
+                        and tg.acc16_eligible(a_data)
+                        and tg.acc16_ready(a_data, b_data.t())
+                        else {}
+                    )
+                    out = tg.eager_gemm(
+                        a_data, a_scale, b_data, b_scale, bias, output_dtype, **short
+                    )
                     if out is not None:
                         _COUNTS["triton_gemm"] += 1
                         return out
@@ -715,6 +781,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         triton_eager = live_eager,
         triton_compiled = triton_compiled,
         triton_kinds = triton_kinds,
+        triton_acc16 = triton_acc16,
         triton_pending = pending,
     )
     # Only a fallback install changes the tag: an sm_89 / force install keys exactly as before.
@@ -725,13 +792,15 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         if fallback
         else ""
     )
-    # The compiled graphs of a card on the fused kernel hold a triton_op the FX / AOT caches key without its source.
+    # FX / AOT caches key the fused kernel's op by name, not source.
     if triton_compiled:
         missing_tag += (
             f":gemm=triton-{'+'.join(str(i) for i in sorted(triton_compiled))}-{tg.source_digest()}"
         )
         # The request kinds traced to the kernel: graphs from installs with other verdicts must not share a cache entry.
         missing_tag += f":kinds={'+'.join(_kind_names(triton_kinds))}"
+        if triton_acc16:
+            missing_tag += f":shortw={'+'.join(str(i) for i in sorted(triton_acc16))}-{tg._ACC16_K}"
     _set_compile_cache_tag(f"{min_rows}{':force' if force else ''}{missing_tag}")
     if logger is not None:
         try:
@@ -774,6 +843,7 @@ def uninstall() -> None:
             triton_eager = frozenset(),
             triton_compiled = frozenset(),
             triton_kinds = frozenset(),
+            triton_acc16 = frozenset(),
             triton_pending = None,
         )
         _set_compile_cache_tag(None)

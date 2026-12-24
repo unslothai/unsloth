@@ -35,9 +35,10 @@ def make_reasoning_budget_processor(
     markers: Optional[tuple[str, ...]],
     prompt: Optional[str],
     close: str = "",
+    resumed: bool = False,
 ):
     """A logits processor, or None when no budget applies. ``markers`` are the template's native
-    reasoning channel, else ``<think>`` tags. ``close`` is what the template writes after a thought."""
+    reasoning channel, else ``<think>`` tags. ``resumed``: a partial thought in the prompt counts against the budget."""
     if budget is None or budget < 0:
         return None
     if markers and markers[0] == _ATEM_REASONING_RECIPIENT:
@@ -53,6 +54,11 @@ def make_reasoning_budget_processor(
     )
     width = max(len(open_ids), len(close_ids))
     initial = ((), prompt_opens_reasoning_channel(prompt, (opener, closer)), 0, None, False)
+    opened_at = prompt.rfind(opener) if resumed and prompt else -1
+    if opened_at >= 0:
+        # With the opener: one that strips whitespace absorbs the partial's leading newline.
+        spent = len(_encode(tokenizer, prompt[opened_at:])) - len(open_ids)
+        initial = ((), True, spent, None, False)
 
     def _due(state):
         tail, inside, spent, forcing, done = state

@@ -54,6 +54,20 @@ from .parallel_env import apply_parallel_env as _apply_parallel_env, parallelize
 _apply_parallel_env()
 del _apply_parallel_env
 
+# Before the first `import torch` (the NCCL version read below, the device binding): ROCm's libdrm reads
+# AMDGPU_ASIC_ID_TABLE_PATH when torch loads. _gpu_init calls it again; it keeps a value already set.
+from .import_fixes import configure_amdgpu_asic_id_table_path as _configure_amdgpu_ids
+
+_configure_amdgpu_ids()
+del _configure_amdgpu_ids
+
+# After the layout variables exist: Ulysses context parallelism on NCCL < 2.32.3 turns off graph buffer
+# registration before any process group starts (see unsloth/nccl_env.py).
+from .nccl_env import apply_ulysses_graph_register_env as _apply_ulysses_graph_register_env
+
+_apply_ulysses_graph_register_env()
+del _apply_ulysses_graph_register_env
+
 # UNSLOTH_FSDP2=1 under plain torchrun: export accelerate's FSDP2 launch env before transformers or
 # accelerate read it. A conflicting launch (DeepSpeed, FSDP_VERSION=1) raises here, on every rank.
 from .fsdp2_launch import apply_unsloth_fsdp2_launch_env as _apply_fsdp2_env
@@ -245,6 +259,12 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_torch_jit_script_removed as _fix_jit_script
+        _fix_jit_script()
+        del _fix_jit_script
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_transformers_is_torch_fx_available as _fix_torch_fx
         _fix_torch_fx()
         del _fix_torch_fx
@@ -433,6 +453,12 @@ if _IS_MLX:
     _ebook_spec.loader.exec_module(_ebook)
     load_ebook_dataset = _ebook.load_ebook_dataset
     del _ebook, _ebook_spec, _ebook_path
+    _pretok_path = _Path(__file__).resolve().parent / "dataprep" / "pretokenized.py"
+    _pretok_spec = importlib.util.spec_from_file_location("unsloth._mlx_pretokenized", _pretok_path)
+    _pretok = importlib.util.module_from_spec(_pretok_spec)
+    _pretok_spec.loader.exec_module(_pretok)
+    load_pretokenized_dataset = _pretok.load_pretokenized_dataset
+    del _pretok, _pretok_spec, _pretok_path
     del _raw_text, _raw_text_spec, _raw_text_path, _Path
 
     def _mlx_from_pretrained(*args, **kwargs):
@@ -824,6 +850,8 @@ if _IS_MLX:
     def _normalize_mlx_training_value(key, value):
         if key == "eval_steps" and value is None:
             return 0
+        if key == "max_steps" and value is None:
+            return -1
         if key == "lora_plus_ratio" and value is None:
             return 0.0
         if key == "num_train_epochs" and value is not None and not isinstance(value, bool):
@@ -1081,6 +1109,9 @@ if _IS_MLX:
                 and _positive_mlx_context_length(kwargs.get("max_seq_length", None)) is not None
             ):
                 max_length_value = kwargs["max_seq_length"]
+            if "max_steps" in kwargs and kwargs["max_steps"] is None:
+                kwargs["max_steps"] = -1
+                kwargs.setdefault("num_train_epochs", 3)
             if "num_train_epochs" in kwargs and "max_steps" not in kwargs:
                 kwargs["max_steps"] = -1
 
@@ -2375,11 +2406,58 @@ else:
         del _sys_mod
         from ._cpu_init import *  # __all__ carries __version__
 
+    # UNSLOTH_OOM_SNAPSHOT=1 / <dir>: dump CUDA allocator history on out of memory.
+    if not _IS_CPU_BACKEND and __import__("os").environ.get("UNSLOTH_OOM_SNAPSHOT"):
+        try:
+            from .oom_snapshot import (
+                enable_oom_snapshot as _enable_oom_snapshot,
+                oom_snapshot_dir as _oom_dir,
+            )
+            if _oom_dir() is not None:
+                _enable_oom_snapshot()
+            del _enable_oom_snapshot, _oom_dir
+        except Exception:
+            pass
+
     # Both backends: the CPU path never runs _gpu_init.
     try:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()
         del _fix_dsv41
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
+        _patch_max_steps_none()
+        del _patch_max_steps_none
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_align_special_tokens_baked_eos as _patch_baked_eos
+        _patch_baked_eos()
+        del _patch_baked_eos
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_trainer_torchao_block_size as _patch_torchao_block_size
+        _patch_torchao_block_size()
+        del _patch_torchao_block_size
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_converted_weights as _patch_resume_converted,
+        )
+        _patch_resume_converted()
+        del _patch_resume_converted
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_without_grad_scaler as _patch_resume_scaler,
+        )
+        _patch_resume_scaler()
+        del _patch_resume_scaler
     except Exception:
         pass
     try:
@@ -2483,6 +2561,13 @@ try:
     from .import_fixes import fix_dill_module_by_value_pickling as _fix_dill
     _fix_dill()
     del _fix_dill
+except Exception:
+    pass
+
+try:
+    from .import_fixes import fix_slow_tokenizer_pickling as _fix_tokenizer_pickling
+    _fix_tokenizer_pickling()
+    del _fix_tokenizer_pickling
 except Exception:
     pass
 

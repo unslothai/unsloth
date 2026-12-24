@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { AppReadinessBoundary } from "@/components/app-readiness";
+import { useImageViewerStore } from "@/components/image-viewer";
 import { LlamaUpdateBanner } from "@/components/llama-update-banner";
 import {
   ClosingScreen,
@@ -33,6 +34,7 @@ import {
   dismissStartToasts,
 } from "@/features/hub/download-manager";
 import { LoadedModelsIndicator } from "@/features/loaded-models";
+import { FloatingStopReading } from "@/components/floating-stop-reading";
 import { NativeIntentDrain } from "@/features/native-intents/native-intent-drain";
 import {
   NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
@@ -48,8 +50,13 @@ import {
   applyInterfaceScale,
   useInterfaceScaleStore,
 } from "@/features/settings/stores/interface-scale-store";
+import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { notifyRendererReady } from "@/features/settings/api/gpu-rendering";
-import { usePalette, useTheme } from "@/features/settings/stores/theme-store";
+import {
+  syncBrowserThemeColor,
+  usePalette,
+  useTheme,
+} from "@/features/settings/stores/theme-store";
 import { SttDownloadPrompt } from "@/features/settings/components/stt-download-prompt";
 import { TauriRepairContext } from "@/hooks/tauri-repair-context";
 import { TauriUpdateContext } from "@/hooks/tauri-update-context";
@@ -68,9 +75,9 @@ import { refreshWindowChromeTop } from "@/lib/window-chrome";
 import {
   CHAT_SETTINGS_INSET_VAR,
   COMPOSER_CLEARANCE_VAR,
+  cornerInsetScope,
   getToastOffsets,
   insetPastChatSettings,
-  overlayRailScope,
 } from "@/lib/toast-offset";
 import { Z_LAYER } from "@/lib/z-layers";
 import { useRouterState } from "@tanstack/react-router";
@@ -559,16 +566,40 @@ function getTauriWindowMode(
 
 function TauriUpdateLayer({
   externalServerPort,
+  stopAttachedServerAndUpdate,
+  takeUpdateIntent,
   children,
   appContent,
   onUpdateScreenChange,
 }: {
   externalServerPort: number | null;
+  stopAttachedServerAndUpdate: () => Promise<void>;
+  takeUpdateIntent: () => boolean;
   children?: ReactNode;
   appContent: ReactNode;
   onUpdateScreenChange: (shown: boolean) => void;
 }) {
-  const update = useTauriUpdate(externalServerPort);
+  const hookUpdate = useTauriUpdate(externalServerPort);
+  // Attached: Update stops that server first; a manual Linux package only opens the release page.
+  const takesOver =
+    externalServerPort !== null &&
+    hookUpdate.updatePolicyMode !== "manual_linux_package";
+  const update = {
+    ...hookUpdate,
+    installUpdate: takesOver
+      ? stopAttachedServerAndUpdate
+      : hookUpdate.installUpdate,
+  };
+  // On our own server, the first settled check continues the update the user asked for, or drops it.
+  const { hasChecked, status: updateStatus, installUpdate } = hookUpdate;
+  useEffect(() => {
+    if (externalServerPort !== null || !hasChecked || updateStatus === "checking") {
+      return;
+    }
+    if (takeUpdateIntent() && updateStatus === "available") {
+      installUpdate().catch(console.error);
+    }
+  }, [externalServerPort, hasChecked, updateStatus, installUpdate, takeUpdateIntent]);
   const isUpdating =
     update.status === "updating-backend" ||
     update.status === "downloading" ||
@@ -589,6 +620,11 @@ function TauriUpdateLayer({
   // Sync the parent titlebar before paint to avoid flashing sidebar chrome.
   useLayoutEffect(() => {
     onUpdateScreenChange(isUpdating);
+    // An update can start with Settings or an image open, which would cover the update screen.
+    if (isUpdating) {
+      useSettingsDialogStore.getState().closeDialog();
+      useImageViewerStore.getState().close();
+    }
     return () => onUpdateScreenChange(false);
   }, [isUpdating, onUpdateScreenChange]);
 
@@ -597,6 +633,7 @@ function TauriUpdateLayer({
       status={update.status}
       logs={update.logs}
       progress={update.progress}
+      withEngines={update.withEngines}
       error={update.error}
       onRetry={update.retryUpdate}
       onSkipRestart={update.skipAndRestart}
@@ -604,9 +641,9 @@ function TauriUpdateLayer({
     />
   ) : (
     <div
-      ref={overlayRailScope}
+      ref={cornerInsetScope}
       // Scrolls at the cap rather than spilling cards off screen; the gutter keeps the card shadows out of that clip.
-      className="pointer-events-none fixed bottom-0 right-0 flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px))] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
+      className="pointer-events-none modal-pe-live fixed bottom-0 right-0 flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px))] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
       data-testid="overlay-rail"
       data-overlay-rail=""
       // Its cards stay clickable over a macOS browser page (native-view.ts).
@@ -770,6 +807,8 @@ function DesktopChromeVarsEffect({
 function TauriWrapper({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const blockingScreenRef = useSurfaceRef<HTMLDivElement>(MODAL_SURFACE);
+  const [desktopAuthReady, setDesktopAuthReady] = useState(!isTauri);
+  const [appShellReady, setAppShellReady] = useState(false);
   const {
     status,
     logs,
@@ -788,7 +827,9 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     approveElevation,
     copyDiagnostics,
     startRepair,
-  } = useTauriBackend();
+    stopAttachedServerAndUpdate,
+    takeUpdateIntent,
+  } = useTauriBackend(desktopAuthReady && appShellReady);
 
   // Manual repair reruns the installer so a CPU-only venv is rebuilt; via ref since startRepair churns.
   const startRepairRef = useRef(startRepair);
@@ -809,10 +850,8 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const appliedWindowModeRef = useRef<TauriWindowMode | null>(null);
   const hasEnteredAppModeRef = useRef(false);
   const windowLayoutGenerationRef = useRef(0);
-  const [desktopAuthReady, setDesktopAuthReady] = useState(!isTauri);
   const [desktopAuthRetry, setDesktopAuthRetry] = useState(0);
   const [nativeMacControlsHidden, setNativeMacControlsHidden] = useState(false);
-  const [appShellReady, setAppShellReady] = useState(false);
   const [updateScreenShown, setUpdateScreenShown] = useState(false);
   const canMountApp = status === "running" && desktopAuthReady;
   useEffect(() => {
@@ -1023,9 +1062,9 @@ function TauriWrapper({ children }: { children: ReactNode }) {
         {/* Capped to the viewport: a long download list plus expanded notes would
             push the top of the stack off screen. */}
         <div
-          ref={overlayRailScope}
+          ref={cornerInsetScope}
           // Scrolls at the cap rather than spilling cards off screen; the gutter keeps the card shadows out of that clip.
-          className="pointer-events-none fixed bottom-0 right-0 flex max-h-[100dvh] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
+          className="pointer-events-none modal-pe-live fixed bottom-0 right-0 flex max-h-[100dvh] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
           data-testid="overlay-rail"
           data-overlay-rail=""
           // Gutters in px, never a spacing utility: those are rem, and the cards would drift off the corner.
@@ -1046,6 +1085,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
             enabled={!WEB_UPDATE_HIDDEN_ROUTES.has(pathname)}
           />
           <DownloadManagerPanel positioned={false} />
+          <FloatingStopReading />
           {/* Last in the stack, so the persistent card sits at the corner. */}
           <LoadedModelsIndicator positioned={false} />
         </div>
@@ -1069,6 +1109,8 @@ function TauriWrapper({ children }: { children: ReactNode }) {
           <AppReadinessBoundary onReady={setAppShellReady} revealed={showApp}>
             <TauriUpdateLayer
               externalServerPort={externalServerPort}
+              stopAttachedServerAndUpdate={stopAttachedServerAndUpdate}
+              takeUpdateIntent={takeUpdateIntent}
               onUpdateScreenChange={setUpdateScreenShown}
               appContent={
                 <>
@@ -1082,6 +1124,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
                 enabled={!hidesTitlebarSidebar}
               />
               <DownloadManagerPanel positioned={false} />
+              <FloatingStopReading />
               <LoadedModelsIndicator positioned={false} />
             </TauriUpdateLayer>
           </AppReadinessBoundary>
@@ -1208,6 +1251,7 @@ function AppearanceCustomizationEffect() {
   const interfaceScale = useInterfaceScaleStore((s) => s.scale);
   useEffect(() => {
     applyCustomizationToDocument(customization, resolved, palette);
+    syncBrowserThemeColor();
   }, [customization, resolved, palette]);
   useEffect(() => {
     if (!isTauri) return;
@@ -1240,7 +1284,7 @@ function LowDeviceScaleEffect() {
     if (CSS.supports("selector(::-webkit-scrollbar)")) {
       gutterSheet = document.createElement("style");
       gutterSheet.textContent =
-        ":is(.aui-thread-viewport, .aui-thread-composer-dock, .compare-pane-fade, [data-side-panel-inset]):not(.chat-full-view-dock *) {}";
+        ":is(.aui-thread-viewport, .thread-glass-cover, .aui-thread-composer-dock, .compare-pane-fade, [data-side-panel-inset]):not(.chat-full-view-dock *) {}";
       document.head.append(gutterSheet);
       const rule = gutterSheet.sheet?.cssRules[0] as CSSStyleRule | undefined;
       if (rule) {

@@ -14,6 +14,11 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+try:
+    from ._muon_stand_in import use_muon_stand_in
+except ImportError:
+    from _muon_stand_in import use_muon_stand_in
+
 from core.training import decision_trainer as decision
 from utils.account_context import AccountContext, bind_account, current_account_id, reset_account
 
@@ -131,6 +136,7 @@ def fake_decision_runtime(monkeypatch):
     unsloth.FastDecisionModel = model
     unsloth.is_bfloat16_supported = lambda: False
     monkeypatch.setitem(sys.modules, "unsloth", unsloth)
+    use_muon_stand_in(monkeypatch)
     monkeypatch.setitem(sys.modules, "torch", ModuleType("torch"))
     transformers = ModuleType("transformers")
     transformers.TrainingArguments = object

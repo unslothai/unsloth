@@ -201,3 +201,42 @@ def test_a_url_chain_in_a_saved_dataset_path_is_refused(tmp_path, where):
 
     with pytest.raises(ValueError, match = "::"):
         load_saved_dataset(folder)
+
+
+@pytest.mark.parametrize("where", ["dict_split", "state_file"])
+@pytest.mark.parametrize("share", [r"\\attacker\share\x", "//attacker/share/x"])
+def test_a_saved_manifest_naming_a_share_is_refused_before_any_probe(
+    tmp_path, monkeypatch, where, share
+):
+    from datasets import Dataset, DatasetDict
+    from utils.datasets.saved import load_saved_dataset
+
+    folder = tmp_path / "saved"
+    if where == "dict_split":
+        DatasetDict(train = Dataset.from_list(_ROWS)).save_to_disk(str(folder))
+        (folder / "dataset_dict.json").write_text(json.dumps({"splits": ["train", share]}))
+    else:
+        Dataset.from_list(_ROWS).save_to_disk(str(folder))
+        state = json.loads((folder / "state.json").read_text())
+        state["_data_files"] = [{"filename": share}]
+        (folder / "state.json").write_text(json.dumps(state))
+
+    touched = []
+    for name in ("is_file", "is_dir", "exists", "resolve", "stat"):
+        real = getattr(Path, name)
+
+        def spy(
+            self,
+            *args,
+            _real = real,
+            **kwargs,
+        ):
+            if "attacker" in str(self):
+                touched.append(str(self))
+            return _real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, name, spy)
+
+    with pytest.raises(ValueError, match = "network or device path"):
+        load_saved_dataset(folder)
+    assert touched == []

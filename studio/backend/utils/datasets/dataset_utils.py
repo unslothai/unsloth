@@ -10,6 +10,7 @@ from .format_detection import (
     detect_multimodal_dataset,
     detect_vlm_dataset_structure,
     detect_custom_format_heuristic,
+    has_message_prompt_completion,
     is_plain_text_dataset,
     detect_video_columns,
     detect_video_structure,
@@ -26,7 +27,9 @@ from .format_conversion import (
     convert_video_to_vlm_format,
     own_message_videos,
     require_own_message_images,
+    name_vision_turns,
     normalize_chatml_roles,
+    normalize_pair_roles,
 )
 from .chat_templates import (
     _custom_prompt_template_error,
@@ -413,6 +416,9 @@ def format_dataset(dataset, *args, **kwargs):
         info["dataset"] = normalize_chatml_roles(
             info["dataset"], info["chat_column"], bound.arguments["batch_size"]
         )
+    # SFTTrainer reads these two before the chat column and "text".
+    if has_message_prompt_completion(info["dataset"]):
+        info["dataset"] = normalize_pair_roles(info["dataset"], bound.arguments["batch_size"])
     return info
 
 
@@ -617,6 +623,14 @@ def _format_dataset(
 
                     def _apply_auto_mapping(examples):
                         conversations = []
+                        # SFTTrainer reads these columns first; keep both sides as chat messages.
+                        pair = {}
+                        if (
+                            {"prompt", "completion"} <= message_columns
+                            and custom_mapping.get("prompt") == "user"
+                            and custom_mapping.get("completion") == "assistant"
+                        ):
+                            pair = {"prompt": [], "completion": []}
                         num_examples = len(examples[list(examples.keys())[0]])
 
                         all_columns = set(examples.keys())
@@ -630,20 +644,25 @@ def _format_dataset(
                         for i in range(num_examples):
                             convo = []
                             for target_role in ["system", "user", "assistant"]:
+                                if pair and target_role == "assistant":
+                                    boundary = len(convo)
                                 for col_name, role in custom_mapping.items():
                                     if role == target_role and col_name in examples:
                                         convo.extend(
-                                            turn
-                                            for turn in cell_turns(
+                                            cell_turns(
                                                 examples[col_name][i],
                                                 role,
                                                 empty_is_messages = col_name in message_columns,
                                             )
-                                            if turn.get("tool_calls") or turn["content"].strip()
                                         )
-                            conversations.append(convo)
+                            conversations.append(
+                                [t for t in convo if t.get("tool_calls") or t["content"].strip()]
+                            )
+                            if pair:
+                                pair["prompt"].append(convo[:boundary])
+                                pair["completion"].append(convo[boundary:])
 
-                        return {**preserved_columns, "conversations": conversations}
+                        return {**preserved_columns, **pair, "conversations": conversations}
 
                     try:
                         dataset = dataset.map(
@@ -967,6 +986,7 @@ def format_and_template_dataset(
     dataset_revision = None,
     vlm_fallback_instruction = None,
     prefer_native_alpaca = False,
+    seed = 3407,
 ):
     """Combines format_dataset and apply_chat_template_to_dataset, for UI workflows where one call does everything. custom_prompt_template is retained for signature compatibility; non-None values are rejected because Studio cannot persist a matching inference template. vlm_instruction overrides every row's prompt; vlm_fallback_instruction is used only when the split has no per-row question column (a separate eval split passes the training prompt there). Returns {dataset (with a 'text' column), detected_format, final_format, success, requires_manual_mapping, warnings, errors, summary}."""
     from .tokenizer_fingerprint import install_tokenizer_fingerprint
@@ -1097,6 +1117,7 @@ def format_and_template_dataset(
                         dataset_name = dataset_name,
                         progress_callback = progress_callback,
                         dataset_revision = dataset_revision,
+                        seed = seed,
                     )
                     warnings.append(
                         f"Applied user VLM mapping: image='{user_vlm_image_column}', text='{user_vlm_text_column}'"
@@ -1307,6 +1328,7 @@ def format_and_template_dataset(
                     dataset_name = dataset_name,
                     progress_callback = progress_callback,
                     dataset_revision = dataset_revision,
+                    seed = seed,
                 )
 
                 if vlm_instruction:
@@ -1366,7 +1388,7 @@ def format_and_template_dataset(
             }
 
         return {
-            "dataset": dataset,
+            "dataset": name_vision_turns(dataset),
             "detected_format": vlm_structure["format"],
             "final_format": "vlm_messages",
             "chat_column": "messages",

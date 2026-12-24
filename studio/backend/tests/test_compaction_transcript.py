@@ -6,9 +6,16 @@ names it in the <carried_forward> block, next to search_conversation."""
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from core.inference import checkpoint, compaction_transcript, cut_thought
+
+try:
+    from ._symlinks import skip_without_symlinks
+except ImportError:
+    from _symlinks import skip_without_symlinks
 
 THREAD = "thread-transcript"
 
@@ -94,6 +101,46 @@ def test_a_cut_thought_is_labelled_with_its_closing_marker(sandbox, monkeypatch)
     assert "(thinking, stopped by the context window)" in text
     assert text.count("Step 12 needs the ledger first") == 1
     assert "Step 12 needs the ledger first\n</think>" in text
+
+
+def test_cut_location_survives_refit(sandbox, monkeypatch):
+    monkeypatch.setattr(cut_thought, "_persisted", lambda _: True)
+    prefix = "Total:\n" + "猫" * 2500
+    raw = "   " + prefix + " 12345  "
+    assert cut_thought.mark(THREAD, prefix, "\n</think>", original = raw)
+    assert cut_thought.take(THREAD).thought == prefix
+    path = sandbox / f"transcript-{THREAD}.md"
+    for messages in (_branch(), [{"role": "assistant", "reasoning_content": prefix}]):
+        ref = compaction_transcript.write(THREAD, messages, locate_cut = True)
+        assert f"{path} (lines 5-6" in ref and f"offset {len(raw) - 1024}" in ref
+        text = path.read_text(encoding = "utf-8")
+        assert text.count(prefix) == 1
+        assert "\n".join(text.splitlines()[4:6]) == raw
+    assert cut_thought.mark(THREAD, prefix, original = prefix + " 67890", continuing = True)
+    monkeypatch.setattr(
+        compaction_transcript, "path_for", lambda _: str(sandbox / "missing" / "a.md")
+    )
+    assert compaction_transcript.write(THREAD, _branch(), locate_cut = True) is None
+
+
+def test_detokenized_prefix_can_differ_from_the_original(sandbox, monkeypatch):
+    monkeypatch.setattr(cut_thought, "_persisted", lambda _: True)
+    assert cut_thought.mark(THREAD, "total �", original = "total €12")
+    assert cut_thought.take(THREAD).thought == "total �"
+    compaction_transcript.write(THREAD, [{"role": "assistant", "reasoning_content": "total �"}])
+    text = (sandbox / f"transcript-{THREAD}.md").read_text(encoding = "utf-8")
+    assert "total €12" in text and "�" not in text
+
+
+def test_recovery_follows_progress_but_stops_a_cycle(monkeypatch):
+    monkeypatch.setattr(cut_thought, "_persisted", lambda _: True)
+    assert not cut_thought.mark(THREAD, "no prior cut", continuing = True)
+    for i in range(5):
+        assert cut_thought.mark(THREAD, f"step {i}", continuing = i > 0)
+        assert cut_thought.take(THREAD).thought == f"step {i}"
+    assert not cut_thought.mark(THREAD, "step   2", continuing = True)
+    assert cut_thought.take(THREAD) is None
+    assert cut_thought.mark(THREAD, "step 2")
 
 
 def test_tool_calls_and_their_results_are_in_the_transcript(sandbox):
@@ -201,3 +248,23 @@ def test_temporary_chat_compaction_keeps_transcript_in_memory(conn, sandbox):
 
     assert result["conversation"] == fitted
     assert not list(sandbox.glob("transcript-*.md"))
+
+
+def test_a_planted_link_is_replaced_not_followed(sandbox, tmp_path_factory):
+    skip_without_symlinks(sandbox)
+    outside = tmp_path_factory.mktemp("outside") / "victim.txt"
+    outside.write_text("keep me", encoding = "utf-8")
+    path = compaction_transcript.path_for(THREAD)
+    os.symlink(outside, path)
+    assert compaction_transcript.write(THREAD, _branch()) == path
+    assert outside.read_text(encoding = "utf-8") == "keep me"
+    assert not os.path.islink(path)
+    assert "Now the revenue section." in open(path, encoding = "utf-8").read()
+    assert sorted(os.listdir(sandbox)) == [os.path.basename(path)]
+
+
+def test_rewriting_leaves_one_regular_file(sandbox):
+    path = compaction_transcript.write(THREAD, _branch())
+    assert compaction_transcript.write(THREAD, _branch()[:2]) == path
+    assert sorted(os.listdir(sandbox)) == [os.path.basename(path)]
+    assert "revenue" not in open(path, encoding = "utf-8").read()

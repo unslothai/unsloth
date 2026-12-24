@@ -9,11 +9,13 @@ Same duck-typed surface as the other image engines; selected only by ``diffusion
 from __future__ import annotations
 
 import gc
+import hashlib
 import importlib
 import inspect
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import threading
@@ -32,20 +34,29 @@ from core.inference.diffusion_families import (
     DiffusionModelReplacedError,
     require_pinned_checkpoint,
     LoadIdentity,
+    _cached_revisions,
     _is_local_path,
     canonical_base,
     detect_family_for_pick,
     family_mlx_supported,
+    format_load_lora_specs,
     load_identity,
+    load_lora_signature,
     mirror_repo,
     mlx_model_config_for,
     named_variant_base,
+    normalize_load_lora_specs,
     prefer_ungated_mirror,
     resolve_base_repo,
     resolve_local_gguf_child,
     supported_family_names,
 )
-from core.inference import mlx_diffusion_convert as convert
+from core.inference import (
+    finished_images,
+    hub_reachability,
+    hub_replay,
+    mlx_diffusion_convert as convert,
+)
 from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
@@ -286,6 +297,9 @@ def _safetensors_numel_split(folder: Path) -> tuple[int, int]:
     quantizable = 0
     retained = 0
     for path in sorted(Path(folder).glob("*.safetensors")):
+        # Match mflux's shard selection on volumes with AppleDouble metadata.
+        if path.name.startswith("._"):
+            continue
         with open(path, "rb") as fh:
             (n,) = struct.unpack("<Q", fh.read(8))
             if n > 100_000_000:
@@ -436,6 +450,31 @@ def _mflux_decodes_in_strips() -> bool:
     except Exception:  # noqa: BLE001 -- not installed, or a version it cannot parse
         return False
     return (major, minor) >= (0, 24)
+
+
+def release_text_encoder_enabled() -> bool:
+    value = os.environ.get("UNSLOTH_DIFFUSION_MLX_RELEASE_TE", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def _quantize_text_encoder(nn: Any, encoder: Any, bits: int) -> None:
+    def _quantizable(_path, module):
+        weight = getattr(module, "weight", None)
+        return (
+            hasattr(module, "to_quantized")
+            and weight is not None
+            and weight.shape[-1] % _TE_GROUP_SIZE == 0
+        )
+
+    nn.quantize(encoder, group_size = _TE_GROUP_SIZE, bits = bits, class_predicate = _quantizable)
+
+
+def _te_snapshot_path(model_path: str, te_bits: Optional[int]) -> str:
+    # Keyed on the linked base snapshot: a new base revision relinks text_encoder/ every load.
+    source = hashlib.sha1(str((Path(model_path) / "text_encoder").resolve()).encode()).hexdigest()
+    return str(
+        Path(model_path) / f"unsloth_text_encoder_q{te_bits or 16}-{source[:12]}.safetensors"
+    )
 
 
 def release_buffer_cache(mx: Any) -> None:
@@ -597,6 +636,200 @@ def _int8_prefill_resolved(info: Optional[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+# LyCORIS LoKr tensors sit under the same module stem a LoRA's lora_B / lora_up does.
+_LOKR_SUFFIXES = (
+    "lokr_w1",
+    "lokr_w2",
+    "lokr_w1_a",
+    "lokr_w1_b",
+    "lokr_w2_a",
+    "lokr_w2_b",
+    "lokr_t2",
+)
+_LORA_UP_SUFFIXES = (
+    ".lora_B.weight",
+    ".lora_B.default.weight",
+    ".lora_up.weight",
+    ".lora_up.default.weight",
+    ".lora.up.weight",
+)
+
+
+def _adapter_keys(path: str) -> list[str]:
+    import struct
+    with open(path, "rb") as fh:
+        (n,) = struct.unpack("<Q", fh.read(8))
+        if n > 100_000_000:
+            raise ValueError(f"{Path(path).name}: implausible safetensors header")
+        header = json.loads(fh.read(n))
+    return [key for key in header if key != "__metadata__"]
+
+
+def adapter_has_lokr(path: str) -> bool:
+    return any(key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES for key in _adapter_keys(path))
+
+
+def _lycoris_names(stem: str) -> list[str]:
+    """Includes the lycoris__ spelling, which mflux's Flux mapping reads."""
+    if stem.startswith("lora_unet_"):
+        rest = stem[len("lora_unet_") :]
+    else:
+        rest = stem
+        for prefix in ("diffusion_model.", "transformer."):
+            if rest.startswith(prefix):
+                rest = rest[len(prefix) :]
+                break
+        rest = rest.replace(".", "_")
+    return ["lycoris_" + rest, "lycoris__" + rest]
+
+
+def with_lokr_patterns(targets: list[Any]) -> list[Any]:
+    """mflux's Z-Image mapping (0.22.0 / 0.24.0) names LoRA tensors only, so every LoKr layer fails as
+    "Missing required LoRA matrices". Fused attention.qkv targets get no LoKr: a Kronecker factor cannot be split."""
+    import dataclasses
+
+    out = []
+    for target in targets:
+        if (
+            target.up_transform is not None
+            or target.down_transform is not None
+            or target.possible_lokr_w1_patterns
+            or target.possible_lokr_w2_patterns
+        ):
+            out.append(target)
+            continue
+        stems: list[str] = []
+        for pattern in target.possible_up_patterns:
+            for suffix in _LORA_UP_SUFFIXES:
+                if not pattern.endswith(suffix):
+                    continue
+                stem = pattern[: -len(suffix)]
+                names = [stem, *_lycoris_names(stem)]
+                stems.extend(name for name in names if name not in stems)
+                break
+        if not stems:
+            out.append(target)
+            continue
+        alpha = list(target.possible_alpha_patterns)
+        alpha.extend(f"{stem}.alpha" for stem in stems if f"{stem}.alpha" not in alpha)
+        out.append(
+            dataclasses.replace(
+                target,
+                possible_alpha_patterns = alpha,
+                possible_lokr_w1_patterns = [f"{stem}.lokr_w1" for stem in stems],
+                possible_lokr_w2_patterns = [f"{stem}.lokr_w2" for stem in stems],
+            )
+        )
+    return out
+
+
+# Every tensor name mflux's loader derives from a lokr_w1 / lokr_w2 pattern (LoRALoader._lokr_factor_pattern_matches).
+_LOKR_FACTORS = {
+    "lokr_w1": ("lokr_w1", "lokr_w1_a", "lokr_w1_b"),
+    "lokr_w2": ("lokr_w2", "lokr_w2_a", "lokr_w2_b", "lokr_t2"),
+}
+_FUSED_QKV = re.compile(r"(?:^|[._])attention[._]qkv\.")
+
+
+def check_lokr_adapter(path: str, targets: list[Any]) -> None:
+    """Refuse a LoKr file mflux would only partly apply (it skips unnamed tensors with a warning)."""
+    name = Path(path).name
+    keys = _adapter_keys(path)
+    lokr = sorted(key for key in keys if key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES)
+    if not lokr:
+        return
+    dora = sorted(key for key in keys if key.endswith(".dora_scale"))
+    if dora:
+        # mflux folds the user scale and alpha / dim outside the DoRA norm, which LyCORIS applies inside it.
+        raise ValueError(
+            f"{name}: LoKr modules trained with DoRA (dora_scale) are not supported "
+            f"({len(dora)} tensors, e.g. {dora[0]})"
+        )
+    fused = [key for key in lokr if _FUSED_QKV.search(key)]
+    if fused:
+        raise ValueError(
+            f"{name}: a fused attention.qkv LoKr layer cannot be split into to_q / to_k / to_v "
+            f"({len(fused)} tensors, e.g. {fused[0]})"
+        )
+    alternatives = []
+    for target in targets:
+        for patterns, full in (
+            (target.possible_lokr_w1_patterns, "lokr_w1"),
+            (target.possible_lokr_w2_patterns, "lokr_w2"),
+        ):
+            for pattern in patterns:
+                if not pattern.endswith("." + full):
+                    alternatives.append(pattern)
+                    continue
+                base = pattern[: -len(full)]
+                alternatives.extend(base + factor for factor in _LOKR_FACTORS[full])
+    # mflux's _match_pattern fills {block} with a number from the key, without leading zeros.
+    regex = re.compile(
+        "|".join(
+            re.escape(p).replace(re.escape("{block}"), "(?:0|[1-9][0-9]*)")
+            for p in dict.fromkeys(alternatives)
+        )
+    )
+    unmatched = [key for key in lokr if not regex.fullmatch(key)]
+    if unmatched:
+        raise ValueError(
+            f"{name}: {len(unmatched)} LoKr tensors name no layer of this model "
+            f"(e.g. {unmatched[0]}); the rest would apply only part of the adapter"
+        )
+
+
+_LOKR_INIT_PARAMS = (
+    "linear",
+    "output_dims",
+    "input_dims",
+    "lokr_w1",
+    "lokr_w2",
+    "dora_scale",
+    "scale",
+)
+
+
+@contextmanager
+def exact_lokr_width(lokr_cls: type, quantized_cls: type):
+    """While attaching LoKr: size it on a QuantizedLinear as packed_cols * 32 // bits. mflux's own
+    ``from_linear`` uses packed_cols * (32 // bits), 3600 instead of 3840 for the 5-bit layers a Q4_K_M /
+    Q5_K_* GGUF builds, and then refuses the Kronecker product. Same result for 2 / 4 / 8 bits and dense."""
+    try:
+        params = tuple(inspect.signature(lokr_cls.__init__).parameters)[1:]
+    except (TypeError, ValueError):
+        params = ()
+    original = lokr_cls.__dict__.get("from_linear")
+    if params != _LOKR_INIT_PARAMS or not isinstance(original, staticmethod):
+        yield False  # another mflux layout: leave its own sizing alone
+        return
+
+    def from_linear(
+        linear,
+        lokr_w1,
+        lokr_w2,
+        dora_scale = None,
+        scale = 1.0,
+    ):
+        output_dims, input_dims = linear.weight.shape
+        if isinstance(linear, quantized_cls):
+            input_dims = input_dims * 32 // linear.bits
+        return lokr_cls(
+            linear = linear,
+            output_dims = output_dims,
+            input_dims = input_dims,
+            lokr_w1 = lokr_w1,
+            lokr_w2 = lokr_w2,
+            dora_scale = dora_scale,
+            scale = scale,
+        )
+
+    lokr_cls.from_linear = staticmethod(from_linear)
+    try:
+        yield True
+    finally:
+        lokr_cls.from_linear = original
+
+
 class MfluxRuntime:
     """The only code that imports mlx / mflux. Tests replace it with a fake (``backend.runtime_factory``)."""
 
@@ -616,21 +849,7 @@ class MfluxRuntime:
             compute_precision = mx.float16 if precision == "float16" else None,
         )
         if te_bits:
-
-            def _quantizable(_path, module):
-                weight = getattr(module, "weight", None)
-                return (
-                    hasattr(module, "to_quantized")
-                    and weight is not None
-                    and weight.shape[-1] % _TE_GROUP_SIZE == 0
-                )
-
-            nn.quantize(
-                model.text_encoder,
-                group_size = _TE_GROUP_SIZE,
-                bits = te_bits,
-                class_predicate = _quantizable,
-            )
+            _quantize_text_encoder(nn, model.text_encoder, te_bits)
         # Materialize in slices so peak memory stays near the quantized size, not the bf16 checkpoint.
         from mlx.utils import tree_flatten
 
@@ -639,7 +858,58 @@ class MfluxRuntime:
             for start in range(0, len(arrays), 32):
                 mx.eval(arrays[start : start + 32])
         mx.eval(model.parameters())
+        model._unsloth_te_bits = te_bits
+        try:  # mflux without this module cannot rebuild the encoder, so never release it
+            importlib.import_module("mflux.models.z_image.model.z_image_text_encoder.text_encoder")
+        except ImportError:
+            model._unsloth_te_snapshot = None
+        else:
+            model._unsloth_te_snapshot = _te_snapshot_path(model_path, te_bits)
         return model
+
+    def release_text_encoder(self, model: Any) -> bool:
+        import mlx.core as mx
+        from mlx.utils import tree_flatten
+
+        snapshot = getattr(model, "_unsloth_te_snapshot", None)
+        if not snapshot or getattr(model, "text_encoder", None) is None:
+            return False
+        path = Path(snapshot)
+        if not path.exists():
+            tmp = path.with_name(path.name + ".partial.safetensors")
+            try:
+                mx.save_safetensors(str(tmp), dict(tree_flatten(model.text_encoder.parameters())))
+                os.replace(tmp, path)
+            except Exception as exc:  # noqa: BLE001 -- keep the encoder, never fail the render
+                tmp.unlink(missing_ok = True)
+                model._unsloth_te_snapshot = None
+                logger.warning(
+                    "mlx_diffusion.te_snapshot_failed: keeping the text encoder: %s", exc
+                )
+                return False
+        model.text_encoder = None
+        gc.collect()
+        release_buffer_cache(mx)
+        return True
+
+    def restore_text_encoder(self, model: Any) -> None:
+        import mlx.core as mx
+        import mlx.nn as nn
+        from mflux.models.z_image.model.z_image_text_encoder.text_encoder import TextEncoder
+
+        t0 = time.perf_counter()
+        encoder = TextEncoder()
+        bits = getattr(model, "_unsloth_te_bits", None)
+        if bits:
+            _quantize_text_encoder(nn, encoder, bits)
+        encoder.load_weights(str(model._unsloth_te_snapshot))
+        mx.eval(encoder.parameters())
+        model.text_encoder = encoder
+        self.last_te_restore_s = round(time.perf_counter() - t0, 3)
+
+    def materialize(self, value: Any) -> None:
+        import mlx.core as mx
+        mx.eval([v for v in (value if isinstance(value, tuple) else (value,)) if v is not None])
 
     def int8_prefill_preverify(self, model: Any, scope: Callable) -> dict[str, int]:
         """One eager call per (N, K, group, bits, dtype) of the DiT's int8-routed projections inside
@@ -684,14 +954,26 @@ class MfluxRuntime:
         self.strip_loras(model)
         if not loras:
             return
+        mapping = ZImageLoRAMapping.get_mapping()
+        lokr = any(adapter_has_lokr(path) for path, _scale in loras)
         try:
-            LoRALoader.load_and_apply_lora(
-                lora_mapping = ZImageLoRAMapping.get_mapping(),
-                transformer = model.transformer,
-                lora_paths = [path for path, _scale in loras],
-                lora_scales = [float(scale) for _path, scale in loras],
-                bake_lora = False,
-            )
+            with ExitStack() as stack:
+                if lokr:
+                    # Only for LoKr files, so a plain LoRA keeps mflux's stock mapping and sizing.
+                    import mlx.nn as nn
+                    from mflux.models.common.lora.layer.linear_lokr_layer import LoKrLinear
+
+                    mapping = with_lokr_patterns(mapping)
+                    for path, _scale in loras:
+                        check_lokr_adapter(path, mapping)
+                    stack.enter_context(exact_lokr_width(LoKrLinear, nn.QuantizedLinear))
+                LoRALoader.load_and_apply_lora(
+                    lora_mapping = mapping,
+                    transformer = model.transformer,
+                    lora_paths = [path for path, _scale in loras],
+                    lora_scales = [float(scale) for _path, scale in loras],
+                    bake_lora = False,
+                )
             mx.eval(model.transformer.parameters())
         except BaseException:
             self.strip_loras(model)
@@ -840,6 +1122,7 @@ class MfluxRuntime:
     ) -> None:
         original = model._encode_prompts
         cache: OrderedDict = OrderedDict()
+        release = release_text_encoder_enabled()
 
         def _cached(*, prompt, negative_prompt, guidance):
             cfg = float(guidance or 0.0) > 1.0
@@ -847,7 +1130,13 @@ class MfluxRuntime:
             if key in cache:
                 cache.move_to_end(key)
                 return cache[key]
+            if getattr(model, "text_encoder", None) is None:
+                self.restore_text_encoder(model)
             value = original(prompt = prompt, negative_prompt = negative_prompt, guidance = guidance)
+            if release:
+                # Materialized first: lazy embeddings would keep the encoder's weights alive.
+                self.materialize(value)
+                self.release_text_encoder(model)
             cache[key] = value
             while len(cache) > size:
                 cache.popitem(last = False)
@@ -884,6 +1173,7 @@ class _MlxState:
     gguf_path: Optional[str] = None
     hf_token: Optional[str] = None
     loras: tuple = ()
+    load_lora_specs: tuple[tuple[str, float], ...] = ()
     int8_prefill: dict = field(default_factory = dict)
     int8_scope: Optional[Callable] = None
 
@@ -952,6 +1242,8 @@ def _holds_base_components(snapshot: str) -> bool:
         folder = root / sub
         shards: set[str] = set()
         for index in folder.glob("*.safetensors.index.json"):
+            if index.name.startswith("._"):
+                continue
             try:
                 shards.update(json.loads(index.read_text(encoding = "utf-8"))["weight_map"].values())
             except (OSError, ValueError, KeyError, AttributeError):
@@ -959,9 +1251,18 @@ def _holds_base_components(snapshot: str) -> bool:
         if shards:
             if not all((folder / shard).is_file() for shard in shards):
                 return False
-        elif not any(folder.glob("*.safetensors")):
+        elif not any(not p.name.startswith("._") for p in folder.glob("*.safetensors")):
             return False
     return True
+
+
+def _offline_cache_enabled() -> bool:
+    return os.environ.get("UNSLOTH_DIFFUSION_MLX_OFFLINE_CACHE", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
 
 
 def fetch_base_snapshot(
@@ -983,6 +1284,7 @@ def fetch_base_snapshot(
         from huggingface_hub.errors import LocalEntryNotFoundError
         from utils.hf_cache_settings import active_hf_hub_cache
 
+        pinned: dict[tuple[str, str], str] = {}
         missing: Optional[Exception] = None
         incomplete: Optional[Exception] = None
         # The plan may have staged the mirror even when the upstream holds some weights: try both.
@@ -1001,12 +1303,34 @@ def fetch_base_snapshot(
                     )
                 except LocalEntryNotFoundError as exc:
                     missing = exc
+                    # Online we fetch by info.sha, which leaves no refs/main on a fresh cache.
+                    root = Path(cache_dir)
+                    ref = root / ("models--" + repo.replace("/", "--")) / "refs" / "main"
+                    if _offline_cache_enabled() and not ref.exists():
+                        for rev in _cached_revisions(root, repo):
+                            if not re.fullmatch(r"[0-9a-f]{40}", rev.name):
+                                continue
+                            if _holds_base_components(str(rev)):
+                                pinned.setdefault((repo, rev.name), cache_dir)
                     continue
                 if _holds_base_components(snapshot):
                     return snapshot
                 incomplete = incomplete or LocalEntryNotFoundError(
                     f"'{repo}' is cached without a complete text_encoder / tokenizer / vae"
                 )
+        if len(pinned) == 1:
+            # Never guess between revisions or assemble files across roots.
+            (repo, revision), cache_dir = next(iter(pinned.items()))
+            snapshot = snapshot_download(
+                repo,
+                revision = revision,
+                allow_patterns = list(BASE_ALLOW_PATTERNS),
+                token = hf_token,
+                local_files_only = True,
+                cache_dir = cache_dir,
+            )
+            if _holds_base_components(snapshot):
+                return snapshot
         raise incomplete or missing
     import fnmatch
 
@@ -1039,25 +1363,34 @@ def fetch_base_snapshot(
             for f in wanted
         )
 
+    from functools import partial
+
+    from .diffusion_download_pool import run_downloads
+
     # One root for every file: mflux reads the three directories out of a single snapshot.
     cache_dir = active_hf_hub_cache()
-    if not _holds_all(cache_dir) and _holds_all(constants.HF_HUB_CACHE):
+    cached = _holds_all(cache_dir)
+    if not cached and _holds_all(constants.HF_HUB_CACHE):
         cache_dir = constants.HF_HUB_CACHE
-    snapshot_dir: Optional[str] = None
-    for filename in wanted:
-        if cancel_event is not None and cancel_event.is_set():
-            raise MlxCancelled("load cancelled")
-        path = hf_hub_download_with_xet_fallback(
+        cached = True
+
+    def _fetch(filename: str, stop: threading.Event) -> str:
+        return hf_hub_download_with_xet_fallback(
             fetch_repo,
             filename,
             hf_token,
-            cancel_event = cancel_event,
+            cancel_event = stop,
             revision = info.sha,
             cache_dir = cache_dir,
         )
-        if snapshot_dir is None:
-            snapshot_dir = str(Path(path).parents[len(Path(filename).parts) - 1])
-    return snapshot_dir
+
+    paths = run_downloads(
+        [partial(_fetch, filename) for filename in wanted],
+        cancel = cancel_event if cancel_event is not None else threading.Event(),
+        cancelled = lambda: MlxCancelled("load cancelled"),
+        workers = 1 if cached else None,
+    )
+    return str(Path(paths[0]).parents[len(Path(wanted[0]).parts) - 1])
 
 
 def resolve_variant_base(
@@ -1071,7 +1404,7 @@ def resolve_variant_base(
 ) -> str:
     """Base the diffusers loader resolves: trusted base_model tag, then named variant, then family
     default; shared by both engines; cache-only reads use recorded base, then name, then default"""
-    if local_files_only:
+    if local_files_only or (_offline_cache_enabled() and hub_reachability.offline_mode()):
         return _cached_variant_base(repo_id, fam, gguf_filename, fallback)
     if Path(repo_id).expanduser().exists():
         named = _named_mlx_base(fam, repo_id, gguf_filename)
@@ -1262,6 +1595,8 @@ class MlxDiffusionBackend:
             )
         if model_kind and model_kind != "gguf":
             raise ValueError("The MLX engine loads GGUF checkpoints only.")
+        if _offline_cache_enabled() and hub_reachability.offline_mode():
+            local_files_only = True
         fam = detect_family_for_pick(repo_id, gguf_filename, family_override)
         if fam is None:
             raise ValueError(
@@ -1294,7 +1629,7 @@ class MlxDiffusionBackend:
                 repo_id = repo_id, base_repo = base, fetch_repo = _companion_mirror(base)
             )
             worker = account_thread(
-                target = self._run_load,
+                target = hub_replay.carry(self._run_load),
                 kwargs = dict(
                     repo_id = repo_id,
                     display_repo_id = display_repo_id,
@@ -1307,6 +1642,7 @@ class MlxDiffusionBackend:
                     _load_token = token,
                     _cancel_event = cancel_event,
                     explicit_base = bool((base_repo or "").strip()),
+                    loras = normalize_load_lora_specs(loras),
                     on_load_ready = on_load_ready,
                 ),
                 daemon = True,
@@ -1341,12 +1677,16 @@ class MlxDiffusionBackend:
         _load_token: int,
         _cancel_event: threading.Event,
         explicit_base: bool = True,
+        loras: Optional[tuple[tuple[str, float], ...]] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         timings: dict[str, Any] = {}
         model = state = displaced = None
         building = published = False
         try:
+            from utils.torch_warmup import hand_media_imports_to_load
+
+            hand_media_imports_to_load("image load", logger)
             if not explicit_base:
                 # The repo's base_model card tag can name the undistilled base: resolve it the way the
                 # diffusers loader and the delegated download plan do, before picking the mflux config.
@@ -1475,6 +1815,7 @@ class MlxDiffusionBackend:
                 timings = timings,
                 gguf_path = str(gguf_path),
                 hf_token = hf_token,
+                load_lora_specs = normalize_load_lora_specs(loras),
                 int8_prefill = int8_info,
                 int8_scope = int8_scope,
             )
@@ -1508,7 +1849,10 @@ class MlxDiffusionBackend:
             clear_exception_locals(exc)
             if self._load_token != _load_token or _cancel_event.is_set():
                 return
-            logger.error("mlx_diffusion.load_failed: %s", exc, exc_info = True)
+            try:
+                logger.error("mlx_diffusion.load_failed: %s", exc, exc_info = True)
+            except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for
+                pass
             if self._state is not None:
                 from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
                 from hub.services.models.account_access import restore_resident_metadata
@@ -1621,6 +1965,7 @@ class MlxDiffusionBackend:
         loras: Optional[list[tuple[str, float]]] = None,
         controlnet: Optional[tuple[str, str, str, float, float, float]] = None,
         expected_load: Optional[LoadIdentity] = None,
+        expected_load_loras: Optional[tuple] = None,
         allow_oversized: bool = False,
         # Interface parity with the other engines; status advertises no Hires fix here, so a request is refused.
         hires: Any = None,
@@ -1660,12 +2005,15 @@ class MlxDiffusionBackend:
             check_output_size(family, w, h)
 
         cancel = threading.Event()
-        from core.inference.generation_ticket import bind_generation_cancel
+        from core.inference.generation_ticket import (
+            bind_generation_cancel,
+            generation_lock,
+        )
 
         bind_generation_cancel(cancel)
         from hub.services.models.account_access import media_generation_slot
 
-        with self._generate_lock, media_generation_slot("diffusion"):
+        with generation_lock(self._generate_lock), media_generation_slot("diffusion"):
             with self._lock:
                 state = self._state
                 if state is None:
@@ -1673,6 +2021,10 @@ class MlxDiffusionBackend:
                 loaded_id = load_identity(state.repo_id, state.base_repo, state.family.name)
                 if expected_load is not None and expected_load != loaded_id:
                     raise DiffusionModelReplacedError(expected_load, loaded_id)
+                if expected_load_loras is not None and tuple(
+                    expected_load_loras
+                ) != load_lora_signature(format_load_lora_specs(state.load_lora_specs)):
+                    raise DiffusionModelReplacedError(expected_load or loaded_id, loaded_id)
                 require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
                 self._active_generate_cancel = cancel
                 self._active_generate_account = current_account_id()
@@ -1684,6 +2036,29 @@ class MlxDiffusionBackend:
                 images = []
                 seeds_out = []
                 per_image: list[dict[str, float]] = []
+                finished = finished_images.current()
+
+                def result_so_far() -> dict[str, Any]:
+                    return {
+                        "images": list(images),
+                        "seed": base_seed,
+                        "seeds": list(seeds_out),
+                        "negative_prompt": (negative_prompt or None) if cfg and cfg > 1.0 else None,
+                        "repo_id": state.display_repo_id or state.repo_id,
+                        "model_kind": "gguf",
+                        "gguf_filename": state.gguf_filename,
+                        # The MLX build on top of the GGUF: on-load quantization varies with RAM and env.
+                        "transformer_quant": _dense_quant_name(state.dense_bits),
+                        "text_encoder_quant": _te_quant_name(state.te_bits),
+                        "memory_mode": None,
+                        "offload_policy": "none",
+                        "speed_mode": None,
+                        "cpu_offload": False,
+                        "workflow": "txt2img",
+                        "reference_resolution": None,
+                        "localized_edit": None,
+                    }
+
                 for index in range(batch):
                     image_seed = (base_seed + index) & SEED_MASK
                     offset = index * steps
@@ -1735,6 +2110,8 @@ class MlxDiffusionBackend:
                     per_image.append(timing)
                     images.append(image)
                     seeds_out.append(image_seed)
+                    if finished is not None and index + 1 < batch:
+                        finished.offer(images, result_so_far)
                 with self._lock:
                     if cancel.is_set():
                         raise RuntimeError(DIFFUSION_CANCELLED_MSG)
@@ -1750,25 +2127,7 @@ class MlxDiffusionBackend:
                     batch,
                     per_image,
                 )
-                return {
-                    "images": images,
-                    "seed": base_seed,
-                    "seeds": seeds_out,
-                    "negative_prompt": (negative_prompt or None) if cfg and cfg > 1.0 else None,
-                    "repo_id": state.display_repo_id or state.repo_id,
-                    "model_kind": "gguf",
-                    "gguf_filename": state.gguf_filename,
-                    # The MLX build on top of the GGUF: on-load quantization varies with RAM and env.
-                    "transformer_quant": _dense_quant_name(state.dense_bits),
-                    "text_encoder_quant": _te_quant_name(state.te_bits),
-                    "memory_mode": None,
-                    "offload_policy": "none",
-                    "speed_mode": None,
-                    "cpu_offload": False,
-                    "workflow": "txt2img",
-                    "reference_resolution": None,
-                    "localized_edit": None,
-                }
+                return result_so_far()
             except MlxCancelled as exc:
                 drop_exception_frames(exc)
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG) from None
@@ -1994,6 +2353,7 @@ class MlxDiffusionBackend:
             },
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
+            "load_lora_specs": format_load_lora_specs(state.load_lora_specs),
             "supports_controlnet": False,
             "supports_negative_prompt": guided,
             # CFG, and with it the negative prompt, engages only above guidance 1 (cache_text_encodings, generate).
@@ -2063,12 +2423,16 @@ def _progress(
 
 
 _mlx_diffusion_backend: Optional[MlxDiffusionBackend] = None
+_mlx_diffusion_backend_lock = threading.RLock()
 
 
 def get_mlx_diffusion_backend() -> MlxDiffusionBackend:
     global _mlx_diffusion_backend
     if _mlx_diffusion_backend is None:
-        _mlx_diffusion_backend = MlxDiffusionBackend()
+        # Polls build it from worker threads; two cold callers must not each construct one.
+        with _mlx_diffusion_backend_lock:
+            if _mlx_diffusion_backend is None:
+                _mlx_diffusion_backend = MlxDiffusionBackend()
     return _mlx_diffusion_backend
 
 

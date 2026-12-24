@@ -65,11 +65,11 @@ def imports(monkeypatch):
 
     ran = []
 
-    def run_import(source):
+    def import_source(source, **_kwargs):
         ran.append(source)
         return type("Summary", (), {})()
 
-    monkeypatch.setattr(external_import, "run_import", run_import)
+    monkeypatch.setattr(external_import.sync, "import_source", import_source)
     return ran
 
 
@@ -108,6 +108,8 @@ def _launch_gate(monkeypatch, stored_by_account):
         load_id,
         alias_id = None,
         variant = None,
+        *,
+        folder_fallback = True,
     ):
         # As the real resolver: a managed account without its own row falls back to the owner's.
         row = stored_by_account.get("owner" if is_owner_context() else "managed")

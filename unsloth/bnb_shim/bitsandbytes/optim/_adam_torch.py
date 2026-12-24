@@ -6,7 +6,10 @@ Triton launch). Same algorithm and state layout as the Triton kernels in
 unsloth/kernels/adam8bit_blockwise.py, with IEEE float32 ops instead of bitsandbytes' fast-math
 ones, so a value can differ from bitsandbytes in the last bit (and a code sitting on a midpoint
 by one step). `compute_dtype=torch.float64` evaluates the same update in float64 (the oracle the
-tests compare both against)."""
+tests compare both against). Decoupled weight decay applies before the step unless
+UNSLOTH_BNB_DECAY_AFTER_STEP=1 (bitsandbytes <= 0.50's order), as in the Triton kernels."""
+
+import os
 
 import torch
 
@@ -54,9 +57,28 @@ def quantize_2d_torch(code, x, signed):
     )
 
 
-def _step_p(p, s1, s2, correction2, step_size, decay, eps, has_decay, dtype):
-    stepped = (p.to(s1.dtype) + step_size * (s1 / (torch.sqrt(s2) + correction2 * eps))).to(dtype)
-    if has_decay:
+def decay_first():
+    return os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP", "0").strip() != "1"
+
+
+def _step_p(
+    p,
+    s1,
+    s2,
+    correction2,
+    step_size,
+    decay,
+    eps,
+    has_decay,
+    dtype,
+    decay_before = None,
+):
+    first = has_decay and (decay_first() if decay_before is None else bool(decay_before))
+    base = p.to(s1.dtype)
+    if first:
+        base = (base * decay).to(dtype).to(s1.dtype)
+    stepped = (base + step_size * (s1 / (torch.sqrt(s2) + correction2 * eps))).to(dtype)
+    if has_decay and not first:
         stepped = (stepped.to(s1.dtype) * decay).to(dtype)
     return stepped
 
@@ -79,8 +101,11 @@ def adam_8bit_blockwise_torch(
     weight_decay,
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
+    v_floor = False,
+    decay_before = None,
 ):
-    """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place."""
+    """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. v_floor: a positive second
+    moment keeps a nonzero code, as the Triton kernels' V_FLOOR (8-bit embedding state)."""
     n = p.numel()
     if n == 0:
         return
@@ -128,13 +153,18 @@ def adam_8bit_blockwise_torch(
             eps,
             has_decay,
             p.dtype,
+            decay_before,
         )
         pv.copy_(torch.where(finite.reshape(-1)[:valid], stepped, pv))
         q1 = quantize_2d_torch(code1, s1 / new1[:, None], True)
         # Keep the first moment's sign: one code step towards it.
         flip = torch.signbit(code1[q1]) != torch.signbit(s1)
+        if v_floor:
+            flip = flip & (s1 != 0)
         q1 = torch.where(flip, torch.where(s1 > 0, q1 + 1, q1 - 1), q1) & 255
         q2 = quantize_2d_torch(code2, s2 / new2[:, None], False)
+        if v_floor:
+            q2 = torch.where((s2 > 0) & (q2 == 0), 1, q2)
         flat_1[lo:hi] = q1.reshape(-1)[:valid].to(torch.uint8)
         flat_2[lo:hi] = q2.reshape(-1)[:valid].to(torch.uint8)
 
@@ -153,20 +183,39 @@ def adam_32bit_torch(
     weight_decay,
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
+    update_scale = None,
+    round_g = False,
+    decay_before = None,
 ):
-    """bitsandbytes optimizer_update_32bit("adam", ...) in place (no max_unorm, no skip_zeros)."""
+    """bitsandbytes optimizer_update_32bit("adam", ...) in place (no skip_zeros). update_scale: a 0-d
+    tensor multiplying the step size; round_g rounds the scaled gradient to its dtype (bnb 32-bit kernel)."""
     if p.numel() == 0:
         return
     cd = compute_dtype
     beta1, beta2, correction2, step_size, decay = _scalars(
         step, lr, beta1, beta2, weight_decay, cd, p.device
     )
+    if update_scale is not None:
+        step_size = update_scale.to(cd) * step_size
     eps = torch.as_tensor(eps, dtype = torch.float32).to(cd)
     gv = g.to(cd) * gnorm_scale
+    if round_g:
+        gv = gv.to(g.dtype).to(cd)
     s1 = state1.to(cd) * beta1 + (1.0 - beta1) * gv
     s2 = state2.to(cd) * beta2 + (1.0 - beta2) * (gv * gv)
     p.copy_(
-        _step_p(p, s1, s2, correction2, step_size, decay, eps, float(weight_decay) > 0.0, p.dtype)
+        _step_p(
+            p,
+            s1,
+            s2,
+            correction2,
+            step_size,
+            decay,
+            eps,
+            float(weight_decay) > 0.0,
+            p.dtype,
+            decay_before,
+        )  # fmt: skip
     )
     state1.copy_(s1)
     state2.copy_(s2)

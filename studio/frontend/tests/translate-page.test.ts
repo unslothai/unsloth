@@ -488,9 +488,9 @@ test("a cut-off or filtered reply fails, and history is shared across windows", 
     /finishReason === "content_filter"\)\s*throw new TranslateRunError\("filtered"\)/,
   );
   const store = readText("../src/features/translate/translate-store.ts");
-  assert.match(store, /const stored = storedHistory\(\);/);
-  assert.match(store, /addHistoryEntry\(rest,/);
-  assert.match(store, /addEventListener\("storage"/);
+  assert.match(store, /const stored = get\(\)\.history;/);
+  assert.match(store, /addHistoryEntryUncapped\(rest,/);
+  assert.match(readText("../src/features/translate/translate-page.tsx"), /addEventListener\("visibilitychange", sync\)/);
 });
 
 test("chat does not take over a model the Translate page loaded", () => {
@@ -536,7 +536,7 @@ test("the translation model is fetched by a translation, never by opening the pa
   const loaded = readText("../src/features/loaded-models/use-loaded-models.ts");
   assert.match(
     loaded,
-    /runtime === "tts" \|\| runtime === "translate" \? "chat"/,
+    /runtime === "tts" \|\| runtime === "translate" \|\| runtime === "character" \? "chat"/,
   );
 });
 

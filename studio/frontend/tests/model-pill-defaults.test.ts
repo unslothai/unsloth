@@ -6,6 +6,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const browser = installLocalStorageFake();
 browser.store.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -30,6 +31,7 @@ const WEB_FETCH_KEY = "unsloth_chat_web_fetch_tools_enabled";
 
 async function load(name: string) {
   const module = (await import(`${STORE}?scenario=${name}`)) as Runtime;
+  runtimes.push(module);
   const state = () => module.useChatRuntimeStore.getState();
   return Object.assign(state, {
     module,
@@ -53,9 +55,12 @@ async function load(name: string) {
   });
 }
 
-async function settle(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 900));
-}
+const runtimes: Runtime[] = [];
+// A chat's settings are written through an import, which no timer covers.
+const elapse = mockElapsedTime(() =>
+  Promise.all(runtimes.map((runtime) => runtime.awaitStartedThreadScopedSettingsWrites())),
+);
+const settle = () => elapse(900);
 
 test("a pill toggled in a chat reaches new chats on that model only", async () => {
   threadRows.reset();
@@ -357,4 +362,30 @@ test("Research switching itself off after a run does not rewrite the model's pic
   assert.equal(threadRows.rows.get("chat-a")?.deepResearchEnabled, false);
   state.open(null);
   assert.equal(state().deepResearchEnabled, true, "New chat keeps the pick");
+});
+
+test("Reset preferences forgets the pills a model remembered", async () => {
+  threadRows.reset();
+  browser.store.delete("unsloth_chat_pills_by_model");
+  browser.store.set("unsloth_chat_tools_enabled", "true");
+  threadRows.rows.set("chat-a", { toolsEnabled: true });
+  const state = await load("pills-reset");
+  state.setModel(MODEL_A);
+  state.open("chat-a");
+  state().setToolsEnabled(false);
+  await settle();
+  assert.equal(browser.store.get("unsloth_chat_tools_enabled"), "true");
+  state.open(null);
+  assert.equal(state().toolsEnabled, false, "remembered before the reset");
+
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const source = await readSrcAsync("features/settings/tabs/general-tab.tsx");
+  const start = source.indexOf("const PREFS_KEYS");
+  const list = source.slice(start, source.indexOf("];", start));
+  for (const [, key] of list.matchAll(/"([^"]+)"/g)) browser.store.delete(key);
+
+  const reloaded = await load("pills-reset-reload");
+  reloaded.setModel(MODEL_A);
+  reloaded.open(null);
+  assert.equal(reloaded().toolsEnabled, true, "Search is back to the default");
 });

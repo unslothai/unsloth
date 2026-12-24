@@ -72,8 +72,11 @@ def test_lora_output_is_the_wrapper_forward_bit_for_bit(adapters):
     for m in (root.a, root.b):
         base, names = gemm.lora_split(m)
         assert names == adapters
+        # PEFT's own forward, even if diffusion_lora_addmm.install() patched the class earlier in this process.
+        forward = type(m).forward
+        forward = getattr(forward, "_unsloth_original", forward)
         with torch.no_grad():
-            want = m(x)
+            want = forward(m, x)
             got = gemm.lora_output(m, names, x, base(x))
         assert torch.equal(want, got)
 

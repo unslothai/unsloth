@@ -16,9 +16,10 @@ export interface ApiKey {
   access?: ApiKeyAccess;
 }
 
-export type ApiKeyAccess = "full" | "inference";
+/** inference_switch: inference only, but a request may load another downloaded model by name. */
+export type ApiKeyAccess = "full" | "inference" | "inference_switch";
 
-/** a refused create or revoke, carrying the server's own reason when it gave one */
+/** A refused key action, carrying the server's own reason when it gave one. */
 export class ApiKeyActionError extends Error {}
 
 async function actionError(res: Response): Promise<ApiKeyActionError> {
@@ -47,7 +48,7 @@ export async function createApiKey(
     body: JSON.stringify({
       name,
       expires_in_days: expiresInDays,
-      ...(access === "inference" ? { access } : {}),
+      ...(access === "full" ? {} : { access }),
     }),
   });
   if (!res.ok) throw await actionError(res);
@@ -72,4 +73,14 @@ export async function revokeApiKey(keyId: number): Promise<void> {
     method: "DELETE",
   });
   if (!res.ok) throw await actionError(res);
+}
+
+export async function renameApiKey(keyId: number, name: string): Promise<ApiKey> {
+  const res = await authFetch(`/api/auth/api-keys/${keyId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) throw await actionError(res);
+  return res.json();
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import {
   ComposerModelPickerContext,
@@ -47,8 +48,8 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 // Imported directly: the feature index re-exports the Audio page, kept out of this chunk.
 import { FieldLabel } from "@/features/audio/components/field";
 import {
@@ -91,11 +92,11 @@ import {
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
-import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { StopIcon } from "@/lib/media-control-icons";
 import { SwapArrowsIcon } from "@/lib/swap-arrows-icon";
 import { MicIcon } from "@/lib/mic-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
+import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { useGpuInfo } from "@/hooks/use-gpu-info";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
@@ -117,6 +118,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Command as CommandPrimitive } from "cmdk";
 import { motion, useReducedMotion } from "motion/react";
 import {
+  type ClipboardEvent,
   memo,
   type ReactNode,
   type RefObject,
@@ -136,10 +138,16 @@ import {
   type ImageOverlaySource,
 } from "./image-overlay-dialog";
 import { isImageTextBlock } from "./translate-image-overlay";
+import {
+  TranslateSettingsButton,
+  TranslateSettingsPanel,
+  useTranslateSettingsOpen,
+} from "./translate-options";
+import { bidirectionalTarget, syncedScrollTop } from "./translate-settings";
 import { transcribeAudioFile } from "./translate-audio";
 import { parseSubtitles, subtitleFileName } from "./translate-subtitles";
 import { detectTranslateLanguage } from "./detect-language";
-import { ICON_ACTION, IconAction } from "./icon-action";
+import { IconAction } from "./icon-action";
 import {
   findTranslateLanguage,
   translateLanguageLabel,
@@ -179,6 +187,7 @@ import {
   TRANSLATE_SOURCE_MAX_CHARS,
   customPromptOf,
   languageTabs,
+  samplingKey,
   translatePromptOptions,
   translatesWithDedicated,
   translationIsStale,
@@ -199,7 +208,7 @@ const AUTO_TRANSLATE_DELAY_MS = 800;
 const TEXT_FILE_EXTENSIONS =
   ".txt,.md,.markdown,.srt,.vtt,.csv,.tsv,.json,.html,.xml,.yaml,.yml,.log,.tex,.rst";
 const SERVER_FILE_EXTENSIONS = [
-  ".pdf,.docx,.xlsx,.pptx,.odt,.ods,.rtf,.eml",
+  ".pdf,.docx,.xlsx,.pptx,.odt,.ods,.rtf",
   SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,
   ".png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff",
 ].join(",");
@@ -761,6 +770,7 @@ function OtherModelPicker({
         updatedAt: lora.updatedAt,
         source: lora.source,
         exportType: lora.exportType,
+        ggufBase: lora.ggufBase,
       })),
       ...chatLocalModelOptions(localRows),
     ],
@@ -1162,116 +1172,6 @@ const ModelMenu = memo(function ModelMenu({
   );
 });
 
-function OptionRow({
-  label,
-  description,
-  children,
-}: {
-  label: string;
-  description?: string;
-  children: (id: string) => ReactNode;
-}) {
-  const id = useId();
-  return (
-    <div className="flex items-start justify-between gap-4">
-      <div className="grid min-w-0 gap-2">
-        <FieldLabel
-          htmlFor={id}
-          className="text-ui-13 font-medium text-foreground"
-        >
-          {label}
-        </FieldLabel>
-        {description && <p className={HINT}>{description}</p>}
-      </div>
-      <div className="flex h-[1lh] shrink-0 items-center text-ui-13">
-        {children(id)}
-      </div>
-    </div>
-  );
-}
-
-function OptionsPopover() {
-  const t = useT();
-  const { autoTranslate, saveHistory, showPrompt, keepNames } =
-    useTranslateStore(
-      useShallow((state) => ({
-        autoTranslate: state.prefs.autoTranslate,
-        saveHistory: state.prefs.saveHistory,
-        showPrompt: state.prefs.showPrompt,
-        keepNames: state.prefs.keepNames,
-      })),
-    );
-  const setPrefs = useTranslateStore((state) => state.setPrefs);
-  return (
-    <Popover>
-      <PopoverTrigger asChild={true}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          title={t("translate.options.label")}
-          aria-label={t("translate.options.label")}
-          className={cn(ICON_ACTION, "size-[calc(36px*var(--ui-space-scale,1))]")}
-        >
-          <HugeiconsIcon icon={Settings01Icon} className="size-5" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={4} className="w-80 gap-5">
-        <OptionRow
-          label={t("translate.options.auto")}
-          description={t("translate.options.autoDescription")}
-        >
-          {(id) => (
-            <Switch
-              id={id}
-              checked={autoTranslate}
-              onCheckedChange={(checked) =>
-                setPrefs({ autoTranslate: checked })
-              }
-            />
-          )}
-        </OptionRow>
-        <OptionRow
-          label={t("translate.options.saveHistory")}
-          description={t("translate.options.saveHistoryDescription")}
-        >
-          {(id) => (
-            <Switch
-              id={id}
-              checked={saveHistory}
-              onCheckedChange={(checked) => setPrefs({ saveHistory: checked })}
-            />
-          )}
-        </OptionRow>
-        <OptionRow
-          label={t("translate.options.showPrompt")}
-          description={t("translate.options.showPromptDescription")}
-        >
-          {(id) => (
-            <Switch
-              id={id}
-              checked={showPrompt}
-              onCheckedChange={(checked) => setPrefs({ showPrompt: checked })}
-            />
-          )}
-        </OptionRow>
-        <OptionRow
-          label={t("translate.options.keepNames")}
-          description={t("translate.options.keepNamesDescription")}
-        >
-          {(id) => (
-            <Switch
-              id={id}
-              checked={keepNames}
-              onCheckedChange={(checked) => setPrefs({ keepNames: checked })}
-            />
-          )}
-        </OptionRow>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
 function useRunStatusText(phase: TranslatePhase | null, model: string) {
   const t = useT();
   if (!phase) return null;
@@ -1286,6 +1186,10 @@ function useRunStatusText(phase: TranslatePhase | null, model: string) {
         })
       : t("translate.status.translating");
   return t("translate.status.preparing");
+}
+
+function selectsAll(box: HTMLTextAreaElement): boolean {
+  return box.selectionStart === 0 && box.selectionEnd === box.value.length;
 }
 
 export function TranslatePage() {
@@ -1305,6 +1209,8 @@ export function TranslatePage() {
     );
   const attempt = useTranslateStore((state) => state.attempt);
   const historyUnsaved = useTranslateStore((state) => state.historyUnsaved);
+  const clipped = useTranslateStore((state) => state.clipped);
+  const autoCopies = useTranslateStore((state) => state.autoCopies);
   const {
     setSource,
     setPrefs,
@@ -1329,6 +1235,22 @@ export function TranslatePage() {
     })),
   );
   const navigate = useNavigate();
+  const [settingsOpen, setSettingsOpen] = useTranslateSettingsOpen();
+  useEffect(() => {
+    const sync = () => {
+      if (document.visibilityState !== "visible") return;
+      const store = useTranslateStore.getState();
+      void store.syncModel();
+      void store.syncHistory();
+    };
+    sync();
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
   const gpu = useGpuInfo();
   const offeredModels = useMemo(
     () => offeredTranslateModels(gpu.checkpointQuantFormats),
@@ -1361,11 +1283,33 @@ export function TranslatePage() {
     (ImageOverlaySource & { text: string }) | null
   >(null);
   const [overlayOpen, setOverlayOpen] = useState(false);
+  const overflowingPaste = useRef(false);
+  const wholeSelected = useRef(false);
+  const trackSelection = useCallback((box: HTMLTextAreaElement | null) => {
+    if (!box) return;
+    const capture = (event: InputEvent) => {
+      wholeSelected.current =
+        event.inputType !== "insertFromDrop" && selectsAll(box);
+    };
+    box.addEventListener("beforeinput", capture);
+    return () => box.removeEventListener("beforeinput", capture);
+  }, []);
   const fileInput = useRef<HTMLInputElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
   const sourceScrollRef = useRef<HTMLDivElement>(null);
   useBottomFade(sourceScrollRef, source);
   useBottomFade(outputRef, output);
+  // Stops the following pane's scroll event echoing back.
+  const followingScroll = useRef(false);
+  const syncScroll = (from: HTMLElement | null, to: HTMLElement | null) => {
+    if (!prefs.scrollSync || phase || followingScroll.current || !from || !to)
+      return;
+    followingScroll.current = true;
+    to.scrollTop = syncedScrollTop(from, to);
+    requestAnimationFrame(() => {
+      followingScroll.current = false;
+    });
+  };
 
   const busy = phase !== null;
   const paneHeight = prefs.showPrompt ? PANE_HEIGHT_WITH_PROMPT : PANE_HEIGHT;
@@ -1381,26 +1325,49 @@ export function TranslatePage() {
   const canSwap =
     prefs.from !== AUTO_SOURCE ||
     (detected !== null && detected !== prefs.target);
+  // getState: a hand-picked target sticks until detection changes.
+  useEffect(() => {
+    if (!prefs.bidirectional || prefs.from !== AUTO_SOURCE) return;
+    const target = bidirectionalTarget(prefs.languagePair, detected, (code) =>
+      translatesLanguage(code, dedicatedLanguages),
+    );
+    if (target && target !== useTranslateStore.getState().prefs.target)
+      setTarget(target);
+  }, [
+    prefs.bidirectional,
+    prefs.from,
+    prefs.languagePair,
+    detected,
+    dedicatedLanguages,
+    setTarget,
+  ]);
   const stale = translationIsStale({ result, source, prefs });
   const subtitleFormat = useMemo(
     () =>
-      result && !stale && !busy
+      result && !stale && !busy && !result.clipped && !clipped
         ? (parseSubtitles(output)?.format ?? null)
         : null,
-    [result, stale, busy, output],
+    [result, stale, busy, clipped, output],
   );
-  const downloadSubtitles = () => {
+  // Plain while streaming: no per-frame re-parse.
+  const markdownOutput = useMemo(
+    () =>
+      prefs.markdown && !busy && output !== "" && parseSubtitles(output) === null,
+    [prefs.markdown, busy, output],
+  );
+  const downloadSubtitles = async () => {
     if (!result || !subtitleFormat) return;
-    const url = URL.createObjectURL(
-      new Blob([output], {
-        type: subtitleFormat === "vtt" ? "text/vtt" : "application/x-subrip",
-      }),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = subtitleFileName(sourceFile, result.target, subtitleFormat);
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    try {
+      await downloadFile(
+        output,
+        subtitleFileName(sourceFile, result.target, subtitleFormat),
+        subtitleFormat === "vtt" ? "text/vtt" : "application/x-subrip",
+      );
+    } catch (error) {
+      if (!isDownloadCancelled(error)) {
+        toast.error(t("linkMenu.saveFailed"));
+      }
+    }
   };
   const modelKey = translateModelKey(prefs.modelId, prefs.customModel);
   const dedicated = dedicatedTranslateModel(prefs.modelId);
@@ -1450,12 +1417,14 @@ export function TranslatePage() {
     if (
       attempt &&
       attempt.source === source &&
+      attempt.clipped === clipped &&
       attempt.from === prefs.from &&
       attempt.target === prefs.target &&
       attempt.mode === prefs.mode &&
       attempt.tone === prefs.tone &&
       attempt.keepNames === prefs.keepNames &&
       attempt.custom === customPromptOf(prefs) &&
+      attempt.sampling === samplingKey(prefs) &&
       attempt.modelKey === modelKey
     ) {
       return;
@@ -1473,6 +1442,7 @@ export function TranslatePage() {
     readyModels,
     attempt,
     source,
+    clipped,
     translate,
   ]);
 
@@ -1481,6 +1451,10 @@ export function TranslatePage() {
     if (pane && phase?.kind === "translating")
       pane.scrollTop = pane.scrollHeight;
   }, [output, phase]);
+
+  useEffect(() => {
+    if (autoCopies > 0) setCopied(true);
+  }, [autoCopies]);
 
   useEffect(() => {
     if (!copied) return;
@@ -1500,7 +1474,7 @@ export function TranslatePage() {
         }),
       );
     }
-    setSource(text);
+    setSource(text, true);
     setSourceFile(fileName);
   };
 
@@ -1588,6 +1562,14 @@ export function TranslatePage() {
     } finally {
       setReadingFile(null);
     }
+  };
+
+  const openPastedFile = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const file = event.clipboardData.files[0];
+    if (!file || event.clipboardData.getData("text")) return false;
+    event.preventDefault();
+    if (readingFile === null) void openFile(file);
+    return true;
   };
 
   // Marking main on mount spares main:has(.translate-page), which Chromium re-matched per
@@ -1718,10 +1700,11 @@ export function TranslatePage() {
   };
 
   return (
+    <div className="flex min-h-full w-full">
     <main
       ref={dropRef}
       {...dragHandlers}
-      className="translate-page mx-auto flex w-full max-w-[calc(96rem*var(--ui-space-scale,1))] flex-col gap-6 px-6 pb-10 pt-8 font-heading max-sm:px-4 sm:px-8 lg:px-12"
+      className="translate-page mx-auto flex w-full min-w-0 flex-1 max-w-[calc(96rem*var(--ui-space-scale,1))] flex-col gap-6 px-6 pb-10 pt-8 font-heading max-sm:px-4 sm:px-8 lg:px-12"
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -1744,7 +1727,10 @@ export function TranslatePage() {
             downloaded={downloaded}
             offered={offeredModels}
           />
-          <OptionsPopover />
+          <TranslateSettingsButton
+            open={settingsOpen}
+            onOpenChange={setSettingsOpen}
+          />
         </div>
       </div>
 
@@ -1788,14 +1774,53 @@ export function TranslatePage() {
                   BOTTOM_FADE,
                   "min-h-0 flex-1 cursor-text overflow-y-auto",
                 )}
+                onScroll={(event) =>
+                  syncScroll(event.currentTarget, outputRef.current)
+                }
                 onPointerUp={(event) => {
                   if (event.target === event.currentTarget)
                     event.currentTarget.querySelector("textarea")?.focus();
                 }}
               >
                 <Textarea
+                  ref={trackSelection}
                   value={source}
-                  onChange={(event) => setSource(event.target.value)}
+                  onChange={(event) => {
+                    const inputType = (event.nativeEvent as InputEvent)
+                      .inputType;
+                    setSource(
+                      event.target.value,
+                      false,
+                      inputType,
+                      overflowingPaste.current,
+                      wholeSelected.current,
+                    );
+                    overflowingPaste.current = false;
+                    wholeSelected.current = false;
+                  }}
+                  onPaste={(event) => {
+                    if (openPastedFile(event)) return;
+                    const box = event.currentTarget;
+                    const before = box.value;
+                    const pasted = event.clipboardData
+                      .getData("text")
+                      .replace(/\r\n?/g, "\n");
+                    const kept =
+                      before.length -
+                      (box.selectionEnd - box.selectionStart) +
+                      pasted.length;
+                    if (kept <= TRANSLATE_SOURCE_MAX_CHARS) return;
+                    toast.info(
+                      t("translate.truncated", {
+                        max: TRANSLATE_SOURCE_MAX_CHARS.toLocaleString(locale),
+                      }),
+                    );
+                    // The browser applies maxlength before dispatching the input event.
+                    overflowingPaste.current = true;
+                    window.setTimeout(() => {
+                      overflowingPaste.current = false;
+                    });
+                  }}
                   onKeyDown={(event) => {
                     if (
                       event.key === "Enter" &&
@@ -1845,7 +1870,10 @@ export function TranslatePage() {
                 ) : (
                   <IconAction
                     label={t("translate.dictate")}
-                    onClick={dictation.start}
+                    onClick={() => {
+                      stopReading();
+                      dictation.start();
+                    }}
                     disabled={readingFile !== null}
                     className={FOOTER_ICON}
                   >
@@ -1976,8 +2004,22 @@ export function TranslatePage() {
                   BOTTOM_FADE,
                   "min-h-0 flex-1 overflow-y-auto px-3.5 py-3",
                 )}
+                onScroll={(event) =>
+                  syncScroll(event.currentTarget, sourceScrollRef.current)
+                }
               >
-                {output !== "" ? (
+                {markdownOutput ? (
+                  <div
+                    dir="auto"
+                    aria-live="polite"
+                    className={cn(stale && "text-muted-foreground")}
+                  >
+                    <MarkdownPreview
+                      markdown={output}
+                      className="max-h-none select-text overflow-visible rounded-none border-0 bg-transparent p-0 text-base leading-normal md:text-sm"
+                    />
+                  </div>
+                ) : output !== "" ? (
                   <p
                     dir="auto"
                     aria-live="polite"
@@ -2201,5 +2243,10 @@ export function TranslatePage() {
 
       <TranslateHistoryList />
     </main>
+      <TranslateSettingsPanel
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+      />
+    </div>
   );
 }

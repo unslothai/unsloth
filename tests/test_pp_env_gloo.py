@@ -13,7 +13,8 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -178,6 +179,8 @@ def _case_units(rank, world, tmp):
     out["plain"] = _raised(lambda: pp_env.pp_trainer_refusals(PlainSubclass, args, lay))
     out["trainer"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, args, lay))
     out["best"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, best, lay))
+    best.save_only_model = True
+    out["best_only"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, best, lay))
     # Failing before: label smoothing and compute_loss_func were accepted and silently skipped.
     out["smoothing"] = _raised(
         lambda: pp_env.pp_trainer_refusals(transformers.Trainer, smoothed, lay)
@@ -828,7 +831,8 @@ def test_pp_env_layout_and_refusals():
         ), res[key]
     assert "overrides compute_loss" in (res["custom_loss"] or ""), res["custom_loss"]
     assert res["plain"] is None and res["trainer"] is None, (res["plain"], res["trainer"])
-    assert "load_best_model_at_end" in (res["best"] or ""), res["best"]
+    assert res["best"] is None, res["best"]
+    assert "save_only_model" in (res["best_only"] or ""), res["best_only"]
     assert "label_smoothing_factor" in (res["smoothing"] or ""), res["smoothing"]
     assert "compute_loss_func" in (res["loss_func"] or ""), res["loss_func"]
     assert "optimizers = (optimizer" in (res["prebuilt_optimizer"] or ""), res["prebuilt_optimizer"]
@@ -973,6 +977,29 @@ def test_pp_env_gradient_accumulation_and_microbatches(ga, bs, mb, schedule, arc
         # more of the reduction-order noise: GitHub runners put gemma3_ga1_bs4's lora_A 1.6e-5 from the
         # reference on two PRs (1 of 64 elements), against at most 3.7e-6 here.
         _same_tensors(res["adapter"] or ref["adapter"], ref["adapter"], atol = 5e-5)
+
+
+@needs_pipelining
+def test_pp_env_interleaved1f1b_with_ddp_replicas_matches_one_process():
+    """pp2 x dp2 (DDP-style replicas, 4 ranks) on interleaved1f1b: every rank keeps stages r and r + 2 of its
+    replica, both replicas train on their own rows, losses and grads match one process over all rows."""
+    ref = _ref(4, ga = 2, steps = 2, evaluate = False, post = False)
+    env = {
+        "UNSLOTH_PP_SIZE": "2",
+        "UNSLOTH_PP_SCHEDULE": "interleaved1f1b",
+        "UNSLOTH_PP_MICROBATCHES": "2",
+        "UNSLOTH_PP_KEEP_REPLICA": "0",
+    }
+    results = _spawn("env", 4, env, bs = 2, ga = 2, steps = 2, evaluate = False, post = False)
+    seen = {}
+    for rank, res in enumerate(results):
+        assert res["step_schedules"] == ["ScheduleInterleaved1F1B"], (rank, res["step_schedules"])
+        assert res["local_stages"] in ((0, 2), (1, 3)), (rank, res["local_stages"])
+        assert "DistributedDataParallel" not in res["wrapped"]
+        seen.setdefault(rank % 2, []).append(res["seen"])
+        _close(res, ref, what = rank)
+    assert all(s == v[0] for v in seen.values() for s in v)  # every stage of a replica: same rows
+    assert seen[0][0] != seen[1][0]  # the two replicas: different rows
 
 
 @pytest.fixture

@@ -64,7 +64,7 @@ import {
   useAui,
   useAuiState,
 } from "@assistant-ui/react";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { type VariantProps, cva } from "class-variance-authority";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -351,13 +351,11 @@ function ReasoningCopyButton({
   startIndex,
   endIndex,
 }: { startIndex: number; endIndex: number }) {
-  const [copied, setCopied] = useState(false);
-  const resetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
   const aui = useAui();
 
   // Read on click: as a selector it joined all the reasoning on every store write.
-  const handleCopy = useCallback(async () => {
+  const handleCopy = useCallback(() => {
     const reasoningText = aui
       .message()
       .getState()
@@ -365,12 +363,8 @@ function ReasoningCopyButton({
       .filter((p) => p.type === "reasoning")
       .map((p) => ("text" in p ? (p as { text: string }).text : ""))
       .join("\n");
-    if (await copyToClipboard(reasoningText)) {
-      setCopied(true);
-      if (resetRef.current) clearTimeout(resetRef.current);
-      resetRef.current = setTimeout(() => setCopied(false), COPY_RESET_MS);
-    }
-  }, [aui, startIndex, endIndex]);
+    void copy(reasoningText);
+  }, [aui, copy, startIndex, endIndex]);
 
   return (
     <IconActionButton
@@ -854,6 +848,7 @@ const ReasoningGroupBlock = ({
     (message) => (foldLead ? foldEnd(message.parts, endIndex) - 1 : endIndex),
     [foldLead, endIndex],
   );
+  const hidesToolCalls = !isOpen && foldedToolCount > 0;
   // The answer follows this block directly, with nothing folded in between.
   const closesTrace = useMessageMemo(
     (message) =>
@@ -868,16 +863,19 @@ const ReasoningGroupBlock = ({
   }, [foldLead, isOpen, roundKey]);
   useLayoutEffect(() => () => clearReasoningRound(roundKey), [roundKey]);
 
-  // Detach from bottom on a manual open, or the viewport pins the bottom and shoves the header up.
   const detachFromBottom = useDetachThreadFromBottom();
+  const messageRunning = useAuiState(
+    ({ message }) => message.status?.type === "running",
+  );
+  const detachIfComplete = useCallback(() => {
+    if (!messageRunning) detachFromBottom();
+  }, [detachFromBottom, messageRunning]);
   const handleOpenChange = useCallback(
     (open: boolean) => {
-      if (open) {
-        detachFromBottom();
-      }
+      if (open) detachIfComplete();
       setOverride(open);
     },
-    [detachFromBottom],
+    [detachIfComplete],
   );
 
   return (
@@ -888,6 +886,8 @@ const ReasoningGroupBlock = ({
       >
         <ReasoningTrigger
           className="min-w-0"
+          data-chat-part-start={hidesToolCalls ? endIndex + 1 : undefined}
+          data-chat-part-end={hidesToolCalls ? copyEndIndex : undefined}
           active={isReasoningStreaming}
           duration={persistedDuration ?? duration}
           foldedToolCount={isOpen ? 0 : foldedToolCount}
@@ -899,7 +899,7 @@ const ReasoningGroupBlock = ({
                 label={tailExpanded ? "Collapse thinking" : "Expand thinking"}
                 aria-expanded={tailExpanded}
                 onClick={() => {
-                  if (!tailExpanded) detachFromBottom();
+                  if (!tailExpanded) detachIfComplete();
                   setTailExpanded(!tailExpanded);
                 }}
               >

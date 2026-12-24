@@ -4,6 +4,7 @@
 import { loadedPlacementFrom } from "./partial-offload";
 // eslint-disable-next-line no-restricted-imports -- The model-picker index would put the pickers in the startup bundle.
 import {
+  type PerModelConfig,
   adoptCachedRepoConfig,
   loadedContextFields,
   normalizeMlxKvQuant,
@@ -12,13 +13,17 @@ import {
   savedContextPin,
 } from "@/features/model-picker/model-config/per-model-config";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
-import { pinnedReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+import {
+  pinnedReasoningEnabled,
+  reasoningDefaultOnLoad,
+} from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 import {
   modelDisplayName,
   withoutNamedQuant,
 } from "@/features/hub/lib/model-identity";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in its React views.
 import { npuDisplayNameNow } from "@/features/npu/use-npu-display-name";
+import { isGgufEngine } from "@/lib/managed-engine";
 import { getInferenceStatus } from "../api/chat-api";
 import { isSpeechOnlyStatus } from "./speech-only-status";
 import { isTranslationHeldSlot } from "@/lib/translation-models";
@@ -27,7 +32,7 @@ import {
   recommendedValuesForPick,
   replayMaxTokensCap,
 } from "../presets/preset-policy";
-import { clampReasoningEffortToLevels } from "../provider-capabilities";
+import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   CHAT_REASONING_ENABLED_KEY,
   type ReasoningEffort,
@@ -37,6 +42,8 @@ import {
   normalizeSpeculativeType,
   noteLoadedModelReasoningMode,
   pinHoldsLiveEffort,
+  reasoningEffortSaved,
+  resolveLoadedSpeculativeSettings,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   takeEffortDisplacedByPin,
@@ -44,6 +51,7 @@ import {
 } from "../stores/chat-runtime-store";
 import {
   type InferenceStatusResponse,
+  type LoadModelResponse,
   isMultimodalResponse,
 } from "../types/api";
 import type { ChatModelRow } from "../types/runtime";
@@ -54,7 +62,7 @@ import { resolveBatchSizeSeed } from "./resolve-batch-size-seed";
 import { resolveChatTemplateSeed } from "./resolve-chat-template-seed";
 import { resolveCtxPinSeed } from "./resolve-ctx-pin-seed";
 import { engineLaunchFieldsFrom } from "./engine-launch-fields";
-import { mlxOffloadStateFrom } from "./mlx-runtime-state";
+import { mlxOffloadStateFrom, mlxRuntimeStateFrom } from "./mlx-runtime-state";
 import { resolveLlamaExtraArgsSeed } from "./resolve-llama-extra-args-seed";
 import { shouldSeedVisionSwitch } from "./resolve-vision-switch-seed";
 
@@ -80,9 +88,11 @@ export function clampLocalReasoningEffort(
 export function reasoningCapsFromLoad(resp: {
   reasoning_style?: ReasoningStyle | null;
   reasoning_effort_levels?: string[] | null;
+  reasoning_effort_default?: string | null;
 }): {
   reasoningStyle: ReasoningStyle;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningEffortDefault: ReasoningEffort | null;
   supportsReasoningOff: boolean;
 } {
   const reasoningStyle: ReasoningStyle =
@@ -95,7 +105,68 @@ export function reasoningCapsFromLoad(resp: {
   return {
     reasoningStyle,
     reasoningEffortLevels,
+    reasoningEffortDefault: (resp.reasoning_effort_default ?? null) as ReasoningEffort | null,
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
+  };
+}
+
+/** Store fields a load response settles on its own; callers add what depends on their request. */
+export function loadedModelState(resp: LoadModelResponse) {
+  const kvCacheDtype = resp.cache_type_kv ?? null;
+  const tensorParallel = resp.tensor_parallel ?? false;
+  const disableVision = resp.disable_vision ?? false;
+  return {
+    ...loadedContextFields(resp),
+    supportsReasoning: resp.supports_reasoning ?? false,
+    reasoningAlwaysOn: resp.reasoning_always_on ?? false,
+    ...reasoningCapsFromLoad(resp),
+    supportsPreserveThinking: resp.supports_preserve_thinking ?? false,
+    preserveThinking: resolvePreserveThinkingOnLoad(resp),
+    supportsTools: resp.supports_tools ?? false,
+    kvCacheDtype,
+    loadedKvCacheDtype: kvCacheDtype,
+    loadedEffectiveKvCacheDtype: resp.effective_cache_type_kv ?? kvCacheDtype,
+    ...mlxRuntimeStateFrom(resp),
+    tensorParallel,
+    loadedTensorParallel: tensorParallel,
+    loadedEngine: resp.engine ?? "auto",
+    loadedEnginePrecision: resp.engine_precision ?? "auto",
+    loadedEngineParallelism: resp.engine_parallelism ?? "tensor",
+    loadedEngineLaunch: engineLaunchFieldsFrom(resp),
+    // The echo, or a stale true would hide Vision over a loaded projector and be sent on next Apply.
+    disableVision,
+    loadedDisableVision: disableVision,
+    loadedVisionDisabledByUser: resp.vision_disabled_by_user ?? false,
+    // A non-GGUF response clears the GPU baseline a manual-GPU GGUF load left.
+    ...loadedGpuMemoryFields(resp),
+    defaultChatTemplate: resp.chat_template ?? null,
+    loadedIsMultimodal: isMultimodalResponse(resp),
+    mmprojFallbackReason: resp.mmproj_fallback_reason ?? null,
+    loadedIsDiffusion: resp.is_diffusion ?? false,
+    activeModelIsLocal: resp.is_local_model ?? false,
+    ...resolveLoadedSpeculativeSettings(resp),
+  } satisfies Partial<ReturnType<typeof useChatRuntimeStore.getState>>;
+}
+
+/** The thinking budget a load committed; `requested` is null when the load could not take one. */
+export function committedReasoningBudget(
+  resp: LoadModelResponse,
+  requested: Pick<PerModelConfig, "reasoningBudget" | "reasoningBudgetMessage"> | null,
+) {
+  const sent = resp.is_diffusion ? null : requested;
+  const budget = sent ? (resp.reasoning_budget ?? sent.reasoningBudget) : -1;
+  const message = sent ? (resp.reasoning_budget_message ?? sent.reasoningBudgetMessage) : "";
+  return {
+    reasoningBudget: budget,
+    loadedReasoningBudget: budget,
+    loadedReasoningBudgetRequested: sent
+      ? (resp.requested_reasoning_budget ?? sent.reasoningBudget)
+      : -1,
+    reasoningBudgetMessage: message,
+    loadedReasoningBudgetMessage: message,
+    loadedReasoningBudgetMessageRequested: sent
+      ? (resp.requested_reasoning_budget_message ?? sent.reasoningBudgetMessage)
+      : "",
   };
 }
 
@@ -125,6 +196,7 @@ function ensureActiveModelInStoreList(
     hasAudioInput: status.has_audio_input ?? false,
     hasVideoInput: status.has_video_input ?? false,
     speaks: status.speaks ?? false,
+    chatAudio: status.chat_audio ?? false,
   };
   const existing = store.models.find((model) => model.id === checkpointId);
   if (existing) {
@@ -157,20 +229,25 @@ export type ApplyInferenceStatusOptions = {
   adoptingExistingServerModel?: boolean;
 };
 
-/** The resident engine launch settings, in the store's params shape. */
-function residentEngineParams(status: InferenceStatusResponse) {
+/** The engine settings a load or status response reports, in the params shape Run settings reads.
+ * `loadIn4bit` is the choice as requested, which only a status reports, so a model started with
+ * --no-load-in-4bit reloads in 16-bit too. */
+export function engineParamsFrom(
+  resp: LoadModelResponse | InferenceStatusResponse,
+  loadIn4bit: boolean,
+) {
+  const engine = resp.engine ?? "auto";
   return {
-    engine: status.engine ?? "auto",
-    enginePrecision: status.engine_precision ?? "auto",
-    engineParallelism: status.engine_parallelism ?? "tensor",
-    engineKvCacheDtype: status.engine_kv_cache_dtype ?? "auto",
-    engineSeed: status.engine_seed ?? null,
-    engineGpuMemoryUtilization: status.engine_gpu_memory_utilization ?? null,
-    // As requested, so a model started with --no-load-in-4bit reloads in 16-bit too. vLLM / SGLang
-    // record false because they take engine_precision instead, so they leave the choice alone.
-    ...((status.engine ?? "auto") === "auto"
-      ? { loadIn4bit: status.load_in_4bit !== false }
-      : {}),
+    engine,
+    enginePrecision: resp.engine_precision ?? "auto",
+    engineParallelism: resp.engine_parallelism ?? "tensor",
+    engineKvCacheDtype: resp.engine_kv_cache_dtype ?? "auto",
+    engineSeed: resp.engine_seed ?? null,
+    engineGpuMemoryUtilization: resp.engine_gpu_memory_utilization ?? null,
+    engineMtp: resp.engine_mtp ?? "auto",
+    engineParallelRequests: resp.engine_parallel_requests ?? null,
+    // vLLM / SGLang take engine_precision instead, so they leave the choice alone.
+    ...(engine === "auto" ? { loadIn4bit: resp.is_gguf === true || loadIn4bit } : {}),
   };
 }
 
@@ -193,7 +270,7 @@ export function applyActiveModelStatusToStore(
   adoptCachedRepoConfig(checkpointId, status.gguf_variant ?? null);
 
   const store = useChatRuntimeStore.getState();
-  const residentEngine = residentEngineParams(status);
+  const residentEngine = engineParamsFrom(status, status.load_in_4bit !== false);
   if (
     (Object.keys(residentEngine) as (keyof typeof residentEngine)[]).some(
       (key) => (store.params[key] ?? null) !== residentEngine[key],
@@ -264,7 +341,13 @@ export function applyActiveModelStatusToStore(
   const clampedReasoningEffort =
     reasoningStyle === "enable_thinking_effort" ||
     reasoningStyle === "reasoning_effort"
-      ? clampReasoningEffortToLevels(effortToClamp, reasoningEffortLevels)
+      ? reasoningEffortOnLoad(
+          effortToClamp,
+          reasoningEffortLevels,
+          status.reasoning_effort_default,
+          hydratingExistingModel &&
+            (!options.adoptingExistingServerModel || !reasoningEffortSaved()),
+        )
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =
     status.chat_template === undefined
@@ -367,6 +450,7 @@ export function applyActiveModelStatusToStore(
       (status.is_mlx ?? false) ||
       (status.is_npu ?? false),
     isMlx: (status.is_mlx ?? false) || (status.is_npu ?? false),
+    isStrata: isGgufEngine(status.engine),
     seedLoadParams,
     modelChanged: slotsModelChanged,
     // Both fields: older records still carry the MLX pin in maxSeqLength.
@@ -476,6 +560,7 @@ export function applyActiveModelStatusToStore(
     reasoningStyle,
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
     reasoningEffortLevels,
+    reasoningEffortDefault: (status.reasoning_effort_default ?? null) as ReasoningEffort | null,
     reasoningEffort: clampedReasoningEffort,
     supportsPreserveThinking,
     ...(hydratingExistingModel && {
@@ -535,6 +620,7 @@ export function applyActiveModelStatusToStore(
     ...(seedLoadParams &&
       status.cache_type_kv !== undefined && {
         loadedKvCacheDtype: status.cache_type_kv,
+        loadedEffectiveKvCacheDtype: status.effective_cache_type_kv ?? status.cache_type_kv,
         ...((prevState.loadedKvCacheDtype === null ||
           hydratingExistingModel ||
           prevState.kvCacheDtype === prevState.loadedKvCacheDtype) && {
@@ -763,26 +849,9 @@ export function applyActiveModelStatusToStore(
     storedReasoningEnabled === null &&
     pinnedThinking === null
   ) {
-    // Anchored size regex; mirrors use-chat-model-runtime.ts and the inline regex in llama_cpp.py.
-    let reasoningDefault = true;
-    const mid = checkpointId.toLowerCase();
-    if (mid.includes("qwen3.5") || mid.includes("qwen3.6")) {
-      // Scan segments right to left; the trailing boundary prevents matching "8bit".
-      const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
-      const sizeMatch = mid
-        .replace(/\\/g, "/")
-        .split("/")
-        .reduceRight<RegExpMatchArray | null>(
-          (found, seg) => found ?? seg.match(sizeRe),
-          null,
-        );
-      if (sizeMatch) {
-        const size = Number.parseFloat(sizeMatch[1]);
-        const sizeB = sizeMatch[2] === "m" ? size / 1000 : size;
-        if (sizeB <= 9) reasoningDefault = false;
-      }
-    }
-    useChatRuntimeStore.setState({ reasoningEnabled: reasoningDefault });
+    useChatRuntimeStore.setState({
+      reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true),
+    });
   }
 
   noteLoadedModelReasoningMode(
@@ -797,6 +866,7 @@ export function applyActiveModelStatusToStore(
       resolveQwenThinkingParams(
         checkpointId,
         reasoningAlwaysOn || current.reasoningEnabled,
+        status.gguf_variant,
       ),
       current.activePresetSource,
       current.presetEditedKeys,

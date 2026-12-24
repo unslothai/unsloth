@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 SMALL_HOST_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST"
 HOST_RAM_CHECK_ENV = "UNSLOTH_DIFFUSION_HOST_RAM_CHECK"
@@ -472,12 +473,24 @@ def small_host_ineligible(compute_dtype: Any, *, device: str) -> Optional[str]:
     return None
 
 
-def _converted_components(components: dict[str, StoredComponent]) -> dict[str, StoredComponent]:
-    """The components a dense load converts on the host: large bf16 ones."""
+def _converted_components(
+    components: dict[str, StoredComponent], compute: str = "float16"
+) -> dict[str, StoredComponent]:
+    """The components a dense load converts on the host: large bf16 ones, and a large float32 DiT when the compute
+    dtype is narrower (Z-Image Turbo)."""
     return {
         name: comp
         for name, comp in components.items()
-        if comp.dtype == "bfloat16" and comp.mib >= _STREAM_MIN_MIB
+        if comp.mib >= _STREAM_MIN_MIB
+        and (
+            # a bfloat16 load reads bfloat16 weights as stored (only a discrete ROCm refusal prices one)
+            (comp.dtype == "bfloat16" and compute != "bfloat16")
+            or (
+                comp.dtype == "float32"
+                and name in INT8_DENOISER_NAMES
+                and _itemsize(compute) < _itemsize(comp.dtype)
+            )
+        )
     }
 
 
@@ -527,7 +540,7 @@ def dense_load_fits(
     ``decide_small_host`` prices it (same conversion margin, reserve and commit rule). fits is None when host RAM is
     unreadable; True when nothing converts."""
     compute = _dtype_name(compute_dtype)
-    converted = _converted_components(components)
+    converted = _converted_components(components, compute)
     if not converted:
         return True, 0
     dense = _dense_mib(converted, compute)
@@ -557,18 +570,31 @@ def decide_small_host(
     spill_free_mib: Optional[int] = None,
     dense_denoiser: bool = False,
     force: bool = False,
+    refuse_when_ineligible: bool = False,
 ) -> SmallHostDecision:
     """Whether this pipeline load takes the small-host route. Only CUDA loads converting large bf16 components
     (fp16 / fp32 compute) change; same-dtype loads already stay memory-mapped. ``host_commit_mib`` (Windows)
     also routes a dense load whose commit need does not fit: on Windows commit exhaustion is an access
     violation in native code, not a Python error (#13432, #14513). ``spill_free_mib``: ``spill_capacity_mib``, None = no spill.
     ``dense_denoiser``: the caller asked for the unquantised denoiser, so the route keeps it memory-mapped at its
-    stored dtype (cast per call) instead of storing it as int8."""
+    stored dtype (cast per call) instead of storing it as int8.
+    ``refuse_when_ineligible``: a load the route cannot take (a discrete ROCm GPU) still gets the host-RAM refusal
+    when its dense load does not fit, instead of converting on the host until the OOM killer ends the server."""
     skip = small_host_ineligible(compute_dtype, device = device)
     if skip:
+        if refuse_when_ineligible and not small_host_disabled():
+            return _ineligible_decision(
+                skip,
+                components,
+                compute_dtype,
+                host_total_mib = host_total_mib,
+                host_available_mib = host_available_mib,
+                host_commit_mib = host_commit_mib,
+                pread_libraries = pread_libraries,
+            )
         return SmallHostDecision(False, skip)
     compute = _dtype_name(compute_dtype)
-    converted = _converted_components(components)
+    converted = _converted_components(components, compute)
     if not converted:
         return SmallHostDecision(False, "no large bf16 component to convert")
     dense = _dense_mib(converted, compute)
@@ -576,7 +602,7 @@ def decide_small_host(
     # (``prepare_streamed_encoder_`` converts the first parameter's owner on the host: 3.8 GB for Qwen3.5-9B); a DiT
     # lands as int8, or memory-mapped like an encoder
     route = sum(
-        c.mib // 2
+        c.mib // _itemsize(c.dtype)
         if n in INT8_DENOISER_NAMES and not dense_denoiser
         else c.kept_fp32_mib * 4 // _itemsize(c.dtype) + _widened_embed_mib(c, compute)
         if n.startswith("text_encoder")
@@ -660,6 +686,40 @@ def decide_small_host(
     )
 
 
+def _ineligible_decision(
+    skip: str,
+    components: dict[str, StoredComponent],
+    compute_dtype: Any,
+    *,
+    host_total_mib: Optional[int],
+    host_available_mib: Optional[int],
+    host_commit_mib: Optional[int],
+    pread_libraries: tuple[str, ...],
+) -> SmallHostDecision:
+    """Not engaged; refuses when the dense load, priced as ``dense_load_fits`` prices it, does not fit host RAM."""
+    fits, dense = dense_load_fits(
+        components,
+        compute_dtype,
+        host_total_mib = host_total_mib,
+        host_available_mib = host_available_mib,
+        host_commit_mib = host_commit_mib,
+        pread_libraries = pread_libraries,
+    )
+    if fits is not False or host_ram_check_disabled():
+        return SmallHostDecision(False, skip, dense_host_mib = dense)
+    compute = _dtype_name(compute_dtype)
+    reserve = host_reserve_mib(host_total_mib)
+    return SmallHostDecision(
+        False,
+        f"{skip}; dense {compute} load needs ~{dense} MiB + {reserve} MiB reserve of host RAM, "
+        f"{host_available_mib} MiB available",
+        host_available_mib,
+        host_total_mib,
+        dense,
+        refuse = _refusal(dense, reserve, host_available_mib, f"a {compute} load of its weights"),
+    )
+
+
 def _spill_choice(
     converted: dict[str, StoredComponent],
     compute: str,
@@ -669,7 +729,7 @@ def _spill_choice(
     spill_free_mib: Optional[int],
 ) -> tuple[bool, int]:
     """(spill, host MiB of the spilled route). Auto only when the in-RAM route does not fit."""
-    dit = sum(c.mib // 2 for n, c in converted.items() if n in INT8_DENOISER_NAMES)
+    dit = sum(c.mib // _itemsize(c.dtype) for n, c in converted.items() if n in INT8_DENOISER_NAMES)
     if not dit or spill_free_mib is None or spill_disabled():
         return False, route
     # route holds a widened encoder embedding only; a same-width one joins here
@@ -716,7 +776,11 @@ def torch_dtype_map(decision: SmallHostDecision, compute_dtype: Any) -> Any:
 INT8_ACT_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_INT8_ACT"
 # Measured on a T4 (LPIPS inside the fp32-vs-bf16 spread). qwen-image-edit shares the DiT: 2.03x per step, same
 # LPIPS distance to the bf16 reference as weight-only int8.
-INT8_ACT_FAMILIES = frozenset({"qwen-image", "qwen-image-edit"})
+INT8_ACT_FAMILIES = frozenset({"qwen-image", "qwen-image-edit", "krea-2"})
+# Activations too outlier-heavy for a plain W8A8: ConvRot (block Hadamard) on weights and inputs.
+INT8_ACT_ROTATED_FAMILIES = frozenset({"krea-2"})
+# Prompt layers that stay weight-only: they run once per image, and int8 inputs there added most of the error.
+INT8_ACT_WEIGHT_ONLY: dict[str, tuple[str, ...]] = {"krea-2": ("text_fusion.", "txt_in.")}
 # torch._int_mm: rows M > 16, K and N multiples of 8.
 _INT8_ACT_MIN_ROWS = 17
 _INT8_ACT_ALIGN = 8
@@ -734,6 +798,37 @@ def int8_act_family(fam: Any) -> bool:
         return False
     name = str(getattr(fam, "name", fam) or "").strip().lower()
     return name in INT8_ACT_FAMILIES
+
+
+def int8_act_rot_group(fam: Any) -> int:
+    """ConvRot group for ``fam``'s small-host W8A8 build, 0 = unrotated."""
+    from .diffusion_convrot import DEFAULT_CONVROT_GROUPSIZE
+
+    name = str(getattr(fam, "name", fam) or "").strip().lower()
+    return DEFAULT_CONVROT_GROUPSIZE if name in INT8_ACT_ROTATED_FAMILIES else 0
+
+
+def int8_act_weight_only(fam: Any) -> tuple[str, ...]:
+    """Name prefixes of the Linears ``fam``'s W8A8 build keeps weight-only."""
+    return INT8_ACT_WEIGHT_ONLY.get(str(getattr(fam, "name", fam) or "").strip().lower(), ())
+
+
+def _rotate_rows(x2: Any, group: int) -> Any:
+    """``rotate_convrot_activation`` for ``[M, K]`` rows. H is a Kronecker power of H4, so group 256 goes through two
+    16x16 products."""
+    from .diffusion_convrot import (
+        build_convrot_hadamard,
+        is_power_of_four,
+        rotate_convrot_activation,
+    )
+
+    root = int(round(group**0.5))
+    if root * root != group or not is_power_of_four(root):
+        h = build_convrot_hadamard(group, device = x2.device, dtype = x2.dtype)
+        return rotate_convrot_activation(x2, h, group)
+    h = build_convrot_hadamard(root, device = x2.device, dtype = x2.dtype)
+    y = x2.reshape(-1, root) @ h
+    return (h @ y.reshape(-1, root, root)).reshape(x2.shape)
 
 
 def int8_act_counts() -> dict[str, int]:
@@ -776,10 +871,14 @@ def enable_int8_act_(module: Any) -> int:
     if int8_act_disabled() or _INT8_CLS is None:
         return 0
     count = 0
-    for sub in module.modules():
-        if isinstance(sub, _INT8_CLS):
-            sub.act_int8 = True
-            count += 1
+    linears = [sub for sub in module.modules() if isinstance(sub, _INT8_CLS)]
+    # a rotated build leaves some Linears weight-only on purpose
+    rotated = any(sub.rot_group for sub in linears)
+    for sub in linears:
+        if rotated and not sub.rot_group:
+            continue
+        sub.act_int8 = True
+        count += 1
     return count
 
 
@@ -790,9 +889,18 @@ def _int8_linear_class():
     class Int8WeightLinear(torch.nn.Module):
         """Linear with int8 per-output-channel weights, dequantised to the input dtype for each forward.
 
-        ``act_int8``: eligible float32 CUDA calls quantise activations per row and run ``torch._int_mm`` instead."""
+        ``act_int8``: eligible float32 CUDA calls quantise activations per row and run ``torch._int_mm`` instead.
+        ``rot_group``: the codes are ConvRot-rotated, so every call rotates its input first."""
 
-        def __init__(self, qweight, scale, bias, in_features: int, out_features: int):
+        def __init__(
+            self,
+            qweight,
+            scale,
+            bias,
+            in_features: int,
+            out_features: int,
+            rot_group: int = 0,
+        ):
             super().__init__()
             self.in_features = in_features
             self.out_features = out_features
@@ -800,6 +908,7 @@ def _int8_linear_class():
             self.scale = torch.nn.Parameter(scale, requires_grad = False)
             self.bias = None if bias is None else torch.nn.Parameter(bias, requires_grad = False)
             self.act_int8 = False
+            self.rot_group = int(rot_group)
 
         def _int8_act_ok(self, x) -> bool:
             if not self.act_int8 or x.dtype is not torch.float32 or not x.is_cuda:
@@ -810,11 +919,20 @@ def _int8_linear_class():
                 return False
             return int8_act_device_ok(x.device)
 
-        def _forward_int8_act(self, x):
+        def _int8_rows(self, x):
             x2 = x.reshape(-1, self.in_features)
+            if self.rot_group:
+                x2 = _rotate_rows(x2, self.rot_group)
             xs = torch.linalg.vector_norm(x2, ord = float("inf"), dim = 1, keepdim = True)
             xs = xs.clamp_min_(1e-12).div_(127.0)
-            xq = torch.div(x2, xs).round_().clamp_(-127, 127).to(torch.int8)
+            return torch.div(x2, xs).round_().clamp_(-127, 127).to(torch.int8), xs
+
+        def _forward_int8_act(
+            self,
+            x,
+            rows = None,
+        ):
+            xq, xs = self._int8_rows(x) if rows is None else rows
             acc = torch._int_mm(xq, self.qweight.t())
             y = torch.mul(acc, xs).mul_(self.scale.reshape(1, -1).to(torch.float32))
             if self.bias is not None:
@@ -823,13 +941,15 @@ def _int8_linear_class():
 
         def forward(self, x):
             # Eager-only: mutating a global int under Dynamo recompiles every call.
-            count = not torch.compiler.is_compiling()
+            count = not _thread_compiling()
             if self._int8_act_ok(x):
                 if count:
                     _INT8_ACT_COUNTS["int8_act"] += 1
                 return self._forward_int8_act(x)
             if self.act_int8 and count:
                 _INT8_ACT_COUNTS["dequant"] += 1
+            if self.rot_group:
+                x = _rotate_rows(x.reshape(-1, self.in_features), self.rot_group).reshape(x.shape)
             scale = self.scale
             if scale.dtype == x.dtype:
                 # int8 * float promotes: cast + scale in one pass, bit-identical (int8 -> fp16/fp32 is exact).
@@ -839,12 +959,36 @@ def _int8_linear_class():
             return F.linear(x, w, None if self.bias is None else self.bias.to(x.dtype))
 
         def extra_repr(self) -> str:
-            return f"in_features={self.in_features}, out_features={self.out_features}, int8 weight"
+            rot = f", ConvRot g{self.rot_group}" if self.rot_group else ""
+            return f"in_features={self.in_features}, out_features={self.out_features}, int8 weight{rot}"
 
     return Int8WeightLinear
 
 
 _INT8_CLS = None
+
+
+def shared_int8_linears(x: Any, linears: tuple) -> Optional[list]:
+    """``[m(x) for m in linears]``, bit for bit, with ``x`` rotated and quantised once; None when it does not apply."""
+    first = linears[0]
+    if _INT8_CLS is None or any(type(m) is not _INT8_CLS for m in linears) or not first.rot_group:
+        return None
+    if _thread_compiling():
+        return None
+    from .diffusion_int8_gemm import _hooked
+
+    if any(
+        # an offloaded or hooked layer keeps its own forward
+        m.rot_group != first.rot_group
+        or m.qweight.device != x.device
+        or _hooked(m)
+        or not m._int8_act_ok(x)
+        for m in linears
+    ):
+        return None
+    _INT8_ACT_COUNTS["int8_act"] += len(linears)
+    rows = first._int8_rows(x)
+    return [m._forward_int8_act(x, rows) for m in linears]
 
 
 def int8_linear_class():
@@ -862,13 +1006,19 @@ def quantize_int8_weight_(
     keep_device: Any = "cpu",
     act_int8: bool = False,
     spill_dir: Any = None,
+    stored_dtype: Any = None,
+    rot_group: int = 0,
+    weight_only: tuple[str, ...] = (),
 ) -> dict[str, int]:
     """Replace every large ``nn.Linear`` with per-row int8 weights in place, one Linear at a time (quantised on
     ``work_device``, stored on ``keep_device``); everything else casts to ``compute_dtype``. ``act_int8`` lets the
-    new Linears run W8A8 where ``Int8WeightLinear`` allows it. ``spill_dir``: int8 weights go to an ``Int8Spill``
-    there (same bytes, file-backed)."""
+    new Linears run W8A8 where ``Int8WeightLinear`` allows it. ``rot_group``: with ``act_int8``, Linears the group
+    tiles are ConvRot-rotated and the others stay weight-only, as do names that start with a ``weight_only`` prefix.
+    ``spill_dir``: int8 weights go to an ``Int8Spill`` there (same bytes, file-backed). ``stored_dtype`` float32:
+    float32 parameters convert too."""
     import torch
 
+    sources = _source_dtypes(stored_dtype)
     cls = int8_linear_class()
     work = torch.device(work_device)
     keep = torch.device(keep_device)
@@ -888,8 +1038,14 @@ def quantize_int8_weight_(
             continue
         with torch.no_grad():
             w = lin.weight.detach().to(work, non_blocking = False).float()
-            scale = w.abs().amax(dim = 1, keepdim = True).clamp_min(1e-12) / 127.0
-            q = torch.round(w / scale).clamp_(-127, 127).to(torch.int8)
+            tiled = lin.in_features % rot_group == 0 if rot_group else False
+            rot = rot_group if act_int8 and tiled and not name.startswith(weight_only) else 0
+            if rot:
+                from .diffusion_convrot import quantize_convrot_int8_weight
+                q, scale = quantize_convrot_int8_weight(w, rot)
+            else:
+                scale = w.abs().amax(dim = 1, keepdim = True).clamp_min(1e-12) / 127.0
+                q = torch.round(w / scale).clamp_(-127, 127).to(torch.int8)
             bias = None if lin.bias is None else lin.bias.detach().to(keep, compute_dtype)
             new = cls(
                 q.to(keep) if spill is None else spill.store(q),
@@ -897,8 +1053,10 @@ def quantize_int8_weight_(
                 bias,
                 lin.in_features,
                 lin.out_features,
+                rot,
             )
-            new.act_int8 = bool(act_int8)
+            new.act_int8 = bool(act_int8) and (bool(rot) or not rot_group)
+            stats["rotated"] = stats.get("rotated", 0) + bool(rot)
             del w, q, scale
         parent_name, _, attr = name.rpartition(".")
         parent = module.get_submodule(parent_name) if parent_name else module
@@ -912,7 +1070,7 @@ def quantize_int8_weight_(
             if isinstance(sub, cls):
                 continue
             for pname, p in list(sub.named_parameters(recurse = False)):
-                if p.dtype == torch.bfloat16 and p.dtype != compute_dtype:
+                if p.dtype in sources and p.dtype != compute_dtype:
                     p.data = p.data.to(keep, compute_dtype)
                 elif p.device != keep:
                     p.data = p.data.to(keep)
@@ -924,23 +1082,35 @@ def quantize_int8_weight_(
     return stats
 
 
+def _source_dtypes(stored_dtype: Any) -> tuple:
+    """Dtypes a routed component converts from: bf16, plus float32 for a float32-stored component."""
+    import torch
+    return (torch.bfloat16, torch.float32) if stored_dtype is torch.float32 else (torch.bfloat16,)
+
+
 def _keep_fp32_patterns(module: Any) -> tuple[str, ...]:
     pats = getattr(module, "_keep_in_fp32_modules", None) or ()
     strict = getattr(module, "_keep_in_fp32_modules_strict", None) or ()
     return tuple(str(p) for p in (*pats, *strict))
 
 
-def cast_resident_(module: Any, device: Any, compute_dtype: Any) -> None:
+def cast_resident_(
+    module: Any,
+    device: Any,
+    compute_dtype: Any,
+    stored_dtype: Any = None,
+) -> None:
     """Move ``module`` to ``device`` one tensor at a time, cast as the dense load would (fp32 for kept modules)."""
     import torch
 
+    sources = _source_dtypes(stored_dtype)
     dev = torch.device(device)
     keep = _keep_fp32_patterns(module)
     with torch.no_grad():
         for mname, sub in module.named_modules():
             want = torch.float32 if keep and any(k in mname for k in keep) else compute_dtype
             for pname, p in list(sub.named_parameters(recurse = False)):
-                dt = want if p.dtype == torch.bfloat16 else p.dtype
+                dt = want if p.dtype in sources else p.dtype
                 p.data = p.data.to(dev).to(dt)
             for bname, b in list(sub.named_buffers(recurse = False)):
                 if b is None:
@@ -1003,6 +1173,7 @@ def prepare_streamed_encoder_(
     module: Any,
     compute_dtype: Any,
     keep_mapping: bool = True,
+    stored_dtype: Any = None,
 ) -> int:
     """Layerwise-cast a memory-mapped bf16 encoder (or a denoiser kept dense, ``dense_denoiser``): Linear / Embedding
     weights keep their stored dtype, everything else converts now, including the owner of the first float parameter
@@ -1010,6 +1181,7 @@ def prepare_streamed_encoder_(
     import torch
     from diffusers.hooks import HookRegistry, apply_layerwise_casting
 
+    sources = _source_dtypes(stored_dtype)
     keep = _keep_fp32_patterns(module)
     streamable = (torch.nn.Linear, torch.nn.Embedding)
 
@@ -1022,7 +1194,7 @@ def prepare_streamed_encoder_(
     def _convert(sub: Any, want: Any) -> None:
         # fp32 buffers (RoPE ``inv_freq``) stay fp32, as in the dense load
         for pname, p in list(sub.named_parameters(recurse = False)):
-            if p.dtype == torch.bfloat16 and p.dtype != want:
+            if p.dtype in sources and p.dtype != want:
                 p.data = p.data.to(want)
         for bname, b in list(sub.named_buffers(recurse = False)):
             if b is not None and b.dtype == torch.bfloat16 and b.dtype != want:
@@ -1058,6 +1230,13 @@ def prepare_streamed_encoder_(
                 type(sub) in streamable
                 and not _kept(mname)
                 and mname != first_owner
+                # Z-Image casts the timestep to this weight's dtype before the Linear hook runs.
+                and not (
+                    mname == "t_embedder.mlp.0"
+                    and type(module).__name__ == "ZImageTransformer2DModel"
+                    and not keep_mapping
+                    and _env("UNSLOTH_ZIMAGE_MAPPED_TIMESTEP") not in ("0", "off", "false", "no")
+                )
                 and sub.weight.dtype != want
             ):
                 storage = sub.weight.dtype
@@ -1598,12 +1777,13 @@ class _EncoderPrefetcher:
         import torch
         self._side_stream().wait_stream(torch.cuda.current_stream(self.device))
 
-    def end(self) -> None:
+    def end(self, aborted: bool = False) -> None:
+        """``aborted``: the encode raised, so the layers it reached are no order to prefetch by."""
         if not self.active:
             return
         self.active = False
         self._halt()
-        if self.seen:
+        if self.seen and not aborted:
             self.order = list(self.seen)
 
     def onload(self, group: Any) -> None:
@@ -1655,6 +1835,7 @@ def install_encoder_prefetch(
         if torch.device(device).type != "cuda" or not torch.cuda.is_available():
             return 0
         from .diffusion_memory import GROUP_OFFLOAD_PIN_ENV, _offload_groups
+        from .diffusion_offload_prefetch import forward_raised
 
         if _env(GROUP_OFFLOAD_PIN_ENV) in ("0", "off", "false", "no"):
             return 0  # the ring is pinned memory: the user's "pin nothing" override wins
@@ -1686,7 +1867,9 @@ def install_encoder_prefetch(
 
             group.onload_ = disable(onload_) if callable(disable) else onload_
         module.register_forward_pre_hook(lambda *_a, **_k: pf.begin())
-        module.register_forward_hook(lambda *_a, **_k: pf.end(), always_call = True)
+        module.register_forward_hook(
+            lambda _m, _a, out: pf.end(aborted = forward_raised(out)), always_call = True
+        )
         setattr(module, ENCODER_PREFETCH_ATTR, pf)
         if logger is not None:
             logger.info(

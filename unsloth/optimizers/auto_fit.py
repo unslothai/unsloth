@@ -142,6 +142,9 @@ _TORCH_PER_PARAM = (
 )
 
 
+_TORCHAO_PER_PARAM = ("Adam8bit", "AdamW8bit", "Adam4bit", "AdamW4bit", "AdamFp8", "AdamWFp8")
+
+
 def _step_kind(optimizer):
     if _bnb_kind(optimizer):
         return "bitsandbytes"
@@ -150,6 +153,11 @@ def _step_kind(optimizer):
         return "torch"
     # transformers' Adafactor (optim="adafactor") factors each weight on its own as well.
     if cls.__module__.startswith("transformers.") and cls.__name__ == "Adafactor":
+        return "torch"
+    # torchao low-bit Adam / AdamW and Unsloth's AdamW4bit keep per-weight state.
+    if cls.__module__.startswith("torchao.optim") and cls.__name__ in _TORCHAO_PER_PARAM:
+        return "torch"
+    if getattr(cls, "_unsloth_per_weight_step", False) is True:
         return "torch"
     return None
 
@@ -383,6 +391,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self._pending_ids = set()
         self._pending_bytes = 0
         self._queued = set()
+        self._dropped_ids = set()
         groups = list(optimizer.param_groups)
         state = optimizer.state
         # Optimizer.__init__ re-adds the same group dicts through the forwarding properties below.
@@ -549,6 +558,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self._pending_ids = set()
         self._pending_bytes = 0
         self._queued = set()
+        self._dropped_ids = set()
 
     def _abort(self):
         """An exception ended this step (an OOM in a batch's update, a step hook raising): the weights stepped so
@@ -804,12 +814,19 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             return
         if self._measuring:
             self._account(params)
+            self._dropped_ids.clear()
             self._free_grads(params)
             return
         for p in params:
             if id(p) in self._done:
                 raise self._second_gradient(p)
-        self._clip(self._account(params))
+        info = self._account(params)
+        if self._dropped_ids:
+            params = [p for p in params if id(p) not in self._dropped_ids]
+            self._dropped_ids.clear()
+            if not params:
+                return
+        self._clip(info)
         self._step_only(params)
 
     def _account(self, params):
@@ -842,20 +859,62 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                     q  # this rank's share: the next step's P is reduced the same way
                 )
             # The previous step's squares of these tensors (a tensor new this step counts as unchanged).
-            previous = (
+            prev_vec = (
                 torch.stack(
                     [self._prev_sq.get(id(p), q).to(sq.device) for p, q in zip(group, parts)]
-                ).sum()
+                )
                 if estimate
                 else None
             )
+            previous = prev_vec.sum() if prev_vec is not None else None
             if self._fsdp:
-                both = torch.cat(
-                    [sq, previous.reshape(1) if previous is not None else sq.new_zeros(1)]
-                )
-                both = self._all_reduce(both)
-                sq, previous = both[:-1], (both[-1] if previous is not None else None)
-                norms = sq.sqrt()
+                # This batch steps before _finish_unused_vote (end of backward), so vote here.
+                fsdp2 = sys.modules.get("unsloth.models.fsdp2_native")
+                take = getattr(fsdp2, "_take_unused_pending", None)
+                flags, local_unused = take(group) if callable(take) else (None, False)
+                if flags is not None:
+                    n = len(group)
+                    flag_t = torch.tensor(flags, dtype = sq.dtype, device = sq.device)
+                    if prev_vec is not None:
+                        both = torch.cat([sq, prev_vec, flag_t])
+                    else:
+                        both = torch.cat([sq, sq.new_zeros(1), flag_t])
+                    both = self._all_reduce(both)
+                    fsdp2.FSDP2_UNUSED_VOTES[0] += 1
+                    sq = both[:n]
+                    if prev_vec is not None:
+                        prev_reduced = both[n : 2 * n]
+                        used_flags = both[2 * n :]
+                    else:
+                        prev_reduced = None
+                        used_flags = both[n + 1 :]
+                    dropped = (
+                        {i for i, v in enumerate(used_flags.tolist()) if v == 0.0}
+                        if local_unused
+                        else set()
+                    )
+                    if dropped:
+                        for i in dropped:
+                            group[i].grad = None
+                            self._cur_sq.pop(id(group[i]), None)
+                            self._dropped_ids.add(id(group[i]))
+                        fsdp2.FSDP2_UNUSED_SKIPPED[0] += len(dropped)
+                        keep = [i for i in range(n) if i not in dropped]
+                        if not keep:
+                            continue
+                        grads = [grads[i] for i in keep]
+                        sq = sq[keep]
+                        previous = prev_reduced[keep].sum() if prev_reduced is not None else None
+                    else:
+                        previous = prev_reduced.sum() if prev_reduced is not None else None
+                    norms = sq.sqrt()
+                else:
+                    both = torch.cat(
+                        [sq, previous.reshape(1) if previous is not None else sq.new_zeros(1)]
+                    )
+                    both = self._all_reduce(both)
+                    sq, previous = both[:-1], (both[-1] if previous is not None else None)
+                    norms = sq.sqrt()
             square = sq.sum()
             self._norm_sq[key] = square if key not in self._norm_sq else self._norm_sq[key] + square
             if previous is not None:
@@ -893,14 +952,20 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             elif final or self._prev_total is None:
                 total = seen
             elif self.clip == "lagged":
-                total = torch.maximum(seen, self._prev_total.to(norms.device))
+                # A non-finite previous norm (float32 squares overflowed) is no reference.
+                prev_total = self._prev_total.to(norms.device)
+                total = torch.where(
+                    torch.isfinite(prev_total), torch.maximum(seen, prev_total), seen
+                )
             else:
                 # (exact without a measuring pass, as when the step cannot be repeated, estimates the same way)
                 prev_seen = sum(
                     (v.to(norms.device) for v in self._prev_seen.values()), torch.zeros_like(seen)
                 )
                 ratio = self._prev_total.to(norms.device) / prev_seen.clamp_min(1e-30)
-                total = torch.where(prev_seen > 0, torch.maximum(seen, seen * ratio), seen)
+                # As cpu_offload_step's estimate: a non-finite ratio (inf / inf) falls back to seen.
+                usable = (prev_seen > 0) & torch.isfinite(ratio)
+                total = torch.where(usable, torch.maximum(seen, seen * ratio), seen)
             coef = torch.clamp(max_norm / (total.sqrt() + 1e-6), max = 1.0)
             per_tensor = False
             try:
@@ -1006,7 +1071,13 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                 left.append(p)
         if not left:
             return
-        self._clip(self._account(left), final = True)
+        info = self._account(left)
+        if self._dropped_ids:
+            left = [p for p in left if id(p) not in self._dropped_ids]
+            self._dropped_ids.clear()
+            if not left:
+                return
+        self._clip(info, final = True)
         # In batches of at most batch_bytes: a multi-tensor step's temporaries span its whole batch, and the
         # planner budgets them for one batch.
         batch, size = [], 0
@@ -1049,6 +1120,22 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         return loss
 
 
+def _state_size():
+    """optimizers/state_size.py (by path when this module was loaded without its package, as tests do)."""
+    if __package__:
+        from . import state_size
+        return state_size
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_unsloth_auto_fit_state_size",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "state_size.py"),
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _bitsandbytes_embedding_ids(model):
     ids = set()
     for module in model.modules():
@@ -1057,16 +1144,51 @@ def _bitsandbytes_embedding_ids(model):
     return ids
 
 
-def _state_bytes(optim_name, optimizer_cls, params, model):
-    """GPU bytes the optimizer state takes for `params` (paged state can live in host RAM: counted as 0)."""
-    name = (optim_name or "").lower()
+def _optimizer_label(optim_name, optimizer_cls):
+    """optim name + class name, lowercased; a class from bitsandbytes gets a "bnb" marker (priced as its state)."""
+    torchao = _state_size().torchao_layout_name(optimizer_cls)
+    if torchao is not None:
+        return torchao
     cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""
-    label = (name + " " + cls_name).lower()
-    if "paged" in label:
-        # Paged state lives in managed memory; bitsandbytes keeps tensors under 1e5 elements on the device.
-        return sum(p.numel() * 8 for p in params if p.numel() < 1e5)
+    label = ((optim_name or "") + " " + cls_name).lower()
+    if str(getattr(optimizer_cls, "__module__", "") or "").startswith("bitsandbytes"):
+        label += " bnb"
+    return label
+
+
+def _state_bytes(
+    optim_name,
+    optimizer_cls,
+    params,
+    model,
+    args = None,
+    world = 1,
+    options = None,
+):
+    """GPU bytes the optimizer state takes for `params` (paged state can live in host RAM: counted as 0)."""
+    label = _optimizer_label(optim_name, optimizer_cls)
     if "lomo" in label or "sgd" in label or "adafactor" in label:
         return 0
+    state_size = _state_size()
+    if state_size.bnb_layout(label) is not None:
+        return state_size.total_state_bytes(
+            label, params, model, args, world, options, paged_on_host = True
+        )
+    if "paged" in label:
+        return sum(p.numel() * 8 for p in params if p.numel() < 1e5)
+    # Unsloth Muon / 4-bit AdamW and torchao low-bit AdamW: their own state layouts (optimizers/state_size.py).
+    total_state_bytes = state_size.total_state_bytes
+    for known in (
+        "muon",
+        "adamw_4bit_unsloth",
+        "adamw_torch_8bit",
+        "adamw_torch_4bit",
+        "adamw_torch_fp8",
+    ):
+        if known in label or (known == "muon" and "unslothmuon" in label):
+            return total_state_bytes(known, params, model, args, world, options)
+    if "adamw4bit" in label:  # AdamW4bit / AdamW4bitFromTrainer passed as optimizer_cls
+        return total_state_bytes("adamw_4bit_unsloth", params, model, args, world, options)
     if "8bit" in label or "8_bit" in label:
         embedding = _bitsandbytes_embedding_ids(model) if model is not None else set()
         total = 0
@@ -1077,10 +1199,12 @@ def _state_bytes(optim_name, optimizer_cls, params, model):
             else:
                 total += n * 2 + (n // 256 + 1) * 8
         return total
-    if "lion" in label:
-        return sum(p.numel() * p.element_size() for p in params)
     if "bnb" in label or "32bit" in label:
         return sum(p.numel() * 8 for p in params)
+    # AdamWBF16 keeps float32 exp_avg / exp_avg_sq for bfloat16 weights (8 bytes per weight, not 4).
+    moment_dtype = getattr(optimizer_cls, "_unsloth_moment_dtype", None)
+    if isinstance(moment_dtype, torch.dtype):
+        return sum(p.numel() * moment_dtype.itemsize * 2 for p in params)
     if "adam" in label:
         # torch Adam / AdamW keep exp_avg and exp_avg_sq in the parameter's dtype.
         return sum(p.numel() * p.element_size() * 2 for p in params)
@@ -1126,15 +1250,18 @@ def _activation_bytes(model, seq, batch):
 
 
 def _loop_layer_ids(model):
-    """Decoder layers a looped model (a text config with loop_config.num_passes > 1, as Inkling-2) runs again."""
     config = getattr(model, "config", None)
     text = getattr(config, "text_config", None) or config
     loop = getattr(text, "loop_config", None)
     if isinstance(loop, dict):
         passes, start, end = loop.get("num_passes", 1), loop.get("core_start"), loop.get("core_end")
-    else:
+    elif loop is not None:
         passes = getattr(loop, "num_passes", 1)
         start, end = getattr(loop, "core_start", None), getattr(loop, "core_end", None)
+    else:
+        passes = getattr(text, "loop_num_passes", 1)
+        start = getattr(text, "loop_layer_index_start", None)
+        end = getattr(text, "loop_layer_index_end", None)
     try:
         if int(passes or 1) <= 1 or start is None or end is None:
             return set()
@@ -1195,26 +1322,47 @@ def plan_auto_fit(
     grads = sum(p.numel() * p.element_size() for p in params) // world
     largest = max((p.numel() for p in params), default = 0) // world
     largest_bytes = max((p.numel() * p.element_size() for p in params), default = 0) // world
-    optim_name = _optim_name(args)
+    optim_name = _state_size().resolve_optim_name(args) if args is not None else ""
     custom = getattr(trainer, "optimizer_cls_and_kwargs", None)
+    options, priced_args = None, args
     if optimizer_cls is None and custom is not None:
         optimizer_cls = custom[0]
         optim_name = ""
-    states = _state_bytes(optim_name, optimizer_cls, params, model) // world
-    label = (optim_name + " " + getattr(optimizer_cls, "__name__", "")).lower()
+        # The Trainer builds it from these kwargs, not from args.optim_args.
+        options, priced_args = dict(custom[1] or {}), None
+    states = (
+        _state_bytes(optim_name, optimizer_cls, params, model, priced_args, world, options) // world
+    )
+    label = _optimizer_label(optim_name, optimizer_cls)
     # Measured on Llama-3.2-3B and Qwen3-0.6B / Qwen3-4B full finetuning (adamw_8bit, Unsloth checkpointing):
     # the standard step peaks at gradients + state + about the activations. torch's foreach AdamW (without the
     # bfloat16 one-pass kernel) also holds a moment-sized temporary over the whole tensor list.
+    # bitsandbytes steps weight by weight, so any layout it prices (ademamix, lion_32bit) has no foreach temporary.
+    bnb = _state_size().bnb_layout(label) is not None
     per_weight = (
-        "8bit" in label or "bnb" in label or "paged" in label or "fused" in label or _sr_on(params)
+        bnb
+        or "8bit" in label
+        or "bnb" in label
+        or "paged" in label
+        or "fused" in label
+        or "4bit" in label
+        or "fp8" in label  # torchao low-bit Adam steps weight by weight
+        or "muon" in label
+        # AdamWBF16: a one-pass update kernel per weight batch, never a moment-sized temporary.
+        or isinstance(getattr(optimizer_cls, "_unsloth_moment_dtype", None), torch.dtype)
+        or _sr_on(params)
     )
     step_temp = 0 if per_weight else states // 2
+    if "muon" in label:
+        step_temp = _state_size().muon_workspace_bytes(params, model, priced_args, options, world)
     # In backward: the batch of ready gradients being stepped (at most the largest weight's size) and the
     # gradient that arrived while it waited. A multi-tensor update without a one-pass kernel (torch foreach
     # AdamW on float32 weights, or with stochastic rounding off) also holds a moment-sized temporary over that
     # batch. The largest weight (the embedding) is stepped last, once activations are freed, so it overlaps them.
     # The SGD tier (LOMO's update) keeps no state but steps a float32 copy of a weight and its gradient.
-    live = largest_bytes * 2 + (0 if per_weight else largest_bytes)
+    live = (
+        largest_bytes * 2 + (0 if per_weight else largest_bytes) + (step_temp if per_weight else 0)
+    )
     live_lomo = largest_bytes * 2 + largest * 8
     seq, batch = _seq_and_batch(trainer, model)
     activations = _activation_bytes(model, seq, batch)
@@ -1258,7 +1406,11 @@ def plan_auto_fit(
     owned_ids = {id(p) for p in owned}
     unowned = [p for p in params if id(p) not in owned_ids]
     unowned_bytes = sum(p.numel() * p.element_size() for p in unowned)
-    unowned_states = _state_bytes(optim_name, optimizer_cls, unowned, model) if unowned else 0
+    unowned_states = (
+        _state_bytes(optim_name, optimizer_cls, unowned, model, priced_args, 1, options)
+        if unowned
+        else 0
+    )
     largest_owned = max((p.numel() * p.element_size() for p in owned), default = 0)
     cpu_run = max(activations, largest_owned * 2)
     cpu_kept = cpu_run + owned_bytes if accumulation > 1 else cpu_run
@@ -1298,13 +1450,15 @@ def _cpu_step_owned(model, params):
     """The weights UNSLOTH_CPU_OPTIMIZER_STEP steps on the host (its _select_owned rule, before the optimizer exists:
     the group's Adam kind is checked once it does)."""
     shared = set()
+    keep = lambda owned: owned
     try:
-        from .cpu_offload_step import MIN_NUMEL, _shared_params
+        from .cpu_offload_step import MIN_NUMEL, _keep_fraction, _shared_params, cpu_step_fraction
         shared = _shared_params(model)
+        keep = lambda owned: _keep_fraction(owned, cpu_step_fraction())
     except Exception:
         MIN_NUMEL = 4096
-    return [
-        p
+    owned = [
+        (p, None)
         for p in params
         if p.dtype == torch.bfloat16
         and p.numel() >= MIN_NUMEL
@@ -1312,13 +1466,35 @@ def _cpu_step_owned(model, params):
         and type(p) in (torch.Tensor, torch.nn.Parameter)
         and id(p) not in shared
     ]
+    return [p for p, _ in keep(owned)]
 
 
-def _cpu_step_host_bytes(model, owned = None):
-    """Host RAM the CPU step pins: bfloat16 master, moments and gradient accumulator per owned weight (the float32
-    accumulator falls back to bfloat16 when RAM is short)."""
+def _cpu_step_host_bytes(
+    model,
+    owned = None,
+    ga_offload = False,
+):
+    """Host RAM the CPU step pins per owned weight: bfloat16 master and gradient, and moments that are float32 only
+    when they fit (cpu_offload_step._moment_dtype), so they never push the step out of RAM. ga_offload: plus the
+    pinned bfloat16 staging ring the micro-batch gradients pass through."""
     owned = owned if owned is not None else _cpu_step_owned(model, _trainable(model))
-    return sum(p.numel() for p in owned) * 8
+    numel = sum(p.numel() for p in owned)
+    try:
+        from .cpu_offload_step import _moment_dtype, _slot_dtype, _zoo_sr, moment_bytes
+        dtype = _moment_dtype(_zoo_sr(), numel)
+        # per weight: 4-bit falls back to 8-bit on a weight not a whole number of its blocks
+        moments = sum(p.numel() * moment_bytes(_slot_dtype(p.shape, dtype)) for p in owned)
+    except Exception:
+        moments = 4 * numel
+    ring = 0
+    if ga_offload and owned:
+        try:
+            from .cpu_offload_step import _ring_numel, ga_accumulator_dtype
+            sliced = ga_accumulator_dtype(numel) == torch.bfloat16
+            ring = 2 * _ring_numel([p.numel() for p in owned], sliced = sliced)
+        except Exception:
+            ring = 0
+    return int(numel * 4 + moments + ring)
 
 
 def _cpu_step_tier(
@@ -1360,9 +1536,14 @@ def _cpu_step_tier(
     need = plan["cpu_step"] if offload else plan["cpu_step_kept"]
     if need > plan["usable"]:
         return None
+    from .cpu_offload_step import _host_available
+
+    available = _host_available()
     try:
-        import psutil
-        if _cpu_step_host_bytes(model, owned) + (4 << 30) > psutil.virtual_memory().available:
+        if (
+            available is not None
+            and _cpu_step_host_bytes(model, owned, ga_offload = offload) + (4 << 30) > available
+        ):
             return None
     except Exception:
         pass
@@ -1613,6 +1794,15 @@ def _distributed(trainer, model):
     ):
         if _env_size(name) > 1:
             return None, f"{what} ({name})"
+    # SFTConfig(context_parallel_size = N) alone (no UNSLOTH_CP_SIZE): accelerate's parallelism_config keeps
+    # cp_size = 1 under FSDP2 (context_parallel.py owns the cp axis), so read the config and the CP manager.
+    manager = trainer.__dict__.get("_context_parallel_manager")
+    for size in (getattr(manager, "size", 1), getattr(args, "context_parallel_size", 1)):
+        try:
+            if int(size or 1) > 1:
+                return None, "context parallelism"
+        except (TypeError, ValueError):
+            pass
     accelerator = getattr(trainer, "accelerator", None)
     if accelerator is not None and accelerator.__dict__.get("_unsloth_pp_stage") is not None:
         return None, "pipeline parallelism"
@@ -1737,9 +1927,6 @@ def _blocker(
             "layerwise",
             "lomo",
             "schedule_free",
-            "torchao",
-            "torch_4bit",
-            "torch_8bit",
             "flash",
         )
     ):
@@ -1966,7 +2153,7 @@ _BUFFER_COPY_BYTES = 256 << 20
 
 
 def _snapshot_buffers(model):
-    """(module, name, buffer, version, copy) for every buffer: a forward can update buffers in place (BatchNorm's
+    """Snapshot buffers and their RoPE cache metadata: a forward can update buffers in place (BatchNorm's
     running statistics) or rebind them. Inference tensors are skipped: they cannot be updated in place. Copies are kept up to _BUFFER_COPY_BYTES in total (LLM buffers are a few
     MB: rotary frequencies, masks)."""
     out, budget = [], _BUFFER_COPY_BYTES
@@ -1985,14 +2172,25 @@ def _snapshot_buffers(model):
             if version is not None and nbytes <= budget:
                 copy = buffer.detach().clone()
                 budget -= nbytes
-            out.append((module, name, buffer, version, copy))
+            cache = {}
+            if name == "inv_freq" or name.endswith("_inv_freq"):
+                # RoPE growth/reset changes inv_freq and the attrs that gate its rebuild.
+                prefix = name[: -len("inv_freq")]
+                for attr in {
+                    "max_seq_len_cached",
+                    "attention_scaling",
+                    f"{prefix}max_seq_len_cached",
+                    f"{prefix}attention_scaling",
+                }:
+                    cache[attr] = (hasattr(module, attr), getattr(module, attr, None))
+            out.append((module, name, buffer, version, copy, cache))
     return out
 
 
 def _restore_buffers(saved):
     """Put every buffer back as it was. False when one changed in place without a copy to restore it from."""
     complete = True
-    for module, name, buffer, version, copy in saved:
+    for module, name, buffer, version, copy, cache in saved:
         if module._buffers.get(name) is not buffer:
             module._buffers[name] = buffer
         if copy is not None:
@@ -2001,6 +2199,11 @@ def _restore_buffers(saved):
                 buffer.copy_(copy)
         elif version is not None and buffer._version != version:
             complete = False
+        for attr, (existed, value) in cache.items():
+            if existed:
+                setattr(module, attr, value)
+            elif hasattr(module, attr):
+                delattr(module, attr)
     return complete
 
 
@@ -2306,10 +2509,17 @@ def install_auto_fit_optimizer(trainer):
         optimizer = getattr(trainer, "optimizer", None) or result
         fix_adalomo_state(optimizer)
         if tier == "cpu_step":
-            from .cpu_offload_step import _blocker as cpu_step_blocker, _innermost, _select_owned
+            from .cpu_offload_step import (
+                _blocker as cpu_step_blocker,
+                _innermost,
+                _keep_fraction,
+                _select_owned,
+                cpu_step_fraction,
+            )
 
+            selected = _select_owned(_innermost(optimizer), model)
             owned = (
-                [p for p, _ in _select_owned(_innermost(optimizer), model)]
+                [p for p, _ in _keep_fraction(selected, cpu_step_fraction())]
                 if optimizer is not None and cpu_step_blocker(trainer, optimizer) is None
                 else []
             )

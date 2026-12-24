@@ -30,12 +30,16 @@ import { useTrainingRuntimeStore } from "../stores/training-runtime-store";
 import type { TrainingConfigState, TrainingConfigStore } from "../types/config";
 import type { CheckFormatResponse } from "../types/datasets";
 import { cacheLocalPathMatchesSelection } from "./cache-reference";
+import { offloadForLayout } from "./parallel-plan";
 import {
   createDatasetCacheUsabilityIdentity,
   trainingDatasetCacheRejections,
 } from "./dataset-cache-rejection";
 import { checkDecisionDatasetColumns } from "./decision-dataset";
-import { shouldUseVisionDatasetCheck } from "./fresh-dataset-check";
+import {
+  readsOwnColumns,
+  shouldUseVisionDatasetCheck,
+} from "./fresh-dataset-check";
 import { isMissingLocalDatasetCacheError } from "./local-cache-errors";
 import { isRawTextDatasetFormat } from "./training-methods";
 import { normalizeTrainingStartError } from "./training-start-errors";
@@ -551,14 +555,24 @@ async function submitFreshTrainingRun(
     return attempt.cancel(translate(validation.errorKey));
   }
 
+  const built = buildTrainingStartPayload(
+    attempt.config,
+    hfToken,
+    getCachedSystemInfo(),
+    usePlatformStore.getState().isCpuTrainingHost(),
+  );
+  const parallelFields = currentParallelRequestFields();
+  const offloadLayers = offloadForLayout(built.offload_layers, parallelFields);
   const payload = {
-    ...buildTrainingStartPayload(
-      attempt.config,
-      hfToken,
-      getCachedSystemInfo(),
-      usePlatformStore.getState().isCpuTrainingHost(),
-    ),
-    ...currentParallelRequestFields(),
+    ...built,
+    ...parallelFields,
+    ...(offloadLayers === built.offload_layers
+      ? {}
+      : {
+          offload_layers: offloadLayers,
+          offload_vram_gb: null,
+          offload_vram_gb_per_device: null,
+        }),
   };
   if (!attempt.enterTransport()) {
     return false;
@@ -685,6 +699,7 @@ function needsManualMapping(
   isAudio: boolean,
 ): boolean {
   return (
+    !readsOwnColumns(config.trainingMethod) &&
     !isRawTextDatasetFormat(config.datasetFormat) &&
     (check.requires_manual_mapping ||
       check.detected_format === "custom_heuristic") &&

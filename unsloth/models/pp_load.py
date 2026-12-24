@@ -14,9 +14,7 @@ and calibration-forward inits are refused. 16-bit and pre-quantized bitsandbytes
 weight another rank owns is a storage-free Params4bit with its real QuantState shape).
 
 Quantizing on load (a bitsandbytes 4-bit BitsAndBytesConfig as quantization_config, transformers 5): transformers
-loads and quantizes every tensor as in a full load, and each tensor of a layer this rank's stages do not own (the
-embedding / head likewise) becomes a storage-free placeholder right after it is set, so a rank holds its own
-stages plus the tensor being converted. Owned weights and QuantStates are the full load's bytes. Under
+loads and quantizes this rank's owned tensors; an eligible off-stage one-to-one renamed tensor is never read. Under
 UNSLOTH_PP_SIZE it runs only when the whole 4-bit load would not fit the GPU (UNSLOTH_PP_SHARDED_LOAD=1 forces it,
 =0 keeps the full load).
 
@@ -134,9 +132,12 @@ def install_placeholder_aware_lora_init():
 
 def _split_for(model, mesh, schedule, config):
     from .pp_native import (
+        _PP_MOE_AUX_SCHEDULES,
         PPConfig,
         _find_parts,
         _refuse_unsupported,
+        _router_aux_off,
+        _text_config,
         check_multi_stage_dp,
         derive_pp_split,
     )
@@ -153,17 +154,27 @@ def _split_for(model, mesh, schedule, config):
             "Unsloth: pipeline_sharded_loading does not split per-layer input tables (Gemma 4 E2B / E4B) yet; load "
             "the whole model, then apply_pipeline_parallel."
         )
-    # The structural refusals (MoE, MLA, ...) before anything is read. Every weight of a fresh load is
-    # trainable until get_peft_model freezes it: those refusals run again at apply_pipeline_parallel.
+    # Trainability refusals wait for apply_pipeline_parallel (fresh loads are trainable).
     # at_load: a VLM's text-only decision waits for the split (Trainer / UNSLOTH_PP_TEXT_ONLY); towers load whole.
+    # Aux check reads router modules only (present on every rank, meta or not).
     flags = [(p, p.requires_grad) for p in model.parameters()]
     for p, _ in flags:
         p.requires_grad_(False)
     try:
-        _refuse_unsupported(model, parts, at_load = True, allow_moe = False)
+        moe = _refuse_unsupported(model, parts, at_load = True)
     finally:
         for p, flag in flags:
             p.requires_grad_(flag)
+    if (
+        moe is not None
+        and (spec.name not in _PP_MOE_AUX_SCHEDULES or v != 1)
+        and not _router_aux_off(parts.inner, _text_config(model))
+    ):
+        raise ValueError(
+            f"Unsloth: pipeline parallelism over a mixture-of-experts model ({type(parts.inner).__name__}) "
+            f"carries the router auxiliary loss with schedule = {' / '.join(map(repr, _PP_MOE_AUX_SCHEDULES))} "
+            f"(one stage per rank) only; got {spec.name!r} with {v} stages per rank."
+        )
     bounds = derive_pp_split(model, pp * v, config)
     local = stage_indices(spec, rank, pp, v)
     return parts, spec, v, bounds, tuple(local)
@@ -210,6 +221,7 @@ def _materialize(model, name, kwargs, mesh, plan, device):
         read_local,
         label = "pipeline parallel",
         fallback = "a full load, then apply_pipeline_parallel",
+        stacked_experts = True,
     )
     install_placeholder_aware_lora_init()
     guards = [model.register_forward_pre_hook(_refuse_unsplit_forward, with_kwargs = True)]
@@ -345,8 +357,9 @@ def _pipeline_loading(
         "quantized_hint": _QUANTIZED_HINT,
         "prequantized_hint": _QUANTIZED_HINT,
         "gguf_hint": (
-            "Drop pipeline_sharded_loading: apply_pipeline_parallel (or UNSLOTH_PP_SIZE) then splits the fully "
-            "loaded model, gguf_packed = True included."
+            "Load it with gguf_packed = True (each rank then reads only its stages' GGUF tensors), or drop "
+            "pipeline_sharded_loading: apply_pipeline_parallel (or UNSLOTH_PP_SIZE) then splits the fully "
+            "loaded model."
         ),
         "mesh_hint": "Unsloth: pipeline_sharded_loading takes a 1-D pp mesh (pass mesh['pp']).",
         "auto": auto,
@@ -386,6 +399,19 @@ def _pipeline_loading(
                 try:
                     return _load_quantizing(
                         real, cls, pretrained_model_name_or_path, args, kwargs, live
+                    )
+                finally:
+                    quantizing["active"] = False
+            if (
+                not live["active"]
+                and not quantizing["active"]
+                and _gguf_packed_on_load(kwargs)
+                and _gguf_sharded(live, pretrained_model_name_or_path, kwargs)
+            ):
+                quantizing["active"] = True
+                try:
+                    return _load_quantizing(
+                        real, cls, pretrained_model_name_or_path, args, kwargs, live, gguf = True
                     )
                 finally:
                     quantizing["active"] = False
@@ -479,10 +505,63 @@ def _quantized_load_bytes(name, kwargs):
     return total
 
 
+def _gguf_packed_on_load(kwargs):
+    """A gguf_packed load on a transformers whose loader routes tensors through set_param_for_module (5.x)."""
+    if not kwargs.get("gguf_file"):
+        return False
+    from .tp_native import _is_gguf_packed_load
+
+    if not _is_gguf_packed_load(kwargs):
+        return False
+    try:
+        from transformers import core_model_loading as loading
+    except Exception:
+        return False
+    return callable(getattr(loading, "set_param_for_module", None)) and isinstance(
+        getattr(loading, "WeightConverter", None), type
+    )
+
+
+def _gguf_file_bytes(name, kwargs):
+    import os
+
+    gguf_file = kwargs.get("gguf_file")
+    path = None
+    for candidate in (
+        os.path.join(str(name), kwargs.get("subfolder") or "", str(gguf_file)),
+        str(gguf_file),
+    ):
+        if os.path.isfile(candidate):
+            path = candidate
+            break
+    if path is None:
+        from transformers.utils import cached_file
+        path = cached_file(
+            name,
+            gguf_file,
+            cache_dir = kwargs.get("cache_dir"),
+            revision = kwargs.get("revision"),
+            token = kwargs.get("token"),
+            subfolder = kwargs.get("subfolder") or "",
+            local_files_only = True,
+        )
+    from .gguf_packed import gguf_split_paths
+
+    return sum(os.path.getsize(p) for p in gguf_split_paths(path))
+
+
+def _gguf_sharded(state, name, kwargs):
+    return _shard_by_size(state, kwargs, lambda: _gguf_file_bytes(name, kwargs))
+
+
 def _quantize_sharded(state, name, kwargs):
     """Whether this 4-bit quantize-on-load reads per stage: always under pipeline_sharded_loading (unless
     UNSLOTH_PP_SHARDED_LOAD=0); under UNSLOTH_PP_SIZE (auto) when UNSLOTH_PP_SHARDED_LOAD=1, or when the whole
     4-bit load exceeds 90% of the free memory of some rank's GPU (a collective over the pp mesh)."""
+    return _shard_by_size(state, kwargs, lambda: _quantized_load_bytes(name, kwargs))
+
+
+def _shard_by_size(state, kwargs, load_bytes):
     import os
 
     flag = str(os.environ.get("UNSLOTH_PP_SHARDED_LOAD", "")).strip()
@@ -502,7 +581,7 @@ def _quantize_sharded(state, name, kwargs):
     if device.type != "cuda":
         return False
     try:
-        nbytes = _quantized_load_bytes(name, kwargs)
+        nbytes = load_bytes()
     except Exception:
         nbytes = 0
     free = torch.cuda.mem_get_info(device)[0]
@@ -583,15 +662,145 @@ def _module_names(root):
     return {id(m): name for name, m in root.named_modules(remove_duplicate = False)}
 
 
-def _load_quantizing(real, cls, name, args, kwargs, state):
-    """Bnb 4-bit quantize-on-load per stage; off-stage tensors become placeholders when set."""
+class _DeferredRead:
+    __slots__ = ("job", "tensor", "device", "dtype", "counts")
+
+    def __init__(self, job, tensor, device, dtype, counts):
+        self.job, self.tensor, self.device = job, tensor, device
+        self.dtype, self.counts = dtype, counts
+
+    def __call__(self):
+        out = self.job()
+        if isinstance(out, torch.Tensor):
+            self.counts["read_bytes"] += out.numel() * out.element_size()
+            self.counts["read_tensors"] += 1
+        return out
+
+
+def _checkpoint_shape(tensor):
+    get_shape = getattr(tensor, "get_shape", None)
+    try:
+        shape = get_shape() if callable(get_shape) else getattr(tensor, "shape", None)
+        return None if shape is None else torch.Size(int(d) for d in shape)
+    except Exception:
+        return None
+
+
+_FOUR_BIT_TEMPLATES = {}
+
+
+def _offstage_params4bit(old, shape, device, dtype):
+    """The Params4bit Bnb4bitQuantize would install for a `shape` weight, without quantizing; None if ineligible."""
+    import copy
+    import math
+
+    import bitsandbytes as bnb
+
+    if not (
+        type(old).__name__ == "Params4bit"
+        and old.is_meta
+        and getattr(old, "quant_state", None) is None
+    ):
+        return None
+    if dtype not in (torch.float16, torch.bfloat16, torch.float32) or len(shape) != 2:
+        return None
+    if tuple(shape) != tuple(old.shape):
+        return None  # transposed (Conv1D) or mismatched: the normal read handles it
+    blocksize = getattr(old, "blocksize", None) or 64
+    storage = getattr(old, "quant_storage", torch.uint8)
+    key = (str(device), dtype, blocksize, bool(old.compress_statistics), old.quant_type, storage)
+    template = _FOUR_BIT_TEMPLATES.get(key)
+    if template is None:
+        _, template = bnb.functional.quantize_4bit(
+            torch.zeros((1, blocksize), dtype = dtype, device = device),
+            blocksize = blocksize,
+            compress_statistics = old.compress_statistics,
+            quant_type = old.quant_type,
+            quant_storage = storage,
+        )
+        _FOUR_BIT_TEMPLATES[key] = template
+    numel = math.prod(shape)
+    blocks = -(-numel // blocksize)
+    qs = copy.copy(template)
+    qs.shape = torch.Size(shape)
+    qs.absmax = torch.zeros((), dtype = template.absmax.dtype, device = device).expand(blocks)
+    if getattr(template, "state2", None) is not None:
+        state2 = copy.copy(template.state2)
+        nested = state2.blocksize or 256
+        state2.absmax = torch.zeros((), dtype = state2.absmax.dtype, device = device).expand(
+            -(-blocks // nested)
+        )
+        qs.state2 = state2
+    packed = (numel + 1) // (storage.itemsize * 2)
+    data = torch.zeros((), dtype = storage, device = device).expand(packed, 1)
+    new = bnb.nn.Params4bit(data, requires_grad = False, **old.__dict__)
+    new.quant_state = qs
+    new.bnb_quantized = True
+    if getattr(new, "module", None) is not None:
+        new.module.quant_state = qs
+    return new
+
+
+class _OffStage:
+    def __init__(self, target, value):
+        self.target, self.value = target, value
+
+    def convert(self, input_dict, *args, **kwargs):
+        return {self.target: self.value}
+
+
+class _OffStageGguf:
+    __slots__ = ("shape", "ggml_type", "nbytes")
+
+    def __init__(self, lazy):
+        self.shape = tuple(getattr(lazy, "shape", ()))
+        self.ggml_type = getattr(lazy, "ggml_type", None)
+        self.nbytes = _gguf_tensor_bytes(lazy)
+
+    def __getitem__(self, _):
+        return torch.empty(0, dtype = torch.uint8)
+
+
+def _gguf_tensor_bytes(lazy):
+    data = getattr(lazy, "data", None)
+    nbytes = getattr(data, "nbytes", None)
+    return int(nbytes) if nbytes is not None else 0
+
+
+def _zero_stride(t):
+    return isinstance(t, torch.Tensor) and t.numel() > 1 and all(s == 0 for s in t.stride())
+
+
+def _load_quantizing(
+    real,
+    cls,
+    name,
+    args,
+    kwargs,
+    state,
+    gguf = False,
+):
+    """Bnb 4-bit quantize-on-load per stage; with `gguf`, off-stage GGUF tensors are never read."""
     from transformers import core_model_loading as loading
 
     mesh = state["mesh"]
     schedule, config = state["plan"]
     set_param = loading.set_param_for_module
     plan = {}
-    counts = {"loaded_bytes": 0, "kept_bytes": 0, "placeholder_tensors": 0, "placeholder_numel": 0}
+    counts = {
+        "loaded_bytes": 0,
+        "kept_bytes": 0,
+        "placeholder_tensors": 0,
+        "placeholder_numel": 0,
+        "read_bytes": 0,
+        "read_tensors": 0,
+        "skipped_tensors": 0,
+        "skipped_numel": 0,
+        "gguf_read_bytes": 0,
+        "gguf_skipped_tensors": 0,
+        "gguf_skipped_bytes": 0,
+        "dropped_after_load": 0,
+    }
 
     def stage_plan(model):
         # The meta model as transformers built it (bitsandbytes Linear4bit already swapped in): the split
@@ -636,6 +845,11 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
         nbytes = p.numel() * p.element_size()
         counts["loaded_bytes"] += nbytes
         if not target_name.startswith(plan["prefixes"]):
+            if target_name in skipped:
+                raise RuntimeError(
+                    f"Unsloth: pipeline parallel quantize-on-load skipped reading {target_name}, which this rank "
+                    "keeps; set UNSLOTH_PP_SKIP_OFFSTAGE_READS=0."
+                )
             counts["kept_bytes"] += nbytes
             return
         if any(c.__name__ == "Params4bit" for c in type(p).__mro__):
@@ -661,15 +875,202 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
 
     from .fsdp2_load import sharded_load_memory
 
+    import inspect
+    import os
+
+    skip_reads = str(os.environ.get("UNSLOTH_PP_SKIP_OFFSTAGE_READS", "1")).strip() != "0"
+    spawn = getattr(loading, "spawn_materialize", None)
+    renaming = getattr(loading, "WeightRenaming", None)
+    rename_convert = renaming.__dict__.get("convert") if isinstance(renaming, type) else None
+    try:
+        spawn_args = inspect.signature(spawn) if callable(spawn) else None
+    except (TypeError, ValueError):
+        spawn_args = None
+    count_reads = spawn_args is not None
+    if not count_reads or not callable(rename_convert):
+        skip_reads = False
+    skip_plan = {}
+    skipped = set()
+
+    def deferred_read(*args, **kwargs):
+        out = spawn(*args, **kwargs)
+        if not callable(out) or hasattr(
+            out, "result"
+        ):  # a Future: async loading reads ahead anyway
+            return out
+        try:
+            bound = spawn_args.bind(*args, **kwargs).arguments
+        except TypeError:
+            return out
+        if bound.get("sharding_op") is not None or "tensor" not in bound:
+            return out
+        return _DeferredRead(out, bound["tensor"], bound.get("device"), bound.get("dtype"), counts)
+
+    def offstage_value(self, model, hf_quantizer):
+        if type(self) is not renaming or model is None or hf_quantizer is None:
+            return None
+        if len(self.target_patterns) != 1 or len(self.source_patterns) != 1:
+            return None
+        reads = list(getattr(self, "collected_tensors", {}).values())
+        if len(reads) != 1 or len(reads[0]) != 1 or not isinstance(reads[0][0], _DeferredRead):
+            return None
+        read = reads[0][0]
+        target = self.target_patterns[0]
+        if skip_plan.get("model") is not model:
+            skip_plan.clear()
+            skip_plan.update(stage_plan(model))
+        if not target.startswith(skip_plan["prefixes"]):
+            return None
+        module_path, _, pname = target.rpartition(".")
+        try:
+            module = model.get_submodule(module_path) if module_path else model
+        except AttributeError:
+            return None
+        old = module._parameters.get(pname)
+        shape = _checkpoint_shape(read.tensor)
+        if (
+            not isinstance(old, torch.Tensor)
+            or shape is None
+            or read.dtype is None
+            or read.device is None
+        ):
+            return None
+        quantize = self.quantization_operation
+        if quantize is not None:
+            if type(quantize).__name__ != "Bnb4bitQuantize":
+                return None
+            value = _offstage_params4bit(old, shape, torch.device(read.device), read.dtype)
+            if value is None:
+                return None
+            module._is_hf_initialized = True
+        else:
+            if type(old).__name__ == "Params4bit" or not read.dtype.is_floating_point:
+                return None
+            value = torch.zeros((), dtype = read.dtype, device = read.device).expand(shape)
+        return target, value
+
+    def convert_or_skip(self, layer_name, *args, **kwargs):
+        try:
+            found = offstage_value(self, kwargs.get("model"), kwargs.get("hf_quantizer"))
+        except Exception:
+            found = None
+        if found is None:
+            return rename_convert(self, layer_name, *args, **kwargs)
+        target, value = found
+        for reads in self.collected_tensors.values():
+            reads[:] = [lambda: torch.empty(0, device = "meta")]
+        previous = self.quantization_operation
+        self.quantization_operation = _OffStage(target, value)
+        try:
+            out = rename_convert(self, layer_name, *args, **kwargs)
+        finally:
+            self.quantization_operation = previous
+        skipped.add(target)
+        counts["skipped_tensors"] += 1
+        counts["skipped_numel"] += value.numel()
+        return out
+
+    gguf_skip = set()
+    gguf_hooks = []
+    if gguf:
+        import copy
+
+        import transformers.quantizers.quantizer_gguf as quantizer_module
+
+        from . import gguf_packed
+
+        quantizer_cls = quantizer_module.GgufHfQuantizer
+        converter = loading.WeightConverter
+        get_state_dict = quantizer_cls.__dict__["get_state_dict"]
+        converter_convert = converter.__dict__["convert"]
+        dequantize_rows = gguf_packed._dequantize_gguf_rows
+
+        def stage_state_dict(self, checkpoint_file, model):
+            # Off-stage one-to-one targets stay in the file; multi-target converters are still read.
+            state_dict = get_state_dict(self, checkpoint_file, model)
+            mapping = getattr(self, "mapping", None)
+            if not isinstance(state_dict, dict) or not mapping:
+                return state_dict
+            if plan.get("model") is not model:
+                plan.clear()
+                plan.update(stage_plan(model))
+            mapping = copy.deepcopy(mapping)
+            renamings = [e for e in mapping if isinstance(e, loading.WeightRenaming)]
+            converters = [e for e in mapping if isinstance(e, converter)]
+            many = {p for c in converters if len(c.target_patterns) > 1 for p in c.source_patterns}
+            params = {n for n, _ in model.named_parameters()}
+            out = {}
+            for key, lazy in state_dict.items():
+                target, pattern = loading.rename_source_key(key, renamings, converters)
+                if target in params and target.startswith(plan["prefixes"]) and pattern not in many:
+                    gguf_skip.add(target)
+                    out[key] = _OffStageGguf(lazy)
+                    counts["gguf_skipped_tensors"] += 1
+                    counts["gguf_skipped_bytes"] += out[key].nbytes
+                else:
+                    out[key] = lazy
+                    counts["gguf_read_bytes"] += _gguf_tensor_bytes(lazy)
+            return out
+
+        def convert_off_stage(self, layer_name, *args, **kwargs):
+            model = kwargs.get("model")
+            if layer_name not in gguf_skip or model is None:
+                return converter_convert(self, layer_name, *args, **kwargs)
+            stand_ins = [
+                t
+                for reads in self.materialize_tensors().values()
+                for t in reads
+                if isinstance(t, torch.Tensor)
+            ]
+            old = model.get_parameter(layer_name)
+            device = stand_ins[0].device if stand_ins else torch.device("cpu")
+            return {layer_name: torch.zeros((), dtype = old.dtype, device = device).expand(old.shape)}
+
+        def stage_dequantize_rows(packed, ggml_type, rows, cols, dtype, *rest, **more):
+            if _zero_stride(packed):
+                device = more.get("device")
+                return torch.zeros(
+                    (), dtype = dtype, device = packed.device if device is None else device
+                ).expand(rows, cols)
+            return dequantize_rows(packed, ggml_type, rows, cols, dtype, *rest, **more)
+
+        gguf_hooks = [
+            (quantizer_cls, "get_state_dict", get_state_dict, stage_state_dict),
+            (converter, "convert", converter_convert, convert_off_stage),
+            (gguf_packed, "_dequantize_gguf_rows", dequantize_rows, stage_dequantize_rows),
+        ]
     loading.set_param_for_module = set_and_drop
+    if count_reads:
+        loading.spawn_materialize = deferred_read
+    if skip_reads:
+        renaming.convert = convert_or_skip
+    for owner_, attr, _, hook in gguf_hooks:
+        setattr(owner_, attr, hook)
     state["active"] = True
     try:
         with sharded_load_memory(mesh.size(), keep):
             loaded = real(cls, name, *args, **kwargs)
     finally:
         loading.set_param_for_module = set_param
+        if count_reads:
+            loading.spawn_materialize = spawn
+        if skip_reads:
+            renaming.convert = rename_convert
+        for owner_, attr, saved, _ in gguf_hooks:
+            setattr(owner_, attr, saved)
         state["active"] = False
     model = loaded[0] if isinstance(loaded, tuple) else loaded
+    if gguf and plan.get("model") is model:
+        # The load made new Parameters: mark the off-stage ones, drop any still holding storage.
+        for pname, p in list(model.named_parameters()):
+            if not pname.startswith(plan["prefixes"]) or is_placeholder(p):
+                continue
+            if not _zero_stride(p):
+                module_path, _, leaf = pname.rpartition(".")
+                module = model.get_submodule(module_path) if module_path else model
+                p = module._parameters[leaf] = _placeholder_param(p, p.device)
+                counts["dropped_after_load"] += 1
+            setattr(p, _PLACEHOLDER, True)
     if plan.get("model") is not model:
         raise RuntimeError(
             "Unsloth: pipeline parallel quantize-on-load: transformers set no tensor through "
@@ -694,13 +1095,26 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
         "stages_per_rank": plan["v"],
         "bounds": [tuple(b) for b in plan["bounds"]],
         "local_stages": plan["local"],
-        "quantized_on_load": True,
+        "quantized_on_load": not gguf,
+        "gguf_packed": bool(gguf),
         "placeholder_tensors": len(live),
         "placeholder_numel": counts["placeholder_numel"],
         "loaded_numel": None,
-        "read_bytes": counts["loaded_bytes"],
+        # read_bytes: checkpoint bytes read, or the installed bytes if reads are uncounted (read-ahead threads).
+        "read_bytes": counts["read_bytes"] if counts["read_tensors"] else counts["loaded_bytes"],
+        "read_tensors": counts["read_tensors"],
+        "skipped_reads": counts["skipped_tensors"],
+        "skipped_read_numel": counts["skipped_numel"],
+        "installed_bytes": counts["loaded_bytes"],
         "kept_bytes": counts["kept_bytes"],
     }
+    if gguf:
+        model.__dict__[_MARK].update(
+            gguf_read_bytes = counts["gguf_read_bytes"],
+            gguf_skipped_tensors = counts["gguf_skipped_tensors"],
+            gguf_skipped_bytes = counts["gguf_skipped_bytes"],
+            dropped_after_load = counts["dropped_after_load"],
+        )
     state["models"].append(model)
     return loaded
 

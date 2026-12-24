@@ -14,9 +14,19 @@ from typing import Optional
 
 from utils.log_retention import DEFAULT_KEEP
 
+
+def _server_engine_log_families() -> dict:
+    try:
+        from core.inference.engine_specs import SERVER_ENGINES
+    except Exception:
+        return {}
+    return {name: (f"logs/{name}", f"{name}-*.log") for name in SERVER_ENGINES}
+
+
 MANAGED_ENGINE_LOG_FAMILIES = {
     "sglang": ("logs/sglang", "sglang-*.log"),
     "vllm": ("logs/vllm", "vllm-*.log"),
+    **_server_engine_log_families(),
 }
 # (subdirectory under a studio home, filename glob). backend-* is the Tauri shell's capture of backend stdout, and the only record that exists when the backend dies before disk logging starts. Python writers are run.py:_setup_server_disk_logging and the llama / diffusion runners in core/inference/llama_cpp.py; the desktop families come from src-tauri/src/diagnostics/phase_log.rs and land in the logs directory ITSELF, with tauri.log at the home root.
 FAMILIES: dict[str, tuple[str, str]] = {

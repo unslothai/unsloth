@@ -74,6 +74,31 @@ def test_q_galore_refuses_a_model_with_no_projectable_parameters():
         )
 
 
+def test_q_galore_refusal_does_not_point_at_native_fsdp2():
+    import torch
+    import torch.nn as nn
+    from types import SimpleNamespace
+    from unsloth.trainer import QGaloreConfig
+    from unsloth.models.fsdp2_native import _refuse_q_galore
+
+    with pytest.raises(ValueError, match = "cannot train with q_galore_config"):
+        _refuse_q_galore(SimpleNamespace(q_galore_config = QGaloreConfig(rank = 8)))
+
+    flattened = nn.Module()
+    flattened.register_parameter("_flat_param", nn.Parameter(torch.ones(64)))
+    args = SimpleNamespace(learning_rate = 1e-3, weight_decay = 0.0)
+    trainer = SimpleNamespace(args = args, model = flattened, optimizer = None)
+    with pytest.raises(ValueError, match = "no parameter matched") as caught:
+        UnslothTrainer._create_q_galore_optimizer(
+            trainer,
+            QGaloreConfig(rank = 8, weight_quant = False),
+            None,
+        )
+    message = str(caught.value)
+    assert "Use FSDP2" not in message, message
+    assert "without FSDP" in message, message
+
+
 def test_q_galore_still_builds_when_parameters_are_projectable():
     """The guard must not fire on an ordinary unwrapped model."""
     import torch

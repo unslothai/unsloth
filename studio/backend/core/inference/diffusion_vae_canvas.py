@@ -9,7 +9,7 @@ The stock stitch blends every tile with its RAW upper and left neighbours, so wh
 are overwritten (a constant 0 / 1 / 2 / 3 grid reads 2.0 at an interior corner pixel that belongs to tile 0). Here
 every tile is added into one preallocated output with the separable stock ramps (same formula, same dtype as
 ``_blend``): a normalised overlap-add. Outside the four-tile corners that is bit-identical to the stock stitch; in
-them it is the overlap-add the ramps describe. It also drops the per-row and final concatenations.
+them it is the overlap-add the ramps describe.
 
 Levers, each with its own switch (``0`` turns it off):
 - canvas: ``UNSLOTH_DIFFUSION_VAE_CANVAS`` (off = the stock stitch);
@@ -17,7 +17,8 @@ Levers, each with its own switch (``0`` turns it off):
   ``N`` forces N);
 - tile graphs: ``UNSLOTH_DIFFUSION_VAE_TILE_GRAPHS`` (one CUDA graph per tile batch shape, replicas on their own
   streams and pools, one replica on ROCm; raced in place on the real tiles against eager, eager kept unless a graph
-  arm is faster by the margin, each replica checked ``torch.equal`` to eager first; ``1`` / ``N`` force N replicas);
+  arm is faster by the margin, each replica checked ``torch.equal`` to eager first; ``1`` / ``N`` force N replicas;
+  Windows ROCm takes none unless forced);
 - half decoder: ``UNSLOTH_DIFFUSION_VAE_HALF`` (fp16 block GEMMs and attention for ViT decoders whose norms,
   scales and residual stream are pinned fp32; every decode is probed for non-finite or flat output, which re-decodes
   in fp32 and keeps fp32 for the load).
@@ -28,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import os
+import sys
 import threading
 import types
 import weakref
@@ -130,7 +132,7 @@ def stock_tiling(vae: Any) -> bool:
 
 def axis_ok(starts: list, lengths: list, overlaps: list, total: int, ratio: int) -> bool:
     """The layout the canvas handles: latent-aligned tiles from 0 to ``total``, each next tile starting where the
-    previous one's trailing overlap begins, overlaps > 0 and never three tiles over one pixel."""
+    previous one's trailing overlap begins and all overlaps positive."""
     n = len(starts)
     if n == 0 or len(lengths) != n or len(overlaps) != n - 1:
         return False
@@ -143,8 +145,6 @@ def axis_ok(starts: list, lengths: list, overlaps: list, total: int, ratio: int)
         if e <= 0:
             return False
         if e > min(lengths[k], lengths[k + 1]) or starts[k + 1] != starts[k] + lengths[k] - e:
-            return False
-        if k > 0 and overlaps[k - 1] + e > lengths[k]:
             return False
     return True
 
@@ -171,19 +171,31 @@ def axis_ramps(lengths: list, overlaps: list, dtype: Any, device: Any) -> list:
 
 
 class Canvas:
-    """One preallocated output; ``add`` accumulates a tile with its separable ramp weights."""
+    """Add tiles in row-major order."""
 
-    __slots__ = ("out", "ys", "xs", "wy", "wx", "_w", "ylen", "xlen")
+    __slots__ = ("out", "ys", "xs", "wy", "wx", "_w", "ylen", "xlen", "ordered", "left")
 
     def __init__(self, like: Any, height: int, width: int, y: tuple, x: tuple) -> None:
         import torch
 
         ys, ylen, yov = y
         xs, xlen, xov = x
-        self.out = torch.zeros(
-            (*like.shape[:-2], height, width), dtype = like.dtype, device = like.device
-        )
         self.ys, self.xs, self.ylen, self.xlen = ys, xs, ylen, xlen
+        self.ordered = any(
+            ov[k - 1] + ov[k] > lengths[k]
+            for lengths, ov in ((ylen, yov), (xlen, xov))
+            for k in range(1, len(ov))
+        )
+        shape = (*like.shape[:-2], height, width)
+        if self.ordered:
+            self.out = like.new_empty(shape)
+            self.left = None
+            self.wy = [
+                (torch.arange(e, device = like.device, dtype = like.dtype) / e)[:, None] for e in yov
+            ]
+            self.wx = [torch.arange(e, device = like.device, dtype = like.dtype) / e for e in xov]
+            return
+        self.out = torch.zeros(shape, dtype = like.dtype, device = like.device)
         self.wy = axis_ramps(ylen, yov, like.dtype, like.device)
         self.wx = axis_ramps(xlen, xov, like.dtype, like.device)
         self._w: dict = {}
@@ -197,7 +209,27 @@ class Canvas:
     def add(self, i: int, j: int, tile: Any) -> None:
         y, x = self.ys[i], self.xs[j]
         view = self.out[..., y : y + self.ylen[i], x : x + self.xlen[j]]
-        view.add_(tile * self.weight(i, j))
+        if not self.ordered:
+            view.add_(tile * self.weight(i, j))
+            return
+
+        # The top blend reads the previous row already in the canvas; never edit decoder output.
+        if i or j:
+            tile = tile.clone()
+        if i:
+            w = self.wy[i - 1]
+            top = tile[..., : w.shape[0], :]
+            top.copy_(view[..., : w.shape[0], :] * (1 - w) + top * w)
+        if j:
+            w = self.wx[j - 1]
+            side = tile[..., : w.shape[0]]
+            side.copy_(self.left * (1 - w) + side * w)
+        self.left = None
+        if j < len(self.wx):
+            overlap = self.wx[j].shape[0]
+            self.left = tile[..., -overlap:].clone()
+            tile = tile[..., :-overlap]
+        view[..., : tile.shape[-1]].copy_(tile)
 
 
 def oracle_stitch(tiles: list, y: tuple, x: tuple) -> Any:
@@ -292,6 +324,10 @@ def _is_rocm() -> bool:
     return is_rocm_torch(torch)
 
 
+def _windows_rocm() -> bool:
+    return sys.platform == "win32" and _is_rocm()
+
+
 class _Replica:
     __slots__ = ("graph", "stream", "static_in", "static_out", "done", "consumed", "bytes", "pool")
 
@@ -369,8 +405,10 @@ class TileGraphs:
             CAPTURE_MODE,
             CaptureRefused,
             _capturing,
+            capture_stream_idle,
             refuse_if_exhausted,
             retire_failed_capture,
+            settle_after_failed_capture,
         )
 
         while len(self.replicas) < n and self.failed is None:
@@ -392,6 +430,7 @@ class TileGraphs:
                 # A private pool per replica: replicas replay concurrently, so they must not share memory.
                 pool = torch.cuda.graph_pool_handle()
                 with torch.cuda.stream(stream), _capturing():
+                    own_stream = stream if capture_stream_idle(stream) else None
                     try:
                         graph.capture_begin(pool = pool, capture_error_mode = CAPTURE_MODE)
                         try:
@@ -399,7 +438,7 @@ class TileGraphs:
                         finally:
                             graph.capture_end()
                     except BaseException as exc:
-                        retire_failed_capture(graph, pool, exc)
+                        retire_failed_capture(graph, pool, exc, stream = own_stream)
                         graph = None
                         raise
                 main.wait_stream(stream)
@@ -423,6 +462,10 @@ class TileGraphs:
                 # Another thread is recording, or replica work did not drain: nothing recorded, retry later.
                 return None
             except Exception as exc:  # noqa: BLE001 - the decode stays eager
+                if "already recording" not in str(exc):
+                    settle_after_failed_capture(
+                        self.device
+                    )  # before the eager decode, as GraphedForward
                 self.failed = f"{type(exc).__name__}: {exc}"[:200]
                 self.drop()
                 return False
@@ -563,11 +606,6 @@ def _stats(vae: Any) -> dict:
     return vae.__dict__.setdefault("_unsloth_canvas_stats", {})
 
 
-def _global_graphs_off() -> bool:
-    from .diffusion_cuda_graph import cuda_graph_disabled
-    return cuda_graph_disabled()
-
-
 def _graph_arms(vae: Any, device: Any) -> tuple:
     from .diffusion_cuda_graph import cuda_graph_disabled
 
@@ -578,6 +616,8 @@ def _graph_arms(vae: Any, device: Any) -> tuple:
         return ()
     if forced is not None:
         return (1,) if _is_rocm() else (forced,)
+    if _windows_rocm():
+        return ()  # HIP graphs on Windows PAL wait on rocm-systems#12952 and #15521
     return GRAPH_REPLICAS_ROCM if _is_rocm() else GRAPH_REPLICAS
 
 
@@ -859,7 +899,7 @@ def install(
             levers.append(LEVER_CANVAS)
         if speed and cuda and tile_batch_setting() != 1:
             levers.append(LEVER_TILE_BATCH)
-        if vae._unsloth_canvas_graphs and tile_graphs_setting() != 0 and not _global_graphs_off():
+        if dev is not None and _graph_arms(vae, dev):
             levers.append(LEVER_TILE_GRAPHS)
         want_half = half and speed and cuda and half_enabled() and half_decoder_ok(vae)
         if want_half and not vae.__dict__.get("_unsloth_canvas_half"):

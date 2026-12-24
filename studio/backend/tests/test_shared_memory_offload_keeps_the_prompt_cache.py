@@ -219,73 +219,34 @@ _CAPS = {"supports_cache_ram": True, "ctx_checkpoints_flag": "--ctx-checkpoints"
 
 def test_the_retry_applies_the_tuning_when_nothing_states_it():
     assert LlamaCppBackend._retry_cache_tuning_flags(
-        ["llama-server", "-m", "x.gguf"],
-        cache_ram = None,
-        ctx_checkpoints = None,
-        server_caps = _CAPS,
-    ) == ["--cache-ram", "0", "--ctx-checkpoints", "0"]
+        ["llama-server", "-m", "x.gguf"], cache_ram = None, server_caps = _CAPS
+    ) == ["--cache-ram", "0"]
+
+
+def test_the_retry_never_zeroes_context_checkpoints():
+    # A hybrid or SWA model with none re-reads the whole prompt every turn.
+    flags = LlamaCppBackend._retry_cache_tuning_flags(
+        ["llama-server", "-m", "x.gguf"], cache_ram = None, server_caps = _CAPS
+    )
+    assert "--ctx-checkpoints" not in flags
 
 
 def test_the_retry_does_not_overrule_a_cache_flag_the_command_already_states():
     # The extras are already in cmd, so appending here would win last-wins, the reverse of launch.
-    flags = LlamaCppBackend._retry_cache_tuning_flags(
+    for cmd in (
         ["llama-server", "-m", "x.gguf", "--cache-ram", "8192"],
-        cache_ram = None,
-        ctx_checkpoints = None,
-        server_caps = _CAPS,
-    )
-    assert flags == ["--ctx-checkpoints", "0"]
-
-    assert (
-        LlamaCppBackend._retry_cache_tuning_flags(
-            ["llama-server", "--cache-ram=8192", "--ctx-checkpoints=4"],
-            cache_ram = None,
-            ctx_checkpoints = None,
-            server_caps = _CAPS,
-        )
-        == []
-    )
-
-
-def test_the_retry_reads_the_short_spellings_as_the_same_settings():
-    # -cram and -ctxcp are accepted aliases; appending the long form would zero the user's value.
-    assert (
-        LlamaCppBackend._retry_cache_tuning_flags(
-            ["llama-server", "-cram", "8192", "-ctxcp", "4"],
-            cache_ram = None,
-            ctx_checkpoints = None,
-            server_caps = _CAPS,
-        )
-        == []
-    )
-
-    assert LlamaCppBackend._retry_cache_tuning_flags(
+        ["llama-server", "--cache-ram=8192"],
         ["llama-server", "-cram", "8192"],
-        cache_ram = None,
-        ctx_checkpoints = None,
-        server_caps = _CAPS,
-    ) == ["--ctx-checkpoints", "0"]
-    assert LlamaCppBackend._retry_cache_tuning_flags(
-        ["llama-server", "-ctxcp=4"],
-        cache_ram = None,
-        ctx_checkpoints = None,
-        server_caps = _CAPS,
-    ) == ["--cache-ram", "0"]
-
-
-def test_the_retry_reads_the_other_checkpoint_alias_as_the_same_setting():
-    assert LlamaCppBackend._retry_cache_tuning_flags(
-        ["llama-server", "--swa-checkpoints", "4"],
-        cache_ram = None,
-        ctx_checkpoints = None,
-        server_caps = _CAPS,
-    ) == ["--cache-ram", "0"]
+    ):
+        assert (
+            LlamaCppBackend._retry_cache_tuning_flags(cmd, cache_ram = None, server_caps = _CAPS) == []
+        ), cmd
 
 
 def test_the_retry_skips_what_the_build_and_the_fields_already_own():
     assert (
         LlamaCppBackend._retry_cache_tuning_flags(
-            ["llama-server"], cache_ram = 4096, ctx_checkpoints = 8, server_caps = _CAPS
+            ["llama-server"], cache_ram = 4096, server_caps = _CAPS
         )
         == []
     )
@@ -293,7 +254,6 @@ def test_the_retry_skips_what_the_build_and_the_fields_already_own():
         LlamaCppBackend._retry_cache_tuning_flags(
             ["llama-server"],
             cache_ram = None,
-            ctx_checkpoints = None,
             server_caps = {"supports_cache_ram": False, "ctx_checkpoints_flag": None},
         )
         == []

@@ -2,6 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { modelErrorParts } from "@/lib/model-error-message";
+import {
+  dismissLoadFailureToasts,
+  LOAD_FAILURE_TOAST_DURATION,
+  trackLoadFailureToast,
+} from "@/lib/load-failure-toasts";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import {
@@ -196,6 +201,8 @@ import {
   useNvfp4DiffusionKnown,
 } from "@/hooks/use-host-class";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
+import { recipeModelReloadNote, recipeModelToReload } from "@/lib/recipe-precision";
+import { ggufQuantLabel } from "@/features/model-picker";
 import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
 import { loraFuseLabel } from "@/features/images/lib/lora-fuse";
 import { reseedAction } from "@/lib/failed-load-reseed";
@@ -278,7 +285,7 @@ import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
 import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
-import { watchSavingPhase } from "@/lib/swap-save-phase";
+import { WAITING_FOR_PREVIOUS_LOAD, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { loadGalleryUntil } from "@/lib/gallery-deep-link";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
@@ -629,12 +636,23 @@ function loadFraction(p: VideoLoadProgress): number | null {
   return Math.min(1, p.downloaded_bytes / p.expected_bytes);
 }
 
+const LOAD_BUTTON_CLASS = "!h-[calc(34px*var(--ui-space-scale,1))] rounded-full text-xs";
+
 function loadStatus(p: VideoLoadProgress) {
   if (p.phase === "saving_chat_context") {
     return {
       title: "Saving chat context…",
       brief: "Saving chat context",
       message: "Saving the chat model's context so it can resume after this load.",
+      progressPercent: null,
+      progressLabel: null,
+    };
+  }
+  if (p.phase === WAITING_FOR_PREVIOUS_LOAD) {
+    return {
+      title: "Waiting for the previous load to stop…",
+      brief: "Waiting for the previous load",
+      message: "The load you stopped is still giving its memory back. This model loads right after that.",
       progressPercent: null,
       progressLabel: null,
     };
@@ -862,24 +880,29 @@ function LoadedBuildSummary({ status }: { status: VideoStatus | null }) {
 function reportLoadFailure(failure: unknown, fallback: string): void {
   const text = failureMessage(failure).trim();
   if (isMultiModelRefusal(null, refusalHeadersOf(failure), text)) {
-    toast.error(MULTI_MODEL_REFUSAL_TITLE, { description: text || fallback, action: modelMemorySettingsAction() });
+    trackLoadFailureToast(toast.error(MULTI_MODEL_REFUSAL_TITLE, {
+      description: text || fallback,
+      action: modelMemorySettingsAction(),
+      duration: LOAD_FAILURE_TOAST_DURATION,
+    }));
     return;
   }
   if (text && isPrecisionRefusal(text)) {
-    toast.error(PRECISION_REFUSAL_TITLE, { description: text });
+    trackLoadFailureToast(toast.error(PRECISION_REFUSAL_TITLE, { description: text, duration: LOAD_FAILURE_TOAST_DURATION }));
     return;
   }
   if (isGuardrailInstallRefusal(text)) {
     // Owner only: the install writes into Studio's own environment.
-    toast.error(COSMOS_GUARDRAIL_TITLE, {
+    trackLoadFailureToast(toast.error(COSMOS_GUARDRAIL_TITLE, {
       description: text,
       action: isAccountOwner()
         ? { label: "Install guardrail", onClick: () => void installCosmosGuardrail() }
         : undefined,
-    });
+      duration: LOAD_FAILURE_TOAST_DURATION,
+    }));
     return;
   }
-  modelErrorToast(text || fallback);
+  trackLoadFailureToast(modelErrorToast(text || fallback, { duration: LOAD_FAILURE_TOAST_DURATION }));
 }
 
 const COSMOS_GUARDRAIL_TITLE = "The Cosmos safety checker needs cosmos-guardrail";
@@ -2757,6 +2780,11 @@ function VideoGenerator({
     }
   }, []);
 
+  // Read at restore time without rebuilding restoreSettings on every status poll.
+  const restoreStatusRef = useRef(status);
+  useEffect(() => {
+    restoreStatusRef.current = status;
+  }, [status]);
   // Load a clip's recipe back into the form inputs.
   const restoreSettings = useCallback(
     (video: GalleryVideo) => {
@@ -2826,6 +2854,10 @@ function VideoGenerator({
           ? `Settings restored. Add ${conditioned} again to reproduce this clip.`
           : "Settings restored to inputs",
       );
+      const reloadModel = recipeModelToReload(video, restoreStatusRef.current, ggufQuantLabel);
+      if (reloadModel) {
+        toast.info(`This clip was made with ${reloadModel}`, { description: recipeModelReloadNote(video, "clip") });
+      }
     },
     [sizeLimits, durationOptions, fps, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown],
   );
@@ -2984,7 +3016,14 @@ function VideoGenerator({
         setStatusIfNewest(ticket, loaded);
         const evicted = pendingEvicted.current;
         pendingEvicted.current = [];
+        dismissLoadFailureToasts();
         toast.success("Model loaded", evictedToastOptions(evicted));
+        if (loaded.load_notice) {
+          toast.warning("Damaged model file", {
+            description: loaded.load_notice,
+            duration: 15000,
+          });
+        }
         setBusy(null);
         quantRevert.current?.commitRecipeClaim?.();
         quantRevert.current = null;
@@ -3196,7 +3235,7 @@ function VideoGenerator({
       try {
         const p = await readAfterUnload(pendingUnload, () => getVideoLoadProgress(signal));
         if (signal.aborted) return;
-        if (p.phase === "downloading" || p.phase === "finalizing") {
+        if (p.phase === "downloading" || p.phase === "finalizing" || p.phase === WAITING_FOR_PREVIOUS_LOAD) {
           setBusy("loading");
           dismissLoadToast();
           lastLoadSig.current = null;
@@ -3629,6 +3668,13 @@ function VideoGenerator({
         // The shared envelope's half of the incompatible-pairing check; video has no live path here.
         incompatible = plan.incompatible_reason ?? null;
         incompatibleCode = plan.incompatible_code ?? null;
+        if (plan.memory_notice) {
+          toast.warning("This model will be slow on this computer", {
+            id: "video-memory-notice",
+            description: plan.memory_notice,
+            duration: 20_000,
+          });
+        }
         if (!incompatible && plan.entries.length > 0) {
           const entries = diffusionStagingEntries(plan.entries, repoId, opts);
           if (entries.length === 0) return handleLoadRef.current(repoId, opts, advanced);
@@ -4177,6 +4223,7 @@ function VideoGenerator({
     if (request) handleDeployVideoAdapter(request);
   }, [active, deployRequest, handleDeployVideoAdapter]);
 
+  const [stoppingLoad, setStoppingLoad] = useState(false);
   // True only when the backend accepted the unload.
   const handleUnload = useCallback((): Promise<boolean> => {
     if (pendingUnload.current) return pendingUnload.current;
@@ -4207,6 +4254,7 @@ function VideoGenerator({
     };
     pendingUnload.current = unload().finally(() => {
       pendingUnload.current = null;
+      setStoppingLoad(false);
       // A restore during the wait set "loading" deliberately; keep its Cancel controls.
       setBusy((prev) => (prev === "unloading" ? null : prev));
     });
@@ -4219,6 +4267,7 @@ function VideoGenerator({
   // Cancelling a load IS the unload; only cache remains, so reloading resumes.
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
+    setStoppingLoad(true);
     if (await handleUnload()) {
       toast.info("Stopped loading the model", {
         description: "Anything already downloaded stays cached, so loading it again resumes.",
@@ -4690,11 +4739,8 @@ function VideoGenerator({
       >
         <DialogContent className="max-w-lg rounded-3xl">
           <DialogHeader>
-            <DialogTitle>Choose how MiniMax H3 should generate</DialogTitle>
-            <DialogDescription>
-              MiniMax H3 uses a separate denoiser for reference generation. Choose the mode you
-              want to load now. Shared components already on disk are reused.
-            </DialogDescription>
+            <DialogTitle>MiniMax H3 mode</DialogTitle>
+            <DialogDescription>Each mode loads its own model.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
             <Button
@@ -4704,9 +4750,9 @@ function VideoGenerator({
               onClick={() => chooseH3Task("fl2va")}
             >
               <span className="grid gap-1">
-                <span className="font-medium">Text and frames</span>
+                <span className="font-medium">Text / frames to video</span>
                 <span className="text-ui-11 font-normal leading-snug text-muted-foreground">
-                  Generate from text, with optional first and last frame images.
+                  A prompt, plus optional first and last frames.
                 </span>
               </span>
             </Button>
@@ -4717,9 +4763,9 @@ function VideoGenerator({
               onClick={() => chooseH3Task("ref2va")}
             >
               <span className="grid gap-1">
-                <span className="font-medium">References</span>
+                <span className="font-medium">Reference to video</span>
                 <span className="text-ui-11 font-normal leading-snug text-muted-foreground">
-                  Generate from reference pictures, videos and audio tracks.
+                  Images, videos or audio as references.
                 </span>
               </span>
             </Button>
@@ -4783,6 +4829,17 @@ function VideoGenerator({
             {/* The load's own cancel, beside the selector rather than inside it: the selector's eject needs
                 a resident model, so it is hidden for exactly the span a first load runs. A real button,
                 so it is keyboard reachable. Says "load", never "download": that Cancel stops another job. */}
+            {pageMode !== "train" && stoppingLoad && busy === "unloading" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={true}
+                className={LOAD_BUTTON_CLASS}
+              >
+                Stopping load…
+              </Button>
+            )}
             {pageMode !== "train" && busy === "loading" && (
               <Tooltip>
                 <TooltipTrigger asChild={true}>
@@ -4791,7 +4848,7 @@ function VideoGenerator({
                     variant="outline"
                     size="sm"
                     aria-label="Cancel load"
-                    className="!h-[calc(34px*var(--ui-space-scale,1))] rounded-full text-xs"
+                    className={LOAD_BUTTON_CLASS}
                     onClick={() => void handleCancelLoad()}
                   >
                     Cancel load
@@ -4900,7 +4957,7 @@ function VideoGenerator({
                     ? "Generate a video from a prompt, or from a start and end frame"
                     : supportsFirstFrame
                       ? "Generate a video from a prompt, or animate a start frame"
-                      : "Generate a video from a prompt"}
+                      : "Generate videos from prompts"}
               </p>
             </div>
 

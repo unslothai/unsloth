@@ -92,17 +92,13 @@ def _load_device() -> str:
     )
 
 
-# Lowercased substring match; EmbeddingGemma overflows float16 to NaN; use float32 or bfloat16.
-_FLOAT16_UNSAFE_MODELS = ("embeddinggemma",)
-
-
 def _load_dtype(device: str, name: str) -> str:
     """float32 on CPU, where fp16 BERT raises "not implemented for Half" and encode() answers by swapping the
     whole process to llama-server. float16 on an accelerator, except for models that cannot run in it: those
     get bf16 where the device has it natively, else float32."""
     if device == "cpu":
         return "float32"
-    if not any(m in name.lower() for m in _FLOAT16_UNSAFE_MODELS):
+    if not any(m in name.lower() for m in config.FLOAT16_UNSAFE_MODELS):
         return "float16"
     from core.training.diffusion_train_common import (
         native_bf16_supported,
@@ -432,7 +428,7 @@ def _refuse_custom_module(
 
 
 def _gate_st_custom_modules() -> None:
-    """Backport sentence-transformers 6.0's trust gate (CVE-2026-68770): before 6.0 a cached
+    """Backport sentence-transformers 6.0's trust gate: before 6.0 a cached
     model's modules.json could import repo-hosted classes without trust_remote_code."""
     try:
         import inspect
@@ -602,6 +598,12 @@ def _get(model_name: str | None = None):
             _install_torchao_stub_once()
             from sentence_transformers import SentenceTransformer
             from utils.hf_cache_settings import active_hf_hub_cache
+            from utils.torch_native_fallback import install as _keep_torch_bmm_working
+
+            _keep_torch_bmm_working()
+            from utils.transformers_backports import restore_torch_jit_script
+
+            restore_torch_jit_script()
 
             _gate_st_custom_modules()
             from utils.security import st_config_args
@@ -1512,6 +1514,34 @@ def encode_with_identity(
     if served is None:
         return vectors, embedding_identity(name)
     return vectors, _identity(_is_llama_backend(served), name, served, served_identity)
+
+
+def media_embedding_possible(model_name: str | None = None) -> bool:
+    name = model_name or config.effective_embedding_model()
+    return _backend_choice(_raw_backend(), name, _forced_backends.get(name)) in _LLAMA_ALIASES
+
+
+def encode_media_with_identity(images: list[bytes], *, model_name: str | None = None):
+    from .media import MediaEmbeddingUnsupported
+
+    name = model_name or config.effective_embedding_model()
+    if _backend_choice(_raw_backend(), name, _forced_backends.get(name)) not in _LLAMA_ALIASES:
+        raise MediaEmbeddingUnsupported()
+    backend = _get_backend(model_name)
+    if not _is_llama_backend(backend):
+        raise MediaEmbeddingUnsupported()
+    try:
+        vectors = backend.encode_media(images, model_name = model_name)
+    except RuntimeError:
+        # As encode(): an unload or device change retired this backend mid-document.
+        if not getattr(backend, "_closed", False):
+            raise
+        replacement = _get_backend(model_name)
+        if replacement is backend or not _is_llama_backend(replacement):
+            raise
+        backend = replacement
+        vectors = backend.encode_media(images, model_name = model_name)
+    return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 
 def warm(model_name: str | None = None) -> None:

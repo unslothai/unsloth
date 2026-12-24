@@ -7,12 +7,17 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import os
 import threading
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from loggers import get_logger
+
+from .diffusion_batched import host_memory_load_error, raise_if_host_memory_error
+from .diffusion_bg_compile import eager_forced as _bg_eager_forced, yield_point as _bg_yield_point
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = get_logger(__name__)
 
@@ -496,17 +501,12 @@ def _copy_file_chunks(
 
     import torch
 
+    from .diffusion_fast_load import read_exactly
+
     if torch.device(device).type != "cuda":
         with open(path, "rb", buffering = 0) as handle:
             for offset, size, flat, at in jobs:
-                view = memoryview(flat.numpy())[at : at + size]
-                handle.seek(offset)
-                got = 0
-                while got < size:
-                    read = handle.readinto(view[got:])
-                    if not read:
-                        raise EOFError(f"{path}: short read at {offset + got}")
-                    got += read
+                read_exactly(handle, offset, memoryview(flat.numpy())[at : at + size])
         return
     buffers = max(1, min(buffers, len(jobs)))
     from .host_pinning import host_pinning_allowed
@@ -528,14 +528,7 @@ def _copy_file_chunks(
             handle = open(path, "rb", buffering = 0)
             opened.append(handle)
         try:
-            view = memoryview(staging[slot].numpy())[:size]
-            handle.seek(offset)
-            got = 0
-            while got < size:
-                read = handle.readinto(view[got:])
-                if not read:
-                    raise EOFError(f"{path}: short read at {offset + got}")
-                got += read
+            read_exactly(handle, offset, memoryview(staging[slot].numpy())[:size])
         finally:
             handles.put(handle)
 
@@ -790,6 +783,38 @@ _LTX2_GUIDANCE_OFF: dict[str, float] = {
     "audio_modality_scale": 1.0,
     "audio_guidance_rescale": 0.0,
 }
+
+
+@contextlib.contextmanager
+def ltx2_audio_timing(pipe: Any, call: dict[str, Any], call_params: Any) -> Iterator[None]:
+    """Keep one audio token for one-frame LTX-2.x clips. The call dict is local to the render."""
+    if (
+        call.get("num_frames") != 1
+        or not call.get("frame_rate")
+        or not hasattr(pipe, "audio_hop_length")
+        or os.environ.get("UNSLOTH_LTX25_MIN_AUDIO", "1") == "0"
+    ):
+        yield
+        return
+    fps = float(call["frame_rate"])
+    hop = pipe.audio_hop_length
+    audio_rate = pipe.audio_sampling_rate / hop / pipe.audio_vae_temporal_compression_ratio
+    if round(1.0 / fps * audio_rate):
+        yield
+        return
+    if "motion_speed" in call_params:
+        # Video coordinates use frame_rate / motion_speed.
+        call["frame_rate"] = audio_rate
+        call["motion_speed"] = call.get("motion_speed", 1.0) * audio_rate / fps
+        yield
+        return
+
+    # Diffusers 0.41 uses frame_rate for video; scale only the audio hop, not the audio VAE, vocoder or mux rates.
+    try:
+        pipe.audio_hop_length = hop * audio_rate / fps
+        yield
+    finally:
+        pipe.audio_hop_length = hop
 
 
 def ltx2_distilled_guidance_kwargs(call_params: Any, guidance: Optional[float]) -> dict[str, float]:
@@ -1048,7 +1073,7 @@ def load_ltx23_prequant_transformer(
     logger: Any = None,
 ) -> Optional[tuple[Any, Any]]:
     """``(transformer, source)`` from the hosted pre-quantized 2.3 distilled DiT, or None (the
-    caller keeps the dense DiT). Never raises."""
+    caller keeps the dense DiT). Raises only ``HostMemoryLoadError`` (the dense DiT needs more)."""
     try:
         if not ltx23_source_file_verified(checkpoint_path):
             if logger is not None:
@@ -1075,9 +1100,11 @@ def load_ltx23_prequant_transformer(
             cache_dir = cache_dir,
             local_files_only = local_files_only,
             logger = logger,
+            on_host_memory_error = functools.partial(host_memory_load_error, "LTX-2.3", "denoiser"),
         )
         return None if module is None else (module, source)
     except Exception as exc:  # noqa: BLE001 -- a hosted checkpoint is an optimisation, never a blocker
+        raise_if_host_memory_error(exc, "LTX-2.3", "denoiser")
         if logger is not None:
             logger.warning(
                 "video.ltx23_prequant: %s failed, keeping the dense DiT: %s", scheme, exc
@@ -1125,20 +1152,60 @@ def _recompile_limit_hit(exc: BaseException) -> bool:
     return isinstance(kind, type) and isinstance(exc, kind)
 
 
+LTX2_KEEP_GRAPHS_ENV = "UNSLOTH_LTX2_KEEP_GRAPHS_PAST_LIMIT"
+
+
+def _keep_graphs_past_limit() -> bool:
+    return (os.environ.get(LTX2_KEEP_GRAPHS_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _run_only(inner: Any, torch: Any) -> Any:
+    """Run-only dynamo: cached graphs run, misses run eager, nothing compiles. Per thread; set_stance is global."""
+    compiled = getattr(inner, "_unsloth_compiled", inner)
+    if getattr(compiled, "_torchdynamo_orig_callable", None) is None:
+        return None
+    try:
+        return torch._dynamo.run(compiled)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
+    run_only: list = [None]
+
     def adapted(*args: Any, **kwargs: Any) -> Any:
         flag = kwargs.get("all_perturbed")
         if isinstance(flag, torch.Tensor):
             kwargs["all_perturbed"] = bool(flag)
+        if run_only[0] is not None and guard.error is None and not _bg_eager_forced():
+            _bg_yield_point()
+            return run_only[0](*args, **kwargs)
         try:
             return inner(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001 -- reraised unless the recompile limit was hit
             if guard is None or guard.error is not None or not _recompile_limit_hit(exc):
                 raise
-            # Past the recompile limit fullgraph raises unclassified by the guard: drop this DiT to eager.
-            guard.fail(exc, transformer)
             exc.__traceback__ = None
-            return inner(*args, **kwargs)
+            keep = _run_only(inner, torch) if _keep_graphs_past_limit() else None
+            if keep is None:
+                # Recompile-limit error isn't guard-classified: fail this DiT to eager explicitly.
+                guard.fail(exc, transformer)
+                return inner(*args, **kwargs)
+            run_only[0] = keep
+            stats = transformer.__dict__.setdefault("_unsloth_ltx2_run_only_blocks", [0])
+            stats[0] += 1
+            if stats[0] == 1:
+                logger = getattr(guard, "logger", None)
+                if logger is not None:
+                    logger.info(
+                        "video.ltx2: recompile limit hit; keeping the compiled graphs, new shapes run eager"
+                    )
+            return keep(*args, **kwargs)
 
     adapted._unsloth_stg_adapter = True
     if guard is not None:
@@ -1252,11 +1319,26 @@ def install_ltx2_full_mask_drop(pipe: Any, logger: Any = None) -> int:
 LTX2_LEAN_CONNECTOR_ENV = "UNSLOTH_LTX2_LEAN_CONNECTOR_FEATURES"
 _LTX2_CONNECTORS_CLS = "LTX2TextConnectors"
 _LTX2_LEAN_CONNECTOR_ATTR = "_unsloth_lean_connector_features"
-# sha256 of ``inspect.getsource(LTX2TextConnectors.forward)`` this copy matches (diffusers 0.42.1); any other source
-# keeps the diffusers forward.
+# Accepted sha256 of ``inspect.getsource(LTX2TextConnectors.forward)``: 0.42.1, and 0.43.0 (docstring-only change).
 _LTX2_CONNECTORS_FORWARD_SHA256 = frozenset(
-    {"9764cf89cec9603d1190a95d5e3daa95cde08eb567ce19e2eee31644ed15f6dd"}
+    {
+        "9764cf89cec9603d1190a95d5e3daa95cde08eb567ce19e2eee31644ed15f6dd",
+        "cbd8c22c54401c054db9e797371332bc748e23e980e7ca66712b134b9dbaf878",
+    }
 )
+
+
+# diffusers' per_token_rms_norm, resolved at install: an import inside the compiled forward breaks its graph.
+_LTX2_PER_TOKEN_RMS_NORM: list = [None]
+
+
+def _ltx2_per_token_rms_norm() -> Any:
+    try:  # 0.43.0 moved the connectors; pipelines.ltx2.connectors keeps a class alias
+        from diffusers.models.condition_embedders.condition_embedder_ltx2 import per_token_rms_norm
+    except ImportError:
+        from diffusers.pipelines.ltx2.connectors import per_token_rms_norm
+    _LTX2_PER_TOKEN_RMS_NORM[0] = per_token_rms_norm
+    return per_token_rms_norm
 
 
 def ltx2_lean_connector_disabled() -> bool:
@@ -1285,7 +1367,8 @@ def _ltx2_lean_connectors_forward(
     import math
 
     import torch
-    from diffusers.pipelines.ltx2.connectors import per_token_rms_norm
+
+    per_token_rms_norm = _LTX2_PER_TOKEN_RMS_NORM[0] or _ltx2_per_token_rms_norm()
 
     if not self.config.per_modality_projections:
         return type(self).forward(
@@ -1313,7 +1396,7 @@ def _ltx2_lean_connectors_forward(
     features = scaled_input(self.config.audio_hidden_dim)
     audio_text_emb_proj = self.audio_text_proj_in(features)
     del features
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         # eager-only engagement count: a traced attribute write would add a Dynamo guard and a recompile
         self.__dict__["_unsloth_lean_connector_runs"] = (
             self.__dict__.get("_unsloth_lean_connector_runs", 0) + 1
@@ -1359,6 +1442,7 @@ def install_ltx2_lean_connector_features(pipe: Any, logger: Any = None) -> bool:
             return False
         import types
 
+        _ltx2_per_token_rms_norm()
         connectors.forward = types.MethodType(_ltx2_lean_connectors_forward, connectors)
         setattr(connectors, _LTX2_LEAN_CONNECTOR_ATTR, True)
     except Exception:  # noqa: BLE001 - memory lever only; the diffusers forward stays
@@ -1378,6 +1462,64 @@ _LTX2_ENCODER_HOME = "_unsloth_encoder_home"
 _LTX2_ENCODE_WRAPPED = "_unsloth_parked_encode"
 # the tiers whose decoders stay resident on the card (not hooked per call)
 _LTX2_PARK_TIERS = ("group", "streaming")
+
+
+def ltx2_decoder_wants_fp16(vae: Any, target: Any) -> bool:
+    """LTX-2.x decoder still fp32 on a card with only fp16 tensor cores. Peak activation near 1,700. Never raises."""
+    if type(vae).__name__ != _LTX2_VAE_CLS:
+        return False
+    try:
+        import torch
+
+        from .diffusion_fp16_cores import card_has_only_fp16_tensor_cores
+        from .diffusion_vae_fused import cast_hook_dtypes
+
+        if getattr(vae.decoder, "time_embedder", None) is not None:
+            return False
+        # a per-layer cast stores bf16 and runs fp32: judge the run dtype, not the stored one
+        runs = {
+            (cast_hook_dtypes(module) or (None, param.dtype))[1]
+            for module in vae.decoder.modules()
+            for param in module.parameters(recurse = False)
+        }
+        return runs == {torch.float32} and card_has_only_fp16_tensor_cores(
+            getattr(target, "torch_device", None) or "cuda"
+        )
+    except Exception:  # noqa: BLE001 - optimisation only
+        return False
+
+
+def prepare_ltx2_fp16_decoder(decoder: Any) -> None:
+    from .diffusion_vae_fused import cast_hook_dtypes
+    for module in decoder.modules():
+        if type(module).__name__ == "PerChannelRMSNorm":
+            module.__class__ = _squares_fp16_in_fp32(type(module))
+        if cast_hook_dtypes(module) is None:
+            continue
+        module._diffusers_hook.remove_hook("layerwise_casting", recurse = False)
+        if getattr(module.__dict__.get("forward"), "__func__", None) is type(module).forward:
+            del module.forward
+
+
+def _squares_fp16_in_fp32(stock: Any) -> Any:
+    """Squares float16 in fp32 (stock overflows past 255). Keeps the name: the fused passes match norms by it."""
+    import torch
+
+    known = _FP16_NORMS.get(stock)
+    if known is not None:
+        return known
+
+    class PerChannelRMSNorm(stock):
+        def forward(self, x: Any, *args: Any, **kwargs: Any) -> Any:
+            if x.dtype is not torch.float16:
+                return super().forward(x, *args, **kwargs)
+            return super().forward(x.float(), *args, **kwargs).to(torch.float16)
+
+    _FP16_NORMS[stock] = _FP16_NORMS[PerChannelRMSNorm] = PerChannelRMSNorm
+    return PerChannelRMSNorm
+
+
+_FP16_NORMS: dict = {}
 
 
 def ltx2_vae_encoder_parks(vae: Any, offload_policy: Any) -> bool:
@@ -1844,9 +1986,7 @@ def _deterministic_cudnn(mel_spec: Any) -> Iterator[None]:
 
 def _is_compiling() -> bool:
     try:
-        import torch
-        check = getattr(getattr(torch, "compiler", None), "is_compiling", None)
-        return bool(check()) if check is not None else False
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

@@ -65,3 +65,52 @@ def test_triton_non_oom_failure_still_falls_back(monkeypatch):
     G._run(a, w, xs, ws, None)
     assert calls["ref"] == 1
     assert G._DEVICE_CFG[idx] is None
+
+
+def _isolate16(monkeypatch):
+    from core.inference import diffusion_int8_cutlass as C
+
+    monkeypatch.setattr(G, "_CUT_PLAN", {None: {"plan": "kept"}})
+    monkeypatch.setitem(G._CUT_FAMILY, None, 75)
+    monkeypatch.setattr(G, "_cutlass_tile", lambda *_a, **_k: 3)
+    calls = {"ref": 0}
+
+    def ref(*_a, **_k):
+        calls["ref"] += 1
+        return torch.zeros((64, 48), dtype = torch.float16)
+
+    monkeypatch.setattr(C, "reference", ref)
+    return C, calls
+
+
+def test_fp16_cutlass_oom_raises_and_keeps_plan(monkeypatch):
+    C, calls = _isolate16(monkeypatch)
+
+    def boom(*_a, **_k):
+        raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.02 GiB.")
+
+    monkeypatch.setattr(C, "launch", boom)
+    a, w, xs, ws = _operands()
+    try:
+        G._run16(a, w, xs, ws.float(), None)
+    except torch.OutOfMemoryError:
+        pass
+    else:
+        raise AssertionError(
+            "an OOM in the sm75 CUTLASS launch fell through to the eager reference"
+        )
+    assert calls["ref"] == 0
+    assert G._CUT_PLAN.get(None) == {"plan": "kept"}
+
+
+def test_fp16_cutlass_non_oom_failure_still_falls_back(monkeypatch):
+    C, calls = _isolate16(monkeypatch)
+
+    def bad(*_a, **_k):
+        raise RuntimeError("int8 CUTLASS launch failed")
+
+    monkeypatch.setattr(C, "launch", bad)
+    a, w, xs, ws = _operands()
+    G._run16(a, w, xs, ws.float(), None)
+    assert calls["ref"] == 1
+    assert None not in G._CUT_PLAN

@@ -873,8 +873,35 @@ class _TwoBranchBlock(nn.Module):
         return (self.k_proj if self.use_k else self.q_proj)(x)
 
 
+def test_keep_grid_ignores_rounding_at_the_end_codes():
+    # (0 - z) * s / s + z is -1.9e-6 in float32 here: still the grid, so a requant must keep it.
+    s = torch.tensor([[0.0007148456643335521]])
+    z = torch.tensor([[22.0]])
+    w = torch.cat([(0 - z) * s, (255 - z) * s, (100 - z) * s], dim = 1)
+    assert float((w.amin() / s + z).item()) < 0
+    # Candidates within _GRID_SLACK but not equal to (s, z), so only a kept grid returns (s, z).
+    candidate_s, candidate_z = s * (1 + 2**-10), z - 1
+    scales, zeros = _projector_mod._keep_grid(w, candidate_s, candidate_z, s, z, 255)
+    assert torch.equal(scales, s) and torch.equal(zeros, z)
+    off = torch.cat([w, (-1 - z) * s], dim = 1)
+    wider = ((off.amax() - off.amin()) / 255).reshape(1, 1)
+    scales, _ = _projector_mod._keep_grid(off, wider, z, s, z, 255)
+    assert torch.equal(scales, wider) and not torch.equal(scales, s)
+
+
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
-def test_weight_quant_unrouted_weights_return_to_placeholders():
+@pytest.mark.parametrize("threads", [1, 4, 16])
+def test_weight_quant_unrouted_weights_return_to_placeholders(threads):
+    # Trained values, and so their grids, depend on the intra-op thread count (4 on CI runners).
+    previous = torch.get_num_threads()
+    torch.set_num_threads(threads)
+    try:
+        _unrouted_weights_return_to_placeholders()
+    finally:
+        torch.set_num_threads(previous)
+
+
+def _unrouted_weights_return_to_placeholders():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     requires_bnb_optimizer(device)
     torch.manual_seed(0)
@@ -884,13 +911,15 @@ def test_weight_quant_unrouted_weights_return_to_placeholders():
     assert weight.shape == (1,)
     optimizer = _adamw_mod.QGaLoreAdamW8bit(groups, lr = 1e-2)
     weight.grad = None
+    q_data = weight._q_data.clone()
     model.use_k = False
     model(torch.randn(2, 32, device = device)).square().sum().backward()
     assert weight.shape == (32, 32)
-    q_data = weight._q_data.clone()
+    dense = weight.detach().clone()
     optimizer.step()
     assert weight.shape == (1,)
     assert torch.equal(weight._q_data, q_data)
+    assert torch.equal(_adamw_mod._dequantized(weight), dense)
 
 
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")

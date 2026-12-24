@@ -79,6 +79,20 @@ SITE_A_AWARD = max(_AWARDS)
 SITE_B = _one_anchor("if use_fit and not explicit_ctx:")
 
 
+def _walk_codes(code) -> set:
+    """load_model's Auto walk runs in a nested function (the KV step probes it); trace it too."""
+    found = set()
+    for const in code.co_consts:
+        if isinstance(const, type(code)):
+            if const.co_name == "_auto_walk":
+                found.add(const)
+            found |= _walk_codes(const)
+    return found
+
+
+_TRACED_CODES = frozenset({_LOAD_MODEL.__code__, *_walk_codes(_LOAD_MODEL.__code__)})
+
+
 def _traced(call):
     """Run ``call`` and return ``(result, executed_line_numbers)`` for load_model."""
     hits: set[int] = set()
@@ -89,7 +103,7 @@ def _traced(call):
         return _local
 
     def _global(frame, _event, _arg):
-        return _local if frame.f_code is _LOAD_MODEL.__code__ else None
+        return _local if frame.f_code in _TRACED_CODES else None
 
     previous = sys.gettrace()
     sys.settrace(_global)
@@ -364,6 +378,9 @@ def test_the_rocm_arch_gate_drops_an_amd_host_onto_the_cpu_path(tmp_path, monkey
     monkeypatch.setattr(_hw, "IS_ROCM", True, raising = False)
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0)
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: HOST_RAM_MIB)
     )
     for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         monkeypatch.delenv(name, raising = False)

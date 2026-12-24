@@ -195,8 +195,9 @@ def test_per_weight_failure_keeps_multi_tensor_version_bumps(sr, monkeypatch, ca
 
 
 def test_multi_tensor_declines_under_a_dispatch_mode(sr, monkeypatch):
-    """Under a TorchDispatchMode (what fake tensors and make_fx use) the address table is never built: the step
-    keeps one launch per weight, and the bits match the per-weight route."""
+    """Under a TorchDispatchMode (what fake tensors and make_fx use) no raw-pointer launch runs: neither the
+    address table nor the per-weight kernel. The float32 route steps every weight with torch ops, which a mode
+    sees."""
     from torch.utils._python_dispatch import TorchDispatchMode
 
     class Passthrough(TorchDispatchMode):
@@ -212,11 +213,16 @@ def test_multi_tensor_declines_under_a_dispatch_mode(sr, monkeypatch):
     assert sr._tracing() is False
     with Passthrough():
         assert sr._tracing() is True
-    single, single_opt = _run(sr, monkeypatch, False, steps = 3)  # weight 0 first steps at step 2
     monkeypatch.setattr(sr, "_tracing", lambda: True)
     monkeypatch.setattr(
         sr, "_multi_launch", lambda *a, **k: pytest.fail("table built under a mode")
     )
-    multi, multi_opt = _run(sr, monkeypatch, True, steps = 3)
+    monkeypatch.setattr(
+        sr, "_round_cuda_", lambda *a, **k: pytest.fail("raw rounding launch under a mode")
+    )
+    multi, multi_opt = _run(sr, monkeypatch, True, steps = 3)  # weight 0 first steps at step 2
     assert multi_opt.__dict__.get("_unsloth_sr_multi_tensor_launches", 0) == 0
-    _same(multi, multi_opt, single, single_opt)
+    assert multi_opt.__dict__.get("_unsloth_sr_fused_steps", 0) == 0
+    for p in multi:
+        assert p.dtype == torch.bfloat16 and torch.isfinite(p.float()).all()
+        assert float(multi_opt.state[p]["step"]) > 0

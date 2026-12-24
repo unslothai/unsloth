@@ -1129,12 +1129,40 @@ def retire_own_checkpoints(
     preexisting: "Iterable[Any]",
     *,
     resumed_here: bool = True,
+    keep_completed: bool = False,
 ) -> None:
-    """Drops a finished run's bundles so a later resume cannot roll back; a fresh run (resumed_here False) also drops pre-existing bundles."""
+    """Retire finished bundles, optionally keeping them outside automatic resume discovery."""
+    root = Path(output_dir).expanduser()
+    if keep_completed:
+        previous = _preexisting_checkpoint_identities(preexisting)
+        candidates = [
+            path
+            for path in list_checkpoints(root)
+            if not resumed_here or not _is_preexisting_checkpoint(path, previous)
+        ]
+        if candidates:
+            # Named like the samples folders, so archives sort by date; outside the resume scan.
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            archive = root / f"completed-checkpoints-{stamp}-{uuid.uuid4().hex[:6]}"
+            archive.mkdir()
+            moved: list[Path] = []
+            try:
+                for path in candidates:
+                    os.replace(path, archive / path.name)
+                    moved.append(path)
+            except OSError:
+                for path in reversed(moved):
+                    if not path.exists():
+                        with contextlib.suppress(OSError):
+                            os.replace(archive / path.name, path)
+                with contextlib.suppress(OSError):
+                    archive.rmdir()
+                raise
+        _retire_replaced_slots(root, restore = resumed_here)
+        return
     if resumed_here:
         clear_own_checkpoints(output_dir, preexisting)
         return
-    root = Path(output_dir).expanduser()
     for stale in list_checkpoints(root):
         shutil.rmtree(stale, ignore_errors = True)
     _retire_replaced_slots(root, restore = False)
@@ -1177,9 +1205,8 @@ def discard_named_checkpoints(paths: "Iterable[Any]") -> None:
         _retire_replaced_slots(root, restore = True)
 
 
-def clear_own_checkpoints(output_dir: str | os.PathLike[str], preexisting: "Iterable[Any]") -> None:
-    """Removes only bundles this run wrote, identified by the pre-run snapshot, never the resume source."""
-    # Keyed by path AND identity: a periodic save can REPLACE a pre-existing bundle.
+def _preexisting_checkpoint_identities(preexisting: "Iterable[Any]") -> dict[Path, Optional[tuple]]:
+    """Map pre-run bundle paths to identities so replaced slots are treated as new writes."""
     keep: dict[Path, Optional[tuple]] = {}
     for entry in preexisting:
         # A bare path (an older caller) keeps the pathname-only behaviour for that entry.
@@ -1188,8 +1215,18 @@ def clear_own_checkpoints(output_dir: str | os.PathLike[str], preexisting: "Iter
             keep[Path(path)] = identity
         else:
             keep[Path(entry)] = _bundle_identity(Path(entry))
+    return keep
+
+
+def _is_preexisting_checkpoint(path: Path, keep: dict[Path, Optional[tuple]]) -> bool:
+    return path in keep and keep[path] == _bundle_identity(path)
+
+
+def clear_own_checkpoints(output_dir: str | os.PathLike[str], preexisting: "Iterable[Any]") -> None:
+    """Removes only bundles this run wrote, identified by the pre-run snapshot, never the resume source."""
+    keep = _preexisting_checkpoint_identities(preexisting)
     for stale in list_checkpoints(output_dir):
-        if stale in keep and keep[stale] == _bundle_identity(stale):
+        if _is_preexisting_checkpoint(stale, keep):
             continue
         shutil.rmtree(stale, ignore_errors = True)
     # Restore the displaced original: identity matching cannot keep a replacement bundle it overwrote.
@@ -1867,8 +1904,7 @@ class LoadedCheckpoint:
 
 def _refuse_pickle_on_old_torch(torch: Any, path: Path) -> None:
     """Same rule as unsloth/import_fixes.py::refuse_pickle_checkpoint_on_old_torch (diffusion never
-    imports unsloth): torch < 2.6 runs code hidden in a .pt even with weights_only = True
-    (CVE-2025-32434), so a resume bundle is refused there instead of loaded."""
+    imports unsloth): torch < 2.6 runs code hidden in a .pt even with weights_only = True."""
     try:
         from packaging.version import Version
         old = Version(str(torch.__version__).split("+")[0]).release[:2] < (2, 6)
@@ -1877,7 +1913,7 @@ def _refuse_pickle_on_old_torch(torch: Any, path: Path) -> None:
     if old:
         raise ResumeError(
             f"'{path.name}' is a pickled state file and torch {torch.__version__} can execute code "
-            "hidden in it even with weights_only = True (CVE-2025-32434). Upgrade to torch >= 2.6 "
+            "hidden in it even with weights_only = True. Upgrade to torch >= 2.6 "
             "to resume this run."
         )
 

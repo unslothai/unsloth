@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
+  getProviderModelCapabilities,
   isVertexBaseUrl,
   normalizeProviderMaxOutputTokens,
   providerModelSupportsStudioTools,
@@ -17,6 +19,7 @@ import {
 } from "./model-catalog";
 
 import { normalizeCustomReasoningConfig } from "./custom-reasoning";
+import { type ServedWindowTarget, servedWindowFor } from "./served-windows";
 
 export { modelCatalogVersion, subscribeModelCatalog } from "./model-catalog";
 
@@ -39,13 +42,33 @@ export type ExternalReasoningCapabilities = {
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffortLevel[];
   defaultEffort?: ReasoningEffortLevel | null;
+  /** Replaces a stored level the model does not offer; unset clamps to the nearest lower one. */
+  fallbackEffort?: ReasoningEffortLevel | null;
 };
 
 /** Clamp DOWNWARD to the nearest offered level; only below everything falls up.
  *  "none" is skipped unless asked for (matches llama_cpp.py). Legacy "xhigh" maps to "max". */
+/** A fresh load starts at the model family's own effort default when the model offers it. */
+export function reasoningEffortOnLoad(
+  previous: ExternalReasoningCapabilities["reasoningEffortLevels"][number],
+  effortLevels: ExternalReasoningCapabilities["reasoningEffortLevels"],
+  modelDefault: string | null | undefined,
+  freshLoad: boolean,
+): ExternalReasoningCapabilities["reasoningEffortLevels"][number] {
+  const fallback = modelDefault as
+    | ExternalReasoningCapabilities["reasoningEffortLevels"][number]
+    | null
+    | undefined;
+  if (freshLoad && fallback && effortLevels.includes(fallback)) {
+    return fallback;
+  }
+  return clampReasoningEffortToLevels(previous, effortLevels, fallback);
+}
+
 export function clampReasoningEffortToLevels(
   preferred: ExternalReasoningCapabilities["reasoningEffortLevels"][number],
   effortLevels: ExternalReasoningCapabilities["reasoningEffortLevels"],
+  modelDefault?: ExternalReasoningCapabilities["reasoningEffortLevels"][number] | null,
 ): ExternalReasoningCapabilities["reasoningEffortLevels"][number] {
   let candidate = preferred;
   if (
@@ -57,6 +80,9 @@ export function clampReasoningEffortToLevels(
   }
   if (effortLevels.includes(candidate)) {
     return candidate;
+  }
+  if (modelDefault && effortLevels.includes(modelDefault)) {
+    return modelDefault;
   }
   const rank = REASONING_EFFORT_SCALE.indexOf(
     candidate as (typeof REASONING_EFFORT_SCALE)[number],
@@ -94,6 +120,7 @@ export function resolveExternalReasoningEffort(opts: {
   current: ReasoningEffortLevel;
   pinned?: string | null;
   restore?: boolean;
+  chosen?: boolean;
 }): ReasoningEffortLevel {
   const { caps, current, pinned } = opts;
   const providerType = effectiveExternalReasoningProviderType(
@@ -106,7 +133,8 @@ export function resolveExternalReasoningEffort(opts: {
   if (pinned && levels.includes(pinned as ReasoningEffortLevel)) {
     return pinned as ReasoningEffortLevel;
   }
-  if (opts.restore) return clampReasoningEffortToLevels(current, levels);
+  if (opts.restore && opts.chosen === false && caps.fallbackEffort) return caps.fallbackEffort;
+  if (opts.restore) return clampReasoningEffortToLevels(current, levels, caps.fallbackEffort);
   if (caps.defaultEffort && levels.includes(caps.defaultEffort)) {
     return caps.defaultEffort;
   }
@@ -218,20 +246,59 @@ const SERVER_WINDOW_BOUNDED_PROVIDERS = new Set([
   "custom",
   // Saved as custom on the backend.
   "sglang",
+  // Sizes an omitted max_tokens to its loaded context.
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
+
+// Ollama lists no window: num_ctx needs the model loaded.
+const LISTING_REPORTS_WINDOW_PROVIDERS = new Set(
+  [...SERVER_WINDOW_BOUNDED_PROVIDERS].filter((type) => type !== "ollama"),
+);
+
+export function listingReportsServedWindow(providerType: string | null | undefined): boolean {
+  return providerType != null && LISTING_REPORTS_WINDOW_PROVIDERS.has(providerType);
+}
+
+export function externalServedWindowPending(
+  providerType: string | null | undefined,
+  modelId: string | null | undefined,
+  connectionMaxOutputTokens: number | null | undefined,
+  connection: ServedWindowTarget | null | undefined,
+): boolean {
+  return (
+    listingReportsServedWindow(providerType) &&
+    externalMaxTokensUnboundedAtMax(providerType, modelId, connectionMaxOutputTokens) &&
+    servedWindowFor(connection, modelId) === undefined
+  );
+}
 
 /** A documented cap bounds the override rather than replacing it; output floor wins. */
 export function getExternalMaxOutputTokens(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
   connectionMaxOutputTokens?: number | null,
+  connection?: ServedWindowTarget | null,
+): number {
+  return externalMaxOutputTokensAtWindow(
+    providerType,
+    modelId,
+    connectionMaxOutputTokens,
+    servedWindowFor(connection, modelId) ?? null,
+  );
+}
+
+export function externalMaxOutputTokensAtWindow(
+  providerType: string | null | undefined,
+  modelId: string | null | undefined,
+  connectionMaxOutputTokens: number | null | undefined,
+  servedWindow: number | null,
 ): number {
   const override = normalizeProviderMaxOutputTokens(connectionMaxOutputTokens);
   const documented = _documentedMaxOutputTokens(providerType, modelId);
   // Hosted APIs may cap output below the window, so only Max-sends-none providers use it.
   const window =
     providerType != null && SERVER_WINDOW_BOUNDED_PROVIDERS.has(providerType)
-      ? resolveModelCatalogEntry(providerType, modelId)?.contextLength
+      ? (servedWindow ?? resolveModelCatalogEntry(providerType, modelId)?.contextLength)
       : undefined;
   const resolved =
     documented != null
@@ -260,11 +327,13 @@ export function externalRequestMaxTokens(
   modelId: string | null | undefined,
   connectionMaxOutputTokens: number | null | undefined,
   maxTokens: number,
+  connection?: ServedWindowTarget | null,
 ): number | null {
   const cap = getExternalMaxOutputTokens(
     providerType,
     modelId,
     connectionMaxOutputTokens,
+    connection,
   );
   if (
     maxTokens >= cap &&
@@ -333,6 +402,7 @@ function _documentedMaxOutputTokens(
   if (!providerType || !modelId) return null;
   const normalized = modelId.trim().toLowerCase();
   if (!normalized) return null;
+  if (providerType === "minimax" && normalized === "minimax-m4") return 262144;
   if (providerType === "openrouter") {
     const live = resolveModelCatalogEntry(providerType, normalized)?.maxOutputTokens;
     if (live != null) return live;
@@ -365,8 +435,10 @@ export function resolveExternalMaxTokensClamp(input: {
   isExternalModel: boolean;
   maxTokens: number;
   maxTokensMax: number;
+  windowPending?: boolean;
 }): number | null {
   if (!input.settingsHydrated || !input.hasActiveExternalProvider) return null;
+  if (input.windowPending) return null;
   if (!input.isExternalModel || input.maxTokens <= input.maxTokensMax) {
     return null;
   }
@@ -441,8 +513,13 @@ export function providerSupportsFastMode(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
 ): boolean {
-  if (providerType !== "anthropic") return false;
   if (!modelId) return false;
+  if (providerType === "openai_codex") {
+    const planFast = getProviderModelCapabilities("openai_codex")?.[modelId]?.fast;
+    if (typeof planFast === "boolean") return planFast;
+    return /^gpt-\d/.test(modelId) && !/-(mini|nano|spark)(-|$)/.test(modelId);
+  }
+  if (providerType !== "anthropic") return false;
   // Family boundary required so ids like "claude-opus-4-70" do not match.
   return ANTHROPIC_FAST_MODE_MODEL_PREFIXES.some(
     (prefix) => modelId === prefix || modelId.startsWith(`${prefix}-`),
@@ -683,6 +760,14 @@ const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
     repetitionPenalty: false,
     presencePenalty: false,
   },
+  claude_agent: {
+    temperature: false,
+    topP: false,
+    topK: false,
+    minP: false,
+    repetitionPenalty: false,
+    presencePenalty: false,
+  },
 
   openai: {
     temperature: false,
@@ -761,6 +846,12 @@ const OPENAI_RESPONSES_FIXED_SAMPLING_MODEL =
 // Mirrors _GEMINI_RESTRICTED_GENERATION in external_provider.py (#18726).
 const GEMINI_RESTRICTED_GENERATION_MODEL =
   /^gemini-(?:3\.[78]-flash|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)/;
+// Mirrors _GEMINI_NO_PRESENCE_PENALTY in external_provider.py.
+const GEMINI_NO_PRESENCE_PENALTY_MODEL =
+  /^gemini-(?:3(?:\.(?:[6-9]|\d{2,}))?-flash|3(?:\.\d+)?-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)/;
+
+// Mirrors _OPENROUTER_MISTRAL_5 in external_provider.py.
+const OPENROUTER_MISTRAL_5 = /^~?mistralai\/mistral-5-(?:nano|flash)(?:-[0-9]{8})?(?::|$)/;
 
 export function getProviderCapabilities(
   providerType: string | null | undefined,
@@ -794,9 +885,15 @@ export function getProviderCapabilities(
   }
   if (
     providerType === "gemini" &&
-    GEMINI_RESTRICTED_GENERATION_MODEL.test(modelId?.trim().toLowerCase() ?? "")
+    GEMINI_NO_PRESENCE_PENALTY_MODEL.test(modelId?.trim().toLowerCase() ?? "")
   ) {
     return { ...PROVIDER_CAPABILITIES.gemini, presencePenalty: false };
+  }
+  if (
+    providerType === "openrouter" &&
+    OPENROUTER_MISTRAL_5.test(modelId?.trim().toLowerCase() ?? "")
+  ) {
+    return { ...OPENAI_COMPAT_BASE, temperature: false };
   }
   // kimi-k3 fixes presence_penalty too and the docs ask for it to be omitted.
   if (providerType === "kimi" && isKimiK3(modelId)) {
@@ -1011,12 +1108,13 @@ function withReasoningEffortStyle(caps: ReasoningCaps): ExternalReasoningCapabil
 }
 
 function resolveMiniMaxReasoningCapabilities(modelId: string): ExternalReasoningCapabilities {
-  if (modelId.startsWith("minimax-m3.1")) {
-    return withReasoningEffortStyle({
+  if (modelId === "minimax-m4" || modelId.startsWith("minimax-m3.1")) {
+    const caps = withReasoningEffortStyle({
       supportsReasoning: true,
       supportsReasoningOff: false,
       reasoningEffortLevels: ["low", "medium", "high", "xhigh", "max"],
     });
+    return modelId === "minimax-m4" ? { ...caps, defaultEffort: "max" } : caps;
   }
   if (modelId === "minimax-m3") {
     return withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
@@ -1162,6 +1260,7 @@ function resolveMistralReasoningCapabilities(modelId: string): ExternalReasoning
 }
 
 export interface ExternalReasoningResolveOptions {
+  id?: string;
   isReasoningProvider?: boolean;
   baseUrl?: string | null;
   apiType?: "chat_completions" | "responses";
@@ -1217,12 +1316,6 @@ type ReasoningWire = {
   off: "unified" | "none-level";
 };
 
-const LOCAL_SERVER_WIRE: ReasoningWire = {
-  levels: ["low", "medium", "high"],
-  aliases: { minimal: "low", xhigh: "high", max: "high" },
-  off: "unified",
-};
-
 /** `levels: null` forwards the whole scale; `[]` means on/off only. NVIDIA NIM is absent: its per-model
  * schemas share no reasoning field and reject unknown ones, so the backend sends none. */
 const CATALOG_REASONING_WIRE: Record<string, ReasoningWire> = {
@@ -1246,7 +1339,8 @@ const CATALOG_REASONING_WIRE: Record<string, ReasoningWire> = {
   ollama: { levels: null, off: "unified" },
   // A vLLM older than 0.21 400s on the wider levels; the backend then leaves them to the template default.
   vllm: { levels: null, off: "unified" },
-  llama_cpp: LOCAL_SERVER_WIRE,
+  // Fitted to the template llama-server reports at /props (a remote Studio fits its own load).
+  llama_cpp: { levels: null, off: "unified" },
 };
 
 function projectCatalogEntry(
@@ -1363,6 +1457,17 @@ export function getExternalReasoningCapabilities(
   if (normalizedProvider === "openrouter" && !normalizedModel.startsWith("openrouter/")) {
     const catalog = catalogCapabilities(normalizedProvider, normalizedModel);
     if (catalog) return catalog;
+    // The live catalog is keyed by the short id, so a saved dated slug can miss it.
+    if (OPENROUTER_MISTRAL_5.test(normalizedModel)) {
+      return {
+        supportsReasoning: true,
+        reasoningStyle: "reasoning_effort",
+        reasoningAlwaysOn: true,
+        supportsReasoningOff: false,
+        reasoningEffortLevels: ["low", "high", "max"],
+        defaultEffort: "high",
+      };
+    }
   }
 
   if (isOpenRouterMandatoryReasoningModel(normalizedModel)) {
@@ -1397,6 +1502,12 @@ export function getExternalReasoningCapabilities(
     }
     case "minimax":
       return resolveMiniMaxReasoningCapabilities(modelForMatching);
+    case "claude_agent":
+      return withReasoningEffortStyle({
+        supportsReasoning: true,
+        supportsReasoningOff: false,
+        reasoningEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+      });
     case "gemini": {
       // Compat gateways drop native thinkingConfig, so hide the ladder.
       if (isGeminiCustomOpenAICompatBase(options?.baseUrl)) {
@@ -1426,8 +1537,17 @@ export function getExternalReasoningCapabilities(
         : (catalogCapabilities("vertex", normalizedModel) ?? table);
     }
     case "vllm":
-    case "llama_cpp":
       return catalogCapabilities(normalizedProvider, normalizedModel, true) ?? withEnableThinkingStyle();
+    case "llama_cpp": {
+      const named = catalogCapabilities("llama_cpp", normalizedModel, true);
+      if (named) return named;
+      const served = resolveModelCatalogEntry("llama_cpp", normalizedModel, options);
+      if (!served) return withEnableThinkingStyle();
+      const caps = projectCatalogEntry(served, CATALOG_REASONING_WIRE.llama_cpp);
+      return { ...caps, fallbackEffort: caps.defaultEffort };
+    }
+    case REMOTE_UNSLOTH_PROVIDER_TYPE:
+      return catalogCapabilities("llama_cpp", normalizedModel, true) ?? withEnableThinkingStyle();
     case "openai":
     case "openai_codex":
     case "anthropic": {
@@ -1454,23 +1574,31 @@ export function getExternalReasoningCapabilities(
 export type RuntimeReasoningFields = Pick<
   ExternalReasoningCapabilities,
   "supportsReasoning" | "reasoningAlwaysOn" | "reasoningStyle" | "supportsReasoningOff" | "reasoningEffortLevels"
-> & { reasoningEffort: ReasoningEffortLevel; reasoningEnabled: boolean };
+> & {
+  reasoningEffort: ReasoningEffortLevel;
+  reasoningEffortDefault: ReasoningEffortLevel | null;
+  reasoningEnabled: boolean;
+};
 
 export function reasoningFieldsAfterCatalogRefresh(
   current: { reasoningEffort: ReasoningEffortLevel; reasoningEnabled: boolean },
   caps: ExternalReasoningCapabilities,
+  chosen = true,
 ): RuntimeReasoningFields {
   const levels = caps.reasoningEffortLevels;
+  const unpicked = chosen ? null : caps.fallbackEffort;
   return {
     supportsReasoning: caps.supportsReasoning,
     reasoningAlwaysOn: caps.reasoningAlwaysOn,
     reasoningStyle: caps.reasoningStyle,
     supportsReasoningOff: caps.supportsReasoningOff,
     reasoningEffortLevels: levels,
-    reasoningEffort:
-      levels.length > 0 && !levels.includes(current.reasoningEffort)
-        ? clampReasoningEffortToLevels(current.reasoningEffort, levels)
+    reasoningEffort: unpicked
+      ? unpicked
+      : levels.length > 0 && !levels.includes(current.reasoningEffort)
+        ? clampReasoningEffortToLevels(current.reasoningEffort, levels, caps.fallbackEffort)
         : current.reasoningEffort,
+    reasoningEffortDefault: caps.fallbackEffort ?? null,
     reasoningEnabled:
       caps.supportsReasoning && !caps.supportsReasoningOff ? true : current.reasoningEnabled,
   };
@@ -1492,5 +1620,9 @@ export function providerModelReplaysReasoning(
 export function providerSupportsPreserveThinking(
   providerType: string | null | undefined,
 ): boolean {
-  return providerType === "llama_cpp" || providerType === "vllm";
+  return (
+    providerType === "llama_cpp" ||
+    providerType === "vllm" ||
+    providerType === REMOTE_UNSLOTH_PROVIDER_TYPE
+  );
 }

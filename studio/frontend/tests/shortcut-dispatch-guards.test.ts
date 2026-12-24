@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import {
   readSrc,
@@ -350,7 +350,7 @@ test("the sandbox probe leaves the shared project folder alone", async () => {
 
 // An effort the model does not list makes indexOf return -1.
 test("an unlisted reasoning effort steps to the first supported level", async () => {
-  const at = CHAT_PAGE.indexOf("const current = levels.indexOf(state.reasoningEffort);");
+  const at = CHAT_PAGE.indexOf("const current = levels.indexOf(");
   assert.notEqual(at, -1);
   const body = CHAT_PAGE.slice(at, at + 700);
   assert.match(
@@ -446,7 +446,7 @@ test("a tool call cannot be answered from behind a dialog", async () => {
   }
   assert.match(
     source,
-    /const chatUncovered = \(\) => !isSurfaceBackgrounded\(COMPOSER_INPUT_SELECTOR\);/,
+    /const chatUncovered = \(\) =>\s*claimsShortcut\(\) && !isSurfaceBackgrounded\(COMPOSER_INPUT_SELECTOR\);/,
   );
 });
 

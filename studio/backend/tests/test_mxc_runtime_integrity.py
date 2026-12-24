@@ -13,6 +13,13 @@ import pytest
 
 from core.inference import mxc_runtime
 
+
+@pytest.fixture(autouse = True)
+def _no_npm_registry_env(monkeypatch):
+    for name in ("UNSLOTH_NPM_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry"):
+        monkeypatch.delenv(name, raising = False)
+
+
 _WXC = b"official-wxc-test-payload"
 
 
@@ -76,6 +83,47 @@ def test_only_the_fixed_managed_wxc_is_selected(runtime, monkeypatch, tmp_path):
     info = mxc_runtime.selected_runtime(package_root = runtime)
     assert info.path == (runtime / "wxc-exec.exe").resolve()
     assert info.sha256 == hashlib.sha256(_WXC).hexdigest()
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_dll_loading_uses_the_pin_guard_and_only_hashes_once(runtime, monkeypatch, valid):
+    import ctypes
+
+    payload = b"approved-test-dll"
+    pin = mxc_runtime.selected_pin()
+    pin.artifacts[("x86_64", "ffi")] = (
+        "package/bin/x64/mxc_ffi.dll",
+        len(payload),
+        hashlib.sha256(payload).hexdigest(),
+    )
+    (runtime / "mxc_ffi.dll").write_bytes(payload if valid else b"x" * len(payload))
+    info = mxc_runtime.selected_runtime(package_root = runtime)
+    calls = []
+    library = SimpleNamespace()
+    monkeypatch.setattr(mxc_runtime, "_ffi_libraries", {})
+    monkeypatch.setattr(
+        ctypes,
+        "CDLL",
+        lambda path, **options: calls.append((path, options)) or library,
+    )
+    if not valid:
+        with pytest.raises(mxc_runtime.MxcRuntimeUnavailable, match = "digest is not approved"):
+            mxc_runtime.load_ffi_library(info)
+        assert calls == []
+        return
+    hashed = []
+    digest_file = mxc_runtime._sha256_file
+    monkeypatch.setattr(
+        mxc_runtime, "_sha256_file", lambda path: hashed.append(path) or digest_file(path)
+    )
+    try:
+        assert mxc_runtime.load_ffi_library(info) is library
+        assert mxc_runtime.load_ffi_library(info) is library
+        assert hashed == [runtime / "mxc_ffi.dll"]
+        assert calls == [(str((runtime / "mxc_ffi.dll").resolve()), {"winmode": 0x900})]
+        assert library._mxc_runtime_lease._guard is not None
+    finally:
+        library._mxc_runtime_lease.release()
 
 
 def test_cargo_target_wxc_is_ignored(runtime, monkeypatch, tmp_path):
@@ -174,13 +222,16 @@ def test_reparse_runtime_directory_is_rejected(runtime, tmp_path):
 
 
 def test_each_pin_names_its_own_microsoft_release():
-    for pin, tag in ((mxc_runtime.PRIMARY_PIN, "v1.1.0"), (mxc_runtime.LEGACY_PIN, "v1.0.1")):
-        assert pin.tag == tag
+    tags = ("v1.3.0", "v1.2.0", "v1.1.0", "v1.0.1")
+    assert tuple(pin.tag for pin in mxc_runtime.PINS) == tags
+    for pin, tag in zip(mxc_runtime.PINS, tags):
         assert pin.url == (f"https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-{tag[1:]}.tgz")
-    # The identity differs per pin, so a probe verdict for one never answers for the other.
-    one = mxc_runtime.RuntimeInfo(Path("w"), "a" * 64, "x86_64", mxc_runtime.PRIMARY_PIN)
-    two = mxc_runtime.RuntimeInfo(Path("w"), "a" * 64, "x86_64", mxc_runtime.LEGACY_PIN)
-    assert one.identity != two.identity
+    # The identity differs per pin, so a probe verdict for one never answers for another.
+    identities = {
+        mxc_runtime.RuntimeInfo(Path("w"), "a" * 64, "x86_64", pin).identity
+        for pin in mxc_runtime.PINS
+    }
+    assert len(identities) == len(mxc_runtime.PINS)
 
 
 def test_corrupt_managed_wxc_is_never_executed(runtime, monkeypatch):

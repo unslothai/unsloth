@@ -17,8 +17,17 @@ GIB = 1024**3
 # The published unsloth/MiniMax-H3-GGUF sizes: Q4_K denoiser, Q4_K_M encoder, video + audio VAE.
 Q4 = dict(dit_bytes = int(10.64 * GIB), te_bytes = int(16.97 * GIB), vae_bytes = int(5.41 * GIB))
 AUTO = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1")
-NEW_PIN = "master-982-0518b34-u9213d05"
-PREV_PIN = "master-982-0518b34-ub6ed0ee"
+NEW_PIN = "master-982-0518b34-u8eda82b"
+PREVE_PIN = "master-982-0518b34-ub8ee94c"
+PREVD_PIN = "master-982-0518b34-u22b601f"
+PREVC_PIN = "master-982-0518b34-ucfeb012"
+PREVM_PIN = "master-982-0518b34-udcf9aa9"
+PREVN_PIN = "master-982-0518b34-ue027360"
+PREV0_PIN = "master-982-0518b34-u0c69df2"
+PREV_PIN = "master-982-0518b34-uf22ff38"
+PREV2_PIN = "master-982-0518b34-u626b0cc"
+PREV3_PIN = "master-982-0518b34-u9213d05"
+PREV4_PIN = "master-982-0518b34-ub6ed0ee"
 # The first pin carrying #106; it stays allowlisted.
 FIRST_PIN = "master-982-0518b34-u6bc0f39"
 OLD_PIN = "master-982-0518b34-u9455ee1"
@@ -138,11 +147,19 @@ def _clear_tag_cache():
     sd_cpp_args._installed_sd_cpp_tag.cache_clear()
 
 
-def test_only_the_allowlisted_prebuilt_is_pageable(tmp_path):
-    assert NEW_PIN in sd_cpp_args.VULKAN_PAGEABLE_OFFLOAD_TAGS
+def test_prebuilts_since_the_change_are_pageable(tmp_path):
     vulkan_pageable_offload = sd_cpp_args.vulkan_pageable_offload
     assert vulkan_pageable_offload(_install(tmp_path, NEW_PIN)) is True
+    assert vulkan_pageable_offload(_install(tmp_path, PREVE_PIN)) is True
+    assert vulkan_pageable_offload(_install(tmp_path, PREVD_PIN)) is True
+    assert vulkan_pageable_offload(_install(tmp_path, PREVC_PIN)) is True
+    assert vulkan_pageable_offload(_install(tmp_path, PREVM_PIN)) is True
+    assert vulkan_pageable_offload(_install(tmp_path, PREVN_PIN)) is True
+    assert vulkan_pageable_offload(_install(tmp_path, PREV0_PIN)) is True
     assert vulkan_pageable_offload(_install(tmp_path, PREV_PIN)) is True
+    assert vulkan_pageable_offload(_install(tmp_path, PREV2_PIN)) is True
+    assert vulkan_pageable_offload(_install(tmp_path, PREV3_PIN)) is True
+    assert vulkan_pageable_offload(_install(tmp_path, PREV4_PIN)) is True
     assert vulkan_pageable_offload(_install(tmp_path, FIRST_PIN)) is True
     assert vulkan_pageable_offload(_install(tmp_path, OLD_PIN)) is False
     bare = tmp_path / "bare"

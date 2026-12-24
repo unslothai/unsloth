@@ -345,6 +345,34 @@ def test_auto_takes_ddp_for_gguf_packed_when_fsdp2_would_refuse_it(clean):
     assert auto.resolve_for_load(_loader, ("org/model-GGUF",), {"gguf_file": "m.gguf"}) == "fsdp2"
 
 
+@pytest.mark.parametrize(
+    "kwargs, ddp",
+    [
+        ({"gguf_file": "m.gguf", "gguf_packed": True, "offload_layers": 4}, True),
+        ({"gguf_file": "m.gguf", "gguf_packed": True, "block_swap_layers": 4}, True),
+        ({"gguf_file": "m.gguf", "gguf_packed": True, "offload_layers": "auto"}, True),
+        # The loader refuses these itself; FSDP2 would only fail later, at shard_model.
+        ({"gguf_file": "m.gguf", "offload_layers": 4}, True),
+        # No block swap asked for: the gguf_file route as before.
+        ({"gguf_file": "m.gguf", "gguf_packed": True, "offload_layers": 0}, False),
+        ({"gguf_file": "m.gguf", "offload_layers": "auto"}, False),
+        ({"gguf_file": "m.gguf", "gguf_packed": True}, False),
+    ],
+)
+def test_auto_takes_ddp_for_a_gguf_load_with_offload_layers(clean, kwargs, ddp):
+    """FSDP2's shard_model refuses block swap (_refuse_block_swap), so a gguf_file load that streams layers from
+    host RAM must take DDP, not the gguf_file route's FSDP2."""
+    mp, _, auto = clean
+    _auto_env(mp, auto, budget_mib = 4096)
+    mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: [("model.a.weight", "BF16", (64, 64))])
+    mp.setattr(auto, "_fsdp2_keeps_packed", lambda: True, raising = False)
+    choice = auto.resolve_for_load(_loader, ("org/model-GGUF",), dict(kwargs))
+    assert choice == ("ddp" if ddp else "fsdp2"), auto._STATE["reason"]
+    assert os.environ["UNSLOTH_FSDP2"] == ("0" if ddp else "1")
+    if ddp:
+        assert "block swap" in auto._STATE["reason"], auto._STATE["reason"]
+
+
 def test_auto_trainer_takes_ddp_for_packed_weights_fsdp2_cannot_keep(clean):
     mp, _, auto = clean
     _auto_env(mp, auto, budget_mib = 1)

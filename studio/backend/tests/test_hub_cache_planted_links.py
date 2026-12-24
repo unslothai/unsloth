@@ -29,35 +29,37 @@ def host_secret(tmp_path):
     return secret
 
 
-def test_dataset_preview_skips_a_snapshot_with_a_link_out_of_the_cache(tmp_path, host_secret):
-    from hub.utils import dataset_cache
+def _cached_dataset_rows(monkeypatch, tmp_path, snap):
+    pytest.importorskip("datasets")
+    from hub.utils import dataset_cache, hf_cache_state
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *a, **k: [tmp_path / "hub"])
+    return dataset_cache.load_cached_hf_dataset(
+        "org/data", str(snap), subset = None, split = "train", row_limit = 5
+    )["text"]
+
+
+def test_dataset_preview_skips_a_snapshot_with_a_link_out_of_the_cache(
+    tmp_path, host_secret, monkeypatch
+):
+    from hub.utils.dataset_processed_cache import UnsafeDatasetCachePathError
 
     snap = _snapshot(tmp_path / "hub", "dataset", "org/data")
     (snap / "train.txt").write_text("row\n", encoding = "utf-8")
-    assert dataset_cache.cached_dataset_candidates(
-        snap, subset = None, train_split = "train", extensions = (".txt",)
-    )
+    assert _cached_dataset_rows(monkeypatch, tmp_path, snap) == ["row"]
     (snap / "notes.txt").symlink_to(host_secret)
-    assert (
-        dataset_cache.cached_dataset_candidates(
-            snap, subset = None, train_split = "train", extensions = (".txt",)
-        )
-        == []
-    )
-    assert not dataset_cache._snapshot_links_stay_in_cache(snap)
+    with pytest.raises(UnsafeDatasetCachePathError):
+        _cached_dataset_rows(monkeypatch, tmp_path, snap)
 
 
-def test_dataset_snapshot_links_into_blobs_still_read(tmp_path):
-    from hub.utils import dataset_cache
-
+def test_dataset_snapshot_links_into_blobs_still_read(tmp_path, monkeypatch):
     snap = _snapshot(tmp_path / "hub", "dataset", "org/data")
     blob = snap.parent.parent / "blobs" / ("b" * 40)
     blob.parent.mkdir()
     blob.write_text("row\n", encoding = "utf-8")
     (snap / "train.txt").symlink_to(os.path.relpath(blob, snap))
-    assert dataset_cache.cached_dataset_candidates(
-        snap, subset = None, train_split = "train", extensions = (".txt",)
-    ) == [snap / "train.txt"]
+    assert _cached_dataset_rows(monkeypatch, tmp_path, snap) == ["row"]
 
 
 def test_example_import_does_not_copy_a_linked_host_file(tmp_path, host_secret, monkeypatch):

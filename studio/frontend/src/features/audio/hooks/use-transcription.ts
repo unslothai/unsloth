@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AUTH_SESSION_ENDING_EVENT } from "@/features/auth";
 import { useVoiceSettingsStore } from "@/features/settings";
 import { isTauri } from "@/lib/api-base";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import { AudioApiError } from "../api";
 import { type AudioSourceSelection, sourceRefOf } from "../audio-run-request";
@@ -20,6 +20,8 @@ import { downloadTranscript } from "../transcript-download";
 import {
   type TranscriptExportFormat,
   needsSavedTimings,
+  toTxt,
+  transcriptExportFromRecord,
 } from "../transcript-export";
 import {
   readTranscriptDraft,
@@ -381,13 +383,24 @@ export function useTranscription({
     [speakerNames, transcriptRecord],
   );
 
-  const handleCopyTranscript = useCallback(() => {
-    void copyToClipboard(transcript).then((ok) =>
-      ok
-        ? toast.success("Transcript copied")
-        : toast.error("Could not copy the transcript."),
-    );
-  }, [transcript]);
+  const handleCopyTranscript = useCallback(async () => {
+    const ok =
+      transcriptRecord &&
+      !transcriptDetails.segments.length &&
+      needsSavedTimings("txt", transcriptRecord)
+        ? await copyToClipboardFrom(async () =>
+            toTxt(transcriptExportFromRecord(await getTranscript(transcriptRecord.id))),
+          )
+        : await copyToClipboard(toTxt({
+            title: transcribedName ?? "transcript",
+            text: transcript,
+            model: transcriptModel,
+            details: transcriptDetails,
+            names: speakerNames,
+          }));
+    if (ok) toast.success("Transcript copied");
+    else toast.error("Could not copy the transcript.");
+  }, [speakerNames, transcript, transcriptDetails, transcriptModel, transcriptRecord, transcribedName]);
 
   const handleDownloadTranscript = useCallback(
     async (format: TranscriptExportFormat) => {

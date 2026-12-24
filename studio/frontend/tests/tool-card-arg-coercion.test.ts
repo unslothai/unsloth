@@ -6,7 +6,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { toolArgText } from "../src/components/assistant-ui/tool-arg-text.ts";
 
@@ -153,6 +153,8 @@ const COERCED: ReadonlyArray<
   ],
   ["tool-fallback.tsx", "ToolFallbackTrigger", ["name"]],
   ["tool-ui-memory.tsx", "MemoryToolUI", ["scope", "value"]],
+  ["tool-ui-ask-user.tsx", "AskUserToolUIImpl", ["question"]],
+  ["tool-ui-connect-app.tsx", "ConnectAppToolUIImpl", ["reason", "config"]],
 ];
 
 const COERCION_CALL = /^toolArgText\(/;

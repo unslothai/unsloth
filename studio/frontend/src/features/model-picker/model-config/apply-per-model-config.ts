@@ -42,6 +42,8 @@ export function applyPerModelConfigToRuntime(
   const engineKvCacheDtype = config.engineKvCacheDtype ?? "auto";
   const engineSeed = config.engineSeed ?? null;
   const engineGpuMemoryUtilization = config.engineGpuMemoryUtilization ?? null;
+  const engineMtp = config.engineMtp ?? "auto";
+  const engineParallelRequests = config.engineParallelRequests ?? null;
   const loadIn4bit = config.loadIn4bit !== false;
   if (
     maxSeqLength !== store.params.maxSeqLength ||
@@ -52,6 +54,8 @@ export function applyPerModelConfigToRuntime(
     engineSeed !== (store.params.engineSeed ?? null) ||
     engineGpuMemoryUtilization !==
       (store.params.engineGpuMemoryUtilization ?? null) ||
+    engineMtp !== (store.params.engineMtp ?? "auto") ||
+    engineParallelRequests !== (store.params.engineParallelRequests ?? null) ||
     loadIn4bit !== (store.params.loadIn4bit !== false)
   ) {
     store.setParams({
@@ -63,6 +67,8 @@ export function applyPerModelConfigToRuntime(
       engineKvCacheDtype,
       engineSeed,
       engineGpuMemoryUtilization,
+      engineMtp,
+      engineParallelRequests,
       loadIn4bit,
     });
   }
@@ -151,6 +157,8 @@ export function currentRuntimePerModelConfig(
     engineKvCacheDtype: s.params.engineKvCacheDtype ?? "auto",
     engineSeed: s.params.engineSeed ?? null,
     engineGpuMemoryUtilization: s.params.engineGpuMemoryUtilization ?? null,
+    engineMtp: s.params.engineMtp ?? "auto",
+    engineParallelRequests: s.params.engineParallelRequests ?? null,
     loadIn4bit: s.params.loadIn4bit !== false,
     customContextLength: s.customContextLength ?? null,
     maxSeqLength: options.includeMaxSeqLength
@@ -217,6 +225,8 @@ export function perModelConfigsEqual(
     (a.engineSeed ?? null) === (b.engineSeed ?? null) &&
     (a.engineGpuMemoryUtilization ?? null) ===
       (b.engineGpuMemoryUtilization ?? null) &&
+    (a.engineMtp ?? "auto") === (b.engineMtp ?? "auto") &&
+    (a.engineParallelRequests ?? null) === (b.engineParallelRequests ?? null) &&
     (a.loadIn4bit !== false) === (b.loadIn4bit !== false) &&
     (a.customContextLength ?? null) === (b.customContextLength ?? null) &&
     normalizeMaxSeqLength(a.maxSeqLength) ===

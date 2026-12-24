@@ -111,17 +111,6 @@ def _inference_source() -> str:
     )
 
 
-def test_video_is_refused_on_the_tool_passthrough_path():
-    """The passthrough branch returns before the injection, so a video clip would be dropped; audio
-    already refuses, so video must too."""
-    source = _inference_source()
-    start = source.index("if using_gguf and _takes_tool_passthrough(payload, llama_backend):")
-    branch = source[start : start + 2500]
-    assert "payload.audio_base64" in branch
-    assert "_request_has_video(payload)" in branch
-    assert "Video input is not supported together with guided decoding" in branch
-
-
 def test_the_size_check_runs_before_the_automatic_switch():
     """The size check precedes the auto-switch, so an oversized clip cannot evict a model."""
     source = _inference_source()
@@ -182,7 +171,8 @@ def test_a_non_gguf_model_takes_the_clip_through_one_gate_and_hands_it_to_genera
     block = source[client_tools : source.index("\n    )", client_tools)]
     # Strip comments and narrow to the ONE escape-hatch line, or other occurrences match.
     block = "\n".join(line.split("#")[0] for line in block.splitlines())
-    escape = next(line for line in block.splitlines() if "not _sf_tools_on" in line)
+    assert "not _sf_tools_on" in block
+    escape = next(line for line in block.splitlines() if "bool(_video_clips)" in line)
     assert "and not _sf_use_tools" in escape, escape
     # Image and clip must be ALTERNATIVES, each read positively, in either order.
     image = r"(?:\bimage is not None\b|\b_sf_has_(?:any_)?image\b)"
@@ -190,7 +180,7 @@ def test_a_non_gguf_model_takes_the_clip_through_one_gate_and_hands_it_to_genera
     assert re.search(rf"{image}\s+or\s+{clip}|{clip}\s+or\s+{image}", escape), escape
     assert not re.search(r"\bimage is None\b|\bnot\s+_sf_has_(?:any_)?image\b", escape), escape
     # Settled at the gate: a model without audio input never enters the audio-input path.
-    conflict = source.index("if payload.audio_base64:", gate)
+    conflict = source.index("if payload.audio_base64 and not _mlx_chat_hears_audio:", gate)
     assert conflict < speech
     assert "_AUDIO_VIDEO_INPUT_DETAIL" in source[conflict : conflict + 200]
     # The gate reads both spellings, so a video_url part reaches MLX exactly as the field does.
@@ -211,7 +201,9 @@ def test_token_counting_refuses_video_like_image_and_audio():
 def test_both_video_checks_share_one_rule():
     """Pre-switch and post-load size checks must agree, or a load is wasted on a refused clip."""
     source = _inference_source()
-    assert source.count("= _request_video_rejection(payload)") == 4
+    assert source.count("= _request_video_rejection(payload)") == 3
+    assert source.count("return _request_video_rejection(payload)") == 1
+    assert source.count("= _gguf_video_refusal(payload, llama_backend)") == 2
 
 
 def _video_url_request(

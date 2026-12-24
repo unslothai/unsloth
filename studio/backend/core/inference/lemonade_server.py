@@ -333,6 +333,13 @@ class LemonadeServer:
         port = self._find_free_port()
         api_key = secrets.token_urlsafe(32)
         env = child_env_without_native_path_secret()
+        try:
+            from utils.hf_cache_settings import get_hf_cache_paths
+
+            # lemond pulls ONNX models into HF_HUB_CACHE: follow a Models folder changed since startup.
+            env = get_hf_cache_paths().child_env(env)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not read the Hugging Face cache setting for lemond: %s", exc)
         # Lemonade CI mode forces debug even when config.json specifies info.
         env.pop("LEMONADE_CI_MODE", None)
         env["LEMONADE_API_KEY"] = api_key

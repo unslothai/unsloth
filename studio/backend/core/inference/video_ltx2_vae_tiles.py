@@ -10,6 +10,7 @@ import os
 import types
 from typing import Any, Optional
 
+from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_vae_oom import clear_partial_decode
 from .diffusion_vae_oom import free_first as oom_free_first
 from .diffusion_vae_tiling import axis_weights as _axis_weights
@@ -17,7 +18,15 @@ from .diffusion_vae_tiling import axis_weights as _axis_weights
 WIDE_TILES_ENV = "UNSLOTH_VIDEO_VAE_WIDE_TILES"
 # =0: the full-clip fp32 accumulator stays on the card
 BANDED_OUTPUT_ENV = "UNSLOTH_LTX_VAE_BANDED_OUTPUT"
+# =0: price the full-clip fp32 accumulator even when host bands run
+BANDED_PRICE_ENV = "UNSLOTH_LTX_VAE_BANDED_PRICE"
+# Budgeted multi-row decode without host bands: only the unfinished rows stay fp32 on the card. "0" = off.
+DEVICE_STRIPS_ENV = "UNSLOTH_LTX_VAE_DEVICE_STRIPS"
+# Budgeted one-row decode without host bands: columns wait in decoder precision, fp32 only after the last. "0" = off.
+DEFER_COLUMNS_ENV = "UNSLOTH_LTX_VAE_DEFER_COLUMNS"
 _HOST_RESERVE_BYTES = 4 * 2**30
+# Headroom over the priced band peak: L4 / A100 ran up to 82 MiB over it (1920x1088x241 at 6 GiB free).
+_BANDED_RESERVE_MARGIN_BYTES = 256 * 2**20
 
 # Stock tile side: the smallest tile, so the tightest tier never needs more per tile than stock.
 MIN_TILE_LATENTS = 16
@@ -28,9 +37,16 @@ RAMP_LATENTS = 2
 # Decode peak MiB per output frame x latent pixel (bf16, B200, 2.3 VAE): measured 0.102-0.105 stock, ~0.071 fused.
 DECODE_MIB_PER_FRAME_LATENT = 0.11
 DECODE_MIB_PER_FRAME_LATENT_FUSED = 0.075
+# Measured 0.0391 (bf16), rounded up; excludes the chunk workspace, which admission_decode_mib adds.
+DECODE_MIB_PER_FRAME_LATENT_CHUNKED = 0.04
+# B200: 399-403 MiB at the 128 MiB budget (3.15 budgets); 11-14 conv_out input frames at the smallest (12).
+CHUNK_WORKSPACE_BUDGETS = 3.15
+CHUNK_WORKSPACE_FRAMES = 12
 # Coefficients already sit ~5% over measured peaks; an OOM still retries in stock-size tiles.
 _MARGIN = 1.05
 _MARGIN_BYTES = 512 * 2**20
+# Smallest batch x frames x tile latents that ran out of Metal memory: that size and larger are not tried again.
+MPS_OOM_ATTR = "_unsloth_ltx2_mps_oom_work"
 # Request admission prices the decode from measured peaks (MiB above the weights, per output frame x latent pixel):
 # stock 0.1024 on the LTX-2.5 VAE (L4, 1280x704x121 at 16x16 and 16x19 tiles, the same on both); fused as the tile
 # planner above (0.071 measured). Plus the live clip buffer the tile path keeps (fp32 when budgeted, else the decoder
@@ -112,6 +128,66 @@ def output_frames(vae: Any, latent_frames: int) -> int:
     return (max(1, int(latent_frames)) - 1) * ratio + 1
 
 
+def frame_chunked(
+    vae: Any,
+    batch: Optional[int] = None,
+    frames: Optional[int] = None,
+    th: Optional[int] = None,
+    tw: Optional[int] = None,
+) -> bool:
+    from .diffusion_vae_fused import LTX2_FRAME_CHUNK_ENV, lever_on
+
+    decoder = getattr(vae, "decoder", None)
+    if decoder is None or not lever_on(LTX2_FRAME_CHUNK_ENV):
+        return False
+    ups = [m for m in decoder.modules() if type(m).__name__ == "LTX2VideoUpsampler3d"]
+    wrapped = bool(ups) and all(
+        getattr(m.__dict__.get("forward"), "_unsloth_vae_fused", False)
+        and not getattr(m, "_unsloth_vae_fused_failed", False)
+        for m in ups
+    )
+    if not wrapped or frames is None or th is None or tw is None:
+        return wrapped
+    return _final_stage_chunks(vae, max(1, int(batch or 1)), int(frames), int(th), int(tw))
+
+
+def _final_stage_chunks(vae: Any, batch: int, frames: int, th: int, tw: int) -> bool:
+    """Whether ``ltx_chunk_frames`` splits the full-res stage; False if the budget is raised or geometry unreadable."""
+    try:
+        from .diffusion_vae_fused import _LTX2_CHUNK_MIB, ltx_chunk_budget_mib
+
+        budget = ltx_chunk_budget_mib()
+        if budget > _LTX2_CHUNK_MIB:
+            return False
+        kt, t, per_frame = _final_stage(vae, batch, frames, th, tw)
+        step = max(kt, int(budget * 2**20) // max(1, per_frame))
+        return kt >= 2 and step < t
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _final_stage(vae: Any, batch: int, frames: int, th: int, tw: int) -> tuple[int, int, int]:
+    decoder = vae.decoder
+    conv = decoder.conv_out
+    kernel = conv.kernel_size
+    kt = int(kernel[0] if isinstance(kernel, (tuple, list)) else kernel)
+    channels = int(conv.conv.in_channels)
+    patch = max(1, int(getattr(decoder, "patch_size", 1) or 1))
+    patch_t = max(1, int(getattr(decoder, "patch_size_t", 1) or 1))
+    ratio = int(vae.spatial_compression_ratio)
+    t = -(-max(1, frames) // patch_t)
+    per_frame = batch * channels * (th * ratio // patch) * (tw * ratio // patch) * _itemsize(vae)
+    return kt, t, per_frame
+
+
+def chunk_workspace_mib(vae: Any, batch: int, frames: int, th: int, tw: int) -> float:
+    from .diffusion_vae_fused import ltx_chunk_budget_mib
+
+    _, t, per_frame = _final_stage(vae, batch, frames, th, tw)
+    frames_mib = min(CHUNK_WORKSPACE_FRAMES, t) * per_frame / 2**20
+    return max(CHUNK_WORKSPACE_BUDGETS * ltx_chunk_budget_mib(), frames_mib)
+
+
 def tile_bytes(
     frames: int,
     th: int,
@@ -119,9 +195,13 @@ def tile_bytes(
     batch: int = 1,
     itemsize: int = 2,
     fused: bool = False,
+    chunked: bool = False,
 ) -> int:
     """Estimated extra bytes of one decode of a (th, tw)-latent tile over ``frames`` output frames."""
-    coef = DECODE_MIB_PER_FRAME_LATENT_FUSED if fused else DECODE_MIB_PER_FRAME_LATENT
+    if fused:
+        coef = DECODE_MIB_PER_FRAME_LATENT_CHUNKED if chunked else DECODE_MIB_PER_FRAME_LATENT_FUSED
+    else:
+        coef = DECODE_MIB_PER_FRAME_LATENT
     return int(coef * 2**20 * max(2, itemsize) / 2 * max(1, batch) * frames * th * tw)
 
 
@@ -162,8 +242,8 @@ def choose_tiles(
 
 
 def _free_bytes(device: Any) -> Optional[int]:
-    from .video_vae_untiled import _free_bytes as free_bytes
-    return free_bytes(device)
+    from .video_vae_untiled import decode_free_bytes
+    return decode_free_bytes(device)
 
 
 def _itemsize(vae: Any) -> int:
@@ -187,29 +267,149 @@ def _plan(
 ) -> tuple[tuple[int, int], bool]:
     """``(tile, budgeted)``; not budgeted (nothing fit) means no room was priced in for the fp32 accumulator."""
     batch, _, latent_frames, height, width = (int(x) for x in z.shape)
+    device = getattr(z, "device", None)
     if free is None:
-        free = _free_bytes(getattr(z, "device", None))
-    return _plan_shape(vae, batch, latent_frames, height, width, free)
+        free = _free_bytes(device)
+        if free is not None and _is_mps(device):
+            plan = _plan_shape(vae, batch, latent_frames, height, width, free, device = device)
+            if plan == ((height, width), True):
+                return plan
+            from .video_vae_untiled import flushed_mps_free_bytes
+
+            free = flushed_mps_free_bytes(device)
+    return _plan_shape(vae, batch, latent_frames, height, width, free, device = device)
+
+
+def banded_price_disabled() -> bool:
+    return banded_output_disabled() or (os.environ.get(BANDED_PRICE_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _expandable_segments_live() -> bool:
+    try:
+        import torch
+
+        getter = getattr(torch._C, "_accelerator_getAllocatorSettings", None)
+        if getter is not None:
+            conf = str(getter() or "").replace(" ", "").lower()
+            if "expandable_segments:" in conf:
+                return "expandable_segments:true" in conf
+        return bool(torch.cuda.memory._snapshot()["allocator_settings"]["expandable_segments"])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _banded_price(
+    vae: Any,
+    batch: int,
+    latent_frames: int,
+    height: int,
+    width: int,
+    ratio: int,
+    itemsize: int,
+    device: Any,
+) -> bool:
+    """Price one host band, not the clip: fixed segments fragment around it (L4 OOM at 1920x1088x241, 6 GiB)."""
+    return (
+        not banded_price_disabled()
+        and _host_band_eligible(vae, batch, latent_frames, height, width, ratio, itemsize, device)
+        and _expandable_segments_live()
+    )
+
+
+def _vae_device(vae: Any, device: Any = None) -> Any:
+    if device is not None:
+        try:
+            import torch
+            return torch.device(device) if not isinstance(device, torch.device) else device
+        except Exception:  # noqa: BLE001
+            return device
+    dev = getattr(vae, "device", None)
+    if dev is not None:
+        return dev
+    try:
+        return next(vae.parameters()).device
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _band_accum_and_handoff(
+    batch: int, frames: int, height: int, width: int, th: int, tw: int, ratio: int, itemsize: int
+) -> tuple[int, int]:
+    hs = tile_starts(height, th)
+    ws = tile_starts(width, tw)
+    rows = len(hs) > 1
+    starts, side, other = (hs, th, width) if rows else (ws, tw, height)
+    per_row = batch * 3 * frames * other * ratio * ratio
+    band = 4 * side * per_row
+    if len(starts) <= 1:
+        return band, band
+    ov = max(side - (starts[i + 1] - starts[i]) for i in range(len(starts) - 1))
+    done = max(starts[i + 1] - starts[i] for i in range(len(starts) - 1))
+    handoff = (4 * side + itemsize * done + 4 * ov) * per_row
+    final = band + itemsize * batch * 3 * frames * height * ratio * width * ratio
+    return band, max(handoff, final)
+
+
+def _is_mps(device: Any) -> bool:
+    return str(getattr(device, "type", device) or "").split(":", 1)[0] == "mps"
+
+
+def _device_margins(device: Any) -> tuple[float, int]:
+    if not _is_mps(device):
+        return _MARGIN, _MARGIN_BYTES
+    # Metal convolutions hold workspace outside torch's allocator: the margins measured for the Wan decode.
+    from .video_vae_seamfree_tiles import _MPS_MARGIN_BYTES, _mps_margin
+    return _mps_margin(), _MPS_MARGIN_BYTES
 
 
 def _plan_shape(
-    vae: Any, batch: int, latent_frames: int, height: int, width: int, free: Optional[int]
+    vae: Any,
+    batch: int,
+    latent_frames: int,
+    height: int,
+    width: int,
+    free: Optional[int],
+    device: Any = None,
 ) -> tuple[tuple[int, int], bool]:
     """``_plan`` for a latent shape (no tensor): ``free`` bytes, None when unreadable."""
     frames = output_frames(vae, latent_frames)
     ratio = int(vae.spatial_compression_ratio)
     allow_single = _untiled_allowed()
+    floor = (min(MIN_TILE_LATENTS, height), min(MIN_TILE_LATENTS, width))
     if free is None:
         return choose_tiles(height, width, lambda th, tw: False, allow_single), False
     itemsize = _itemsize(vae)
     fused = bool(getattr(vae, "_unsloth_vae_fused_installed", 0))
+    chunked = fused and frame_chunked(vae)
     accum = 4 * batch * 3 * frames * height * ratio * width * ratio
+    banded = _banded_price(vae, batch, latent_frames, height, width, ratio, itemsize, device)
+    margin, margin_bytes = _device_margins(device)
+    oom_work = getattr(vae, MPS_OOM_ATTR, float("inf"))
 
     def fits(th: int, tw: int) -> bool:
-        need = tile_bytes(frames, th, tw, batch, itemsize, fused) * _MARGIN + _MARGIN_BYTES
-        return need + (0 if (th == height and tw == width) else accum) <= free
+        if (th, tw) != floor and max(1, batch) * frames * th * tw >= oom_work:
+            return False
+        split = chunked and _final_stage_chunks(vae, batch, frames, th, tw)
+        need = tile_bytes(frames, th, tw, batch, itemsize, fused, split) * margin + margin_bytes
+        if th == height and tw == width:
+            return need <= free
+        if banded:
+            band, handoff = _band_accum_and_handoff(
+                batch, frames, height, width, th, tw, ratio, itemsize
+            )
+            return max(need + band, handoff) + _BANDED_RESERVE_MARGIN_BYTES <= free
+        return need + accum <= free
 
     tile = choose_tiles(height, width, fits, allow_single)
+    if banded and tile == floor:
+        # Bands reach no wider tile: re-plan as full-clip (measured 1.5% faster than fp32 bands at the floor tile).
+        banded = False
+        tile = choose_tiles(height, width, fits, allow_single)
     return tile, fits(*tile)
 
 
@@ -221,6 +421,7 @@ def admission_decode_mib(
     frames: int,
     free_mib: Optional[int],
     batch: int = 1,
+    device: Any = None,
 ) -> Optional[int]:
     """MiB above the weights a width x height x frames tiled decode peaks at with free_mib free,
     headroom included; None when not wide-tiled (not installed, tiling off, unreadable VAE)."""
@@ -241,8 +442,9 @@ def admission_decode_mib(
         if lat_h <= 0 or lat_w <= 0:
             return None
         batch = max(1, int(batch))
+        dev = _vae_device(vae, device)
         (th, tw), budgeted = _plan_shape(
-            vae, batch, lat_f, lat_h, lat_w, max(0, int(free_mib)) << 20
+            vae, batch, lat_f, lat_h, lat_w, max(0, int(free_mib)) << 20, device = dev
         )
         out_frames = output_frames(vae, lat_f)
         itemsize = _itemsize(vae)
@@ -250,23 +452,42 @@ def admission_decode_mib(
         fused = bool(getattr(vae, "_unsloth_vae_fused_installed", 0)) and not any(
             getattr(m, "_unsloth_vae_fused_failed", False) for m in vae.modules()
         )
-        coef = DECODE_MIB_PER_FRAME_LATENT_FUSED if fused else ADMISSION_MIB_PER_FRAME_LATENT
-        work = coef * max(2, itemsize) / 2 * batch * out_frames * th * tw
-        clip = 0.0
+        workspace = 0.0
+        if not fused:
+            coef = ADMISSION_MIB_PER_FRAME_LATENT
+        elif frame_chunked(vae, batch, out_frames, th, tw):
+            coef = DECODE_MIB_PER_FRAME_LATENT_CHUNKED
+            workspace = chunk_workspace_mib(vae, batch, out_frames, th, tw)
+        else:
+            coef = DECODE_MIB_PER_FRAME_LATENT_FUSED
+        work = coef * max(2, itemsize) / 2 * batch * out_frames * th * tw + workspace
+        peak = work
         if (th, tw) != (lat_h, lat_w):
-            # the tile path's clip buffer: fp32 when the planner budgeted it, else the decoder dtype
-            clip = (
-                (4 if budgeted else itemsize)
-                * batch
-                * 3
-                * out_frames
-                * lat_h
-                * ratio
-                * lat_w
-                * ratio
-                / 2**20
+            banded = budgeted and _banded_price(
+                vae, batch, lat_f, lat_h, lat_w, ratio, itemsize, dev
             )
-        need = int(-(-((work + clip) * ADMISSION_HEADROOM) // 1))
+            if banded:
+                band, handoff = _band_accum_and_handoff(
+                    batch, out_frames, lat_h, lat_w, th, tw, ratio, itemsize
+                )
+                peak = (
+                    max(work + band / 2**20, handoff / 2**20) + _BANDED_RESERVE_MARGIN_BYTES / 2**20
+                )
+            else:
+                # clip buffer: fp32 when the planner budgeted the tile, else decoder dtype
+                clip = (
+                    (4 if budgeted else itemsize)
+                    * batch
+                    * 3
+                    * out_frames
+                    * lat_h
+                    * ratio
+                    * lat_w
+                    * ratio
+                    / 2**20
+                )
+                peak = work + clip
+        need = int(-(-(peak * ADMISSION_HEADROOM) // 1))
         # a tile the planner budgeted fits its own (margined) pricing in ``free_mib``: never refuse it here
         return min(need, max(0, int(free_mib))) if budgeted else need
     except Exception:  # noqa: BLE001 -- unpriced: the caller keeps its flat estimate
@@ -277,9 +498,17 @@ def banded_output_disabled() -> bool:
     return (os.environ.get(BANDED_OUTPUT_ENV) or "").strip().lower() in ("0", "off", "false", "no")
 
 
-def _host_band_output(vae: Any, z: Any, ratio: int, itemsize: int) -> bool:
+def _host_band_eligible(
+    vae: Any,
+    batch: int,
+    latent_frames: int,
+    height: int,
+    width: int,
+    ratio: int,
+    itemsize: int,
+    device: Any,
+) -> bool:
     """Discrete NVIDIA card only, with host RAM for the clip above a reserve."""
-    device = getattr(z, "device", None)
     if banded_output_disabled() or getattr(device, "type", None) != "cuda":
         return False
     import torch
@@ -292,7 +521,6 @@ def _host_band_output(vae: Any, z: Any, ratio: int, itemsize: int) -> bool:
 
     if device_is_integrated(device):
         return False
-    batch, _, latent_frames, height, width = (int(x) for x in z.shape)
     need = batch * 3 * output_frames(vae, latent_frames) * height * ratio * width * ratio * itemsize
     try:
         from .diffusion_memory import _available_system_memory_mib
@@ -300,6 +528,13 @@ def _host_band_output(vae: Any, z: Any, ratio: int, itemsize: int) -> bool:
     except Exception:  # noqa: BLE001 - unreadable host RAM: keep the device accumulator
         return False
     return avail is not None and need + _HOST_RESERVE_BYTES <= int(avail) * 2**20
+
+
+def _host_band_output(vae: Any, z: Any, ratio: int, itemsize: int) -> bool:
+    batch, _, latent_frames, height, width = (int(x) for x in z.shape)
+    return _host_band_eligible(
+        vae, batch, latent_frames, height, width, ratio, itemsize, getattr(z, "device", None)
+    )
 
 
 def _to_host(
@@ -383,6 +618,62 @@ def _decode_bands(
         band = None
 
 
+class _DeviceStrips:
+    """Split at every row boundary so only the active tile row needs fp32 storage."""
+
+    def __init__(self, tile: Any, hs: list, th: int, width: int, ratio: int):
+        self.width = width * ratio
+        edges = sorted({v * ratio for y in hs for v in (y, y + th)})
+        self.spans = list(zip(edges, edges[1:]))
+        self.open = {}
+        self.done = []
+        self.dtype = tile.dtype
+
+    def add(self, tile: Any, w: Any, y: int, x: int) -> None:
+        import torch
+        for lo, hi in self.spans:
+            if lo < y or hi > y + tile.shape[-2]:
+                continue
+            if lo not in self.open:
+                self.open[lo] = tile.new_zeros(
+                    (*tile.shape[:3], hi - lo, self.width), dtype = torch.float32
+                )
+            rows = slice(lo - y, hi - y)
+            self.open[lo][..., x : x + tile.shape[-1]].addcmul_(tile[..., rows, :].float(), w[rows])
+
+    def finish(self, stop: int) -> None:
+        for lo, hi in self.spans:
+            if hi <= stop and lo in self.open:
+                self.done.append(self.open.pop(lo).to(self.dtype))
+
+
+def _blend_columns(
+    first: Any, vae: Any, z: Any, temb: Any, causal: Any, tw: int, ws: list, wy: list, wx: list
+) -> Any:
+    """Keep the one-row grid's columns in decoder precision; blend in fp32 only after the last decoder call."""
+    import torch
+
+    tiles = [first]
+    for x in ws[1:]:
+        tiles.append(vae.decoder(z[..., x : x + tw], temb, causal = causal))
+    ratio = int(vae.spatial_compression_ratio)
+    frames = first.shape[2]
+    weights = [wy[0].view(-1, 1) * col.view(1, -1) for col in wx]
+    result = first.new_empty((*first.shape[:-1], z.shape[-1] * ratio))
+    # fp32 workspace bounded to one frame slab: same per-pixel addcmul order as the full accumulator.
+    step = min(8, frames // 12)
+    for start in range(0, frames, step):
+        dst = result[:, :, start : start + step]
+        slab = torch.zeros_like(dst, dtype = torch.float32)
+        for x, tile, weight in zip(ws, tiles, weights):
+            slab[..., x * ratio : (x + tw) * ratio].addcmul_(
+                tile[:, :, start : start + step].float(), weight
+            )
+        dst.copy_(slab)
+        del slab
+    return result
+
+
 def _decode_tiles(
     vae: Any,
     z: Any,
@@ -409,17 +700,48 @@ def _decode_tiles(
             tile = vae.decoder(z[:, :, :, y : y + th, x : x + tw], temb, causal = causal)
             if out is None:
                 dtype = tile.dtype
+                # One tile row cannot use device strips: retain the columns (at most 1.6 clip widths) instead.
+                if (
+                    fp32_accum
+                    and len(hs) == 1
+                    and not _thread_compiling()
+                    and os.environ.get(DEFER_COLUMNS_ENV, "").strip() != "0"
+                    and not torch.is_grad_enabled()
+                    and tile.device.type in ("cpu", "cuda", "mps")
+                    and dtype in (torch.float16, torch.bfloat16)
+                    and len(ws) * tw * 5 <= width * 8
+                    and tile.shape[2] >= 17
+                ):
+                    return _blend_columns(tile, vae, z, temb, causal, tw, ws, wy, wx)
                 # Unbudgeted (nothing fit): accumulate in the tile dtype, else the fp32 buffer exceeds stock's peak.
-                out = torch.zeros(
-                    (*tile.shape[:3], height * ratio, width * ratio),
-                    dtype = torch.float32 if fp32_accum else dtype,
-                    device = tile.device,
+                strips = (
+                    fp32_accum
+                    and len(hs) > 1
+                    and tile.device.type in ("cpu", "cuda", "mps")
+                    and dtype in (torch.bfloat16, torch.float16)
+                    and not _thread_compiling()
+                    and os.environ.get(DEVICE_STRIPS_ENV, "").strip() != "0"
                 )
+                if strips:
+                    out = _DeviceStrips(tile, hs, th, width, ratio)
+                else:
+                    out = torch.zeros(
+                        (*tile.shape[:3], height * ratio, width * ratio),
+                        dtype = torch.float32 if fp32_accum else dtype,
+                        device = tile.device,
+                    )
             w = wy[i].view(-1, 1) * wx[j].view(1, -1)
-            out[..., y * ratio : (y + th) * ratio, x * ratio : (x + tw) * ratio].addcmul_(
-                tile.float() if fp32_accum else tile, w
-            )
+            if strips:
+                out.add(tile, w, y * ratio, x * ratio)
+            else:
+                out[..., y * ratio : (y + th) * ratio, x * ratio : (x + tw) * ratio].addcmul_(
+                    tile.float() if fp32_accum else tile, w
+                )
             del tile
+        if strips:
+            out.finish((hs[i + 1] if i + 1 < len(hs) else height) * ratio)
+    if strips:
+        return torch.cat(out.done, dim = -2)
     dec = out.to(dtype)
     del out
     return dec
@@ -443,9 +765,39 @@ def tiled_decode(
         "_unsloth_wide_tiles_stats", {"untiled": 0, "tiled": 0, "oom_fallback": 0}
     )
     vae._unsloth_last_decode_tile = (th, tw)
+
+    def attempt(h: int, w: int, fp32: bool) -> Any:
+        try:
+            return _decode_tiles(vae, z, temb, causal, h, w, fp32)
+        except Exception as exc:  # noqa: BLE001
+            if (
+                (h, w) != floor
+                or _thread_compiling()
+                or not _is_oom(exc)
+                or not getattr(vae, "_unsloth_vae_fused_installed", 0)
+                or not frame_chunked(vae)
+            ):
+                raise
+            import torch
+
+            from .diffusion_vae_fused import _count, ltx_chunk_budget_mib, ltx_minimum_chunks
+
+            if torch.is_grad_enabled() or ltx_chunk_budget_mib() * 2**20 < 1:
+                raise
+            if z.is_cuda:
+                with torch.cuda.device(z.device):
+                    if torch.cuda.is_current_stream_capturing():
+                        raise
+        # The failed attempt's traceback is gone. Keep the same tiles, overlaps and accumulator dtype.
+        clear_partial_decode(vae, z)
+        torch.cuda.empty_cache()
+        _count("ltx2_floor_min_chunks")
+        with ltx_minimum_chunks():
+            return _decode_tiles(vae, z, temb, causal, h, w, fp32)
+
     failed = False
     try:
-        dec = _decode_tiles(vae, z, temb, causal, th, tw, budgeted)
+        dec = attempt(th, tw, budgeted)
     except Exception as exc:  # noqa: BLE001
         if (th, tw) == floor or not _is_oom(exc):
             raise
@@ -465,11 +817,14 @@ def tiled_decode(
         import torch
 
         stats["oom_fallback"] += 1
+        if _is_mps(getattr(z, "device", None)):
+            work = max(1, int(z.shape[0])) * output_frames(vae, int(z.shape[2])) * th * tw
+            vae.__dict__[MPS_OOM_ATTR] = min(work, vae.__dict__.get(MPS_OOM_ATTR, work))
         clear_partial_decode(vae, z)
         torch.cuda.empty_cache()
         th, tw = floor
         vae._unsloth_last_decode_tile = floor
-        dec = _decode_tiles(vae, z, temb, causal, th, tw, False)
+        dec = attempt(th, tw, False)
     stats["untiled" if (th, tw) == tuple(int(x) for x in z.shape[-2:]) else "tiled"] += 1
     if not return_dict:
         return (dec,)
@@ -528,4 +883,5 @@ def uninstall(vae: Any) -> None:
         vae.tiled_decode = own
     vae.__dict__.pop("_unsloth_last_decode_tile", None)
     vae.__dict__.pop(_WEIGHTS_ATTR, None)
+    vae.__dict__.pop(MPS_OOM_ATTR, None)
     vae._unsloth_wide_tiles = False

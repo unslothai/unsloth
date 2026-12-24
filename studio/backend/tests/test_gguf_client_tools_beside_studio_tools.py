@@ -283,12 +283,16 @@ def test_client_tool_calls_are_shaped_for_the_caller():
             {"id": "call_0", "function": {"name": "lookup", "arguments": {"q": "x"}}},
             {"id": "abc", "function": {"name": "web_search", "arguments": "{}"}},
             {"function": {"name": " lookup ", "arguments": None}},
+            {"function": {"name": "lookup", "arguments": ""}},
+            {"function": {"name": "lookup", "arguments": "  "}},
         ],
         frozenset({"lookup"}),
     )
 
     assert [call["function"] for call in calls] == [
         {"name": "lookup", "arguments": '{"q": "x"}'},
+        {"name": "lookup", "arguments": "{}"},
+        {"name": "lookup", "arguments": "{}"},
         {"name": "lookup", "arguments": "{}"},
     ]
     # Per-turn text-parser ids repeat across turns, so they are replaced.
@@ -499,16 +503,19 @@ class _CountingBackend(_RecordingToolBackend):
 def test_count_tokens_prices_client_tools_beside_studio_tools(monkeypatch):
     priced = []
 
-    def fake_count(_backend, _payload, _messages, tools, *_args):
+    def fake_count(_backend, _messages, _system, tools, **kwargs):
+        assert kwargs["strict"]
         priced.append(tools)
-        return 1, {}, ""
+        return 2048
 
-    monkeypatch.setattr(inference_route, "_count_chat_context_tokens", fake_count)
+    monkeypatch.setattr(_CountingBackend, "count_chat_tokens", fake_count, raising = False)
     response = _route_client(monkeypatch, _CountingBackend()).post(
-        "/chat/count_tokens", json = _request(stream = False)
+        "/chat/count_tokens", json = {**_request(stream = False), "reserve_output_tokens": 6145}
     )
 
     assert response.status_code == 200, response.text
+    assert response.json()["available_output_tokens"] == 6144
+    assert response.json()["fits_context"] is False
     assert [tool["function"]["name"] for tool in priced[0]] == [
         "web_search",
         "mcp_homeassistant__GetLiveContext",

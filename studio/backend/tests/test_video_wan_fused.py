@@ -380,7 +380,32 @@ def test_self_check_out_of_memory_twice_keeps_stock(monkeypatch):
         got = [blk(x, enc, temb, rot) for _ in range(4)]
     assert all(torch.equal(want, g) for g in got)
     assert len(calls) == 2 and wf.counts() == {"fused": 0, "stock": 4}
-    assert list(wf._VERIFIED.values()) == [False]
+    assert wf._VERIFIED == {} and list(wf._VERIFY_OOM_NUMEL.values()) == [x.numel()]
+
+
+def test_self_check_out_of_memory_twice_rechecks_a_smaller_call(monkeypatch):
+    import types
+
+    monkeypatch.setattr(wf, "_kernels", lambda: {"modnorm": None})
+    monkeypatch.setattr(wf, "_eligible", lambda *args: True)
+    monkeypatch.setattr(wf, "_COUNTS", {"fused": 0, "stock": 0})
+    verdicts = iter([None, None, True])
+    checked = []
+
+    def _verify(block, args, stock):
+        checked.append(args[0].shape[1])
+        return next(verdicts)
+
+    monkeypatch.setattr(wf, "_verify", _verify)
+    monkeypatch.setattr(wf, "_fused_forward", lambda blk, x, *args: x + 1)
+    forward = wf._make_forward(lambda blk, x, *args: x)
+    blk = types.SimpleNamespace(norm2 = torch.nn.Identity())
+    big, small, temb = torch.zeros(1, 64, 8), torch.zeros(1, 16, 8), torch.zeros(1, 6, 8)
+    for x in (big, big, big, small, small, big):
+        forward(blk, x, None, temb, None)
+    assert checked == [64, 64, 16]
+    assert wf.counts() == {"fused": 3, "stock": 3}
+    assert list(wf._VERIFIED.values()) == [True]
 
 
 @pytest.mark.skipif(
@@ -464,9 +489,9 @@ def test_loader_installs_before_the_step_cache_and_offload_hooks():
         ctx = ap.PatchContext(
             pipe = "pipe", dtype = "fp16", device = "cuda", backend = "video", speed_mode = "off"
         )
-        assert ap.install_stage(ap.STAGE_LOAD, ctx) == {}
+        assert "wan_fused" not in ap.install_stage(ap.STAGE_LOAD, ctx)
         ctx.speed_mode = "default"
-        assert ap.install_stage(ap.STAGE_LOAD, ctx) == {"wan_fused": True}
+        assert ap.install_stage(ap.STAGE_LOAD, ctx)["wan_fused"] is True
     finally:
         wf.install_for_pipe, wf.uninstall = orig_install, orig_uninstall
     assert seen == [("uninstall",), ("install", ("pipe", "fp16", "cuda"))]

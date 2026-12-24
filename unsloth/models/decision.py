@@ -6,6 +6,7 @@ __all__ = [
     "DecisionTrainer",
 ]
 
+from .._lora_init_seed import seed_default_lora_init
 import contextlib
 import copy
 import dataclasses
@@ -24,6 +25,7 @@ from transformers import Trainer, TrainingArguments
 from transformers.training_args import ParallelMode
 
 from ._utils import (
+    _gpu_lacks_bf16,
     _mark_full_finetuning,
     apply_unsloth_gradient_checkpointing,
     is_bfloat16_supported,
@@ -95,7 +97,11 @@ def _pin_device_map(kwargs) -> None:
 
 def _amp_dtype(device):
     if device.type in ("cuda", "xpu"):
-        return torch.bfloat16 if is_bfloat16_supported() else torch.float16
+        return (
+            torch.bfloat16
+            if is_bfloat16_supported() and not _gpu_lacks_bf16(device)
+            else torch.float16
+        )
     return None
 
 
@@ -138,6 +144,7 @@ def _decision_loss(
     label_smoothing = 0.0,
     brier_weight = 0.0,
     ordinal_weight = 0.0,
+    ordinal_normalizer = None,
 ):
     # Cloudflare's Clef recipe: label-smoothed cross entropy, a Brier term for calibration, and
     # partial credit on score questions (expected distance from the gold level).
@@ -157,7 +164,9 @@ def _decision_loss(
         distance = (levels[:, None] - levels[None, :]).abs()
         span = (mask.sum(-1) - 1).clamp(min = 1).to(p.dtype)
         expected = torch.einsum("ri,ij,rj->r", p, distance, target) / span
-        loss = loss + ordinal_weight * (expected * ordinal).sum() / ordinal.sum()
+        if ordinal_normalizer is None:
+            ordinal_normalizer = ordinal.sum()
+        loss = loss + ordinal_weight * (expected * ordinal).sum() / ordinal_normalizer
     return loss
 
 
@@ -804,7 +813,8 @@ def _clef_peft_model(model, target_modules, use_gradient_checkpointing, random_s
         from peft import LoraConfig, get_peft_model
         from transformers import set_seed
 
-        set_seed(random_state)
+        if random_state is not None:
+            set_seed(random_state)
         kwargs.pop("max_seq_length", None)
         model.encoder = get_peft_model(
             backbone,
@@ -1068,12 +1078,16 @@ def push_to_hub_clef(
 
     api = HfApi(token = token)
     repo_id = api.create_repo(repo_id, private = private, exist_ok = True).repo_id
-    from ..save import _refuse_private_push_to_public_repo
+    from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
 
     _refuse_private_push_to_public_repo(repo_id, private, api = api)
     with tempfile.TemporaryDirectory() as folder:
         self.save_pretrained(folder, tokenizer)
-        api.upload_folder(folder_path = folder, repo_id = repo_id)
+        api.upload_folder(
+            folder_path = folder,
+            repo_id = repo_id,
+            ignore_patterns = ["README.md"] if _keep_hub_model_card(api, repo_id) else None,
+        )
     print(f"Unsloth: Saved the decision model to https://huggingface.co/{repo_id}")
 
 
@@ -1362,6 +1376,25 @@ class DecisionTrainer(Trainer):
             [len(item["input_ids"]) for item in dataset], self.args.train_batch_size, self.args.seed
         )
 
+    def get_batch_samples(self, epoch_iterator, num_batches, device):
+        batches, num_items = super().get_batch_samples(epoch_iterator, num_batches, device)
+        world = self.accelerator.num_processes
+        if not getattr(self.args, "average_tokens_across_devices", True):
+            world = 1
+        if not (self.ordinal_weight and batches and (len(batches) > 1 or world > 1)):
+            return batches, num_items
+        # Mean over the step's score rows: Trainer and DDP each average, so cancel both (#21279).
+        count = torch.zeros((), dtype = torch.long, device = device)
+        for batch in batches:
+            if batch.get("ordinal") is not None:
+                count = count + batch["ordinal"].to(device).sum()
+        if world > 1:
+            count = self.accelerator.gather(count.reshape(1)).sum()
+        normalizer = count.clamp_min(1) / (len(batches) * world)
+        return [
+            {**batch, "_unsloth_ordinal_normalizer": normalizer} for batch in batches
+        ], num_items
+
     def compute_loss(
         self,
         model,
@@ -1371,6 +1404,7 @@ class DecisionTrainer(Trainer):
     ):
         target = inputs.pop("target")
         ordinal = inputs.pop("ordinal", None)
+        ordinal_normalizer = inputs.pop("_unsloth_ordinal_normalizer", None)
         inputs = pad_length(model, inputs)
         with _no_cudnn_attention():
             logits, _ = model(**inputs)
@@ -1383,6 +1417,7 @@ class DecisionTrainer(Trainer):
             self.label_smoothing,
             self.brier_weight,
             self.ordinal_weight,
+            ordinal_normalizer,
         )
         if self._reference_head is not None:
             unwrapped = self.accelerator.unwrap_model(model)
@@ -1631,6 +1666,7 @@ class FastDecisionModel:
         return model, tokenizer
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 64,
@@ -1641,7 +1677,8 @@ class FastDecisionModel:
         layers_to_transform = None,
         layers_pattern = None,
         use_gradient_checkpointing = "unsloth",
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         max_seq_length = None,
         use_rslora = False,
         use_dora = False,
@@ -1684,7 +1721,8 @@ class FastDecisionModel:
         from peft import LoraConfig, get_peft_model
         from transformers import set_seed
 
-        set_seed(random_state)
+        if random_state is not None:
+            set_seed(random_state)
         model.encoder = get_peft_model(
             model.encoder,
             LoraConfig(

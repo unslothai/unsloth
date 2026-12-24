@@ -90,6 +90,7 @@ def test_cpu_pipeline_eval_matches_one_process(monkeypatch, arch, aux):
         eval_only = True,
         router_aux = aux,
         aux_coef = 0.5 if aux else None,
+        fp32 = True,  # bf16 autocast rounds the two router aux losses apart (6e-5 on CPUs with native bf16)
     )
     (ref,) = _spawn("train", 1, **kw)
     assert "error" not in ref, ref
@@ -103,10 +104,20 @@ def test_cpu_pipeline_eval_matches_one_process(monkeypatch, arch, aux):
     assert sorted(res.get("stage", -1) for res in results) == [0, 1], results
     for res in [ref, *results]:
         assert "error" not in res, res
+        assert res["mixed_precision"] == "no"
         assert res["cpu_compute_loss"]
-        assert res["cpu_chunked_ce"] is (arch == "llama")
+        assert res["cpu_chunked_ce"]
         assert res["rows_read"] == ref["rows_read"]
         assert res["eval_loss"] == pytest.approx(ref["eval_loss"], rel = 1e-5)
+
+
+def _skip_trl_aux_without_the_config_field(how):
+    if how.get("trl_aux"):
+        from trl import SFTConfig
+        if "router_aux_loss_coef" not in getattr(SFTConfig, "__dataclass_fields__", {}):
+            pytest.skip(
+                "TRL < 1.6 has no SFTConfig.router_aux_loss_coef: the trainer never turns the aux loss on"
+            )
 
 
 @pytest.mark.parametrize(
@@ -130,12 +141,7 @@ def test_pp_moe_router_aux_loss_split_over_micro_batches_matches_one_process(how
     """A Trainer batch split into micro-batches forms the router aux loss over the whole batch, as one process
     does: summed statistics, the whole-batch gradient handed to every micro-batch after all forwards (GPipe).
     Failing before: refused at the Trainer init (the pipeline summed one aux loss per micro-batch)."""
-    if how.get("trl_aux"):
-        from trl import SFTConfig
-        if "router_aux_loss_coef" not in getattr(SFTConfig, "__dataclass_fields__", {}):
-            pytest.skip(
-                "TRL < 1.6 has no SFTConfig.router_aux_loss_coef: the trainer never turns the aux loss on"
-            )
+    _skip_trl_aux_without_the_config_field(how)
     kw = dict(bs = bs, ga = ga, steps = 3, arch = "qwen3_moe", **how)
     (ref,) = _spawn("train", 1, **kw)
     assert ref["output_router_logits"] or how.get("trl_aux"), ref
@@ -159,6 +165,8 @@ def test_pp_moe_router_aux_loss_split_over_micro_batches_matches_one_process(how
 @pytest.mark.parametrize("env", [{"UNSLOTH_PP_SCHEDULE": "1f1b"}], ids = ["1f1b"])
 def test_pp_moe_router_aux_loss_split_over_micro_batches_is_refused_at_trainer_init(how, env):
     """An explicit 1F1B schedule runs a backward before the last forward: the whole-batch aux loss is refused."""
+    # Nothing to refuse when TRL cannot turn the aux loss on (stale on TRL 0.22 before).
+    _skip_trl_aux_without_the_config_field(how)
     env = {"UNSLOTH_PP_SIZE": "2", **env}
     for rank, res in enumerate(
         _spawn("train", 2, env, bs = 2, ga = 1, steps = 1, arch = "qwen3_moe", probe_refusal = True, **how)

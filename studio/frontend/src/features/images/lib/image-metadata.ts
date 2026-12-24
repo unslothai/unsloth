@@ -1038,6 +1038,7 @@ export const INFO_RECIPE_KEYS = [
   "created_at",
   "generation_seconds",
   "generation_count",
+  "warmup_render",
   "engine",
   "generator",
   "schema_version",
@@ -1097,12 +1098,13 @@ const bounded = (r: ImportedRecipe, key: keyof typeof RECIPE_BOUNDS): number | u
 
 /** `family`: the loaded model's family, when one is loaded. `parsesEmphasis`: the loaded engine reads
  *  A1111 attention syntax itself (sd.cpp's parse_prompt_attention); diffusers and MLX do not.
- *  `sdControls`: status `sd_controls`; only the controls it lacks are named. */
+ *  `readsEscapes`: the engine reads `\(` as `(` (sd.cpp does so with and without weights). */
 export function importNotApplied(
   r: ImportedRecipe,
   family?: string | null,
   parsesEmphasis = false,
   sdControls?: SdControlsCapability | null,
+  readsEscapes = parsesEmphasis,
 ): string[] {
   const out: string[] = [];
   const literal = literalPromptNotApplied(r, parsesEmphasis, sdControls);
@@ -1116,6 +1118,7 @@ export function importNotApplied(
   } else if (!parsesEmphasis && r.prompt_weighting) out.push("prompt weighting");
   if (
     !parsesEmphasis &&
+    !readsEscapes &&
     Array.isArray(r.prompt_escaped_brackets) &&
     r.prompt_escaped_brackets.length > 0
   ) {
@@ -1182,7 +1185,7 @@ export function literalPromptNotApplied(
   sdControls?: SdControlsCapability | null,
 ): string | null {
   return r.prompt_weighting === false && parsesEmphasis && !sdControls?.prompt_weighting
-    ? "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax)"
+    ? "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax for this model)"
     : null;
 }
 

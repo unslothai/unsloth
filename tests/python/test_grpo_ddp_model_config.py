@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir, os.pardir))
 SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl_replacements.py")
@@ -12,6 +13,10 @@ SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl_replacements.py")
 def _read_source() -> str:
     with open(SOURCE_PATH, "r", encoding = "utf-8") as fh:
         return fh.read()
+
+
+# Bare `model` is the DDP wrapper (no `.config`); `self.model` is the model inside it, whose config is fine to read.
+_BARE_MODEL_CONFIG = re.compile(r"(?<![\w.])model\.config\b")
 
 
 def _model_config_reads(src: str) -> list[int]:
@@ -39,11 +44,22 @@ def _model_config_reads(src: str) -> list[int]:
         elif (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and "model.config" in node.value
+            and _BARE_MODEL_CONFIG.search(node.value)
             and id(node) not in search_targets
         ):
             hits.append(node.lineno)
     return sorted(hits)
+
+
+def test_only_the_config_of_a_bare_model_is_a_finding():
+    for text in ("x = model.config", "f(model.config, y)", "getattr(model.config, 'a')"):
+        assert _model_config_reads(text) == [1], text
+        assert _model_config_reads(repr(text)) == [1], text
+        assert _model_config_reads(f"s.replace('a', {text!r})") == [1], text
+        assert _model_config_reads(f"s.replace({text!r}, 'a')") == [], text
+    for text in ("x = self.model.config", "x = model_config", "x = ref_model.config"):
+        assert _model_config_reads(text) == [], text
+        assert _model_config_reads(repr(text)) == [], text
 
 
 def test_grpo_logit_scaling_uses_model_config_helper():

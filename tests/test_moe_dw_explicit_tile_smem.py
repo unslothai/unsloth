@@ -13,6 +13,7 @@ import types
 from pathlib import Path
 
 import pytest
+from torch_version_tag import drop_rocm_tag
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,6 +70,7 @@ def _card(monkeypatch, gg, capability, smem):
     )
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a, **k: props)
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    drop_rocm_tag(monkeypatch, torch)
     getattr(gg, "_PER_EXPERT_DW_FITS", {}).clear()
 
 

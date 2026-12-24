@@ -297,6 +297,24 @@ def test_a_preallocated_cache_pad_query_attends_its_own_slot(unpatched, static, 
     assert int((~mask.any(dim = -1)).sum()) == 0
 
 
+@pytest.mark.parametrize("prefix, length", [(189, 1), (448, 1), (448, 3)])
+def test_static_sliding_window_slot_offsets(prefix, length):
+    window = 446
+    if length == 1:
+        offsets = (prefix - torch.arange(window)) // window * window
+        expected = [prefix % window]
+    else:
+        offsets = torch.tensor(prefix - window).expand(window + length)
+        expected = list(range(window, window + length))
+    mask = torch.zeros((2, 1, length, len(offsets)), dtype = torch.bool)
+    mask[1, :, :, 1] = True
+    fixed = _unmask_rows_attending_to_nothing(
+        mask, q_offset = torch.tensor(prefix), kv_offset = offsets
+    )
+    assert fixed[0, 0].nonzero()[:, 1].tolist() == expected
+    assert torch.equal(fixed[1], mask[1])
+
+
 def test_the_coordinates_are_read_from_either_signature(unpatched):
     """4.57 passes cache_position, 5.x q_offset (int or tensor) and kv_offset; positional or keyword."""
     from unsloth.import_fixes import _mask_coordinates
@@ -614,3 +632,38 @@ def test_the_correction_is_idempotent_and_self_neutralising():
 
     already_fine = torch.tensor([[[[True, False], [True, True]]]])
     assert torch.equal(_unmask_rows_attending_to_nothing(already_fine), already_fine)
+
+
+def test_the_coordinates_trace_without_a_graph_break_for_a_symbolic_q_length():
+    """Under dynamic shapes 5.x's int `q_length` is a SymInt: reading its coordinates must not break the graph."""
+    import torch._dynamo
+    import torch._dynamo.utils as dynamo_utils
+    from unsloth.import_fixes import _mask_coordinates
+
+    def v5(
+        batch_size,
+        q_length,
+        kv_length,
+        q_offset = 0,
+        kv_offset = 0,
+        **kwargs,
+    ):
+        pass
+
+    coordinates = _mask_coordinates(v5)
+
+    def fix(mask):
+        q_len, kv_len = mask.shape[-2], mask.shape[-1]
+        found = coordinates((), {"batch_size": 1, "q_length": q_len, "kv_length": kv_len})
+        return _unmask_rows_attending_to_nothing(mask, **found)
+
+    torch._dynamo.reset()
+    dynamo_utils.counters.clear()
+    compiled = torch.compile(fix, backend = "eager", dynamic = True)
+    for q_len in (4, 6, 9):
+        mask = torch.zeros((1, 1, q_len, q_len), dtype = torch.bool)
+        out = compiled(mask)
+        assert out[0, 0].nonzero()[:, 1].tolist() == list(range(q_len))
+    breaks = dict(dynamo_utils.counters["graph_break"])
+    torch._dynamo.reset()
+    assert not breaks, breaks

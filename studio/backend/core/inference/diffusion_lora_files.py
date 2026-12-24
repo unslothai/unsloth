@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import re
-import weakref
 from typing import Any, Optional
 
 from loggers import get_logger
@@ -19,10 +18,11 @@ logger = get_logger(__name__)
 KRON_ATTR = "_unsloth_kron_adapters"
 # Adapter names whose file held LoKR modules only: diffusers has no PEFT adapter of that name to set.
 KRON_ONLY_ATTR = "_unsloth_kron_only"
-# ``(weakref to parameter, requires_grad)`` of every LoRA-loadable component, taken before the first adapter of a set.
+# Set on each base weight that required grad before an adapter loaded; unloading gives the flag back.
 # PEFT freezes the base weights it injects into and unloading leaves them frozen, while torch.matmul picks its kernel
 # from requires_grad even under no_grad (a non-contiguous 3-D input folds into mm, else runs bmm: other bits on CUDA).
-# Weak, so a quantize after a load-time bake still frees the dense weights it replaced.
+# On the weight itself: an id can be reused by a later weight, and torch.utils.swap_tensors (group offload of torchao
+# weights) refuses a weight that has a weakref.
 REQUIRES_GRAD_ATTR = "_unsloth_lora_requires_grad"
 _PREFIXES = ("diffusion_model.", "model.diffusion_model.", "transformer.")
 # Kohya / SimpleTuner keys: the reference layer path with its dots written as underscores.
@@ -43,6 +43,17 @@ QWEN21_FAMILY = "qwen-image-2.1"
 _QWEN21_GATE_UP_KEY = re.compile(r"\.img_mlp\.gate_up\.(?:lora_(?:A|B|down|up)\.|alpha$)")
 _QWEN21_GATE_UP = re.compile(
     r"^(.*\.img_mlp\.)gate_up\.(lora_[AB]\.(?:weight|bias)|lora_magnitude_vector(?:\.weight)?|dora_scale)$"
+)
+ZIMAGE_FAMILY = "z-image"
+# Native Z-Image LoRAs fuse qkv/out: diffusers keeps qkv unsplit (PEFT drops it), raises on out as lora_A/B + .alpha.
+ZIMAGE_NATIVE_LORA_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_NATIVE_LORA"
+_ZIMAGE_NATIVE = re.compile(
+    r"^(?:diffusion_model\.|model\.diffusion_model\.|transformer\.)"
+    r"((?:layers|noise_refiner|context_refiner)\.\d+\.attention\.)(qkv|out)\.(lora_(?:A|B|down|up)\.weight)$"
+)
+_ZIMAGE_SPLIT = re.compile(
+    r"^(?:diffusion_model\.|model\.diffusion_model\.|transformer\.)?"
+    r"((?:layers|noise_refiner|context_refiner)\.\d+\.attention\.)(to_[qkv]|to_out)[._]"
 )
 IDEOGRAM4_FAMILY = "ideogram-4"
 # Ideogram 4's checkpoint module names, which diffusers' converter reads under ``diffusion_model.`` only. The fused
@@ -77,22 +88,27 @@ _METADATA_KEY = "lora_adapter_metadata"  # diffusers' LORA_ADAPTER_METADATA_KEY
 
 def read_lora_metadata(path: str) -> Optional[dict]:
     """The transformer's ``LoraConfig`` kwargs diffusers reads from the header on a path load, or None."""
-    import json
-
     from safetensors import safe_open
 
     try:
         with safe_open(str(path), framework = "pt") as handle:
-            raw = (handle.metadata() or {}).get(_METADATA_KEY)
-        metadata = json.loads(raw) if raw else None
+            metadata = handle.metadata()
     except Exception:  # noqa: BLE001 - unreadable header: no metadata, as diffusers treats it
         return None
-    if not isinstance(metadata, dict):
-        return None
     # Every normalised family loads under the "transformer" prefix, so diffusers keeps only those keys.
-    config = {
-        k[len("transformer.") :]: v for k, v in metadata.items() if k.startswith("transformer.")
-    }
+    return component_lora_config(metadata, "transformer.")
+
+
+def component_lora_config(metadata: Optional[dict], prefix: str) -> Optional[dict]:
+    import json
+
+    try:
+        saved = json.loads((metadata or {}).get(_METADATA_KEY) or "null")
+    except ValueError:
+        return None
+    if not isinstance(saved, dict):
+        return None
+    config = {k[len(prefix) :]: v for k, v in saved.items() if k.startswith(prefix)}
     return config if "lora_alpha" in config else None
 
 
@@ -374,11 +390,17 @@ def _dora_magnitude_is_initial(root: Any, stem: str, magnitude: Any) -> bool:
     input column (LyCORIS ``wd_on_out=False``). With a zero ``B @ A`` that layer is then the base layer."""
     if root is None:
         return False
+    from . import diffusion_lora_quant_merge as quant
+
     try:
-        weight = _base_layer(_krea2_module(root, _strip(stem))).weight
+        layer = _base_layer(_krea2_module(root, _strip(stem)))
+        kind = quant._weight_kind(layer.weight)
     except (AttributeError, ValueError):
         return False
-    w = weight.detach().float().flatten(1)
+    if kind is None:
+        return False
+    # An int8 weight has no norm of its own, and a rotated one the wrong column norms.
+    w = quant._dequant(layer, kind, quant._group(layer), layer.weight.device).flatten(1)
     m = magnitude.detach().float().flatten()
     for norm in (w.norm(dim = 1), w.norm(dim = 0)):
         if m.numel() == norm.numel() and bool(
@@ -979,6 +1001,72 @@ def _load_ideogram4(pipe: Any, path: str, name: str) -> None:
         raise ValueError(f"{name}: none of its LoRA keys name a layer of this model")
 
 
+def _zimage_native_blocks(keys: list) -> Optional[set]:
+    """Blocks with native qkv / out pairs; None if there are none or a block also has split to_* names (two deltas)."""
+    native = {m.group(1) for m in map(_ZIMAGE_NATIVE.match, keys) if m is not None}
+    if not native:
+        return None
+    split = {m.group(1) for m in map(_ZIMAGE_SPLIT.match, keys) if m is not None}
+    return None if native & split else native
+
+
+def zimage_native_lora(state: dict, metadata: Optional[dict] = None) -> dict:
+    normalized = normalize_lora(state, ZIMAGE_FAMILY, metadata)
+    out: dict = {}
+    for key, value in normalized.items():
+        stem = "diffusion_model." + _strip(key) if key.startswith(_PREFIXES) else key
+        match = re.match(r"^(.*\.attention\.)(qkv|out)\.(lora_[AB]\.(?:weight|bias))$", stem)
+        if match is None:
+            if re.search(r"\.attention\.(?:qkv|out)\.", stem) and not stem.endswith(".alpha"):
+                raise ValueError(
+                    f"{key}: a fused Z-Image attention tensor this loader cannot split"
+                )
+            out[stem] = value
+            continue
+        attn, module, suffix = match.groups()
+        if module == "out":
+            out[f"{attn}to_out.0.{suffix}"] = value
+        elif suffix.startswith("lora_A."):
+            for name in ("to_q", "to_k", "to_v"):
+                out[f"{attn}{name}.{suffix}"] = value
+        else:
+            rows = int(value.shape[0]) if value.dim() else 0
+            if rows == 0 or rows % 3:
+                raise ValueError(
+                    f"{key}: a fused qkv LoRA with {rows} rows cannot be split into q / k / v"
+                )
+            for name, piece in zip(("to_q", "to_k", "to_v"), value.chunk(3, dim = 0)):
+                out[f"{attn}{name}.{suffix}"] = piece.contiguous()
+    return out
+
+
+def _load_zimage(pipe: Any, path: str, name: str) -> bool:
+    if (os.environ.get(ZIMAGE_NATIVE_LORA_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return False
+    try:
+        keys = _lora_keys(path)
+    except Exception:  # noqa: BLE001 - not safetensors: diffusers reports the error
+        return False
+    blocks = _zimage_native_blocks(keys)
+    if blocks is None:
+        return False
+    _load_lora_weights(
+        pipe, zimage_native_lora(read_lora_file(path), _rewrite_metadata(path)), name
+    )
+    _require_loaded(pipe, name)
+    logger.info(
+        "diffusion.lora: %s maps fused attention qkv / out to to_q / to_k / to_v / to_out.0 in %d block(s)",
+        name,
+        len(blocks),
+    )
+    return True
+
+
 def _lora_components(pipe: Any) -> list:
     import torch
 
@@ -988,20 +1076,17 @@ def _lora_components(pipe: Any) -> list:
 
 
 def _remember_requires_grad(pipe: Any) -> None:
-    if REQUIRES_GRAD_ATTR in pipe.__dict__:
-        return  # an adapter of this set is already loaded: the flags were taken before the first one
-    pipe.__dict__[REQUIRES_GRAD_ATTR] = [
-        (weakref.ref(param), param.requires_grad)
-        for root in _lora_components(pipe)
-        for param in root.parameters()
-    ]
+    for root in _lora_components(pipe):
+        for param in root.parameters():
+            if param.requires_grad:
+                setattr(param, REQUIRES_GRAD_ATTR, True)
 
 
 def _restore_requires_grad(pipe: Any) -> None:
-    for ref, flag in pipe.__dict__.pop(REQUIRES_GRAD_ATTR, ()):
-        param = ref()
-        if param is not None and param.requires_grad != flag and param.is_leaf:
-            param.requires_grad_(flag)
+    for root in _lora_components(pipe):
+        for param in root.parameters():
+            if param.__dict__.pop(REQUIRES_GRAD_ATTR, False) and param.is_leaf:
+                param.requires_grad_(True)
 
 
 def _rewrite_metadata(path: str) -> Optional[dict]:
@@ -1250,6 +1335,8 @@ def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None
         return
     if family in FLUX3_FAMILIES:
         _load_flux3(pipe, path, name)
+        return
+    if family == ZIMAGE_FAMILY and _load_zimage(pipe, path, name):
         return
     if family not in NORMALIZED_FAMILIES:
         filled = _fill_missing_alphas(path)

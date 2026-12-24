@@ -309,12 +309,17 @@ def test_engage_falls_back_when_setup_fails(two_cards, monkeypatch):
     assert tp2.engage_for_plan(pipe, plan) is plan and not hasattr(pipe, "_unsloth_tp2")
 
 
-def test_engage_declines_a_companion_split_and_load_time_loras(two_cards):
+def test_engage_declines_a_companion_split_and_load_time_loras(two_cards, monkeypatch):
     pipe = SimpleNamespace(transformer = _stub())
     split = Plan(offload_policy = "none", secondary_components = ("text_encoder",), secondary_ordinal = 1)
     assert tp2.engage_for_plan(pipe, split) is split
     plan = Plan()
+    monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert tp2.engage_for_plan(pipe, plan, loras = [("style", 0.8)]) is plan and two_cards == []
+    monkeypatch.delenv(tp2.TP_LORA_ENV)
+    assert (
+        tp2.engage_for_plan(pipe, plan, loras = [("style", 0.8)]) is not plan and len(two_cards) == 1
+    )
 
 
 def test_fp16_row_partials_do_not_overflow_into_nan():
@@ -348,6 +353,57 @@ def test_comm_choice_prefers_nccl_within_the_margin():
     assert tp2.choose_comm({"nccl": 4.4, "swap": 4.3, "peer": 7.0}) == "nccl"
     assert tp2.choose_comm({"nccl": 5.7, "swap": 4.4, "peer": 7.5}) == "swap"
     assert tp2.choose_comm({"nccl": "failed: x"}) is None
+
+
+@pytest.mark.parametrize("krea", [False, True])
+@pytest.mark.parametrize("in_place", [False, True])
+def test_tp_reduced_outputs_are_released_before_the_next_stage(monkeypatch, krea, in_place):
+    import weakref
+
+    refs, live = {}, []
+
+    def partial(stage, card, h):
+        old = refs.get((1 - stage, card))
+        if old is not None:
+            live.append(old() is not None)
+        value = h.float() + card + stage
+        refs[stage, card] = weakref.ref(value)
+        return value
+
+    def attn(card, h, *args, **kwargs):
+        return partial(0, card, h), 0.25 * torch.ones_like(h), None
+
+    def mlp(card, h, *args):
+        return partial(1, card, h), 0.5 * torch.ones_like(h)
+
+    def reduce_pair(xs):
+        total = xs[0] + xs[1]
+        if in_place:
+            xs[0].copy_(total)
+            xs[1].copy_(total)
+            return xs
+        out = [total, total.clone()]
+        for (stage, card), ref in list(refs.items()):
+            if ref() is xs[card]:
+                refs[stage, card] = weakref.ref(out[card])
+        return out
+
+    monkeypatch.setattr(tp2, "_krea2_attn_half" if krea else "_attn_half", attn)
+    monkeypatch.setattr(tp2, "_krea2_mlp_half" if krea else "_mlp_half", mlp)
+    cls = tp2._krea2_stack_class() if krea else tp2._stack_class()
+    stack = cls([[0, 0], [1, 1]], CPU2, reduce_pair, "cpu")
+    h = torch.arange(8, dtype = torch.float16).view(1, 2, 4)
+    with torch.inference_mode():
+        out = stack(h, None)
+    assert live == [False] * 6
+    ref = h
+    for _ in range(2):
+        for stage, gate in ((0, 0.25), (1, 0.5)):
+            red = (ref.float() + stage) + (ref.float() + 1 + stage)
+            g = torch.tensor(gate, dtype = ref.dtype)
+            x = ref + (g.tanh() if not krea else g) * red.to(ref.dtype)
+            ref = x.clip(-65504, 65504) if (not krea and x.dtype == torch.float16) else x
+    assert torch.equal(out, ref)
 
 
 def test_hostswap_buffers_are_bounded():
@@ -389,7 +445,7 @@ def test_compiled_stage_build_failure_falls_back_to_eager(monkeypatch):
         stack._guarded(runtime_error, lambda *a, **k: "eager")("blk")
 
 
-def test_cfg_replica_and_lora_decline_a_tensor_parallel_denoiser():
+def test_cfg_replica_and_lora_decline_a_tensor_parallel_denoiser(monkeypatch):
     from core.inference import diffusion_multigpu as mg
 
     m = _stub()
@@ -402,6 +458,8 @@ def test_cfg_replica_and_lora_decline_a_tensor_parallel_denoiser():
     assert why is not None and "tensor parallel" in why
     with pytest.raises(RuntimeError, match = "tensor-parallel"):
         mg.build_replica(m, "cpu")
+    assert tp2.lora_block_reason(SimpleNamespace(transformer = m)) is None
+    monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert tp2.TP_ENV in tp2.lora_block_reason(SimpleNamespace(transformer = m))
     assert tp2.lora_block_reason(SimpleNamespace(transformer = _stub())) is None
 
@@ -658,3 +716,96 @@ def test_deferred_int8_census_sees_the_tp_cards(monkeypatch):
         mg, "current_selection", lambda: None
     )  # the deferred profile runs outside the load
     assert disp._secondary_cards(0, [dit]) == (1,)
+
+
+class _Pipe:
+    def __init__(self, transformer):
+        self.transformer = transformer
+
+
+def test_placed_tp_is_the_placement_decision_status_reports():
+    # Kaggle 2x T4 Krea-2 Turbo: TP-2 ran while status still showed the refinement's offload choice
+    from core.inference import diffusion_multigpu as mg
+
+    m = _stub(2)
+    tp2.install(m, CPU2, retire = False)
+    pipe = _Pipe(m)
+    with mg.selection_scope(mg.make_selection(0, [0, 1])):
+        mg._record_decision(
+            pipe,
+            mg.current_selection(),
+            "offload",
+            "one card with 'group' offload on cuda:0 (no split fits)",
+            (mg.PlacementCandidate("layer_split", "no cut of the blocks fits every card"),),
+        )
+        tp2.place_atomically(pipe, "tp-plan", "plain-plan", lambda p: ("placed", p))
+    decision = mg.placement_decision(pipe)
+    assert decision.chosen == "tensor_parallel"
+    assert "tensor parallel" in decision.summary and "cpu" in decision.summary
+    assert "differ slightly" in decision.summary
+    kinds = [c.kind for c in decision.rejected]
+    assert kinds[:2] == ["offload", "layer_split"]
+    assert decision.rejected[0].reason.endswith("replaced by tensor parallel")
+    assert mg.placement_status(pipe)["decision"]["chosen"] == "tensor_parallel"
+
+
+def test_a_tp_placement_that_falls_back_keeps_the_refinement_decision():
+    from core.inference import diffusion_multigpu as mg
+
+    m = _stub(2)
+    tp2.install(m, CPU2, retire = False)
+    pipe = _Pipe(m)
+
+    def apply(plan):
+        if plan == "tp-plan":
+            raise tp2.PlacementError("cannot keep the shards resident")
+        return ("placed", plan)
+
+    with mg.selection_scope(mg.make_selection(0, [0, 1])):
+        mg._record_decision(
+            pipe, mg.current_selection(), "offload", "one card with 'group' offload on cuda:0"
+        )
+        out, used = tp2.place_atomically(pipe, "tp-plan", "plain-plan", apply)
+    assert used == "plain-plan"
+    assert mg.placement_decision(pipe).chosen == "offload"
+
+
+def test_tp_outside_a_card_selection_records_nothing():
+    from core.inference import diffusion_multigpu as mg
+
+    m = _stub(2)
+    tp2.install(m, CPU2, retire = False)
+    pipe = _Pipe(m)
+    tp2.place_atomically(pipe, "tp-plan", "plain-plan", lambda p: ("placed", p))
+    assert mg.placement_decision(pipe) is None
+
+
+@pytest.mark.parametrize("failed_card", ["d0", "d1"])
+def test_hostswap_retries_a_size_after_device_scratch_oom(monkeypatch, failed_card):
+    """A scratch OOM leaves no host-only entry; the next call retries that size, cached sizes untouched."""
+    monkeypatch.setattr(torch.cuda, "Stream", _Stream)
+    swap = tp2.HostSwap(["d0", "d1"])
+    failing = False
+
+    def allocate(
+        n,
+        *,
+        dtype,
+        device = None,
+        pin_memory = False,
+    ):
+        if failing and device == failed_card:
+            raise torch.OutOfMemoryError("device scratch")
+        return object()
+
+    monkeypatch.setattr(torch, "empty", allocate)
+    good = swap._bufs(8, torch.float32)
+    failing = True
+    with pytest.raises(torch.OutOfMemoryError, match = "device scratch"):
+        swap._bufs(16, torch.float32)
+    assert list(swap._host) == list(swap._tmp) == [(8, torch.float32)]
+    assert swap._bufs(8, torch.float32) == good
+    failing = False
+    retry = swap._bufs(16, torch.float32)
+    assert swap._bufs(16, torch.float32) == retry
+    assert list(swap._host) == list(swap._tmp)

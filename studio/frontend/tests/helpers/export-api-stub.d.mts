@@ -8,11 +8,11 @@ export declare const responses: Map<string, unknown>;
 
 export declare function resetStub(): void;
 
-export declare const loadCheckpoint: (...args: unknown[]) => Promise<unknown>;
-export declare const exportGGUF: (...args: unknown[]) => Promise<unknown>;
-export declare const exportMerged: (...args: unknown[]) => Promise<unknown>;
-export declare const exportLoRA: (...args: unknown[]) => Promise<unknown>;
-export declare const cleanupExport: (...args: unknown[]) => Promise<unknown>;
+export declare function finishedRun(
+  request: unknown,
+  outputs?: unknown[],
+): Record<string, unknown>;
+export declare const startExportRun: (...args: unknown[]) => Promise<unknown>;
 export declare const cancelExport: (...args: unknown[]) => Promise<unknown>;
 export declare const getExportStatus: (...args: unknown[]) => Promise<unknown>;
 

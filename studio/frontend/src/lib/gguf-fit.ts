@@ -18,7 +18,6 @@ export interface GgufFitInput {
   budgetFraction?: number;
   /** Only the reserve floor uses it; absent means one card. */
   gpuCount?: number;
-  /** Apple MLX loader budget (`GpuInfo.unifiedLoadBudgetGb`): past it, `fits` becomes `marginal`. */
   unifiedLoadBudgetGb?: number | null;
   /** `audioCppCardGb`, what audio.cpp estimates are judged on; absent means gpuGb is one card. */
   audioCppCardGb?: number;
@@ -34,7 +33,6 @@ const VRAM_RESERVE_FLOOR_GB = 512 / 1024;
 const ACTIVATIONS_RATIO = 0.15;
 /** Flat KV/context allowance at a typical 4K window. */
 const CONTEXT_OVERHEAD_GB = 1.0;
-const RAM_OFFLOAD_USABLE_RATIO = 0.5;
 
 export function requiredGgufMemoryGb(
   sizeBytes: number,
@@ -56,8 +54,7 @@ export function classifyGgufFit(
 ): GgufFitClass {
   const required = requiredGgufMemoryGb(sizeBytes);
   if (!gpuGb || gpuGb <= 0) {
-    const ramBudget = (systemRamGb ?? 0) * RAM_OFFLOAD_USABLE_RATIO;
-    return required <= ramBudget ? "ram" : "oom";
+    return required <= (systemRamGb ?? 0) ? "ram" : "oom";
   }
   // A 0 or non-finite fraction would score every quant as an overage.
   const fraction =
@@ -92,7 +89,9 @@ export function classifyGgufFit(
   // would make it unreachable; a warning tier, not a claim the load will be admitted.
   if (required <= gpuGb) return "marginal";
   // Spilled layers may use only the GPU budget, never the reserve (vram_budget_settings.py).
-  const combined = budget + (systemRamGb ?? 0) * RAM_OFFLOAD_USABLE_RATIO;
+  // A Metal load budget describes the same physical pool as host RAM.
+  if (unifiedLoadBudgetGb != null && unifiedLoadBudgetGb >= 0) return "oom";
+  const combined = budget + (systemRamGb ?? 0);
   if (required <= combined) return "partial";
   return "oom";
 }
@@ -169,8 +168,10 @@ export function classifyGgufFitWithLookupTables(
   const full = fitOf(size);
   const table = ggufVariantLookupTableBytes(variant);
   if (table <= 0) return full;
-  if (full !== "oom") return full;
-  return fitOf(size - table) === "oom" ? full : "streamed";
+  // llama.cpp keeps the tables in host memory, never in VRAM, so the GPU verdict is the rest.
+  const rest = fitOf(size - table);
+  if (full !== "oom") return rest;
+  return rest === "oom" ? full : "streamed";
 }
 
 export function classifyGgufVariantFit(

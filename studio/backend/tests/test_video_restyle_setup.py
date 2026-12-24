@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import struct
 import threading
 from pathlib import Path
@@ -406,6 +407,21 @@ def test_setup_refuses_without_disk_space(tmp_path, clean_env, monkeypatch):
     state = runner.start(background = False)
     assert state["phase"] == "error" and "GB free" in state["error"]
     assert rs.installed_files() is None
+
+
+def test_free_bytes_uses_download_free_bytes(tmp_path, monkeypatch):
+    sentinel = shutil.disk_usage(tmp_path).free + 10 * _GIB
+    seen = []
+
+    def fake_free(path):
+        seen.append(path)
+        return sentinel
+
+    monkeypatch.setattr(rs, "download_free_bytes", fake_free)
+    free, dev = rs._free_bytes(tmp_path / "missing" / "child")
+    assert free == sentinel
+    assert dev == os.stat(tmp_path).st_dev
+    assert seen == [tmp_path]
 
 
 def test_setup_engine_failure_is_reported(tmp_path, clean_env):

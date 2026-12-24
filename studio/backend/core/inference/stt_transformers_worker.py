@@ -89,6 +89,9 @@ def load_whisper(
 
     # No unsloth here; back-ports load before tokenizer files so they cannot name a host file.
     guard_transformers_parsing()
+    from utils.torch_native_fallback import install as keep_torch_bmm_working
+
+    keep_torch_bmm_working()
     from transformers import WhisperForConditionalGeneration, WhisperProcessor
 
     dtype = getattr(torch, dtype_name, None) or torch.float32
@@ -491,6 +494,7 @@ class WhisperWorker:
         self.generation_config = SimpleNamespace(
             is_multilingual = response.get("is_multilingual"),
             supports_timestamps = response.get("supports_timestamps") is True,
+            is_mlx = runtime == "mlx",
         )
 
     def transcribe_window(

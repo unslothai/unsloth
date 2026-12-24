@@ -4,7 +4,7 @@
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/conv3d.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
 # Changes: NCDHW, zeros padding, no activation (NDHWC / logger dropped); conv3d() is the upstream entry with layout fixed to ncdhw;
-# the H/W Winograd routes are taken only when ALLOW_WINOGRAD is True (off by default: bf16 error 1.45-1.48x MIOpen's).
+# H/W Winograd only when ALLOW_WINOGRAD (off: bf16 error 1.45-1.48x MIOpen's); every entry runs check_launch first.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -48,6 +48,8 @@ from ._prepack import (
 )
 from ._utils import (
     BLOCK_K,
+    Conv3dIndexRangeError,  # noqa: F401
+    check_launch,
     _alloc_output_3d,
     _conv3d_dims,
     _ensure_layout,
@@ -201,6 +203,7 @@ def conv3d_general(
     x, padding = _prepare_conv_padding(x, padding, padding_mode, layout = layout)
     x = _ensure_layout(x, layout)
     N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
+    check_launch("GENERAL", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, layout)
     bias_fp32 = _prep_bias(bias)
@@ -261,6 +264,7 @@ def conv3d_1x1x1(
             f"conv3d_1x1x1 requires 1x1x1 kernel with dilation=1, "
             f"got {T}x{R}x{S} dilation={dilation}"
         )
+    check_launch("ONE_X_ONE_X_ONE", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, layout)
     bias_fp32 = _prep_bias(bias)
@@ -312,6 +316,7 @@ def conv3d_ncdhw_cblocked(
     N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
     if not _is_3x3x3_conv(T, R, S):
         raise ValueError(f"conv3d_ncdhw_cblocked requires 3x3x3 kernel, got {T}x{R}x{S}")
+    check_launch("CBLOCKED_NCDHW", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
     bias_fp32 = _prep_bias(bias)
@@ -370,6 +375,7 @@ def conv3d_winograd_hw_f4x3(
     x = _ensure_layout(x, "ncdhw")
     N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
     _require_winograd_hw_3d_eligible("conv3d_winograd_hw_f4x3", T, R, S, stride, dilation, C)
+    check_launch("WINOGRAD_HW", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
     bias_fp32 = _prep_bias(bias)
@@ -425,6 +431,7 @@ def conv3d_winograd_hw_f4x3_cblocked(
     _require_winograd_hw_3d_eligible(
         "conv3d_winograd_hw_f4x3_cblocked", T, R, S, stride, dilation, C
     )
+    check_launch("WINOGRAD_HW_CBLOCKED", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
     bias_fp32 = _prep_bias(bias)

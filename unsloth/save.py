@@ -54,10 +54,26 @@ import json
 import shutil
 import pickle
 import gc
+import time
 import contextvars
 import functools
 from transformers.models.llama.modeling_llama import logger
-from .kernels import fast_dequantize, QUANT_STATE, get_lora_parameters_bias
+
+try:
+    from .kernels import fast_dequantize, QUANT_STATE, get_lora_master_parameters_bias
+except ImportError:
+    # No Triton (macOS CPU): only merging LoRA into 4-bit weights needs these, so a LoRA-only export must not.
+    def _lazy_kernel(name):
+        def call(*args, **kwargs):
+            from . import kernels
+            return getattr(kernels, name)(*args, **kwargs)
+
+        call.__name__ = name
+        return call
+
+    fast_dequantize = _lazy_kernel("fast_dequantize")
+    QUANT_STATE = _lazy_kernel("QUANT_STATE")
+    get_lora_master_parameters_bias = _lazy_kernel("get_lora_master_parameters_bias")
 import subprocess
 import traceback
 import psutil
@@ -66,6 +82,7 @@ import re
 from .models.loader_utils import (
     get_model_name,
     checkpoint_folder_quant_method,
+    get_16bit_model_name,
     prequantized_snapshot_original,
     sync_load_when_quantizing,
     _resolve_hub_repo_cached_file,
@@ -73,12 +90,14 @@ from .models.loader_utils import (
     _tokenizer_revision,
     _tokenizer_wants_local_only,
 )
+from .models._fp8_int4_export import savable_torchao_config
 from .models._utils import (
     _is_unsloth_pipeline_parallel,
     _is_unsloth_tensor_parallel,
     _refuse_model_parallel_export,
     _convert_torchao_model,
     _merged_torchao_config_for_peft_qat,
+    _finite_float8_zero_scales,
     _peft_merged_module_name,
     _peft_untied_lm_head,
     _strip_torchao_fake_quantization,
@@ -86,14 +105,20 @@ from .models._utils import (
     lora_relative_to_original_base,
     lora_saved_relative_to_original_base,
 )
+from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
 from .models.mistral_format import raise_if_merging_mistral_format_view
 from .models.inkling2 import (
     inkling2_lora_gguf_adapter,
+    inkling2_release_dtype,
     is_inkling2_config,
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
 )
-from .ollama_template_mappers import OLLAMA_TEMPLATES, MODEL_TO_OLLAMA_TEMPLATE_MAPPER
+from .ollama_template_mappers import (
+    OLLAMA_TEMPLATES,
+    MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
+    _format_ollama_system_line,
+)
 from .device_type import clean_gpu_cache
 from transformers import ProcessorMixin, PreTrainedTokenizerBase
 from huggingface_hub import HfApi
@@ -222,7 +247,7 @@ ALLOWED_QUANTS = {
     "q4_k_m": "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q4_K",
     "q5_k_m": "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q5_K",
     "q2_k": "Uses Q4_K for the attention.vw and feed_forward.w2 tensors, Q2_K for the other tensors.",
-    "q2_k_l": "Q2_K_L with q8_0 output/token embeddings for higher quality than plain Q2_K.",
+    "q2_k_l": "Unsloth preset from unsloth_zoo: Q2_K with higher precision token embeddings, output and feed_forward.w2 tensors.",
     "q3_k_l": "Uses Q5_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_m": "Uses Q4_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_s": "Uses Q3_K for all tensors",
@@ -234,7 +259,7 @@ ALLOWED_QUANTS = {
     "q5_0": "Higher accuracy, higher resource usage and slower inference.",
     "q5_1": "Even higher accuracy, resource usage and slower inference.",
     "q5_k_s": "Uses Q5_K for all tensors",
-    "q6_k": "Uses Q8_K for all tensors",
+    "q6_k": "Uses Q6_K for all tensors",
     "q3_k_xs": "3-bit extra small quantization",
 }
 
@@ -377,9 +402,13 @@ def _save_bare_params4bit_quant_state(model):
                 prefix,
                 local_metadata,
                 _names = tuple(names),
+                _dense = _saves_params4bit_dequantized(module),
             ):
                 for name in _names:
                     if prefix + name not in state_dict:
+                        continue
+                    if _dense:
+                        state_dict[prefix + name] = _dequantized_params4bit(getattr(module, name))
                         continue
                     quant_state = getattr(module, name).quant_state
                     for key, value in quant_state.as_dict(packed = True).items():
@@ -390,6 +419,21 @@ def _save_bare_params4bit_quant_state(model):
     finally:
         for handle in handles:
             handle.remove()
+
+
+def _saves_params4bit_dequantized(module):
+    """Inkling 2's experts-only NF4 stacks: the model has no bitsandbytes quantization config, so a checkpoint
+    holding their NF4 bytes and quant state could not be reloaded. Saved as the 16-bit values they decode to."""
+    try:
+        from .models.inkling2_packed import is_inkling2_nf4_experts
+    except Exception:
+        return False
+    return is_inkling2_nf4_experts(module)
+
+
+def _dequantized_params4bit(param):
+    from .models.inkling2_packed import inkling2_nf4_expert_dense
+    return inkling2_nf4_expert_dense(param, device = "cpu")
 
 
 def _add_bare_params4bit_quant_state(model, state_dict):
@@ -416,6 +460,9 @@ def _add_bare_params4bit_quant_state(model, state_dict):
             if key not in state_dict:
                 continue
             supplied = state_dict[key]
+            if _saves_params4bit_dequantized(module) and _is_live_params4bit_data(param, supplied):
+                added[key] = _dequantized_params4bit(param)
+                continue
             quant_state = _supplied_params4bit_quant_state(param, supplied)
             if quant_state is None:
                 continue
@@ -598,7 +645,8 @@ def _is_adapter_save_method(save_method):
     """
     if not isinstance(save_method, str):
         return False
-    return save_method.lower().strip().replace("-", "_").replace(" ", "_") == "lora"
+    save_method = save_method.lower().strip().replace("-", "_").replace(" ", "_")
+    return save_method in ("lora", "lora_server")
 
 
 def _normalize_torchao_method(save_method):
@@ -672,6 +720,32 @@ def _gguf_converter_remote_code(approved):
             os.environ["HF_MODULES_CACHE"] = existing
 
 
+@contextmanager
+def _gguf_converter_glm5_next_config(directory):
+    """convert_hf_to_gguf.py knows only Glm5NextForConditionalGeneration: swap in the text-only config for the run."""
+    path = os.path.join(str(directory), "config.json")
+    try:
+        with open(path, "rb") as f:
+            original = f.read()
+        config = json.loads(original)
+    except (OSError, ValueError):
+        config = {}
+    if config.get("model_type") != "glm5_next_text":
+        yield
+        return
+    from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
+
+    try:
+        with open(path, "w", encoding = "utf-8") as f:
+            json.dump(glm5_next_lora_gguf_base_config(config), f, indent = 2)
+        yield
+    finally:
+        # A tight disk may have deleted the merged folder by now.
+        if os.path.exists(path):
+            with open(path, "wb") as f:
+                f.write(original)
+
+
 def _normalize_compressed_method(save_method):
     """(scheme, needs_calibration, suffix) if `save_method` is an FP8/FP4 compressed export, else None. Near-miss unsupported FP8/FP4 names raise a precise error instead of falling through to the generic "unknown save_method"."""
     if not isinstance(save_method, str):
@@ -722,89 +796,6 @@ def print_quantization_methods():
         seen.add(scheme)
         note = "needs calibration data" if needs_calib else "data-free"
         print(f'"{key}"  ==> llm-compressor {scheme} ({note})')
-
-
-def _quantize_q2_k_l(
-    input_gguf: Union[str, os.PathLike],
-    output_gguf: Union[str, os.PathLike],
-    quantizer_location: Union[str, os.PathLike],
-    n_threads: int,
-    print_output: bool = True,
-    imatrix = None,
-):
-    # "Q2_K_L" is an Unsloth preset, not a native llama.cpp ftype: q2_k with output and token embeddings kept at q8_0.
-    command = [
-        str(quantizer_location),
-        *(["--imatrix", str(imatrix)] if imatrix else []),
-        "--output-tensor-type",
-        "q8_0",
-        "--token-embedding-type",
-        "q8_0",
-        str(input_gguf),
-        str(output_gguf),
-        "q2_k",
-        str(n_threads),
-    ]
-
-    if print_output:
-        print(
-            "Unsloth: Quantizing as Q2_K_L preset "
-            "(q2_k + --output-tensor-type q8_0 --token-embedding-type q8_0)..."
-        )
-
-    try:
-        if print_output:
-            with subprocess.Popen(
-                command,
-                shell = False,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                stdout = subprocess.PIPE,
-                stderr = subprocess.STDOUT,
-                bufsize = 1,
-            ) as sp:
-                assert sp.stdout is not None
-                for line in sp.stdout:
-                    print(line, end = "", flush = True)
-
-                returncode = sp.wait()
-                if returncode != 0:
-                    raise RuntimeError(
-                        f"Failed to quantize {input_gguf} to q2_k_l: process exited with code {returncode}"
-                    )
-        else:
-            subprocess.run(
-                command,
-                shell = False,
-                check = True,
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-            )
-    except subprocess.CalledProcessError as e:
-        if print_output and hasattr(e, "stdout") and e.stdout:
-            print(e.stdout)
-        error_details = ""
-        if hasattr(e, "stdout") and e.stdout:
-            error_details += f"\nSubprocess stdout:\n{e.stdout}"
-        if hasattr(e, "stderr") and e.stderr:
-            error_details += f"\nSubprocess stderr:\n{e.stderr}"
-        raise RuntimeError(
-            f"Failed to quantize {input_gguf} to q2_k_l: "
-            f"{_describe_exception(e)}{error_details}"
-        ) from e
-
-    output_path = Path(output_gguf)
-    if not output_path.exists():
-        raise RuntimeError(f"Quantization failed - output file {output_gguf} not created")
-
-    if print_output:
-        file_size_bytes = output_path.stat().st_size
-        file_size_gb = file_size_bytes / (1024**3)
-        print(f"Unsloth: Successfully quantized to {output_gguf} (size: {file_size_gb:.2f}GB)")
-    return str(output_gguf)
 
 
 def check_if_sentencepiece_model(model, temporary_location = "_unsloth_sentencepiece_temp"):
@@ -962,6 +953,53 @@ def _preserve_sentencepiece_tokenizer_assets(
         )
 
 
+def _detach_hf_quantizers(model):
+    """Set every `hf_quantizer` under `model` to None; returns `(owner, quantizer)` pairs to restore."""
+    detached = []
+    modules = model.modules() if callable(getattr(model, "modules", None)) else (model,)
+    for module in modules:
+        quantizer = vars(module).get("hf_quantizer")
+        if quantizer is not None:
+            module.hf_quantizer = None
+            detached.append((module, quantizer))
+    return detached
+
+
+@contextmanager
+def _gguf_dense_load_saveable(model):
+    """Detach a dense GGUF load's quantizer and config: save_pretrained refuses one, the converter doesn't know the other."""
+    from unsloth.models.gguf_packed import is_gguf_dense_load
+
+    if not is_gguf_dense_load(model):
+        yield
+        return
+    from unsloth.models.quantized_base_export import saved_as_dense
+
+    # [] means nothing to undo; None lets save_pretrained write MoE experts as they are released.
+    no_conversions = vars(model).get("_weight_conversions") == []
+    if no_conversions:
+        model._weight_conversions = None
+    try:
+        with saved_as_dense(model):
+            yield
+    finally:
+        if no_conversions:
+            model._weight_conversions = []
+
+
+def _merge_needs_cache_purge(model, *directories):
+    """True unless every directory (the destination and the spill location, which may sit on
+    different disks) measurably holds twice the 16-bit checkpoint. Unmeasurable purges."""
+    try:
+        need = model_16bit_bytes(model)
+        frees = [free_bytes(directory) for directory in directories]
+    except Exception:
+        return True
+    if not need or not frees or any(free is None for free in frees):
+        return True
+    return any(free < 2 * need for free in frees)
+
+
 def _free_cached_model(model):
     from huggingface_hub import scan_cache_dir
     cached_repos = list(scan_cache_dir().repos)
@@ -982,6 +1020,16 @@ def _free_cached_model(model):
             delete_strategy.execute()
 
 
+def _merge_dense(W, A, B, s, name):
+    W = W.to(torch.float32).t()
+    if A is not None:
+        W.addmm_(A.t().to(torch.float32), B.t().to(torch.float32), alpha = s)
+        maximum_element = torch.max(W.min().abs(), W.max())
+        if not torch.isfinite(maximum_element).item():
+            raise ValueError(f"Unsloth: Merge failed.\n{name} has some elements = infinity.")
+    return W.t()
+
+
 def _merge_lora(
     layer,
     name,
@@ -989,8 +1037,16 @@ def _merge_lora(
 ):
     bias = getattr(layer, "bias", None)
     if isinstance(layer, (Bnb_Linear4bit, Peft_Linear4bit, Peft_Linear)):
-        W, quant_state, A, B, s, bias = get_lora_parameters_bias(layer)
+        # The master, not the int8 proxy a 4-bit base trains on (kernels/int8_lora.py).
+        W, quant_state, A, B, s, bias = get_lora_master_parameters_bias(layer)
         stage = None
+        if (
+            quant_state is not None
+            and W.device.type == "cpu"
+            and quant_state is getattr(layer, "base_layer", layer).__dict__.get("_unsloth_fp8_lora")
+        ):
+            # An int8 / fp8 base layer whose 16-bit weight waits in host RAM: that weight is merged, not the codes.
+            quant_state = None
         if quant_state is not None and W.dtype == torch.float8_e4m3fn:
             # FP8 quant_state is the fp32 scale, not the model dtype: dequant in fp32, save in model dtype.
             W = fast_dequantize(W, quant_state, dtype = torch.float32)
@@ -1008,14 +1064,12 @@ def _merge_lora(
             W = fast_dequantize(W, quant_state)
         else:
             dtype = W.dtype
-        W = W.to(torch.float32).t()
-
-        if A is not None:
-            W.addmm_(A.t().to(torch.float32), B.t().to(torch.float32), alpha = s)
-            maximum_element = torch.max(W.min().abs(), W.max())
-            if not torch.isfinite(maximum_element).item():
-                raise ValueError(f"Unsloth: Merge failed.\n{name} has some elements = infinity.")
-        W = W.t().to(dtype)
+            if A is not None and W.device.type == "cpu" and A.device.type != "cpu":
+                try:
+                    return _merge_dense(W.to(A.device), A, B, s, name).to(dtype), bias
+                except torch.cuda.OutOfMemoryError:
+                    A, B = A.cpu(), B.cpu()
+        W = _merge_dense(W, A, B, s, name).to(dtype)
         if stage is not None:
             W = W.cpu()
     else:
@@ -1116,10 +1170,30 @@ def _without_runtime_truncation(
             )
 
 
+def _never_generates(model):
+    """A classifier, masked language model or bare encoder. Repo-code models may define generate() without GenerationMixin, which can_generate() does not see."""
+    if hasattr(model, "get_base_model"):
+        model = model.get_base_model()
+    if getattr(model, "_unsloth_slow_diffusion", False):
+        return False  # Text diffusion samples outside generate(), and LLaDA-MoE has no GenerationMixin.
+    can_generate = getattr(model, "can_generate", None)
+    return callable(can_generate) and not (can_generate() or hasattr(type(model), "generate"))
+
+
 @contextmanager
-def _left_padding_side(tokenizer):
+def _left_padding_side(tokenizer, model = None):
     # Restore even when the write raises: a caught save error must not leave training left-padded.
     source_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    # Left padding is for generate(). A BERT classifier reads the first token, and BART positions are absolute.
+    if getattr(source_tokenizer, "_unsloth_keep_padding_side", False) or (
+        model is not None
+        and (
+            getattr(getattr(model, "config", None), "is_encoder_decoder", False)
+            or _never_generates(model)
+        )
+    ):
+        yield
+        return
     old_padding_side = source_tokenizer.padding_side
     source_tokenizer.padding_side = "left"
     try:
@@ -1402,6 +1476,23 @@ _INTERNAL_MTP_SAVE = contextvars.ContextVar("unsloth_internal_mtp_save", default
 
 
 @contextmanager
+def _dtensor_state_dict_outside_inference_mode(model):
+    """Inference mode breaks state_dict() on DTensor params left by an adapter-only gather, so save with it off."""
+    sharded = False
+    if torch.is_inference_mode_enabled() and isinstance(model, torch.nn.Module):
+        try:
+            from torch.distributed.tensor import DTensor
+        except Exception:
+            DTensor = None
+        sharded = DTensor is not None and any(isinstance(p, DTensor) for p in model.parameters())
+    if not sharded:
+        yield
+        return
+    with torch.inference_mode(False), torch.no_grad():
+        yield
+
+
+@contextmanager
 def _internal_mtp_save():
     token = _INTERNAL_MTP_SAVE.set(True)
     try:
@@ -1426,6 +1517,12 @@ def _save_mtp_head_beside_adapter(model, save_directory):
     path = save_mtp_head(save_directory, _mtp_head_state_dict(head), _mtp_head_info(head))
     print(f"Unsloth: Saved the trained MTP head to '{path}'.")
     return path
+
+
+def _save_mtp_head_beside_saved_adapters(model, save_directory, started):
+    from .models.speculative import _save_head_beside_fresh_adapters
+    if _save_head_beside_fresh_adapters(model, save_directory, started) is None:
+        _save_mtp_head_beside_adapter(model, save_directory)
 
 
 def _push_with_mtp_head(save_kwargs):
@@ -1687,6 +1784,18 @@ def _release_nf4_dequant_cache():
     clear_dequant_cache()
 
 
+def _host_memory_bytes():
+    try:
+        from unsloth_zoo.memory_budget import host_memory_bytes
+        total, available = host_memory_bytes()
+        if available is not None:
+            return (int(total) if total is not None else int(available)), int(available)
+    except Exception:
+        pass
+    vm = psutil.virtual_memory()
+    return int(vm.total), int(vm.available)
+
+
 @_model_parallel_refuses_save("unsloth_save_model")
 @_normalize_tied_weights_keys_for_save
 @torch.inference_mode
@@ -1783,6 +1892,17 @@ def unsloth_save_model(
     raise_if_merging_mistral_format_view(model, save_method)
     raise_if_merging_inkling2(model, save_method)
     if save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
+        if not _inkling2_writer_saves(model):
+            return unsloth_generic_save(
+                model,
+                tokenizer,
+                save_directory,
+                save_method = save_method,
+                push_to_hub = push_to_hub,
+                token = token,
+                is_main_process = is_main_process,
+                private = private,
+            )
         # The Inkling 2 writer has no rank guard and fixed shard names: only the writing rank runs it.
         if not is_main_process:
             return
@@ -1860,7 +1980,7 @@ def unsloth_save_model(
         _model_push = getattr(model, "original_push_to_hub", model.push_to_hub)
         _model_push(**_filter_push_to_hub_kwargs(_model_push, _push_kwargs))
         if tokenizer is not None:
-            with _left_padding_side(tokenizer):
+            with _left_padding_side(tokenizer, model):
                 _tokenizer_push = getattr(tokenizer, "original_push_to_hub", tokenizer.push_to_hub)
                 _tokenizer_push(**_filter_push_to_hub_kwargs(_tokenizer_push, _push_kwargs))
 
@@ -1933,7 +2053,7 @@ def unsloth_save_model(
         if tokenizer is not None:
             print("Unsloth: Saving tokenizer...", end = "")
 
-            with _left_padding_side(tokenizer):
+            with _left_padding_side(tokenizer, model):
                 with _without_runtime_truncation(
                     tokenizer,
                     tokenizer_save_settings["save_directory"],
@@ -1952,10 +2072,13 @@ def unsloth_save_model(
         if save_method == "lora":
             save_pretrained_settings["selected_adapters"] = None
 
-        with _internal_mtp_save():
+        started = time.time()
+        with _internal_mtp_save(), _dtensor_state_dict_outside_inference_mode(model):
             model.save_pretrained(**save_pretrained_settings)
         if save_method == "lora":
-            _save_mtp_head_beside_adapter(model, save_pretrained_settings["save_directory"])
+            _save_mtp_head_beside_saved_adapters(
+                model, save_pretrained_settings["save_directory"], started
+            )
         else:
             _stitch_mtp_head(model, save_pretrained_settings["save_directory"])
 
@@ -1991,7 +2114,7 @@ def unsloth_save_model(
 
     print("Unsloth: Merging 4bit and LoRA weights to 16bit...")
 
-    max_ram = psutil.virtual_memory().available
+    _host_ram_total, max_ram = _host_memory_bytes()
     sharded_ram_usage = 5 * 1024 * 1024 * 1024
     if type(max_shard_size) is str:
         gb_found = re.match(r"([0-9]{1,})[\s]{0,}GB", max_shard_size, flags = re.IGNORECASE)
@@ -2039,7 +2162,7 @@ def unsloth_save_model(
     print(
         f"Unsloth: Will use up to "
         f"{round(max_ram / 1024 / 1024 / 1024, 2)} out of "
-        f"{round(psutil.virtual_memory().total / 1024 / 1024 / 1024, 2)} RAM for saving."
+        f"{round(_host_ram_total / 1024 / 1024 / 1024, 2)} RAM for saving."
     )
 
     if IS_KAGGLE_ENVIRONMENT:
@@ -2050,8 +2173,12 @@ def unsloth_save_model(
 
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
 
-    # Kaggle and Colab allow only 20GB of disk, so free up 4GB of space.
-    if IS_KAGGLE_ENVIRONMENT or IS_COLAB_ENVIRONMENT:
+    # Kaggle and Colab allow only 20GB of disk, so free up 4GB of space, but only when the
+    # destination or the spill location is short: the merge reads the loaded weights, so the cache is not needed, yet
+    # deleting it forces a full re-download on the next load of the same model.
+    if (IS_KAGGLE_ENVIRONMENT or IS_COLAB_ENVIRONMENT) and _merge_needs_cache_purge(
+        internal_model, save_pretrained_settings["save_directory"], temporary_location
+    ):
         logger.warning_once(
             "Unsloth: Kaggle/Colab has limited disk space. We need to delete the downloaded\n"
             "model which will save 4-16GB of disk space, allowing you to save on Kaggle/Colab."
@@ -2203,7 +2330,7 @@ def unsloth_save_model(
     if tokenizer is not None:
         print("Unsloth: Saving tokenizer...", end = "")
 
-        with _left_padding_side(tokenizer):
+        with _left_padding_side(tokenizer, model):
             with _without_runtime_truncation(
                 tokenizer,
                 tokenizer_save_settings["save_directory"],
@@ -2249,6 +2376,10 @@ def unsloth_save_model(
     model.config = new_config
 
     # try/finally: a failed write must not leave the caller holding the scrubbed config.
+    # The merged dict is 16-bit, but `save_pretrained` on a model with an `hf_quantizer` replaces a
+    # caller-supplied `state_dict` with the quantizer's (`None` for bitsandbytes, so the live 4-bit
+    # `state_dict()`), every transformers version: detach the quantizer for this write.
+    _detached_quantizers = _detach_hf_quantizers(internal_model)
     try:
         if save_pretrained_settings["push_to_hub"] and (username != actual_username):
             print(f"Unsloth: Saving to organization with address {new_save_directory}")
@@ -2274,6 +2405,8 @@ def unsloth_save_model(
             with _internal_mtp_save():
                 internal_model.save_pretrained(**save_pretrained_settings)
     finally:
+        for owner, quantizer in _detached_quantizers:
+            owner.hf_quantizer = quantizer
         original_model = model
         while hasattr(original_model, "model"):
             original_model = original_model.model
@@ -2699,6 +2832,16 @@ def get_executable(executables):
 _DIRECT_CONVERT_OUTTYPES = ("f32", "f16", "bf16", "q8_0")
 
 
+def _gguf_drops_bf16() -> bool:
+    """True only with UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK=1 on hardware without bf16 (or a failing probe). GGUF tools run on CPU, so a bf16 GGUF needs no bf16 GPU; f16 would overflow |w| > 65504."""
+    if os.environ.get("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "0") != "1":
+        return False
+    try:
+        return not torch.cuda.is_bf16_supported()
+    except Exception:
+        return True
+
+
 def _choose_first_conversion(
     quantization_methods,
     model_dtype,
@@ -3041,7 +3184,7 @@ def save_to_gguf(
     else:
         raise TypeError("Unsloth: quantization_method can only be a string or a list of strings")
 
-    if model_dtype == "bf16" and not torch.cuda.is_bf16_supported():
+    if model_dtype == "bf16" and _gguf_drops_bf16():
         logger.warning(
             "Unsloth: Cannot convert to bf16 GGUF since your computer doesn't support it.\n"
             "We shall switch instead to f16."
@@ -3086,7 +3229,7 @@ def save_to_gguf(
             has_imatrix = has_imatrix,
         )
 
-    if first_conversion == "bf16" and not torch.cuda.is_bf16_supported():
+    if first_conversion == "bf16" and _gguf_drops_bf16():
         logger.warning("Unsloth: Switching bf16 to f16 due to hardware limitations")
         first_conversion = "f16"
 
@@ -3190,29 +3333,19 @@ def save_to_gguf(
             )
             partial_location = _partial_gguf_path(output_location)
             try:
-                if quant_method == "q2_k_l":
-                    _quantize_q2_k_l(
-                        input_gguf = base_gguf,
-                        output_gguf = partial_location,
-                        quantizer_location = quantizer_location,
-                        n_threads = n_threads if n_threads is not None else n_cpus,
-                        print_output = print_output,
-                        imatrix = imatrix,
-                    )
-                else:
-                    # Standard unsloth-zoo quantization for everything else. Pass imatrix only when set, so an older zoo still handles plain quants; an inapplicable imatrix was rejected above.
-                    quant_kwargs = dict(
-                        input_gguf = base_gguf,
-                        output_gguf = partial_location,
-                        quant_type = quant_method,
-                        quantizer_location = quantizer_location,
-                        print_output = print_output,
-                    )
-                    if has_imatrix:
-                        quant_kwargs["imatrix"] = imatrix
-                    if n_threads is not None:
-                        quant_kwargs["n_threads"] = n_threads
-                    quantize_gguf(**quant_kwargs)
+                # Every quant, the Q2_K_L preset included, goes through unsloth-zoo so its recipe has one source of truth. Pass imatrix only when set, so an older zoo still handles plain quants; an inapplicable imatrix was rejected above.
+                quant_kwargs = dict(
+                    input_gguf = base_gguf,
+                    output_gguf = partial_location,
+                    quant_type = quant_method,
+                    quantizer_location = quantizer_location,
+                    print_output = print_output,
+                )
+                if has_imatrix:
+                    quant_kwargs["imatrix"] = imatrix
+                if n_threads is not None:
+                    quant_kwargs["n_threads"] = n_threads
+                quantize_gguf(**quant_kwargs)
                 _place_gguf_output(partial_location, output_location)
                 return output_location
             except Exception as e:
@@ -3315,7 +3448,7 @@ def save_to_gguf(
                 for f in initial_files
                 if "-mmproj" not in os.path.basename(f).lower()
             )
-            mem_ok = psutil.virtual_memory().available >= int(2.5 * base_bytes)
+            mem_ok = _host_memory_bytes()[1] >= int(2.5 * base_bytes)
         except Exception:
             mem_ok = False
         # Independent llama-quantize runs can overlap, capped at 2 workers. Sequential when streaming logs, on Kaggle/Colab, when RAM is tight, or when the kill switch is set.
@@ -3437,6 +3570,7 @@ def unsloth_save_pretrained_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM (`fp8`, `mxfp4`, `nvfp4`, `mxfp8`): keeps the
         16bit merge at `save_directory` and writes the quantized checkpoint to
         `save_directory + "-<fmt>"`. A missing llm-compressor is installed on first use; pass
@@ -3447,6 +3581,18 @@ def unsloth_save_pretrained_merged(
     roughly 10x slower there, while `None` pins safetensors through that fallback. `False`
     asks for a pickle.
     """
+    if is_lora_server(save_method):
+        return save_lora_server(
+            self,
+            save_directory,
+            tokenizer,
+            push_to_hub = push_to_hub,
+            token = token,
+            is_main_process = is_main_process,
+            state_dict = state_dict,
+            tags = tags,
+            datasets = datasets,
+        )
     if tokenizer is None:
         logger.warning_once(
             "Unsloth: You're not saving a tokenizer as well?\n"
@@ -3574,6 +3720,7 @@ def unsloth_push_to_hub_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM: `fp8`, `mxfp4`, `nvfp4`, `mxfp8`.
         Pass ``install_missing_dependencies=False`` to never auto-install llm-compressor.
 
@@ -3582,6 +3729,21 @@ def unsloth_push_to_hub_merged(
     roughly 10x slower there, while `None` pins safetensors through that fallback. `False`
     asks for a pickle.
     """
+    if is_lora_server(save_method):
+        return save_lora_server(
+            self,
+            repo_id,
+            tokenizer,
+            push_to_hub = True,
+            token = token,
+            private = private,
+            commit_message = commit_message,
+            commit_description = commit_description,
+            create_pr = create_pr,
+            revision = revision,
+            tags = tags,
+            datasets = datasets,
+        )
     if tokenizer is None:
         logger.warning_once(
             "Unsloth: You're not saving a tokenizer as well?\n"
@@ -3714,6 +3876,44 @@ def _refuse_private_push_to_public_repo(
             "public. Refusing to upload so private weights are not published. Make the repo private on the Hub, "
             "push to a new repo id, or pass private=False."
         )
+
+
+def _keep_hub_model_card(
+    api,
+    repo_id,
+    revision = None,
+):
+    try:
+        keep = api.file_exists(repo_id, "README.md", revision = revision)
+        if keep:
+            print(f"Unsloth: {repo_id} already has a model card, so it is kept.")
+        return keep
+    except Exception as exc:
+        print(f"Unsloth: Could not check {repo_id} for a model card ({exc}), so none is uploaded.")
+        return True
+
+
+def _hub_model_card_with(api, repo_id, revision, tags, datasets):
+    # None: nothing to add, or the card cannot be read.
+    added = {"tags": tags, "datasets": datasets}
+    added = {key: [new] if isinstance(new, str) else new for key, new in added.items() if new}
+    if not added:
+        return None
+    from huggingface_hub import ModelCard
+
+    try:
+        # force_download: never fall back to an older cached card.
+        card = ModelCard.load(
+            api.hf_hub_download(repo_id, "README.md", revision = revision, force_download = True)
+        )
+        before = str(card)
+        for key, new in added.items():
+            old = card.data.get(key) or []
+            card.data[key] = list(dict.fromkeys([*([old] if isinstance(old, str) else old), *new]))
+        return str(card) if str(card) != before else None
+    except Exception as exc:
+        print(f"Unsloth: Could not add tags or datasets to the model card of {repo_id} ({exc}).")
+        return None
 
 
 def _determine_username(save_directory, old_username, token):
@@ -3919,16 +4119,10 @@ def fix_tokenizer_bos_token(tokenizer):
 
 
 _OLLAMA_SYSTEM_RE = re.compile(r'^SYSTEM """.*?"""[ \t]*\n?', flags = re.DOTALL | re.MULTILINE)
-# Ollama ends a """ value at the first line break preceded by """, so such a message would be cut short.
-_OLLAMA_SYSTEM_CUT_RE = re.compile(r'"""\s*\n')
 
 
 def _set_ollama_system_message(modelfile, system_message):
-    if _OLLAMA_SYSTEM_CUT_RE.search(system_message):
-        raise ValueError(
-            'Unsloth: The system message has a line ending in """, which an Ollama Modelfile cannot hold.'
-        )
-    system_line = f'SYSTEM """{system_message}"""\n' if system_message != "" else ""
+    system_line = _format_ollama_system_line(system_message) + "\n" if system_message != "" else ""
     modelfile, n_found = _OLLAMA_SYSTEM_RE.subn(lambda _: system_line, modelfile, count = 1)
     if n_found == 0 and system_line:
         modelfile = modelfile.rstrip("\n") + "\n" + system_line
@@ -4428,6 +4622,11 @@ def _release_layout_for_merged_save(model, save_directory, save_method):
     # A merged folder has no PEFT base to read the release config from later. 4-bit keeps its quantization_config.
     if "16bit" not in str(save_method) or not os.path.isdir(str(save_directory)):
         return False
+    try:
+        from unsloth_zoo.saving_utils import add_transformers_4_config_keys
+        add_transformers_4_config_keys(os.path.join(str(save_directory), "config.json"))
+    except ImportError:
+        pass
     return _restore_lfm3_audio_release_config(model, save_directory)
 
 
@@ -4619,30 +4818,126 @@ def _check_gguf_quantization_methods(quantization_method, imatrix_file):
         _check_quant_method(quant_method, has_imatrix)
 
 
-def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
-    """Whether a non-PEFT GGUF export can convert the loaded folder: only while the live weights are still that folder's."""
+def _has_meta_parameters(model):
+    try:
+        return any(
+            getattr(getattr(tensor, "device", None), "type", None) == "meta"
+            for _name, tensor in model.named_parameters()
+        )
+    except Exception:
+        return False
+
+
+def _offloaded_hub_snapshot(model, repo_id):
+    # Without the load's commit the lookup would fall back to whatever `main` caches.
+    revision = getattr(getattr(model, "config", None), "_commit_hash", None)
+    if not revision or not _has_meta_parameters(model):
+        return None
+    try:
+        from huggingface_hub import hf_hub_download
+
+        config = hf_hub_download(
+            str(repo_id),
+            "config.json",
+            subfolder = getattr(model, "_unsloth_hub_subfolder", None),
+            revision = revision,
+            cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
+            local_files_only = True,
+        )
+        snapshot = os.path.dirname(config)
+        variant = getattr(model, "_unsloth_hub_variant", None)
+        for single in ("model.safetensors", "pytorch_model.bin"):
+            index = os.path.join(
+                snapshot, _weights_name_with_variant(single + ".index.json", variant)
+            )
+            weights = {_weights_name_with_variant(single, variant)}
+            if os.path.isfile(index):
+                with open(index, "r", encoding = "utf-8") as file:
+                    weights = set(json.load(file).get("weight_map", {}).values())
+                if not weights or not all(
+                    os.path.isfile(os.path.join(snapshot, shard)) for shard in weights
+                ):
+                    return None
+            elif not os.path.isfile(os.path.join(snapshot, next(iter(weights)))):
+                continue
+            return snapshot if _converter_weight_files(snapshot) == weights else None
+        return None
+    except Exception:
+        return None
+
+
+def _weights_name_with_variant(name, variant):
+    if not variant:
+        return name
+    stem, extension = name.rsplit(".", 1)
+    return f"{stem}.{variant}.{extension}"
+
+
+def _converter_weight_files(folder):
+    names = os.listdir(folder)
+    safetensors = {n for n in names if n.startswith("model") and n.endswith(".safetensors")}
+    return safetensors or {n for n in names if n.startswith("pytorch_model") and n.endswith(".bin")}
+
+
+def _gguf_reused_checkpoint_dir(model, state_dict = None):
+    """Folder to convert instead of saving, else None: not after full finetuning (trained in place) or when a `state_dict` replaces the weights."""
     if isinstance(model, (PeftModel, PeftModelForCausalLM)):
-        return False
+        return None
     if state_dict is not None or getattr(model, "_unsloth_full_finetuning", False):
-        return False
+        return None
     if getattr(model, "_unsloth_peft_unloaded", False):
-        return False
+        return None
     # REAP pruned in memory: the loaded folder still holds every expert.
     if getattr(model, "_unsloth_reap_report", None) and not getattr(
         model, "_unsloth_reap_saved", None
     ):
-        return False
+        return None
     # The loaded folder holds the stock MTP head; a trained one needs a fresh checkpoint.
     if _attached_mtp_head(model) is not None:
-        return False
+        return None
+    from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
+
+    if is_gguf_packed_model(model) or is_gguf_dense_load(model):
+        return None
     # A ModelScope load keeps its snapshot here, since `_name_or_path` holds the repo id (#3726).
     name_or_path = getattr(model, "_unsloth_modelscope_snapshot", None) or getattr(
         getattr(model, "config", None), "_name_or_path", None
     )
     try:
-        return bool(name_or_path and os.path.isdir(str(name_or_path)))
+        if not name_or_path:
+            return None
+        if os.path.isdir(str(name_or_path)):
+            folder = os.path.join(
+                str(name_or_path), getattr(model, "_unsloth_hub_subfolder", None) or ""
+            )
+            folder = folder.rstrip(os.sep) if os.path.isdir(folder) else None
+        else:
+            folder = _offloaded_hub_snapshot(model, name_or_path)
+        if folder is None or _vocab_resized_since_load(model, folder):
+            return None
+        from unsloth.models.quantized_base_export import quantized_base_format
+
+        # llama.cpp's converter reads FP8 but not compressed-tensors NVFP4 weights: those are written as 16-bit first.
+        if quantized_base_format(model) in ("nvfp4-pack-quantized", "mixed-precision"):
+            return None
+        return folder
+    except Exception:
+        return None
+
+
+def _vocab_resized_since_load(model, folder):
+    try:
+        with open(os.path.join(folder, "config.json"), "r", encoding = "utf-8") as file:
+            on_disk = json.load(file)
+        vocab = on_disk.get("vocab_size") or (on_disk.get("text_config") or {}).get("vocab_size")
+        rows = model.get_input_embeddings().weight.shape[0]
     except Exception:
         return False
+    return isinstance(vocab, int) and int(rows) != vocab
+
+
+def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
+    return _gguf_reused_checkpoint_dir(model, state_dict) is not None
 
 
 def _gguf_writes_16bit_checkpoint(model, state_dict = None):
@@ -4686,9 +4981,7 @@ def _staged_checkpoint_copy_bytes(
     try:
         if not _gguf_reuses_loaded_checkpoint(model, state_dict):
             return 0
-        source = os.path.abspath(
-            str(getattr(model, "_unsloth_modelscope_snapshot", None) or model.config._name_or_path)
-        )
+        source = os.path.abspath(_gguf_reused_checkpoint_dir(model, state_dict))
         linked = []
         for root, _dirs, files in os.walk(source):
             for name in files:
@@ -4708,7 +5001,7 @@ def _staged_checkpoint_copy_bytes(
         try:
             for link in (os.link, os.symlink):
                 try:
-                    link(linked[0][0], os.path.join(scratch, link.__name__))
+                    link(os.path.realpath(linked[0][0]), os.path.join(scratch, link.__name__))
                     return 0
                 except OSError:
                     continue
@@ -4742,9 +5035,11 @@ def _stage_reused_checkpoint(source, gguf_directory):
                 os.mkdir(dst)
                 _stage(src, dst)
             elif _gguf_stage_links(name, os.path.getsize(src)):
+                # Linux os.link hard-links a symlink itself, and a Hub snapshot's relative one breaks once moved.
+                target = os.path.realpath(src)
                 for link in (os.link, os.symlink):
                     try:
-                        link(src, dst)
+                        link(target, dst)
                         break
                     except OSError:
                         continue
@@ -4759,6 +5054,51 @@ def _stage_reused_checkpoint(source, gguf_directory):
         shutil.rmtree(staging, ignore_errors = True)
         raise
     return staging
+
+
+_GGUF_ROPE_DICT_KEYS = ("rope_parameters", "rope_scaling")
+_GGUF_ROPE_SCALAR_KEYS = ("rope_theta", "max_position_embeddings")
+
+
+def _sync_rope_section(target, effective, baseline):
+    changed = False
+    for key in _GGUF_ROPE_SCALAR_KEYS:
+        if effective.get(key) is not None and effective.get(key) != baseline.get(key):
+            target[key] = effective[key]
+            changed = True
+    rope = next((effective[key] for key in _GGUF_ROPE_DICT_KEYS if effective.get(key)), None)
+    if rope and rope != next(
+        (baseline[key] for key in _GGUF_ROPE_DICT_KEYS if baseline.get(key)), None
+    ):
+        # The converter reads rope_parameters before rope_scaling: neither may keep the stale value.
+        for key in _GGUF_ROPE_DICT_KEYS:
+            if key in target or effective.get(key):
+                target[key] = rope
+        changed = True
+    return changed
+
+
+def _sync_staged_rope_config(model, staged_directory):
+    """Copy only RoPE overrides (set on model.config alone) into the staged config.json; diff against a same-class read-back, so v5's rope_theta folding into rope_parameters is not an override."""
+    path = os.path.join(staged_directory, "config.json")
+    try:
+        config = model.config
+        effective = config.to_dict()
+        with open(path, "r", encoding = "utf-8") as file:
+            on_disk = json.load(file)
+        baseline = type(config).from_dict(dict(on_disk)).to_dict()
+    except Exception:
+        return
+    changed = _sync_rope_section(on_disk, effective, baseline)
+    if isinstance(on_disk.get("text_config"), dict) and isinstance(
+        effective.get("text_config"), dict
+    ):
+        changed |= _sync_rope_section(
+            on_disk["text_config"], effective["text_config"], baseline.get("text_config") or {}
+        )
+    if changed:
+        with open(path, "w", encoding = "utf-8") as file:
+            json.dump(on_disk, file, indent = 2, sort_keys = True)
 
 
 def _drop_staged_checkpoint(staged_directory):
@@ -4882,7 +5222,7 @@ def _hub_cache_directory():
 
 
 def _gguf_source_dtype(model):
-    """The initial-conversion dtype `save_to_gguf` will derive from the model. `estimate_gguf_export_bytes` omits a requested output EQUAL to the initial conversion, since that file is already on disk and gets no quantize pass, so the preflight must name the same dtype the export will. Told "f16" for a bf16 model asked for `["f16", "q4_k_m"]` it charges the f16 file as the intermediate and nothing else, while `save_to_gguf` writes a bf16 intermediate AND a separate f16 output: one whole checkpoint unaccounted for (15.3GB on Qwen3-8B). Mirrors `save_to_gguf` step for step, ending in the same drop to f16 on hardware with no bf16, and returns "f16" whenever anything cannot be read."""
+    """Initial-conversion dtype `save_to_gguf` uses, bf16 drop included. Must match: `estimate_gguf_export_bytes` omits a requested output equal to it, so a mismatch undercounts a whole checkpoint."""
     try:
         model_dtype = dtype_from_config(model.config)
         if type(model_dtype) is str:
@@ -4893,13 +5233,8 @@ def _gguf_source_dtype(model):
             dtype = "f16"
     except Exception:
         return "f16"
-    if dtype == "bf16":
-        try:
-            if not torch.cuda.is_bf16_supported():
-                return "f16"
-        except Exception:
-            # save_to_gguf calls this unguarded, so a raise means no export at all and the figure is never used. "f16" is the same width either way; only the name has to match.
-            return "f16"
+    if dtype == "bf16" and _gguf_drops_bf16():
+        return "f16"
     return dtype
 
 
@@ -4929,14 +5264,9 @@ def _preflight_gguf_disk(
             first_conversion = _choose_first_conversion(
                 methods, model_dtype, has_imatrix = has_imatrix
             )
-        # save_to_gguf drops a bf16 initial conversion to f16 on hardware without bf16 AFTER resolving one, so the drop must be applied after both branches, not only in the resolver. The estimate omits an output equal to the initial conversion, so ["bf16"] at first_conversion "bf16" was priced as one file while a T4 writes f16 plus bf16: 15.3GB missing on Qwen3-8B.
-        if first_conversion == "bf16":
-            try:
-                if not torch.cuda.is_bf16_supported():
-                    first_conversion = "f16"
-            except Exception:
-                # save_to_gguf asks unguarded, so a raise means no export runs and this is never used. f16 is the wider of the two readings, never the narrower.
-                first_conversion = "f16"
+        # Keep outside the branch: a caller-supplied "bf16" skips _choose_first_conversion.
+        if first_conversion == "bf16" and _gguf_drops_bf16():
+            first_conversion = "f16"
         need = estimate_gguf_export_bytes(
             model = model,
             quantization_methods = methods,
@@ -5266,6 +5596,16 @@ def _model_basename(name_or_path, default = "model") -> str:
     if not isinstance(text, str) or not text.strip():
         return default
 
+    # HF cache snapshot (models--org--repo/snapshots/<commit>, e.g. a model trained on a cached GGUF): name it after the repo.
+    parts = text.replace("\\", "/").rstrip("/").split("/")
+    if len(parts) >= 3 and parts[-2] == "snapshots" and parts[-3].startswith("models--"):
+        commit = parts[-1].lower()
+        repo = parts[-3][len("models--") :].split("--", 1)[-1]
+        if len(commit) == 40 and all(c in "0123456789abcdef" for c in commit) and repo:
+            if repo.lower().endswith("-gguf") and len(repo) > len("-gguf"):
+                repo = repo[: -len("-gguf")]
+            return repo
+
     # A real directory wins: a POSIX directory name may legally contain a backslash.
     try:
         if os.path.isdir(text):
@@ -5452,7 +5792,7 @@ def unsloth_save_pretrained_gguf(
     "q4_k_m"  : "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q4_K",
     "q5_k_m"  : "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q5_K",
     "q2_k"    : "Uses Q4_K for the attention.vw and feed_forward.w2 tensors, Q2_K for the other tensors.",
-    "q2_k_l"  : "Q2_K_L with --output-tensor-type q8_0 --token-embedding-type q8_0.",
+    "q2_k_l"  : "Unsloth preset from unsloth_zoo: Q2_K with higher precision token embeddings, output and feed_forward.w2 tensors.",
     "q3_k_l"  : "Uses Q5_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_m"  : "Uses Q4_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_s"  : "Uses Q3_K for all tensors",
@@ -5464,7 +5804,7 @@ def unsloth_save_pretrained_gguf(
     "q5_0"    : "Higher accuracy, higher resource usage and slower inference.",
     "q5_1"    : "Even higher accuracy, resource usage and slower inference.",
     "q5_k_s"  : "Uses Q5_K for all tensors",
-    "q6_k"    : "Uses Q8_K for all tensors",
+    "q6_k"    : "Uses Q6_K for all tensors",
     "iq2_xxs" : "2.06 bpw quantization",
     "iq2_xs"  : "2.31 bpw quantization",
     "iq3_xxs" : "3.06 bpw quantization",
@@ -5499,7 +5839,7 @@ def unsloth_save_pretrained_gguf(
     # base_model_name keeps the full id for create_ollama_modelfile's mapper lookup; only the filename stem is trimmed.
     base_model_name = getattr(getattr(self, "config", None), "_name_or_path", None)
     try:
-        base_model_name = get_model_name(base_model_name, load_in_4bit = False)
+        base_model_name = get_16bit_model_name(base_model_name)
     except Exception:
         pass
     model_name = _model_basename(base_model_name)
@@ -5508,6 +5848,12 @@ def unsloth_save_pretrained_gguf(
         raise ValueError(
             "Unsloth: Please use .push_to_hub_gguf() instead of .save_pretrained_gguf() with push_to_hub=True"
         )
+
+    # The merged export writes a full model's config (and any 16-bit merge) into save_directory; before a byte is
+    # written, an adapter saved there earlier moves to a subfolder so a reload does not apply it a second time.
+    # FSDP1 brings every rank here; only the main one writes, so only it moves the files.
+    if is_main_process or not _is_fsdp1(self):
+        _move_aside_lora_adapter(save_directory)
 
     is_vlm = _is_vlm(self)
 
@@ -5521,6 +5867,23 @@ def unsloth_save_pretrained_gguf(
             "since the MXFP4 GGUF route would drop the expert adapter."
         )
         is_gpt_oss = False
+
+    # merge_is_disposable=False: the caller keeps the 16-bit merge (SentenceTransformer export), which this skips.
+    if not is_gpt_oss and not is_vlm and merge_is_disposable:
+        streamed = _stream_merged_gguf_export(
+            self,
+            tokenizer,
+            save_directory,
+            quantization_method = quantization_method,
+            imatrix_file = imatrix_file,
+            first_conversion = first_conversion,
+            model_name = model_name,
+            base_model_name = base_model_name,
+        )
+        if streamed is not None:
+            return streamed
+        # `arguments` snapshots locals() as save kwargs, so drop `streamed` first.
+        del streamed
 
     # Will this fit? Ask before the merge. Runs here because `arguments` below snapshots locals(), so a redirected save_directory must be in place first. gpt-oss takes the mxfp4 route, not the merge/convert/quantize one this sizes.
     _gguf_prewarm_ok = True
@@ -5621,10 +5984,16 @@ def unsloth_save_pretrained_gguf(
                 ) from e
         else:
             # Non-PEFT model: convert the loaded checkpoint in place when it still holds the weights to export.
-            original_path = getattr(self, "_unsloth_modelscope_snapshot", None) or getattr(
-                self.config, "_name_or_path", None
-            )
+            original_path = _gguf_reused_checkpoint_dir(self, state_dict)
             from unsloth.models.gguf_packed import is_gguf_packed_model, write_gguf_dense_base
+            from unsloth.models.quantized_base_export import (
+                dense_state_dict,
+                quantized_base_format,
+                saved_as_dense,
+                write_base_checkpoint_16bit,
+            )
+
+            quantized_format = quantized_base_format(self)
             if is_gguf_packed_model(self):
                 # Packed GGUF linears are uint8 blocks to save_pretrained: the converter reads the dequantized
                 # (and any merged) weights instead.
@@ -5644,7 +6013,7 @@ def unsloth_save_pretrained_gguf(
                         f"Failed to save model: {_describe_exception(e)}"
                         f"{_offloaded_parameter_hint(self)}"
                     ) from e
-            elif _gguf_reuses_loaded_checkpoint(self, state_dict):
+            elif original_path is not None:
                 print(
                     f"Unsloth: Model is not a PEFT model. Using existing checkpoint at {original_path}"
                 )
@@ -5652,6 +6021,7 @@ def unsloth_save_pretrained_gguf(
                 try:
                     staged_directory = _stage_reused_checkpoint(original_path, gguf_directory)
                     save_directory = staged_directory
+                    _sync_staged_rope_config(self, staged_directory)
                     # Persist tokenizer fixes (BOS stripping) so the GGUF converter reads the corrected chat template.
                     if tokenizer is not None:
                         tokenizer.save_pretrained(save_directory)
@@ -5660,12 +6030,27 @@ def unsloth_save_pretrained_gguf(
                     raise
                 # The user's own checkpoint, not an intermediate: without this a save_pretrained_gguf on a tight disk would delete the model it was handed.
                 merge_is_disposable = False
+            elif (
+                quantized_format is not None
+                and state_dict is None
+                and write_base_checkpoint_16bit(self, tokenizer, save_directory, token = token)
+            ):
+                print(
+                    "Unsloth: Model is not a PEFT model. Wrote its quantized checkpoint as 16-bit."
+                )
             else:
                 print("Unsloth: Model is not a PEFT model. Saving directly without LoRA merge...")
                 os.makedirs(save_directory, exist_ok = True)
                 # `gguf_directory` can point anywhere, and freeing bytes on one filesystem does nothing for a quantize pass writing to another: without this the merge could be deleted for a destination it cannot help, data gone and the export still out of space.
                 try:
-                    with _internal_mtp_save():
+                    if quantized_format is not None:
+                        state_dict = dense_state_dict(self, state_dict)
+                    _dense = (
+                        saved_as_dense(self, state_dict, save_directory)
+                        if quantized_format is not None
+                        else nullcontext()
+                    )
+                    with _internal_mtp_save(), _gguf_dense_load_saveable(self), _dense:
                         self.save_pretrained(save_directory, state_dict = state_dict)
                     _stitch_mtp_head(self, save_directory)
                     if tokenizer is not None:
@@ -5751,7 +6136,12 @@ def unsloth_save_pretrained_gguf(
         raise
 
     try:
-        with _gguf_converter_remote_code(remote_code_approved):
+        from .models.gguf_packed import gguf_source_tokenizer_for_export
+        with (
+            _gguf_converter_remote_code(remote_code_approved),
+            _gguf_converter_glm5_next_config(save_directory),
+            gguf_source_tokenizer_for_export(self),
+        ):
             all_file_locations, want_full_precision, is_vlm_update = save_to_gguf(
                 model_name = model_name,
                 model_type = model_type,
@@ -5844,6 +6234,10 @@ def unsloth_save_pretrained_gguf(
             f"Unsloth: convert model to ollama format by running - ollama create model_name -f {modelfile_location}"
         )
 
+    note = _packed_gguf_requant_note(self, quantization_methods)
+    if note:
+        print(note)
+
     return {
         "save_directory": save_directory,
         "gguf_directory": gguf_directory,
@@ -5853,6 +6247,177 @@ def unsloth_save_pretrained_gguf(
         "is_vlm": is_vlm_update,
         "fix_bos_token": fix_bos_token,
     }
+
+
+_LORA_ADAPTER_FILES = ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin")
+
+
+def _move_aside_lora_adapter(save_directory):
+    """Moves a PEFT adapter out of a directory about to hold a merged model; returns the new folder or None.
+
+    Transformers and PEFT load `adapter_config.json` from a model folder and apply that adapter on top of the
+    weights they find, which are already merged here, so the LoRA would count twice. The files are moved, never
+    deleted: the adapter may be the user's only copy, and the subfolder still loads as an adapter."""
+    directory = os.fspath(save_directory)
+    if not os.path.isfile(os.path.join(directory, "adapter_config.json")):
+        return None
+    target = os.path.join(directory, "lora_adapter_before_merge")
+    suffix = 1
+    while os.path.lexists(target):
+        suffix += 1
+        target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
+    os.makedirs(target)
+    from ._gguf_load import ADAPTER_GGUF_RECORD
+
+    moved = []
+    # Sidecars a reload of the adapter reads: the GGUF base record and a trained MTP head.
+    for name in _LORA_ADAPTER_FILES + (ADAPTER_GGUF_RECORD, "mtp_head.safetensors"):
+        source = os.path.join(directory, name)
+        if os.path.isfile(source):
+            os.replace(source, os.path.join(target, name))
+            moved.append(name)
+    print(
+        f"Unsloth: {directory} held a LoRA adapter ({', '.join(moved)}), which a reload would apply on top of the "
+        f"merged weights. Moved it to {target}."
+    )
+    return target
+
+
+def _stream_merged_gguf_export(
+    model,
+    tokenizer,
+    save_directory,
+    quantization_method,
+    imatrix_file,
+    first_conversion,
+    model_name,
+    base_model_name,
+):
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+
+    if not is_gguf_packed_model(model):
+        return None
+    from unsloth.models.gguf_stream_merge import (
+        StreamMergeFallback,
+        plan_stream_merge,
+        write_stream_merged_gguf,
+    )
+    from .tokenizer_utils import _tokenizer_objects
+
+    try:
+        plan, reason = plan_stream_merge(
+            model,
+            tokenizer,
+            quantization_method,
+            imatrix_file = imatrix_file,
+            first_conversion = first_conversion,
+        )
+    except StreamMergeFallback as error:
+        plan, reason = None, str(error)
+    if plan is None:
+        print(f"Unsloth: merging the packed GGUF base through a 16-bit copy ({reason}).")
+        return None
+    gguf_directory = _gguf_output_directory(save_directory)
+    os.makedirs(gguf_directory, exist_ok = True)
+    output = os.path.join(gguf_directory, f"{model_name}.{plan['method'].upper()}.gguf")
+    partial = _partial_gguf_path(output)
+    # The template the converter would write (BOS-deduplicated); the tokenizer is restored below.
+    old_chat_templates = [
+        (obj, getattr(obj, "chat_template", None)) for obj in _tokenizer_objects(tokenizer)
+    ]
+    try:
+        fix_bos_token, _ = fix_tokenizer_bos_token(tokenizer)
+        chat_template = getattr(tokenizer, "chat_template", None)
+    finally:
+        for owner, template in old_chat_templates:
+            if getattr(owner, "chat_template", None) != template:
+                owner.chat_template = template
+    print(
+        f"Unsloth: merging the LoRA into {os.path.basename(plan['layout']['path'])} GGUF to GGUF "
+        f"({len(plan['targets'])} tensors requantized to their own types, the rest copied)..."
+    )
+    try:
+        write_stream_merged_gguf(
+            plan,
+            partial,
+            chat_template = chat_template if isinstance(chat_template, str) else None,
+        )
+    except StreamMergeFallback as error:
+        _remove_if_exists(partial)
+        print(f"Unsloth: merging the packed GGUF base through a 16-bit copy ({error}).")
+        return None
+    except BaseException:
+        _remove_if_exists(partial)
+        raise
+    _place_gguf_output(partial, output)
+    os.makedirs(save_directory, exist_ok = True)
+    # No weights are written here, so an earlier export's checkpoint would disagree with the new GGUF: remove it.
+    import glob as _glob
+    from unsloth.models.gguf_packed import _CHECKPOINT_FILES
+
+    for pattern in _CHECKPOINT_FILES:
+        for stale in _glob.glob(os.path.join(_glob.escape(str(save_directory)), pattern)):
+            _remove_if_exists(stale)
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    config = base.config.to_dict()
+    config.pop("quantization_config", None)
+    config.pop("unsloth_gguf_packed", None)
+    with open(os.path.join(save_directory, "config.json"), "w", encoding = "utf-8") as f:
+        json.dump(config, f, indent = 2, default = str)
+    if tokenizer is not None:
+        tokenizer.save_pretrained(save_directory)
+    modelfile_location = None
+    try:
+        modelfile = create_ollama_modelfile(tokenizer, base_model_name, os.path.basename(output))
+        if modelfile is not None:
+            modelfile_location = os.path.join(gguf_directory, "Modelfile")
+            with open(modelfile_location, "w", encoding = "utf-8") as file:
+                file.write(modelfile)
+            print(f"Unsloth: Saved Ollama Modelfile to {modelfile_location}")
+    except Exception as e:
+        print(f"Warning: Could not create Ollama modelfile: {e}")
+    print(f"Unsloth: Saved {output}")
+    note = _packed_gguf_requant_note(model, [plan["method"]])
+    if note:
+        print(note)
+    return {
+        "save_directory": save_directory,
+        "gguf_directory": gguf_directory,
+        "gguf_files": [output],
+        "modelfile_location": modelfile_location,
+        "want_full_precision": plan["method"] in ("f16", "bf16", "f32"),
+        "is_vlm": False,
+        "fix_bos_token": fix_bos_token,
+    }
+
+
+def _remove_if_exists(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+# Quantizations coarse enough to lose a LoRA update here (4B and 0.6B: Q4_K_M lost it, Q5_K_M part, Q6_K and Q8_0 kept it).
+_COARSE_GGUF_QUANT = re.compile(r"^(ud-)?(i?q[1-5]|tq|mxfp4|nvfp4|quantized$)")
+
+
+def _packed_gguf_requant_note(model, quantization_methods):
+    """A warning for a merged export of a packed-GGUF LoRA: the base already sits on the quantization grid, so
+    requantizing rounds an update under half a step back to the base weight."""
+    coarse = [m for m in quantization_methods if _COARSE_GGUF_QUANT.match(m)]
+    if not coarse or not getattr(model, "peft_config", None):
+        return None
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+
+    if not is_gguf_packed_model(model):
+        return None
+    return (
+        f"Unsloth: this model was trained on packed GGUF weights. Quantizing its merge to {', '.join(coarse)} can "
+        "round the LoRA away, so test the file before using it. To keep the LoRA, export the adapter with "
+        'save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your original GGUF and '
+        '--lora <that file>, or use quantization_method = "q8_0" or "bf16".'
+    )
 
 
 # Errno 28 / ENOSPC and the wordings the various layers use for it.
@@ -6117,6 +6682,15 @@ def _is_fsdp1(model):
         return False
 
 
+def _inkling2_writer_saves(model):
+    """Whether merged_16bit goes through `save_inkling2_merged_16bit`; packed GGUF has no checkpoint to reread."""
+    if not is_inkling2_config(getattr(model, "config", None)):
+        return False
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+
+    return not is_gguf_packed_model(model)
+
+
 def _defer_to_main_process(is_main_process, model = None):
     """A non-main rank skips the export, except the FSDP2 writer (any rank of its mesh), which
     reaches it inside the gather that chose it, and an FSDP1 `model`, whose state dict every rank
@@ -6180,7 +6754,7 @@ def unsloth_push_to_hub_gguf(
 
     imatrix_file: importance matrix for llama-quantize (None = off; a path; or True to download the upstream unsloth/<base>-GGUF imatrix). Required for the IQ low-bit quants.
 
-    `quantization_method` may be an alias -- "not_quantized" (fast conversion, big files), "fast_quantized" (fast conversion, OK size), "quantized" (slow conversion, small files) -- or a llama.cpp ftype: f32, f16, q8_0, q4_0, q4_1, q5_0, q5_1, or a k-quant q2_k / q3_k_s / q3_k_m / q3_k_l / q4_k_s / q4_k_m / q5_k_s / q5_k_m / q6_k. The _m and _l k-quants keep the attention and feed_forward.w2 tensors a level or two above the nominal width; q2_k_l is the Unsloth preset adding --output-tensor-type q8_0 --token-embedding-type q8_0.
+    `quantization_method` may be an alias -- "not_quantized" (fast conversion, big files), "fast_quantized" (fast conversion, OK size), "quantized" (slow conversion, small files) -- or a llama.cpp ftype: f32, f16, q8_0, q4_0, q4_1, q5_0, q5_1, or a k-quant q2_k / q3_k_s / q3_k_m / q3_k_l / q4_k_s / q4_k_m / q5_k_s / q5_k_m / q6_k. The _m and _l k-quants keep the attention and feed_forward.w2 tensors a level or two above the nominal width; q2_k_l is the Unsloth preset from unsloth_zoo: q2_k with the token embeddings, output and ffn_down tensors kept at higher precision.
     """
     raise_if_merging_mistral_format_view(self, "gguf")  # the converter would read Mistral names
     raise_if_merging_inkling2(self, "gguf")
@@ -6364,12 +6938,15 @@ This model was finetuned and converted to GGUF format using [Unsloth](https://gi
             '[<img src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth%20made%20with%20love.png" width="200"/>](https://github.com/unslothai/unsloth)\n'
         )
 
+        if _keep_hub_model_card(api, full_repo_id, revision):
+            readme_content = _hub_model_card_with(api, full_repo_id, revision, tags, datasets)
         # Uploaded from memory: for a non-PEFT model the save directory is the user's own checkpoint, whose README this must not overwrite.
-        operations.append(
-            CommitOperationAdd(
-                path_in_repo = "README.md", path_or_fileobj = readme_content.encode("utf-8")
+        if readme_content is not None:
+            operations.append(
+                CommitOperationAdd(
+                    path_in_repo = "README.md", path_or_fileobj = readme_content.encode("utf-8")
+                )
             )
-        )
 
         commit = api.create_commit(
             repo_id = full_repo_id,
@@ -6536,6 +7113,65 @@ def _local_base_config_dir(folder):
     return directory
 
 
+def _live_base_config_dir(model):
+    """A temporary dir holding the loaded model's config.json without quantization (for GGUF bases), or None."""
+    import json
+    import tempfile
+
+    try:
+        base = model.get_base_model() if hasattr(model, "get_base_model") else model
+        config = base.config.to_dict()
+    except Exception:
+        return None
+    config.pop("quantization_config", None)
+    if isinstance(config.get("text_config"), dict):
+        config["text_config"].pop("quantization_config", None)
+    if not config.get("architectures"):
+        config["architectures"] = [type(base).__name__]
+    for part in (config, config.get("text_config")):
+        if (
+            isinstance(part, dict)
+            and str(part.get("model_type", "")).startswith("inkling2_loop")
+            and "loop_config" not in part
+            and "loop_layer_index_start" in part
+        ):
+            # llama.cpp's converter reads `loop_config`; transformers keeps flat loop_* fields and no variable loops.
+            part["loop_config"] = {
+                "core_start": part["loop_layer_index_start"],
+                "core_end": part["loop_layer_index_end"],
+                "num_passes": part["loop_num_passes"],
+                "gate_rank": part["loop_gate_rank"],
+                "is_varloop": False,
+            }
+    if config.get("model_type") == "glm5_next_text":
+        from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
+        config = glm5_next_lora_gguf_base_config(config)
+    directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
+    with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
+        json.dump(config, f, indent = 2, ensure_ascii = False, default = str)
+    return directory
+
+
+def _with_mtp_layer_count(base, temp_dir):
+    """Return (base, temp_dir) for --base with a placeholder MTP layer count on Qwen configs: llama.cpp's Qwen converters assert one, and an adapter has no MTP tensors."""
+    import json
+    import tempfile
+
+    with open(os.path.join(base, "config.json"), encoding = "utf-8") as f:
+        config = json.load(f)
+    text = config.get("text_config")
+    text = text if isinstance(text, dict) else config
+    if not str(text.get("model_type") or config.get("model_type")).startswith(
+        ("qwen3_5", "qwen3_next", "qwen4_exp", "qwen4_moe")
+    ) or {**config, **text}.get("mtp_num_hidden_layers"):
+        return base, temp_dir
+    text["mtp_num_hidden_layers"] = 1
+    temp_dir = temp_dir or tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
+    with open(os.path.join(temp_dir, "config.json"), "w", encoding = "utf-8") as f:
+        json.dump(config, f, indent = 2, ensure_ascii = False)
+    return temp_dir, temp_dir
+
+
 def _lora_base_model_id(model):
     """Base model id for a PEFT model: prefer the active adapter's recorded `base_model_name_or_path`, the authoritative source, else the model config."""
     base = None
@@ -6576,7 +7212,7 @@ def _gguf_repo_candidates(model):
         if os.path.isdir(name):
             continue  # a local checkpoint has no upstream GGUF repo
         try:
-            name = get_model_name(name, load_in_4bit = False)
+            name = get_16bit_model_name(name)
         except Exception:
             pass
         if not name:
@@ -6660,16 +7296,109 @@ def _converter_error_line(lines) -> str:
 
 
 def _lora_gguf_conversion_error(returncode, cause, expert_targets) -> Exception:
-    if expert_targets and "Can not map tensor" in cause and ".experts" in cause:
+    unmapped = "Can not map tensor" in cause or "Unprocessed experts" in cause
+    if expert_targets and unmapped and ".experts" in cause:
+        # "Unprocessed experts" lists every layer's tensors.
+        cause = cause if len(cause) <= 300 else cause[:300] + "..."
         return NotImplementedError(
             "Unsloth: llama.cpp's LoRA GGUF converter cannot map this adapter's MoE expert weights "
             f"(target_parameters: {', '.join(expert_targets)}) yet: {cause}. Export the merged model as "
-            "GGUF instead, or save the adapter as safetensors."
+            "GGUF instead, save the adapter as safetensors, or train without expert LoRA (target_modules "
+            '= ["q_proj", "k_proj", "v_proj", "o_proj"]), which exports.'
         )
     return RuntimeError(
         f"Unsloth: LoRA -> GGUF conversion failed (exit {returncode})"
         + (f": {cause}" if cause else ". See the output above for details.")
     )
+
+
+def _is_split_kv_b_config(config) -> bool:
+    """Models whose llama.cpp converter splits kv_b_proj into 3-D tensors its LoRA path cannot take; MiniCPM3 keeps it whole."""
+    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    return getattr(text, "model_type", None) in (
+        "glm5_next_text",
+        "deepseek_v2",
+        "deepseek_v3",
+        "deepseek_v32",
+        "kimi_k2",
+        "youtu",
+        "glm4_moe_lite",
+        "glm_moe_dsa",
+        "kimi_linear",
+    )
+
+
+def _lora_gguf_split_kv_b_adapter(adapter_dir, config, out_dir):
+    # Not in models/gguf_packed_archs.py: that module needs transformers 5.
+    import json
+    from safetensors.torch import load_file, save_file
+
+    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    heads, nope, v_dim = text.num_attention_heads, text.qk_nope_head_dim, text.v_head_dim
+    path = os.path.join(adapter_dir, "adapter_model.safetensors")
+    weights = load_file(path, device = "cpu")
+    renames = {".self_attn.forget_gate.f_a_proj.": ".self_attn.f_a_proj.",
+               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj."}  # fmt: skip
+    if not any(".kv_b_proj." in k or ".forget_gate." in k for k in weights):
+        return adapter_dir
+    out = {}
+    for key, value in weights.items():
+        for old, new in renames.items():
+            key = key.replace(old, new)
+        if ".kv_b_proj.lora_B." in key:
+            lora_a, lora_b = weights[key.replace(".lora_B.", ".lora_A.")].float(), value.float()
+            rank = lora_a.shape[0]
+            if lora_b.shape[0] != heads * (nope + v_dim):
+                raise ValueError(
+                    f"Unsloth: kv_b_proj LoRA {key} has {lora_b.shape[0]} rows, expected "
+                    f"{heads} heads x ({nope} + {v_dim})."
+                )
+            b_k, b_v = lora_b.view(heads, nope + v_dim, rank).split([nope, v_dim], dim = 1)
+            shared_a = lora_a.unsqueeze(0).expand(heads, -1, -1)
+            pairs = {
+                "k_b_proj": (b_k.transpose(1, 2), shared_a.transpose(1, 2)),
+                "v_b_proj": (shared_a, b_v),
+            }
+            for leaf, (new_a, new_b) in pairs.items():
+                stem = key.replace(".kv_b_proj.lora_B.", f".{leaf}.lora_X.")
+                out[stem.replace(".lora_X.", ".lora_A.")] = new_a.contiguous().to(value.dtype)
+                out[stem.replace(".lora_X.", ".lora_B.")] = new_b.contiguous().to(value.dtype)
+            continue
+        if ".kv_b_proj.lora_A." in key:
+            continue
+        out[key] = value
+    os.makedirs(out_dir, exist_ok = True)
+    save_file(out, os.path.join(out_dir, "adapter_model.safetensors"), metadata = {"format": "pt"})
+    with open(os.path.join(adapter_dir, "adapter_config.json"), encoding = "utf-8") as f:
+        lora_config = json.load(f)
+    with open(os.path.join(out_dir, "adapter_config.json"), "w", encoding = "utf-8") as f:
+        json.dump(lora_config, f, indent = 2)
+    for name in os.listdir(adapter_dir):
+        if name.startswith("tokenizer") or name.endswith(".jinja"):
+            shutil.copy(os.path.join(adapter_dir, name), os.path.join(out_dir, name))
+    return out_dir
+
+
+def _lora_gguf_adapter_name(model):
+    peft_config = getattr(model, "peft_config", None) or {}
+    active = getattr(model, "active_adapters", None)
+    if callable(active):
+        active = active()
+    if isinstance(active, str):
+        active = [active]
+    active = [a for a in (active or []) if a in peft_config]
+    if len(active) > 1:
+        raise NotImplementedError(
+            f"Unsloth: a LoRA GGUF holds one adapter, but {active} are active. Call `model.set_adapter(name)` "
+            "to pick one, or export the merged model as GGUF instead."
+        )
+    if active:
+        return active[0]
+    return "default" if "default" in peft_config or not peft_config else next(iter(peft_config))
+
+
+def _lora_gguf_adapter_dir(root, adapter = "default"):
+    return root if adapter == "default" else os.path.join(root, adapter)
 
 
 def _lora_gguf_converter_input(
@@ -6691,11 +7420,12 @@ def _lora_gguf_converter_input(
 
     if not getattr(model, "peft_config", None):
         return lora_dir
-    source = lora_dir
+    adapter = _lora_gguf_adapter_name(model)
+    source = _lora_gguf_adapter_dir(lora_dir, adapter)
     with lora_saved_relative_to_original_base(model) as rewritten_base:
         if rewritten_base:
             save_lora_to_custom_dir(model, tokenizer, scratch_dir)
-            source = scratch_dir
+            source = _lora_gguf_adapter_dir(scratch_dir, adapter)
     with open(os.path.join(source, "adapter_config.json"), encoding = "utf-8") as f:
         config = json.load(f)
     init = config.get("init_lora_weights")
@@ -6716,13 +7446,22 @@ def _lora_gguf_converter_input(
     # LoRA-GA saves in the converted form on its own (_unsloth_residual_save).
     converted_save = rewritten_base or getattr(model, "_unsloth_residual_save", False)
     converted = (
-        {n for _, _, n in _residual_lora_rows(model, {"default"})} if converted_save else set()
+        {n for _, _, n in _residual_lora_rows(model, {adapter})} if converted_save else set()
     )
     live = {
-        n: m.scaling["default"]
+        n: m
         for n, m in model.named_modules()
-        if isinstance(getattr(m, "scaling", None), dict) and "default" in m.scaling
+        if isinstance(getattr(m, "scaling", None), dict) and adapter in m.scaling
     }
+    from transformers.pytorch_utils import Conv1D
+
+    # Conv1D stores (in, out), so the converter transposes the (A, B) pair: store (B.T, A.T) to get (A, B) back.
+    conv1d = set()
+    for n in live:
+        base = model.get_submodule(n).get_base_layer()
+        cls = getattr(base, "source_cls", None)
+        if isinstance(base, Conv1D) or (isinstance(cls, type) and issubclass(cls, Conv1D)):
+            conv1d.add(n + ".lora_B.weight")
     weights = load_peft_weights(source, device = "cpu")
     factors = {}
     for key in weights:
@@ -6731,21 +7470,27 @@ def _lora_gguf_converter_input(
             continue
         prefix = key[: -len(suffix)]
         name = prefix.removeprefix("base_model.model.")
-        r = ranks.get(get_pattern_key(ranks, name), config["r"])
-        if prefix in live and prefix not in converted:
-            scale = live[prefix]
+        module = live.get(prefix) if prefix not in converted else None
+        # Live rank: an expert stack's rank_pattern key names its parameter, not this prefix. Converted factors are
+        # saved at rank 2r with r / alpha doubled, so they keep the saved config.
+        if module is not None and adapter in getattr(module, "r", {}):
+            r, scale = module.r[adapter], module.scaling[adapter]
         else:
+            r = ranks.get(get_pattern_key(ranks, name), config["r"])
             scale = alphas.get(get_pattern_key(alphas, name), alpha) / (r**0.5 if rslora else r)
         factors[key] = scale * r / gguf_alpha
     # As saved only if llama.cpp, now or once it reads use_rslora / alpha_pattern, applies exactly these factors.
     if (
-        not (rewritten_base or rslora or alphas)
+        not (rewritten_base or rslora or alphas or conv1d)
         and alpha
         and all(abs(f - 1) < 1e-9 for f in factors.values())
     ):
         return source
     for key, factor in factors.items():
         weights[key] = (weights[key].float() * factor).to(weights[key].dtype)
+    for key in conv1d & weights.keys():
+        a = key[: -len("B.weight")] + "A.weight"
+        weights[a], weights[key] = weights[key].T, weights[a].T
     # A fresh folder: `source` may be scratch_dir, and Windows cannot replace a file it just read.
     out = os.path.join(scratch_dir, "gguf")
     os.makedirs(out, exist_ok = True)
@@ -6758,6 +7503,314 @@ def _lora_gguf_converter_input(
     with open(os.path.join(out, "adapter_config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2)
     return out
+
+
+_GGUF_LORA_PER_EXPERT_LEAVES = {
+    "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
+    "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
+    "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
+    # Its checkpoint is stacked already; llama.cpp's converter takes one tensor per expert too.
+    "qwen3_vl_moe": ("gate_proj", "up_proj", "down_proj"),
+    "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
+    "qwen4_exp_text": ("gate_proj", "up_proj", "down_proj"),
+    "qwen4_moe_text": ("gate_proj", "up_proj", "down_proj"),
+    "lfm2_moe": ("w1", "w3", "w2"),
+    "glm4_moe": ("gate_proj", "up_proj", "down_proj"),
+    # No gate: `up_proj` and `down_proj` stacks.
+    "nemotron_h": ("up_proj", "down_proj"),
+}
+# gpt-oss stacks are (E, in, out), gate / up interleaved; the converter's LoRA tensor cannot transpose them, so write
+# ready (E, r, in) / (E, out, r) pairs under names mapping to ffn_*_exps that GptOssModel.modify_tensors passes through.
+_GGUF_LORA_STACKED_EXPERT_NAMES = {
+    "gpt_oss": (
+        "block_sparse_moe.experts.w1",
+        "block_sparse_moe.experts.w3",
+        "block_sparse_moe.experts.w2",
+    ),
+}
+# The converter knows Granite's original stacks, not transformers 5's `experts.*`: write (E, r, in) / (E, out, r) pairs
+# under those names, which it splits into gate and up itself.
+_GGUF_LORA_ORIGINAL_EXPERT_STACKS = {
+    model_type: {"gate_up_proj": "input_linear", "down_proj": "output_linear"}
+    for model_type in ("granitemoe", "granitemoehybrid", "granitemoeshared")
+}
+# llama.cpp applies ffn_down_exps.scale (router.per_expert_scale) to the base experts only, so the down pair absorbs it.
+_GGUF_LORA_FUSED_EXPERT_STACKS = {
+    "gemma4": "router.per_expert_scale",
+    "gemma4_text": "router.per_expert_scale",
+}
+_LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
+
+
+def _gguf_lora_mapped_experts(model_type):
+    """Per-expert leaf names and `block_sparse_moe` flag for transformers-5 stacked experts (gate rows first); else (None, False)."""
+    try:
+        from transformers.conversion_mapping import get_checkpoint_conversion_mapping
+    except ImportError:
+        return None, False
+    leaves, renamed = {}, False
+    for transform in get_checkpoint_conversion_mapping(model_type) or ():
+        sources = [str(s).replace("\\.", ".") for s in getattr(transform, "source_patterns", ())]
+        targets = [str(t).replace("\\.", ".") for t in getattr(transform, "target_patterns", ())]
+        renamed = renamed or (sources, targets) == ([".block_sparse_moe."], [".mlp."])
+        merge = tuple(type(op).__name__ for op in getattr(transform, "operations", ()))
+        names = [re.search(r"(?:^|\.)experts\.\*\.(\w+)\.weight$", s) for s in sources]
+        for stack, count in (("gate_up_proj", 2), ("down_proj", 1)):
+            if (
+                len(targets) == 1
+                and targets[0].endswith(f"experts.{stack}")
+                and merge == ("MergeModulelist", "Concatenate")[:count]
+                and len(names) == count
+                and all(names)
+            ):
+                leaves[stack] = tuple(name.group(1) for name in names)
+    if len(leaves) != 2:
+        return None, False
+    return leaves["gate_up_proj"] + leaves["down_proj"], renamed
+
+
+def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
+    import contextlib
+    import json
+    from safetensors.torch import save_file
+    from peft.utils import load_peft_weights
+
+    try:
+        from peft.tuners.lora.layer import ParamWrapper
+    except ImportError:
+        return None
+    config = getattr(model, "config", None)
+    text_config = getattr(config, "text_config", None) or config
+    leaves = stacked = fused_scale = original = None
+    block_sparse_moe = False
+    for candidate in (config, text_config):
+        model_type = getattr(candidate, "model_type", None)
+        leaves = leaves or _GGUF_LORA_PER_EXPERT_LEAVES.get(model_type)
+        stacked = stacked or _GGUF_LORA_STACKED_EXPERT_NAMES.get(model_type)
+        original = original or _GGUF_LORA_ORIGINAL_EXPERT_STACKS.get(model_type)
+        fused_scale = fused_scale or _GGUF_LORA_FUSED_EXPERT_STACKS.get(model_type)
+    if fused_scale is not None or original is not None:
+        leaves = ("gate_proj", "up_proj", "down_proj")
+    elif stacked is not None:
+        leaves = stacked
+    elif leaves is None:
+        for candidate in (config, text_config):
+            leaves, block_sparse_moe = _gguf_lora_mapped_experts(
+                getattr(candidate, "model_type", None)
+            )
+            if leaves is not None:
+                break
+        else:
+            return None
+    hidden = int(text_config.hidden_size)
+    # gpt-oss, Granite, Mixtral and OLMoE have no moe_intermediate_size (Hunyuan a list): intermediate_size is their expert width.
+    ffn = None if stacked or original else getattr(text_config, "moe_intermediate_size", None)
+    if not isinstance(ffn, int) and fused_scale is None:
+        ffn = getattr(text_config, "intermediate_size", None)
+    if not isinstance(ffn, int):
+        # Dense Gemma 4 has no experts: leave its adapter to the converter.
+        return None
+    ffn = int(ffn)
+    if len(leaves) == 2:
+        # Nemotron-H may run its experts in a latent space.
+        hidden = int(getattr(text_config, "moe_latent_size", None) or hidden)
+        stacks = {
+            "up_proj": ((ffn, hidden), leaves[:1]),
+            "down_proj": ((hidden, ffn), leaves[1:]),
+        }
+    else:
+        stacks = {
+            "gate_up_proj": ((2 * ffn, hidden), leaves[:2]),
+            "down_proj": ((hidden, ffn), leaves[2:]),
+        }
+    wrappers = {
+        name: module
+        for name, module in model.named_modules()
+        if isinstance(module, ParamWrapper) and module.parameter_name in stacks
+    }
+    if not wrappers:
+        return None
+    with open(os.path.join(adapter_dir, "adapter_config.json"), encoding = "utf-8") as f:
+        adapter_config = json.load(f)
+    record = adapter_config.get("unsloth_fused_expert_lora")
+    record = record if isinstance(record, dict) else {}
+    if record.get("lora_A_layout", "grouped_by_expert") != "grouped_by_expert":
+        raise NotImplementedError(
+            f"Unsloth: LoRA GGUF export does not know the expert lora_A layout {record.get('lora_A_layout')!r}; "
+            "export the merged model as GGUF instead."
+        )
+    weights = load_peft_weights(adapter_dir, device = "cpu")
+    out, factors = {}, {}
+    for key, tensor in weights.items():
+        match = _LORA_FACTOR_KEY.match(key)
+        module = wrappers.get(match.group(1)) if match else None
+        if module is None:
+            out[key] = tensor
+            continue
+        factors.setdefault(match.group(1), {})[match.group(2)] = tensor
+    owners = {}
+    for prefix, pair in factors.items():
+        module = wrappers[prefix]
+        parameter = module.parameter_name
+        experts = int(module.num_experts)
+        A, B = pair["lora_A"], pair["lora_B"]
+        rank = A.shape[0] // experts
+        A = A.reshape(experts, rank, A.shape[-1])
+        layout = (
+            ((record.get("parameters") or {}).get(parameter) or {}).get("lora_B_layout")
+            or record.get("lora_B_layout")
+            or adapter_config.get("lora_B_layout")
+            or "rank_major"
+        )
+        if B.dim() == 3:
+            B = B.permute(1, 0, 2)
+        elif layout == "grouped_by_expert":
+            B = B.reshape(B.shape[0], experts, rank).permute(1, 0, 2)
+        elif layout == "rank_major":
+            B = B.reshape(B.shape[0], rank, experts).permute(2, 0, 1)
+        else:
+            raise NotImplementedError(
+                f"Unsloth: LoRA GGUF export does not know the expert lora_B layout {layout!r}; "
+                "export the merged model as GGUF instead."
+            )
+        (out_features, in_features), targets = stacks[parameter]
+        got = (B.shape[1], A.shape[-1])
+        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff swapped; gpt-oss and Unsloth's Qwen3-VL-MoE store (E, in, out).
+        if out_features == in_features:
+            swapped = bool(getattr(module, "_did_swap_in_out_features", False))
+            transposed = getattr(module.get_base_layer(), "_unsloth_grouped_mm_format", False)
+            oriented = swapped != bool(stacked or transposed)
+        else:
+            oriented = got == (out_features, in_features)
+        if oriented and got == (out_features, in_features):
+            pass
+        elif got == (in_features, out_features):
+            A, B = B.transpose(1, 2), A.transpose(1, 2)
+        else:
+            raise NotImplementedError(
+                f"Unsloth: LoRA GGUF export: the expert LoRA of {prefix} has factors {tuple(pair['lora_A'].shape)} "
+                f"/ {tuple(pair['lora_B'].shape)}, which do not fit a ({experts}, {out_features}, {in_features}) "
+                "expert stack. Export the merged model as GGUF instead."
+            )
+        owner = prefix
+        while owner.endswith(".base_layer"):
+            owner = owner[: -len(".base_layer")]
+        if original is not None:
+            block, _, experts_name = owner.rpartition(".")
+            if experts_name != "experts":
+                raise NotImplementedError(
+                    f"Unsloth: LoRA GGUF export: unexpected Granite expert module {owner}. "
+                    "Export the merged model as GGUF instead."
+                )
+            for name, factor in (("lora_A", A), ("lora_B", B)):
+                out[f"{block}.{original[parameter]}.{name}.weight"] = factor.clone(
+                    memory_format = torch.contiguous_format
+                )
+            continue
+        if fused_scale is not None:
+            owners.setdefault(owner, {})[parameter] = (A, B)
+            continue
+        rows = B.shape[1] // len(targets)
+        for i, leaf in enumerate(targets):
+            # gpt-oss interleaves gate / up (even / odd rows), the others concatenate them gate first.
+            part = B[:, i :: len(targets)] if stacked else B[:, i * rows : (i + 1) * rows]
+            owners.setdefault(owner, {})[leaf] = (A, part)
+    for owner, adapted in owners.items():
+        if fused_scale is not None:
+            if not owner.endswith(".experts"):
+                raise NotImplementedError(
+                    f"Unsloth: LoRA GGUF export: unexpected Gemma 4 expert module {owner}. "
+                    "Export the merged model as GGUF instead."
+                )
+            for parameter, (A, B) in adapted.items():
+                if parameter == "down_proj":
+                    scale_name = owner[: -len("experts")] + fused_scale
+                    holder, _, attribute = scale_name.rpartition(".")
+                    try:
+                        holder_module = model.get_submodule(holder)
+                    except AttributeError:
+                        holder_module = None
+                    scale = None
+                    if holder_module is not None:
+                        # Offloaded layers hold an empty placeholder scale until fetched back.
+                        resident = contextlib.nullcontext()
+                        try:
+                            from unsloth_zoo.block_swap import (
+                                offload_active,
+                                swapped_weights_resident,
+                            )
+                            if offload_active():
+                                resident = swapped_weights_resident(holder_module)
+                        except Exception:
+                            pass
+                        with resident:
+                            scale = getattr(holder_module, attribute, None)
+                            if isinstance(scale, torch.Tensor):
+                                scale = scale.detach().to(
+                                    device = "cpu", dtype = torch.float32, copy = True
+                                )
+                    if not isinstance(scale, torch.Tensor) or scale.numel() != A.shape[0]:
+                        raise NotImplementedError(
+                            f"Unsloth: LoRA GGUF export: no {A.shape[0]}-expert {scale_name} for the expert LoRA "
+                            f"of {owner}. Export the merged model as GGUF instead."
+                        )
+                    scale = scale.reshape(-1, 1, 1)
+                    B = (B.float() * scale).to(B.dtype)
+                # (E, r, in) / (E, out, r): the converter yields ggml (in, r, E) / (r, out, E), what mul_mat_id reads.
+                out[f"{owner}.{parameter}.lora_A.weight"] = A.clone(
+                    memory_format = torch.contiguous_format
+                )
+                out[f"{owner}.{parameter}.lora_B.weight"] = B.clone(
+                    memory_format = torch.contiguous_format
+                )
+            continue
+        if stacked:
+            if not owner.endswith(".mlp.experts"):
+                raise NotImplementedError(
+                    f"Unsloth: LoRA GGUF export: unexpected gpt-oss expert module {owner}. "
+                    "Export the merged model as GGUF instead."
+                )
+            layer = owner[: -len(".mlp.experts")]
+            for leaf, (A, B) in adapted.items():
+                # gate and up share lora_A: clone, safetensors refuses tensors that share memory.
+                out[f"{layer}.{leaf}.lora_A.weight"] = A.clone(
+                    memory_format = torch.contiguous_format
+                )
+                out[f"{layer}.{leaf}.lora_B.weight"] = B.clone(
+                    memory_format = torch.contiguous_format
+                )
+            continue
+        experts = next(iter(adapted.values()))[0].shape[0]
+        dtype = next(iter(adapted.values()))[0].dtype
+        for parameter, ((out_features, in_features), targets) in stacks.items():
+            rows = out_features // len(targets)
+            for leaf in targets:
+                if leaf not in adapted:
+                    # The converter stacks a layer only once all leaves of every expert exist.
+                    adapted[leaf] = (
+                        torch.zeros(experts, 1, in_features, dtype = dtype),
+                        torch.zeros(experts, rows, 1, dtype = dtype),
+                    )
+        for leaf, (A, B) in adapted.items():
+            for e in range(experts):
+                out[f"{owner}.{e}.{leaf}.lora_A.weight"] = A[e].clone(
+                    memory_format = torch.contiguous_format
+                )
+                out[f"{owner}.{e}.{leaf}.lora_B.weight"] = B[e].clone(
+                    memory_format = torch.contiguous_format
+                )
+    if block_sparse_moe:
+        # Only the MoE blocks were renamed: Kimi-Linear's leading dense layers are `mlp` in the checkpoint too.
+        blocks = tuple(owner[: -len("experts")] for owner in owners)
+        for key in list(out):
+            if key.startswith(blocks):
+                block, _, rest = key.partition(".mlp.")
+                out[f"{block}.block_sparse_moe.{rest}"] = out.pop(key)
+    os.makedirs(out_dir, exist_ok = True)
+    save_file(out, os.path.join(out_dir, "adapter_model.safetensors"), metadata = {"format": "pt"})
+    with open(os.path.join(out_dir, "adapter_config.json"), "w", encoding = "utf-8") as f:
+        json.dump(adapter_config, f, indent = 2)
+    return out_dir
 
 
 @_model_parallel_refuses_save("save_pretrained_gguf")
@@ -6805,7 +7858,7 @@ def _unsloth_save_lora_gguf(
             "(no adapter base_model_name_or_path or model config _name_or_path)."
         )
     try:
-        base_model_id = get_model_name(base_model_id, load_in_4bit = False)
+        base_model_id = get_16bit_model_name(base_model_id)
     except Exception:
         pass
     model_name = _model_basename(base_model_id)
@@ -6847,14 +7900,29 @@ def _unsloth_save_lora_gguf(
         converter_input = _lora_gguf_converter_input(
             model, tokenizer, lora_dir, scratch_dir, fold_scale = not inkling2
         )
+        if _is_split_kv_b_config(getattr(model, "config", None)):
+            converter_input = _lora_gguf_split_kv_b_adapter(
+                converter_input, model.config, os.path.join(scratch_dir, "kv_b")
+            )
         if inkling2:
             # The converter maps Inkling 2's original checkpoint names, PEFT saves transformers names.
+            active_adapter = _lora_gguf_adapter_name(model)
+            unmodified_dir = _lora_gguf_adapter_dir(lora_dir, active_adapter)
             converted = ()
-            if converter_input != lora_dir or getattr(model, "_unsloth_residual_save", False):
+            if os.path.normpath(converter_input) != os.path.normpath(unmodified_dir) or getattr(
+                model, "_unsloth_residual_save", False
+            ):
                 from .models._utils import _residual_lora_rows
-                converted = {n for _, _, n in _residual_lora_rows(model, {"default"})}
+                converted = {n for _, _, n in _residual_lora_rows(model, {active_adapter})}
             converter_input = inkling2_dir = inkling2_lora_gguf_adapter(
-                model, converter_input, converted = converted
+                model, converter_input, converted = converted, adapter_name = active_adapter
+            )
+        elif expert_targets:
+            converter_input = (
+                _lora_gguf_per_expert_adapter(
+                    model, converter_input, os.path.join(scratch_dir, "experts")
+                )
+                or converter_input
             )
         cmd = [
             sys.executable,
@@ -6874,6 +7942,8 @@ def _unsloth_save_lora_gguf(
             # packed 4-bit weights and their quant_state companions. It only needs the config, as for a Hub base.
             if checkpoint_folder_quant_method(base_model_id) == "bitsandbytes":
                 local_base = base_config_dir = _local_base_config_dir(base_model_id)
+            elif not os.path.isfile(os.path.join(base_model_id, "config.json")):
+                local_base = base_config_dir = _live_base_config_dir(model)
             else:
                 local_base = base_model_id
         elif not loaded_via_remote_code:
@@ -6881,7 +7951,10 @@ def _unsloth_save_lora_gguf(
             local_base = base_config_dir = _base_config_dir(
                 base_model_id, token if token is False or token_is_explicit else None
             )
+            if local_base is None:
+                local_base = base_config_dir = _live_base_config_dir(model)
         if local_base is not None:
+            local_base, base_config_dir = _with_mtp_layer_count(local_base, base_config_dir)
             cmd += ["--base", local_base]
         else:
             cmd += ["--base-model-id", base_model_id]
@@ -6921,7 +7994,50 @@ def _unsloth_save_lora_gguf(
                 f"Unsloth: LoRA GGUF conversion reported success but wrote no .gguf file to "
                 f"{out_gguf}. See the output above for details."
             )
+        # A LoRA trained on packed GGUF weights names that file in its own metadata (set by the packed loader).
+        base_module = model.get_base_model() if hasattr(model, "get_base_model") else model
+        base_gguf = getattr(base_module, "__dict__", {}).get("_unsloth_gguf_base")
+        if base_gguf:
+            from .models.gguf_packed import lora_gguf_base_note, stamp_lora_gguf_base
+            stamp_lora_gguf_base(partial_gguf, base_gguf, base_model_id)
+        else:
+            # Core installs lack gguf: read with the converter's own gguf-py.
+            try:
+                from .models.gguf_packed import fuse_hf_lora_gguf_halves
+                with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
+                    fused = fuse_hf_lora_gguf_halves(partial_gguf, model)
+            except Exception as error:
+                fused = 0
+                print(
+                    "Unsloth: could not merge the LoRA halves of fused GGUF tensors "
+                    f"({type(error).__name__}: {error}); llama.cpp may refuse this LoRA on a fused base GGUF."
+                )
+            if fused:
+                print(
+                    f"Unsloth: {fused} LoRA pairs target the fused GGUF tensors (attn_qkv_gate, ssm_beta_alpha, "
+                    "hc_*_down_inject) current llama.cpp converters write. UNSLOTH_LORA_GGUF_FUSE=0 keeps them split."
+                )
         _place_gguf_output(partial_gguf, out_gguf)
+        if base_gguf:
+            print(lora_gguf_base_note(base_gguf))
+        else:
+            # One file can't load split (Hub) and fused (newer llama.cpp) Qwen3.5 GDN names: write a sibling.
+            try:
+                from .models.gguf_packed import fuse_hf_lora_gguf_halves, fused_lora_gguf_sibling
+                with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
+                    sibling = fuse_hf_lora_gguf_halves(out_gguf, model, sibling = True)
+            except Exception as error:
+                sibling = 0
+                print(
+                    "Unsloth: could not write the fused-name LoRA GGUF "
+                    f"({type(error).__name__}: {error}); llama.cpp may refuse this LoRA on a fused base GGUF."
+                )
+            if sibling:
+                print(
+                    f"Unsloth: '{out_gguf}' targets base GGUFs with split GDN projections (attn_qkv / attn_gate, "
+                    f"ssm_beta / ssm_alpha). Newer llama.cpp converters fuse them (attn_qkv_gate, ssm_beta_alpha): for "
+                    f"such a base use '{fused_lora_gguf_sibling(out_gguf)}'."
+                )
 
         if not push_to_hub:
             print(f"Unsloth: Done. Saved LoRA GGUF to '{out_gguf}'")
@@ -7033,9 +8149,24 @@ def _merge_base_model_name(model_name, load_in_4bit = True):
     """`get_model_name` for the base a merge re-reads. A hub cache snapshot of a pre-quantized bitsandbytes repo (what a run started from a cached model records) maps to the 16-bit original, as its repo id does: its packed 4-bit tensors cannot take the LoRA deltas."""
     if not load_in_4bit:
         original = prequantized_snapshot_original(model_name)
-        if original is not None:
-            return get_model_name(original, load_in_4bit = False)
+        return get_16bit_model_name(model_name if original is None else original)
     return get_model_name(model_name, load_in_4bit = load_in_4bit)
+
+
+def _merge_reads_live_4bit_base(model, save_method):
+    if save_method != "merged_16bit":
+        return False
+    try:
+        from unsloth_zoo.saving_utils import (
+            _model_type_needs_dequant_merge_base,
+            find_lora_base_model,
+        )
+    except ImportError:
+        return False
+    try:
+        return bool(_model_type_needs_dequant_merge_base(find_lora_base_model(model)))
+    except Exception:
+        return True
 
 
 def _merge_base_resolver(in_place):
@@ -7049,7 +8180,11 @@ def _merge_base_resolver(in_place):
 
 def _modelscope_base_model_name(model_name, load_in_4bit = True):
     """`get_model_name` for a merge under UNSLOTH_USE_MODELSCOPE=1: the 16bit base comes from ModelScope, like the model it was trained on, not the Hugging Face Hub (#3726)."""
-    name = get_model_name(model_name, load_in_4bit = load_in_4bit)
+    name = (
+        get_model_name(model_name, load_in_4bit = True)
+        if load_in_4bit
+        else get_16bit_model_name(model_name)
+    )
     if not name or os.path.exists(name):
         return name
     try:
@@ -7433,6 +8568,11 @@ def _push_merged_to_hub_revision(save_kwargs):
         return commit
 
 
+def _refuse_merged_4bit_on_quantized_base(model):
+    from unsloth.models.quantized_base_export import refuse_merged_4bit
+    refuse_merged_4bit(model)
+
+
 def _refuse_unsaveable_text_core(model, save_method):
     """A helper, not inline: unsloth_generic_save forwards its own locals() as keywords."""
     get_base_model = (
@@ -7459,8 +8599,16 @@ def _refuse_unsaveable_text_core(model, save_method):
 
 
 def _cast_state_dict_16bit(model, state_dict, target_dtype):
-    """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)."""
-    names = set()
+    """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)
+    and the fp32 linear-attention decay parameters."""
+    if is_inkling2_config(getattr(model, "config", None)):
+        return {
+            k: v.to(dtype = inkling2_release_dtype(k, target_dtype)) if v.is_floating_point() else v
+            for k, v in state_dict.items()
+        }
+    # Gated DeltaNet / Mamba decay: the modeling code computes it in fp32, a float32 (or FSDP2) full finetune
+    # trains it in fp32, and Qwen3.5 ships A_log as F32. A 16-bit copy would round the learned decay.
+    names = {"A_log", "dt_bias"}
     for module in model.modules() if hasattr(model, "modules") else ():
         names.update(getattr(module, "_keep_in_fp32_modules_strict", None) or ())
         if target_dtype == torch.float16:
@@ -7519,7 +8667,7 @@ class _CastShardsOnWrite:
         for names in storages.values():
             if len(names) > 1 and any(planned[k] != state_dict[k].dtype for k in names):
                 for k in names[1:]:
-                    self.state_dict[k] = state_dict[k].to(device = "cpu", dtype = planned[k])
+                    self.state_dict[k] = self._cast_to_host(state_dict[k], planned[k])
         seen, ratio = set(), None
         for k, dtype in planned.items():
             v = self.state_dict[k]
@@ -7547,10 +8695,28 @@ class _CastShardsOnWrite:
             except Exception:
                 pass
 
+    @staticmethod
+    def _cast_to_host(v, dtype):
+        # Narrow on device: fewer bytes cross the bus. Widening stays on the host, as the float32 export wants.
+        if (
+            v.device.type == "cuda"
+            and torch.empty((), dtype = dtype).element_size() < v.element_size()
+        ):
+            # Device casts may write other NaN payloads: a NaN sum (any NaN, or a +inf/-inf pair) takes the host cast.
+            try:
+                narrowed = v.to(dtype = dtype)
+                keep = not bool(torch.isnan(narrowed.sum()))
+            except torch.OutOfMemoryError:
+                narrowed, keep = None, False
+            if keep:
+                return narrowed.to(device = "cpu")
+            del narrowed
+        return v.to(device = "cpu", dtype = dtype)
+
     def _write_one(self, original, tensors, filename, *args, **kwargs):
         planned = _planned_save_dtypes(self.model, tensors, self.target_dtype)
         cast = {
-            k: v.to(device = "cpu", dtype = planned[k]) if k in planned and planned[k] != v.dtype else v
+            k: self._cast_to_host(v, planned[k]) if k in planned and planned[k] != v.dtype else v
             for k, v in tensors.items()
         }
         self.engaged += 1
@@ -7762,6 +8928,8 @@ def unsloth_generic_save(
             "save_pretrained_merged also takes the compressed exports, e.g. fp8, nvfp4, torchao_fp8."
         )
     _refuse_unsaveable_text_core(model, save_method)
+    if "merged_4bit" in save_method:
+        _refuse_merged_4bit_on_quantized_base(model)
 
     # Rebound, not a new local: `locals()` below is forwarded as keywords.
     safe_serialization = _normalize_safe_serialization(safe_serialization)
@@ -7830,6 +8998,14 @@ def unsloth_generic_save(
     if save_method in ("merged_4bit_forced", "forced_merged_4bit"):
         save_method = "merged_4bit"
 
+    if (
+        not push_to_hub
+        and not _is_adapter_save_method(save_method)
+        and is_main_process
+        and _is_main_rank()
+    ):
+        _move_aside_lora_adapter(save_directory)
+
     # Full-finetuned models have no adapters to merge, so fall back to save_pretrained, mirroring the torchao and GGUF save paths.
     _is_peft = isinstance(model, PeftModel)
     if not _is_peft:
@@ -7853,12 +9029,34 @@ def unsloth_generic_save(
                 dtype = torch.float32 if _requests_float32(dtype) else None,
                 max_shard_bytes = _shard_bytes(max_shard_size),
             )
+            _release_layout_for_merged_save(model, save_directory, save_method)
             if getattr(model, "generation_config", None) is not None:
                 model.generation_config.save_pretrained(save_directory)
             if tokenizer is not None:
-                with _left_padding_side(tokenizer):
+                with _left_padding_side(tokenizer, model):
                     tokenizer.save_pretrained(save_directory)
             print(f"Unsloth: Model saved successfully to '{save_directory}'")
+            return
+
+        from unsloth.models.quantized_base_export import (
+            dense_state_dict,
+            quantized_base_format,
+            saved_as_dense,
+            write_base_checkpoint_16bit,
+        )
+
+        _dense_base = "16bit" in save_method and quantized_base_format(model) is not None
+        if (
+            _dense_base
+            and state_dict is None
+            and variant is None
+            and safe_serialization is not False
+            and max_shard_size == "5GB"  # streaming keeps the source's shards
+            and write_base_checkpoint_16bit(
+                model, tokenizer, save_directory, token = token, dtype = dtype
+            )
+        ):
+            _release_layout_for_merged_save(model, save_directory, save_method)
             return
 
         _save_kwargs = dict(
@@ -7879,6 +9077,13 @@ def unsloth_generic_save(
                 "`safe_serialization = False` was not applied and the export is not a pickle."
             )
         is_qwen3_5_vlm = _is_qwen3_5_vlm(model)
+        if _dense_base:
+            state_dict = dense_state_dict(
+                model, state_dict, dtype = torch.float32 if _requests_float32(dtype) else None
+            )
+            _dense = saved_as_dense(model, state_dict, save_directory)
+        else:
+            _dense = nullcontext()
         if ("16bit" in save_method or is_qwen3_5_vlm) and state_dict is None:
             state_dict = model.state_dict()
         _cast_shards = None
@@ -7929,7 +9134,7 @@ def unsloth_generic_save(
         _uncast_state_dict = dict(state_dict) if _cast_shards is not None else None
 
         print(f"Unsloth: Saving full fine-tuned model to '{save_directory}' ...")
-        with _internal_mtp_save():
+        with _internal_mtp_save(), _gguf_dense_load_saveable(model), _dense:
             with _cast_shards if _cast_shards is not None else nullcontext():
                 model.save_pretrained(save_directory, **_save_kwargs)
             if _cast_shards is not None and not _cast_shards.engaged:
@@ -7965,7 +9170,7 @@ def unsloth_generic_save(
         except ImportError:
             pass
         if tokenizer is not None:
-            with _left_padding_side(tokenizer):
+            with _left_padding_side(tokenizer, model):
                 tokenizer.save_pretrained(save_directory)
 
         print(f"Unsloth: Model saved successfully to '{save_directory}'")
@@ -7997,7 +9202,7 @@ def unsloth_generic_save(
             maximum_memory_usage = maximum_memory_usage,
             datasets = datasets,
         )
-    elif save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
+    elif save_method == "merged_16bit" and _inkling2_writer_saves(model):
         # The generic merge cannot place Inkling 2's LoRA weights (own key names, NVFP4 / MXFP8 experts).
         # Its writer has no rank guard and fixed shard names: only the writing rank runs it.
         if is_main_process:
@@ -8047,6 +9252,9 @@ def unsloth_generic_save(
             from unsloth.models.qat_expert_stacks import release_export_caches
             _merge_stack.callback(release_export_caches)  # on success and on failure
         try:
+            if not in_place and _merge_reads_live_4bit_base(model, save_method):
+                from unsloth.models.float8_training import int8_nf4_masters_resident
+                _merge_stack.enter_context(int8_nf4_masters_resident(model))
             _gguf_resolver = (
                 None
                 if in_place
@@ -8068,7 +9276,12 @@ def unsloth_generic_save(
             if in_place and getattr(model.config, "quantization_config", None):
                 from .models.fsdp2_save import merge_4bit_lora_layer_by_layer
                 streamed = merge_4bit_lora_layer_by_layer(model)
-            relative = nullcontext() if in_place else lora_relative_to_original_base(model)
+            # A GGUF merge base is the live (residual-init rewritten) base, not the original checkpoint.
+            relative = (
+                nullcontext()
+                if in_place or _gguf_resolver is not None
+                else lora_relative_to_original_base(model)
+            )
             with relative, _unmerge_flags_on_error(streamed):
                 merge_and_overwrite_lora(
                     _gguf_resolver or _merge_base_resolver(in_place),
@@ -8358,6 +9571,7 @@ def unsloth_generic_save_pretrained_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM via llm-compressor:
         `fp8` (dynamic W8A8), `mxfp4`, `nvfp4` (W4A4), `mxfp8`. The LoRA is merged to 16bit at
         `save_directory`, then a quantized checkpoint is written to `save_directory + "-<fmt>"`.
@@ -8386,6 +9600,18 @@ def unsloth_generic_save_pretrained_merged(
             f"checkpoint `{self.config._name_or_path}`, which still has every expert. Nothing was "
             'written. Call `reap_prune(..., save_directory = "pruned_model")` (or save the pruned '
             "model and load it again) before `get_peft_model`."
+        )
+    if is_lora_server(save_method):
+        return save_lora_server(
+            self,
+            save_directory,
+            tokenizer,
+            push_to_hub = push_to_hub,
+            token = token,
+            is_main_process = is_main_process,
+            state_dict = state_dict,
+            tags = tags,
+            datasets = datasets,
         )
     if tokenizer is None:
         logger.warning_once(
@@ -8522,6 +9748,7 @@ def unsloth_generic_push_to_hub_merged(
         is written as `adapter_model.bin` instead when `safe_serialization = False`).
         Passing `tokenizer` also writes that tokenizer's files, exactly as the merge
         methods do. Useful for HF inference.
+        `lora_server`: the same adapter, laid out for vLLM and SGLang. Load the `lora` save in Unsloth, PEFT and GGUF.
     4.  FP8 / FP4 compressed export for vLLM: `fp8`, `mxfp4`, `nvfp4`, `mxfp8`.
         Pass ``install_missing_dependencies=False`` to never auto-install llm-compressor.
 
@@ -8547,6 +9774,21 @@ def unsloth_generic_push_to_hub_merged(
             f"checkpoint `{self.config._name_or_path}`, which still has every expert. Nothing was "
             'written. Call `reap_prune(..., save_directory = "pruned_model")` (or save the pruned '
             "model and load it again) before `get_peft_model`."
+        )
+    if is_lora_server(save_method):
+        return save_lora_server(
+            self,
+            repo_id,
+            tokenizer,
+            push_to_hub = True,
+            token = token,
+            private = private,
+            commit_message = commit_message,
+            commit_description = commit_description,
+            create_pr = create_pr,
+            revision = revision,
+            tags = tags,
+            datasets = datasets,
         )
     if tokenizer is None:
         logger.warning_once(
@@ -8643,7 +9885,7 @@ def _unsloth_save_torchao_with_attached_config(
         from .models._qat_lora_merged import warn_base_only_qat_export
 
         warn_base_only_qat_export(model)
-        torchao_config = _merged_torchao_config_for_peft_qat(model)
+        torchao_config = savable_torchao_config(_merged_torchao_config_for_peft_qat(model))
         untied_lm_head = _peft_untied_lm_head(model)
         _strip_torchao_fake_quantization(model)
         _unsloth_save_torchao_with_given_config(
@@ -8846,17 +10088,36 @@ def _untie_merged_checkpoint(
         json.dump(config, f, indent = 2)
 
 
+def _vocab_keys_on_disk(names, embed_key, lm_head_key):
+    """The two keys as the checkpoint spells them: Gemma 3, Ministral 3 and Qwen2.5-VL files keep the older
+    `language_model.model.` / `model.` prefixes, the live modules are under `model.language_model.`."""
+    if embed_key in names:
+        return embed_key, lm_head_key
+    leaf = "." + embed_key.rsplit(".", 2)[-2] + ".weight"
+    found = [n for n in names if n.endswith("model" + leaf)]
+    if len(found) != 1:
+        return embed_key, lm_head_key
+    prefix = found[0][: -len("model" + leaf)]
+    # `model.language_model.embed_tokens` sits beside a top level lm_head, `language_model.model.` holds its own.
+    return found[0], (prefix if prefix.endswith("language_model.") else "") + lm_head_key.rsplit(
+        ".", 2
+    )[-2] + ".weight"
+
+
 def _write_untied_head_beside_embedding(
     save_directory, index_path, lm_head_key, weight, embed_key, embed_weight
 ):
     """Store lm_head in the merged embedding's file at its dtype, restoring the embedding if the tied merge wrote the head there. False (nothing written) when the embedding is not found under `embed_key`."""
+    from safetensors import safe_open
     from safetensors.torch import load_file, save_file
 
     index = None
     if os.path.exists(index_path):
         with open(index_path, encoding = "utf-8") as f:
             index = json.load(f)
-        shard = index.get("weight_map", {}).get(embed_key)
+        weight_map = index.get("weight_map", {})
+        embed_key, lm_head_key = _vocab_keys_on_disk(weight_map, embed_key, lm_head_key)
+        shard = weight_map.get(embed_key)
     else:
         files = [
             f
@@ -8868,6 +10129,9 @@ def _write_untied_head_beside_embedding(
             if "model.safetensors" in files
             else (files[0] if len(files) == 1 else None)
         )
+    if index is None and shard is not None:
+        with safe_open(os.path.join(save_directory, shard), framework = "pt") as f:
+            embed_key, lm_head_key = _vocab_keys_on_disk(f.keys(), embed_key, lm_head_key)
     tensors = load_file(os.path.join(save_directory, shard)) if shard is not None else {}
     if embed_key not in tensors:
         logger.warning_once(
@@ -8990,6 +10254,8 @@ def _unsloth_save_torchao_with_given_config(
                     quantization_config = quantization_config,
                     **kwargs,
                 )
+            # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
+            _finite_float8_zero_scales(quantized_model)
 
             # TorchAO does not support safe_serialization right now; 0.14.0 seems broken.
             safe_serialization = Version(importlib_version("torchao")) > Version("0.14.0")
@@ -9096,6 +10362,11 @@ def _snapshot_dispatch_state(root):
         root.named_buffers(remove_duplicate = False)
     )
     places = {name: tensor.device for name, tensor in named}
+    # Packed GGUF blocks held in host RAM next to their int8 codes belong on their GPU.
+    for name, mod in root.named_modules():
+        home = mod.__dict__.get("_unsloth_gguf_packed_home")
+        if home is not None:
+            places[f"{name}.weight_packed" if name else "weight_packed"] = home
     # Tied weights share one storage, but the CPU round trip repoints every tensor while tied_params_map is keyed on the old pointer, so replaying hooks alone yields independent copies: double VRAM and divergent updates. Skip meta tensors, since offloaded parameters all have pointer 0 and would collapse into one fake tied group.
     groups = {}
     for name, tensor in named:
@@ -9223,6 +10494,18 @@ def _restore_dispatch_state(root, snapshot) -> None:
         _drop_accelerator_tied_param_cache(snapshot)
 
 
+def _parameter_homes(model):
+    """Devices of the model's parameters; packed GGUF blocks in host RAM next to their int8 codes count as on their
+    GPU."""
+    modules = getattr(model, "modules", None)
+    homes = {
+        id(mod._parameters.get("weight_packed")): mod.__dict__["_unsloth_gguf_packed_home"]
+        for mod in (modules() if callable(modules) else ())
+        if "_unsloth_gguf_packed_home" in getattr(mod, "__dict__", {})
+    }
+    return [homes.get(id(p), p.device) for p in model.parameters()]
+
+
 def _offload_model_for_quantize_subprocess(model):
     """Best-effort: move the model's weights off the GPU before the quantized export loads its own copy from disk, so the GPUs need not hold both. Returns an opaque token for ``_restore_model_after_quantize_subprocess`` (None if nothing moved). A single-device CUDA/XPU model goes ``.to("cpu")`` and is restored with ``.to(device)``. An accelerate-dispatched model (a multi-GPU ``device_map`` shard) has its hooks removed and is moved to CPU, restored by replaying the dispatch: a plain ``.to("cpu")`` is invalid there, which is why the old single-device-only move left every GPU holding a full copy. A map spilling to CPU is still released, but disk/meta targets are left alone, since accelerate keeps those parameters off the model and moving would materialize the whole checkpoint. Quantized (bnb) models are attempted too rather than skipped, because Unsloth exports load 4-bit by DEFAULT and skipping them left a shard on every GPU. transformers refuses ``.to()`` for some bitsandbytes builds and that refusal raises before anything moves, so the failure path restores the model and returns None, the old behaviour."""
     try:
@@ -9260,9 +10543,10 @@ def _offload_model_for_quantize_subprocess(model):
             if snapshot is not None:
                 _drop_accelerator_tied_param_cache(snapshot)
             return ("dispatch", dict(device_map))
-        devices = {str(p.device) for p in model.parameters()}
+        homes = _parameter_homes(model)
+        devices = {str(d) for d in homes}
         if len(devices) == 1 and next(iter(devices)).startswith(("cuda", "xpu")):
-            device = next(model.parameters()).device
+            device = homes[0]
             try:
                 model.to("cpu")
             except Exception:
@@ -9744,6 +11028,8 @@ def _unsloth_save_torchao(
                 trust_remote_code = model_trust,
                 **dtype_kw,
             )
+        # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
+        _finite_float8_zero_scales(quantized_model)
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
@@ -9896,6 +11182,7 @@ def unsloth_save_pretrained_torchao(
     is_peft = isinstance(self, (PeftModelForCausalLM, PeftModel))
 
     if torchao_config is not None:
+        torchao_config = savable_torchao_config(torchao_config)
         if has_qat_config:
             # The 16-bit save below must see plain modules, not fake-quantized ones.
             _strip_torchao_fake_quantization(self)
@@ -10514,6 +11801,7 @@ def patch_saving_functions(model, vision = False):
         # Adapter saves never write base weights; full saves also need fused 4-bit experts' quant state.
         if isinstance(self, PeftModel):
             quant_state = nullcontext()
+            warn_expert_lora_servers(self)
         else:
             quant_state = _save_bare_params4bit_quant_state(self)
             args, kwargs = _with_bare_params4bit_state_dict(self, original, args, kwargs)

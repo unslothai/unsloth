@@ -16,6 +16,7 @@ import {
   resolveMemoryFit,
   worseMemoryFit,
 } from "../src/features/model-picker/model-config/memory-fit.ts";
+import { enText } from "./helpers/en-text.ts";
 
 const GB = 1024 ** 3;
 
@@ -50,7 +51,7 @@ const fit = (
   estimate: Partial<MemoryFitEstimate>,
   capacity: Partial<MemoryFitCapacity>,
   base: MemoryFitCapacity = IDLE_DISCRETE,
-) => resolveMemoryFit({ ...SIZED, ...estimate }, { ...base, ...capacity });
+) => resolveMemoryFit({ ...SIZED, ...estimate }, { ...base, ...capacity }, enText);
 
 test("a footprint well inside the capacity fits", () => {
   assert.equal(classifyMemoryFit(8 * GB, 24), "fits");
@@ -120,7 +121,7 @@ const ADVISORY_TEXTS = {
   hostPressure:
     "Fits system RAM, but little is free right now. Free memory, or try a shorter context or smaller model.",
   gpuPressure:
-    "Fits this GPU, but little VRAM is free right now. Free memory or try Auto context.",
+    "Little VRAM is free right now.",
 };
 
 test("D1: a single-pool host under memory pressure now says so", () => {
@@ -439,15 +440,15 @@ test("a figure is always finite and never negative", () => {
 
 test("the KV caption names the dtype, what was priced, and where it lives", () => {
   assert.equal(
-    resolveKvNote({ cacheTypeKv: "q8_0", nCtx: 32768, nParallel: 1, kvOnGpu: true }),
+    resolveKvNote({ cacheTypeKv: "q8_0", nCtx: 32768, nParallel: 1, kvOnGpu: true }, enText),
     "q8_0 · 32,768 tokens",
   );
   assert.equal(
-    resolveKvNote({ cacheTypeKv: null, nCtx: 4096, nParallel: 4, kvOnGpu: false }),
+    resolveKvNote({ cacheTypeKv: null, nCtx: 4096, nParallel: 4, kvOnGpu: false }, enText),
     "f16 · 4,096 tokens · 4 slots · host RAM",
   );
   assert.equal(
-    resolveKvNote({ cacheTypeKv: "f16", nCtx: 4096, nParallel: 1, kvOnGpu: false }),
+    resolveKvNote({ cacheTypeKv: "f16", nCtx: 4096, nParallel: 1, kvOnGpu: false }, enText),
     "f16 · 4,096 tokens · host RAM",
   );
 });
@@ -460,7 +461,7 @@ test("the KV caption survives a field that is not a number", () => {
       nCtx: null as unknown as number,
       nParallel: Number.NaN,
       kvOnGpu: true,
-    }),
+    }, enText),
   );
   assert.equal(
     resolveKvNote({
@@ -468,17 +469,17 @@ test("the KV caption survives a field that is not a number", () => {
       nCtx: Number.NaN,
       nParallel: 1,
       kvOnGpu: true,
-    }),
+    }, enText),
     "f16 · 0 tokens",
   );
 });
 
 test("the draft cache note reads its OWN placement, not the target cache's", () => {
   // --spec-draft-ngl 0 moves the drafter; --no-kv-offload moves the target.
-  assert.equal(resolveDraftCacheNote(0, 4 * GB), "host RAM");
-  assert.equal(resolveDraftCacheNote(1 * GB, 4 * GB), "1.00 GiB on GPU");
-  assert.equal(resolveDraftCacheNote(4 * GB, 4 * GB), undefined);
-  assert.equal(resolveDraftCacheNote(Number.NaN, 4 * GB), "host RAM");
+  assert.equal(resolveDraftCacheNote(0, 4 * GB, enText), "host RAM");
+  assert.equal(resolveDraftCacheNote(1 * GB, 4 * GB, enText), "1.00 GiB on GPU");
+  assert.equal(resolveDraftCacheNote(4 * GB, 4 * GB, enText), undefined);
+  assert.equal(resolveDraftCacheNote(Number.NaN, 4 * GB, enText), "host RAM");
 });
 
 test("an unsizable pass-through adapter marks the total a floor", () => {
@@ -486,6 +487,7 @@ test("an unsizable pass-through adapter marks the total a floor", () => {
   const bounded = resolveMemoryFit(
     { ...SIZED, adaptersUnsized: true, totalBytes: 8 * GB, gpuBytes: 8 * GB },
     IDLE_DISCRETE,
+    enText,
   );
   assert.equal(bounded.bounded, true);
   assert.equal(bounded.prefix, "≥ ");
@@ -494,6 +496,7 @@ test("an unsizable pass-through adapter marks the total a floor", () => {
   const sized = resolveMemoryFit(
     { ...SIZED, totalBytes: 8 * GB, gpuBytes: 8 * GB },
     IDLE_DISCRETE,
+    enText,
   );
   assert.equal(sized.bounded, false);
 });
@@ -680,7 +683,7 @@ test("free-memory pressure outranks the Auto note, since the loader fits against
   assert.equal(result.gpuFit, "tight");
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now, so Auto may pick a shorter context or run some layers on the CPU. Free memory first.",
+    "Little VRAM is free right now. Free memory first.",
   );
 });
 
@@ -705,7 +708,7 @@ test("pressure still outranks the Auto note when the floor itself is tight", () 
   assert.equal(result.rawGpuFit, "tight");
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now, so Auto may pick a shorter context or run some layers on the CPU. Free memory first.",
+    "Little VRAM is free right now. Free memory first.",
   );
 });
 
@@ -714,7 +717,7 @@ test("a pinned tight fit under pressure gets the pressure note too", () => {
   assert.equal(result.rawGpuFit, "tight");
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now. Free memory or try Auto context.",
+    "Little VRAM is free right now.",
   );
 });
 
@@ -737,7 +740,7 @@ test("pressure where layers cannot move promises only a shorter context", () => 
   );
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now, so Auto may pick a shorter context. Free memory first.",
+    "Little VRAM is free right now. Free memory first.",
   );
 });
 
@@ -760,4 +763,25 @@ test("a shrunk context keeps its host terms at native, the bound that holds", ()
   assert.equal(result.gpuFit, "fits");
   assert.equal(result.hostShareBytes, 20 * GB);
   assert.equal(result.hostShareFit, "exceeds");
+});
+
+test("a nearly empty card that the model fills says so, not that VRAM is in use", () => {
+  const result = fit(
+    { ...NATIVE_QWEN3_8B, ...floorAt(6.9 * GB) },
+    { ...EIGHT_GB_CARD, freeGpuCapacityGb: 7, freeGpuCapacityKnown: true },
+  );
+  assert.equal(result.gpuPressured, true);
+  assert.equal(
+    result.advisory?.text,
+    "Will auto resize to fit.",
+  );
+});
+
+test("a nearly empty card whose shortest context still exceeds free memory keeps the warning", () => {
+  const result = fit(
+    { ...NATIVE_QWEN3_8B, ...floorAt(7.1 * GB), floorCanOffload: false },
+    { ...EIGHT_GB_CARD, gpuCapacityGb: 7.2, freeGpuCapacityGb: 6.8, freeGpuCapacityKnown: true },
+  );
+  assert.equal(result.gpuPressured, true);
+  assert.equal(result.advisory?.text, "Little VRAM is free right now. Free memory first.");
 });

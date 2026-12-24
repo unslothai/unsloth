@@ -118,6 +118,29 @@ def test_secure_discovery_failures_are_not_success(mention_client, failure):
     assert "Complete manifest sentinel" not in messages[0]["content"]
 
 
+@pytest.mark.parametrize("agent_only_wins", [True, False])
+def test_agent_only_skill_mention_is_plain_text(mention_client, monkeypatch, agent_only_wins):
+    _, _, path = mention_client
+    winner, shadowed = path.parent.parent / "first", path.parent.parent / "second"
+    for root, agent_only in ((winner, agent_only_wins), (shadowed, not agent_only_wins)):
+        (root / "helper").mkdir(parents = True)
+        (root / "helper" / "SKILL.md").write_text(
+            "---\nname: helper\ndescription: Helper.\n"
+            + ("user-invocable: false\n" if agent_only else "")
+            + f"---\nBody from {root.name}.\n"
+        )
+    monkeypatch.setattr(
+        skills, "_skill_roots", lambda home = None: (("agents", winner), ("claude", shadowed))
+    )
+
+    messages, events = _load("@helper")
+
+    if agent_only_wins:
+        assert events == [] and "Body from" not in messages[0]["content"]
+    else:
+        assert events[-1]["status"] == "loaded" and "Body from first." in messages[0]["content"]
+
+
 def test_complete_snapshot_larger_than_resource_page(mention_client):
     _, _, path = mention_client
     path.write_text(path.read_text() + "Instruction.\n" * 1000)

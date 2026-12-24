@@ -168,6 +168,28 @@ def test_decode_plan_is_rebuilt_or_bypassed_when_inputs_change():
     assert getattr(pickle.loads(pickle.dumps(s)), "_unsloth_gemv_plan", None) is None
 
 
+@pytest.mark.parametrize("bsz", [1, 3])
+@pytest.mark.parametrize("field", ["offset", "code", "state2.absmax", "state2.code"])
+def test_decode_plan_is_rebuilt_when_a_nested_input_is_replaced(field, bsz):
+    utils = _utils_with_kernels()
+    q, s = _quant(512, 256, torch.bfloat16)
+    X = torch.randn(bsz, 1, 256, dtype = torch.bfloat16, device = "cuda")
+
+    def run():
+        if bsz == 1:
+            return utils.fast_gemv(X, q, s).clone()
+        return utils._gemv_rows(X, q, s, None, max_rows = 4).clone()
+
+    for _ in range(2):
+        before = run()
+    owner, name = (s.state2, field[7:]) if field.startswith("state2.") else (s, field)
+    setattr(owner, name, getattr(owner, name) * 2)
+    got = run()
+    assert not torch.equal(got, before)
+    s._unsloth_gemv_plan = s._unsloth_gemv_rows = None
+    assert torch.equal(got, run())
+
+
 def _linear4bit(
     n,
     k,
@@ -223,6 +245,8 @@ def test_small_decode_batches_skip_the_dequantize(bsz, monkeypatch):
     monkeypatch.setattr(utils, "_gemv_rows_cap", lambda device: 4)
     monkeypatch.setattr(utils, "_BNB_GEMM_4BIT", True)
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    # T4 rule (fp16, up to 16 rows, no per-shape choice): the result does not depend on the test GPU
+    monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     monkeypatch.setattr(utils, "fast_dequantize", lambda *a, **k: pytest.fail("dequantized"))
     first = utils.fast_linear_forward(proj, X)
     assert _rel_err(first.view(bsz, -1), ref) < TOL[torch.bfloat16]
@@ -457,6 +481,7 @@ def test_decode_rows_above_the_gemv_cap_use_the_bnb_gemm(bsz, monkeypatch):
     monkeypatch.setattr(utils, "_GEMV_ROWS_BNB_FROM", {X.device.index: 4})
     monkeypatch.setattr(utils, "_BNB_GEMM_4BIT", True)
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     monkeypatch.setattr(utils, "fast_dequantize", lambda *a, **k: pytest.fail("dequantized"))
     calls = []
     real = utils.bnb.matmul_4bit
@@ -499,6 +524,7 @@ def test_the_bnb_gemm_is_skipped_where_it_does_not_apply(case, monkeypatch):
         monkeypatch.setattr(utils, "_BNB_GEMM_4BIT_DEVICE", {})
     else:
         monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+        monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     if case == "unaligned_k":
         # K not a multiple of the 64 blocksize.
         proj = _linear4bit(1024, 4128, dtype = dtype)
@@ -561,6 +587,7 @@ def test_a_bnb_handoff_at_4_rows_leaves_the_gemv_only_for_a_bnb_gemm_that_runs(c
         utils._gemv_rows_cap(torch.device("cuda", torch.cuda.current_device()))
     monkeypatch.setattr(utils, "_BNB_GEMM_4BIT", case != "switch_off")
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     if case == "compiling":
         monkeypatch.setattr(utils, "_is_compiling", lambda: True)
     dtype = torch.bfloat16 if case == "bf16" else torch.float16
@@ -596,12 +623,15 @@ def test_the_bnb_gemm_runs_only_on_listed_archs_unless_forced(env, monkeypatch):
         monkeypatch.delenv("UNSLOTH_BNB_GEMM_4BIT", raising = False)
     else:
         monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
+    monkeypatch.setattr(utils, "_BNB_GEMM_4BIT_RULE", {})
+    # bitsandbytes' per-shape choice (sm89) is its own heuristic: this test is about the arch gate only.
+    monkeypatch.setattr(utils, "_bnb_picks_fused", lambda X, q, rows: True)
     proj = _linear4bit(1024, 4096, dtype = torch.float16)
     X = torch.randn(8, 4096, dtype = torch.float16, device = "cuda")
-    listed = [
-        torch.cuda.get_device_capability(i) in utils._BNB_GEMM_4BIT_ARCHS
-        for i in range(torch.cuda.device_count())
-    ]
+    monkeypatch.delenv("UNSLOTH_BNB_GEMM_4BIT", raising = False)
+    listed = [utils._bnb_gemm_4bit_arch_ok(i) for i in range(torch.cuda.device_count())]
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
     with torch.no_grad():
         ok = utils._bnb_gemm_4bit_ok(X, proj.weight.data, proj.weight.quant_state)
     # Decided once for the process: off when no visible GPU is listed, so the decode loop skips the check.

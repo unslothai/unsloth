@@ -374,7 +374,11 @@ const ToolGroupImpl: FC<
       <>{children}</>
     ) : (
       <ToolGroupRoot open={forceOpen ? true : undefined} defaultOpen={groupRunning}>
-        <ToolGroupTrigger count={toolCount} />
+        <ToolGroupTrigger
+          count={toolCount}
+          data-chat-part-start={startIndex}
+          data-chat-part-end={endIndex}
+        />
         <ToolGroupContent>{children}</ToolGroupContent>
       </ToolGroupRoot>
     );

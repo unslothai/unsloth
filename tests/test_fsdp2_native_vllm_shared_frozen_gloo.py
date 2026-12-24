@@ -26,6 +26,14 @@ from test_fsdp2_native_trainer_args_gloo import _lora  # noqa: E402
 CASES = ("no_engine", "engine_on_peft", "engine_on_inner", "engine_not_shared", "env_shards")
 
 
+def _layout_flags(calls):
+    # shard_model agrees the layout in one multi-flag call; other agreements (frozen-encoder
+    # replication, GGUF capacity) are single flags, so the last call is not the layout one.
+    layout = [c for c in calls if len(c) >= 4]
+    assert len(layout) == 1, calls
+    return layout[0]
+
+
 def _case(native, case):
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import DTensor
@@ -43,12 +51,13 @@ def _case(native, case):
         os.environ["UNSLOTH_FSDP2_REPLICATE_FROZEN"] = "0"
     frozen = {n: p.data_ptr() for n, p in model.named_parameters() if not p.requires_grad}
     mesh = init_device_mesh("cpu", (2,))
-    agreed = {}
+    calls = []
     original = native._agree_over_ranks
 
     def record(*args, **kwargs):
-        agreed["flags"] = original(*args, **kwargs)
-        return agreed["flags"]
+        out = original(*args, **kwargs)
+        calls.append(list(out))
+        return out
 
     native._agree_over_ranks = record
     try:
@@ -56,7 +65,7 @@ def _case(native, case):
         model = native.shard_model(model, cfg)
     finally:
         native._agree_over_ranks = original
-    fits, replicate_frozen, _, _ = agreed["flags"][:4]
+    fits, replicate_frozen, _, _ = _layout_flags(calls)[:4]
     params = dict(model.named_parameters())
     return {
         "fits": fits,

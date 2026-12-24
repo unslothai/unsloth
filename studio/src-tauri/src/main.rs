@@ -3,12 +3,15 @@
 mod app_layout;
 mod app_menu;
 mod appimage_webkit;
+mod browser_adblock;
 mod browser_capture;
 #[cfg(target_os = "macos")]
 mod browser_context_downloads;
 mod browser_downloads;
 #[cfg(target_os = "macos")]
 mod browser_layer;
+#[cfg(target_os = "macos")]
+mod browser_load_errors;
 mod browser_open_with;
 mod browser_proxy;
 #[cfg(target_os = "linux")]
@@ -20,11 +23,17 @@ mod debian_update;
 mod desktop_auth;
 mod desktop_backend_owner;
 mod desktop_port;
+mod desktop_port_setting;
 mod desktop_update_policy;
 mod desktop_updater;
 mod diagnostics;
+mod elevated_file_picker;
+#[cfg(target_os = "linux")]
+mod gdk_refresh_rate;
 mod gpu_rendering;
 mod install;
+#[cfg(target_os = "linux")]
+mod linux_speech;
 mod install_watchdog;
 mod keep_awake;
 #[cfg(target_os = "linux")]
@@ -43,15 +52,19 @@ mod native_file_dialogs;
 mod native_intents;
 mod native_path_policy;
 mod native_vibrancy;
+mod nvidia_video_memory;
 mod preflight;
 mod process;
 mod process_identity;
+mod renderer_recovery;
 mod shell_path;
+mod spellcheck_language;
 mod staged_update;
 mod studio_home;
 mod tcp_listeners;
 mod update;
 mod webview_permissions;
+mod window_visibility;
 mod windows_job;
 mod x11_threads;
 
@@ -112,7 +125,12 @@ const CLOSE_TO_TRAY_PREFERENCE_FILE: &str = "close-to-tray-v1";
 /// Absent or unreadable = shown, so a hidden start never loses its only way back (see `.setup`).
 const TRAY_ICON_VISIBLE_PREFERENCE_FILE: &str = "tray-icon-visible-v1";
 
+const HIDE_FROM_DOCK_PREFERENCE_FILE: &str = "hide-from-dock-v1";
+
 const TRAY_ID: &str = "main";
+
+#[cfg(target_os = "macos")]
+static TRAY_ICON_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// The user's answer to "Run Unsloth at login", kept beside the OS entry rather than derived
 /// from it. The Windows entry is one HKCU Run value that outside things delete without asking:
@@ -195,6 +213,10 @@ fn argv_has_hidden_flag() -> bool {
     std::env::args_os().any(|arg| arg == *OsStr::new("--hidden"))
 }
 
+fn should_start_hidden(hidden: bool, relaunched: bool, tray_available: bool) -> bool {
+    hidden && !relaunched && tray_available
+}
+
 fn resolve_launched_hidden(app: &tauri::AppHandle) -> bool {
     // Consume unconditionally, so a stale marker cannot outlive its relaunch.
     let relaunched = in_app_relaunch_config_dir(app)
@@ -205,16 +227,16 @@ fn resolve_launched_hidden(app: &tauri::AppHandle) -> bool {
     let relaunched =
         relaunched || std::env::args_os().any(|arg| arg == OsStr::new("--show-after-update"));
     let hidden = argv_has_hidden_flag();
+    let start_hidden = should_start_hidden(hidden, relaunched, appimage_webkit::tray_available());
     // The marker is gone now, so a GPU crash before the window reports in must not relaunch
     // hidden.
     #[cfg(target_os = "linux")]
-    if hidden && relaunched {
+    if hidden && !start_hidden {
         linux_gpu_supervisor::note_window_will_show();
     }
-    hidden && !relaunched
+    start_hidden
 }
 
-/// True for a login autostart; false for an in-app relaunch that inherits `--hidden`.
 #[tauri::command]
 fn was_launched_hidden(app: tauri::AppHandle) -> bool {
     *LAUNCHED_HIDDEN.get_or_init(|| resolve_launched_hidden(&app))
@@ -323,6 +345,87 @@ fn stored_tray_icon_visible_preference(app: &tauri::AppHandle) -> bool {
         })
 }
 
+fn hide_from_dock_preference_path(config_dir: &Path) -> PathBuf {
+    config_dir.join(HIDE_FROM_DOCK_PREFERENCE_FILE)
+}
+
+fn read_hide_from_dock_preference(config_dir: &Path) -> bool {
+    let path = hide_from_dock_preference_path(config_dir);
+    match fs::read_to_string(&path) {
+        Ok(value) => value.trim().parse::<bool>().unwrap_or_else(|error| {
+            warn!(
+                "Ignoring invalid hide-from-Dock preference {}: {error}",
+                path.display()
+            );
+            false
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            warn!(
+                "Could not read hide-from-Dock preference {}: {error}",
+                path.display()
+            );
+            false
+        }
+    }
+}
+
+fn write_hide_from_dock_preference(config_dir: &Path, enabled: bool) -> Result<(), String> {
+    fs::create_dir_all(config_dir).map_err(|error| {
+        format!(
+            "Failed to create app configuration directory {}: {error}",
+            config_dir.display()
+        )
+    })?;
+    let path = hide_from_dock_preference_path(config_dir);
+    fs::write(&path, format!("{enabled}\n")).map_err(|error| {
+        format!(
+            "Failed to save hide-from-Dock preference {}: {error}",
+            path.display()
+        )
+    })
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn hide_dock_icon_with_window(hide_from_dock: bool, tray_icon_visible: bool) -> bool {
+    hide_from_dock && tray_icon_visible
+}
+
+#[cfg(target_os = "macos")]
+fn should_hide_dock_icon_with_window(app: &tauri::AppHandle) -> bool {
+    let hide_from_dock = app
+        .path()
+        .app_config_dir()
+        .map(|dir| read_hide_from_dock_preference(&dir))
+        .unwrap_or(false);
+    hide_dock_icon_with_window(hide_from_dock, TRAY_ICON_SHOWN.load(Ordering::SeqCst))
+}
+
+#[tauri::command]
+fn get_hide_from_dock(app: tauri::AppHandle) -> Result<Option<bool>, String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(None);
+    }
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
+    Ok(Some(read_hide_from_dock_preference(&config_dir)))
+}
+
+#[tauri::command]
+fn set_hide_from_dock(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    if !cfg!(target_os = "macos") {
+        return Err("Hiding from the Dock is only available on macOS".to_string());
+    }
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
+    write_hide_from_dock_preference(&config_dir, enabled)?;
+    Ok(enabled)
+}
+
 fn launch_at_login_preference_path(config_dir: &Path) -> PathBuf {
     config_dir.join(LAUNCH_AT_LOGIN_PREFERENCE_FILE)
 }
@@ -387,7 +490,14 @@ fn stored_launch_at_login_preference(app: &tauri::AppHandle) -> Option<bool> {
         .and_then(|dir| read_launch_at_login_preference(&dir))
 }
 
+fn close_to_tray_available() -> bool {
+    cfg!(any(target_os = "windows", target_os = "linux")) && appimage_webkit::tray_available()
+}
+
 fn initialize_close_to_tray(app: &tauri::AppHandle) {
+    if !close_to_tray_available() {
+        return;
+    }
     let enabled = app
         .path()
         .app_config_dir()
@@ -403,7 +513,7 @@ fn initialize_close_to_tray(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn get_close_to_tray(state: tauri::State<'_, CloseToTrayState>) -> Option<bool> {
-    cfg!(any(target_os = "windows", target_os = "linux")).then(|| state.0.load(Ordering::SeqCst))
+    close_to_tray_available().then(|| state.0.load(Ordering::SeqCst))
 }
 
 #[tauri::command]
@@ -412,8 +522,8 @@ fn set_close_to_tray(
     state: tauri::State<'_, CloseToTrayState>,
     enabled: bool,
 ) -> Result<bool, String> {
-    if !cfg!(any(target_os = "windows", target_os = "linux")) {
-        return Err("Close to system tray is only configurable on Windows and Linux".to_string());
+    if !close_to_tray_available() {
+        return Err("Close to system tray is unavailable on this system".to_string());
     }
     let config_dir = app
         .path()
@@ -432,6 +542,8 @@ fn get_tray_icon_visible(app: tauri::AppHandle) -> Option<bool> {
 /// tray-icon rebuilds the status item on show, so the appearance observer must follow it.
 fn apply_tray_icon_visible(tray: &tauri::tray::TrayIcon, visible: bool) -> tauri::Result<()> {
     tray.set_visible(visible)?;
+    #[cfg(target_os = "macos")]
+    TRAY_ICON_SHOWN.store(visible, Ordering::SeqCst);
     #[cfg(target_os = "macos")]
     if visible {
         if let Err(error) = macos_tray::install_appearance_observer(tray) {
@@ -455,6 +567,10 @@ fn set_tray_icon_visible(app: tauri::AppHandle, enabled: bool) -> Result<bool, S
     let previous = stored_tray_icon_visible_preference(&app);
     apply_tray_icon_visible(&tray, enabled)
         .map_err(|error| format!("Could not update the menu bar icon: {error}"))?;
+    #[cfg(target_os = "macos")]
+    if !enabled {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
     let persisted = app
         .path()
         .app_config_dir()
@@ -1097,11 +1213,13 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
                 settings.hardware_acceleration_policy(),
                 webkit2gtk::HardwareAccelerationPolicy::Never
             );
-            if !linux_webkit::smooth_scrolling_enabled(policy_never) {
-                settings.set_enable_smooth_scrolling(false);
-            }
             // Not compositing paints on the CPU, also when WebKit turned it off itself (no variable).
             let launch = handle.state::<gpu_rendering::LaunchState>();
+            // 2.54+ keeps the policy at ALWAYS when only the variable turns compositing off (#23920).
+            if !linux_webkit::smooth_scrolling_enabled(policy_never) {
+                settings.set_enable_smooth_scrolling(false);
+                launch.note_compositing_off();
+            }
             if policy_never && launch.note_cpu_painting() {
                 info!("GPU rendering: WebKitGTK is not compositing; cpu_painting=true");
             }
@@ -1112,7 +1230,16 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
         let bundled = crate::appimage_webkit::bundled_runtime(|name| std::env::var_os(name));
         if let Some(context) = webview.context().filter(|_| !bundled) {
             context.set_spell_checking_enabled(true);
-            glib::idle_add_local_once(move || context.set_spell_checking_languages(&[]));
+            let languages = spellcheck_language::webkit_languages(
+                handle
+                    .state::<spellcheck_language::LaunchState>()
+                    .language
+                    .as_deref(),
+            );
+            glib::idle_add_local_once(move || {
+                let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+                context.set_spell_checking_languages(&languages);
+            });
         }
         webview.connect_permission_request(|_webview, request| {
             match request.downcast_ref::<UserMediaPermissionRequest>() {
@@ -1479,6 +1606,22 @@ fn quit_requires_confirmation(app: &tauri::AppHandle) -> bool {
         || renderer.downloads
 }
 
+fn stop_speech_on_main_page_load(
+    webview: &tauri::Webview,
+    payload: &tauri::webview::PageLoadPayload<'_>,
+) {
+    #[cfg(target_os = "linux")]
+    if webview.label() == "main"
+        && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+    {
+        if let Some(playback) = webview.try_state::<Mutex<linux_speech::Playback>>() {
+            linux_speech::stop_active(&playback);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (webview, payload);
+}
+
 fn cleanup_child_processes(app: &tauri::AppHandle) {
     // Resettable, not `Once`. The flag is set after the body, so a panicking cleanup poisons the
     // lock and the next caller retries instead of exiting with an unreaped backend.
@@ -1491,6 +1634,10 @@ fn cleanup_child_processes(app: &tauri::AppHandle) {
     };
     if *done {
         return;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(playback) = app.try_state::<Mutex<linux_speech::Playback>>() {
+        linux_speech::stop_before_exit(&playback);
     }
     {
         let diagnostics_state = app
@@ -1581,7 +1728,6 @@ fn setup_unix_termination_signals(app: &tauri::App) -> Result<(), Box<dyn std::e
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
-    // Hidden login starts run as an accessory app (no Dock icon); restore the regular policy.
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     // Not get_webview_window: that is None while browser views are children of the window.
@@ -1598,7 +1744,17 @@ fn show_main_window(app: &tauri::AppHandle) {
 /// The frontend calls this once the main window is on screen. Under the GPU supervisor it is
 /// the point after which a crash is no longer a launch failure.
 #[tauri::command]
-fn renderer_ready() {
+fn renderer_ready(app: tauri::AppHandle) {
+    // Frontend shows the window itself, bypassing show_main_window; a prior close set the policy.
+    #[cfg(target_os = "macos")]
+    if app
+        .get_window("main")
+        .is_some_and(|window| window.is_visible().unwrap_or(false))
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
     #[cfg(target_os = "linux")]
     linux_gpu_supervisor::note_window_shown();
 }
@@ -1879,6 +2035,8 @@ fn setup_quit_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.on_menu_event(|app, event| {
         if event.id() == APP_QUIT_MENU_ID {
             request_quit(app);
+        } else if event.id() == app_menu::RELOAD_WINDOW_MENU_ID {
+            renderer_recovery::reload_requested(app);
         } else {
             app_menu::handle_menu_event(app, event.id().as_ref());
         }
@@ -2317,6 +2475,8 @@ fn main() {
     let config_dir = dirs::config_dir().map(|dir| dir.join(&context.config().identifier));
     // Read before the webview starts: a changed setting applies on the next launch.
     let gpu_setting = gpu_rendering::launch_setting(config_dir.as_deref());
+    let spellcheck_language = spellcheck_language::launch_setting(config_dir.as_deref());
+    desktop_port::init_launch_saved_port(config_dir.as_deref());
 
     // A supervised GPU launch (see linux_gpu_supervisor) learns that from inherited state.
     #[cfg(target_os = "linux")]
@@ -2346,6 +2506,8 @@ fn main() {
             }
             gpu_fallback_active
         });
+    #[cfg(target_os = "linux")]
+    let memory_pressure_monitor = linux_webkit::configure_memory_pressure_monitor();
 
     // Error 71 kills a GPU launch before anything can catch it in-process, so a parent watches
     // and relaunches on the CPU path. It never starts GTK, Tauri or the single-instance lock.
@@ -2383,12 +2545,23 @@ fn main() {
     }
 
     #[cfg(windows)]
-    if let Some(args) = gpu_rendering::windows_main_browser_args(gpu_setting) {
+    {
+        let gpu_args = gpu_rendering::windows_main_browser_args(gpu_setting);
+        if gpu_setting == gpu_rendering::GpuRendering::Off {
+            gpu_rendering::set_pages_disable_gpu(true);
+        }
+        // Main window only: browser-panel pages have their own profile and keep the system language.
+        let args = spellcheck_language::with_windows_lang(gpu_args, spellcheck_language.as_deref());
         if let Some(window) = context.config_mut().app.windows.get_mut(0) {
             window.additional_browser_args = Some(args);
         }
-        gpu_rendering::set_pages_disable_gpu(true);
     }
+    let spellcheck_launch = spellcheck_language::LaunchState {
+        language: spellcheck_language.clone(),
+        configurable: spellcheck_language::PLATFORM_CONFIGURABLE
+            && !(cfg!(target_os = "linux")
+                && appimage_webkit::bundled_runtime(|name| std::env::var_os(name))),
+    };
 
     #[cfg(target_os = "linux")]
     let gpu_launch = gpu_rendering::LaunchState::new(
@@ -2424,6 +2597,19 @@ fn main() {
             "AppImage WebKitGTK runtime: {}; WebKitGTK {major}.{minor}.{micro}",
             appimage_webkit::mode_label(|name| std::env::var_os(name))
         );
+        if let Some((reason, actionable)) =
+            appimage_webkit::bundled_reason(|name| std::env::var_os(name))
+        {
+            let line = format!(
+                "AppImage runs on its bundled Ubuntu 22.04 WebKitGTK and libsoup, not the host's: \
+                 {reason}"
+            );
+            if actionable {
+                warn!("{line}");
+            } else {
+                info!("{line}");
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     if appimage_webkit::host_lacks_audio_sink() {
@@ -2471,11 +2657,16 @@ fn main() {
             },
             webkit_rendering.cpu_painting,
         );
+        info!(
+            "WebKit memory pressure monitor: {}",
+            memory_pressure_monitor.as_str()
+        );
     }
     #[cfg(windows)]
     if gpu_setting == gpu_rendering::GpuRendering::Off {
         info!("GPU rendering: setting=off; WebView2 starts with --disable-gpu");
     }
+    let nvidia_launch = nvidia_video_memory::apply_at_launch(config_dir.as_deref());
     windows_job::initialize();
 
     extend_csp_with_hf_endpoints(&mut context);
@@ -2493,7 +2684,10 @@ fn main() {
         window_state = window_state.skip_initial_state("main");
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(renderer_recovery::web_content_terminated);
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
@@ -2514,6 +2708,7 @@ fn main() {
         .manage(app_layout::NativeLayoutRestored(
             std::sync::atomic::AtomicBool::new(restore_initial_layout),
         ))
+        .on_page_load(stop_speech_on_main_page_load)
         .manage(diagnostics::new_diagnostics_state())
         .manage(install::new_install_state())
         .manage(new_training_activity_state())
@@ -2524,8 +2719,13 @@ fn main() {
         .manage(update::new_update_state())
         .manage(desktop_updater::new_desktop_update_state())
         .manage(new_close_to_tray_state())
+        .manage(renderer_recovery::RendererRecovery::default())
         .manage(gpu_launch)
+        .manage(spellcheck_launch)
+        .manage(nvidia_launch)
         .manage(native_file_dialogs::ChatImportRegistry::default())
+        .manage(elevated_file_picker::ElevatedPickRegistry::default())
+        .manage(native_file_dialogs::ChatImportBatchRegistry::default())
         .manage(native_file_dialogs::NativeSaveRegistry::default())
         .manage(browser_webview::new_browser_views())
         .manage(browser_webview::new_browser_capture_rules())
@@ -2538,6 +2738,12 @@ fn main() {
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_menu::set_app_menu_actions,
             appimage_webkit::missing_media_codec_packages,
+            #[cfg(target_os = "linux")]
+            linux_speech::linux_system_voice_available,
+            #[cfg(target_os = "linux")]
+            linux_speech::start_linux_system_voice,
+            #[cfg(target_os = "linux")]
+            linux_speech::stop_linux_system_voice,
             browser_webview::browser_view_supported,
             browser_webview::browser_view_show,
             browser_webview::browser_view_open_background,
@@ -2552,6 +2758,7 @@ fn main() {
             browser_webview::browser_view_close,
             browser_webview::browser_view_clear_data,
             browser_webview::browser_capture_rules_set,
+            browser_adblock::browser_adblock_set,
             browser_webview::browser_view_mute,
             browser_webview::browser_view_layered,
             browser_webview::browser_view_input,
@@ -2592,6 +2799,7 @@ fn main() {
             commands::get_server_logs,
             commands::open_logs_dir,
             commands::open_models_dir,
+            commands::attached_update_blocker,
             commands::confirm_backend_update,
             commands::start_backend_update,
             commands::start_managed_repair,
@@ -2627,7 +2835,13 @@ fn main() {
             native_file_dialogs::download_logs_to_downloads,
             native_file_dialogs::pick_native_chat_import,
             native_file_dialogs::read_native_chat_import_chunk,
+            native_file_dialogs::pick_native_chat_import_batch,
+            native_file_dialogs::open_native_chat_import_batch_file,
+            native_file_dialogs::release_native_chat_import_batch,
             native_file_dialogs::pick_native_training_config,
+            elevated_file_picker::desktop_file_picker_elevated,
+            elevated_file_picker::pick_elevated_files,
+            elevated_file_picker::read_elevated_file,
             native_intents::drain_native_intents,
             native_intents::register_native_model_path,
             native_intents::register_native_attachment_path,
@@ -2649,6 +2863,12 @@ fn main() {
             gpu_rendering::set_gpu_rendering,
             native_vibrancy::set_native_vibrancy,
             relaunch_to_apply_gpu_rendering,
+            spellcheck_language::get_spellcheck_language,
+            spellcheck_language::set_spellcheck_language,
+            nvidia_video_memory::get_nvidia_video_memory,
+            nvidia_video_memory::set_nvidia_video_memory,
+            desktop_port_setting::get_desktop_port,
+            desktop_port_setting::set_desktop_port,
             renderer_ready,
             clear_in_app_relaunch,
             reveal_main_window,
@@ -2660,11 +2880,15 @@ fn main() {
             set_launch_at_login,
             get_tray_icon_visible,
             set_tray_icon_visible,
+            get_hide_from_dock,
+            set_hide_from_dock,
             set_tray_server_status,
             ];
             handler(invoke)
         })
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            app.manage(std::sync::Mutex::new(linux_speech::Playback::default()));
             // Resolve here, before any window path can ask: this consumes the relaunch marker.
             let launched_hidden = was_launched_hidden(app.handle().clone());
             #[cfg(not(target_os = "macos"))]
@@ -2676,6 +2900,7 @@ fn main() {
             }
 
             initialize_close_to_tray(app.handle());
+            browser_adblock::init(app.handle());
             keep_awake::initialize(app.handle());
             #[cfg(target_os = "linux")]
             {
@@ -2724,12 +2949,24 @@ fn main() {
             keep_resizable_across_first_configure(app)?;
             #[cfg(all(windows, not(debug_assertions)))]
             setup_windows_browser_guards(app)?;
+            #[cfg(any(target_os = "linux", windows))]
+            renderer_recovery::install(app)?;
+            #[cfg(windows)]
+            window_visibility::install(app)?;
             #[cfg(target_os = "macos")]
             {
                 setup_quit_menu(app)?;
                 setup_terminate_interception(app);
             }
-            setup_tray(app)?;
+            if appimage_webkit::tray_available() {
+                setup_tray(app)?;
+            } else {
+                warn!(
+                    "System tray unavailable. Install libayatana-appindicator \
+                     (libayatana-appindicator3-1 on Debian/Ubuntu) to enable it. \
+                     Closing the window will quit Unsloth."
+                );
+            }
             #[cfg(unix)]
             setup_unix_termination_signals(app)?;
             Ok(())
@@ -2767,6 +3004,12 @@ fn main() {
                     MainWindowCloseAction::Hide => {
                         let _ = window.hide();
                         browser_webview::window_changed(window.app_handle(), None);
+                        #[cfg(target_os = "macos")]
+                        if should_hide_dock_icon_with_window(window.app_handle()) {
+                            let _ = window
+                                .app_handle()
+                                .set_activation_policy(tauri::ActivationPolicy::Accessory);
+                        }
                     }
                     MainWindowCloseAction::Quit => request_quit(window.app_handle()),
                 }
@@ -3024,6 +3267,14 @@ media-src 'self' https:"
     }
 
     #[test]
+    fn hidden_login_requires_a_tray() {
+        assert!(!should_start_hidden(true, false, false));
+        assert!(should_start_hidden(true, false, true));
+        assert!(!should_start_hidden(true, true, true));
+        assert!(!should_start_hidden(false, false, true));
+    }
+
+    #[test]
     fn hidden_flag_scan_tolerates_non_unicode_args() {
         use std::ffi::OsString;
         #[cfg(unix)]
@@ -3080,6 +3331,25 @@ media-src 'self' https:"
         assert!(!read_tray_icon_visible_preference(dir.path()));
         write_tray_icon_visible_preference(dir.path(), true).unwrap();
         assert!(read_tray_icon_visible_preference(dir.path()));
+    }
+
+    #[test]
+    fn hide_from_dock_preference_defaults_off_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert!(!read_hide_from_dock_preference(dir.path()));
+        write_hide_from_dock_preference(dir.path(), true).unwrap();
+        assert!(read_hide_from_dock_preference(dir.path()));
+        fs::write(hide_from_dock_preference_path(dir.path()), b"maybe\n").unwrap();
+        assert!(!read_hide_from_dock_preference(dir.path()));
+    }
+
+    #[test]
+    fn dock_icon_is_only_hidden_while_the_menu_bar_icon_is_shown() {
+        assert!(hide_dock_icon_with_window(true, true));
+        assert!(!hide_dock_icon_with_window(true, false));
+        assert!(!hide_dock_icon_with_window(false, true));
+        assert!(!hide_dock_icon_with_window(false, false));
     }
 
     #[test]

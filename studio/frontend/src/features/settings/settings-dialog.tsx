@@ -22,6 +22,8 @@ import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/l
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
+  Download01Icon,
+  Refresh01Icon,
   Cursor02Icon,
   ApiIcon,
   BotIcon,
@@ -37,15 +39,18 @@ import {
   LibrariesIcon,
   Search01Icon,
   UserCircleIcon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { ShieldCogIcon } from "@/lib/shield-cog-icon";
 import {
+  AssistantIcon,
   ChipIcon,
   FileSearchIcon,
   MessageCircleIcon,
   PersonalizationIcon,
   Settings01Icon,
 } from "@/lib/hugeicons-derived";
+import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotion } from "motion/react";
 import {
@@ -96,6 +101,10 @@ const TAB_LOADERS = {
   resources: () =>
     import("./tabs/resources-tab").then((m) => ({ default: m.ResourcesTab })),
   chat: () => import("./tabs/chat-tab").then((m) => ({ default: m.ChatTab })),
+  characters: () =>
+    import("./tabs/characters-tab").then((m) => ({ default: m.CharactersTab })),
+  assistants: () =>
+    import("./tabs/assistants-tab").then((m) => ({ default: m.AssistantsTab })),
   personalization: () =>
     import("./tabs/personalization-tab").then((m) => ({
       default: m.PersonalizationTab,
@@ -112,9 +121,14 @@ const TAB_LOADERS = {
     import("./tabs/connections-tab").then((m) => ({
       default: m.ConnectionsTab,
     })),
+  connectors: () => import("@/features/connectors").then((m) => m.loadConnectorsPage()),
   library: () =>
     import("./tabs/library-tab").then((m) => ({ default: m.LibraryTab })),
   data: () => import("./tabs/data-tab").then((m) => ({ default: m.DataTab })),
+  "import-export": () =>
+    import("./tabs/import-export-tab").then((m) => ({
+      default: m.ImportExportTab,
+    })),
   knowledge: () =>
     import("./tabs/knowledge-tab").then((m) => ({ default: m.KnowledgeTab })),
   "keyboard-shortcuts": () =>
@@ -250,6 +264,7 @@ class SettingsPanelBoundary extends Component<
             window.location.reload();
           }}
         >
+          <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
           {this.props.reloadLabel}
         </Button>
       </div>
@@ -293,9 +308,25 @@ const TABS: TabDef[] = [
     icon: PersonalizationIcon,
   },
   {
+    id: "import-export",
+    labelKey: "settings.tabs.importExport",
+    icon: Download01Icon,
+  },
+  {
+    id: "data",
+    labelKey: "settings.tabs.data",
+    icon: DatabaseSettingIcon,
+  },
+  {
     id: "sandbox",
     labelKey: "settings.tabs.sandbox",
     icon: ShieldCogIcon,
+  },
+  {
+    id: "connectors",
+    labelKey: "settings.tabs.connectors",
+    icon: ConnectorPlugIcon,
+    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "api-keys",
@@ -338,14 +369,19 @@ const TABS: TabDef[] = [
     icon: Cursor02Icon,
   },
   {
+    id: "characters",
+    labelKey: "settings.tabs.characters",
+    icon: MaskTheater02Icon,
+  },
+  {
+    id: "assistants",
+    labelKey: "settings.tabs.assistants",
+    icon: AssistantIcon,
+  },
+  {
     id: "keyboard-shortcuts",
     labelKey: "settings.tabs.keyboardShortcuts",
     icon: EnergyRectangleIcon,
-  },
-  {
-    id: "data",
-    labelKey: "settings.tabs.data",
-    icon: DatabaseSettingIcon,
   },
   {
     id: "library",
@@ -381,17 +417,20 @@ export const SETTINGS_NAV_GROUPS: {
       "personalization",
       "voice",
       "browser",
-      "computer-use",
       "keyboard-shortcuts",
     ],
   },
   {
     headingKey: "settings.navGroups.connections",
-    ids: ["api-keys", "remote-lan", "connections", "agents"],
+    ids: ["connectors", "api-keys", "remote-lan", "connections", "agents"],
+  },
+  {
+    headingKey: "settings.navGroups.assistants",
+    ids: ["computer-use", "characters", "assistants"],
   },
   {
     headingKey: "settings.navGroups.dataAccess",
-    ids: ["sandbox", "accounts", "data", "library", "knowledge"],
+    ids: ["import-export", "data", "sandbox", "accounts", "library", "knowledge"],
   },
   { headingKey: null, ids: ["debugging", "about"] },
 ];
@@ -713,15 +752,19 @@ export function SettingsDialog() {
     appearance: null,
     resources: null,
     chat: null,
+    characters: null,
+    assistants: null,
     personalization: null,
     sandbox: null,
     browser: null,
     "computer-use": null,
     voice: null,
     connections: null,
+    connectors: null,
     "keyboard-shortcuts": null,
     library: null,
     data: null,
+    "import-export": null,
     knowledge: null,
     "api-keys": null,
     "remote-lan": null,
@@ -822,6 +865,16 @@ export function SettingsDialog() {
       <Dialog open={open} onOpenChange={(o) => !o && closeDialog()}>
         <DialogContent
           data-settings-dialog
+          onEscapeKeyDown={(event) => {
+            const input = event.target;
+            if (input instanceof HTMLInputElement && input.hasAttribute("data-connector-search") && input.value) {
+              event.preventDefault();
+            }
+            // Escape closes the suggestion popup, not the dialog.
+            if (input instanceof HTMLInputElement && input.getAttribute("role") === "combobox" && input.getAttribute("aria-expanded") === "true") {
+              event.preventDefault();
+            }
+          }}
           showCloseButton={false}
           // One focus move: each one restyles the page in WebKit.
           onOpenAutoFocus={(e) => {

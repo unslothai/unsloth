@@ -8,15 +8,18 @@ fall back to released bf16 encoder."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 from functools import lru_cache
 from typing import Any, Optional
 
 # ConvRot primitives shared with the denoiser's hosted INT8 checkpoint; re-exported here.
+from .diffusion_batched import HostMemoryLoadError, host_memory_load_error, is_host_memory_error
 from .diffusion_convrot import (  # noqa: F401  (re-export: callers and tests name them here)
     build_convrot_hadamard,
     rotate_convrot_activation,
 )
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 # Not H3_COMPONENT_REPO: the VAEs moved to the GGUF mirror, the conditioner did not.
 H3_TE_QUANT_REPO = "unsloth/MiniMax-H3-FP8"
@@ -108,6 +111,11 @@ def h3_te_auto_scheme(
         return H3_TE_INT8
 
 
+def h3_te_file_stream_supported(scheme: Optional[str]) -> bool:
+    """Whether ``scheme``'s hosted conditioner can be read from its file one layer at a time."""
+    return h3_te_quant_scheme(scheme) == H3_TE_INT8
+
+
 def h3_te_quant_filename(scheme: Optional[str]) -> Optional[str]:
     """The hosted checkpoint's path inside ``H3_TE_QUANT_REPO`` for ``scheme``, or None."""
     return H3_TE_QUANT_FILES.get(scheme or "")
@@ -182,7 +190,29 @@ def _int8_convrot_linear_class() -> Any:
             h = build_convrot_hadamard(self.group_size, device = x.device, dtype = x.dtype)
             rotated = rotate_convrot_activation(x, h, self.group_size)
             if getattr(self, "scale_weight_first", False):
-                weight = (self.weight.to(torch.float32) * self.weight_scale).to(x.dtype)
+                if (
+                    not _thread_compiling()
+                    and not torch.is_grad_enabled()
+                    and x.dtype == torch.float16
+                    and x.device.type in ("cpu", "cuda")
+                    and self.weight.device == self.weight_scale.device == x.device
+                    and self.weight.dtype == torch.int8
+                    and self.weight_scale.dtype == torch.float32
+                    and self.weight_scale.shape == (self.out_features, 1)
+                ):
+                    from .diffusion_fp8_dequant import dequant_rows, fused_dequant_enabled
+
+                    # Same bits as the expression below (fp32 multiply, one half rounding), without two full fp32
+                    # weight copies: the fused kernel writes half directly, else bounded fp32 row chunks.
+                    weight = dequant_rows(
+                        self.weight,
+                        self.weight_scale,
+                        x.dtype,
+                        torch.Tensor.float,
+                        triton_ok = fused_dequant_enabled(),
+                    )
+                else:
+                    weight = (self.weight.to(torch.float32) * self.weight_scale).to(x.dtype)
                 out = torch.nn.functional.linear(rotated, weight)
                 if self.bias is not None:
                     out = out + self.bias.to(out.dtype)
@@ -447,6 +477,10 @@ def _validate_comfy_quant(blob: Any, name: str) -> None:
         )
 
 
+def h3_host_memory_error(part: str, dense_gb: float, exc: BaseException) -> HostMemoryLoadError:
+    return host_memory_load_error("MiniMax-H3", part, exc, dense_gb)
+
+
 def load_h3_quantized_text_encoder(
     base: str,
     scheme: str,
@@ -456,9 +490,12 @@ def load_h3_quantized_text_encoder(
     cache_dir: Optional[str] = None,
     local_base: Optional[str] = None,
     local_files_only: bool = False,
+    cancel_event: Optional[Any] = None,
     logger: Any = None,
+    from_file: bool = False,
 ) -> Optional[Any]:
-    """Loads with local_files_only so a reload after eviction never re-downloads; stays on CPU since enable_auto_cpu_offload owns placement; None on any problem."""
+    """Loads with local_files_only so a reload after eviction never re-downloads; stays on CPU since enable_auto_cpu_offload owns placement; None on any problem.
+    ``from_file``: the layers stay in the file and are read for each prompt (video_minimax_h3_te_file); int8 only."""
     try:
         filename = h3_te_quant_filename(scheme)
         if filename is None:
@@ -471,6 +508,12 @@ def load_h3_quantized_text_encoder(
 
         from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
+        from .video_minimax_h3_te_file import (
+            H3TeFileStream,
+            UnmappedSafetensors,
+            h3_te_streamed_from_file,
+        )
+
         # Resolve as the stager did, so a cached legacy copy is read, not 401ed or re-pulled (27 GB).
         source_repo = h3_te_quant_source(scheme)
         path = hf_hub_download_with_xet_fallback(
@@ -478,6 +521,7 @@ def load_h3_quantized_text_encoder(
             filename,
             hf_token,
             cache_dir = cache_dir,
+            cancel_event = cancel_event,
             # Pinned to cache_dir alone, a moved cache folder would re-pull 27 GB.
             reuse_other_cache_root = True,
             local_files_only = local_files_only,
@@ -517,11 +561,18 @@ def load_h3_quantized_text_encoder(
         encoder.lm_head = torch.nn.Identity()
 
         gguf_weights: set = set()
+        file_names: dict[str, str] = {}
         if filename.endswith(".gguf"):
+            if from_file:
+                raise ValueError(f"the {scheme} conditioner cannot be read layer by layer")
             state_dict, quantized, gguf_weights = _h3_gguf_state(encoder, path, dtype)
         else:
             int8_linear_cls = _int8_convrot_linear_class()
-            with safe_open(path, framework = "pt", device = "cpu") as handle:
+            with (
+                UnmappedSafetensors(path)
+                if from_file
+                else safe_open(path, framework = "pt", device = "cpu")
+            ) as handle:
                 names = set(handle.keys())
                 quantized = {
                     name[: -len(_SCALE_SUFFIX)] for name in names if name.endswith(_SCALE_SUFFIX)
@@ -561,6 +612,9 @@ def load_h3_quantized_text_encoder(
                 for name in names:
                     if name.endswith(_QUANT_SUFFIX):
                         continue
+                    if from_file and h3_te_streamed_from_file(h3_te_remap_key(name)):
+                        file_names[name] = h3_te_remap_key(name)
+                        continue
                     tensor = handle.get_tensor(name)
                     if (
                         not name.endswith(_SCALE_SUFFIX)
@@ -585,13 +639,18 @@ def load_h3_quantized_text_encoder(
                 f"e.g. {', '.join(sorted(dense)[:3])}; it is not the {scheme} checkpoint this "
                 f"path budgets for"
             )
-        # GGUF projections were swapped in whole, so only their weights may be missing.
+        # GGUF projections were swapped in whole, so only their weights may be missing (or stay in the file).
+        absent = gguf_weights | set(file_names.values())
         missing, unexpected = encoder.load_state_dict(state_dict, strict = False, assign = True)
-        if unexpected or set(missing) - gguf_weights:
+        if unexpected or set(missing) - absent:
             raise ValueError(
                 f"the {scheme} checkpoint does not match the conditioner: missing "
-                f"{sorted(set(missing) - gguf_weights)[:3]}, unexpected {sorted(unexpected)[:3]}"
+                f"{sorted(set(missing) - absent)[:3]}, unexpected {sorted(unexpected)[:3]}"
             )
+        if from_file:
+            encoder._unsloth_h3_te_file = H3TeFileStream(
+                encoder, path, file_names, dtype, logger = logger
+            ).install()
         # A dense CPU rebuild is the 51 GB allocation this path avoids, so leftover meta is a refusal.
         stranded = _meta_tensor_names(encoder)
         if stranded:
@@ -613,6 +672,13 @@ def load_h3_quantized_text_encoder(
             )
         return encoder
     except Exception as exc:  # noqa: BLE001 -- fall back to the released bfloat16 encoder
+        if (cancel_event is not None and cancel_event.is_set()) or (
+            isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+        ):
+            raise
+        if is_host_memory_error(exc):
+            from .video_minimax_h3 import H3_TEXT_ENCODER_BF16_GB
+            raise h3_host_memory_error("text encoder", H3_TEXT_ENCODER_BF16_GB, exc) from exc
         if logger is not None:
             logger.warning(
                 "video.h3_te_quant: hosted %s conditioner unusable (%s); "
@@ -642,8 +708,11 @@ def _h3_gguf_state(encoder: Any, path: str, dtype: Any) -> tuple[dict, set, set]
     import gguf
     import torch
 
+    from utils.gguf_dims import read_padded_ggufs
+
     from .diffusion_weight_only_quant import gguf_tensor, gguf_weight_only_linear
 
+    read_padded_ggufs()
     reader = gguf.GGUFReader(path)
     state: dict = {}
     quantized: set = set()
@@ -984,6 +1053,13 @@ def _host_rows_forward(self: Any, input: Any) -> Any:
         self.sparse,
     )
     return rows.to(self.__dict__[_HOST_ROWS_ATTR])
+
+
+def release_host_rows(target: Any) -> None:
+    """Undo ``keep_h3_embedding_on_host``: the lookup runs wherever the table is moved next."""
+    for sub in target.modules():
+        if sub.__dict__.pop(_HOST_ROWS_ATTR, None) is not None:
+            sub.__dict__.pop("forward", None)
 
 
 def _host_rows_table(target: Any) -> Any:
@@ -1472,31 +1548,45 @@ def _file_mappings(maps_path: str = "/proc/self/maps", writable: bool = True) ->
 
 
 def _clean_file_mappings(smaps_path: str = "/proc/self/smaps") -> list:
-    """Sorted (start, end, file offset, path) of read-only mappings and private writable with ``Anonymous`` 0 kB."""
+    """Sorted (start, end, file offset, path) of file mappings MADV_DONTNEED cannot lose data on: read-only shared
+    ones, and private ones (read-only or writable) with no copy-on-write page, resident (``Anonymous``) or swapped out
+    (``Swap``: a private file mapping only swaps pages it wrote)."""
     out = []
     cur = None
+
+    def _close() -> None:
+        if cur is not None and cur[5] == 0 and cur[6] == 0:
+            out.append(tuple(cur[:4]))
+
     try:
         with open(smaps_path, encoding = "utf-8", errors = "surrogateescape") as fh:
             for line in fh:
                 head = line.split(None, 5)
                 if head and "-" in head[0] and not head[0].endswith(":"):
+                    _close()
                     cur = None
                     if len(head) >= 6 and head[5].startswith("/"):
-                        lo, hi = head[0].split("-")
-                        cur = [
-                            int(lo, 16),
-                            int(hi, 16),
-                            int(head[2], 16),
-                            head[5].rstrip("\n"),
-                            head[1],
-                        ]
-                        if "w" not in head[1]:
-                            out.append(tuple(cur[:4]))
-                            cur = None
-                elif cur is not None and head and head[0] == "Anonymous:":
-                    if head[1] == "0" and cur[4].endswith("p"):
-                        out.append(tuple(cur[:4]))
-                    cur = None
+                        perms = head[1]
+                        if perms.endswith("s") and "w" not in perms:
+                            lo, hi = head[0].split("-")
+                            out.append(
+                                (int(lo, 16), int(hi, 16), int(head[2], 16), head[5].rstrip("\n"))
+                            )
+                        elif perms.endswith("p"):
+                            lo, hi = head[0].split("-")
+                            # [start, end, offset, path, perms, Anonymous kB, Swap kB]; unread counters stay unknown
+                            cur = [
+                                int(lo, 16),
+                                int(hi, 16),
+                                int(head[2], 16),
+                                head[5].rstrip("\n"),
+                                perms,
+                                None,
+                                None,
+                            ]
+                elif cur is not None and head and head[0] in ("Anonymous:", "Swap:"):
+                    cur[5 if head[0] == "Anonymous:" else 6] = int(head[1])
+            _close()
     except (OSError, ValueError, IndexError):
         return []
     out.sort()
@@ -1680,19 +1770,21 @@ def _mapped_page_release(mappings: list) -> Any:
     page = _mmap.PAGESIZE
     starts = [m[0] for m in mappings]
 
-    def release(host: Any) -> None:
+    def release(host: Any) -> int:
+        """Bytes handed back (0 when the tensor is not wholly on a clean file mapping or madvise refused)."""
         try:
             ptr = int(host.data_ptr())
             end = ptr + int(host.numel()) * int(host.element_size())
             i = bisect.bisect_right(starts, ptr) - 1
             if i < 0 or end > mappings[i][1]:
-                return  # not wholly on a clean file mapping: never zap anonymous or COW pages
+                return 0  # not wholly on a clean file mapping: never zap anonymous or COW pages
             lo = -(-ptr // page) * page
             hi = end // page * page
-            if hi > lo:
-                madvise(lo, hi - lo, _MADV_DONTNEED)
+            if hi > lo and madvise(lo, hi - lo, _MADV_DONTNEED) == 0:
+                return hi - lo
         except Exception:  # noqa: BLE001 -- accounting only
             pass
+        return 0
 
     return release
 
@@ -1939,8 +2031,7 @@ def h3_te_read_capture_enabled() -> bool:
 
 def _is_compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 
@@ -2009,3 +2100,60 @@ def install_h3_te_read_capture(
     if logger is not None:
         logger.info("video.h3_te_read_capture: on (keeps hidden_states[%d] only)", layer)
     return True
+
+
+def settle_h3_te_offload(text_encoder: Any, *, logger: Any = None) -> None:
+    """After a Stop, return encoder parts left on the GPU to host memory and restart the recorded layer order.
+    Later encodes are correct without this; it only frees that memory."""
+    from .diffusion_memory import _offload_groups
+
+    target = getattr(text_encoder, "model", None)
+    if target is None:
+        return
+    try:
+        groups = _offload_groups(target)
+        if not groups:
+            return
+        lazy = target._diffusers_hook.hooks.get("lazy_prefetch_group_offloading")
+        if lazy is not None:
+            lazy.execution_order.clear()
+        for stream in {id(g.stream): g.stream for g in groups if g.stream is not None}.values():
+            stream.synchronize()
+        for group in groups:
+            group.offload_()
+    except Exception as exc:  # noqa: BLE001 -- the Stop itself must still end the request
+        if logger is not None:
+            logger.warning("video.h3_te_stop: conditioner not reset after a Stop: %s", exc)
+
+
+@contextlib.contextmanager
+def h3_te_stop_scope(
+    pipe: Any,
+    check_cancel: Any,
+    *,
+    logger: Any = None,
+):
+    text_encoder = getattr(pipe, "text_encoder", None)
+    model = getattr(text_encoder, "model", None)
+    vision = getattr(getattr(model, "visual", None), "blocks", None) or ()
+    layers = getattr(getattr(model, "language_model", None), "layers", None) or ()
+    stopped = False
+
+    def before_layer(_module: Any, _args: Any) -> None:
+        nonlocal stopped
+        try:
+            check_cancel()
+        except BaseException:
+            stopped = True
+            raise
+
+    handles: list = []
+    try:
+        for layer in (*vision, *layers):
+            handles.append(layer.register_forward_pre_hook(before_layer))
+        yield
+    finally:
+        for handle in handles:
+            handle.remove()
+        if stopped:
+            settle_h3_te_offload(text_encoder, logger = logger)
