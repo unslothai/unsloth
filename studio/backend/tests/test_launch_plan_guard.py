@@ -431,7 +431,6 @@ def test_strix_halo_prompt_kernels_change_nothing_else(plan):
     ],
 )
 def test_the_table_shows_every_drafter(args, want):
-    """--spec-default starts ngram-mod without a --spec-type: the table called it "none", so no diff showed such a change."""
     assert H.spec_summary(["-m", "m.gguf", *args]) == want
     assert f" spec={want} " in H.summary({"argv": ["llama-server", "-m", "m.gguf", *args]})
 

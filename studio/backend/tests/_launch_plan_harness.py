@@ -2534,8 +2534,6 @@ SPEC_DEFAULT_NGRAM_MOD = {"match": "24", "min": "48", "max": "64"}
 
 
 def spec_summary(a):
-    """The spec= column: every drafter of the launch. ngram-mod carries its match/min/max tokens, "+default" marks the
-    one from --spec-default, which has no --spec-type to read."""
     st = flag(a, "--spec-type")
     kinds = [] if st in (None, "none") else st.replace("draft-", "").split(",")
     default = "--spec-default" in a
