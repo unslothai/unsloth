@@ -497,7 +497,13 @@ class StudioChat:
             and getattr(llama, "_process", None) is snap.extra["process"]
         )
 
-    async def reload(self, snap: ChatSnapshot, kv: Optional[dict]) -> None:
+    async def reload(
+        self,
+        snap: ChatSnapshot,
+        kv: Optional[dict],
+        admit: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """``admit`` runs under a GGUF reload's gates and raises to refuse it with nothing evicted."""
         from core.inference.llama_keepwarm import (
             end_in_process_request,
             loaded_identity,
@@ -508,6 +514,7 @@ class StudioChat:
             _RELOAD_ONLY_MODEL,
             _maybe_auto_switch_model,
             allow_model_switch_for_request,
+            require_for_model_switch,
         )
 
         if snap.extra.get("transformers"):
@@ -550,6 +557,8 @@ class StudioChat:
             stash_unload_kv(kv)
         request = _in_process_request()
         allow_model_switch_for_request(request.scope)
+        if admit is not None:
+            require_for_model_switch(request.scope, admit)
         answered = False
         try:
             await _maybe_auto_switch_model(_RELOAD_ONLY_MODEL, request, self.subject)

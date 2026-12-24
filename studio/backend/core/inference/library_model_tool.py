@@ -366,24 +366,57 @@ async def _restore_chat(swap: _Swap, subject: str) -> Optional[str]:
     from fastapi import HTTPException
 
     from core.inference.chat_media_swap import ChatSnapshot, StudioChat
+    from core.inference.gpu_residency import current_policy
     from core.inference.llama_keepwarm import loaded_identity
 
     if swap.chat_identity is None:
         return None
-    resident = loaded_identity()
-    if resident is not None:
-        return None if resident == swap.chat_identity else "another model was loaded in its place"
     snap = ChatSnapshot(
         identity = swap.chat_identity,
         launch = swap.chat_launch,
         extra = {"user_loaded": swap.chat_user_loaded},
     )
-    try:
-        await _own_task(StudioChat(subject).reload(snap, None))
-    except Exception as exc:  # noqa: BLE001 - reported in the tool result
-        logger.warning("use_library_model: chat model reload failed: %s", exc, exc_info = True)
-        return _detail(exc) if isinstance(exc, HTTPException) else "it did not come back up"
-    return None
+    may_evict = await asyncio.to_thread(current_policy) != "always"
+    end = time.monotonic() + _RESTORE_WAIT_S
+    while True:
+        resident = loaded_identity()
+        if resident is not None:
+            same = resident == swap.chat_identity
+            return None if same else "another model was loaded in its place"
+        blocked = False
+
+        def admit() -> None:
+            # Under the lifecycle gate, which holds new media requests off.
+            nonlocal blocked
+            blocked = may_evict and _any_media_job()
+            if blocked:
+                raise RuntimeError("an image or video job is running")
+
+        try:
+            await _own_task(StudioChat(subject).reload(snap, None, admit))
+            return None
+        except Exception as exc:  # noqa: BLE001 - reported in the tool result
+            if not blocked:
+                logger.warning(
+                    "use_library_model: chat model reload failed: %s", exc, exc_info = True
+                )
+                return _detail(exc) if isinstance(exc, HTTPException) else "it did not come back up"
+        if time.monotonic() >= end:
+            return "another image or video job is still running"
+        await asyncio.sleep(_LOAD_POLL_S)
+
+
+def _any_media_job() -> bool:
+    """An image or video load, render or queued job, which loading the chat model would stop."""
+    from core.inference.gpu_residency import MEDIA_OWNERS, _media_busy
+    from routes.inference import queued_image_count
+    from routes.video import queued_video_count
+
+    return bool(
+        queued_image_count()
+        or queued_video_count()
+        or any(any(_media_busy(owner)) for owner in MEDIA_OWNERS)
+    )
 
 
 def _remember_chat(swap: _Swap) -> None:
@@ -517,8 +550,9 @@ async def _swap_and_render(
     _OWN_CHAT.set(own_chat)
     # TTS and music read their stop from the audio run's event.
     _AUDIO_RUN_CANCEL.set(abort)
-    from core.inference.gpu_arbiter import VIDEO
-    from core.inference.media_model_index import IMAGE_TASK, VIDEO_TASK, resolve_local_media_model
+    from core.inference.gpu_arbiter import DIFFUSION, VIDEO
+    from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
+    from core.inference.media_model_index import IMAGE_TASK, VIDEO_TASK
     from utils.multi_model_settings import multi_model_mode_for_request
 
     name = str(arguments.get("model") or "").strip()
@@ -533,11 +567,14 @@ async def _swap_and_render(
             if not prompt or listing.startswith("Error")
             else "No model was given, so nothing was made. " + listing
         )
-    pick = await asyncio.to_thread(resolve_local_media_model, name, task = IMAGE_TASK)
+    # Resolved as the switch does, or the model it loads would not match this pick.
+    pick = await asyncio.to_thread(_resolve_pick, DIFFUSION, name, IMAGE_TASK)
     if pick is None:
-        pick = await asyncio.to_thread(resolve_local_media_model, name, task = VIDEO_TASK)
+        pick = await asyncio.to_thread(_resolve_pick, VIDEO, name, VIDEO_TASK)
         if pick is not None:
             swap.owner, swap.kind = VIDEO, "video"
+    else:
+        pick = await asyncio.to_thread(_retired_copy_as_base, pick)
     if pick is None:
         from utils.account_context import current_account
 

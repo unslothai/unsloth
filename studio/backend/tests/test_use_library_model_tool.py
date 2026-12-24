@@ -19,6 +19,7 @@ from core.inference import (
     generate_image_tool,
     library_model_tool as tool,
     llama_keepwarm,
+    media_auto_switch,
     media_chat_tools,
     media_model_index,
     media_switch_backends,
@@ -78,7 +79,7 @@ def world(monkeypatch, server_loop, tmp_path):
     )
 
     monkeypatch.setattr(
-        media_model_index,
+        media_auto_switch,
         "resolve_local_media_model",
         lambda name, task: PICK if name == "org/image-model" and task == IMAGE_TASK else None,
     )
@@ -589,7 +590,7 @@ def video(world, monkeypatch):
 
     state = SimpleNamespace(owners = [], render = None)
     monkeypatch.setattr(
-        media_model_index,
+        media_auto_switch,
         "resolve_local_media_model",
         lambda name, task: {
             ("org/image-model", IMAGE_TASK): PICK,
@@ -2053,3 +2054,88 @@ def test_another_chat_is_seen_after_the_caller_unregisters():
         assert asyncio.run(refusal(own_chat)) == ERR_BUSY
     # A caller registered under an event this call cannot see still counts as one.
     assert tool._own_chat(threading.Event()) is None
+
+
+@pytest.fixture
+def reload(monkeypatch):
+    """A put back over the real reload, whose switch runs the request's own check first."""
+    from core.inference import gpu_residency
+    from routes import video as video_routes
+
+    state = SimpleNamespace(chat = None, busy = set(), policy = "off", loads = 0, refused = 0)
+
+    async def switch(model, request, subject):
+        try:
+            inference._check_switch_precondition(request)
+        except RuntimeError:
+            state.refused += 1
+            raise
+        state.loads += 1
+        state.chat = CHAT
+
+    monkeypatch.setattr(llama_keepwarm, "loaded_identity", lambda: state.chat)
+    monkeypatch.setattr(llama_keepwarm, "stash_for_reload", lambda identity, launch: None)
+    monkeypatch.setattr(inference, "_maybe_auto_switch_model", switch)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: SimpleNamespace())
+    monkeypatch.setattr(gpu_residency, "_media_busy", lambda owner: (False, owner in state.busy))
+    monkeypatch.setattr(gpu_residency, "current_policy", lambda: state.policy)
+    monkeypatch.setattr(inference, "queued_image_count", lambda: int("queued image" in state.busy))
+    monkeypatch.setattr(
+        video_routes, "queued_video_count", lambda: int("queued video" in state.busy)
+    )
+    monkeypatch.setattr(tool, "_LOAD_POLL_S", 0.01)
+    state.swap = tool._Swap()
+    state.swap.chat_identity = CHAT
+    return state
+
+
+@pytest.mark.parametrize("job", [DIFFUSION, VIDEO, "queued image", "queued video"])
+def test_the_chat_reload_waits_for_any_image_or_video_job(reload, job):
+    reload.busy.add(job)
+
+    async def scenario():
+        restore = asyncio.ensure_future(tool._restore_chat(reload.swap, "owner"))
+        await asyncio.sleep(0.2)
+        assert reload.loads == 0 and reload.refused and not restore.done()
+        reload.busy.clear()
+        return await restore
+
+    assert asyncio.run(scenario()) is None
+    assert reload.chat == CHAT
+
+
+def test_a_media_job_that_outlasts_the_reload_wait_is_reported(reload, monkeypatch):
+    monkeypatch.setattr(tool, "_RESTORE_WAIT_S", 0.05)
+    reload.busy.add(VIDEO)
+    failure = asyncio.run(tool._restore_chat(reload.swap, "owner"))
+    assert failure == "another image or video job is still running"
+    assert reload.loads == 0
+
+
+def test_the_chat_reload_does_not_wait_when_it_evicts_nothing(reload):
+    reload.policy = "always"
+    reload.busy.add(VIDEO)
+    assert asyncio.run(tool._restore_chat(reload.swap, "owner")) is None
+    assert reload.loads == 1
+
+
+def test_a_retired_flux3_copy_is_matched_as_the_base_the_switch_loads(world, monkeypatch):
+    base = "black-forest-labs/flux-3-image-klein"
+    copy = "unsloth/flux-3-image-klein"
+    seen = []
+
+    async def as_base(arguments, prompt, swap, ticket, abort, deadline, name, pick, mode, workdir):
+        seen.append((name, pick.model_id))
+        return "done"
+
+    downloaded = {copy: media_model_index.MediaModelPick(copy, copy, None, "pipeline")}
+    monkeypatch.setattr(
+        media_auto_switch, "resolve_local_media_model", lambda name, task: downloaded.get(name)
+    )
+    monkeypatch.setattr(tool, "_swap_and_render_as", as_base)
+    _call(world, {"model": copy, "prompt": "a fox"})
+    # The copy itself is gone and only its base is downloaded.
+    downloaded.clear()
+    downloaded[base] = media_model_index.MediaModelPick(base, base, None, "pipeline")
+    _call(world, {"model": copy, "prompt": "a fox"})
+    assert seen == [(copy, base), (copy, base)]
