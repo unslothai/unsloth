@@ -261,6 +261,14 @@ def _no_leaked_archive_ingest_failure(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_preview_owner_left_by_another_test(monkeypatch):
+    """A model switch marks the slot preview-owned for the whole process; later chat requests are then checked early."""
+    module = sys.modules.get("routes.inference")
+    if module is not None and hasattr(module, "_preview_resident_ident"):
+        monkeypatch.setattr(module, "_preview_resident_ident", None)
+
+
+@pytest.fixture(autouse = True)
 def _no_tool_room_left_by_another_test():
     """execute_tool sets both on every call and never resets them; tests share one context, so a helper called
     directly would read the last test's room."""
