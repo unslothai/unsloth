@@ -92,8 +92,7 @@ def _tmp_name(name: str) -> str:
     return f".{name}.tmp-{uuid.uuid4().hex}"
 
 
-def _copy_with_dir_fd(source: Union[Path, BinaryIO], sandbox: str, folder: str, name: str) -> bool:
-    """Copy into ``sandbox/folder`` by descriptor; returns whether it was already there."""
+def _open_folder(sandbox: str, folder: str) -> int:
     sandbox_fd = os.open(sandbox, _DIR_FLAGS)
     try:
         try:
@@ -101,9 +100,14 @@ def _copy_with_dir_fd(source: Union[Path, BinaryIO], sandbox: str, folder: str, 
         except FileExistsError:
             pass
         # O_NOFOLLOW makes a symlinked folder fail here (ELOOP) instead of writing through it.
-        folder_fd = os.open(folder, _DIR_FLAGS, dir_fd = sandbox_fd)
+        return os.open(folder, _DIR_FLAGS, dir_fd = sandbox_fd)
     finally:
         os.close(sandbox_fd)
+
+
+def _copy_with_dir_fd(source: Union[Path, BinaryIO], sandbox: str, folder: str, name: str) -> bool:
+    """Copy into ``sandbox/folder`` by descriptor; returns whether it was already there."""
+    folder_fd = _open_folder(sandbox, folder)
     try:
         # Keyed by gallery id and written atomically, so a file here is this item, maybe since edited.
         try:
@@ -163,14 +167,32 @@ def _copy_by_path(source: Union[Path, BinaryIO], sandbox: str, folder: str, name
     return False
 
 
-def _holds(path: Path, source: BinaryIO) -> bool:
-    """Whether ``path`` has the bytes of ``source``, which is left at its start."""
+def _open_copy(sandbox: str, folder: str, name: str) -> BinaryIO:
+    if not _USE_DIR_FD:
+        from core.library import _open_regular
+        return _open_regular(str(Path(sandbox) / folder / name))
+    folder_fd = _open_folder(sandbox, folder)
     try:
-        with open(path, "rb") as there:
+        # O_NONBLOCK: opening a FIFO with no writer would wait forever.
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd = folder_fd)
+    finally:
+        os.close(folder_fd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise LookupError(name)
+    return os.fdopen(fd, "rb")
+
+
+def _holds(sandbox: str, folder: str, name: str, source: BinaryIO) -> bool:
+    """Whether the copy has the bytes of ``source``, which is left at its start."""
+    try:
+        with _open_copy(sandbox, folder, name) as there:
             same = os.fstat(there.fileno()).st_size == os.fstat(source.fileno()).st_size
             while same and (chunk := there.read(1 << 20)):
                 same = chunk == source.read(len(chunk))
             return same
+    except (LookupError, OSError):
+        return False
     finally:
         source.seek(0)
 
@@ -195,7 +217,7 @@ def copy_into_project(
     path = Path(sandbox) / folder / name
     already = copy(source, sandbox, folder, path.name)
     version = 1
-    while new_versions and already and not _holds(path, source):
+    while new_versions and already and not _holds(sandbox, folder, path.name, source):
         version += 1
         path = path.with_name(f"{Path(name).stem} ({version}){Path(name).suffix}")
         already = copy(source, sandbox, folder, path.name)

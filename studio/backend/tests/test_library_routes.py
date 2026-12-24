@@ -1742,6 +1742,63 @@ def test_a_changed_note_is_added_beside_its_older_copy(client, project, monkeypa
     assert add() == {"already": True} and len(in_project()) == 3
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason = "no FIFOs on this OS")
+@pytest.mark.parametrize("dir_fd", [True, False])
+@pytest.mark.parametrize("swap", ["link", "folder link", "fifo"])
+def test_a_project_copy_swapped_before_it_is_compared_is_not_read(
+    project, tmp_path, monkeypatch, dir_fd, swap
+):
+    import threading
+
+    from core.inference import gallery_projects
+
+    monkeypatch.setattr(gallery_projects, "_USE_DIR_FD", dir_fd and gallery_projects._USE_DIR_FD)
+    (tmp_path / "outside").mkdir()
+    (project / "files").mkdir()
+    source = _file(tmp_path / "x.txt", "x")
+    outside = _file(tmp_path / "outside" / "x.txt", "x")
+    copied = _file(project / "files" / "x.txt", "older")
+    helper = "_copy_with_dir_fd" if gallery_projects._USE_DIR_FD else "_copy_by_path"
+    copy = getattr(gallery_projects, helper)
+
+    def copy_then_swap(*args):
+        already = copy(*args)
+        if args[-1] != "x.txt":
+            return already
+        if swap == "folder link":
+            copied.parent.rename(project / "moved")
+            copied.parent.symlink_to(outside.parent, target_is_directory = True)
+            return already
+        copied.unlink()
+        copied.symlink_to(outside) if swap == "link" else os.mkfifo(copied)
+        return already
+
+    monkeypatch.setattr(gallery_projects, helper, copy_then_swap)
+    outcome = []
+
+    def add():
+        with open(source, "rb") as handle:
+            try:
+                outcome.append(
+                    gallery_projects.copy_into_project(
+                        handle, "p1", "files", "x.txt", new_versions = True
+                    )
+                )
+            except OSError:
+                outcome.append("refused")
+
+    worker = threading.Thread(target = add, daemon = True)
+    worker.start()
+    worker.join(5)
+    if swap == "folder link":
+        assert outcome == ["refused"]
+        assert [f.name for f in outside.parent.iterdir()] == ["x.txt"]
+    else:
+        beside = project / "files" / "x (2).txt"
+        assert outcome == [{"path": str(beside), "already": False}]
+        assert beside.read_text() == "x"
+
+
 def test_a_project_whose_folder_is_gone_is_named_when_adding_to_it(
     client, project, tmp_path, monkeypatch
 ):
