@@ -1056,6 +1056,8 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
     from .diffusion_lora_files import _strip
 
     fam = _native_lora_family(family)
+    if fam in ("moss-image", "flux.3"):
+        key = key.replace(".lora.down.", ".lora_A.").replace(".lora.up.", ".lora_B.")
     if fam == "moss-image":
         kohya = _MOSS_KOHYA_KEY_RE.match(key)
         if kohya:
@@ -1245,7 +1247,7 @@ def write_native_lora_copy(
         info["data_offsets"]
         for key, info in original.items()
         if _native_lora_family(family) == "flux.3"
-        and ("norm_out.linear.lora_B" in key or "norm_out.linear.lora_up" in key)
+        and re.search(r"norm_out\.linear\.lora(?:_B|[._]up)", key)
     ]
     new_header = dict(header)
     cursor = data_end

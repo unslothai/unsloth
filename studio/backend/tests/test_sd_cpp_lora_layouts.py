@@ -186,29 +186,39 @@ def test_kohya_moss_names_reach_sdcpp(tmp_path):
     }
 
 
-@pytest.mark.parametrize("part", ["lora_B.weight", "lora_B.default.weight"])
-def test_the_final_adaln_rows_change_order_with_the_name(tmp_path, part):
+@pytest.mark.parametrize(
+    "down, part",
+    [
+        ("lora_A.weight", "lora_B.weight"),
+        ("lora_A.default.weight", "lora_B.default.weight"),
+        ("lora.down.weight", "lora.up.weight"),
+    ],
+)
+def test_the_final_adaln_rows_change_order_with_the_name(tmp_path, down, part):
     key = "norm_out.linear"
-    original = {**_pair(key, part.replace("_B", "_A"), part, 2 * H), **_pair("proj_out")}
+    original = {**_pair(key, down, part, 2 * H), **_pair("proj_out")}
     _linked, tensors = _staged(tmp_path, original, "flux.3-klein")
     scale, shift = np.split(original[f"{key}.{part}"].astype(np.float32), 2)
-    got = tensors[f"diffusion_model.final_layer.image.adaLN_modulation.1.{part}"]
+    staged = part.replace("lora.up", "lora_B")
+    got = tensors[f"diffusion_model.final_layer.image.adaLN_modulation.1.{staged}"]
     assert np.array_equal(got, np.concatenate([shift, scale]))
     want = original["proj_out.lora_B.weight"].astype(np.float32)
     assert np.array_equal(tensors["diffusion_model.final_layer.image.linear.lora_B.weight"], want)
 
 
+@pytest.mark.parametrize("names", [("lora_A", "lora_B"), ("lora.down", "lora.up")])
 @pytest.mark.parametrize("prefix", ["transformer.", "diffusion_model.", ""])
-def test_a_partly_targeted_fused_qkv_is_completed(tmp_path, prefix):
+def test_a_partly_targeted_fused_qkv_is_completed(tmp_path, prefix, names):
+    parts = [f"{name}.weight" for name in names]
     original = {
-        **_pair(f"{prefix}layers.0.proj.q"),
-        **_pair(f"{prefix}layers.0.proj.v"),
+        **_pair(f"{prefix}layers.0.proj.q", *parts),
+        **_pair(f"{prefix}layers.0.proj.v", *parts),
     }
     _linked, tensors = _staged(tmp_path, original, "moss-image")
     lead = f"{prefix or 'transformer.'}layers.0.proj."
     assert not tensors[f"{lead}k.lora_A.weight"].any()
     assert tensors[f"{lead}k.lora_B.weight"].shape == (H, 1)
-    want = original[f"{prefix}layers.0.proj.v.lora_B.weight"].astype(np.float32)
+    want = original[f"{prefix}layers.0.proj.v.{parts[1]}"].astype(np.float32)
     assert np.array_equal(tensors[f"{lead}v.lora_B.weight"], want)
 
 
