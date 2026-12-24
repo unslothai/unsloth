@@ -751,7 +751,9 @@ def apply_summary(
     strict templates reject two user turns in a row. Kept dicts are the same objects."""
     keep_ids = keep_ids or set()
     body = [m for m in messages if m.get("role") not in ("system", "developer")]
-    pinned = [message_text(m).strip() for m in body[:covered] if id(m) in keep_ids]
+    pinned = [
+        message_text(without_image_notes(m)).strip() for m in body[:covered] if id(m) in keep_ids
+    ]
     block = summary_block(summary)
     if any(pinned):
         block += "\n\n## Instructions kept word for word\n" + "\n\n".join(p for p in pinned if p)

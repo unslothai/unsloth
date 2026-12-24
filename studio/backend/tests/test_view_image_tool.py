@@ -533,5 +533,9 @@ def test_a_summary_and_the_transcript_do_not_tell_a_file_name_as_the_users_words
         with open(compaction_transcript.write("named", sent), encoding = "utf-8") as file:
             for told in (asked, file.read()):
                 assert NAMED not in told and "summary for my colleagues in Berlin." in told
+    mixed = promote_history(history, vision = True)[-1]
+    kept = cloud_compaction.apply_summary([mixed], "Done.", 1, keep_ids = {id(mixed)})
+    assert NAMED not in kept[0]["content"]
+    assert "summary for my colleagues in Berlin." in kept[0]["content"]
     # A stored summary is found by this digest: it has to stay the same.
-    assert NAMED in cloud_compaction.message_text(promote_history(history, vision = True)[-1])
+    assert NAMED in cloud_compaction.message_text(mixed)
