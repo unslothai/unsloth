@@ -12755,7 +12755,6 @@ class DiffusionBackend:
         # begin_load's ``normalize_token`` of the request token: False stays the anonymous sentinel.
         _hub_token: Any = None,
     ) -> dict[str, Any]:
-        diffusion_gc_settle.freeze_imports()
         with self._load_cancel_lock:
             if _load_token is None:
                 _load_token = self._load_token

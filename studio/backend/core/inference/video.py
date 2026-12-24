@@ -13894,7 +13894,6 @@ class VideoBackend:
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         refuse_without_guardrail_access(fam, kind, repo_id, hf_token, local_files_only)
         diffusion_memory.wsl2_pins_for(video = True)
-        diffusion_gc_settle.freeze_imports()
         lora_specs = video_lora.active_specs(loras)
         baked_loras: tuple = ()
         if lora_specs:

@@ -27,7 +27,6 @@ def _thresholds(monkeypatch):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(settle, "_HOLD", [0, None, None])
     monkeypatch.setattr(settle, "_FIRST_RENDER", [False])
-    monkeypatch.setattr(settle, "_FROZEN", [False])
     monkeypatch.setattr(settle, "_STATE", [False, False])
     monkeypatch.setattr(settle, "_BUSY", [])
     monkeypatch.setattr(settle, "schedule_settle", lambda: None)  # each test says when it is idle
@@ -185,8 +184,6 @@ def test_the_switch_turns_the_hold_off(monkeypatch):
     monkeypatch.setenv(settle.HOLD_GC_ENV, "0")
     with settle.hold_full_gc():
         assert gc.get_threshold() == DEFAULT
-    monkeypatch.setattr(gc, "freeze", lambda: pytest.fail("frozen"))
-    assert settle.freeze_imports() is False
 
 
 def test_a_load_that_hangs_gives_the_threshold_back_after_the_limit(monkeypatch):
@@ -241,13 +238,6 @@ def test_the_limit_of_an_ended_hold_leaves_the_next_one_alone():
     _idle()
 
 
-def test_the_imports_freeze_once(monkeypatch):
-    calls = []
-    monkeypatch.setattr(gc, "freeze", lambda: calls.append(1))
-    assert [settle.freeze_imports(), settle.freeze_imports()] == [True, False]
-    assert calls == [1]
-
-
 class _Pipeline:
     """Holds its weights and itself, as a pipeline with hooks does: only a collection frees it."""
 
@@ -268,15 +258,11 @@ def test_what_a_load_lets_go_of_is_freed_while_it_holds(monkeypatch, path):
         "failed load": engine._release_failed_load_memory,
         "out of memory in the decode": lambda: diffusion_vae_oom._release_cache(torch.zeros(1)),
     }[path]
-    settle.freeze_imports()
-    try:
-        with settle.hold_full_gc():
-            gone = weakref.ref(_Pipeline())
-            assert gone() is not None
-            release()
-            assert gone() is None
-    finally:
-        gc.unfreeze()
+    with settle.hold_full_gc():
+        gone = weakref.ref(_Pipeline())
+        assert gone() is not None
+        release()
+        assert gone() is None
 
 
 @pytest.mark.parametrize("name", ["diffusion.py", "video.py", "mlx_diffusion_backend.py"])
@@ -296,13 +282,24 @@ def test_every_image_and_video_engine_is_covered(name):
     assert "diffusion_gc_settle.quiet_first_render" in marks["generate"]
 
 
-@pytest.mark.parametrize("name", ["diffusion.py", "video.py"])
-def test_the_imports_freeze_before_a_model_is_built(name):
-    tree = ast.parse((BACKEND / "core" / "inference" / name).read_text(encoding = "utf-8"))
-    load = next(
-        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "load_pipeline"
-    )
-    assert "diffusion_gc_settle.freeze_imports()" in [ast.unparse(x) for x in load.body]
+def test_a_load_does_not_pin_a_model_that_is_already_there():
+    """The document-search embedder lives in this process, in a cycle with its own forward."""
+    torch = pytest.importorskip("torch")
+    from core.inference.diffusion import DiffusionBackend
+    from core.rag import embeddings
+
+    backend = DiffusionBackend()
+    embedder = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    embeddings._let_forks_wait(embedder)
+    gone = weakref.ref(embedder)
+    try:
+        with pytest.raises(Exception):
+            backend.load_pipeline("nobody/no-such-model", local_files_only = True)
+        del embedder
+        gc.collect()
+        assert gone() is None
+    finally:
+        gc.unfreeze()
 
 
 @pytest.mark.parametrize("engine", ["diffusion", "video", "mlx_diffusion_backend"])

@@ -38,11 +38,11 @@ HOLD_GC_ENV = "UNSLOTH_DIFFUSION_HOLD_GC"
 # A load and its first picture build about a million long-lived objects, so Python runs several full collections there.
 # Each stops every thread for 0.1 to 0.3 s and frees next to nothing. The idle collection above does it once instead.
 # Generations 0 and 1 keep running: only the third threshold moves (CPython 3.11 to 3.13; 3.14.0 to 3.14.4 ignore it).
+# No gc.freeze(): it also pins live models in a cycle, and load_pipeline's own closure cells, so they never free.
 HOLD_THRESHOLD = 1_000_000
 HOLD_LIMIT_S = 300.0
 _HOLD: list = [0, None, None]  # holders, the threshold to give back, the time limit's timer
 _FIRST_RENDER: list = [False]
-_FROZEN: list = [False]
 
 
 def _hold_off() -> bool:
@@ -97,7 +97,7 @@ def hold_full_gc() -> Iterator[None]:
         if _HOLD[0] == 1 and not _hold_off() and current[0]:
             if (
                 _HOLD[1] is not None and current[2] == HOLD_THRESHOLD
-            ):  # still held for the idle collection
+            ):  # held for the idle collection
                 _start_limit_locked()
             elif 0 < current[2] < HOLD_THRESHOLD and _start_limit_locked():
                 _HOLD[1] = current[2]
@@ -113,21 +113,6 @@ def hold_full_gc() -> Iterator[None]:
                 else:
                     _STATE[0] = True
         schedule_settle()  # a client that polls nothing sends no request that would
-
-
-def freeze_imports() -> bool:
-    """Once per process, before the first model is built: the imported modules (about 375,000 objects, never garbage)
-    leave every later full collection, which then takes about a quarter of the time (unload, model swap, idle)."""
-    import gc
-
-    if _FROZEN[0] or _hold_off():
-        return False
-    with _LOCK:
-        if _FROZEN[0]:
-            return False
-        _FROZEN[0] = True
-        gc.freeze()
-    return True
 
 
 def quiet_load_request(begin: Callable) -> Callable:
