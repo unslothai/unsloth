@@ -17,9 +17,11 @@ import {
   voiceUtterancePending,
   withoutVoiceText,
 } from "@/features/chat/adapters/studio-voice-loop-adapter";
+import { useChatProjectScope } from "@/features/chat/chat-project-scope";
 import { useTtsPlayer } from "@/features/chat/hooks/use-tts-player";
 import { useChatActive } from "@/features/chat/runtime-provider";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { claimThreadCreation } from "@/features/chat/utils/chat-thread-creation-claim";
 import { armDictationWhenFree } from "@/features/chat/voice/arm-dictation";
 import { latestReplySettled, latestReplyText } from "@/features/chat/voice/latest-reply";
 import { deriveOrbState } from "@/features/chat/voice/orb-state";
@@ -74,6 +76,9 @@ export const VoiceEngine: FC = () => {
   const synthGapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const auiRef = useRef(aui);
   auiRef.current = aui;
+  const projectScope = useChatProjectScope();
+  const projectScopeRef = useRef(projectScope);
+  projectScopeRef.current = projectScope;
 
   // The store, not useAuiState: it survives the composer remount on first send.
   const isThreadRunning = useChatRuntimeStore((s) =>
@@ -225,6 +230,16 @@ export const VoiceEngine: FC = () => {
 
     // First message: the append + startRun path goes stale across the first-send remount.
     if (thread.getState().messages.length === 0) {
+      // Stamp before send() awaits attachments; see utils/chat-thread-creation-claim.ts.
+      const item = auiRef.current.threadListItem().getState();
+      const chat = useChatRuntimeStore.getState();
+      claimThreadCreation([item.id, item.remoteId], {
+        projectId: projectScopeRef.current,
+        incognito: chat.incognito,
+        modelId: chat.params.checkpoint ?? "",
+        modelGgufVariant: chat.activeGgufVariant,
+        createdAt: Date.now(),
+      });
       composer.send();
       composer.setText("");
       setTimeout(() => deferredClear(1), DEFERRED_CLEAR_MS);

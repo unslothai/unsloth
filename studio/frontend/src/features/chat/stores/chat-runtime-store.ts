@@ -3578,6 +3578,7 @@ type ChatRuntimeStore = {
   selectedVoiceId: string;
   selectedSttModelId: string;
   selectedSttVariant: string;
+  /** "id" or "id:variant", as the detector routes take it. */
   selectedVadModelId: string;
   vadSlotLoaded: boolean;
   sttSlotLoaded: boolean;

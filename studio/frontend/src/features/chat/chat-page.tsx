@@ -49,7 +49,7 @@ import {
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { rowReachPx } from "@/components/assistant-ui/distant-rows";
 import { LibraryAttachmentTargetContext } from "@/features/library";
-import { voiceRef } from "@/features/chat/voice/voice-models";
+import { splitVoiceRef, voiceRef } from "@/features/chat/voice/voice-models";
 import { createVoiceSlotOwner } from "@/features/chat/voice/voice-slot-owner";
 import { unloadVadModel } from "@/features/chat/voice/vad-client";
 import { usePlatformStore } from "@/config/env";
@@ -3479,6 +3479,7 @@ export function ChatPage({
   const selectedSttModelId = useChatRuntimeStore((s) => s.selectedSttModelId);
   const selectedVadModelId = useChatRuntimeStore((s) => s.selectedVadModelId);
   const setSelectedVadModelId = useChatRuntimeStore((s) => s.setSelectedVadModelId);
+  const pickedDetector = splitVoiceRef(selectedVadModelId);
   const vadSlotLoaded = useChatRuntimeStore((s) => s.vadSlotLoaded);
   const sttSlotLoaded = useChatRuntimeStore((s) => s.sttSlotLoaded);
   const setSelectedSttModelId = useChatRuntimeStore(
@@ -5987,8 +5988,9 @@ export function ChatPage({
             <Suspense fallback={null}>
               {view.mode !== "compare" && voiceMode !== "off" && (
                 <VadModelSelector
-                  value={selectedVadModelId}
-                  onValueChange={setSelectedVadModelId}
+                  value={pickedDetector.id}
+                  ggufVariant={pickedDetector.variant}
+                  onValueChange={(id, variant = "") => setSelectedVadModelId(voiceRef(id, variant))}
                   loaded={vadSlotLoaded}
                   disabled={!hasActiveModel}
                 />

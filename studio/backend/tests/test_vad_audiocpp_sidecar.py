@@ -178,3 +178,47 @@ def test_status_reports_a_load_in_progress_without_waiting_on_it(monkeypatch):
     assert sidecar.load(None) == entry.id
     assert seen == [entry.id, True]
     assert not sidecar.is_loading() and sidecar.status()["loaded_model"] == entry.id
+
+
+def _detector(key):
+    return SimpleNamespace(
+        id = vad.DEFAULT_VAD_MODEL,
+        display_name = "PulseVAD",
+        task = "vad",
+        unsupported = None,
+        variant = SimpleNamespace(key = key),
+    )
+
+
+def test_another_file_of_the_loaded_detector_replaces_it(monkeypatch):
+    started = []
+
+    def start(cls, entry, *a, **k):
+        started.append(entry.variant.key)
+        return SimpleNamespace(process = SimpleNamespace(poll = lambda: None), stop = lambda: None)
+
+    monkeypatch.setattr(
+        vad, "resolve_vad_model", lambda model, **k: _detector(model.partition(":")[2])
+    )
+    monkeypatch.setattr(vad.audio_cpp_files, "materialize", lambda e: "/models/pulsevad")
+    monkeypatch.setattr(vad.AudioCppServer, "start", classmethod(start))
+    sidecar = vad.AudioCppVadSidecar()
+    for key in ("2.1k/F32", "81k/F32", "81k/F32"):
+        sidecar.load(f"{vad.DEFAULT_VAD_MODEL}:{key}")
+    assert started == ["2.1k/F32", "81k/F32"]
+
+
+def test_a_picked_detector_file_not_downloaded_yet_can_be_fetched(monkeypatch):
+    def require(entry, task):
+        if entry.variant.key != "2.1k/F32":
+            raise acm.AudioCppModelError("no such variant")
+
+    monkeypatch.setattr(
+        vad, "resolve", lambda base, variant, *a, **k: _detector(variant or "2.1k/F32")
+    )
+    monkeypatch.setattr(vad, "require_runnable", require)
+    with pytest.raises(vad.VadModelNotDownloadedError):
+        vad.resolve_vad_model(f"{vad.DEFAULT_VAD_MODEL}:81k/F32")
+    with pytest.raises(vad.VadError) as refused:
+        vad.resolve_vad_model(f"{vad.DEFAULT_VAD_MODEL}:81k/F32", network = True)
+    assert not isinstance(refused.value, vad.VadModelNotDownloadedError)

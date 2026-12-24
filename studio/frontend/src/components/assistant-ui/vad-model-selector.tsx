@@ -12,7 +12,8 @@ import { type FC, useMemo, useState } from "react";
 
 interface VadModelSelectorProps {
   value: string;
-  onValueChange: (id: string) => void;
+  ggufVariant?: string;
+  onValueChange: (id: string, variant?: string) => void;
   disabled?: boolean;
   loaded?: boolean;
   className?: string;
@@ -23,6 +24,7 @@ const detectRow = (row: Parameters<typeof audioRowMatchesWorkflow>[0]) =>
 
 export const VadModelSelector: FC<VadModelSelectorProps> = ({
   value,
+  ggufVariant,
   onValueChange,
   disabled = false,
   loaded = false,
@@ -44,16 +46,17 @@ export const VadModelSelector: FC<VadModelSelectorProps> = ({
         models={models}
         rowFilter={detectRow}
         value={value}
+        activeGgufVariant={ggufVariant || undefined}
         loaded={loaded}
         loadedModelIdOverride={loaded ? value : undefined}
-        onValueChange={(id) => {
+        onValueChange={(id, meta) => {
           if (!isAudioCppFolderId(id)) {
             toast.info(
               "Voice mode detects speech with the GGUF audio detectors only.",
             );
             return;
           }
-          onValueChange(id);
+          onValueChange(id, meta.ggufVariant);
         }}
         variant="ghost"
         className={cn("!h-8.5", className)}

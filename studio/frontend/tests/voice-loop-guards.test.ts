@@ -269,3 +269,18 @@ test("the voice buttons never submit the composer they sit in", () => {
   assert.equal(buttons.length, 2);
   for (const button of buttons) assert.match(button.slice(0, button.indexOf("onClick")), /type="button"/);
 });
+
+test("a first voice send stamps the chat it was sent from before it waits for attachments", () => {
+  const engine = readSrc("features/chat/voice/voice-engine.tsx");
+  const submit = engine.slice(engine.indexOf("const submitTranscript = useCallback"));
+  const claim = submit.indexOf("claimThreadCreation([item.id, item.remoteId]");
+  assert.ok(claim >= 0 && claim < submit.indexOf("composer.send()"));
+  assert.match(submit, /projectId: projectScopeRef\.current,\s*incognito: chat\.incognito,/);
+});
+
+test("the detector picker passes on the file that was picked", () => {
+  const picker = readSrc("components/assistant-ui/vad-model-selector.tsx");
+  assert.match(picker, /onValueChange\(id, meta\.ggufVariant\);/);
+  const page = readSrc("features/chat/chat-page.tsx");
+  assert.match(page, /setSelectedVadModelId\(voiceRef\(id, variant\)\)/);
+});
