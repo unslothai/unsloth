@@ -478,6 +478,85 @@ def test_what_a_running_reply_writes_after_the_move_comes_along(app, monkeypatch
     assert (app.folder("project-p1") / "a.md").read_text() == "finished\n"
 
 
+@pytest.mark.parametrize("when", ["during the copy", "in the backup", "before the undo"])
+def test_an_edit_another_chat_makes_during_a_move_is_kept(app, monkeypatch, when):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "one\n")
+    app.move("c1", "p1")
+    app.move("c1", None)
+    app.edit("c1", "a.md", "two", old = "one")
+    folder = app.folder("project-p1")
+    chunks, finish, undo = (
+        moved_chats._chunks,
+        moved_chats.MovedFiles.finish,
+        moved_chats.MovedFiles.undo,
+    )
+
+    def edited_while_streaming(source, digest):
+        yield from chunks(source, digest)
+        # The first pass only compares the two files.
+        if list(folder.glob(".tmp-*")):
+            (folder / "a.md").write_text("theirs\n")
+
+    def edited_backup(moved):
+        for spare in folder.glob(".tmp-*"):
+            spare.write_text("theirs\n")
+        finish(moved)
+
+    def edited_copy(moved):
+        (folder / "a.md").write_text("theirs\n")
+        undo(moved)
+
+    body, status = {"projectId": "p1"}, 200
+    if when == "during the copy":
+        monkeypatch.setattr(moved_chats, "_chunks", edited_while_streaming)
+        expected = {"a.md": "theirs\n", "a (2).md": "two\n"}
+    elif when == "in the backup":
+        monkeypatch.setattr(moved_chats.MovedFiles, "finish", edited_backup)
+        expected = {"a.md": "two\n", "a (2).md": "theirs\n"}
+    else:
+        monkeypatch.setattr(moved_chats.MovedFiles, "undo", edited_copy)
+        body["expectedTitle"], status = "another title", 409
+        expected = {"a.md": "theirs\n", "a (2).md": "one\n"}
+    assert app.client.patch("/api/chat/threads/c1", json = body).status_code == status
+    assert {p.name: p.read_text() for p in folder.iterdir()} == expected
+
+
+@pytest.mark.parametrize("ends", ["during the copy", "after the move"])
+def test_a_reply_that_starts_during_the_copy_brings_its_files(app, monkeypatch, ends):
+    from state import active_generations
+
+    monkeypatch.setattr(moved_chats, "_POLL_S", 0.01)
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "1\n")
+    own, reply = app.folder("c1"), []
+    copy_file = moved_chats._copy_file
+
+    def finish_reply():
+        (own / "a.md").write_text("finished\n")
+        (own / "late.md").write_text("late\n")
+        reply[0].__exit__(None, None, None)
+
+    def reply_starts(*args):
+        copied = copy_file(*args)
+        if not reply:
+            reply.append(active_generations.ActiveGeneration(threading.Event(), thread_id = "c1"))
+            reply[0].__enter__()
+            if ends == "during the copy":
+                finish_reply()
+        return copied
+
+    monkeypatch.setattr(moved_chats, "_copy_file", reply_starts)
+    app.move("c1", "p1")
+    if ends == "after the move":
+        finish_reply()
+    wait_for_late_copies()
+    texts = {p.name: p.read_text() for p in app.folder("project-p1").glob("*.md")}
+    assert texts == {"a.md": "finished\n", "late.md": "late\n"}
+
+
 def wait_for_late_copies():
     for thread in threading.enumerate():
         if thread.name == "moved-chat-files":
@@ -610,6 +689,36 @@ def test_a_file_too_large_to_move_is_not_replaced_by_a_new_one_of_its_name(app, 
     assert texts == ["large", "new\n"]
 
 
+def test_a_new_file_does_not_replace_older_copies_of_one_that_stayed_behind(app, monkeypatch):
+    for project in ("p1", "p2"):
+        app.project(project)
+    app.chat("c1")
+    app.edit("c1", "a.md", "large " * 20)
+    app.move("c1", "p2")
+    app.move("c1", None)
+    with monkeypatch.context() as patch:
+        patch.setattr(moved_chats, "MAX_BYTES", 50)
+        assert app.move("c1", "p1")["movedFiles"]["kept"] == ["a.md"]
+    app.edit("c1", "a.md", "new\n")
+    assert app.move("c1", "p2")["movedFiles"]["renamed"] == {"a.md": "a (2).md"}
+    assert (app.folder("project-p2") / "a.md").read_text() == "large " * 20
+
+
+def test_a_file_already_there_stays_this_chats_when_the_move_is_full(app, monkeypatch):
+    app.project("p1")
+    app.chat("c1", "p1")
+    app.edit("c1", "a.md", "one\n")
+    (app.folder("project-p1") / "a.md").write_text("typed by the user\n")
+    app.move("c1", None)
+    with monkeypatch.context() as patch:
+        patch.setattr(moved_chats, "MAX_BYTES", 5)
+        assert not app.move("c1", "p1").get("movedFiles")
+    app.edit("c1", "a.md", "two", old = "typed by the user")
+    app.project("p2")
+    app.move("c1", "p2")
+    assert (app.folder("project-p2") / "a.md").read_text() == "two\n"
+
+
 def test_a_late_file_does_not_take_the_place_of_what_the_next_turn_wrote(app, monkeypatch):
     from state import active_generations
 
@@ -730,12 +839,15 @@ class Model:
         carried = self.held[chat] if at else set(source)
         size = sum(len(source[name]) for name in carried | (self.maybe[chat] & source.keys()))
         assert not kept or (kept <= source.keys() and size > moved_chats.MAX_BYTES)
-        places = {}
+        places, either = {}, set()
         for name in sorted(carried - kept):
             same = {place for place, text in after.items() if text == source[name]}
             place = renamed.get(name) or next(iter(sorted(same, key = lambda p: p != name)), None)
             assert place in same, f"{name} is not where the chat was told"
-            places[name] = place
+            if name in renamed or len(same) == 1:
+                places[name] = place
+            else:
+                either |= same  # files with the same text: which one is its own cannot be told
         assert len(set(renamed.values())) == len(renamed)
         for name, text in before.items():
             older = self.older[after[name]] | self.deleted[chat]
@@ -753,7 +865,7 @@ class Model:
             for name, text in after.items()
             if to
             and name not in self.held[chat]
-            and (earlier.get(name) == text or text in allowed or name in stayed)
+            and (earlier.get(name) == text or text in allowed or name in stayed | either)
         }
 
 

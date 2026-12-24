@@ -594,6 +594,15 @@ class FileHistory:
                 )
             }
 
+    def kept_names(self, chat_id) -> set:
+        with self._lock:
+            return {
+                name
+                for (name,) in self._db.execute(
+                    "SELECT name FROM chat_files WHERE chat_id=? AND digest=?", (chat_id, KEPT)
+                )
+            }
+
     # Rewind
 
     def rewind(

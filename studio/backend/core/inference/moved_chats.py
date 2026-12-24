@@ -39,26 +39,41 @@ class MovedFiles:
     renamed: dict[str, str] = field(default_factory = dict)
     own_folder: bool = False
     _dest: str = ""
-    _made: list[str] = field(default_factory = list)
+    _made: dict[str, str] = field(default_factory = dict)  # path -> digest of the copy
     _placed: set[str] = field(default_factory = set)
-    _replaced: dict[str, str] = field(default_factory = dict)
+    _replaced: dict[str, tuple[str, str]] = field(default_factory = dict)  # path -> backup, digest
     _rows: list[tuple] = field(default_factory = list)
     _seen: dict[str, Optional[str]] = field(default_factory = dict)
 
     def undo(self) -> None:
         from core.inference import file_history
-        for rel in self._made:
+        for rel, digest in self._made.items():
+            edited = not self._still(rel, digest)
             with contextlib.suppress(OSError):
-                file_history._safe_unlink(self._dest, rel)
-        for rel, spare in self._replaced.items():
-            with contextlib.suppress(OSError):
-                file_history.rename_beside(self._dest, spare, rel)
+                if rel in self._replaced:
+                    spare = self._replaced[rel][0]
+                    file_history.rename_beside(
+                        self._dest, spare, self._free(rel) if edited else rel
+                    )
+                elif not edited:
+                    file_history._safe_unlink(self._dest, rel)
 
     def finish(self) -> None:
         from core.inference import file_history
-        for spare in self._replaced.values():
+        for rel, (spare, digest) in self._replaced.items():
             with contextlib.suppress(OSError):
-                file_history._safe_unlink(self._dest, spare)
+                if self._still(spare, digest):
+                    file_history._safe_unlink(self._dest, spare)
+                else:
+                    file_history.rename_beside(self._dest, spare, self._free(rel))
+
+    def _still(self, rel: str, digest: str) -> bool:
+        from core.inference import tools
+        return tools._file_digest(os.path.join(self._dest, *rel.split("/"))) == digest
+
+    def _free(self, rel: str) -> str:
+        paths = ((name, os.path.join(self._dest, *name.split("/"))) for name in _numbered(rel))
+        return next(name for name, path in paths if not os.path.lexists(path))
 
 
 @dataclass(eq = False)
@@ -89,7 +104,6 @@ def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional
         if thread is None or old == new:
             yield None
             return
-        late = _busy(thread_id)
         moved = _copy_files(thread_id, old, new)
         try:
             yield moved
@@ -98,15 +112,19 @@ def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional
             raise
         moved.finish()
         _history("note_moved", thread_id, moved._rows)
-        if late:
-            chat.late.append((old, moved._seen))
-            if len(chat.late) == 1:
-                account_thread(
-                    target = _copy_late_files,
-                    args = (thread_id, chat),
-                    name = "moved-chat-files",
-                    daemon = True,
-                ).start()
+        # Looked at after the write: a reply may have started, or even ended, during the copy.
+        chat.late.append((old, moved._seen))
+        if len(chat.late) > 1:
+            return
+        if _busy(thread_id):
+            account_thread(
+                target = _wait_for_late_files,
+                args = (thread_id, chat),
+                name = "moved-chat-files",
+                daemon = True,
+            ).start()
+        else:
+            _copy_late_files(thread_id, chat)
 
 
 def _busy(thread_id: str) -> bool:
@@ -119,28 +137,28 @@ def _busy(thread_id: str) -> bool:
     )
 
 
-def _copy_late_files(thread_id: str, chat: _Chat) -> None:
-    from storage.studio_db import get_chat_thread
+def _wait_for_late_files(thread_id: str, chat: _Chat) -> None:
     while True:
         while _busy(thread_id):
             time.sleep(_POLL_S)
         with chat.lock:
-            if _busy(thread_id):
-                continue
-            folders, chat.late = chat.late, []
-            for old, seen in folders:
-                try:
-                    thread = get_chat_thread(thread_id)
-                    new = (thread or {}).get("projectId") or None
-                    if thread is not None and new != old:
-                        moved = _copy_files(thread_id, old, new, seen)
-                        moved.finish()
-                        _history("note_moved", thread_id, moved._rows)
-                except Exception:
-                    logger.warning(
-                        "Could not copy the late files of chat %s", thread_id, exc_info = True
-                    )
-            return
+            if not _busy(thread_id):
+                return _copy_late_files(thread_id, chat)
+
+
+def _copy_late_files(thread_id: str, chat: _Chat) -> None:
+    from storage.studio_db import get_chat_thread
+    folders, chat.late = chat.late, []
+    for old, seen in folders:
+        try:
+            thread = get_chat_thread(thread_id)
+            new = (thread or {}).get("projectId") or None
+            if thread is not None and new != old:
+                moved = _copy_files(thread_id, old, new, seen)
+                moved.finish()
+                _history("note_moved", thread_id, moved._rows)
+        except Exception:
+            logger.warning("Could not copy the late files of chat %s", thread_id, exc_info = True)
 
 
 def _history(method: str, *args):
@@ -170,11 +188,7 @@ def _copy_files(
             return MovedFiles()
         if not os.path.isdir(root):
             return MovedFiles()
-        files, stays = _chat_files(thread_id, root, old)
-        stamps = {rel: tools._spill_stamp(os.path.join(root, *rel.split("/"))) for rel in files}
-        files = {
-            rel: file for rel, file in files.items() if not seen or stamps[rel] != seen.get(rel)
-        }
+        files, stays, stamps = _chat_files(thread_id, root, old, seen or {})
         left = _history("moved_files", thread_id, target)
         places = {name: rel for rel, (_, name) in left.items() if name is not None}
         if not files and not stays and (seen is not None or not left):
@@ -200,10 +214,18 @@ def _copy_files(
             ):
                 hidden = rel.startswith(tools._ATTACHMENTS_DIR + "/")
                 if (own_folder and not hidden) or size > room:
-                    there = tools._file_digest(os.path.join(dest, *_path_of(name).split("/")), size)
-                    if there is None or there != tools._file_digest(os.path.join(root, rel)):
+                    same = _path_of(name)
+                    there = tools._file_digest(os.path.join(dest, *same.split("/")), size)
+                    if (
+                        there is None
+                        or places.get(name, same) != same
+                        or there != tools._file_digest(os.path.join(root, rel))
+                    ):
                         moved.kept.append(rel)
-                    continue
+                        continue
+                    if own_folder:
+                        moved._placed.add(same)
+                        continue
                 try:
                     # The next turn has changed its copy: that one keeps the name, and this is another file.
                     if seen is not None and _changed_there(dest, root, rel, places.get(name), left):
@@ -224,7 +246,8 @@ def _copy_files(
                     if os.path.lexists(os.path.join(root, rel)):
                         moved.kept.append(rel)
                     continue
-                room -= size
+                if placed in moved._made:
+                    room -= size
                 if placed != _path_of(name):
                     moved.renamed[rel] = placed
                 # Without a digest the file is this chat's to take along, never to replace.
@@ -294,10 +317,10 @@ def _numbered(name: str) -> Iterator[str]:
 
 
 def _chat_files(
-    thread_id: str, root: str, project_id: Optional[str]
-) -> "tuple[dict[str, tuple[str, int, Optional[set]]], list[str]]":
+    thread_id: str, root: str, project_id: Optional[str], seen: dict
+) -> "tuple[dict[str, tuple[str, int, Optional[set]]], list[str], dict]":
     """This chat's files in *root*, rel -> (its one name in every folder, size, digests of this chat's own
-    text in it, None for any), and what stays."""
+    text in it, None for any), what stays, and a stamp of every file. One whose stamp is in *seen* is left out."""
     from core.inference import compaction_transcript, tools
     from storage.studio_db import project_shares_attachment
 
@@ -316,7 +339,7 @@ def _chat_files(
     else:
         walked, complete = tools._history_walk(root)
         if not complete:
-            return {}, sorted(entry for entry in os.listdir(root) if not entry.startswith("."))
+            return {}, sorted(entry for entry in os.listdir(root) if not entry.startswith(".")), {}
         found = [*owned, *walked, *brought]
         # Named, not copied: dependencies, which tools install again, and a clone's history.
         stays = [
@@ -335,16 +358,21 @@ def _chat_files(
                     attached[f"{folder}/{entry}"] = sha256
                     if f"{folder}/{entry}" not in taken:
                         found.append(f"{folder}/{entry}")
+    # A file too large to come along keeps its name: a new one here is another file.
+    taken |= set(_history("kept_names", thread_id))
     for rel in found:
         if rel not in names:
             names[rel] = _another(rel) if rel in taken or rel in brought else rel
             taken.add(names[rel])
     names.pop(compaction_transcript.file_name(thread_id), None)
-    files = {}
+    files, stamps = {}, {}
     for rel, name in names.items():
         path = os.path.join(root, *rel.split("/"))
+        stamps[rel] = tools._spill_stamp(path)
+        if stamps[rel] is None or stamps[rel] == seen.get(rel):
+            continue
         # The next turn puts an untouched attachment there from its original.
-        if os.path.isfile(path) and not tools._is_attachment_copy(root, *os.path.split(path)):
+        if not tools._is_attachment_copy(root, *os.path.split(path)):
             if project_id and brought.get(rel, ("", None))[1] is not None:
                 ours = bool(brought[rel][0])
             elif not project_id or rel in owned:
@@ -356,7 +384,7 @@ def _chat_files(
             if project_id and ours and rel not in attached:
                 own = {brought[rel][0] if rel in brought else None, wrote.get(rel)}
             files[rel] = (name, os.path.getsize(path), own)
-    return files, sorted(stays)
+    return files, sorted(stays), stamps
 
 
 def _attachment_hashes(thread_id: str) -> set[str]:
@@ -397,6 +425,7 @@ def _copy_file(
                 if known not in (None, name):
                     continue
                 digest = digest or _digest(source)
+                stamp = tools._spill_stamp(path)
                 there = tools._file_digest(path)
                 if there == digest:
                     moved._placed.add(placed)
@@ -408,17 +437,28 @@ def _copy_file(
                 copied = hashlib.sha256()
                 spare = f".tmp-{uuid.uuid4().hex[:12]}"
                 replaced = tools._install_upload(
-                    moved._dest, placed, _chunks(source, copied), older, spare
+                    moved._dest,
+                    placed,
+                    _unless_edited(path, stamp if older else None, _chunks(source, copied)),
+                    older,
+                    spare,
                 )
             except tools.SandboxUploadExists:
                 continue
+            moved._made[placed] = copied.hexdigest()
             if replaced:
-                moved._replaced[placed] = "/".join([*placed.split("/")[:-1], spare])
-            else:
-                moved._made.append(placed)
+                moved._replaced[placed] = ("/".join([*placed.split("/")[:-1], spare]), ours)
             _keep_mode_and_time(source, path)
             moved._placed.add(placed)
             return placed, copied.hexdigest(), True
+
+
+def _unless_edited(path: str, stamp: Optional[str], chunks: Iterator[bytes]) -> Iterator[bytes]:
+    from core.inference import tools
+    yield from chunks
+    # The last step before the file is replaced: another chat may have edited it during the copy.
+    if stamp and tools._spill_stamp(path) != stamp:
+        raise tools.SandboxUploadExists(path)
 
 
 def _chunks(source: BinaryIO, digest) -> Iterator[bytes]:
