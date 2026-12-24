@@ -1046,6 +1046,10 @@ def cells(full = None):
     for profile in ("gfx1151_hip", "gfx1151_torch_pk_off"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
+    for profile in ("gfx1151_torch", "gfx1151_torch_pk", "gfx1151_torch_pk_off"):
+        add("rocm-linux", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
+    for profile in ("gfx1151_torch", "gfx1151_torch_pk"):
+        add("rocm-win", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
     # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
@@ -1075,6 +1079,10 @@ def cells(full = None):
             add(group, model, 4, 3, 64, "cpu_build_64g")
     for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
         add("cpu-linux", model, 0, 0, 16, "cpu_build_4g")
+    # Unused MTP head in the file: whole model on 24 GB, experts in RAM on 16 GB.
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (16, 24):
+            add(group, "qwen36_35b_a3b_mtp_q4kxl", vram, 4, 32)
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
@@ -2254,6 +2262,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         _hk_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
             d, g, name, *a, **k
+        )
+    # The disk of the machine that plans must not decide.
+    from core.inference import page_read_ahead
+
+    page_read_ahead._drive_is_fast = lambda _path: not prof.get("hard_disk")
+    if prof.get("no_lazy_mode"):
+        _lz_caps = B.probe_server_capabilities
+        B.probe_server_capabilities = staticmethod(
+            lambda *a, **k: {**_lz_caps(*a, **k), "supports_lazy_mode": False}
         )
     if prof.get("cpu_quota"):
         L._cpu_quota = lambda *a, **k: prof["cpu_quota"]
