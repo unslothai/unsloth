@@ -37,6 +37,7 @@ ALL = (
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+    "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_Q35_ORDER",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -870,9 +871,7 @@ def test_mtp_draft_head_in_place_for_a_dense_qwen(tmp_path, monkeypatch):
     assert _run(binary, mtp, arch = "qwen35") == ([], {})
 
 
-def test_nemochonk_draft_head_on_the_windows_plan_for_32gb_with_mapped_experts(
-    tmp_path, monkeypatch
-):
+def test_nemochonk_draft_head_on_the_windows_plans_for_32gb(tmp_path, monkeypatch):
     mapped, head = "LLAMA_MOE_CACHE_INGRAPH_MAPPED", "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK"
     rows, share = "LLAMA_MTP_DRAFT_HEAD_EXTRA", "LLAMA_SHARE_COMPUTE_BUFFERS"
     binary = _build(tmp_path, {"libllama.so.1.1.1": (mapped, head, rows)})
@@ -890,7 +889,11 @@ def test_nemochonk_draft_head_on_the_windows_plan_for_32gb_with_mapped_experts(
 
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert run() == ([mapped, head], {share: "1", mapped: "1", head: "1", rows: "512"})
-    assert run([*plan, "--load-mode", "none"])[0] == []
+    # 128 GB of RAM: the experts are loaded, not mapped
+    pinned = [*plan, "--load-mode", "none"]
+    assert run(pinned) == ([head], {share: "1", head: "1", rows: "512"})
+    assert run([*MTP, "--moe-cache-mib", "8704", "--load-mode", "none"])[0] == []
+    assert run(pinned, shared = "0")[0] == run([*CACHE, "--load-mode", "none"])[0] == []
     assert run(shared = "0")[0] == run(CACHE)[0] == [mapped]
     for free in ((24100,), (28672,), (33793,), (30991, 30991), None):
         assert run(free = free)[0] == [mapped], free
@@ -906,6 +909,48 @@ def test_nemochonk_draft_head_on_the_windows_plan_for_32gb_with_mapped_experts(
     monkeypatch.delenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD")
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert run()[0] == [mapped]
+
+
+STRIDE, LM_BATCH = "LLAMA_MOE_LAYER_MAJOR_STRIDE", "LLAMA_MOE_LAYER_MAJOR_BATCH"
+
+
+def test_nemochonk_prompt_groups_where_the_ubatch_does_not_divide_the_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    binary = _build(tmp_path, {"libllama-common.so.1.1.1": (STRIDE,)})
+    card = {"arch": "nemochonk", "gpu_free_mib": (30991,)}
+    plan = ["--ubatch-size", "1536", *CACHE]
+    on = {STRIDE: "1", LM_BATCH: "8192"}
+    for args in (plan, [*plan, "-b", "2048"], [*plan, *MTP]):
+        assert _run(binary, args, **card) == ([STRIDE], on), args
+    log = {"LLAMA_MOE_LAYER_MAJOR_LOG": "1"}
+    assert _run(binary, plan, env = dict(log), **card) == ([STRIDE], {**log, **on})
+    # llama.cpp groups these itself, or runs without the Auto cache
+    for args in (["-ub", "1024"], ["-ub", "2048"], ["-ub", "1536", "-b", "3072"], ["-ub", "x"], []):
+        assert _run(binary, [*args, *CACHE], **card) == ([], {}), args
+    for args in (plan[:2], [*plan[:2], "--moe-cache-mib", "8704"]):
+        assert _run(binary, args, **card) == ([], {}), args
+    for other in (
+        {**card, "arch": "qwen4exp"},
+        {**card, "backend": "rocm"},
+        {**card, "n_gpus": 2},
+        {**card, "gpu_free_mib": (23400,)},
+        {**card, "gpu_free_mib": None},
+    ):
+        assert _run(binary, plan, **other) == ([], {}), other
+    for env in ({LM_BATCH: "4096"}, {"LLAMA_MOE_LAYER_MAJOR": "0"}, {STRIDE: "0"}):
+        assert _run(binary, plan, env = dict(env), **card) == ([], env)
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_GROUP_STRIDE", "0")
+    assert _run(binary, plan, **card) == ([], {})
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_GROUP_STRIDE")
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert _run(binary, plan, **card) == ([], {})
+
+
+def test_nemochonk_prompt_groups_need_a_build_that_reads_the_switch(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    binary = _build(tmp_path, {"libllama-common.so.1.1.1": (LM_BATCH,)})
+    args = ["-ub", "1536", *CACHE]
+    assert _run(binary, args, arch = "nemochonk", gpu_free_mib = (30991,)) == ([], {})
 
 
 def test_q35_order_dense_qwen35_on_one_cuda_gpu(tmp_path, monkeypatch):
