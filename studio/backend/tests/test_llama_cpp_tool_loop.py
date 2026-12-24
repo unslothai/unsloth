@@ -227,6 +227,34 @@ def _record_tool_calls(monkeypatch, result):
     return calls
 
 
+def _timings_frame(**timings) -> str:
+    return "data: " + json.dumps({"choices": [], "timings": timings}) + "\n"
+
+
+def test_draft_counts_cover_every_pass_of_a_tool_turn(monkeypatch):
+    # llama-server omits draft_n for a pass that drafted nothing, as the last one here.
+    streams = [
+        [
+            _tool_call_sse("python", {"code": "print(1)"}, "call_0"),
+            _finish("tool_calls"),
+            _timings_frame(predicted_n = 9, predicted_ms = 90, draft_n = 6, draft_n_accepted = 4),
+            _done(),
+        ],
+        [
+            _sse({"content": "It is 1."}),
+            _finish("stop"),
+            _timings_frame(predicted_n = 3, predicted_ms = 30),
+            _done(),
+        ],
+    ]
+    backend, _ = _backend_and_payloads(monkeypatch, streams)
+    _record_tool_calls(monkeypatch, "1")
+    tools = [{"type": "function", "function": {"name": "python", "parameters": {}}}]
+    events = _run_tool_loop(backend, [{"role": "user", "content": "run it"}], tools)
+    timings = [e["timings"] for e in events if e.get("type") == "metadata"][-1]
+    assert (timings["predicted_n"], timings["draft_n"], timings["draft_n_accepted"]) == (12, 6, 4)
+
+
 def test_plain_stream_reports_request_scoped_live_prompt_and_generation_timings(monkeypatch):
     stream = [
         "data: "

@@ -68562,6 +68562,12 @@ class LlamaCppBackend:
         _loop_reasoning: list[str] = []
         _accumulated_predicted_ms = 0.0
         _accumulated_predicted_n = 0
+        _accumulated_drafts = {"draft_n": 0, "draft_n_accepted": 0}
+
+        def _count_drafts(timings) -> None:
+            for key in _accumulated_drafts:
+                _accumulated_drafts[key] += timings.get(key, 0)
+
         _stop_sequence = None
         # GGUF buffers reasoning; emit server-side timing before answer text.
         _reasoning_started_at: Optional[float] = None
@@ -68724,6 +68730,10 @@ class LlamaCppBackend:
                     _mt["predicted_per_second"] = _mt["predicted_n"] / (
                         _mt["predicted_ms"] / 1000.0
                     )
+            # llama-server leaves these out of a pass that drafted nothing.
+            for _key, _drafts in _accumulated_drafts.items():
+                if _drafts:
+                    _mt[_key] = _mt.get(_key, 0) + _drafts
             _usage = {
                 "prompt_tokens": _fp,
                 "completion_tokens": _tc,
@@ -70472,6 +70482,7 @@ class LlamaCppBackend:
                                     _it_c = _iter_timings or {}
                                     _accumulated_predicted_ms += _it_c.get("predicted_ms", 0)
                                     _accumulated_predicted_n += _it_c.get("predicted_n", 0)
+                                    _count_drafts(_it_c)
                                     if _continuation_credits < _MAX_CONTINUATION_CREDITS:
                                         _continuation_credits += 1
                                     yield {"type": "status", "text": ""}
@@ -70571,6 +70582,7 @@ class LlamaCppBackend:
                                 _it_l = _iter_timings or {}
                                 _accumulated_predicted_ms += _it_l.get("predicted_ms", 0)
                                 _accumulated_predicted_n += _it_l.get("predicted_n", 0)
+                                _count_drafts(_it_l)
                                 # Blank status first so the route resets its text cursor.
                                 if _continuation_credits < _MAX_CONTINUATION_CREDITS:
                                     _continuation_credits += 1
@@ -70690,6 +70702,7 @@ class LlamaCppBackend:
                             _it_r = _iter_timings or {}
                             _accumulated_predicted_ms += _it_r.get("predicted_ms", 0)
                             _accumulated_predicted_n += _it_r.get("predicted_n", 0)
+                            _count_drafts(_it_r)
                             # Blank first (the route resets its cursor only on empty status).
                             yield {"type": "status", "text": ""}
                             yield {"type": "status", "text": _NUDGE_TOOL_CALLS_STATUS}
@@ -70926,6 +70939,7 @@ class LlamaCppBackend:
                                 timings = _iter_timings or {}
                                 _accumulated_predicted_ms += timings.get("predicted_ms", 0)
                                 _accumulated_predicted_n += timings.get("predicted_n", 0)
+                                _count_drafts(timings)
                                 yield {
                                     "type": "status",
                                     "text": "Continuing the unfinished edit..."
@@ -71072,6 +71086,7 @@ class LlamaCppBackend:
                 _it = _iter_timings or {}
                 _accumulated_predicted_ms += _it.get("predicted_ms", 0)
                 _accumulated_predicted_n += _it.get("predicted_n", 0)
+                _count_drafts(_it)
                 # Reuses llama-server's reported usage (no recount); sent after the first tool starts.
                 _pending_context_usage = _context_usage_event(_iter_usage, _iter_timings)
 
@@ -73154,6 +73169,7 @@ class LlamaCppBackend:
                             _it_f = _metadata_timings or {}
                             _accumulated_predicted_ms += _it_f.get("predicted_ms", 0)
                             _accumulated_predicted_n += _it_f.get("predicted_n", 0)
+                            _count_drafts(_it_f)
                             _stream_done = False
                             _metadata_finish_reason = None
                             # Reset per attempt so the next one is not charged twice.
@@ -73259,6 +73275,7 @@ class LlamaCppBackend:
                                 _it_r = _metadata_timings or {}
                                 _accumulated_predicted_ms += _it_r.get("predicted_ms", 0)
                                 _accumulated_predicted_n += _it_r.get("predicted_n", 0)
+                                _count_drafts(_it_r)
                                 _stream_done = False
                                 _metadata_finish_reason = None
                                 # Reset per attempt so the next one is not charged twice.
@@ -73370,6 +73387,7 @@ class LlamaCppBackend:
                         _it_t = _metadata_timings or {}
                         _accumulated_predicted_ms += _it_t.get("predicted_ms", 0)
                         _accumulated_predicted_n += _it_t.get("predicted_n", 0)
+                        _count_drafts(_it_t)
                         _stream_done = False
                         _metadata_finish_reason = None
                         _metadata_usage = None

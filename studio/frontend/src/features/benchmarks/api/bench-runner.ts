@@ -62,6 +62,7 @@ import {
   SESSION_THREADS,
   SESSION_TURNS,
   servedMismatch,
+  switchVariant,
   variantLoad,
   withPin,
 } from "../lib/bench-math";
@@ -477,20 +478,20 @@ export async function runBenchmark(
       events.onProgress(`Loading ${config.tuneModel}`);
       // Set before the load: an aborted swap may already have switched the server, so restore covers it.
       swapped = true;
+      const picked = {
+        ...chatBaseLoad(
+          {
+            ...status,
+            active_model: config.tuneModel,
+            gguf_variant: config.tuneVariant ?? null,
+          },
+          false,
+        ),
+        // chatBaseLoad falls back to chat's quant, which belongs to another model here.
+        gguf_variant: config.tuneVariant ?? null,
+      };
       await benchLoad(
-        {
-          ...chatBaseLoad(
-            {
-              ...status,
-              active_model: config.tuneModel,
-              gguf_variant: config.tuneVariant ?? null,
-            },
-            false,
-          ),
-          // chatBaseLoad falls back to chat's quant, which belongs to another model here.
-          gguf_variant: config.tuneVariant ?? null,
-          force_reload: true,
-        },
+        variantLoad(picked, switchVariant(config.sweep, config.variants)),
         signal,
         events.leaseHolder,
       );
