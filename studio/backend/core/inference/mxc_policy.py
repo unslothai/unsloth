@@ -34,7 +34,7 @@ MAX_COMMAND_LINE = 32767
 _CMD_NAMES = {"cmd", "cmd.exe"}
 _CMD_SWITCHES = {"/d", "/s"}
 _DRIVE_ROOT = re.compile(r"[A-Za-z]:\\\Z")
-# The container stops only what Studio's own time limit left: wxc-exec does not say that time ran out.
+# Backstop: wxc-exec does not report its own timeout, so Studio's limit must fire first.
 _CLOCK_MARGIN_S = 5
 
 
