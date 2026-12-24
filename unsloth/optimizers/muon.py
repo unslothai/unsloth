@@ -1983,6 +1983,17 @@ class UnslothMuon(torch.optim.Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
+        # An expert slice (or tensor parallel's) no token reached has no gradient here, but its peers exchange theirs.
+        cut = [
+            p
+            for g in self.param_groups
+            if g.get("use_muon", False)
+            for p in g["params"]
+            if _may_miss_grad(p)
+        ]
+        if cut and not _compiling():
+            from .shard_axes import join_missing_grads
+            join_missing_grads(cut)
         replicas = self._half_gram_replicas()
         with replicas if replicas is not None else contextlib.nullcontext():
             for group in self.param_groups:
@@ -2109,7 +2120,12 @@ class UnslothMuon(torch.optim.Optimizer):
             for p, buf in zip(params, bufs):
                 # A DTensor rounds only on the row-shard path (each local shard at its global offset).
                 if sr.covers(p) and (
-                    not _is_dtensor(p) or (not eight and _row_sharded(p, p.grad, buf) is not None)
+                    not _is_dtensor(p)
+                    or (
+                        not eight
+                        and (_row_sharded(p, p.grad, buf) or _side_sharded(p, p.grad, buf))
+                        is not None
+                    )
                 ):
                     sr_steps[id(p)] = sr.count_step(self, p)
         lr = group["lr"]
@@ -2376,6 +2392,8 @@ class UnslothMuon(torch.optim.Optimizer):
             # 8-bit momentum: (codes, absmax, seed, first block) of the local shard; its DTensor state matches p.
             q8 = isinstance(bufs[i], _Q8Momentum)
             spec = _row_sharded(p, grads[i], p if q8 else bufs[i])
+            if spec is None and id(p) not in (self.__dict__.get("fused_blocks") or ()):
+                spec = _side_sharded(p, grads[i], p if q8 else bufs[i])
             if spec is not None:
                 specs[i] = spec
         if not specs:
@@ -2554,15 +2572,17 @@ class UnslothMuon(torch.optim.Optimizer):
         meshes = {}
         for p, g, buf, spec in members:
             # CPUOffloadPolicy keeps some shards on the host: group by device too.
-            key = (*spec, p.to_local().device)
+            key = (*spec[:2], _part_of(p).device, *spec[2:])
             if key not in meshes:
                 meshes[key] = []
             meshes[key].append((p, g, buf))
-        for j, ((mesh, dim, host), items) in enumerate(meshes.items()):
+        for j, ((mesh, dim, host, *flip), items) in enumerate(meshes.items()):
             if j and deferred is not None:
                 # Only the last mesh's reply stays in flight: the local estimate prices one.
                 deferred.flush()
-            self._owner_ns_mesh(group, mesh, dim, host, items, lr, sr_steps, deferred)
+            self._owner_ns_mesh(
+                group, mesh, dim, host, items, lr, sr_steps, deferred, bool(flip and flip[0])
+            )
 
     def _owner_ns_mesh(
         self,
@@ -2574,18 +2594,25 @@ class UnslothMuon(torch.optim.Optimizer):
         lr,
         sr_steps,
         deferred = None,
+        flip = False,
     ):
+        """flip: the weights are cut by columns, so their transposes are cut by rows; Newton-Schulz of the transpose is
+        the transpose."""
         import torch.distributed as dist
 
         momentum, nesterov = group["momentum"], group["nesterov"]
         ns = (group["ns_coefficients"], group["ns_steps"], group["eps"], self.ns_fp16_accumulate)
         weight_decay = group["weight_decay"]
         pg, world, rank = mesh.get_group(dim), mesh.size(dim), mesh.get_local_rank(dim)
-        shapes = [tuple(p.shape) for p, _, _ in items]
-        lp = [_local_of(p) for p, _, _ in items]
-        lg = [_local_of(g) for _, g, _ in items]
+        shapes, whole = zip(*(_whole_shapes(p) for p, _, _ in items))
+        lp = [_part_of(p) for p, _, _ in items]
+        lg = [_part_of(g) for _, g, _ in items]
         eight = isinstance(items[0][2], _Q8Momentum)
-        lb = [buf if eight else _local_of(buf) for _, _, buf in items]
+        lb = [buf if eight else _part_of(buf) for _, _, buf in items]
+        if flip:
+            shapes = [(n, m) for m, n in shapes]
+            lp, lg = [t.mT for t in lp], [t.mT for t in lg]
+            lb = lb if eight else [t.mT for t in lb]
         sr = self.__dict__.get("_unsloth_sr_muon")
         # HSDP: each replica group runs the same owner Newton-Schulz, so the replicas' half-Gram rule applies there
         # (only stacks every replica agreed on); one shard group alone has a single owner per weight.
@@ -2658,7 +2685,9 @@ class UnslothMuon(torch.optim.Optimizer):
                 for v, g, b in zip(views, g_, b_):
                     if v.numel() == 0:
                         continue
-                    if host == device:
+                    if flip:
+                        v.copy_(_q8_update(g.mT, b, momentum, nesterov).mT)
+                    elif host == device:
                         _q8_update(g, b, momentum, nesterov, out = v)
                     else:
                         v.copy_(_q8_update(g, b, momentum, nesterov))
@@ -2800,15 +2829,18 @@ class UnslothMuon(torch.optim.Optimizer):
                 k = lp[i].numel()
                 spec = block_specs[i]
                 if spec is None:
-                    key = shapes[i]
+                    key = whole[
+                        i
+                    ]  # the learning rate follows the whole weight, without expert padding
                     if key not in buckets:
                         buckets[key] = ([], [])
                         buckets_meta[key] = []
                     buckets_meta[key].append((i, spans[i][rank][0] * shapes[i][1]))
-                    buckets[key][0].append(lp[i])
-                    buckets[key][1].append(
-                        _reply_rows(ret[offset : offset + k], lp[i].size(0), *key, columns)
+                    out_i = _reply_rows(
+                        ret[offset : offset + k], lp[i].size(0), *shapes[i], columns
                     )
+                    buckets[key][0].append(lp[i].mT if flip else lp[i])
+                    buckets[key][1].append(out_i.mT if flip else out_i)
                 elif k:
                     out_i = ret[offset : offset + k].view(lp[i].shape)
                     axis, slices = spec
@@ -3917,6 +3949,55 @@ def _row_sharded(p, grad, buf):
     if type(placement).__name__ != "Shard" or placement.dim != 0:
         return None
     return p.device_mesh, sharded[0]
+
+
+def _expert_slice(p):
+    """shard_axes.expert_slice, looked at only for a weight expert parallel tagged."""
+    if "_unsloth_ep" not in getattr(p, "__dict__", ()):
+        return None
+    from .shard_axes import expert_slice
+
+    return expert_slice(p)
+
+
+def _may_miss_grad(p):
+    if not _is_dtensor(p):
+        return _expert_slice(p) is not None
+    return "tp" in (getattr(p.device_mesh, "mesh_dim_names", None) or ())
+
+
+def _side_sharded(p, grad, buf):
+    """(mesh, mesh dim, cut by columns) of a 2-D weight cut otherwise than _row_sharded takes: a DTensor cut by columns
+    (tensor parallel), or an expert parallel slice. The rows (columns) of such a cut may be out of order: Newton-Schulz
+    of a permuted matrix is the permuted result."""
+    if p.ndim != 2:
+        return None
+    if not _is_dtensor(p):
+        cut = _expert_slice(p)
+        return None if cut is None else (cut[0], cut[1], cut[2] == 1)
+    placements = tuple(p.placements)
+    if any(
+        not _is_dtensor(t) or t.device_mesh != p.device_mesh or tuple(t.placements) != placements
+        for t in (grad, buf)
+    ):
+        return None
+    sharded = [d for d, placement in enumerate(placements) if not placement.is_replicate()]
+    if len(sharded) != 1:
+        return None
+    placement = placements[sharded[0]]
+    if type(placement).__name__ != "Shard" or placement.dim != 1:
+        return None
+    return p.device_mesh, sharded[0], True
+
+
+def _whole_shapes(p):
+    """(shape its parts tile, shape of the weight) of a weight cut over ranks: they differ by expert padding."""
+    cut = _expert_slice(p)
+    return (tuple(p.shape),) * 2 if cut is None else (cut[4], cut[3])
+
+
+def _part_of(t):
+    return _local_of(t) if _is_dtensor(t) else t
 
 
 def _is_dtensor(t):

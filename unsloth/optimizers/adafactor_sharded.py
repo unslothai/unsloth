@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""transformers' Adafactor on weights cut over ranks (native FSDP2, tensor parallel, expert parallel).
+
+Adafactor keeps the mean squared gradient of every row and every column and clips by the root mean square of the whole
+update. Each is a sum over the weight, so a rank sums its own part and the ranks add up: the update is the one a single
+process computes. The step makes four all_reduce calls per process group however many weights there are. A rank keeps
+the row and column means of its own rows and columns; for DTensor weights they are DTensors, so checkpoints gather
+them like any other state."""
+
+import functools
+import math
+import sys
+
+import torch
+
+from .shard_axes import ShardAxes, join_missing_grads, shard_axes
+
+__all__ = ["install_sharded_adafactor", "is_sharded_adafactor"]
+
+_FLAG = "_unsloth_sharded_step"
+
+
+def _all_reduce(items):
+    """[(tensor, process groups)]: every tensor reduced in place over its groups, one call per group and dtype."""
+    import torch.distributed as dist
+
+    buckets = {}
+    for tensor, groups in items:
+        for level, group in enumerate(groups):
+            buckets.setdefault((level, id(group), tensor.dtype), (group, []))[1].append(tensor)
+    for (level, _, _), (group, tensors) in sorted(buckets.items(), key = lambda kv: kv[0][0]):
+        flat = torch.cat([t.reshape(-1) for t in tensors])
+        dist.all_reduce(flat, op = dist.ReduceOp.SUM, group = group)
+        at = 0
+        for t in tensors:
+            t.copy_(flat[at : at + t.numel()].view(t.shape))
+            at += t.numel()
+
+
+class _Part:
+    """One weight's share of the step on this rank."""
+
+    __slots__ = (
+        "p",
+        "axes",
+        "w",
+        "grad",
+        "state",
+        "group",
+        "lr",
+        "row",
+        "col",
+        "wide",
+        "mean",
+        "sq",
+        "update",
+    )
+
+    def groups(self, *dims):
+        nd = len(self.axes.shape)
+        want = {d % nd for d in dims}
+        return [g for g, d in self.axes.cuts if d in want]
+
+    def all_groups(self):
+        return [g for g, _ in self.axes.cuts]
+
+
+def _state_like(part, local, dims):
+    """`local`, laid out over the weight's dimensions `dims`, as a DTensor when the weight is one."""
+    if not part.axes.dtensor:
+        return local
+    from torch.distributed.tensor import DTensor, Replicate, Shard
+
+    nd = part.p.ndim
+    keep = {d % nd: i for i, d in enumerate(dims)}
+    placements = [
+        Shard(keep[pl.dim % nd]) if not pl.is_replicate() and pl.dim % nd in keep else Replicate()
+        for pl in part.p.placements
+    ]
+    shape = torch.Size(part.axes.shape[d] for d in dims)
+    stride, n = [], 1
+    for size in reversed(shape):
+        stride.insert(0, n)
+        n *= size
+    return DTensor.from_local(
+        local, part.p.device_mesh, placements, shape = shape, stride = tuple(stride)
+    )
+
+
+def _local(t):
+    return getattr(t, "_local_tensor", t)
+
+
+def _begin(optimizer, group, p, axes):
+    part = _Part()
+    part.p, part.axes, part.group = p, axes, group
+    local = axes.local(p.detach())
+    grad = axes.local(p.grad)
+    wide = torch.float32 if local.dtype in (torch.float16, torch.bfloat16) else local.dtype
+    part.grad = grad.to(wide)
+    part.w = local
+    nd = len(axes.shape)
+    factored, momentum = nd >= 2, group["beta1"] is not None
+    state = optimizer.state[p]
+    if len(state) == 0:
+        state["step"] = 0
+        g, dims = part.grad, tuple(range(nd))
+        if momentum:
+            state["exp_avg"] = _state_like(part, torch.zeros_like(g), dims)
+        if factored:
+            state["exp_avg_sq_row"] = _state_like(part, g.new_zeros(g.shape[:-1]), dims[:-1])
+            state["exp_avg_sq_col"] = _state_like(
+                part, g.new_zeros(g.shape[:-2] + g.shape[-1:]), dims[:-2] + dims[-1:]
+            )
+        else:
+            state["exp_avg_sq"] = _state_like(part, torch.zeros_like(g), dims)
+        state["RMS"] = 0
+    else:
+        for key in ("exp_avg", "exp_avg_sq_row", "exp_avg_sq_col", "exp_avg_sq"):
+            if key in state and (state[key].dtype != wide or state[key].device != part.grad.device):
+                state[key] = state[key].to(device = part.grad.device, dtype = wide)
+    part.state = state
+    state["step"] += 1
+    part.sq = part.w.to(wide).square().sum()
+    if factored:
+        squared = part.grad.square().add_(group["eps"][0])
+        part.row, part.col = squared.sum(dim = -1), squared.sum(dim = -2)
+    return part
+
+
+@torch.no_grad()
+def _sharded_step(self, closure = None):
+    loss = None
+    if closure is not None:
+        with torch.enable_grad():
+            loss = closure()
+    join_missing_grads((p for g in self.param_groups for p in g["params"]), lambda p: True)
+    parts = []
+    for group in self.param_groups:
+        for p in group["params"]:
+            if p.grad is None:
+                continue
+            if p.grad.is_sparse:
+                raise RuntimeError("Adafactor does not support sparse gradients.")
+            parts.append(_begin(self, group, p, shard_axes(p) or ShardAxes([], p.shape, False)))
+
+    reduce = []
+    for part in parts:
+        reduce.append((part.sq, part.all_groups()))
+        if len(part.axes.shape) >= 2:
+            reduce += [(part.row, part.groups(-1)), (part.col, part.groups(-2))]
+    _all_reduce(reduce)
+    reduce = []
+    for part in parts:
+        shape, state, group = part.axes.shape, part.state, part.group
+        state["RMS"] = (part.sq / math.prod(shape)).sqrt()
+        part.lr = self._get_lr(group, state)
+        decay = 1.0 - math.pow(state["step"], group["decay_rate"])
+        if len(shape) >= 2:
+            row, col = _local(state["exp_avg_sq_row"]), _local(state["exp_avg_sq_col"])
+            row.mul_(decay).add_(part.row.div_(shape[-1]), alpha = 1.0 - decay)
+            col.mul_(decay).add_(part.col.div_(shape[-2]), alpha = 1.0 - decay)
+            part.mean = row.sum(dim = -1, keepdim = True)
+            reduce.append((part.mean, part.groups(-2)))
+        else:
+            sq = _local(state["exp_avg_sq"])
+            sq.mul_(decay).add_(part.grad.square().add_(group["eps"][0]), alpha = 1.0 - decay)
+    _all_reduce(reduce)
+    reduce = []
+    for part in parts:
+        shape, state = part.axes.shape, part.state
+        if len(shape) >= 2:
+            row, col = _local(state["exp_avg_sq_row"]), _local(state["exp_avg_sq_col"])
+            r = (row / part.mean.div_(shape[-2])).rsqrt_().unsqueeze(-1)
+            part.update = torch.mul(r, col.unsqueeze(-2).rsqrt()).mul_(part.grad)
+        else:
+            part.update = _local(state["exp_avg_sq"]).rsqrt().mul_(part.grad)
+        part.grad = None
+        part.sq = part.update.square().sum()
+        reduce.append((part.sq, part.all_groups()))
+    _all_reduce(reduce)
+    for part in parts:
+        group, state, update = part.group, part.state, part.update
+        rms = (part.sq / math.prod(part.axes.shape)).sqrt()
+        update.div_((rms / group["clip_threshold"]).clamp_(min = 1.0)).mul_(part.lr)
+        if group["beta1"] is not None:
+            avg = _local(state["exp_avg"])
+            avg.mul_(group["beta1"]).add_(update, alpha = 1 - group["beta1"])
+            update = avg
+        w = part.w if part.w.dtype == update.dtype else part.w.to(update.dtype)
+        if group["weight_decay"] != 0:
+            w.add_(w, alpha = -group["weight_decay"] * part.lr)
+        w.sub_(update)
+        if w is not part.w:
+            part.w.copy_(w)
+        part.update = None
+    changed = [part.p for part in parts]
+    bump = getattr(torch.autograd.graph, "increment_version", None)
+    if bump is not None and changed:
+        bump(changed)  # the writes went to the local shards
+    return loss
+
+
+def _cut(optimizer):
+    return any(
+        (hasattr(p, "_local_tensor") and hasattr(p, "placements"))
+        or "_unsloth_ep" in getattr(p, "__dict__", ())
+        for group in optimizer.param_groups
+        for p in group["params"]
+    )
+
+
+def install_sharded_adafactor():
+    """transformers' Adafactor steps cut weights as above and every other optimizer as before. Called when a layout
+    cuts the model; idempotent."""
+    module = sys.modules.get("transformers.optimization")
+    if module is None:
+        try:
+            import transformers.optimization as module
+        except ImportError:
+            return False
+    cls = getattr(module, "Adafactor", None)
+    if cls is None:
+        return False
+    if getattr(cls.step, _FLAG, False):
+        return True
+    whole = cls.step
+    cut = torch.optim.Optimizer.profile_hook_step(_sharded_step)
+
+    @functools.wraps(whole)
+    def step(self, *args, **kwargs):
+        return (cut if _cut(self) else whole_hooked)(self, *args, **kwargs)
+
+    # torch wraps `step` once per class to run the step hooks; both branches bring theirs.
+    whole_hooked = (
+        whole if getattr(whole, "hooked", None) else torch.optim.Optimizer.profile_hook_step(whole)
+    )
+    step.hooked = True
+    setattr(step, _FLAG, True)
+    cls.step = step
+    return True
+
+
+def is_sharded_adafactor(optimizer_or_cls):
+    """transformers' Adafactor (the class optim = "adafactor" builds), which this module steps on cut weights."""
+    cls = optimizer_or_cls if isinstance(optimizer_or_cls, type) else type(optimizer_or_cls)
+    return cls.__name__ == "Adafactor" and cls.__module__.startswith("transformers.")

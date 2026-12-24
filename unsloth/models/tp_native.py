@@ -5636,6 +5636,9 @@ def apply_tensor_parallel(
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
+    from ..optimizers.adafactor_sharded import install_sharded_adafactor
+
+    install_sharded_adafactor()
     config = config or TPConfig()
     if plan is None:
         plan = config.plan

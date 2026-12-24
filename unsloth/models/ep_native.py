@@ -1256,6 +1256,12 @@ def _apply_expert_parallel(model, mesh, preflight):
     tpn._drop_remote_device_map(model, ep, rank)
     if sharded or fused_lists:  # both dispatch through _ep_experts, which reads the mask
         _install_padding_mask(model)
+    from ..optimizers import shard_axes
+    from ..optimizers.adafactor_sharded import install_sharded_adafactor
+
+    shard_axes.EXPERT_MESH = mesh
+
+    install_sharded_adafactor()
     for level in _levels(model):
         level.__dict__[_EP] = ep_mesh
         level.__dict__[_EP_REP] = rep_mesh
