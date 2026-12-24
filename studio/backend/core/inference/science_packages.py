@@ -26,6 +26,11 @@ _IMPORT = re.compile(r"""(?:^|[\n;"'])[ \t]*(?:from[ \t]+([\w.]+)|import[ \t]+([
 # A word, or all of a quoted text: "my script.py" is one path, "python fit.py" is not.
 _SCRIPT = re.compile(r"""(?<![^\s"'|<>&;])[^\s"'|<>&;]+\.py\b""")
 _QUOTED_SCRIPT = re.compile(r""""([^"\n]+\.py)"|'([^'\n]+\.py)'""")
+_CD = re.compile(
+    r"""(?:^|[\n;&|("'])[ \t]*(?:cd|chdir|pushd)[ \t]+(?:/d[ \t]+)?(?:"([^"\n]+)"|'([^'\n]+)'|([^\s"';&|)]+))""",
+    re.IGNORECASE,
+)
+_GIT_BASH_DRIVE = re.compile(r"^/([a-zA-Z])/")
 _TIMEOUT_S = 900
 _RETRY_AFTER_S = 600
 
@@ -126,9 +131,15 @@ def _missing(names: set[str]) -> list[str]:
 def _scripts(command: str, workdir: str) -> list[str]:
     """Only the chat's folder: a UNC path would make Windows sign in to a server."""
     folder = os.path.join(os.path.normpath(workdir), "")
-    names = _SCRIPT.findall(command)
-    names += (double or single for double, single in _QUOTED_SCRIPT.findall(command))
-    paths = dict.fromkeys(os.path.normpath(os.path.join(folder, name)) for name in names)
+
+    def path_in(parent, name):
+        return os.path.normpath(os.path.join(parent, _GIT_BASH_DRIVE.sub(r"\1:/", name)))
+
+    parents = [folder]
+    for target in _CD.findall(command):
+        parents.append(path_in(parents[-1], "".join(target)))
+    names = _SCRIPT.findall(command) + ["".join(name) for name in _QUOTED_SCRIPT.findall(command)]
+    paths = dict.fromkeys(path_in(parent, name) for parent in parents for name in names)
     return [path for path in paths if os.path.normcase(path).startswith(os.path.normcase(folder))]
 
 

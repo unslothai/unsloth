@@ -82,9 +82,29 @@ def test_a_quoted_path_may_have_spaces(windows, tmp_path, command, script):
     assert windows == [["scipy"]]
 
 
-def test_a_long_word_in_a_command_is_read_once():
+@pytest.mark.parametrize(
+    "command, script",
+    [
+        ("cd analysis && python fit.py", r"analysis\fit.py"),
+        ('cd "my analysis"; python fit.py', r"my analysis\fit.py"),
+        ("cd a\ncd b\npython fit.py", r"a\b\fit.py"),
+        ("cd a && cd .. && python fit.py", "fit.py"),
+        ("(cd a && python fit.py)", r"a\fit.py"),
+        (r"cd /d C:\Sandbox\chat\a && python fit.py", r"a\fit.py"),
+        ("cd /c/Sandbox/chat/a && python fit.py", r"a\fit.py"),
+        ("python /c/Sandbox/chat/a/fit.py", r"a\fit.py"),
+    ],
+)
+def test_a_command_may_change_the_folder_first(monkeypatch, command, script):
+    monkeypatch.setattr(science, "os", types.SimpleNamespace(path = ntpath))
+    paths = science._scripts(command, r"C:\Sandbox\chat")
+    assert (r"C:\Sandbox\chat" + "\\" + script).lower() in [path.lower() for path in paths]
+
+
+@pytest.mark.parametrize("text", ["A", "\n", "cd ", " ", '"'])
+def test_a_long_command_is_read_quickly(text):
     start = time.monotonic()
-    assert science._scripts("echo " + "A" * 200_000, "chat") == []
+    assert science._scripts("echo " + text * 60_000, "chat") == []
     assert time.monotonic() - start < 5
 
 
@@ -188,10 +208,18 @@ def test_studio_opens_only_scripts_of_the_chats_folder(windows, monkeypatch):
         r"python \\?\UNC\server\share\x.py",
         r"python C:\Users\me\x.py",
         r"python ..\chat2\x.py",
+        "python /c/Users/me/x.py",
     ):
         science.add_what_code_imports(command, folder)
     assert opened == []
-    for command in (r'python "\\server\my share\x.py"', r'python "C:\Users\Jane Doe\x.py"'):
+    for command in (
+        r'python "\\server\my share\x.py"',
+        r'python "C:\Users\Jane Doe\x.py"',
+        r"cd \\server\share && python x.py",
+        "cd //server/share && python x.py",
+        r"cd C:\Users\me && python x.py",
+        "cd a && cd ../../chat2 && python x.py",
+    ):
         assert all(path.startswith(folder + "\\") for path in science._scripts(command, folder))
     for command in ("python sub/fit.py", r"python c:\sandbox\CHAT\sub\fit.py"):
         with pytest.raises(ZeroDivisionError):
