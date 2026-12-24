@@ -14,10 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""An interrupted installer download continues where it stopped, also in a new process (#25759).
-
-A real local server: what is under test is the Range / If-Range exchange and a body that is cut.
-"""
+"""An interrupted installer download continues where it stopped, also in a new process (#25759)."""
 
 import errno
 import hashlib
@@ -64,8 +61,6 @@ TAG = "b1-mix-aaaaaaa"
 
 
 class _Server:
-    """Serves *body* with ranges. ``cuts[i]`` is where the body of request i ends early."""
-
     def __init__(
         self,
         body = PAYLOAD,
@@ -188,7 +183,6 @@ def _leave_partial(
     etag = '"v1"',
     total = len(PAYLOAD),
 ):
-    """What a killed installer leaves."""
     _part(destination).write_bytes(data)
     info = {"url": url, "total": total, "validator": etag}
     _part(destination).with_name(_part(destination).name + ".json").write_text(json.dumps(info))
@@ -200,9 +194,6 @@ def _verified(
     sha = SHA,
 ):
     LLAMA.download_file_verified(srv.url, destination, expected_sha256 = sha, label = "archive")
-
-
-# ── Within one process ──
 
 
 @pytest.mark.parametrize("which", ["llama", "node"])
@@ -258,9 +249,6 @@ def test_a_stalled_transfer_resumes(tmp_path, monkeypatch, logs):
         _verified(srv, _destination(tmp_path))
     assert srv.ranges == [None, f"bytes={MIB}-"]
     assert calls == [0, MIB]
-
-
-# ── Answers that do not continue the file ──
 
 
 def _ignores_range(handler, _index, _asked):
@@ -365,7 +353,6 @@ def test_a_changed_file_is_sent_whole(tmp_path):
 
 @pytest.mark.parametrize("total", [len(PAYLOAD), None])
 def test_a_complete_part_is_used_as_it_is(tmp_path, total):
-    """size == total needs no request; with an unknown total the 416 says so."""
     destination = _destination(tmp_path)
     with _Server() as srv:
         _leave_partial(srv.url, destination, PAYLOAD, total = total)
@@ -412,9 +399,6 @@ def test_a_compressed_body_is_never_resumed(tmp_path):
     assert srv.ranges == [None, None]
 
 
-# ── Checksums ──
-
-
 def test_a_wrong_checksum_after_a_resume_downloads_once_more_from_zero(tmp_path, logs):
     destination = _destination(tmp_path)
     with _Server() as srv:
@@ -459,9 +443,6 @@ def test_audio_cpp_archives_resume_and_are_reused(tmp_path):
             got, digest = AUDIO._fetch_asset(cache, tmp_path / "scratch", NAME, srv.url, SHA)
             assert (got, digest) == (destination, SHA)
     assert srv.ranges == [f"bytes={MIB}-", None]
-
-
-# ── The files on disk ──
 
 
 @pytest.mark.skipif(os.name == "nt", reason = "symlinks need a privilege on Windows")
@@ -570,9 +551,6 @@ def test_the_scratch_volume_is_used_when_the_install_volume_is_nearly_full(tmp_p
     assert cache.destination(NAME, SHA, scratch) == scratch / NAME
 
 
-# ── Progress ──
-
-
 def test_progress_after_a_resume_counts_the_whole_file_but_only_the_new_speed(monkeypatch, capsys):
     monkeypatch.setenv("UNSLOTH_PROGRESS_PERCENT_STEP", "5")
     clock = [100.0]
@@ -584,8 +562,6 @@ def test_progress_after_a_resume_counts_the_whole_file_but_only_the_new_speed(mo
     # The updater reads the percent from this line (update_flow.PROGRESS_LINE_RE).
     assert capsys.readouterr().err == "Downloading x:  80.0% (80.0 MiB/100.0 MiB) at 1.0 MiB/s\n"
 
-
-# ── Whole installer runs ──
 
 DRIVER = """
 import shutil, sys, types
@@ -630,7 +606,6 @@ M.install_prebuilt(Path(install_dir), "latest", "unslothai/llama.cpp", "")
 
 
 def _bundle():
-    """A small real archive for this system; the padding does not compress."""
     raw, padding = io.BytesIO(), PAYLOAD
     if os.name == "nt":
         name = "app-b1-windows-x64-cpu.zip"

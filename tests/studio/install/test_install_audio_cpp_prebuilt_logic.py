@@ -2527,7 +2527,6 @@ def test_the_sweep_skips_a_retired_tree_it_cannot_read(monkeypatch, tmp_path):
 
 
 def _siblings(root):
-    # .staging holds the verified archive of an install that failed later, for the next run.
     ours = (M.core.install_lock_path(root).name, M.core.INSTALL_STAGING_ROOT_NAME)
     return sorted(p.name for p in root.parent.iterdir() if p.name not in ours)
 

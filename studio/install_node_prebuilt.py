@@ -295,8 +295,6 @@ def atomic_replace_from_tempfile(tmp_path: Path, destination: Path) -> None:
 
 
 def download_file(url: str, destination: Path) -> bool:
-    """See ``prebuilt_core.download_resumable`` for the return value."""
-
     def open_url(extra: dict[str, str]):
         request = urllib.request.Request(url, headers = {**_auth_headers(), **extra})
         return urllib.request.urlopen(request, timeout = 120)

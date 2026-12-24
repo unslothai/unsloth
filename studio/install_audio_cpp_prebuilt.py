@@ -741,7 +741,6 @@ def _download(url: str, dest: Path) -> bool:
 def _fetch_asset(
     cache: core.DownloadCache, staging: Path, name: str, url: str, expected: Optional[str]
 ) -> tuple[Path, str]:
-    """(archive, sha256) of a release asset, resumed or reused from an interrupted run if possible."""
     dest = cache.destination(name, expected, staging)
     if dest.is_file():
         try:

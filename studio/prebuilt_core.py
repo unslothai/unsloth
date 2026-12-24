@@ -643,8 +643,6 @@ def _progress_percent_step() -> int:
 
 
 class DownloadProgress:
-    """*initial_bytes*, already on disk when a download resumes, count for the percent but not the speed."""
-
     def __init__(
         self,
         label: str,
@@ -781,10 +779,7 @@ def copy_response_body(
     chunk_size: int = 1024 * 1024,
     initial_bytes: int = 0,
 ) -> int:
-    """Byte count; retryable stall/truncation errors; read1 on HTTPResponse, as read(n) blocks.
-
-    *initial_bytes* are on disk already: the count and *total_bytes* stay those of the whole file.
-    """
+    """Whole-file byte count; read1 on HTTPResponse, as read(n) blocks until n bytes arrive."""
     per_receive = isinstance(response, http.client.HTTPResponse)
     read = response.read1 if per_receive else response.read
     downloaded = initial_bytes
@@ -905,11 +900,9 @@ def fetch_json(ops: ModuleOps, url: str) -> Any:
     raise last_decode_exc
 
 
-# A failed attempt that got this much further than any before it does not use up a retry.
 DOWNLOAD_RETRY_RESET_BYTES = 1024 * 1024
 DOWNLOAD_CACHE_SUFFIX = ".downloads"
 DOWNLOAD_CACHE_MAX_AGE_SECONDS = 7 * 24 * 3600
-# Below this, a volume with more room (TMPDIR) takes the archive, as it did before the cache.
 DOWNLOAD_CACHE_MIN_FREE_BYTES = 2 * 1024**3
 _DISK_FULL_ERRNOS = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
 _DISK_FULL_WINERRORS = {39, 112}
@@ -923,7 +916,6 @@ def _is_private_file(info: os.stat_result) -> bool:
 
 
 def _make_private_dir(path: Path) -> None:
-    """Create *path* for this user only; OSError if it is a link or belongs to another user."""
     try:
         # Not 0o700 on Windows: that ACL locks out the unelevated user (make_staging_dir).
         os.mkdir(path, 0o777 if sys.platform == "win32" else 0o700)
@@ -951,11 +943,7 @@ def _remove_cache_entry(path: Path) -> None:
 
 
 class DownloadCache:
-    """Archives, finished or not, that outlive one installer run: ``<release>/<sha256>/<asset>``.
-
-    It lies beside the install, in the staging root. Use it only under that install's lock:
-    that is what keeps two installers from appending to the same file.
-    """
+    """Archives kept across runs beside the install; use only under its lock, or two installers append to one file."""
 
     def __init__(
         self, install_dir: Path, staging_root_name: str, log: Callable[[str], None]
@@ -984,7 +972,6 @@ class DownloadCache:
             return []
 
     def begin(self, release: str) -> None:
-        """Downloads from here on belong to *release*; drop those no release of this run left."""
         self.release = re.sub(r"[^A-Za-z0-9._-]", "_", release).strip(".")[:64] or "release"
         self._used.add(self.release)
         for entry in self._releases():
@@ -992,7 +979,6 @@ class DownloadCache:
                 _remove_cache_entry(entry)
 
     def destination(self, name: str, expected_sha256: str | None, fallback_dir: Path) -> Path:
-        """Where to download asset *name*; under *fallback_dir* when it cannot be kept safely."""
         fallback = fallback_dir / name
         digest = normalize_sha256_digest(expected_sha256)
         # Without a digest nothing proves that kept bytes belong to this file.
@@ -1022,7 +1008,6 @@ class DownloadCache:
                 _remove_cache_entry(entry)
 
     def close(self) -> None:
-        """Leave no empty directory behind."""
         if self.path.is_symlink():
             return
         folders = [p for r in self._releases() if not r.is_symlink() for p in (*r.glob("*"), r)]
@@ -1034,8 +1019,6 @@ class DownloadCache:
 
 
 class _PartialFile:
-    """The bytes of an unfinished download, with what the server said about the whole file."""
-
     def __init__(self, url: str, destination: Path) -> None:
         self.url = url
         self.name = destination.name
@@ -1067,7 +1050,6 @@ class _PartialFile:
             self.discard()
 
     def size(self) -> int:
-        """Bytes a request may continue from; 0 when they cannot be trusted."""
         if not self.resumable:
             return 0
         try:
@@ -1080,7 +1062,7 @@ class _PartialFile:
         self.validator, self.total, self.resumable = None, None, False
         for path in (self.path, self.info_path) if self.kept else (self.path,):
             try:
-                path.unlink()  # a planted symlink goes, not the file it names
+                path.unlink()
             except OSError:
                 pass
 
@@ -1102,7 +1084,6 @@ class _PartialFile:
         return fd
 
     def start(self, total: int | None, validator: str | None, *, resumable: bool) -> Any:
-        """Open the file empty, for a body that begins at byte 0."""
         self.discard()
         handle = os.fdopen(self._open(self.path, os.O_TRUNC), "wb")
         self.total, self.validator = total, validator
@@ -1119,7 +1100,6 @@ class _PartialFile:
 
 
 def _parse_content_range(value: str | None) -> tuple[int | None, int | None]:
-    """(start, total) of a Content-Range; ``bytes */N`` (a 416) has no start, ``/*`` no total."""
     match = re.fullmatch(r"\s*bytes\s+(?:(\d+)-\d+|\*)/(\d+|\*)\s*", value or "", re.IGNORECASE)
     if match is None:
         return None, None
@@ -1128,7 +1108,6 @@ def _parse_content_range(value: str | None) -> tuple[int | None, int | None]:
 
 
 def _response_validator(headers: Any) -> str | None:
-    """What If-Range may carry: a strong ETag, else Last-Modified."""
     etag = (headers.get("ETag") or "").strip()
     return etag if etag.startswith('"') else (headers.get("Last-Modified") or "").strip() or None
 
@@ -1146,7 +1125,6 @@ def _receive_body(
     make_progress: Callable[[int | None, int], DownloadProgress],
     log: Callable[[str], None],
 ) -> bool:
-    """Write one answer into *partial*; False (and nothing kept) if it is not the range asked for."""
     headers = response.headers
     plain = (headers.get("Content-Encoding") or "identity").strip().lower() == "identity"
     length = headers.get("Content-Length")
@@ -1203,11 +1181,7 @@ def download_resumable(
     make_progress: Callable[[int | None, int], DownloadProgress],
     log: Callable[[str], None],
 ) -> bool:
-    """Download *url* to *destination*, continuing after a cut where the server allows it.
-
-    *open_url* sends the request with the extra headers it is given. True when the file was put
-    together from more than one answer, so a wrong digest may only mean a wrong join.
-    """
+    """True when the file was joined from more than one answer, so a wrong digest may only mean a wrong join."""
     destination.parent.mkdir(parents = True, exist_ok = True)
     partial = _PartialFile(url, destination)
     attempt, furthest = 1, partial.size()
@@ -1239,7 +1213,7 @@ def download_resumable(
                     if exc.code == 416 and _parse_content_range(
                         exc.headers.get("Content-Range") if exc.headers else None
                     ) == (None, offset):
-                        break  # nothing left to send: the file is complete
+                        break
                     log(f"cannot resume {destination.name} ({exc}); starting again")
                     # Not discarded: a proxy or an outage may refuse the plain request as well.
                     from_zero = True
@@ -1276,10 +1250,7 @@ def fetch_with_digest(
     label: str,
     log: Callable[[str], None],
 ) -> str | None:
-    """None once *destination* has the *expected* sha256; else the wrong one of the second try.
-
-    A wrong digest after a resume is no verdict on the release: that try is repeated from zero.
-    """
+    """A wrong digest after a resume is no verdict on the release: that download is repeated from zero."""
     if (
         destination in _CACHED_DESTINATIONS
         and destination.is_file()
@@ -1311,8 +1282,6 @@ def fetch_with_digest(
 
 
 def download_file(ops: ModuleOps, url: str, destination: Path) -> bool:
-    """See ``download_resumable`` for the return value."""
-
     def open_url(extra: dict[str, str]) -> Any:
         request = urllib.request.Request(url, headers = {**ops.auth_headers(url), **extra})
         return ops._URL_OPENER.open(request, timeout = 120)

@@ -11681,7 +11681,7 @@ def install_prebuilt(
     try:
         with install_lock(install_lock_path(install_dir)):
             _core.remove_stale_install_staging(install_dir, INSTALL_STAGING_ROOT_NAME, log)
-            # Drops unfinished downloads older than a week, also when there is nothing to install.
+            # Drops cached downloads older than a week, also when there is nothing to install.
             _core.DownloadCache(install_dir, INSTALL_STAGING_ROOT_NAME, log).close()
             # Under the install lock so a waiting update cannot undo a concurrent backend switch.
             backend, backend_mandatory = effective_backend_request(
