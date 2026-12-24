@@ -663,7 +663,6 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
             };
 
-            // Model YAML LRs are SFT-tuned; keep the RL objective's rate.
             const objective = effectiveTrainingObjective({
               ...get(),
               modelType: inferredModelType,

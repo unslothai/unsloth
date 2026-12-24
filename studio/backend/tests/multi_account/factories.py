@@ -175,7 +175,6 @@ REWARD_NAME = "matrix-reward"
 
 @seeder("reward")
 def seed_reward(account) -> dict[str, str]:
-    # Library rewards live in each account's own workspace (the install root for the owner).
     from core.training import rewards as rewards_module
 
     root = run_as(account, rewards_module._user_root) / REWARD_NAME

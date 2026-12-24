@@ -361,7 +361,6 @@ test("on a Mac a duplicated GRPO run loads its other settings for SFT", async ()
     });
     await settle();
     const state = store.getState();
-    // The caller warns with this; the RL learning rate is not carried into SFT.
     assert.equal(loadedAsSft, "grpo");
     assert.notEqual(state.learningRate, 5e-6);
     assert.equal(state.trainingObjective, "sft");
