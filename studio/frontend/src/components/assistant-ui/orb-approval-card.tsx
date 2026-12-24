@@ -4,7 +4,7 @@
 import { Button } from "@/components/ui/button";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { decideToolCall } from "@/features/chat/tool-decision";
-import { toolBrief } from "@/features/chat/voice/approval-brief";
+import { approvalNeedsCard, toolBrief } from "@/features/chat/voice/approval-brief";
 import { useT } from "@/i18n";
 import { type FC, useState } from "react";
 
@@ -20,9 +20,8 @@ export const OrbApprovalCard: FC<{ id: string; more: number }> = ({
     void decideToolCall(id, decision).finally(() => setPending(false));
   };
   const brief = toolBrief(id);
-  // An image share is decided on the chat card, which carries its disclosure.
-  const disclosed = useChatRuntimeStore((s) =>
-    Boolean(s.toolConfirmations[id]?.imageDisclosure),
+  const needsCard = useChatRuntimeStore((s) =>
+    approvalNeedsCard(id, s.toolConfirmations[id] ?? {}),
   );
   const setVoiceOrbCollapsed = useChatRuntimeStore(
     (s) => s.setVoiceOrbCollapsed,
@@ -46,7 +45,7 @@ export const OrbApprovalCard: FC<{ id: string; more: number }> = ({
         ) : null}
       </span>
       <span className="flex shrink-0 items-center gap-2">
-        {disclosed ? (
+        {needsCard ? (
           <Button size="xs" onClick={() => setVoiceOrbCollapsed(true)}>
             {t("voiceControls.backToChat")}
           </Button>

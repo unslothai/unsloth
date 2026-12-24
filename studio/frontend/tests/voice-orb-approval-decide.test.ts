@@ -18,6 +18,26 @@ type Entry = {
   autoAllowKey: string;
   imageDisclosure?: unknown;
 };
+type Call = { toolName: string; args: unknown };
+const search: Call = { toolName: "web_search", args: { query: "weather" } };
+
+const toolArgText = loadWithStubs<object>(
+  new URL("../src/components/assistant-ui/tool-arg-text.ts", import.meta.url),
+  {},
+);
+const brief = (described: Call | null) =>
+  loadWithStubs<{
+    toolBrief: (id: string) => string;
+    toolLabel: (id: string) => string;
+    approvalNeedsCard: (id: string, ask: object) => boolean;
+  }>(
+    new URL("../src/features/chat/voice/approval-brief.ts", import.meta.url),
+    {
+      "@/components/assistant-ui/tool-arg-text": toolArgText,
+      "./voice-loop-bridge": { describeToolCall: () => described },
+    },
+  );
+
 type Result = "ok" | "retry" | "gone" | "missing" | "needs_card";
 type Decide = (id: string, decision: "allow" | "deny") => Promise<Result>;
 
@@ -53,6 +73,7 @@ function fakeStore(
 function loadDecide(
   confirmations: Record<string, Entry>,
   resolve: () => Promise<boolean>,
+  described: Call = search,
 ) {
   const { store, log } = fakeStore(confirmations);
   const mod = loadWithStubs<{ decideToolCall: Decide }>(
@@ -70,6 +91,7 @@ function loadDecide(
         },
       },
       "./stores/chat-runtime-store": { useChatRuntimeStore: store },
+      "./voice/approval-brief": brief(described),
     },
   );
   return { decide: mod.decideToolCall, log };
@@ -94,6 +116,35 @@ test("an image share is never allowed from the orb: it needs the chat card's dis
   assert.equal(await decide("c1", "allow"), "needs_card");
   assert.deepEqual(log, []);
   assert.equal(await decide("c1", "deny"), "ok");
+});
+
+test("Allow from the orb needs the chat card unless the brief shows the whole call", async () => {
+  const long = `echo ok${" ".repeat(60)}; rm -rf ~/work`;
+  const cases: [Call, object][] = [
+    [{ toolName: "terminal", args: { command: long } }, {}],
+    [{ toolName: "terminal", args: { command: "ls" } }, {}],
+    [{ toolName: "edit_file", args: { path: "a.py", new_text: "x" } }, {}],
+    [{ toolName: "web_search", args: { query: "q".repeat(61) } }, {}],
+    [{ toolName: "web_search", args: { query: "a", url: "http://b.c" } }, {}],
+    [search, { toolName: "terminal" }],
+    [search, { sandboxPaths: { read: ["/home"], write: [] } }],
+    [search, { mcpConnection: "m" }],
+  ];
+  for (const [described, extra] of cases) {
+    const { decide, log } = loadDecide(
+      { c1: { ...call, ...extra } },
+      async () => true,
+      described,
+    );
+    assert.equal(await decide("c1", "allow"), "needs_card");
+    assert.deepEqual(log, []);
+    assert.equal(await decide("c1", "deny"), "ok");
+  }
+  const { decide } = loadDecide({ c1: call }, async () => true, {
+    toolName: "search_knowledge_base",
+    args: { query: "refund policy", top_k: 5 },
+  });
+  assert.equal(await decide("c1", "allow"), "ok");
 });
 
 test("a post that fails leaves the call answerable and grants nothing", async () => {
@@ -150,7 +201,9 @@ function renderCard(opts: { name: string | null; disclosure?: boolean }) {
           return Promise.resolve("ok");
         },
       },
-      "@/features/chat/voice/approval-brief": { toolBrief: () => "brief" },
+      "@/features/chat/voice/approval-brief": brief(
+        opts.name === null ? null : { ...search, toolName: opts.name },
+      ),
       "@/features/chat/voice/orb-widget": orbWidget,
       "@/features/chat/voice/voice-loop-bridge": {
         describeToolCall: () =>
@@ -188,6 +241,13 @@ test("the orb card's buttons make the chat card's decision, with no Always allow
   ]);
 });
 
+test("the orb card sends a command to the chat card instead of offering Allow", () => {
+  assert.deepEqual(renderCard({ name: "terminal" }).labels, [
+    "voiceControls.backToChat",
+    "browser.agent.deny",
+  ]);
+});
+
 const g = globalThis as { document?: unknown };
 if (!("document" in g)) {
   g.document = {
@@ -202,6 +262,7 @@ if (!("document" in g)) {
 async function loadHost(
   confirmations: Record<string, Entry>,
   inVoiceThread: string[],
+  needsCard = false,
 ) {
   const listeners = new Map<string, (e: { payload: unknown }) => void>();
   const emitted: { event: string; payload: unknown }[] = [];
@@ -259,6 +320,7 @@ async function loadHost(
       },
       "@/i18n": { translate: (key: string) => `t:${key}` },
       "./approval-brief": {
+        approvalNeedsCard: () => needsCard,
         toolBrief: (id: string) => `brief ${id}`,
         toolLabel: (id: string) => id,
       },
@@ -307,6 +369,11 @@ test("the widget's popup shows the voiced chat's call, not another pane's, with 
     unmute: "t:voiceOrb.bar.unmute",
   });
   assert.deepEqual(snap.theme, { dark: true, palette: "matcha" });
+});
+
+test("the popup names the chat card, not Allow, for a call its line cannot show whole", async () => {
+  const { last } = await loadHost({ "call-voice-A": call }, [], true);
+  assert.equal(last().approval?.allow, "t:voiceControls.backToChat");
 });
 
 test("only another pane's call waiting: the widget shows no popup", async () => {

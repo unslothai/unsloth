@@ -332,6 +332,38 @@ test("no frame is taken until STT and the turn model are up, and the orb shows l
   w.bridge.setLoopMode("off");
 });
 
+test("a slower load of the model picked before never takes the gate from the new model's session", async (t) => {
+  const slow = deferred();
+  const fast = deferred();
+  const pending = [slow.promise, fast.promise];
+  const w = world({ sttLoad: () => pending.shift() ?? Promise.resolve() });
+  w.bridge.setLoopMode("active");
+  const first = new w.adapter.StudioVoiceLoopAdapter().listen();
+  await settle();
+  first.cancel();
+  w.runtime.selectedSttModelId = "parakeet";
+  const session = new w.adapter.StudioVoiceLoopAdapter().listen();
+  // An open session keeps a timer running, so a failed assertion would hang the file.
+  t.after(() => {
+    session.cancel();
+    w.bridge.setLoopMode("off");
+  });
+  await settle();
+  const process = () =>
+    processors.at(-1)?.onaudioprocess?.({
+      get inputBuffer(): never {
+        throw new Error("frame read");
+      },
+    });
+  fast.resolve();
+  await settle();
+  assert.throws(process, /frame read/);
+  slow.resolve();
+  await settle();
+  assert.throws(process, /frame read/);
+  assert.equal(w.runtime.voiceInputsLoading, false);
+});
+
 test("a failed STT load stops gating, so its error reaches the user instead of a silent mic", async () => {
   const w = world({ sttLoad: () => Promise.reject(new Error("not downloaded")) });
   w.bridge.setLoopMode("active");

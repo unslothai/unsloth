@@ -3,6 +3,7 @@
 
 import { resolveToolConfirmation, ToolApprovalGoneError } from "./api/chat-api";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { approvalNeedsCard } from "./voice/approval-brief";
 
 export type ToolDecisionResult =
   | "ok"
@@ -21,10 +22,10 @@ export async function decideToolCall(
     !Object.prototype.hasOwnProperty.call(store.toolConfirmations, toolCallId)
   )
     return "missing";
-  const { sessionId, approvalId, imageDisclosure } =
-    store.toolConfirmations[toolCallId];
-  // Sharing an image is allowed only on the chat card, which names where it goes and that it may be kept.
-  if (decision === "allow" && imageDisclosure) return "needs_card";
+  const ask = store.toolConfirmations[toolCallId];
+  const { sessionId, approvalId } = ask;
+  if (decision === "allow" && approvalNeedsCard(toolCallId, ask))
+    return "needs_card";
   try {
     if (!(await resolveToolConfirmation(sessionId, approvalId, decision)))
       return "retry";
