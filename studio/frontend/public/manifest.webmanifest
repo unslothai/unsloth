@@ -6,7 +6,6 @@
   "scope": "/",
   "display": "standalone",
   "background_color": "#fefefd",
-  "theme_color": "#fefefd",
   "icons": [
     {
       "src": "/pwa-192.png",

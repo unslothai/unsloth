@@ -13,6 +13,7 @@ import threading
 import types
 from functools import lru_cache
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 MASTER_ENV = "UNSLOTH_H3_FLASHINFER"
 PRE_ENV = "UNSLOTH_H3_FI_PRE"
@@ -95,6 +96,9 @@ def flashinfer_unavailable(device: Any = None) -> Optional[str]:
     if cap != (12, 0):
         return f"FlashInfer's MiniMax-H3 operators are sm_120 only (this device is sm_{cap[0]}{cap[1]})"
     try:
+        from .flashinfer_import import import_flashinfer
+
+        import_flashinfer()
         import flashinfer
         from flashinfer import diffusion_ops as fd
     except Exception as exc:  # noqa: BLE001
@@ -141,12 +145,14 @@ def _calibrated(key: tuple, amax_fn, margin: float, device: Any) -> tuple:
 def register_ops() -> bool:
     import torch
     import torch.nn.functional as F
-    from flashinfer import diffusion_ops as fd
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .flashinfer_import import import_flashinfer
 
-    _T.update(
-        {"torch": torch, "F": F, "cudnn": SDPBackend.CUDNN_ATTENTION, "sdpa_kernel": sdpa_kernel}
-    )
+    import_flashinfer()
+    from flashinfer import diffusion_ops as fd
+
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
+
+    _T.update({"torch": torch, "F": F, "cudnn": CUDNN, "pinned_sdpa": pinned_sdpa})
 
     @torch.library.custom_op(
         f"{_NS}::pre",
@@ -556,8 +562,7 @@ def _fi_one(self: Any, x: Any, mods: tuple, idx64: Any, cos: Any, sin: Any) -> A
         q, k = _rope(q, cos, sin), _rope(k, cos, sin)
     qp, kp, vp = (t[None].permute(0, 2, 1, 3) for t in (q, k, v))
     if _CFG["cudnn"]:
-        with _T["sdpa_kernel"](_T["cudnn"]):
-            o = F.scaled_dot_product_attention(qp, kp, vp, dropout_p = 0.0, is_causal = False)
+        o = _T["pinned_sdpa"](_T["cudnn"], qp, kp, vp)
     else:
         o = F.scaled_dot_product_attention(qp, kp, vp, dropout_p = 0.0, is_causal = False)
     o = o.permute(0, 2, 1, 3)[0].reshape(x.shape[0], -1).to(torch.bfloat16)
@@ -615,7 +620,7 @@ def _fi_block_forward(
         attention_mask is not None
         or hidden_states.dim() != 3
         or hidden_states.dtype != torch.bfloat16
-        or (not torch.compiler.is_compiling() and mods[0].shape[0] > ADALN_ROWS)
+        or (not _thread_compiling() and mods[0].shape[0] > ADALN_ROWS)
     ):
         if _CFG["released"]:
             raise RuntimeError(

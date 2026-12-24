@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { withTimeFormat } from "@/lib/time-format";
 import { ActionBarMorePrimitive, useAuiState } from "@assistant-ui/react";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -11,7 +10,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useLocale, useT } from "@/i18n";
-import { formatMessageDate } from "@/lib/format-message-date";
+import {
+  formatFullMessageDate,
+  formatMessageDate,
+} from "@/lib/format-message-date";
 import { messageTimestamp } from "@/lib/message-timestamp";
 import type { FC } from "react";
 
@@ -56,10 +58,7 @@ export const MessageMenuTime: FC<{ onShowDetails: () => void }> = ({
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
         {date
-          ? `${date.toLocaleString(
-              locale,
-              withTimeFormat({ dateStyle: "full", timeStyle: "short" }, locale),
-            )} · See response details`
+          ? `${formatFullMessageDate(date.getTime(), locale)} · See response details`
           : "See response details"}
       </TooltipContent>
     </Tooltip>

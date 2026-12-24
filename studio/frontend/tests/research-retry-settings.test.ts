@@ -56,6 +56,25 @@ test("retry sends the current time budget and website access", async () => {
   });
 });
 
+test("retry sends the model loaded now", async () => {
+  const { init } = await captureRetry(() =>
+    retryResearchRun("run-1", {
+      modelTimeoutSeconds: 0,
+      websitePolicy: { allowedDomains: [], blockedDomains: [] },
+      inferenceRequest: {
+        model: "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+        temperature: 0.6,
+        enableThinking: false,
+      },
+    }),
+  );
+  assert.deepEqual(JSON.parse(String(init?.body)).inferenceRequest, {
+    model: "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+    temperature: 0.6,
+    enableThinking: false,
+  });
+});
+
 test("retry without settings sends no body", async () => {
   const { init } = await captureRetry(() => retryResearchRun("run-1"));
   assert.equal(init?.body, undefined);

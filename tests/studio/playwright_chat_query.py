@@ -31,7 +31,7 @@ def fixture(
     existing_draft = False,
     password_change = False,
 ):
-    context = browser.new_context()
+    context = browser.new_context(locale = "en-US")
     values = {}
     if authenticated:
         values["unsloth_auth_token"] = "query-test-token"
@@ -89,6 +89,8 @@ def assert_unsent(posts):
         "/api/auth/refresh",
         "/api/settings/chat-preferences/migrate",
         "/api/chat/sidebar/rows",
+        # Read-only message counts; POST only carries the thread id list.
+        "/api/chat/messages:counts",
     }
     assert not set(posts) - allowed, f"Unexpected automatic action: {set(posts) - allowed}"
 
@@ -128,10 +130,9 @@ def run(browser):
     page.get_by_role("button", name = "New chat", exact = True).first.click()
     expect(composer(page)).to_have_value("my unsent message", timeout = 20000)
     expect(
-        page.get_by_role(
-            "button", name = "Pasted text: my unsent pasted file.txt. Show in text field", exact = True
-        )
+        page.get_by_role("button", name = "Pasted text: my unsent pasted file", exact = True)
     ).to_have_count(1)
+    expect(page.get_by_role("button", name = "Show in text field", exact = True)).to_have_count(1)
     assert_unsent(posts)
     context.close()
     print("PASS existing text/files preserved, isolated query edits survive reload", flush = True)

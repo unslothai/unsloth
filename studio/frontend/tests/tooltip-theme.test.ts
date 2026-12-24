@@ -61,7 +61,7 @@ test("chart tooltips and native titles use the tooltip surface", () => {
   assert.match(readSrc("components/ui/chart.tsx"), /"tooltip-compact /);
   assert.match(readSrc("features/profile/components/stats/token-activity-card.tsx"), /className="tooltip-compact"/);
   assert.match(readSrc("app/provider.tsx"), /<TitleTooltipLayer \/>/);
-  assert.match(readSrc("components/ui/title-tooltip.tsx"), /className="tooltip-compact /);
+  assert.match(readSrc("components/ui/title-tooltip.tsx"), /className=\{?[`"]tooltip-compact /);
 });
 
 test("every tooltip surface outside TooltipContent rounds to a pill on one line", () => {

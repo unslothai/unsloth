@@ -15,6 +15,8 @@ no-op for the native transformers models."""
 
 import contextlib
 import functools
+import itertools
+import operator
 import os
 import threading
 
@@ -205,8 +207,7 @@ def _moe_train_dispatch(block, x, topk_idx, topk_weight):
     sorted_tokens = x[order // top_k]
     token_counts = torch.bincount(flat_idx, minlength = len(experts))
     counts = token_counts.tolist()
-    # Under context parallelism each rank routes a different shard, so an expert unused here may be
-    # used on a peer: run it on no tokens to give it a zero gradient instead of None, or DDP stalls.
+    # Under CP a peer may route an idle expert; run it on no tokens (zero grad) or DDP stalls.
     from ..context_parallel import forget_expert_tokens, get_cp_manager, record_expert_tokens
 
     manager = get_cp_manager()
@@ -244,7 +245,8 @@ def _moe_train_dispatch(block, x, topk_idx, topk_weight):
         outs = sorted_tokens.new_zeros((0, x.shape[-1]))
     unsorted = torch.empty_like(outs)
     unsorted[order] = outs
-    weighted = unsorted.view(num_tokens, top_k, -1).to(torch.float32) * topk_weight.to(
+    # Explicit width: view cannot infer -1 when the shard routes no tokens.
+    weighted = unsorted.view(num_tokens, top_k, outs.shape[-1]).to(torch.float32) * topk_weight.to(
         torch.float32
     ).unsqueeze(-1)
     return weighted.sum(dim = 1).to(x.dtype)
@@ -384,9 +386,8 @@ def packed_expert_target_parameters(model, target_parameters, requested_leaves):
     return kept or None
 
 
-# Eval routing without a host sync. The remote `moe_infer` reads per-expert token counts back to the host and
-# loops over experts, so each MoE layer syncs and launches one GEMM chain per active expert. The grouped version
-# keeps the counts on the device and runs every expert in three grouped GEMMs; every routed token is computed.
+# Eval routing without a host sync: remote moe_infer reads counts back and loops experts, one GEMM
+# chain per active expert; grouped GEMMs keep counts on device and compute every routed token.
 
 
 _EXPERT_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
@@ -394,13 +395,23 @@ _STACK_LOCK = threading.Lock()
 
 
 def _plain_expert(expert, dtype):
-    names = _EXPERT_PROJECTIONS
+    # A wrapper (torch.compile, PEFT modules_to_save) only forwards its projections: it keeps the loop.
+    owned = getattr(expert, "_modules", ())
+    linears = [getattr(expert, name) if name in owned else None for name in _EXPERT_PROJECTIONS]
     return all(
-        type(getattr(expert, name, None)) is torch.nn.Linear
-        and getattr(expert, name).bias is None
-        and getattr(expert, name).weight.dtype == dtype
-        for name in names
+        type(linear) is torch.nn.Linear
+        and linear.bias is None
+        # DataParallel replicas hold the weight as a plain attribute.
+        and "weight" in linear._parameters
+        and linear.weight.dtype == dtype
+        for linear in linears
     ) and hasattr(expert, "act_fn")
+
+
+def _weights_are_distinct(experts):
+    # A shared Parameter can alias only one slice of the stack.
+    weights = [getattr(expert, name).weight for expert in experts for name in _EXPERT_PROJECTIONS]
+    return len({*map(id, weights)}) == len(weights)
 
 
 def _torch_grouped_mm(inputs, weight, offsets):
@@ -444,9 +455,21 @@ def _grouped_mm_candidates(weight):
     return candidates
 
 
+# _grouped_mm_for ran out of memory: no verdict, so nothing is cached and the next call probes again.
+_NO_VERDICT = object()
+
+
+def _probe_out_of_memory(error):
+    oom = getattr(torch, "OutOfMemoryError", None)
+    return (isinstance(oom, type) and isinstance(error, oom)) or "out of memory" in str(
+        error
+    ).lower()
+
+
 def _grouped_mm_for(weights):
     """The first grouped GEMM that reproduces a plain matmul on these weights' device / dtype / layout (a tiny
-    call each), or None, logged once, so a refusal keeps the original loop instead of failing generation."""
+    call each), or None, logged once, so a refusal keeps the original loop instead of failing generation.
+    _NO_VERDICT when a probe ran out of memory (the next candidate is not tried: it would be cached instead)."""
     first = weights[0]
     if not first.is_cuda:
         return None
@@ -469,6 +492,8 @@ def _grouped_mm_for(weights):
                     raise RuntimeError("mismatch against a plain matmul")
             return grouped_mm
         except Exception as error:
+            if _probe_out_of_memory(error):
+                return _NO_VERDICT
             errors.append(
                 f"{grouped_mm.__name__.strip('_')}: {type(error).__name__}: {error}"[:200]
             )
@@ -476,43 +501,59 @@ def _grouped_mm_for(weights):
     return None
 
 
-def _grouped_experts_live(
-    block,
-    stacked,
-    every = True,
-):
-    """The experts are still plain linears whose weights alias `stacked`. A LoRA wrap, `model.to(...)` or a
-    reload breaks the alias; `every = False` checks only the first expert (cheap, per forward)."""
-    experts = block.experts
-    if len(experts) != stacked[0].shape[0]:
+class _ExpertStack(tuple):
+    snapshot = None
+
+    def __reduce__(self):
+        # A copied / unpickled block has its own weights: without a snapshot the stack is rebuilt.
+        # A plain tuple also keeps torch.save(model) loadable by builds without this class.
+        return tuple, (tuple(self),)
+
+
+_expert_linears = operator.itemgetter(*_EXPERT_PROJECTIONS)
+_weight_of = operator.itemgetter("weight")
+
+
+def _snapshot_experts(experts):
+    modules = experts._modules
+    children = [expert._modules for expert in modules.values()]
+    linears = [*itertools.chain.from_iterable(map(_expert_linears, children))]
+    parameters = [linear._parameters for linear in linears]
+    weights = [*map(_weight_of, parameters)]
+    pointers = [*map(torch.Tensor.data_ptr, weights)]
+    return modules, list(modules.values()), children, linears, parameters, weights, pointers
+
+
+def _grouped_experts_live(block, stacked):
+    """False once an expert changes: per-forward identity checks, data_ptr for weight.data, type for __class__."""
+    snapshot = getattr(stacked, "snapshot", None)  # an older build pickled a plain tuple
+    if snapshot is None:
         return False
-    for buffer, name in zip(stacked, _EXPERT_PROJECTIONS):
-        for index in range(len(experts) if every else 1):
-            linear = getattr(experts[index], name, None)
-            if (
-                type(linear) is not torch.nn.Linear
-                or linear.weight.dtype != buffer.dtype
-                or linear.weight.data_ptr() != buffer[index].data_ptr()
-            ):
-                return False
-    return True
+    modules, experts, children, linears, parameters, weights, pointers = snapshot
+    try:
+        # Module == is identity; Tensor == is elementwise, hence `is` for weights.
+        return (
+            block.experts._modules is modules
+            and [*modules.values()] == experts
+            and [*itertools.chain.from_iterable(map(_expert_linears, children))] == linears
+            and {*map(type, linears)} == {torch.nn.Linear}
+            and all(map(operator.is_, map(_weight_of, parameters), weights))
+            and [*map(torch.Tensor.data_ptr, weights)] == pointers
+        )
+    except KeyError:  # a projection or its weight is gone (removed, parametrized)
+        return False
 
 
 def _grouped_experts(block):
-    """Stack the expert weights once into [E, out, in] buffers and point each expert's weights at its slice,
-    so no weight is held twice. The Parameter objects stay the same (an optimizer built earlier still owns
-    them). None when the experts are not plain bf16 / fp16 linears on a device torch._grouped_mm serves."""
+    """Stacks expert weights into [E, out, in] buffers the experts alias; Parameters kept so an
+    earlier optimizer owns them. None unless bf16 / fp16 linears on a torch._grouped_mm device."""
     cached = block.__dict__.get("_unsloth_grouped_experts", _MISSING)
-    if cached is not _MISSING and (
-        cached is None or _grouped_experts_live(block, cached, every = False)
-    ):
+    if cached is not _MISSING and (cached is None or _grouped_experts_live(block, cached)):
         return cached
     # A concurrent first generate waits, so no graph is captured over half re-pointed experts.
     with _STACK_LOCK:
         cached = block.__dict__.get("_unsloth_grouped_experts", _MISSING)
-        if cached is not _MISSING and (
-            cached is None or _grouped_experts_live(block, cached, every = False)
-        ):
+        if cached is not _MISSING and (cached is None or _grouped_experts_live(block, cached)):
             return cached
         return _stack_experts(block)
 
@@ -527,10 +568,15 @@ def _stack_experts(block):
         first is not None
         and isinstance(getattr(first, "gate_proj", None), torch.nn.Linear)
         and all(_plain_expert(expert, first.gate_proj.weight.dtype) for expert in experts)
+        and _weights_are_distinct(experts)
     ):
         grouped_mm = _grouped_mm_for((first.gate_proj.weight, first.down_proj.weight))
+        if grouped_mm is _NO_VERDICT:
+            return None  # the loop for this call; not cached, so the next call probes again
     elif first is not None and any(p.is_cuda for p in first.parameters()):
-        _log_fallback("experts are not plain bias-free nn.Linear layers (quantized or adapters)")
+        _log_fallback(
+            "experts are not plain bias-free nn.Linear layers (quantized, adapters or shared weights)"
+        )
     if grouped_mm is not None:
         stacked = []
         for name in _EXPERT_PROJECTIONS:
@@ -538,7 +584,8 @@ def _stack_experts(block):
             for index, expert in enumerate(experts):
                 getattr(expert, name).weight.data = buffer[index]
             stacked.append(buffer)
-        stacked = (*stacked, grouped_mm)
+        stacked = _ExpertStack((*stacked, grouped_mm))
+        stacked.snapshot = _snapshot_experts(experts)
         # model.to("cpu") moves the experts' parameters but not this tuple: drop it so the GPU stack is freed.
         drop_on_move(block, "_unsloth_grouped_experts")
     block.__dict__["_unsloth_grouped_experts"] = stacked
@@ -593,8 +640,7 @@ def _is_host_synced_moe_infer(cls) -> bool:
 
 
 def prepare_remote_moe_for_inference(model):
-    """Patch remote MoE blocks whose eval `moe_infer` syncs the host per layer (LLaDA2) to the grouped dispatch.
-    Training, LoRA-wrapped or quantized experts and CPU tensors keep the original path."""
+    """LLaDA2-style eval moe_infer goes grouped; training, LoRA, quantized, CPU keep original."""
     patched = []
     for module in model.modules():
         cls = type(module)
@@ -605,8 +651,7 @@ def prepare_remote_moe_for_inference(model):
         ):
             cls.moe_infer = _grouped_moe_infer(cls.__dict__["moe_infer"])
             patched.append(cls.__name__)
-        # Re-decide stacks that went stale (LoRA added, model moved or reloaded, dtype changed) or were
-        # refused earlier (e.g. first seen on the CPU), so a stale buffer is neither used nor kept alive.
+        # Stale or refused stacks are re-decided; stale buffers are never used or kept alive.
         cached = module.__dict__.get("_unsloth_grouped_experts", _MISSING)
         if cached is not _MISSING and (cached is None or not _grouped_experts_live(module, cached)):
             module.__dict__.pop("_unsloth_grouped_experts")

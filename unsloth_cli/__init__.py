@@ -125,6 +125,11 @@ _load_every_command = not _windows_studio_mutation_entry and (
 )
 del _cli_args
 
+# Before any command module: several import studio.backend at module level.
+from unsloth_cli._studio_package import use_own_studio_package as _use_own_studio_package
+
+_use_own_studio_package()
+
 if _load_every_command:
     from unsloth_cli.commands.train import train
     from unsloth_cli.commands.inference import inference
@@ -314,7 +319,7 @@ def _register_command(app, name):
             start_app,
             name = "start",
             help = "Start a coding agent (Claude, Codex, OpenClaw, OpenCode, Hermes, Pi, dsh, Vibe, "
-            "VS Code) against Unsloth.",
+            "VS Code, Antigravity) against Unsloth.",
         )
     elif name == "mcp":
         from unsloth_cli.commands.mcp import mcp_app

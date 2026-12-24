@@ -3,14 +3,12 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 let vite: ViteDevServer;
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true, hmr: false },
-  });
+  vite = await createSsrServer();
 });
 after(async () => {
   await vite.close();
@@ -158,12 +156,18 @@ test("the monitor reloads on first contact and each reconnect only", async () =>
     await settle(() => puts.length === 6);
     assert.deepEqual(puts[5].models, ["typed", "gamma", "omega"]);
 
+    Object.assign(saved, { manual_models: ["gamma"] });
+    served = ["omega"];
+    await settle(() => puts.length === 7);
+    assert.deepEqual(puts[6].models, ["typed", "gamma", "omega"]);
+    await settle(() => row().manualModels?.join() === "gamma");
+
     store.setState({ providers: [{ ...row(), autoReloadModels: false }] });
     served = null;
     await idle();
     served = ["gamma", "epsilon"];
     await idle();
-    assert.equal(puts.length, 6);
+    assert.equal(puts.length, 7);
   } finally {
     stop();
   }

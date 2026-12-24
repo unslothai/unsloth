@@ -18,8 +18,7 @@ PWSH_CRASH_BANNER = "The PowerShell process will exit"
 PWSH = shutil.which("pwsh") or shutil.which("powershell")
 
 
-# xdist workers sharing one $HOME race on pwsh's StartupProfileData cache and crash;
-# one cache dir per worker removes the race.
+# Workers sharing $HOME race on pwsh's StartupProfileData cache and crash; one dir per worker.
 _CACHE_ROOT = None
 
 
@@ -34,9 +33,10 @@ def _pwsh_cache_dir() -> str:
 
 
 def pwsh_env(env: dict | None = None) -> dict:
-    """Copy of env (default os.environ) with XDG_CACHE_HOME set to the private pwsh cache."""
+    """Copy of env with the private pwsh cache, minus PYTEST_CURRENT_TEST (a long test id stops pwsh starting on Linux)."""
     env = dict(os.environ if env is None else env)
     env["XDG_CACHE_HOME"] = _pwsh_cache_dir()
+    env.pop("PYTEST_CURRENT_TEST", None)
     return env
 
 
@@ -53,7 +53,6 @@ def _crash_reason(proc: subprocess.CompletedProcess) -> str | None:
         except ValueError:
             name = f"signal {-proc.returncode}"
         return f"killed by {name}"
-    # Streams may be bytes or str depending on the caller.
     captured = [stream for stream in (proc.stdout, proc.stderr) if stream]
     if any(isinstance(stream, bytes) for stream in captured):
         streams = b"".join(

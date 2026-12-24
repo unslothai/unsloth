@@ -85,6 +85,32 @@ def _write_gguf(path: Path, architecture: str = "llama") -> Path:
     return path
 
 
+# Placement reads the host's total RAM (the pinned-host share, #19231). Pin one host so a launch decides the same on a
+# 16 GB runner as on a large one; the tests about host RAM set their own after this.
+_PINNED_HOST_TOTAL_MIB = 256 * 1024
+
+
+@pytest.fixture(autouse = True)
+def _pinned_host_ram(monkeypatch):
+    monkeypatch.setattr(
+        LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: _PINNED_HOST_TOTAL_MIB)
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_cgroup_memory_limit_mib", staticmethod(lambda: None))
+
+
+# iGPU budgets are capped by available host RAM (#24261); pin it so runner RAM can't shift picks.
+_PINNED_HOST_AVAILABLE_MIB = 240 * 1024
+
+
+@pytest.fixture(autouse = True)
+def _pinned_host_available_ram(monkeypatch):
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_available_system_memory_mib",
+        staticmethod(lambda: _PINNED_HOST_AVAILABLE_MIB),
+    )
+
+
 def _backend(tmp_path: Path, *, vulkan: bool, memory):
     backend = LlamaCppBackend()
     gguf = _write_gguf(tmp_path / "model.gguf")
@@ -641,6 +667,9 @@ def test_auto_classifies_placement_on_the_device_flags_the_child_gets(tmp_path):
     assert backend.spec_fallback_reason == "mtp_partial_offload"
 
 
+_DFLASH_CUDA_DEPTH = llama_cpp_module._DFLASH_DRAFT_N_MAX_RESIDENT["cuda"]
+
+
 def _hybrid_reserve_backend(tmp_path: Path, *, caps = None):
     """Hybrid Mamba on a 24 GB card, with only target rollback state affecting MTP cost."""
     gb = 1024**3
@@ -731,6 +760,9 @@ def _recorded_mtp_reserve_and_callbacks(backend, gguf, **load_kwargs):
 def test_a_cpu_pinned_drafter_still_pays_the_hybrid_target_rollback(tmp_path):
     # -ngld 0 offloads only the drafter; rollback snapshots and verify rows stay on the GPU.
     backend, gguf, sidecar = _hybrid_reserve_backend(tmp_path)
+    # DFlash prices its own default depth on discrete CUDA (test_dflash_draft_n_max.py).
+    backend._mtp_draft_gpu_backend = lambda binary = None: "cuda"
+    depth = _DFLASH_CUDA_DEPTH
 
     charged = _recorded_mtp_reserve_std(
         backend,
@@ -740,14 +772,16 @@ def test_a_cpu_pinned_drafter_still_pays_the_hybrid_target_rollback(tmp_path):
         extra_args = ["--spec-draft-ngl", "0"],
     )
 
-    rollback = backend._mamba_recurrent_state_bytes(n_parallel = 4) * 2
+    rollback = backend._mamba_recurrent_state_bytes(n_parallel = 4) * depth
     assert rollback > 0
-    assert set(charged) == {rollback + backend._spec_verify_rows_bytes(4, 2)}
+    assert set(charged) == {rollback + backend._spec_verify_rows_bytes(4, depth)}
 
 
 def test_the_cpu_drafter_reserve_still_reprices_per_slot_candidate(tmp_path):
     # A callback without _np / _n_ubatch raises TypeError, silently swallowed into --fit on.
     backend, gguf, sidecar = _hybrid_reserve_backend(tmp_path)
+    backend._mtp_draft_gpu_backend = lambda binary = None: "cuda"
+    depth = _DFLASH_CUDA_DEPTH
 
     _charged, callbacks = _recorded_mtp_reserve_and_callbacks(
         backend,
@@ -763,8 +797,8 @@ def test_the_cpu_drafter_reserve_still_reprices_per_slot_candidate(tmp_path):
     assert fn is not None
     for slots in (1, 2, 4):
         assert fn(8192, _np = slots, _n_ubatch = 512) == (
-            backend._mamba_recurrent_state_bytes(n_parallel = slots) * 2
-            + backend._spec_verify_rows_bytes(slots, 2)
+            backend._mamba_recurrent_state_bytes(n_parallel = slots) * depth
+            + backend._spec_verify_rows_bytes(slots, depth)
         )
     assert fn(2048, _np = 4, _n_ubatch = 512) == fn(131072, _np = 4, _n_ubatch = 512)
 
@@ -802,8 +836,9 @@ def test_a_pass_through_drafter_pays_the_rollback_its_type_calls_for(
 
 @pytest.mark.parametrize("requested_depth", [None, 2])
 def test_a_pass_through_spec_block_budgets_the_depth_the_build_defaults_to(
-    tmp_path, requested_depth
+    tmp_path, requested_depth, monkeypatch
 ):
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     # Extras own the spec block, so no --spec-draft-n-max is emitted: the build default runs.
     backend, gguf, _sidecar = _hybrid_reserve_backend(
         tmp_path,
@@ -823,6 +858,7 @@ def test_a_pass_through_spec_block_budgets_the_depth_the_build_defaults_to(
 
 
 def test_a_legacy_build_inherits_its_own_draft_depth_variable(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     # Legacy builds spell it --draft-max / LLAMA_ARG_DRAFT_MAX.
     backend, gguf, _sidecar = _hybrid_reserve_backend(
         tmp_path,
@@ -844,6 +880,7 @@ def test_a_legacy_build_inherits_its_own_draft_depth_variable(tmp_path, monkeypa
 
 
 def test_a_post_rename_build_ignores_the_legacy_depth_variable(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     backend, gguf, _sidecar = _hybrid_reserve_backend(
         tmp_path,
         caps = {
@@ -864,7 +901,8 @@ def test_a_post_rename_build_ignores_the_legacy_depth_variable(tmp_path, monkeyp
     assert set(charged) == {16 * base}
 
 
-def test_an_unreadable_help_budgets_the_deepest_shipped_draft_depth(tmp_path):
+def test_an_unreadable_help_budgets_the_deepest_shipped_draft_depth(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     backend, gguf, _sidecar = _hybrid_reserve_backend(
         tmp_path,
         caps = {
@@ -992,10 +1030,12 @@ def test_auto_still_drops_mla_mtp_past_the_floor_or_off_the_list(
     assert backend.spec_fallback_reason == "drafter_no_vram"
 
 
-def test_auto_still_drops_a_sidecar_drafter_on_a_fast_mla_target(tmp_path, monkeypatch):
-    """The context exception is for the embedded head, not a DSpark sidecar Auto picked."""
+@pytest.mark.parametrize("floor, kept", [(4096, True), (8192, False)])
+def test_a_dspark_sidecar_on_a_fast_mla_target_pays_context_down_to_the_floor(
+    tmp_path, monkeypatch, floor, kept
+):
     backend, gguf = _tight_embedded_mtp_backend(
-        tmp_path, monkeypatch, architecture = "glm5-next", floor = 4096
+        tmp_path, monkeypatch, architecture = "glm5-next", floor = floor
     )
     sidecar = tmp_path / "dspark-model-Q8_0.gguf"
     sidecar.write_bytes(b"draft")
@@ -1005,9 +1045,14 @@ def test_auto_still_drops_a_sidecar_drafter_on_a_fast_mla_target(tmp_path, monke
     result = _launch_auto_8k(backend, gguf, n_ctx = 0, dspark_draft_path = str(sidecar))
 
     cmd = result["cmd"]
-    assert "draft-dspark" not in cmd and "draft-mtp" not in cmd
-    assert cmd[cmd.index("-c") + 1] == "8192"
-    assert backend.spec_fallback_reason == "drafter_no_vram"
+    if kept:
+        assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+        assert cmd[cmd.index("-c") + 1] == "4096"
+        assert backend.spec_fallback_reason != "drafter_no_vram"
+    else:
+        assert "draft-dspark" not in cmd and "draft-mtp" not in cmd
+        assert cmd[cmd.index("-c") + 1] == "8192"
+        assert backend.spec_fallback_reason == "drafter_no_vram"
 
 
 def test_auto_drops_the_drafter_when_only_the_target_fits(tmp_path):
@@ -1416,6 +1461,525 @@ def test_forcing_the_drafter_overrides_the_vram_drop(tmp_path):
     assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
     assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
     assert backend.spec_fallback_reason is None
+
+
+def _spilled_moe_backend(
+    tmp_path: Path,
+    *,
+    card_mib: int,
+    moe: bool = True,
+    architecture: str = "inkling2_loop",
+    loop_count: Optional[int] = 2,
+    kv_gb: float = 1.0,
+    n_cards: int = 1,
+):
+    """A 16 GB Inkling 2 Mini target with 15 GB of routed experts and a 1 GB DSpark reserve on cards that cannot hold it."""
+    gb = 1024**3
+    backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 1.0)
+    cards = [(i, card_mib, card_mib) for i in range(n_cards)]
+    backend._get_gpu_memory = lambda _binary = None, **_kw: list(cards)
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(i, f) for i, f, _t in cards]
+    backend._select_gpus = lambda *args, **kwargs: (None, True)
+    backend._select_gpus_split_aware = lambda *args, **kwargs: (None, True)
+    backend._estimate_kv_cache_bytes = lambda *args, **kwargs: int(kv_gb * gb)
+    # A discrete card on any host: a Mac's GPU is unified memory, which the check leaves alone.
+    backend._discrete_gpu_for_expert_spill = lambda *args, **kwargs: True
+
+    def read_metadata(_path):
+        backend._n_layers = 24
+        backend._n_experts = 128 if moe else None
+        backend._architecture = architecture
+        backend._loop_count = loop_count
+
+    backend._read_gguf_metadata = read_metadata
+    backend._gguf_tensor_scan = lambda _path: (None, {}, 15 * gb if moe else 0)
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "supports_fit_target": True,
+        "supports_ngram_mod": True,
+        # Keeps the requested slot count instead of the one-slot fallback.
+        "supports_kv_unified": True,
+    }
+    return backend, gguf, sidecar
+
+
+def test_auto_drops_a_sidecar_that_leaves_a_spilled_moe_few_experts(tmp_path):
+    """#21204: on a 10 GB card the GPU keeps under half of the experts even without the drafter."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--fit") + 1] == "on"
+    assert "--model-draft" not in cmd
+    assert "draft-dspark" not in cmd
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+    # Same bookkeeping as the fits-alone drop, so a repeat Apply dedupes.
+    assert backend.spec_drafter_kind == "dspark"
+    assert backend.mtp_draft_path == str(sidecar)
+
+
+def test_auto_drops_a_sidecar_on_a_shallow_spill_too(tmp_path):
+    """#21204: UD-IQ3_XXS keeping 86% of its experts decoded 0.44x of off with DSpark on an L4."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 16 * 1024)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--fit") + 1] == "on"
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+def _dsv41_spilled_backend(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    available_gib: int = 236,
+    card_mib: int = 32607,
+    free_mib: int = 30_000,
+):
+    """DeepSeek-V4.1-Flash-1214 UD-IQ1_S, 120 GB of routed experts, its DSpark, one ``card_mib`` card, 241 GiB host."""
+    gb = 1024**3
+    monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
+    for key in list(os.environ):
+        if key.startswith(("LLAMA_MOE_CACHE", "UNSLOTH_MOE", "UNSLOTH_DSV41")):
+            monkeypatch.delenv(key)
+    backend, gguf, sidecar = _spilled_moe_backend(
+        tmp_path, card_mib = card_mib, architecture = "deepseek41", loop_count = None
+    )
+    target = gguf.rename(tmp_path / llama_cpp_module._DSV41_EXPERT_FIRST_MODEL)
+    sidecar = sidecar.rename(tmp_path / llama_cpp_module._DSV41_EXPERT_FIRST_DRAFT)
+    backend._get_gguf_size_bytes = lambda path: (1 * gb if str(path) == str(sidecar) else 125 * gb)
+    backend._gguf_tensor_scan = lambda _path: (None, {}, 120 * gb)
+    backend._estimate_mtp_overhead_bytes = lambda *args, **kwargs: 9 * gb
+
+    def read_metadata(_path):
+        backend._n_layers = 40
+        backend._n_experts = 384
+        backend._expert_used_count = 6
+        backend._architecture = "deepseek41"
+        backend._loop_count = None
+        backend._context_length = 1048576
+
+    backend._read_gguf_metadata = read_metadata
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "fit_measures_borrowed_drafts": True,
+        "supports_moe_cache_auto": True,
+    }
+    backend._mtp_draft_gpu_backend = lambda *args, **kwargs: "cuda"
+    # A desktop session holds some VRAM: free sits under the 31 GiB floor, the card's total does not.
+    backend._get_gpu_memory = lambda _binary = None, **_kw: [(0, free_mib, card_mib)]
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(0, free_mib)]
+    # MemTotal 241 GiB; MemAvailable at plan time sits under the 240 GiB floor.
+    backend._host_memory_capacity_mib = lambda: 241 * 1024
+    backend._available_system_memory_mib = lambda: available_gib * 1024
+    return backend, target, sidecar
+
+
+def _launch_dsv41(backend, gguf, sidecar, **kwargs):
+    kwargs.setdefault("speculative_type", "auto")
+    return _launch(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+        **kwargs,
+    )["cmd"]
+
+
+def test_auto_drops_dspark_for_dsv41_experts_on_a_32gb_card(tmp_path, monkeypatch):
+    backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch)
+
+    cmd = _launch_dsv41(backend, gguf, sidecar)
+
+    assert "--model-draft" not in cmd
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+def test_auto_drops_dspark_for_dsv41_experts_on_a_24gb_card(tmp_path, monkeypatch):
+    backend, gguf, sidecar = _dsv41_spilled_backend(
+        tmp_path, monkeypatch, card_mib = 24564, free_mib = 23_700
+    )
+
+    cmd = _launch_dsv41(backend, gguf, sidecar)
+
+    assert "--model-draft" not in cmd
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+def test_dsv41_24g_kill_switch_keeps_dspark(tmp_path, monkeypatch):
+    backend, gguf, sidecar = _dsv41_spilled_backend(
+        tmp_path, monkeypatch, card_mib = 24564, free_mib = 23_700
+    )
+    monkeypatch.setenv("UNSLOTH_DSV41_EXPERT_FIRST_24G", "0")
+
+    cmd = _launch_dsv41(backend, gguf, sidecar)
+
+    assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
+@pytest.mark.parametrize("case", ["kill_switch", "explicit_dspark"])
+def test_dsv41_expert_first_leaves_dspark_otherwise(tmp_path, monkeypatch, case):
+    backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch)
+    if case == "kill_switch":
+        monkeypatch.setenv("UNSLOTH_DSV41_EXPERT_FIRST", "0")
+    spec = "dspark" if case == "explicit_dspark" else "auto"
+
+    cmd = _launch_dsv41(backend, gguf, sidecar, speculative_type = spec)
+
+    assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
+@pytest.mark.parametrize(
+    "ctx, switch, spec, free, available, veto, drop",
+    [
+        (131072, "1", "auto", 32111, 241, False, True),
+        (160000, "1", "auto", 32111, 241, False, True),
+        (160768, "1", "auto", 32202, 500, False, True),
+        (131072, None, "auto", 32111, 241, False, True),
+        (160000, None, "auto", 32111, 241, False, True),
+        (131072, "0", "auto", 32111, 241, False, False),
+        (131072, "off", "auto", 32111, 241, False, False),
+        (131072, "junk", "auto", 32111, 241, False, True),
+        (131072, "1", "dspark", 32111, 241, False, False),
+        (131072, "1", "auto", 32111, 241, True, False),
+        (131072, "1", "auto", 30000, 241, False, False),
+        (131072, "1", "auto", 32111, 229, False, False),
+        (130816, "1", "auto", 32111, 241, False, False),
+        (161024, "1", "auto", 32111, 241, False, False),
+    ],
+)
+def test_dsv41_fixed_context_auto_spec(
+    tmp_path, monkeypatch, ctx, switch, spec, free, available, veto, drop
+):
+    backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch, available_gib = available)
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {**caps, "supports_fit_ctx": True}
+    backend._get_gpu_memory = lambda _binary = None, **_kw: [(0, free, 32607)]
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(0, free)]
+    if switch is not None:
+        monkeypatch.setenv("UNSLOTH_DSV41_FIXED_EXPERT_FIRST", switch)
+    if veto:
+        monkeypatch.setenv("UNSLOTH_DSV41_EXPERT_FIRST", "0")
+
+    cmd = _launch(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        speculative_type = spec,
+        n_ctx = ctx,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+    )["cmd"]
+
+    assert cmd[cmd.index("-c") + 1] == str(ctx)
+    assert cmd[cmd.index("--fit-ctx") + 1] == str(ctx)
+    if drop:
+        assert "--model-draft" not in cmd
+        assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+        assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
+        assert backend.spec_fallback_reason == "drafter_moe_spill"
+    else:
+        assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
+        assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
+@pytest.mark.parametrize(
+    "ctx, env_kv, spec, free, total, available, drop",
+    [
+        (131072, {}, "auto", 23700, 24564, 241, True),
+        (163840, {}, "auto", 24109, 24564, 241, True),
+        (189440, {}, "auto", 24124, 24576, 251, True),
+        (189696, {}, "auto", 24124, 24576, 251, False),
+        (131072, {"UNSLOTH_DSV41_FIXED_EXPERT_FIRST": "0"}, "auto", 24109, 24564, 241, False),
+        (131072, {"UNSLOTH_DSV41_EXPERT_FIRST_24G": "0"}, "auto", 24109, 24564, 241, False),
+        (131072, {}, "dspark", 24109, 24564, 241, False),
+        (131072, {}, "auto", 22000, 24564, 241, False),
+        (131072, {}, "auto", 24109, 24564, 229, False),
+    ],
+)
+def test_dsv41_24g_fixed_context_auto_spec(
+    tmp_path, monkeypatch, ctx, env_kv, spec, free, total, available, drop
+):
+    backend, gguf, sidecar = _dsv41_spilled_backend(
+        tmp_path, monkeypatch, available_gib = available, card_mib = total, free_mib = free
+    )
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {**caps, "supports_fit_ctx": True}
+    for k, v in env_kv.items():
+        monkeypatch.setenv(k, v)
+
+    cmd = _launch(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        speculative_type = spec,
+        n_ctx = ctx,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+    )["cmd"]
+
+    assert cmd[cmd.index("-c") + 1] == str(ctx)
+    assert cmd[cmd.index("--fit-ctx") + 1] == str(ctx)
+    if drop:
+        assert "--model-draft" not in cmd
+        assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+        assert backend.spec_fallback_reason == "drafter_moe_spill"
+    else:
+        assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
+        assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
+@pytest.mark.parametrize(
+    "switch, extras, spec, drop",
+    [
+        (None, ["--seed", "42"], "auto", True),
+        ("1", ["--seed", "42"], "auto", True),
+        ("1", ["-t", "8", "-tb", "16", "--temp=0.7", "--top-k", "20"], "auto", True),
+        ("1", ["--seed", "42", "--cache-type-k", "f16"], "auto", False),
+        ("1", ["--seed", "42"], "dspark", False),
+        ("0", ["--seed", "42"], "auto", False),
+    ],
+)
+def test_dspark_spill_preserves_extra_args(tmp_path, monkeypatch, switch, extras, spec, drop):
+    if switch is None:
+        monkeypatch.delenv("UNSLOTH_DSPARK_SPILL_EXTRAS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_DSPARK_SPILL_EXTRAS", switch)
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    cmd = _launch_auto_8k(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        extra_args = extras,
+        speculative_type = spec,
+    )["cmd"]
+    assert ("--model-draft" not in cmd) is drop
+    assert backend.spec_fallback_reason == ("drafter_moe_spill" if drop else None)
+    start = cmd.index(extras[0])
+    assert cmd[start : start + len(extras)] == extras
+
+
+def test_dsv41_seed_keeps_expert_first(tmp_path, monkeypatch):
+    backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch)
+    monkeypatch.delenv("UNSLOTH_DSPARK_SPILL_EXTRAS", raising = False)
+    cmd = _launch_dsv41(backend, gguf, sidecar, extra_args = ["--seed", "42"])
+    assert "--model-draft" not in cmd
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
+    assert cmd[cmd.index("--seed") + 1] == "42"
+
+
+def test_a_target_that_fits_keeps_its_sidecar(tmp_path):
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 24 * 1024)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_chosen_sidecar_on_a_spilled_moe_is_kept(tmp_path):
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+
+    result = _launch_auto_8k(
+        backend, gguf, dspark_draft_path = str(sidecar), speculative_type = "dspark"
+    )
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_spilled_dense_target_keeps_its_sidecar(tmp_path):
+    """Dense layers on the CPU are read once per verify batch, so the expert gate does not apply."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024, moe = False)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_spilled_moe_outside_inkling_2_keeps_its_sidecar(tmp_path):
+    """The cut was measured on Inkling 2 Mini only."""
+    backend, gguf, sidecar = _spilled_moe_backend(
+        tmp_path, card_mib = 10 * 1024, architecture = "deepseek4"
+    )
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_spilled_inkling_2_small_keeps_its_sidecar(tmp_path):
+    """Small is the unlooped inkling2 layout; the cut was measured on Mini."""
+    backend, gguf, sidecar = _spilled_moe_backend(
+        tmp_path, card_mib = 10 * 1024, architecture = "inkling2", loop_count = None
+    )
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_the_visit_indexed_mini_layout_is_gated_too(tmp_path):
+    """Mini's legacy GGUF is inkling2 with loop keys."""
+    backend, gguf, sidecar = _spilled_moe_backend(
+        tmp_path, card_mib = 10 * 1024, architecture = "inkling2", loop_count = 2
+    )
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    assert "draft-dspark" not in result["cmd"]
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+@pytest.mark.parametrize(
+    "how, dropped",
+    [
+        ("default", False),
+        # The later spill raise only lowers the share, so the bound priced at 512 still holds.
+        ("spill_raise", False),
+        ("user_ubatch", True),
+    ],
+)
+def test_the_share_is_bounded_at_the_micro_batch_set_before_the_check(
+    tmp_path, monkeypatch, how, dropped
+):
+    """At 14 GB the experts look resident enough at 512 and not at a user-set 2048."""
+    monkeypatch.setattr(llama_cpp_module, "_SIDECAR_SPILL_MIN_RESIDENT_SHARE", 0.65)
+    mib = 1024 * 1024
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 14 * 1024)
+    # A compute buffer of 1 MiB per micro-batch row: 0.5 GB at 512, 2 GB at 2048.
+    backend._estimate_compute_buffer_bytes = lambda n_ubatch = None, **kw: (n_ubatch or 512) * mib
+    if how == "spill_raise":
+        monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "on")
+    batch = {"n_batch": 2048, "n_ubatch": 2048} if how == "user_ubatch" else {}
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar), **batch)
+
+    cmd = result["cmd"]
+    assert ("draft-dspark" not in cmd) is dropped
+    assert backend.spec_fallback_reason == ("drafter_moe_spill" if dropped else None)
+
+
+def test_a_unified_memory_gpu_leaves_the_sidecar_alone(tmp_path):
+    """A ROCm APU or integrated CUDA GPU has no host-RAM experts to stream."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    backend._discrete_gpu_for_expert_spill = lambda *args, **kwargs: False
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_two_device_spill_leaves_the_sidecar_alone(tmp_path):
+    """Per-device placement can spill differently from a pooled figure, so only one card is priced."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 6 * 1024, n_cards = 2)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_selected_igpu_beside_the_card_leaves_the_sidecar_alone(tmp_path):
+    """A discrete card plus a Vulkan iGPU (total 0) launches two devices, so the single-card estimate does not apply."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    cards = [(0, 10 * 1024, 10 * 1024), (1, 4 * 1024, 0)]
+    backend._get_gpu_memory = lambda _binary = None, **_kw: list(cards)
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(i, f) for i, f, _t in cards]
+    backend._is_vulkan_backend = lambda _binary = None: True
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar), gpu_ids = [0, 1])
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--fit-target", "8192"], {}),
+        (["--rpc", "10.0.0.2:50052"], {}),
+        (["--cache-type-k", "f16", "--cache-type-v", "q4_0"], {}),
+        (["--flash-attn", "auto"], {}),
+        ([], {"LLAMA_ARG_FIT_TARGET": "8192"}),
+        ([], {"LLAMA_ARG_RPC": "10.0.0.2:50052"}),
+    ],
+)
+def test_pass_through_llama_server_settings_leave_the_sidecar_alone(
+    tmp_path, monkeypatch, extra_args, env
+):
+    """Pass-through flags and LLAMA_ARG_* env can change any term the estimate prices."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar), extra_args = extra_args)
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_micro_batch_above_the_priced_context_leaves_the_sidecar_alone(tmp_path):
+    """Auto context prices the spill at 8192, where llama.cpp caps a 32768 micro-batch."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    backend._context_length = 131072
+
+    result = _launch_auto_8k(
+        backend,
+        gguf,
+        n_ctx = 0,
+        dspark_draft_path = str(sidecar),
+        n_batch = 32768,
+        n_ubatch = 32768,
+    )
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_spill_that_fewer_slots_remove_keeps_the_sidecar(tmp_path):
+    """Slot KV, not weights, is what spills: the slot pass puts the target on the 24 GB card."""
+    gb = 1024**3
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 24 * 1024)
+    backend._estimate_kv_cache_bytes = lambda *args, n_parallel = 1, **kwargs: (n_parallel * gb // 2)
+    # The real selectors, so the slot pass can find a count that fits.
+    del backend._select_gpus, backend._select_gpus_split_aware
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar), n_parallel = 32)
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+    assert cmd[cmd.index("--fit") + 1] == "off"
+    assert int(cmd[cmd.index("--parallel") + 1]) < 32
 
 
 def test_an_embedded_mtp_head_is_dropped_too(tmp_path):
@@ -2517,18 +3081,18 @@ _UNMAPPED_IDS = ["no-mmap", "load-mode-none", "load-mode-none-equals", "no-direc
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_an_oversized_unmapped_load_is_remapped_instead_of_refused(
+def test_an_oversized_unmapped_load_keeps_the_mode_with_a_warning(
     tmp_path, monkeypatch, extra_args
 ):
-    """Launch with pageable argv and a warning naming the override, not a silent undo."""
+    """#25647: the mode is the user's choice, so it launches as asked and the warning says so."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
 
     cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
 
     assert cmd, "the unmapped oversized load never spawned llama-server"
-    assert not _unmapped_tokens(cmd), f"the child still loads unmapped: {cmd}"
-    assert "memory mapping instead" in (backend.last_load_warning or "")
+    assert _unmapped_tokens(cmd) == list(extra_args), f"the load lost the mode it asked for: {cmd}"
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
@@ -2545,32 +3109,38 @@ def test_an_unmapped_load_that_fits_is_left_exactly_as_asked(tmp_path, monkeypat
     assert backend.last_load_warning is None
 
 
-def test_the_override_keeps_a_lock_rather_than_dropping_it(tmp_path, monkeypatch):
-    """`mlock` is unmapped too, but it also says "keep this in RAM". The pageable
-    equivalent is `mmap+mlock`, which upstream mmaps, so the request survives the
-    override instead of being silently discarded."""
+@pytest.mark.parametrize("keep_lock", [False, True], ids = ["default", "kill-switch"])
+def test_the_override_maps_a_lock_and_drops_it_unless_kept(tmp_path, monkeypatch, keep_lock):
+    """`mlock` is unmapped too, and also says "keep this in RAM". Locking a load larger than
+    the RAM left is an OOM kill (mmap+mlock pins every page), so the override maps it
+    unlocked; UNSLOTH_OVERSIZED_KEEP_MLOCK=1 carries the lock onto mmap+mlock as before."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
+    if keep_lock:
+        monkeypatch.setenv("UNSLOTH_OVERSIZED_KEEP_MLOCK", "1")
+    else:
+        monkeypatch.delenv("UNSLOTH_OVERSIZED_KEEP_MLOCK", raising = False)
 
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "mlock"])["cmd"]
 
     assert cmd, "the unmapped oversized load never spawned llama-server"
     _modes = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--load-mode" and i + 1 < len(cmd)]
-    assert _modes == ["mmap+mlock"], f"the lock was not carried onto a mapping: {cmd}"
+    assert _modes == (["mmap+mlock"] if keep_lock else ["mmap"]), cmd
     assert "memory mapping instead" in (backend.last_load_warning or "")
+    assert ("without the lock" in (backend.last_load_warning or "")) is not keep_lock
 
 
 def test_the_override_reaches_the_env_twin_llama_cpp_reads_first(tmp_path, monkeypatch):
     """llama.cpp reads LLAMA_ARG_* before argv, so the env twin of the override must be set too."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
-    monkeypatch.setenv("LLAMA_ARG_NO_MMAP", "1")
+    monkeypatch.setenv("LLAMA_ARG_MLOCK", "1")
 
     launched = _launch(backend, gguf)
 
     assert launched["cmd"], "the unmapped oversized load never spawned llama-server"
-    assert "LLAMA_ARG_NO_MMAP" not in launched["env"]
-    assert "memory mapping instead" in (backend.last_load_warning or "")
+    assert "LLAMA_ARG_MLOCK" not in launched["env"]
+    assert "without the lock" in (backend.last_load_warning or "")
 
 
 def _override_log(monkeypatch):
@@ -2587,10 +3157,8 @@ def _override_log(monkeypatch):
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_the_warning_opt_out_never_disables_the_pageable_override(
-    tmp_path, monkeypatch, extra_args
-):
-    """UNSLOTH_ALLOW_HOST_OFFLOAD only silences the warning; the pageable override must still apply."""
+def test_the_warning_opt_out_keeps_the_mode_and_only_logs(tmp_path, monkeypatch, extra_args):
+    """UNSLOTH_ALLOW_HOST_OFFLOAD only silences the warning; the chosen mode stays and is logged."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.setenv("UNSLOTH_ALLOW_HOST_OFFLOAD", "1")
     logged = _override_log(monkeypatch)
@@ -2598,9 +3166,9 @@ def test_the_warning_opt_out_never_disables_the_pageable_override(
     cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
 
     assert cmd, "the unmapped oversized load never spawned llama-server"
-    assert not _unmapped_tokens(cmd), f"the opt-out left the child loading unmapped: {cmd}"
+    assert _unmapped_tokens(cmd) == list(extra_args), cmd
     assert backend.last_load_warning is None
-    assert [line for line in logged if "Overriding the unmapped load mode" in line], logged
+    assert [line for line in logged if "keeping the unmapped load mode" in line], logged
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
@@ -2684,7 +3252,7 @@ _W96 = dict(carve_gb = 96, pal_pool_gb = 107.87)
 
 
 @pytest.mark.parametrize(
-    "setup, extra_args, keeps_none",
+    "setup, extra_args, fits",
     [
         (dict(_W96, model_gb = 97.12, ple_gb = 36.4), ["-lzm", "on-direct", "-ngl", "49"], True),
         (dict(_W96, model_gb = 97.12, ple_gb = 36.4), ["-lzm", "on", "-ngl", "49"], True),
@@ -2716,7 +3284,7 @@ _W96 = dict(carve_gb = 96, pal_pool_gb = 107.87)
     ],
 )
 def test_windows_rocm_apu_full_offload_prices_the_carve_out_apart_from_ram(
-    tmp_path, monkeypatch, setup, extra_args, keeps_none
+    tmp_path, monkeypatch, setup, extra_args, fits
 ):
     """#17605: weights in a Strix Halo carve-out are not Windows RAM, so --load-mode none stays."""
     backend, gguf = _windows_apu_backend(tmp_path, monkeypatch, **setup)
@@ -2725,8 +3293,9 @@ def test_windows_rocm_apu_full_offload_prices_the_carve_out_apart_from_ram(
         "cmd"
     ]
 
-    assert (_unmapped_tokens(cmd) == ["--load-mode", "none"]) is keeps_none, cmd
-    assert ("unified-memory APU" in (backend.last_load_warning or "")) is not keeps_none
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
+    assert ("unified-memory APU" in (backend.last_load_warning or "")) is not fits
+    assert ("kept the load mode you chose" in (backend.last_load_warning or "")) is not fits
 
 
 @pytest.mark.parametrize(
@@ -2761,16 +3330,17 @@ def test_windows_rocm_apu_managed_memory_gets_no_carve_out_credit(tmp_path, monk
         "cmd"
     ]
 
-    assert not _unmapped_tokens(cmd), cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 @pytest.mark.parametrize(
-    "gpu_layers, n_cpu_moe, keeps_none",
+    "gpu_layers, n_cpu_moe, fits",
     [(99, 0, True), (-1, 0, False), (99, 48, False)],
     ids = ["manual_all", "manual_auto_is_fitter", "manual_cpu_moe"],
 )
 def test_windows_rocm_apu_manual_placement_matches_the_launch(
-    tmp_path, monkeypatch, gpu_layers, n_cpu_moe, keeps_none
+    tmp_path, monkeypatch, gpu_layers, n_cpu_moe, fits
 ):
     """Manual -1 is the fitter's call and CPU experts stay in RAM, so neither earns the credit."""
     backend, gguf = _windows_apu_backend(tmp_path, monkeypatch, **_W96, model_gb = 62, ple_gb = 0)
@@ -2788,14 +3358,15 @@ def test_windows_rocm_apu_manual_placement_matches_the_launch(
         n_cpu_moe = n_cpu_moe,
     )["cmd"]
 
-    assert (_unmapped_tokens(cmd) == ["--load-mode", "none"]) is keeps_none, cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
+    assert ("kept the load mode you chose" in (backend.last_load_warning or "")) is not fits
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_an_oversized_unmapped_apu_load_is_paged_before_it_launches(
+def test_an_oversized_unmapped_apu_load_keeps_the_mode_with_a_warning(
     tmp_path, monkeypatch, extra_args
 ):
-    """The APU shortfall is the condition that drives the override, not whichever guard worded it first."""
+    """The APU shortfall carries the note, whichever guard worded it first."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 46 * 1024, monkeypatch = monkeypatch
     )
@@ -2803,9 +3374,9 @@ def test_an_oversized_unmapped_apu_load_is_paged_before_it_launches(
     cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
 
     assert cmd, "the unmapped oversized APU load never spawned llama-server"
-    assert not _unmapped_tokens(cmd), f"the APU child still loads unmapped: {cmd}"
+    assert _unmapped_tokens(cmd) == list(extra_args), cmd
     assert "unified-memory APU" in (backend.last_load_warning or "")
-    assert "memory mapping instead" in (backend.last_load_warning or "")
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
@@ -2868,8 +3439,8 @@ from core.inference.llama_server_args import resolve_effective_load_state  # noq
     [(["--no-mmap"], {}), ([], {"LLAMA_ARG_NO_MMAP": "1"}), (["--load-mode=none"], {})],
     ids = ["no-mmap", "env-no-mmap", "load-mode-none-equals"],
 )
-def test_every_unmapped_selector_on_an_igpu_ends_up_mapped(tmp_path, monkeypatch, extra_args, env):
-    """Removing the selector is not enough there: the mode the child resolves must be pageable."""
+def test_every_unmapped_selector_on_an_igpu_is_kept(tmp_path, monkeypatch, extra_args, env):
+    """Flag and environment spellings alike: the mode the child resolves is the one asked for."""
     backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -2878,9 +3449,9 @@ def test_every_unmapped_selector_on_an_igpu_ends_up_mapped(tmp_path, monkeypatch
 
     assert (
         resolve_effective_load_state(launched["cmd"], launched["env"], auto_unmapped = True)[1]
-        is False
+        is True
     )
-    assert "was set to load without memory mapping" in (backend.last_load_warning or "")
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 def _modes(cmd, flag):
@@ -3019,6 +3590,33 @@ def test_the_igpu_fit_headroom_survives_the_per_device_margin(tmp_path, monkeypa
     ), cmd
 
 
+@pytest.mark.parametrize(
+    "is_vulkan_backend, gpu_id, expected",
+    [(False, 0, "2868"), (False, 1, "16384"), (True, 0, "16384")],
+    ids = ["integrated-cuda", "other-device", "vulkan-index-collision"],
+)
+def test_paged_fit_target_on_windows_integrated_cuda(
+    monkeypatch, is_vulkan_backend, gpu_id, expected
+):
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {LlamaCppBackend._integrated_cuda_mask_key(): {0}}
+    )
+
+    # llama.cpp reads 18 GiB free. The Studio row has already subtracted its 1 GiB reserve.
+    headroom = LlamaCppBackend._paged_fit_headroom_mib(
+        [(gpu_id, 17 * 1024, 18 * 1024)], set(), is_vulkan_backend = is_vulkan_backend
+    )
+    flags = LlamaCppBackend._paged_fit_headroom_flags(
+        ["--fit", "on"], {}, [], headroom_mib = headroom
+    )
+
+    assert flags == ["--fit-target", expected]
+
+
 def _vulkan_carve_out_igpu_backend(
     tmp_path,
     monkeypatch,
@@ -3084,11 +3682,12 @@ def test_the_paging_headroom_never_starves_the_carve_out(
 
     assert _modes(cmd, "--load-mode") == ["mmap"], cmd
     assert any("Overriding the unmapped load mode" in line for line in logged), logged
+    # The spawn passes only the last --fit-target, the one llama.cpp uses (#24472).
     margins = [float(v) for v in _modes(cmd, "--fit-target")]
+    assert len(margins) == 1, cmd
     if not headroom:
-        assert len(margins) == 1, cmd
         return
-    assert len(margins) == 2 and margins[-1] == margins[0] + headroom, cmd
+    assert margins[-1] >= headroom + llama_cpp_module._VRAM_FLOOR_RESERVE_MIB, cmd
     if carve_out_mib == 16 * 1024 and used_mib is not None:
         # llama.cpp fits into its raw free reading minus the last margin: the free carve-out.
         fits = row_free_mib + 1024 - margins[-1]
@@ -3243,6 +3842,328 @@ def test_a_retry_off_the_igpu_withdraws_the_paging_headroom():
     assert "auto_unmapped = _retry_auto_unmapped" in retry
 
 
+def _hip_apu(
+    monkeypatch,
+    *,
+    free_mib,
+    carve_mib = 512,
+    used_mib = 0,
+    unified = frozenset({0}),
+    shared_cap_mib = None,
+    listed = "apu",
+):
+    """A Windows ROCm APU that llama-server lists with ``free_mib`` (PAL adds the shared heap)."""
+    if listed == "apu":
+        name = "AMD Radeon(TM) 8060S Graphics"
+        listed = [("ROCm0", f"{name} ({free_mib + 151} MiB, {free_mib} MiB free)")]
+    calls = []
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_run_list_device_rows",
+        staticmethod(lambda binary, env = None, timeout = 30: calls.append(timeout) or listed),
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_LISTED_ROCM_FREE", None)
+    monkeypatch.setattr(llama_cpp_module.sys, "platform", "win32")
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(unified))
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_igpu_dedicated_memory_bytes",
+        staticmethod(lambda *_a, **_kw: None if carve_mib is None else carve_mib * 1024**2),
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_windows_apu_gpu_used_bytes",
+        staticmethod(lambda: None if used_mib is None else used_mib * 1024**2),
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_APU_CARVE_OUT_FREE", None)
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_windows_hip_apu_shared_cap_free_mib",
+        staticmethod(lambda: shared_cap_mib),
+    )
+    for name in (
+        "GGML_CUDA_ENABLE_UNIFIED_MEMORY",
+        "UNSLOTH_ENABLE_UNIFIED_MEMORY",
+        "UNSLOTH_DISABLE_UNIFIED_MEMORY",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    return calls
+
+
+def test_the_unbacked_part_of_a_strix_halo_hip_reading(monkeypatch):
+    """#18316: 110079 MiB HIP free on a 64 GB machine with 54335 MiB available."""
+    _hip_apu(monkeypatch, free_mib = 110_079)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
+    )
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (
+        110_079 - 54_335 - 512,
+        54_335 + 512,
+    )
+    # A reading RAM can back, a second device, a discrete card, or another OS: no lift.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 120_000)
+    )
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, 110_079)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
+    )
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0, 1], "llama-server") == (0, None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([1], "llama-server") == (0, None)
+    monkeypatch.setattr(LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: None))
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
+    monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
+
+
+def test_an_unreadable_carve_out_keeps_the_plain_headroom(monkeypatch):
+    """128 GB Strix Halo with a 96 GiB carve-out: unknown must not count as none."""
+    _hip_apu(monkeypatch, free_mib = 110_301, carve_mib = 98_128)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 4_603)
+    )
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (
+        110_301 - 4_603 - 98_128,
+        4_603 + 98_128,
+    )
+    _hip_apu(monkeypatch, free_mib = 110_301, carve_mib = None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
+
+
+def test_a_used_carve_out_backs_nothing(monkeypatch):
+    """Dedicated memory another model holds is not free."""
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
+    )
+    _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = 8 * 1024, used_mib = 6 * 1024)
+    backed = 54_335 + 2 * 1024
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (
+        110_079 - backed,
+        backed,
+    )
+    _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = 8 * 1024, used_mib = None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
+
+
+@pytest.mark.parametrize(
+    "name, child_env",
+    [
+        ("UNSLOTH_ENABLE_UNIFIED_MEMORY", {}),
+        ("GGML_CUDA_ENABLE_UNIFIED_MEMORY", {}),
+        # Studio's own choice reaches the child's environment only.
+        (None, {"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "1"}),
+    ],
+)
+def test_managed_memory_keeps_the_plain_headroom(monkeypatch, name, child_env):
+    _hip_apu(monkeypatch, free_mib = 110_079, shared_cap_mib = 35_000)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
+    )
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    if name:
+        monkeypatch.setenv(name, "1")
+        assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
+    assert LlamaCppBackend._paged_fit_headroom_with_lift(
+        ["--fit", "on"],
+        child_env,
+        [],
+        [(0, 53_311)],
+        15_360,
+        binary = "llama-server",
+        is_vulkan_backend = False,
+    ) == (["--fit-target", "16384"], 15_360)
+
+
+@pytest.mark.parametrize("carve_mib", [512, None], ids = ["carve-out", "unreadable-carve-out"])
+def test_the_lift_stays_under_the_windows_hip_shared_cap(monkeypatch, carve_mib):
+    """WDDM fails HIP launches past the shared cap (#24653), however much RAM is free."""
+    _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = carve_mib, shared_cap_mib = 35_000)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
+    )
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    flags, _ = LlamaCppBackend._paged_fit_headroom_with_lift(
+        ["--fit", "on"],
+        {},
+        [],
+        [(0, 33_976)],
+        15_360,
+        binary = "llama-server",
+        is_vulkan_backend = False,
+    )
+    assert 110_079 - int(flags[-1]) == 35_000 - 16_384
+
+
+@pytest.mark.parametrize(
+    "avail_mib, margin_mib", [(1024, 1024), (2048, 1688), (3072, 1792), (4096, 1894)]
+)
+def test_low_ram_still_leaves_the_fitter_something(monkeypatch, avail_mib, margin_mib):
+    """The margin load_model already set is outside the headroom, so the cap counts it."""
+    _hip_apu(monkeypatch, free_mib = 110_079)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: avail_mib)
+    )
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    argv = ["--fit", "on", "--fit-target", str(margin_mib)]
+    flags, _ = LlamaCppBackend._paged_fit_headroom_with_lift(
+        argv, {}, [], [(0, avail_mib - 512)], 15_360, binary = "llama-server", is_vulkan_backend = False
+    )
+    left = avail_mib + 512 - margin_mib
+    assert 110_079 - int(flags[-1]) == left - left // 2 > 0
+
+
+def test_the_lift_uses_llama_cpps_reading_not_pytorchs(monkeypatch):
+    """gfx1151, Windows 11: PyTorch's HIP read 78470 MiB free, the llama.cpp build 100303."""
+    import types
+
+    calls = _hip_apu(monkeypatch, free_mib = 100_303, carve_mib = 126, shared_cap_mib = 66_788)
+    cuda = types.SimpleNamespace(mem_get_info = lambda *_a: (78_470 * 1024**2, 78_631 * 1024**2))
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda = cuda))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 36_443)
+    )
+    backed = 36_443 + 126
+    for _ in range(2):
+        assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (
+            100_303 - backed,
+            backed,
+        )
+    # One short spawn, then the cached reading; a new GPU mask is another key.
+    assert calls == [10.0]
+    LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server", {"HIP_VISIBLE_DEVICES": "0"})
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        None,
+        [],
+        [("ROCm0", "AMD Radeon(TM) 8060S Graphics")],
+        [("ROCm0", "AMD Radeon(TM) 8060S Graphics (100575 MiB, 0 MiB free)")],
+        [("Vulkan0", "AMD Radeon(TM) 8060S Graphics (100575 MiB, 100303 MiB free)")],
+        [
+            ("ROCm0", "AMD Radeon(TM) 8060S Graphics (100575 MiB, 100303 MiB free)"),
+            ("ROCm1", "AMD Radeon RX 9070 XT (16304 MiB, 16152 MiB free)"),
+        ],
+    ],
+    ids = ["failed", "empty", "no-memory", "zero-free", "not-rocm", "two-devices"],
+)
+def test_no_llama_cpp_reading_keeps_the_plain_headroom(tmp_path, monkeypatch, listed):
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
+    _hip_apu(monkeypatch, free_mib = 110_079, shared_cap_mib = 35_000, listed = listed)
+
+    cmd = _launch(backend, gguf)["cmd"]
+
+    assert _modes(cmd, "--fit-target")[-1:] == ["16384"], cmd
+
+
+def test_the_unbacked_lift_rides_on_the_paging_headroom(monkeypatch):
+    """Launch and retry both take the flag and the headroom their margins carry from one helper."""
+    import inspect
+
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    probes = []
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_rocm_apu_unbacked_free_mib",
+        staticmethod(lambda ids, _binary, _env: probes.append(list(ids)) or (55_232, 54_847)),
+    )
+    lift = LlamaCppBackend._paged_fit_headroom_with_lift
+    rows = [(0, 100_000)]
+    assert lift(["--fit", "on"], {}, [], rows, 15_360, binary = "x", is_vulkan_backend = False) == (
+        ["--fit-target", str(16_384 + 55_232)],
+        15_360 + 55_232,
+    )
+    assert probes == [[0]]
+    assert lift(["--fit", "on"], {}, [], rows, 15_360, binary = "x", is_vulkan_backend = True) == (
+        ["--fit-target", "16384"],
+        15_360,
+    )
+    assert lift(["--fit", "off"], {}, [], rows, 15_360, binary = "x", is_vulkan_backend = False) == (
+        [],
+        15_360,
+    )
+    assert probes == [[0]]
+
+    src = inspect.getsource(LlamaCppBackend.load_model)
+    for closure in ("def _launch_fit_headroom(", "def _retry_fit_headroom("):
+        body = src[src.index(closure) :]
+        assert body.index("self._paged_fit_headroom_with_lift(") < body.index("return _")
+    assert "fit_headroom_flags = _launch_fit_headroom" in src
+    assert "fit_headroom_flags = _retry_fit_headroom" in src
+
+
+def test_an_unattributable_carve_out_says_why_the_lift_is_off(monkeypatch):
+    """Two AMD/Intel adapters in the DirectX registry: no lift, but one line saying so."""
+    _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = None)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
+    )
+    lines = []
+    monkeypatch.setattr(llama_cpp_module.logger, "info", lambda msg, *a, **k: lines.append(msg))
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
+    assert len(lines) == 1 and "carve-out is unreadable" in lines[0]
+    lines.clear()
+    _hip_apu(monkeypatch, free_mib = 16 * 1024, carve_mib = None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0], "llama-server") == (0, None)
+    assert lines == []
+
+
+@pytest.mark.parametrize(
+    "avail_mib, headroom_mib",
+    # With 12 GiB backed, the full 16 GiB margin would leave the fitter nothing.
+    [(54_335, 15_360), (12 * 1024 - 512, 11 * 512)],
+    ids = ["reporter", "low-ram"],
+)
+def test_a_paged_windows_rocm_apu_load_keeps_llama_cpps_fitter_inside_ram(
+    tmp_path, monkeypatch, avail_mib, headroom_mib
+):
+    """#18316: the child's fitter must be left only what RAM can back, not 110 GiB less 16 GiB."""
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = avail_mib)
+    _hip_apu(monkeypatch, free_mib = 110_079)
+
+    cmd = _launch(backend, gguf)["cmd"]
+
+    assert _modes(cmd, "--load-mode") == ["mmap"], cmd
+    # What llama.cpp may fill: the backed memory less its own margin and the paging headroom.
+    budget = 110_079 - int(_modes(cmd, "--fit-target")[-1])
+    assert budget == avail_mib + 512 - 1024 - headroom_mib > 0, cmd
+
+
+@pytest.mark.parametrize("extra_args", [["--fit", "off"], ["--fit-target", "4096"]])
+def test_no_hip_probe_when_the_launch_takes_no_paging_margin(tmp_path, monkeypatch, extra_args):
+    """The HIP read can open a context in this process; skip it when no margin is added."""
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
+    _hip_apu(monkeypatch, free_mib = 110_079)
+    probes = []
+    real = LlamaCppBackend._rocm_apu_unbacked_free_mib
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_rocm_apu_unbacked_free_mib",
+        staticmethod(lambda ids, *rest: probes.append(list(ids)) or real(ids, *rest)),
+    )
+
+    _launch(backend, gguf, extra_args = extra_args)
+
+    assert probes == []
+
+
+def test_a_paged_apu_load_ram_can_back_keeps_the_plain_headroom(tmp_path, monkeypatch):
+    monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 40 * 1024)
+    _hip_apu(monkeypatch, free_mib = 36 * 1024)
+
+    cmd = _launch(backend, gguf)["cmd"]
+
+    assert _modes(cmd, "--fit-target")[-1:] == ["16384"], cmd
+
+
 def test_an_igpu_model_without_a_table_is_only_mapped(tmp_path, monkeypatch):
     backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024, table = 0)
 
@@ -3253,17 +4174,16 @@ def test_an_igpu_model_without_a_table_is_only_mapped(tmp_path, monkeypatch):
 
 
 def test_an_explicit_none_on_an_igpu_also_streams_the_table(tmp_path, monkeypatch):
-    """The rewrite of a user's none keeps its wording and gains the lazy read on an iGPU."""
+    """A user's none stays and gains the lazy read on an iGPU: the lazy mode was left on auto."""
     backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
 
     launched = _launch(backend, gguf, extra_args = ["--load-mode", "none"])
     cmd = launched["cmd"]
 
-    assert not _unmapped_tokens(cmd), cmd
-    assert _modes(cmd, "--load-mode")[-1:] == ["mmap"], cmd
-    assert resolve_effective_load_state(cmd, launched["env"], auto_unmapped = True)[1] is False
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
+    assert resolve_effective_load_state(cmd, launched["env"], auto_unmapped = True)[1] is True
     assert _modes(cmd, "--lazy-mode") == ["on"], cmd
-    assert "was set to load without memory mapping" in (backend.last_load_warning or "")
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 def _unmapped_tokens(cmd):
@@ -3343,6 +4263,22 @@ def test_the_route_precheck_only_refuses_what_the_launch_would(tmp_path, monkeyp
     _host_totals(monkeypatch, backend, vram_total_mib = 24_000, ram_total_mib = 32_000)
     monkeypatch.setenv("UNSLOTH_ALLOW_HOST_OFFLOAD", "1")
     assert backend.host_offload_warning_for_intent(_load_intent(gguf)) is None
+
+
+def test_the_route_precheck_ignores_a_gpu_llama_server_cannot_run(tmp_path, monkeypatch):
+    """An uncovered iGPU's total-0 row silenced the warning for the whole host; llama-server never uses it."""
+    backend, gguf = _offload_backend(
+        tmp_path, gguf_gb = 100, free_mib = 20_000, avail_mib = 10_000, monkeypatch = monkeypatch
+    )
+    _host_totals(monkeypatch, backend, vram_total_mib = 24_000, ram_total_mib = 32_000)
+    rows = {
+        False: [(0, 24_000, 24_000), (1, 24_000, 24_000), (2, 35_926, 0)],
+        True: [(0, 24_000, 24_000), (1, 24_000, 24_000)],
+    }
+    backend._get_gpu_memory = lambda _binary = None, *, for_llama_server = False: rows[for_llama_server]
+
+    verdict = backend.host_offload_warning_for_intent(_load_intent(gguf))
+    assert verdict is not None and "does not fit in GPU memory" in verdict
 
 
 def test_the_route_precheck_skips_the_gpu_probe_when_the_file_fits_in_ram(tmp_path, monkeypatch):
@@ -3561,7 +4497,8 @@ def test_the_launch_reports_a_cpu_only_build_to_the_guard(tmp_path, monkeypatch)
         monkeypatch = monkeypatch,
     )
     cpu_build._binary_ships_no_gpu_backend = lambda _binary = None, _env = None: True
-    _launch_warns(cpu_build, gguf2)
+    _launch(cpu_build, gguf2)
+    assert "About 20 GB of this model runs from system RAM" in (cpu_build.last_load_warning or "")
 
 
 def test_an_empty_gpu_pool_abstains(tmp_path, monkeypatch):
@@ -3842,11 +4779,10 @@ def test_tensor_mode_keeps_an_inherited_quantized_kv_env(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_the_opt_out_silences_the_apu_advisory_and_keeps_the_override(
+def test_the_opt_out_silences_the_apu_advisory_and_keeps_the_mode(
     tmp_path, monkeypatch, extra_args
 ):
-    """The opt-out drops the APU advisory, not the pageable rewrite; the verdict is read before the
-    opt-out, so only the recording is suppressed."""
+    """The opt-out drops the APU advisory only; the mode stays as chosen and is logged."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 46 * 1024, monkeypatch = monkeypatch
     )
@@ -3856,12 +4792,12 @@ def test_the_opt_out_silences_the_apu_advisory_and_keeps_the_override(
     cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
 
     assert cmd, "the unmapped oversized APU load never spawned llama-server"
-    assert not _unmapped_tokens(cmd), f"the opt-out left the APU child unmapped: {cmd}"
+    assert _unmapped_tokens(cmd) == list(extra_args), cmd
     assert backend.last_load_warning is None, (
         "UNSLOTH_ALLOW_HOST_OFFLOAD is documented as silencing the warning, but the "
         f"APU advisory came back: {backend.last_load_warning}"
     )
-    assert [line for line in logged if "Overriding the unmapped load mode" in line], logged
+    assert [line for line in logged if "keeping the unmapped load mode" in line], logged
 
 
 def test_the_opt_out_leaves_a_fitting_apu_load_alone(tmp_path, monkeypatch):
@@ -3907,21 +4843,23 @@ def _host_guard_spy(backend):
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_the_override_note_reaches_the_warning_the_route_returns(tmp_path, monkeypatch, extra_args):
-    """Append the override note to the first recorded warning; _record_load_warning drops later ones."""
+def test_the_load_mode_note_reaches_the_warning_the_route_returns(
+    tmp_path, monkeypatch, extra_args
+):
+    """Append the load-mode note to the first recorded warning; _record_load_warning drops later ones."""
     backend, gguf = _apu_and_discrete_shortfall_backend(tmp_path, monkeypatch, avail_mib = 10_000)
     seen = _host_guard_spy(backend)
 
     cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
 
     assert cmd, "the unmapped oversized load never spawned llama-server"
-    assert not _unmapped_tokens(cmd), f"the child still loads unmapped: {cmd}"
+    assert _unmapped_tokens(cmd) == list(extra_args), cmd
     assert any(msg and "does not fit in GPU memory" in msg for msg in seen), seen
     warning = backend.last_load_warning or ""
     assert "unified-memory APU" in warning, warning
     assert (
-        "memory mapping instead" in warning
-    ), f"the override never reached the warning the route returns: {warning}"
+        "kept the load mode you chose" in warning
+    ), f"the note never reached the warning the route returns: {warning}"
 
 
 def test_the_note_is_appended_once_when_only_the_launch_guard_warned(tmp_path, monkeypatch):
@@ -3933,7 +4871,7 @@ def test_the_note_is_appended_once_when_only_the_launch_guard_warned(tmp_path, m
 
     warning = backend.last_load_warning or ""
     assert "does not fit in GPU memory" in warning
-    assert warning.count("memory mapping instead") == 1, warning
+    assert warning.count("kept the load mode you chose") == 1, warning
 
 
 # The APU preflight charges the CPU-pinned projector; the text-only retry must drop that charge.
@@ -4014,10 +4952,19 @@ def test_the_text_only_fallback_reprices_the_projector_it_dropped(tmp_path, monk
     assert (
         "unified-memory APU" not in warning
     ), f"the response still warns about a shortfall the resident model does not have: {warning}"
+    assert backend.last_load_warning is None, warning
     if unmapped:
-        assert "memory mapping instead" in warning, warning
-    else:
-        assert backend.last_load_warning is None, warning
+        assert "--no-mmap" in captured["cmds"][-1], captured["cmds"][-1]
+
+
+def _ram_falls_once_a_server_starts(backend, monkeypatch, before_mib, after_mib):
+    started = []
+    backend._record_server_pid = started.append
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_available_system_memory_mib",
+        staticmethod(lambda: after_mib if started else before_mib),
+    )
 
 
 def test_the_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_in(
@@ -4027,13 +4974,7 @@ def test_the_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_i
     backend, gguf = _apu_pinned_projector_backend(
         tmp_path, monkeypatch, gguf_gb = 40.0, mmproj_gb = 8.0, avail_mib = 46 * 1024
     )
-    # Only the preflight's 46 GB reading is repriced; resident weights leave 6 GB later.
-    readings = iter([46 * 1024])
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "_available_system_memory_mib",
-        staticmethod(lambda: next(readings, 6 * 1024)),
-    )
+    _ram_falls_once_a_server_starts(backend, monkeypatch, 46 * 1024, 6 * 1024)
 
     _launch_with_text_only_fallback(backend, gguf, extra_args = ["--no-mmproj-offload"])
 
@@ -4110,7 +5051,7 @@ def _vulkan_cpu_replay_backend(tmp_path, monkeypatch, *, gguf_gb, free_mib, avai
     backend.probe_server_capabilities = lambda _binary: {"found": True}
     # The real _prepare_cpu_fallback_launch and _cpu_isolated_replay run: the replay argv is real.
     backend._cpu_isolated_binary = lambda _binary: "/fake/llama-server"
-    backend._llama_server_env_for_binary = lambda _binary: {_loader_path_var(): ""}
+    backend._llama_server_env_for_binary = lambda _binary, **_kwargs: {_loader_path_var(): ""}
     backend._record_server_pid = lambda _pid: None
     backend._clear_server_pid = lambda: None
     monkeypatch.setattr(
@@ -4197,7 +5138,7 @@ def test_a_model_that_fits_vram_but_not_ram_is_warned_once_it_lands_on_cpu(tmp_p
 
     warning = backend.last_load_warning or ""
     assert (
-        "does not fit in GPU memory" in warning
+        "runs from system RAM" in warning
     ), f"the CPU-only child pages the whole model from disk and says nothing about it: {warning!r}"
     assert "About 20 GB" in warning, warning
 
@@ -4233,10 +5174,8 @@ def test_a_vulkan_load_that_never_falls_back_keeps_its_own_advisory(tmp_path, mo
     assert "About 20 GB" not in warning, warning
 
 
-def test_the_cpu_reprice_carries_the_pageable_override_note_it_did_not_revert(
-    tmp_path, monkeypatch
-):
-    """The CPU replay is built from the remapped argv and env, so the pageable override note stays true."""
+def test_the_cpu_reprice_carries_the_load_mode_note_once(tmp_path, monkeypatch):
+    """The CPU replay keeps the chosen mode as well, and the note is not repeated."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 8 * 1024, avail_mib = 13 * 1024
     )
@@ -4244,17 +5183,17 @@ def test_the_cpu_reprice_carries_the_pageable_override_note_it_did_not_revert(
     captured = _launch_with_vulkan_cpu_replay(backend, gguf, extra_args = ["--no-mmap"])
 
     replay = captured["cmds"][-1]
-    assert not _unmapped_tokens(replay), f"the CPU child loads unmapped: {replay}"
+    assert _unmapped_tokens(replay) == ["--no-mmap"], replay
     warning = backend.last_load_warning or ""
     assert "About 20 GB" in warning, warning
-    assert warning.count("memory mapping instead") == 1, warning
+    assert warning.count("kept the load mode you chose") == 1, warning
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_a_replay_that_loses_its_vram_is_repaged_before_it_spawns(
+def test_a_replay_that_loses_its_vram_keeps_the_mode_with_a_warning(
     tmp_path, monkeypatch, extra_args
 ):
-    """A replay that loses its VRAM is priced and repaged before spawn, since unmapped it would OOM-kill."""
+    """A replay that loses its VRAM is priced again: the mode stays and the warning names it."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -4265,13 +5204,11 @@ def test_a_replay_that_loses_its_vram_is_repaged_before_it_spawns(
     assert _unmapped_tokens(gpu_attempt) == list(
         extra_args
     ), f"the fitting GPU launch lost the mode it asked for: {gpu_attempt}"
-    assert not _unmapped_tokens(
-        replay
-    ), f"the CPU replay holds the whole model in host RAM unmapped: {replay}"
+    assert _unmapped_tokens(replay) == list(extra_args), replay
     warning = backend.last_load_warning or ""
     assert "About 20 GB" in warning, warning
-    assert warning.count("memory mapping instead") == 1, warning
-    assert backend._memory_state == (False, False), backend._memory_state
+    assert warning.count("kept the load mode you chose") == 1, warning
+    assert backend._memory_state == (False, True), backend._memory_state
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
@@ -4292,10 +5229,9 @@ def test_a_replay_the_host_can_actually_hold_keeps_the_mode_it_was_asked_for(
     assert backend.last_load_warning is None, backend.last_load_warning
 
 
-def test_the_opt_out_silences_the_replay_warning_without_licensing_the_oom(tmp_path, monkeypatch):
+def test_the_opt_out_silences_the_replay_warning(tmp_path, monkeypatch):
     """UNSLOTH_ALLOW_HOST_OFFLOAD is warning-scoped, the same contract the main launch
-    path holds it to: it hides the message, it does not hand the child a load it cannot
-    complete. So the replay is still repaged and the override is still logged."""
+    path holds it to: it hides the message and leaves the load mode alone."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -4303,14 +5239,21 @@ def test_the_opt_out_silences_the_replay_warning_without_licensing_the_oom(tmp_p
 
     captured = _launch_with_vulkan_cpu_replay(backend, gguf, extra_args = ["--no-mmap"])
 
-    assert not _unmapped_tokens(captured["cmds"][-1]), captured["cmds"][-1]
+    assert _unmapped_tokens(captured["cmds"][-1]) == ["--no-mmap"], captured["cmds"][-1]
     assert backend.last_load_warning is None, backend.last_load_warning
 
 
-def test_an_effective_lock_survives_the_replay_override_as_a_mapped_one(tmp_path, monkeypatch):
-    """force_pageable_load's own rule, reached through this rung: "keep this in RAM" is
-    honoured over a mapping the kernel can fall back on, so --load-mode mlock becomes
-    mmap+mlock rather than losing the lock."""
+@pytest.mark.parametrize("keep_lock", [False, True], ids = ["default", "kill-switch"])
+def test_an_effective_lock_on_the_replay_override_maps_unlocked_unless_kept(
+    tmp_path, monkeypatch, keep_lock
+):
+    """Reached through this rung: an oversized --load-mode mlock maps without the lock, since
+    locking more than the RAM left is an OOM kill; UNSLOTH_OVERSIZED_KEEP_MLOCK=1 keeps
+    mmap+mlock as before."""
+    if keep_lock:
+        monkeypatch.setenv("UNSLOTH_OVERSIZED_KEEP_MLOCK", "1")
+    else:
+        monkeypatch.delenv("UNSLOTH_OVERSIZED_KEEP_MLOCK", raising = False)
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -4319,13 +5262,13 @@ def test_an_effective_lock_survives_the_replay_override_as_a_mapped_one(tmp_path
 
     replay = captured["cmds"][-1]
     assert not _unmapped_tokens(replay), replay
-    assert "mmap+mlock" in replay, replay
+    assert ("mmap+mlock" in replay) is keep_lock, replay
+    assert "--mlock" not in replay, replay
 
 
 def test_a_shadowed_lock_is_not_resurrected_by_the_replay_override(tmp_path, monkeypatch):
-    """The other half of that rule. "--mlock --no-mmap" already runs unlocked, so
-    dropping only the selector would page-lock the whole oversized mapping into the RAM
-    this override exists to keep pageable."""
+    """The other half of that rule. "--mlock --no-mmap" already runs unlocked, and
+    the kept pair must stay unlocked."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -4333,8 +5276,8 @@ def test_a_shadowed_lock_is_not_resurrected_by_the_replay_override(tmp_path, mon
     captured = _launch_with_vulkan_cpu_replay(backend, gguf, extra_args = ["--mlock", "--no-mmap"])
 
     replay = captured["cmds"][-1]
-    assert not _unmapped_tokens(replay), replay
-    assert "--mlock" not in replay and "mmap+mlock" not in replay, replay
+    assert resolve_effective_load_state(replay, {})[:2] == (False, True), replay
+    assert "mmap+mlock" not in replay, replay
 
 
 def test_the_cpu_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_in(
@@ -4344,13 +5287,7 @@ def test_the_cpu_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 24 * 1024
     )
-    # 24 GB free at the preflight, 4 GB once the 20 GB of weights are resident.
-    readings = iter([24 * 1024])
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "_available_system_memory_mib",
-        staticmethod(lambda: next(readings, 4 * 1024)),
-    )
+    _ram_falls_once_a_server_starts(backend, monkeypatch, 24 * 1024, 4 * 1024)
 
     _launch_with_vulkan_cpu_replay(backend, gguf)
 
@@ -4380,10 +5317,8 @@ def test_an_unmapped_load_is_priced_against_the_cards_the_pin_left_it(
     cmd = result["cmd"]
 
     assert cmd, "the pinned unmapped load never spawned llama-server"
-    assert not _unmapped_tokens(
-        cmd
-    ), f"the child still loads unmapped, priced against a card the pin hid: {cmd}"
-    assert "memory mapping instead" in (backend.last_load_warning or "")
+    assert _unmapped_tokens(cmd) == list(extra_args), cmd
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 def test_a_pinned_load_that_fits_the_card_it_got_keeps_its_mode(tmp_path, monkeypatch):
@@ -5118,6 +6053,99 @@ def test_a_spilled_moe_on_one_gpu_loading_pinned_gets_the_cache(tmp_path, _moe_c
     assert backend._moe_cache_flags == _MOE_CACHE
 
 
+def _cpu_share(cmd):
+    values = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--moe-cache-cpu-share"]
+    return values
+
+
+@pytest.mark.parametrize(
+    "cell, env, extra, want",
+    [
+        ("default", None, None, []),
+        ("env_auto", "auto", None, []),
+        ("env_on", "on", None, ["1"]),
+        ("env_one", "1", None, ["1"]),
+        ("env_off", "off", None, []),
+        ("env_zero", "0", None, []),
+        ("env_half", "0.5", None, ["0.5"]),
+        ("env_garbage", "abc", None, []),
+        ("env_inf", "inf", None, []),
+        ("env_negative", "-1", None, []),
+        ("env_above_one", "2", None, []),
+        ("env_nan", "nan", None, []),
+        ("user_share_kept", None, ["--moe-cache-cpu-share", "0.25"], ["0.25"]),
+        ("user_env_share_kept", None, None, []),
+    ],
+)
+def test_the_cache_computes_decode_misses_on_the_cpu_only_on_request(
+    tmp_path, _moe_cache_host, monkeypatch, cell, env, extra, want
+):
+    if cell == "user_env_share_kept":
+        monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", "0.25")
+    else:
+        monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", raising = False)
+    if env is None:
+        monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", env)
+    kwargs = dict(extra_args = extra) if extra else {}
+    backend, cmd = _cache_launch(
+        tmp_path, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True), **kwargs
+    )
+
+    assert _has_moe_cache(cmd), cmd
+    assert _cpu_share(cmd) == want, cmd
+    ours = [] if extra or not want else ["--moe-cache-cpu-share", want[0]]
+    assert backend._moe_cache_flags == _MOE_CACHE + ours
+
+
+@pytest.mark.parametrize("kind", ["rocm", "vulkan", "metal", "unified", "sycl"])
+def test_no_cpu_share_off_discrete_cuda(tmp_path, _moe_cache_host, monkeypatch, kind):
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", "on")
+    monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, binary = None: kind)
+    backend, cmd = _cache_launch(
+        tmp_path, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True)
+    )
+    assert _has_moe_cache(cmd), cmd
+    assert _cpu_share(cmd) == [], cmd
+    assert backend._moe_cache_flags == _MOE_CACHE
+
+
+@pytest.mark.parametrize("gen", ["1", "3", "4", "5"])
+def test_cpu_share_default_ignores_the_pcie_link(tmp_path, _moe_cache_host, monkeypatch, gen):
+    from utils.hardware import gpu_query
+
+    monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", raising = False)
+    monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
+    calls = []
+    real = gpu_query.run_nvidia_smi
+
+    def _smi(args, *a, **k):
+        if any("pcie.link" in str(x) for x in args):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout = f"{gen}, 16, 16\n", stderr = "")
+        return real(args, *a, **k)
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", _smi)
+    backend, cmd = _cache_launch(
+        tmp_path, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True)
+    )
+    assert _has_moe_cache(cmd), cmd
+    assert _cpu_share(cmd) == [], cmd
+    assert backend._moe_cache_flags == _MOE_CACHE
+    assert calls == []
+
+
+def test_no_cpu_share_without_the_flag_or_without_the_cache(tmp_path, _moe_cache_host, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
+    _, cmd = _cache_launch(tmp_path)
+    assert _has_moe_cache(cmd) and _cpu_share(cmd) == [], cmd
+    _, cmd = _cache_launch(
+        tmp_path, gpus = 2, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True)
+    )
+    assert not _has_moe_cache(cmd) and _cpu_share(cmd) == [], cmd
+
+
 @pytest.mark.parametrize(
     "cell, kwargs",
     [
@@ -5232,6 +6260,9 @@ def test_the_resident_expert_share():
         # L4, gemma-4-26B-A4B UD-Q4_K_XL under the --fit split at 8 / 12 / 16 GB.
         (0.197, False),
         (0.23, False),
+        (0.25, True),
+        # Inkling-2-Mini UD-Q4_K_M at 200K on 16 GB: the cache decodes 1.6-3.0x the split.
+        (0.33, True),
         (0.35, True),
         (0.494, True),
         (0.527, True),
@@ -5435,28 +6466,238 @@ def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
 
 
 @pytest.mark.parametrize(
-    "free_mib, raised, cached",
+    "free_mib, ubatch, cached",
     [
-        # ~25% resident, raise costs ~27%: default micro-batch, split.
-        (11_000, False, False),
-        # ~44% resident, the raise would cost ~15%: the cache at the default micro-batch.
-        (14_000, False, True),
+        # ~25% resident, the full raise costs ~27% and no cache would serve it: the smaller raise
+        # (only the full one grows this compute buffer) keeps the experts, split.
+        (11_000, "1536", False),
+        # ~44% resident, the full raise would cost ~15%, but the expert cache serves what it evicts.
+        (14_000, "2048", True),
         # ~70% resident, the raise costs ~10% or less: raised, and 63% is in the band.
-        (18_000, True, True),
+        (18_000, "2048", True),
         # ~83% resident, the raise costs ~8%: raised, 77% is above the band, so split.
-        (20_000, True, False),
+        (20_000, "2048", False),
     ],
     ids = ["tight_split", "tight_cache", "roomy_cache", "roomy_split"],
 )
 def test_the_spill_raise_is_priced_against_the_resident_experts(
-    tmp_path, _moe_cache_host, monkeypatch, free_mib, raised, cached
+    tmp_path, _moe_cache_host, monkeypatch, free_mib, ubatch, cached
 ):
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 32_000)])
 
-    assert _ubatch_values(cmd) == (["2048"] if raised else []), cmd
-    assert (backend._moe_spill_batch_restore is not None) is raised
+    assert _ubatch_values(cmd) == [ubatch], cmd
+    assert backend._moe_spill_batch_restore is not None
     assert _has_moe_cache(cmd) is cached, cmd
+
+
+def test_no_raise_when_neither_a_smaller_one_nor_the_cache_keeps_the_experts(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 11_000, 32_000)])
+
+    assert _ubatch_values(cmd) == [], cmd
+    assert backend._moe_spill_batch_restore is None
+    assert not _has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize("partials, ubatch", [((1536, 1024), ["1536"]), ((), [])])
+def test_a_raise_the_cache_would_serve_falls_back_when_ram_cannot_pin_it(
+    tmp_path, _moe_cache_host, monkeypatch, partials, ubatch
+):
+    # The tight_cache plan, on a host whose RAM cannot pin the experts: no cache serves the raise.
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)], ram_gib = 24)
+
+    assert not _has_moe_cache(cmd), cmd
+    assert _ubatch_values(cmd) == ubatch, cmd
+    assert (backend._moe_spill_batch_restore is not None) is bool(ubatch)
+
+
+@pytest.mark.parametrize(
+    "load_kwargs",
+    [dict(load_mode = "mmap"), dict(extra_args = ["--load-mode", "mmap"])],
+    ids = ["setting", "extras"],
+)
+@pytest.mark.parametrize("partials, ubatch", [((1536, 1024), "1536"), ((), "512")])
+def test_a_raise_the_cache_would_serve_falls_back_on_an_mmap_load(
+    tmp_path, _moe_cache_host, monkeypatch, load_kwargs, partials, ubatch
+):
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    # The tight_cache plan under mmap: the cache is pinned-only, so it never serves the raise.
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)], **load_kwargs)
+
+    assert not _has_moe_cache(cmd), cmd
+    assert _ubatch_values(cmd)[0] == ubatch, cmd
+    assert "--ubatch-size" in backend._moe_spill_batch_tokens[0], backend._moe_spill_batch_tokens
+    assert ubatch in backend._moe_spill_batch_tokens[0]
+
+
+@pytest.mark.parametrize("partials, fallback", [((1536, 1024), "1536"), ((), "512")])
+def test_a_retry_that_drops_the_cache_drops_the_raise_it_kept(
+    tmp_path, _moe_cache_host, monkeypatch, partials, fallback
+):
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    # The tight_cache plan keeps 2048 only on the cache; a retry without the cache must not.
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)])
+    assert _has_moe_cache(cmd) and _ubatch_values(cmd) == ["2048"], cmd
+
+    tokens_before = repr(backend._moe_spill_batch_tokens)
+    retry = backend._drop_moe_cache(cmd, "retry")
+    assert not _has_moe_cache(retry), retry
+    assert _ubatch_values(retry) == [fallback], retry
+    # Pure: a caller may discard the result.
+    assert repr(backend._moe_spill_batch_tokens) == tokens_before
+    # The CPU replay still finds and undoes the raise after the swap.
+    assert _ubatch_values(backend._undo_moe_spill_batch(retry)) == []
+
+
+@pytest.mark.parametrize("mode", ["pinned", "mmap", "retry"])
+def test_a_partial_raise_kept_on_the_cache_room_falls_back_without_the_cache(
+    tmp_path, _moe_cache_host, monkeypatch, mode
+):
+    # Qwen4: -ub 1024 keeps 80-90% of the cache's room, which fails the uncached 10% loss bound.
+    monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", (1024,))
+
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        **_kw,
+    ):
+        ub = int(n_ubatch or 512)
+        return _GIB // 2 + int((3.0 if ub >= 2048 else 1.0 if ub >= 1024 else 0) * _GIB)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    load = dict(load_mode = "mmap") if mode == "mmap" else {}
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)], **load)
+    if mode == "retry":
+        assert _has_moe_cache(cmd) and _ubatch_values(cmd) == ["1024"], cmd
+        cmd = backend._drop_moe_cache(cmd, "retry")
+
+    assert _has_moe_cache(cmd) is (mode == "pinned"), cmd
+    assert _ubatch_values(cmd) == (["1024"] if mode == "pinned" else ["512"]), cmd
+
+
+def _qwen4_dflash_drafter():
+    """The Qwen4-35B-A3B DFlash Q8_0 sidecar, dims read off its published GGUF header."""
+    db = LlamaCppBackend.__new__(LlamaCppBackend)
+    for attr in (
+        "_context_length",
+        "_kv_lora_rank",
+        "_sliding_window_pattern",
+        "_ssm_inner_size",
+        "_ssm_state_size",
+        "_ssm_group_count",
+        "_ssm_conv_kernel",
+        "_full_attention_interval",
+        "_key_length_mla",
+        "_n_kv_heads_by_layer",
+        "_kv_key_length_swa",
+        "_kv_value_length_swa",
+        "_indexer_key_length",
+        "_compress_ratios",
+        "_shared_kv_layers",
+        "_nextn_predict_layers",
+    ):
+        setattr(db, attr, None)
+    for attr, value in dict(
+        _architecture = "dflash",
+        _n_layers = 5,
+        _n_heads = 16,
+        _n_kv_heads = 2,
+        _embedding_length = 2048,
+        _kv_key_length = 128,
+        _kv_value_length = 128,
+        _feed_forward_length = 6144,
+        _sliding_window = 2048,
+        _vocab_size = 248320,
+    ).items():
+        setattr(db, attr, value)
+    return db
+
+
+@pytest.mark.parametrize(
+    "drafter, draft_ub_priced, ubatch",
+    [
+        # The drafter's prompt graph grows with -ub: on this 16 GB card, 2048 and 1536 break the cache-room rule.
+        (True, True, ["1024"]),
+        (True, False, ["2048"]),
+        (False, True, ["2048"]),
+    ],
+    ids = ["dflash", "dflash_unpriced_ub", "no_drafter"],
+)
+def test_a_spilled_qwen4_prices_the_dflash_prompt_graph_in_the_raise(
+    tmp_path, _moe_cache_host, monkeypatch, drafter, draft_ub_priced, ubatch
+):
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        **_kw,
+    ):
+        ub = int(n_ubatch or 512)
+        return _GIB // 2 + int(0.6 * _GIB * max(0, ub - 512) / 1536)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    draft = tmp_path / "dflash-Qwen4-35B-A3B-Q8_0.gguf"
+    draft.write_bytes(b"draft")
+    db = _qwen4_dflash_drafter()
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_draft_backend_for",
+        lambda self, path: db if str(path) == str(draft) else None,
+    )
+    if not draft_ub_priced:
+        priced = LlamaCppBackend._mtp_draft_compute_bytes
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_mtp_draft_compute_bytes",
+            lambda self, n_ctx, **kw: priced(self, n_ctx, **{**kw, "n_ubatch": 512}),
+        )
+    real_moe_backend = _moe_backend
+
+    def moe_backend(*args, **kwargs):
+        backend, gguf = real_moe_backend(*args, **kwargs)
+        main = backend._get_gguf_size_bytes
+        backend._get_gguf_size_bytes = lambda path: (
+            431_124_544 if str(path) == str(draft) else main(path)
+        )
+        return backend, gguf
+
+    monkeypatch.setattr(sys.modules[__name__], "_moe_backend", moe_backend)
+    spec = dict(speculative_type = "dflash", dflash_draft_path = str(draft)) if drafter else {}
+    caps = dict(
+        _CACHE_CAPS_ON,
+        supports_dflash = True,
+        supports_fit_target = True,
+        supports_fit_ctx = True,
+        spec_draft_n_max_flag = "--spec-draft-n-max",
+    )
+    _backend, cmd = _cache_launch(
+        tmp_path,
+        caps = caps,
+        arch = "qwen4exp",
+        size_gib = 19.5,
+        expert_gib = 17,
+        memory = [(0, 15_500, 16_311)],
+        n_ctx = 65536,
+        model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+        **spec,
+    )
+
+    assert ("draft-dflash" in cmd) is drafter, cmd
+    assert _has_moe_cache(cmd), cmd
+    assert _ubatch_values(cmd) == ubatch, cmd
 
 
 @pytest.mark.parametrize(
@@ -5479,14 +6720,16 @@ def test_a_cache_launch_keeps_a_raise_the_resident_rule_allows(
 
 @pytest.mark.parametrize(
     "free_mib, ubatch",
-    [(11_000, ["1120"]), (14_000, ["1120"]), (18_000, ["2048"])],
+    [(11_000, ["1120"]), (14_000, ["2048"]), (18_000, ["2048"])],
     ids = ["tight_split", "tight_cache", "roomy"],
 )
 def test_a_skipped_raise_keeps_the_projector_micro_batch(
     tmp_path, _moe_cache_host, monkeypatch, free_mib, ubatch
 ):
     """gemma-4's vision projector needs -ub 1120; a skipped 2048 raise must hand it back."""
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     monkeypatch.setattr(llama_cpp_module, "_launch_required_ubatch", lambda *a, **k: 1120)
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     _backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 32_000)])
 
@@ -5694,6 +6937,112 @@ def test_a_cache_crash_retries_once_without_the_cache(
         assert _without_cache(spawned[0]) == spawned[1]
     else:
         assert len(spawned) < 2 or spawned[1] != _without_cache(spawned[0])
+
+
+def test_a_compute_buffer_failure_retries_at_the_default_ubatch(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    """The raised micro-batch's compute buffer did not fit: same launch at the default first."""
+    _ubatch_sized_compute_buffer(monkeypatch, 0.4)
+    crash_line = "llama_init_from_model: failed to initialize the context: failed to allocate compute pp buffers"
+    spawned = []
+
+    def fake_popen(cmd, **kwargs):
+        if not cmd or str(cmd[0]) != "/fake/llama-server":
+            return _REAL_POPEN(cmd, **kwargs)
+        spawned.append(list(cmd))
+        crashed = len(spawned) == 1
+        return type(
+            "Process",
+            (),
+            {
+                "pid": 100 + len(spawned),
+                "stdout": iter([crash_line + "\n"]) if crashed else iter(()),
+                "returncode": 1 if crashed else None,
+                "poll": lambda self: 1 if crashed else None,
+                "terminate": lambda self: None,
+                "wait": lambda self, timeout = None: 1 if crashed else 0,
+                "kill": lambda self: None,
+            },
+        )()
+
+    backend, gguf = _moe_backend(tmp_path, size_gib = 20, memory = [(0, 15_000, 32_000)])
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda *a, **k: _GIB // 4
+    backend._available_system_memory_mib = lambda: 256 * 1024
+    backend._gguf_tensor_scan = lambda _path: ("qwen3moe", {}, 15 * _GIB)
+    full_caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    full_caps.update(_CACHE_CAPS_ON)
+    backend.probe_server_capabilities = lambda _binary = None: full_caps
+
+    def health(timeout, **_kw):
+        if len(spawned) == 1:
+            backend._stdout_lines = [crash_line]
+            return False
+        return True
+
+    backend._wait_for_health = health
+    with patch.object(subprocess, "Popen", side_effect = fake_popen):
+        try:
+            backend.load_model(GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test"))
+        except Exception:
+            pass
+
+    assert _ubatch_values(spawned[0]) == ["2048"], spawned[0]
+    assert len(spawned) >= 2, spawned
+    assert _ubatch_values(spawned[1]) == [], spawned[1]
+    # Only the micro-batch changes: the expert cache and the rest of the launch stay.
+    assert _has_moe_cache(spawned[1]), spawned[1]
+
+
+@pytest.mark.parametrize(
+    "raise_cost_gib, ubatch",
+    [(0.3, ["2048"]), (1.5, ["1024"]), (6.0, [])],
+    ids = ["full_fits", "smaller_fits", "none_fits"],
+)
+def test_an_unpriced_raise_is_priced_against_the_card(
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, ubatch
+):
+    """No resident-share price (manual layers, several cards): the raise's extra compute buffer
+    must fit a slice of the card; the largest micro-batch that does wins."""
+
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        n_parallel = 1,
+        per_device_tensor = False,
+        **_kw,
+    ):
+        ub = int(n_ubatch or 512)
+        return _GIB // 2 + int(raise_cost_gib * _GIB * max(0, ub - 512) / 1536)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    monkeypatch.setattr(llama_cpp_module, "_moe_resident_expert_share", lambda *a, **k: None)
+    _backend, cmd = _cache_launch(tmp_path, memory = [(0, 8_000, 32_000)])
+
+    assert _ubatch_values(cmd) == ubatch, cmd
+
+
+def test_no_raise_pushes_the_dense_weights_off_the_card(tmp_path, _moe_cache_host, monkeypatch):
+    """Nothing resident before or after reads as no loss; the raise must still leave the dense
+    weights room (a 1M context's ub 2048 buffer did not, and the load failed)."""
+
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        n_parallel = 1,
+        per_device_tensor = False,
+        **_kw,
+    ):
+        ub = int(n_ubatch or 512)
+        return _GIB // 2 + int(3 * _GIB * max(0, ub - 512) / 1536)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    _backend, cmd = _cache_launch(tmp_path, memory = [(0, 6_000, 32_000)])
+
+    assert _ubatch_values(cmd) == [], cmd
 
 
 def _without_cache(cmd):
@@ -5926,7 +7275,11 @@ def test_the_launch_discounts_the_lazy_table(tmp_path, _moe_cache_host):
     _b, cmd = _cache_launch(tmp_path, ram_gib = 12, lazy = lazy, caps = no_auto, **card)
     assert _load_mode(cmd) is None, "qwen3moe does not mark the table lazy"
 
-    _b, cmd = _cache_launch(tmp_path, ram_gib = 12, lazy = lazy, arch = "qwen4exp", caps = no_auto, **card)
+    # The prompt cache is off so only the table decides: a pinned load has to leave room for the
+    # cache it would grow into, and 12 GiB cannot hold the 8 GiB default beside the weights.
+    _b, cmd = _cache_launch(
+        tmp_path, ram_gib = 12, lazy = lazy, arch = "qwen4exp", caps = no_auto, cache_ram = 0, **card
+    )
     assert _load_mode(cmd) == "none", cmd
     # And "-lzm off" makes it an ordinary tensor again.
     _b, cmd = _cache_launch(
@@ -6015,7 +7368,7 @@ def test_an_igpu_only_child_gets_no_auto_lazy_discount(tmp_path, _moe_cache_host
     card = dict(memory = _EIGHT_GIB_CARD)
     _b, cmd = _cache_launch(tmp_path, ram_gib = 12, lazy = lazy, arch = "qwen4exp", caps = no_auto, **card)
     assert _load_mode(cmd) is None, cmd
-    # An explicit "on" is read lazily on any device.
+    # An explicit "on" is read lazily on any device (prompt cache off, as above).
     _b, cmd = _cache_launch(
         tmp_path,
         ram_gib = 12,
@@ -6023,6 +7376,7 @@ def test_an_igpu_only_child_gets_no_auto_lazy_discount(tmp_path, _moe_cache_host
         arch = "qwen4exp",
         caps = no_auto,
         extra_args = ["-lzm", "on"],
+        cache_ram = 0,
         **card,
     )
     assert _load_mode(cmd) == "none", cmd
@@ -6166,9 +7520,9 @@ def _apu_qwen38(
 def test_a_mixed_cuda_host_keeps_the_lazy_discount_through_the_preflight(
     tmp_path, _moe_cache_host, monkeypatch, load_kwargs
 ):
-    """No --device list."""
+    """No --device list. The prompt cache is off so only the lazy discount decides the pin."""
     _mixed_cuda_soc_host(monkeypatch)
-    backend, cmd = _mixed_cuda_launch(tmp_path, host_guard = True, **load_kwargs)
+    backend, cmd = _mixed_cuda_launch(tmp_path, host_guard = True, cache_ram = 0, **load_kwargs)
     assert _load_mode(cmd) == "none", cmd
     assert backend.last_load_warning is None, backend.last_load_warning
 
@@ -6259,7 +7613,7 @@ def test_the_apu_guard_reads_the_childs_device_list(tmp_path, monkeypatch):
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "none", "--device", "ROCm0"])["cmd"]
 
     assert "unified-memory APU" in (backend.last_load_warning or ""), backend.last_load_warning
-    assert not _unmapped_tokens(cmd), cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
 
 
 def test_the_arch_crash_retry_prices_ram_against_its_own_mask():
@@ -6325,12 +7679,101 @@ def test_a_mixed_tensor_launch_prices_the_lazy_table(tmp_path, _moe_cache_host, 
     assert backend.last_load_warning is None, backend.last_load_warning
     backend, cmd = _mixed_cuda_launch(tmp_path, tensor_parallel = True, **kwargs)
     assert cmd[cmd.index("--split-mode") + 1] == "tensor", cmd
-    assert _load_mode(cmd) is None, cmd
-    assert backend.last_load_warning, cmd
+    assert _load_mode(cmd) == "none", cmd
+    assert "kept the load mode you chose" in (backend.last_load_warning or ""), cmd
+
+
+_VK_ROWS_STRIX_HALO = [
+    {"index": 0, "name": "AMD Radeon RX 7900 XTX (RADV NAVI31)"},
+    {"index": 1, "name": "AMD Radeon 8060S Graphics (RADV GFX1151)"},
+]
+
+
+@pytest.mark.parametrize(
+    "model_gib, host_gib, gpu_ids, device, fit",
+    [
+        (34, 110, None, "Vulkan1", "off"),
+        (14, 110, None, "Vulkan0", "off"),
+        (34, 12, None, "Vulkan0", "on"),
+        (34, 110, [0], "Vulkan0", "on"),
+        (34, 110, [0, 1], "Vulkan0,Vulkan1", "off"),
+    ],
+)
+def test_vulkan_auto_can_use_a_large_integrated_gpu(
+    tmp_path, monkeypatch, model_gib, host_gib, gpu_ids, device, fit
+):
+    backend, gguf = _backend(
+        tmp_path, vulkan = True, memory = [(0, 23 * 1024, 24 * 1024), (1, 99 * 1024, 0)]
+    )
+    backend._gguf_read_bytes = lambda _path, **_kw: model_gib * 1024**3
+    backend._run_vulkan_probe = lambda _binary = None: _VK_ROWS_STRIX_HALO
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: host_gib * 1024)
+    )
+    cmd = _launch(backend, gguf, n_ctx = 32768, gpu_ids = gpu_ids, speculative_type = "off")["cmd"]
+    assert _modes(cmd, "--device") == [device]
+    assert _modes(cmd, "--fit") == [fit]
+    if fit == "off":
+        assert _modes(cmd, "-ngl") == ["-1"]
+
+
+@pytest.mark.parametrize(
+    "second_discrete, host_weights_gib, extra_args, igpu_name",
+    [
+        (True, 0, [], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 16, [], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["--n-cpu-moe", "12"], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["--device", "Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["--device-draft", "Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["--mmproj-device", "Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["-ot", "ffn_.*=Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["--override-tensor=blk\\.1\\..*=Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, [], "AMD Radeon(TM) Graphics"),
+        (False, 0, [], "Intel(R) UHD Graphics 770"),
+    ],
+)
+def test_vulkan_auto_keeps_the_discrete_pool(
+    tmp_path, second_discrete, host_weights_gib, extra_args, igpu_name
+):
+    discrete = [(0, 23 * 1024, 24 * 1024)]
+    if second_discrete:
+        discrete.append((2, 23 * 1024, 24 * 1024))
+    rows = [*discrete, (1, 99 * 1024, 0)]
+    backend, gguf = _backend(tmp_path, vulkan = True, memory = rows)
+    backend._gguf_read_bytes = lambda _path, **_kw: 34 * 1024**3
+    backend._run_vulkan_probe = lambda _binary = None: [{"index": 1, "name": igpu_name}]
+    backend._igpu_backed_usable_mib = lambda free: free
+    backend._gguf_tensor_scan = lambda _: (
+        "llama",
+        {"token_embd.weight": host_weights_gib * 1024**3, "output.weight": 1},
+        0,
+    )
+    assert backend._vulkan_auto_gpu_memory(rows, str(gguf), extra_args) == discrete
+
+
+def test_vulkan_auto_keeps_the_discrete_pool_for_an_env_tensor_pin(tmp_path, monkeypatch):
+    rows = [(0, 23 * 1024, 24 * 1024), (1, 99 * 1024, 0)]
+    backend, gguf = _backend(tmp_path, vulkan = True, memory = rows)
+    backend._gguf_read_bytes = lambda _path, **_kw: 34 * 1024**3
+    backend._run_vulkan_probe = lambda _binary = None: _VK_ROWS_STRIX_HALO
+    backend._igpu_backed_usable_mib = lambda free: free
+    backend._gguf_tensor_scan = lambda _: None
+    assert backend._vulkan_auto_gpu_memory(rows, str(gguf), [])[0][0] == 1
+    monkeypatch.setenv("LLAMA_ARG_OVERRIDE_TENSOR", "ffn_.*=Vulkan0")
+    assert backend._vulkan_auto_gpu_memory(rows, str(gguf), []) == rows[:1]
+
+
+def test_vulkan_auto_pool_does_not_flip_with_free_dgpu_memory(tmp_path):
+    for free_gib in (10, 23):
+        rows = [(0, free_gib * 1024, 24 * 1024), (1, 99 * 1024, 0)]
+        backend, gguf = _backend(tmp_path, vulkan = True, memory = rows)
+        backend._gguf_read_bytes = lambda _path, **_kw: 14 * 1024**3
+        backend._run_vulkan_probe = lambda _binary = None: _VK_ROWS_STRIX_HALO
+        backend._igpu_backed_usable_mib = lambda free: free
+        assert backend._vulkan_auto_gpu_memory(rows, str(gguf), []) == rows[:1]
 
 
 def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
-    """Automatic Vulkan placement drops iGPUs from its candidates, so they leave _shared_gpu_ids."""
     import inspect
 
     off = LlamaCppBackend()._lazy_auto_resolves_off
@@ -6346,10 +7789,8 @@ def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
     assert off(**kw, integrated_gpu_ids = {1}) is True
     assert off(**dict(kw, extra_args = ["--device", "Vulkan0"]), integrated_gpu_ids = {1}) is False
     src = inspect.getsource(LlamaCppBackend.load_model)
-    assert src.index("_vulkan_igpu_ids = (") < src.index(
-        "_gpu_mem = self._vulkan_auto_gpu_memory(_gpu_mem)"
-    )
-    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 7
+    assert src.index("_vulkan_igpu_ids = (") < src.index("_gpu_mem = self._vulkan_auto_gpu_memory(")
+    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 11
 
 
 def test_the_oversized_readings_share_their_preflights_ram_snapshot():
@@ -6370,7 +7811,7 @@ def test_the_oversized_readings_share_their_preflights_ram_snapshot():
 def test_the_apu_guard_prices_only_resident_weights(tmp_path, monkeypatch, lazy_args, warned):
     """A 64.6 GiB model with a 26.82 GiB table on an APU with 46 GiB of RAM. "-lzm on"
     leaves the table on disk, so the unmapped load fits; auto is off on an APU, so the
-    whole file loads and the guard still warns and remaps."""
+    whole file loads and the guard still warns. The mode is the user's either way."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 46 * 1024, monkeypatch = monkeypatch
     )
@@ -6387,7 +7828,7 @@ def test_the_apu_guard_prices_only_resident_weights(tmp_path, monkeypatch, lazy_
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "none", *lazy_args])["cmd"]
 
     assert ("unified-memory APU" in (backend.last_load_warning or "")) is warned
-    assert bool(_unmapped_tokens(cmd)) is not warned, cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
 
 
 @pytest.mark.parametrize("memory", [[(0, 60_000, 60_000)], []], ids = ["probed", "failed_probe"])
@@ -6398,7 +7839,7 @@ def test_a_failed_gpu_probe_keeps_the_apu_guard_pricing_the_table(tmp_path, monk
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "none"])["cmd"]
 
     assert "unified-memory APU" in (backend.last_load_warning or "")
-    assert not _unmapped_tokens(cmd), cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
 
 
 @pytest.mark.parametrize(
@@ -7212,7 +8653,7 @@ def test_the_context_ceiling_holds_a_dgpu_tier_to_each_cards_reserve(tmp_path, m
     monkeypatch.setattr(
         LlamaCppBackend,
         "_cap_ctx_to_per_device_reserve",
-        staticmethod(lambda ctx, usable, fn, min_ctx = 8192: min(ctx, 12_288)),
+        staticmethod(lambda ctx, usable, fn, min_ctx = 8192, **_kw: min(ctx, 12_288)),
     )
     result = _launch(backend, gguf, n_ctx = 0)
     assert result["env"]["CUDA_VISIBLE_DEVICES"] == "0,2"
@@ -7664,3 +9105,188 @@ def test_the_text_only_notice_keeps_who_chose_the_unmapped_mode(note, expected):
         avail_mib = 60 * 1024,
     )
     assert backend._last_load_warning == expected
+
+
+# Issue 21809: six 16 GB cards and a 30 GiB load.
+_SIX_V100 = [(i, 15_900, 16_384) for i in range(6)]
+
+
+def test_select_gpus_takes_the_fewest_cards_unless_every_card_is_asked_for():
+    gpus = [(i, free) for i, free, _t in _SIX_V100]
+    kw = {
+        "total_by_idx": {i: t for i, _f, t in _SIX_V100},
+        "per_device_overhead_bytes": LlamaCppBackend._PIPELINE_PER_DEVICE_OVERHEAD_MIB * 1024**2,
+    }
+    assert LlamaCppBackend._select_gpus(30 * 1024**3, gpus, **kw) == ([0, 1, 2], False)
+    assert LlamaCppBackend._select_gpus(30 * 1024**3, gpus, min_gpus = 6, **kw) == (
+        [0, 1, 2, 3, 4, 5],
+        False,
+    )
+
+
+def _six_card_launch(
+    tmp_path,
+    monkeypatch,
+    *,
+    use_all,
+    auto_ctx = False,
+    **kw,
+):
+    if use_all is None:
+        monkeypatch.delenv("UNSLOTH_GGUF_USE_ALL_GPUS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_GGUF_USE_ALL_GPUS", use_all)
+    backend, gguf = _backend(tmp_path, vulkan = False, memory = _SIX_V100)
+    backend._get_gguf_size_bytes = lambda _path: 30 * 1024**3
+    if auto_ctx:
+        backend._can_estimate_kv = lambda: True
+        backend._estimate_kv_cache_bytes = lambda ctx, *a, **k: int(ctx) * 256 * 1024
+        backend._compute_buffer_ctx_bytes = lambda *a, **k: 0
+        backend._estimate_compute_buffer_bytes = lambda **k: 1
+
+        def read_metadata(_path):
+            backend._context_length = 262_144
+
+        backend._read_gguf_metadata = read_metadata
+    import core.inference.llama_cpp as llama_cpp
+
+    lines = []
+    real_info = llama_cpp.logger.info
+
+    def info(msg, *a, **k):
+        lines.append(msg % a if a and isinstance(msg, str) else str(msg))
+        return real_info(msg, *a, **k)
+
+    monkeypatch.setattr(llama_cpp.logger, "info", info)
+    result = _launch(backend, gguf, n_ctx = 0 if auto_ctx else 8192, **kw)
+    return backend, result, lines
+
+
+@pytest.mark.parametrize("auto_ctx", [False, True], ids = ["filesize", "auto_ctx"])
+def test_auto_keeps_the_fewest_cards_by_default_and_says_so(tmp_path, monkeypatch, auto_ctx):
+    _b, result, lines = _six_card_launch(tmp_path, monkeypatch, use_all = None, auto_ctx = auto_ctx)
+    pin = result["env"]["CUDA_VISIBLE_DEVICES"].split(",")
+    assert pin == ["0", "1", "2"] if not auto_ctx else 1 < len(pin) < 6
+    notes = [line for line in lines if "Auto placement chose" in line]
+    assert notes == [
+        f"Auto placement chose {len(pin)} of 6 GPU(s) (the fewest that hold the model and "
+        "context); set UNSLOTH_GGUF_USE_ALL_GPUS=1 or GPU Memory = Manual to use all."
+    ], lines
+
+
+@pytest.mark.parametrize("auto_ctx", [False, True], ids = ["filesize", "auto_ctx"])
+def test_use_all_gpus_env_spreads_auto_over_every_card(tmp_path, monkeypatch, auto_ctx):
+    _b0, base, _l = _six_card_launch(tmp_path, monkeypatch, use_all = "0", auto_ctx = auto_ctx)
+    backend, result, lines = _six_card_launch(tmp_path, monkeypatch, use_all = "1", auto_ctx = auto_ctx)
+    assert result["env"]["CUDA_VISIBLE_DEVICES"] == "0,1,2,3,4,5"
+    assert any("UNSLOTH_GGUF_USE_ALL_GPUS=1: Auto placement uses all 6" in l for l in lines)
+    assert not [line for line in lines if "Auto placement chose" in line]
+    assert backend.layer_preserves_tensor_intent is False
+    if auto_ctx:
+        assert _launched_ctx(result) > _launched_ctx(base)
+
+
+def test_use_all_gpus_env_stays_inside_the_picker_selection(tmp_path, monkeypatch):
+    _b, result, _l = _six_card_launch(tmp_path, monkeypatch, use_all = "1", gpu_ids = [1, 3, 4, 5])
+    assert sorted(result["env"]["CUDA_VISIBLE_DEVICES"].split(",")) == ["1", "3", "4", "5"]
+
+
+@pytest.mark.parametrize("cache_type_kv,keeps", [(None, True), ("f16", False)])
+def test_the_spill_share_is_priced_at_the_auto_kv_step_type(
+    tmp_path, monkeypatch, cache_type_kv, keeps
+):
+    """Auto may step f16 KV to q8_0 after the check; a user-set type is never stepped."""
+    monkeypatch.setattr(llama_cpp_module, "_SIDECAR_SPILL_MIN_RESIDENT_SHARE", 0.65)
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 14 * 1024)
+    backend._estimate_kv_cache_bytes = lambda ctx, kv = None, *a, **k: int(
+        (2 if (kv or "f16") == "q8_0" else 4) * 1024**3
+    )
+    backend._kv_step_head_dims_ok = lambda: True
+
+    cmd = _launch_auto_8k(
+        backend, gguf, dspark_draft_path = str(sidecar), cache_type_kv = cache_type_kv
+    )["cmd"]
+
+    assert (cmd[cmd.index("--spec-type") + 1] == "draft-dspark") is keeps
+    assert backend.spec_fallback_reason == (None if keeps else "drafter_moe_spill")
+
+
+def _flashnext_spill(tmp_path, card_mib):
+    backend, gguf, drafter = _spilled_moe_backend(
+        tmp_path, card_mib = card_mib, architecture = "qwen4exp", loop_count = None
+    )
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "supports_mtp": True,
+        "mtp_token": "draft-mtp",
+    }
+    return backend, gguf, drafter
+
+
+def _launch_flashnext(backend, gguf, drafter, **kwargs):
+    kwargs.setdefault("model_identifier", "unsloth/Qwen3.8-Flash-Next-GGUF")
+    return _launch_auto_8k(backend, gguf, mtp_draft_path = str(drafter), **kwargs)
+
+
+def test_auto_drops_the_mtp_drafter_of_a_deeply_spilled_flash_next(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on"
+    assert "--model-draft" not in cmd
+    assert "draft-mtp" not in cmd
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+def test_a_resident_share_over_the_floor_keeps_the_drafter(tmp_path, monkeypatch):
+    monkeypatch.setattr(llama_cpp_module, "_FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE", 0.05)
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_chosen_mtp_on_a_spilled_flash_next_is_kept(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter, speculative_type = "mtp")["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_flash_next_that_fits_keeps_its_drafter(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 24 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+@pytest.mark.parametrize(
+    "architecture, model_identifier",
+    [
+        ("qwen4exp", "unsloth/Qwen4-35B-A3B-GGUF"),
+        ("deepseek4", "unsloth/Qwen3.8-Flash-Next-GGUF"),
+    ],
+)
+def test_the_drop_is_limited_to_flash_next(tmp_path, architecture, model_identifier):
+    backend, gguf, drafter = _spilled_moe_backend(
+        tmp_path, card_mib = 10 * 1024, architecture = architecture, loop_count = None
+    )
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "supports_mtp": True,
+        "mtp_token": "draft-mtp",
+    }
+
+    cmd = _launch_flashnext(backend, gguf, drafter, model_identifier = model_identifier)["cmd"]
+
+    assert backend.spec_fallback_reason != "drafter_moe_spill"
+    assert "--model-draft" in cmd

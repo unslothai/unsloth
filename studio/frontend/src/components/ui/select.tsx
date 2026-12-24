@@ -118,10 +118,13 @@ function SelectContent({
   align = "center",
   collisionPadding,
   container,
+  scrollButtons = true,
   ref,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content> & {
   container?: HTMLElement | null;
+  /** False: a long list scrolls on its scrollbar alone, without the arrow bands. */
+  scrollButtons?: boolean;
 }) {
   const dialogContainer = useDialogPortalContainer();
   const snappedRef = useSnappedPaddingRef(ref);
@@ -142,7 +145,7 @@ function SelectContent({
         align={align}
         {...props}
       >
-        <SelectScrollUpButton />
+        {scrollButtons && <SelectScrollUpButton />}
         {/* The Radix viewport scrolls: the surface's scrollbar squares corners, a wrapper blinds Radix. */}
         <SelectPrimitive.Viewport
           data-position={position}
@@ -156,7 +159,7 @@ function SelectContent({
         >
           {children}
         </SelectPrimitive.Viewport>
-        <SelectScrollDownButton />
+        {scrollButtons && <SelectScrollDownButton />}
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   );

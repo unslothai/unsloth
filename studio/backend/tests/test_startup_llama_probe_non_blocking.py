@@ -55,9 +55,11 @@ def test_probe_does_not_block_startup(monkeypatch):
 
     entered = threading.Event()
     release = threading.Event()
+    probe_threads = []
 
     def _slow_freshness(_bin, **_kw):
         # Blocks until released, so an inline probe hangs and fails rather than merely running slow.
+        probe_threads.append(threading.current_thread())
         entered.set()
         assert release.wait(_BACKSTOP_S), "the test never released the freshness check"
         return {"stale": False, "behind": False}
@@ -65,13 +67,13 @@ def test_probe_does_not_block_startup(monkeypatch):
     monkeypatch.setattr(freshness, "check_prebuilt_freshness", _slow_freshness)
 
     app = _FakeApp()
-    t0 = time.monotonic()
     main._start_llama_cpp_probes_if_enabled(app)
-    elapsed = time.monotonic() - t0
 
-    assert elapsed < 0.5, f"startup probe blocked the caller for {elapsed:.2f}s"
-
+    # Check still held open; no timing, since a busy runner can pause any thread.
+    assert app.state.llama_cpp_freshness is None
     assert entered.wait(_BACKSTOP_S), "the probe thread never reached the freshness check"
+    assert probe_threads[0] is not threading.current_thread(), "the probe ran on the caller"
+    assert probe_threads[0].is_alive(), "startup waited for the probe to finish"
     release.set()
 
     deadline = time.monotonic() + _BACKSTOP_S

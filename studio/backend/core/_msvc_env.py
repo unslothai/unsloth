@@ -11,6 +11,17 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+TRITON_TOOLCHAIN_FIX_ENV = "UNSLOTH_WINDOWS_TRITON_TOOLCHAIN_FIX"
+
+
+def _toolchain_fix_enabled() -> bool:
+    return (os.environ.get(TRITON_TOOLCHAIN_FIX_ENV) or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
 
 def _headers_complete(dirs) -> bool:
     """`stdlib.h` alone is a standalone SDK: its ucrt pulls in `vcruntime.h` from the VC toolset,
@@ -145,7 +156,18 @@ def _compiles_a_trivial_translation_unit(cc: str, inc_dirs) -> bool | None:
 
 
 def _bundled_tcc() -> str | None:
+    if _toolchain_fix_enabled():
+        try:
+            from triton.runtime import build  # noqa: PLC0415
+            build_file = getattr(build, "__file__", None)
+            if build_file:
+                candidate = os.path.join(os.path.dirname(build_file), "tcc", "tcc.exe")
+                if os.path.isfile(candidate):
+                    return candidate
+        except Exception:  # noqa: BLE001
+            pass
     import sysconfig  # noqa: PLC0415
+
     path = os.path.join(sysconfig.get_path("platlib"), "triton", "runtime", "tcc", "tcc.exe")
     return path if os.path.isfile(path) else None
 
@@ -195,8 +217,33 @@ def _switch_to_bundled_tcc() -> bool:
     return False
 
 
+def _drop_stray_vcinstalldir() -> None:
+    """triton-windows' get_cc raises TypeError when VCINSTALLDIR is set without VCToolsVersion."""
+    if os.environ.get("VCINSTALLDIR") and not os.environ.get("VCToolsVersion"):
+        stale = os.environ.pop("VCINSTALLDIR", None)
+        _clear_compiler_cache()
+        logger.warning(
+            "Cleared stray VCINSTALLDIR (%s) without VCToolsVersion so Triton can pick its C compiler",
+            stale,
+        )
+
+
+def _triton_picks_a_compiler() -> bool:
+    try:
+        _clear_compiler_cache()
+        return bool(_triton_cc())
+    except Exception:  # noqa: BLE001
+        logger.debug("Triton could not pick a C compiler", exc_info = True)
+        return False
+
+
 def crt_headers_reachable() -> bool:
     """Whether Triton's JIT can build its C helpers here, switching to the bundled TinyCC when clang-cl cannot."""
+    if sys.platform == "win32" and _toolchain_fix_enabled():
+        _drop_stray_vcinstalldir()
+        # triton outside platlib (user site): its get_cc misses the TinyCC it ships and picks no compiler.
+        if not _triton_picks_a_compiler() and _switch_to_bundled_tcc():
+            return True
     return _crt_headers_reachable() or _switch_to_bundled_tcc()
 
 
@@ -231,15 +278,24 @@ def _crt_headers_reachable() -> bool:
 def _triton_windows_spec() -> str:
     """The triton-windows range for the resident torch, as studio/setup.ps1 installs it.
 
-    Read from package metadata, not `import torch`: this runs before torch is imported. torch 2.12 and
-    2.13 pin triton 3.7 (2.12.0 exactly 3.7.0) and 2.14 pins 3.8; anything older (or unreadable)
-    keeps the long-standing <3.7. A ROCm torch 2.11 / 2.12 gets 3.8, the build setup.ps1 pairs it with.
-    A native ARM64 interpreter gets setup.ps1's Windows-on-ARM floor: no win_arm64 wheel predates it.
+    Read from package metadata: this runs before torch is imported. A ROCm torch 2.11 / 2.12 gets 3.8.
+    A native ARM64 interpreter gets the same per-minor upper bound, floored at setup.ps1's Windows-on-ARM
+    floor (no win_arm64 wheel predates 3.8.0.post28); torch below 2.14 keeps the open floor.
     """
     import platform  # noqa: PLC0415
 
     if platform.machine().lower() == "arm64":
+        import re  # noqa: PLC0415
+
+        x64 = re.fullmatch(r"triton-windows>=3\.(\d+),<(\S+)", _triton_windows_x64_spec())
+        if x64 and int(x64.group(1)) >= 8:
+            floor = "3.8.0.post28" if x64.group(1) == "8" else f"3.{x64.group(1)}"
+            return f"triton-windows>={floor},<{x64.group(2)}"
         return "triton-windows>=3.8.0.post28"
+    return _triton_windows_x64_spec()
+
+
+def _triton_windows_x64_spec() -> str:
     try:
         import re  # noqa: PLC0415
         from importlib.metadata import version  # noqa: PLC0415
@@ -259,6 +315,8 @@ def _triton_windows_spec() -> str:
         return "triton-windows>=3.7,<3.8"
     if (major, minor) == (2, 14):
         return "triton-windows>=3.8,<3.9"
+    if (major, minor) in ((2, 15), (2, 16)):
+        return "triton-windows>=3.9,<3.10"
     return "triton-windows<3.7"
 
 

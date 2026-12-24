@@ -9,6 +9,8 @@ import {
   quoteShellArg,
 } from "../src/features/settings/components/agent-command.ts";
 
+import { SUPPORTED_AGENTS } from "../src/features/settings/components/coding-agent-list.ts";
+
 const REMOTE_STUDIO = "https://shed-topic-remark-arguments.trycloudflare.com/";
 
 test("the Windows variant reproduces the reported PowerShell command", () => {
@@ -102,7 +104,26 @@ test("the Windows selection reaches every generated command", () => {
   }
   assert.equal(
     commands.subagent,
-    '$env:UNSLOTH_STUDIO_URL="https://shed-topic-remark-arguments.trycloudflare.com"; unsloth start claude --as-subagent --model \'C:\\Models\\My model.gguf\'',
+    "$env:UNSLOTH_STUDIO_URL=\"https://shed-topic-remark-arguments.trycloudflare.com\"; unsloth start claude --as-subagent --model 'C:\\Models\\My model.gguf'",
   );
   assert.match(commands.remoteSetup, /^\$env:UNSLOTH_STUDIO_URL =/);
+});
+
+test("diagnostics target the selected agent without launch arguments or keys", () => {
+  for (const { id } of SUPPORTED_AGENTS) {
+    const doctor = `unsloth start doctor ${id} --json`;
+    for (const os of ["unix", "windows"] as const) {
+      const args = [os, id, "--model test", "private-key"] as const;
+      assert.equal(
+        buildAgentShellCommands("http://127.0.0.1:8888", ...args).doctor,
+        doctor,
+      );
+      assert.equal(
+        buildAgentShellCommands(REMOTE_STUDIO, ...args).doctor,
+        os === "unix"
+          ? `UNSLOTH_STUDIO_URL=${new URL(REMOTE_STUDIO).origin} ${doctor}`
+          : `$env:UNSLOTH_STUDIO_URL="${new URL(REMOTE_STUDIO).origin}"; ${doctor}`,
+      );
+    }
+  }
 });

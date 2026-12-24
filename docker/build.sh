@@ -62,14 +62,13 @@ if [[ $ROCM -eq 1 ]]; then
             TORCH_INDEX_URL="$ROCM_WHL_NEXT"
             ROCM_BASE_SUFFIX="-full" ;;
         10.*)
-            echo "ROCM_VERSION=${ROCM_VERSION}: no pinned torch set for this ROCm 10 release (known: 10.1.0; 10.2's supported torch is 2.15, above Unsloth's <2.15 cap)" >&2
+            echo "ROCM_VERSION=${ROCM_VERSION}: no pinned torch set for this ROCm 10 release (known: 10.1.0)" >&2
             exit 2 ;;
     esac
     if [[ "$ROCM_GFX" == gfx906 && -n "$ROCM_BASE_SUFFIX" ]]; then
         echo "gfx906 has no kernels after ROCm 6.3; use ROCM_VERSION=6.3.4" >&2
         exit 2
     fi
-    # the index follows the base unless named (7.2.4 -> rocm7.2)
     TORCH_INDEX_URL="${TORCH_INDEX_URL:-https://download.pytorch.org/whl/rocm${ROCM_VERSION%.*}}"
 else
     IMAGE_NAME="${IMAGE_NAME:-unsloth-blackwell}"
@@ -77,8 +76,7 @@ else
     UBUNTU_VERSION="${UBUNTU_VERSION:-24.04}"
 fi
 
-# Resolve refs to a commit: docker caches RUN layers by command string, so "main" would
-# never rebuild.
+# Resolve refs to commits: docker caches RUN layers by command string, so main never rebuilds.
 resolve_git_ref() {
     local repo="$1" ref="$2" ls_out sha
     printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$' && { printf '%s' "$ref"; return 0; }

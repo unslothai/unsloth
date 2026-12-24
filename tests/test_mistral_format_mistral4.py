@@ -354,7 +354,10 @@ def test_bf16_checkpoint_loads_exactly(tmp_path, hub_cache):
     view = mf.prepare_mistral_format_checkpoint(str(source))
     assert view is not None and mf.is_mistral_format_view(view)
     assert str(hub_cache.parent) in view
-    assert not any(n.endswith(".safetensors") for n in os.listdir(view))
+    # No weight copies: shards are links to the source (transformers >= 5.27 refuses absolute
+    # shard paths in an index, so the view links them under their relative names).
+    shards = [n for n in os.listdir(view) if n.endswith(".safetensors")]
+    assert shards and all(os.path.samefile(os.path.join(view, n), source / n) for n in shards)
     assert mf.prepare_mistral_format_checkpoint(str(source)) == view
 
     with mf._mistral_format_conversions():
@@ -441,6 +444,96 @@ def test_index_shards_outside_the_repo_are_refused(tmp_path, hub_cache, shard):
     with open(src / "consolidated.safetensors.index.json", "w") as f:
         json.dump({"weight_map": {k: shard for k in tensors}}, f)
     assert mf.prepare_mistral_format_checkpoint(str(src)) is None
+
+
+@pytest.mark.parametrize(
+    "shard", ["../victim.safetensors", "a/../../victim.safetensors", "/tmp/victim.safetensors"]
+)
+def test_link_into_view_refuses_names_outside_the_view(tmp_path, shard):
+    # The helper removes whatever sits at its target, so it must not trust its caller's check.
+    view = tmp_path / "view"
+    view.mkdir()
+    victim = tmp_path / "victim.safetensors"
+    victim.write_bytes(b"keep")
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    with pytest.raises(ValueError, match = "leaves the checkpoint view"):
+        mf._link_shard_into_view(str(view), shard, str(source))
+    assert victim.read_bytes() == b"keep"
+    assert (
+        mf._link_shard_into_view(str(view), "sub/ok.safetensors", str(source))
+        == "sub/ok.safetensors"
+    )
+    assert (view / "sub" / "ok.safetensors").read_bytes() == b"weights"
+
+
+def test_link_into_view_resolves_a_relative_source(tmp_path, monkeypatch):
+    # A relative cache_dir gives relative snapshot paths; the link must not resolve against the view.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "shard.safetensors").write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+    name = mf._link_shard_into_view(str(view), "shard.safetensors", "cache/shard.safetensors")
+    assert name == "shard.safetensors"
+    assert (view / "shard.safetensors").read_bytes() == b"weights"
+
+
+def test_link_into_view_keeps_a_hard_link_and_replaces_a_stale_entry(tmp_path, monkeypatch):
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+    (view / "shard.safetensors").write_bytes(b"stale")
+    real_symlink = os.symlink
+
+    def no_symlink(*args, **kwargs):
+        raise OSError("symlinks unavailable")
+
+    monkeypatch.setattr(mf.os, "symlink", no_symlink)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert os.path.samefile(view / "shard.safetensors", source)
+
+    def no_remove(path):
+        raise AssertionError(f"removed {path}")
+
+    # A second rank finds the hard link already in place and leaves it alone.
+    monkeypatch.setattr(mf.os, "remove", no_remove)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert os.path.samefile(view / "shard.safetensors", source)
+    monkeypatch.setattr(mf.os, "symlink", real_symlink)
+
+
+def test_link_into_view_leaves_no_temp_link_when_another_rank_linked_first(tmp_path, monkeypatch):
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+
+    def no_symlink(*args, **kwargs):
+        raise OSError("symlinks unavailable")
+
+    monkeypatch.setattr(mf.os, "symlink", no_symlink)
+    real_samefile = os.path.samefile
+    seen = []
+
+    def racing_samefile(a, b):
+        # The other rank links the shard right after this rank's first check.
+        if not seen:
+            seen.append(1)
+            os.link(source, view / "shard.safetensors")
+            return False
+        return real_samefile(a, b)
+
+    monkeypatch.setattr(mf.os.path, "samefile", racing_samefile)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert sorted(os.listdir(view)) == ["shard.safetensors"]
 
 
 def test_redirect_retries_with_the_view(monkeypatch):

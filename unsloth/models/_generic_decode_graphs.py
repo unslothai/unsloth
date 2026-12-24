@@ -12,12 +12,15 @@ and strides, ambient autocast + cache flag, compiled regions as eager runs them)
 these and another compiled variant rounds differently. Plain generate() runs inside generate_scope(), so
 graphs are on by default there (plan() decides per call: short calls, low free memory and unsupported
 calls decode eagerly; an out-of-memory graphed call is redone once eagerly). After an inference-mode call
-the graph and its StaticCache are kept for the next call of the same batch (keep()); training, a returned
-or caller-owned cache, and parameter / adapter / quant changes drop them. UNSLOTH_DECODE_GENERIC_GRAPHS=0
+the graph and its StaticCache are kept for the next call of the same batch (keep()); training (unless
+UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING=1), a returned or caller-owned cache, and parameter / adapter / quant
+changes drop them. UNSLOTH_DECODE_GENERIC_GRAPHS=0
 disables; _VALIDATE_ALL=1 checks every replay (debug); batches over UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ
-(16) decode eagerly; UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP=0 drops graphs at the end of every call."""
+(64) decode eagerly; UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP=0 drops graphs at the end of every call;
+UNSLOTH_DECODE_SLIDING_RING=0 keeps transformers' rolling full sliding window (see _ring_update)."""
 
 import collections
+import types
 import collections.abc
 import contextlib
 import warnings
@@ -26,6 +29,7 @@ import functools
 import inspect
 import threading
 import os
+import sys
 import traceback
 import weakref
 
@@ -33,6 +37,7 @@ import torch
 
 from . import _decode_graphs as G
 from . import _kv_cache as KV
+from ._cache_kwarg import get_cache_kwarg, output_cache
 
 __all__ = [
     "wanted",
@@ -50,19 +55,18 @@ __all__ = [
 
 _ATTR = "_unsloth_generic_decode_graphs"
 # Host length counters of static cache layers (4.57 sliding: cumulative_length; 5.x: cumulative_length_int).
-_COUNTERS = ("cumulative_length", "cumulative_length_int")
+# cumulative_length_linear: linear-attention layers (5.27+), a device counter Qwen4 reads as get_seq_length().
+_COUNTERS = ("cumulative_length", "cumulative_length_int", "cumulative_length_linear")
 _MAX_ARG_BYTES = 16 * 1024 * 1024
 _CONSTANTS = (bool, int, float, str, torch.dtype, torch.device)
 _MAX_KEYS = 4096
-# Graphs only remove launch overhead (T4 1B 4-bit: 4-7x at bsz 1, 2.7-4.7x at 16).
-MAX_BSZ = int(os.environ.get("UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ", "16"))
-# Free memory a graphed call needs beyond the eager one: the graph pool (8-16 MiB measured on 1B models),
-# static input buffers and the side stream's workspace. Below it the call decodes eagerly.
+# Graphs only remove launch overhead (T4 1B 4-bit: 4-7x at bsz 1); 64 covers RL rollouts (8-64 rows).
+MAX_BSZ = int(os.environ.get("UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ", "64"))
+# Graph pool and static buffers need free memory; below that the call decodes eagerly.
 _FREE_MARGIN_BYTES = 256 * 1024 * 1024
 # A kept cache longer than this many times the call's own length is not reused (attention reads every slot).
 _KEEP_MAX_RATIO = 2
-# Captures in a row without a replay: the key changes every step, so the rest of the call decodes eagerly.
-# A healthy call captures at most twice in a row (window filling, then full).
+# Back-to-back captures without replay (key changes each step) go eager; healthy is at most 2.
 _MAX_UNREPLAYED_CAPTURES = 4
 PLANS = collections.Counter()
 EAGER_REDOS = 0
@@ -110,7 +114,7 @@ class _Cuda:
 
     @staticmethod
     def new_stream():
-        return torch.cuda.Stream()
+        return _claimed_stream(None)
 
     @staticmethod
     def stream(stream):
@@ -135,7 +139,7 @@ class _Cuda:
 
     @staticmethod
     def side_stream(index):
-        return torch.cuda.Stream(device = index)
+        return _claimed_stream(index)
 
     @staticmethod
     @contextlib.contextmanager
@@ -189,6 +193,13 @@ class _Cuda:
         """Capture on card `index`'s current stream (its side stream, made current by on_streams)."""
         torch.cuda.set_device(index)
         G._begin(graph, pool)
+
+    @staticmethod
+    def reset_rng_capture(indices):
+        """After a failed capture: clear the CUDA RNG's capturing flag on every card the capture may
+        have begun on (see _decode_graphs._reset_rng_capture_flag)."""
+        for index in indices:
+            G._reset_rng_capture_flag(torch.device("cuda", index))
 
     @staticmethod
     def end_on(graph):
@@ -269,10 +280,14 @@ class _SegmentRecorder:
         self.pending = None
         self.moved = {}
         self.original = None
+        # Cards begun (attempted too): a failed recording resets the RNG flag only on them.
+        self.begun = []
 
     def begin(self, card):
         self.graph = self.backend.new_graph()
         self.card = card
+        if card not in self.begun:
+            self.begun.append(card)
         self.backend.begin_on(self.graph, self.pools[card], card)
 
     def end(self):
@@ -294,7 +309,6 @@ class _SegmentRecorder:
             hit = self.moved.get(key)
             if hit is not None:
                 return hit[1]
-            # First crossing of this tensor to `card`: the segment ends here, the copy runs eagerly.
             self.end()
             dst = value.to(target)
             self.moved[key] = (value, dst)
@@ -347,8 +361,7 @@ class _SegmentRecorder:
         return self._move(tensor, card, self.backend.card_device(card), skip_keys)
 
     def run(self, fn):
-        # accelerate's hooks are process-global: two overlapping recordings (threads) would restore each
-        # other's replacements, leaving a finished recorder installed.
+        # accelerate hooks are process-global; overlapping recordings clobber each other.
         with _RECORDING:
             return self._run(fn)
 
@@ -378,13 +391,17 @@ class _SegmentRecorder:
             out = fn()
             self.resume()
             self.end()
-        except BaseException:
+        except BaseException as error:
             if self.graph is not None:
                 try:
                     self.backend.end_on(self.graph)
                 except Exception:
                     pass
                 self.graph = None
+            try:
+                error._unsloth_capture_cards = tuple(self.begun)
+            except Exception:
+                pass
             raise
         finally:
             hooks.send_to_device = original_send
@@ -403,7 +420,13 @@ def _static_layer_types():
     from ._kv_cache import GrowableLayer
 
     full = tuple(
-        t for t in (getattr(cache_utils, "StaticLayer", None), GrowableLayer) if isinstance(t, type)
+        t
+        for t in (
+            getattr(cache_utils, "StaticLayer", None),
+            GrowableLayer,
+            getattr(cache_utils, "StaticCompressedLayer", None),
+        )
+        if isinstance(t, type)
     )
     sliding = tuple(
         t
@@ -417,6 +440,25 @@ def _static_layer_types():
 
 
 _FULL_LAYERS, _SLIDING_LAYERS = _static_layer_types()
+_COMPRESSED_LAYER = next((t for t in _FULL_LAYERS if t.__name__ == "StaticCompressedLayer"), None)
+
+
+def _slot_ring_types():
+    """transformers' own ring buffer windows (device counter, position p in slot p % window): a one-token step runs
+    the same device work whether the window is filling, full or wrapping, and rerunning it rewrites the same slot."""
+    out = []
+    for cls in _SLIDING_LAYERS:
+        try:
+            names = cls.__init__.__code__.co_names
+            source = inspect.getsource(cls.__dict__["update"])
+        except Exception:
+            continue
+        if "slots" in names and "self.cumulative_length.add_(" in source and ".roll(" not in source:
+            out.append(cls)
+    return tuple(out)
+
+
+_SLOT_RING_LAYERS = _slot_ring_types()
 
 
 def _linear_layer_types():
@@ -459,6 +501,16 @@ def _linear_states(layer):
     return out
 
 
+def _compressed_states(layer):
+    """Compressed streams + tails at fixed addresses; tails advance per step (not idempotent)."""
+    out = []
+    for name in ("compressed_states", "compression_tails"):
+        streams = layer.__dict__.get(name)
+        if isinstance(streams, dict):
+            out.extend(streams[k] for k in sorted(streams) if isinstance(streams[k], torch.Tensor))
+    return out
+
+
 def _attention_layers(cache):
     return [
         layer
@@ -478,7 +530,15 @@ def wanted(model):
     if not _FULL_LAYERS:
         return False
     device = getattr(model, "device", None)
-    return getattr(device, "type", None) == _BACKEND.device_type and _plain_forward(model)
+    if getattr(device, "type", None) != _BACKEND.device_type:
+        return False
+    if (
+        G.ENABLED is None
+        and os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") != "1"
+        and G._fma_gguf_experts(model)
+    ):
+        return False
+    return _plain_forward(model)
 
 
 class _Shape:
@@ -504,8 +564,7 @@ def _decoder_prompt(kwargs):
 
 
 def _plan_len(model, args, kwargs):
-    """prompt + new tokens this call can reach (0 if unknown), as the llama path sizes its plan.
-    Encoder-decoder: the decoder prompt only, not the encoder input (Whisper mel frames)."""
+    """Prompt + new tokens this call can reach (0 if unknown); encoder input is not counted."""
     try:
         from .llama import _generation_plan_len
         if _encoder_decoder(model):
@@ -518,11 +577,10 @@ def _plan_len(model, args, kwargs):
 
 
 def plan(model, args, kwargs, input_ids):
-    """ "graph" or "eager" for this generate() call, decided once before it decodes (inside
-    generate_scope(), so graphs are on by default). Eager: graphs not wanted (wanted()), batch over
-    MAX_BSZ, too few decode steps to win back a capture (unless a kept graph of this batch replays from
-    the first step), or too little free memory for the graph pool. A kept graph / cache that this call
-    cannot reuse is dropped here."""
+    """Picks graph or eager once per generate() call, on by default; eager when graphs are unwanted
+    (wanted()), batch is over MAX_BSZ, too few steps to repay a capture (unless a kept graph
+    replays), or too little free memory for the graph pool; a kept graph or cache this call
+    cannot reuse is dropped."""
     state = model.__dict__.get(_ATTR)
     if not wanted(model):
         if state is not None:
@@ -603,8 +661,11 @@ def replayable(kwargs):
     """A failed graphed call can be redone eagerly only when no caller object holds its partial state."""
     return not (
         kwargs.get("streamer", None) is not None
-        or kwargs.get("past_key_values", None) is not None
-        or kwargs.get("stopping_criteria", None)
+        or get_cache_kwarg(kwargs) is not None
+        or not all(
+            getattr(c, "_unsloth_restartable", False)
+            for c in (kwargs.get("stopping_criteria", None) or ())
+        )
         or kwargs.get("logits_processor", None)
     )
 
@@ -625,17 +686,27 @@ def set_rng_state(saved):
         torch.cuda.set_rng_state(cuda, device)
 
 
-def redo_eagerly(model):
-    """After an out-of-memory graphed call: free graphs, kept cache and allocator blocks before the redo."""
+def redoable(model, kwargs, graphed):
+    """An out-of-memory call is redone eagerly when graphed, or eager with int8 GGUF LoRA codes kept to free."""
+    return replayable(kwargs) and (graphed or G._holds_gguf_int8_codes(model))
+
+
+def redo_eagerly(model, graphed = True):
+    """After an out-of-memory call: free graphs, kept cache, int8 GGUF LoRA codes and allocator blocks."""
     global EAGER_REDOS, _OOM_WARNED
     release(model)
     model.__dict__.pop("_unsloth_generic_call_cache", None)
+    try:
+        from .gguf_packed import drop_gguf_int8_codes
+        drop_gguf_int8_codes(model, force = True)
+    except ImportError:
+        pass
     try:
         G._empty_cache()
     except Exception:
         pass
     EAGER_REDOS += 1
-    if not _OOM_WARNED:
+    if graphed and not _OOM_WARNED:
         _OOM_WARNED = True
         import warnings
         warnings.warn(
@@ -685,8 +756,7 @@ def _plain_bound(model, forward):
 
 
 def _single_device_hook(model):
-    """accelerate AlignDevicesHook(s) that only move tensors to the model's own (single) device: no
-    offload, no weights map. Another hook type, or an execution device elsewhere, is not ours to graph."""
+    """AlignDevicesHook(s) moving tensors to the model's device; no offload or weights map."""
     try:
         from accelerate.hooks import AlignDevicesHook, SequentialHook
     except Exception:
@@ -703,8 +773,7 @@ def _single_device_hook(model):
         if target is None:
             continue
         try:
-            # accelerate names a GPU by its index; torch.device(int) asks for the current accelerator, which
-            # a CPU-only torch build does not have (it raises).
+            # accelerate names GPUs by index; torch.device(int) raises on a CPU-only torch.
             if type(target) is int:
                 target = torch.device(_BACKEND.device_type, target)
             target = torch.device(target)
@@ -721,8 +790,7 @@ def _single_device_hook(model):
 
 
 def _split_entry_card(model, target):
-    """Inputs go to the first block's card, not necessarily model.device; every parameter card is
-    its own."""
+    """Inputs go to the first block's card, not necessarily model.device; each card is its own."""
     if not _multidevice_enabled():
         return False
     devices = _param_devices(model)
@@ -731,14 +799,31 @@ def _split_entry_card(model, target):
     }
 
 
-class _Entry:
-    __slots__ = ("graph", "leaves", "outputs", "validated")
+def _claimed_stream(index):
+    """A capture stream no live graph holds, claimed for as long as the stream object lives."""
+    claim = G.StreamClaim()
+    stream = G.capture_stream(claim, index)
+    stream._unsloth_claim = claim
+    return stream
 
-    def __init__(self, graph, leaves, outputs, validated):
+
+class _Entry:
+    __slots__ = ("graph", "leaves", "outputs", "validated", "claim")
+
+    def __init__(
+        self,
+        graph,
+        leaves,
+        outputs,
+        validated,
+        claim = None,
+    ):
         self.graph = graph
         self.leaves = leaves
         self.outputs = outputs
         self.validated = validated
+        # Its capture streams (their claims): dropping this graph frees only their cuBLAS workspaces.
+        self.claim = claim
 
 
 class _State:
@@ -756,6 +841,9 @@ class _State:
         self.cache_sig = None
         # Keys refused for the process (host sync in capture, host state, validation mismatch).
         self.refused = {}
+        # Non-OOM capture failures repeat per key: unlike `refused`, they outlive invalidate().
+        self.capture_failed = {}
+        self.call_eager = None
         self.validated = set()
         self.moved = None
         self.key_captures = collections.Counter()
@@ -781,6 +869,8 @@ class _State:
         self.active = False
         self.unreplayed = 0
         self.call_stop = None
+        self.ring_layers = []
+        self.ring_mask_ok = True
 
     def clear(self):
         self.graphs.clear()
@@ -822,8 +912,14 @@ def _state(model):
     return state
 
 
-def begin(model):
-    """Start of a generate() call: the first graph step re-checks the fingerprint."""
+def begin(
+    model,
+    caller_mask = None,
+    attentions = False,
+):
+    """Start of a generate() call: the first graph step re-checks the fingerprint. Ring windows need
+    `caller_mask` (generate()'s attention_mask) None or 2D, and no returned attention weights (their key
+    axis would be in ring slot order)."""
     state = _state(model)
     state.recheck = True
     state.forwards = 0
@@ -834,6 +930,12 @@ def begin(model):
     state.active = True
     state.unreplayed = 0
     state.call_stop = None
+    state.call_eager = None
+    _unrotate_layers(state)
+    state.ring_mask_ok = not attentions and (
+        caller_mask is None or (isinstance(caller_mask, torch.Tensor) and caller_mask.dim() == 2)
+    )
+    _ring_scope(True)
     if state.hook is not None:
         # Only needed between calls: no per-step hook while this call decodes.
         state.hook.remove()
@@ -841,15 +943,20 @@ def begin(model):
     if len(state.refused) + len(state.validated) > _MAX_KEYS:
         state.refused.clear()
         state.validated.clear()
+    if len(state.capture_failed) > _MAX_KEYS:
+        state.capture_failed.clear()
 
 
 def end(model, keep = False):
-    """End of a generate() call. Its graphs read this call's cache: freed, unless `keep` (keepable()), when
-    the graphs and that cache stay for the next call of the same batch (released by training)."""
+    """Frees graphs and cache unless keep; kept for the same batch's next call until training."""
     state = model.__dict__.get(_ATTR)
     if state is None:
         return
     state.active = False
+    try:
+        _unrotate_layers(state)
+    finally:
+        _ring_scope(False)
     cache = model.__dict__.pop("_unsloth_generic_call_cache", None)
     length = model.__dict__.pop("_unsloth_generic_call_len", None)
     if (
@@ -858,6 +965,7 @@ def end(model, keep = False):
         or cache is None
         or state.cache_sig is None
         or state.cache_sig[0] != id(cache)
+        or _holds_compressed_streams(cache)
     ):
         state.clear()
         return
@@ -865,6 +973,16 @@ def end(model, keep = False):
     state.kept_calls += 1
     if state.hook is None:
         state.hook = model.register_forward_pre_hook(_release_if_training)
+
+
+def _holds_compressed_streams(cache):
+    """Qwen4's indexer streams: a kept cache's prefill takes the allocated-stream branch, which recompiles the
+    compiled attention (seconds) on the next call; capturing again costs a few ms per call instead."""
+    try:
+        layers = _self_attention_cache(cache).layers
+    except Exception:
+        return False
+    return any(_compressed_states(layer) for layer in layers)
 
 
 def _release_if_training(module, args):
@@ -925,9 +1043,9 @@ def keepable(model, kwargs, output):
     caller passed or got back the cache (a later call would overwrite it), nor in training mode."""
     if os.environ.get("UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP", "1") == "0":
         return False
-    if getattr(model, "training", False) or kwargs.get("past_key_values", None) is not None:
+    if getattr(model, "training", False) or get_cache_kwarg(kwargs) is not None:
         return False
-    if getattr(output, "past_key_values", None) is not None:
+    if output_cache(output) is not None:
         return False
     # The next call re-encodes into a new cross-attention cache (reuse_kept_cache never hands one back).
     if _encoder_decoder(model):
@@ -943,8 +1061,7 @@ def release(model):
 
 
 def _bucket_budget(need, limit):
-    # 2x the call's need, but never below the smallest bucket a fresh cache would get: else repeated short calls
-    # after a long one would drop and re-capture an equal bucket every call.
+    # 2x the need, never below the smallest fresh-cache bucket, else short calls re-capture.
     return max(_KEEP_MAX_RATIO * max(need, 1), KV.bucket(max(need, 1), max(limit, need, 1)))
 
 
@@ -985,8 +1102,7 @@ def _reserve_step(
     bound,
     call = None,
 ):
-    """Grows a growable cache to hold this generate step. `call` tracks tokens in the cache but not in input_ids
-    (inputs_embeds prompt, or a returned cache continued with only new tokens)."""
+    """Grows a growable cache to fit this step; call counts cache tokens not in input_ids."""
     call = {} if call is None else call
     # Dim 1 is the sequence: CSM's input_ids are (batch, frames, codebooks), shape[-1] the 33 codebooks.
     total = (
@@ -1048,7 +1164,7 @@ class reuse_kept_cache:
         extra = bound.get("kwargs")
         if isinstance(extra, dict):
             bound = {**extra, **bound}
-        cache = bound.get("past_key_values")
+        cache = get_cache_kwarg(bound)
         if KV.is_growable(cache):
             _reserve_step(cache, input_ids, bound, self.reserve_call)
         return self.prepare_inputs(input_ids, *args, **kwargs)
@@ -1319,6 +1435,8 @@ def _cache_reason(cache):
         # Exact types: 5.x linear-attention / indexed layers subclass StaticLayer.
         if kind not in _FULL_LAYERS and kind not in _SLIDING_LAYERS:
             return f"layer {kind.__name__}"
+        if getattr(layer, "record_past", False):
+            return "compressed layer recording its past"
         keys = getattr(layer, "keys", None)
         if not getattr(layer, "is_initialized", False) or not isinstance(keys, torch.Tensor):
             return "uninitialized layer"
@@ -1334,7 +1452,14 @@ def _linear_reason(layer):
     flags = getattr(layer, "has_previous_state", None)
     # Dict per state index (5.17+), else one bool plus is_*_initialized flags.
     if isinstance(flags, dict):
-        ready = bool(flags) and all(flags.values())
+        # Only slots in use (unused stay False forever); a conv slot must have had its prefill.
+        conv = getattr(layer, "is_conv_states_initialized", None)
+        rec = getattr(layer, "is_recurrent_states_initialized", None)
+        if isinstance(conv, dict) and isinstance(rec, dict):
+            used = [i for i in flags if conv.get(i) or rec.get(i)]
+            ready = bool(used) and all(flags[i] for i in used if conv.get(i))
+        else:
+            ready = bool(flags) and all(flags.values())
     else:
         ready = flags is True and all(
             getattr(layer, name, True)
@@ -1362,6 +1487,10 @@ def _window_reason(cache, q_len):
     # step runs the same device work; _window_state keys each layer's branch for replay
     for layer in cache.layers:
         if type(layer) in _SLIDING_LAYERS:
+            if type(layer) in _SLOT_RING_LAYERS:
+                if q_len != 1:
+                    return "sliding ring takes one token"
+                continue
             count = _host_counter(layer)
             if count is None:
                 return "sliding layer without host counter"
@@ -1371,8 +1500,7 @@ def _window_reason(cache, q_len):
 
 
 def _window_fills(cache, q_len):
-    """Whether this step fills a sliding window (count + q_len reaches it). Its key is the filling one, but a
-    capture records after the warm-up advanced the counters, i.e. the rolling branch: never capture it."""
+    """Fills a sliding window: never capture it, it records the rolling branch after warm-up."""
     for layer in cache.layers:
         if type(layer) in _SLIDING_LAYERS:
             count = _host_counter(layer)
@@ -1382,9 +1510,13 @@ def _window_fills(cache, q_len):
 
 
 def _window_state(cache):
-    """Per sliding layer: whether its window is full (it rolls) or still filling (writes at the counter)."""
+    """Per sliding layer: "slots" (transformers' ring), "ring" (_ring_update), True if full (rolls), False while filling."""
     return tuple(
-        _host_counter(layer) >= layer.max_cache_len
+        "slots"
+        if type(layer) in _SLOT_RING_LAYERS
+        else "ring"
+        if _ring_on(layer, _host_counter(layer))
+        else _host_counter(layer) >= layer.max_cache_len
         for layer in cache.layers
         if type(layer) in _SLIDING_LAYERS
     )
@@ -1481,6 +1613,157 @@ def _graphable_rolls():
             cls.update = original
 
 
+# A full static sliding window as a ring: a one-token step writes over the oldest slot at a device index (O(1)
+# rows) instead of transformers' full-window roll + copy back. Order-free: keys are cached after RoPE and, from
+# _RING_FROM = prompt length + window on, the mask admits every slot (prompt padding is the only masked position).
+# Not for chunked attention. Other steps and end() restore position order, so readers see an ordered cache.
+_RING_FROM = "_unsloth_ring_from"
+_RING = "_unsloth_ring"
+_RING_LOCK = threading.Lock()
+_RING_PATCHED = []
+_RING_USERS = [0]
+
+
+def _ring_wanted():
+    return os.environ.get("UNSLOTH_DECODE_SLIDING_RING", "1") != "0"
+
+
+def _ring_on(layer, count):
+    start = layer.__dict__.get(_RING_FROM)
+    return type(start) is int and type(count) is int and count >= start
+
+
+def _unrotate(layer):
+    """Back to position order (slot 0 oldest), ring index 0; device ops only."""
+    ring = layer.__dict__.get(_RING)
+    if not isinstance(ring, torch.Tensor):
+        return
+    for t in (getattr(layer, "keys", None), getattr(layer, "values", None)):
+        if isinstance(t, torch.Tensor) and t.dim() == 4:
+            size = t.shape[-2]
+            order = torch.remainder(torch.arange(size, device = t.device) + ring, size)
+            t.copy_(t.index_select(-2, order))
+    ring.zero_()
+
+
+def _unrotate_layers(state):
+    layers, state.ring_layers = state.ring_layers, []
+    if not layers:
+        return
+    # end() runs after generate()'s inference mode exits; its cache tensors are inference tensors.
+    with torch.inference_mode():
+        for layer in layers:
+            start = layer.__dict__.pop(_RING_FROM, None)
+            layer.__dict__.pop("update", None)
+            count = _host_counter(layer)
+            # No ring write ran (short or early-stopped call): slots already in order, index 0.
+            if type(start) is int and type(count) is int and count <= start:
+                continue
+            _unrotate(layer)
+
+
+def _ring_starts(cache):
+    for layer in cache.layers:
+        count = _host_counter(layer) if type(layer) in _SLIDING_LAYERS else None
+        if type(count) is int and not _ring_on(layer, count) and _ring_on(layer, count + 1):
+            return True
+    return False
+
+
+def _class_update(self, *args, **kwargs):
+    return type(self).update(self, *args, **kwargs)
+
+
+def _ring_update(original, counter):
+    graphable = _graphable_update(original, counter)
+
+    def update(self, key_states, value_states, *args, **kwargs):
+        count = self.__dict__.get(counter)
+        ring = self.__dict__.get(_RING)
+        if isinstance(ring, torch.Tensor) and _ring_on(self, count):
+            if key_states.shape[-2] == 1 and getattr(self, "is_initialized", False):
+                self.__dict__[counter] = count + 1
+                self.keys.index_copy_(2, ring, key_states)
+                self.values.index_copy_(2, ring, value_states)
+                ring.add_(1).remainder_(self.max_cache_len)
+                return self.keys, self.values
+            _unrotate(self)
+        return graphable(self, key_states, value_states, *args, **kwargs)
+
+    update._unsloth_graphable_roll = True
+    update._unsloth_ring = True
+    return update
+
+
+def _settle_zoo_static_classes():
+    """zoo's fused gpt-oss cache writer never decides while a graph wrapper is patched in: let it decide first."""
+    fused = sys.modules.get("unsloth_zoo.gpt_oss_decode_fused")
+    if fused is None or getattr(fused, "_STATIC_CLASSES", ()) is not None:
+        return
+    try:
+        fused._static_classes()
+    except Exception:
+        pass
+
+
+def _ring_scope(enter):
+    """Rolling sliding classes take _ring_update while any generate() is in its graph scope."""
+    with _RING_LOCK:
+        if enter:
+            _RING_USERS[0] += 1
+            if _RING_USERS[0] > 1 or not _ring_wanted():
+                return
+            _settle_zoo_static_classes()
+            for cls, counter in _rolling_classes():
+                original = cls.__dict__.get("update")
+                if original is None or getattr(original, "_unsloth_graphable_roll", False):
+                    continue
+                cls.update = _ring_update(original, counter)
+                _RING_PATCHED.append((cls, original))
+            return
+        _RING_USERS[0] = max(_RING_USERS[0] - 1, 0)
+        if _RING_USERS[0] == 0:
+            while _RING_PATCHED:
+                cls, original = _RING_PATCHED.pop()
+                cls.update = original
+
+
+def _ring_model_ok(model):
+    config = getattr(model, "config", None)
+    if config is None:
+        return False
+    try:
+        config = config.get_text_config()
+    except Exception:
+        pass
+    if getattr(config, "attention_chunk_size", None) is not None:
+        return False
+    return "chunked_attention" not in (getattr(config, "layer_types", None) or ())
+
+
+def _enable_ring(state, model, cache):
+    """First decode step of a call: rolling sliding layers become rings past prompt + window."""
+    if not _RING_PATCHED or not state.ring_mask_ok or not _ring_model_ok(model):
+        return
+    patched = {cls for cls, _ in _RING_PATCHED}
+    for layer in cache.layers:
+        if type(layer) not in patched or not getattr(layer, "is_initialized", False):
+            continue
+        count = _host_counter(layer)
+        keys = getattr(layer, "keys", None)
+        if count is None or not isinstance(keys, torch.Tensor) or keys.dim() != 4:
+            continue
+        ring = layer.__dict__.get(_RING)
+        if not isinstance(ring, torch.Tensor) or ring.device != keys.device:
+            with G._no_inference_tensors():
+                ring = layer.__dict__[_RING] = torch.zeros(1, dtype = torch.long, device = keys.device)
+        layer.__dict__[_RING_FROM] = count + layer.max_cache_len
+        # An instance `update` makes fused one-token cache writers that bypass it (zoo gpt-oss
+        # static_cache_update) step aside, so every write goes through _ring_update.
+        layer.__dict__["update"] = types.MethodType(_class_update, layer)
+        state.ring_layers.append(layer)
+
+
 def _host_state(cache):
     """Non-tensor scalar attributes of the cache and its layers."""
     out = []
@@ -1501,8 +1784,7 @@ def _host_state_reason(before, after, q_len):
 
 
 def _snapshot(cache, rows = True):
-    """Host and device length counters a step advances, plus undo for full sliding-window rolls (not
-    idempotent); rows=False keeps counters only"""
+    """Length counters, sliding-window roll undo (not idempotent); rows=False: counters only."""
     host, device = [], []
     rolling = None
     for layer in cache.layers:
@@ -1517,6 +1799,9 @@ def _snapshot(cache, rows = True):
             for t in _linear_states(layer):
                 device.append((t, t.clone(), False))
             continue
+        if rows:
+            for t in _compressed_states(layer):
+                device.append((t, t.clone(), False))
         if rows and type(layer) in _SLIDING_LAYERS:
             count = _host_counter(layer)
             if count is not None and count >= layer.max_cache_len:
@@ -1525,6 +1810,13 @@ def _snapshot(cache, rows = True):
                 # A transformers rolling layer's one-token step drops slot 0 and shifts the rest down by one:
                 # keeping slot 0 undoes it with one layer's temporary, not a copy of every window held at once.
                 rolls = type(layer) in rolling
+                ring = layer.__dict__.get(_RING)
+                if isinstance(ring, torch.Tensor) and _ring_on(layer, count):
+                    saved = ring.clone()
+                    for t in (layer.keys, layer.values):
+                        device.append((t, (saved, t.index_select(-2, saved)), "ring"))
+                    device.append((ring, saved, False))
+                    continue
                 for t in (getattr(layer, "keys", None), getattr(layer, "values", None)):
                     if isinstance(t, torch.Tensor):
                         one = rolls and t.dim() == 4
@@ -1537,7 +1829,9 @@ def _restore(snapshot):
     for layer, name, value in host:
         layer.__dict__[name] = value
     for live, saved, rolled in device:
-        if rolled:
+        if rolled == "ring":
+            live.index_copy_(-2, saved[0], saved[1])
+        elif rolled:
             live.copy_(torch.cat((saved, live[..., :-1, :]), dim = -2))
         else:
             live.copy_(saved)
@@ -1663,8 +1957,7 @@ def _build(value, buffers, cache):
 
 
 def _block_mask_moved(value, move):
-    """Returns a graph BlockMask with its fields and mask_mod closure tensors moved to the target
-    card; returns value itself when nothing moved, keeping the per-device move"""
+    """Returns a BlockMask with tensors on the target card, or value itself if nothing moved."""
     fields = [
         (name, field, move(field))
         for name, field in _block_mask_fields(value)
@@ -1753,10 +2046,31 @@ def _hooks_align_only(model):
     return True
 
 
+def _int8_host_masters(model):
+    """id(weight) -> (wq, ws) data_ptrs of int8-decoded bases whose 16-bit master stays on the host."""
+    from ..kernels import utils as K
+
+    if not getattr(K, "_INT8_DECODE", False):
+        return {}
+    ids = G._int8_decode_masters(model, K)
+    if not ids:
+        return {}
+    out = {}
+    for module in model.modules():
+        weight = module.__dict__.get("_parameters", {}).get("weight")
+        if weight is not None and id(weight) in ids and weight.device.type == "cpu":
+            state = module.__dict__["_unsloth_fp8_lora"]
+            out[id(weight)] = (state.wq.data_ptr(), state.ws.data_ptr())
+    return out
+
+
 def _param_devices(model):
     # An input embedding offloaded to the host is looked up outside the graph: its device does not count.
     host = _offloaded_input_embedding(model)
-    exempt = {id(p) for p in host.parameters()} if host is not None else ()
+    exempt = {id(p) for p in host.parameters()} if host is not None else set()
+    exempt.update(_int8_host_masters(model))
+    # So are host n-gram tables (Qwen4 PLE): their rows are looked up before the replay (_host_ngram_rows).
+    exempt.update(id(m.ngram_embedding.weight) for m in _host_ngram_modules(model))
     return {p.device for p in model.parameters() if id(p) not in exempt}
 
 
@@ -1781,12 +2095,17 @@ def _fingerprint(model, state = None):
     items = []
     host = _offloaded_input_embedding(model)
     # Its weights stay fingerprinted, by identity too (a swapped table re-captures); only their device is exempt.
-    exempt = {id(p) for p in host.parameters()} if host is not None else ()
+    exempt = {id(p) for p in host.parameters()} if host is not None else set()
+    exempt = exempt | {id(m.ngram_embedding.weight) for m in _host_ngram_modules(model)}
+    masters = _int8_host_masters(model)
     for p in model.parameters():
         if id(p) in exempt:
             items.append(id(p))
         # Address, not version: a graph reads the live tensor, so an in-place update (optimizer step) replays.
         items.append((p.data_ptr(), p.dtype, tuple(p.shape)))
+        codes = masters.get(id(p)) if masters else None
+        if codes is not None:
+            items.append(codes)
     devices = _param_devices(model)
     if not devices or any(d.type != _BACKEND.device_type for d in devices):
         if state is not None:
@@ -1813,6 +2132,12 @@ def _fingerprint(model, state = None):
         scaling = module.__dict__.get("scaling")
         if type(scaling) is dict and scaling:
             items.append((id(module), tuple(sorted((str(k), v) for k, v in scaling.items()))))
+        # Packed bases decode on every .weight read; their bytes are keyed above via model.parameters().
+        base = module
+        while "base_layer" in base._modules:
+            base = base._modules["base_layer"]
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
+            continue
         weight = getattr(module, "weight", None)
         quant_state = getattr(weight, "quant_state", None)
         if quant_state is not None:
@@ -1854,8 +2179,7 @@ def _step_type_ids(kwargs, q_len):
 
 
 def _mrope_positions(model, kwargs):
-    """kwargs with the decode position_ids the model's forward would derive, computed outside the
-    graph (same ops, so the same values); unchanged when they do not apply."""
+    """Decode position_ids the forward would derive, computed outside the graph; else as is."""
     if kwargs.get("position_ids") is not None:
         return kwargs
     if getattr(getattr(model, "config", None), "model_type", None) not in _MROPE_MODEL_TYPES:
@@ -1889,8 +2213,7 @@ _PLACEHOLDER_EMBED_MODEL_TYPES = {
 
 
 def _placeholder_embeds(model, kwargs):
-    """kwargs with input_ids replaced by the inputs_embeds the model's forward would compute from them (a
-    one-token text decode step: no media); unchanged when this does not apply."""
+    """input_ids replaced by inputs_embeds for a one-token text decode step; else unchanged."""
     config = getattr(model, "config", None)
     names = _PLACEHOLDER_EMBED_MODEL_TYPES.get(getattr(config, "model_type", None))
     ids = kwargs.get("input_ids")
@@ -1950,6 +2273,122 @@ def _offloaded_input_embedding(model):
     return module
 
 
+def _is_host_param(param):
+    return param.device.type == "cpu" and _BACKEND.device_type != "cpu"
+
+
+# The n-gram state slot of a Qwen4 PLE layer's linear-attention cache layer (transformers' NGramEmbedding).
+_NGRAM_STATE = 2
+_NGRAM_ROWS = "_unsloth_host_ngram_rows"
+
+
+_NGRAM_MODULES = "_unsloth_ngram_modules"
+
+
+def _host_ngram_modules(model):
+    """Qwen4 PLE n-gram embeddings whose table stays in host RAM (transformers' `_no_placement_params`): the
+    forward looks the rows up on the host and copies them back, which a graph cannot record. The module
+    scan runs once per model; placement is read per call (model.to() may move a table)."""
+    found = model.__dict__.get(_NGRAM_MODULES)
+    if found is None:
+        found = []
+        for module in model.modules():
+            table = module.__dict__.get("_modules", {}).get("ngram_embedding")
+            if (
+                isinstance(table, torch.nn.Embedding)
+                and type(getattr(module, "layer_idx", None)) is int
+                and type(getattr(module, "context_len", None)) is int
+            ):
+                found.append(module)
+        model.__dict__[_NGRAM_MODULES] = found
+    return [m for m in found if _is_host_param(m.ngram_embedding.weight)]
+
+
+class _NgramContext:
+    """A cache stand-in for one n-gram lookup: returns the stored context, writes nothing."""
+
+    def __init__(self, context):
+        self.context = context
+
+    def get_conv_state(
+        self,
+        layer_idx,
+        state_idx = 0,
+    ):
+        return self.context
+
+    def update_conv_state(self, *args, **kwargs):
+        return None
+
+
+def _host_ngram_rows(modules, ids, cache):
+    """Each host n-gram module's output for this decode step, computed outside the graph from the cached
+    context (read only; the step itself updates it), or None when a context is not there yet."""
+    rows = []
+    with torch.no_grad():
+        for module in modules:
+            try:
+                context = cache.get_conv_state(module.layer_idx, state_idx = _NGRAM_STATE)
+            except Exception:
+                return None
+            if not isinstance(context, torch.Tensor):
+                return None
+            rows.append(module(ids, _NgramContext(context.clone())).detach())
+    return tuple(rows)
+
+
+def _static_ngram_forward(module, rows):
+    def forward(
+        input_ids,
+        cache = None,
+        **kwargs,
+    ):
+        # Recorded: only the n-gram context update, as the forward does it on a decode step; the rows are
+        # this step's static copy, refilled before every replay.
+        if cache is None or cache.get_conv_state(module.layer_idx, state_idx = _NGRAM_STATE) is None:
+            raise RuntimeError("Unsloth: n-gram context missing in a recorded decode step")
+        cache.update_conv_state(
+            input_ids.long(),
+            module.layer_idx,
+            state_idx = _NGRAM_STATE,
+            conv_kernel_size = module.context_len,
+        )
+        return rows
+
+    return forward
+
+
+def _ngram_forward(forward, modules):
+    """forward taking the host n-gram rows as an extra keyword, read instead of the host lookup (the recorded
+    step); its .eager (warm-up, validation, fallback) drops them and looks the rows up as the forward does."""
+
+    def eager(**kwargs):
+        kwargs.pop(_NGRAM_ROWS, None)
+        return forward(**kwargs)
+
+    def run(**kwargs):
+        rows = kwargs.pop(_NGRAM_ROWS)
+        saved = [module.__dict__.get("forward", _NgramContext) for module in modules]
+        for module, row in zip(modules, rows):
+            module.__dict__["forward"] = _static_ngram_forward(module, row)
+        try:
+            return forward(**kwargs)
+        finally:
+            for module, old in zip(modules, saved):
+                if old is _NgramContext:
+                    module.__dict__.pop("forward", None)
+                else:
+                    module.__dict__["forward"] = old
+
+    run.eager = eager
+    return run
+
+
+def _eager(forward):
+    """The step's eager forward (forward itself unless _ngram_forward wrapped it)."""
+    return getattr(forward, "eager", forward)
+
+
 def _host_embeds(model, kwargs):
     """kwargs with input_ids replaced by the offloaded input embedding's rows, looked up outside the graph (a host
     lookup and copy cannot be captured) exactly as the forward would look them up; unchanged otherwise."""
@@ -1964,7 +2403,50 @@ def _host_embeds(model, kwargs):
     embeds = embeds.detach()
     if embeds.device != ids.device:
         embeds = embeds.to(ids.device)
+    if _reads_input_ids(model):
+        # Qwen4 PLE reads input_ids: without them, inputs_embeds is reversed against the host table.
+        return {**kwargs, _EMBED_ROWS: embeds}
     return {**kwargs, "input_ids": None, "inputs_embeds": embeds}
+
+
+_EMBED_ROWS = "_unsloth_host_embed_rows"
+
+
+def _reads_input_ids(model):
+    config = getattr(model, "config", None)
+    for cfg in (config, getattr(config, "text_config", None)):
+        if getattr(cfg, "ple_layer_ids", None):
+            return True
+    return False
+
+
+def _embed_forward(forward, module):
+    """Forward fed the host embedding rows as its lookup result, skipping the offload hooks while recording."""
+    inner_eager = _eager(forward)
+
+    def eager(**kwargs):
+        kwargs.pop(_EMBED_ROWS, None)
+        return inner_eager(**kwargs)
+
+    def run(**kwargs):
+        rows = kwargs.pop(_EMBED_ROWS)
+        state = module.__dict__
+        saved = state.get("forward", _NgramContext)
+        hooks = (module._forward_pre_hooks, module._forward_hooks)
+        state["forward"] = lambda *args, **kw: rows
+        module._forward_pre_hooks = collections.OrderedDict()
+        module._forward_hooks = collections.OrderedDict()
+        try:
+            return forward(**kwargs)
+        finally:
+            module._forward_pre_hooks, module._forward_hooks = hooks
+            if saved is _NgramContext:
+                state.pop("forward", None)
+            else:
+                state["forward"] = saved
+
+    run.eager = eager
+    return run
 
 
 def decode_step(
@@ -1994,12 +2476,16 @@ def decode_step(
     ):
         return None
     state.step += 1
+    if state.call_eager is not None:
+        return _refusal(state, state.call_eager)
     if ids.shape[0] > MAX_BSZ:
         return _refusal(state, "batch over max")
-    full_cache = kwargs.get("past_key_values")
+    full_cache = get_cache_kwarg(kwargs)
     reason = _cache_reason(full_cache)
     cache = _self_attention_cache(full_cache)
     cross = _cross_attention_layers(full_cache)
+    if state.step == 1 and reason is None and cache is not None:
+        _enable_ring(state, model, cache)
     if reason is None:
         reason = _window_reason(cache, 1)
     if reason is None and KV.needs_growth(cache, 1):
@@ -2064,6 +2550,11 @@ def decode_step(
             tuple(layer.keys.shape),
             layer.keys.dtype,
         )
+        + (
+            tuple((tuple(t.shape), t.dtype) for t in _compressed_states(layer))
+            if type(layer) is _COMPRESSED_LAYER
+            else ()
+        )
         for layer in cache.layers
     ) + tuple(
         ("cross", layer.max_cache_len, tuple(layer.keys.shape), layer.keys.dtype) for layer in cross
@@ -2079,6 +2570,10 @@ def decode_step(
         eager_regions is not None,
     )
     refused = state.refused.get(key)
+    failed = state.capture_failed.get(key)
+    if failed is not None:
+        state.call_eager = failed
+        return _refusal(state, failed)
     if refused is not None:
         return _refusal(state, refused)
     # Graphs address this cache's tensors: a new cache re-captures; one reordered in place stays eager.
@@ -2086,6 +2581,11 @@ def decode_step(
         tuple(t.data_ptr() for t in _linear_states(layer))
         if type(layer) in _LINEAR_LAYERS
         else (layer.keys.data_ptr(), layer.values.data_ptr())
+        + (
+            tuple(t.data_ptr() for t in _compressed_states(layer))
+            if type(layer) is _COMPRESSED_LAYER
+            else ()
+        )
         for layer in (*cache.layers, *cross)
         if type(layer) not in _DUMMY_LAYERS
     )
@@ -2096,6 +2596,27 @@ def decode_step(
             state.moved = id(cache)
             return _refusal(state, "cache moved")
         state.cache_sig = cache_sig
+    ngram = _host_ngram_modules(model)
+    if ngram:
+        # After the key checks: a refused step looks nothing up twice. The rows follow from input_ids, the
+        # cached context and the table, all keyed already; they go last, after every other leaf. The PLE
+        # layers read input_ids, and validation checks the rows against the forward's own lookup.
+        ngram_ids = kwargs.get("input_ids")
+        rows = (
+            _host_ngram_rows(ngram, ngram_ids, full_cache)
+            if isinstance(ngram_ids, torch.Tensor)
+            else None
+        )
+        if rows is None:
+            return _refusal(state, "host n-gram table without input ids or context")
+        try:
+            _spec(rows, leaves, full_cache)
+        except _Refuse as error:
+            return _refusal(state, f"{error} (host n-gram rows)")
+        kwargs = {**kwargs, _NGRAM_ROWS: rows}
+        forward = _ngram_forward(forward, ngram)
+    if _EMBED_ROWS in kwargs:
+        forward = _embed_forward(forward, _offloaded_input_embedding(model))
     regions = eager_regions() if eager_regions is not None else contextlib.nullcontext()
     with regions:
         entry = state.graphs.get(key)
@@ -2110,6 +2631,9 @@ def decode_step(
             if _window_fills(cache, 1):
                 # A filling-key graph already captured replays this step correctly; a new one would not.
                 return _refusal(state, "sliding window fills in this step")
+            if _ring_starts(cache):
+                # Warm-up advances the counter, so the recording would run the ring branch under the rolling key.
+                return _refusal(state, "sliding window becomes a ring in this step")
             if KV.fills_bucket(cache, 1):
                 # A graph first captured on the bucket-filling step could never replay (the next step grows).
                 return _refusal(state, "kv cache fills its bucket")
@@ -2173,6 +2697,30 @@ def _buffer_like(leaf):
         return _empty_strided_like(leaf)
 
 
+def _capture_cards(error):
+    """Cards a failed capture began on: split recorder's names minus unreached; else this one."""
+    try:
+        cards = getattr(error, "_unsloth_capture_cards", None)
+        return tuple(cards) if cards is not None else (_BACKEND.current_device(),)
+    except Exception:
+        return ()
+
+
+def _reset_rng_capture(cards):
+    """After a failed capture: capture_begin marks the RNG as capturing and only a clean capture_end
+    clears it, so a capture that died in between leaves every later random op (sampling, dropout, vLLM's
+    sampler) raising "Offset increment outside graph capture encountered unexpectedly". The reset is
+    itself a tiny capture: it holds the recording lock, so no split-model recording on another thread
+    overlaps it."""
+    if not cards:
+        return
+    try:
+        with _RECORDING:
+            _BACKEND.reset_rng_capture(tuple(cards))
+    except Exception:
+        pass
+
+
 def _capture(state, key, forward, kwargs, leaves, cache):
     """Runs this step eagerly (warm-up, its outputs are returned), then captures it."""
     if len(state.graphs) >= G.MAX_GRAPHS:
@@ -2181,7 +2729,6 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         state.cache_sig = sig
     try:
         if state.stream is not None and state.stream.device.index != _BACKEND.current_device():
-            state.stream = None
             state.pool = None
         if state.pool is None:
             state.pool = _BACKEND.pool()
@@ -2189,12 +2736,9 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         for d in state.others:
             if d not in state.mempools:
                 state.mempools[d] = _BACKEND.mempool()
-            if d not in state.side:
-                state.side[d] = _BACKEND.side_stream(d)
-        side = {d: state.side[d] for d in state.others}
-        if state.stream is None:
-            state.stream = _BACKEND.new_stream()
-        stream = state.stream
+        # Streams per graph (G.capture_stream).
+        side = state.side = {d: _BACKEND.side_stream(d) for d in state.others}
+        stream = state.stream = _BACKEND.new_stream()
         # Static buffers match their argument (dtype, strides, inference-ness): same compiled variants as eager.
         buffers = [_buffer_like(_compact(leaf)) for leaf in leaves]
         for buffer, leaf in zip(buffers, leaves):
@@ -2202,15 +2746,30 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         it = iter([buffer.expand(leaf.shape) for buffer, leaf in zip(buffers, leaves)])
         static_kwargs = {k: _build(v, it, cache) for k, v in kwargs.items()}
     except Exception as error:
-        reason = f"capture setup failed: {type(error).__name__}"
-        state.pool = None
-        state.refused[key] = reason
+        if isinstance(error, torch.cuda.OutOfMemoryError):
+            # Transient: drop this call's graphs and decode eagerly; not refused, since the next call may fit.
+            reason = "capture setup failed: out of memory"
+            sig = state.cache_sig
+            state.clear()
+            state.cache_sig = sig
+            state.call_stop = reason
+        else:
+            reason = f"capture setup failed: {type(error).__name__}"
+            state.pool = None
+            state.refused[key] = reason
         state.refusals[reason] += 1
-        return forward(**kwargs)
+        setup_failed = True
+    else:
+        setup_failed = False
+    if setup_failed:
+        # Outside the handler: the error's traceback holds the static buffers until the handler exits.
+        buffers = static_kwargs = it = None
+        return _eager(forward)(**kwargs)
     cache = _self_attention_cache(cache)
     before = _host_state(cache)
     stream.wait_stream(_BACKEND.current_stream())
     graph = None
+    oom_cards = None
     try:
         # Other cards warm up on side streams too, so cuBLAS workspaces exist before capture.
         with (
@@ -2218,7 +2777,7 @@ def _capture(state, key, forward, kwargs, leaves, cache):
             _BACKEND.on_streams(side) if side else contextlib.nullcontext(),
             _graphable_rolls(),
         ):
-            outputs = forward(**static_kwargs)
+            outputs = _eager(forward)(**static_kwargs)
             stream.synchronize()
             reason = _host_state_reason(before, _host_state(cache), 1)
             if reason is not None:
@@ -2249,8 +2808,7 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         if graph is None:
             raise
         if isinstance(error, torch.cuda.OutOfMemoryError):
-            # Out of memory while recording: free every graph of this call and decode the rest of it eagerly.
-            # Not refused for the process (the next call may have the room).
+            # OOM: free the call's graphs, decode eagerly; not refused (the next call may fit).
             reason = "capture failed: out of memory"
             if len(state.capture_errors) < 4:
                 state.capture_errors.append((reason, _where(error)))
@@ -2259,21 +2817,32 @@ def _capture(state, key, forward, kwargs, leaves, cache):
             state.cache_sig = sig
             state.call_stop = reason
             state.refusals[reason] += 1
+            # The RNG reset allocates: it runs below, once the call's graphs are freed and the error (whose
+            # traceback holds the failed graph and its pool) is gone, so it does not hit the same OOM.
+            oom_cards = _capture_cards(error)
+        else:
+            message = " ".join(str(error).split())[:200]
+            reason = f"capture failed: {type(error).__name__}: {message}"
+            if len(state.capture_errors) < 4:
+                state.capture_errors.append((reason, _where(error)))
+            state.pool = None
+            state.refused[key] = reason
+            state.capture_failed[key] = reason
+            state.call_eager = reason
+            state.refusals[reason] += 1
+            _reset_rng_capture(_capture_cards(error))
+            if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_STRICT", "0") == "1":
+                raise
             return outputs
-        message = " ".join(str(error).split())[:200]
-        reason = f"capture failed: {type(error).__name__}: {message}"
-        if len(state.capture_errors) < 4:
-            state.capture_errors.append((reason, _where(error)))
-        state.pool = None
-        state.refused[key] = reason
-        state.refusals[reason] += 1
-        if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_STRICT", "0") == "1":
-            raise
-        return outputs
     finally:
         # Also after a failed capture: the eager steps must not race the side stream.
         _BACKEND.current_stream().wait_stream(stream)
-    state.graphs[key] = _Entry(graph, buffers, static_outputs, key in state.validated)
+    if oom_cards is not None:
+        _reset_rng_capture(oom_cards)
+        return outputs
+    state.graphs[key] = _Entry(
+        graph, buffers, static_outputs, key in state.validated, (stream, side)
+    )
     state.captures += 1
     state.unreplayed += 1
     state.key_captures[hash(key)] += 1
@@ -2281,13 +2850,12 @@ def _capture(state, key, forward, kwargs, leaves, cache):
 
 
 def _validate(state, key, entry, forward, kwargs, cache):
-    """First replay of a key must match the eager step bitwise, else the key is refused. Eager runs
-    last, so generation continues from its result and cache rows."""
+    """First replay of a key must match eager bitwise or the key is refused; eager runs last."""
     state.validations += 1
     start = _snapshot(_self_attention_cache(cache))
     _replay(state, entry)
     _restore(start)
-    eager = forward(**kwargs)
+    eager = _eager(forward)(**kwargs)
     equal = _outputs_equal(eager, entry.outputs)
     _record_check(state, eager, entry.outputs, equal)
     if equal or entry.validated:

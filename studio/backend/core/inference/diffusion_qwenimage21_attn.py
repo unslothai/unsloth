@@ -11,6 +11,7 @@ import os
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 STRIDED_ATTN_ENV = "UNSLOTH_DIFFUSION_Q21_STRIDED_ATTN"
 _CUDNN = "_native_cudnn"
@@ -125,20 +126,9 @@ def plain_qkv(backend: StridedCudnn, args: tuple, kwargs: dict) -> Optional[tupl
 
 def strided_cudnn_attention(q: Any, k: Any, v: Any) -> Any:
     """cuDNN reads the [B, S, H, D] strides and writes the query's layout, so flatten(2, 3) is a view."""
-    import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
-    with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
-        out = F.scaled_dot_product_attention(
-            q.permute(0, 2, 1, 3),
-            k.permute(0, 2, 1, 3),
-            v.permute(0, 2, 1, 3),
-            attn_mask = None,
-            dropout_p = 0.0,
-            is_causal = False,
-            scale = None,
-            enable_gqa = False,
-        )
+    out = pinned_sdpa(CUDNN, *(x.permute(0, 2, 1, 3) for x in (q, k, v)))
     return out.permute(0, 2, 1, 3)
 
 
@@ -147,9 +137,8 @@ def maybe_strided(backend: Any, args: tuple, kwargs: dict) -> Optional[Any]:
     if not isinstance(backend, StridedCudnn):
         return None
     qkv = plain_qkv(backend, args, kwargs)
-    import torch
 
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         STATS["strided" if qkv is not None else "stock"] = (
             STATS.get("strided" if qkv is not None else "stock", 0) + 1
         )
@@ -162,8 +151,8 @@ def strided_matches(device: Any, dtype: Any, heads: int, head_dim: int) -> bool:
     """Cached per (card, dtype, heads, head_dim); False on any error. Two sequence lengths, one of them with a
     longer key (the cached-prefix decode), both at the processor's layouts."""
     import torch
-    import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
     key = (device.index, str(dtype), int(heads), int(head_dim))
     if key in _PROBED:
@@ -181,10 +170,9 @@ def strided_matches(device: Any, dtype: Any, heads: int, head_dim: int) -> bool:
                 for _ in range(2)
             )
             with torch.no_grad():
-                with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
-                    ref = F.scaled_dot_product_attention(
-                        *(x.permute(0, 2, 1, 3).contiguous() for x in (q, k, v))
-                    ).permute(0, 2, 1, 3)
+                ref = pinned_sdpa(
+                    CUDNN, *(x.permute(0, 2, 1, 3).contiguous() for x in (q, k, v))
+                ).permute(0, 2, 1, 3)
                 got = strided_cudnn_attention(q, k, v)
             ok = ok and bool(torch.equal(ref, got)) and bool(torch.isfinite(ref.float()).all())
             ok = ok and bool(torch.equal(ref.flatten(2, 3), got.flatten(2, 3)))

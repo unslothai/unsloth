@@ -27,16 +27,31 @@ interface BackendTrainingDefaults {
   warmup_ratio?: number;
   max_steps?: number;
   save_steps?: number;
+  save_total_limit?: number;
   eval_steps?: number;
   early_stopping_patience?: number;
   /** Drafter training block (same shape as the start request's `drafter`). */
   drafter?: unknown;
+  /** GRPO settings (same shape as the start request's `grpo`). */
+  grpo?: unknown;
+  /** DPO / ORPO / KTO settings (same shape as the start request's `preference`). */
+  preference?: unknown;
+  /** YAML only: which preference objective the preference block is for. */
+  preference_method?: unknown;
   weight_decay?: number;
   random_seed?: number;
   offload_layers?: number | "auto";
   offload_vram_gb?: number | null;
   offload_vram_gb_per_device?: Record<string, number | null> | (number | null)[] | null;
   prefetch_depth?: number | "auto";
+  gguf_int8_base?: string;
+  lora_base_precision?: string;
+  full_finetuning_precision?: string;
+  qat_scheme?: string | null;
+  qat_distill?: number | null;
+  offload_expert_lora_lower_rank?: boolean;
+  offload_optimizer_state?: boolean;
+  async_checkpoint?: boolean;
   vision_image_size?: number | string | null;
   packing?: boolean;
   train_on_completions?: boolean;
@@ -53,6 +68,8 @@ interface BackendLoraDefaults {
   use_rslora?: boolean;
   use_loftq?: boolean;
   use_dora?: boolean;
+  use_pissa?: boolean;
+  loraplus_lr_ratio?: number | null;
   finetune_vision_layers?: boolean;
   finetune_language_layers?: boolean;
   finetune_attention_modules?: boolean;
@@ -97,12 +114,16 @@ export interface ModelConfigResponse {
   model_type?: "text" | "vision" | "audio" | "embeddings" | "decision" | null;
   max_position_embeddings?: number | null;
   model_size_bytes?: number | null;
+  bnb_4bit?: boolean;
+  load_repo_4bit?: string | null;
+  load_repo_16bit?: string | null;
+  training_gguf_file?: string | null;
+  training_gguf_quant?: string | null;
 }
 
 // laya: a Laya checkpoint. clef: Cloudflare Clef. llm: a text or vision LLM trained with a Clef decision head.
 export type DecisionLayout = "laya" | "clef" | "llm";
 
-/** Clef and LLM decision runs have an LLM backbone, so they take QLoRA and the recipe's context; Laya is 16-bit at 1024 tokens. */
 export function decisionLayoutHasLlmBackbone(
   layout: DecisionLayout | null | undefined,
 ): boolean {

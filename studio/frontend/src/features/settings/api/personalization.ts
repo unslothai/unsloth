@@ -10,7 +10,7 @@ export type PersonalizationProfile = {
   displayName: string;
   nickname: string;
   avatarDataUrl: string | null;
-  avatarShape: "circle" | "rounded";
+  avatarShape: "circle" | "rounded" | "none";
   showGreetingSloth: boolean;
   greetingStyle: "text" | "image";
   greetingIcon: "sloth" | "custom" | "none";
@@ -22,6 +22,7 @@ export type PersonalizationProfile = {
 export type PersonalizationAppearance = {
   theme: "light" | "dark" | "system";
   palette: ColorThemeId;
+  restorePalette?: ColorThemeId | null;
   language: string | null;
   customization: AppearanceCustomization;
 };
@@ -50,17 +51,17 @@ export async function loadPersonalization(): Promise<Personalization> {
   return (await res.json()) as Personalization;
 }
 
+type DeepPartial<T> = T extends readonly unknown[]
+  ? T
+  : T extends object
+    ? { [K in keyof T]?: DeepPartial<T[K]> }
+    : T;
+
+export type PersonalizationUpdate = Pick<Personalization, "version"> &
+  DeepPartial<Pick<Personalization, "profile" | "appearance">>;
+
 export async function savePersonalization(
-  data: Omit<
-    Personalization,
-    | "saved"
-    | "customizationSaved"
-    | "chatWidthSaved"
-    | "sentAttachmentsSaved"
-    | "paletteSaved"
-    | "greetingSlothSaved"
-    | "greetingCustomSaved"
-  >,
+  data: PersonalizationUpdate,
 ): Promise<void> {
   const res = await authFetch("/api/settings/personalization", {
     method: "PUT",

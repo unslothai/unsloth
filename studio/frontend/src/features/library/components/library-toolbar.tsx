@@ -3,6 +3,7 @@
 
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -154,6 +155,15 @@ function FilterMenu({
         </DropdownMenuTrigger>
       </ToolbarTip>
       <DropdownMenuContent align="end" sideOffset={4} className="library-menu w-max min-w-36">
+        <DropdownMenuCheckboxItem
+          checked={filters.unfiledOnly}
+          onCheckedChange={(checked) => onChange({ ...filters, unfiledOnly: checked === true })}
+          onSelect={(event) => event.preventDefault()}
+        >
+          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.75} className={ICON} />
+          {t("library.toolbar.unfiledOnly")}
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuSeparator className="mx-3" />
         {showTypes && (
           <>
             <DropdownMenuLabel className="px-3 pb-1 pt-2 text-muted-foreground font-normal">

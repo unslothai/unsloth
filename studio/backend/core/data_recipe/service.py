@@ -5,8 +5,10 @@ from __future__ import annotations
 
 from core.training.account_jobs import account_path, managed_account, validate_recipe_access
 import base64
+import dataclasses
 import functools
 import hashlib
+import inspect
 import io
 import json
 import logging
@@ -20,6 +22,7 @@ from fastapi import HTTPException
 
 from utils.paths import recipe_datasets_root
 
+from .huggingface import processor_folder_name_error
 from .jsonable import _is_pandas_missing, to_jsonable
 from .local_callable_validators import (
     register_oxc_local_callable_validators,
@@ -265,6 +268,68 @@ def _apply_data_designer_expression_blank_patch() -> None:
     setattr(ExpressionColumnGenerator, "_unsloth_expression_blank_patch_applied", True)
 
 
+_TEMPLATE_CACHE_ATTR = "_unsloth_compiled_templates"
+_TEMPLATE_CACHE_MAX = 32
+
+
+def _apply_data_designer_template_cache_patch() -> None:
+    # Jinja2 never caches from_string, so safe_render recompiled every row. The key covers what the compiler
+    # bakes in (source, finalize, filter and test objects), so a hit runs what a fresh compile would.
+    try:
+        from jinja2 import Environment
+        from data_designer.engine.processing.ginja.environment import (  # pyright: ignore[reportMissingImports]
+            UserTemplateSandboxEnvironment,
+        )
+    except ImportError:
+        return
+
+    if getattr(UserTemplateSandboxEnvironment, "_unsloth_template_cache_patch_applied", False):
+        return
+    original_from_string = getattr(UserTemplateSandboxEnvironment, "from_string", None)
+    if original_from_string is not Environment.from_string or not callable(
+        getattr(UserTemplateSandboxEnvironment, "safe_render", None)
+    ):
+        return
+    try:
+        params = list(inspect.signature(original_from_string).parameters)
+    except (TypeError, ValueError):
+        return
+    if params != ["self", "source", "globals", "template_class"]:
+        return
+
+    @functools.wraps(original_from_string)
+    def _cached_from_string(
+        self: Any,
+        source: Any,
+        globals: Any = None,
+        template_class: Any = None,
+    ) -> Any:
+        if globals is not None or template_class is not None or not isinstance(source, str):
+            return original_from_string(self, source, globals, template_class)
+        try:
+            key = (
+                source,
+                self.finalize,
+                self.autoescape,
+                tuple(self.filters.items()),
+                tuple(self.tests.items()),
+            )
+            cache = self.__dict__.setdefault(_TEMPLATE_CACHE_ATTR, {})
+            template = cache.get(key)
+        except (AttributeError, TypeError):
+            return original_from_string(self, source, globals, template_class)
+        if template is None:
+            # A failed compile is not stored, so a broken template errors the same way every row.
+            template = original_from_string(self, source, globals, template_class)
+            if len(cache) >= _TEMPLATE_CACHE_MAX:
+                cache.clear()
+            cache[key] = template
+        return template
+
+    UserTemplateSandboxEnvironment.from_string = _cached_from_string
+    setattr(UserTemplateSandboxEnvironment, "_unsloth_template_cache_patch_applied", True)
+
+
 def _is_missing_cell(value: Any) -> bool:
     return (
         value is None
@@ -457,6 +522,40 @@ def _apply_data_designer_sql_inline_config_patch() -> None:
     setattr(SQLValidator, "_unsloth_sql_inline_config_patch_applied", True)
 
 
+DIFFUSION_ROUTE_KEY = "unsloth_diffusion_route"
+_studio_diffusion_aliases: set[str] = set()
+
+
+def _apply_data_designer_local_image_route_patch() -> None:
+    # Data Designer routes images only for "dall-e-" names; Studio's image models match none.
+    from data_designer.engine.models.facade import ModelFacade  # pyright: ignore[reportMissingImports]
+
+    if getattr(ModelFacade, "_unsloth_local_image_route_patch_applied", False):
+        return
+
+    original_build = ModelFacade._build_image_generation_request
+
+    @functools.wraps(original_build)
+    def _patched_build(self, prompt, multi_modal_context, kwargs):
+        request = original_build(self, prompt, multi_modal_context, kwargs)
+        # Keyed by alias, not model; an empty model lets media auto-switch keep the loaded image model.
+        if self.model_alias in _studio_diffusion_aliases:
+            return dataclasses.replace(request, model = "", messages = None)
+        return request
+
+    ModelFacade._build_image_generation_request = _patched_build
+    setattr(ModelFacade, "_unsloth_local_image_route_patch_applied", True)
+
+
+def _register_studio_diffusion_aliases(recipe: dict[str, Any]) -> None:
+    _studio_diffusion_aliases.clear()
+    for model_config in recipe.get("model_configs") or []:
+        if isinstance(model_config, dict) and model_config.get(DIFFUSION_ROUTE_KEY) is True:
+            alias = model_config.get("alias")
+            if isinstance(alias, str) and alias:
+                _studio_diffusion_aliases.add(alias)
+
+
 def _require_public_provider_endpoint(endpoint: str) -> None:
     """Managed endpoints need HTTPS unless private switch is on; the metadata block holds even then."""
     if not managed_account():
@@ -557,18 +656,18 @@ def build_model_providers(recipe: dict[str, Any]):
     return providers
 
 
-def _recipe_has_llm_columns(recipe: dict[str, Any]) -> bool:
+def _recipe_has_model_columns(recipe: dict[str, Any]) -> bool:
     for column in recipe.get("columns", []):
-        if not isinstance(column, dict):
-            continue
-        column_type = column.get("column_type")
-        if isinstance(column_type, str) and column_type.startswith("llm-"):
+        column_type = column.get("column_type") if isinstance(column, dict) else None
+        if isinstance(column_type, str) and (
+            column_type.startswith("llm-") or column_type == "image"
+        ):
             return True
     return False
 
 
 def _validate_recipe_runtime_support(recipe: dict[str, Any], model_providers: list[Any]) -> None:
-    if _recipe_has_llm_columns(recipe) and not model_providers:
+    if _recipe_has_model_columns(recipe) and not model_providers:
         raise ValueError("Add a Provider connection block before running this recipe.")
 
 
@@ -718,9 +817,12 @@ def _strip_frontend_model_config_metadata(recipe: dict[str, Any]) -> dict[str, A
     changed = False
     next_model_configs: list[Any] = []
     for model_config in model_configs:
-        if isinstance(model_config, dict) and "gguf_variant" in model_config:
+        if isinstance(model_config, dict) and (
+            "gguf_variant" in model_config or DIFFUSION_ROUTE_KEY in model_config
+        ):
             next_model_config = dict(model_config)
             next_model_config.pop("gguf_variant", None)
+            next_model_config.pop(DIFFUSION_ROUTE_KEY, None)
             next_model_configs.append(next_model_config)
             changed = True
             continue
@@ -747,6 +849,13 @@ def validate_recipe_names(recipe: dict[str, Any]) -> None:
             raise ValueError(
                 f"Processor names can't contain '/' or '\\', start with a drive letter, or be '.' / '..': {name!r}"
             )
+    name_error = processor_folder_name_error(
+        item["name"]
+        for item in (processors if isinstance(processors, list) else [])
+        if isinstance(item, dict) and isinstance(item.get("name"), str)
+    )
+    if name_error:
+        raise ValueError(name_error)
 
 
 def _safe_module_name(record_id: Any, column_name: str) -> str:
@@ -831,16 +940,22 @@ def create_data_designer(recipe: dict[str, Any], *, artifact_path: str | None = 
     _apply_data_designer_image_context_patch()
     _apply_data_designer_prompt_blank_patch()
     _apply_data_designer_expression_blank_patch()
+    _apply_data_designer_template_cache_patch()
     _apply_data_designer_mixed_type_parquet_patch()
     _apply_data_designer_seed_uri_quote_patch()
     _apply_data_designer_sql_inline_config_patch()
     _apply_data_designer_python_validator_path_patch()
-    from data_designer.interface.data_designer import DataDesigner  # pyright: ignore[reportMissingImports]
+    _apply_data_designer_local_image_route_patch()
+    from data_designer.interface.data_designer import (  # pyright: ignore[reportMissingImports]
+        DEFAULT_SEED_READERS,
+        DataDesigner,
+    )
 
     if artifact_path is None:
         # Packaged Unsloth can run with cwd=/, so pin the artifact root.
         artifact_path = str(recipe_datasets_root())
 
+    _register_studio_diffusion_aliases(recipe)
     recipe = _strip_frontend_model_config_metadata(recipe)
     model_providers = build_model_providers(recipe)
     _validate_recipe_runtime_support(recipe, model_providers)
@@ -861,6 +976,9 @@ def create_data_designer(recipe: dict[str, Any], *, artifact_path: str | None = 
         artifact_path = artifact_path,
         model_providers = model_providers,
         mcp_providers = build_mcp_providers(recipe),
+        # The defaults are shared module-level instances and attach() stores the source on them:
+        # concurrent in-process validations would read each other's (other accounts') seeds.
+        seed_readers = [type(reader)() for reader in DEFAULT_SEED_READERS],
     )
 
 

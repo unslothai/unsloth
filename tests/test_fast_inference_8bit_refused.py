@@ -131,9 +131,15 @@ def test_every_vllm_load_is_gated_before_the_engine(path, class_name):
 
 
 def test_only_load_vllm_callers_are_the_two_loaders():
-    # A new load_vllm call site in the model loaders needs the same refusal.
+    # A new load_vllm call site in the model loaders needs the same refusal. Calls, not text: an error
+    # message naming load_vllm(...) (tp_vllm.py, #20781) is not a call site.
     callers = []
     for path in (ROOT / "unsloth" / "models").rglob("*.py"):
-        if "load_vllm(" in path.read_text(encoding = "utf-8"):
+        tree = ast.parse(path.read_text(encoding = "utf-8"))
+        if any(
+            isinstance(node, ast.Call)
+            and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) == "load_vllm"
+            for node in ast.walk(tree)
+        ):
             callers.append(path.relative_to(ROOT).as_posix())
     assert sorted(callers) == ["unsloth/models/llama.py", "unsloth/models/vision.py"]

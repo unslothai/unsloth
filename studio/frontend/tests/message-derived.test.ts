@@ -12,7 +12,7 @@ import {
   partsHaveRenderableRenderHtmlTool,
   partsPrecedingText,
   partsSearchImagesSignature,
-  partsTextKey,
+  partsImageTokens,
 } from "../src/components/assistant-ui/message-derived.ts";
 import {
   shouldShowCompactionNotice,
@@ -53,10 +53,7 @@ const parts = [
 ];
 
 test("cached part values equal the uncached computations", () => {
-  assert.equal(
-    partsTextKey(parts),
-    JSON.stringify(["first answer", "", "second answer"]),
-  );
+  assert.equal(partsImageTokens(parts), "");
   assert.equal(partsHaveRenderableRenderHtmlTool(parts), true);
   assert.equal(partsHaveRenderableRenderHtmlTool(parts.slice(0, 2)), false);
   assert.equal(partsHaveNonEmptyText(parts), true);
@@ -96,10 +93,11 @@ test("preceding text matches the uncached join on random part mixes, and is one 
 
 test("an appended part is a new array and is not served the old answer", () => {
   const streamed = [{ type: "text", text: "a" }];
-  assert.equal(partsTextKey(streamed), '["a"]');
-  const next = [{ type: "text", text: "ab" }];
-  assert.equal(partsTextKey(next), '["ab"]');
-  assert.equal(partsPrecedingText(next, 1), "ab");
+  const token = "[[img:0123456789ab]]";
+  const next = [...streamed, { type: "text", text: token }];
+  assert.equal(partsImageTokens(streamed), "");
+  assert.equal(partsImageTokens(next), token);
+  assert.equal(partsPrecedingText(next, 1), "a");
 });
 
 // The walk AssistantMessage did per message before #12552, kept here as the oracle.
@@ -260,10 +258,20 @@ test("memoOnArrayByKey caches per array and per key", () => {
   assert.notEqual(memoOnArrayByKey([...messages], "k", () => new Set()), first, "a new array computes anew");
 });
 
-test("a message with search images lists its texts while it runs, so a card placed later stops an earlier part repeating it", () => {
-  assert.match(
-    readSrc("components/assistant-ui/markdown-text.tsx"),
-    /const messageTextKey = useAuiState\(\(\{ message \}\) =>\s*allowSearchImages && partsSearchImagesSignature\(message\.parts\) !== ""\s*\? partsTextKey\(message\.parts\)\s*: "\[\]",\s*\);/,
-    "without images the texts change nothing, so only then may a running reply skip serialising them",
-  );
+test("only settled parts with images subscribe to placement context", () => {
+  const src = readSrc("components/assistant-ui/markdown-text.tsx");
+  assert.match(src, /const placeImages = status.type !== "running" && searchImagesKey !== ""/);
+  assert.match(src, /placeImages \? partsPrecedingText/);
+  assert.match(src, /placeImages \? partsImageTokens/);
+});
+
+test("only complete image tokens outside code change the placement key", () => {
+  const token = "[[img:0123456789ab]]";
+  const reply = [{ type: "reasoning", text: token }, { type: "text", text: "```" }];
+  const key = (text: string) => partsImageTokens([...reply, { type: "text", text }]);
+  assert.equal(key(token.slice(0, -1)), "");
+  assert.equal(key(token), token);
+  assert.equal(key(token + "x".repeat(100_000)), token);
+  assert.equal(key("`" + token + "`"), "");
+  assert.equal(key("```\n" + token + "\n```\n" + token), token);
 });

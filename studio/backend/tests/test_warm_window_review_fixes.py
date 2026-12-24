@@ -50,6 +50,15 @@ if str(_BACKEND) not in sys.path:
 import utils.hardware.hardware as hw  # noqa: E402
 
 
+@pytest.fixture(autouse = True)
+def _torch_import_state(monkeypatch):
+    """_has_torch() caches a failed import per detection epoch (TORCH_IMPORT_ERROR + _TORCH_IMPORT_FAILED_EPOCH).
+    Restore both after every test and start each from "no failure cached", so a broken-torch test cannot leave
+    the epoch behind for the next one to short-circuit on (the tests below only ever restored the error)."""
+    monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", None)
+    monkeypatch.setattr(hw, "_TORCH_IMPORT_FAILED_EPOCH", None)
+
+
 class _NeverStarts:
     """Stand-in for threading.Thread that records the call and runs nothing."""
 
@@ -450,7 +459,13 @@ def test_threading_import_is_present_for_the_lazy_fetch():
     assert isinstance(threading.Lock(), type(threading.Lock()))
 
 
-def test_shutdown_stands_the_post_warm_thread_down(monkeypatch):
+@pytest.fixture
+def _hardware_warm(monkeypatch):
+    import main as main_mod
+    monkeypatch.setattr(main_mod, "_startup_ml_warmup_features", frozenset({"hardware"}))
+
+
+def test_shutdown_stands_the_post_warm_thread_down(monkeypatch, _hardware_warm):
     """Work must not start for an application that has already stopped. The worker is parked
     in join_background_warm(), so a shutdown before the warm finishes reaches it no other way."""
     import main as main_mod
@@ -477,7 +492,7 @@ def test_shutdown_stands_the_post_warm_thread_down(monkeypatch):
     assert ran == [], f"post-warm work ran after shutdown: {ran}"
 
 
-def test_the_post_warm_thread_still_works_without_a_shutdown(monkeypatch):
+def test_the_post_warm_thread_still_works_without_a_shutdown(monkeypatch, _hardware_warm):
     """Negative control: standing down must not become never running."""
     import main as main_mod
     import utils.mlx_repair as mlx_mod
@@ -494,7 +509,7 @@ def test_the_post_warm_thread_still_works_without_a_shutdown(monkeypatch):
     assert ran == ["mlx", "folders"]
 
 
-def test_a_restart_gets_its_own_worker_while_the_old_one_is_parked(monkeypatch):
+def test_a_restart_gets_its_own_worker_while_the_old_one_is_parked(monkeypatch, _hardware_warm):
     """The replacement must do the work, not inherit a refusal: refusing while the old worker sat
     parked in the join left the restart with nothing."""
     import main as main_mod
@@ -533,7 +548,7 @@ def test_a_restart_gets_its_own_worker_while_the_old_one_is_parked(monkeypatch):
     assert ran == ["mlx", "folders"], f"the restarted lifespan did not get its deferred work: {ran}"
 
 
-def test_only_the_current_generation_does_the_work(monkeypatch):
+def test_only_the_current_generation_does_the_work(monkeypatch, _hardware_warm):
     """Two parked workers, one retired: exactly one must proceed."""
     import main as main_mod
     import utils.mlx_repair as mlx_mod
@@ -626,17 +641,23 @@ def test_health_snapshot_returns_a_settled_verdict(monkeypatch):
     monkeypatch.setattr(hw_mod, "DEVICE", hw_mod.DeviceType.CPU, raising = False)
     monkeypatch.setattr(hw_mod, "CHAT_ONLY", True, raising = False)
     monkeypatch.setattr(hw_mod, "CHAT_ONLY_REASON", "mlx_unavailable", raising = False)
-    # Pin the detail too: _hardware_snapshot reads three fields.
+    # Pin the detail too: _hardware_snapshot reads four fields.
     monkeypatch.setattr(hw_mod, "CHAT_ONLY_DETAIL", None, raising = False)
     hw_mod.DETECTION_COMPLETE.set()
-    assert main_mod._hardware_snapshot() == (True, "mlx_unavailable", None)
+    assert main_mod._hardware_snapshot() == (True, "mlx_unavailable", None, False)
 
     monkeypatch.setattr(hw_mod, "CHAT_ONLY_DETAIL", "mlx-vlm 0.4.3 (needs >=0.4.4)", raising = False)
     assert main_mod._hardware_snapshot() == (
         True,
         "mlx_unavailable",
         "mlx-vlm 0.4.3 (needs >=0.4.4)",
+        False,
     )
+
+    monkeypatch.setattr(hw_mod, "DEVICE", hw_mod.DeviceType.MLX, raising = False)
+    monkeypatch.setattr(hw_mod, "CHAT_ONLY_REASON", "no_torch", raising = False)
+    monkeypatch.setattr(hw_mod, "CHAT_ONLY_DETAIL", None, raising = False)
+    assert main_mod._hardware_snapshot() == (True, "no_torch", None, True)
 
 
 def test_health_rereads_the_verdict_after_authentication():

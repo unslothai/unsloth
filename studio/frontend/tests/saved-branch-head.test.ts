@@ -106,6 +106,7 @@ function sidebar(deleteResult: () => Promise<string[]>) {
       "../stores/bookmarked-turns-store": {
         useBookmarkedTurnsStore: { getState: () => ({ forgetThreads: () => {} }) },
       },
+      "../utils/temporary-chat-default": { applyTemporaryChatDefault: () => {} },
       "../utils/chat-history-storage": { deleteStoredChatThreads: deleteResult },
       "../utils/branch-head": { clearBranchHead: (id: string) => cleared.push(id) },
       "../utils/composer-draft": {

@@ -102,7 +102,7 @@ class _Launcher:
         prepared = tools._prepare_tool_launch(
             plan,
             host_access_approved = approved and tools._reaches_host_paths("python", code),
-            host_script = code,
+            host_paths = ("python", code),
         )
         for path in getattr(prepared, "cleanup_paths", None) or []:
             shutil.rmtree(path, ignore_errors = True)
@@ -282,7 +282,7 @@ def test_operator_opt_in_restores_api_key_host_approval(monkeypatch, tmp_path, l
         mode = "auto",
     )
     assert statuses == [200]
-    assert launches == [("software-safeguards", "auto")]
+    assert launches == [("os-sandbox", "auto")]
 
 
 @pytest.mark.parametrize("loop", _LOOPS)
@@ -298,7 +298,7 @@ def test_ui_session_host_approval_is_unchanged(monkeypatch, tmp_path, loop):
         mode = "auto",
     )
     assert statuses == [200]
-    assert launches == [("software-safeguards", "auto")]
+    assert launches == [("os-sandbox", "auto")]
 
 
 @pytest.mark.parametrize("loop", _LOOPS)
@@ -419,6 +419,6 @@ def test_an_approved_api_key_terminal_call_refuses_when_the_sandbox_is_gone(
         assert [p.requested_mode for p in plans] == ["required"]
         assert fallbacks == []
     else:
-        # A UI request keeps its approval: software safeguards off the workdir, as before.
-        assert plans == []
-        assert fallbacks == [("auto", "user_approved_host_access")]
+        # A UI request stays in the OS sandbox too; only a sandbox that went away falls back, as any auto call does.
+        assert [p.requested_mode for p in plans] == ["auto"]
+        assert fallbacks == [("auto", "sandbox_became_unavailable")]

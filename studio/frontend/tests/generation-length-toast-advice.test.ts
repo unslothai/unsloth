@@ -41,6 +41,7 @@ const { createReasoningOnlyLengthCheck, GenerationLengthError, offersKvCacheHint
     cap: number | null;
     contextLength: number | null;
     kvCacheHint?: boolean;
+    local?: boolean;
   }) => LengthCheck;
   GenerationLengthError: new (cause: string) => Error & { stopCause: string };
   offersKvCacheHint: (isGguf: boolean | null, kv: string | null) => boolean;
@@ -59,6 +60,7 @@ const { createReasoningOnlyLengthCheck, GenerationLengthError, offersKvCacheHint
   "./generation-length.ts": generationLength,
   "./gguf-variants-request": {},
   "./padded-response": {},
+  "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
   "@/features/hf-auth": {},
   "@/features/igpu-carveout": {},
   "@/features/hub/lib/abort-signals": {},
@@ -103,6 +105,16 @@ test("the two remedies really are different text, so passing it through matters"
   assert.doesNotMatch(chatApi, NO_UNLIMITED_CLAIM);
   assert.match(chatApi, HIDDEN_WINDOW_REMEDY);
   assert.match(chatApi, BOTH_REMEDIES);
+});
+
+test("only a saved local checkpoint can resume a reasoning-only length stop", () => {
+  for (const local of [true, false]) {
+    const check = createReasoningOnlyLengthCheck({ cap: null, contextLength: 2048, local });
+    check.observe({ choices: [{ delta: { reasoning_content: "Check the subtotal" } }] });
+    check.observe({ choices: [{ finish_reason: "length" }], reasoning_checkpoint: true });
+    if (local) assert.doesNotThrow(check.throwIfReasoningOnlyLength);
+    else assert.throws(check.throwIfReasoningOnlyLength, GenerationLengthError);
+  }
 });
 
 test("thinking that runs out of Max Tokens throws the Max Tokens advice", () => {
@@ -163,7 +175,7 @@ test("a llama.cpp model that fills its window is also pointed at a q8_0 KV cache
   );
   assert.match(
     source,
-    /const kvCacheHint =\s*!isExternalRequest &&\s*offersKvCacheHint\(runtime\.loadedIsGguf, runtime\.loadedKvCacheDtype\);/,
+    /const kvCacheHint =\s*!isExternalRequest &&\s*offersKvCacheHint\(\s*runtime\.loadedIsGguf,[^)]*runtime\.loadedEffectiveKvCacheDtype \?\? runtime\.loadedKvCacheDtype,\s*\);/,
   );
 });
 

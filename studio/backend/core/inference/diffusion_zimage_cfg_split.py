@@ -8,6 +8,7 @@ eager OOM retries split; UNSLOTH_DIFFUSION_ZIMAGE_CFG_SPLIT=0"""
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import threading
 from typing import Any, Optional
@@ -25,6 +26,7 @@ _COMPILED_ONLY_ATTR = "_unsloth_zimage_cfg_split_compiled_only"
 _EAGER_ATTR = "_unsloth_zimage_cfg_eager"
 _OOM_ATTR = "_unsloth_zimage_cfg_oom"
 _POLICY_ATTR = "_unsloth_zimage_cfg_policy"
+_ROWS_PAIR_ATTR = "_unsloth_zimage_rows_pair"
 # diffusion_memory._keep_groups_resident / release_resident_groups keep {"streamed": <groups not resident>} here.
 _STREAM_STATE_ATTR = "_unsloth_stream_state"
 # Keyword arguments a split call may carry (anything else, e.g. siglip / controlnet / noise masks, runs batched).
@@ -75,9 +77,13 @@ def _groups_stream(module: Any, slots: dict) -> bool:
         return True
 
 
+def _streams_now(module: Any, slots: dict) -> bool:
+    return slots.get(_POLICY_ATTR) == _GROUP_POLICY and _groups_stream(module, slots)
+
+
 def _declined_now(module: Any) -> Optional[str]:
     slots = getattr(module, "__dict__", {})
-    if slots.get(_POLICY_ATTR) == _GROUP_POLICY and _groups_stream(module, slots):
+    if _streams_now(module, slots):
         return "denoiser blocks stream (group offload)"
     # FBCache keeps one residual per cache_context; two calls in one context would compare cond against uncond.
     if getattr(module, "_unsloth_step_cache", None):
@@ -92,8 +98,7 @@ def _declined_now(module: Any) -> Optional[str]:
 
 
 def _live_graph_wrapper(denoiser: Any) -> bool:
-    """Whether an enabled CUDA-graph wrapper sits on ``denoiser`` or one of its blocks. Read from the module, not a
-    pipeline: an img2img / inpaint pipeline built by ``from_pipe`` shares the transformer but not the handle tuple."""
+    """CUDA-graph wrapper on denoiser or blocks (read from module: from_pipe lacks handles)."""
     from .diffusion_cuda_graph import _LIVE_WRAPPERS
 
     owned = {id(m) for m in denoiser.modules()}
@@ -272,6 +277,15 @@ def _restore_static_skip(slots: dict, state: Optional[tuple]) -> None:
         skip.stats = stats
 
 
+def _row_signature(part: tuple) -> tuple:
+    """Z-Image pads each caption to a 32-token multiple, so prompts of one bucket share one compiled shape."""
+    from .diffusion_sequence_parallel import ZIMAGE_SEQ_MULTIPLE, _padded
+
+    (latent,), _t, (caption,) = part
+    tokens = _padded(int(caption.shape[0]), ZIMAGE_SEQ_MULTIPLE)
+    return ("z-image row", tuple(latent.shape), latent.dtype, tokens, caption.dtype)
+
+
 def _make_call(orig_call: Any) -> Any:
     def __call__(self, *args, **kwargs):
         slots = getattr(self, "__dict__", {})
@@ -282,6 +296,9 @@ def _make_call(orig_call: Any) -> Any:
         stats = slots.get(_STATS_ATTR)
         if parts is None:
             return orig_call(self, *args, **kwargs)
+        if slots.get(_ROWS_PAIR_ATTR) and _streams_now(self, slots):
+            first, second, kw = parts
+            return _join(orig_call(self, *first, **kw), orig_call(self, *second, **kw))
         if _declined_now(self) is not None:
             if stats is not None:
                 stats["batched"] += 1
@@ -306,9 +323,17 @@ def _make_call(orig_call: Any) -> Any:
             if stats is not None:
                 stats["oom_split"] = stats.get("oom_split", 0) + 1
         cond, uncond, kw = parts
+        rows_pair = bool(slots.get(_ROWS_PAIR_ATTR))
         pair = None
         if routed:
-            pair = router.run_pair(lambda: orig_call(self, *cond, **kw), uncond, dict(kw))
+            pair = router.run_pair(
+                lambda: orig_call(self, *cond, **kw),
+                uncond,
+                dict(kw),
+                signatures = (_row_signature(cond), _row_signature(uncond)) if rows_pair else None,
+            )
+            if rows_pair:
+                router.note_single_branch()
         if pair is not None:
             out_cond, out_uncond = pair
             if out_uncond is None:
@@ -319,7 +344,8 @@ def _make_call(orig_call: Any) -> Any:
             out_cond = orig_call(self, *cond, **kw)
             out_uncond = orig_call(self, *uncond, **kw)
         if stats is not None:
-            stats["split"] += 1
+            key = "rows_paired" if rows_pair else "split"
+            stats[key] = stats.get(key, 0) + 1
         return _join(out_cond, out_uncond)
 
     __call__.__unsloth_zimage_cfg_split__ = True
@@ -333,7 +359,6 @@ def _patch_class(cls: Any) -> bool:
         own = cls.__dict__.get("__call__")
         if getattr(own, "__unsloth_zimage_cfg_split__", False):
             return True
-        # (the class's own __call__ or None when inherited, the patched one)
         patched = _make_call(cls.__call__)
         cls.__call__ = patched
         _PATCHED[cls] = (own, patched)
@@ -353,6 +378,7 @@ def uninstall_zimage_cfg_split(pipe: Any = None) -> None:
             _EAGER_ATTR,
             _OOM_ATTR,
             _POLICY_ATTR,
+            _ROWS_PAIR_ATTR,
         ):
             slots.pop(name, None)
     with _LOCK:
@@ -442,7 +468,6 @@ def split_aware_request_extra(
 
 
 def guided_runs_at_guidance_off_batch(pipe: Any) -> bool:
-    """Whether a guided render runs at the guidance-off batch."""
     denoiser = getattr(pipe, "transformer", None)
     slots = getattr(denoiser, "__dict__", None)
     if not isinstance(slots, dict) or not slots.get(_ARMED_ATTR) or zimage_cfg_split_disabled():
@@ -463,14 +488,88 @@ def zimage_cfg_split_status(pipe: Any) -> Optional[dict]:
     return {"armed": bool(slots.get(_ARMED_ATTR)), **dict(slots.get(_STATS_ATTR) or {})}
 
 
+PAIR_KEY = ("z-image pair",)
+
+
+def is_pair_key(prompt_key: Any) -> bool:
+    return prompt_key == PAIR_KEY
+
+
+def rows_pair_refusal(pipe: Any) -> Optional[str]:
+    denoiser = getattr(pipe, "transformer", None)
+    slots = getattr(denoiser, "__dict__", None)
+    if not isinstance(slots, dict) or not slots.get(_ARMED_ATTR) or zimage_cfg_split_disabled():
+        return "the Z-Image call split is not armed"
+    if not _routed_now(slots):
+        return "the CFG-parallel router does not run this denoiser now"
+    return _declined_now(denoiser)
+
+
 @contextlib.contextmanager
-def render(pipe: Any, samples: int):
-    """For one pipeline call whose guidance-off transformer call carries ``samples`` images."""
+def _encode_one_by_one(pipe: Any):
+    encode = getattr(pipe, "encode_prompt", None)
+    if not callable(encode):
+        yield
+        return
+
+    @functools.wraps(encode)
+    def encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        prompts = kwargs.get("prompt")
+        if (
+            type(prompts) is not list
+            or len(prompts) < 2
+            or kwargs.get("prompt_embeds") is not None
+            or kwargs.get("do_classifier_free_guidance", True)
+        ):
+            return encode(*args, **kwargs)
+        rows = [encode(*args, **{**kwargs, "prompt": [prompt]}) for prompt in prompts]
+        return [e for embeds, _ in rows for e in embeds], []
+
+    had_own = "encode_prompt" in getattr(pipe, "__dict__", {})
+    pipe.encode_prompt = encode_prompt
+    try:
+        yield
+    finally:
+        if had_own:
+            pipe.encode_prompt = encode
+        else:
+            del pipe.encode_prompt
+
+
+@contextlib.contextmanager
+def _sliced_decode(vae: Any):
+    if vae is None or getattr(vae, "use_slicing", None) is not False:
+        yield
+        return
+    vae.use_slicing = True
+    try:
+        yield
+    finally:
+        vae.use_slicing = False
+
+
+@contextlib.contextmanager
+def render(
+    pipe: Any,
+    samples: int,
+    rows_pair: bool = False,
+):
+    """``rows_pair``: the two images are two single renders, so every phase runs them at batch 1, one per card."""
     denoiser = getattr(pipe, "transformer", None)
     slots = getattr(denoiser, "__dict__", {}) if denoiser is not None else {}
     armed = bool(slots.get(_ARMED_ATTR))
     if not armed:
         yield
+        return
+    if rows_pair and int(samples) == 2:
+        denoiser.__dict__[_SAMPLES_ATTR] = 1
+        denoiser.__dict__[_ROWS_PAIR_ATTR] = True
+        try:
+            with _encode_one_by_one(pipe), _sliced_decode(getattr(pipe, "vae", None)):
+                yield
+        finally:
+            for name in (_SAMPLES_ATTR, _ROWS_PAIR_ATTR):
+                denoiser.__dict__.pop(name, None)
         return
     # Decided once per render, matching the guard's price: eager stays batched (split on OOM).
     eager = _eager_now(pipe, denoiser, slots)

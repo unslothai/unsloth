@@ -32,12 +32,14 @@ class FakeLlamaCppBackend:
     reasoning_budget = -1
     reasoning_budget_message = ""
     supports_preserve_thinking = False
+    cache_type_kv_auto_stepped = False
     tensor_parallel = False
     gpu_memory_mode = "auto"
     gpu_layers = -1
     n_cpu_moe = 0
     n_moe_layers = 0
     gpu_backend_unavailable = False
+    gpu_backend_error = None
     offload_overridden = False
     _is_audio = False
     _has_audio_input = False
@@ -55,6 +57,12 @@ class FakeLlamaCppBackend:
     spec_fallback_reason = None
     spec_drafter_kind = None
     last_load_warning = None
+
+    def audio_tokens(self, *_args):
+        return None
+
+    def video_tokens(self, *_args):
+        return None
 
     def __getattr__(self, name):
         """Only runtime fields answer: a blanket None stops callers' defaults, since None is not absent."""

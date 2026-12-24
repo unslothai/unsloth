@@ -38,7 +38,7 @@ export const WORKFLOW_TABS: Array<{
     requires: null,
     // Not the pencil: that is the sidebar's New chat icon.
     icon: AiImageIcon,
-    hint: "Generate a new image from a prompt",
+    hint: "Generate images from prompts",
   },
   {
     id: "edit",
@@ -101,6 +101,10 @@ export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {
 export function recipeWorkflowLabel(workflow: string | null | undefined): string {
   if (!workflow || workflow === "txt2img") return "Create";
   return BACKEND_WORKFLOW_RECIPE_LABELS[workflow] ?? workflow;
+}
+
+export function recipeWorkflowTab(workflow: string | null | undefined): WorkflowId {
+  return WORKFLOW_TABS.find((t) => t.requires === workflow)?.id ?? "create";
 }
 
 export const WORKFLOW_EXAMPLE_PROMPTS: Record<WorkflowId, string> = {

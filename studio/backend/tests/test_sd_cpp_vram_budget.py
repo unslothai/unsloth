@@ -548,7 +548,8 @@ def _rocm_linux_host(
     cards,
     boards = None,
 ):
-    """``cards`` = [(pci, gfx target, (used_gb, total_gb) or None)] in KFD order; torch and amd-smi are tripwires."""
+    import torch
+
     from utils.hardware import amd, hardware
 
     for name in _ROCM_MASKS:
@@ -558,6 +559,7 @@ def _rocm_linux_host(
     monkeypatch.setattr(hardware.platform, "system", lambda: "Linux")
     monkeypatch.setattr(hardware, "_rocm_kfd_gpu_pci_ids", lambda: [c[0] for c in cards])
     monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda *a, **k: [c[1] for c in cards])
+    monkeypatch.setattr(hardware, "_rocm_kfd_render_nodes_openable", lambda: True, raising = False)
     monkeypatch.setattr(
         hardware,
         "_rocm_linux_sysfs_vram_by_pci_gb",
@@ -574,8 +576,6 @@ def _rocm_linux_host(
 
     def _no_torch(*a, **k):
         pytest.fail("the no-context probe touched torch")
-
-    import torch
 
     for name in ("mem_get_info", "get_device_properties", "init", "_lazy_init", "device_count"):
         monkeypatch.setattr(torch.cuda, name, _no_torch)
@@ -767,13 +767,15 @@ def test_one_shot_retries_once_smaller_on_device_oom():
 
 
 def _load(monkeypatch, tmp_path, **kw):
-    from test_video_backend import _SAGE_HELP, _load_h3_native_offload
+    from test_video_backend import _SAGE_HELP, _load_h3_native_offload, roomy_host_ram
+    roomy_host_ram(monkeypatch)
     return _load_h3_native_offload(monkeypatch, tmp_path, help_text = _SAGE_HELP, **kw)
 
 
 def test_load_commits_the_placeholder_and_a_probe(monkeypatch, tmp_path):
-    from test_video_backend import _GRAPH_CUT_HELP, _load_h3_native_offload
+    from test_video_backend import _GRAPH_CUT_HELP, _load_h3_native_offload, roomy_host_ram
 
+    roomy_host_ram(monkeypatch)
     reads = []
     monkeypatch.setattr(
         video_mod,
@@ -1034,3 +1036,32 @@ def test_planned_free_vram_is_read_from_the_auto_fit_device_lines():
         if match is not None:
             found[match.group(1)] = int(match.group(2))
     assert found == {"CUDA0": 45979, "CUDA1": 5771}
+
+
+@pytest.mark.parametrize("where", ["start", "render"])
+def test_server_render_drops_sage_attention_when_the_device_has_none(tmp_path, monkeypatch, where):
+    monkeypatch.delenv(h3.H3_NATIVE_SERVER_ENV, raising = False)
+    refusal = RuntimeError("SageAttention is unavailable on Vulkan0; it requires patched GGML")
+    slot = _Slot(_Server([refusal, b"AVI"] if where == "render" else [b"AVI"]))
+    get = slot.get
+
+    def refused_start(*args, **kwargs):
+        server = get(*args, **kwargs)
+        if where == "start" and len(slot.launches) == 1:
+            raise refusal
+        return server
+
+    slot.get = refused_start
+    runtime = _ServerRuntime(slot, int(10 * GiB))
+    runtime.offload_flags = (*_COMMITTED, "--sage-attn")
+    out = VideoBackend._h3_native_server_render(
+        None,
+        runtime,
+        _params(),
+        output_path = tmp_path / "out.avi",
+        on_log = lambda line: None,
+        cancel = threading.Event(),
+    )
+    assert out.read_bytes() == b"AVI"
+    assert ["--sage-attn" in launch for launch in slot.launches] == [True, False]
+    assert slot.disabled_reason is None and runtime.sage_refused is True
