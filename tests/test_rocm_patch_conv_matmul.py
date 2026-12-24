@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm: vision patch embeddings run as a matmul, with the convolution's numbers, weights and gradients. CPU only."""
-
 import copy
 import pickle
 
@@ -293,7 +291,6 @@ def _qwen3_vl():
 
 
 def _convs_in_graph(module, x):
-    """Convolution calls left in the graph torch.compile captures."""
     seen = []
 
     def backend(graph, inputs):
@@ -323,7 +320,6 @@ def test_every_other_build_keeps_the_convolution_also_compiled(monkeypatch):
 
 @pytest.mark.parametrize("checkpointing", [False, True, "unsloth"])
 def test_post_patch_model_wires_a_real_vision_model(checkpointing, monkeypatch):
-    """The three load paths of FastVisionModel (base, get_peft_model, saved adapter) all go through post_patch_model."""
     from transformers.trainer import Trainer
 
     def _fast_inner_training_loop(*args, **kwargs):

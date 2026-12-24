@@ -7735,7 +7735,6 @@ class FastBaseModel:
         set_deepspeed_moe_leaf_modules(model)
         # Mamba fused kernels read x_proj / dt_proj / out_proj .weight raw, skipping adapters on them.
         patch_mamba_fused_lora(model)
-        # ROCm: MIOpen searches a solver for the vision patch convolution again at every new image size (up to a minute).
         install_patch_conv_matmul(model)
         from ..import_fixes import fix_transformers_voxtral_realtime_inplace_audio_add
 
