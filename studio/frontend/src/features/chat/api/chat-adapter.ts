@@ -1493,6 +1493,17 @@ function buildReplayContent(
     : [...imageParts];
 }
 
+// Gemma 4 often misses a chat's first picture when the question comes before it, but mixes up later ones when it does not.
+function leadWithFirstPicture(messages: SerializedMessage[]): void {
+  for (const message of messages) {
+    if (message.role !== "user" || !Array.isArray(message.content)) continue;
+    const pictures = message.content.filter((part) => part.type === "image_url");
+    if (pictures.length === 0) continue;
+    message.content = [...pictures, ...message.content.filter((part) => part.type !== "image_url")];
+    return;
+  }
+}
+
 function collectAssistantTextThoughtSignature(
   message: RunMessage,
 ): string | undefined {
@@ -6058,6 +6069,7 @@ export function createOpenAIStreamAdapter(
         .filter((message): message is NonNullable<typeof message> =>
           Boolean(message),
         );
+      leadWithFirstPicture(outboundMessages);
       if (sideContext.length > 0) outboundMessages = [...sideContext, ...outboundMessages];
       if (selectedImageEditReference) {
         const referenceMessage = toOpenAIImageEditReferenceMessage(

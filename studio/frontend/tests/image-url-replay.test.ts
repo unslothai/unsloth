@@ -70,3 +70,30 @@ test("a data url image is replayed unchanged", () => {
 test("bare base64 is still wrapped as a png data url", () => {
   assert.equal(replayedImageUrl("aGVsbG8="), "data:image/png;base64,aGVsbG8=");
 });
+
+test("the first picture of a chat comes before its question, later ones stay after theirs", () => {
+  const js = ts.transpileModule(liftAdapterFunction("function leadWithFirstPicture("), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const leadWithFirstPicture = new Function(`${js}\nreturn leadWithFirstPicture;`)() as (messages: unknown[]) => void;
+  const picture = (name: string) => ({ type: "image_url", image_url: { url: `data:image/png;base64,${name}` } });
+  const text = { type: "text", text: "what is this?" };
+  const chat = [
+    { role: "system", content: "be brief" },
+    { role: "user", content: "hello" },
+    { role: "user", content: [text, picture("a"), picture("b")] },
+    { role: "assistant", content: [text, picture("c")] },
+    { role: "user", content: [text, picture("d")] },
+  ];
+
+  leadWithFirstPicture(chat);
+
+  assert.deepEqual(chat.map(({ content }) => content), [
+    "be brief",
+    "hello",
+    [picture("a"), picture("b"), text],
+    [text, picture("c")],
+    [text, picture("d")],
+  ]);
+  assert.match(adapterSource, /leadWithFirstPicture\(outboundMessages\);\s*if \(sideContext\.length > 0\)/);
+});

@@ -104,7 +104,11 @@ def view_image(
         if len(raw) > MAX_FILE_BYTES:
             return "Error: image exceeds the 12 MiB file limit."
     except (OSError, ValueError):
-        return "Error: could not read the image file inside this conversation's working directory."
+        return (
+            "Error: could not read the image file inside this conversation's working directory. "
+            "A picture attached to a message is not a file: you already see it in that message, "
+            "so answer from it."
+        )
     if cancel_event is not None and cancel_event.is_set():
         return "Error: image viewing was cancelled."
     url = _png_data_url(base64.b64encode(raw).decode("ascii"))

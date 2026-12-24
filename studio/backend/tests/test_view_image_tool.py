@@ -131,6 +131,12 @@ def test_invalid_paths_fail_without_image(workdir, path):
     assert view_image(path, str(workdir)).startswith("Error:")
 
 
+def test_a_missing_file_points_at_the_attached_picture(workdir):
+    result = tools.execute_tool("view_image", {"path": "image.jpg"})
+    assert result.startswith("Error:")
+    assert "already see it in that message" in result
+
+
 def test_invalid_large_and_pixel_bomb_files(workdir, monkeypatch):
     from core.inference import view_image as module
 
