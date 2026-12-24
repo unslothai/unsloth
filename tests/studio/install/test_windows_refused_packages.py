@@ -82,3 +82,22 @@ def test_the_log_writer_works_without_grpcio(tmp_path):
     )
     assert run.returncode == 0, run.stderr[-2000:]
     assert list(tmp_path.glob("events.out.tfevents.*"))
+
+
+def test_windows_gets_no_scipy_scikit_learn_or_numba():
+    with_dependencies = _names("extras.txt", "win32") | _names(
+        "single-env/data-designer-deps.txt", "win32"
+    )
+    # Each of these would bring one of the three, so Windows takes the last four without dependencies.
+    alone = {"pyloudnorm", "openai-whisper", "pystoi", "torch-stoi"}
+    assert not with_dependencies & (alone | {"scipy", "scikit-learn", "numba", "librosa"})
+    assert alone <= _names("extras-no-deps.txt", "win32")
+    # Their other dependencies, which nothing else on Windows names.
+    assert {"soxr", "tiktoken", "inflect"} <= _names("extras.txt", "win32")
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_other_systems_keep_scipy_and_the_rest(platform):
+    names = _names("extras.txt", platform)
+    assert {"scikit-learn", "librosa", "openai-whisper", "pyloudnorm", "pystoi"} <= names
+    assert "scipy" in _names("single-env/data-designer-deps.txt", platform)
