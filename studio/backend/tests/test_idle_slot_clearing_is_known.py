@@ -56,9 +56,18 @@ class TestTheArgvIsWhatDecides:
             is True
         )
 
+    @pytest.mark.parametrize("flag", ["-cram", "--cache_ram"])
+    def test_every_spelling_of_the_flag_counts(self, flag):
+        assert active(BASE + [flag, "0"], supports_cache_ram = True) is False
+        assert active(BASE + ["--cache-ram", "0", flag, "4096"], supports_cache_ram = True) is True
+
+    def test_the_underscore_switch_turns_it_off(self):
+        assert active(BASE + ["--no_cache_idle_slots"], supports_cache_ram = True) is False
+
+    @pytest.mark.parametrize("flag", ["--cache-ram", "-cram"])
     @pytest.mark.parametrize("bad", ["", "abc", "-1", None])
-    def test_an_unreadable_value_is_treated_as_no_clearing(self, bad):
-        cmd = BASE + ["--cache-ram"] + ([] if bad is None else [bad])
+    def test_an_unreadable_value_is_treated_as_no_clearing(self, bad, flag):
+        cmd = BASE + [flag] + ([] if bad is None else [bad])
         assert active(cmd, supports_cache_ram = True) is False
 
     def test_a_trailing_flag_does_not_raise(self):

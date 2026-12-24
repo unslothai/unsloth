@@ -7664,7 +7664,7 @@ def _local_extra_args_pick_the_template() -> bool:
         args = (getattr(llama, "extra_args", None) or []) if llama.is_loaded else []
     except Exception:
         return False
-    return any(str(arg).split("=", 1)[0] in _TEMPLATE_EXTRA_FLAGS for arg in args)
+    return _extra_args_set_any_flag(args, _TEMPLATE_EXTRA_FLAGS)
 
 
 def _local_template_system_turn(

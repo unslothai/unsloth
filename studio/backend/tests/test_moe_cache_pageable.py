@@ -204,6 +204,11 @@ def test_argv_locks_pages_reads_the_last_load_mode():
     assert locks(["--mlock"])
     assert not locks(["--load-mode", "mmap+mlock", "--load-mode", "mmap"])
     assert not locks(["-m", "mlock.gguf"])
+    assert locks(["--load_mode", "mlock"])
+    # Each of these replaces the whole mode, in argv order.
+    assert not locks(["--mlock", "--no-mmap"])
+    assert not locks(["--mlock", "--direct-io"])
+    assert locks(["--no-mmap", "--mlock"])
 
 
 def test_the_copy_fits_beside_the_peak_with_llama_cpps_margin():

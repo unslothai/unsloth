@@ -1230,17 +1230,10 @@ def _extra_args_positive_int(
             parsed_env = 0
         if parsed_env > 0:
             found = parsed_env
-    tokens = [str(a) for a in (args or ())]
-    for index, raw in enumerate(tokens):
-        if raw.startswith(flag + "="):
-            value = raw.partition("=")[2]
-        elif raw == flag and index + 1 < len(tokens):
-            value = tokens[index + 1]
-        else:
-            continue
+    for _flag, value in iter_flag_values(args, {flag}):
         try:
             parsed = int(value)
-        except (TypeError, ValueError):
+        except ValueError:
             continue
         if parsed > 0:
             found = parsed
