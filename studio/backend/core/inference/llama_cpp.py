@@ -16455,8 +16455,7 @@ def _kv_lend_10gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _x86_64_linux()
         and "ud-q4_k_xl" in os.path.basename(model).lower()
-        and not _extra_args_requests_mtp(cmd, env)
-        and not _extra_args_requests_dspark(cmd, env)
+        and not any(t == "mtp" or t.startswith("draft-") for t in _accumulated_spec_types(cmd, env))
         and _kv_lend_keep_pinned_launch(cmd, env)
     )
 

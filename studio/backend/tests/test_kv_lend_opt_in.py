@@ -478,6 +478,7 @@ def test_gemma_on_10gb_stays_on_windows(tmp_path, monkeypatch):
     "args",
     [
         [*G10, "--spec-type", "draft-mtp", "--model-draft", "d.gguf"],
+        [*G10, "--spec-type", "draft-dflash", "--model-draft", "d.gguf"],
         ["-c", "119040", "--fit", "on", "--load-mode", "mmap", *CACHE],
         ["-c", "32768", "--fit", "on", "--load-mode", "none", *CACHE],
         ["-c", "119040", "--fit", "on", "--load-mode", "none"],
