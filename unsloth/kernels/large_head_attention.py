@@ -772,6 +772,13 @@ def _tiles(device, head_dim = 512):
     return _TILES[head_dim].get(_TILE_CLASS[index])
 
 
+def _dense_backward(q):
+    if not _is_rocm_torch(torch) or q.device.type != "cuda":
+        return False
+    tiles = _tiles(q.device, int(q.shape[-1]))
+    return tiles is not None and tiles.get("dense", False)
+
+
 def _launch(kernel, grid, tile, *args, **kwargs):
     """A fixed tile launches the jit function directly (one compiled variant); a tile this GPU cannot
     fit drops the whole table for the device, so later calls autotune as before."""
@@ -1195,6 +1202,10 @@ if _HAS_CUSTOM_OP:
 
     @_bwd_op.register_fake
     def _bwd_op_fake(do, q, k, v, o, lse, lo, hi, scale):
+        if _dense_backward(q):  # the layout _bwd_impl returns
+            return tuple(
+                torch.empty_like(x, memory_format = torch.contiguous_format) for x in (q, k, v)
+            )
         return torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
 
     def _setup_context(ctx, inputs, output):
