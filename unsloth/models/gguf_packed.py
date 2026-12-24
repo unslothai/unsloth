@@ -5427,6 +5427,33 @@ def _gguf_param_names(header, config):
     }
 
 
+def _gguf_row_order(header, config, name, rows):
+    """order[r]: the file row of GGUF tensor `name` at model row r; None if rows are kept or not a plain reorder."""
+    import copy
+
+    import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
+
+    permute = getattr(mapping_module, "PermuteRows", None)
+    mapping = None if permute is None else _arch_mapping(header, config)
+    if mapping is None:
+        return None
+    mapping = copy.deepcopy(mapping)
+    renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
+    converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
+    pattern = rename_source_key(name, renamings, converters)[1]
+    converter = next((c for c in converters if pattern in c.source_patterns), None)
+    if converter is None or len(converter.source_patterns) != 1:
+        return None
+    order = torch.arange(rows, device = "cpu")
+    for op in converter.operations:
+        if isinstance(op, permute):
+            if op.offset + op.permutation.numel() != rows:
+                return None
+            order = torch.cat([order[: op.offset], order[op.offset :][op.permutation.cpu()]])
+    return None if torch.equal(order, torch.arange(rows, device = "cpu")) else order
+
+
 def _load_holds(model, dtype):
     """(param name, ggml type, shape) -> "packed" | "float32" | "dtype" | "discarded": how the packed load holds a
     tensor of the meta `model` (None: unresolved). Mirrors `_replace_with_packed_modules_factory` (exact
@@ -7126,7 +7153,7 @@ def _base_state_items_of(base, dtype, resident):
             continue
         seen.add(name)
         _check_host_room(name, out_dtype, nbytes)
-        value = torch.empty((module.num_embeddings, *module.row_shape), dtype = out_dtype)
+        value = _decoded_table_buffer((module.num_embeddings, *module.row_shape), out_dtype)
         row_bytes = math.prod(module.row_shape) * value.element_size()
         chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
         for lo in range(0, module.num_embeddings, chunk):
@@ -7134,7 +7161,10 @@ def _base_state_items_of(base, dtype, resident):
             value[lo : lo + ids.numel()] = module.frozen_table_store.gather(
                 ids, dtype = out_dtype
             ).cpu()
+        # A tensor over a mapped file cannot be resized, one in RAM can.
+        value._unsloth_in_file = not value.untyped_storage().resizable()
         yield name, value
+        del value
 
 
 def _frozen_tables(base, dtype):
@@ -7161,7 +7191,47 @@ def _frozen_tables(base, dtype):
         )
         _check_host_room(name, out_dtype, nbytes)
         tables.append((name, module, out_dtype, nbytes))
+    _check_disk_room([nbytes for *_, nbytes in tables])
     return tables
+
+
+def _check_disk_room(sizes):
+    """unsloth_zoo checks the disk one table at a time: refuse here when all of them together do not fit."""
+    try:
+        from unsloth_zoo.frozen_table_store import _available_host_bytes, _decoded_table_folder
+    except ImportError:
+        return
+    in_files = [(n, folder) for n in sizes if (folder := _decoded_table_folder(n)) is not None]
+    if not in_files:
+        return
+    import shutil
+
+    largest, folder = max(in_files)
+    # unsloth_zoo keeps a table that fits in RAM there when the disk has no room for its temporary copy.
+    temporary = largest if largest > 0.9 * _available_host_bytes() else 0
+    need, free = sum(sizes) + temporary, shutil.disk_usage(folder).free
+    if free < need:
+        raise RuntimeError(
+            f"Unsloth: the 16-bit base holds {len(sizes)} decoded lookup tables, which need {need / 2**30:.1f} GiB of "
+            f"free disk space in {folder} ({temporary / 2**30:.1f} GiB of it only during the save), and "
+            f"{free / 2**30:.1f} GiB are free. Save the LoRA adapter instead, or save to a larger disk."
+        )
+
+
+def _decoded_table_buffer(shape, dtype):
+    try:
+        from unsloth_zoo.frozen_table_store import decoded_table_buffer
+    except ImportError:
+        return torch.empty(shape, dtype = dtype)
+    return decoded_table_buffer(shape, dtype)
+
+
+def _decoded_tables_beside(directory):
+    try:
+        from unsloth_zoo.frozen_table_store import decoded_tables_beside
+    except ImportError:
+        return contextlib.nullcontext()
+    return decoded_tables_beside(directory)
 
 
 def _check_host_room(name, out_dtype, nbytes):
@@ -7169,6 +7239,13 @@ def _check_host_room(name, out_dtype, nbytes):
         from unsloth_zoo.frozen_table_store import _available_host_bytes
     except ImportError:
         return
+    try:
+        from unsloth_zoo.frozen_table_store import _decoded_table_folder
+    except ImportError:
+        pass
+    else:
+        if _decoded_table_folder(nbytes) is not None:
+            return
     available = _available_host_bytes()
     if available and nbytes > 0.9 * available:
         raise RuntimeError(
@@ -7188,10 +7265,10 @@ def _ngram_table_shards(name, value, parts):
         yield name, value.cpu()
         return
     prefix = name[: -len("weight")]
-    # Copied one at a time so shard flushes bound the extra host memory; safetensors refuses shared storage.
-    # torch.chunk (as transformers' save) may return fewer than `parts`.
-    for i, chunk in enumerate(torch.chunk(value, max(1, int(parts)), dim = 0)):
-        yield f"{prefix}shard_{i}.weight", chunk.to("cpu", copy = True)
+    # Views, not copies (the table may be a mapped file larger than RAM); safetensors refuses views sharing one storage.
+    for i, chunk in enumerate(torch.chunk(value.detach(), max(1, int(parts)), dim = 0)):
+        own = torch.from_numpy(chunk.cpu().view(torch.uint8).numpy()).view(chunk.dtype)
+        yield f"{prefix}shard_{i}.weight", own
 
 
 # Per-expert release names (gate, up, down) that llama.cpp and transformers 4 read.
@@ -7256,6 +7333,16 @@ def write_gguf_dense_base(
 ):
     """Write the dequantized 16-bit base of a packed GGUF model (safetensors shards + index + config.json), one
     tensor on the GPU at a time. Returns `directory`."""
+    with _decoded_tables_beside(directory):
+        return _write_gguf_dense_base(model, directory, dtype, max_shard_bytes)
+
+
+def _write_gguf_dense_base(
+    model,
+    directory,
+    dtype = None,
+    max_shard_bytes = 4 << 30,
+):
     import json
 
     from safetensors.torch import save_file
@@ -7311,6 +7398,7 @@ def write_gguf_dense_base(
             continue
         if release_dtypes and value.is_floating_point():
             value = value.to(inkling2_release_dtype(name, dtype))
+        in_file = getattr(value, "_unsloth_in_file", False)
         nbytes = value.numel() * value.element_size()
         if size and size + nbytes > max_shard_bytes:
             # Before the host copy: a decoded weight still on the GPU never sits in host RAM beside a full shard.
@@ -7326,6 +7414,9 @@ def write_gguf_dense_base(
             size += nbytes
             total += nbytes
         del value
+        if in_file:
+            # `_check_disk_room` counts one temporary file: free it before the next table is decoded.
+            flush()
         if piece != name:
             ngram_written = written
     flush()

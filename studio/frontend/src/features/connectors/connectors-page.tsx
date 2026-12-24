@@ -1315,7 +1315,7 @@ export function ConnectorsPage() {
   }
   if (subpage) {
     return (
-      <div ref={topRef} className="max-sm:-mx-6">
+      <div ref={topRef}>
         {subpage}
         {dialogs}
       </div>
@@ -1422,7 +1422,7 @@ export function ConnectorsPage() {
   return (
     <div
       ref={topRef}
-      className="@container flex max-w-[calc(760px*var(--ui-space-scale,1))] shrink-0 flex-col gap-4 pb-8 max-sm:-mx-6"
+      className="@container flex max-w-[calc(760px*var(--ui-space-scale,1))] shrink-0 flex-col gap-4 pb-8"
       data-connectors-page=""
       onClickCapture={(event) => {
         const target = (event.target as HTMLElement).closest<HTMLElement>("[data-connector-tile], [data-connector-server]");
@@ -1437,7 +1437,7 @@ export function ConnectorsPage() {
     >
       <header
         data-settings-label={t("settings.tabs.connectors")}
-        className="flex items-center justify-between gap-4 @max-[640px]:pe-8"
+        className="flex items-center justify-between gap-4 @max-[640px]:pe-8 group-data-stacked/settings:pe-0"
       >
         <div className="flex min-w-0 flex-col gap-1.5">
           <h1 className="truncate font-heading text-[calc(1.5rem*var(--ui-font-scale,1))] leading-tight font-medium tracking-[-0.02em]">

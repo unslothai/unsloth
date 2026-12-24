@@ -4137,7 +4137,11 @@ def create_ollama_modelfile(tokenizer, base_model_name, model_location):
     ollama_modelfile = getattr(tokenizer, "_ollama_modelfile", None)
     if not ollama_modelfile or ollama_modelfile in OLLAMA_TEMPLATES.values():
         ollama_template_name = MODEL_TO_OLLAMA_TEMPLATE_MAPPER.get(base_model_name)
-        ollama_modelfile = OLLAMA_TEMPLATES.get(ollama_template_name) or ollama_modelfile
+        mapped = OLLAMA_TEMPLATES.get(ollama_template_name)
+        if isinstance(getattr(tokenizer, "chat_template", None), str):
+            from .chat_templates import _choose_ollama_modelfile
+            mapped = _choose_ollama_modelfile(tokenizer, mapped)
+        ollama_modelfile = mapped or ollama_modelfile
     if not ollama_modelfile:
         print(
             f"Unsloth: No Ollama template mapping found for model '{base_model_name}'. Skipping Ollama Modelfile"
@@ -6351,9 +6355,15 @@ def _stream_merged_gguf_export(
         for owner, template in old_chat_templates:
             if getattr(owner, "chat_template", None) != template:
                 owner.chat_template = template
+    added = plan["added_bytes"]
+    how = (
+        "requantized to their own types"
+        if added is None
+        else f"kept in 16 bit so no training is rounded away, {added / 1e9:.1f} GB more"
+    )
     print(
         f"Unsloth: merging the LoRA into {os.path.basename(plan['layout']['path'])} GGUF to GGUF "
-        f"({len(plan['targets'])} tensors requantized to their own types, the rest copied)..."
+        f"({len(plan['targets'])} tensors {how}, the rest copied)..."
     )
     try:
         write_stream_merged_gguf(
@@ -6396,7 +6406,11 @@ def _stream_merged_gguf_export(
     except Exception as e:
         print(f"Warning: Could not create Ollama modelfile: {e}")
     print(f"Unsloth: Saved {output}")
-    note = _packed_gguf_requant_note(model, [plan["method"]])
+    note = (
+        _packed_gguf_requant_note(model, [plan["method"]], same_types = True)
+        if added is None
+        else None
+    )
     if note:
         print(note)
     return {
@@ -6421,10 +6435,19 @@ def _remove_if_exists(path):
 _COARSE_GGUF_QUANT = re.compile(r"^(ud-)?(i?q[1-5]|tq|mxfp4|nvfp4|quantized$)")
 
 
-def _packed_gguf_requant_note(model, quantization_methods):
-    """A warning for a merged export of a packed-GGUF LoRA: the base already sits on the quantization grid, so
-    requantizing rounds an update under half a step back to the base weight."""
-    coarse = [m for m in quantization_methods if _COARSE_GGUF_QUANT.match(m)]
+def _packed_gguf_requant_note(
+    model,
+    quantization_methods,
+    same_types = False,
+):
+    """A warning for a merged packed-GGUF LoRA: the base sits on the quantization grid, so requantizing rounds an update
+    under half a step back to it. `same_types`: the base's own types, where Q6_K and Q8_0 lose it too (short training:
+    Q6_K kept 1% of a LoRA, Q8_0 60%)."""
+    coarse = [
+        m
+        for m in quantization_methods
+        if _COARSE_GGUF_QUANT.match(m) or (same_types and m not in ("f16", "bf16", "f32"))
+    ]
     if not coarse or not getattr(model, "peft_config", None):
         return None
     from unsloth.models.gguf_packed import is_gguf_packed_model
@@ -6435,7 +6458,7 @@ def _packed_gguf_requant_note(model, quantization_methods):
         f"Unsloth: this model was trained on packed GGUF weights. Quantizing its merge to {', '.join(coarse)} can "
         "round the LoRA away, so test the file before using it. To keep the LoRA, export the adapter with "
         'save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your original GGUF and '
-        '--lora <that file>, or use quantization_method = "q8_0" or "bf16".'
+        f"""--lora <that file>, or use quantization_method = {'"bf16"' if same_types else '"q8_0" or "bf16"'}."""
     )
 
 

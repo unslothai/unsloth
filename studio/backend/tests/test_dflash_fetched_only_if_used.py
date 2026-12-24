@@ -76,6 +76,31 @@ CASES = {
     "strix_vulkan_26": ("vulkan-linux", 100, "gfx1151_vk", 25000, {}, False),
     "strix_vulkan_30": ("vulkan-linux", 100, "gfx1151_vk", 30000, {}, True),
 }
+# On a card of its own the plan first tries the target with every slot: where that overflows, --fit keeps the drafter.
+_LONG = {"ctx": 458752, "disable_vision": True}
+for _group in ("cuda-linux", "rocm-linux", "vulkan-linux"):
+    CASES[f"{_group}_24_448k"] = (_group, 24, None, 22000, _LONG, True)
+CASES |= {
+    "card_24_448k_own_slots": (
+        "cuda-linux",
+        24,
+        None,
+        22000,
+        {**_LONG, "extra_args": ["--parallel", "4"]},
+        True,
+    ),
+    "card_24_512k": ("cuda-linux", 24, None, 22900, {**_LONG, "ctx": 524288}, True),
+    # Eight slots the user set are never given up for the drafter, four nobody set are.
+    "card_24_384k_8_slots": (
+        "cuda-linux",
+        24,
+        None,
+        23600,
+        {"ctx": 393216, "n_parallel": 8},
+        False,
+    ),
+    "card_24_384k": ("cuda-linux", 24, None, 23600, {"ctx": 393216}, True),
+}
 for _group in ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "vulkan-win"):
     CASES[f"{_group}_24"] = (_group, 24, None, 23800, {}, True)
     CASES[f"{_group}_32"] = (_group, 32, None, 27500, {"ctx": 524288}, True)
@@ -91,6 +116,7 @@ ASKED = dict(
     extra_args = None,
     n_ctx = 0,
     n_parallel = 4,
+    slots_from_default = True,
     cache_type_kv = None,
     ctx_checkpoints = None,
     n_batch = None,
