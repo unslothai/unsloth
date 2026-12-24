@@ -28,16 +28,20 @@ def run(
     body,
     mode = "1",
     extra_env = None,
+    windows_defaults = False,
 ):
+    """windows_defaults = False: the rules of every other system, on Windows too (its own: test_bnb_shim_windows_int8.py)."""
     env = dict(os.environ)
     env["UNSLOTH_BNB_SHIM"] = mode
     env["UNSLOTH_BNB_SHIM_QUIET"] = "1"
     env["CUDA_VISIBLE_DEVICES"] = ""
+    env["UNSLOTH_BNB_SHIM_INT8"] = "auto" if windows_defaults else "0"
     env.pop("PYTHONPATH", None)
     # The cross-process probe cache stays off unless a case turns it on (into its own directory).
     env["UNSLOTH_BNB_SHIM_CACHE"] = "0"
     env.update(extra_env or {})
-    code = PRELUDE + textwrap.dedent(body)
+    code = PRELUDE + ("" if windows_defaults else "shim._windows_default = lambda: False\n")
+    code += textwrap.dedent(body)
     proc = subprocess.run(
         [sys.executable, "-c", code], capture_output = True, text = True, env = env, timeout = 300
     )

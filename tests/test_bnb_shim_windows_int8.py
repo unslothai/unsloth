@@ -11,11 +11,11 @@ import textwrap
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_bnb_shim import run
+from test_bnb_shim import run as _run
 
-WINDOWS = """
-sys.platform = "win32"
-"""
+
+def run(*args, **kwargs):
+    return _run(*args, windows_defaults = True, **kwargs)
 
 
 def _fake_bitsandbytes(tmp_path):
