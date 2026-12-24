@@ -191,4 +191,5 @@ def test_an_adapter_folder_loses_only_the_token_transformers_added():
     # Tokens the user added, with rows of their own or not.
     assert length(3, "<|endoftext|>") == 3
     assert length(2, "<|task|>") == 3
+    assert length(2, "<|endoftext|>", "<|task|>") == 4
     assert length(4, "<|task|>", "<|endoftext|>") == 4

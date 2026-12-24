@@ -3061,7 +3061,9 @@ def _drop_added_endoftext(model, tokenizer):
     try:
         rows = model.get_input_embeddings().weight.shape[0]
         size = tokenizer.backend_tokenizer.get_vocab_size(with_added_tokens = False)
-        if size == rows and tokenizer.convert_ids_to_tokens(rows) == "<|endoftext|>":
+        # Only as the sole extra token: the helper drops every one, or leaves a gap that renumbers the rest.
+        alone = size == rows and len(tokenizer) == rows + 1
+        if alone and tokenizer.convert_ids_to_tokens(rows) == "<|endoftext|>":
             _drop_tokens_outside_the_gguf(tokenizer)
     except Exception:
         pass
