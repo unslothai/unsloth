@@ -708,6 +708,45 @@ export function servedMismatch(
   return null;
 }
 
+/** Why a row can't be compared with the first measured one: it lost a setting the sweep holds, chosen by
+ *  Auto, in chat's sheet or in its extra flags alike. Settings the row itself varies are its own. */
+export function heldMismatch(
+  sweep: SweepKind,
+  base: VariantLoad,
+  variant: Variant,
+  first: ServedStatus,
+  st: ServedStatus,
+): string | null {
+  const own = variant.load;
+  const differs = (what: string, ran: unknown, held: unknown) =>
+    ran != null && held != null && ran !== held
+      ? `The server ran ${what} ${ran} instead of the ${held} the other rows ran`
+      : null;
+  const spec = (s: ServedStatus) => RAN_LABEL[canonicalSpec(s.speculative_type_served ?? s.speculative_type)];
+  const kv = (s: ServedStatus) => servedKv(s as Record<string, unknown>);
+  const varies = {
+    spec: own.speculative_type !== undefined,
+    // Auto-tune compares whole setups, so what Auto picks for slots and KV is part of each row.
+    kv: own.cache_type_kv !== undefined || (sweep === "tune" && !base.cache_type_kv),
+    // The drafter's cache follows the mode, and on some backends the main cache.
+    draftKv: own.spec_draft_cache_type !== undefined,
+    slots: own.n_parallel !== undefined || sweep === "tune",
+    context: own.max_seq_length !== undefined,
+  };
+  return (
+    (varies.spec
+      ? null
+      : (differs("speculation", spec(st), spec(first)) ??
+        differs("draft depth", st.spec_draft_n_max_served, first.spec_draft_n_max_served))) ??
+    (varies.kv ? null : differs("KV", kv(st), kv(first))) ??
+    (varies.spec || varies.kv || varies.draftKv
+      ? null
+      : differs("draft KV", st.spec_draft_cache_type_served, first.spec_draft_cache_type_served)) ??
+    (varies.slots ? null : differs("parallel slots", st.parallel_slots, first.parallel_slots)) ??
+    (varies.context ? null : differs("context", st.context_length, first.context_length))
+  );
+}
+
 /** The KV dtype a load ran: the served pair when the backend reports it, else what Studio passed. */
 function servedKv(st: Record<string, unknown>): string | null {
   const ran = st.cache_type_kv_served ?? st.cache_type_kv;
@@ -728,7 +767,9 @@ export function pinFromServed(
   const pin: VariantLoad = {};
   const ctx = served.context_length;
   const ownContext = sweep === "context" || sweep === "offload";
-  if (!ownContext && !(base.max_seq_length && base.max_seq_length > 0) && typeof ctx === "number" && ctx > 0)
+  // An explicit context the server clamped is held where it landed, or a lighter row would get more.
+  const asked = base.max_seq_length ?? 0;
+  if (!ownContext && typeof ctx === "number" && ctx > 0 && (asked <= 0 || ctx < asked))
     pin.max_seq_length = ctx;
   // Auto picks slots and KV per load (fewer slots for f16, q8_0 when slots × context won't fit).
   const slots = served.parallel_slots;
