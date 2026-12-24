@@ -12796,9 +12796,8 @@ def _qsa_compact_indexer(binary: Optional[str], env: Optional[Mapping[str, str]]
         return False
 
 
-# unslothai/llama.cpp#545 scores the pooled indexer keys of a Qwen4 KV cache in place. Vulkan is only known to take that
-# view of an f16 cache and refuses it for a quantized one, so the scoring of every step ran on the CPU (#25596, #25647: 22 to 3 tok/s on an Intel GPU). A build
-# that reads LLAMA_QSA_VIEW_CHECK asks the device first and needs no help.
+# unslothai/llama.cpp#545 scores the pooled Qwen4 indexer keys in place. Vulkan refuses that view of a quantized cache, so
+# every step ran on the CPU (#25596). A build that reads LLAMA_QSA_VIEW_CHECK asks the device first and needs no help.
 _QSA_VIEW_ENV = "LLAMA_QSA_VIEW"
 _QSA_VIEW_CHECK_ENV = "LLAMA_QSA_VIEW_CHECK"
 
@@ -41246,6 +41245,11 @@ class LlamaCppBackend:
             or self._host_lock_oversized(_priced_replay, env, avail_mib = avail_mib),
             # The fit's own none was dropped above.
             user_unmapped = True,
+            cannot_finish = lambda argv: bool(
+                self._windows_host_commit_refusal(
+                    argv, (), env, child_has_no_gpu = True, avail_mib = sys.maxsize
+                )
+            ),
         )
         cpu_binary = self._cpu_isolated_binary(binary)
         if cpu_binary is None:
@@ -57071,18 +57075,18 @@ class LlamaCppBackend:
                     _paged_headroom.extend(flags)
                     return _paged_headroom
 
-                def _unmapped_cannot_finish(argv: list) -> bool:
+                def _unmapped_cannot_finish(argv: list, rows, auto_unmapped: bool) -> bool:
                     # Windows does not overcommit: past the commit limit the load fails, and the
                     # check below would refuse it. Free RAM alone does not decide here.
                     return _commit_bound_spill or bool(
                         self._windows_host_commit_refusal(
                             argv,
-                            _reachable_gpus,
+                            rows,
                             env,
                             child_has_no_gpu = _child_has_no_gpu
                             and (not _cpu_build or bool(_unusable_gpus)),
                             avail_mib = sys.maxsize,
-                            auto_unmapped = _launch_auto_unmapped,
+                            auto_unmapped = auto_unmapped,
                             shared_gpu_ids = _shared_gpu_ids,
                             integrated_gpu_ids = _vulkan_igpu_ids,
                         )
@@ -57093,7 +57097,9 @@ class LlamaCppBackend:
                     env,
                     _launch_is_oversized,
                     user_unmapped = not self._fit_load_mode_flags,
-                    cannot_finish = _unmapped_cannot_finish,
+                    cannot_finish = lambda argv: _unmapped_cannot_finish(
+                        argv, _reachable_gpus, _launch_auto_unmapped
+                    ),
                     auto_unmapped = _launch_auto_unmapped,
                     lazy_table_flags = lambda argv: self._paged_lookup_table_flags(
                         model_path, server_caps, argv, env
@@ -59964,6 +59970,9 @@ class LlamaCppBackend:
                             _retry_is_oversized,
                             # The fit's own none was dropped above.
                             user_unmapped = True,
+                            cannot_finish = lambda argv: _unmapped_cannot_finish(
+                                argv, _retry_rows, _retry_auto_unmapped
+                            ),
                             auto_unmapped = _retry_auto_unmapped,
                             lazy_table_flags = lambda argv: self._paged_lookup_table_flags(
                                 model_path, server_caps, argv, env

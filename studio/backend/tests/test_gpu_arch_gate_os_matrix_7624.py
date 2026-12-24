@@ -1105,6 +1105,31 @@ class TestArchCrashRetryEnv:
         assert _unmapped_tokens(retry) == list(extra_args), f"the respawn lost its mode: {retry}"
         assert "kept the load mode you chose" in (capture["backend"].last_load_warning or "")
 
+    def test_the_narrowed_retry_maps_what_windows_cannot_commit(
+        self, tmp_path, monkeypatch, probe_env
+    ):
+        """Kept unmapped there, the respawn would fail part way through the load."""
+        priced = []
+
+        def _refusal(self, cmd, rows, *_a, **_kw):
+            priced.append([row[0] for row in rows])
+            return "no commit left" if priced[-1] == [1] else None
+
+        monkeypatch.setattr(LlamaCppBackend, "_windows_host_commit_refusal", _refusal)
+        capture: dict = {}
+        first, retry = self._arch_retry_launches(
+            tmp_path,
+            monkeypatch,
+            capture,
+            model_bytes = 30 * 1024**3,
+            intent_kwargs = {"extra_args": ["--no-mmap"]},
+        )
+
+        assert _unmapped_tokens(first) == ["--no-mmap"], first
+        assert [1] in priced, priced
+        assert not _unmapped_tokens(retry), retry
+        assert "memory mapping instead" in (capture["backend"].last_load_warning or "")
+
     @pytest.mark.parametrize(
         "extra_args",
         [["--no-mmap"], ["--load-mode", "none"], ["--load-mode=none"], ["--no-direct-io"]],

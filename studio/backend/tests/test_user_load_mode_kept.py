@@ -169,6 +169,33 @@ def test_the_cpu_replay_keeps_it_too(tmp_path, monkeypatch, free_gb):
     assert warning.count(KEPT) == 1 and "memory-mapped, so" not in warning, warning
 
 
+@pytest.mark.parametrize("commit_gb, kept", [(64, True), (14, False)], ids = ["room", "short"])
+def test_the_cpu_replay_on_windows_needs_the_commit_for_it(tmp_path, monkeypatch, commit_gb, kept):
+    """The card held the model, so only the CPU replay can run out of commit; mapped it still loads."""
+    backend, gguf = _vulkan_cpu_replay_backend(
+        tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
+    )
+    backend._gguf_read_bytes = lambda _path: 20 * GIB
+    monkeypatch.setattr(llama_cpp_module.sys, "platform", "win32")
+    monkeypatch.setattr(shutil, "which", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: commit_gb * 1024
+    )
+    monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: None)
+
+    env: dict = {}
+    replay, _cwd, note = backend._prepare_cpu_fallback_launch(
+        "/fake/llama-server",
+        ["/fake/llama-server", "-m", gguf, "-c", "4096", *NONE],
+        env,
+        {"found": True},
+        avail_mib = 12 * 1024,
+    )
+
+    assert _modes(replay, "--load-mode") == (["none"] if kept else []), replay
+    assert (KEPT if kept else "memory mapping instead") in note
+
+
 @pytest.mark.parametrize(
     "arch, argv, env, lib, off",
     [
