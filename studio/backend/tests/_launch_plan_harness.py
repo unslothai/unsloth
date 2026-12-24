@@ -2191,7 +2191,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("ink_banded_lib"):
         _ink_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: (
-            name == "LLAMA_INKLING_BANDED_CAUSAL" or _ink_reads(d, g, name, *a, **k)
+            name in ("LLAMA_INKLING_BANDED_CAUSAL", "LLAMA_INKLING_ROCM_DENSE_NMIN")
+            or _ink_reads(d, g, name, *a, **k)
         )
         for _probe in (
             "_gpu_lib_has_banded_quant_kv",
