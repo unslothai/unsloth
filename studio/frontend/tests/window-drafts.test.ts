@@ -175,6 +175,7 @@ function makeWorld() {
     ];
   }
   return {
+    movePromptDraft: (from: string, to: string) => chatDraft.movePromptDraft(from, to),
     chat, failures, personas, prompts, tasks: { 7: TASK, 8: { ...TASK, id: "8" } } as Props,
     TaskDialog: load("features/scheduled-tasks/task-dialog.tsx").TaskDialog,
     PersonaDialog: load("features/characters/components/persona-dialog.tsx").PersonaDialog,
@@ -334,17 +335,18 @@ test("a task window keeps its whole form, and opens Advanced on what was set the
   assert.equal(view.box().value, "", "a created task leaves the next one empty");
 });
 
-test("a new task kept overnight still runs on the day it showed", async () => {
-  const { show } = CASES["new task from a chat"];
+for (const [what, id] of [["new task from a chat", "a"], ["scheduled task", "7"]] as const)
+test(`${what}: a repeat kept overnight still runs on the day it showed`, async () => {
+  const { show } = CASES[what];
   mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 21, 12) });
   try {
-    let view = await show("a");
+    let view = await show(id);
     const repeat = view.find("Select").find((e) => /-repeat"/.test(JSON.stringify(e.props.children ?? "")))!;
     repeat.props.onValueChange("weekly");
     await view.type("typed");
     await view.esc();
     mock.timers.setTime(new Date(2026, 11, 22, 12).getTime());
-    view = await show("a");
+    view = await show(id);
     await view.save();
   } finally {
     mock.timers.reset();
@@ -508,6 +510,20 @@ test("an unsent chat moved into a project takes its draft along, and the next ch
   await goTo("project:p:n3");
   assert.equal(await read(), "saved");
   await goTo("single:n1");
+  assert.equal(await read(), "saved");
+});
+
+test("a project's new chat takes its draft along when its first message gives it an address", async () => {
+  const props = { id: "project:p:n1" };
+  const { settle, write, read } = openChat(props);
+  await settle();
+  await write("typed");
+  world.movePromptDraft("project:p:n1", "single:t1");
+  props.id = "single:t1";
+  await settle();
+  assert.equal(await read(), "typed");
+  props.id = "project:p:n1";
+  await settle();
   assert.equal(await read(), "saved");
 });
 

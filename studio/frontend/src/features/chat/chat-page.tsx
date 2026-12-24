@@ -261,6 +261,7 @@ import {
   providerModelSupportsStudioTools,
   toExternalBackendProviderType,
 } from "./external-providers";
+import { movePromptDraft } from "./hooks/use-system-prompt-draft";
 import { useChatModelRuntime } from "./hooks/use-chat-model-runtime";
 import type { SelectedModelInput } from "./hooks/use-chat-model-runtime";
 import {
@@ -4162,6 +4163,8 @@ export function ChatPage({
       // draft's unique target so both callbacks and the composer use it.
       if (view.mode === "single" && !view.threadId) {
         nativeAttachmentScopesByThread.current.set(unroutedThreadId, nativeAttachmentTargetKey);
+      } else if (view.mode === "project") {
+        movePromptDraft(nativeAttachmentTargetKey, chatKeyOfThread(unroutedThreadId));
       }
       navigate({
         to: "/chat",

@@ -16,6 +16,10 @@ import { isCarriedDraftChat } from "../utils/draft-project-pick";
 const draftKey = (chatKey: string, temporary: boolean) =>
   `chat-prompt:${temporary ? "temporary:" : ""}${chatKey}`;
 
+/** For a chat whose key changes with its first message. */
+export const movePromptDraft = (from: string, to: string) =>
+  moveWindowDraft(draftKey(from, false), draftKey(to, false));
+
 export function useSystemPromptDraft(chatKey: string) {
   const temporary = useChatRuntimeStore((state) => state.incognito);
   const key = draftKey(chatKey, temporary);

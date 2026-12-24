@@ -50,11 +50,14 @@ const changedIn = <V>(saved: V, value: V): V =>
 const onto = <V>(saved: V, change: V): V =>
   isGroup(saved) && isGroup(change) ? { ...saved, ...change } : change;
 
-// Only what differs from `saved` is kept, also inside a group of settings, so an untouched field
-// follows a change made elsewhere.
-// A null key is a closed window. `isNew`: nothing is saved yet, and the defaults may depend on the
-// day, so a group is kept as it was on screen.
-export function useWindowForm<T extends object>(key: string | null, saved: () => T, isNew = false) {
+// Only what differs from `saved` is kept, so an untouched field follows a change made elsewhere.
+// A null key is a closed window.
+export function useWindowForm<T extends object>(
+  key: string | null,
+  saved: () => T,
+  // Groups whose settings stand on their own; any other group is kept as it was on screen.
+  loose: readonly (keyof T)[] = [],
+) {
   const open = () => ({
     key,
     saved: saved(),
@@ -75,7 +78,7 @@ export function useWindowForm<T extends object>(key: string | null, saved: () =>
     const value =
       typeof next === "function" ? (next as (current: T[K]) => T[K])(current) : next;
     if (same(value, form.saved[name])) delete changes[name];
-    else changes[name] = isNew ? value : changedIn(form.saved[name], value);
+    else changes[name] = loose.includes(name) ? changedIn(form.saved[name], value) : value;
     setWindowDraft(key, Object.keys(changes).length > 0 ? changes : null);
     setForm({ ...form, changes });
   }
