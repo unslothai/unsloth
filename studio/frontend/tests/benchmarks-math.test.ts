@@ -401,6 +401,36 @@ test("draft-cache rows are skipped on a build that drops the draft KV dtype", ()
   assert.equal(servedMismatch(plain, { ...served, draft_cache_type: false }), null);
 });
 
+test("a row is skipped when the server ran another draft depth or draft KV dtype", () => {
+  const row: Variant = {
+    label: "DSpark · 3 · draft KV q4_0",
+    load: { speculative_type: "dspark", spec_draft_n_max: 3, spec_draft_cache_type: "q4_0" },
+  };
+  const ran = { speculative_type: "dspark", spec_draft_n_max_served: 3, spec_draft_cache_type_served: "q4_0" };
+  assert.equal(servedMismatch(row, ran), null);
+  assert.equal(
+    servedMismatch(row, { ...ran, spec_draft_cache_type_served: "q4_0/f16" }),
+    "The server ran draft KV q4_0/f16 instead of q4_0",
+  );
+  assert.equal(
+    servedMismatch(row, { ...ran, spec_draft_n_max_served: 8 }),
+    "The server drafted 8 tokens instead of 3",
+  );
+});
+
+test("chat's flags are dropped in every spelling the loader accepts", () => {
+  const sent = (load: Variant["load"], args: string[]) =>
+    variantLoad({ model_path: "m.gguf", llama_extra_args: args }, { label: "row", load }).llama_extra_args;
+  assert.deepEqual(
+    sent({ speculative_type: "mtp", spec_draft_n_max: 1 }, [
+      "--spec_type", "draft-mtp", "--spec_draft_n_max=8", "--draft_max", "8", "--jinja",
+    ]),
+    ["--jinja"],
+  );
+  assert.deepEqual(sent({ n_parallel: 2 }, ["-np8", "-t", "8"]), ["-t", "8"]);
+  assert.deepEqual(sent({ n_parallel: 2 }, ["-np", "8", "-t", "8"]), ["-t", "8"]);
+});
+
 test("a value every row shares prints as pinned, not varied", () => {
   const line = baseLine(
     [

@@ -2242,6 +2242,13 @@ class _InferenceRuntimeFields(BaseModel):
             "it is set when Studio passed no KV flag."
         ),
     )
+    spec_draft_cache_type_served: Optional[str] = Field(
+        None,
+        description = (
+            "Draft KV cache dtype llama-server actually runs, after any start-up retry "
+            "('f16', 'q8_0', or 'q8_0/f16' when K and V differ); None when no draft context runs."
+        ),
+    )
     spec_draft_model: Optional[str] = Field(
         None,
         description = "The companion drafter an MLX load was asked for; None elsewhere.",

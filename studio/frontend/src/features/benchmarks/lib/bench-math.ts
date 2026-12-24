@@ -513,6 +513,9 @@ export interface ServedStatus {
   cache_type_kv?: string | null;
   /** The KV dtype llama-server runs, env and extras included; set even when Studio passed no flag. */
   cache_type_kv_served?: string | null;
+  /** Draft depth and draft KV dtype llama-server runs; a start-up retry can change the dtype. */
+  spec_draft_n_max_served?: number | null;
+  spec_draft_cache_type_served?: string | null;
   parallel_slots?: number | null;
   /** A virtualised Mac GPU: every load is rewritten to run on the CPU. */
   gpu_placement_paravirtual?: boolean | null;
@@ -573,6 +576,13 @@ const DRAFT_CACHE_FLAGS = [
   "--spec-draft-type-v",
 ];
 
+/** The flag as the loader reads it: underscores fold to hyphens in long flags, and -np8 is -np. */
+function flagName(arg: string): string {
+  const name = arg.trim().split("=", 1)[0];
+  if (name.startsWith("--")) return name.replace(/_/g, "-");
+  return /^-np[-+]?\d/.test(name) ? "-np" : name;
+}
+
 function stripFlags(
   args: readonly string[],
   valueFlags: readonly string[],
@@ -580,10 +590,10 @@ function stripFlags(
 ): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    const eq = args[i].indexOf("=");
-    const name = eq >= 0 ? args[i].slice(0, eq) : args[i];
+    const name = flagName(args[i]);
     if (valueFlags.includes(name)) {
-      if (eq < 0) i++;
+      const attached = args[i].includes("=") || (name === "-np" && args[i].trim() !== "-np");
+      if (!attached) i++;
       continue;
     }
     if (boolFlags.includes(name)) continue;
@@ -664,6 +674,10 @@ export function servedMismatch(
     const got = canonicalSpec(st.speculative_type_served ?? st.speculative_type);
     if (got !== canonicalSpec(want))
       return `The server ran ${got} instead of ${canonicalSpec(want)}`;
+    const depth = variant.load.spec_draft_n_max;
+    const ranDepth = st.spec_draft_n_max_served;
+    if (depth && typeof ranDepth === "number" && ranDepth !== depth)
+      return `The server drafted ${ranDepth} tokens instead of ${depth}`;
   }
   const ranKv = servedKv(st as Record<string, unknown>);
   if (variant.load.cache_type_kv && ranKv && ranKv !== variant.load.cache_type_kv) {
@@ -671,6 +685,10 @@ export function servedMismatch(
   }
   if (variant.load.spec_draft_cache_type && st.draft_cache_type === false)
     return "this llama.cpp build has no draft KV cache flags, so the drafter kept its default cache";
+  const wantDraftKv = variant.load.spec_draft_cache_type;
+  const ranDraftKv = st.spec_draft_cache_type_served;
+  if (wantDraftKv && ranDraftKv && ranDraftKv !== wantDraftKv)
+    return `The server ran draft KV ${ranDraftKv} instead of ${wantDraftKv}`;
   // A build without --kv-unified clamps multi-slot loads back to one.
   const wantSlots = variant.load.n_parallel;
   if (
