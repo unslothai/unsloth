@@ -905,36 +905,14 @@ def graph_cut_budget_gib(
     return int(budget / float(1 << 30) * 100) / 100.0
 
 
-def lowered_vram_budget_flags(
-    flags: Sequence[str],
-    *,
-    free_bytes: Optional[int],
-    total_bytes: Optional[int],
-    fraction: Optional[float],
-    default: float,
-    options: "frozenset[str] | set[str]",
-    env: Optional[dict] = None,
-) -> list[str]:
-    """``--max-vram <GiB>`` for a VRAM Budget lowered below ``default``. ``free_bytes`` is already net of the budget's
-    reserve, which counts toward the 2 GiB one; too little left gets the 1 GiB minimum, never no cap. Empty (the argv
-    unchanged) at or above the default, on an unread card, with the kill switch off, on a build without the flag, or
-    when ``flags`` already carry a ``--max-vram``."""
-    if fraction is None or float(fraction) >= float(default):
-        return []
-    if "--max-vram" not in options or max_vram_value(flags) is not None:
-        return []
-    if not explicit_vram_budget_enabled(env) or total_bytes is None or free_bytes is None:
-        return []
-    kept_free = int(int(total_bytes) * (1.0 - float(fraction)))
+def lowered_vram_budget_gib(free_bytes: int, total_bytes: int, fraction: float) -> float:
+    """``--max-vram`` GiB that leaves a lowered VRAM Budget's share of the card free, and never less than an auto cap
+    does. A budget with too little left gets the 1 GiB minimum, never no cap."""
+    reserve = int(total_bytes * (1.0 - fraction)) + LOWERED_BUDGET_OVERHEAD_BYTES
     budget = graph_cut_budget_gib(
-        free_bytes,
-        reserve_bytes = max(
-            LOWERED_BUDGET_OVERHEAD_BYTES, GRAPH_CUT_BUDGET_RESERVE_BYTES - kept_free
-        ),
+        free_bytes, reserve_bytes = max(reserve, GRAPH_CUT_BUDGET_RESERVE_BYTES)
     )
-    if budget is None:
-        budget = GRAPH_CUT_MIN_BUDGET_BYTES / float(1 << 30)
-    return with_max_vram_budget(GRAPH_CUT_VRAM_FLAGS, budget)
+    return GRAPH_CUT_MIN_BUDGET_BYTES / float(1 << 30) if budget is None else budget
 
 
 def _format_gib(value: float) -> str:
