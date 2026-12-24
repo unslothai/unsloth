@@ -1438,16 +1438,24 @@ def _length_dependent_rope(stage):
     return cached
 
 
-def _foldable(trainer, stage, input_ids, extra, n):
+def _foldable(
+    trainer,
+    stage,
+    input_ids,
+    extra,
+    n,
+    alone = False,
+):
     """This Trainer batch can join one schedule step over the whole accumulation window: the window token
     count is known (each micro-batch loss is its token sum / that count, however the rows are grouped), a
     single-stage schedule (multi-stage ones are validated for one micro-batch count), no router aux loss
-    (summed per micro-batch), no sequence-length dependent RoPE, and only [rows, seq] side inputs."""
+    (summed per micro-batch), no sequence-length dependent RoPE, and only [rows, seq] side inputs. `alone`: a
+    batch that is a whole optimizer step, asked whether its rows may be regrouped."""
     from .pp_native import PipelineParallel
 
     if not _fold_requested() or n is None or not isinstance(stage, PipelineParallel):
         return False
-    if int(getattr(trainer.args, "gradient_accumulation_steps", 1) or 1) <= 1:
+    if not alone and int(getattr(trainer.args, "gradient_accumulation_steps", 1) or 1) <= 1:
         return False
     if getattr(getattr(stage, "spec", None), "multi", False) or _router_aux_on(trainer, stage):
         return False
@@ -1903,11 +1911,15 @@ def _pp_window_step(
     n,
     scaler,
     scale = 1.0,
+    plan = None,
 ):
     """One accumulation window as few schedule steps (usually one) over all of its micro-batches. A single packed
     batch runs here too (its documents are the rows), then with the router auxiliary loss over the whole batch."""
     aux = _router_aux_on(self, stage)
-    rows, per_mb, plan, packed = _window_rows(stage, window, **_document_plan(self, stage, aux))
+    if plan is None:
+        plan = _window_rows(stage, window, **_document_plan(self, stage, aux))
+    rows, per_mb, plan, packed = plan
+    window = window or [rows]
     moe = getattr(getattr(stage, "ctx", None), "moe", None) is not None
     stats = stage.__dict__.setdefault(
         "_unsloth_fold_stats",
@@ -1922,9 +1934,13 @@ def _pp_window_step(
         stats["plans"] = (stats["plans"] + [[max(m, floor), width]])[-8:]
         if not stage.__dict__.get("_unsloth_pack_note"):
             stage.__dict__["_unsloth_pack_note"] = True
+            what = (
+                "a batch"
+                if len(window) == 1
+                else f"a gradient accumulation window of {len(window)} batch(es)"
+            )
             _print_rank0(
-                f"Unsloth: pipeline parallel: a gradient accumulation window of {len(window)} batch(es) runs as one "
-                f"schedule step of {max(m, floor)} micro-batch(es), its documents packed into rows of {width} "
+                f"Unsloth: pipeline parallel: {what} runs as one schedule step of {max(m, floor)} micro-batch(es), its documents packed into rows of {width} "
                 "tokens with positions restarting per document (UNSLOTH_PP_PACK=0 groups rows by length)."
             )
         with (
@@ -2087,11 +2103,41 @@ def _pp_training_step(
         else:  # mixed batches: one schedule step per batch, as without folding
             loss = sum(_pp_batch_step(self, model, stage, *entry, scaler) for entry in window)
         return loss.detach().to(self.args.device)
+    if ga <= 1 and documents is None and _packs_alone(self, stage, input_ids, side, n):
+        plan = _window_rows(stage, [(input_ids, labels, side)])
+        if _packed_saves(stage, plan[3], *input_ids.shape):
+            return (
+                _pp_window_step(self, model, stage, None, n, scaler, plan = plan)
+                .detach()
+                .to(self.args.device)
+            )
     return (
         _pp_batch_step(self, model, stage, input_ids, labels, side, n, documents, scaler)
         .detach()
         .to(self.args.device)
     )
+
+
+def _packs_alone(trainer, stage, input_ids, extra, n):
+    """A padded batch that is a whole optimizer step may run with its rows packed back to back, as an accumulation
+    window's do (every dp replica alike). An UNSLOTH_PP_MICROBATCHES asked for keeps its micro-batches."""
+    layout = getattr(stage, "env_layout", None)
+    if (layout is not None and layout.microbatches) or not _pack_requested():
+        return False
+    may = input_ids.shape[0] > 1 and _foldable(trainer, stage, input_ids, extra, n, alone = True)
+    return _dp_agree(stage, may and _packs_documents(stage), input_ids.shape[0])
+
+
+def _packed_saves(stage, packed, rows, seq):
+    """The packed layout of one padded batch costs at least a tenth less than its padded micro-batches: rows of
+    about one length stay padded (their step shapes repeat). The longest replica decides."""
+    if packed is None:
+        return False
+    m, width, _, floor = packed
+    m0, pad0 = resolve_microbatches(stage, rows)
+    p = stage.num_stages
+    padded = (rows + pad0) // m0 * (m0 + p - 1) * _dp_most(stage, seq)
+    return (max(m, floor) + p - 1) * width * 1.1 <= padded
 
 
 def _batch_documents(trainer, stage, input_ids, labels, extra):

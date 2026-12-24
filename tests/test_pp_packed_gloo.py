@@ -107,3 +107,25 @@ def test_documents_of_a_packed_batch():
     labels[0, 5:9] = -100
     assert [r[0] for r in env._document_rows(ids, labels, want, real = real)] == [5]
     assert [r[0] for r in env._document_rows(ids, labels, want, True, real)] == [5, 4]
+
+
+@pytest.mark.parametrize("pack", [True, False])
+def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, tmp_path):
+    # One padded batch per optimizer step: rows of very different lengths run back to back.
+    pytest.importorskip("torch.distributed.pipelining")
+    pytest.importorskip("trl")
+    checkpoint("qwen3", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    kw = dict(
+        trainer = "sft",
+        rows = 60,
+        args = dict(padding_free = False, packing = False, per_device_train_batch_size = 16),
+    )
+    [one] = train(str(tmp_path), "one", path, **kw)
+    env = {} if pack else {"UNSLOTH_PP_PACK": "0"}
+    two = train(str(tmp_path), "two", path, "pp=2", 2, env = env, **kw)
+    for res in (one, *two):
+        assert all("attention_mask" in s for s in res["seen"]), res["seen"]
+    for res in two:
+        assert bool(res["fold"].get("packed")) == pack, res["fold"]
+    same_training(two, one)
