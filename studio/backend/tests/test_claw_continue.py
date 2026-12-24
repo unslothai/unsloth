@@ -15,6 +15,7 @@ from core.claw import config as claw_config
 from core.claw.approvals import claw_confirmation_rule
 from core.claw.engine import TurnFailed
 from core.claw.tools import ClawContext
+from core.scheduled_tasks import scheduler
 from state import tool_policy
 from storage import studio_db
 
@@ -264,6 +265,8 @@ async def test_a_job_that_waits_for_its_model_uses_up_no_retry(claw, monkeypatch
     async def in_use(*_):
         raise TurnFailed(models.WAITING, "other loads when nobody is using the current model.")
 
+    # The real check imports the inference stack: too slow for a cold run.
+    monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: False)
     monkeypatch.setattr(service.models, "borrow", in_use)
     monkeypatch.setattr(runner, "AWAY_POLL_S", 0)
     monkeypatch.setattr(runner, "RETRY_DELAYS_S", ())
