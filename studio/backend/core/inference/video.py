@@ -1835,15 +1835,17 @@ def h3_gguf_host_fit(
             if live is not None:
                 ram, swap = min(ram, live + h3.h3_process_held_host_bytes()), live_swap
 
+        offload = offload_flags("model" if mode == "low_vram" else "group", vae_on_cpu = False)
+
         def judge(te_bytes: int, ram_bytes: int) -> Any:
             fit = h3.h3_native_memory_fit(
-                offload_flags("model" if mode == "low_vram" else "group", vae_on_cpu = False),
+                offload,
                 # AMD and Metal: only the RAM + swap total is judged. What a build pins there is known once installed.
                 accelerator = "cuda" if target.backend == "cuda" else "vulkan",
                 pinned_free_bytes = None if target.backend == "cuda" else 1 << 62,
                 pageable_offload = target.backend != "cuda",
                 mappable = target.backend == "cuda"
-                and gpu_offload_maps_weights(binary, to_install = True),
+                and gpu_offload_maps_weights(binary, offload, to_install = True),
                 memory_mode = mode,
                 dit_bytes = dit,
                 te_bytes = te_bytes,
@@ -10811,7 +10813,7 @@ class VideoBackend:
                 and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
                 pageable_offload = check_gtt and vulkan_pageable_offload(binary),
                 mappable = fit_accelerator == "cuda"
-                and sd_cpp_args_mod.gpu_offload_maps_weights(binary),
+                and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 split = h3_split,
             )
             # The smallest clip's estimate: a load is refused only when even that is not expected to fit.

@@ -247,3 +247,13 @@ def test_h3_next_clip_is_not_refused_for_the_weights_its_own_server_maps(monkeyp
     assert h3.h3_native_render_overhead_refusal(from_disk = True) is None
     (tmp_path / "memory.stat").write_text(stat + f"file_dirty {4 * GIB}\n")
     assert h3.h3_native_render_overhead_refusal(from_disk = True)
+
+
+@pytest.mark.parametrize("keeps_repack", [True, False])
+def test_modules_on_the_cpu_need_a_build_that_keeps_their_repack(
+    image_host, monkeypatch, keeps_repack
+):
+    monkeypatch.setattr(sd_cpp_args, "sd_cpp_mmap_keeps_cpu_repack", lambda binary: keeps_repack)
+    for module in ("--clip-on-cpu", "--vae-on-cpu"):
+        assert ("--mmap" in image_host(8, offload = ("--offload-to-cpu", module))) is keeps_repack
+    assert "--mmap" in image_host(8)

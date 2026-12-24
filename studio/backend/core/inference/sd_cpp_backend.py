@@ -3430,7 +3430,7 @@ def _with_mmap_when_ram_short(
     flags = tuple(offload or ())
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
         return flags
-    if not sd_cpp_args_mod.gpu_offload_maps_weights(binary):
+    if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
         return flags
     spare = _settled_host_spare_mib(files, cancel_event)
     if spare is None or spare >= 0:
