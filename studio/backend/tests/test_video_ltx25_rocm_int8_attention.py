@@ -34,6 +34,7 @@ from test_video_backend import (  # noqa: E402, F401
 from core.inference import diffusion_attention as A  # noqa: E402
 from core.inference import diffusion_int8_attention as I  # noqa: E402
 from core.inference import diffusion_int8_attention_dispatch as D  # noqa: E402
+from core.inference.diffusion_native_quant import apply_native_weight_quant  # noqa: E402
 
 LAYERS = 2
 TARGET = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, torch_device = "cuda:0")
@@ -71,8 +72,19 @@ def _denoiser():
 class _Pipe:
     """The loaded pipe as ``attach_to_pipeline`` leaves it: the two-stage recipe holds the latent upsampler."""
 
-    def __init__(self, upsampler = "upsampler"):
+    def __init__(
+        self,
+        upsampler = "upsampler",
+        quant = "int8",
+    ):
         self.transformer = _denoiser()
+        if quant:
+            assert apply_native_weight_quant(
+                self.transformer,
+                quant,
+                filter_fn = lambda m, name: name.endswith("proj_out"),
+                act_int8 = False,
+            )
         self.components = {"transformer": self.transformer}
         self._unsloth_ltx25_upsampler = upsampler
 
@@ -222,6 +234,42 @@ def test_a_one_stage_load_keeps_its_attention(radeon):
     seen = radeon("gfx1151")
     assert _load_attention(pipe) is None
     assert not _routed(pipe) and not seen
+
+
+@pytest.mark.parametrize("quant", [None, "fp8"])
+def test_a_denoiser_that_is_not_int8_keeps_its_attention(radeon, quant):
+    pipe = _Pipe(quant = quant)
+    seen = radeon("gfx1151")
+    assert _load_attention(pipe) is None
+    assert not _routed(pipe) and not seen
+
+
+@pytest.mark.parametrize("wins, floor", [((), None), ((16384,), 12288), ((16384, 8192), 8192)])
+def test_a_later_crossover_raises_the_floor_and_none_keeps_it_off(radeon, monkeypatch, wins, floor):
+    pipe = _Pipe()
+    radeon("gfx1151")
+    monkeypatch.setattr(
+        I, "verdict", lambda *a, **k: {"impl": "triton", "ok": True, "min_tokens": None}
+    )
+    monkeypatch.setattr(D, "_race_wins", lambda *a: a[-1] in wins)
+    _load_attention(pipe)
+    assert set(_routed(pipe).values()) == ({floor} if floor else set())
+
+
+def test_a_mixed_load_routes_on_the_listed_card_only(radeon, monkeypatch):
+    pipe = _Pipe()
+    radeon("gfx1151")
+    archs = {0: "gfx1151", 1: "gfx1100"}
+    monkeypatch.setattr(I, "_gfx_arch", lambda index: archs[int(index)])
+    monkeypatch.setattr(D, "_secondary_cards", lambda *a: (1,))
+    assert _load_attention(pipe) == I.BACKEND
+    attn = pipe.transformer.transformer_blocks[0].attn1
+    assert attn.processor._attention_backend.cards == {0: 8192}
+    archs[1] = "gfx1201"
+    assert _load_attention(pipe) == I.BACKEND
+    assert attn.processor._attention_backend.cards == {0: 8192, 1: 8192}
+    archs[0] = "gfx1100"
+    assert _load_attention(pipe) is None and not _routed(pipe)
 
 
 def test_the_switch_and_speed_off_keep_it(radeon, monkeypatch):

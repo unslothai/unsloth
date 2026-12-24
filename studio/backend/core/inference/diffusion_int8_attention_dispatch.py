@@ -127,11 +127,9 @@ ROCM_AUTO_DITS: dict = {
         }
     ),
 }
-# LTX-2.5 makes a clip at half size in 8 steps, then in 3 steps at full size, which take half to 60% of the clip
-# (1280x704, 121 frames: R9700 18 of 35 s, gfx1151 81 of 138 s). Its sound kept the model out of AUTO_DITS with the CUDA
-# kernel, which rounds P and V to 8 bits; the ROCm kernel multiplies them in 16 bits. Auto routes the video
-# self-attention from ``LTX2_MIN_TOKENS`` on: the half-size stage, every audio, text and audio-video attention, and
-# loads with one stage (dev, LTX-2.3) keep the incumbent. ``LTX2_ROCM_ENV=0``: all do.
+# LTX-2.5's three full-size steps take half to 60% of a clip. Its sound kept it out of ``AUTO_DITS``: the CUDA
+# kernel rounds P and V to 8 bits, the ROCm kernel multiplies them in 16. Auto routes the video self-attention of an INT8
+# denoiser from ``LTX2_MIN_TOKENS`` on: the half-size steps, audio, text and one-stage loads keep the incumbent.
 LTX2_DIT = "LTX2VideoTransformer3DModel"
 LTX2_ROCM_CARDS = frozenset({("gfx1151", "linux"), ("gfx1201", "linux")})
 LTX2_ROCM_ENV = "UNSLOTH_LTX25_INT8_ATTENTION_ROCM"
@@ -967,6 +965,8 @@ def _auto_skip_reason(
             return f"{LTX2_ROCM_ENV}=0"
         if getattr(pipe, "_unsloth_ltx25_upsampler", None) is None:
             return "only the full-size stage of the two-stage recipe takes it, and this load has one stage"
+        if not _native_int8(dit):
+            return "it was measured on INT8 weights only and these are not"
     return None
 
 
