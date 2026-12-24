@@ -54,8 +54,8 @@ export function Navbar() {
           usesCustomTitlebar
             ? "items-center pl-3"
             : usesNativeMacTitlebar
-              ? "items-start pt-[calc(11px*var(--ui-space-scale,1))] pl-[calc(var(--studio-mac-traffic-light-inset,78px)+calc(6px*var(--ui-space-scale,1)))]"
-              : "items-start pt-[calc(11px*var(--ui-space-scale,1))] pl-2",
+              ? "items-start pt-[calc(7px*var(--ui-space-scale,1))] pl-[calc(var(--studio-mac-traffic-light-inset,78px)+calc(6px*var(--ui-space-scale,1)))]"
+              : "items-start pt-[calc(7px*var(--ui-space-scale,1))] pl-2",
         )}
       >
         <SidebarTrigger

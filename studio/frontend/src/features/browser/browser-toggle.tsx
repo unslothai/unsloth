@@ -13,9 +13,17 @@ import {
   useShortcutLabel,
 } from "@/features/settings/hooks/use-shortcut";
 import { useT } from "@/i18n";
-import { InternetIcon, LayoutAlignLeftIcon, LayoutAlignRightIcon, UndoIcon } from "@hugeicons/core-free-icons";
+import {
+  InternetIcon,
+  LayoutAlignLeftIcon,
+  LayoutAlignRightIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
+  UndoIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
+import { closeOrFloatBrowser } from "./close-browser";
 import { toggleEditorPreviewTab } from "./editor-preview-tab";
 import { reopenClosedTab } from "./native-support";
 import { useBrowserPrefsStore } from "./prefs-store";
@@ -36,49 +44,24 @@ function openNewTab(layout: Layout) {
 }
 
 const docked = (state: { open: boolean; floating: boolean }) => state.open && !state.floating;
-const OPENING_MS = 100;
-let openedAt = Number.NEGATIVE_INFINITY;
-let watching = false;
 
-function watchOpening(): void {
-  if (watching) return;
-  watching = true;
-  useBrowserStore.subscribe((state, before) => {
-    if (docked(state) && !docked(before)) openedAt = performance.now();
-  });
-}
-
+/** One button for the panel shut and open: chat-page keeps it mounted in one place, so it never moves. */
 export function BrowserToggleButton({
   active = true,
-  hideWhenOpen = true,
-  holdWhileOpening = false,
-  layoutControls = false,
+  besideChat = false,
+  overlaid = false,
 }: {
   active?: boolean;
-  hideWhenOpen?: boolean;
-  holdWhileOpening?: boolean;
-  layoutControls?: boolean;
+  /** The panel opens beside this chat, so the button also closes it. */
+  besideChat?: boolean;
+  /** The panel covers the chat and has its own close button. */
+  overlaid?: boolean;
 }) {
   const t = useT();
   const panelOpen = useBrowserStore((state) => state.open);
-  // The floating window leaves the header free, so the button stays there.
+  // The floating window leaves the header free, so the button still opens.
   const open = useBrowserStore(docked);
-  const [settled, setSettled] = useState(() => open && performance.now() - openedAt > OPENING_MS);
-  const late = useRef(open);
-  useEffect(watchOpening, []);
-  useEffect(() => {
-    if (!open) {
-      late.current = false;
-      setSettled(false);
-      return;
-    }
-    let frame = requestAnimationFrame(() => {
-      if (late.current) setSettled(true);
-      else frame = requestAnimationFrame(() => setSettled(true));
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [open]);
-  const holding = holdWhileOpening && !settled;
+  const closes = open && besideChat;
   const panelOnLeft = useBrowserPrefsStore((state) => state.chatSide === "right");
   const reopenShortcut = useShortcutLabel("reopenBrowserTab");
   const canReopen = useBrowserStore((state) => state.closed.some((item) => item.tab.chat === state.chat));
@@ -92,11 +75,12 @@ export function BrowserToggleButton({
     setMenuOpen(false);
     openNewTab(layout);
   };
-  const showPanel = () => {
+  const togglePanel = () => {
     clearTimer();
     restore.current = null;
     setMenuOpen(false);
-    useBrowserStore.getState().openPanel();
+    if (closes) closeOrFloatBrowser();
+    else useBrowserStore.getState().openPanel();
   };
   const showBrowser = () => {
     clearTimer();
@@ -135,7 +119,7 @@ export function BrowserToggleButton({
       openTab("fullView");
     },
     // The floating window's own bar takes this shortcut while it is up.
-    { enabled: active && layoutControls && !(hideWhenOpen && panelOpen) },
+    { enabled: active && besideChat && !panelOpen },
   );
   useShortcut(
     "toggleEditorPreview",
@@ -173,31 +157,37 @@ export function BrowserToggleButton({
     setMenuOpen(false);
   }, [open]);
   const running = usePanelRunning((state) => state.running);
-  if (hideWhenOpen && open && !holding) return null;
-  const panelLabel = t("browser.surfaces.openPanel");
+  if (overlaid && open) return null;
+  const panelLabel = t(closes ? "browser.surfaces.closePanel" : "browser.surfaces.openPanel");
+  const panelIcon = closes
+    ? panelOnLeft ? PanelLeftIcon : PanelRightIcon
+    : panelOnLeft ? LayoutAlignLeftIcon : LayoutAlignRightIcon;
   const onMouse = (handler: () => void) => (event: { pointerType: string }) => {
     if (event.pointerType === "mouse") handler();
   };
   return (
-    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} modal={false}>
+    <DropdownMenu open={menuOpen} onOpenChange={(next) => setMenuOpen(next && !closes)} modal={false}>
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
           aria-label={panelLabel}
-          onPointerEnter={onMouse(() => hoverTo(true))}
+          title={closes ? panelLabel : undefined}
+          // No menu while it closes the panel.
+          {...(closes ? { "aria-haspopup": undefined, "aria-expanded": undefined } : null)}
+          onPointerEnter={onMouse(() => !closes && hoverTo(true))}
           onPointerLeave={onMouse(() => hoverTo(false))}
-          // A press opens a tab rather than the menu; hovering, or the arrow keys, open the menu.
+          // A press opens or shuts the panel; hovering, or the arrow keys, open the menu.
           onPointerDown={(event) => event.preventDefault()}
           onKeyDown={(event) => {
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
-            showPanel();
+            togglePanel();
           }}
-          onClick={() => showPanel()}
+          onClick={() => togglePanel()}
           className="relative flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-black dark:hover:text-white dark:aria-expanded:text-white"
         >
-          <HugeiconsIcon icon={panelOnLeft ? LayoutAlignLeftIcon : LayoutAlignRightIcon} strokeWidth={1.75} className="size-icon" />
-          {running ? (
+          <HugeiconsIcon icon={panelIcon} strokeWidth={1.75} className="size-icon" />
+          {running && !closes ? (
             <span
               data-panel-running=""
               className="absolute right-1 top-1 size-1.5 rounded-full bg-primary ring-2 ring-background"
