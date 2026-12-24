@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Only _triton_off.py's own question about the card is answered: CPU torch has no such attribute.
 IMPORT = """
-import importlib.machinery, json, sys, types, torch
+import importlib.machinery, json, os, sys, types, torch
 real = getattr(torch._C, "_cuda_getDeviceCount", None)
 def pretend(name):
     if name == "_cuda_getDeviceCount" and sys._getframe(1).f_code.co_filename.endswith("_triton_off.py"):
@@ -78,7 +78,8 @@ from unsloth.models import vision
 large_heads = vision._patch_large_head_attention(None)  # the Gemma loader calls it after the import
 print("R " + json.dumps({"off": _triton_off.IS_OFF, "from": sorted({k.__module__ for k in kernels}),
     "hidden": sys.modules["triton"] is None, "zoo": fused_linear._HAS_TRITON,
-    "torch": torch_triton.has_triton_package(), "large_heads": large_heads}))
+    "torch": torch_triton.has_triton_package(), "large_heads": large_heads,
+    "told": os.environ.get("UNSLOTH_TRITON_REFUSED")}))
 """
 
 
@@ -86,6 +87,7 @@ def _import(
     tmp_path,
     works,
     refused = "",
+    before = False,
 ):
     env = {k: v for k, v in os.environ.items() if k not in off._SWITCHES}
     env.update(
@@ -93,6 +95,9 @@ def _import(
         TRITON_CACHE_DIR = str(tmp_path),
         TRITON_INTERPRET = "0",
     )
+    env.pop(off.REFUSED_ENV, None)
+    if before:
+        env[off.REFUSED_ENV] = "1"
     env.update(UNSLOTH_ALLOW_CPU = "1", CUDA_VISIBLE_DEVICES = "", PYTHONPATH = ROOT)
     if refused == "cuda_utils":
         # Triton gives up without a libcuda to link its helper to, before the refused load.
@@ -114,6 +119,8 @@ def _import(
     )
     line = [x for x in p.stdout.splitlines() if x.startswith("R ")]
     assert line, p.stderr[-3000:]
+    if before:
+        return json.loads(line[0][2:]), p.stderr
     warnings = sum("Triton cannot" in x for x in p.stderr.splitlines())
     assert (
         not warnings or f"Triton cannot {'load' if refused else 'build its C helper'}" in p.stderr
@@ -134,6 +141,7 @@ def test_import_without_a_compiler(tmp_path):
         "zoo": False,
         "large_heads": False,
         "torch": False,
+        "told": None,
     }
     assert warnings == 1
 
@@ -151,8 +159,18 @@ def test_import_with_a_refused_triton(tmp_path, refused):
         "zoo": False,
         "large_heads": False,
         "torch": False,
+        "told": "1",  # for the processes this one starts
     }
     assert warnings == 1
+
+
+def test_a_refusal_of_the_starting_process_is_not_asked_again(tmp_path):
+    """A Studio training process: Windows refused Triton in the process that started it, and each try waits."""
+    pytest.importorskip("triton")
+    state, said = _import(tmp_path, works = True, before = True)
+    assert state["off"] and state["hidden"] and not state["zoo"] and not state["torch"]
+    assert state["from"] == ["unsloth._triton_off"]
+    assert said.count("Windows refused it earlier") == 1 and "Triton cannot" not in said
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "CC is only read on Linux")
@@ -160,7 +178,7 @@ def test_import_with_a_working_driver_changes_nothing(tmp_path):
     pytest.importorskip("triton")
     state, warnings = _import(tmp_path, works = True)
     assert not state["off"] and not state["hidden"] and state["zoo"] and state["torch"]
-    assert "unsloth._triton_off" not in state["from"]
+    assert "unsloth._triton_off" not in state["from"] and state["told"] is None
     assert warnings == 0
 
 

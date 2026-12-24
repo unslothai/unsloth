@@ -333,6 +333,21 @@ def _torch_is_rocm_build() -> bool:
 def gate_torch_compile_on_windows(log: logging.Logger) -> None:
     if sys.platform != "win32":
         return
+    from ._triton_guard import refused_before, _too_old_for_smart_app_control  # noqa: PLC0415
+
+    off = _too_old_for_smart_app_control()
+    if off is None and refused_before():
+        off = (
+            "Windows Smart App Control refused Triton earlier in this session. Windows may allow it later: "
+            "restart Studio to try again"
+        )
+    if off is not None:
+        os.environ["TORCHDYNAMO_DISABLE"] = "1"
+        sys.modules["triton"] = None  # type: ignore[assignment] # `import triton` now raises ImportError
+        log.warning(
+            "Triton and torch.compile stay off, everything still works, only slower: %s.", off
+        )
+        return
     if _torch_is_rocm_build():
         try:
             # triton-windows >= 3.8 imported first loads System32 amdhip64_7.dll, then torch_hip.dll fails with WinError 126.
@@ -360,7 +375,10 @@ def gate_torch_compile_on_windows(log: logging.Logger) -> None:
         logger.debug("The toolchain probe raised; leaving torch.compile alone", exc_info = True)
         reachable = True
     if reachable:
-        log.info("Triton available — torch.compile enabled")
+        if os.environ.get("TORCHDYNAMO_DISABLE", "").strip() not in ("", "0"):
+            log.info("Triton available, but torch.compile is off (TORCHDYNAMO_DISABLE is set)")
+        else:
+            log.info("Triton available — torch.compile enabled")
         return
 
     os.environ["TORCHDYNAMO_DISABLE"] = "1"

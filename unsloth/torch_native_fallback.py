@@ -21,6 +21,8 @@ _LOCK = threading.Lock()
 _DRIVER = {"ready": None, "log": logger}
 _MARK = "_unsloth_driver_checked"
 _BLOCKED = "Windows Smart App Control blocked"  # must match _windows_refused_libraries.py
+# Set once Windows refused Triton: the processes started from here inherit it and do not ask Windows again.
+REFUSED_ENV = "UNSLOTH_TRITON_REFUSED"
 
 
 def _is_out_of_memory(exc):
@@ -62,6 +64,8 @@ def _driver_ready():
                 if _is_out_of_memory(exc):
                     raise
                 _DRIVER["ready"] = False
+                if _BLOCKED in str(exc):
+                    os.environ[REFUSED_ENV] = "1"
                 _DRIVER["log"].warning(
                     "Unsloth: Triton cannot %s its C helper, so PyTorch's standard kernels are used "
                     "instead (same maths, slower): %s.",
