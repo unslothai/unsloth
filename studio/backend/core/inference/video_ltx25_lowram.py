@@ -297,6 +297,9 @@ def _storage_cast_hook_class():
         def initialize_hook(self, module: Any) -> Any:
             return module  # already at its storage dtype; no copy
 
+        def deinitalize_hook(self, module: Any) -> Any:  # diffusers' spelling
+            return module
+
         def pre_forward(self, module: Any, *args: Any, **kwargs: Any) -> Any:
             return args, kwargs
 

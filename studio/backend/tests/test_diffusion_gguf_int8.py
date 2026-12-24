@@ -48,7 +48,31 @@ def test_only_four_bits_and_narrower(gguf_name, taken):
 def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
     name, loadable = "m-Q4_K_M.gguf", [f for f in _FAMILIES if family_gguf_loadable(f)]
     taken = {f.name for f in loadable if gi8.takes(f, _target(), name, f.base_repo)}
-    assert taken == {"flux.3-klein", "z-image"}
+    assert taken == {
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "flux.2-klein",
+        "qwen-image-2.1",
+        "z-image",
+    }
+
+
+@pytest.mark.parametrize(
+    "family, base, gguf_name, taken",
+    [
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B", "flux-2-klein-4b-Q4_K_M.gguf", True),
+        ("flux.2-klein", None, "flux-2-klein-4b-Q4_K_M.gguf", True),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-9B", "m-Q4_K_M.gguf", False),
+        # the download plan asks before the base is known
+        ("flux.2-klein", None, "flux-2-klein-9b-Q4_K_M.gguf", False),
+        ("flux.2-klein", "/models/FLUX.2-klein-base-4B", "m-Q4_K_M.gguf", False),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-base-9B", "m-Q4_K_M.gguf", False),
+        ("qwen-image-2.1", "Qwen/Qwen-Image-2.1", "m-Q4_K_M.gguf", True),
+        ("qwen-image-2.1", "Qwen/Qwen-Image-2.1-Turbo", "m-Q4_K_M.gguf", True),
+    ],
+)
+def test_a_family_member_without_compared_pictures_runs_as_stored(family, base, gguf_name, taken):
+    assert gi8.takes(_BY_NAME[family], _target(), gguf_name, base) is taken
 
 
 @pytest.mark.parametrize(
