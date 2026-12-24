@@ -16160,13 +16160,13 @@ class VideoBackend:
         if effective_speed != SPEED_OFF:
             from .video_ltx25_qk_rope import install_ltx2_fused_qk_rope
             ltx2_qk_rope_engaged = install_ltx2_fused_qk_rope(pipe, logger = logger) > 0
-        # LTX-2.5 GGUF on Turing / Volta: float16 matmuls and attention in the float32 DiT. Off keeps the exact float32
+        # LTX-2.x GGUF on Turing / Volta: float16 matmuls and attention in the float32 DiT. Off keeps the exact float32
         # render; every load first puts the shared attention dispatch back.
         from . import diffusion_fp16_attention, diffusion_gguf_fp16
 
         diffusion_fp16_attention.uninstall()
         gguf_fp16_engaged = False
-        if fam.name == "ltx-2.5" and kind == "gguf" and effective_speed != SPEED_OFF:
+        if fam.name in ("ltx-2", "ltx-2.5") and kind == "gguf" and effective_speed != SPEED_OFF:
             gguf_fp16_engaged = (
                 diffusion_gguf_fp16.install_gguf_fp16(pipe, target.torch_device, logger = logger) > 0
             )
