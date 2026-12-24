@@ -384,7 +384,8 @@ def test_a_call_that_begins_again_is_kept_and_the_run_goes_on(monkeypatch, style
     ran, shown = writer.run(monkeypatch, tools = [_TOOL, _TERMINAL])
     assert ran == [{"content": "short"}] and shown[-1] == "Finished."
     assert saved == [(_SCRIPT.rstrip(), "cut")]
-    stopped = next(prompt for prompt in writer.prompts if prompt[-1]["role"] == "tool")
+    # Not taken up once more: the next request already has its result.
+    stopped = writer.prompts[1]
     call, result = stopped[-2:]
     assert "begun again from the top" in result["content"] and "kept.txt" in result["content"]
     assert len(json.dumps(call)) < 2000
