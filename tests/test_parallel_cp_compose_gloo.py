@@ -73,6 +73,32 @@ _LINEAR_HYBRID = dict(
     linear_value_head_dim = 8,
     linear_conv_kernel_dim = 4,
 )
+# An n-gram table and its dilated convolution on the first layer, an indexer whose budget is half a row on the second.
+_QWEN4 = dict(
+    _LINEAR_HYBRID,
+    moe_intermediate_size = 16,
+    shared_expert_intermediate_size = 16,
+    num_experts = 4,
+    bos_token_id = 1,
+    eos_token_id = 2,
+    pad_token_id = 0,
+    hc_count = 2,
+    hc_lowrank = 4,
+    indexer_budget = 8,
+    indexer_compress_ratio = 4,
+    indexer_head_dim = 8,
+    indexer_kv_heads = 1,
+    indexer_n_heads = 2,
+    ple_layer_ids = [1],
+    ple_embed_dim = 32,
+    heads_per_ngram = 4,
+    ngram_size = 3,
+    ngram_vocab_size_base = 509,
+    split_ngram_parts = 2,
+    make_ngram_vocab_size_divisible_by = 8,
+    ple_conv_kernel_size = 4,
+    mtp_num_hidden_layers = 0,
+)
 # arch -> (transformers config / model class prefix, config kwargs beside the shared tiny shape in _checkpoint)
 _MOE_CONFIGS = {
     "mixtral": ("Mixtral", dict(intermediate_size = 32, num_local_experts = 4)),
@@ -117,6 +143,8 @@ _MOE_CONFIGS = {
             sliding_window = 8,
         ),
     ),
+    "qwen4_moe": ("Qwen4MoeText:Qwen4Moe", dict(_QWEN4, num_mtp_layers = 0)),
+    "qwen4_exp": ("Qwen4ExpText:Qwen4Exp", _QWEN4),
 }
 
 
@@ -639,7 +667,7 @@ def _case_train(
         from unsloth_zoo.cpu.ops import patch_chunked_causal_lm_loss
         cpu_chunked_ce = patch_chunked_causal_lm_loss(model)
     gdn_calls = []
-    if arch in ("qwen3_5", "qwen3_5_moe", "qwen3_next"):
+    if arch in ("qwen3_5", "qwen3_5_moe", "qwen3_next", "qwen4_moe", "qwen4_exp"):
         # The torch Gated DeltaNet kernels (fla / Triton need CUDA), and a counter on Unsloth's GDN exchange.
         from test_ulysses_hybrid import _force_torch_kernels
 
