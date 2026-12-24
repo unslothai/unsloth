@@ -255,14 +255,23 @@ def media_load_frees_vram_mib() -> dict[int, int]:
 
 
 def _own_cuda_mib() -> dict[int, int]:
-    """{physical GPU id: MiB} this process's PyTorch allocator holds, on the cards it already uses."""
+    """{physical GPU id: MiB} this process's PyTorch allocator holds for image and video models: the document embedder
+    lives in it too and stays loaded."""
     torch = sys.modules.get("torch")
     if torch is None or not torch.cuda.is_initialized():
         return {}
     from utils.hardware import hardware as hw
 
     cards = hw.get_parent_visible_gpu_ids()[: int(torch.cuda.device_count())]
-    return {int(card): int(torch.cuda.memory_reserved(o)) >> 20 for o, card in enumerate(cards)}
+    kept: dict[int, int] = {}
+    embedder = getattr(sys.modules.get("core.rag.embeddings"), "_model", None)
+    for weight in embedder.parameters() if embedder is not None else ():
+        if weight.device.type == "cuda":
+            kept[weight.device.index] = kept.get(weight.device.index, 0) + weight.nbytes
+    return {
+        int(card): max(0, int(torch.cuda.memory_reserved(o)) - kept.get(o, 0)) >> 20
+        for o, card in enumerate(cards)
+    }
 
 
 def outgoing_server_host_bytes() -> int:

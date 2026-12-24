@@ -193,6 +193,24 @@ def test_another_programs_memory_still_counts_as_used(pc):
     assert _picked() == SMALL
 
 
+def test_the_document_embedder_stays_so_it_is_not_counted(pc, monkeypatch):
+    from core.rag import embeddings
+
+    def weight(device, gib):
+        return types.SimpleNamespace(device = torch.device(device), nbytes = int(gib * GIB))
+
+    weights = [weight("cuda:0", 8.0), weight("cpu", 2.0)]
+    monkeypatch.setattr(
+        embeddings, "_model", types.SimpleNamespace(parameters = lambda: iter(weights))
+    )
+    pc.total = [16.0, 16.0]
+    pc.used[0] += 8.0
+    pc.torch[0] = 8 * GIB
+    _load(pc, arb.DIFFUSION, 0, 6.0)
+    assert residency.media_load_frees_vram_mib() == {0: 6 * 1024 + residency._CUDA_CONTEXT_MIB}
+    assert _picked() == 1
+
+
 @pytest.mark.parametrize("mode", ["fit", "always"])
 def test_a_model_that_may_stay_is_not_counted_as_free(pc, mode):
     pc.mode = mode
