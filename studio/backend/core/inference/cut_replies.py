@@ -34,16 +34,13 @@ from core.inference.repetition_guard import is_repetition_dominated
 from core.inference.tool_call_parser import continue_after_length_message
 
 _OPEN, _CLOSE = "<think>", "</think>"
-# What stands before a value of a call, in each of the formats.
 _VALUE = re.compile(r'<parameter=[^>\n]*>\s*|"\w+"\s*:\s*\[?\s*"|<\|"\|>')
 _QUOTE = '<|"|>'
 _IN_A_TAG = re.compile(r"<p\w*(?:=[^<>]*)?\Z")
 _JSON = re.compile(r"\[\s*\{|\{")
-# Any reply may be cut twice. More often only while its parts are together no longer than this, as on
-# llama-server: a model that never ends its reply has to stop somewhere.
+# More cuts only while the parts are together no longer than this, as on llama-server.
 _CUTS = 2
 _TOKENS = 32_768
-# A model whose calls are cut this often in a row does not get on.
 _STOPPED = 6
 
 
@@ -60,7 +57,6 @@ def _in_parts(text: str) -> tuple[str, str]:
 
 
 def _last_call(said: str, calls_begin: Iterable[str]) -> Optional[int]:
-    """Where the last call in what a reply says begins."""
     found = [at for sign in calls_begin if (at := said.rfind(sign)) >= 0]
     return max(found) if found else 0 if said[:1] == "{" else None
 
@@ -92,8 +88,8 @@ def _closed(said: str, calls_begin: Iterable[str]) -> str:
 def _half_written(
     said: str, calls_in: Callable[[str], list[dict]], calls_begin: Iterable[str]
 ) -> bool:
-    """Whether what a reply says ends inside a call. The parser runs one whose value is still open
-    in a tagged format, and leaves out one that is not closed in the others."""
+    """The parser reads a call whose value is still open in a tagged format, and leaves it out in the
+    others."""
     calls, open_ended = calls_in(said), calls_in(said + _CUT_HERE)
     if calls and (
         _IN_A_TAG.search(said)
@@ -166,8 +162,6 @@ def _begins_again(calls: list[dict]) -> bool:
 
 
 class CutReplies:
-    """The reply the window cut in a tool loop, as far as it is written."""
-
     def __init__(
         self,
         window: Optional[int],
@@ -176,11 +170,8 @@ class CutReplies:
     ):
         self.room = ReplyRoom(window or 0)
         self.text = ""
-        # The part of a call or an answer that the next prompt ends in.
         self.message: Optional[dict] = None
-        # The thought that was cut last, until its notes are written.
         self.thought: Optional[CutThought] = None
-        # Whether the reply that has just stopped came in several parts.
         self.was_cut = False
         # How many replies in a row were cut inside a call that does not go on.
         self.stopped = 0
@@ -194,7 +185,6 @@ class CutReplies:
         self._told = ""
         self._shown = self._cuts = self._tokens = self._taken = 0
         self._per_token = 0.0
-        # Whether the window had no room for the rest of the reply.
         self._refused = False
         # The reply that does not go on, with a call the window cut ended as the parser reads it.
         self.closed: Optional[str] = None
@@ -227,7 +217,6 @@ class CutReplies:
             yield
 
     def joined(self, stream: Iterable) -> Iterator:
-        """The stream of the next part, as that of the whole reply."""
         try:
             for part in stream:
                 yield self._after_the_rest(part) if self.text and isinstance(part, str) else part
@@ -241,7 +230,7 @@ class CutReplies:
     def _after_the_rest(self, part: str) -> str:
         if self.message is not None:
             return self.text + part
-        # A new reply that goes on with the thought. The reader sees one thought.
+        # A new reply that goes on with the thought.
         part = part.lstrip()
         if _OPEN.startswith(part[: len(_OPEN)]) and len(part) < len(_OPEN):
             return self.text
@@ -279,7 +268,6 @@ class CutReplies:
         what each tool takes. A call of one that ``ends`` where its text begins again may run then.
         ``stats`` say afterwards whether the reply counts as cut."""
         if self._refused:
-            # Read as it was when the window cut it; the turn ends here.
             stats["finish_reason"], self._refused, self._per_token = "length", False, 0.0
             self.ended(0)
             return False
@@ -288,7 +276,6 @@ class CutReplies:
         spent = int(usage.get("completion_tokens") or 0)
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
         written = text[len(self.text) :]
-        # transformers and MLX each have their own word for it.
         cut = stats.get("truncated") or stats.get("finish_reason") == "length"
         # The model writes the white space at the end again.
         own, copied_alone, unfinished = text.rstrip(), False, False
@@ -303,7 +290,6 @@ class CutReplies:
                 self._outlined = True
                 _, said = self._parts(own, prefilled)
                 if not cut and _half_written(said, calls_in, calls_begin):
-                    # Taken up again, and still not written to its end.
                     cut = unfinished = True
                     stats["finish_reason"] = "length"
         if not self._window or not cut or not (spent or unfinished):
@@ -319,7 +305,6 @@ class CutReplies:
         ahead = text[: len(text) - len(said)]
 
         def read(said: str) -> tuple[list[dict], str]:
-            """The calls in what the reply says, and that as the parser reads it."""
             calls = calls_in(said) if said else []
             if said and not calls:
                 closed = _closed(said, calls_begin)
@@ -383,7 +368,6 @@ class CutReplies:
         return True
 
     def _parts(self, text: str, prefilled: bool) -> tuple[str, str]:
-        """The open thought and the words of a reply, after what the notes stand for."""
         own = text[self._noted :]
         if self._noted or prefilled and not own.lstrip().startswith(_OPEN):
             own = _OPEN + own
@@ -449,7 +433,6 @@ class CutReplies:
                 start = max((at for at in values if 2 * (at - begins) <= limit), default = None)
                 if start is None:
                     return None
-                # What is ahead of the call can be long.
                 ahead = 0 if 2 * start <= limit else begins
             said = said[ahead:start] + _in_short(
                 said[start:], limit - (start - ahead), self._outlined
