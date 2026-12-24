@@ -34,6 +34,7 @@ from .geglu import (
 from .fast_lora import (
     get_lora_parameters,
     get_lora_parameters_bias,
+    get_lora_master_parameters_bias,
     apply_lora_mlp_swiglu,
     apply_lora_mlp_geglu_exact,
     apply_lora_mlp_geglu_approx,
@@ -53,6 +54,10 @@ from .utils import (
     matmul_lora,
 )
 
+from .nf4_generic_decode import install_generic_nf4_decode
+
+install_generic_nf4_decode()
+
 from .flex_attention import (
     HAS_FLEX_ATTENTION,
     slow_attention_softcapping,
@@ -60,6 +65,12 @@ from .flex_attention import (
     create_flex_attention_causal_mask,
     create_flex_attention_sliding_window_mask,
 )
+
+from .. import _triton_off
+
+if _triton_off.IS_OFF:
+    _triton_off.install_plain_kernels()
+del _triton_off
 
 import os
 

@@ -77,6 +77,9 @@ def _run(
     user_float32 = None,
     device_type = "cuda",
     forced_stamp = None,
+    embed_dtype = None,
+    cpu_autocast_dtype = None,
+    printed = None,
 ):
     """Execute the block and report what it decided."""
     config = types.SimpleNamespace(dtype = model_dtype, torch_dtype = model_dtype)
@@ -87,6 +90,9 @@ def _run(
             (model_dtype is torch.float32) if user_float32 is None else user_float32 == "1"
         ),
     )
+    if embed_dtype is not None:
+        embedding = types.SimpleNamespace(weight = torch.empty(0, dtype = embed_dtype))
+        model.get_input_embeddings = lambda: embedding
     # Every Unsloth load stamps the forced-float32 decision on the model it returns, and the trainer
     # reads that stamp, not the process-wide UNSLOTH_FORCE_FLOAT32 (#19442). Stamp it the way the
     # loader would for this env; forced_stamp = "none" leaves the model unstamped (not loaded by Unsloth).
@@ -107,7 +113,7 @@ def _run(
         "os": fake_os,
         "args": args,
         "model": model,
-        "print": lambda *a, **k: None,
+        "print": lambda *a, **k: None if printed is None else printed.append(" ".join(map(str, a))),
     }
     # The block falls back to torch.cuda.is_bf16_supported; make both probes agree.
     real_cuda = torch.cuda
@@ -124,11 +130,23 @@ def _run(
     parent.__path__ = []
     parent.device_type = mod
     parent.utils = utils
-    names = ("unsloth_zoo", "unsloth_zoo.device_type", "unsloth_zoo.utils")
+    cpu = types.ModuleType("unsloth_zoo.cpu")
+    cpu.__path__ = []
+    runtime = types.ModuleType("unsloth_zoo.cpu.runtime")
+    runtime.cpu_autocast_dtype = lambda: cpu_autocast_dtype
+    names = (
+        "unsloth_zoo",
+        "unsloth_zoo.device_type",
+        "unsloth_zoo.utils",
+        "unsloth_zoo.cpu",
+        "unsloth_zoo.cpu.runtime",
+    )
     saved = {k: sys.modules.get(k) for k in names}
     sys.modules["unsloth_zoo"] = parent
     sys.modules["unsloth_zoo.device_type"] = mod
     sys.modules["unsloth_zoo.utils"] = utils
+    sys.modules["unsloth_zoo.cpu"] = cpu
+    sys.modules["unsloth_zoo.cpu.runtime"] = runtime
     try:
         exec(MP_SRC, ns)
     finally:
@@ -285,6 +303,66 @@ def test_a_model_without_the_marker_keeps_the_old_behaviour():
     """Anything the loaders did not touch must not opt into the new branch."""
     args, _ = _run(torch.float32, bf16_supported = False, user_float32 = "0")
     assert (args.fp16, args.bf16) == (True, False)
+
+
+def test_float32_load_of_bf16_checkpoint_on_cpu_stays_float32():
+    args, env = _run(
+        torch.bfloat16,
+        bf16_supported = False,
+        user_float32 = "1",
+        device_type = "cpu",
+        embed_dtype = torch.float32,
+    )
+    assert (args.fp16, args.bf16) == (False, False)
+    assert env["ACCELERATE_MIXED_PRECISION"] == "no"
+
+
+def test_bf16_checkpoint_without_float32_request_unchanged():
+    args, _ = _run(torch.bfloat16, bf16_supported = True, user_float32 = "0", embed_dtype = torch.float32)
+    assert (args.fp16, args.bf16) == (False, True)
+    args, _ = _run(
+        torch.bfloat16, bf16_supported = True, user_float32 = "1", embed_dtype = torch.bfloat16
+    )
+    assert (args.fp16, args.bf16) == (False, True)
+    args, _ = _run(torch.float16, bf16_supported = False, user_float32 = "0", embed_dtype = torch.float32)
+    assert (args.fp16, args.bf16) == (True, False)
+
+
+@pytest.mark.parametrize(
+    "model_dtype, native, expected",
+    [
+        (torch.bfloat16, torch.bfloat16, "bf16"),
+        # Emulated bf16 is several times slower, and fp16 autocast over a bf16 model skipped GRPO's first step.
+        (torch.bfloat16, None, "no"),
+        (torch.bfloat16, torch.float16, "no"),
+        (torch.float32, torch.bfloat16, "bf16"),
+        (torch.float32, torch.float16, "fp16"),
+        (torch.float32, None, "no"),
+        (torch.float16, None, "fp16"),
+    ],
+)
+def test_cpu_uses_only_the_autocast_the_cpu_has(model_dtype, native, expected):
+    args, env = _run(
+        model_dtype,
+        bf16_supported = False,
+        user_float32 = "0",
+        device_type = "cpu",
+        cpu_autocast_dtype = native,
+    )
+    assert (args.bf16, args.fp16) == (expected == "bf16", expected == "fp16")
+    assert env["ACCELERATE_MIXED_PRECISION"] == expected
+
+
+@pytest.mark.parametrize("bf16_supported, picked", [(True, "bf16"), (False, "fp16")])
+def test_the_picked_precision_is_printed_only_when_no_flag_is_set(bf16_supported, picked):
+    printed = []
+    _run(torch.bfloat16, bf16_supported = bf16_supported, printed = printed)
+    assert [line for line in printed if "Neither bf16 nor fp16 is set" in line] == [
+        f"Unsloth: Neither bf16 nor fp16 is set, so training uses {picked} mixed precision."
+    ]
+    printed = []
+    _run(torch.float32, bf16_supported = bf16_supported, fp16 = True, printed = printed)
+    assert not printed
 
 
 def test_block_still_compiles():

@@ -7,6 +7,7 @@ must stay importable with only the backend root on sys.path."""
 from __future__ import annotations
 
 import glob
+import logging
 import os
 import platform
 import re
@@ -14,8 +15,11 @@ import shutil
 import site
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Iterable, Optional
+
+logger = logging.getLogger(__name__)
 
 
 def dedupe_existing_dirs(paths: Iterable[str | Path]) -> list[str]:
@@ -103,6 +107,91 @@ def _loader_resolves_sonames(sonames: tuple[str, ...]) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return result.returncode == 0
+
+
+_library_load_cache: dict[tuple, tuple[float, tuple[bool, str]]] = {}
+# A failure is checked again, so a runtime installed meanwhile is found without a restart.
+_LOAD_FAILURE_TTL_S = 30.0
+_wheel_runtime_warned: set[tuple[str, str]] = set()
+_WHEEL_LIB_DIR_RE = re.compile(r"/site-packages/(?:nvidia/[^/]+|torch)/lib/*$")
+
+
+def check_library_load(library: str | Path, env: dict[str, str]) -> Optional[tuple[bool, str]]:
+    """(loads, loader error); None if the check failed. llama.cpp silently skips failing GPU backends."""
+    try:
+        stat = os.stat(library)
+    except OSError:
+        return None
+    key = (
+        str(library),
+        stat.st_ino,
+        stat.st_size,
+        stat.st_mtime_ns,
+        env.get("LD_LIBRARY_PATH", ""),
+        env.get("LD_PRELOAD", ""),
+    )
+    cached = _library_load_cache.get(key)
+    if cached and (cached[1][0] or time.monotonic() - cached[0] < _LOAD_FAILURE_TTL_S):
+        return cached[1]
+    # RTLD_NOW as ggml does; in a child, so CUDA never loads into Studio.
+    script = (
+        "import ctypes, os, sys\n"
+        "try: ctypes.CDLL(sys.argv[1], os.RTLD_NOW)\n"
+        "except OSError as exc: print(exc); sys.exit(3)\n"
+    )
+    from utils.child_stdio import utf8_child_env
+
+    try:
+        result = subprocess.run(
+            # -I ignores PYTHONIOENCODING, so utf8 mode is set too.
+            [sys.executable, "-I", "-S", "-X", "utf8", "-c", script, str(library)],
+            env = utf8_child_env(env),
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    error = (result.stdout or "").strip()
+    if result.returncode == 0:
+        verdict = (True, "")
+    elif result.returncode == 3 and error:
+        verdict = (False, error.splitlines()[-1][:500])
+    else:
+        return None
+    _library_load_cache[key] = (time.monotonic(), verdict)
+    return verdict
+
+
+def cuda_search_path_without_wheels(
+    binary_dir: str,
+    env: dict[str, str],
+    *,
+    inherited: str = "",
+    system_dirs: Iterable[str] = (),
+) -> Optional[str]:
+    """Search path without the wheels' libcudart, if it hides a newer system one (#24867); else None."""
+    library = os.path.join(binary_dir, "libggml-cuda.so")
+    # run.py's re-exec puts the wheel dirs on the inherited path too.
+    inherited = ":".join(d for d in inherited.split(":") if d and not _WHEEL_LIB_DIR_RE.search(d))
+    default = check_library_load(library, env)
+    if default is None or default[0]:
+        return None
+    for dirs in ([binary_dir, inherited], [binary_dir, inherited, *system_dirs]):
+        path = ":".join(d for d in dirs if d)
+        verdict = check_library_load(library, {**env, "LD_LIBRARY_PATH": path})
+        if verdict is not None and verdict[0]:
+            if (library, path) not in _wheel_runtime_warned:
+                _wheel_runtime_warned.add((library, path))
+                logger.warning(
+                    "The llama.cpp CUDA backend does not load with the CUDA runtime of the Python "
+                    "environment (%s); using the system CUDA runtime for it.",
+                    default[1],
+                )
+            return path
+    return None
 
 
 _NATIVE_LOADER_ABIS: dict[str, frozenset[str]] = {

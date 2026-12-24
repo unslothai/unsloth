@@ -30,28 +30,28 @@ test("a status poll that trails SSE keeps the reward points already shown", () =
   );
   useTrainingRuntimeStore.setState({
     jobId: "job-1",
-    rlMetricHistory: [1, 2, 3].map((step) => ({
+    trlMetricHistory: [1, 2, 3].map((step) => ({
       step,
-      values: { reward: step },
+      values: { "rewards/margins": step },
     })),
   } as never);
 
   useTrainingRuntimeStore
     .getState()
-    .applyStatus(status([{ step: 1, reward: 1 }]));
+    .applyStatus(status([{ step: 1, "rewards/margins": 1 }]));
   assert.deepEqual(
-    useTrainingRuntimeStore.getState().rlMetricHistory.map((p) => p.step),
+    useTrainingRuntimeStore.getState().trlMetricHistory.map((p) => p.step),
     [1, 2, 3],
   );
 
   useTrainingRuntimeStore.getState().applyStatus(
     status([
-      { step: 1, reward: 1 },
-      { step: 4, reward: 4 },
+      { step: 1, "rewards/margins": 1 },
+      { step: 4, "rewards/margins": 4 },
     ]),
   );
   assert.deepEqual(
-    useTrainingRuntimeStore.getState().rlMetricHistory.map((p) => p.step),
+    useTrainingRuntimeStore.getState().trlMetricHistory.map((p) => p.step),
     [1, 2, 3, 4],
   );
 });

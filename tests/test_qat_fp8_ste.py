@@ -79,10 +79,11 @@ def test_prepared_fp8_lm_head_passes_gradient(dtype):
     torch.testing.assert_close(h.grad.float(), expected.float(), rtol = 2e-2, atol = 1e-5)
 
 
+@pytest.mark.parametrize("float8_dtype", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("granularity", [PerRow(), PerTensor()])
-@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-def test_forward_bitwise_and_gradient_straight_through(ste, granularity, dtype):
-    config = Float8FakeQuantizeConfig(dtype = torch.float8_e4m3fn, granularity = granularity)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_forward_bitwise_and_gradient_straight_through(ste, granularity, dtype, float8_dtype):
+    config = Float8FakeQuantizeConfig(dtype = float8_dtype, granularity = granularity)
     quantizer = fq.Float8FakeQuantizer(config)
     x = _inputs(dtype, (32, DIM)).requires_grad_(True)
     out = quantizer(x)
@@ -92,6 +93,73 @@ def test_forward_bitwise_and_gradient_straight_through(ste, granularity, dtype):
         g = (torch.randn_like(out.float()) * magnitude).to(dtype)
         out.backward(g, retain_graph = True)
         assert torch.equal(x.grad, g), magnitude
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_rowwise_forward_peak_bytes(ste, dtype):
+    """Rowwise 16-bit round trip peaks at 6 bytes per value (FP32 scratch + 16-bit output), not torchao's 13."""
+    import weakref
+    from torch.utils._python_dispatch import TorchDispatchMode
+    from torch.utils._pytree import tree_flatten
+
+    class Live(TorchDispatchMode):
+        def __init__(self):
+            super().__init__()
+            self.refs, self.size, self.cur, self.peak = {}, {}, 0, 0
+
+        def drop(self, ptr):
+            self.refs[ptr] -= 1
+            if self.refs[ptr] == 0:
+                del self.refs[ptr]
+                self.cur -= self.size.pop(ptr)
+
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            for t in tree_flatten(out)[0]:
+                if isinstance(t, torch.Tensor):
+                    st = t.untyped_storage()
+                    ptr = st.data_ptr()
+                    if ptr not in self.refs:
+                        self.refs[ptr], self.size[ptr] = 0, st.nbytes()
+                        self.cur += st.nbytes()
+                        self.peak = max(self.peak, self.cur)
+                    self.refs[ptr] += 1
+                    weakref.finalize(t, self.drop, ptr)
+            return out
+
+    quantizer = fq.Float8FakeQuantizer(
+        Float8FakeQuantizeConfig(dtype = torch.float8_e4m3fn, granularity = PerRow())
+    )
+    x = _inputs(dtype, (256, 4 * DIM))
+    mode = Live()
+    with mode:
+        out = quantizer(x)
+    assert torch.equal(out, _torchao_reference(quantizer.config, x))
+    assert mode.peak <= 6.1 * x.numel(), mode.peak / x.numel()
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_selective_checkpoint_caching_casts(ste, dtype):
+    from functools import partial
+    from torch.utils.checkpoint import checkpoint, create_selective_checkpoint_contexts
+
+    quantizer = fq.Float8FakeQuantizer(
+        Float8FakeQuantizeConfig(dtype = torch.float8_e4m3fn, granularity = PerRow())
+    )
+    x = _inputs(dtype, (16, DIM)).requires_grad_(True)
+    # The square saves its input, so backward recomputes the region and checks the cached casts.
+    context_fn = partial(create_selective_checkpoint_contexts, [torch.ops.aten._to_copy.default])
+    out = checkpoint(lambda t: quantizer(t).square(), x, use_reentrant = False, context_fn = context_fn)
+    out.sum().backward()
+    y = _torchao_reference(quantizer.config, x.detach())
+    assert torch.equal(out, y.square())
+    assert torch.equal(x.grad, 2 * y)
 
 
 def test_upper_bound_clamp_masks_gradient(ste):

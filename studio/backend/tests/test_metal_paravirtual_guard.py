@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import inspect
 from dataclasses import asdict
 import sys
@@ -526,9 +527,11 @@ def _mmproj_gate(
         "model_path": "/m.gguf",
         "mmproj_path": None,
         "disable_vision": False,
+        "_dv_unfetched_projectors": [],
         "_paravirtual_cpu_forced": paravirtual,
         "server_caps": caps,
         "is_vision": is_vision,
+        "_dv_unfetched_projectors": [],
         "logger": log,
     }
     exec(ast.unparse(ast.Module(body = body, type_ignores = [])), scope)
@@ -1200,6 +1203,7 @@ def test_a_forced_cpu_launch_records_no_effective_gpu_pin():
         "_paravirtual_cpu_forced": True,
         "is_vulkan_backend": False,
         "gpu_ids": [0],
+        "_auto_pool": [],
         "gpu_indices": [0],
         "_vulkan_pin_ids": None,
         "_vulkan_explicit_unmatched": False,
@@ -1742,18 +1746,38 @@ def test_the_drop_records_the_requested_extras_before_rewriting_them():
     assert "self._requested_extra_args = _without_studio_lora(" in src
 
 
-def _restore_requested_spec_mode(*, requested_extras):
+def _restore_requested_spec_mode(
+    *,
+    requested_extras,
+    gemma_mtp_dropped = False,
+    disk_spill_dropped = False,
+    spec_canon = "auto",
+    backend = None,
+):
     """Runs load_model's real spec-mode restore; the backend already judged the stripped list."""
     block = _if_block(
         lambda test: "_pv_suppressed_spec_extra_args" in _names(test),
     )
-    backend = llama_cpp.LlamaCppBackend()
-    backend._requested_spec_mode = "auto"
+    backend = backend or llama_cpp.LlamaCppBackend()
+    # The gemma drop builds its flags as "off", so the restore must be what brings Auto back.
+    backend._requested_spec_mode = "off" if gemma_mtp_dropped or disk_spill_dropped else "auto"
     scope = {
         "self": backend,
         "_pv_suppressed_spec_extra_args": requested_extras,
         "_extra_args_set_spec_type": llama_cpp._extra_args_set_spec_type,
+        "_gemma_mtp_dropped_for_cache": gemma_mtp_dropped,
+        "_spec_dropped_disk_spill": disk_spill_dropped,
+        "_spec_canon": spec_canon,
+        "spec_draft_n_max": 8,
     }
+    # Every load_model local the block reads must be supplied here, or only the branch that reaches it fails.
+    assigned = {
+        n.id for n in ast.walk(block) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+    }
+    missing = sorted(_names(block) - assigned - set(scope) - set(dir(builtins)))
+    assert (
+        not missing
+    ), f"the spec-mode restore reads load_model locals this harness does not supply: {missing}"
     exec(ast.unparse(ast.Module(body = [block], type_ignores = [])), scope)
     return backend._requested_spec_mode
 
@@ -1774,6 +1798,34 @@ def test_the_restore_is_scoped_to_a_drop_that_owned_spec_type():
     """No drop, or a drop whose extras never set --spec-type, must leave the mode as resolved."""
     assert _restore_requested_spec_mode(requested_extras = None) == "auto"
     assert _restore_requested_spec_mode(requested_extras = ["--draft-max", "8"]) == "auto"
+
+
+def test_a_gemma_mtp_cache_drop_keeps_the_auto_ask():
+    """The cache-driven gemma-4 MTP drop restores Auto and records why, so an Auto /load does not relaunch."""
+    backend = llama_cpp.LlamaCppBackend()
+    assert (
+        _restore_requested_spec_mode(requested_extras = None, gemma_mtp_dropped = True, backend = backend)
+        == "auto"
+    )
+    assert backend._spec_fallback_reason == "drafter_moe_spill"
+    assert backend._spec_mtp_dropped_for_cache is True
+    assert backend._spec_draft_n_max == 8
+
+
+def test_a_disk_spill_drop_keeps_the_auto_ask():
+    for canon, kind in (("auto", "mtp"), ("dspark", "dspark"), ("dflash", "dflash")):
+        backend = llama_cpp.LlamaCppBackend()
+        assert (
+            _restore_requested_spec_mode(
+                requested_extras = None,
+                disk_spill_dropped = True,
+                spec_canon = canon,
+                backend = backend,
+            )
+            == "auto"
+        )
+        assert backend._spec_fallback_reason == "drafter_moe_spill"
+        assert backend._spec_drafter_kind == kind
 
 
 def test_the_route_really_can_deliver_a_manual_cpu_request_carrying_an_override():

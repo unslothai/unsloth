@@ -460,10 +460,20 @@ def test_run_in_venv_shuts_down_on_startup_abort(monkeypatch, tmp_path):
     assert len(shutdown_calls) == 1, "startup abort must call _graceful_shutdown"
 
 
-def test_run_in_venv_sets_tool_policy_before_server_start(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "start_tools_default,policy_default,policy",
+    [(False, True, False), (True, None, None)],
+)
+def test_run_in_venv_sets_tool_policy_before_server_start(
+    monkeypatch, tmp_path, start_tools_default, policy_default, policy
+):
     import types
 
     studio_mod = _studio()
+    if start_tools_default:
+        monkeypatch.setenv("_UNSLOTH_START_TOOLS_DEFAULT", "1")
+    else:
+        monkeypatch.delenv("_UNSLOTH_START_TOOLS_DEFAULT", raising = False)
     # A real directory: the launch gate creates STUDIO_HOME and locks inside it.
     fake_venv = tmp_path / "studio" / "venv" / "unsloth_studio"
     monkeypatch.setattr(sys, "prefix", str(fake_venv))
@@ -515,4 +525,33 @@ def test_run_in_venv_sets_tool_policy_before_server_start(monkeypatch, tmp_path)
     result = CliRunner().invoke(app, _BASE + ["--disable-tools"], catch_exceptions = True)
 
     assert result.exit_code == 1, result.output
-    assert calls[:3] == [("policy_default", True), ("policy", False), ("run_server", None)]
+    assert calls[:3] == [
+        ("policy_default", policy_default),
+        ("policy", policy),
+        ("run_server", None),
+    ]
+
+
+def test_run_reexec_keeps_start_tools_default_and_disable_flag(monkeypatch):
+    studio_mod = _studio()
+    monkeypatch.setenv("_UNSLOTH_START_TOOLS_DEFAULT", "1")
+    captured = _install_run_reexec_capture(monkeypatch)
+    seen = []
+
+    def fake_execvp(file, argv):
+        seen.append(studio_mod.os.environ.get("_UNSLOTH_START_TOOLS_DEFAULT"))
+        captured.append(list(argv))
+        raise _ExecCaptured(argv)
+
+    monkeypatch.setattr(studio_mod.os, "execvp", fake_execvp)
+    import typer as _typer
+
+    app = _typer.Typer()
+    app.command(
+        context_settings = {"allow_extra_args": True, "ignore_unknown_options": True},
+    )(studio_mod.run)
+    CliRunner().invoke(app, _BASE + ["--disable-tools"], catch_exceptions = True)
+
+    assert "--disable-tools" in captured[0]
+    assert seen == ["1"]
+    assert "_UNSLOTH_START_TOOLS_DEFAULT" not in studio_mod.os.environ

@@ -50,7 +50,15 @@ def _prepare_device_map(is_mlx):
     if is_mlx:
         return None, False
 
+    import unsloth
+
+    if getattr(unsloth, "_IS_CPU_BACKEND", False):
+        # Importing unsloth.models normally loads Triton kernels.
+        from unsloth._cpu_init import _import_without_triton
+        return _import_without_triton("models.loader_utils").prepare_device_map()
+
     from unsloth.models.loader_utils import prepare_device_map
+
     return prepare_device_map()
 
 
@@ -623,7 +631,12 @@ if __name__ == "__main__":
         help = "Token for pushing the model to Hugging Face hub",
     )
 
-    parser.add_argument("--raw_text_file", type = str, help = "Path to raw text file for training")
+    parser.add_argument(
+        "--raw_text_file",
+        type = str,
+        help = "Path to raw text file for training. Each .json/.jsonl/.csv record is its own "
+        "document ending in EOS; add --packing for corpora of short records.",
+    )
     parser.add_argument(
         "--chunk_size", type = int, default = 2048, help = "Size of text chunks for training"
     )

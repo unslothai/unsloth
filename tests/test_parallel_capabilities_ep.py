@@ -465,7 +465,7 @@ def test_gpt_oss_with_zoo_bnb4bit_experts_shards_by_structure():
 
 @pytest.mark.parametrize(
     "optim",
-    ["muon", "torch.optim.muon", "unslothmuon", "adafactor"],
+    ["torch.optim.muon", "othermuon", "torch.optim.adafactor"],
 )
 @pytest.mark.parametrize(
     "trained",
@@ -473,16 +473,18 @@ def test_gpt_oss_with_zoo_bnb4bit_experts_shards_by_structure():
     ids = ["expert_lora", "full"],
 )
 def test_ep_refuses_whole_parameter_optimizers_on_expert_slices(optim, trained):
-    """Muon / Adafactor would step this rank's expert slice as a whole parameter."""
+    """They would step this rank's expert slice as a whole parameter."""
     message = _refusal(_ep_query(optim = optim, **trained))
     assert message.startswith(
-        "Unsloth: ep x optimizer: Muon or Adafactor under expert parallel"
+        "Unsloth: ep x optimizer: another library's Muon or torch.optim.Adafactor under expert parallel"
     ), message
-    assert "adamw_torch" in message and "ep 2" in message, message
+    assert "AdamW" in message and "ep 2" in message, message
 
 
 def test_ep_keeps_adamw_and_muon_without_trainable_experts():
-    for optim in ("adamw_torch", "adamw_torch_fused", "adamw_8bit", "adamw_4bit_unsloth"):
+    for optim in (
+        "adamw_torch", "adamw_torch_fused", "adamw_8bit", "adamw_4bit_unsloth", "muon", "muon_8bit", "adafactor",
+    ):  # fmt: skip
         caps.check(_ep_query(optim = optim, expert_lora = True, mode = "lora"), cells = False)
     # Expert stacks frozen (LoRA on attention / shared layers only): every trained parameter is whole on each rank.
     caps.check(_ep_query(optim = "muon", expert_lora = False, mode = "lora"), cells = False)
@@ -554,3 +556,72 @@ def test_trainer_precheck_refuses_a_prebuilt_muon_under_ep(clean_env, monkeypatc
         {"args": args, "optimizers": (torch.optim.AdamW(params), None)},
         model,
     )
+
+
+@pytest.mark.parametrize("positional", [False, True, "varargs"])
+def test_ep_optimizer_class_overrides_optim(clean_env, positional):
+    from transformers.optimization import Adafactor
+    from unsloth.models import _utils
+
+    clean_env.setenv("UNSLOTH_EP_SIZE", "2")
+    clean_env.setenv("WORLD_SIZE", "2")
+    clean_env.setattr(caps, "_ep_stacks", lambda m, ep: True)
+    clean_env.setattr(caps, "_mode", lambda m: "lora")
+    clean_env.setattr(caps, "_expert_lora", lambda m: True)
+    model = _meta("qwen3_moe")
+
+    class Trainer:
+        def __init__(
+            self,
+            model = None,
+            args = None,
+            optimizer_cls_and_kwargs = None,
+        ):
+            pass
+
+    class Wrapped(Trainer):
+        def __init__(self, *args, **kwargs):  # no functools.wraps: the signature cannot be read
+            super().__init__(*args, **kwargs)
+
+    def check(cls, optim = "adamw_torch"):
+        args = types.SimpleNamespace(packing = False, optim = optim, optim_args = None)
+        override = (cls, {"lr": 0.01})
+        if positional == "varargs":
+            trainer, values = Wrapped, (model, args) + (None,) * 9 + (override,)
+            call = (values, {})
+        else:
+            trainer, values = (
+                Trainer,
+                dict(model = model, args = args, optimizer_cls_and_kwargs = override),
+            )
+            call = (tuple(values.values()), {}) if positional else ((), values)
+        _utils._parallel_capabilities_pre(trainer(), trainer.__init__, *call, model)
+
+    check(Adafactor)
+    for cls in (torch.optim.Adafactor, getattr(torch.optim, "Muon", type("Muon", (), {}))):
+        with pytest.raises(NotImplementedError, match = r"^Unsloth: ep x optimizer: "):
+            check(cls)
+    check(torch.optim.AdamW, optim = "adafactor")
+    clean_env.setattr(caps, "_expert_lora", lambda m: False)
+    check(Adafactor)
+
+
+@pytest.mark.parametrize("name", ["AsyncGRPO", "AsyncDistillation"])
+def test_async_vllm_trainers_count_as_vllm_under_ep_and_tp(name):
+    # TRL's async trainers always sync a vLLM server but have no use_vllm, so the vLLM rules missed them.
+    trainer = type(f"{name}Trainer", (), {})
+    config = type(f"{name}Config", (), {"packing": False})
+    for cls, args in ((trainer, types.SimpleNamespace(packing = False)), (None, config())):
+        query = caps.query_from(_ep_layout(), cls, _meta("qwen3_moe"), args)
+        assert query.vllm and not query.vllm_ep, query
+        with pytest.raises(NotImplementedError, match = "ep x vLLM"):
+            caps.check_layout(_ep_layout(), cls, _meta("qwen3_moe"), args)
+        tp = ParallelLayout(2, 1, 2, False)
+        query = caps.query_from(tp, cls, _meta("llama"), args)
+        assert query.tp == 2 and query.vllm and not query.vllm_tp, query
+        with pytest.raises(NotImplementedError, match = "pp / tp x vLLM"):
+            caps.check(query, cells = False)
+    plain = caps.query_from(
+        _ep_layout(), None, _meta("qwen3_moe"), types.SimpleNamespace(packing = False)
+    )
+    assert not plain.vllm

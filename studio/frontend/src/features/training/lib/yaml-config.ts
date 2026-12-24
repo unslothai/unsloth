@@ -11,6 +11,8 @@ import * as yaml from "js-yaml";
 import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import { drafterRequestFrom } from "./drafter-config";
+import { grpoRequestFrom } from "./grpo-config";
+import { preferenceRequestFrom } from "./preference-config";
 import { effectiveTrainingObjective } from "./rl-roles";
 
 const EXPECTED_TOP_KEYS = new Set([
@@ -72,6 +74,8 @@ export function serializeConfigToYaml(
     use_rslora: state.loraVariant === "rslora",
     use_loftq: state.loraVariant === "loftq",
     use_dora: state.loraVariant === "dora",
+    use_pissa: state.loraVariant === "pissa",
+    loraplus_lr_ratio: state.loraPlusRatio,
   };
 
   if (includeVisionFields) {
@@ -103,9 +107,12 @@ export function serializeConfigToYaml(
     offload_vram_gb: state.offloadVramGb,
     offload_vram_gb_per_device: state.offloadVramGbPerDevice,
     prefetch_depth: state.prefetchDepth,
+    offload_expert_lora_lower_rank: state.offloadExpertLoraLowerRank,
     gguf_int8_base: state.ggufInt8Base,
     lora_base_precision: state.loraBasePrecision,
     qat_scheme: state.qatScheme === "none" ? null : state.qatScheme,
+    // Always written: imports patch only named keys, so an omitted 0 would keep a loaded-over weight.
+    qat_distill: state.qatDistill,
     full_finetuning_precision: state.fullFinetuningPrecision,
     offload_optimizer_state: state.offloadOptimizerState,
     async_checkpoint: state.asyncCheckpoint,
@@ -115,6 +122,13 @@ export function serializeConfigToYaml(
   // Only when on, so a file exported without the feature reads exactly as before.
   if (state.drafterEnabled) {
     training.drafter = drafterRequestFrom(state);
+  }
+  if (state.trainingMethod === "grpo") {
+    training.grpo = grpoRequestFrom(state.grpo);
+  }
+  if (state.trainingMethod === "preference") {
+    training.preference_method = state.preference.method;
+    training.preference = preferenceRequestFrom(state.preference);
   }
 
   if (includeVisionImageSize) {

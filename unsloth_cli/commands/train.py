@@ -209,7 +209,8 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
         )
 
     return (
-        any(image(column) for column in detected.get("multimodal_columns", [])),
+        bool(detected.get("is_video"))
+        or any(image(column) for column in detected.get("multimodal_columns", [])),
         any(audio(column) for column in detected.get("audio_columns", [])),
     )
 
@@ -357,7 +358,11 @@ def train(
         import yaml
 
         data = cfg.model_dump()
-        data["training"]["output_dir"] = str(data["training"]["output_dir"])
+        # Unset = a per-run folder picked at launch; printing ./outputs would pin it if saved as a config.
+        if "output_dir" in cfg.training.model_fields_set:
+            data["training"]["output_dir"] = str(data["training"]["output_dir"])
+        else:
+            del data["training"]["output_dir"]
         # This goes to stdout (CI logs, notebooks): mask set tokens, keep unset ones null.
         for name in ("hf_token", "wandb_token"):
             if data["logging"].get(name) is not None:

@@ -44,7 +44,7 @@ export async function loadLlamaBackendStatus(
   const res = await authFetch(`/api/llama/backend${qs ? `?${qs}` : ""}`);
   if (!res.ok) {
     throw new Error(
-      await readFastApiError(res, "Failed to load llama.cpp backend status"),
+      await readFastApiError(res, "Failed to load the Unsloth optimized llama.cpp backend status"),
     );
   }
   return parseLlamaBackendStatus(await res.json());
@@ -61,7 +61,7 @@ export async function switchLlamaBackend(
   });
   if (!res.ok) {
     throw new Error(
-      await readFastApiError(res, "Failed to switch the llama.cpp backend"),
+      await readFastApiError(res, "Failed to switch the Unsloth optimized llama.cpp backend"),
     );
   }
   return parseLlamaBackendSwitchStarted(await res.json());

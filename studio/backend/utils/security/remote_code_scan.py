@@ -501,6 +501,33 @@ def _is_linked_directory(path: pathlib.Path) -> bool:
     return bool(reparse_point and attributes & reparse_point)
 
 
+def dynamic_module_copies(commit_hash: str) -> dict[str, str]:
+    """Python transformers copied to its module cache for ``commit_hash``; it imports these without re-reading the snapshot."""
+    from huggingface_hub import constants
+
+    modules = os.environ.get("HF_MODULES_CACHE") or os.path.join(constants.HF_HOME, "modules")
+    root = pathlib.Path(modules, "transformers_modules")
+    files: dict[str, str] = {}
+    # A Hub-id load copies into <org>/<name>/<commit>; a snapshot-path load into its sanitized basename.
+    # Fixed depths, not "**": a recursive glob walks every cached module of every repo.
+    try:
+        for commit_dir in itertools.chain(
+            root.glob(f"*/*/{commit_hash}"), root.glob(commit_hash), root.glob(f"_{commit_hash}")
+        ):
+            for p in commit_dir.rglob("*.py") if commit_dir.is_dir() else ():
+                if is_appledouble_metadata(p):
+                    continue
+                body = _read_python_source(p)
+                # transformers writes an empty __init__.py into every module directory.
+                if p.name != "__init__.py" or body.strip():
+                    files.setdefault(p.relative_to(commit_dir).as_posix(), body)
+    except OSError as exc:
+        raise RemoteCodeUnscannable(
+            f"cached module copies for {commit_hash} are unreadable ({exc})"
+        ) from exc
+    return files
+
+
 def remote_code_fingerprint(files: dict[str, str]) -> str:
     """Stable sha256 over the (sorted) file contents, for pinning consent."""
     h = hashlib.sha256()
@@ -510,6 +537,15 @@ def remote_code_fingerprint(files: dict[str, str]) -> str:
         h.update((files[name] or "").encode("utf-8"))
         h.update(b"\0")
     return h.hexdigest()
+
+
+class RemoteCodeFiles(dict):
+    def __init__(self):
+        super().__init__()
+        # key -> (repo, filename there); an own file may be named "a/b--c.py", so the key cannot tell.
+        self.external: dict[str, tuple[str, str]] = {}
+        # The keys auto_map names: what transformers starts from. The other files may never run.
+        self.entries: set[str] = set()
 
 
 def repo_remote_code_files(
@@ -522,7 +558,7 @@ def repo_remote_code_files(
     import json
     from pathlib import Path
 
-    files: dict[str, str] = {}
+    files = RemoteCodeFiles()
     try:
         from utils.paths import is_local_path, normalize_path
 
@@ -647,8 +683,8 @@ def repo_remote_code_files(
         # Code referenced from another repo executes too: scan it or fail closed.
         if not _add_external_refs(files, refs, hf_token, model_name):
             raise RemoteCodeUnscannable(f"{model_name}: external auto_map code unreachable")
-    except RemoteCodeUnscannable:
-        logger.warning("repo_remote_code_files(%s): unscannable; failing closed", model_name)
+    except RemoteCodeUnscannable as exc:
+        logger.warning("repo_remote_code_files(%s): unscannable: %s", model_name, exc)
         raise
     except Exception as exc:
         # An unexpected error mid-scan means we could not complete it -> unscannable.
@@ -790,6 +826,8 @@ def _add_external_refs(files: dict, refs, hf_token, model_name: str) -> bool:
     hf_hub_download = anonymous_retrying(hf_hub_download)
     list_repo_files = anonymous_retrying(list_repo_files)
 
+    if isinstance(files, RemoteCodeFiles):
+        files.entries = {fn if repo is None else f"{repo}--{fn}" for repo, fn in refs}
     entries: dict = {}
     for repo, fn in refs:
         if repo is None:
@@ -840,4 +878,6 @@ def _add_external_refs(files: dict, refs, hf_token, model_name: str) -> bool:
                 )
                 return False
             files[f"{repo}--{fn}"] = _read_python_source(Path(fp))
+            if isinstance(files, RemoteCodeFiles):
+                files.external[f"{repo}--{fn}"] = (repo, fn)
     return True

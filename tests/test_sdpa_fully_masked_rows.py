@@ -297,6 +297,24 @@ def test_a_preallocated_cache_pad_query_attends_its_own_slot(unpatched, static, 
     assert int((~mask.any(dim = -1)).sum()) == 0
 
 
+@pytest.mark.parametrize("prefix, length", [(189, 1), (448, 1), (448, 3)])
+def test_static_sliding_window_slot_offsets(prefix, length):
+    window = 446
+    if length == 1:
+        offsets = (prefix - torch.arange(window)) // window * window
+        expected = [prefix % window]
+    else:
+        offsets = torch.tensor(prefix - window).expand(window + length)
+        expected = list(range(window, window + length))
+    mask = torch.zeros((2, 1, length, len(offsets)), dtype = torch.bool)
+    mask[1, :, :, 1] = True
+    fixed = _unmask_rows_attending_to_nothing(
+        mask, q_offset = torch.tensor(prefix), kv_offset = offsets
+    )
+    assert fixed[0, 0].nonzero()[:, 1].tolist() == expected
+    assert torch.equal(fixed[1], mask[1])
+
+
 def test_the_coordinates_are_read_from_either_signature(unpatched):
     """4.57 passes cache_position, 5.x q_offset (int or tensor) and kv_offset; positional or keyword."""
     from unsloth.import_fixes import _mask_coordinates

@@ -49,13 +49,13 @@ test("a chip that is still indexing never reads 100%", () => {
   assert.equal(runningPercent(0), 0);
 });
 
-test("the Sources tab rows and the folder card use the shared wording", () => {
+test("the Sources tab rows use the shared wording", () => {
   const manager = readFileSync(
     new URL("../src/features/rag/components/linked-folders-manager.tsx", import.meta.url),
     "utf8",
   );
   assert.match(manager, /folderSyncLabel\(/);
-  assert.match(manager, /title=\{running && !failed \? FOLDER_SYNC_HELP : detail\}/);
+  assert.match(manager, /title=\{running \? FOLDER_SYNC_HELP : undefined\}/);
   assert.match(manager, /indexed this sync`/);
   const card = readFileSync(
     new URL("../src/features/rag/components/thread-documents-bar.tsx", import.meta.url),

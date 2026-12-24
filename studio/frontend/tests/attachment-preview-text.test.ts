@@ -595,7 +595,7 @@ test("extractPdfAttachmentText destroys the PDF proxy after success and failure"
     const file = new File(["%PDF"], "small.pdf", {
       type: "application/pdf",
     });
-    assert.equal(await extractPdfAttachmentText(file), "page one\npage two");
+    assert.equal(await extractPdfAttachmentText(file), "## Page 1\n\npage one\npage two");
     await assert.rejects(
       extractPdfAttachmentText(file),
       /page extraction failed/,
@@ -669,7 +669,7 @@ test("a scanned pdf is refused unless the python tool can open it", async () => 
   const scanText = await extractPdfAttachmentText(scan);
   const typedText = await extractPdfAttachmentText(typed);
   assert.equal(scanText, "");
-  assert.equal(typedText, "quokka invoice");
+  assert.equal(typedText, "## Page 1\n\nquokka invoice");
   assert.equal(
     (await readAttachmentText(scan, scan.name, scan.type)).text,
     "",
@@ -730,10 +730,10 @@ test("a filled pdf form keeps the values typed into its fields", async () => {
 
   assert.equal(
     await extractPdfAttachmentText(filled),
-    "Name:\nname: Oscar Papa Quebec\nagree: Yes\nMarital status: Married",
+    "## Page 1\n\nName:\nname: Oscar Papa Quebec\nagree: Yes\nMarital status: Married",
   );
   const fieldsOnlyText = await extractPdfAttachmentText(fieldsOnly);
-  assert.equal(fieldsOnlyText, "name: Romeo Sierra");
+  assert.equal(fieldsOnlyText, "## Page 1\n\nname: Romeo Sierra");
   assert.equal(
     getPdfAttachmentTextError(fieldsOnly.name, fieldsOnlyText, false),
     null,
@@ -772,7 +772,7 @@ test("a multi-page pdf form keeps each page's values with that page", async () =
 
   assert.equal(
     await extractPdfAttachmentText(form),
-    "Filing status\nform1[0].c1_1[0]: S\n\nSignature\nDate signed: 2026-09-30\nlanguages: English, German\nlights: Off",
+    "## Page 1\n\nFiling status\nform1[0].c1_1[0]: S\n\n## Page 2\n\nSignature\nDate signed: 2026-09-30\nlanguages: English, German\nlights: Off",
   );
 });
 
@@ -794,7 +794,7 @@ test("a pdf with a damaged form field still reads its text", async () => {
     { type: "application/pdf" },
   );
 
-  assert.equal(await extractPdfAttachmentText(damaged), "Budget: 4200");
+  assert.equal(await extractPdfAttachmentText(damaged), "## Page 1\n\nBudget: 4200");
 });
 
 test("readAttachmentText reads a pdf under the ceiling", () => {

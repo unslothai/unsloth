@@ -12,6 +12,7 @@ import weakref
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_leaves
 
@@ -259,6 +260,48 @@ def test_only_non_overlapping_layouts_are_sliced_for_scaling():
     assert tpn._disjoint_strides(torch.empty(8, 64, 96)[:, ::2].transpose(0, 2))
     assert not tpn._disjoint_strides(torch.empty(1, 96).expand(8, -1))
     assert not tpn._disjoint_strides(torch.empty(100).as_strided((10, 10), (5, 1)))
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("strided", [False, True])
+def test_direct_scaling_allocates_no_fp32_copy(monkeypatch, dtype, strided):
+    monkeypatch.setattr(tpn, "_DIRECT_SCALE_DEVICES", ("cpu",), raising = False)
+    params = _strided_params(dtype) if strided else _params(dtype)
+    before = [p.grad.clone() for p in params]
+    total = torch.tensor(1234.5)
+    with _MaxAlloc() as mode:
+        tpn._scale_grads_(params, total, 1.0, 1e-6)
+    assert mode.numel <= 1, (dtype, strided, mode.numel)
+    coef = torch.clamp(1.0 / (total + 1e-6), max = 1.0)
+    for p, g in zip(params, before):
+        assert torch.equal(p.grad, g.float().mul_(coef).to(dtype)), (dtype, strided)
+
+
+def test_rocm_keeps_the_fp32_copy(monkeypatch):
+    assert tpn._DIRECT_SCALE_DEVICES == (() if torch.version.hip else ("cuda",))
+    monkeypatch.setattr(torch.version, "hip", "7.2.0", raising = False)
+    spec = importlib.util.spec_from_file_location(
+        "_tpn_rocm", os.path.join(REPO, "unsloth", "models", "tp_native.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "_tpn_rocm", module)
+    spec.loader.exec_module(module)
+    assert module._DIRECT_SCALE_DEVICES == ()
+
+
+@pytest.mark.skipif(
+    not has_real_cuda() or bool(getattr(torch.version, "hip", None)),
+    reason = "NVIDIA CUDA scales 16-bit gradients directly",
+)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_cuda_direct_scaling_is_bitwise_the_fp32_formula(dtype):
+    bits = torch.arange(-32768, 32768, dtype = torch.int32).to(torch.int16).view(dtype)
+    grad = bits[torch.isfinite(bits.float())].cuda()
+    for total in (1e8, 1234.5, 1.5, 0.5):
+        g = grad.clone()
+        coef = torch.clamp(1.0 / (torch.tensor(total, device = "cuda") + 1e-6), max = 1.0)
+        tpn._scale_tensors_([g], torch.tensor(total, device = "cuda"), 1.0, 1e-6)
+        assert torch.equal(g.view(torch.int16), grad.float().mul_(coef).to(dtype).view(torch.int16))
 
 
 @pytest.mark.parametrize("kind", ["tp", "pp"])

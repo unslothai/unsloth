@@ -15,11 +15,13 @@
 citations are model.py:<line> / engram.py:<line>."""
 
 import contextlib
+import functools
 import json
 import math
 import os
 from copy import deepcopy
 from functools import lru_cache
+from typing import Optional
 
 import torch
 import torch.nn.functional as F
@@ -580,6 +582,7 @@ except Exception:  # pragma: no cover
 # Kept in indexer_score.py: the compiler swaps this module's helpers for compiled copies, and the loop must stay eager.
 from .indexer_score import indexer_row_ranges as _indexer_row_ranges
 from .indexer_score import indexer_select as _indexer_select
+from .indexer_score import lowest_index_topk as _lowest_index_topk
 from .indexer_score import select_candidate_blocks
 
 
@@ -610,22 +613,35 @@ def _register_sorted_topk():
         return None
 
 
-# Inlined, not a helper: Unsloth's compiler swaps module helpers for compiled copies (the Triton sort returns).
-def _sorted_topk_op(score: torch.Tensor, k: int) -> torch.Tensor:
-    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+# Imported from indexer_score.py, not a helper here: Unsloth's compiler swaps this module's helpers for compiled
+# copies (the Triton sort returns). Lowest index among equal scores, so the selection is width invariant.
+def _sorted_topk_op(
+    score: torch.Tensor,
+    k: int,
+    lens: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    return _lowest_index_topk(score, k, lens)
 
 
-def _sorted_topk_fake(score, k):
+def _sorted_topk_fake(
+    score,
+    k,
+    lens = None,
+):
     return score.new_empty((*score.shape[:-1], k), dtype = torch.int64)
 
 
 _SORTED_TOPK = _register_sorted_topk()
 
 
-def sorted_topk_indices(score, k):
+def sorted_topk_indices(
+    score,
+    k,
+    lens = None,
+):
     if _SORTED_TOPK is not None and torch.compiler.is_compiling():
-        return _SORTED_TOPK(score, k)
-    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+        return _SORTED_TOPK(score, k, lens)
+    return _lowest_index_topk(score, k, lens)
 
 
 class DeepseekV41Indexer(nn.Module):
@@ -1259,6 +1275,25 @@ def compute_hash_multipliers(layer_ids, max_ngram_size, compressed_vocab_size):
     return torch.stack(rows)
 
 
+# Rust's char::is_whitespace, which Strip uses; str.isspace also takes U+001C..U+001F.
+_RUST_WHITESPACE = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def _engram_normalize(text):
+    import re
+    import unicodedata
+
+    text = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", text))
+    # StripAccents drops combining marks; Lowercase maps each char alone (no final sigma).
+    text = "".join(c.lower() for c in text if unicodedata.category(c)[0] != "M")
+    text = re.sub(r"[ \t\r\n]+", " ", text)
+    text = "\ue000" if text == " " else text
+    return text.strip(_RUST_WHITESPACE).replace("\ue000", " ")
+
+
 def build_compressed_token_map(tokenizer):
     """engram.py:17-61 verbatim: tokens that normalize alike share one compressed id."""
     from tokenizers import Regex, normalizers
@@ -1276,6 +1311,8 @@ def build_compressed_token_map(tokenizer):
             normalizers.Replace(sentinel, " "),
         ]
     )
+    # tokenizers 1.x components cannot run alone: the same steps in Python.
+    normalize = getattr(normalizer, "normalize_str", None) or _engram_normalize
     backend = tokenizer.backend_tokenizer
     key_to_new, lookup = {}, [0] * len(tokenizer)
     for token_id in range(len(tokenizer)):
@@ -1283,7 +1320,7 @@ def build_compressed_token_map(tokenizer):
         if "\ufffd" in text:
             key = backend.id_to_token(token_id)
         else:
-            normalized = normalizer.normalize_str(text)
+            normalized = normalize(text)
             key = normalized if normalized else text
         new_id = key_to_new.get(key)
         if new_id is None:
@@ -1385,6 +1422,23 @@ class DeepseekV41NgramHashState(nn.Module):
             rolling = torch.bitwise_xor(rolling, products[..., i])
             hashes.append(rolling.unsqueeze(-1) % primes[:, i - 1])
         return torch.cat(hashes, dim = -1) + offsets
+
+
+def _engram_ids_of_tokens(
+    ngram_hash,
+    index,
+    input_ids,
+    packed_seq_lengths = None,
+):
+    """Engram rows a batch reads, for read-ahead; each packed document is hashed alone, as the relayout does."""
+    if not ngram_hash.bound:
+        return input_ids.new_empty(0)
+    parts = [input_ids]
+    if packed_seq_lengths is not None and input_ids.shape[0] == 1:
+        rest = input_ids.shape[1] - sum(packed_seq_lengths)
+        if rest >= 0:
+            parts = input_ids.split([*packed_seq_lengths, *([rest] if rest else [])], dim = 1)
+    return torch.cat([ngram_hash(part)[:, :, index] for part in parts], dim = 1)
 
 
 class DeepseekV41Engram(nn.Module):
@@ -1818,6 +1872,9 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
     _unsloth_checkpoint_conversion_mapping = _released_key_renames()
     # accelerate's hooks rebuild dict kwargs; `shared` must stay one object
     _skip_keys_device_placement = ["past_key_values", "shared"]
+    # DeepseekV41TextModel.forward moves every packed document (position_ids restarting at 0) to its own row before
+    # the engram hash, compressors, indexer and sliding window run, so packed rows train exactly.
+    _unsloth_packed_rows_per_document = True
     _supports_flash_attn = False
     _supports_flash_attn_2 = False
     _supports_sdpa = False
@@ -2119,6 +2176,10 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     config.engram_block_size,
                 )
             self.ngram_hash = DeepseekV41NgramHashState(config)
+            for i, table in enumerate(self.engram_tables.values()):
+                table._unsloth_ids_of_tokens = functools.partial(
+                    _engram_ids_of_tokens, self.ngram_hash, i
+                )
         else:
             self.ngram_hash = None
         self.gradient_checkpointing = False
@@ -2312,37 +2373,81 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             )
         bsz, seqlen, hidden = inputs_embeds.shape
         device = inputs_embeds.device
-        longest = max(length for _, _, length in segments)
-        idx = torch.full((len(segments), longest), -1, dtype = torch.long)
-        for k, (row, start, length) in enumerate(segments):
-            idx[k, :length] = torch.arange(row * seqlen + start, row * seqlen + start + length)
-        idx = idx.to(device)
-        valid = idx >= 0
-        safe = idx.clamp(min = 0)
-        embeds = inputs_embeds.reshape(bsz * seqlen, hidden)[safe]
-        ids = None
-        if input_ids is not None:
-            ids = input_ids.reshape(-1)[safe].masked_fill(~valid, 0)
-        out = self.forward(
-            input_ids = ids,
-            attention_mask = valid.long(),
-            position_ids = None,
-            inputs_embeds = embeds,
-            output_hidden_states = output_hidden_states,
-            **kwargs,
-        )
-        dst = idx[valid]
+        flat_embeds = inputs_embeds.reshape(bsz * seqlen, hidden)
+        # Token ids can stay on the input device while a device map runs the embeddings elsewhere.
+        flat_ids = input_ids.reshape(-1).to(device) if input_ids is not None else None
+        # Padding-free alignment (pad_to_multiple_of) fills the row's tail with position 0s: not documents. Drop
+        # only such a tail (every token past the lengths a one-token run); a real document there means the lengths
+        # do not cover the row (e.g. a dispatcher sliced them), so every segment stays.
+        packed = kwargs.pop("packed_seq_lengths", None)
+        if packed is not None and bsz == 1:
+            total = int(torch.as_tensor(packed).reshape(-1).sum())
+            # The lengths must tile the row's head too: a left-padded row's live tokens sit past `total`.
+            if (
+                0 < total < seqlen
+                and sum(length for _, start, length in segments if start < total) == total
+                and all(
+                    length == 1 if start >= total else start + length <= total
+                    for _, start, length in segments
+                )
+            ):
+                segments = [segment for segment in segments if segment[1] < total]
+        dsts, lasts, layers = [], [], None
+        # Never more padded tokens per forward than the input holds: packed rows of mixed lengths would otherwise
+        # pad every document to the longest one (many times the tokens, and the memory, of the packed batch).
+        # Absolute import, kept out of this module: Unsloth's compiler would swap a helper defined here for a
+        # fullgraph compiled copy, which cannot sort Python ints it traces as symbolic.
+        from unsloth.utils.packing import relayout_groups
 
-        def back(h):
+        # SFT dataset packing sets 1 (its rows are already full); padding-free keeps up to 8 full-width documents.
+        min_rows = getattr(self, "_unsloth_relayout_min_rows", None)
+        lengths = [length for _, _, length in segments]
+        groups = (
+            relayout_groups(lengths, bsz * seqlen)
+            if min_rows is None
+            else relayout_groups(lengths, bsz * seqlen, min_rows = min_rows)
+        )
+        for group in groups:
+            longest = max(segments[k][2] for k in group)
+            idx = torch.full((len(group), longest), -1, dtype = torch.long)
+            for j, k in enumerate(group):
+                row, start, length = segments[k]
+                idx[j, :length] = torch.arange(row * seqlen + start, row * seqlen + start + length)
+            idx = idx.to(device)
+            valid = idx >= 0
+            safe = idx.clamp(min = 0)
+            ids = flat_ids[safe].masked_fill(~valid, 0) if flat_ids is not None else None
+            out = self.forward(
+                input_ids = ids,
+                attention_mask = valid.long(),
+                position_ids = None,
+                inputs_embeds = flat_embeds[safe],
+                output_hidden_states = output_hidden_states,
+                **kwargs,
+            )
+            dsts.append(idx[valid])
+            # A device map can leave the last (or an intermediate) hidden state on another GPU than the embeddings.
+            lasts.append(out.last_hidden_state[valid.to(out.last_hidden_state.device)])
+            if out.hidden_states is not None:
+                states = [h[valid.to(h.device)] for h in out.hidden_states]
+                layers = (
+                    [[h] for h in states]
+                    if layers is None
+                    else [a + [h] for a, h in zip(layers, states)]
+                )
+        dst = torch.cat(dsts) if len(dsts) > 1 else dsts[0]
+
+        def back(parts):
+            h = torch.cat(parts) if len(parts) > 1 else parts[0]
             full = h.new_zeros(bsz * seqlen, h.shape[-1])
-            full = full.index_put((dst,), h[valid])
+            full = full.index_put((dst.to(h.device),), h)
             return full.view(bsz, seqlen, h.shape[-1])
 
         hidden_states = None
-        if out.hidden_states is not None:
-            hidden_states = tuple(back(h) for h in out.hidden_states)
+        if layers is not None:
+            hidden_states = tuple(back(parts) for parts in layers)
         return BaseModelOutputWithPast(
-            last_hidden_state = back(out.last_hidden_state),
+            last_hidden_state = back(lasts),
             past_key_values = None,
             hidden_states = hidden_states,
         )
@@ -2406,6 +2511,7 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
             inputs_embeds = inputs_embeds,
             output_hidden_states = output_hidden_states,
             engram_left_context = kwargs.pop("engram_left_context", None),
+            packed_seq_lengths = kwargs.pop("packed_seq_lengths", None),
         )
         hidden = out.last_hidden_state
         sl = (

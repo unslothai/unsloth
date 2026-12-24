@@ -68,9 +68,7 @@ def _stub_header_check(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _registrable_tmp(monkeypatch):
-    from hub.storage import scan_folders
     monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
-    monkeypatch.setattr(scan_folders, "_denied_path_prefixes", lambda: [])
 
 
 def _st(path: Path, keys = ("x.weight",)) -> Path:
@@ -285,13 +283,24 @@ def test_broken_extra_model_paths_yaml_is_ignored(tmp_path, text):
 
 
 def test_extra_model_paths_refuses_system_folders(tmp_path, monkeypatch):
-    from hub.storage import scan_folders
-
     denied = tmp_path / "system"
     (denied / "dits").mkdir(parents = True)
-    monkeypatch.setattr(scan_folders, "_denied_path_prefixes", lambda: [str(denied)])
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [str(denied)])
     (tmp_path / "extra_model_paths.yaml").write_text(f"x:\n  diffusion_models: {denied / 'dits'}\n")
     assert comfy_models.comfy_layout(tmp_path) is None
+
+
+def test_an_install_in_a_denied_location_keeps_only_its_own_yaml_folders(tmp_path, monkeypatch):
+    root, other = tmp_path / "system" / "ComfyUI", tmp_path / "system" / "other"
+    for folder in (root / "extra", other):
+        folder.mkdir(parents = True)
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [str(tmp_path / "system")])
+    (root / "extra_model_paths.yaml").write_text(
+        f"x:\n  diffusion_models: {root / 'extra'}\n  vae: {other}\n"
+    )
+    layout = comfy_models.comfy_layout(root)
+    assert layout.dit_dirs == (root / "extra",)
+    assert layout.vae_dirs == ()
 
 
 _COMFY_FILES = _EXPECTED_DIT_FILES | {

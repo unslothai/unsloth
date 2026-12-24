@@ -43,11 +43,11 @@ def _infer_studio_home_from_venv_uncached() -> Path | None:
     if prefix.name != "unsloth_studio":
         return None
     candidate = prefix.parent
-    shim_name = "unsloth.exe" if os.name == "nt" else "unsloth"
+    shims = ("unsloth.exe", "unsloth.cmd") if os.name == "nt" else ("unsloth",)
     try:
-        has_sentinel = (candidate / "share" / "studio.conf").is_file() or (
-            candidate / "bin" / shim_name
-        ).is_file()
+        has_sentinel = (candidate / "share" / "studio.conf").is_file() or any(
+            (candidate / "bin" / name).is_file() for name in shims
+        )
     except OSError:
         return None
     if not has_sentinel:
@@ -1059,17 +1059,12 @@ def parseable_cache_fallback(key: str, intended: str) -> str | None:
 def _use_studio_uv_tools() -> None:
     """An install with a custom UNSLOTH_STUDIO_HOME keeps its own uv in <studio>/uv, off the user
     PATH, and its uv-managed Python in <studio>/python. Keyed on those directories, which only
-    that installer creates, so nothing else opts in. Its uv goes first: the installer only places
-    one there when PATH had none or one below its minimum; the default root only for a different program named uv (#21474)."""
+    the installer creates, so nothing else opts in; the default root gets <studio>/python only
+    when uv's own Python directory was unwritable (#22156)."""
     root = studio_root()
     uv_dir = root / "uv"
     if (uv_dir / ("uv.exe" if os.name == "nt" else "uv")).is_file():
         os.environ["PATH"] = _path_with_first(os.environ.get("PATH", ""), str(uv_dir))
-    try:
-        if root.resolve() == (Path.home() / ".unsloth" / "studio").resolve():
-            return
-    except (OSError, RuntimeError, ValueError):
-        return
     if (root / "python").is_dir() and not (os.environ.get("UV_PYTHON_INSTALL_DIR") or "").strip():
         os.environ["UV_PYTHON_INSTALL_DIR"] = str(root / "python")
 

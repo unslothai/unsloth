@@ -71,6 +71,7 @@ export type MlxOffloadablePart = "ple" | "experts";
 export interface MemoryEstimateRequest {
   modelPath: string;
   ggufVariant?: string | null;
+  engramPrecision?: string | null;
   hfToken?: string | null;
   nativePathToken?: string | null;
   nCtx?: number | null;
@@ -98,6 +99,7 @@ export interface MemoryEstimateRequest {
   selectedGpuIds?: number[] | null;
   tensorSplit?: number[] | null;
   llamaExtraArgs?: string[] | null;
+  loadMode?: string | null;
 }
 
 const UNAVAILABLE: MemoryEstimate = {
@@ -173,6 +175,7 @@ function estimateRequestBody(
   return JSON.stringify({
     model_path: payload.modelPath,
     gguf_variant: payload.ggufVariant ?? null,
+    engram_precision: payload.engramPrecision ?? null,
     hf_token: payload.hfToken ?? null,
     native_path_lease: nativePathLease,
     n_ctx: payload.nCtx ?? null,
@@ -199,6 +202,7 @@ function estimateRequestBody(
     selected_gpu_ids: payload.selectedGpuIds ?? null,
     tensor_split: payload.tensorSplit ?? null,
     llama_extra_args: payload.llamaExtraArgs ?? null,
+    load_mode: payload.loadMode ?? null,
   });
 }
 

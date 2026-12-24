@@ -161,6 +161,10 @@ def _worker(rank, world, queue, cfg):
 
         half = _half_module()
         half._SKIP_DEVICE_TYPES = ()
+        if not cfg["direct"]:
+            half._direct_ok = (
+                lambda result, fsdp_params: False
+            )  # FSDP2's own copy-out after widening
         torch.manual_seed(0)
         model = _Model(checkpoint = cfg["checkpoint"], frozen16 = cfg["frozen16"])
         mp = MixedPrecisionPolicy(param_dtype = None, reduce_dtype = torch.float32)
@@ -267,6 +271,7 @@ def _run(tmp_path, **cfg):
         fused = False,
         autocast = "float16",
         frozen16 = False,
+        direct = True,
     )
     base.update(cfg)
     world = base.pop("world", 2)
@@ -328,6 +333,8 @@ def test_half_gather_bitwise_vs_float32_gather(tmp_path, offload, reshard, check
         gathers = 2 if reshard else 1
         assert stats["half_gathers"] == _MARKED * (gathers * 3 * 2 + 1)
         assert stats["widened_groups"] == 3 * (gathers * 3 * 2 + 1)
+        # Widened straight into FSDP2's parameter buffers, no group-sized float32 temporary.
+        assert stats["direct_widened_groups"] == stats["widened_groups"]
         assert stats["rounded_resharded"] == (0 if reshard else 3)
         assert stats["lazy_refreshes"] == 0
         assert (stats["shadow_bytes"] > 0) == offload
@@ -399,6 +406,19 @@ def test_half_gather_unaligned_byte_buffer(tmp_path, offload):
         _bitwise(on[rank], off[rank])
         assert on[rank]["marked"] == _MARKED
         assert on[rank]["stats"]["half_gathers"] > 0
+        assert on[rank]["stats"]["direct_widened_groups"] == on[rank]["stats"]["widened_groups"] > 0
+
+
+@pytest.mark.parametrize("checkpoint", [False, "reentrant"])
+def test_half_gather_fallback_copy_out_bitwise(tmp_path, checkpoint):
+    # Copy-outs the direct widening declines (compile, other shard dims) still widen into a temporary.
+    kw = dict(offload = False, frozen16 = True, steps = 2, checkpoint = checkpoint)
+    on = _run(tmp_path, enabled = True, direct = False, **kw)
+    off = _run(tmp_path, enabled = False, **kw)
+    for rank in (0, 1):
+        _bitwise(on[rank], off[rank])
+        assert on[rank]["stats"]["widened_groups"] > 0
+        assert on[rank]["stats"]["direct_widened_groups"] == 0
 
 
 def test_offload_shadow_freshness_is_not_keyed_on_version_or_pointer():

@@ -10,6 +10,7 @@ const { runBrowserAction } = await import("../src/features/browser/agent/executo
 const { agentChat, answerQuestion, endBrowserAgentRun, stopBrowserAgent } = await import("../src/features/browser/agent/agent-store.ts");
 const { applyFileEdit, numberedLines } = await import("../src/features/browser/agent/file-tab.ts");
 const { browserFile, currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
+const { sandboxHtmlOrigins } = await import("../src/components/assistant-ui/sandbox-html-images.ts");
 
 const globals = globalThis as Record<string, unknown>;
 const policy = { allowedDomains: [], blockedDomains: [] };
@@ -281,4 +282,18 @@ test("a workspace file for a chat that is off screen is refused before any tab o
     globals.__native = undefined;
     globals.__panel = undefined;
   }
+});
+
+test("an edited sandbox page still resolves its images against the sandbox file", async () => {
+  endBrowserAgentRun(RUN);
+  const blob = new Blob(["<h1>Old</h1><img src=a.png>"], { type: "text/html" });
+  const origin = { sessionId: "s", file: "site/index.html" };
+  sandboxHtmlOrigins.set(blob, origin);
+  useBrowserStore.getState().openFile({ blob, name: "index.html", contentType: "text/html", key: "html:origin" });
+  assert.equal((await act("edit_file", { oldText: "Old", newText: "New" })).ok, true);
+  const store = useBrowserStore.getState();
+  const entry = currentEntry(store.tabs.find((tab) => tab.id === store.activeTabId)!);
+  const edited = browserFile(entry.kind === "file" ? entry.fileId : "");
+  assert.notEqual(edited, blob);
+  assert.equal(sandboxHtmlOrigins.get(edited!), origin);
 });

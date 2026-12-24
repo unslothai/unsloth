@@ -49,6 +49,7 @@ import {
   useTrainingConfigStore,
 } from "@/features/training";
 import { type TranslationKey, useT } from "@/i18n";
+import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import {
   Calculator01Icon,
@@ -394,13 +395,19 @@ export function RewardsSection(): ReactElement {
   }, [runPreview]);
 
   const copyReward = async (name: string) => {
-    try {
-      await navigator.clipboard.writeText(await exportReward(name));
-      setCopied(name);
-      window.setTimeout(() => setCopied(null), 1500);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+    let exportError: string | null = null;
+    const ok = await copyToClipboardFrom(() =>
+      exportReward(name).catch((err: unknown) => {
+        exportError = err instanceof Error ? err.message : String(err);
+        throw err;
+      }),
+    );
+    if (!ok) {
+      setActionError(exportError ?? t("linkMenu.copyFailed"));
+      return;
     }
+    setCopied(name);
+    window.setTimeout(() => setCopied(null), 1500);
   };
 
   const removeFromLibrary = async (name: string) => {

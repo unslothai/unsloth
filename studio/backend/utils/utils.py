@@ -4,6 +4,7 @@
 """Shared backend utilities."""
 
 import os
+import sys
 import structlog
 import threading
 from contextvars import ContextVar
@@ -32,6 +33,9 @@ _HF_OFFLINE_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 
 def hf_env_offline() -> bool:
     """True when HF_HUB_OFFLINE or TRANSFORMERS_OFFLINE asks for offline mode. TRANSFORMERS_OFFLINE counts too (the hub reads only HF_HUB_OFFLINE), as does an open force_hf_offline window: hf_environment_restored_for_spawn briefly puts the user's values back, and an env-only check on another thread would then read "online"."""
+    scoped = hub_offline_scope()
+    if scoped is not None:
+        return scoped or hf_user_offline()
     if force_hf_offline_active():
         return True
     for var in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
@@ -361,6 +365,81 @@ _OFFLINE_CONSTANTS = (
 )
 
 
+_hub_offline_scope: "ContextVar[Optional[bool]]" = ContextVar("hub_offline_scope", default = None)
+_offline_switch_users = 0
+
+
+class _OfflineSwitch:
+    """Replaces the hub's offline constant: this context's scope decides, then any forced window, then the constant."""
+
+    def __init__(self, constant) -> None:
+        self.constant = constant
+
+    def __bool__(self) -> bool:
+        scoped = _hub_offline_scope.get()
+        if scoped is None:
+            scoped = _force_offline_depth > 0
+        return scoped or bool(self.constant)
+
+    def __eq__(self, other) -> bool:
+        return bool(self) == other
+
+    def __hash__(self) -> int:
+        return hash(bool(self))
+
+    def __repr__(self) -> str:
+        return repr(bool(self))
+
+
+def _use_offline_switch(*, import_all: bool) -> None:
+    """Call under _force_offline_lock. Only import_all imports transformers, which takes seconds."""
+    global _offline_switch_users
+    import importlib
+
+    for mod_name, attrs in _OFFLINE_CONSTANTS:
+        mod = sys.modules.get(mod_name)
+        if mod is None and (import_all or mod_name.startswith("huggingface_hub")):
+            try:
+                mod = importlib.import_module(mod_name)
+            except Exception:
+                continue
+        for attr in attrs:
+            constant = getattr(mod, attr, None)
+            if constant is not None and not isinstance(constant, _OfflineSwitch):
+                _force_offline_saved.append((mod, attr, constant))
+                setattr(mod, attr, _OfflineSwitch(constant))
+    _offline_switch_users += 1
+
+
+def _release_offline_switch() -> None:
+    global _offline_switch_users
+    _offline_switch_users -= 1
+    if _offline_switch_users == 0:
+        for mod, attr, constant in _force_offline_saved:
+            setattr(mod, attr, constant)
+        _force_offline_saved.clear()
+
+
+def hub_offline_scope() -> Optional[bool]:
+    return _hub_offline_scope.get()
+
+
+@contextmanager
+def hub_scope(offline: bool):
+    """Cache-only if offline, else online even while another request forces offline. The user's offline mode still wins."""
+    with _force_offline_lock:
+        _use_offline_switch(import_all = False)
+    token = _hub_offline_scope.set(offline)
+    _reset_hf_sessions()
+    try:
+        yield
+    finally:
+        _hub_offline_scope.reset(token)
+        with _force_offline_lock:
+            _release_offline_switch()
+        _reset_hf_sessions()
+
+
 def force_hf_offline_active() -> bool:
     """True while a force_hf_offline window is open anywhere in this process. Lets a concurrent caller tell our forced offline apart from one the user set, so it takes its own reference instead of no-opping and losing offline when the first exits. Lock-free: hf_environment_restored_for_spawn holds the lock across Process.start(), and blocking for that window would stall the operation the guard protects; the int read is atomic and the depth rises only after env and constants are already offline."""
     return _force_offline_depth > 0
@@ -378,9 +457,10 @@ def hf_user_offline() -> bool:
 
 
 def force_hf_offline_state() -> tuple[bool, bool]:
-    """Return guard ownership and env presence under one lock."""
     with _force_offline_lock:
-        return _force_offline_depth > 0, "HF_HUB_OFFLINE" in os.environ
+        if _force_offline_depth > 0:
+            return True, _force_offline_saved_env.get("HF_HUB_OFFLINE") is not None
+        return False, "HF_HUB_OFFLINE" in os.environ
 
 
 def _restore_saved_offline_env(environment) -> None:
@@ -438,52 +518,32 @@ def hf_environment_restored_for_spawn():
 @contextmanager
 def force_hf_offline():
     """Force HF offline for this block, in-process. Env vars alone are too late once running: huggingface_hub and transformers read their offline constants at import and sessions cache a non-offline adapter, so flip the constants and rebuild the sessions to make hub calls fail fast. All restored on exit."""
-    global _force_offline_depth, _force_offline_saved, _force_offline_saved_env
-    import importlib
+    global _force_offline_depth, _force_offline_saved_env
 
     with _force_offline_lock:
+        # First, so a module it imports does not read the "1" set below as the user's.
+        _use_offline_switch(import_all = True)
         if _force_offline_depth == 0:
-            saved: list = []
-            saved_env: dict = {}
-            # Snapshot constants BEFORE forcing the env, else a module imported inside the window reads the "1".
-            for mod_name, attrs in _OFFLINE_CONSTANTS:
-                try:
-                    mod = importlib.import_module(mod_name)
-                except Exception:
-                    continue
-                for attr in attrs:
-                    if hasattr(mod, attr):
-                        saved.append((mod, attr, getattr(mod, attr)))
+            _force_offline_saved_env = {key: os.environ.get(key) for key in _OFFLINE_ENV_KEYS}
             for key in _OFFLINE_ENV_KEYS:
-                saved_env[key] = os.environ.get(key)
                 os.environ[key] = "1"
-            for mod, attr, _ in saved:
-                try:
-                    setattr(mod, attr, True)
-                except Exception:
-                    pass
-            _force_offline_saved = saved
-            _force_offline_saved_env = saved_env
-            _reset_hf_sessions()
         _force_offline_depth += 1
+        if _force_offline_depth == 1:
+            _reset_hf_sessions()
     try:
         yield
     finally:
         with _force_offline_lock:
             _force_offline_depth -= 1
             if _force_offline_depth == 0:
-                for mod, attr, val in _force_offline_saved:
-                    try:
-                        setattr(mod, attr, val)
-                    except Exception:
-                        pass
-                _force_offline_saved = []
                 for key, val in _force_offline_saved_env.items():
                     if val is None:
                         os.environ.pop(key, None)
                     else:
                         os.environ[key] = val
                 _force_offline_saved_env = {}
+            _release_offline_switch()
+            if _force_offline_depth == 0:
                 _reset_hf_sessions()
 
 
@@ -666,7 +726,9 @@ def checkpoint_directory_is_complete(root: Path, weights = None) -> bool:
                 continue
             module_root = root.joinpath(*relative.parts)
             # A declared module the directory lacks entirely is a torn checkpoint whatever the others hold; existence is the whole test, since config-only modules have no weight family.
-            if module_root != root and not module_root.is_dir():
+            # sentence-transformers before 6 saves no files for Normalize, so a download has no folder for it.
+            fileless = str(module.get("type")).rpartition(".")[2] == "Normalize"
+            if module_root != root and not module_root.is_dir() and not fileless:
                 return False
             if any(path == module_root or module_root in path.parents for path in weights):
                 roots.append(module_root)
@@ -838,7 +900,9 @@ def log_and_http_error(
         emitter.warning(f"{event}: {error}")
     else:
         emitter.error(f"{event}: {error}", exc_info = error)
-    return HTTPException(status_code = status_code, detail = public_message, headers = headers)
+    response_error = HTTPException(status_code = status_code, detail = public_message, headers = headers)
+    response_error._unsloth_error_logged = True
+    return response_error
 
 
 @contextmanager

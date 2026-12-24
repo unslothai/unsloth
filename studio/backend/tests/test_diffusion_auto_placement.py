@@ -1338,3 +1338,70 @@ def test_planned_encoder_split_records_its_encode_headroom(monkeypatch):
     d = _planned_split(monkeypatch, dit = 6000, te = 12000, vae = 6000, need = 6400)
     assert d.one_card.estimates["multigpu_secondary_headroom_mib"] == mg.TEXT_ENCODER_HEADROOM_MIB
     assert mg.encoder_working_mib(d.pipe) == mg.TEXT_ENCODER_HEADROOM_MIB
+
+
+def _masked_host(
+    monkeypatch,
+    mask: str,
+    visible: list,
+    physical: int = 2,
+    from_smi: bool = True,
+):
+    from utils.hardware import hardware as hw
+
+    host = Host([Card(i, T4, 300) for i in range(physical)], mask = visible)
+    host.install(monkeypatch)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    monkeypatch.setattr(hw, "get_physical_gpu_count", lambda: physical)
+    monkeypatch.setattr(hw, "_physical_gpu_count_from_smi", from_smi)
+    return host
+
+
+def test_masked_multi_gpu_host_says_why_automatic_uses_one_card(monkeypatch, caplog):
+    # Before: a mask hiding the second card left status multi_gpu null and logged nothing.
+    _masked_host(monkeypatch, "0", [0])
+    selection, note = mg.one_card_note(None, mg.AUTOMATIC_ORDINALS)
+    assert selection is None and note is not None and note.automatic
+    assert note.primary == 0
+    assert "1 of the 2 CUDA cards" in note.reason and "CUDA_VISIBLE_DEVICES=0" in note.reason
+    pipe = _Pipe()
+    assert mg.record_one_card_note(pipe, note)
+    decision = mg.placement_status(pipe)["decision"]
+    assert decision["chosen"] == "one_card" and decision["automatic"] is True
+    assert "1 of the 2 CUDA cards" in decision["summary"]
+
+
+@pytest.mark.parametrize(
+    "mask, visible, physical, from_smi",
+    [
+        (None, [0], 1, True),
+        ("0", [0], 1, True),
+        ("0", [0], 2, False),
+        ("", [], 2, True),
+    ],
+)
+def test_single_gpu_and_unconfirmed_hosts_stay_silent(
+    monkeypatch, mask, visible, physical, from_smi
+):
+    _masked_host(monkeypatch, "0" if mask is None else mask, visible, physical, from_smi)
+    if mask is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    assert mg.automatic_selection_and_reason(0) == (None, None)
+    assert mg.one_card_note(0, mg.AUTOMATIC_ORDINALS) == (None, None)
+
+
+def test_masked_host_note_respects_the_kill_switch(monkeypatch):
+    _masked_host(monkeypatch, "1", [1])
+    monkeypatch.setenv(mg.MULTIGPU_ENV, "0")
+    assert mg.one_card_note(0, mg.AUTOMATIC_ORDINALS) == (None, None)
+
+
+def test_two_visible_cards_keep_the_automatic_selection(monkeypatch):
+    _masked_host(monkeypatch, "0,1", [0, 1])
+    selection, note = mg.automatic_selection_and_reason(0)
+    assert (
+        note is None
+        and selection is not None
+        and selection.automatic
+        and selection.secondaries == (1,)
+    )

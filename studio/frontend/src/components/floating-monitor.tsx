@@ -75,6 +75,7 @@ import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { Cancel01Icon, DragDropVerticalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ChipIcon } from "@/lib/hugeicons-derived";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 
 function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
@@ -108,6 +109,7 @@ function MonitorSection({
 // A busy GPU is the normal case: only heat warns.
 function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   return (
     <>
       {row.loadPct !== null && (
@@ -123,7 +125,7 @@ function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
         <MeterRow
           label={t("settings.resources.liveMonitor.temperature")}
           hint={t("settings.resources.liveMonitor.temperatureHint")}
-          readout={formatTemperature(row.temperatureC)}
+          readout={formatTemperature(row.temperatureC, temperatureUnit)}
           percent={row.temperatureC}
           level={temperatureLevel(row.temperatureC)}
           compact={true}
@@ -153,6 +155,7 @@ const TELEMETRY_LINE_TEXT = {
 
 function TelemetryLine({ row }: { row: GpuTelemetryRow }) {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   const parts = [
     row.loadPct !== null && {
       key: "load",
@@ -162,7 +165,7 @@ function TelemetryLine({ row }: { row: GpuTelemetryRow }) {
     row.temperatureC !== null && {
       key: "temperature",
       title: t("settings.resources.liveMonitor.temperature"),
-      text: formatTemperature(row.temperatureC),
+      text: formatTemperature(row.temperatureC, temperatureUnit),
       className: TELEMETRY_LINE_TEXT[temperatureLevel(row.temperatureC)],
     },
     row.powerDrawW !== null && {
@@ -643,10 +646,11 @@ function FloatingMonitorPanel({
         className={cn(
           // transition-none: reduce motion's 0.01ms duration otherwise turns the drop's transform to
           // left/top handoff into a transition, and the compositor paints a frame at the start spot.
-          "settings-surface glass-card bg-background pointer-events-auto absolute flex max-h-full w-64 transition-none max-w-full cursor-grab select-none active:cursor-grabbing flex-col overflow-hidden rounded-xl border border-border/70 px-4 pt-3 pb-4 font-heading [box-shadow:var(--composer-shadow)] ring-0",
+          "settings-surface glass-card bg-background pointer-events-auto modal-pe-live absolute flex max-h-full w-64 transition-none max-w-full cursor-grab select-none active:cursor-grabbing flex-col overflow-hidden rounded-xl border border-border/70 px-4 pt-3 pb-4 font-heading [box-shadow:var(--composer-shadow)] ring-0",
           layout ? "top-0 left-0" : "right-0 bottom-0",
         )}
         data-testid="floating-monitor"
+        data-floating-panel=""
         // Takes its own clicks over a macOS browser page (native-view.ts).
         data-native-clickable=""
         // biome-ignore lint/a11y/useSemanticElements: a floating panel landmark on the shared layout hook's div.

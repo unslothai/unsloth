@@ -10,6 +10,7 @@ import json
 import math
 import os
 import random as _random
+import re
 import resource
 import socket
 import subprocess
@@ -563,15 +564,49 @@ def _llama_server_completion(
                 server.kill()
 
 
-def _reload_gguf(save_dir: Path, metrics: dict) -> int:
-    llama_cli = _find_llama_binary("llama-cli")
-    # Studio's prebuilt llama.cpp bundle ships llama-server but no llama-cli.
-    llama_server = None if llama_cli else _find_llama_binary("llama-server")
-    if llama_cli is None and llama_server is None:
+def _run_llama(argv: list[str], timeout: int, metrics: dict, stdin: str) -> str:
+    try:
+        proc = subprocess.run(argv, capture_output = True, text = True, timeout = timeout, input = stdin)
+    except subprocess.TimeoutExpired as exc:
+
+        def _decode(stream) -> str:
+            if isinstance(stream, bytes):
+                return stream.decode("utf-8", errors = "replace")
+            return stream or ""
+
+        print(f"  [reload:gguf] TIMEOUT running: {' '.join(argv)}", flush = True)
+        print(f"  [reload:gguf] TIMEOUT stdout:\n{_decode(exc.stdout)[:1000]}", flush = True)
+        print(f"  [reload:gguf] TIMEOUT stderr:\n{_decode(exc.stderr)[:1000]}", flush = True)
+        raise
+    metrics["llama_returncode"] = proc.returncode
+    metrics["stdout_head"] = (proc.stdout or "")[:1500]
+    metrics["stderr_head"] = (proc.stderr or "")[:600]
+    if proc.returncode != 0:
         raise SystemExit(
-            "llama-cli or llama-server not found under $UNSLOTH_LLAMA_CPP_PATH, "
+            f"{Path(argv[0]).name} exit {proc.returncode}; stderr head: {proc.stderr[:400]}"
+        )
+    return proc.stdout or ""
+
+
+def _llama_cli_reply(stdout: str) -> str:
+    _, found, reply = stdout.rpartition(PROMPT.strip())
+    if not found:
+        return ""
+    return re.split(r"\n\s*\[ Prompt:|\n\s*> ?/|\n\s*Exiting\.\.\.", reply, maxsplit = 1)[0].strip()
+
+
+def _reload_gguf(save_dir: Path, metrics: dict) -> int:
+    # llama-cli comes last: it wraps the prompt in the chat template, where a raw-trained model may stop at once.
+    names = ("llama-server", "llama-completion", "llama-cli")
+    tool = next(
+        ((name, binary) for name in names if (binary := _find_llama_binary(name)) is not None), None
+    )
+    if tool is None:
+        raise SystemExit(
+            f"{', '.join(names)} not found under $UNSLOTH_LLAMA_CPP_PATH, "
             "~/.unsloth/llama.cpp, or ./llama.cpp"
         )
+    name, binary = tool
 
     gguf_files = sorted(save_dir.glob("*.gguf"))
     if not gguf_files:
@@ -595,63 +630,39 @@ def _reload_gguf(save_dir: Path, metrics: dict) -> int:
         n_gpu_layers,
         "--no-warmup",
     ]
+    once = ["-p", PROMPT, "-n", n_predict, "--temp", "0", "--seed", str(SEED)]
 
-    if llama_cli is None:
-        with Phase("reload_gguf", metrics):
-            output = _llama_server_completion(llama_server, flags, n_predict, reload_timeout)
-        metrics["generation"] = output[:1500]
-        print(f"  [reload:gguf] llama-server completion: {output!r}", flush = True)
-        body = output.strip()
-    else:
-        argv = [
-            str(llama_cli),
-            *flags,
-            "-p",
-            PROMPT,
-            "-n",
-            n_predict,
-            "--temp",
-            "0",
-            "--seed",
-            str(SEED),
-        ]
-        with Phase("reload_gguf", metrics):
-            try:
-                proc = subprocess.run(
-                    argv,
-                    capture_output = True,
-                    text = True,
-                    timeout = reload_timeout,
-                    # Newer llama.cpp keeps llama-cli in chat mode; exit after one reply.
-                    input = "/exit\n",
-                )
-            except subprocess.TimeoutExpired as exc:
+    metrics["llama_tool"] = name
+    with Phase("reload_gguf", metrics):
+        if name == "llama-server":
+            reply = _llama_server_completion(binary, flags, n_predict, reload_timeout)
+        elif name == "llama-completion":
+            argv = [str(binary), *flags, *once, "-no-cnv", "--no-display-prompt"]
+            reply = _run_llama(argv, reload_timeout, metrics, stdin = "")
+            reply = reply.strip().removesuffix("[end of text]")
+        else:
+            # Newer llama.cpp keeps llama-cli in chat mode; exit after one reply.
+            argv = [str(binary), *flags, *once]
+            reply = _llama_cli_reply(_run_llama(argv, reload_timeout, metrics, stdin = "/exit\n"))
+    reply = reply.strip()
+    metrics["generation"] = reply[:1500]
+    metrics["gguf_has_expected"] = EXPECT_IN_OUTPUT in reply
+    print(f"  [reload:gguf] {name} reply: {reply!r}", flush = True)
 
-                def _decode(stream) -> str:
-                    if isinstance(stream, bytes):
-                        return stream.decode("utf-8", errors = "replace")
-                    return stream or ""
-
-                print(f"  [reload:gguf] TIMEOUT running: {' '.join(argv)}", flush = True)
-                print(f"  [reload:gguf] TIMEOUT stdout:\n{_decode(exc.stdout)[:1000]}", flush = True)
-                print(f"  [reload:gguf] TIMEOUT stderr:\n{_decode(exc.stderr)[:1000]}", flush = True)
-                raise
-
-        output = proc.stdout or ""
-        metrics["llama_cli_returncode"] = proc.returncode
-        metrics["generation"] = output[:1500]
-        metrics["stderr_head"] = (proc.stderr or "")[:600]
-        print(f"  [reload:gguf] stdout (head):\n{output[:800]}", flush = True)
-        if proc.returncode != 0:
-            raise SystemExit(f"llama-cli exit {proc.returncode}; stderr head: {proc.stderr[:400]}")
-        body = output.replace(PROMPT, "", 1).strip()
-
-    # llama.cpp samples differently than mlx_lm, so record EXPECT_IN_OUTPUT without gating.
-    metrics["gguf_has_expected"] = EXPECT_IN_OUTPUT in output
-    assert len(body) >= 4, f"GGUF reload produced no usable output for {PROMPT!r}: {output[:400]!r}"
-
+    merged_path = save_dir.parent / "merged_reload_metrics.json"
+    merged = ""
+    if merged_path.exists():
+        merged = (json.loads(merged_path.read_text()).get("generation") or "").strip()
+    metrics["merged_generation_ref"] = merged
+    metrics["gguf_starts_like_merged"] = bool(merged) and reply[:4] == merged[:4]
     metrics["final_peak_rss_gb"] = round(_peak_rss_gb(), 3)
     _write_metrics(save_dir.parent / "gguf_reload_metrics.json", metrics)
+
+    assert reply, f"the GGUF model gave an empty reply to {PROMPT!r} ({name})"
+    if merged and name != "llama-cli":
+        assert metrics[
+            "gguf_starts_like_merged"
+        ], f"the GGUF model answers {reply!r}, the merged 16-bit model {merged!r}"
     return 0
 
 

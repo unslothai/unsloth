@@ -1249,7 +1249,10 @@ def blackholed_hub(monkeypatch):
         monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", metadata)
         yield seen
         return
-    import httpx
+    from huggingface_hub.utils import _http as hub_http
+
+    # The httpx flavour huggingface_hub's client is built on: httpx on 1.x, httpx2 on 2.x.
+    httpx = getattr(hub_http, "httpx2", None) or getattr(hub_http, "httpx")
 
     def handler(request):
         seen.append(str(request.url))

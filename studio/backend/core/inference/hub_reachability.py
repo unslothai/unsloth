@@ -21,18 +21,32 @@ class HubUnreachableError(ConnectionError):
     """A ``ConnectionError`` so existing transport-failure handling takes it unchanged."""
 
 
+def httpx_modules() -> tuple:
+    """The httpx flavours huggingface_hub may raise from: httpx on 1.x, httpx2 on 2.x. Their exception classes
+    are unrelated, so a check against httpx alone misses every 2.x transport error."""
+    found = []
+    try:
+        import httpx
+        found.append(httpx)
+    except ImportError:
+        pass
+    try:
+        import httpx2
+        found.append(httpx2)
+    except ImportError:
+        pass
+    return tuple(found)
+
+
 def connection_failed(exc: BaseException) -> bool:
     """Not proxy errors: huggingface_hub raises those instead of falling back to the cache."""
     if isinstance(exc, HubUnreachableError):
         return True
-    try:
-        import httpx
+    for httpx in httpx_modules():
         if isinstance(exc, httpx.ProxyError):
             return False
         if isinstance(exc, (httpx.ConnectError, httpx.TimeoutException)):
             return True
-    except ImportError:
-        pass
     try:
         import requests
         if isinstance(exc, requests.exceptions.ProxyError):
@@ -42,6 +56,38 @@ def connection_failed(exc: BaseException) -> bool:
     except ImportError:
         pass
     return isinstance(exc, (OSError, TimeoutError)) and not hasattr(exc, "response")
+
+
+def _status(exc: BaseException) -> Optional[int]:
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def hub_unanswered(exc: BaseException) -> bool:
+    """The Hub said nothing about the repo: no connection, a timeout, offline mode, a rate limit (429) or a server
+    error (5xx). A fully cached copy is as good as its answer then; 401 / 403 / 404 are real answers and stay fatal."""
+    if connection_failed(exc):
+        return True
+    for httpx in httpx_modules():
+        # A connection dropped mid-request (reset, TLS read / write, early close): no answer either. Not ProxyError.
+        if isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError)):
+            return True
+    try:
+        import requests
+
+        # huggingface_hub 0.x: the body dropped mid-response.
+        if isinstance(exc, requests.exceptions.ChunkedEncodingError):
+            return True
+    except ImportError:
+        pass
+    try:
+        from huggingface_hub.errors import OfflineModeIsEnabled
+        if isinstance(exc, OfflineModeIsEnabled):
+            return True
+    except ImportError:
+        pass
+    status = _status(exc)
+    return status is not None and (status == 429 or 500 <= status < 600)
 
 
 def endpoint() -> str:

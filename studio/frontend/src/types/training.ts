@@ -2,11 +2,22 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export type ModelType = "vision" | "audio" | "embeddings" | "text" | "decision";
-export type TrainingMethod = "qlora" | "lora" | "full" | "cpt";
+export type TrainingMethod =
+  | "qlora"
+  | "lora"
+  | "full"
+  | "cpt"
+  | "grpo"
+  | "preference";
 
 export function isTrainingMethod(value: unknown): value is TrainingMethod {
   return (
-    value === "qlora" || value === "lora" || value === "full" || value === "cpt"
+    value === "qlora" ||
+    value === "lora" ||
+    value === "full" ||
+    value === "cpt" ||
+    value === "grpo" ||
+    value === "preference"
   );
 }
 
@@ -41,7 +52,13 @@ export interface GrpoRewardSelection {
 }
 
 export function isAdapterMethod(method: TrainingMethod): boolean {
-  return method === "lora" || method === "qlora" || method === "cpt";
+  return (
+    method === "lora" ||
+    method === "qlora" ||
+    method === "cpt" ||
+    method === "grpo" ||
+    method === "preference"
+  );
 }
 export type DatasetSource = "huggingface" | "upload" | "s3";
 
@@ -60,6 +77,7 @@ export type LoraBasePrecision =
   | "default"
   | "fp8"
   | "fp8_block"
+  | "fp8_block_experts"
   | "fp8_lora"
   | "nvfp4"
   | "mxfp4";
@@ -68,6 +86,7 @@ export const LORA_BASE_PRECISIONS: readonly LoraBasePrecision[] = [
   "fp8_lora",
   "fp8",
   "fp8_block",
+  "fp8_block_experts",
   "nvfp4",
   "mxfp4",
 ];

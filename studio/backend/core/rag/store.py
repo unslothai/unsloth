@@ -14,13 +14,17 @@ import sqlite3
 import struct
 import sys
 import threading
+import unicodedata
 import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
 
+from loggers import get_logger
 from storage import rag_db
 
 from . import config, vec_cache
+
+logger = get_logger(__name__)
 
 
 def kb_scope(kb_id: str) -> str:
@@ -68,10 +72,61 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-_TOKEN = re.compile(r"\w+", re.UNICODE)
+# Combining marks stay inside the word; FTS5 reads the quoted word as its fragments in order. Unspaced scripts
+# (Thai, Lao, Myanmar, Khmer, Tai, Javanese, Balinese) and kana voicing marks stay split: CJK becomes bigrams.
+_UNSPACED_OR_SELECTOR = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u1980-\u19df\u1a00-\u1aaf\u1b00-\u1b7f\ua980-\ua9ff"
+    "\uaa60-\uaadf\ufe00-\ufe0f]"
+)
+
 _CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
+
+
+def _class(chars) -> str:
+    # Ranges, not ~2000 literals: sre scans a literal list per non-word character.
+    runs = []
+    for c in sorted(map(ord, chars)):
+        if runs and runs[-1][1] == c - 1:
+            runs[-1][1] = c
+        else:
+            runs.append([c, c])
+    return "".join(re.escape(chr(a)) + ("-" + re.escape(chr(b)) if b > a else "") for a, b in runs)
+
+
+_MARKS = [
+    c
+    for c in map(chr, range(0x20000))
+    if unicodedata.category(c) in ("Mn", "Mc")
+    and not _UNSPACED_OR_SELECTOR.match(c)
+    and not _CJK_RUN.match(c)
+]
+_TOKEN = re.compile(f"\\w[\\w{_class(_MARKS)}]*", re.UNICODE)
+_NON_LATIN_MARK = re.compile("[%s]" % _class(c for c in _MARKS if not "\u0300" <= c <= "\u036f"))
+# NFC leaves these decomposed (e.g. nukta letters), so an index may hold either spelling.
+_EXCLUDED = {
+    unicodedata.normalize("NFD", c): c
+    for c in map(chr, range(0x20000))
+    if len(unicodedata.normalize("NFC", c)) > 1
+}
+_EXCLUDED_RE = re.compile("|".join(sorted(map(re.escape, _EXCLUDED), key = len, reverse = True)))
+_FRAGMENT = re.compile(r"[^\W_]+")
 # Quotes mark a word being named rather than used; non-greedy and single-line so an unclosed quote spans nothing.
 _QUOTED = re.compile(r"\"([^\"\n]+)\"|\u201c([^\u201d\n]+)\u201d|'([^'\n]+)'|`([^`\n]+)`")
+
+
+def _spellings(word: str) -> list[str]:
+    if word.isascii():
+        return [word]
+    nfd = unicodedata.normalize("NFD", word)
+    if not _NON_LATIN_MARK.search(nfd):
+        return [word]
+    composed = _EXCLUDED_RE.sub(lambda m: _EXCLUDED[m.group()], nfd)
+    # unicode61 splits at marks, so spellings with one fragment sequence are one phrase; a repeat doubles its bm25.
+    # Its Unicode 6.1 tables keep newer astral marks inside tokens, so those words keep every spelling.
+    by_fragments = {}
+    for s in (word, unicodedata.normalize("NFC", word), nfd, composed):
+        by_fragments.setdefault(tuple(_FRAGMENT.findall(s)) if max(s) <= "\uffff" else s, s)
+    return list(by_fragments.values())
 
 
 def _terms(token: str) -> list[str]:
@@ -80,7 +135,7 @@ def _terms(token: str) -> list[str]:
         if i % 2:
             terms.extend(" ".join(part[j : j + 2]) for j in range(max(1, len(part) - 1)))
         elif part:
-            terms.append(part)
+            terms.extend(_spellings(part))
     return terms
 
 
@@ -123,7 +178,7 @@ def _is_identifier(token: str, raw_tokens: frozenset[str]) -> bool:
     if _HAS_DIGIT.search(token):
         # A bare number needs LENGTH to be a name, else "answer in 2 sentences" filters the archive on "2".
         return bool(_HAS_LETTER.search(token)) or len(token) >= 3
-    return len(token) >= 3 and token.upper() in raw_tokens
+    return len(token) >= 3 and token.upper() != token and token.upper() in raw_tokens
 
 
 def conversation_match_queries(query: str) -> list[str]:
@@ -144,7 +199,9 @@ def conversation_match_queries(query: str) -> list[str]:
     permissive = _or_terms(content)
     if not identifiers:
         return [permissive]
-    focused = " OR ".join('"' + " ".join(rag_db.fts_text(t).split()) + '"' for t in identifiers)
+    focused = " OR ".join(
+        '"' + " ".join(rag_db.fts_text(s).split()) + '"' for t in identifiers for s in _spellings(t)
+    )
     return [focused] if focused == permissive else [focused, permissive]
 
 
@@ -456,15 +513,33 @@ def add_chunks(
     chunks,
     vectors,
     regions = None,
+    *,
+    model_name: str | None = None,
 ) -> None:
     """Incrementally index one document's chunks into chunks + FTS5 + vec0.
     ``vectors`` parallels ``chunks``; optional ``regions`` (also parallel) holds
-    per-chunk PDF highlight rects, stored as JSON."""
+    per-chunk PDF highlight rects, stored as JSON. ``model_name`` made ``vectors``; see ``vectors_refused``."""
     if len(vectors) != len(chunks):
         # zip() below would silently drop the unpaired chunks from all three indexes.
         raise ValueError(
             f"{len(chunks)} chunks but {len(vectors)} vectors for document {document_id}"
         )
+    if not conn.in_transaction:
+        # The width check and the write must share one lock, or another writer resizes in between.
+        conn.execute("BEGIN IMMEDIATE")
+    if len(vectors) and vectors_refused(
+        conn, len(vectors[0]), model_name, _vector_identity(conn, document_id)
+    ):
+        logger.warning(
+            "Not writing %s vectors for document %s: the embedding model changed while it was "
+            "indexing. Re-embed documents to restore its dense search.",
+            model_name,
+            document_id,
+        )
+        add_lexical_chunks(conn, scope, document_id, chunks, regions)
+        rag_db.mark_vectors_dropped(conn, document_id)
+        conn.commit()
+        return
     if len(vectors):
         rag_db.ensure_vec(conn, len(vectors[0]), document_id)
     epoch_before = vec_cache.read_epoch(conn, scope) if vec_cache.enabled() else None
@@ -512,10 +587,48 @@ def add_chunks(
         )
 
 
-def add_lexical_chunks(conn: sqlite3.Connection, scope: str, document_id: str, chunks) -> None:
+def _vector_identity(conn: sqlite3.Connection, document_id: str) -> str | None:
+    """The identity ``document_id``'s vectors were encoded under, without another writer's drop mark."""
+    row = conn.execute(
+        "SELECT embedding_model FROM documents WHERE id=?", (document_id,)
+    ).fetchone()
+    identity = row["embedding_model"] if row else None
+    return identity.removeprefix(rag_db.VECTORS_DROPPED) if identity else None
+
+
+def vectors_refused(
+    conn: sqlite3.Connection, dim: int, model_name: str | None, identity: str | None
+) -> bool:
+    """True when writing would resize ``chunks_vec`` (dropping every other document's vectors) for a model, or
+    connection server, that is no longer selected, or when the setting cannot be read. Call under the write lock."""
+    if model_name is None:
+        return False
+    existing = rag_db.vec_table_dim(conn)
+    if existing is None or existing == int(dim):
+        return False
+    try:
+        # Uncached: the switch may have been saved moments ago, or by another process.
+        if config.effective_embedding_model(fresh = True) != model_name:
+            return True
+        return bool(identity) and _connection_moved(model_name, identity)
+    except Exception:  # noqa: BLE001 - unverified: text-only is recoverable, a wrong resize is not
+        logger.warning("Could not read the selected embedding model", exc_info = True)
+        return True
+
+
+def add_lexical_chunks(
+    conn: sqlite3.Connection,
+    scope: str,
+    document_id: str,
+    chunks,
+    regions = None,
+) -> None:
     """chunks + FTS5 rows only, no vec0 row: keyword search finds them, dense search never does. Uncommitted."""
-    for chunk in chunks:
-        _insert_chunk(conn, scope, document_id, chunk, None)
+    for i, chunk in enumerate(chunks):
+        chunk_regions = regions[i] if regions and i < len(regions) else None
+        _insert_chunk(
+            conn, scope, document_id, chunk, json.dumps(chunk_regions) if chunk_regions else None
+        )
 
 
 def _connection_moved(model_name: str, identity: str) -> bool:
@@ -1122,7 +1235,8 @@ def chunks_by_id(conn: sqlite3.Connection, ids) -> dict:
     placeholders = ",".join("?" * len(ids))
     rows = conn.execute(
         f"SELECT c.id, c.text, c.document_id, c.chunk_index, c.page_number, "
-        f"c.source_page_index, d.filename, d.archive_ordinal, d.created_at, "
+        f"c.source_page_index, c.page_char_start, c.page_char_end, "
+        f"d.filename, d.archive_ordinal, d.created_at, "
         f"d.rowid AS document_rowid "
         f"FROM chunks c JOIN documents d ON d.id=c.document_id "
         f"WHERE c.id IN ({placeholders}) AND NOT EXISTS "

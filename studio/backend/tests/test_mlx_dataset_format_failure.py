@@ -15,17 +15,19 @@ import pytest
 import core.training.worker as _worker
 
 
-def _format_block():
-    """The `elif format_type:` branch of _run_mlx_training, which formats the dataset."""
+def _format_block(test = "format_type"):
+    """The `elif format_type:` or `elif is_vlm:` branch of _run_mlx_training, which formats the dataset."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(_worker._run_mlx_training)))
     for node in ast.walk(tree):
         if not isinstance(node, ast.If):
             continue
         branches = [node] + [o for o in node.orelse if isinstance(o, ast.If)]
         for branch in branches:
-            if ast.unparse(branch.test) == "format_type":
+            if ast.unparse(branch.test) == test and "format_and_template_dataset(" in ast.unparse(
+                branch
+            ):
                 return branch
-    raise AssertionError("could not locate the `elif format_type:` block")
+    raise AssertionError(f"could not locate the `elif {test}:` block")
 
 
 def _run(
@@ -34,9 +36,10 @@ def _run(
     eval_success = True,
     eval_warning = None,
     formatted_eval = "FORMATTED_EVAL",
+    branch = "format_type",
 ):
     """Runs the real block lifted from _run_mlx_training, which runs only on Apple Silicon."""
-    block = compile(ast.Module(body = _format_block().body, type_ignores = []), "<fmt>", "exec")
+    block = compile(ast.Module(body = _format_block(branch).body, type_ignores = []), "<fmt>", "exec")
     events = []
     calls = {"n": 0}
 
@@ -61,6 +64,10 @@ def _run(
             "hf_dataset": "local",
             "custom_format_mapping": None,
             "prefer_native_alpaca": False,
+            "config": {},
+            "mlx_max_train_rows_seed": 3407,
+            "vision_image_size": None,
+            "_adapt_for_mlx_vlm": lambda rows, **_kw: rows,
             "eval_enabled": True,
             "_fmt_progress": lambda **_kw: None,
             "_send": lambda kind, **kw: events.append((kind, kw)),
@@ -83,15 +90,20 @@ def _run(
     }
 
 
-def test_a_failed_train_dataset_stops_the_run():
-    result = _run(train_success = False)
+both_branches = pytest.mark.parametrize("branch", ["format_type", "is_vlm"])
+
+
+@both_branches
+def test_a_failed_train_dataset_stops_the_run(branch):
+    result = _run(train_success = False, branch = branch)
 
     assert result["error"] is not None
     assert result["dataset"] == "RAW_TRAIN", "the untemplated dataset must not reach training"
 
 
-def test_a_failed_eval_dataset_stops_the_run():
-    result = _run(eval_success = False)
+@both_branches
+def test_a_failed_eval_dataset_stops_the_run(branch):
+    result = _run(eval_success = False, branch = branch)
 
     assert result["error"] is not None
     assert result["eval_dataset"] == "RAW_EVAL"
