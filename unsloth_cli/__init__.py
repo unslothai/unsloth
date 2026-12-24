@@ -59,15 +59,13 @@ _orig_argv = getattr(_sys, "orig_argv", [])
 _runs_unsloth_cli = "-munsloth_cli" in _orig_argv or any(
     a == "-m" and b == "unsloth_cli" for a, b in zip(_orig_argv, _orig_argv[1:])
 )
-# A DLL Windows refuses (Smart App Control) or cannot read fails its import instead of opening a box. Before typer and
-# the command modules load native libraries; child processes inherit the mode. The backend's main.py does the same for
-# itself, but the CLI cannot import its helper this early.
+# Before typer and the command modules load native libraries; the backend helper is not importable this early, so inline it.
 if _sys.platform == "win32" and (_is_entry_point or (_entry_base == "-m" and _runs_unsloth_cli)):
     try:
         import ctypes as _ctypes
         _kernel32 = _ctypes.WinDLL("kernel32")
         _kernel32.SetErrorMode(_kernel32.GetErrorMode() | 0x0001)  # SEM_FAILCRITICALERRORS
-    except Exception:  # noqa: BLE001 -- best effort; the command still runs
+    except Exception:  # noqa: BLE001
         pass
 if (_is_entry_point or (_entry_base == "-m" and _runs_unsloth_cli)) and _sys.argv[1:2] == [
     "install-kernels"

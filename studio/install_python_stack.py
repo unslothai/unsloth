@@ -1235,7 +1235,7 @@ _TORCH_PROBE_MARKER = "UNSLOTH_TORCH_PROBE|"
 # Five states share exit 1, so callers (CI) read this line to see which input decided.
 _AMD_FASTPATH_DECISION_MARKER = "UNSLOTH_AMD_FASTPATH|"
 
-# Windows can refuse a library on its first load (Smart App Control) and allow it in a later process.
+# Windows can refuse a library on its first load and allow it in a later process.
 _TORCH_PROBE_REFUSED_ATTEMPTS = 3
 _TORCH_PROBE_REFUSED_DELAY_S = 5.0
 
@@ -1247,7 +1247,6 @@ def _invalidate_torch_runtime_probe() -> None:
 
 
 def _torch_import_refusal(probe: "subprocess.CompletedProcess[str]") -> "str | None":
-    """Why a Windows application control policy refused the probe's ``import torch``, else None."""
     if probe.returncode == 0:
         return None
     reason = code_integrity_block_reason(probe.stderr) or code_integrity_block_reason(
@@ -1256,12 +1255,12 @@ def _torch_import_refusal(probe: "subprocess.CompletedProcess[str]") -> "str | N
     # Windows translates the text of the error, never its number.
     if reason is None and re.search(r"\[WinError (?:1260|4551)\]", str(probe.stderr)):
         reason = "an Application Control policy blocked one of its files"
-    # A failed signature check can also be a damaged file, which a reinstall does repair.
+    # Only policy refusals count: a failed signature check can be a damaged file, which a reinstall repairs.
     return reason if reason and "Control" in reason else None
 
 
 def _torch_version_py_value(name: str) -> str:
-    """One string assignment from torch/version.py ("" when absent or None), without importing torch."""
+    """Reads torch/version.py as text: importing torch is what Windows refused."""
     try:
         spec = importlib.util.find_spec("torch")
         text = (
@@ -1297,9 +1296,7 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
     these paths exist to rescue) could hang an update for many minutes before the first
     on-disk fallback ran. One probe per repair point bounds that at a single 90s wait.
 
-    An import Windows refuses by policy is asked again in a fresh process. If it stays
-    refused, the answer comes from torch/version.py and reads as importable: the wheel is
-    not broken, and a forced reinstall would only fetch the same files again.
+    A policy refusal is retried in a new process; if it stays refused, the wheel is not broken, so no reinstall.
     """
     global _TORCH_RUNTIME_PROBE, _TORCH_RUNTIME_XPU
     if _TORCH_RUNTIME_PROBE is not None:
@@ -13021,8 +13018,7 @@ def install_python_stack() -> int:
 
 
 if __name__ == "__main__":
-    # The import probes run in children, which inherit this: a DLL Windows refuses (Smart App Control) fails the probe
-    # instead of holding it on an error box until it times out.
+    # Probe children inherit this, so a DLL Windows refuses fails the probe instead of waiting on an error box.
     turn_windows_loader_error_boxes_off()
     if sys.argv[1:] == ["--amd-torch-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.

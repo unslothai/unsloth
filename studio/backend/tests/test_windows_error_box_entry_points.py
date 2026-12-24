@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every entry point that loads native libraries or starts Python children turns the loader's error boxes off.
-
-The child gets a fake kernel32 whose mode starts at 0, the state of a program started from Explorer, so no test
-depends on the mode pytest inherited and none can open a box.
-"""
+"""The fake kernel32 starts at mode 0, so no test depends on the mode pytest inherited."""
 
 from __future__ import annotations
 
@@ -59,7 +55,6 @@ def _error_mode_after(code: str) -> int:
 
 
 def test_the_cli_console_script_turns_the_boxes_off():
-    # Also the desktop app's `python -c` bootstrap, which sets argv[0] before importing the package.
     assert _error_mode_after("sys.argv = ['unsloth', 'studio']\nimport unsloth_cli") == 0x0001
 
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An `import torch` that Windows refuses by policy is not a broken torch: ask again, and never reinstall for it."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -31,7 +29,6 @@ _BAD_SIGNATURE = (
 
 @pytest.fixture(scope = "module")
 def stack():
-    """install_python_stack is loaded by path; it is a script, not a package module."""
     spec = importlib.util.spec_from_file_location("_unsloth_stack_refused_probe", _STACK)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -51,7 +48,6 @@ def _fresh(stack, monkeypatch):
 
 
 def _answers(stack, monkeypatch, *answers):
-    """Each probe launch takes the next answer, the last one for ever: None imports, a string is the traceback."""
     launches = []
 
     def _run(argv, **kwargs):
