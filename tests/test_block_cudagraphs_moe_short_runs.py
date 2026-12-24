@@ -381,7 +381,7 @@ def _switch_on(
     state["plan"].update(uses = uses, seen = sum(uses.values()))
     state["plan"]["first"] = dict.fromkeys(uses, lambda: layers[0])
     state["plan"]["layers"].update(layers)
-    saving = bc._SAVING_PER_LAUNCH * launch * (1 - gpu_share)
+    saving = bc._saving_per_pass(launch, gpu_share * launch, True)
     state["auto"].update(moe = True, blocks = blocks, launch = launch, saving = saving)
     bc._GRAPH_COSTS["compile"] = 3.0 if warm else FIRST_COMPILE
     for left in range(1, 20000):
@@ -403,6 +403,57 @@ def test_the_switch_on_point_is_past_the_measured_one(monkeypatch):
     for warm in (True, False):
         passes = _switch_on(monkeypatch, 24, 0.25, warm = warm)
         assert 1.2 * 4 * 120 < passes < 2 * 4 * 120
+
+
+# Seconds of a timed forward (launch, GPU) and what a graphed block then saved per pass: 24 blocks, Qwen3 MoE LoRA.
+_MEASURED = {
+    "RTX 3090, 16-bit": (2.115e-3, 0.541e-3, 2.15e-3),
+    "RTX 3090, 4-bit": (2.524e-3, 0.848e-3, 2.67e-3),
+    "RTX 4090, 16-bit": (1.588e-3, 0.388e-3, 1.70e-3),
+    "RTX 3060, 16-bit": (1.986e-3, 1.077e-3, 0.69e-3),
+}
+
+
+@pytest.mark.parametrize("card", _MEASURED)
+def test_moe_saving_is_near_and_not_above_the_measured_one(card):
+    launch, gpu, saved = _MEASURED[card]
+    assert 0.7 * saved < bc._saving_per_pass(launch, gpu, True) <= saved
+
+
+def test_moe_blocks_that_mostly_wait_for_the_gpu_save_nothing():
+    # RTX 3060, 4-bit: launches outlast the GPU in the timed forward only.
+    assert bc._saving_per_pass(2.233e-3, 1.779e-3, True) == 0
+    assert bc._saving_per_pass(2.233e-3, 1.779e-3, False) == pytest.approx(1.2 * 0.454e-3)
+
+
+@pytest.mark.parametrize(
+    "launch, gpu, recomputed, graphs_at_400",
+    [(2.115e-3, 0.541e-3, 0, True), (1.986e-3, 1.077e-3, 0, False), (1.986e-3, 1.077e-3, 9, False)],
+)
+def test_400_steps_pay_on_a_3090_and_not_on_a_3060(
+    monkeypatch, launch, gpu, recomputed, graphs_at_400
+):
+    layers = [torch.nn.Linear(1, 1) for _ in range(24)]
+    for i, layer in enumerate(layers):
+        layer.gradient_checkpointing = i < recomputed
+    monkeypatch.setattr(bc, "_moe_layer", lambda layer: True)
+    monkeypatch.setattr(bc, "_graphs_per_block", lambda layer: 2)
+    monkeypatch.setattr(bc, "_forwards_left", lambda: 1600 - bc._SHORT_RUN_PASSES)
+    uses = {(2, n, 1024): 3 for n in _lengths(11)}
+    plan = bc._CUDAGRAPH_STATE["plan"]
+    plan.update(uses = uses, seen = sum(uses.values()), first = dict.fromkeys(uses, lambda: layers[-1]))
+    plan["layers"].update(layers)
+    saving = bc._saving_per_pass(launch, gpu, True)
+    bc._CUDAGRAPH_STATE["auto"].update(moe = True, launch = launch, saving = saving)
+    assert bc._run_pays_for_graphs() is graphs_at_400
+
+
+def test_recomputed_moe_blocks_need_a_longer_run(monkeypatch):
+    kept = _switch_on(monkeypatch, 24, 0.25)
+    monkeypatch.setattr(bc, "_recomputed_share", lambda: 1.0)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+    # RTX 4090, every block recomputed: half the saving, and graphs still behind after 400 passes.
+    assert _switch_on(monkeypatch, 24, 0.25) > max(400, 1.8 * kept)
 
 
 def test_the_trainer_knows_its_length_before_the_first_batch(tmp_path, monkeypatch):

@@ -2350,6 +2350,10 @@ except (KeyError, ValueError):
     _SHAPE_PAYBACK = 1.3
 # Seconds a replay saves (forward and backward) per second launches outlast the GPU; the low end measured on an RTX 4090.
 _SAVING_PER_LAUNCH = 1.2
+# Where the GPU takes more than a third of the launch time, a MoE block saves less: its launches count 1.6 and its GPU time 2.4
+# times (backward included; Qwen3 MoE LoRA steps on an RTX 3060, 3090 and 4090). A recomputed block saves half (RTX 4090).
+_MOE_STEP_LAUNCH, _MOE_STEP_GPU = 1.6, 2.4
+_MOE_RECOMPUTED_SHARE = 0.5
 # Per graph (warmup and capture) before this run has timed its own; the key is _FAST_RECORD.
 _GRAPH_SECONDS = {True: 0.012, False: 0.036}
 _MOE_GRAPH_SECONDS = 0.15  # many more kernels per block
@@ -2662,6 +2666,12 @@ def _shape_gain(shape):
     return gain, (_graphs_per_block(layer) if moe else 2) * blocks * each * _ranks_waiting()
 
 
+def _recomputed_share():
+    """The share of the graphed blocks a checkpoint recomputes."""
+    layers = list(_CUDAGRAPH_STATE["plan"]["layers"])
+    return sum(_gc_kind(layer) == "recompute" for layer in layers) / max(1, len(layers))
+
+
 def _ranks_waiting():
     """Ranks whose batch shapes differ compile and record at different steps, and the others wait each time."""
     return max(1, _auto_world()) if len(_CUDAGRAPH_STATE["plan"]["uses"]) > 1 else 1
@@ -2678,8 +2688,11 @@ def _run_pays_for_graphs():
     if auto["moe"] and "launch" in auto:
         recording *= _shapes_to_expect(uses) / len(uses)
         compiling = max(compiling, _MOE_COMPILE_LAUNCHES * auto["launch"])
-        if auto.get("packed_recompute"):
-            compiling *= 2  # a static packed row's plain recompute: a second new region
+        recomputed = _recomputed_share()
+        if auto.get("packed_recompute") or recomputed:
+            # A second new region: a static packed row's plain recompute, or a block that later keeps its activations.
+            compiling *= 2
+        gains = [gain * (1 - (1 - _MOE_RECOMPUTED_SHARE) * recomputed) for gain in gains]
     return sum(gains) > _SHAPE_PAYBACK * recording + compiling * _ranks_waiting()
 
 
@@ -3499,10 +3512,18 @@ def _auto_decide(auto, device):
         return
     # Per block and forward pass, median: the first timed call can include one-off setup.
     host, gpu = statistics.median(auto["host"]), statistics.median(auto["gpu"])
-    auto["saving"] = _SAVING_PER_LAUNCH * max(0.0, host - gpu)
+    auto["saving"] = _saving_per_pass(host, gpu, auto["moe"])
     auto["launch"] = host
     auto["detail"] = detail
     _auto_settle(auto)
+
+
+def _saving_per_pass(host, gpu, moe):
+    """Seconds a graphed block saves per forward pass (backward included), from its timed forward."""
+    saving = _SAVING_PER_LAUNCH * (host - gpu)
+    if moe:
+        saving = min(saving, _MOE_STEP_LAUNCH * host - _MOE_STEP_GPU * gpu)
+    return max(0.0, saving)
 
 
 def _auto_settle(auto):
