@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 from starlette.requests import Request
 
+from core.characters.prompt import ChatPrompt, ChatTurn, character_prompt, plain_prompt
 from core.inference.message_content import with_attachments
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
@@ -210,6 +211,7 @@ def _run_instructions(
     task: dict,
     now_ms: int,
     chat_settings: Optional[dict] = None,
+    character_system: Optional[str] = None,
 ) -> str:
     from core.agents_md import agents_md_text
     from storage import studio_db
@@ -237,7 +239,9 @@ def _run_instructions(
             chat_settings.get("systemVariables"),
             task,
             now_ms,
-        ).strip(),
+        ).strip()
+        if character_system is None
+        else character_system,
         system_prompt(task, now_ms),
     ]
     return "\n\n".join(part for part in parts if part)
@@ -302,19 +306,20 @@ def _chat_setting_readable(key: str, value: Any) -> bool:
 _PATH_WITH_QUANT = re.compile(r"^(.*[\\/].*):([\w.-]+)$")
 
 
-def _remembered_model_entry(by_model: Any, model: Optional[str]) -> Any:
+def _without_quant(model: str) -> str:
     from core.inference.model_identity import is_local, split_variant
+    if is_local(model):
+        match = _PATH_WITH_QUANT.match(model)
+        return match.group(1) if match else model
+    return split_variant(model)[0]
 
+
+def _remembered_model_entry(by_model: Any, model: Optional[str]) -> Any:
     if not isinstance(by_model, dict) or not model:
         return None
     if model in by_model:
         return by_model[model]
-    if is_local(model):
-        match = _PATH_WITH_QUANT.match(model)
-        base = match.group(1) if match else model
-    else:
-        base = split_variant(model)[0]
-    return by_model.get(base)
+    return by_model.get(_without_quant(model))
 
 
 def _chat_settings(task: dict, model: Optional[str]) -> dict:
@@ -421,21 +426,75 @@ def _message_text(content: Any) -> str:
     ).strip()
 
 
-def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
-    """Text turns, alternating and opening on the user as chat templates expect, and the branch's leaf id."""
+def _chat_branch(task: dict) -> list[dict]:
     from storage import studio_db
+    thread = _target_chat(task)
+    return _shown_branch(studio_db.list_chat_messages(thread["id"])) if thread else []
+
+
+def _spoken(branch: list[dict]) -> list[dict]:
+    return [message for message in branch if message.get("role") in ("user", "assistant")]
+
+
+def _account_name(subject: str) -> str:
+    # Mirrors addressName and loginDisplayName, which the browser calls the account by.
+    from auth.storage import DEFAULT_ADMIN_USERNAME
+    from utils.personalization_settings import get_personalization
+
+    profile = get_personalization().get("profile")
+    profile = profile if isinstance(profile, dict) else {}
+    names = [
+        str(profile.get("nickname") or "").strip(),
+        *str(profile.get("displayName") or "").split(),
+    ]
+    login = "Unsloth" if subject == DEFAULT_ADMIN_USERNAME else subject
+    return next((name for name in names if name), login)
+
+
+def _chat_prompt(task: dict, branch: list[dict], now_ms: int, model: Optional[str]) -> ChatPrompt:
+    from storage import characters_db
 
     thread = _target_chat(task)
-    if thread is None:
-        return [], None
-    branch = _shown_branch(studio_db.list_chat_messages(thread["id"]))
+    spoken = _spoken(branch)
+    turns = [
+        ChatTurn(
+            message["role"],
+            _message_text(message.get("content")),
+            ((message.get("metadata") or {}).get("roleplay") or {}).get("kind"),
+        )
+        for message in spoken
+    ]
+    turns.append(ChatTurn("user", task["prompt"]))
+    scene = characters_db.get_chat_scene(thread["id"]) if thread else None
+    if scene is None or not scene["cast"]:
+        return plain_prompt(turns)
+    character = characters_db.get_character(scene["cast"][0]["characterId"])
+    if len(scene["cast"]) > 1 or character is None:
+        return plain_prompt(turns, "")
+    persona = characters_db.get_persona(scene["personaId"]) if scene["personaId"] else None
+    persona = persona or {"name": _account_name(task["ownerSubject"]), "description": ""}
+    return character_prompt(
+        character,
+        turns,
+        user = persona["name"],
+        about_user = persona["description"],
+        scene = scene["settings"],
+        seed = scene["threadId"],
+        started_at = _local_time(task, spoken[0]["createdAt"] if spoken else now_ms),
+        now = _local_time(task, now_ms),
+        model = re.split(r"[\\/]", _without_quant(model or "").rstrip("\\/"))[-1],
+        language = task.get("language") or "",
+    )
+
+
+def _chat_history(branch: list[dict], prompt: ChatPrompt) -> tuple[list[dict], Optional[str]]:
+    """Text turns, alternating and opening on the user as chat templates expect, and the branch's leaf id."""
     turns: list[dict] = []
     pieces: list[tuple[str, str]] = []
-    for message in branch:
-        typed = _message_text(message.get("content"))
+    for message, typed, sent in zip(_spoken(branch), prompt.texts, prompt.sent):
         attached = _message_text(with_attachments({**message, "content": None}))
         text = "\n".join(part for part in (typed, attached) if part)
-        if message.get("role") not in ("user", "assistant") or not text:
+        if not sent or not text:
             continue
         if turns and turns[-1]["role"] == message["role"]:
             turns[-1]["content"] += "\n\n" + text
@@ -1370,10 +1429,13 @@ async def generate_answer(
             elif not task.get("model") and _translation_only(_loaded_slot_ident()):
                 raise RunFailed("no_model")
             settings_model = task.get("model") or _chat_checkpoint(model_fields.get("model"))
+            started_ms = db.now_ms()
             # A project folder on a stalled mount must not keep the scheduler from every other task.
             try:
                 (
                     chat_settings,
+                    branch,
+                    prompt,
                     instructions,
                     (history, chat_parent_id),
                     memory,
@@ -1382,8 +1444,15 @@ async def generate_answer(
                     asyncio.to_thread(
                         lambda: (
                             settings := _chat_settings(task, settings_model),
-                            _run_instructions(task, db.now_ms(), settings),
-                            _chat_history(task),
+                            branch := _chat_branch(task),
+                            prompt := _chat_prompt(
+                                task,
+                                branch,
+                                started_ms,
+                                model_fields.get("external_model") or settings_model,
+                            ),
+                            _run_instructions(task, started_ms, settings, prompt.system),
+                            _chat_history(branch, prompt),
                             _run_memory(task),
                             provider
                             and _connection_memory_limit(provider, model_fields["external_model"]),
@@ -1411,8 +1480,9 @@ async def generate_answer(
                     "messages": [
                         {"role": "system", "content": instructions},
                         *history,
-                        {"role": "user", "content": task["prompt"]},
+                        {"role": "user", "content": prompt.texts[-1]},
                     ],
+                    **({"stop": prompt.stop} if prompt.stop else {}),
                     "stream": True,
                     "stream_options": {"include_usage": True},
                     "cancel_id": run["id"],

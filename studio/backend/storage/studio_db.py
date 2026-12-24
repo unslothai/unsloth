@@ -1068,7 +1068,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             access TEXT NOT NULL DEFAULT 'sandboxed',
             sandbox_level TEXT NOT NULL DEFAULT 'high',
             max_tool_calls INTEGER NOT NULL DEFAULT 50,
-            max_run_minutes INTEGER NOT NULL DEFAULT 30
+            max_run_minutes INTEGER NOT NULL DEFAULT 30,
+            language TEXT
         )
         """
     )
@@ -1101,6 +1102,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     if "thread_id" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN thread_id TEXT")
+    if "language" not in scheduled_task_cols:
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN language TEXT")
     if "tools_json" not in scheduled_task_cols:
         # One unit: the column marks the migration done, so it can't land without the backfill.
         conn.execute("SAVEPOINT scheduled_task_tools")

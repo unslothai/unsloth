@@ -717,7 +717,9 @@ def test_a_database_from_before_notification_settings_gains_them():
         )
         studio_db._ensure_schema(conn)
         studio_db._ensure_schema(conn)
-        assert conn.execute("SELECT notify, named FROM scheduled_tasks").fetchall() == [("all", 1)]
+        assert conn.execute("SELECT notify, named, language FROM scheduled_tasks").fetchall() == [
+            ("all", 1, None)
+        ]
     finally:
         conn.close()
 
@@ -4700,6 +4702,150 @@ def _chat_with(thread_id, messages):
             for message_id, parent, role, text, created in messages
         ],
     )
+
+
+def _add_character(
+    name,
+    description = "",
+    assistant = None,
+    **fields,
+):
+    from storage import characters_db
+
+    texts = ("personality", "scenario", "firstMes", "mesExample", "creatorNotes")
+    texts += ("systemPrompt", "postHistoryInstructions")
+    extensions = {} if assistant is None else {"unsloth_assistant": assistant}
+    character = {
+        **dict.fromkeys(texts, ""),
+        "alternateGreetings": [],
+        "tags": [],
+        "name": name,
+        "description": description,
+        "extensions": extensions,
+    }
+    return characters_db.create_character({**character, **fields})["id"]
+
+
+def _character_chat(*character_ids):
+    from core.characters.chats import create_character_chat
+    chat = create_character_chat(character_ids = [*character_ids], persona_id = None, user_name = "Sam")
+    return chat["threadId"]
+
+
+def _sent_by_a_run(
+    monkeypatch,
+    thread_id,
+    saved = "Write punchy slogans.",
+    **task,
+):
+    if saved:
+        studio_db.upsert_chat_settings_merge({"inferenceParams": {"systemPrompt": saved}})
+    producer = FakeProducer(completion("Done."))
+    generate(monkeypatch, producer, task = make_task(threadId = thread_id, **task))
+    return producer.payload
+
+
+@pytest.mark.parametrize("saved", ["", "Write punchy slogans."])
+def test_a_run_in_an_assistants_chat_follows_the_assistant(monkeypatch, saved):
+    meals = _add_character("Family meals", "Never suggest nuts.", {"replyLanguage": "Spanish"})
+
+    payload = _sent_by_a_run(monkeypatch, _character_chat(meals), saved)
+
+    system, *turns = [message.content for message in payload.messages]
+    assert system.startswith("You are Family meals, an AI assistant helping Unsloth.")
+    assert "Always reply in Spanish.\n\n## Family meals\nNever suggest nuts.\n\nThis is a" in system
+    assert "slogans" not in system
+    assert turns == ["Write a haiku about mornings."]
+    assert payload.stop is None
+
+
+def test_a_run_in_leos_chat_sends_everything_his_card_adds(monkeypatch):
+    from core.characters import starters
+    from storage import characters_db
+
+    starters.seed_starters()
+    leo = next(card["id"] for card in characters_db.list_characters() if card["name"] == "Leo")
+
+    payload = _sent_by_a_run(monkeypatch, _character_chat(leo))
+
+    system, opening, greeting, prompt = [message.content for message in payload.messages]
+    assert system.startswith("You are Leo, an AI language tutor")
+    assert "## Example dialogue\nThese examples show how Leo speaks." in system
+    assert "{{" not in system and "slogans" not in system
+    assert opening == "[Start a new chat]" and greeting.startswith("Hello, and welcome! I'm Leo")
+    assert prompt.startswith(
+        "Write a haiku about mornings.\n\n[Leo: teach the language Unsloth chose"
+    )
+    assert payload.stop == ["\nUnsloth:"]
+
+
+def test_a_run_in_a_group_does_not_send_another_chats_system_prompt(monkeypatch):
+    chat = _character_chat(_add_character("Ann", "A knight."), _add_character("Bo", "A bard."))
+
+    system, *turns = _sent_by_a_run(monkeypatch, chat).messages
+
+    assert system.content.startswith("This is a scheduled task")
+    assert [turn.content for turn in turns] == ["Write a haiku about mornings."]
+
+
+def test_a_run_whose_assistant_was_deleted_follows_the_ordinary_system_prompt(monkeypatch):
+    from storage import characters_db
+
+    meals = _add_character("Family meals", "Never suggest nuts.", {"replyLanguage": "Spanish"})
+    chat = _character_chat(meals)
+    characters_db.delete_character(meals)
+
+    system, *turns = _sent_by_a_run(monkeypatch, chat).messages
+
+    assert system.content.startswith("Write punchy slogans.\n\nThis is a scheduled task")
+    assert [turn.content for turn in turns] == ["Write a haiku about mornings."]
+
+
+@pytest.mark.parametrize(
+    "profile, subject, user",
+    [
+        ({"nickname": " Sammy ", "displayName": "Sam Lee"}, "unsloth", "Sammy"),
+        ({"displayName": " Sam Lee "}, "unsloth", "Sam"),
+        ({}, "maria", "maria"),
+    ],
+)
+def test_a_run_fills_an_assistants_placeholders_as_chat_does(monkeypatch, profile, subject, user):
+    from utils.personalization_settings import set_personalization
+
+    set_personalization({"profile": profile})
+    monkeypatch.setattr(scheduler_module, "_model_is_loaded", lambda _: True)
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T20:05:00+00:00"))
+    helper = _add_character(
+        "Helper",
+        "For {{user}} on {{model}} in {{language}}.",
+        {"contextMessages": 1},
+        postHistoryInstructions = "It is {{datetime}}.",
+    )
+
+    payload = _sent_by_a_run(
+        monkeypatch,
+        _character_chat(helper),
+        ownerSubject = subject,
+        model = "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+        language = "de-AT",
+        timezone = "Asia/Tokyo",
+    )
+
+    assert f"For {user} on Qwen3.5-0.8B-GGUF in de-AT." in payload.messages[0].content
+    prompt = payload.messages[-1].content
+    assert prompt == "Write a haiku about mornings.\n\nIt is October 15, 2026 5:05 AM."
+
+
+def test_a_task_keeps_the_language_of_the_browser_that_last_saved_it(client):
+    client.headers["Accept-Language"] = "de-AT,de;q=0.9,en;q=0.8"
+    task_id = create(client).json()["id"]
+    assert db.get_task(task_id)["language"] == "de-AT"
+    client.headers["Accept-Language"] = "*"
+    client.patch(f"/api/scheduled-tasks/{task_id}", json = {"title": "Renamed"})
+    assert db.get_task(task_id)["language"] == "de-AT"
+    client.headers["Accept-Language"] = "fr"
+    client.patch(f"/api/scheduled-tasks/{task_id}", json = {"enabled": False})
+    assert db.get_task(task_id)["language"] == "fr"
 
 
 def test_a_legacy_chat_without_parents_is_read_in_order(monkeypatch):
