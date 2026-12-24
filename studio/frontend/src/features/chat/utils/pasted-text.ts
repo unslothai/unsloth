@@ -207,6 +207,54 @@ export function draftWithPastes(
     .join("\n\n");
 }
 
+const MIN_INLINE_PASTE_CHARS = 80;
+const INLINE_PASTE_EDGE_CHARS = 40;
+const MAX_INLINE_PASTES = 20;
+const inlinePastes: string[] = [];
+
+/** Below the chip size a paste lands in the message text, where only this list tells it from typing. */
+export function rememberInlinePaste(text: string): void {
+  const paste = text.replace(/\r\n?/g, "\n").trim();
+  if (paste.length < MIN_INLINE_PASTE_CHARS) return;
+  inlinePastes.push(paste);
+  if (inlinePastes.length > MAX_INLINE_PASTES) inlinePastes.shift();
+}
+
+export type DraftPart = { text: string; pasted: boolean };
+
+export function isTypedPart({ text, pasted }: DraftPart): boolean {
+  return !pasted && /\p{L}/u.test(text);
+}
+
+/** The draft cut where typing meets pasting. A paste edited since is found by its two ends. */
+export function splitInlinePastes(text: string): DraftPart[] {
+  const found: { start: number; end: number }[] = [];
+  for (const paste of new Set(inlinePastes)) {
+    const head = paste.slice(0, INLINE_PASTE_EDGE_CHARS);
+    const tail = paste.slice(-INLINE_PASTE_EDGE_CHARS);
+    for (let start = text.indexOf(head), end = 0; start >= 0; start = text.indexOf(head, end)) {
+      if (text.startsWith(paste, start)) {
+        end = start + paste.length;
+      } else {
+        const last = text.indexOf(tail, start + head.length);
+        if (last < 0) break;
+        end = last + tail.length;
+      }
+      found.push({ start, end });
+    }
+  }
+  const parts: DraftPart[] = [];
+  let at = 0;
+  for (const { start, end } of found.sort((a, b) => a.start - b.start)) {
+    if (end <= at) continue;
+    if (start > at) parts.push({ text: text.slice(at, start), pasted: false });
+    parts.push({ text: text.slice(Math.max(start, at), end), pasted: true });
+    at = end;
+  }
+  if (at < text.length) parts.push({ text: text.slice(at), pasted: false });
+  return parts;
+}
+
 /** The tag and size are the only paste markers that survive a reload. */
 export function attachmentContentText(
   name: string,

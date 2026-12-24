@@ -628,7 +628,7 @@ import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/compo
 import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
-import { draftPasteOf } from "@/features/chat/utils/pasted-text";
+import { draftPasteOf, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { draftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
@@ -3798,6 +3798,7 @@ const Composer: FC<{
       );
       if (event.defaultPrevented) return;
       const markdown = asMarkdown();
+      rememberInlinePaste(markdown ?? pastedText);
       if (markdown !== null) {
         event.preventDefault();
         if (pastedYoutubeUrl) setYoutubeLink(pastedYoutubeUrl);

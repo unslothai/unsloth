@@ -6,7 +6,9 @@ import test from "node:test";
 
 import { enText } from "./helpers/en-text.ts";
 import { enhanceMaxTokens } from "../src/features/chat/utils/enhance-max-tokens.ts";
+import * as pastedText from "../src/features/chat/utils/pasted-text.ts";
 import { readSrc } from "./helpers/kit.ts";
+import ts from "./helpers/typescript.mjs";
 
 const MENU = readSrc("components/assistant-ui/prompt-enhance-menu.tsx");
 const THREAD = readSrc("components/assistant-ui/thread.tsx");
@@ -145,16 +147,12 @@ test("a pasted-text chip is part of the draft; other attachments are not", async
   assert.equal(draftWithPastes("  typed only ", []), "  typed only ");
 });
 
-test("Enhance prompt rewrites the pasted chips with the typed text and Undo brings them back", () => {
-  assert.match(
-    RUN,
-    /const pastes = composerPastes\(shown\.getState\(\)\.attachments\);\n\s+const draft = draftWithPastes\(before, pastes\);\n\s+if \(!draft\.trim\(\)/,
-  );
+test("a rewrite that used the pasted chips replaces them and Undo brings them back", () => {
   assert.match(RUN, /await enhancePrompt\(\n\s+draft,/);
   const done = RUN.slice(RUN.indexOf("stream(after);"));
   assert.match(
     done,
-    /const left = settled \? \[\] : shown\.getState\(\)\.attachments;\n\s+const used = pastes\.filter\(\(paste\) =>\n\s+left\.some\(\(a\) => a\.id === paste\.id\),\n\s+\);\n\s+for \(const paste of used\) void shown\.attachment\(\{ id: paste\.id \}\)\.remove\(\);/,
+    /const left = settled \|\| typedOnly \? \[\] : shown\.getState\(\)\.attachments;\n\s+const used = pastes\.filter\(\(paste\) =>\n\s+left\.some\(\(a\) => a\.id === paste\.id\),\n\s+\);\n\s+for \(const paste of used\) void shown\.attachment\(\{ id: paste\.id \}\)\.remove\(\);/,
   );
   const undo = RUN.slice(RUN.indexOf('label: translate("chatExtras.promptEnhance.undo")'));
   assert.match(
@@ -191,4 +189,140 @@ test("a long streamed rewrite keeps only the last few written prefixes", () => {
   assert.match(RUN, /const ours = \[before\];/);
   assert.match(RUN, /if \(ours\.length > 8\) ours\.splice\(1, 1\);/);
   assert.doesNotMatch(RUN, /new Set\(\[before\]\)/);
+});
+
+const js = (code: string) =>
+  ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
+
+async function enhance(text: string, replies: string[], { chips = [] as string[], keepPastes = true } = {}) {
+  const requests: { system: string; user: string; draft: string }[] = [];
+  const source = readSrc("features/chat/prompt-enhance.ts");
+  const requestDeps = {
+    exports: {},
+    PromptEnhanceError: Error,
+    enhanceModel: async () => ({ model: "local", windowSized: true }),
+    buildShortRequest: async () => ({ max_tokens: 24 }),
+    isTypedPart: pastedText.isTypedPart,
+    enhanceMaxTokens,
+    async *streamChatCompletions({ messages }: { messages: { content: string }[] }) {
+      const [system, user] = messages.map((message) => message.content);
+      requests.push({ system, user, draft: user.slice(user.indexOf("<draft>\n") + 8, user.lastIndexOf("\n</draft>")) });
+      for (const content of replies.shift()!.split(/(?<= )/)) yield { choices: [{ delta: { content } }] };
+      yield { choices: [{ delta: {}, finish_reason: "stop" }] };
+    },
+  };
+  const api = new Function(
+    ...Object.keys(requestDeps),
+    `${js(source.slice(source.indexOf("const SYSTEM_PROMPT")))}\nreturn { enhancePrompt, enhanceTyped: typeof enhanceTyped === "function" && enhanceTyped };`,
+  )(...Object.values(requestDeps));
+  const composer = {
+    text,
+    attachments: chips.map((chip) => ({ id: chip, file: pastedText.createPastedTextFile(chip) })),
+  };
+  const shown = {
+    getState: () => composer,
+    setText: (next: string) => (composer.text = next),
+    attachment: ({ id }: { id: string }) => ({
+      remove: async () => void (composer.attachments = composer.attachments.filter((a) => a.id !== id)),
+    }),
+  };
+  const menuDeps = {
+    ...api,
+    ...pastedText,
+    usePromptEnhanceRun: { getState: () => ({ running: false }), setState: () => undefined },
+    useChatRuntimeStore: { subscribe: () => () => undefined },
+    toast: { loading: () => "id", success: () => undefined, error: (title: string) => assert.fail(title) },
+    translate: enText,
+    PromptEnhanceError: Error,
+  };
+  const run = new Function(...Object.keys(menuDeps), `${js(RUN)}\nreturn runEnhance;`)(...Object.values(menuDeps));
+  await run(shown, null, null, () => "chat", null, "Fix spelling.", "Improving...", keepPastes);
+  return { requests, text: composer.text, chips: composer.attachments.map((a) => a.id) };
+}
+
+const RECIPE = "Beef and barley stew (serves 6)\n\n1.5 lb stewing beef, in cubes\n2 onions, sliced\n4 carrots, in thick rounds\n6 cups beef stock";
+const LETTER = "Dear tenant,\n\nthe monthly rent will increase from 940 to 1,015 with effect from 1 March. Costs of $& are not included.";
+
+test("a request typed above pasted text is rewritten alone and the paste stays as it was", async () => {
+  pastedText.rememberInlinePaste?.(RECIPE.replace(/\n/g, "\r\n"));
+  for (const [draft, expected] of [
+    [`make this for 2 persons\n\n${RECIPE}`, `Make this for 2 people.\n\n${RECIPE}`],
+    [`${RECIPE}\n\nmake this for 2 persons`, `${RECIPE}\n\nMake this for 2 people.`],
+    [`make this for 2 persons\n${RECIPE.replace("4 carrots", "8 carrots")}\n`, `Make this for 2 people.\n${RECIPE.replace("4 carrots", "8 carrots")}\n`],
+  ]) {
+    const { requests, text } = await enhance(draft, ["Make this for 2 people."]);
+    assert.deepEqual(requests.map((request) => request.draft), ["make this for 2 persons"]);
+    assert.match(requests[0].system, /a text that stays attached/);
+    assert.equal(text, expected);
+  }
+});
+
+test("a request typed beside a pasted-text chip is rewritten alone and the chip stays", async () => {
+  const chip = "Meeting notes. ".repeat(300);
+  const { requests, text, chips } = await enhance("make a email of this", ["Make an email out of this."], { chips: [chip] });
+  assert.deepEqual(requests.map((request) => request.draft), ["make a email of this"]);
+  assert.deepEqual([text, chips], ["Make an email out of this.", [chip]]);
+});
+
+test("words around several pastes are rewritten with the pastes held out, whatever the model does with their names", async () => {
+  pastedText.rememberInlinePaste?.(RECIPE);
+  pastedText.rememberInlinePaste?.(LETTER);
+  const draft = `my recipe:\n${RECIPE}\nthe letter:\n${LETTER}\nwich is longer`;
+  const kept = await enhance(draft, ["My recipe:\n[pasted text 1]\nThe letter:\n[pasted text 2]\nWhich is longer?"]);
+  assert.deepEqual(kept.requests.map((request) => request.draft), [
+    "my recipe:\n[pasted text 1]\nthe letter:\n[pasted text 2]\nwich is longer",
+  ]);
+  assert.equal(kept.text, `My recipe:\n${RECIPE}\nThe letter:\n${LETTER}\nWhich is longer?`);
+  for (const reply of [
+    "Which is longer?",
+    "Compare [pasted text 1] to [pasted text 2]. [pasted text 1] first.",
+    "1. Read [pasted text 1].\n2. Compare it to [pasted text 2].",
+  ]) {
+    const { text } = await enhance(draft, [reply]);
+    assert.equal(text, `${reply}\n\n[pasted text 1]\n${RECIPE}\n\n[pasted text 2]\n${LETTER}`);
+  }
+  const quoted = await enhance(`translate "${LETTER}" to french`, ['Translate "[pasted text 1]" into French.']);
+  assert.equal(quoted.text, `Translate "${LETTER}" into French.`);
+});
+
+test("a paste alone, typed text alone and an own instruction still rewrite the whole draft", async () => {
+  pastedText.rememberInlinePaste?.(RECIPE);
+  const chip = "Meeting notes. ".repeat(300);
+  const alone = await enhance(` ${RECIPE}\n.`, ["Better recipe."]);
+  assert.deepEqual([alone.requests[0].draft, alone.text], [` ${RECIPE}\n.`, "Better recipe."]);
+  const chipAlone = await enhance("", ["Better notes."], { chips: [chip] });
+  assert.deepEqual([chipAlone.requests[0].draft, chipAlone.text, chipAlone.chips], [chip, "Better notes.", []]);
+  const typed = await enhance("make a table", ["Make a table."]);
+  const own = await enhance(`make a table\n\n${RECIPE}`, ["Una mesa."], { keepPastes: false });
+  assert.deepEqual([own.requests[0].draft, own.text], [`make a table\n\n${RECIPE}`, "Una mesa."]);
+  for (const { requests } of [alone, chipAlone, typed, own]) {
+    assert.equal(requests[0].user, `Instruction: Fix spelling.\n\n<draft>\n${requests[0].draft}\n</draft>`);
+    assert.doesNotMatch(requests[0].system, /attached/);
+  }
+});
+
+test("a card shown in the text field is still pasted text", async () => {
+  const { showPasteInBox } = await import("../src/features/chat/utils/show-paste.ts");
+  const globals = { ResizeObserver: class { observe() {} disconnect() {} }, requestAnimationFrame: () => 0 };
+  Object.assign(globalThis, globals);
+  const input = { value: "make this for 2 persons", focus() {}, addEventListener() {} };
+  const card = { attached: () => false, restore: () => undefined, remove: () => undefined };
+  const shown = RECIPE.replace("barley", "oat");
+  showPasteInBox(input as never, shown, (next) => (input.value = next), card);
+  const { requests, text } = await enhance(input.value, ["Make this for 2 people."]);
+  assert.deepEqual([requests[0].draft, text], ["make this for 2 persons", `Make this for 2 people.\n\n${shown}`]);
+});
+
+test("a short paste counts as typing", async () => {
+  pastedText.rememberInlinePaste?.("12 folding chairs");
+  const { requests } = await enhance("a table of 12 folding chairs", ["A table of 12 folding chairs."]);
+  assert.equal(requests[0].draft, "a table of 12 folding chairs");
+});
+
+test("the composer notes what a paste really inserts, and the built-in options hold it out", () => {
+  const paste = THREAD.slice(THREAD.indexOf("const handleFilePaste = useCallback("));
+  const note = paste.indexOf("rememberInlinePaste(markdown ?? pastedText);");
+  assert.ok(note > paste.indexOf("if (attachedPastedText) return;"));
+  assert.ok(note < paste.indexOf("insertAtCaret(input, markdown,"));
+  assert.match(MENU, /run\(o\.instruction, t\(look\?\.verb \?\? "chatExtras\.promptEnhance\.enhancing"\), true\)/);
 });

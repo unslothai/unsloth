@@ -13,6 +13,7 @@ import { isExternalModelId } from "./external-providers";
 import { enhanceMaxTokens } from "./utils/enhance-max-tokens";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { buildShortRequest } from "./utils/chat-title";
+import { type DraftPart, isTypedPart } from "./utils/pasted-text";
 
 export type PromptEnhanceOption = {
   id: string;
@@ -224,19 +225,61 @@ export async function askChatModel(
   return result;
 }
 
+const ATTACHED_NOTE =
+  "The draft is a request about a text that stays attached. Rewrite the request, in the language it is written in. Do not write what it asks for.";
+const PLACEHOLDER_NOTE =
+  "[pasted text 1] and the like in the draft stand for texts the user pasted there. Keep each in its place. Rewrite only the words around them, in the language they are written in, and do not write what they ask for.";
+
 export function enhancePrompt(
   draft: string,
   instruction: string,
   signal: AbortSignal,
   onText: (text: string) => void,
+  { system = SYSTEM_PROMPT, note = "" } = {},
 ): Promise<string> {
   return askChatModel(
-    SYSTEM_PROMPT,
-    `Instruction: ${instruction}\n\n<draft>\n${draft}\n</draft>`,
+    system,
+    `${note}Instruction: ${instruction}\n\n<draft>\n${draft}\n</draft>`,
     draft.length,
     signal,
     onText,
   );
+}
+
+export async function enhanceTyped(
+  parts: readonly DraftPart[],
+  instruction: string,
+  signal: AbortSignal,
+  onText: (text: string) => void,
+): Promise<string> {
+  const typed = parts.filter(isTypedPart);
+  const pastes = parts.filter((part) => part.pasted);
+  if (typed.length === 1) {
+    const own = typed[0].text.trim();
+    const inPlace = (rewrite: string) =>
+      parts.map((part) => (part === typed[0] ? part.text.replace(own, () => rewrite) : part.text)).join("");
+    return inPlace(
+      await enhancePrompt(own, instruction, signal, (text) => onText(inPlace(text)), {
+        system: `${SYSTEM_PROMPT} ${ATTACHED_NOTE}`,
+      }),
+    );
+  }
+  const placeholders = pastes.map((_, index) => `[pasted text ${index + 1}]`);
+  const fill = (text: string) =>
+    text.replace(/\[pasted text (\d+)\]/g, (placeholder, number) => pastes[number - 1]?.text ?? placeholder);
+  const draft = parts.map((part) => (part.pasted ? placeholders[pastes.indexOf(part)] : part.text)).join("");
+  const rewrite = await enhancePrompt(draft, instruction, signal, (text) => onText(fill(text)), {
+    note: `${PLACEHOLDER_NOTE}\n\n`,
+  });
+  const endsLine = (text: string, placeholder: string) => `${text}\n`.includes(`${placeholder}\n`);
+  // Dropped, repeated or moved into a sentence: the pastes follow under their names instead.
+  return placeholders.every(
+    (placeholder) =>
+      rewrite.split(placeholder).length === 2 &&
+      (endsLine(rewrite, placeholder) || !endsLine(draft, placeholder)),
+  )
+    ? fill(rewrite)
+    : [rewrite, ...pastes.map(({ text }, index) => `${placeholders[index]}\n${text}`)].join("\n\n");
 }
 
 /** Small models sometimes echo the <draft> wrapper back. */
