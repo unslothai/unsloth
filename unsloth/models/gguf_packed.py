@@ -3973,30 +3973,11 @@ def _with_raw_special_tokens(add_gguf_special_tokens):
     def wrapper(tokenizer, tokenizer_dict):
         tokenizer = add_gguf_special_tokens(tokenizer, tokenizer_dict)
         if tokenizer_dict.get("tokenizer_type") == "gpt2":
-            _drop_tokens_past_vocabulary(tokenizer, tokenizer_dict)
             _add_raw_special_tokens(tokenizer, tokenizer_dict)
         return tokenizer
 
     wrapper._unsloth_raw_specials = True
     return wrapper
-
-
-def _drop_tokens_past_vocabulary(tokenizer, tokenizer_dict):
-    """GPT2Tokenizer appends its default `<|endoftext|>` to a vocabulary that lacks it (Llama 3, Muse Glimmer): an id
-    the embeddings do not have, which llama.cpp's converter refuses on export."""
-    size = len(tokenizer_dict.get("tokens") or ())
-    backend = tokenizer.backend_tokenizer
-    if not size or backend.get_vocab_size(with_added_tokens = True) <= size:
-        return
-    import json
-    from tokenizers import Tokenizer
-
-    state = json.loads(backend.to_str())
-    kept = [token for token in state.get("added_tokens") or () if token["id"] < size]
-    if len(kept) == len(state.get("added_tokens") or ()):
-        return
-    state["added_tokens"] = kept
-    tokenizer._tokenizer = Tokenizer.from_str(json.dumps(state))
 
 
 def _add_raw_special_tokens(tokenizer, tokenizer_dict):

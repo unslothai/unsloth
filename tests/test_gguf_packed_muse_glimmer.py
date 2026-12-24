@@ -330,16 +330,26 @@ def test_lora_converter_tensors_have_ndim(tmp_path, has_ndim):
     assert done.stdout.strip() == f"{7 if has_ndim else 2} ['a', '--b'] {script}", done.stderr
 
 
-def test_gpt2_default_token_past_the_vocabulary_is_dropped(muse):
-    """GPT2Tokenizer adds `<|endoftext|>` to a vocabulary without it: one id more than the embeddings have."""
+@pytest.mark.parametrize("route", ["gpu", "cpu"])
+def test_gpt2_default_token_past_the_vocabulary_is_dropped(muse, route):
+    """transformers adds `<|endoftext|>` to a vocabulary without it: the shared steps of both loaders drop it."""
     _, path, _, _ = muse
+    from types import SimpleNamespace
+
     from transformers import AutoTokenizer
 
-    with gp._extra_gguf_config_archs(), gp._extra_gguf_tokenizer_overrides():
+    from unsloth._gguf_load import _drop_tokens_outside_the_gguf
+
+    with gp._extra_gguf_config_archs():
         tokenizer = AutoTokenizer.from_pretrained(
             os.path.dirname(path), gguf_file = os.path.basename(path)
         )
-    assert max(tokenizer.get_vocab().values()) < _VOCAB
+    if route == "gpu":
+        tokenizer = _drop_tokens_outside_the_gguf(tokenizer)
+    else:
+        table = SimpleNamespace(weight = SimpleNamespace(shape = (_VOCAB, 256)))
+        gp._drop_added_endoftext(SimpleNamespace(get_input_embeddings = lambda: table), tokenizer)
+    assert len(tokenizer) == _VOCAB and max(tokenizer.get_vocab().values()) < _VOCAB
 
 
 def test_text_only_load_of_the_full_checkpoint(muse, tmp_path):
