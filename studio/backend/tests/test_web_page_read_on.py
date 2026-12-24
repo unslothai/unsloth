@@ -189,7 +189,6 @@ def test_an_address_given_as_the_search_is_opened_and_asks_like_any_page():
     assert decision.arguments == {"url": URL, "start": 4000}
     assert tools.is_potentially_unsafe_tool_call("web_search", decision.arguments)
     assert _planned({"q": "www.example.org/a"}).arguments == {"url": "www.example.org/a"}
-    # The same page asked for either way is one call.
     assert decision.key == _planned({"url": URL, "start": 4000}).key
 
 

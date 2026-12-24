@@ -14033,7 +14033,7 @@ def canonicalize_web_search_arguments(arguments) -> dict:
     # URL mode returns before _web_search reads query or image_queries, so they are dropped from the key.
     args = dict(arguments) if isinstance(arguments, dict) else {}
     query, url = _resolve_web_search_args(args)
-    # Nothing but an address names a page: as search words it only finds other pages.
+    # As search words, a bare address only finds other pages.
     if not url and _ADDRESS_RE.fullmatch(query) and not args.get("image_queries"):
         query, url = "", query
     if url:
@@ -20413,7 +20413,7 @@ def _own_file(
         return "", ""
     try:
         folder = resolve_sandbox_workdir(session_id)
-    except Exception:  # a project folder that is gone must not fail a web search
+    except Exception:  # a missing project folder must not fail the search
         return "", ""
     for name in names[:8]:
         path = os.path.join(folder, name)
