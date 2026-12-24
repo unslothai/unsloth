@@ -43,7 +43,6 @@ export function GlobalSystemPromptSection() {
   const dirty = text !== systemPrompt || variablesDirty;
 
   const save = (value: SystemPromptEditorValue) => {
-    // Only the editor shows the variables and what is wrong with them.
     if (variablesDirty && getPromptVariablesError(value.systemVariables)) {
       setEditorOpen(true);
       return;
@@ -105,7 +104,6 @@ export function GlobalSystemPromptSection() {
       <SystemPromptEditorDialog
         open={editorOpen}
         onOpenChange={(open) => {
-          // Closed on the saved prompt: the text box has nothing left to restore.
           const kept = usePersonalizationDraftsStore.getState().systemPromptEditor;
           if (!open && kept?.systemPrompt === systemPrompt) {
             setDrafts({

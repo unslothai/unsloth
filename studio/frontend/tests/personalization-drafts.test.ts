@@ -209,7 +209,6 @@ test("Cancel in the prompt's own window brings back what the text box held", asy
     await view.settle();
   };
   await view.type("typed");
-  // The window reports the saved prompt as no edit.
   await edit(undefined);
   assert.equal(view.text(), "saved prompt");
   await close(true);

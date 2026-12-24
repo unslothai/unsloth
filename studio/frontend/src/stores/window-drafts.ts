@@ -26,7 +26,6 @@ export function moveWindowDraft(from: string, to: string): void {
   setWindowDraft(from, null);
 }
 
-/** For a box beside the window: typing there is newer than what the window kept. */
 export function dropFromWindowDraft(key: string, name: string): void {
   const draft = readWindowDraft<Record<string, unknown>>(key);
   if (draft?.[name] === undefined) return;
@@ -55,7 +54,6 @@ const changedIn = <V>(saved: V, value: V): V =>
 const onto = <V>(saved: V, change: V): V =>
   isGroup(saved) && isGroup(change) ? { ...saved, ...change } : change;
 
-// A field saved again since it was typed shows the newer value, not the kept one.
 function stillOver<T extends object>(kept: Kept<T> | null, over: Partial<T>): Kept<T> {
   const changes = { ...kept } as Kept<T>;
   for (const name of Object.keys(changes) as (keyof T)[]) {
@@ -65,13 +63,11 @@ function stillOver<T extends object>(kept: Kept<T> | null, over: Partial<T>): Ke
 }
 
 // Only what differs from `saved` is kept, so an untouched field follows a change made elsewhere.
-// A null key is a closed window.
 export function useWindowForm<T extends object>(
   key: string | null,
   saved: () => T,
   // Groups whose settings stand on their own; any other group is kept as it was on screen.
   loose: readonly (keyof T)[] = [],
-  // The values now, where `saved` only marks a field untouched and the window shows them live.
   current?: () => Partial<T>,
 ) {
   const open = () => ({
@@ -82,7 +78,6 @@ export function useWindowForm<T extends object>(
   const [seen, setForm] = useState(open);
   let form = seen;
   if (seen.key !== key) {
-    // A closing window keeps its text on screen while it fades.
     form = key === null ? { ...seen, key } : open();
     setForm(form);
   }
@@ -121,7 +116,6 @@ export function useWindowForm<T extends object>(
 if (typeof window !== "undefined") {
   const clear = () => useWindowDraftsStore.setState({}, true);
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clear);
-  // Another tab signing out reaches this one only as a storage event.
   window.addEventListener("storage", ({ key, newValue }) => {
     if ((key === AUTH_SESSION_MARK_KEY || key === null) && newValue === null) clear();
   });

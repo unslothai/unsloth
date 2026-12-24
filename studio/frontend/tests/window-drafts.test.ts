@@ -155,7 +155,6 @@ function makeWorld() {
 
   let chatDraft: Props;
   const prompts: Record<string, string> = {};
-  // As ChatSettingsPanel wires its editor.
   function ChatPrompt({ id }: Props) {
     chatDraft ??= load("features/chat/hooks/use-system-prompt-draft.ts");
     const draft = chatDraft.useSystemPromptDraft(id);
@@ -420,7 +419,6 @@ for (const [what, saveElsewhere] of Object.entries(SAVE_ELSEWHERE)) {
   });
 }
 
-// These show the saved value live, so it can change under an open window.
 const LIVE: Record<string, { save: (text: string) => void; show: () => Promise<View> }> = {
   "connected model settings": { save: (text) => remember("a", text), show: () => CASES["connected model settings"].show("a") },
   "chat template": {

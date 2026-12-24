@@ -27,13 +27,11 @@ export type SystemPromptEditorValue = {
   systemVariables: string;
 };
 
-// Only what was edited, so the rest follows a change made elsewhere.
 export type SystemPromptEditorDraft = Partial<SystemPromptEditorValue> & {
   clearDefault?: boolean;
   over?: SystemPromptEditorValue;
 };
 
-/** An edit typed over another prompt (another model's, a preset picked since) must not cover this one. */
 function draftOver(
   draft: SystemPromptEditorDraft | null | undefined,
   saved: SystemPromptEditorValue,
@@ -54,10 +52,8 @@ type SystemPromptEditorDialogProps = SystemPromptEditorValue & {
   clearLabel?: string;
   canClearDefault?: boolean;
   saveDisabled?: boolean;
-  /** An unsaved edit held by the caller, so it survives the window closing. */
   draft?: SystemPromptEditorDraft | null;
   onDraftChange?: (draft: SystemPromptEditorDraft | null) => void;
-  /** Cancel, for a caller whose own text the draft was typed over. */
   onDiscard?: () => void;
   title: string;
   description: string;
@@ -98,7 +94,6 @@ export function SystemPromptEditorDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="corner-squircle dialog-soft-surface sm:max-w-3xl">
-        {/* Content remounts on every open, so it starts from the draft or the saved value. */}
         <SystemPromptEditorBody
           {...bodyProps}
           saving={saving}

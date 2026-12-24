@@ -12,7 +12,6 @@ export type MemoryDraft = { kind: "new" | "edit"; key: string; value: string };
 interface PersonalizationDrafts {
   instructions: string | null;
   systemPrompt: string | null;
-  // Typed in the global prompt's own window, over the text box above.
   systemPromptEditor: Partial<SystemPromptEditorValue> | null;
   // By project id ("" is Personal); the last draft is the one on screen.
   memories: Record<string, MemoryDraft[]>;

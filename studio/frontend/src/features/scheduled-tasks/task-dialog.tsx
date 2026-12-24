@@ -492,7 +492,6 @@ function effortMenu(
   };
 }
 
-/** What a run may do on this computer. */
 const rightsOf = ({ code, computer, access, sandboxLevel }: TaskToolForm) => ({ code, computer, access, sandboxLevel });
 
 export function TaskDialog({

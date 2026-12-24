@@ -19,7 +19,6 @@ const draftKey = (chatKey: string, temporary: boolean) =>
 export function useSystemPromptDraft(chatKey: string) {
   const temporary = useChatRuntimeStore((state) => state.incognito);
   const key = draftKey(chatKey, temporary);
-  // Another chat can come up behind the open editor.
   const [openKey, setOpenKey] = useState(key);
   const draft = useWindowDraft<SystemPromptEditorDraft>(openKey);
 
@@ -44,7 +43,6 @@ export function useSystemPromptDraft(chatKey: string) {
     typedBeside: () => dropFromWindowDraft(key, "systemPrompt"),
     open: () => {
       const kept = readWindowDraft<SystemPromptEditorDraft>(key);
-      // The tick to clear new chats too was for the prompt shown back then.
       if (kept) setWindowDraft(key, { ...kept, clearDefault: undefined });
       setOpenKey(key);
     },

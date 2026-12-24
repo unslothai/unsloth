@@ -2,8 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-// Runs a component's hooks and handlers without a DOM: pass `react` and `zustandCreate` as its stubs.
-
 export type Props = Record<string, any>;
 export type Element = { type: unknown; props: Props; key?: string };
 type Hook = { value?: any; deps?: unknown[]; cleanup?: () => void };
