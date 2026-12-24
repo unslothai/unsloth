@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF denoiser on an NVIDIA bf16 or a Radeon RDNA4 card multiplies in INT8: one kernel turns a ``GGUFLinear``'s
+"""A GGUF denoiser on an NVIDIA bf16 or a gfx1201 Radeon card multiplies in INT8: one kernel turns a ``GGUFLinear``'s
 packed weight into rotated INT8 rows right before the multiply (``diffusion_gguf_rotq_triton``), the activation gets the
 same rotation, and both go through the fused INT8 GEMM. A Radeon unpacks the weight to bf16 first and uses the kernels
 of its INT8 Linears (``diffusion_native_w8a8_rdna``), which measured faster there. The packed weight stays the only
 stored copy, so a streamed load keeps its host RAM, transfers and LoRA support. Taken only by the Linears the family's
 hosted INT8 build quantises. UNSLOTH_DIFFUSION_GGUF_W8A8=0 keeps the bf16 multiply; so does Precision "Off". =1 also
-takes the Radeon chips that were not measured."""
+takes the other Radeon chips."""
 
 from __future__ import annotations
 
@@ -22,9 +22,9 @@ GGUF_W8A8_ENV = "UNSLOTH_DIFFUSION_GGUF_W8A8"
 SPEED_OPTIM = "gguf_int8_matmul"
 # Families that take it by default: the whole renders were measured against bf16. A caller may pass its own set.
 FAMILIES = frozenset({"ltx-2.5"})
-# RX 9060 XT; RX 9070 / 9070 XT / R9700. One GGUF layer on an R9700, 14080 rows, bf16 against INT8, unpacking included:
-# 4096 -> 16384 wide 17.9 / 9.5 ms, 16384 -> 4096 27.8 / 11.2 ms, 4096 -> 4096 4.3 / 2.7 ms.
-ROCM_ARCHS = frozenset({"gfx1200", "gfx1201"})
+# RX 9070 / 9070 XT / R9700; gfx1200 (RX 9060 XT) waits for whole clips. One GGUF layer on an R9700, 14080 rows, bf16
+# against INT8, unpacking included: 4096 -> 16384 wide 17.9 / 9.5 ms, 16384 -> 4096 27.8 / 11.2 ms, 4096 -> 4096 4.3 / 2.7 ms.
+ROCM_ARCHS = frozenset({"gfx1201"})
 _GROUP = 256
 # Fewer rows than this cost as much in the conversions as the INT8 multiply saves.
 MIN_ROWS = 256
@@ -96,7 +96,11 @@ def _refusal(
 
         arch = _device_gfx_arch(torch, index)
         forced = (os.environ.get(GGUF_W8A8_ENV) or "").strip().lower() in ("1", "on", "true", "yes")
-        return None if arch in ROCM_ARCHS or forced else f"not measured on {arch or 'this Radeon'}"
+        return (
+            None
+            if arch in ROCM_ARCHS or forced
+            else f"not on by default on {arch or 'this Radeon'}"
+        )
     return auto_bf16_when_resident_cap_reason(
         getattr(family, "name", None), tuple(torch.cuda.get_device_capability(index))
     )
