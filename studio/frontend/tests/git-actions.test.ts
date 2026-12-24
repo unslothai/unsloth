@@ -85,7 +85,7 @@ test("a drafted message loses the model's wrapping and keeps its body", () => {
 test("a failed read keeps the list, or the way to another one", () => {
   const changes = [{ path: "a.txt", status: "modified" as const }];
   const data = { repo: true, branch: "topic", base: "main", changes, truncated: false };
-  const last: FolderRead = { projectId: "p", scope: "uncommitted", data };
+  const last: FolderRead = { projectId: "p", scope: "uncommitted", refresh: "1", data };
   assert.equal(afterFailedRead(last, "p", "uncommitted"), last);
   const branch = afterFailedRead(last, "p", "branch");
   assert.deepEqual(branch, { projectId: "p", scope: "branch", data: { ...data, changes: [] }, failed: true });

@@ -3,6 +3,7 @@
 
 """How recalled turns get back into a compacted request, and what must not ride along."""
 
+import json
 import os
 import sys
 
@@ -163,6 +164,31 @@ def test_archive_and_recall_skips_recall_once_already_done(archived):
     assert result["recalled"] is False
     assert result["conversation"] is after
     assert "recalled_chunks" not in result["counts"]
+
+
+def test_a_small_room_still_brings_a_turn_back_with_the_one_that_corrects_it(archived):
+    said = [
+        {"role": "user", "content": "My hotel can cost at most 300 crowns, with a pool."},
+        {"role": "assistant", "content": "At most 300 crowns for the hotel, with a pool."},
+        {"role": "user", "content": "Correction: the hotel can cost up to 450 crowns."},
+        {"role": "assistant", "content": "Noted: up to 450 crowns for the hotel."},
+    ]
+    after = [{"role": "user", "content": "Which hotel is within the crowns I told you?"}]
+
+    result = llama_cpp._archive_and_recall(
+        after,
+        [*said, *after],
+        thread_id = THREAD,
+        style = "tool",
+        recall_done = False,
+        branch_messages = [*said, *after],
+        # Less than one full chunk.
+        recall_budget_tokens = 384,
+        count_tokens = lambda messages: sum(len(json.dumps(m)) // 4 for m in messages),
+    )
+
+    text = str(result["conversation"][-1]["content"])
+    assert text.index("at most 300 crowns") < text.index("up to 450 crowns")
 
 
 @pytest.mark.parametrize("stopped", [False, True])
@@ -1309,6 +1335,45 @@ def test_tool_recall_anchors_the_synthetic_exchange(archived, monkeypatch):
     )
 
     assert [id(message) for message in out["anchored"]] == [id(m) for m in out["conversation"][-2:]]
+
+
+@pytest.mark.parametrize("prefix", ["conv_recall_", "rag_auto_"])
+def test_an_automatic_search_does_not_repeat_a_long_request(prefix):
+    def shown(query):
+        built = tools_mod.build_synthetic_search_exchange(
+            tool_name = "search_conversation",
+            call_prefix = prefix,
+            status_label = "Searching",
+            query = query,
+            text = "found",
+            sources = [],
+        )
+        sent = json.loads(built["messages"][0]["tool_calls"][0]["function"]["arguments"])["query"]
+        assert built["events"][1]["arguments"] == {"query": sent}
+        return sent
+
+    pasted = "Compare these two contracts. " + "The tenant pays on the first day. " * 200
+    assert len(shown(pasted)) < 210 and pasted.startswith(shown(pasted).removesuffix("..."))
+    assert shown("what did I say about the budget?") == "what did I say about the budget?"
+
+
+@pytest.mark.parametrize("style", ["tool", "inline"])
+def test_a_recalled_page_read_does_not_say_where_to_read_on(archived, monkeypatch, style):
+    page = "Winner: Amber Birch" + tools_mod._PAGE_READ_ON_NOTICE.format(30244, 10728)
+    sources = [{"text": page}]
+    monkeypatch.setattr(
+        conversation_archive,
+        "recall",
+        lambda *args, **kwargs: (f"<chunk>\n{page}\n</chunk>\n\n<chunk>\nnext\n</chunk>", sources),
+    )
+
+    recall = tools_mod.build_conversation_recall(_conversation(), THREAD, style = style)
+
+    shown = recall.get("prefix") or recall["messages"][-1]["content"]
+    assert "Winner: Amber Birch" in shown and "next" in shown
+    assert "10728" not in shown and '"start"' not in shown
+    assert "this earlier read ended here" in shown
+    assert sources[0]["text"] == page
 
 
 def test_an_over_budget_recall_is_retried_with_fewer_turns(archived, monkeypatch):

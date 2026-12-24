@@ -19,11 +19,13 @@ import { toast } from "@/lib/toast";
 import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { getGitState, gitUndoCommit } from "../api/project-git-api";
-import { gitErrorText } from "../lib/git-actions";
+import { type Unticked, gitErrorText } from "../lib/git-actions";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { rereadProject } from "./chat-files-menu";
 
 export const useCommitDrafts = create<Record<string, string>>(() => ({}));
+
+export const useUnticked = create<Record<string, Unticked>>(() => ({}));
 
 export const useAskedChanges = create<{
   scope: "uncommitted" | "history" | null;
@@ -36,7 +38,7 @@ export function openChanges(scope: "uncommitted" | "history"): void {
 
 const REPLY_POLL_MS = 5000;
 
-type GitRead = Awaited<ReturnType<typeof getGitState>>;
+type GitRead = Awaited<ReturnType<typeof getGitState>> & { refresh?: string };
 const NOTHING: GitRead = { state: null, refused: null };
 
 export function useGitState(
@@ -53,7 +55,7 @@ export function useGitState(
     asking.current = controller;
     getGitState(projectId, controller.signal)
       .then(
-        (found) => setRead({ of: projectId, ...found }),
+        (found) => setRead({ of: projectId, refresh, ...found }),
         () => undefined,
       )
       .finally(() => {

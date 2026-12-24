@@ -514,10 +514,26 @@ def _has_qat_linear(proj):
     return False
 
 
+_IS_LLM_INT8_LINEAR = {}
+
+
+def is_llm_int8_linear(layer):
+    """bitsandbytes' 8-bit linear: `.weight` holds int8 codes whose row scales are kept beside it (SCB), so only its own
+    forward can use it."""
+    cls = type(layer)
+    is_int8 = _IS_LLM_INT8_LINEAR.get(cls)
+    if is_int8 is None:
+        is_int8 = _IS_LLM_INT8_LINEAR[cls] = any(c.__name__ == "Linear8bitLt" for c in cls.__mro__)
+    return is_int8
+
+
 def _has_packed_qweight(proj):
-    # GPTQ / AWQ keep a packed qweight and no dense .weight tensor: only their own forward can run them.
+    # GPTQ / AWQ keep a packed qweight and no dense .weight tensor: only their own forward can run them. LLM.int8's
+    # .weight is a tensor, of codes.
     # Check the packed base first: reading .weight decodes the whole tensor.
     base_layer = proj._modules.get("base_layer", proj)
+    if is_llm_int8_linear(base_layer):
+        return True
     return _packed_base(base_layer) is None and not isinstance(
         getattr(base_layer, "weight", None), torch_Tensor
     )
