@@ -620,6 +620,13 @@ export function ChatSettingsPanel({
       uiSpaceScale,
     );
   }, [open, isCompact, dockSlot, settingsWidth, settingsScale, uiSpaceScale]);
+  // On <html>: the chat header's actions tuck into the docked panel's corner under glass.
+  const docked = open && !isCompact && !dockSlot;
+  useEffect(() => {
+    const el = document.documentElement;
+    el.toggleAttribute("data-chat-settings-docked", docked);
+    return () => el.removeAttribute("data-chat-settings-docked");
+  }, [docked]);
   useEffect(() => {
     const panel = asideRef.current;
     if (!open || isCompact || dockSlot || !panel) return;
