@@ -19556,6 +19556,12 @@ def _native_audio_post_handoff_free_gb(
                         return None
                     memory_reserved = getattr(device_module, "memory_reserved", None)
                     device_count = int(device_module.device_count())
+                    # The image worker's pipeline is in that process' allocator, not this one's.
+                    in_worker = getattr(type(media_backend), "device_memory_reserved", None)
+                    if in_worker is not None:
+                        worker_reserved = in_worker(media_backend)
+                        memory_reserved = worker_reserved.__getitem__
+                        device_count = len(worker_reserved)
                     if not callable(memory_reserved) or device_count <= 0:
                         return None
                     physical_ids = hardware.get_parent_visible_gpu_ids()

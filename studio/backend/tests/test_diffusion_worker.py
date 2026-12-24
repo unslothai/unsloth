@@ -44,9 +44,18 @@ _FAKE = textwrap.dedent(
         error: object = None
 
 
+    class State:
+        def __init__(self):
+            self.pipe = threading.Lock()
+            self.placed_ordinal = 1
+
+
     class Fake:
         def __init__(self):
-            self._state = threading.Lock()
+            self._state = State()
+            self._generate_lock = threading.Lock()
+            self._generation_cancel_lock = threading.Lock()
+            self._load_token = 1
             self._active_generate_account = None
             self._gen_cancel = None
             self.unloads = 0
@@ -83,7 +92,9 @@ _FAKE = textwrap.dedent(
             os._exit(3)
 
         def swap_state(self):
-            self._state = threading.Lock()
+            # The old one is freed first, so the new one may take its address.
+            self._state = None
+            self._state = State()
 
         def generate(self, *, steps=200, sampler=None, shift=None, **_):
             cancel = threading.Event()
@@ -113,7 +124,8 @@ _FAKE = textwrap.dedent(
 
         @contextlib.contextmanager
         def generation_waiter(self, cancel):
-            self.waiters[cancel] = current_account_id()
+            with self._generation_cancel_lock:
+                self.waiters[cancel] = current_account_id()
             try:
                 yield
             finally:
@@ -160,9 +172,20 @@ _FAKE = textwrap.dedent(
         def waiter_count(self):
             return len(self.waiters)
 
-        def unload(self, **kwargs):
-            self.unloads += 1
-            return {"unloads": self.unloads, **kwargs}
+        @contextlib.contextmanager
+        def jump_slot_queue(self):
+            self.jumped = True
+            try:
+                yield
+            finally:
+                self.jumped = False
+
+        def unload(self, *, only_if=None, **kwargs):
+            with self._generation_cancel_lock:
+                if only_if is not None and not only_if():
+                    return None
+                self.unloads += 1
+                return {"unloads": self.unloads, **kwargs}
 
 
     def make():
@@ -260,10 +283,14 @@ def test_a_replaced_model_error_keeps_its_type(backend):
 
 
 def test_live_state_comes_back_as_a_stable_reference(backend):
-    first = backend._state
-    assert first and backend._state is first
-    backend.swap_state()
-    assert backend._state is not first
+    seen = [backend._state]
+    assert seen[0] and backend._state is seen[0]
+    # /images/segment and the prompt enhancer pin their work to this card.
+    assert seen[0].placed_ordinal == 1
+    for _ in range(20):
+        backend.swap_state()
+        assert all(backend._state is not old for old in seen)
+        seen.append(backend._state)
 
 
 def test_forwarded_methods_keep_the_backend_signature(backend):
@@ -438,9 +465,78 @@ def test_worker_exits_when_the_server_goes_away(fake_dir):
     assert _wait_dead(pid)
 
 
-def test_unload_guard_is_checked_before_crossing(backend):
+def test_unload_guard_runs_under_the_workers_locks(backend):
+    entered, joined = threading.Event(), threading.Event()
+
+    def join_queue():
+        entered.wait(10)
+        # Blocks in the worker on the lock the unload holds, and must not block the guard's own reads.
+        with backend.generation_waiter(threading.Event()):
+            joined.set()
+
+    waiter = threading.Thread(target = join_queue)
+    waiter.start()
+
+    def guard():
+        entered.set()
+        assert not joined.wait(0.5)
+        assert backend._generation_cancel_lock.locked()
+        return backend._load_token == 1
+
+    assert backend.unload(only_if = guard, expected_account = "a")["unloads"] == 1
+    waiter.join(10)
+    assert joined.is_set()
     assert backend.unload(only_if = lambda: False) is None
-    assert backend.unload(only_if = lambda: True, expected_account = "a")["unloads"] == 1
+    assert backend.unloads == 1
+    assert backend._client._session.callbacks == {}
+
+
+def test_an_error_in_the_unload_guard_reaches_the_caller(backend):
+    def guard():
+        raise ValueError("not yours")
+
+    with pytest.raises(ValueError, match = "not yours"):
+        backend.unload(only_if = guard)
+    assert backend.unloads == 0
+
+
+def test_the_generation_lock_is_the_workers(backend):
+    lock = backend._generate_lock
+    assert lock.acquire(blocking = False)
+    assert not backend._generate_lock.acquire(blocking = False)
+    assert not lock.acquire(timeout = 0.05)
+    lock.release()
+    with lock:
+        assert lock.locked()
+    assert not lock.locked()
+
+
+def test_releasing_a_crashed_workers_lock_is_a_no_op(backend):
+    lock = backend._generate_lock
+    assert lock.acquire()
+    with pytest.raises(DiffusionWorkerCrashed):
+        backend.crash()
+    lock.release()
+    assert backend._client.pid is None
+
+
+def test_a_follow_up_pass_jumps_the_workers_queue(backend):
+    with backend.jump_slot_queue():
+        assert backend.jumped is True
+    deadline = time.monotonic() + 5
+    while backend.jumped and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert backend.jumped is False
+
+
+def test_idle_checks_do_not_start_a_worker(backend):
+    from core.inference.diffusion_engine_router import _engine_serves_account
+
+    assert not backend.is_loaded
+    assert backend.loading_repo_ids() == ()
+    assert backend.cancel_generate(expected_account = "a") is False
+    assert not _engine_serves_account(backend, "a")
+    assert backend._client.pid is None
 
 
 def test_get_diffusion_backend_returns_the_worker_proxy(monkeypatch):
@@ -465,6 +561,57 @@ def test_get_diffusion_backend_returns_the_worker_proxy(monkeypatch):
     finally:
         proxy.shutdown()
         monkeypatch.setattr(worker, "_worker_backend", None)
+
+
+@pytest.fixture
+def real_backend(monkeypatch):
+    import core.inference.diffusion as diffusion
+    import core.inference.diffusion_worker as worker
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_WORKER", "1")
+    monkeypatch.setattr(worker, "_worker_backend", None)
+    proxy = diffusion.get_diffusion_backend()
+    yield proxy
+    proxy.shutdown()
+
+
+def test_unload_checks_the_servers_accounts(real_backend, monkeypatch):
+    from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
+    from hub.services.models import account_access
+
+    checked = []
+    monkeypatch.setattr(
+        account_access,
+        "require_resident_control",
+        lambda modality, reference = None: checked.append(
+            (modality, account_access.current_account_id())
+        ),
+    )
+    token = bind_account(AccountContext("acct-7", "seven"))
+    try:
+        assert real_backend.unload(expected_account = "acct-7")["loaded"] is False
+        assert checked == [("diffusion", "acct-7")]
+        monkeypatch.setattr(account_access, "foreign_slot_holders", lambda *_: True)
+        with pytest.raises(GpuBusyForAnotherAccountError):
+            real_backend.unload(expected_account = "acct-7")
+    finally:
+        reset_account(token)
+
+
+def test_a_running_generation_holds_the_servers_slot(real_backend):
+    from hub.services.models import account_access
+
+    real_backend.status()
+    session = real_backend._client._session
+    riders = [("rider", lambda: False)]
+    with account_access.slot_riders(riders):
+        real_backend._client._enter_slot(session, "t", "diffusion")
+    me = account_access.current_account_id()
+    assert account_access.foreign_slot_holders("diffusion", me)
+    # A worker that dies mid-render leaves no holder behind.
+    real_backend.shutdown()
+    assert not account_access.foreign_slot_holders("diffusion", me)
+    assert not account_access._generation_holders.get("diffusion")
 
 
 def test_default_stays_in_process(monkeypatch):

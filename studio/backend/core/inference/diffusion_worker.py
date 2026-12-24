@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import atexit
 import collections
+import contextvars
 import dataclasses
 import importlib
 import inspect
@@ -24,6 +25,8 @@ import sys
 import threading
 import time
 import traceback
+import uuid
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -39,16 +42,53 @@ _READY_TIMEOUT_SECONDS = 120.0
 _SHUTDOWN_TIMEOUT_SECONDS = 10.0
 _STDERR_TAIL_LINES = 40
 _CALLABLE = "__diffusion_worker_callable__"
+_LOCK = "__diffusion_worker_lock__"
+_LOCK_TYPE = type(threading.Lock())
 # Callbacks a caller may pass; the child calls a stand-in that runs the real one here, at most once.
 _CALLBACK_ARGS = ("on_load_ready",)
+# These are asked and answered while the child's call waits, under the locks it holds.
+_GUARD_ARGS = ("only_if",)
 # These hand live objects to the caller (a turn token, a listener). Without them batching polls the holder.
-_NOT_FORWARDED = frozenset({"reserve_slot_turn", "add_slot_listener", "jump_slot_queue"})
+_NOT_FORWARDED = frozenset({"reserve_slot_turn", "add_slot_listener"})
+# What the backend answers with nothing loaded: a stopped worker is not started to say so.
+_IDLE_ANSWERS = {
+    "loading_repo_ids": (),
+    "draining_repo_ids": (),
+    "cancel_generate": False,
+    "stop_waiting_work": False,
+    "lend_text_encoder_vram": 0,
+}
+# Plain fields the server reads off a remote object.
+_REF_FIELDS = ("placed_ordinal",)
+# Server state the backend reads or restores; in the child these ask the server.
+_SERVER_CALLS = (
+    ("core.inference.diffusion_gguf_int8", "_training"),
+    ("core.inference.gpu_arbiter", "restore_media_need"),
+    ("core.inference.gpu_arbiter", "restore_owner_account"),
+    ("hub.services.models.account_access", "foreign_slot_holders"),
+    ("hub.services.models.account_access", "require_resident_control"),
+    ("hub.services.models.account_access", "restore_resident_metadata"),
+)
+# Hub settings the server may change while the worker runs.
+_HUB_ENV = (
+    "HF_ENDPOINT",
+    "HF_DATASETS_SERVER",
+    "UNSLOTH_STUDIO_HUB_SOURCE",
+    "NO_PROXY",
+    "no_proxy",
+)
 # Request scopes the backend reads during a call: (module, ContextVar).
 _CONTEXT_VARS = (
     ("core.inference.diffusion_families", "_pinned_checkpoint"),
     ("core.inference.diffusion_batched", "_OOM_SPLIT_BLOCKED"),
     ("core.inference.diffusion_cuda_graph", "_BATCH_ROWS"),
     ("core.inference.diffusion", "_SLOT_FOLLOW_UP"),
+    ("core.inference.diffusion_bg_compile", "_AUXILIARY"),
+    ("core.inference.diffusion_bg_compile", "_FORCE_EAGER"),
+    ("core.inference.diffusion_bg_compile", "_NO_RECORD"),
+    ("core.inference.diffusion_device", "_PLANNED_ORDINAL"),
+    ("core.inference.diffusion_memory", "_UNIFIED_OVERSIZE_REQUESTED"),
+    ("core.inference.diffusion_memory", "_UPCOMING_LOAD_FRACTION"),
 )
 # Idle-time work yields to the server's requests, which the child cannot see.
 _IDLE_WORK_OFF = {
@@ -77,7 +117,8 @@ def _request_context() -> dict[tuple[str, str], Any]:
     for module_name, name in _CONTEXT_VARS:
         var = getattr(sys.modules.get(module_name), name, None)
         value = var.get() if var is not None else None
-        if value:
+        # A bare object() is a "not set" default.
+        if value is not None and value is not False and type(value) is not object:
             found[(module_name, name)] = value
     return found
 
@@ -86,6 +127,29 @@ def _enter_context(context: dict[tuple[str, str], Any]) -> None:
     """Never reset: each call runs on its own thread."""
     for (module_name, name), value in context.items():
         getattr(importlib.import_module(module_name), name).set(value)
+
+
+def _hub_env() -> dict[str, Optional[str]]:
+    return {name: os.environ.get(name) for name in _HUB_ENV}
+
+
+_hub_env_lock = threading.Lock()
+
+
+def _enter_hub_env(env: dict[str, Optional[str]]) -> None:
+    with _hub_env_lock:
+        if env == _hub_env():
+            return
+        for name, value in env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        from utils import hub_settings
+        from utils.utils import reset_hf_reachability_cache
+
+        hub_settings._refresh_imported_hub_libraries()
+        reset_hf_reachability_cache()
 
 
 def _write_frame(stream, lock: threading.Lock, message: Any) -> None:
@@ -120,23 +184,24 @@ class _RemoteRef:
     """Stands in for a child attribute that cannot cross (a load state holding a pipeline): truthy,
     and the same object for as long as the child holds the same one, so identity checks still work."""
 
-    __slots__ = ("name", "ident")
-
-    def __init__(self, name: str, ident: int) -> None:
+    def __init__(self, name: str, ident: str) -> None:
         self.name = name
         self.ident = ident
 
     def __repr__(self) -> str:
-        return f"<remote {self.name} {self.ident:#x}>"
+        return f"<remote {self.name} {self.ident}>"
 
 
 class _Pending:
-    __slots__ = ("event", "ok", "value")
+    __slots__ = ("event", "ok", "value", "session", "context")
 
-    def __init__(self) -> None:
+    def __init__(self, session: Any = None) -> None:
         self.event = threading.Event()
         self.ok = False
         self.value: Any = None
+        self.session = session
+        # The caller's, for what the child asks the server during this call.
+        self.context = contextvars.copy_context()
 
 
 class _Session:
@@ -147,6 +212,8 @@ class _Session:
         self.lock = threading.Lock()
         self.pending: dict[int, _Pending] = {}
         self.callbacks: dict[int, dict[str, Callable[..., Any]]] = {}
+        # Generation slots the child holds, registered with account_access here.
+        self.slots: dict[str, Any] = {}
         self.dead: Optional[str] = None
         self.ready = threading.Event()
 
@@ -190,6 +257,8 @@ class DiffusionWorkerClient:
         return env
 
     def _ensure_started(self) -> _Session:
+        from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+
         with self._lock:
             session = self._session
             if session is None or session.dead is not None:
@@ -207,6 +276,7 @@ class DiffusionWorkerClient:
                         stderr = subprocess.PIPE,
                         cwd = _BACKEND_PATH,
                         env = self._child_env(),
+                        **windows_hidden_subprocess_kwargs(),
                     )
                 except OSError as exc:
                     raise DiffusionWorkerError(
@@ -251,6 +321,19 @@ class DiffusionWorkerClient:
                 if message[0] == "callback":
                     self._run_callback(session, *message[1:])
                     continue
+                if message[0] == "ask":
+                    # Off the reader thread: the answer may need the worker, or a lock held by a call to it.
+                    threading.Thread(
+                        target = self._answer,
+                        args = (session, *message[1:]),
+                        daemon = True,
+                        name = "diffusion-worker-answer",
+                    ).start()
+                    continue
+                if message[0] == "gpu_memory":
+                    from utils.gpu_memory_events import invalidate_gpu_memory
+                    invalidate_gpu_memory("image worker")
+                    continue
                 with session.lock:
                     pending = session.pending.pop(message[1], None)
                 if pending is None:
@@ -293,6 +376,58 @@ class DiffusionWorkerClient:
         # Off the reader thread, so a callback may itself call the worker.
         threading.Thread(target = run, daemon = True, name = "diffusion-worker-callback").start()
 
+    def _answer(
+        self, session: _Session, ask_id: int, call_id: Optional[int], name: str, body: bytes
+    ) -> None:
+        from utils.account_context import run_as
+
+        with session.lock:
+            call = session.pending.get(call_id)
+            guard = session.callbacks.get(call_id, {}).get(name)
+
+        def answer() -> Any:
+            account, args, kwargs = pickle.loads(body)
+            if name == "slot_enter":
+                fn = lambda *slot: self._enter_slot(session, *slot)
+            elif name == "slot_exit":
+                fn = lambda token: self._exit_slot(session, token)
+            elif guard is not None:
+                fn = guard
+            else:
+                module_name, _, attr = name.partition(":")
+                fn = getattr(importlib.import_module(module_name), attr)
+            return run_as(account, lambda: fn(*args, **kwargs))
+
+        context = call.context.copy() if call is not None else contextvars.Context()
+        try:
+            value = context.run(answer)
+            frame = ("answer", ask_id, pickle.dumps(value, protocol = _PICKLE_PROTOCOL), None)
+        except Exception as exc:  # noqa: BLE001 - raised where the child asked
+            frame = ("answer", ask_id, None, _error_frame(ask_id, exc))
+        try:
+            _write_frame(session.proc.stdin, self._send_lock, frame)
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
+    def _enter_slot(session: _Session, token: str, modality: str) -> None:
+        from hub.services.models.account_access import media_generation_slot
+
+        slot = media_generation_slot(modality)
+        slot.__enter__()
+        with session.lock:
+            if session.dead is None:
+                session.slots[token] = slot
+                return
+        slot.__exit__(None, None, None)
+
+    @staticmethod
+    def _exit_slot(session: _Session, token: str) -> None:
+        with session.lock:
+            slot = session.slots.pop(token, None)
+        if slot is not None:
+            slot.__exit__(None, None, None)
+
     def _mark_dead(self, session: _Session, what: str) -> None:
         with session.lock:
             if session.dead is None:
@@ -302,6 +437,9 @@ class DiffusionWorkerClient:
                 session.dead = f"{message}\n{tail}" if tail else message
             pending, session.pending = session.pending, {}
             session.callbacks = {}
+            slots, session.slots = session.slots, {}
+        for slot in slots.values():
+            slot.__exit__(None, None, None)
         session.ready.set()
         for item in pending.values():
             item.value = DiffusionWorkerCrashed(session.dead)
@@ -326,12 +464,16 @@ class DiffusionWorkerClient:
         *payload: Any,
         account: Any = None,
         callbacks: Optional[dict[str, Callable[..., Any]]] = None,
+        session: Optional[_Session] = None,
     ) -> tuple[int, _Pending]:
+        """``session``: only that child will do; a dead one raises instead of starting another."""
         # Pickled here, so an argument that cannot cross fails this call alone.
-        body = pickle.dumps((account, _request_context(), *payload), protocol = _PICKLE_PROTOCOL)
-        session = self._ensure_started()
+        body = pickle.dumps(
+            (account, (_request_context(), _hub_env()), *payload), protocol = _PICKLE_PROTOCOL
+        )
+        session = session or self._ensure_started()
         call_id = next(self._ids)
-        pending = _Pending()
+        pending = _Pending(session)
         with session.lock:
             if session.dead is not None:
                 raise DiffusionWorkerCrashed(session.dead)
@@ -347,9 +489,9 @@ class DiffusionWorkerClient:
             raise DiffusionWorkerCrashed("The image worker is unreachable.") from exc
         return call_id, pending
 
-    def cancel(self, call_id: int) -> None:
-        session = self._session
-        if session is None or session.dead is not None:
+    def cancel(self, call_id: int, pending: _Pending) -> None:
+        session = pending.session
+        if session.dead is not None:
             return
         try:
             _write_frame(session.proc.stdin, self._send_lock, ("cancel", call_id))
@@ -371,12 +513,20 @@ class DiffusionWorkerClient:
         **kwargs: Any,
     ) -> Any:
         callbacks = {
-            name: kwargs.pop(name) for name in _CALLBACK_ARGS if callable(kwargs.get(name))
+            name: kwargs.pop(name)
+            for name in _CALLBACK_ARGS + _GUARD_ARGS
+            if callable(kwargs.get(name))
         }
-        _, pending = self.submit(
+        call_id, pending = self.submit(
             "call", method, args, kwargs, tuple(callbacks), account = account, callbacks = callbacks
         )
-        return self.result(pending)
+        try:
+            return self.result(pending)
+        finally:
+            # A load's callback outlives the call that started it; nothing else does.
+            if callbacks and not (pending.ok and callbacks.keys() & set(_CALLBACK_ARGS)):
+                with pending.session.lock:
+                    pending.session.callbacks.pop(call_id, None)
 
     def getattr(self, name: str) -> Any:
         _, pending = self.submit("getattr", name)
@@ -410,6 +560,45 @@ class DiffusionWorkerClient:
             proc.wait(timeout = 5)
 
 
+class _RemoteLock:
+    """One of the backend's locks, taken and released in the worker."""
+
+    def __init__(self, client: DiffusionWorkerClient, name: str) -> None:
+        self._client = client
+        self._name = name
+        self._held: Optional[_Session] = None
+
+    def acquire(
+        self,
+        blocking: bool = True,
+        timeout: float = -1,
+    ) -> bool:
+        _, pending = self._client.submit("lock", self._name, blocking, timeout)
+        if not self._client.result(pending):
+            return False
+        self._held = pending.session
+        return True
+
+    def release(self) -> None:
+        held, self._held = self._held, None
+        if held is None:
+            raise RuntimeError("release unlocked lock")
+        try:
+            self._client.result(self._client.submit("unlock", self._name, session = held)[1])
+        except DiffusionWorkerCrashed:
+            # The lock went with its worker.
+            pass
+
+    def locked(self) -> bool:
+        return self._client.result(self._client.submit("locked", self._name)[1])
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc: Any) -> None:
+        self.release()
+
+
 class DiffusionWorkerBackend:
     """Drop-in for ``DiffusionBackend`` whose pipeline lives in the worker. Anything not defined
     here is read from, or called on, the child's backend."""
@@ -424,6 +613,7 @@ class DiffusionWorkerBackend:
             ),
         )
         object.__setattr__(self, "_refs", {})
+        object.__setattr__(self, "_locks", {})
         object.__setattr__(self, "_signatures", {})
         object.__setattr__(self, "_local_lock", threading.Lock())
         object.__setattr__(self, "_in_flight", 0)
@@ -444,24 +634,34 @@ class DiffusionWorkerBackend:
             # The routes probe the engine's signature to decide which options it takes.
             forward.__signature__ = _rebuild_signature(value[2])
             return forward
-        if isinstance(value, tuple) and len(value) == 3 and value[0] == _RemoteRef.__name__:
-            key = (value[1], value[2])
-            ref = self._refs.get(key)
-            if ref is None:
-                ref = self._refs[key] = _RemoteRef(value[1], value[2])
+        if isinstance(value, tuple) and len(value) == 2 and value[0] == _LOCK:
+            return self._locks.setdefault(value[1], _RemoteLock(self._client, value[1]))
+        if isinstance(value, tuple) and len(value) == 4 and value[0] == _RemoteRef.__name__:
+            ref = self._refs.setdefault(value[2], _RemoteRef(value[1], value[2]))
+            ref.__dict__.update(value[3])
             return ref
         return value
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__") or name in _NOT_FORWARDED:
             raise AttributeError(name)
+        if name in _IDLE_ANSWERS and self._client.pid is None:
+            return lambda *args, **kwargs: _IDLE_ANSWERS[name]
         return self._wrap(name, self._client.getattr(name))
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(f"{name} lives in the image worker and cannot be set from the server")
 
+    @property
+    def is_loaded(self) -> bool:
+        return self._client.pid is not None and self._client.getattr("is_loaded")
+
     def generation_in_flight(self) -> bool:
         return self._in_flight > 0
+
+    def device_memory_reserved(self) -> list[int]:
+        """Bytes the worker's allocator holds on each device it sees."""
+        return self._client.result(self._client.submit("memory_reserved")[1])
 
     def generation_holder(self) -> Optional[object]:
         with self._local_lock:
@@ -480,21 +680,30 @@ class DiffusionWorkerBackend:
     def generation_rider(self, cancel: threading.Event):
         return self._registered("generation_rider", cancel)
 
+    def jump_slot_queue(self):
+        return self._registered("jump_slot_queue", None)
+
     @contextmanager
-    def _registered(self, scope: str, cancel: threading.Event):
+    def _registered(self, scope: str, cancel: Optional[threading.Event]):
         # Registered in the child's backend under the caller's account, which is whose Stop reaches it there.
-        call_id, pending = self._client.submit("waiter", scope, account = self._account())
+        # Waited for, so a Stop sent after this already sees it.
+        entered_id, entered = self._client.submit(
+            "enter", scope, cancel is not None, account = self._account()
+        )
+        self._client.result(entered)
+        call_id, pending = self._client.submit("waiter", entered_id, session = entered.session)
 
         def relay() -> None:
             pending.event.wait()
             if pending.ok and pending.value:
                 cancel.set()
 
-        threading.Thread(target = relay, daemon = True, name = "diffusion-worker-waiter").start()
+        if cancel is not None:
+            threading.Thread(target = relay, daemon = True, name = "diffusion-worker-waiter").start()
         try:
             yield
         finally:
-            self._client.cancel(call_id)
+            self._client.cancel(call_id, pending)
 
     @property
     def generate(self) -> Callable[..., dict[str, Any]]:
@@ -525,24 +734,13 @@ class DiffusionWorkerBackend:
             # The parent's ticket (Stop, a superseding load) sets ``cancel``; the child stops only this call.
             while not pending.event.wait(0.05):
                 if not sent and cancel.is_set():
-                    self._client.cancel(call_id)
+                    self._client.cancel(call_id, pending)
                     sent = True
             return self._client.result(pending)
         finally:
             with self._local_lock:
                 object.__setattr__(self, "_in_flight", self._in_flight - 1)
                 self._holders.remove(cancel)
-
-    def unload(
-        self,
-        *,
-        only_if: Optional[Callable[[], bool]] = None,
-        **kwargs: Any,
-    ):
-        # A callable cannot cross, so the guard is checked here, just before the call.
-        if only_if is not None and not only_if():
-            return None
-        return self._client.call("unload", account = self._account(), **kwargs)
 
     def shutdown(self) -> None:
         self._client.shutdown()
@@ -575,8 +773,77 @@ def generation_in_flight() -> bool:
 # Child side.
 
 
+_call_id: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
+    "diffusion_worker_call", default = None
+)
+_server: Optional["_Server"] = None
+
+
+class _Server:
+    """The child's line to the server: ``ask`` waits for an answer, ``send`` does not."""
+
+    def __init__(self, stdout, lock: threading.Lock) -> None:
+        self._stdout = stdout
+        self._lock = lock
+        self._ids = itertools.count(1)
+        self._asked: dict[int, _Pending] = {}
+
+    def send(self, *message: Any) -> None:
+        _write_frame(self._stdout, self._lock, message)
+
+    def ask(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        from utils.account_context import current_account
+
+        body = pickle.dumps((current_account(), args, kwargs), protocol = _PICKLE_PROTOCOL)
+        ask_id, pending = next(self._ids), _Pending()
+        self._asked[ask_id] = pending
+        self.send("ask", ask_id, _call_id.get(), name, body)
+        pending.event.wait()
+        value, error = pending.value
+        if error is not None:
+            raise DiffusionWorkerClient._rebuild_error(error)
+        return pickle.loads(value)
+
+    def answered(self, ask_id: int, *answer: Any) -> None:
+        pending = self._asked.pop(ask_id)
+        pending.value = answer
+        pending.event.set()
+
+
 def child_backend() -> Any:
+    from core.inference import gpu_residency
     from core.inference.diffusion import get_diffusion_backend
+    from hub.services.models import account_access
+    from utils import gpu_memory_events
+
+    def asking(name: str) -> Callable[..., Any]:
+        return lambda *args, **kwargs: _server.ask(name, *args, **kwargs)
+
+    for module_name, attr in _SERVER_CALLS:
+        setattr(importlib.import_module(module_name), attr, asking(f"{module_name}:{attr}"))
+
+    outgoing = asking("core.inference.gpu_residency:outgoing_host_mib")
+    # Without the pipeline: the staging pool it stands for is this process' own.
+    gpu_residency.outgoing_host_mib = lambda own_pipe = None, **kwargs: outgoing(**kwargs)
+
+    @contextmanager
+    def media_generation_slot(modality: str):
+        token = uuid.uuid4().hex
+        _server.ask("slot_enter", token, modality)
+        try:
+            yield
+        finally:
+            _server.ask("slot_exit", token)
+
+    account_access.media_generation_slot = media_generation_slot
+
+    invalidate = gpu_memory_events.invalidate_gpu_memory
+
+    def invalidate_gpu_memory(reason: str = "") -> int:
+        _server.send("gpu_memory")
+        return invalidate(reason)
+
+    gpu_memory_events.invalidate_gpu_memory = invalidate_gpu_memory
     return get_diffusion_backend()
 
 
@@ -621,7 +888,43 @@ def _rebuild_signature(encoded: Optional[list]) -> inspect.Signature:
     )
 
 
+_ref_lock = threading.Lock()
+_ref_idents: dict[str, tuple[Callable[[], Any], str]] = {}
+
+
+def _ref_ident(name: str, value: Any) -> str:
+    """One id per object, never reused (``id()`` is), without keeping the object alive."""
+    with _ref_lock:
+        held = _ref_idents.get(name)
+        if held is not None and held[0]() is value:
+            return held[1]
+        ident = uuid.uuid4().hex
+        try:
+            _ref_idents[name] = (weakref.ref(value), ident)
+        except TypeError:
+            pass
+        return ident
+
+
+def _memory_reserved() -> list[int]:
+    torch = sys.modules.get("torch")
+    for name in ("cuda", "xpu"):
+        device = getattr(torch, name, None)
+        if device is not None and device.is_available():
+            return [int(device.memory_reserved(i)) for i in range(device.device_count())]
+    return []
+
+
+def _release_cached_vram() -> None:
+    """Another model is about to run on this card from the server, which cannot reuse this allocator's cache."""
+    if any(_memory_reserved()):
+        from utils.hardware import clear_gpu_cache
+        clear_gpu_cache()
+
+
 def _encode_attr(name: str, value: Any) -> Any:
+    if isinstance(value, _LOCK_TYPE):
+        return (_LOCK, name)
     if callable(value) and not isinstance(value, type):
         return (_CALLABLE, name, _encode_signature(value))
     if value is None or isinstance(value, (bool, int, float, str, bytes)):
@@ -634,7 +937,8 @@ def _encode_attr(name: str, value: Any) -> Any:
         pickle.dumps(value, protocol = _PICKLE_PROTOCOL)
         return value
     except Exception:  # noqa: BLE001 - live objects (a pipeline, an Event) go back as a ref
-        return (_RemoteRef.__name__, name, id(value))
+        fields = {f: getattr(value, f) for f in _REF_FIELDS if hasattr(value, f)}
+        return (_RemoteRef.__name__, name, _ref_ident(name, value), fields)
 
 
 def _restore_error(cls: type, args: tuple, state: dict) -> BaseException:
@@ -667,48 +971,73 @@ def _error_frame(call_id: int, exc: BaseException) -> tuple:
 
 
 def serve(target: Any, stdin, stdout) -> None:
+    global _server
     from core.inference.generation_ticket import GenerationTicket, generation_ticket
     from utils.account_context import run_as
 
     send_lock = threading.Lock()
+    server = _server = _Server(stdout, send_lock)
     tickets: dict[int, GenerationTicket] = {}
     tickets_lock = threading.Lock()
-    waiter_cm: dict[int, Any] = {}
+    entered: dict[int, tuple[Any, threading.Event]] = {}
 
-    def callback(call_id: int, name: str) -> Callable[..., None]:
+    def callback(call_id: int, name: str) -> Callable[..., Any]:
+        if name in _GUARD_ARGS:
+            return lambda *args: server.ask(name, *args)
+
         def send(*args: Any) -> None:
             body = pickle.dumps(args, protocol = _PICKLE_PROTOCOL)
             _write_frame(stdout, send_lock, ("callback", call_id, name, body))
 
         return send
 
-    def run(
-        op: str,
-        call_id: int,
-        body: bytes,
-        ticket: GenerationTicket,
-        waiter: Any = None,
-    ) -> None:
+    def run(op: str, call_id: int, body: bytes, ticket: GenerationTicket) -> None:
         try:
-            account, context, *payload = pickle.loads(body)
-            if op == "waiter":
-                if isinstance(waiter, BaseException):
-                    raise waiter
-                waited, ended = waiter
+            account, (context, hub_env), *payload = pickle.loads(body)
+            _call_id.set(call_id)
+            if op == "enter":
+                scope, signals = payload
+                waited = threading.Event()
+                manager = getattr(target, scope)(*((waited,) if signals else ()))
+                if account is None:
+                    manager.__enter__()
+                else:
+                    run_as(account, manager.__enter__)
+                entered[call_id] = manager, waited
+                value = None
+            elif op == "waiter":
+                manager, waited = entered.pop(payload[0])
+                ended = threading.Event()
+                ticket.bind(ended)
                 try:
                     while not (waited.wait(0.05) or ended.is_set()):
                         pass
                 finally:
-                    waiter_cm.pop(call_id).__exit__(None, None, None)
+                    manager.__exit__(None, None, None)
                 value = waited.is_set()
             elif op == "getattr":
                 value = _encode_attr(payload[0], getattr(target, payload[0]))
             elif op == "serves_account":
                 from core.inference.diffusion_engine_router import _engine_serves_account
                 value = _engine_serves_account(target, payload[0])
+            elif op == "lock":
+                name, blocking, timeout = payload
+                value = getattr(target, name).acquire(blocking, timeout)
+                if value and name == "_generate_lock":
+                    try:
+                        _release_cached_vram()
+                    except Exception:  # noqa: BLE001 - the lock is held either way
+                        pass
+            elif op == "unlock":
+                value = getattr(target, payload[0]).release()
+            elif op == "locked":
+                value = getattr(target, payload[0]).locked()
+            elif op == "memory_reserved":
+                value = _memory_reserved()
             else:
                 method, args, kwargs, callbacks = payload
                 _enter_context(context)
+                _enter_hub_env(hub_env)
                 kwargs.update({name: callback(call_id, name) for name in callbacks})
                 fn = getattr(target, method)
 
@@ -740,30 +1069,16 @@ def serve(target: Any, stdin, stdout) -> None:
             if ticket is not None:
                 ticket.stop()
             continue
+        if op == "answer":
+            server.answered(*message[1:])
+            continue
         # Registered before the thread starts, so a Stop sent right behind the call is not lost.
         ticket = GenerationTicket()
         with tickets_lock:
             tickets[message[1]] = ticket
-        waiter = None
-        if op == "waiter":
-            # Entered here, in frame order, so a cancel_generate sent after it already sees this waiter.
-            waited, ended = threading.Event(), threading.Event()
-            ticket.bind(ended)
-            try:
-                account, _, scope = pickle.loads(message[2])
-                manager = getattr(target, scope)(waited)
-                if account is None:
-                    manager.__enter__()
-                else:
-                    run_as(account, manager.__enter__)
-            except Exception as exc:  # noqa: BLE001 - reported on the call, never kills the loop
-                waiter = exc
-            else:
-                waiter_cm[message[1]] = manager
-                waiter = (waited, ended)
         threading.Thread(
             target = run,
-            args = (*message, ticket, waiter),
+            args = (*message, ticket),
             daemon = True,
             name = f"diffusion-worker-{op}",
         ).start()
@@ -776,6 +1091,10 @@ def main(argv: list[str]) -> None:
     stdin = os.fdopen(os.dup(0), "rb", buffering = 0)
     stdout = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
+    # A process the backend starts must not read the frames.
+    devnull = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(devnull, 0)
+    os.close(devnull)
     sys.stdout = sys.stderr
     target = _load_target(argv[0] if argv else _DEFAULT_TARGET)
     try:
