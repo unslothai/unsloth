@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import os
+import re
 
 import pytest
 
@@ -2131,6 +2132,22 @@ class TestAPruneReadsTheRecordOnce:
         tools._prune_spills(str(root))
 
         assert os.path.exists(oldest)
+
+
+@pytest.mark.parametrize("size", [14820, 14917, 15014, 20000, 40000])
+def test_a_cut_page_fills_its_room(monkeypatch, size):
+    """One token over the room, a few characters less can cost as many tokens."""
+    page = "".join(
+        f"Room {i} holds {i * 37 % 101} chairs and an extraordinarily well-documented history.\n"
+        for i in range(900)
+    )[:size]
+
+    def count(text, budget = None):
+        return len(re.findall(r"\w{1,8}|[^\w\s]", text))
+
+    monkeypatch.setattr(tools, "_loaded_token_counter", lambda ctx: count)
+    kept = page[: tools._exact_prefix_chars(page, size, 2867, 8192)]
+    assert 0.95 * 2867 <= count(kept) <= 2867
 
 
 def test_exact_prefix_keeps_an_excerpt_when_token_count_plateaus(monkeypatch):

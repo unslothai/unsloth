@@ -3402,11 +3402,19 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    # Mixed precision training. bf16 only if the GPU supports it; V100/T4 use fp16.\n"
             # XPU keeps an explicit bf16 model in bf16 (emulated if need be), so autocast follows it.
             "    use_bf16_amp = (not float16) and (_bf16_supported() or (bfloat16 and _unsloth_device_type == 'xpu'))\n"
-            "    args.fp16 = not use_bf16_amp\n"
+            "    use_fp16_amp = not use_bf16_amp\n"
+            # Defer to the CPU backend: native bf16 only, never emulated (slow; fp16 over a bf16 model overflows).
+            "    if _unsloth_device_type == 'cpu' and not float16:\n"
+            "        from unsloth_zoo.cpu.runtime import cpu_autocast_dtype\n"
+            "        use_bf16_amp = cpu_autocast_dtype() == torch.bfloat16\n"
+            "        use_fp16_amp = float32 and cpu_autocast_dtype() == torch.float16\n"
+            "    amp = 'bf16' if use_bf16_amp else 'fp16' if use_fp16_amp else 'no'\n"
+            "    args.fp16 = use_fp16_amp\n"
             "    args.bf16 = use_bf16_amp\n"
-            "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'bf16' if use_bf16_amp else 'fp16'\n"
-            "    if hasattr(args, 'mixed_precision'): args.mixed_precision = 'bf16' if use_bf16_amp else 'fp16'\n"
+            "    os.environ['ACCELERATE_MIXED_PRECISION'] = amp\n"
+            "    if hasattr(args, 'mixed_precision'): args.mixed_precision = amp\n"
             "    # args.mixed_precision is a new argument which needs to be set now\n"
+            "    print('Unsloth: Neither bf16 nor fp16 is set, so training uses ' + amp + ' mixed precision.')\n"
             "elif mixed_precision_dtype == 'bfloat16':\n"
             "    # Both False since bfloat16 full finetuning doesn't do any autocasting.\n"
             "    args.fp16 = False\n"
@@ -3880,6 +3888,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 )
             extra_args += max_length_check
         elif trainer_file in ("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_trainer"):
+            if trainer_file == "dpo_trainer":
+                extra_args += (
+                    "if getattr(args, 'padding_free', False) is True:\n"
+                    "    from unsloth.trainer import _dpo_padding_free_allowed\n"
+                    "    args.padding_free = _dpo_padding_free_allowed(model)\n"
+                )
             # The fast forward cuts input_ids to model.max_seq_length but these trainers build labels at args.max_length, so a longer row crashes the logps gather.
             extra_args += (
                 "_unsloth_model_msl = getattr(model, 'max_seq_length', None)\n"
@@ -5824,6 +5838,9 @@ def patch_trl_rl_trainers():
     ]
     # Imported before the walk rebinds trl.trainer.sft_trainer.SFTTrainer, so GKDTrainer(SFTTrainer) keeps TRL's own base whatever the user's import order.
     experimental = _import_trl_experimental_trainers()
+    from .._row_tools import patch_trl_row_tools
+
+    patch_trl_row_tools()
     for trainer in all_trainers:
         try:
             _patch_trl_rl_trainers(trainer)
@@ -6332,6 +6349,7 @@ def _packing_honored(
     backbone,
     position_transform = None,
     packed_lengths = False,
+    compiled_blocks = True,
 ):
     # Runs the backbone the way the fused head does: a second packed sequence must match itself run alone far more
     # closely than when it can see the first one. Numeric, so it covers every attention and mixer implementation.
@@ -6351,7 +6369,11 @@ def _packing_honored(
     transform = position_transform or (lambda p: p)
     dtype = getattr(config, "torch_dtype", None) or params.dtype
     if dtype not in (torch.float16, torch.bfloat16):
-        dtype = torch.bfloat16 if params.dtype == torch.float32 else params.dtype
+        dtype = params.dtype
+        if dtype == torch.float32:
+            # Autocast refuses bfloat16 on cards without it (T4), which read as mixed documents.
+            bf16 = device.type != "cuda" or torch.cuda.is_bf16_supported()
+            dtype = torch.bfloat16 if bf16 else torch.float16
     training = [(module, module.training) for module in backbone.modules()]
     # Train mode as in the trainer (gpt-oss differs), dropout off for a deterministic compare.
     backbone.train()
@@ -6359,10 +6381,9 @@ def _packing_honored(
     for module in backbone.modules():
         if isinstance(module, torch.nn.modules.dropout._DropoutNd):
             module.training = False
-        # Functional attention dropout (`dropout_p = self.attention_dropout if self.training`).
-        for attr in ("attention_dropout", "dropout"):
-            value = getattr(module, attr, None)
-            if type(value) is float and value > 0:
+        # Functional dropout (`p = self.attention_dropout if self.training`, Seed-OSS's residual_dropout).
+        for attr, value in list(vars(module).items()):
+            if "dropout" in attr and type(value) is float and value > 0:
                 rates.append((module, attr, value))
                 setattr(module, attr, 0.0)
 
@@ -6393,7 +6414,7 @@ def _packing_honored(
     # Compiling every block for these short rows took minutes: the model runs uncompiled, one block per kind compiles.
     blocks = getattr(block_compile, "compiled_block_kinds", lambda model: [])(backbone)
     stock = functools.partial(quiet, stock = True) if blocks else quiet
-    check = _CompiledBlockCheck(blocks, first, quiet) if blocks else None
+    check = _CompiledBlockCheck(blocks, first, quiet) if blocks and compiled_blocks else None
     try:
         arange = lambda n: torch.arange(n, device = device)[None]
         positions = torch.cat([arange(first), arange(second)], dim = 1)
