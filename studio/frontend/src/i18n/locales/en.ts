@@ -1932,7 +1932,6 @@ export const en = {
       fromAppsSection: "Import from another app",
       fromAppsDescription: "Detected on this computer. Review what to bring in before importing.",
       lastImported: "Last imported {when}",
-      reviewFirst: "Review available items before importing",
       recents: "Chats outside projects",
       chatCount: "{count} chats",
       chatCountOne: "1 chat",
@@ -1968,7 +1967,26 @@ export const en = {
       addedInstructions: "Instructions added to memory.",
       addedMcpServer: "1 MCP server added, turned off.",
       addedMcpServers: "{count} MCP servers added, turned off.",
-      notFound: "{source} chats were not found on this computer.",
+      notFound: "No other apps with chats were found on this computer.",
+      unreadable:
+        "{source} is here, but its chats could not be read. Close it and try again.",
+      checkingApps: "Looking for apps on this computer…",
+      llamaCppDescription:
+        "Its chats live in your browser, so export them first",
+      llamaCppTitle: "Import from llama.cpp",
+      llamaCppIntro:
+        "llama.cpp keeps chats inside the browser you use it in, where other apps cannot read them. Exporting them takes a moment.",
+      llamaCppOpen: "Open llama.cpp in the browser you chat in.",
+      llamaCppExport:
+        "Go to Settings > Data, pick Everything and click Export.",
+      llamaCppChoose:
+        "Choose the downloaded file here. Doing this again later only adds what is new.",
+      chooseFile: "Choose file…",
+      importAlreadyHere: "Already in Unsloth with nothing new: {count}.",
+      importKnown:
+        "Already in Unsloth: {updated} got new messages, {unchanged} had nothing new.",
+      skippedChats:
+        "Left out: {count} with no messages, or deleted from Unsloth before.",
       fromFileSection: "Import from files",
       importFiles: "Files…",
       importFolder: "Folder…",
@@ -7552,6 +7570,15 @@ export const en = {
       title: "Welcome to Unsloth",
       titleName: "Welcome, {name}",
       body: "Run and train open models, right on your computer.",
+    },
+    import: {
+      title: "Bring your chats",
+      body: "Found on this computer. The originals stay where they are.",
+      doneTitle: "Imported",
+      doneBody: "Your chats are in the sidebar",
+      failed: "Could not import from {sources}. You can try again in Settings.",
+      partial:
+        "Some chats from {sources} could not be imported. You can try again in Settings.",
     },
     profile: {
       label: "Your name",

@@ -82,6 +82,7 @@ def test_init_applies_it_before_anything_can_create_a_process_group():
                     "_import_gc",
                     "_import_metadata_cache",
                     "_windows_refused_libraries",
+                    "_windows_without_scipy",
                     "_cpu_allocator_env",
                     "distributed_debug",
                     "nccl_env",

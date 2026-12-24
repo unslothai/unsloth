@@ -37,7 +37,6 @@ ALL = (
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
-    "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_Q35_ORDER",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -50,11 +49,16 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
+    "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+    "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
     "LLAMA_HIP_PROMPT_DOWN_DMA",
     "GGML_CUDA_POOL_CROSS_FLUSH",
+    "GGML_HIP_MMVQ_WIDE",
+    "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_DENSE_UNROLL",
     "GGML_HIP_MMVQ_DENSE_UNROLL",  # gfx1200 row
@@ -333,6 +337,22 @@ def _gguf(
     out += s("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, 2) + s("a") + s("bb")
     for name, ggml_type in tensors:
         out += s(name) + struct.pack("<I2QIQ", 2, 64, 64, ggml_type, 0)
+    path.write_bytes(out)
+    return str(path)
+
+
+def _sized_gguf(
+    path: Path,
+    arch: str,
+    width: int,
+    mtp_layers: int = 1,
+) -> str:
+    name = arch.encode()
+    out = b"GGUF" + struct.pack("<IQQ", 3, 0, 3)
+    out += struct.pack("<Q", 20) + b"general.architecture" + struct.pack("<IQ", 8, len(name)) + name
+    for key, value in (("embedding_length", width), ("nextn_predict_layers", mtp_layers)):
+        raw = f"{arch}.{key}".encode()
+        out += struct.pack("<Q", len(raw)) + raw + struct.pack("<II", 4, value)
     path.write_bytes(out)
     return str(path)
 
@@ -947,6 +967,42 @@ def test_nemochonk_prompt_groups_where_the_ubatch_does_not_divide_the_batch(tmp_
     assert _run(binary, plan, **card) == ([], {})
 
 
+def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    binary = _build(tmp_path, {"libllama-common.so.1.1.1": (STRIDE,)})
+    lent = {"LLAMA_KV_LEND": "8192", "LLAMA_KV_LEND_KEEP": "2"}
+
+    def groups(
+        ub = "1536",
+        extra = (),
+        env = lent,
+        model = "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf",
+        draft = MTP,
+        free = (11278,),
+        **kw,
+    ):
+        args = ["-m", model, "--ubatch-size", ub, "--parallel", "1", *CACHE, *draft, *extra]
+        got = _run(binary, args, env = dict(env), arch = "gemma4", gpu_free_mib = free, **kw)[1]
+        return got.get(STRIDE), got.get(LM_BATCH), got.get("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB")
+
+    assert groups() == groups(extra = ["-b", "2048"]) == ("all", "4096", "288")
+    none = (None, None, None)
+    assert groups(ub = "2048") == groups(extra = ["-b", "3072"]) == none
+    assert groups(ub = "1120", free = (11100,)) == none
+    assert groups(extra = ["--parallel", "4"]) == groups(extra = ["--fit", "off"]) == none
+    assert groups(env = {}) == groups(env = {**lent, "LLAMA_KV_LEND_KEEP": "0"}) == none
+    assert groups(model = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf") == none
+    assert groups(free = (9680,)) == groups(free = (15900,)) == groups(free = None) == none
+    assert groups(backend = "rocm") == groups(n_gpus = 2) == none
+    assert groups(draft = ()) == none
+    assert groups(env = {**lent, LM_BATCH: "2048"}) == (None, "2048", None)
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_GROUP_STRIDE", "0")
+    assert groups() == none
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_GROUP_STRIDE")
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert groups() == none
+
+
 def test_nemochonk_prompt_groups_need_a_build_that_reads_the_switch(tmp_path, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "win32")
     binary = _build(tmp_path, {"libllama-common.so.1.1.1": (LM_BATCH,)})
@@ -1162,6 +1218,67 @@ def test_hip_mmvq_dense_mtp_on_one_rdna4_card_only(tmp_path, monkeypatch):
         monkeypatch.setenv(name, "on")
     assert _run(binary, MTP, hip_arch = "gfx1151", **q4) == on
     assert _run(binary, [], hip_arch = "gfx1201", **q4) == ([], {})
+
+
+HIP_WIDE = "GGML_HIP_MMVQ_WIDE"
+WHOLE = ["-ngl", "-1", "--fit", "off"]
+
+
+def test_hip_mmvq_wide_qwen38_27b_mtp_on_one_gfx1201_card_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary = _build(tmp_path, {"libggml-hip.so": (HIP_WIDE, HIP_MULTI)})
+    on = ([HIP_WIDE, HIP_MULTI], {HIP_WIDE: "1", HIP_MULTI: "1"})
+    off = ([], {})
+    model = [*WHOLE, "-m", _sized_gguf(tmp_path / "27b.gguf", "qwen35", 5120)]
+    r9700 = {"arch": "qwen35", "backend": "rocm", "hip_arch": "gfx1201"}
+    assert _run(binary, [*MTP, *model], **r9700) == on
+    for args in ([], CACHE, DFLASH):
+        assert _run(binary, [*args, *model], **r9700) == off
+    for spilled in (["--fit", "on"], ["-ngl", "20"], ["-ngl", "0"]):
+        assert _run(binary, [*MTP, *model, *spilled], **r9700) == off
+    small = [*WHOLE, "-m", _sized_gguf(tmp_path / "9b.gguf", "qwen35", 4096)]
+    no_mtp = [*WHOLE, "-m", _sized_gguf(tmp_path / "no_mtp.gguf", "qwen35", 5120, 0)]
+    (tmp_path / "broken.gguf").write_bytes(b"GGUF")
+    for other in (
+        small,
+        no_mtp,
+        [*WHOLE, "-m", str(tmp_path / "broken.gguf")],
+        [*WHOLE, "-m", str(tmp_path / "none.gguf")],
+    ):
+        assert _run(binary, [*MTP, *other], **r9700) == off
+    for change in (
+        {"hip_arch": "gfx1200"},
+        {"hip_arch": "gfx1100"},
+        {"hip_arch": "gfx1151"},
+        {"hip_arch": None},
+        {"backend": "vulkan"},
+        {"backend": "cuda"},
+        {"n_gpus": 2},
+    ):
+        assert _run(binary, [*MTP, *model], **{**r9700, **change}) == off
+    assert _run(binary, [*MTP, *model], env = {HIP_WIDE: "0"}, **r9700) == ([], {HIP_WIDE: "0"})
+    monkeypatch.setenv("UNSLOTH_HIP_MMVQ_WIDE", "off")
+    assert _run(binary, [*MTP, *model], **r9700) == off
+    monkeypatch.delenv("UNSLOTH_HIP_MMVQ_WIDE")
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, [*MTP, *model], **r9700) == off
+
+
+def test_hip_mmvq_wide_leaves_the_other_models_as_they_were(tmp_path):
+    binary = _build(tmp_path, {"libggml-hip.so": (HIP_WIDE, HIP_MULTI)})
+    for arch in ("qwen4exp", "gemma4", "qwen35moe", "llama", "inkling2"):
+        model = [*WHOLE, "-m", _sized_gguf(tmp_path / f"{arch}.gguf", arch, 5120)]
+        kept = [HIP_MULTI] if arch in ("qwen4exp", "gemma4") else []
+        got = _run(binary, [*MTP, *model], arch = arch, backend = "rocm", hip_arch = "gfx1201")
+        assert got == (kept, dict.fromkeys(kept, "1"))
+
+
+def test_hip_mmvq_multi_for_qwen35_needs_a_library_with_wide(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary = _build(tmp_path, {"libggml-hip.so": (HIP_MULTI, HIP_UNROLL)})
+    model = [*WHOLE, "-m", _sized_gguf(tmp_path / "27b.gguf", "qwen35", 5120)]
+    got = _run(binary, [*MTP, *model], arch = "qwen35", backend = "rocm", hip_arch = "gfx1201")
+    assert got == ([], {})
 
 
 HIP_FA_512 = "GGML_HIP_FA_512_GROUP"

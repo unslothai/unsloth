@@ -1926,7 +1926,6 @@ export const hi = {
       fromAppsDescription:
         "ये ऐप इस कंप्यूटर पर मिले हैं। इंपोर्ट करने से पहले देख लें कि आप क्या लाना चाहते हैं।",
       lastImported: "पिछला इंपोर्ट: {when}",
-      reviewFirst: "इंपोर्ट करने से पहले उपलब्ध आइटम देखें",
       recents: "प्रोजेक्ट के बाहर की चैट",
       chatCount: "{count} चैट",
       chatCountOne: "1 चैट",
@@ -1962,7 +1961,26 @@ export const hi = {
       addedInstructions: "निर्देश मेमोरी में जोड़ दिए गए।",
       addedMcpServer: "1 MCP सर्वर बंद स्थिति में जोड़ा गया।",
       addedMcpServers: "{count} MCP सर्वर बंद स्थिति में जोड़े गए।",
-      notFound: "इस कंप्यूटर पर {source} की चैट नहीं मिलीं।",
+      notFound: "इस कंप्यूटर पर चैट वाला कोई और ऐप नहीं मिला।",
+      unreadable:
+        "{source} यहाँ है, लेकिन इसकी चैट पढ़ी नहीं जा सकीं। इसे बंद करके फिर से कोशिश करें।",
+      checkingApps: "इस कंप्यूटर पर ऐप खोजे जा रहे हैं…",
+      llamaCppDescription:
+        "इसकी चैट आपके ब्राउज़र में हैं, इसलिए पहले उन्हें एक्सपोर्ट करें",
+      llamaCppTitle: "llama.cpp से इंपोर्ट करें",
+      llamaCppIntro:
+        "llama.cpp चैट को उसी ब्राउज़र में रखता है जिसमें आप उसे चलाते हैं, जहाँ दूसरे ऐप उन्हें नहीं पढ़ सकते। एक्सपोर्ट करने में बस एक पल लगता है।",
+      llamaCppOpen: "जिस ब्राउज़र में आप चैट करते हैं, उसमें llama.cpp खोलें।",
+      llamaCppExport:
+        "Settings > Data पर जाएँ, Everything चुनें और Export पर क्लिक करें।",
+      llamaCppChoose:
+        "डाउनलोड की गई फ़ाइल यहाँ चुनें। बाद में दोबारा करने पर सिर्फ़ नई चीज़ें जुड़ेंगी।",
+      chooseFile: "फ़ाइल चुनें…",
+      importAlreadyHere: "पहले से Unsloth में, कुछ नया नहीं: {count}।",
+      importKnown:
+        "पहले से Unsloth में: {updated} में नए संदेश जुड़े, {unchanged} में कुछ नया नहीं।",
+      skippedChats:
+        "छोड़ी गईं: {count} बिना संदेश वाली या पहले Unsloth से हटाई गई।",
       fromFileSection: "फ़ाइलों से इंपोर्ट करें",
       importFiles: "फ़ाइलें…",
       importFolder: "फ़ोल्डर…",
@@ -7772,6 +7790,16 @@ export const hi = {
       title: "Unsloth में आपका स्वागत है",
       titleName: "स्वागत है, {name}",
       body: "ओपन मॉडल अपने कंप्यूटर पर ही चलाएँ और ट्रेन करें।",
+    },
+    import: {
+      title: "अपनी चैट लाएँ",
+      body: "इस कंप्यूटर पर मिलीं। मूल चैट जहाँ हैं वहीं रहेंगी।",
+      doneTitle: "इंपोर्ट हो गया",
+      doneBody: "आपकी चैट साइडबार में हैं",
+      failed:
+        "{sources} से इंपोर्ट नहीं हो सका। आप सेटिंग्स में फिर से कोशिश कर सकते हैं।",
+      partial:
+        "{sources} की कुछ चैट इंपोर्ट नहीं हो सकीं। आप सेटिंग्स में फिर से कोशिश कर सकते हैं।",
     },
     profile: {
       label: "आपका नाम",

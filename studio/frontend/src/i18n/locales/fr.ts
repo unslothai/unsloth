@@ -1929,7 +1929,6 @@ export const fr = {
       fromAppsDescription:
         "Ces applications ont été détectées sur cet ordinateur. Vérifiez le contenu à importer avant de continuer.",
       lastImported: "Dernière importation : {when}",
-      reviewFirst: "Vérifier les éléments disponibles avant l’importation",
       recents: "Discussions hors projet",
       chatCount: "{count} discussions",
       chatCountOne: "1 discussion",
@@ -1965,7 +1964,27 @@ export const fr = {
       addedInstructions: "Instructions ajoutées à la mémoire.",
       addedMcpServer: "1 serveur MCP ajouté et laissé désactivé.",
       addedMcpServers: "{count} serveurs MCP ajoutés et laissés désactivés.",
-      notFound: "Aucune discussion de {source} trouvée sur cet ordinateur.",
+      notFound:
+        "Aucune autre application contenant des discussions n’a été trouvée sur cet ordinateur.",
+      unreadable:
+        "{source} est bien là, mais ses discussions n’ont pas pu être lues. Fermez l’application et réessayez.",
+      checkingApps: "Recherche d’applications sur cet ordinateur…",
+      llamaCppDescription:
+        "Ses discussions sont dans votre navigateur, exportez-les d’abord",
+      llamaCppTitle: "Importer depuis llama.cpp",
+      llamaCppIntro:
+        "llama.cpp garde les discussions dans le navigateur où vous l’utilisez, où les autres applications ne peuvent pas les lire. L’export ne prend qu’un instant.",
+      llamaCppOpen: "Ouvrez llama.cpp dans le navigateur où vous discutez.",
+      llamaCppExport:
+        "Allez dans Settings > Data, choisissez Everything, puis cliquez sur Export.",
+      llamaCppChoose:
+        "Choisissez ici le fichier téléchargé. Si vous recommencez plus tard, seules les nouveautés sont ajoutées.",
+      chooseFile: "Choisir un fichier…",
+      importAlreadyHere: "Déjà dans Unsloth, rien de nouveau : {count}.",
+      importKnown:
+        "Déjà dans Unsloth : {updated} avec de nouveaux messages, {unchanged} sans changement.",
+      skippedChats:
+        "Ignorées : {count} sans message ou déjà supprimées d’Unsloth.",
       fromFileSection: "Importer depuis des fichiers",
       importFiles: "Fichiers…",
       importFolder: "Dossier…",
@@ -7853,6 +7872,16 @@ export const fr = {
       title: "Bienvenue dans Unsloth",
       titleName: "Bienvenue, {name}",
       body: "Exécutez et entraînez des modèles ouverts, directement sur votre ordinateur.",
+    },
+    import: {
+      title: "Vos discussions",
+      body: "Trouvées sur cet ordinateur. Les originaux restent en place.",
+      doneTitle: "Importées",
+      doneBody: "Vos discussions sont dans la barre latérale",
+      failed:
+        "Échec de l’import depuis {sources}. Vous pouvez réessayer dans les paramètres.",
+      partial:
+        "Certaines discussions de {sources} n’ont pas pu être importées. Vous pouvez réessayer dans les paramètres.",
     },
     profile: {
       label: "Votre nom",

@@ -261,6 +261,7 @@ import {
   providerModelSupportsStudioTools,
   toExternalBackendProviderType,
 } from "./external-providers";
+import { checkHardwareOnTyping } from "./hardware-on-typing";
 import { useChatModelRuntime } from "./hooks/use-chat-model-runtime";
 import type { SelectedModelInput } from "./hooks/use-chat-model-runtime";
 import {
@@ -3759,6 +3760,7 @@ export function ChatPage({
     // Reruns once settings hydrate: this normalization reads the stored pills and clamps them to the
     // model, and hydration refreshes what it reads, so it has to be applied last.
   }, [externalProvidersForChat, inferenceCheckpoint, settingsHydrated]);
+  useEffect(() => checkHardwareOnTyping(), []);
   // Re-read media readiness on activation, load settle, eject, and after an image tool restores chat.
   useEffect(() => {
     let disposed = false;

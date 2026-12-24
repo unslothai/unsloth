@@ -2050,7 +2050,6 @@ export const vi = {
       fromAppsDescription:
         "Đã phát hiện các ứng dụng này trên máy tính. Hãy xem lại nội dung cần chuyển trước khi nhập.",
       lastImported: "Lần nhập gần nhất: {when}",
-      reviewFirst: "Xem lại các mục có sẵn trước khi nhập",
       recents: "Cuộc trò chuyện ngoài dự án",
       chatCount: "{count} cuộc trò chuyện",
       chatCountOne: "1 cuộc trò chuyện",
@@ -2086,7 +2085,26 @@ export const vi = {
       addedInstructions: "Đã thêm hướng dẫn vào bộ nhớ.",
       addedMcpServer: "Đã thêm 1 máy chủ MCP ở trạng thái tắt.",
       addedMcpServers: "Đã thêm {count} máy chủ MCP ở trạng thái tắt.",
-      notFound: "Không tìm thấy cuộc trò chuyện nào từ {source} trên máy tính này.",
+      notFound:
+        "Không tìm thấy ứng dụng nào khác có cuộc trò chuyện trên máy tính này.",
+      unreadable:
+        "{source} có ở đây nhưng không đọc được các cuộc trò chuyện. Hãy đóng ứng dụng rồi thử lại.",
+      checkingApps: "Đang tìm ứng dụng trên máy tính này…",
+      llamaCppDescription:
+        "Các cuộc trò chuyện nằm trong trình duyệt, nên hãy xuất chúng trước",
+      llamaCppTitle: "Nhập từ llama.cpp",
+      llamaCppIntro:
+        "llama.cpp lưu cuộc trò chuyện trong trình duyệt bạn dùng, nơi các ứng dụng khác không đọc được. Việc xuất chỉ mất một lát.",
+      llamaCppOpen: "Mở llama.cpp trong trình duyệt bạn dùng để trò chuyện.",
+      llamaCppExport: "Vào Settings > Data, chọn Everything rồi nhấp Export.",
+      llamaCppChoose:
+        "Chọn tệp đã tải xuống tại đây. Nếu làm lại sau này, chỉ phần mới được thêm vào.",
+      chooseFile: "Chọn tệp…",
+      importAlreadyHere: "Đã có trong Unsloth, không có gì mới: {count}.",
+      importKnown:
+        "Đã có trong Unsloth: {updated} có tin nhắn mới, {unchanged} không có gì mới.",
+      skippedChats:
+        "Bỏ qua: {count} không có tin nhắn hoặc đã xóa khỏi Unsloth trước đây.",
       fromFileSection: "Nhập từ tệp",
       importFiles: "Tệp…",
       importFolder: "Thư mục…",
@@ -8158,6 +8176,15 @@ export const vi = {
       title: "Chào mừng đến với Unsloth",
       titleName: "Chào mừng, {name}",
       body: "Chạy và huấn luyện mô hình mở ngay trên máy tính của bạn.",
+    },
+    import: {
+      title: "Mang theo trò chuyện",
+      body: "Tìm thấy trên máy tính này. Bản gốc vẫn ở nguyên chỗ cũ.",
+      doneTitle: "Đã nhập",
+      doneBody: "Các cuộc trò chuyện nằm ở thanh bên",
+      failed: "Không thể nhập từ {sources}. Bạn có thể thử lại trong Cài đặt.",
+      partial:
+        "Không thể nhập một số cuộc trò chuyện từ {sources}. Bạn có thể thử lại trong Cài đặt.",
     },
     profile: {
       label: "Tên của bạn",

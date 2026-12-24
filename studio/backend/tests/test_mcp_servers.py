@@ -3749,6 +3749,8 @@ def test_malformed_schemas_and_limits_do_not_break_the_search(tmp_path, monkeypa
     assert _names(
         tools_mod.mcp_tool_search_specs({"query": "odd rows", "limit": float("inf")})
     ) == ["mcp__srv1__odd"]
+    assert tools_mod._mcp_search_limit(0) == tools_mod._MCP_TOOL_SEARCH_LIMIT
+    assert tools_mod._mcp_search_limit(1) == 1
 
 
 def test_the_search_tool_names_tools_within_a_character_budget():

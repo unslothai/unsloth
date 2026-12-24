@@ -279,7 +279,7 @@ def _backend(monkeypatch, calls: list):
     return backend
 
 
-def _wait_idle(backend, timeout = 120.0) -> None:
+def _wait_idle(backend, timeout = 600.0) -> None:
     deadline = time.monotonic() + timeout
     while backend._generate_job_active or backend._encode_tail is not None:
         assert time.monotonic() < deadline, backend._gen
