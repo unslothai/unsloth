@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Windows has no SciPy, scikit-learn, Numba or librosa until code in a chat imports one."""
+
+from __future__ import annotations
+
+import inspect
+import subprocess
+import sys
+import threading
+import time
+import types
+
+import pytest
+
+from core.inference import science_packages as science
+
+
+@pytest.fixture
+def windows(monkeypatch):
+    monkeypatch.setattr(science, "sys", types.SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(science, "_thread", None)
+    monkeypatch.setattr(science, "_failed", {})
+    monkeypatch.setattr(science, "smart_app_control_is_on", lambda: False)
+    present, asked = set(), []
+    monkeypatch.setattr(science, "_installed", lambda name: name in present)
+
+    def install(names):
+        asked.append(names)
+        present.update(names)
+
+    monkeypatch.setattr(science, "_install", install)
+    return asked
+
+
+@pytest.mark.parametrize(
+    "code, names",
+    [
+        ("import scipy.io\nscipy.io.loadmat(path)", {"scipy"}),
+        ("def f():\n    from sklearn.linear_model import Ridge", {"sklearn"}),
+        ("import numpy as np, scipy as sp; import librosa", {"scipy", "librosa"}),
+        ('python -c "import numba"', {"numba"}),
+        ("import numpy\nprint('scipy')\n# import scipy", set()),
+        ("import sklearnex\nfrom .scipy import x", set()),
+    ],
+)
+def test_what_code_imports(code, names):
+    assert science._imported(code) == names
+
+
+def test_installs_once_and_only_what_is_missing(windows):
+    science.add_what_code_imports("import sklearn, scipy")
+    science.add_what_code_imports("import sklearn")
+    science.add_what_code_imports("import numpy")
+    assert windows == [["scipy", "sklearn"]]
+
+
+def test_reads_the_script_a_command_runs(windows, tmp_path):
+    (tmp_path / "fit.py").write_text("from sklearn import svm\n", encoding = "utf-8")
+    science.add_what_code_imports("cd . && python fit.py other.py", str(tmp_path))
+    assert windows == [["sklearn"]]
+
+
+def test_other_systems_install_nothing(windows, monkeypatch):
+    monkeypatch.setattr(science, "sys", types.SimpleNamespace(platform = "linux"))
+    science.add_what_code_imports("import scipy")
+    assert windows == []
+
+
+def test_a_cancelled_chat_does_not_wait_and_the_install_goes_on(windows, monkeypatch):
+    done, go = threading.Event(), threading.Event()
+    monkeypatch.setattr(science, "_install", lambda names: (go.wait(20), done.set()))
+    cancel = threading.Event()
+    threading.Timer(0.3, cancel.set).start()
+    start = time.monotonic()
+    science.add_what_code_imports("import scipy", cancel_event = cancel)
+    assert time.monotonic() - start < 10 and not done.is_set()
+    go.set()
+    assert done.wait(10)
+
+
+def test_with_smart_app_control_on_the_code_does_not_run(windows, monkeypatch):
+    monkeypatch.setattr(science, "smart_app_control_is_on", lambda: True)
+    assert "scikit-learn" in science.add_what_code_imports("from sklearn import svm")
+    assert science.add_what_code_imports("import numpy") is None
+    assert windows == []
+
+
+@pytest.mark.parametrize("fails", ["exit code", "exception"])
+def test_a_failed_install_lets_the_code_run_and_waits_before_the_next_try(monkeypatch, fails):
+    monkeypatch.setattr(
+        science, "sys", types.SimpleNamespace(platform = "win32", executable = sys.executable)
+    )
+    monkeypatch.setattr(science, "_thread", None)
+    monkeypatch.setattr(science, "_failed", {})
+    monkeypatch.setattr(science, "_installed", lambda name: False)
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        if fails == "exception":
+            raise OSError("no network")
+        return subprocess.CompletedProcess(command, 1, "no network")
+
+    monkeypatch.setattr(science.subprocess, "run", run)
+    science.add_what_code_imports("import sklearn")
+    science.add_what_code_imports("import sklearn")
+    assert len(commands) == 1
+    assert commands[0][-1] == "scikit-learn" and "-c" in commands[0]
+
+
+def test_both_tools_ask_first():
+    from core.inference import tools
+    for tool, starts in ((tools._python_exec, "_open_script("), (tools._bash_exec, "_shell_argv(")):
+        source = inspect.getsource(tool)
+        assert source.index("add_what_code_imports(") < source.index(starts)

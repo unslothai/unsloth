@@ -166,6 +166,7 @@ from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 
 from . import os_sandbox
+from .science_packages import add_what_code_imports
 
 from loggers import get_logger
 
@@ -26898,6 +26899,9 @@ def _python_exec(
     # No spill in shared sandboxes (`_default` or a project): see `_spill_scope`.
     spill_scope = _spill_scope(session_id, thread_id)
     spill_dir = workdir if session_id else None
+    refusal = add_what_code_imports(code, cancel_event = cancel_event)
+    if refusal:
+        return refusal
     call_token = _call_started(workdir)
     # Snapshot mtimes to detect new and overwritten files.
     _before = _snapshot_and_history_begin(workdir, call_token, session_id)
@@ -27220,6 +27224,9 @@ def _bash_exec(
         # Same scoping as _python_exec: nothing is retained in a sandbox that is shared.
         spill_scope = _spill_scope(session_id, thread_id)
         spill_dir = workdir if session_id else None
+        refusal = add_what_code_imports(command, workdir, cancel_event)
+        if refusal:
+            return refusal
         call_token = _call_started(workdir)
         # Same pre-run snapshot as _python_exec, so files a command writes are reported, not "(no output)".
         _before = _snapshot_and_history_begin(workdir, call_token, session_id)
