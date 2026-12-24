@@ -105,6 +105,96 @@ def _traced_linear(A, decode, weight, bias):
     return F_nn.linear(A, W, bias)
 
 
+class _State:
+    """What the kernels read off a QuantState, from the operands of _nf4_matmul."""
+
+    quant_type = "nf4"
+    nested = False
+    state2 = offset = None
+    dtype = torch.float32
+
+    def __init__(self, absmax, code, blocksize):
+        self.absmax, self.code, self.blocksize = absmax, code, blocksize
+
+
+@torch.library.custom_op("unsloth_bnb_shim::nf4_matmul", mutates_args = ())
+def _nf4_matmul(
+    A: torch.Tensor,
+    B: torch.Tensor,
+    absmax: torch.Tensor,
+    code: torch.Tensor,
+    code2: Optional[torch.Tensor],
+    absmax2: Optional[torch.Tensor],
+    offset: Optional[torch.Tensor],
+    bias: Optional[torch.Tensor],
+    N: int,
+    K: int,
+    blocksize: int,
+    blocksize2: int,
+    backward: bool,
+) -> torch.Tensor:
+    """A @ W.T (+ bias), or A @ W for the backward, as one step of a compiled graph: there is no decoded weight that
+    torch.compile could keep. Up to 512 rows the forward runs in one pass over the packed weight."""
+    state = _State(absmax, code, blocksize)
+    state.shape, state.dtype = (N, K), A.dtype
+    if code2 is not None:
+        state.nested, state.offset, state.state2 = True, offset, _State(absmax2, code2, blocksize2)
+    if not backward:
+        kernels = _radeon_kernels()
+        if kernels is not None and kernels.applies(A, state):
+            out = kernels.nf4_linear(A.reshape(-1, K), B, state, bias)
+            if out is not None:
+                return out.reshape(*A.shape[:-1], N)
+    W = F._dequantize_4bit_impl(B.reshape(-1, 1), state)
+    return torch.matmul(A, W) if backward else F_nn.linear(A, W, bias)
+
+
+@_nf4_matmul.register_fake
+def _nf4_matmul_fake(
+    A, B, absmax, code, code2, absmax2, offset, bias, N, K, blocksize, blocksize2, backward
+):
+    return A.new_empty((*A.shape[:-1], K if backward else N))
+
+
+def _one_step(A, quant_state):
+    """Traced on a Radeon: _nf4_matmul takes this layer."""
+    return (
+        torch.version.hip is not None
+        and torch.compiler.is_compiling()
+        and A.device.type == "cuda"
+        and A.dtype in (torch.bfloat16, torch.float16)
+        and quant_state.quant_type == "nf4"
+        and quant_state.code is not None
+        and (not quant_state.nested or isinstance(quant_state.offset, torch.Tensor))
+    )
+
+
+def _traced_matmul(
+    A,
+    B,
+    quant_state,
+    bias = None,
+    backward = False,
+):
+    nested = quant_state.nested
+    state2 = quant_state.state2 if nested else None
+    return _nf4_matmul(
+        A,
+        B,
+        quant_state.absmax,
+        quant_state.code,
+        state2.code if nested else None,
+        state2.absmax if nested else None,
+        quant_state.offset if nested else None,
+        None if bias is None else bias.to(A.dtype),
+        int(quant_state.shape[0]),
+        int(quant_state.shape[1]),
+        quant_state.blocksize,
+        state2.blocksize if nested else 0,
+        backward,
+    )
+
+
 class MatMul4Bit(torch.autograd.Function):
     @staticmethod
     def forward(
@@ -124,6 +214,8 @@ class MatMul4Bit(torch.autograd.Function):
             ctx.B = B
         ctx.has_bias = bias is not None
         ctx.dtype_bias = None if bias is None else bias.dtype
+        if out is None and _one_step(A, quant_state):
+            return _traced_matmul(A, B, quant_state, bias)
         output = _radeon_rows(A, B, quant_state, bias)
         if output is None:
             output = F_nn.linear(A, _dense_weight(B, quant_state, A.dtype), bias)
@@ -145,8 +237,10 @@ class MatMul4Bit(torch.autograd.Function):
             grad_bias = grad_bias.to(ctx.dtype_bias)
         if req_A:
             B = ctx.saved_tensors[0] if ctx.B is None else ctx.B
-            W = _dense_weight(B, ctx.state, grad_output.dtype)
-            grad_A = torch.matmul(grad_output, W)
+            if _one_step(grad_output, ctx.state):
+                grad_A = _traced_matmul(grad_output, B, ctx.state, backward = True)
+            else:
+                grad_A = torch.matmul(grad_output, _dense_weight(B, ctx.state, grad_output.dtype))
         return grad_A, None, None, grad_bias, None
 
 
@@ -166,19 +260,19 @@ def _unsloth_kernels():
     return _KERNELS[0]
 
 
-def _hip_kernels():
-    if not _HIP_KERNELS:
+def _radeon_kernels():
+    if not _RADEON:
         module = None
         if torch.version.hip is not None:
             try:
                 module = F._Q.kernel_module("nf4_rows_hip")
             except Exception:
                 module = None
-        _HIP_KERNELS.append(module)
-    return _HIP_KERNELS[0]
+        _RADEON.append(module)
+    return _RADEON[0]
 
 
-_HIP_KERNELS = []
+_RADEON = []
 
 
 def _raw_pointers_declined(A, B):
@@ -207,7 +301,7 @@ def _radeon_rows(A, B, quant_state, bias):
         return None
     if not A.is_cuda or B.device != A.device:
         return None
-    H = _hip_kernels()
+    H = _radeon_kernels()
     if H is None or not H.applies(A, quant_state):
         return None
     U = _unsloth_kernels()
@@ -287,7 +381,12 @@ def matmul_4bit(
         return F_nn.linear(A, A.new_zeros(N, K), bias)
     if A.requires_grad or (bias is not None and bias.requires_grad):
         if torch.is_grad_enabled():
-            if _TRACES_4BIT and out is None and torch.compiler.is_compiling():
+            if (
+                _TRACES_4BIT
+                and out is None
+                and torch.compiler.is_compiling()
+                and not _one_step(A, quant_state)
+            ):
                 return _traced_linear(
                     A,
                     lambda B: F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(A.dtype),
