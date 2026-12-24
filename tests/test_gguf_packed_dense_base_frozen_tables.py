@@ -206,6 +206,11 @@ def test_dense_base_refuses_tables_that_together_overfill_the_disk(tmp_path, mon
         free[0] = 3999
         with pytest.raises(RuntimeError, match = "3 decoded lookup tables"):
             gp._check_disk_room([1000, 1000, 1000])
+        free[0] = 2400  # 800 fits in RAM: no room needed for a temporary copy
+        gp._check_disk_room([800, 800, 800])
+        free[0] = 2399
+        with pytest.raises(RuntimeError, match = "3 decoded lookup tables"):
+            gp._check_disk_room([800, 800, 800])
 
 
 def test_dense_base_decodes_a_frozen_table_in_byte_bounded_tiles(tmp_path, monkeypatch):

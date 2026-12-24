@@ -7135,7 +7135,7 @@ def _frozen_tables(base, dtype):
 def _check_disk_room(sizes):
     """unsloth_zoo checks the disk one table at a time: refuse here when all of them together do not fit."""
     try:
-        from unsloth_zoo.frozen_table_store import _decoded_table_folder
+        from unsloth_zoo.frozen_table_store import _available_host_bytes, _decoded_table_folder
     except ImportError:
         return
     in_files = [(n, folder) for n in sizes if (folder := _decoded_table_folder(n)) is not None]
@@ -7144,11 +7144,13 @@ def _check_disk_room(sizes):
     import shutil
 
     largest, folder = max(in_files)
-    need, free = sum(sizes) + largest, shutil.disk_usage(folder).free
+    # unsloth_zoo keeps a table that fits in RAM there when the disk has no room for its temporary copy.
+    temporary = largest if largest > 0.9 * _available_host_bytes() else 0
+    need, free = sum(sizes) + temporary, shutil.disk_usage(folder).free
     if free < need:
         raise RuntimeError(
             f"Unsloth: the 16-bit base holds {len(sizes)} decoded lookup tables, which need {need / 2**30:.1f} GiB of "
-            f"free disk space in {folder} ({largest / 2**30:.1f} GiB of it only during the save), and "
+            f"free disk space in {folder} ({temporary / 2**30:.1f} GiB of it only during the save), and "
             f"{free / 2**30:.1f} GiB are free. Save the LoRA adapter instead, or save to a larger disk."
         )
 
