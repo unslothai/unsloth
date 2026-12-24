@@ -219,7 +219,6 @@ def test_a_second_load_waits_for_the_first_and_can_be_stopped(pc):
 
 @pytest.fixture
 def ram(monkeypatch):
-    """Real memory, with a record of what was closed when."""
     import mmap
 
     state = types.SimpleNamespace(opened = 0, alive = [], threads = [], refuse_after = None)

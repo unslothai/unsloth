@@ -146,7 +146,7 @@ def _take_and_give_back(mib: int, stopped: Callable[[], bool] = lambda: False) -
         for _ in range(mib * _MIB // _BLOCK_BYTES):
             try:
                 blocks.append(mmap.mmap(-1, _BLOCK_BYTES))
-            except OSError:  # no commit left
+            except OSError:
                 break
         for i in range(_THREADS):
             thread = threading.Thread(target = touch, args = (blocks[i::_THREADS],), daemon = True)
