@@ -53,6 +53,16 @@ export async function listCharacters(): Promise<Character[]> {
   return result.characters;
 }
 
+/** The library and its tag, or null while *etag* still names what the server has. */
+export async function listCharactersSince(
+  etag: string | null,
+): Promise<{ characters: Character[]; etag: string | null } | null> {
+  const response = await authFetch(CHARACTERS_API, etag ? { headers: { "If-None-Match": etag } } : undefined);
+  if (etag && response.status === 304) return null;
+  const { characters } = await json<{ characters: Character[] }>(response, "Could not load characters");
+  return { characters, etag: response.headers.get("ETag") };
+}
+
 export async function getCharacter(id: string): Promise<Character> {
   return json(await authFetch(`${CHARACTERS_API}/${encodeURIComponent(id)}`), "Could not load the character");
 }
