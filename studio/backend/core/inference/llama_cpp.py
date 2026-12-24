@@ -67076,9 +67076,7 @@ class LlamaCppBackend:
             _PAGE_CONTEXT_SHARE,
             StartedUrlRead,
             build_rag_autoinject,
-            carry_document,
             compaction_receipt_field,
-            holds_document,
             execute_tool,
             result_reader_for,
             PythonCallAnalyses,
@@ -67087,6 +67085,7 @@ class LlamaCppBackend:
             mcp_image_share,
             mcp_image_targets,
             never_needs_approval,
+            with_shorter_copies,
         )
         from core.inference.mcp_image import note_attached_image
 
@@ -67119,7 +67118,11 @@ class LlamaCppBackend:
             messages = note_attached_image(
                 messages, mcp_image_targets(_gguf_active_tool_names(tools))
             )
-        conversation = restore_replayed_tool_results(messages)
+        # Copied, so an earlier copy of an attachment can give way to a newer one below.
+        conversation = [
+            dict(message) if message.get("name") == "search_knowledge_base" else message
+            for message in restore_replayed_tool_results(messages)
+        ]
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
@@ -67261,7 +67264,13 @@ class LlamaCppBackend:
                 else lambda messages: _document_room(messages, _first_prompt_tokens),
             )
 
+        def _shorten_earlier_copies(exchange) -> None:
+            # In place: a new dict would read as an evicted turn and be archived.
+            for message, content in exchange.get("earlier_copies", ()):
+                message["content"] = content
+
         if _auto:
+            _shorten_earlier_copies(_auto)
             conversation.extend(_auto["messages"])
         _auto_satisfies_forced_choice = bool(_auto) and (
             tool_choice == "required" or forced_tool_name(tool_choice) == "search_knowledge_base"
@@ -67283,17 +67292,16 @@ class LlamaCppBackend:
 
         def _fit_with_document(messages, **fit):
             fitted, truncation = _fit_with_instruction_pins(messages, **fit)
-            if not (_auto and _auto.get("document_holder")) or holds_document(_auto, fitted):
+            call_id = _auto["messages"][1]["tool_call_id"] if _auto and _auto.get("long") else None
+            # By id: the final pass fits copies.
+            copy = next((m for m in messages if call_id and m.get("tool_call_id") == call_id), None)
+            if copy is None or any(m.get("tool_call_id") == call_id for m in fitted):
                 return fitted, truncation
-            # The fit took the file: this turn carries it, and older results make room instead.
-            carried = carry_document(_auto, messages)
-            anchors = {*(fit.pop("anchor_ids", None) or ()), id(carried)}
+            # Older results make room before the file this turn was asked about.
             fit.pop("on_compacting", None)
+            anchors = {*(fit.pop("anchor_ids", None) or ()), id(copy)}
             refitted = _fit_with_instruction_pins(messages, anchor_ids = anchors, **fit)
-            if (refitted[1] or {"fits": True}).get("fits") and holds_document(_auto, refitted[0]):
-                return refitted
-            carry_document(_auto, messages, fits = False)
-            return fitted, truncation
+            return refitted if (refitted[1] or {}).get("fits") else (fitted, truncation)
 
         _initial_searches_sent = False
 
@@ -67313,11 +67321,7 @@ class LlamaCppBackend:
             and rag_scope.get("thread_id")
             and not rag_scope.get("kb_id")
             and rag_scope.get("whole_doc") is not False
-            and (
-                not (_auto and _auto.get("whole_document"))
-                or _mcp_auto
-                or _auto["document_holder"] is not _auto["messages"][1]
-            )
+            and (not (_auto and _auto.get("whole_document")) or _mcp_auto)
         )
         if not _retry_whole_document:
             yield from _initial_search_events()
@@ -68022,7 +68026,10 @@ class LlamaCppBackend:
                                         ),
                                         len(base),
                                     )
-                                    candidate = base[:at] + refreshed["messages"] + base[at:]
+                                    accepted = base[:at] + refreshed["messages"] + base[at:]
+                                    candidate = with_shorter_copies(
+                                        accepted, refreshed.get("earlier_copies", ())
+                                    )
                                     measured = _fit_count_tokens(
                                         candidate, safe_tools, _reasoning_kw
                                     )
@@ -68063,7 +68070,8 @@ class LlamaCppBackend:
                                                 - sent_tokens,
                                             )
                                         _auto = refreshed
-                                        conversation = candidate
+                                        _shorten_earlier_copies(refreshed)
+                                        conversation = accepted
                                         truncation["prompt_tokens_after"] = measured
                                         # A forced name stays forced: this fit priced and worded the prompt for that one tool.
                                         if tool_choice == "required":
