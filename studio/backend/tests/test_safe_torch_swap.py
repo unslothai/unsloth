@@ -8,6 +8,8 @@ import types
 
 import pytest
 
+torch = pytest.importorskip("torch")
+
 NAMES = ("transformers.swap_probe", "transformers.swap_probe_plain")
 
 
@@ -25,9 +27,9 @@ def after_swap():
         check(left)
 
 
-def _first_import(package, torch):
+def _first_import(package, bound):
     probe, plain = (types.ModuleType(name) for name in NAMES)
-    probe.torch = torch
+    probe.torch = bound
     package.swap_probe = probe
     package.Probe = type("Probe", (), {"__module__": probe.__name__})
     package.Kept = type("Kept", (), {"__module__": "transformers.imported_before"})
@@ -47,7 +49,6 @@ def test_modules_bound_to_the_stand_in_are_dropped(after_swap, safe_torch_swap):
 
 
 def test_nothing_is_dropped_without_a_stand_in(after_swap, safe_torch_swap):
-    torch = pytest.importorskip("torch")
     package, checks = after_swap
     _first_import(package, torch)
 
