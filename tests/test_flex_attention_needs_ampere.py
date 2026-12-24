@@ -24,6 +24,14 @@ import pytest
 import unsloth.models._utils as U
 
 
+@pytest.fixture(autouse = True)
+def _compile_on(monkeypatch):
+    for name in ("TORCHDYNAMO_DISABLE", "TORCH_COMPILE_DISABLE"):
+        monkeypatch.delenv(name, raising = False)
+    import torch._dynamo
+    monkeypatch.setattr(torch._dynamo.config, "disable", False)
+
+
 class _Model:
     _supports_flex_attn = True
 
@@ -68,6 +76,20 @@ def test_ampere_and_newer_are_untouched(capability):
     cuda, hip = _cuda([capability])
     with cuda, hip:
         assert U._flex_attention_gpu_is_supported() is True
+
+
+@pytest.mark.parametrize(
+    "name, value", [("TORCHDYNAMO_DISABLE", "1"), ("TORCH_COMPILE_DISABLE", "true"), (None, None)]
+)
+def test_without_torch_compile_no_card_gets_flex(monkeypatch, name, value):
+    """Uncompiled flex trained Gemma 3 to other losses, on a PC whose Triton Windows refused."""
+    if name is None:  # what _triton_off does to a torch._dynamo that is loaded already
+        monkeypatch.setattr(U.torch._dynamo.config, "disable", True)
+    else:
+        monkeypatch.setenv(name, value)
+    cuda, hip = _cuda([(12, 0)])
+    with cuda, hip:
+        assert _supports() is False
 
 
 def test_a_mixed_box_follows_its_weakest_card():

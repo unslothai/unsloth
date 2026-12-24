@@ -880,8 +880,22 @@ def triton_runs_on_device(index = 0):
     return _TRITON_RUNS_ON_DEVICE[index]
 
 
+def _torch_compile_is_off():
+    """Also where unsloth switched it off itself, because Triton cannot start on this PC (_triton_off)."""
+    if any(
+        os.environ.get(name, "").strip().lower() in ("1", "true")
+        for name in ("TORCHDYNAMO_DISABLE", "TORCH_COMPILE_DISABLE")
+    ):
+        return True
+    dynamo = sys.modules.get("torch._dynamo")
+    return bool(getattr(getattr(dynamo, "config", None), "disable", False))
+
+
 def _flex_attention_gpu_is_supported():
     """False for NVIDIA cards below Ampere and ROCm cards this Triton cannot build for. XPU, MPS, CPU and an unreadable device are left alone, so this can only ever remove a path that was already broken."""
+    # Uncompiled, flex runs its eager fallback: Gemma 3 trained to other losses on it (2.80 instead of 3.75 at step 1).
+    if _torch_compile_is_off():
+        return False
     try:
         if _is_hip_build():
             # Current card only: probing the others would open a HIP context on every visible GPU.
