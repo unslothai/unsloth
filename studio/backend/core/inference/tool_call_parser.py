@@ -270,10 +270,12 @@ _STANDING_PROMISE = re.compile(
 )
 
 
-_SPEAKER = re.compile(r"(?i)\W*(?:i\b|let me|allow me|now i|next i)")
+_SPEAKER = re.compile(r"(?i)\W*(?:(?:first\W+)?i\b|let me|allow me|now i|next i)")
 # Under an announcement, a shell command or a list of steps is what is still to do.
 _STILL_TO_DO = re.compile(
-    r"(?im)^\s*```(?:bash|sh|shell|console|powershell)\b|^[\s\d.)*#>-]*" + _ACTION_VERB + r"\b"
+    r"(?im)^(?:[^\S\n]*```(?:bash|sh|shell|console|powershell)|(?:[^\S\n]|[\d.)*#>-])*"
+    + _ACTION_VERB
+    + r")\b"
 )
 
 

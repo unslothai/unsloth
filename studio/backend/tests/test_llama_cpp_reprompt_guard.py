@@ -428,8 +428,10 @@ CODES = "\n\n1. 39bee1\n2. 80cdf5\n3. f06b27\n4. b0c0c6\n5. 462fba\n6. b66b03"
         ("I will now compile the final output as requested: one line per file." + CODES, False),
         ("I will now present the final list.\n\nThe six codes are:" + CODES, False),
         ("Je vais répondre. I'll give you the six codes:" + CODES, False),
+        ("First, I'll list the six codes in order:" + CODES, False),
         # Nothing under it.
         ("Let me list them in order:", True),
+        ("First, I'll list the six codes in order:", True),
         ("I will now present the final list.", True),
         ("Let me list the codes so far:" + CODES + "\n\nLet me run the seventh command.", True),
         # What stands under it is the work itself.
