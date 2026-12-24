@@ -90,7 +90,6 @@ def test_qwen4exp_dense_base_keeps_the_ngram_table(tmp_path, monkeypatch, little
     model = t._gguf_load(paths)
     out = str(tmp_path / "dense_base")
     if little_ram:
-        # A PC whose free RAM is smaller than the decoded table: it is decoded into a file beside the export.
         from unsloth_zoo import frozen_table_store as fts
 
         if not hasattr(fts, "decoded_table_buffer"):
@@ -204,7 +203,7 @@ def test_dense_base_refuses_tables_that_together_overfill_the_disk(tmp_path, mon
     monkeypatch.setattr(shutil, "disk_usage", lambda _: types.SimpleNamespace(free = free[0]))
     with fts.decoded_tables_beside(tmp_path):
         gp._check_disk_room([1000, 1000, 1000])
-        free[0] = 3999  # still enough for each table alone
+        free[0] = 3999
         with pytest.raises(RuntimeError, match = "3 decoded lookup tables"):
             gp._check_disk_room([1000, 1000, 1000])
 

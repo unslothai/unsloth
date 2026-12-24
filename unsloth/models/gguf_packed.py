@@ -7156,7 +7156,7 @@ def _check_disk_room(sizes):
 def _decoded_table_buffer(shape, dtype):
     try:
         from unsloth_zoo.frozen_table_store import decoded_table_buffer
-    except ImportError:  # an older unsloth_zoo
+    except ImportError:
         return torch.empty(shape, dtype = dtype)
     return decoded_table_buffer(shape, dtype)
 
@@ -7180,7 +7180,7 @@ def _check_host_room(name, out_dtype, nbytes):
         pass
     else:
         if _decoded_table_folder(nbytes) is not None:
-            return  # decoded into a file beside the export
+            return
     available = _available_host_bytes()
     if available and nbytes > 0.9 * available:
         raise RuntimeError(
@@ -7200,8 +7200,7 @@ def _ngram_table_shards(name, value, parts):
         yield name, value.cpu()
         return
     prefix = name[: -len("weight")]
-    # Views, not copies: the table may be a mapped file larger than the RAM. safetensors refuses tensors of one storage,
-    # so each view gets its own. torch.chunk (as transformers' save) may return fewer than `parts`.
+    # Views, not copies (the table may be a mapped file larger than RAM); safetensors refuses views sharing one storage.
     for i, chunk in enumerate(torch.chunk(value.detach(), max(1, int(parts)), dim = 0)):
         own = torch.from_numpy(chunk.cpu().view(torch.uint8).numpy()).view(chunk.dtype)
         yield f"{prefix}shard_{i}.weight", own
