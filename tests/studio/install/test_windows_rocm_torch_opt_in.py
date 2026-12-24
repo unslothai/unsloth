@@ -328,6 +328,24 @@ def test_linux_update_keeps_rocm10_torch(monkeypatch, tag, hip, family, switch, 
     monkeypatch.setattr(
         stack_mod, "_probe_torch_runtime", lambda: (True, True, f"2.14.0+{tag}", hip, "")
     )
+    monkeypatch.setattr(stack_mod, "_linux_rocm10_host_gfx", lambda: ([], [], None))
+    assert stack_mod._linux_keeps_rocm10_torch() is keeps
+
+
+@pytest.mark.parametrize(
+    "codes, keeps", [(["gfx906"], False), (["gfx906", "gfx1100"], True), (["gfx1201"], True)]
+)
+def test_linux_rocm10_torch_is_not_kept_for_a_card_it_has_no_build_for(
+    swapped_card, monkeypatch, codes, keeps
+):
+    """gfx906 needs the rocm6.3 repair that runs after the keep path."""
+    swapped_card.codes = codes
+    monkeypatch.delenv("UNSLOTH_ROCM_TORCH", raising = False)
+    monkeypatch.setattr(stack_mod, "_explicit_torch_index_family", lambda: None)
+    monkeypatch.setattr(stack_mod, "_installed_torch_local_tag", lambda: "rocm10.1.0")
+    monkeypatch.setattr(
+        stack_mod, "_probe_torch_runtime", lambda: (True, True, "2.14.0+rocm10.1.0", "7.16", "")
+    )
     assert stack_mod._linux_keeps_rocm10_torch() is keeps
 
 
@@ -371,13 +389,23 @@ def test_linux_kept_rocm10_torch_still_repairs_bitsandbytes(monkeypatch, gfx906)
 @pytest.fixture
 def swapped_card(monkeypatch):
     """A +rocm10.1.0 torch holding only gfx1100 packs; the GPUs are what the test sets."""
-    state = SimpleNamespace(codes = ["gfx1201"], kfd = [], calls = [])
-    extras = [f"device-{g}" for g in ("gfx1100", "gfx1200", "gfx1201")]
+    state = SimpleNamespace(codes = ["gfx1201"], kfd = [], inferred = None, calls = [])
+    extras = [f"device-{g}" for g in ("gfx1100", "gfx1151", "gfx1200", "gfx1201")]
+    for name in (
+        "UNSLOTH_ROCM_GFX_ARCH",
+        "HSA_OVERRIDE_GFX_VERSION",
+        "ROCR_VISIBLE_DEVICES",
+        "HIP_VISIBLE_DEVICES",
+        "CUDA_VISIBLE_DEVICES",
+    ):
+        monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(
         "importlib.metadata.metadata", lambda name: SimpleNamespace(get_all = lambda key: extras)
     )
     monkeypatch.setattr(stack_mod, "_visible_masks_select_no_gpu", lambda: False)
-    monkeypatch.setattr(stack_mod, "_detect_amd_gfx_codes", lambda: state.codes)
+    monkeypatch.setattr(stack_mod, "_infer_linux_amd_gfx_arch", lambda: state.inferred)
+    monkeypatch.setattr(stack_mod, "_detect_rocm_version", lambda: (7, 2))
+    monkeypatch.setattr(stack_mod, "_detect_amd_gfx_codes", lambda **k: list(state.codes))
     monkeypatch.setattr(stack_mod, "_kfd_gfx_targets", lambda: state.kfd)
     monkeypatch.setattr(stack_mod, "_multiarch_device_pack_installed", lambda g: g == "gfx1100")
     monkeypatch.setattr(stack_mod, "pip_install_try", lambda *a, **k: state.calls.append(a) or True)
@@ -407,6 +435,17 @@ def test_linux_rocm10_missing_device_packs(swapped_card, codes, kfd, missing):
     assert stack_mod._linux_rocm10_missing_device_packs() == missing
 
 
+def test_linux_kept_rocm10_torch_serves_the_real_arch_behind_a_spoof(swapped_card, monkeypatch):
+    """HSA_OVERRIDE_GFX_VERSION=11.0.0 on Strix Halo: gfx1151 kernels, and the override cleared."""
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0")
+    swapped_card.codes, swapped_card.kfd = ["gfx1100"], ["gfx1151"]
+    swapped_card.inferred = "gfx1151"
+    stack_mod._ensure_linux_rocm10_device_packs()
+    (args,) = swapped_card.calls
+    assert args[1] == "torch[device-gfx1151]==2.14.0+rocm10.1.0"
+    assert "HSA_OVERRIDE_GFX_VERSION" not in stack_mod.os.environ
+
+
 def test_linux_swapped_card_leaves_the_update_fast_path(swapped_card, monkeypatch):
     for name, value in (("NO_TORCH", False), ("IS_LINUX", True), ("_TORCH_BACKEND", "")):
         monkeypatch.setattr(stack_mod, name, value)
@@ -416,7 +455,6 @@ def test_linux_swapped_card_leaves_the_update_fast_path(swapped_card, monkeypatc
     monkeypatch.setattr(stack_mod, "_has_usable_nvidia_gpu", lambda: False)
     monkeypatch.setattr(stack_mod, "_installed_torch_local_tag", lambda: "rocm10.1.0")
     monkeypatch.setattr(stack_mod, "_linux_keeps_rocm10_torch", lambda: True)
-    monkeypatch.setattr(stack_mod, "_infer_linux_amd_gfx_arch", lambda: None)
     monkeypatch.setattr(stack_mod, "_has_rocm_gpu", lambda: False)
     assert stack_mod._amd_torch_needs_dependency_pass() is True
     swapped_card.codes = ["gfx1100"]

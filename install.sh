@@ -6817,7 +6817,17 @@ if [ "$_rocm_torch_whl_next" = true ]; then
         _rtw_skip="no AMD GPU is the torch target"
     else
         _rtw_gfx=$(_probe_amd_gfx_arch 2>/dev/null || true)
-        [ -n "$_rtw_gfx" ] || _rtw_gfx=$(_amd_kfd_reachable_gfx 2>/dev/null || true)
+        _rtw_spoof=""
+        if [ -n "$_rtw_gfx" ]; then
+            _rtw_spoof=$(_hsa_spoofed_physical_gfx "$(_infer_linux_amd_gfx_arch 2>/dev/null || true)" "$_rtw_gfx")
+        else
+            _rtw_gfx=$(_amd_kfd_reachable_gfx 2>/dev/null || true)
+            # KFD ignores the override, so one naming another arch is a spoof these kernels cannot serve.
+            _rtw_kfd=$(printf '%s\n' "$_rtw_gfx" | awk 'NF && !seen[$0]++ { n++; g = $0 } END { if (n == 1) print g }')
+            _rtw_hsa=$(_hsa_override_gfx_arch "${HSA_OVERRIDE_GFX_VERSION:-}")
+            [ -z "$_rtw_hsa" ] || [ "$_rtw_hsa" = "$_rtw_kfd" ] || _rtw_spoof="$_rtw_kfd"
+        fi
+        [ -z "$_rtw_spoof" ] || _rtw_gfx="$_rtw_spoof"
         # Same presence gate as get_torch_index_url, which this pin would bypass: unspoofed arches only.
         _rtw_phys=$(_probe_amd_gfx_arch physical 2>/dev/null || true)
         [ -n "$_rtw_phys" ] || _rtw_phys=$(_kfd_gfx_targets 2>/dev/null || true)
@@ -6840,6 +6850,14 @@ if [ "$_rocm_torch_whl_next" = true ]; then
             echo "[INFO] UNSLOTH_ROCM_TORCH=$_rocm_torch_req: installing AMD's ROCm 10.1 PyTorch from $(_strip_index_url_credentials "$_AMD_WHL_NEXT_URL")" >&2
         else
             echo "[INFO] Keeping AMD's ROCm 10.1 PyTorch ($_PREV_TORCH_VER); set UNSLOTH_ROCM_TORCH=default to switch back." >&2
+        fi
+        # The device extra is probed again below, and must name the arch the runtime will report.
+        if [ -n "$_rtw_spoof" ]; then
+            unset HSA_OVERRIDE_GFX_VERSION
+            echo "  [WARN] Clearing HSA_OVERRIDE_GFX_VERSION for the rest of this install:" >&2
+            echo "  [WARN] these wheels carry $_rtw_spoof kernels, so the runtime has to report the" >&2
+            echo "  [WARN] real arch. Remove the export from your shell profile (~/.bashrc, ~/.profile)" >&2
+            echo "  [WARN] as well, or the next terminal restores it." >&2
         fi
     elif [ -n "$_rocm_torch_req" ]; then
         echo "[WARN] UNSLOTH_ROCM_TORCH=$_rocm_torch_req ignored: $_rtw_skip." >&2

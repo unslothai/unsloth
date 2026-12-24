@@ -5805,8 +5805,8 @@ def _amd_torch_needs_dependency_pass() -> bool:
             return False
         if (
             _installed_torch_local_tag() == "rocm10.1.0"
-            and _linux_rocm10_missing_device_packs()
             and _linux_keeps_rocm10_torch()
+            and _linux_rocm10_missing_device_packs()
         ):
             return True
         _inferred_gfx = _infer_linux_amd_gfx_arch()
@@ -6205,34 +6205,44 @@ def _linux_keeps_rocm10_torch() -> bool:
             )
         return False
     _ran, _importable, _ver, _hip, _cuda = _probe_torch_runtime()
-    return bool(_ran and _importable and _hip)
+    if not (_ran and _importable and _hip):
+        return False
+    # A host whose every GPU this index has no build for (gfx906) goes to the repairs below instead.
+    _codes, _built, _ = _linux_rocm10_host_gfx()
+    return bool(_built) or not _codes
 
 
-def _linux_rocm10_missing_device_packs() -> list[str]:
-    """GPUs AMD's ROCm 10 index builds whose kernels the installed +rocm10.1.0 torch lacks (a swapped card)."""
-    if _visible_masks_select_no_gpu():
-        return []
+def _linux_rocm10_host_gfx() -> "tuple[list[str], list[str], str | None]":
+    """This host's GPU arches, those AMD's ROCm 10 index builds, and the real arch behind a confirmed HSA spoof."""
     from importlib import metadata
 
+    _, _, physical, host = _runtime_gfx_target(_infer_linux_amd_gfx_arch())
+    codes = list(dict.fromkeys(_bare_gfx(g) for g in ([physical] if physical else host)))
     try:
         extras = set(metadata.metadata("torch").get_all("Provides-Extra") or ())
     except metadata.PackageNotFoundError:
-        return []
-    # KFD too: these wheels carry their own runtime, so a host with no rocminfo is normal here.
-    codes = dict.fromkeys(_bare_gfx(g) for g in _detect_amd_gfx_codes() or _kfd_gfx_targets())
-    return [g for g in codes if f"device-{g}" in extras and not _multiarch_device_pack_installed(g)]
+        extras = set()
+    return codes, [g for g in codes if f"device-{g}" in extras], physical
+
+
+def _linux_rocm10_missing_device_packs() -> list[str]:
+    """Built arches whose kernels the installed +rocm10.1.0 torch lacks (a swapped card)."""
+    return [g for g in _linux_rocm10_host_gfx()[1] if not _multiarch_device_pack_installed(g)]
 
 
 def _ensure_linux_rocm10_device_packs() -> None:
     missing = _linux_rocm10_missing_device_packs()
+    physical = _linux_rocm10_host_gfx()[2]
     if not missing:
         _safe_print("   torch already runs on AMD's ROCm 10.1 wheels; keeping it.\n")
+        if physical is not None:
+            _clear_confirmed_hsa_spoof(physical)
         return
     s = next(t for t in _ROCM_WINDOWS_OPT_IN_TORCH_SETS if t.tag == "rocm10.1.0")
     extras = ",".join(f"device-{g}" for g in missing)
     names = ", ".join(missing)
     _safe_print(f"   the installed ROCm 10.1 torch has no {names} kernels; adding them.")
-    if not pip_install_try(
+    if pip_install_try(
         f"ROCm 10.1 kernels ({names})",
         f"torch[{extras}]=={s.torch}+{s.tag}",
         f"torchvision[{extras}]=={s.torchvision}+{s.tag}",
@@ -6241,6 +6251,9 @@ def _ensure_linux_rocm10_device_packs() -> None:
         _rocm_multiarch_index_url(s.index_base),
         constrain = False,
     ):
+        if physical is not None:
+            _clear_confirmed_hsa_spoof(physical)
+    else:
         _safe_print(
             _red(f"   could not install the {names} kernels; torch will not run on that GPU.")
         )

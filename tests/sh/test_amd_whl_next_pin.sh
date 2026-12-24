@@ -72,6 +72,7 @@ FN_STRIP=$(lift_fn _strip_index_url_credentials)
 [ -n "$FN_STRIP" ] || { echo "FAIL: _strip_index_url_credentials not found in install.sh"; exit 1; }
 SWITCH_BLOCK=$(awk '/^# UNSLOTH_ROCM_TORCH=rocm10.1 opts into/ {p=1} /^# A file outlives the command substitution/ {exit} p {print}' "$INSTALL_SH")
 [ -n "$SWITCH_BLOCK" ] || { echo "FAIL: UNSLOTH_ROCM_TORCH block not found in install.sh"; exit 1; }
+FN_SPOOF=$(for _f in _hsa_spoofed_physical_gfx _hsa_override_gfx_arch; do lift_fn "$_f"; done)
 run_switch() {
     # The probe callees are stubbed with _has_amd_rocm_gpu (test_amd_device_node_permissions checks they are named).
     # $1 UNSLOTH_ROCM_TORCH, $2 previous torch, $3 pre-pinned (true/false), $4 amd (0/1), $5 nvidia wins (0/1), $6 probed gfx
@@ -83,15 +84,18 @@ run_switch() {
         _maybe_bootstrap_rocm_wsl() { :; }
         $FN_STRIP
         _probe_amd_gfx_arch() { printf '%s' \"\$G\"; }
-        _amd_kfd_reachable_gfx() { return 1; }
-        _kfd_gfx_targets() { return 1; }
+        _amd_kfd_reachable_gfx() { _kfd_gfx_targets; }
+        _kfd_gfx_targets() { [ -n \"\$K\" ] && printf '%s\n' \"\$K\"; }
+        _infer_linux_amd_gfx_arch() { printf '%s' \"\$I\"; }
+        $FN_SPOOF
         $FN_EXTRA
         SKIP_TORCH=false; _PREV_TORCH_VER=\"$2\"; _torch_index_pinned=$3; UNSLOTH_TORCH_INDEX_URL=
         $SWITCH_BLOCK
         echo \"\$_torch_index_pinned|\$UNSLOTH_TORCH_INDEX_URL\"
+        echo \"\${HSA_OVERRIDE_GFX_VERSION:-unset}|\$_rtw_gfx\" >\"$_SW_HSA\"
         echo \"\$_TORCH_LEAVING_WHL_NEXT\" >\"$_SW_LEAVE\"" 2>"$_SW_ERR"
 }
-_SW_ERR=$(mktemp); _SW_LEAVE=$(mktemp); trap 'rm -f "$_SW_ERR" "$_SW_LEAVE"' EXIT
+_SW_ERR=$(mktemp); _SW_LEAVE=$(mktemp); _SW_HSA=$(mktemp); trap 'rm -f "$_SW_ERR" "$_SW_LEAVE" "$_SW_HSA"' EXIT
 W='https://stable.repo.amd.com/rocm/whl-next/'
 assert_eq "rocm10.1 pins the ROCm 10 index"              "true|$W"  "$(run_switch rocm10.1 '' false 1 0)"
 assert_eq "rocm10.1.0 is the same set"                   "true|$W"  "$(run_switch ' ROCm10.1.0 ' '' false 1 0)"
@@ -117,6 +121,15 @@ assert_not_contains "mirror credentials stay out of the log" "$(cat "$_SW_ERR")"
 assert_not_contains "mirror query token stays out of the log" "$(cat "$_SW_ERR")" "abc"
 run_switch '' 2.14.0+rocm10.1.0 false 1 0 gfx906 >/dev/null
 assert_eq "sticky keep that cannot apply stays quiet"    ""         "$(cat "$_SW_ERR")"
+
+_NL='
+'
+# $1 override, $2 probed gfx, $3 KFD gfx, $4 product-name gfx
+spoof() { HSA_OVERRIDE_GFX_VERSION="$1" K="$3" I="$4" run_switch rocm10.1 '' false 1 0 "$2" >/dev/null; cat "$_SW_HSA"; }
+assert_eq "Strix Halo spoofed as gfx1100: real arch, override cleared" "unset|gfx1151"   "$(spoof 11.0.0 gfx1100 gfx1151 gfx1151)"
+assert_eq "same with only KFD to read"                                 "unset|gfx1151"   "$(spoof 11.0.0 "$_NL" gfx1151 '')"
+assert_eq "a real gfx1100 keeps its override"                          "11.0.0|gfx1100"  "$(spoof 11.0.0 gfx1100 gfx1100 gfx1100)"
+assert_eq "gfx1031 run as gfx1030 keeps its override"                  "10.3.0|gfx1030"  "$(spoof 10.3.0 gfx1030 gfx1031 gfx1031)"
 
 echo ""
 echo "=== leaving the 10.1 set reinstalls torchaudio (2.11.0.3 fits the default window) ==="
