@@ -20134,6 +20134,23 @@ _PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, ca
 _PAGE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)") + r"\Z")
 
 
+_BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), re.compile(r"\s"))
+
+
+def _between_lines(text: str, cut: int) -> int:
+    """``cut``, or a little before it where a line, a sentence or at least a word ends: a fact split
+    over two reads is whole in neither."""
+    if not 0 < cut < len(text) or text[cut] == "\n":
+        return cut
+    since = cut - min(cut // 8, 400)
+    for ends in _BREAKS:
+        # One further, to see the space after a sentence that ends at the cut.
+        found = [m.end() for m in ends.finditer(text, since, cut + 1) if m.end() <= cut]
+        if found:
+            return found[-1]
+    return cut
+
+
 def _truncate_page_text(
     text: str,
     max_chars: int,
@@ -20147,6 +20164,7 @@ def _truncate_page_text(
     cut = _dense_char_limit(window, max_chars)
     if len(window) <= cut:
         return window
+    cut = _between_lines(window, cut)
     return window[:cut] + _PAGE_READ_ON_NOTICE.format(len(text), start + cut)
 
 
@@ -24856,7 +24874,8 @@ def _fit_result_to_room(
         )
         total, next_start = int(read_on.group(1)), int(read_on.group(2))
         if limit:
-            next_start = max(0, next_start - (len(page) - min(limit, len(page))))
+            limit = _between_lines(page, min(limit, len(page)))
+            next_start = max(0, next_start - (len(page) - limit))
             return page[:limit] + _PAGE_READ_ON_NOTICE.format(total, next_start) + suffix
         # No room for the notice: the short form, cut as any other result.
         body = page + f"\n\n... (truncated, {total} chars total)"
