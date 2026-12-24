@@ -8,7 +8,6 @@ from __future__ import annotations
 import ast
 import copy
 import json
-import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -211,15 +210,30 @@ class ToolCallDecision:
     status_text: str = ""
     noop_result: str = ""
     session_id: str = ""
-    made_at: float = field(default_factory = time.monotonic, compare = False, repr = False)
+    waited: bool = field(default = False, compare = False, repr = False)
+    output: int | None = field(default = None, compare = False, repr = False)
 
     @property
     def should_execute(self) -> bool:
         return self.action == "execute"
 
-    def waited(self) -> bool:
-        """Whether the call, once over, took long enough to have been waiting, as a poll does."""
-        return time.monotonic() - self.made_at >= _WAITED_S
+    def run(self, execute, **kwargs) -> Any:
+        """Execute the call, noting how long it took and what it put out before any cut or note."""
+        from .tools import _WHOLE_OUTPUT  # noqa: PLC0415 -- import cycle
+
+        whole: list[int] = []
+        _WHOLE_OUTPUT.set(whole)
+        started = time.perf_counter()
+        result = execute(self.tool_name, self.arguments, **kwargs)
+        timed_out = bool(_TIMED_OUT.search(str(result)))
+        if self.tool_name in _SANDBOX_TOOLS:
+            shown = (
+                whole[0] if whole else strip_result_for_model(result, self.tool_name, redact = False)
+            )
+            object.__setattr__(self, "output", hash((shown, timed_out)))
+        waited = time.perf_counter() - started >= _WAITED_S and not timed_out
+        object.__setattr__(self, "waited", waited)
+        return result
 
     @property
     def card_id(self) -> str:
@@ -1191,9 +1205,15 @@ _SOURCE_MAP_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
 # background_task: the job may have written files since, so each check is new work.
 _WORKSPACE_TOOLS = _SANDBOX_TOOLS | {"edit_file", "view_image", "background_task"}
 
+_SETTLED_RESULTS = 3
 _WAITED_S = 5.0
-# Known failures, or searches noted as finding nothing new, that end a run when nothing new comes in between.
+POLL_TOOLS = _SANDBOX_TOOLS | {"background_task"}
+_TIMED_OUT = re.compile(r"^Execution timed out after \d+ seconds\.$", re.M)
+# Failed calls (not polls) and stale searches in a row, with nothing new between.
 _SAME_FAILURES = 10
+_SAME_RESULTS = 200
+# The same for calls that differ, all with an error the tool gave before: more, since each can be a try of its own.
+_SAME_ERRORS = 30
 
 
 def _reruns_after_new_work(tool_name: Any) -> bool:
@@ -1485,18 +1505,20 @@ class ToolLoopController:
         self._completed_one_shot_tools: set[str] = set()
         self._successful_keys: set[str] = set()
         self._results: dict[str, dict[str, Any]] = {}
-        # Keys whose result the last sent prompt lacked; a safe repeat of one runs again, once.
         self._unsent: set[str] = set()
-        # This batch's rerun grant (key -> call id), and the keys whose one rerun has run.
         self._rerun_grant: dict[str, str] = {}
-        self._reran: set[str] = set()
+        self._reran: dict[str, int] = {}
         self._shown_later: set[str] = set()
         # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
         self._duplicate_notes: dict[str, tuple[set[str], str]] = {}
+        # A note stays reworded once its result is back: a prompt only grows at its end.
+        self._reworded: dict[int, tuple[Any, Any]] = {}
         # `_workspace_novel_at[key]` is the distinct-call count when `key` last ran.
         self._workspace_ran: set[str] = set()
         self._workspace_novel = 0
         self._workspace_novel_at: dict[str, int] = {}
+        self._same_output: dict[str, tuple[int, int]] = {}
+        self._new_outputs = 0
         self._duplicate_noop_counts: dict[str, int] = {}
         self._duplicate_noop_limit = max(1, duplicate_noop_limit)
         self._history: list[_ToolCallRecord] = []
@@ -1510,6 +1532,9 @@ class ToolLoopController:
         # Hashed: a result can hold images.
         self._outcomes: set[tuple[str, int]] = set()
         self._failed_again = 0
+        self._nothing_new = 0
+        self._errors: set[tuple[str, int]] = set()
+        self._same_errors = 0
         self._awaiting_user = False
         self._asked_user = False
 
@@ -1535,6 +1560,16 @@ class ToolLoopController:
             in self._allowed_tool_names
             for call in tool_calls or ()
         )
+
+    def _may_have_changed(self, tool_name: str, key: str) -> bool:
+        return (
+            tool_name in _SANDBOX_TOOLS
+            and self._same_output.get(key, (0, 0))[1] < _SETTLED_RESULTS
+            and not any(call.key == key for call in self._history[self._batch_start or 0 :])
+        )
+
+    def _progress(self) -> int:
+        return len(self._results) + self._new_outputs
 
     def _drive_continuation(self, name: str, arguments: dict) -> str | None:
         # Only a placeholder for the preceding successful first page in this batch.
@@ -1579,17 +1614,18 @@ class ToolLoopController:
     def messages_to_send(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Call on each fitted prompt before it is sent."""
         missing = {key for key in self._results if not self._result_in(key, messages)}
-        self._unsent = missing - self._reran
+        self._unsent = {key for key in missing if self._reran.get(key, 0) < self._progress()}
         self._rerun_grant.clear()
         stale = {
             note: removed
             for note, (keys, removed) in self._duplicate_notes.items()
             if keys & missing
         }
-        if not stale:
+        if not stale and not self._reworded:
             return messages
         reworded = []
-        for message in messages:
+        for source in messages:
+            _, message = self._reworded.get(id(source), (source, source))
             content = message.get("content")
             if message.get("role") == "assistant":
                 new = content
@@ -1604,7 +1640,10 @@ class ToolLoopController:
                 ]
             else:
                 new = content
-            reworded.append(message if new == content else {**message, "content": new})
+            if new != content:
+                message = {**message, "content": new}
+                self._reworded[id(source)] = (source, message)
+            reworded.append(message)
         return reworded
 
     def _result_in(self, key: str, messages: Sequence[Mapping[str, Any]]) -> bool:
@@ -1777,6 +1816,7 @@ class ToolLoopController:
             and key in self._successful_keys
             and not rerun
             and not repeatable(tool_name)
+            and not self._may_have_changed(tool_name, key)
             and tool_name != MCP_TOOL_SEARCH_NAME
         ):
             # Browser repeats hit the live page (new work; 2 no-ops end a turn); media reseeds.
@@ -1827,19 +1867,30 @@ class ToolLoopController:
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
         result_text = self._cap_result(result_text, decision.tool_name)
-        outcome = (decision.key, hash(result_text))
+        output = hash(result_text) if decision.output is None else decision.output
+        outcome = (decision.key, output)
         # A reworded search is another call each time, so only the note on its result tells.
         stale_search = decision.tool_name in RAG_SEARCH_TOOLS and strip_result_for_model(
             result_text, decision.tool_name
         ).endswith(RAG_STALE_SEARCH_NUDGE)
         if not stale_search and outcome not in self._outcomes:
             self._outcomes.add(outcome)
-            self._failed_again = 0
-        elif stale_search or (failed and not decision.waited()):
-            self._failed_again += 1
+            self._failed_again = self._nothing_new = 0
+        else:
+            self._nothing_new += 1
+            self._failed_again += stale_search or (failed and not decision.waited)
             self._force_final_answer = (
-                self._force_final_answer or self._failed_again >= _SAME_FAILURES
+                self._force_final_answer
+                or self._failed_again >= _SAME_FAILURES
+                or self._nothing_new >= _SAME_RESULTS
             )
+        if failed:
+            error = (decision.tool_name, output)
+            self._same_errors += error in self._errors and not decision.waited
+            self._errors.add(error)
+            self._force_final_answer = self._force_final_answer or self._same_errors >= _SAME_ERRORS
+        elif not self._nothing_new:
+            self._same_errors = 0
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,
@@ -1861,12 +1912,28 @@ class ToolLoopController:
             stale = {
                 key
                 for key in self._successful_keys
-                if _reruns_after_new_work(key.partition(":")[0])
-                and self._workspace_novel_at.get(key, 0) < self._workspace_novel
+                if _reruns_after_new_work(name := key.partition(":")[0])
+                and (
+                    self._workspace_novel_at.get(key, 0) < self._workspace_novel
+                    # A repeated command ran for real: what it wrote can be read again, never written.
+                    or (decision.tool_name in _SANDBOX_TOOLS and reads_only(name))
+                )
             }
             self._successful_keys -= stale
             for key in stale:
                 self._duplicate_noop_counts.pop(key, None)
+                self._same_output.pop(key, None)
+            if decision.tool_name in _SANDBOX_TOOLS:
+                self._duplicate_noop_counts.pop(decision.key, None)
+                last, times = self._same_output.get(decision.key, (None, 0))
+                if decision.waited:
+                    self._same_output.clear()
+                new = output != last
+                self._new_outputs += new
+                self._same_output[decision.key] = (
+                    output,
+                    1 if new else times + (not decision.waited),
+                )
             self._workspace_novel_at[decision.key] = self._workspace_novel
         completion = ToolCallCompletion(
             decision = decision,
@@ -1876,7 +1943,7 @@ class ToolLoopController:
         )
         self._unsent.discard(decision.key)
         if self._rerun_grant.get(decision.key) == decision.tool_call_id:
-            self._reran.add(decision.key)
+            self._reran[decision.key] = self._progress()
         if not failed:
             self._successful_keys.add(decision.key)
             self._results[decision.key] = completion.model_message()
