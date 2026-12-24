@@ -16,6 +16,9 @@ from utils.current_date_prompt_settings import CURRENT_DATE_TIMEZONE_HEADER
 
 _REQUESTED: ContextVar = ContextVar("unsloth_tool_time_zone", default = None)
 
+# In a request's scope: the zone was chosen, as a scheduled task's is, so UTC means UTC.
+CHOSEN_ZONE_SCOPE_KEY = "unsloth_chosen_time_zone"
+
 # Firefox hides the user's zone behind these: never better than the server's own.
 _HIDDEN = frozenset({"UTC", "GMT", "Etc/UTC", "Etc/GMT", "Atlantic/Reykjavik"})
 _SYSTEM_ZONES = "/usr/share/zoneinfo"
@@ -23,7 +26,9 @@ _SYSTEM_ZONES = "/usr/share/zoneinfo"
 
 def set_requested_zone(request: Any) -> None:
     headers = getattr(request, "headers", None)
-    _REQUESTED.set(headers.get(CURRENT_DATE_TIMEZONE_HEADER) if headers is not None else None)
+    zone = headers.get(CURRENT_DATE_TIMEZONE_HEADER) if headers is not None else None
+    chosen = (getattr(request, "scope", None) or {}).get(CHOSEN_ZONE_SCOPE_KEY)
+    _REQUESTED.set(None if zone in _HIDDEN and not chosen else zone)
 
 
 @functools.lru_cache(maxsize = 1)
@@ -44,7 +49,7 @@ def time_zone_env() -> dict[str, str]:
     if sys.platform == "win32":
         return {}
     zone = _REQUESTED.get()
-    if zone in _HIDDEN or zone not in _iana_zones():
+    if zone not in _iana_zones():
         zone = os.environ.get("TZ")
     if not zone:
         return {}

@@ -3,6 +3,7 @@
 
 import os
 import sys
+import threading
 import uuid
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ import pytest
 import core.inference.tool_time_zone as tool_time_zone
 import routes.inference as route
 from core.inference import tool_tasks, tools
+from core.scheduled_tasks import scheduler
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "the tools keep the PC's clock")
 
@@ -189,6 +191,16 @@ def test_only_an_iana_name_is_taken_from_the_header(monkeypatch, header):
     assert _env(header) == {}
     monkeypatch.setenv("TZ", TOKYO)
     assert _env(header)["TZ"] == TOKYO
+
+
+def test_a_scheduled_task_set_to_utc_runs_in_utc(monkeypatch):
+    monkeypatch.setenv("TZ", TOKYO)
+    request = scheduler._producer_request(None, "run-1", threading.Event(), "UTC")
+    tool_time_zone.set_requested_zone(request)
+    try:
+        assert tools.execute_tool("terminal", CALLS["terminal"]).strip() == "+0000"
+    finally:
+        tool_time_zone.set_requested_zone(None)
 
 
 def test_a_posix_server_zone_is_passed_on(monkeypatch):
