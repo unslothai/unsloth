@@ -72,6 +72,7 @@ from core.research.citations import (
     _trim_url_tail,
     _validate_report,
 )
+from core.research.language import names_english, own_words
 from core.research.redaction import _sanitize_public_query, _shield_untrusted
 from core.research.prompts import (
     _AGENT_SYSTEM_PROMPT,
@@ -79,9 +80,11 @@ from core.research.prompts import (
     _MARCO_REPORT_GRAMMAR,
     _MARCO_REPORT_INSTRUCTION,
     _PAGE_PART_LABEL,
+    _PLAN_LANGUAGE_PROMPT,
     _READ_ON_MARK,
     _READ_ON_PROMPT,
     _REPORT_BOUNDARY_MARKER,
+    _REPORT_LANGUAGE_PROMPT,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
     _planner_response_format,
@@ -134,6 +137,8 @@ _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
 _MAX_ERROR_CHARS = 500
 _MAX_CONTEXT_CHARS = 12_000
 _MAX_CONTEXT_MESSAGE_CHARS = 4_000
+# A handed-off question of 2,000 characters as a turn of the context JSON.
+_MAX_HANDOFF_CHARS = 2_500
 _MAX_ATTACHMENT_CHARS = 12_000
 _MAX_STEP_RESULT_CHARS = 12_000
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
@@ -385,6 +390,22 @@ def _research_question_context(
             break
     turns.reverse()
     return question, json.dumps(turns, ensure_ascii = False), user_text
+
+
+def _in_own_words(run: dict, question: str, conversation_context: str) -> tuple[str, str] | None:
+    """The user's message as the question and the handed-off question as context; None for English."""
+    # A small model ignores "answer in English" when it plans a request in another language.
+    if names_english(str(run["config"].get("instructions") or "")):
+        return None
+    message = get_chat_message(run["threadId"], run["userMessageId"]) or {}
+    typed = content_to_text(message.get("content")).strip() or _extract_text(message)
+    turns = json.loads(conversation_context)
+    words = own_words(typed, question, turns)
+    if not words:
+        return None
+    if words != question:
+        turns.append({"role": "assistant", "content": question})
+    return words, json.dumps(turns, ensure_ascii = False)
 
 
 def _fit_conversation_context(context: str, limit: int) -> str:
@@ -2558,6 +2579,8 @@ class ResearchSupervisor:
         )
         if not question:
             raise ValueError("User message has no text to research")
+        in_own_words = await asyncio.to_thread(_in_own_words, run, question, conversation_context)
+        question, conversation_context = in_own_words or (question, conversation_context)
         max_steps = int(run["config"]["budgets"]["maxSteps"])
         planner_system = _system_prompt_with_instructions(
             _planner_system_prompt(max_steps, run["config"].get("websitePolicy")),
@@ -2591,6 +2614,7 @@ class ResearchSupervisor:
                     "resolve references in the latest request):\n"
                     f"{_shield_untrusted(planning_context)}\n\n"
                     f"Latest research request:\n{_shield_untrusted(planning_question)}"
+                    f"{_PLAN_LANGUAGE_PROMPT if in_own_words else ''}"
                 ),
             },
         ]
@@ -3438,6 +3462,8 @@ class ResearchSupervisor:
                     break
             except (ValueError, json.JSONDecodeError):
                 continue
+        in_own_words = await asyncio.to_thread(_in_own_words, run, question, conversation_context)
+        question, conversation_context = in_own_words or (question, conversation_context)
         report_scaffold_chars = (
             len(report_system)
             + len(attachments_block)
@@ -3449,7 +3475,7 @@ class ResearchSupervisor:
         evidence_text, [synthesis_audit_json, synthesis_state_json] = _fit_synthesis_context(
             notes,
             [synthesis_audit, research_state],
-            report_scaffold_chars,
+            report_scaffold_chars + (_MAX_HANDOFF_CHARS if in_own_words else 0),
             _run_inference_request(run),
         )
         synthesis_conversation_context = _fit_conversation_context(
@@ -3492,6 +3518,7 @@ class ResearchSupervisor:
                     f"</untrusted_synthesis_audit_json>\n\n"
                     f"<untrusted_evidence>\n{_shield_untrusted(evidence_text)}\n"
                     f"</untrusted_evidence>"
+                    f"{_REPORT_LANGUAGE_PROMPT if in_own_words else ''}"
                 ),
             },
         ]

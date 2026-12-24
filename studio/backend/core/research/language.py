@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Tells when a research request was not written in English, though its handed-off question may be."""
+
+from __future__ import annotations
+
+import re
+
+# As much as a handed-off question may hold.
+_MAX_OWN_WORDS_CHARS = 2_000
+_URL = re.compile(r"https?://\S+", re.IGNORECASE)
+_WORD = re.compile(r"[^\W\d_]+")
+_SENTENCE_END = re.compile(r"[.!?\n\"]+")
+_ENGLISH_WORDS = frozenset(
+    "a about an and are as at be been best better but by can could did do does for from had has have "
+    "he how i if in into is it its look me more most my no not of on or our please should so than "
+    "that the their then there these they this those to was we were what when where which who why "
+    "will with would you your".split()
+)
+# "English" as Studio's page languages write it.
+_NAMES_ENGLISH = re.compile(
+    r"engl(?:ish|isch)|engels|angl(?:ais|ick|ičtin)|angielsk|ingl[eéê]s|ingilizce|inggris|tiếng anh"
+    r"|английск|англійськ|אנגלית|ال(?:إ|ا)نجليزية|انگلیسی|अंग्रे(?:ज|ज़)|อังกฤษ|英[語语文]|영어",
+    re.IGNORECASE,
+)
+
+
+def names_english(text: str) -> bool:
+    return bool(_NAMES_ENGLISH.search(text))
+
+
+def _words(text: str) -> list[str]:
+    return [word.lower() for word in _WORD.findall(text)]
+
+
+def _english_share(words: list[str], known: set[str]) -> float:
+    return sum(word in _ENGLISH_WORDS or word in known for word in words) / max(1, len(words))
+
+
+def _is_english(message: str, question: str) -> bool:
+    """English shares its small words, and its topic with an English ``question``; names alone do not."""
+    asked = _words(question)
+    english_question = (
+        not {"the", "and"}.isdisjoint(asked)
+        or len(asked) < 8
+        or _english_share(asked, set()) >= 0.2
+    )
+    known = set(asked) if english_question else set()
+    message = _URL.sub(" ", message)
+    # One English sentence is enough: the rest may be a quote.
+    for sentence in map(_words, _SENTENCE_END.split(message)):
+        if (
+            len(sentence) > 3
+            and _english_share(sentence, known) >= 0.4
+            and _english_share(sentence, set()) >= 0.25
+        ):
+            return True
+    words = _words(message)
+    share = _english_share(words, known)
+    accents = any(not word.isascii() for word in words if word not in known)
+    # Short and careless English scores low too, so accents or length must confirm.
+    if len(words) < 3 and not accents:
+        return True
+    return share >= 0.4 or (share >= 0.2 and len(words) < 12 and not accents)
+
+
+def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str:
+    """The user's request as written, or "" when it reads as English."""
+    said = message
+    for turn in reversed(earlier):
+        if len(_words(said)) >= 4 or not said.isascii():
+            break
+        # "Yes please" does not show a language.
+        if turn["role"] == "user":
+            said = f"{turn['content']}\n{said}"
+    return "" if _is_english(said, question) else said[:_MAX_OWN_WORDS_CHARS]
