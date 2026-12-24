@@ -4468,7 +4468,7 @@ def test_load_refines_component_placement_after_text_encoder_quantization(
         # The loader reads `.mode` off the report; a None mode means the encoders were left dense.
         return TEQuantOutcome(None)
 
-    def _refine(pipe, plan):
+    def _refine(pipe, plan, **kwargs):
         assert seen["quantized"] is True
         assert pipe is not None and plan.offload_policy == "model"
         seen["refined"] = True

@@ -4114,6 +4114,16 @@ def _guard_condition_pixels(
     return int(extra * EDIT_EXTRA_IMAGE_AREA * weight)
 
 
+def _extra_pictures_headroom_mib(fam: Any) -> int:
+    """Room the denoiser needs beside itself for the further pictures of an edit, the first one being part of the
+    normal reserve. The activation guard sees a whole-module load while the weights are still in RAM, so a card that
+    holds the denoiser but not three pictures next to it has to stream, as a smaller card does."""
+    if not edit_takes_extra_images(fam):
+        return 0
+    extra = int(getattr(fam, "max_condition_images", 0) or 0) - 1
+    return -(-8192 * _guard_condition_pixels(fam, True, extra, None) // (1024 * 1024))
+
+
 def _area_reference_extra_mib(pipe: Any, extra_mib: int, verdict: Any, device: Any) -> int:
     """Live shortfall of the guard's estimate, capped at ``extra_mib``; ``verdict`` predates the release, so only its figures are used."""
     if verdict is None or verdict.overridden:
@@ -16382,7 +16392,13 @@ class DiffusionBackend:
 
                     # Whole-module offload needs a full component; refine from loaded weights so big TEs leaf-stream.
                     refined_plan = refine_memory_plan_for_components(
-                        pipe, refine_balanced_plan_for_components(pipe, plan)
+                        pipe,
+                        refine_balanced_plan_for_components(pipe, plan),
+                        headroom_mib = _extra_pictures_headroom_mib(
+                            family_for_checkpoint(
+                                fam, gguf_filename, repo_id, display_repo_id, base
+                            )
+                        ),
                     )
                     if refined_plan.offload_policy != plan.offload_policy:
                         logger.info(
