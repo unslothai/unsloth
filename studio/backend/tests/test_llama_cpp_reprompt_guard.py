@@ -441,7 +441,7 @@ CODES = "\n\n1. 39bee1\n2. 80cdf5\n3. f06b27\n4. b0c0c6\n5. 462fba\n6. b66b03"
             "Let me present the plan:\n\n1. **Read files**: open each list\n2. **Add**: the totals",
             True,
         ),
-        ("Let me work through them:\n\n- [ ] Read the first file\n- [ ] Compute the totals", True),
+        ("Let me work through them:\n\n- [ ] Read the first file\n+ Compute the totals", True),
         ("I'll compile the code:\n\n```bash\nmake -j8 && ./run_tests --all --verbose\n```", True),
         ("Let me run it:\n\n<tool_call>\n<function=terminal>\n<parameter=command>\nls -la", True),
     ],
