@@ -13,12 +13,8 @@ own load-time race), and a tile choice cannot change the output (exact int32 acc
 bit-exact probe), so a table raced on this card model and build replaces only the load-time race. ``PRERACED_VIDEO_ENV=0`` races video loads as before;
 ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` image loads, the sm75 family and ``STEP_CHECK=0`` image loads race as before.
 
-A table is used only where card name, compute capability, memory (even GiB) and the rest of the race cache key match (the
-CUTLASS library and race code digest, today's Triton tiles, the race switches), except the driver; the card's power
-limit must be within 10% of the one the table was raced at. torch, CUDA and Triton may differ (``portable_key``): the
-CUTLASS kernels are one prebuilt file, so only the Triton kernel they beat can have moved. A table of another build is
-confirmed against this build's Triton kernel: an image load by its whole-step check, a video load by ``confirm``, which
-times each seeded tile it plans once and drops the slower ones, so those race at load as without a table. It never
+A table applies only where the race cache key matches (except the driver) and the power limit is within 10%; torch,
+CUDA and Triton may differ (``portable_key``); such a table is confirmed against this build's Triton kernel. It never
 replaces a shape the card has an entry for (raced, partial or skipped), and never writes the step / render-check
 tables, so a local verdict and a stored veto always win. ``UNSLOTH_DIFFUSION_INT8_CUTLASS_PRERACED=0`` seeds nothing,
 and drops the seeded shapes whose seeded points the card has not re-raced."""
@@ -98,14 +94,11 @@ def seed_key(ckey: str, mem_gib: int) -> str:
     return "|".join(fields[:2] + [f"mem_gib={int(mem_gib)}"] + fields[2:])
 
 
-# where ``seed_key`` holds torch, CUDA and Triton
 _BUILD_FIELDS = slice(3, 6)
 
 
 def portable_key(key: str) -> Optional[str]:
-    """``seed_key`` without the build (torch, CUDA, Triton), or None where no table applies: no Triton, or an sm8x card
-    whose Triton spills (3.8 on, without the prefetch fix), a today's path no table was raced against. With the fix
-    Triton builds a kernel near the one of 3.7, not the same, so the flag leaves the key too and the check decides."""
+    """``seed_key`` minus the build and fix flag; None without Triton or where it spills (sm8x, Triton 3.8+, no fix)."""
     fields = key.split("|")
     try:
         version = tuple(int(x) for x in fields[_BUILD_FIELDS][2].split(".")[:2])
@@ -131,8 +124,7 @@ def _build_order(key: str) -> tuple:
 
 
 def find(key: str) -> Optional[tuple]:
-    """(file name, table, raced on this very build) for the seed key ``key``, or None. Of several tables that only the
-    build tells apart, the exact one, else the one raced on the newest build."""
+    """(file, table, raced on this build) for ``key``: the exact build's table, else the newest build's; None if none."""
     exact = tables().get(key)
     if exact is not None:
         return (*exact, True)
@@ -234,8 +226,7 @@ def _unseed(
 ) -> Optional[set]:
     """Drop every point a table seeded that still holds the seeded tile. A shape left without its fixed points races
     again on the next load (``_cutlass_plan``), and buckets lent from a dropped point (or from a bucket lent from one)
-    go with it. A shape left with nothing also loses the row record the table gave it. ``only``: just these {shape key:
-    points}. Returns the shape keys it touched, or None when nothing was seeded."""
+    go with it. ``only``: just these {shape key: points}. Returns the keys touched, or None if nothing was seeded."""
     prov = table.get(provenance_key(ckey))
     if not isinstance(prov, dict):
         return None
@@ -314,7 +305,7 @@ def seed(
     image_load: bool = True,
     video_load: bool = False,
 ) -> int:
-    """Seed card ``index``'s race cache from a matching shipped table (``find``), once per process and cache key;
+    """Seed card ``index``'s race cache from a matching shipped table, once per process and cache key;
     returns how many weight shapes it seeded. ``image_load``: a load that arms the whole-step check after its first
     image; ``video_load``: a video backend load (``in_video_load``), which races at load and runs no such check (any
     other load only applies the kill switch). Never raises."""
@@ -377,7 +368,6 @@ def seed(
         prov = prov if isinstance(prov, dict) else {}
         seeded = dict(prov.get("race") or {})
         seeded_rows = dict(prov.get("rows") or {})
-        # {shape key: seeded points not yet timed against this build's Triton kernel} (``confirm``)
         unchecked = dict(prov.get("unchecked") or {})
         added = 0
         for skey, hit in doc["race"].items():
@@ -436,10 +426,7 @@ def seed(
 
 
 def _keeps(m: int, tile: Any, today: Any) -> bool:
-    """Whether the seeded tile (a callable, as ``today``) is no slower than today's path at ``m`` rows (1% allowed, as in
-    the whole-step check), by the race's own timings: a clear win in short bursts is enough below 8192 rows; else, and
-    always from there on, each kernel runs back to back with today's (``cut.paired_cost_us``), since short bursts flatter
-    CUTLASS on a power-capped card."""
+    """Whether the tile is within the step veto of today's at ``m`` rows; short bursts flatter CUTLASS on power caps."""
     from . import diffusion_int8_cutlass as cut
 
     fns, limit = {"today": today, "tile": tile}, 1.0 + cut._STEP_VETO
@@ -457,8 +444,7 @@ def _card(index: int) -> Any:
 
 
 def _slower(index: int, key: tuple, dtypes: tuple, points: dict) -> tuple:
-    """({row point} whose seeded tile loses to this build's Triton kernel, {row point} timed) of the weight shape ``key``
-    (``g8._cut_key``) and its {row point: seeded tile}, on random operands drawn on the card."""
+    """(lost, timed) of ``points``: a point without room for its operands is in neither and waits for a later load."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -489,7 +475,6 @@ def _slower(index: int, key: tuple, dtypes: tuple, points: dict) -> tuple:
                 lambda: g8._launch_or_ref(index, a, w, xs, ws, bias),
             ):
                 lost.add(m)
-        # up to ~1-2 GB of operands and outputs, handed back before the next shape as the race does
         del a, w, ws, xs, bias, rows, scales
         torch.cuda.synchronize(dev)
         torch.cuda.empty_cache()
@@ -501,10 +486,7 @@ def confirm(
     recs: list,
     logger: Any = None,
 ) -> int:
-    """A video load on another build than its table: time the seeded tiles of the weight shapes in ``recs`` against this
-    build's Triton kernel and drop the slower ones, which then race in this load as without a table. Each point is timed
-    once per card and build (the race cache keeps what is left); one without room for its operands waits for the next
-    load. Returns the points dropped. Never raises."""
+    """Time the seeded tiles of ``recs`` against this build's Triton kernel; drop those that lose. Never raises."""
     import time
     try:
         import torch
@@ -537,7 +519,6 @@ def confirm(
         count, failed = 0, None
         for skey, (key, dtypes) in shapes.items():
             seeded = {m: v for m, v in prov["race"][skey].items() if m in left[skey]}
-            # a point this card raced since holds its own verdict
             points = {m: seeded[m] for m in _seeded_points(cached.get(skey), seeded)}
             try:
                 lost, timed = _slower(index, key, dtypes, points)
@@ -688,8 +669,7 @@ def key_code() -> str:
 
 def stale_reasons(doc: dict) -> list:
     """Why a shipped table can no longer match this code (CPU only): its race code digest, its key code, the library
-    version Studio installs, or the Triton tiles its key names for a listed arch. [] = current. A card's library bytes
-    are checked only at run time, by the key match."""
+    version Studio installs, or the Triton tiles its key names for a listed arch."""
     from . import diffusion_int8_gemm as g8
     from utils.wheel_utils import I8GEMM_VERSION
 

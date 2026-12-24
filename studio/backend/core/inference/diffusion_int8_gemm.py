@@ -1986,7 +1986,6 @@ def _plan_or_defer(
             # image and video loads are seeded, any load honours the kill switch
             _preraced_seed(index, logger, image_load, video_load = video_load)
             if video_load:
-                # verdicts raced on another torch / Triton: timed once against this build's Triton kernel
                 _preraced_confirm(index, recs, logger)
         if image_load:
             ready, missed = _cut_misses(index, recs)

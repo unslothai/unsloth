@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shipped pre-raced CUTLASS verdicts outlive a torch / Triton update (CPU, fakes only).
-
-The tables were raced on torch 2.13 and Triton 3.7.1 and matched on nothing else, so the day the installer moved to torch
-2.14 (Triton 3.8) every new install lost them without a word. The build no longer decides the match; the Triton kernel the
-winners beat is checked instead: image loads by their whole-step check, video loads by ``confirm``."""
-
 from __future__ import annotations
 
 import contextlib
@@ -50,13 +44,11 @@ from test_diffusion_int8_cutlass_preraced_video import _video_load  # noqa: E402
 torch = pytest.importorskip("torch")
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
-# torch minor -> the Triton its Linux wheel pins (Requires-Dist)
 TRITON_OF_TORCH = {(2, 14): "3.8.0", (2, 15): "3.9.0", (2, 16): "3.9.0"}
 OTHER_BUILD = pre.seed_key(CKEY, 24).replace("2.9.1+cu128|12.8|3.5.1", "2.8.0+cu126|12.6|3.4.0")
 
 
 def _installer_torch_minors() -> set:
-    """Every torch minor a CUDA 13 home of today's installers runs: what a new home gets and what an update keeps."""
     found = set()
     for name, patterns in {
         "install.sh": (
@@ -84,7 +76,6 @@ def _installer_torch_minors() -> set:
 
 
 def _card_key(monkeypatch, doc, torch_v, cuda_v, triton_v):
-    """The real race cache key of the card ``doc`` was raced on, under another torch / CUDA / Triton."""
     for env in [e for e in os.environ if e.startswith("UNSLOTH_DIFFUSION_INT8_")]:
         monkeypatch.delenv(env)
     c = doc["card"]
@@ -97,11 +88,9 @@ def _card_key(monkeypatch, doc, torch_v, cuda_v, triton_v):
     monkeypatch.setattr(cut, "library_path", lambda: None)
     monkeypatch.setattr(g8, "_card_power_limit_w", lambda index: c["power_w"])
     monkeypatch.setattr(g8, "_card_driver", lambda: "another")
-    # the prefetch fix installs from Triton 3.8 on only
     monkeypatch.setattr(g8, "_PREFETCH_FIX_ON", triton_v >= "3.8")
     monkeypatch.setitem(g8._DEVICE_CFG, 0, g8._ARCH_CONFIG.get(cap) or g8._FALLBACK_CONFIG)
     monkeypatch.setitem(g8._DEVICE_TILES, 0, ())
-    # the digest covers the library file, which this host may not have
     monkeypatch.setattr(g8, "_sources_digest", lambda lib: doc["key"].split("|")[-1])
     return g8._cut_cache_key(0)
 
@@ -145,7 +134,6 @@ def test_every_table_serves_the_builds_the_installers_give(monkeypatch, card, na
             f"no shipped table fits torch {torch_v} with Triton {TRITON_OF_TORCH[minor]}, which the installers give "
             f"now: a new install of {doc['card']['name']} races every INT8 weight shape itself"
         )
-        # this table, or one of the same card raced on a newer build
         used = table[pre.provenance_key(ckey)]["table"]
         served = json.loads((SHIPPED_DIR / used).read_text(encoding = "utf-8"))
         assert seeded == len(served["race"]) and served["card"]["name"] == doc["card"]["name"]
@@ -156,7 +144,6 @@ def test_the_build_is_all_that_may_differ():
     key = pre.seed_key(CKEY, 24)
     same = pre.portable_key(key)
     assert same == pre.portable_key(OTHER_BUILD)
-    # Triton 3.8 with the prefetch fix compiles what 3.7 compiles without it
     old = key.replace("3.5.1", "3.7.1").replace("fix=1", "fix=False")
     new = key.replace("3.5.1", "3.8.0").replace("fix=1", "fix=True")
     assert pre.portable_key(old) == pre.portable_key(new) == same
@@ -168,7 +155,6 @@ def test_the_build_is_all_that_may_differ():
         ("today=(64, 128)", "today=(64, 64)"),
     ):
         assert pre.portable_key(key.replace(a, b)) != same, b
-    # another today's path: a Triton that spills on sm8x, or none
     assert pre.portable_key(new.replace("fix=True", "fix=False")) is None
     assert pre.portable_key(key.replace("3.5.1", "none")) is None
     assert pre.portable_key("junk") is None
@@ -192,7 +178,6 @@ def test_an_image_load_on_another_build_starts_from_the_table(monkeypatch, card,
     with caplog.at_level(logging.INFO):
         plan = _image_load(0, [_rec()], logging.getLogger("t"))
     assert raced == [] and plan[_key()][4224] == 8 and defer.status()["state"] == "none"
-    # the whole-step check confirms the winners after the first image; it never reaches the 16384-row point
     assert g8._CUT_STEP_SESSION.get(0) and 0 in g8._CUT_MIX
     assert table[CKEY][SKEY] == {"512": None, "4224": 8, "16384": g8._CUT_UNSEEN}
     assert table[pre.provenance_key(CKEY)]["unchecked"] == {SKEY: ["4224"]}
@@ -201,7 +186,6 @@ def test_an_image_load_on_another_build_starts_from_the_table(monkeypatch, card,
 
 @pytest.fixture
 def timed(monkeypatch):
-    """Records every seeded point ``confirm`` times; ``slower`` names the points that lose."""
     out = types.SimpleNamespace(points = [], slower = set(), boom = False)
 
     def keeps(m, tile, today):
@@ -212,7 +196,6 @@ def timed(monkeypatch):
 
     monkeypatch.setattr(pre, "_keeps", keeps)
     monkeypatch.setattr(cut, "eligible", lambda *a: True)
-    # operands on the CPU: this host has no card
     monkeypatch.setattr(pre, "_card", lambda index: torch.device("cpu"))
     monkeypatch.setattr(torch.cuda, "device", lambda dev: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: None)
@@ -230,7 +213,6 @@ def test_a_video_load_on_another_build_times_the_winners_once(monkeypatch, card,
     assert sorted(timed.points) == [4224, 16384]
     assert "unchecked" not in table[pre.provenance_key(CKEY)]
     assert "2 pre-raced CUTLASS verdict(s)" in caplog.text and "0 slower" in caplog.text
-    # a returning session times nothing
     _restart(monkeypatch)
     _video_load(0, [_rec()])
     assert raced == [] and len(timed.points) == 2
@@ -251,7 +233,6 @@ def test_a_winner_slower_than_this_builds_triton_is_dropped_and_raced(monkeypatc
     timed.slower = {m}
     _video_load(0, [_rec()])
     assert (64, m, False) in raced
-    # the card's own verdict replaced the seeded one, which no later load or kill switch takes for a seed
     assert str(m) not in table[pre.provenance_key(CKEY)]["race"][SKEY]
     assert str(m) in table[CKEY][SKEY]
     n = len(raced)
@@ -283,7 +264,6 @@ def test_what_is_stored_while_the_check_runs_stays(monkeypatch, card, timed):
     raced = _load(monkeypatch, table)
 
     def keeps(m, tile, today):
-        # as another load does: read, change, write
         now = g8._cut_cache_read()
         now[CKEY + "|step=x"] = {"sigs": {"s": {"keep": False}}}
         now[CKEY][SKEY]["4224"] = 1
@@ -370,7 +350,6 @@ def test_an_own_verdict_of_this_build_is_never_timed(monkeypatch, card, timed):
         (4096, 0.80, None, True, "short"),
         (4096, 0.97, 1.005, True, "both"),
         (4096, 0.97, 1.04, False, "both"),
-        # a power-capped card: short bursts flatter the CUTLASS tile, so they never decide from 8192 rows on
         (16384, 0.70, 1.13, False, "paired"),
         (16384, 1.10, 0.95, True, "paired"),
     ],
