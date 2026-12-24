@@ -6351,7 +6351,6 @@ def _packing_honored(
     # Runs the backbone the way the fused head does: a second packed sequence must match itself run alone far more
     # closely than when it can see the first one. Numeric, so it covers every attention and mixer implementation.
     # packed_lengths: also pass packed_seq_lengths, as the SFT padding-free collator does.
-    # compiled_blocks = False: skip the look at one compiled block per kind (a compile costs more than the check).
     params = next(backbone.parameters(), None)
     if params is None:
         return False

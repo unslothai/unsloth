@@ -951,10 +951,7 @@ def _packed_rows_verdict(
     model_config,
     packed_lengths = True,
 ):
-    """Numeric check that packed rows keep documents apart. Every class is checked: a transformers class can run an
-    attention forward Unsloth replaced (Gemma 3 under flash_attention_2 read the whole packed row). None (cannot be
-    checked), "as_is", "text_prepended" (mRoPE models that need [4, B, T] position_ids, text plane first: Qwen2-VL /
-    2.5-VL) or "mixes". packed_lengths = False: rows that carry position_ids only (TRL's DPO padding_free)."""
+    """Whether packed rows keep documents apart: None (cannot be checked), "as_is", "text_prepended" or "mixes"."""
     import torch
 
     if model is None or isinstance(model, str) or not isinstance(model, torch.nn.Module):
@@ -965,7 +962,7 @@ def _packed_rows_verdict(
     # The hybrid varlen shim wraps the outermost forward, so only a call through it is a packed training forward.
     hybrid = getattr(model, "_unsloth_varlen_forward_wrapped", False)
     if known and not hybrid and _is_hybrid_linear_attention_model(target):
-        return None  # Without the shim the caller keeps hybrid models padded.
+        return None
     if splits_rows_per_document(target):
         return None
     config = getattr(target, "config", None)
@@ -976,7 +973,6 @@ def _packed_rows_verdict(
     if known and any(p.is_meta or hasattr(p, "ds_id") for p in target.parameters()):
         return None  # Offloaded or ZeRO-3 weights: a forward outside the trainer's own wrappers cannot run.
     cache = getattr(target, "_unsloth_packed_rows_verdicts", None)
-    # The attention a model runs can be switched between two trainers.
     key = (getattr(text_config, "_attn_implementation", None), bool(hybrid), packed_lengths)
     if isinstance(cache, dict) and key in cache:
         return cache[key]
@@ -986,8 +982,7 @@ def _packed_rows_verdict(
     # What packing itself installs for OPT-like models, whose mask builder never sees position_ids.
     _install_packed_mask_position_ids(target)
 
-    # Remote and recompiled classes run whole (their head may drop position_ids), known ones at the backbone, whose
-    # head cannot mix rows. The next module is only tried when one cannot run.
+    # Known classes probe the backbone (its head cannot mix rows); others run whole (their head may drop position_ids).
     probes = [model if hybrid else target]
     if known and not hybrid:
         backbone = getattr(target, "model", None)

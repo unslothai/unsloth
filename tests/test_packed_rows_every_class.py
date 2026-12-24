@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed rows are checked on every model class, not only on mRoPE and unknown ones. Gemma 3 under flash_attention_2
-kept its transformers class where Triton cannot load, was trusted by name, and its attention read the whole packed
-row. CPU, tiny models, flash-attn simulated: the mask is missing as under flash_attention_2."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -44,7 +40,6 @@ def _attention(
     documents = None,
     **kwargs,
 ):
-    """Causal attention without a mask, over the whole row or inside each document."""
     groups = query.shape[1] // key.shape[1]
     key, value = (x.repeat_interleave(groups, dim = 1) for x in (key, value))
     size = query.shape[2]
@@ -131,7 +126,6 @@ def _trainer(
 
 
 def _second_document_moves(model):
-    """How far the second document's logits move when only the first one changes."""
     generator = torch.Generator().manual_seed(1)
     a, a2, b = (torch.randint(10, VOCAB, (n,), generator = generator) for n in (12, 12, 9))
     position_ids = torch.cat([torch.arange(12), torch.arange(9)])[None]
