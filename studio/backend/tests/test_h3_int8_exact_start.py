@@ -596,7 +596,7 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch, platform):
     monkeypatch.setattr(I8, "verdict", lambda *a, **kw: check)
     monkeypatch.setattr(I8, "probe_inputs", lambda *_: (None,) * 3)
     times = {"native": 100.0 if platform == "linux" else 80.0, "flash": 80.0, "int8": 78.0}
-    monkeypatch.setattr(I8, "_median_ms", lambda arms: {k: times[k] for k in arms})
+    monkeypatch.setattr(I8, "_median_ms", lambda arms, rounds: {k: times[k] for k in arms})
     policy = I8.Int8Policy()
     monkeypatch.setenv(A.STRIDED_ATTN_ENV, "1")
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
@@ -623,8 +623,8 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch, platform):
     monkeypatch.setattr(I8, "install_int8_attention", record_install)
     monkeypatch.setattr(A, "_GFX1151_VIDEO_RACES", {})
     raced = []
-    real_median = I8._median_ms
-    monkeypatch.setattr(I8, "_median_ms", lambda arms: raced.append(1) or real_median(arms))
+    real_race = A._video_race_ms
+    monkeypatch.setattr(A, "_video_race_ms", lambda arms: raced.append(1) or real_race(arms))
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "0")
     assert install() == 0 and not raced  # kill switch
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
@@ -744,7 +744,7 @@ def _gfx1151_video_load(monkeypatch, times):
     monkeypatch.setattr(I8, "probe_inputs", lambda *_: (None,) * 3)
     raced = []
     monkeypatch.setattr(
-        I8, "_median_ms", lambda arms: raced.append(1) or {k: times[k] for k in arms}
+        A, "_video_race_ms", lambda arms: raced.append(1) or ({k: times[k] for k in arms}, True)
     )
     monkeypatch.setattr(
         I8, "install_int8_attention", lambda transformer, *, modules, **kw: len(modules)
@@ -790,10 +790,40 @@ def test_rdna4_video_takes_int8_over_a_streamed_denoiser(monkeypatch):
     assert all(m.processor is old for m, old in saved.items())
 
 
+def test_rdna4_video_shares_the_qkv_rounding(monkeypatch):
+    """One rotation + rounding for Q, K and V on the R9700, only where all three run on the RDNA kernels."""
+    from core.inference import diffusion_int8_gemm as gemm
+
+    model, install, saved, _ = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
+    proc = next(iter(saved))
+
+    def shared(
+        arch,
+        native = True,
+        switch = None,
+    ):
+        for m, old in saved.items():
+            m.set_processor(old)
+        monkeypatch.delenv(A.SHARED_QKV_ENV, raising = False)
+        if switch is not None:
+            monkeypatch.setenv(A.SHARED_QKV_ENV, switch)
+        monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)
+        monkeypatch.setattr(gemm, "rdna_native_rotated", lambda _: native)
+        assert install() == 50
+        assert not proc.processor._unsloth_qk_rope
+        return proc.processor._unsloth_shared_qkv
+
+    assert shared("gfx1201")
+    assert not shared("gfx1201", native = False)
+    assert not shared("gfx1201", switch = "0")
+    assert not shared("gfx1151")
+
+
 def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):
     """The resident block count is read from free VRAM next: the probe's tensors are gone before the cache is emptied."""
     import weakref
 
+    race = A._video_race_ms
     model, install, saved, _ = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
     monkeypatch.setattr(I8, "_gfx_arch", lambda idx: "gfx1201")
     refs, alive = [], []
@@ -803,11 +833,12 @@ def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):
         refs.extend(weakref.ref(t) for t in tensors)
         return tensors
 
-    def out_of_memory(arms):
+    def out_of_memory(arms, rounds):
         raise torch.OutOfMemoryError("probe")
 
     monkeypatch.setattr(I8, "probe_inputs", probe)
     monkeypatch.setattr(I8, "_median_ms", out_of_memory)
+    monkeypatch.setattr(A, "_video_race_ms", race)
     monkeypatch.setattr(
         torch.cuda, "empty_cache", lambda: alive.append(sum(r() is not None for r in refs))
     )
@@ -816,11 +847,15 @@ def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):
     assert all(m.processor is old for m, old in saved.items())
 
 
-@pytest.mark.parametrize("arch, engaged", [("gfx1201", 50), ("gfx1151", 0)])
-def test_a_card_without_a_long_kernel_takes_its_only_one(monkeypatch, arch, engaged):
-    """The R9700's config has no long variant, so its card check reports none. gfx1151 has one: it must have passed."""
+@pytest.mark.parametrize(
+    "arch, long, engaged", [("gfx1201", False, 50), ("gfx1201", True, 0), ("gfx1151", True, 0)]
+)
+def test_a_card_without_a_long_kernel_takes_its_only_one(monkeypatch, arch, long, engaged):
+    """A config without a long variant reports none in its card check. One that has it must have passed it."""
     model, install, saved, raced = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
     monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)
+    if not long:
+        monkeypatch.setitem(I8.ROCM_KERNEL_CONFIGS, arch, I8.ROCM_KERNEL_CONFIGS["gfx1200"])
     monkeypatch.setattr(I8, "verdict", lambda *a, **kw: {"ok": True, "impl": "triton"})
     assert install() == engaged and len(raced) == (1 if engaged else 0)
 

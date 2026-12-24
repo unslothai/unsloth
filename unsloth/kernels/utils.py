@@ -514,10 +514,26 @@ def _has_qat_linear(proj):
     return False
 
 
+_IS_LLM_INT8_LINEAR = {}
+
+
+def is_llm_int8_linear(layer):
+    """bitsandbytes' 8-bit linear: `.weight` holds int8 codes whose row scales are kept beside it (SCB), so only its own
+    forward can use it."""
+    cls = type(layer)
+    is_int8 = _IS_LLM_INT8_LINEAR.get(cls)
+    if is_int8 is None:
+        is_int8 = _IS_LLM_INT8_LINEAR[cls] = any(c.__name__ == "Linear8bitLt" for c in cls.__mro__)
+    return is_int8
+
+
 def _has_packed_qweight(proj):
-    # GPTQ / AWQ keep a packed qweight and no dense .weight tensor: only their own forward can run them.
+    # GPTQ / AWQ keep a packed qweight and no dense .weight tensor: only their own forward can run them. LLM.int8's
+    # .weight is a tensor, of codes.
     # Check the packed base first: reading .weight decodes the whole tensor.
     base_layer = proj._modules.get("base_layer", proj)
+    if is_llm_int8_linear(base_layer):
+        return True
     return _packed_base(base_layer) is None and not isinstance(
         getattr(base_layer, "weight", None), torch_Tensor
     )
@@ -825,6 +841,12 @@ if (
             _rocm_skinny_decode_linear = _rocm_skinny.skinny_decode_linear
             _rocm_skinny_supported = _rocm_skinny.skinny_linear_supported
             _ROCM_SKINNY_LINEAR = True
+    except Exception:
+        pass
+_nf4_lora_linear = None
+if _is_rocm_torch(torch):
+    try:
+        from .nf4_lora_rows_hip import nf4_lora_linear as _nf4_lora_linear
     except Exception:
         pass
 _INT8_DECODE = False
@@ -1802,7 +1824,9 @@ def _quant_state_dtype(quant_state):
 
 # Max GEMV decode rows per compute capability, from end-to-end decode A/Bs (#2798). Fixed, not timed, so
 # decoding is reproducible; others dequantize. UNSLOTH_GEMV_MAX_ROWS overrides where the Triton GEMV runs.
-_GEMV_ROWS_BY_ARCH = {(7, 5): 4, (8, 0): 2, (8, 9): 4, (12, 0): 4}
+# sm86: measured on an RTX 3070; A10 / A40 / RTX A6000 unmeasured, so GeForce only.
+_GEMV_ROWS_BY_ARCH = {(7, 5): 4, (8, 0): 2, (8, 6): 4, (8, 9): 4, (12, 0): 4}
+_GEMV_ROWS_GEFORCE_ONLY = {(8, 6)}
 _GEMV_ROWS_CAP = {}
 # Rows from which bnb gemm_4bit replaces the GEMV (default: above the cap). T4 used it from 4 rows until the
 # GEMV dequantized each tile once for all rows: Colab T4 Llama-3.2-3B decode at 4 rows, 115 vs 92 tok/s.
@@ -1821,6 +1845,8 @@ def _gemv_rows_cap(device):
             try:
                 # ROCm reports gfx versions here (gfx1200 is (12, 0)), so the table is CUDA only.
                 arch = None if _is_rocm_torch(torch) else torch.cuda.get_device_capability(device)
+                if arch in _GEMV_ROWS_GEFORCE_ONLY and not _is_geforce_device(device):
+                    arch = None
             except Exception:
                 arch = None
             cap = min(_GEMV_MAX_ROWS, _GEMV_ROWS_BY_ARCH.get(arch, 1))
@@ -1837,7 +1863,7 @@ def _gemv_rows_cap(device):
 # to 8 rows and dequantizes the rest about 2x slower than Unsloth, so follow bitsandbytes' choice there.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
 # fuses (its dequantize fallback is slower than ours). Faster memory loses at more rows: RTX 4090 at 16 rows.
-# sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
+# sm86 GeForce (RTX 3090): above the GEMV cap up to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
 # sm120 GeForce (RTX 5090, Qwen3-4B QLoRA decode, bf16): above the GEMV cap up to 8 rows, 6.6% faster end to end at
 # batch 8 and 1.1% slower at 16, where bitsandbytes fuses: smaller cards (RTX 5050 to 5080, <= 84 SMs) dequantize
 # small weights in bitsandbytes (slower than ours); RTX PRO Blackwell unmeasured.
@@ -2531,6 +2557,24 @@ def fast_linear_forward(
         if fused is not None:
             if bias is not None:
                 fused += bias
+            return fused
+    if (
+        _nf4_lora_linear is not None
+        and lora_A is not None
+        and lora_B is not None
+        and temp_lora is None
+        and bsz <= 16
+        and not _is_compiling()
+        and _dequant_cache._is_bnb_nf4(W_quant)
+        and not (
+            torch.is_grad_enabled()
+            and (X.requires_grad or lora_A.requires_grad or lora_B.requires_grad)
+        )
+    ):
+        # Radeon: 4-bit base + LoRA in one launch; a launch costs more than the arithmetic of a few rows.
+        A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+        fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
+        if fused is not None:
             return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():
         # gfx11 ROCm / L4: base GEMM + LoRA in one launch (rocBLAS skinny GEMMs, cuBLAS rank-r GEMMs are slow

@@ -40,8 +40,15 @@ GLOBAL_CAP_BYTES = 2 << 30
 GC_AFTER_BYTES = 128 << 20
 # Each pass reads every file again; a longer chain of moved text leaves all of them alone.
 MAX_PLAN_PASSES = 10
+# The coarsest file time step (FAT): a write this soon after the last one can carry the same time.
+FRESH_NS = 2_000_000_000
 # Studio's own trees inside a chat folder: content addressed copies, the scratch dir, spilled output.
 _SKIP_PREFIXES = (".unsloth_attachments/", "unsloth-tmp/", ".unsloth_tool_output/")
+
+# Stands for the digest of a file a move could not copy: it is only there, so no copy may replace it.
+KEPT = "?"
+# Before the digest of a text someone else wrote, which a move took along.
+OTHERS = "~"
 
 # (thread_id, user_message_id) of the turn being served, set once per chat request.
 _TURN: ContextVar = ContextVar("unsloth_file_history_turn", default = None)
@@ -67,6 +74,14 @@ CREATE INDEX IF NOT EXISTS ws_blob ON workdir_state(blob);
 CREATE TABLE IF NOT EXISTS workdirs(workdir TEXT PRIMARY KEY, baseline_at REAL);
 CREATE TABLE IF NOT EXISTS chat_workdirs(chat_id TEXT NOT NULL, workdir TEXT NOT NULL,
   PRIMARY KEY(chat_id, workdir));
+CREATE TABLE IF NOT EXISTS chat_files(
+  chat_id TEXT NOT NULL, session_id TEXT NOT NULL, rel_path TEXT NOT NULL, digest TEXT NOT NULL,
+  name TEXT, checkpoint_id INTEGER NOT NULL, PRIMARY KEY(chat_id, session_id, rel_path));
+CREATE INDEX IF NOT EXISTS cf_name ON chat_files(chat_id, session_id, name);
+CREATE TABLE IF NOT EXISTS trimmed_changes(
+  workdir TEXT NOT NULL, rel_path TEXT NOT NULL, chat_id TEXT NOT NULL, after_kind TEXT NOT NULL,
+  kind TEXT NOT NULL, ambiguous INTEGER NOT NULL, checkpoint_id INTEGER NOT NULL,
+  PRIMARY KEY(workdir, rel_path, chat_id, after_kind));
 """
 
 
@@ -82,6 +97,7 @@ class _Entry:
     kind: str  # "blob" or "untracked" (over the size cap or budget, or unreadable)
     blob: Optional[str]
     mode: Optional[int]
+    fresh: bool = False  # read within FRESH_NS of its file time
 
 
 @dataclass
@@ -179,6 +195,7 @@ class FileHistory:
         self._restoring: set = set()
         self._since_gc = 0
         self._added = 0  # bytes stored since the last gc
+        self._edits: dict = {}  # (chat, workdir, rel) -> blob its last edit_file left
 
     # Blobs
 
@@ -261,6 +278,7 @@ class FileHistory:
     def _capture(self, workdir: str, rel: str, key: tuple, budget: Optional[list]) -> _Entry:
         mtime_ns, size, digest = key
         data, mode = None, None
+        fresh = abs(time.time_ns() - mtime_ns) < FRESH_NS
         if size <= MAX_FILE_BYTES and (budget is None or budget[0] >= size):
             try:
                 fd = os.open(
@@ -276,7 +294,7 @@ class FileHistory:
             return _Entry(mtime_ns, size, digest, "untracked", None, mode)
         if budget is not None:
             budget[0] -= len(data)
-        return _Entry(mtime_ns, size, digest, "blob", self._put_blob(data), mode)
+        return _Entry(mtime_ns, size, digest, "blob", self._put_blob(data), mode, fresh)
 
     def _sync(
         self,
@@ -307,14 +325,17 @@ class FileHistory:
                 continue
             key = _key(snap[rel])
             old = state.get(rel)
-            if old is not None and (old.mtime_ns, old.size, old.digest) == key:
+            same = old is not None and (old.mtime_ns, old.size, old.digest) == key
+            if same and not (old.fresh and old.digest is None):
                 continue
             # Same time and size but not hashed this time: only its content tells whether it changed.
             unhashed = old is not None and key == (old.mtime_ns, old.size, None)
             new = self._capture(workdir, rel, key, None if unhashed else budget)
+            if same and new.kind == "untracked":
+                continue  # unreadable just now, which says nothing about a change
             if old is not None and old.kind == new.kind == "blob" and old.blob == new.blob:
                 # Same content, so a known digest still holds; a probe that hashed nothing must not drop it.
-                old.mtime_ns, old.mode = new.mtime_ns, new.mode
+                old.mtime_ns, old.mode, old.fresh = new.mtime_ns, new.mode, new.fresh
                 old.digest = old.digest if new.digest is None else new.digest
                 self._db.execute(
                     "UPDATE workdir_state SET mtime_ns=?, digest=?, mode=? WHERE workdir=? AND rel_path=?",
@@ -451,7 +472,12 @@ class FileHistory:
                     # Another chat's call is writing this folder right now: its writes cannot be told
                     # apart from ours, so they go to the call that started first and both are flagged.
                     owner = running[0]
-                    owner.ambiguous = token.ambiguous = True
+                    owner.ambiguous = True
+                    others = [call for call in running if call.chat_id != chat_id]
+                    for call in others:
+                        call.ambiguous = True
+                    # edit_file writes only the file it names: beside this chat's own server it is ours.
+                    token.ambiguous = paths is None or bool(others)
                     self._record(owner.chat_id, workdir, owner.turn_id, "tool", changes, True)
                 else:
                     self._record(None, workdir, None, "external", changes)
@@ -495,8 +521,136 @@ class FileHistory:
                     if not running:
                         self._active.pop(token.workdir, None)
             if checkpoint is not None:
+                # edit_file writes only the file it names, whoever else runs in the folder.
+                for rel in paths or ():
+                    entry = self._load_state(token.workdir).get(rel)
+                    if entry is not None:
+                        self._edits[token.chat_id, token.workdir, rel] = entry.blob
                 self._trim_chat(token.chat_id)
             return checkpoint
+
+    def owned_by(self, chat_id, workdir, session_id) -> dict:
+        """Files in ``workdir`` this chat made or brought, and nobody has made anew since -> whether someone
+        else may have made them."""
+        workdir = os.path.realpath(workdir)
+        since, owner, gone = {}, {}, {}
+        with self._lock:
+            for rel, name, checkpoint in self._db.execute(
+                "SELECT rel_path, name, checkpoint_id FROM chat_files WHERE chat_id=? AND session_id=?",
+                (chat_id, session_id),
+            ):
+                since[rel] = checkpoint
+                owner[rel] = None if name is None else False
+            versions = self._db.execute(
+                "SELECT rel_path, after_kind, chat_id, kind, ambiguous, checkpoint_id AS id"
+                " FROM trimmed_changes WHERE workdir=? UNION ALL"
+                " SELECT fv.rel_path, fv.after_kind, c.chat_id, c.kind, c.ambiguous, c.id"
+                " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                " WHERE c.workdir=? AND 'absent' IN (fv.before_kind, fv.after_kind) ORDER BY id",
+                (workdir, workdir),
+            ).fetchall()
+        for rel, after, chat, kind, ambiguous, checkpoint in versions:
+            if checkpoint <= since.get(rel, 0):
+                continue
+            if after == "absent":
+                gone[rel], owner[rel] = owner.get(rel), None
+            elif kind == "rewind":
+                owner[rel] = gone.pop(rel, owner.get(rel))
+            # A copy a move put there shows up later, as made by nobody.
+            elif rel in gone or owner.get(rel) is None:
+                gone.pop(rel, None)
+                owner[rel] = bool(ambiguous) if (chat, kind) == (chat_id, "tool") else None
+        return {rel: unsure for rel, unsure in owner.items() if unsure is not None}
+
+    def last_written(self, chat_id, workdir) -> dict:
+        """rel -> digests of what this chat's own calls last left in it."""
+        workdir = os.path.realpath(workdir)
+        with self._lock:
+            last = dict(
+                self._db.execute(
+                    "SELECT fv.rel_path, fv.after_blob FROM file_versions fv"
+                    " JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                    " WHERE c.chat_id=? AND c.workdir=? AND c.ambiguous=0 ORDER BY c.id",
+                    (chat_id, workdir),
+                )
+            )
+            wrote = {rel: {digest} for rel, digest in last.items()}
+            for (chat, folder, rel), digest in self._edits.items():
+                if (chat, folder) == (chat_id, workdir):
+                    wrote.setdefault(rel, set()).add(digest)
+        return wrote
+
+    def no_other_chat_wrote(self, chat_id, workdir, rel, digest) -> bool:
+        """False too while another chat's call runs there: what it wrote is recorded when it ends."""
+        workdir = os.path.realpath(workdir)
+        with self._lock:
+            if any(token.chat_id != chat_id for token in self._active.get(workdir, [])):
+                return False
+            return not self._db.execute(
+                "SELECT 1 FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                " WHERE c.workdir=? AND c.chat_id<>? AND fv.rel_path=? AND fv.after_blob=? LIMIT 1",
+                (workdir, chat_id, rel, digest),
+            ).fetchone()
+
+    def latest(self) -> int:
+        with self._lock:
+            return self._db.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name='checkpoints'"
+            ).fetchone()[0]
+
+    def note_moved(self, chat_id, rows, source, since) -> None:
+        """(session, path, digest, name) of each file. A name has one path per session: the path it had
+        before, and one noted without a name, is no longer this chat's. A file kept there is, as another one.
+        *since*: the last checkpoint before the *source* session was looked at."""
+        with self._lock:
+
+            def body():
+                last = self.latest()
+                for session, rel, digest, name in rows:
+                    seen = since if session == source else last
+                    self._db.execute(
+                        "UPDATE chat_files SET name=CASE digest WHEN ? THEN ? END, checkpoint_id=?"
+                        " WHERE chat_id=? AND session_id=? AND name=? AND rel_path<>?",
+                        (KEPT, f"{name}//{uuid.uuid4().hex}", seen, chat_id, session, name, rel),
+                    )
+                    self._db.execute(
+                        "INSERT OR REPLACE INTO chat_files VALUES(?,?,?,?,?,?)",
+                        (chat_id, session, rel, digest, name, seen),
+                    )
+
+            self._transaction(None, body)
+
+    def moved_files(self, chat_id, session_id) -> dict:
+        """rel -> (digest, name): what this chat last left there, and what it calls the file."""
+        with self._lock:
+            return {
+                rel: (digest.removeprefix(OTHERS), name)
+                for rel, digest, name in self._db.execute(
+                    "SELECT rel_path, digest, name FROM chat_files WHERE chat_id=? AND session_id=?",
+                    (chat_id, session_id),
+                )
+            }
+
+    def others_texts(self, chat_id, session_id) -> dict:
+        """rel -> digest of the text someone else wrote, which this chat took along to there."""
+        with self._lock:
+            return {
+                rel: digest.removeprefix(OTHERS)
+                for rel, digest in self._db.execute(
+                    "SELECT rel_path, digest FROM chat_files WHERE chat_id=? AND session_id=?",
+                    (chat_id, session_id),
+                )
+                if digest.startswith(OTHERS)
+            }
+
+    def kept_names(self, chat_id) -> set:
+        with self._lock:
+            return {
+                name
+                for (name,) in self._db.execute(
+                    "SELECT name FROM chat_files WHERE chat_id=? AND digest=?", (chat_id, KEPT)
+                )
+            }
 
     # Rewind
 
@@ -586,14 +740,24 @@ class FileHistory:
         if back and swapped:
             # A file and a folder of one name swapped places: no order of writes is safe for the text.
             goal, back = now, set()
+        leaving: dict = {}
+        for rel in target:
+            if goal[rel][0] == "absent" and now[rel][0] == "blob":
+                leaving.setdefault(rel.casefold(), []).append(rel)
+        blocked = [rel for rel in target if self._folder_stays(workdir, rel, goal[rel], leaving)]
+        goal = {**goal, **{rel: now[rel] for rel in blocked}}
+        written = {rel.casefold() for rel in target if goal[rel][0] == "blob"}
         # After a failed write, its text may survive in another file: existing files are left alone.
-        stuck = False
+        stuck = bool(blocked)
 
         def turn(rel):
             # The old spelling goes before the new one comes: they can be one file.
             respelled = goal[rel][0] == "absent" and spelled[rel.casefold()] > 1
             if swapped:
-                return not respelled, rel
+                in_the_way = goal[rel][0] == "absent" and any(
+                    str(up).casefold() in written for up in PurePosixPath(rel).parents
+                )
+                return not respelled, not in_the_way, rel
             return not respelled, rel in state, rel not in back, rel
 
         for rel in sorted(target, key = turn):
@@ -638,6 +802,40 @@ class FileHistory:
                     chat_id, workdir, undo_turn, "rewind", self._walk_sync(workdir, walk, target)
                 ),
             )
+
+    def _folder_stays(self, workdir, rel, version, leaving) -> bool:
+        """Whether a folder is where the file ``rel`` goes and has to stay."""
+
+        def unreadable(error):
+            raise error
+
+        root = os.path.join(workdir, rel)
+        if version[0] != "blob" or os.path.islink(root) or not os.path.isdir(root):
+            return False
+        if not os.access(os.path.dirname(root), os.W_OK | os.X_OK):
+            return True
+        try:
+            self._get_blob(version[1])
+            # os.walk goes into a Windows junction, which islink does not report.
+            _require_plain_dir(root, f"'{rel}'")
+            for folder, folders, files in os.walk(root, onerror = unreadable):
+                if not os.access(folder, os.W_OK | os.X_OK):
+                    return True
+                for name in folders:
+                    _require_plain_dir(os.path.join(folder, name), f"'{name}'")
+                for name in files:
+                    path = os.path.join(folder, name)
+                    inside = os.path.relpath(path, workdir).replace(os.sep, "/")
+                    # Another spelling is the same file only where the file system ignores case.
+                    if not any(
+                        inside == gone
+                        or os.path.samestat(os.lstat(path), os.lstat(os.path.join(workdir, gone)))
+                        for gone in leaving.get(inside.casefold(), ())
+                    ):
+                        return True
+        except OSError:
+            return True
+        return False
 
     def _others_edits(self, chat_id, workdir, first) -> dict:
         """rel -> [(before, after)]: this chat's next change starts from something it did not leave there."""
@@ -756,16 +954,28 @@ class FileHistory:
                 "SELECT COUNT(*) FROM checkpoints WHERE chat_id=?", (chat_id,)
             ).fetchone()[0]
             if count > CHAT_CAP_CHECKPOINTS:
-                self._db.execute(
-                    "DELETE FROM checkpoints WHERE id IN"
-                    " (SELECT id FROM checkpoints WHERE chat_id=? ORDER BY id LIMIT ?)",
+                for (oldest,) in self._db.execute(
+                    "SELECT id FROM checkpoints WHERE chat_id=? ORDER BY id LIMIT ?",
                     (chat_id, count - CHAT_CAP_CHECKPOINTS),
-                )
+                ).fetchall():
+                    self._drop_checkpoint(oldest)
             self._since_gc += 1
             # By count, or sooner by bytes: a few calls rewriting large files can pass the cap alone.
             if self._since_gc >= 50 or self._added >= GC_AFTER_BYTES:
                 self._since_gc = self._added = 0
                 self.gc()
+
+    def _drop_checkpoint(self, checkpoint) -> None:
+        # A move still needs to know who last made or removed each file.
+        self._db.execute(
+            "INSERT OR REPLACE INTO trimmed_changes"
+            " SELECT c.workdir, fv.rel_path, COALESCE(c.chat_id, ''),"
+            " CASE fv.after_kind WHEN 'absent' THEN 'absent' ELSE 'blob' END, c.kind, c.ambiguous, c.id"
+            " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+            " WHERE c.id=? AND 'absent' IN (fv.before_kind, fv.after_kind)",
+            (checkpoint,),
+        )
+        self._db.execute("DELETE FROM checkpoints WHERE id=?", (checkpoint,))
 
     def delete_chat(self, chat_id) -> None:
         with self._lock:
@@ -779,6 +989,9 @@ class FileHistory:
             ]
             self._db.execute("DELETE FROM checkpoints WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM chat_workdirs WHERE chat_id=?", (chat_id,))
+            self._db.execute("DELETE FROM chat_files WHERE chat_id=?", (chat_id,))
+            self._edits = {key: blob for key, blob in self._edits.items() if key[0] != chat_id}
+            self._db.execute("DELETE FROM trimmed_changes WHERE chat_id=?", (chat_id,))
             # A folder no other chat uses keeps no stored images either.
             for workdir in workdirs:
                 if (
@@ -797,6 +1010,7 @@ class FileHistory:
         self._db.execute("DELETE FROM checkpoints WHERE workdir=?", (workdir,))
         self._db.execute("DELETE FROM workdir_state WHERE workdir=?", (workdir,))
         self._db.execute("DELETE FROM workdirs WHERE workdir=?", (workdir,))
+        self._db.execute("DELETE FROM trimmed_changes WHERE workdir=?", (workdir,))
         self._state.pop(workdir, None)
 
     def gc(self) -> int:
@@ -817,7 +1031,7 @@ class FileHistory:
                 oldest = self._db.execute("SELECT MIN(id) FROM checkpoints").fetchone()[0]
                 if oldest is None:
                     break
-                self._db.execute("DELETE FROM checkpoints WHERE id=?", (oldest,))
+                self._drop_checkpoint(oldest)
                 self._sweep()
             return self._sweep()
 
@@ -875,7 +1089,7 @@ def _require_plain_dir(
 # instead of carrying the write outside. Windows has no dir_fd and keeps the lstat walk. os.rename
 # stands in for os.replace, which takes the same dir_fd arguments but is not listed.
 DIR_FD_WALK = (
-    {os.open, os.mkdir, os.stat, os.chmod, os.rename, os.unlink} <= os.supports_dir_fd
+    {os.open, os.mkdir, os.stat, os.chmod, os.rename, os.unlink, os.rmdir} <= os.supports_dir_fd
     and hasattr(os, "O_DIRECTORY")
     and hasattr(os, "O_NOFOLLOW")
 )
@@ -935,8 +1149,13 @@ def _safe_write(workdir: str, rel: str, data: bytes, mode: Optional[int]) -> Non
                 os.chmod(tmp, mode, dir_fd = dir_fd)
             try:
                 is_file = stat_mod.S_ISREG(os.stat(leaf, dir_fd = dir_fd).st_mode)
+                is_folder = stat_mod.S_ISDIR(
+                    os.stat(leaf, dir_fd = dir_fd, follow_symlinks = False).st_mode
+                )
             except OSError:
-                is_file = False
+                is_file = is_folder = False
+            if is_folder:
+                _remove_empty_folder(leaf, dir_fd)
             if is_file:
                 from core.library import replace_file
 
@@ -956,12 +1175,38 @@ def _safe_write(workdir: str, rel: str, data: bytes, mode: Optional[int]) -> Non
             os.close(dir_fd)
 
 
+def _remove_empty_folder(name: str, dir_fd: Optional[int]) -> None:
+    """Fails at the first file or link inside."""
+    if dir_fd is None:
+        _require_plain_dir(name, f"'{os.path.basename(name)}'")
+        for child in os.listdir(name):
+            _remove_empty_folder(os.path.join(name, child), None)
+    else:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd = dir_fd)
+        try:
+            for child in os.listdir(fd):
+                _remove_empty_folder(child, fd)
+        finally:
+            os.close(fd)
+    os.rmdir(name, dir_fd = dir_fd)
+
+
 def _safe_unlink(workdir: str, rel: str) -> None:
     dir_fd, leaf, _ = _open_parent(workdir, rel, create_dirs = False)
     try:
         if not stat_mod.S_ISREG(os.stat(leaf, dir_fd = dir_fd, follow_symlinks = False).st_mode):
             raise OSError("no longer a regular file")
         os.unlink(leaf, dir_fd = dir_fd)
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def rename_beside(workdir: str, rel: str, new: str) -> None:
+    dir_fd, leaf, _ = _open_parent(workdir, new, create_dirs = False)
+    try:
+        spare = os.path.join(os.path.dirname(leaf), os.path.basename(rel))
+        os.replace(spare, leaf, src_dir_fd = dir_fd, dst_dir_fd = dir_fd)
     finally:
         if dir_fd is not None:
             os.close(dir_fd)

@@ -107,6 +107,8 @@ export interface DiffusionStatus {
   lora_after_reload?: boolean;
   // Whether the loaded model + quantisation can apply LoRA adapters (drives the LoRA picker enabled state).
   supports_lora?: boolean;
+  // Native sd.cpp only: false = this model's encoder brackets and (word:1.2) are plain text. Unset on older backends.
+  parses_prompt_attention?: boolean | null;
   // Why supports_lora is false, shown in the LoRA slot when no reload would turn LoRA on.
   lora_unavailable_reason?: string | null;
   supports_controlnet?: boolean;
@@ -184,6 +186,8 @@ export interface DiffusionGenerateProgress {
   preview_seq?: number;
   // "connection" while the run is on a saved image connection: the Stop target for a resumed run.
   target?: "connection" | null;
+  // Gallery ids of the images the running batch has finished, oldest first. Absent on an older backend.
+  finished?: string[];
 }
 
 export interface DiffusionLoadProgress {
@@ -341,6 +345,8 @@ export interface DiffusionControlNetInfo {
   families: string[];
   control_types: string[];
   is_union: boolean;
+  size_bytes?: number | null;
+  downloaded?: boolean;
 }
 
 export interface DiffusionLoraInfo {
@@ -598,6 +604,7 @@ export interface DiffusionDownloadPlan {
   checkpoint_bytes?: number;
   /** Why this pick cannot load as selected, or null when nothing is known to be wrong. */
   incompatible_reason?: string | null;
+  memory_notice?: string | null;
   /** Absent on an older backend. */
   incompatible_code?: string | null;
   /** Per transformer scheme, why the planned family or card refuses it (null = nothing known); absent on older backends. */
@@ -626,6 +633,29 @@ export class GenerateResponseLostError extends Error {
 
 // 524 is Cloudflare's ~100s cap, which a slow run routinely exceeds.
 const RESPONSE_LOST_STATUSES = new Set([408, 502, 503, 504, 522, 524]);
+
+/**
+ * Between two runs the server keeps queued jobs waiting for the next one. Tells it when none follows: the page is closed
+ * or reloaded, or the returned function is called with `complete` false. Best effort: the wait also lapses by itself.
+ */
+export function endSequenceWithPage(id: string): (complete: boolean) => void {
+  const end = () => {
+    void authFetch(
+      "/api/inference/images/generate/end-sequence",
+      { method: "POST", headers: { "X-Unsloth-Run-Sequence": id }, keepalive: true },
+      { retryNetworkErrors: false },
+    ).catch(() => undefined);
+  };
+  // A page kept in the back/forward cache may come back and go on.
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (!event.persisted) end();
+  };
+  window.addEventListener("pagehide", onPageHide);
+  return (complete) => {
+    window.removeEventListener("pagehide", onPageHide);
+    if (!complete) end();
+  };
+}
 
 /** A run past the proxy window throws GenerateResponseLostError; settle it, do not retry. */
 /** `sequence`: while `more` runs follow, the server holds the next job until the next request. */

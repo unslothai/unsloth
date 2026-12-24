@@ -21,7 +21,8 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
-from core.inference.message_content import with_attachments
+from core.inference.mcp_images import without_image_names, without_image_notes
+from core.inference.message_content import is_injected, with_attachments
 from storage import rag_db
 
 from . import config, embeddings, retrieval, store, tool
@@ -42,9 +43,6 @@ _PAUSE_JOIN_S = 10.0
 
 # Skip system roles: an archived prompt quoted back would read as user-authored text.
 _SKIP_ROLES = frozenset({"system", "developer"})
-
-# Auto-inject/recall call ids: their results are retrieved passages, so archiving them would self-feed the index.
-_INJECTED_CALL_PREFIXES = ("rag_auto_", "conv_recall_")
 
 # A probe carrying this marker can only be a PREFIX of the live text.
 _TRUNCATION_MARKER = " ..."
@@ -233,16 +231,6 @@ def _probe_text(message: dict) -> str:
     return "\n".join(chunks) or _dropped_answer_copy(message)
 
 
-def _is_injected(message: dict) -> bool:
-    call_id = str(message.get("tool_call_id") or "")
-    if call_id.startswith(_INJECTED_CALL_PREFIXES):
-        return True
-    for call in message.get("tool_calls") or []:
-        if str((call or {}).get("id") or "").startswith(_INJECTED_CALL_PREFIXES):
-            return True
-    return False
-
-
 def render_turn(group: list[dict]) -> str:
     """One indexed document per evicted turn group, question and answer together for retrieval."""
     return _render_turn(group)[0]
@@ -332,7 +320,7 @@ def _archivable(group: list[dict]) -> list[dict]:
     """Drops only injected messages, keeping the real reply that shares a group with an injection."""
     if any(str(message.get("role") or "") in _SKIP_ROLES for message in group):
         return []
-    kept = [message for message in group if not _is_injected(message)]
+    kept = [message for message in group if not is_injected(message)]
     return _without_retrieval(kept)
 
 
@@ -2815,7 +2803,7 @@ def _transcript_records(messages):
         record = 0
         for message in _archivable(group):
             role = message["role"]
-            text = _text_of(message.get("content"))
+            text = _text_of(without_image_notes(message).get("content"))
             if text:
                 record += 1
                 yield (
@@ -2847,11 +2835,13 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
                     if isinstance(part, dict) and part.get("type") == "tool-call"
                 ]
     query = arguments["query"]
-    role = arguments.get("role")
-    first = arguments.get("turn", 1)
-    last = arguments.get("end_turn", arguments.get("turn", 1 << 60))
-    context = arguments.get("context", 96)
-    cursor = arguments.get("cursor", "1.1.0")
+    # A model that spells out every optional argument sends "", 0 or null, not nothing.
+    role = arguments.get("role") or None
+    first = arguments.get("turn") or 1
+    last = arguments.get("end_turn") or arguments.get("turn") or 1 << 60
+    context = arguments.get("context")
+    context = 96 if context in (None, "") else context
+    cursor = arguments.get("cursor") or "1.1.0"
     if (
         role not in (None, "user", "assistant", "tool")
         or any(type(n) is not int for n in (first, last, context))
@@ -2927,7 +2917,7 @@ def recall(
 ) -> Optional[tuple[str, list[dict]]]:
     """Lexical first, since recall is mostly exact match; no relevance floor, as weak matches beat none."""
     with retrieval.query_vector_memo(), recall_session():
-        return _recall(
+        found = _recall(
             thread_id,
             query,
             top_k = top_k,
@@ -2935,6 +2925,13 @@ def recall(
             extra_queries = extra_queries,
             forced = forced,
         )
+    if not found:
+        return None
+    # Cleaned here and not where a turn is stored: another stored text would archive old chats again.
+    text, sources = found
+    return without_image_names(text), [
+        {**source, "text": without_image_names(source.get("text") or "")} for source in sources
+    ]
 
 
 def _recall(

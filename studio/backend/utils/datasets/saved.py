@@ -26,7 +26,21 @@ def load_saved_dataset(path):
     dataset = load_from_disk(str(view))
     if isinstance(dataset, DatasetDict):
         dataset = dataset["train"] if "train" in dataset else next(iter(dataset.values()))
-    return with_preparation_version(dataset)
+    return with_preparation_version(_plain_rows(dataset))
+
+
+def _plain_rows(dataset):
+    """save_to_disk keeps set_format("torch") and the like; format detection and the trainers read plain Python rows.
+    Hidden columns stay hidden."""
+    fmt = dataset.format
+    if fmt["type"] in (None, "python"):
+        return dataset
+    return dataset.with_format(
+        None,
+        # format["columns"] lists every column when none were selected.
+        columns = getattr(dataset, "_format_columns", fmt["columns"]),
+        output_all_columns = fmt["output_all_columns"],
+    )
 
 
 def _writable_view(path: Path) -> Path:

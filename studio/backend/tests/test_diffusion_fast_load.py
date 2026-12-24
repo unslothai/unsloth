@@ -815,7 +815,7 @@ def test_image_load_starts_the_te_prefetch_after_the_load_prefetch_and_stops_it_
     te_kwargs = src.index("te_prequant_pipe_kwargs(", start_load)
     assert start_load < start_te < te_kwargs
     assert "after = self._load_prefetch" in src[start_te:te_kwargs]
-    assert "te_precast_files(" in src[start_te:te_kwargs]
+    assert "te_precast_files(" in src[start_load:start_te]
     tree = ast.parse(__import__("textwrap").dedent(src))
     finals = [
         node

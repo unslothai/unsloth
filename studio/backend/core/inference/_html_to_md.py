@@ -1417,7 +1417,8 @@ class _MarkdownRenderer(HTMLParser):
 
     def _prefix_blockquote(self, content: str) -> str:
         """Prefix every line of *content* with ``> ``."""
-        content = re.sub(r"[ \t]+$", "", content, flags = re.MULTILINE)
+        # A run is tried from its first character only: one long run would take quadratic time.
+        content = re.sub(r"(?<![ \t])[ \t]+$", "", content, flags = re.MULTILINE)
         content = _BLANK_LINE_RUN.sub("\n\n", content).strip()
         if not content:
             return ""

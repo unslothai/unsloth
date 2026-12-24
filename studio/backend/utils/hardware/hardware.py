@@ -214,6 +214,15 @@ def _windows_torch_import_hint(exc: BaseException) -> Optional[str]:
     return None
 
 
+def _settle_mkl_vector_math(torch: Any) -> None:
+    """One element, so one thread, makes oneMKL's first vector math call: made from several, it can run a low accuracy kernel (pytorch/pytorch#188792, fixed in torch 2.16). The server does not import unsloth, hence this copy of unsloth.import_fixes."""
+    try:
+        if torch.backends.mkl.is_available():
+            torch.sqrt(torch.ones(1, dtype = torch.float32, device = "cpu"))
+    except Exception:
+        pass
+
+
 def _has_torch() -> bool:
     """True if PyTorch is importable. Any failure counts as "no torch": ensure_hardware_detected() re-runs while DEVICE is None, so an escaping OSError would make every request retry the import. The error is recorded, or the host is told to install the torch it already has."""
     global TORCH_IMPORT_ERROR, _TORCH_IMPORT_FAILED_EPOCH, _TORCH_IMPORT_BLOCK_HINT
@@ -226,6 +235,7 @@ def _has_torch() -> bool:
     try:
         import torch
 
+        _settle_mkl_vector_math(torch)
         TORCH_IMPORT_ERROR = None
         _TORCH_IMPORT_FAILED_EPOCH = None
         _TORCH_IMPORT_BLOCK_HINT = None
@@ -4077,6 +4087,85 @@ def _rocm_windows_adapter_engine_samples(luid: int) -> Optional[list[tuple[str, 
                 except Exception:
                     pass
             return None
+
+
+def _rocm_windows_adapter_memory_bytes(luid: int) -> Optional[int]:
+    """Dedicated + Shared bytes in use on this adapter by every process, from one in-process PDH read (both are gauges: one collect answers). None unless both counters answer: past the carve-out the usage sits in Shared alone."""
+    from ctypes import byref, wintypes
+
+    query = None
+    pdh = None
+    try:
+        pdh = _rocm_windows_pdh()
+        handle = wintypes.HANDLE()
+        if pdh.PdhOpenQueryW(None, 0, byref(handle)):
+            return None
+        query = handle
+        instance = f"*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*"
+        counters = []
+        for name in ("Dedicated Usage", "Shared Usage"):
+            counter = wintypes.HANDLE()
+            path = f"\\GPU Adapter Memory({instance})\\{name}"
+            if pdh.PdhAddEnglishCounterW(query, path, 0, byref(counter)):
+                return None
+            counters.append(counter)
+        if pdh.PdhCollectQueryData(query):
+            return None
+        used = 0.0
+        for counter in counters:
+            samples = _rocm_windows_pdh_samples(pdh, counter)
+            if not samples or any(value < 0.0 for _name, value in samples):
+                return None
+            used += sum(value for _name, value in samples)
+        return int(used)
+    except Exception as e:  # noqa: BLE001 - no counter, no reading
+        logger.debug("GPU Adapter Memory counters unreadable: %s", e)
+        return None
+    finally:
+        if query is not None:
+            try:
+                pdh.PdhCloseQuery(query)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# HIP before rocm-systems dc313808fe57 (#13193; Studio's Windows wheels are 7.14) charges what a shared-memory GPU
+# holds past its carve-out twice, so mem_get_info reads 0 with tens of GB left.
+# Held back from the counters' room: LTX-2.5's encoder process died allocating with 14 of 78.6 GB left by them (gfx1151).
+_ROCM_WIN_APU_GUARD_DIVISOR = 5
+# Shared GPU memory is system RAM (and commit): what the decode must leave to Windows.
+_ROCM_WIN_APU_RAM_FLOOR_BYTES = 8 * 1024**3
+
+
+def rocm_windows_apu_free_bytes(device: Any = None) -> Optional[int]:
+    """Room on a shared-memory AMD GPU under Windows by the OS counters, which see every process and count each byte once; less a guard, and never more than RAM and commit allow. None on every other machine and when a reading fails. Callers may only RAISE the driver's figure with it."""
+    if platform.system() != "Windows" or not IS_ROCM:
+        return None
+    try:
+        import torch
+        from utils import host_memory
+
+        ordinal = None if device is None else torch.device(device).index
+        if ordinal is None:
+            ordinal = torch.cuda.current_device()
+        props = torch.cuda.get_device_properties(ordinal)
+        if not _rocm_props_are_positively_unified(props):
+            return None
+        identities = _rocm_windows_hip_adapter_ids([ordinal], [str(props.name)])
+        used = _rocm_windows_adapter_memory_bytes(identities[0][0]) if identities else None
+        if used is None:
+            return None
+        total = int(torch.cuda.mem_get_info(ordinal)[1])
+        room = total - used - total // _ROCM_WIN_APU_GUARD_DIVISOR
+        commit = host_memory.windows_commit_mib()
+        for mib in (host_memory.system_available_mib(), commit[0] if commit else None):
+            if mib is None:
+                return None
+            room = min(room, int(mib) * 1024**2 - _ROCM_WIN_APU_RAM_FLOOR_BYTES)
+        return max(0, room)
+    except Exception as e:  # noqa: BLE001 - the driver's figure stands
+        logger.debug("Windows shared-memory GPU room unreadable: %s", e)
+        return None
 
 
 def _rocm_windows_pdh_prune(live: set[int]) -> None:

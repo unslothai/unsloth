@@ -334,65 +334,52 @@ def rejected_conv_direct_mode(
 # ``=force`` skips the build check. Apple Silicon only: Intel Metal CONV_2D was ~5x slower and tripped the watchdog.
 METAL_VAE_CONV_DIRECT_ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
 METAL_VAE_CONV_DIRECT_MODE = "off,vae=on"
-# Unsloth prebuilts carrying the implicit GEMM Metal CONV_2D. Every later sd.cpp master build (> 982) does too.
-METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
-    {
-        "master-982-0518b34-u9455ee1",
-        "master-982-0518b34-u6bc0f39",
-        "master-982-0518b34-ub6ed0ee",
-        "master-982-0518b34-u9213d05",
-        "master-982-0518b34-u626b0cc",
-        "master-982-0518b34-uf22ff38",
-        "master-982-0518b34-u0c69df2",
-        "master-982-0518b34-ue027360",
-        "master-982-0518b34-udcf9aa9",
-        "master-982-0518b34-ucfeb012",
-        "master-982-0518b34-u22b601f",
-        "master-982-0518b34-ub8ee94c",
-    }
+# Unsloth master-982 releases, oldest first, up to the first build with the newest feature; later pins need no entry.
+_FORK_982_RELEASES = (
+    "d331c66",
+    "aba3a1c",
+    "ba6ac30",
+    "a575c4b",
+    "eb0e729",
+    "67cba2c",
+    "b627f20",
+    "2217753",
+    "27b9ddc",
+    "9455ee1",
+    "e9c73ec",
+    "6bc0f39",
+    "b6ed0ee",
+    "9213d05",
+    "fb9acea",
+    "626b0cc",
+    "f22ff38",
+    "c4b0713",
+    "0c69df2",
+    "e027360",
 )
-METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
 
 
-def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
-    """True when ``binary`` is an Unsloth prebuilt (``-u<id>`` tag recorded by the installer) carrying the implicit GEMM
-    Metal CONV_2D: an allowlisted tag, or an sd.cpp master build past 982. Fails closed on an unrecorded binary
-    (``SD_CLI_PATH``, PATH, a source build), an upstream tag, or an older Unsloth prebuilt."""
+def _fork_release_since(binary: Optional[str], first: str) -> bool:
     import re
 
     tag = _installed_sd_cpp_tag(str(binary)) if binary else None
-    if not tag or not re.search(r"-u[0-9a-f]+$", tag):
-        return False
-    if tag in METAL_IMPLICIT_GEMM_CONV_TAGS:
-        return True
+    m = re.search(r"-u([0-9a-f]+)$", tag or "")
     build = sd_cpp_build_number(tag)
-    return build is not None and build >= METAL_IMPLICIT_GEMM_CONV_MIN_BUILD
+    if m is None or build is None:
+        return False
+    if build != 982:
+        return build > 982
+    return m[1] not in _FORK_982_RELEASES[: _FORK_982_RELEASES.index(first)]
 
 
-# Unsloth prebuilts whose Vulkan --offload-to-cpu keeps offloaded weights in pageable RAM, not GTT
-# (unslothai/stable-diffusion.cpp#106, upstream #2450). Older pins keep them in GTT.
-VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
-    {
-        "master-982-0518b34-u6bc0f39",
-        "master-982-0518b34-ub6ed0ee",
-        "master-982-0518b34-u9213d05",
-        "master-982-0518b34-u626b0cc",
-        "master-982-0518b34-uf22ff38",
-        "master-982-0518b34-u0c69df2",
-        "master-982-0518b34-ue027360",
-        "master-982-0518b34-udcf9aa9",
-        "master-982-0518b34-ucfeb012",
-        "master-982-0518b34-u22b601f",
-        "master-982-0518b34-ub8ee94c",
-    }
-)
+def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
+    """Implicit GEMM Metal CONV_2D (fork #103)."""
+    return _fork_release_since(binary, "9455ee1")
 
 
 def vulkan_pageable_offload(binary: Optional[str]) -> bool:
-    """True when ``binary`` is an allowlisted Unsloth prebuilt that keeps Vulkan-offloaded weights in pageable RAM.
-    Fails closed on an unrecorded binary (``SD_CLI_PATH``, PATH, a source build) or any other tag."""
-    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
-    return bool(tag) and tag in VULKAN_PAGEABLE_OFFLOAD_TAGS
+    """Whether Vulkan --offload-to-cpu keeps weights in pageable RAM, not GTT (fork #106, upstream #2450)."""
+    return _fork_release_since(binary, "6bc0f39")
 
 
 def metal_vae_conv_direct_decision(
@@ -814,15 +801,39 @@ def _cpu_mmap_repack_in_help(binary: str, size: int, mtime_ns: int) -> bool:
     return text is not None and CPU_MMAP_REPACK_HELP in text
 
 
+def gpu_offload_maps_weights(
+    binary: Optional[str],
+    offload: Sequence[str] = (),
+    *,
+    to_install: bool = False,
+) -> bool:
+    """Whether the build maps offloaded weights from disk; no binary plus ``to_install`` answers for the install.
+    Modules that ``offload`` runs on the CPU need a build whose --mmap keeps their repack."""
+    import sys
+
+    if sys.platform == "darwin":
+        return False
+    if os.environ.get(SD_CPP_MMAP_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if not binary:
+        return to_install
+    if not sd_cpp_supports_flag(binary, "--mmap"):
+        return False
+    on_cpu = "--clip-on-cpu" in offload or "--vae-on-cpu" in offload
+    return not on_cpu or sd_cpp_mmap_keeps_cpu_repack(binary)
+
+
 def mmap_flags(
     binary: Optional[str],
     extra_args: Optional[Sequence[str]] = None,
     backend_args: Optional[Sequence[str]] = None,
 ) -> list[str]:
     """``--mmap`` on macOS Metal-mmap builds and on CPU renders whose --mmap still repacks CPU weights (keeps
-    unrepacked weights file-backed: ~4.6 GB vs 13.3 GB anonymous, pixel-identical). GPU renders are left alone."""
+    unrepacked weights file-backed: ~4.6 GB vs 13.3 GB anonymous, pixel-identical)."""
     import sys
 
+    if "--mmap" in (backend_args or ()):
+        return []
     if sys.platform == "darwin":
         return mac_mmap_flags(binary, extra_args)
     if "--mmap" in (extra_args or ()):
@@ -1131,10 +1142,16 @@ VAE_TILE_PIXELS_HELP = "tile size for vae encode and decode in image pixels"
 # of one whole decode on an L4; FLUX VAEs grow faster than area past 1536 px, so nothing past 2048 is extrapolated.
 _FLUX2_VAE_WHOLE_MIB = ((2048, 17040), (1536, 6336))
 _FLUX1_VAE_WHOLE_MIB = ((2048, 17028), (1536, 6336))
+# Up to 1024 px the ladder below prices Qwen-Image 2.1's decoder; the FLUX ones need at most 3315 MiB per 1024 px tile on
+# a card and 2818 MiB on the CPU, so a card or PC with that much room decodes 1024 px whole. Metal needs up to 6656 MiB.
+_FLUX_VAE_SMALL_MIB = ((1024, 3315), (768, 1865), (512, 829))
+_FLUX_VAE_SMALL_MIB_CPU = ((1024, 2818), (768, 1586), (512, 705))
 _QWEN21_VAE_WHOLE_MIB = ((2048, 15552), (1536, 8748))
 WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
     "flux.2-klein": _FLUX2_VAE_WHOLE_MIB,
     "flux.2-dev": _FLUX2_VAE_WHOLE_MIB,
+    "flux.3-klein": _FLUX2_VAE_WHOLE_MIB,
+    "flux.3-klein-base": _FLUX2_VAE_WHOLE_MIB,
     "z-image": _FLUX1_VAE_WHOLE_MIB,
     "flux.1": _FLUX1_VAE_WHOLE_MIB,
     "flux.1-kontext": _FLUX1_VAE_WHOLE_MIB,
@@ -1143,21 +1160,14 @@ WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
 }
 # Query-chunked VAE attention (unslothai/stable-diffusion.cpp#113). FLUX.1 shares the mid block, measured on FLUX.2 klein.
 # Vulkan rows price unified memory as VRAM + RAM buffers (Windows' 2 GiB buffer cap keeps upsample tensors in RAM).
-VAE_ATTN_CHUNKED_TAGS = frozenset(
-    {
-        "master-982-0518b34-ue027360",
-        "master-982-0518b34-udcf9aa9",
-        "master-982-0518b34-ucfeb012",
-        "master-982-0518b34-u22b601f",
-        "master-982-0518b34-ub8ee94c",
-    }
-)
 _FLUX2_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
 _FLUX1_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
 WHOLE_VAE_DECODE_MIB_CHUNKED: dict[str, tuple[tuple[int, int], ...]] = {
     **WHOLE_VAE_DECODE_MIB,
     "flux.2-klein": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
     "flux.2-dev": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "flux.3-klein": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "flux.3-klein-base": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
     "z-image": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
     "flux.1": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
     "flux.1-kontext": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
@@ -1167,16 +1177,20 @@ _VULKAN_FLUX2_VAE_WHOLE_MIB = {
     "linux": ((2048, 18440), (1536, 8181)),
     "win32": ((2048, 18440), (1536, 11061)),
 }
-VULKAN_WHOLE_VAE_FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
+VULKAN_WHOLE_VAE_FAMILIES = frozenset(
+    {"flux.2-klein", "flux.2-dev", "flux.3-klein", "flux.3-klein-base"}
+)
+# Decoders with group normalization: the FLUX.1 and FLUX.2 VAEs.
+GROUP_NORM_VAE_FAMILIES = frozenset(WHOLE_VAE_DECODE_MIB) - {"qwen-image-2.1"}
+# Not measured on Metal.
+METAL_UNMEASURED_VAE_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base"})
 # Margin on the measured buffer: the card retries a failed allocation with halved tiles, the CPU has no retry.
 GPU_WHOLE_VAE_MARGIN = 1.15
 CPU_WHOLE_VAE_MARGIN = 1.3
 
 
 def vae_attn_chunked(binary: Optional[str]) -> bool:
-    """Allowlisted Unsloth prebuilts only; unrecorded binaries (SD_CLI_PATH, PATH, source builds) fail closed."""
-    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
-    return bool(tag) and tag in VAE_ATTN_CHUNKED_TAGS
+    return _fork_release_since(binary, "e027360")
 
 
 def whole_vae_tiles(
@@ -1185,16 +1199,22 @@ def whole_vae_tiles(
     binary: Optional[str] = None,
     platform: Optional[str] = None,
 ) -> tuple[tuple[int, int], ...]:
-    """(tile edge px, measured MiB) pairs above the per-tile ladder for ``family``, largest first; () if unmeasured."""
+    """(tile edge px, MiB) pairs to try before the per-tile ladder for ``family``, largest first; () if unmeasured."""
     import sys
 
     name = (family or "").strip().lower()
     chunked = vae_attn_chunked(binary)
-    if (backend or "").strip().lower() == "vulkan":
+    where = (backend or "").strip().lower()
+    if where == "metal" and name in METAL_UNMEASURED_VAE_FAMILIES:
+        return ()
+    small: tuple[tuple[int, int], ...] = ()
+    if name in GROUP_NORM_VAE_FAMILIES and where != "metal":
+        small = _FLUX_VAE_SMALL_MIB_CPU if where == "cpu" else _FLUX_VAE_SMALL_MIB
+    if where == "vulkan":
         if not chunked or name not in VULKAN_WHOLE_VAE_FAMILIES:
-            return ()
-        return _VULKAN_FLUX2_VAE_WHOLE_MIB.get(platform or sys.platform, ())
-    return (WHOLE_VAE_DECODE_MIB_CHUNKED if chunked else WHOLE_VAE_DECODE_MIB).get(name, ())
+            return small
+        return _VULKAN_FLUX2_VAE_WHOLE_MIB.get(platform or sys.platform, ()) + small
+    return (WHOLE_VAE_DECODE_MIB_CHUNKED if chunked else WHOLE_VAE_DECODE_MIB).get(name, ()) + small
 
 
 def cpu_vae_tile_size(
@@ -1326,6 +1346,97 @@ def _vae_tile_pixels_in_help(binary: str, size: int, mtime_ns: int) -> bool:
     from core.inference.sd_cpp_backend import _sd_cpp_probe_output
     text = _sd_cpp_probe_output(binary, "--help")
     return text is not None and VAE_TILE_PIXELS_HELP in " ".join(text.split())
+
+
+# Fork #165: tiles share the picture's normalization, at the price of a first pass. Few full-width strips win it back.
+VAE_SHARED_NORM_HELP = "tiles are normalized alike"
+VAE_SMALL_TILE = 256
+VAE_STRIP_OVERLAP = 64
+VaeTile = tuple[int, int, Optional[float]]
+# ``moss-image``: a FLUX VAE whose whole decode was not measured.
+SHARED_NORM_VAE_FAMILIES = GROUP_NORM_VAE_FAMILIES | {"moss-image"}
+
+
+@functools.lru_cache(maxsize = 16)
+def _vae_shared_norm_in_help(binary: str, size: int, mtime_ns: int) -> bool:
+    from core.inference.sd_cpp_backend import _sd_cpp_probe_output
+    text = _sd_cpp_probe_output(binary, "--help")
+    return text is not None and VAE_SHARED_NORM_HELP in " ".join(text.split())
+
+
+def sd_cpp_vae_tiles_share_norm(binary: Optional[str]) -> bool:
+    """Fails closed."""
+    try:
+        st = os.stat(binary or "")
+    except OSError:
+        return False
+    return _vae_shared_norm_in_help(str(binary), st.st_size, st.st_mtime_ns)
+
+
+def shared_norm_vae_tile(width: int, height: int, tile: int) -> Optional[VaeTile]:
+    """Strips of at most ``tile`` squared pixels, or squares where those would be too thin. None = keep ``tile``."""
+    best: Optional[tuple[float, VaeTile]] = None
+    for cut, span, wide in ((height, width, True), (width, height, False)):
+        most = tile * tile // span // 16 * 16
+        if most < VAE_SMALL_TILE:
+            continue
+        count = max(2, -((VAE_STRIP_OVERLAP - cut) // (most - VAE_STRIP_OVERLAP)))
+        side = -(-(cut + VAE_STRIP_OVERLAP * (count - 1)) // (count * 16)) * 16
+        cost = count * side / cut
+        if best is None or cost < best[0]:
+            overlap = round(1 - (cut - side) / ((count - 1) * side), 5)
+            best = cost, ((span, side, overlap) if wide else (side, span, overlap))
+    if best is not None:
+        return best[1]
+    side = max(VAE_SMALL_TILE, -(-max(width, height) // 256) * 64)
+    return (side, side, None) if side < tile else None
+
+
+def vae_tile_for_picture(
+    flags: Sequence[str],
+    family: Optional[str],
+    binary: Optional[str],
+    width: int,
+    height: int,
+    whole: bool = True,
+) -> Optional[VaeTile]:
+    """(w, h, overlap) of the VAE tile for one picture, in px and as a fraction of the tile (None = the engine's
+    default). None = the tile of the load's ``flags``. That tile is a square, so what it says is how many pixels fit at
+    once: a picture with no more of them (1536x640 in a 1024 px tile) is decoded whole, unless ``whole`` is False. A
+    larger one gets ``shared_norm_vae_tile`` where the build keeps its colours."""
+    flags, name = list(flags or ()), (family or "").strip().lower()
+    whole = whole and name in WHOLE_VAE_DECODE_MIB
+    if "--vae-tiling" not in flags or not (whole or name in SHARED_NORM_VAE_FAMILIES):
+        return None
+    if not sd_cpp_vae_tile_size_in_pixels(binary):
+        return None
+    try:
+        tile = int(flags[flags.index("--vae-tile-size") + 1]) if "--vae-tile-size" in flags else 0
+    except (ValueError, IndexError):
+        return None
+    tile = tile or VAE_SMALL_TILE
+    width, height = int(width), int(height)
+    if width <= tile and height <= tile:
+        return None
+    # The engine rounds a tile down to whole latents (8 or 16 px).
+    width, height = -(-width // 16) * 16, -(-height // 16) * 16
+    if whole and width * height <= tile * tile:
+        return width, height, None
+    if name in SHARED_NORM_VAE_FAMILIES and sd_cpp_vae_tiles_share_norm(binary):
+        return shared_norm_vae_tile(width, height, tile)
+    return None
+
+
+def with_vae_tile(flags: Sequence[str], tile: Optional[VaeTile]) -> list[str]:
+    """``flags`` with their VAE tile replaced by ``tile`` (``vae_tile_for_picture``)."""
+    out = list(flags or ())
+    if tile is None:
+        return out
+    if "--vae-tile-size" in out:
+        at = out.index("--vae-tile-size")
+        del out[at : at + 2]
+    out += ["--vae-tile-size", f"{tile[0]}x{tile[1]}"]
+    return out if tile[2] is None else out + ["--vae-tile-overlap", str(tile[2])]
 
 
 def offload_flags(
@@ -1739,6 +1850,7 @@ def build_img_gen_request(
     hires: Optional[dict] = None,
     extra_sample_args: Optional[str] = None,
     ref_image_args: Optional[str] = None,
+    vae_tile: Optional[VaeTile] = None,
 ) -> dict:
     """Guidance is split: FLUX distilled values go to distilled_guidance, real CFG scales to txt_cfg."""
     if not str(prompt).strip():
@@ -1791,6 +1903,14 @@ def build_img_gen_request(
         req["qwen_image_layers"] = int(qwen_image_layers)
     if hires:
         req["hires"] = dict(hires)
+    if vae_tile:
+        req["vae_tiling_params"] = {
+            "enabled": True,
+            "tile_size_w": int(vae_tile[0]),
+            "tile_size_h": int(vae_tile[1]),
+        }
+        if vae_tile[2] is not None:
+            req["vae_tiling_params"]["target_overlap"] = float(vae_tile[2])
     return req
 
 

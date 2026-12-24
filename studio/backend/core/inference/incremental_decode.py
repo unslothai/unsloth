@@ -15,7 +15,7 @@ import re
 import threading
 import weakref
 
-__all__ = ["IncrementalDecode", "split_profile"]
+__all__ = ["IncrementalDecode", "id_before", "split_profile"]
 
 # Every character of PreTrainedTokenizerBase.clean_up_tokenization's patterns.
 _CLEANUP_CHARS = frozenset(" .?!,'ntmsvre")
@@ -175,6 +175,14 @@ class _NoSplit:
 
     def __bool__(self):
         return False
+
+
+def id_before(tokenizer):
+    """A letter to decode a continued reply after: a byte piece ending the prompt would garble the reply's bytes."""
+    try:
+        return int(tokenizer.encode("a", add_special_tokens = False)[-1])
+    except Exception:  # noqa: BLE001 -- third-party tokenizers vary
+        return None
 
 
 class IncrementalDecode:

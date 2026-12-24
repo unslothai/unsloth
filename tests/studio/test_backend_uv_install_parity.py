@@ -22,8 +22,18 @@ WORKFLOWS = REPO / ".github" / "workflows"
 STEPS = [
     ("studio-backend-ci.yml", "pytest", "Install backend test dependencies (CPU only)"),
     (
-        "studio-backend-ci.yml",
-        "repo-cpu-tests",
+        "studio-cross-tests-ci.yml",
+        "studio-cross-tests",
+        "Install backend test dependencies (CPU only)",
+    ),
+    (
+        "studio-contract-tests-ci.yml",
+        "studio-contract-tests",
+        "Install deps (shared shape with backend pytest job)",
+    ),
+    (
+        "studio-installer-tests-ci.yml",
+        "studio-installer-tests",
         "Install deps (shared shape with backend pytest job)",
     ),
     (
