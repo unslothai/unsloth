@@ -427,5 +427,5 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
     assert status["loaded"] and status["model_kind"] == "gguf" and status["lora_refusal"] is None
     assert asked == ([(True, [(path, 0.8)], "ltx-2.5", True)] if loras else [])
     assert status["baked_loras"] == (["style"] if loras else [])
-    # a memory peak measured without the LoRA is not read for a load with it
-    assert ("loras" in video_mod._memory_levers_key(backend._state)) is bool(loras)
+    # a memory peak measured without the LoRA, or with another one, is not read for a load with it
+    assert video_mod._memory_levers_key(backend._state).get("loras") == ("style" if loras else None)

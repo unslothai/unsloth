@@ -8100,10 +8100,10 @@ def _memory_levers_key(state: Any) -> dict[str, str]:
         getattr(state, "pipe", None), getattr(state, "offload_policy", None)
     )
     key = {"memory_levers": levers} if levers else {}
-    if getattr(state, "kind", None) == "gguf" and video_lora.baked_lora_names(
-        getattr(state, "pipe", None)
-    ):
-        key["loras"] = "beside"
+    # Kept beside a GGUF, a LoRA streams with its blocks: a peak covers only loads with the same ones.
+    loras = video_lora.baked_lora_specs(getattr(state, "pipe", None))
+    if loras and getattr(state, "kind", None) == "gguf":
+        key["loras"] = "|".join(sorted(str(spec["id"]) for spec in loras))
     return key
 
 
