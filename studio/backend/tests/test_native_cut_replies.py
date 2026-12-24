@@ -44,10 +44,13 @@ def _json(value):
     return json.dumps(value, ensure_ascii = False)
 
 
+def _text(value):
+    return value if isinstance(value, str) else _json(value)
+
+
 def _xml(name, arguments):
     values = "".join(
-        f"<parameter={key}>\n{value if isinstance(value, str) else _json(value)}\n</parameter>\n"
-        for key, value in arguments.items()
+        f"<parameter={key}>\n{_text(value)}\n</parameter>\n" for key, value in arguments.items()
     )
     return f"<tool_call>\n<function={name}>\n{values}</function>\n</tool_call>"
 
@@ -68,8 +71,41 @@ _WRITES = {
     "gemma": lambda name, arguments: f"<|tool_call>call:{name}{_gemma(arguments)}<tool_call|>",
     "mistral": lambda name, arguments: f"[TOOL_CALLS]{name}[ARGS]{_json(arguments)}",
     "llama": lambda name, arguments: _json({"name": name, "parameters": arguments}),
+    "keys": lambda name, arguments: (
+        f"<tool_call>{name}\n"
+        + "".join(
+            f"<arg_key>{key}</arg_key>\n<arg_value>{_text(value)}</arg_value>\n"
+            for key, value in arguments.items()
+        )
+        + "</tool_call>"
+    ),
+    "invoke": lambda name, arguments: (
+        f'<minimax:tool_call>\n<invoke name="{name}">\n'
+        + "".join(
+            f'<parameter name="{key}">{_text(value)}</parameter>\n'
+            for key, value in arguments.items()
+        )
+        + "</invoke>\n</minimax:tool_call>"
+    ),
+    "sections": lambda name, arguments: (
+        f"<|tool_calls_section_begin|><|tool_call_begin|>functions.{name}:0"
+        f"<|tool_call_argument_begin|>{_json(arguments)}<|tool_call_end|><|tool_calls_section_end|>"
+    ),
+    "fullwidth": lambda name, arguments: (
+        f"<\uff5ctool\u2581calls\u2581begin\uff5c><\uff5ctool\u2581call\u2581begin\uff5c>{name}"
+        f"<\uff5ctool\u2581sep\uff5c>{_json(arguments)}"
+        "<\uff5ctool\u2581call\u2581end\uff5c><\uff5ctool\u2581calls\u2581end\uff5c>"
+    ),
+    "seed": lambda name, arguments: _xml(name, arguments).replace("tool_call>", "seed:tool_call>"),
+    "python": lambda name, arguments: (
+        f"<|tool_call_start|>[{name}("
+        + ", ".join(f"{key}={_json(value)}" for key, value in arguments.items())
+        + ")]<|tool_call_end|>"
+    ),
 }
 _MARKED = [style for style in _WRITES if style != "llama"]
+# The parser reads the open value of these.
+_TAGGED = ("xml", "keys", "invoke", "seed")
 
 
 def _call(
@@ -255,7 +291,12 @@ def test_a_call_goes_on_wherever_it_is_cut_and_however_it_is_escaped(quote, rest
     text = opening + _PAGE.replace("\\", "/").replace("\n", "\\n").replace('"', quote) + rest
     cut = CutReplies(4096)
     stats = {"truncated": True, "usage": {"prompt_tokens": 1000, "completion_tokens": 3096}}
-    assert cut.goes_on(text, stats, calls_in = lambda text: [], schemas = {})
+    assert cut.goes_on(
+        text,
+        stats,
+        calls_in = lambda text: parse_tool_calls_from_text(text, enabled_tool_names = {"edit_file"}),
+        schemas = {"edit_file": tools.EDIT_FILE_TOOL["function"]["parameters"]},
+    )
     shown = cut.message["content"]
     assert shown.startswith(opening) and shown.endswith(text[-1000:])
     assert len(shown) <= len(text) // 2
@@ -433,7 +474,9 @@ def _edits(text):
     return [{"old_string": "", "new_string": text}]
 
 
-@pytest.mark.parametrize("style", _MARKED)
+@pytest.mark.parametrize(
+    "style", ["json", "xml", "gemma", "mistral", "sections", "fullwidth", "seed"]
+)
 @pytest.mark.parametrize("name", ["python", "edit_file"])
 def test_a_text_that_begins_again_ends_where_it_did(monkeypatch, style, name):
     def arguments(text):
@@ -483,7 +526,7 @@ def _calls_in(text):
     return parse_tool_calls_from_text(text, allow_incomplete = True, enabled_tool_names = names)
 
 
-@pytest.mark.parametrize("style", [style for style in _WRITES if style != "xml"])
+@pytest.mark.parametrize("style", [style for style in _WRITES if style not in _TAGGED])
 @pytest.mark.parametrize("key, value", _PATCH["edits"][0].items())
 def test_a_call_cut_inside_a_value_is_read(style, key, value):
     whole = _WRITES[style]("patch", _PATCH)
@@ -536,7 +579,8 @@ def test_a_call_the_model_leaves_half_written_does_not_run(monkeypatch, style, w
     assert writer.prompts[-1][-1]["content"].startswith("This call did not run")
 
 
-@pytest.mark.parametrize("style", _MARKED)
+# Of two calls in full-width marks the parser reads the first.
+@pytest.mark.parametrize("style", [style for style in _MARKED if style != "fullwidth"])
 def test_only_a_call_with_an_open_value_is_half_written(style):
     text = "x = {1: 2}\n<b>"
     call = _WRITES[style]("edit_file", {"path": "a.py", "edits": _edits(text)})
