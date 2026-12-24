@@ -10,8 +10,6 @@ export interface PasteNode {
 }
 
 // white-space: collapse (normal/nowrap), line (pre-line: newlines only), pre (pre/pre-wrap/break-spaces).
-// buttons: whose text is kept, a disclosure's (a FAQ question) outside a page's navigation, header and footer.
-// labels: inside a kept button. scoped: inside a SCOPE element, whose header and footer are its own, not the page's.
 type Ctx = {
   space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean;
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
@@ -53,8 +51,7 @@ function children(node: PasteNode, ctx: Ctx): string {
   const parts = Array.from(node.childNodes);
   const flex = ctx.labels && FLEX.test(attr(node, "style"));
   if (!flex && node.nodeName.toUpperCase() !== "BUTTON") return parts.map((part) => convert(part, ctx)).join("");
-  // A button lays out its parts apart, so the copied HTML has no space between them. Text beside
-  // an element is apart only in a flex box, which Chromium and WebKit copy and Firefox does not.
+  // Button parts copy with no space; text beside an element is apart only in a flex box, which Chromium and WebKit copy, not Firefox.
   let said = "";
   const inner = parts.map((part, i) => {
     const words = convert(part, ctx);
@@ -68,7 +65,6 @@ function children(node: PasteNode, ctx: Ctx): string {
   return inner.join("");
 }
 
-// A heading or cell with no words but its one button's is named by it; several, or one next to other words, are controls.
 function named(node: PasteNode, ctx: Ctx): string {
   if (ctx.buttons !== "disclosure") return children(node, ctx);
   const all: Ctx = { ...ctx, buttons: "all" };
@@ -81,7 +77,6 @@ function named(node: PasteNode, ctx: Ctx): string {
   return says(inner) || buttons(node) > 1 ? inner : children(node, all);
 }
 
-/** Whether a button's next part goes on with the value before it: 1 , 234 or $ 10 /mo or 12 : 30. `said` has a line per part. */
 function continues(said: string, next: string): boolean {
   if (/\s$/.test(said) || /^[\s.,:;!?%)\]]/.test(next) || /[\p{Sc}#@([]$/u.test(said)) return true;
   if (/^\p{N}/u.test(next)) {
