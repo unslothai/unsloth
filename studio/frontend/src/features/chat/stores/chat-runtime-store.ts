@@ -1742,6 +1742,48 @@ function revokeChatFullAccessAndForget(state: ChatRuntimeStore): ChatFullAccessG
   return revokeChatFullAccess(state.chatFullAccessGrants, state.activeThreadId, state.chatFullAccessPendingRunId);
 }
 
+/** A picked level also ends the Full access of the open chat's side chats. */
+function revokeFullAccessForPick(state: ChatRuntimeStore): ChatFullAccessGrants {
+  let grants = revokeChatFullAccessAndForget(state);
+  for (const thread of sideChatThreads) {
+    const id = thread();
+    if (!id || !hasChatFullAccess(grants, id)) continue;
+    saveChatFullAccess(id, false, true);
+    grants = revokeChatFullAccess(grants, id);
+  }
+  return grants;
+}
+
+const sideChatThreads = new Set<() => string | undefined>();
+
+/** `thread` gives the side chat's id while its own chat is open. */
+export function shareLevelWithSideChat(thread: () => string | undefined): () => void {
+  sideChatThreads.add(thread);
+  return () => void sideChatThreads.delete(thread);
+}
+
+// When the open chat does not keep the level (none open, unsent, temporary), it is the default, so it covers every chat.
+function withoutAlwaysAllowed({ activeThreadId, alwaysAllowToolsBySession }: ChatRuntimeStore) {
+  if (!threadCapturesSampling()) return new Map<string, Map<string, string>>();
+  const asking = [activeThreadId, ...Array.from(sideChatThreads, (thread) => thread())];
+  return new Map(
+    [...alwaysAllowToolsBySession].filter(([scope]) => !asking.some((id) => scope.endsWith(`:${id}`))),
+  );
+}
+
+/** For a thread about to hold another conversation; the new version stops a late answer from recording a grant. */
+export function forgetChatPermissions(threadId: string): void {
+  useChatRuntimeStore.setState((state) => ({
+    alwaysAllowToolsBySession: new Map(
+      [...state.alwaysAllowToolsBySession].filter(([scope]) => !scope.endsWith(`:${threadId}`)),
+    ),
+    chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
+  }));
+  if (!hasChatFullAccess(useChatRuntimeStore.getState().chatFullAccessGrants, threadId)) return;
+  saveChatFullAccess(threadId, false, true);
+  dropChatGrants(threadId);
+}
+
 /** Every grant for the chat, restored or made here: one left behind would write the flag back. */
 function dropChatGrants(threadId: string): void {
   useChatRuntimeStore.setState((state) => {
@@ -2481,7 +2523,7 @@ function isHeldThreadScopedField(field: string): boolean {
 }
 
 // Reports whether the edit was taken; with no chat open the caller persists globally as before.
-/** Whether a sampling edit made now goes to the open chat, as captureThreadScopedEdit decides it. */
+/** Whether a chat-scoped edit made now goes to the open chat, as captureThreadScopedEdit decides it. */
 function threadCapturesSampling(): boolean {
   const threadId = useChatRuntimeStore.getState().activeThreadId;
   return (
@@ -7104,6 +7146,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         confirmToolCalls,
         permissionMode,
+        ...(confirmToolCalls && {
+          alwaysAllowToolsBySession: withoutAlwaysAllowed(state),
+          chatFullAccessGrants: revokeFullAccessForPick(state),
+        }),
         chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
@@ -7135,9 +7181,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       saveBool(CHAT_CONFIRM_TOOL_CALLS_KEY, confirmToolCalls);
       return {
         permissionMode,
+        ...(permissionMode === "ask" && { alwaysAllowToolsBySession: withoutAlwaysAllowed(state) }),
         chatFullAccessPreviousMode: null,
         chatFullAccessPendingRunId: null,
-        chatFullAccessGrants: revokeChatFullAccessAndForget(state),
+        chatFullAccessGrants: revokeFullAccessForPick(state),
         bypassPermissions: false,
         confirmToolCalls,
         codeToolsDeclinedUnderFullAccess: false,
@@ -7167,6 +7214,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     if (isHeldThreadScopedField("permissionMode")) {
       hydratedDefaultsByHeldField.set("permissionMode", permissionMode);
     }
+    if (permissionMode === "ask") set({ alwaysAllowToolsBySession: new Map() });
     get().setPermissionMode(permissionMode);
   },
   setBypassPermissions: (bypassPermissions) =>
@@ -7192,7 +7240,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         permissionMode,
         chatFullAccessPreviousMode: null,
         chatFullAccessPendingRunId: null,
-        chatFullAccessGrants: revokeChatFullAccessAndForget(state),
+        chatFullAccessGrants: revokeFullAccessForPick(state),
         confirmToolCalls: permissionMode === "ask" || permissionMode === "auto",
         codeToolsDeclinedUnderFullAccess: false,
         chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,

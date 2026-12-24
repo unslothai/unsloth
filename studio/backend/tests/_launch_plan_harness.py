@@ -564,6 +564,12 @@ PROFILES["gfx1151_torch"] = {
     "rocm_torch": "gfx1151",
     "apu_pool_mib": (100418, 100575),
 }
+for _n in ("gfx1151_hip", "gfx1151_torch"):
+    PROFILES[_n + "_pk"] = {**PROFILES[_n], "prompt_kernel_lib": True}
+PROFILES["gfx1151_torch_pk_off"] = {
+    **PROFILES["gfx1151_torch_pk"],
+    "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
+}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
@@ -791,6 +797,7 @@ def cells(full = None):
     for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
         add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, profile)
     add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 64, "pin_oi_lib")
+    add("cuda-linux", "qwen38_27b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for profile in ("g26_ctx_off", "g26_ctx_user", "c112k"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 32, profile)
     for group in ("cuda-win", "rocm-linux", "rocm-win"):
@@ -1024,6 +1031,12 @@ def cells(full = None):
     for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl"):
         for profile in ("gfx1151_hip", "gfx1151_hip_off"):
             add("rocm-win", model, 100, 4, 128, profile)
+    for group in ("rocm-linux", "rocm-win"):
+        for profile in ("gfx1151_hip_pk", "gfx1151_torch", "gfx1151_torch_pk"):
+            add(group, "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
+    for profile in ("gfx1151_hip", "gfx1151_torch_pk_off"):
+        add("rocm-linux", "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
     # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
@@ -2190,7 +2203,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("ink_banded_lib"):
         _ink_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: (
-            name == "LLAMA_INKLING_BANDED_CAUSAL" or _ink_reads(d, g, name, *a, **k)
+            name in ("LLAMA_INKLING_BANDED_CAUSAL", "LLAMA_INKLING_ROCM_DENSE_NMIN")
+            or _ink_reads(d, g, name, *a, **k)
         )
         for _probe in (
             "_gpu_lib_has_banded_quant_kv",
@@ -2331,6 +2345,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         _pk_names = frozenset(
             {
                 *L._HIP_QWEN4_PROMPT_KERNELS,
+                "GGML_HIP_PROMPT_GFX11",
                 "GGML_HIP_HC_UPMIX",
                 L._HIP_FA_256_GROUP_ENV,
                 "GGML_HIP_FA_512_GROUP",
@@ -2421,6 +2436,17 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     intent = RI._resolve_gguf_load_intent(
         config, request, **{k: v for k, v in kw.items() if k in sig}
     )
+    # Whether Auto would download a DFlash sidecar this launch has on disk already.
+    fetches = []
+    _wants = B._auto_dflash_only_drafter_resident
+
+    def _record(self, *x, **k):
+        fetches.append(_wants(self, *x, **k))
+        return fetches[-1]
+
+    B._auto_dflash_only_drafter_resident = _record
+    if prof.get("dflash_unasked"):
+        B._dflash_fits_beside_ctx = lambda self, *x, **k: True
     backend = B()
     err = None
     try:
@@ -2439,6 +2465,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         retry_env_added = caught.get("retry_env_added"),
         retry_via_start = caught.get("retry_via_start"),
         nodraft_argv = caught.get("nodraft_argv"),
+        dflash_fetched = any(fetches),
         error = err,
         warning = getattr(backend, "last_load_warning", None),
         requested_spec_mode = getattr(backend, "_requested_spec_mode", None),

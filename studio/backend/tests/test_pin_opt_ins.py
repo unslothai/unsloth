@@ -29,6 +29,10 @@ ALL = (
     "GGML_CUDA_MMQ_FEW_MULTI",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_DEV_TOPK_NUCLEUS",
+    "LLAMA_LOGITS_BSUM",
+    "LLAMA_LM_HOST_FAST",
+    "GGML_SCHED_PREFETCH_HEADROOM_MIB",
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -53,6 +57,7 @@ ALL = (
     "GGML_HIP_MMVQ_DENSE_UNROLL",
     "GGML_HIP_MMVQ_DENSE_UNROLL",  # gfx1200 row
     "GGML_CUDA_MOE_REDUCE_COL_GRID",
+    "GGML_HIP_PROMPT_GFX11",
     # gfx1200 with the expert cache
     "GGML_HIP_HC_PROMPT_FUSE",
     "GGML_HIP_GDN_CHUNK16",
@@ -66,6 +71,12 @@ ALL = (
     "GGML_HIP_MM_F32_WMMA",
     "GGML_HIP_HC_UPMIX",
     "LLAMA_QSA_BIT_MASK",
+    "GGML_HIP_FA_256_GROUP",
+    "GGML_HIP_MOE_FFN_WMMA",
+    "GGML_HIP_GDN_CHUNK16",
+    "GGML_HIP_LI_WMMA",
+    "GGML_HIP_MM_F32_WMMA",
+    "GGML_HIP_HC_UPMIX",
     "GGML_HIP_FA_256_GROUP",
     "GGML_HIP_FA_512_GROUP",  # Gemma 4
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
@@ -533,6 +544,97 @@ def test_mmq_few_multi_kill_switch(tmp_path, monkeypatch):
     assert done == ["GGML_CUDA_MMQ_FEW_MULTI"]
     done, _ = _run(binary, MTP, arch = "muse-glimmer", n_gpus = 2)
     assert done == []
+
+
+BSUM, HOST_FAST = "LLAMA_LOGITS_BSUM", "LLAMA_LM_HOST_FAST"
+SWITCH_LIBS = {"libllama.so.1.1.1": (HOST_FAST,), "libllama-common.so.1.1.1": (BSUM,)}
+
+
+@pytest.mark.parametrize(
+    "arch,args,free,want",
+    [
+        ("inkling2", [], 24100, BSUM),
+        ("inkling2", CACHE, 15900, BSUM),
+        ("gemma4", [*MTP, *CACHE], 15900, HOST_FAST),
+        ("gemma4", [*MTP, *CACHE], 11900, None),
+        ("gemma4", MTP, 24100, None),
+        ("qwen4exp", CACHE, 24100, None),
+        ("llama", CACHE, 24100, None),
+    ],
+)
+def test_draw_and_host_input_switches(tmp_path, monkeypatch, arch, args, free, want):
+    binary = _build(tmp_path, SWITCH_LIBS)
+
+    def switches(**kw):
+        got = _run(binary, args, arch = arch, gpu_free_mib = [free], **kw)[1]
+        return {k: v for k, v in got.items() if k in (BSUM, HOST_FAST)}
+
+    assert switches() == ({want: "1"} if want else {})
+    for backend in ("rocm", "vulkan", "cpu"):
+        assert switches(backend = backend) == {}
+    if want:
+        assert switches(env = {want: "0"}) == {want: "0"}
+        monkeypatch.setenv(next(r.switch for r in lc._PIN_OPT_INS if r.env == want), "0")
+        assert switches() == {}
+
+
+FLOOR = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB"
+FLOOR_LIBS = {"libllama.so.1.1.1": (FLOOR,)}
+
+
+@pytest.mark.parametrize(
+    "arch,args,free,want",
+    [
+        ("qwen4exp", CACHE, 15900, "192"),
+        ("qwen4exp", CACHE, 24100, None),
+        ("qwen4exp", CACHE, 11900, None),
+        ("qwen4exp", [], 15900, None),
+        ("gemma4", CACHE, 15900, None),
+    ],
+)
+def test_prompt_free_floor_only_on_16_gb(tmp_path, monkeypatch, arch, args, free, want):
+    binary = _build(tmp_path, FLOOR_LIBS)
+
+    def value(**kw):
+        return _run(binary, args, arch = arch, gpu_free_mib = [free], **kw)[1].get(FLOOR)
+
+    assert value() == want
+    assert value(backend = "rocm") is None
+    assert value(env = {FLOOR: "300"}) == "300"
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
+    assert value() is None
+
+
+HEADROOM = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
+HEADROOM_LIBS = {"libggml-base.so.1.2.0": (HEADROOM,)}
+SPILLED = ["--fit", "on", "--fit-target", "512", *MTP]
+QWEN38 = {"LLAMA_MTP_VERIFY_KV": "1"}
+
+
+@pytest.mark.parametrize(
+    "args,env,free,want",
+    [
+        (SPILLED, QWEN38, 15900, "128"),
+        (SPILLED, {}, 15900, None),
+        (SPILLED, QWEN38, 24100, None),
+        (["--fit", "off", *MTP], QWEN38, 15900, None),
+        (["--fit", "on", "--fit-target", "1024", *MTP], QWEN38, 15900, None),
+        ([*SPILLED, *CACHE], QWEN38, 15900, None),
+    ],
+)
+def test_prefetch_headroom_only_for_a_spilled_qwen38(tmp_path, monkeypatch, args, env, free, want):
+    binary = _build(tmp_path, HEADROOM_LIBS)
+
+    def value(extra = None, **kw):
+        child = {**env, **(extra or {})}
+        kw = {"arch": "qwen35", "gpu_free_mib": [free], **kw}
+        return _run(binary, args, env = child, **kw)[1].get(HEADROOM)
+
+    assert value() == want
+    assert value(backend = "rocm") is None
+    assert value({HEADROOM: "300"}) == "300"
+    monkeypatch.setenv("UNSLOTH_QWEN38_PREFETCH_HEADROOM", "0")
+    assert value() is None
 
 
 NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"

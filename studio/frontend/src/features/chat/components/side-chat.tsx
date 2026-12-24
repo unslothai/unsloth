@@ -37,7 +37,7 @@ import {
   takeSideChatQuotes,
   useSideChatInbox,
 } from "../side-chat-return";
-import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { forgetChatPermissions, shareLevelWithSideChat, useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { trackThreadScroll } from "../thread-scroll-flag";
 import { onChatThreadsDeleted } from "../utils/chat-thread-tombstones";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
@@ -137,7 +137,14 @@ const MAX_RESTORES = 5;
 // A save mid-switch would file one side chat as another.
 const switchingTabs = new Set<string>();
 
-function switchSideChat(tabId: string, session: SideChatSession | null, show: () => void): void {
+function switchSideChat(
+  tabId: string,
+  threadId: string | undefined,
+  session: SideChatSession | null,
+  show: () => void,
+): void {
+  // The tab keeps its thread id, so the last side chat's grants would carry over.
+  if (threadId) forgetChatPermissions(threadId);
   switchingTabs.add(tabId);
   try {
     bindSideChatTab(tabId, session?.id ?? null);
@@ -228,6 +235,9 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       name();
       save();
     });
+    const stopSharing = shareLevelWithSideChat(() =>
+      shown() ? aui.threadListItem().getState().remoteId : undefined,
+    );
     tabTitle();
     const stopTitle = useBrowserStore.subscribe(() => {
       const before = titled;
@@ -238,6 +248,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
     return () => {
       stop();
       stopTemporary();
+      stopSharing();
       stopTitle();
       window.removeEventListener("pagehide", leave);
       try {
@@ -260,7 +271,9 @@ function useReopen(tabId: string): (session: SideChatSession) => Promise<void> {
     const session = await loadSideChat(id);
     const open = useBrowserStore.getState().tabs.some((tab) => tab.id === tabId);
     if (session?.repo === undefined || !open || aui.thread().getState().isRunning) return;
-    switchSideChat(tabId, session, () => aui.thread().import(repoWithDates(session.repo)));
+    switchSideChat(tabId, aui.threadListItem().getState().remoteId, session, () =>
+      aui.thread().import(repoWithDates(session.repo)),
+    );
   };
 }
 
@@ -330,7 +343,7 @@ function SideChatBar({ tabId, chat }: { tabId: string; chat: string }) {
   const reopen = useReopen(tabId);
   if (empty) return null;
   const startNew = () => {
-    switchSideChat(tabId, null, () => aui.thread().reset());
+    switchSideChat(tabId, aui.threadListItem().getState().remoteId, null, () => aui.thread().reset());
   };
   const newLabel = t("browser.surfaces.sideNew");
   const earlierLabel = t("browser.surfaces.sideEarlier");
