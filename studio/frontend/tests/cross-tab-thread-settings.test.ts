@@ -252,6 +252,7 @@ test("a fresh row retires failed edits before the next unrelated write", async (
 function mountUnpaired(
   tab: Awaited<ReturnType<typeof start>>,
   read: () => unknown,
+  owned = true,
 ) {
   const start = provider.indexOf(
     "    const { applyThreadScopedSettings }",
@@ -272,11 +273,11 @@ function mountUnpaired(
     "deps",
     "return " +
       stripTypeScriptTypes(`(function() {
-    const { activeThreadId, useChatRuntimeStore, beginThreadScopedPairing, awaitThreadScopedSettingsWrite,
+    const { activeThreadId, owned, useChatRuntimeStore, beginThreadScopedPairing, awaitThreadScopedSettingsWrite,
       releaseHeldThreadScopedEdits, commitHeldThreadScopedEditsToTheirThread,
       getThreadSettingsEditVersion, THREAD_SETTINGS_REVISION_KEY, getStoredChatThreadReadResult, sanitizeThreadScopedSettings,
       window } = deps;
-    const [pendingNewThreadId, enabled, settingsHydrated] = [null, true, true];
+    const [pendingNewThreadId, enabled, settingsHydrated] = [null, owned, true];
     const [THREAD_READ_TIMEOUT_MS, THREAD_READ_RETRIES] = [8000, 2];
     const awaitStoredChatThreadWrites = async () => {};
     const setTimeout = () => 0;
@@ -287,6 +288,7 @@ function mountUnpaired(
   )({
     ...tab.mod,
     activeThreadId: THREAD,
+    owned,
     getStoredChatThreadReadResult: read,
     sanitizeThreadScopedSettings,
     window,
@@ -334,6 +336,23 @@ test("a remote change during the first read cannot be lost to its stale result",
     "new remote prompt applied during first pairing",
   );
   cleanup();
+});
+
+test("opening a side chat leaves the open chat its own prompt and sampling", async () => {
+  threadRows.reset();
+  threadRows.rows.set(THREAD, { systemPrompt: "answer in French", temperature: 0.2 });
+  const tab = await start("side-chat");
+  const mounted = provider.match(/^ *(.*<ThreadScopedSettingsSync .*)$/m)![1]
+    .replace(/<ThreadScopedSettingsSync .*\/>/, "sync()")
+    .replace(/^\{(.*)\}$/, "$1");
+  new Function("detached", "sync", `return ${mounted}`)(true, () =>
+    mountUnpaired(tab, async () => null, false),
+  );
+  const { systemPrompt, temperature } = tab.state().params;
+  assert.deepEqual([systemPrompt, temperature], ["answer in French", 0.2]);
+  params(tab, { temperature: 0.4 });
+  await tab.mod.awaitThreadScopedSettingsWrite(THREAD);
+  assert.equal(threadRows.rows.get(THREAD)?.temperature, 0.4);
 });
 
 test("tab-close keepalive preserves an edit that fits once within the 64 KiB browser budget", async () => {
