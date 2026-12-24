@@ -1016,7 +1016,6 @@ def test_the_load_starts_the_marker_read_before_the_weights():
     block, start = _statements_with(tree, "start_root_single_marks")[-1]
     assert isinstance(block[start], ast.Assign)
     future = ast.unparse(block[start].targets[0])
-    # The load follows in the same block, whatever wraps it, and nothing waits for the read until it is done.
     loads = [i for b, i in _statements_with(tree, "pipeline_cls.from_pretrained") if b is block]
     assert loads and start < loads[0]
     until_loaded = block[start + 1 : loads[0] + 1]
