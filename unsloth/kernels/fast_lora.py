@@ -367,10 +367,15 @@ def _dropout_replay(
     return torch.ops.aten.native_dropout_backward(T, mask, S / (1.0 - p))
 
 
-def _lora_first_ext(X, X_lora, W, W_quant, A, B, S, bias):
+def _lora_XA(X, A):
+    # X @ A.t() as rows, in X's dtype (an autocast to another dtype would return its own).
+    XA = torch.matmul(X.reshape(-1, X.shape[-1]), A.to(X.dtype).t())
+    return XA if XA.dtype is X.dtype else XA.to(X.dtype)
+
+
+def _lora_first_ext(X, XA, W, W_quant, A, B, S, bias):
     # LoRA_W with dropout or a lora_B bias, LoRA term first: one rounding of base + LoRA, as without them.
     dtype = X.dtype
-    XA = torch.matmul(X_lora.reshape(-1, X_lora.shape[-1]), A.to(dtype).t())
     if bias is None:
         return matmul_lora(
             X, W, W_quant, A, B, S, use_global_buffer = False, XA = XA, fused_checked = dtype
@@ -534,18 +539,31 @@ def _tokens_addmm_(out, a, b, alpha):
     return out
 
 
-def _lora_AB_grads(X, mask, p, y_dB, A, B, dY, S, need_A, need_B):
-    # A, B transposed; Xd = X through the LoRA dropout mask. None for a frozen factor.
+def _lora_AB_grads(
+    X,
+    mask,
+    p,
+    y_dB,
+    A,
+    B,
+    dY,
+    S,
+    need_A,
+    need_B,
+    XA = None,
+):
+    # A, B transposed; Xd = X through the LoRA dropout mask. None for a frozen factor. XA: Xd @ A of the forward.
     if not (need_A or need_B):
         return None, None
     d_A = d_B = None
-    Xd = X if mask is None else _dropout_replay(X, mask, p)
+    if need_A or XA is None:
+        Xd = X if mask is None else _dropout_replay(X, mask, p)
     if need_A:
         d_A = torch.empty_like(A)
         _tokens_addmm_(d_A, Xd.t(), y_dB, S)
     if need_B:
         d_B = torch.empty_like(B)
-        _tokens_addmm_(d_B, A.t() @ Xd.t(), dY, S)
+        _tokens_addmm_(d_B, A.t() @ Xd.t() if XA is None else XA.t(), dY, S)
     return d_A, d_B
 
 
@@ -2273,14 +2291,27 @@ class LoRA_W(torch.autograd.Function):
         dropout_p = None,
         bias = None,
         dora_fp16 = False,
+        keep_dropped = False,
     ):
+        # keep_dropped: save the dropped out X instead of X, no replay in the backward (as much memory as PEFT).
         dtype = X.dtype
         fused = fused_w = False
+        XA = None
         if dropout_p is None and bias is None:
             fused = _lora_traced_ok(A, B, X = X)
             fused_w = fused and _lora_fused_ok(W, W_quant, dtype, dora_fp16)
+            if fused_w and A is not None:
+                XA = _lora_XA(X, A)
             XW = matmul_lora(
-                X, W, W_quant, A, B, S, fused = fused_w, fused_checked = dtype if fused_w else None
+                X,
+                W,
+                W_quant,
+                A,
+                B,
+                S,
+                XA = XA,
+                fused = fused_w,
+                fused_checked = dtype if fused_w else None,
             )
             mask = None
         else:
@@ -2293,15 +2324,23 @@ class LoRA_W(torch.autograd.Function):
                 and _lora_fused_ok(W, W_quant, dtype)
             )
             fused_w = fused
-            ext = _lora_first_ext if fused else _matmul_lora_ext
-            XW = ext(X, Xd, W, W_quant, A, B, S, bias)
+            if fused:
+                XA = _lora_XA(Xd, A)
+                XW = _lora_first_ext(X, XA, W, W_quant, A, B, S, bias)
+            else:
+                XW = _matmul_lora_ext(X, Xd, W, W_quant, A, B, S, bias)
+            keep_dropped = keep_dropped and mask is not None
+            if keep_dropped:
+                X = Xd
             del Xd
         ctx.custom_saved_tensors = (
             W,
             W_quant,
             S,
         )
-        ctx.save_for_backward(A, B, X, mask)
+        # XA is rank wide: kept, the gradient of B needs no second X @ A.
+        ctx.save_for_backward(A, B, X, mask, XA if _grad_needed(ctx, 4) else None)
+        ctx.dropped = keep_dropped and mask is not None
         ctx.dropout_p = dropout_p
         ctx.has_bias = bias is not None
         ctx.fused = fused
@@ -2312,7 +2351,7 @@ class LoRA_W(torch.autograd.Function):
     @torch_amp_custom_bwd
     def backward(ctx, dY: torch.Tensor):
         W, W_quant, S = ctx.custom_saved_tensors
-        A, B, X, mask = ctx.saved_tensors
+        A, B, X, mask, XA = ctx.saved_tensors
 
         x_shape = X.shape
         hd = x_shape[-1]
@@ -2329,7 +2368,17 @@ class LoRA_W(torch.autograd.Function):
         y_dB = dY @ B.t()
 
         d_A, d_B = _lora_AB_grads(
-            X, mask, ctx.dropout_p, y_dB, A, B, dY, S, _grad_needed(ctx, 3), _grad_needed(ctx, 4)
+            X,
+            None if ctx.dropped else mask,
+            ctx.dropout_p,
+            y_dB,
+            A,
+            B,
+            dY,
+            S,
+            _grad_needed(ctx, 3),
+            _grad_needed(ctx, 4),
+            XA = XA,
         )
         d_bias = _lora_bias_grad(dY, S) if ctx.has_bias else None
 
@@ -2361,7 +2410,7 @@ class LoRA_W(torch.autograd.Function):
             del W
             _add_lora_dX(dX, y_dB, A, S, mask, ctx.dropout_p)
 
-        return dX.view(x_shape), None, None, _t(d_A), _t(d_B), None, None, d_bias, None
+        return dX.view(x_shape), None, None, _t(d_A), _t(d_B), None, None, d_bias, None, None
 
 
 def apply_lora_o(self, X):
@@ -2549,7 +2598,7 @@ def lora_first_peft_forward(proj, x, args, kwargs):
     if dropout_p is None and bias is None:
         out = _apply(LoRA_W, X, W, W_quant, A, B, S)
     else:
-        out = _apply(LoRA_W, X, W, W_quant, A, B, S, dropout_p and dropout_p[0], bias)
+        out = _apply(LoRA_W, X, W, W_quant, A, B, S, dropout_p and dropout_p[0], bias, False, True)
     if len(shape) != 2:
         out = out.view(*shape[:-1], out.shape[-1])
     base_bias = base.bias
