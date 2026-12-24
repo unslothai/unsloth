@@ -19,11 +19,22 @@ GGUF_FP16_ENV = "UNSLOTH_DIFFUSION_GGUF_FP16"
 _ROWS = 4096
 # Transformer class -> modules whose attention processors read ``dispatch_attention_fn`` from their globals.
 _TRANSFORMERS = {
+    "Krea2Transformer2DModel": ("diffusers.models.transformers.transformer_krea2",),
     "LTX2VideoTransformer3DModel": (
         "diffusers.models.transformers.transformer_ltx2",
         f"{__package__}.video_ltx25_qk_rope",
     ),
+    "MOSSImageTransformer": (f"{__package__}.diffusion_moss_image",),
+    "QwenImageTransformer2DModel": ("diffusers.models.transformers.transformer_qwenimage",),
 }
+# Where these models keep their blocks. What lies outside (embedders, projections, output) stays float32.
+_BLOCK_PATHS = (
+    "transformer_blocks",
+    "layers",
+    "text_fusion.layerwise_blocks",
+    "text_fusion.refiner_blocks",
+    "text_embedder.blocks",
+)
 CALLS = [0]
 
 
@@ -62,23 +73,33 @@ def _forward(self: Any, inputs: Any) -> Any:
 
 def _targets(transformer: Any) -> list:
     import torch
-    return [
-        m
-        for m in transformer.transformer_blocks.modules()
-        if type(m).__name__ == "GGUFLinear"
-        and m.compute_dtype == torch.float32
-        and getattr(m.weight, "quant_type", None) is not None
-        and m.weight.dim() == 2
-    ]
+
+    found: dict = {}
+    for path in _BLOCK_PATHS:
+        root = transformer
+        for part in path.split("."):
+            root = getattr(root, part, None)
+        for m in root.modules() if isinstance(root, torch.nn.Module) else ():
+            if (
+                type(m).__name__ == "GGUFLinear"
+                and m.compute_dtype == torch.float32
+                and getattr(m.weight, "quant_type", None) is not None
+                and m.weight.dim() == 2
+            ):
+                found[id(m)] = m
+    return list(found.values())
 
 
 def install_gguf_fp16(
     pipe: Any,
     device: Any,
     logger: Optional[Any] = None,
+    attention: bool = True,
 ) -> int:
-    """Number of block Linears that now multiply in float16. Before the offload hooks: they capture ``forward``."""
-    diffusion_fp16_attention.uninstall()
+    """Number of block Linears that now multiply in float16. Before the offload hooks: they capture ``forward``.
+    ``attention=False``: an image load, whose attention ``diffusion_fp16_attention.install_image`` has already decided."""
+    if attention:
+        diffusion_fp16_attention.uninstall()
     transformer = getattr(pipe, "transformer", None)
     modules = _TRANSFORMERS.get(type(transformer).__name__)
     if modules is None or disabled() or not card_has_only_fp16_tensor_cores(device):
@@ -88,13 +109,12 @@ def install_gguf_fp16(
         return 0
     for linear in linears:
         linear.forward = types.MethodType(_forward, linear)
-    attention = diffusion_fp16_attention.scores_fit(
-        transformer
-    ) and diffusion_fp16_attention.install(modules)
+    if attention and diffusion_fp16_attention.scores_fit(transformer):
+        diffusion_fp16_attention.install(modules)
     if logger is not None:
         logger.info(
             "diffusion.gguf_fp16: %d denoiser layers multiply in float16, attention in %s (float32 residual and norms)",
             len(linears),
-            "float16" if attention else "float32",
+            "float16" if diffusion_fp16_attention.installed() else "float32",
         )
     return len(linears)

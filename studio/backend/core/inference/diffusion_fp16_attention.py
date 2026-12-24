@@ -20,6 +20,7 @@ _IMAGE_DITS = {
     # diffusion_krea2_prefix_kv reads the function from the diffusers module too
     "Krea2Transformer2DModel": ("diffusers.models.transformers.transformer_krea2",),
     "MOSSImageTransformer": (f"{__package__}.diffusion_moss_image",),
+    "QwenImageTransformer2DModel": ("diffusers.models.transformers.transformer_qwenimage",),
 }
 
 _DISPATCH = "dispatch_attention_fn"
@@ -178,6 +179,22 @@ def install_image(
             FP16_ATTENTION_ENV,
         )
     return True
+
+
+def installed() -> bool:
+    return bool(_WRAPPED)
+
+
+def admit(module: Any, logger: Optional[Any] = None) -> None:
+    """A ControlNet attends through the same functions as its denoiser. One whose norms prove no bound puts the whole
+    load back to float32 attention."""
+    if not installed() or scores_fit(module):
+        return
+    uninstall()
+    if logger is not None:
+        logger.info(
+            "diffusion.fp16_attention: off, %s could overflow float16", type(module).__name__
+        )
 
 
 def uninstall() -> None:

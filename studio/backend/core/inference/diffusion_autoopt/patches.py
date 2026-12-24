@@ -709,7 +709,11 @@ def _builtin_specs() -> list[PatchSpec]:
             moss_fp16_attn,
             moss_fp16_attn_uninstall,
             group = GROUP_FUSED_DIT,
-            classes = ("Krea2Transformer2DModel", "MOSSImageTransformer"),
+            classes = (
+                "Krea2Transformer2DModel",
+                "MOSSImageTransformer",
+                "QwenImageTransformer2DModel",
+            ),
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_FP16_ATTENTION",
         ),
