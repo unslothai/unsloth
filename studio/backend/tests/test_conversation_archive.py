@@ -2183,6 +2183,32 @@ def test_a_background_timeout_is_not_repeated_after_every_reply(conn, monkeypatc
     assert len(calls) == 4 and conversation_archive._rest_s == 0.0
 
 
+def test_the_rest_holds_the_embedding_model_of_the_chats_own_account(conn, monkeypatch):
+    """The worker thread itself reads the owner's settings."""
+    from utils.account_context import AccountContext, current_account, run_as
+
+    calls, hung = _timing_out_embedder(monkeypatch)
+    member = AccountContext(account_id = "a" * 32, username = "member")
+    monkeypatch.setattr(
+        config,
+        "effective_embedding_model",
+        lambda fresh = False: "member-model" if current_account() == member else "owner-model",
+    )
+    monkeypatch.setattr(conversation_archive, "can_archive", lambda thread_id: True)
+    monkeypatch.setattr(
+        conversation_archive,
+        "_prewarm_turns",
+        lambda *_a: conversation_archive.embeddings.encode_with_identity(["x"]),
+    )
+    turns = _turn("question", "answer")
+    for _ in range(2):
+        run_as(member, conversation_archive.note_branch, "member-chat", turns)
+        _run_gap()
+    assert len(calls) == 1
+    assert not conversation_archive._resting()
+    assert run_as(member, conversation_archive._resting)
+
+
 def test_a_reply_does_not_wait_for_a_resting_embedder(conn, monkeypatch):
     """Its evicted turns get keyword copies at once; unloading the embedder ends the rest."""
     from core.rag import embeddings

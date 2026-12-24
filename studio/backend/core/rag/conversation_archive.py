@@ -690,10 +690,6 @@ def _start_prewarm() -> None:
     with _gap:
         if _inference_depth or not _noted_branches:
             return
-        if _resting():
-            # Each note holds a whole transcript; the chat's next reply leaves a new one.
-            _noted_branches.clear()
-            return
         if _prewarm_worker is not None and _prewarm_worker.is_alive():
             return
         jobs = list(_noted_branches.values())
@@ -755,13 +751,8 @@ def _prewarm_jobs(jobs: list) -> None:
         stopped = cancel_check or (lambda: False)
         if stopped():
             continue
-        model = config.effective_embedding_model()
         try:
             run_as(account, _prewarm_thread, thread_id, messages, stopped)
-        except embeddings.EmbedderTimeoutError as exc:
-            # The same turns would time out again after every reply.
-            _rest_embedder(exc, model)
-            return
         except Exception:  # noqa: BLE001 -- a cache warm-up is never worth a log storm
             logger.debug(
                 "conversation_archive.prewarm_failed thread_id=%s", thread_id, exc_info = True
@@ -777,12 +768,23 @@ def _prewarm_thread(
     messages: list[dict],
     stopped: Callable[[], bool] = lambda: False,
 ) -> None:
-    """Embeds unarchived turns oldest first; writes nothing to the archive, so none goes stale."""
-    if not can_archive(thread_id):
+    """Runs as the chat's account, whose own embedding model is the one that rests after a timeout."""
+    if _resting() or not can_archive(thread_id):
         return
+    model = config.effective_embedding_model()
+    try:
+        _prewarm_turns(thread_id, messages, stopped, model)
+    except embeddings.EmbedderTimeoutError as exc:
+        # The same turns would time out again after every reply.
+        _rest_embedder(exc, model)
+
+
+def _prewarm_turns(
+    thread_id: str, messages: list[dict], stopped: Callable[[], bool], model: str
+) -> None:
+    """Embeds unarchived turns oldest first; writes nothing to the archive, so none goes stale."""
     from core.inference.context_window import group_turns
 
-    model = config.effective_embedding_model()
     if not _embedder_free():
         return
     identity = embeddings.embedding_identity(model)
