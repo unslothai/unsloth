@@ -74029,10 +74029,7 @@ class LlamaCppBackend:
             unset. There the length stop IS the context wall, which is the case this
             continuation exists for.
             """
-            if max_tokens is None:
-                return None
-            window = self._effective_context_length or 0
-            if window and max_tokens >= window:
+            if max_tokens in (None, self._effective_context_length):
                 return None
             # Whether the continuation fits once the partial is appended, so a reopen is not rejected before any token; an uncountable prompt fails open.
             _this_attempt = (

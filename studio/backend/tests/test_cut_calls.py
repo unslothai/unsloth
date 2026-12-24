@@ -266,6 +266,12 @@ def test_the_calls_around_it_run_once_with_it(go):
     assert ran == [{"command": "ls"}, json.loads(_RAW), {"command": "pwd"}]
 
 
+def test_a_limit_above_the_window_is_kept_over_all_parts_of_a_call(go):
+    payloads, events, ran = go(_pieces("terminal", _RAW, [9000, 15000], 2500), max_tokens = 5000)
+    assert [payload["max_tokens"] for payload in payloads] == [5000, 2500] and not ran
+    assert events[-1]["finish_reason"] == "length"
+
+
 def test_a_recall_does_not_stand_behind_the_open_call(monkeypatch, go):
     def _recall(conversation, _thread, *, style, **_):
         found = {"prefix": "RECALLED ", "events": [], "sources": 1}
