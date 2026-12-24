@@ -2494,7 +2494,8 @@ def detect_mmproj_file(
             pass
 
     candidates: list[Path] = []
-    seen_resolved: set[Path] = set()
+    # The name each was found under: an HF cache symlink resolves to a bare hash.
+    names: dict[Path, str] = {}
     for d in scan_order:
         try:
             # Sorted: ties below keep the first candidate, so directory order must not pick it (BF16 vs Q8_0).
@@ -2511,13 +2512,13 @@ def detect_mmproj_file(
                     continue
             except OSError:
                 continue
-            if resolved in seen_resolved:
+            if resolved in names:
                 continue
             # Prefer ``general.type=='mmproj'``, else filename.
             meta = read_gguf_general_metadata(str(resolved))
             by_meta = is_mmproj_by_metadata(meta)
             if by_meta is True or (by_meta is None and _is_mmproj(f.name)):
-                seen_resolved.add(resolved)
+                names[resolved] = f.name
                 candidates.append(resolved)
 
     if not candidates:
@@ -2538,7 +2539,7 @@ def detect_mmproj_file(
         meta_score = pairing_score(weight_meta, cand_meta)
         functional_match, mismatch = mmproj_functional_match(str(p), str(c))
         if functional_match is False:
-            logger.info(f"detect_mmproj_file: dropped {c.name} ({mismatch})")
+            logger.info(f"detect_mmproj_file: dropped {names[c]} ({mismatch})")
             continue
         if functional_match is True:
             meta_score = max(meta_score, 50)
@@ -2553,14 +2554,16 @@ def detect_mmproj_file(
                 )
                 if weight_meta.get(key) != cand_meta.get(key)
             )
-            logger.info(f"detect_mmproj_file: dropped {c.name} (metadata mismatch: {differences})")
+            logger.info(
+                f"detect_mmproj_file: dropped {names[c]} (metadata mismatch: {differences})"
+            )
             continue
         if meta_score == 0 and model_family is not None:
             # Unrecognised candidate family is a wildcard (``mmproj-F16.gguf``).
-            cand_family = _detect_family_token(c.name)
+            cand_family = _detect_family_token(names[c])
             if cand_family is not None and cand_family != model_family:
                 logger.info(
-                    f"detect_mmproj_file: dropped {c.name} "
+                    f"detect_mmproj_file: dropped {names[c]} "
                     f"(filename family {cand_family!r} vs model {model_family!r})"
                 )
                 continue
@@ -2575,11 +2578,13 @@ def detect_mmproj_file(
         scored,
         key = lambda sc: (
             sc[0],
-            mmproj_weight_match(p.name, sc[1].name)
+            mmproj_weight_match(p.name, names[sc[1]])
             if order
-            else _shared_prefix_len(model_stem, _re.sub(r"^mmproj[-_]", "", sc[1].stem.lower())),
-            mmproj_order_rank(sc[1].name, order) if order else 0,
-            -len(sc[1].stem),
+            else _shared_prefix_len(
+                model_stem, _re.sub(r"^mmproj[-_]", "", Path(names[sc[1]]).stem.lower())
+            ),
+            mmproj_order_rank(names[sc[1]], order) if order else 0,
+            -len(Path(names[sc[1]]).stem),
         ),
     )
     return str(best[1])
@@ -3223,15 +3228,8 @@ def _hf_snapshot_mmproj(
         if parent.name.casefold() == "snapshots" and parent.parent.name.casefold().startswith(
             "models--"
         ):
-            # detect_mmproj_file sees only the blob hash, which hides another family's name.
             return detect_mmproj_file(
-                weight_path,
-                search_root = str(directory),
-                accept = lambda candidate: (
-                    (accept is None or accept(candidate))
-                    and mmproj_matches_model_family(weight_path, candidate)
-                ),
-                scan_whole_root = True,
+                weight_path, search_root = str(directory), accept = accept, scan_whole_root = True
             )
     return None
 
@@ -4969,17 +4967,10 @@ class ModelConfig:
                     None,
                 )
                 # Not for a native grant: listing the parent opens files before its gate runs.
-                if mmproj_file is None and gguf_companion_roots is None and mmproj_accept is None:
-                    mmproj_file = _detect_split_quant_root_mmproj(gguf_file)
-                if mmproj_file is None:
-                    mmproj_file = _hf_snapshot_mmproj(
-                        gguf_file,
-                        accept = (
-                            (lambda candidate: mmproj_accept(candidate, gguf_file))
-                            if mmproj_accept is not None
-                            else None
-                        ),
-                    )
+                if mmproj_file is None and mmproj_accept is None:
+                    if gguf_companion_roots is None:
+                        mmproj_file = _detect_split_quant_root_mmproj(gguf_file)
+                    mmproj_file = mmproj_file or _hf_snapshot_mmproj(gguf_file)
                 if mmproj_file:
                     gguf_is_vision = True
                     logger.info(f"Detected mmproj for vision: {mmproj_file}")

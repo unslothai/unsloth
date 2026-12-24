@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.inference.llama_cpp import _companion_snapshot_sibling, _mmproj_picker  # noqa: E402
 from core.inference.model_capabilities import unloaded_gguf_capabilities  # noqa: E402
+from utils.models import model_config  # noqa: E402
 from utils.models.model_config import ModelConfig, is_vision_model  # noqa: E402
 
 _GGUF_MAGIC = 0x46554747
@@ -109,6 +110,41 @@ def test_cached_symlinks_pair_by_their_snapshot_name(tmp_path):
     assert config.gguf_mmproj_file == str(projector.resolve())
     capabilities = unloaded_gguf_capabilities(str(weight), "org/repo", load_path = str(snap))
     assert capabilities["vision"] is True
+
+
+def test_cached_symlinks_rank_by_their_snapshot_name(tmp_path):
+    # MiMo-VL's F16 projector overflows, so F32 must win whatever the blobs hash to.
+    snap = _snapshot(tmp_path)
+    fields = {**_WEIGHT, "general.architecture": "qwen2vl", "general.name": "MiMo-VL-7B"}
+    _cached(snap, "unsloth/Q4_K_M/MiMo-VL-7B-Q4_K_M.gguf", fields)
+    paths = {
+        tag: _cached(
+            snap,
+            f"vendor/mmproj-MiMo-VL-7B-{tag}.gguf",
+            {**_PROJECTOR, "general.name": "MiMo VL 7B", "general.description": tag},
+        )
+        for tag in ("F16", "F32")
+    }
+
+    config = ModelConfig.from_identifier(str(snap), gguf_variant = "Q4_K_M")
+    assert config.gguf_mmproj_file == str(paths["F32"].resolve())
+
+
+def test_native_grant_never_opens_a_sibling_folder(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path)
+    weight = _gguf(snap / "unsloth" / "UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", _WEIGHT)
+    _gguf(snap / "vendor" / "._mmproj-Qwen4-35B-A3B-BF16.gguf", _PROJECTOR)
+    inspected = []
+    original = model_config.is_appledouble_metadata
+    monkeypatch.setattr(
+        model_config,
+        "is_appledouble_metadata",
+        lambda path: inspected.append(Path(path).parent.name) or original(path),
+    )
+
+    config = ModelConfig.from_identifier(str(weight), mmproj_accept = lambda _path, _weight: True)
+    assert config.gguf_mmproj_file is None
+    assert "vendor" not in inspected
 
 
 def test_text_only_snapshot_stays_text_only(tmp_path):
