@@ -112,6 +112,18 @@
    "header_bytes": 20256,
    "size": 899283680
   },
+  "unsloth__Qwen3.6-35B-A3B-MTP-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf": {
+   "header_bytes": 3048608,
+   "size": 22853663008
+  },
+  "unsloth__Qwen3.6-35B-A3B-MTP-GGUF/mmproj-BF16.gguf": {
+   "header_bytes": 20160,
+   "size": 902822528
+  },
+  "unsloth__Qwen3.6-35B-A3B-MTP-GGUF/mmproj-F16.gguf": {
+   "header_bytes": 20160,
+   "size": 899283584
+  },
   "unsloth__Qwen3.8-27B-GGUF/MTP/mtp-Qwen3.8-27B-Q4_0.gguf": {
    "header_bytes": 3002624,
    "size": 1369590656
@@ -388,6 +400,13 @@
    "revision": "3885219b6810b007914f3a7950a8d1b469d598a5",
    "weights": [
     "unsloth__Qwen3.5-9B-GGUF/Qwen3.5-9B-UD-Q4_K_XL.gguf"
+   ]
+  },
+  "qwen36_35b_a3b_mtp_q4kxl": {
+   "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+   "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+   "weights": [
+    "unsloth__Qwen3.6-35B-A3B-MTP-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
    ]
   },
   "qwen36_35b_a3b_q4kxl": {

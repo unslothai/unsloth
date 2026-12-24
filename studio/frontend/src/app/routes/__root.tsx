@@ -110,7 +110,7 @@ import {
 import { FIND_SCOPE_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { loadAudioPage, loadImagesPage, loadVideoPage } from "../media-page-loaders";
 import { AppProvider } from "../provider";
-import { useDesktopShellReady } from "../desktop-shell-ready";
+import { useDesktopShellReady, useUpdatePopupOpen } from "../desktop-shell-ready";
 import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
 import { type HelpAction, helpActionAvailable, runHelpAction } from "@/components/help-actions";
 import type { SettingsMenuAction } from "../app-menu-chords";
@@ -539,7 +539,7 @@ function RootLayout() {
   const isChatLike = isChatRoute || isImagesRoute || isVideoRoute || isAudioRoute;
   const mobileShell = useIsMobileShell();
   const nonChatTopInset = mobileShell
-    ? "pt-14"
+    ? ""
     : "pt-[calc(var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))-var(--studio-non-chat-scroller-top,0px))] [--studio-titlebar-height:var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))]";
 
   useTrainingUnloadGuard();
@@ -569,6 +569,7 @@ function RootLayout() {
 
   // Desktop mounts this root before the port exists; authFetch retries keep the URL it started with.
   const desktopShellReady = useDesktopShellReady();
+  const updatePopupOpen = useUpdatePopupOpen();
 
   useEffect(() => {
     if (isAuthFlowRoute || !desktopShellReady) {
@@ -701,7 +702,7 @@ function RootLayout() {
     "go-audio": goAction(routeShortcutEnabled, goTo("/audio")),
     "go-export": goAction(routeShortcutEnabled, goTo("/export")),
     ...settingsActions,
-  }, desktopShellReady);
+  }, desktopShellReady && !updatePopupOpen);
 
   useShortcut(
     "switchToChat",
@@ -781,6 +782,7 @@ function RootLayout() {
           setPinned={setPinned}
           togglePinned={togglePinned}
           data-wallpaper-workspace=""
+          data-mobile-shell={mobileShell || undefined}
           data-windows-wallpaper-page={windowsWallpaperPage || undefined}
           data-wallpaper-route={isChatRoute ? "chat" : "page"}
           data-wallpaper-media={isImagesRoute || isVideoRoute || isAudioRoute || undefined}

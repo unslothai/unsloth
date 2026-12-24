@@ -3964,6 +3964,32 @@ def test_native_part_code_execution_treated_as_server_side():
     assert result == [] or all(not (m.get("tool_calls") or []) for m in result), result
 
 
+def test_codex_history_drops_gemini_cards_but_keeps_local_calls():
+    """The Responses API wants an output for every function_call, and a Gemini card has none."""
+    from core.inference.openai_codex_client import _responses_input
+    from models.inference import ChatCompletionRequest
+    from routes.inference import _build_external_messages
+
+    card = json.dumps({"google": {"native_part": {"executableCode": {"code": "print(1)"}}}})
+    messages = [
+        _assistant_call("code_execution", card, id = "call_card", content = "It is 1."),
+        {"role": "tool", "tool_call_id": "call_card", "content": "1"},
+        _assistant_call("web_search", '{"query": "x"}', id = "call_local"),
+        {"role": "tool", "tool_call_id": "call_local", "content": "found"},
+    ]
+    req = ChatCompletionRequest.model_validate({"model": "gpt-5.5", "messages": messages})
+    built = _build_external_messages(req.messages, True, provider_type = "openai_codex")
+    _, items = _responses_input(built)
+    assert [i.get("call_id", i["type"]) for i in items] == ["message", "call_local", "call_local"]
+
+
+def test_gemini_accepts_builtin_named_call_with_non_object_google_argument(monkeypatch):
+    call = _assistant_call("web_search", '{"query": "x", "google": "maps"}')
+    captured = _capture_body(monkeypatch, messages = [{"role": "user", "content": "hi"}, call])
+    [part] = captured["body"]["contents"][1]["parts"]
+    assert part["functionCall"]["args"]["google"] == "maps"
+
+
 def test_remote_image_fetch_attempt_cap_includes_failures(monkeypatch):
     """The per-request image fetch cap must count ATTEMPTS, not just successes, or 100 failing URLs
     each run up to the 15s timeout."""
