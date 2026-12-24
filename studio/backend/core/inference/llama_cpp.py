@@ -6981,6 +6981,17 @@ _MOE_EDGE_GEMMA_MAX_CTX = 16384
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
+# On an 8 GB card Auto drafts under that floor, with the same context (32,768) and slot (1) as without; "0" turns it off.
+# RTX 3060 held to 8 GB, UD-IQ3_XXS, q8_0 KV: writing 1.29x and prompts 1.13 to 1.20x on PCIe 4 x16, 1.08x and 1.21 to
+# 1.28x on PCIe 3 x16.
+_QWEN4_MTP_SMALL_CACHE_ENV = "UNSLOTH_QWEN4_MTP_SMALL_CACHE"
+_QWEN4_SMALL_CACHE_FREE_MIB = (7168, 8192)
+# PCIe 4 x8 / 3 x16. A cache miss crosses the link: calculated from these runs, writing falls to 0.90 to 0.96x on 3 x8.
+_QWEN4_SMALL_CACHE_MIN_LINK_GBPS = 15.0
+# --fit-target: over 73 requests 1152 left 247 MiB free at the lowest, 1280 left 299 (366 with llama.cpp b13656-mix-4a00bd3).
+_QWEN4_SMALL_CACHE_FIT_TARGET_MIB = 1280
+_QWEN4_SMALL_CACHE_UBATCH = 1024
+_QWEN4_SMALL_CACHE_DRAFT_UBATCH = 256
 # Auto context for a spilled Qwen4 under the expert cache stops where its KV (and MTP) would leave the projected
 # cache under this share of the routed expert bytes, down to _REASONING_SLOT_CTX_FLOOR. RTX 3080 10 GB, UD-IQ3_XXS,
 # PCIe 3 x8: 114K left a 4.6 GB cache (0.34 share, 91% decode hits); 32K left 6.2 GB (0.46, 94%) and decoded 12-22%
@@ -15983,6 +15994,10 @@ def _cache_fit_target_argv(
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if "LLAMA_KV_LEND" in env and model.startswith(_QWEN4_LONG_CTX_QUANTS[1]):
         want += _QWEN4_LONG_CTX_IQ3_RESERVE_MIB
+    elif model.startswith(_QWEN4_LONG_CTX_QUANTS[1]) and _last_flag_value(
+        cmd, frozenset({"--spec-draft-n-ubatch"})
+    ) == str(_QWEN4_SMALL_CACHE_DRAFT_UBATCH):
+        want = _QWEN4_SMALL_CACHE_FIT_TARGET_MIB
     out[at] = str(want)
     return out
 
@@ -18295,6 +18310,28 @@ def _spill_mtp_floor(*, cached: bool = False) -> float:
 
 def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
     return resident_share is not None and resident_share < _spill_mtp_floor(cached = cached)
+
+
+def _qwen4_small_cache_drafts(
+    model_path: Optional[str],
+    caps: Mapping[str, object],
+    free_mib: Optional[int],
+    link_gbps: Callable[[], Optional[float]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether Auto drafts beside a small expert cache on this 8 GB card. An unreadable link keeps drafting off."""
+    low, high = _QWEN4_SMALL_CACHE_FREE_MIB
+    if (
+        _moe_switch(_QWEN4_MTP_SMALL_CACHE_ENV, env) == "off"
+        or not sys.platform.startswith("linux")
+        or not os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        or not caps.get("mtp_token")
+        or not caps.get("supports_spec_draft_n_ubatch")
+        or not low < (free_mib or 0) <= high
+    ):
+        return False
+    link = link_gbps()
+    return link is not None and link >= _QWEN4_SMALL_CACHE_MIN_LINK_GBPS
 
 
 # With the expert cache refused and the CPU experts outgrowing RAM they page from disk, and each drafted token reads
@@ -56681,6 +56718,39 @@ class LlamaCppBackend:
                     or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
                     or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
                 )
+                _small_cache_mtp = bool(
+                    _spill_mtp_stands_down
+                    and _spill_mtp_under_floor
+                    and not _spill_mtp_paging_now
+                    and not _spill_mtp_host_too_weak(
+                        _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
+                    )
+                    and _cache_capped_live
+                    and _moe_cache_switch == "auto"
+                    and effective_ctx == _REASONING_SLOT_CTX_FLOOR
+                    and n_parallel == 1
+                    and n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
+                    and not extra_args
+                    and not _user_named_batch
+                    and not gguf_lora_path
+                    and not (launch_mmproj_path and not _mmproj_cpu_pinned)
+                    and _scratch_cache_type_kv in ("f16", "q8_0")
+                    and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
+                    and len(_detected_gpus or ()) == 1
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and _qwen4_small_cache_drafts(
+                        model_path,
+                        server_caps,
+                        _detected_gpus[0][1],
+                        lambda: self._planned_gpus_host_link(_detected_gpus),
+                    )
+                )
+                if _small_cache_mtp:
+                    _spill_mtp_stands_down = False
+                    logger.info(
+                        "Auto: drafting after all, this card and link gain from it beside a small expert cache (%s=0 turns it off).",
+                        _QWEN4_MTP_SMALL_CACHE_ENV,
+                    )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
                     n_parallel = _extra_args_n_parallel(_spec_args, os.environ) or n_parallel,
@@ -56741,7 +56811,7 @@ class LlamaCppBackend:
                         self._moe_cache_on_any_spill(model_path) or _dense_spill_kv_stepped
                     )
                     and not _spill_mtp_stands_down,
-                    spill_cache_capped = _cache_floor_live,
+                    spill_cache_capped = _cache_floor_live and not _small_cache_mtp,
                     draft_device = _draft_device,
                 )
                 # Restore the requested spec view, or the spec-mode compare never matches.
@@ -56847,6 +56917,14 @@ class LlamaCppBackend:
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                 ):
                     spec_flags.extend(["--spec-draft-n-ubatch", "128"])
+                if (
+                    _small_cache_mtp
+                    and self._speculative_type == "draft-mtp"
+                    and "--model-draft" not in spec_flags
+                ):
+                    spec_flags.extend(
+                        ["--spec-draft-n-ubatch", str(_QWEN4_SMALL_CACHE_DRAFT_UBATCH)]
+                    )
                 _q4_draft_ub = (
                     self._qwen4_pinned_draft_n_ubatch(server_caps, extra_args, os.environ)
                     if self._speculative_type == "draft-mtp" and "--model-draft" not in spec_flags
