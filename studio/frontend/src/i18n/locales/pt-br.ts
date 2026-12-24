@@ -3090,6 +3090,7 @@ export const ptBR = {
         moreModels: "Mais modelos",
         pinMoreModels: "Fixar mais modelos",
         defaultTag: "Padrão",
+        multilingualTag: "Multilíngue · Mais preciso",
         localModel: "Modelo local",
         switched: "Modelo de embedding definido como {model}",
         switchedNeedsDownload: "{model} ainda não foi baixado",

@@ -3304,6 +3304,7 @@ export const uk = {
         moreModels: "Інші моделі",
         pinMoreModels: "Закріпити інші моделі",
         defaultTag: "За замовчуванням",
+        multilingualTag: "Багатомовна · Точніша",
         localModel: "Локальна модель",
         switched: "Модель ембедингів: {model}",
         switchedNeedsDownload: "Модель {model} ще не завантажено",

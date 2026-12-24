@@ -3147,6 +3147,7 @@ export const zhTW = {
         moreModels: "更多模型",
         pinMoreModels: "釘選更多模型",
         defaultTag: "預設",
+        multilingualTag: "多語言 · 更準確",
         localModel: "本機模型",
         switched: "嵌入模型已設為 {model}",
         switchedNeedsDownload: "{model} 尚未下載",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { MULTILINGUAL_EMBEDDING_MODEL } from "../lib/switch-embedding-model";
 import { Input } from "@/components/ui/input";
 import {
   Popover,
@@ -31,7 +32,7 @@ const EMBEDDING_TASKS: readonly PipelineType[] = [
 ];
 /** Listed first on the empty search, ahead of unsloth's embedders by downloads, where a new
  *  release would sit at the bottom. The older embeddinggemma-300m follows it from the listing. */
-const PINNED_EMBEDDING_MODELS: readonly string[] = ["unsloth/embeddinggemma-2"];
+const PINNED_EMBEDDING_MODELS: readonly string[] = [MULTILINGUAL_EMBEDDING_MODEL];
 type EmbeddingModelPickerProps = {
   value: string;
   /** Fires once, on a pick; typing is a search. */
@@ -192,7 +193,7 @@ export function EmbeddingModelPicker({
           )}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={4} className="w-80 gap-0 p-0">
+      <PopoverContent align="end" sideOffset={4} className="w-[calc(26rem*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem*var(--ui-space-scale,1))] gap-0 p-0">
         <div className="relative p-1.5 pb-0.5">
           <HugeiconsIcon
             icon={Search01Icon}
@@ -261,9 +262,14 @@ export function EmbeddingModelPicker({
                           className="size-[calc(5px*var(--ui-space-scale,1))] shrink-0 rounded-full bg-status-success"
                         />
                       ) : null}
-                      <span className="truncate font-mono text-ui-11">
+                      <span className={`${item.id === MULTILINGUAL_EMBEDDING_MODEL ? "shrink-0" : "truncate"} font-mono text-ui-11`}>
                         {item.id}
                       </span>
+                      {item.id === MULTILINGUAL_EMBEDDING_MODEL && item.id !== defaultModel ? (
+                        <span className="truncate rounded-full bg-muted-foreground/12 px-1.5 py-px text-ui-9 font-medium text-muted-foreground">
+                          {t("settings.general.rag.multilingualTag")}
+                        </span>
+                      ) : null}
                       {item.id === defaultModel ? (
                         <span className="shrink-0 rounded-full bg-emerald-500/12 px-1.5 py-px text-ui-9 font-medium text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
                           {t("settings.general.rag.recommended")}

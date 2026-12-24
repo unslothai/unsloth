@@ -2869,6 +2869,7 @@ export const it = {
         moreModels: "Altri modelli",
         pinMoreModels: "Fissa altri modelli",
         defaultTag: "Predefinito",
+        multilingualTag: "Multilingue · Più preciso",
         localModel: "Modello locale",
         switched: "Modello di embedding impostato su {model}",
         switchedNeedsDownload: "{model} non è ancora scaricato",

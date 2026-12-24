@@ -3051,6 +3051,7 @@ export const ko = {
         moreModels: "더 많은 모델",
         pinMoreModels: "모델 더 고정하기",
         defaultTag: "기본값",
+        multilingualTag: "다국어 · 더 정확함",
         localModel: "로컬 모델",
         switched: "임베딩 모델을 {model}(으)로 설정했습니다",
         switchedNeedsDownload: "{model}이(가) 아직 다운로드되지 않았습니다",

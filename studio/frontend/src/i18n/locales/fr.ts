@@ -3106,6 +3106,7 @@ export const fr = {
         moreModels: "Plus de modèles",
         pinMoreModels: "Épingler d'autres modèles",
         defaultTag: "Par défaut",
+        multilingualTag: "Multilingue · Plus précis",
         localModel: "Modèle local",
         switched: "Modèle d'embedding défini sur {model}",
         switchedNeedsDownload: "{model} n'est pas encore téléchargé",

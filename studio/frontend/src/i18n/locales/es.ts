@@ -3099,6 +3099,7 @@ export const es = {
         moreModels: "Más modelos",
         pinMoreModels: "Fijar más modelos",
         defaultTag: "Predeterminado",
+        multilingualTag: "Multilingüe · Más preciso",
         localModel: "Modelo local",
         switched: "Modelo de embedding cambiado a {model}",
         switchedNeedsDownload: "{model} aún no está descargado",

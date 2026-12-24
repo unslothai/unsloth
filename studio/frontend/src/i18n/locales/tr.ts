@@ -3272,6 +3272,7 @@ export const tr = {
         moreModels: "Daha fazla model",
         pinMoreModels: "Daha fazla model sabitle",
         defaultTag: "Varsayılan",
+        multilingualTag: "Çok dilli · Daha doğru",
         localModel: "Yerel model",
         switched: "Gömme modeli ayarlandı: {model}",
         switchedNeedsDownload: "{model} henüz indirilmedi",

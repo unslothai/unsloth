@@ -3043,6 +3043,7 @@ export const ja = {
         moreModels: "その他のモデル",
         pinMoreModels: "他のモデルをピン留め",
         defaultTag: "デフォルト",
+        multilingualTag: "多言語 · より高精度",
         localModel: "ローカルモデル",
         switched: "埋め込みモデルを {model} に設定しました",
         switchedNeedsDownload: "{model} はまだダウンロードされていません",

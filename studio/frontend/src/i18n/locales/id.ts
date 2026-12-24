@@ -3276,6 +3276,7 @@ export const id = {
         moreModels: "Model lainnya",
         pinMoreModels: "Sematkan model lainnya",
         defaultTag: "Default",
+        multilingualTag: "Multibahasa · Lebih akurat",
         localModel: "Model lokal",
         switched: "Model embedding diatur ke {model}",
         switchedNeedsDownload: "{model} belum diunduh",

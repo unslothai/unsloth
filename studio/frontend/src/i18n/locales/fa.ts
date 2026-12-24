@@ -3264,6 +3264,7 @@ export const fa = {
         moreModels: "مدل‌های بیشتر",
         pinMoreModels: "سنجاق کردن مدل‌های بیشتر",
         defaultTag: "پیش‌فرض",
+        multilingualTag: "چندزبانه · دقیق‌تر",
         localModel: "مدل محلی",
         switched: "مدل جاسازی روی {model} تنظیم شد",
         switchedNeedsDownload: "{model} هنوز دانلود نشده است",

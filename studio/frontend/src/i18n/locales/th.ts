@@ -3170,6 +3170,7 @@ export const th = {
         moreModels: "โมเดลเพิ่มเติม",
         pinMoreModels: "ปักหมุดโมเดลเพิ่มเติม",
         defaultTag: "ค่าเริ่มต้น",
+        multilingualTag: "หลายภาษา · แม่นยำกว่า",
         localModel: "โมเดลภายในเครื่อง",
         switched: "ตั้งโมเดลเอ็มเบดดิงเป็น {model} แล้ว",
         switchedNeedsDownload: "ยังไม่ได้ดาวน์โหลด {model}",

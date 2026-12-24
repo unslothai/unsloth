@@ -3315,6 +3315,7 @@ export const es419 = {
         moreModels: "Más modelos",
         pinMoreModels: "Fijar más modelos",
         defaultTag: "Predeterminado",
+        multilingualTag: "Multilingüe · Más preciso",
         localModel: "Modelo local",
         switched: "Modelo de embeddings cambiado a {model}",
         switchedNeedsDownload: "{model} aún no está descargado",

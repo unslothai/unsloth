@@ -3217,6 +3217,7 @@ export const sv = {
         moreModels: "Fler modeller",
         pinMoreModels: "Fäst fler modeller",
         defaultTag: "Standard",
+        multilingualTag: "Flerspråkig · Mer exakt",
         localModel: "Lokal modell",
         switched: "Inbäddningsmodellen är nu {model}",
         switchedNeedsDownload: "{model} är inte nedladdad än",

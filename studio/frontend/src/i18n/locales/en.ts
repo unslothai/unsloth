@@ -3109,6 +3109,7 @@ export const en = {
         moreModels: "More models",
         pinMoreModels: "Pin more models",
         defaultTag: "Default",
+        multilingualTag: "Multilingual · More accurate",
         localModel: "Local model",
         switched: "Embedding model set to {model}",
         switchedNeedsDownload: "{model} is not downloaded yet",

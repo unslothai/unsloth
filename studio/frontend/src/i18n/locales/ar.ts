@@ -3070,6 +3070,7 @@ export const ar = {
         moreModels: "المزيد من النماذج",
         pinMoreModels: "ثبّت نماذج أخرى",
         defaultTag: "افتراضي",
+        multilingualTag: "متعدد اللغات · أكثر دقة",
         localModel: "نموذج محلي",
         switched: "تم تعيين نموذج التضمين إلى {model}",
         switchedNeedsDownload: "لم يتم تنزيل {model} بعد",

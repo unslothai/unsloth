@@ -3316,6 +3316,7 @@ export const nl = {
         moreModels: "Meer modellen",
         pinMoreModels: "Meer modellen vastzetten",
         defaultTag: "Standaard",
+        multilingualTag: "Meertalig · Nauwkeuriger",
         localModel: "Lokaal model",
         switched: "Embeddingmodel ingesteld op {model}",
         switchedNeedsDownload: "{model} is nog niet gedownload",

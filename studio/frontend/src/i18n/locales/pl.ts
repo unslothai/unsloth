@@ -3312,6 +3312,7 @@ export const pl = {
         moreModels: "Więcej modeli",
         pinMoreModels: "Przypnij więcej modeli",
         defaultTag: "Domyślny",
+        multilingualTag: "Wielojęzyczny · Dokładniejszy",
         localModel: "Model lokalny",
         switched: "Ustawiono model osadzeń: {model}",
         switchedNeedsDownload: "Model {model} nie został jeszcze pobrany",

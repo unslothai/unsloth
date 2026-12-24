@@ -3078,6 +3078,7 @@ export const hi = {
         moreModels: "और मॉडल",
         pinMoreModels: "और मॉडल पिन करें",
         defaultTag: "डिफ़ॉल्ट",
+        multilingualTag: "बहुभाषी · अधिक सटीक",
         localModel: "लोकल मॉडल",
         switched: "एम्बेडिंग मॉडल {model} पर सेट किया गया",
         switchedNeedsDownload: "{model} अभी डाउनलोड नहीं हुआ है",

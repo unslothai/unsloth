@@ -3138,6 +3138,7 @@ export const he = {
         moreModels: "מודלים נוספים",
         pinMoreModels: "הצמדת מודלים נוספים",
         defaultTag: "ברירת מחדל",
+        multilingualTag: "רב-לשוני · מדויק יותר",
         localModel: "מודל מקומי",
         switched: "מודל ההטמעה הוגדר ל-{model}",
         switchedNeedsDownload: "{model} עדיין לא הורד",

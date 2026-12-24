@@ -3282,6 +3282,7 @@ export const vi = {
         moreModels: "Thêm mô hình",
         pinMoreModels: "Ghim thêm mô hình",
         defaultTag: "Mặc định",
+        multilingualTag: "Đa ngôn ngữ · Chính xác hơn",
         localModel: "Mô hình cục bộ",
         switched: "Đã đặt mô hình nhúng thành {model}",
         switchedNeedsDownload: "{model} chưa được tải xuống",

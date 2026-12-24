@@ -3083,6 +3083,7 @@ export const ru = {
         moreModels: "Другие модели",
         pinMoreModels: "Закрепить другие модели",
         defaultTag: "По умолчанию",
+        multilingualTag: "Многоязычная · Точнее",
         localModel: "Локальная модель",
         switched: "Модель эмбеддингов: {model}",
         switchedNeedsDownload: "{model} ещё не загружена",

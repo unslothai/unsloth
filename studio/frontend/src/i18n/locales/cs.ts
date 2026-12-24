@@ -3295,6 +3295,7 @@ export const cs = {
         moreModels: "Další modely",
         pinMoreModels: "Připnout další modely",
         defaultTag: "Výchozí",
+        multilingualTag: "Vícejazyčný · Přesnější",
         localModel: "Místní model",
         switched: "Embeddingový model nastaven na {model}",
         switchedNeedsDownload: "Model {model} ještě není stažený",
