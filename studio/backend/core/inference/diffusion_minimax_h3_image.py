@@ -6193,22 +6193,6 @@ _HOSTED_LORA_MODULES = (
 _HOSTED_LORA_LEAVES = (".attn.", ".ff.", ".mlp.")
 
 
-def _lora_file_keys(source: Any, hf_token: Optional[str] = None) -> list[str]:
-    if isinstance(source, tuple):
-        from huggingface_hub import HfApi
-        try:
-            meta = HfApi().parse_safetensors_file_metadata(*source, token = hf_token or None)
-            return list(meta.tensors)
-        except Exception:  # noqa: BLE001 - offline
-            from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
-            source = hf_hub_download_with_xet_fallback(
-                *source, hf_token, local_files_only = True, reuse_other_cache_root = True
-            )
-    from safetensors import safe_open
-    with safe_open(str(source), framework = "pt", device = "cpu") as f:
-        return list(f.keys())
-
-
 def hosted_dit_lora_refusal(keys: Sequence[str]) -> Optional[str]:
     """None for plain A/B factors on the int8 file's Linears; DoRA, biases, LoKr, LoHa need the released DiT."""
     from .video_lora import h3_kohya_module
@@ -6229,6 +6213,7 @@ def hosted_dit_takes_loras(sources: Sequence[Any], hf_token: Optional[str] = Non
     from core._torchao_stub import torch_is_rocm
 
     from .diffusion_denoiser_prequant import hosted_int8_loras_enabled
+    from .diffusion_lora import lora_file_keys
 
     if not sources:
         return True
@@ -6236,7 +6221,7 @@ def hosted_dit_takes_loras(sources: Sequence[Any], hf_token: Optional[str] = Non
         return False
     for source in sources:
         try:
-            why = hosted_dit_lora_refusal(_lora_file_keys(source, hf_token))
+            why = hosted_dit_lora_refusal(lora_file_keys(source, hf_token))
         except Exception as exc:  # noqa: BLE001 - the dense path names what is wrong with the file
             why = f"unreadable header ({type(exc).__name__})"
         if why is not None:
