@@ -9000,6 +9000,7 @@ export const ko = {
       codexFastHint: "빠른 모드는 구독 사용 한도를 더 많이 소모합니다",
       fastMode: "빠른 모드",
       effort: "추론 강도",
+      inklingTools: "도구가 켜져 있으면 Inkling 2가 잠시 생각할 수 있습니다.",
     },
     toasts: {
       notAudioModel: "{model}은(는) 아직 Unsloth가 실행할 수 있는 오디오 모델이 아닙니다. 지원되는 모델 계열은 오디오 페이지에서 확인하세요.",
