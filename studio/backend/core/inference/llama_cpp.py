@@ -67076,6 +67076,7 @@ class LlamaCppBackend:
             _PAGE_CONTEXT_SHARE,
             StartedUrlRead,
             build_rag_autoinject,
+            document_excerpt,
             compaction_receipt_field,
             execute_tool,
             result_reader_for,
@@ -67197,6 +67198,9 @@ class LlamaCppBackend:
                 f"Forced tool '{initial_forced_name}' is not enabled for this request."
             )
 
+        _resumes_answer = bool(
+            continue_final_message and trailing_assistant_resume_kind(conversation) is not None
+        )
         # A resumed turn must keep the partial trailing; autoinject would move the boundary.
         _skip_autoinject = (
             tool_choice == "none"
@@ -67205,9 +67209,7 @@ class LlamaCppBackend:
                 and not bypass_permissions
                 and permission_mode not in ("auto", "off")
             )
-        ) or bool(
-            continue_final_message and trailing_assistant_resume_kind(conversation) is not None
-        )
+        ) or _resumes_answer
         # After the message, so the tool block heading the cached prompt stays put; a forced tool keeps its first call.
         _mcp_pending = (
             mcp_match_exchange
@@ -67215,9 +67217,7 @@ class LlamaCppBackend:
             and mcp_match_exchange.get("messages")
             and tool_choice != "none"
             and not initial_forced_name
-            and not (
-                continue_final_message and trailing_assistant_resume_kind(conversation) is not None
-            )
+            and not _resumes_answer
             else None
         )
 
@@ -67290,9 +67290,25 @@ class LlamaCppBackend:
             _mcp_auto = _mcp_pending
             conversation.extend(_mcp_auto["messages"])
 
+        _document_call_id = None
+        if _resumes_answer:
+            _document_call_id = next(
+                (
+                    m["tool_call_id"]
+                    for m in reversed(conversation)
+                    if str(m.get("tool_call_id") or "").startswith("rag_auto_")
+                ),
+                None,
+            )
+
+        _document_shortened = False
+
         def _fit_with_document(messages, **fit):
+            nonlocal _document_shortened
             fitted, truncation = _fit_with_instruction_pins(messages, **fit)
-            call_id = _auto["messages"][1]["tool_call_id"] if _auto and _auto.get("long") else None
+            call_id = _document_call_id
+            if _auto and _auto.get("long"):
+                call_id = _auto["messages"][1]["tool_call_id"]
             # By id: the final pass fits copies.
             copy = next((m for m in messages if call_id and m.get("tool_call_id") == call_id), None)
             if copy is None or any(m.get("tool_call_id") == call_id for m in fitted):
@@ -67301,7 +67317,19 @@ class LlamaCppBackend:
             fit.pop("on_compacting", None)
             anchors = {*(fit.pop("anchor_ids", None) or ()), id(copy)}
             refitted = _fit_with_instruction_pins(messages, anchor_ids = anchors, **fit)
-            return refitted if (refitted[1] or {}).get("fits") else (fitted, truncation)
+            if (refitted[1] or {}).get("fits"):
+                return refitted
+            # The first fit has its own way back to passages.
+            whole = copy["content"]
+            excerpt = _initial_searches_sent and document_excerpt(whole, _request_branch, rag_scope)
+            if excerpt:
+                copy["content"] = excerpt
+                refitted = _fit_with_instruction_pins(messages, anchor_ids = anchors, **fit)
+                if not refitted[1] or refitted[1].get("fits"):
+                    _document_shortened = True
+                    return refitted
+                copy["content"] = whole
+            return fitted, truncation
 
         _initial_searches_sent = False
 
@@ -67689,7 +67717,9 @@ class LlamaCppBackend:
             except Exception:
                 logger.debug("continuation eviction: fit failed", exc_info = True)
                 return None
-            if _truncation and _truncation.get("continuation_trimmed"):
+            if (_truncation or {}).get("continuation_trimmed") or (
+                _document_shortened and not _truncation
+            ):
                 return _fitted
             if not _truncation or not _truncation.get("dropped_messages"):
                 return None

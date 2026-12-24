@@ -8522,6 +8522,87 @@ def test_later_trims_take_older_results_before_the_long_document(rag_conn, monke
         assert len(held) == 1
 
 
+@pytest.mark.parametrize("resumed", [True, False])
+@pytest.mark.parametrize("whole_fits", [True, False])
+def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resumed, whole_fits):
+    from core.inference import tools
+    from core.rag import tool
+
+    from .test_rag_whole_document import _add_orders
+
+    lines = _add_orders(rag_conn, 215)
+    hit = {"filename": "orders.csv", "text": "\n".join(lines[28:42])}
+    monkeypatch.setattr(
+        tool, "search_for_autoinject", lambda **_kw: (tool.render_sources([hit]), [hit])
+    )
+    monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_kw: "result " * 3500)
+    # A resumed request keeps more room for the reply.
+    items = 3900 if whole_fits else 5300 if resumed else 6500
+    partial = " ".join(f"item {i * 7919 % 100_003}" for i in range(items))
+    chat = [{"role": "user", "content": "How many orders are there?"}]
+    call = {"id": "c0", "type": "function"}
+    call["function"] = {"name": "web_search", "arguments": json.dumps({"query": "q"})}
+    streams = [[_sse({"content": "OK"}), _done()]]
+    if resumed:
+        whole = tools.build_rag_autoinject(
+            chat,
+            {"thread_id": "t1", "context_length": 32_768},
+            prompt_room = lambda messages: 24_576 - len(json.dumps(messages)) // 3,
+        )
+        chat += whole["messages"]
+        for i in range(1 + whole_fits):
+            chat += [
+                {"role": "assistant", "content": "", "tool_calls": [{**call, "id": f"c{i}"}]},
+                {
+                    "role": "tool",
+                    "name": "web_search",
+                    "tool_call_id": f"c{i}",
+                    "content": "result " * 3500,
+                },
+            ]
+        chat.append({"role": "assistant", "content": partial})
+    else:
+        streams = [
+            *(
+                [
+                    _sse({"tool_calls": [{**call, "index": 0, "id": f"c{i}"}]}),
+                    _finish("tool_calls"),
+                    _done(),
+                ]
+                for i in range(1 + whole_fits)
+            ),
+            [_sse({"content": partial}), _finish("length"), _done()],
+            *streams,
+        ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: int(len(json.dumps(messages)) / 3.5),
+    )
+    _run_tool_loop(
+        backend,
+        chat,
+        [
+            {"type": "function", "function": {"name": name}}
+            for name in ("search_knowledge_base", "web_search")
+        ],
+        max_tool_iterations = 1 + whole_fits,
+        continue_final_message = resumed,
+        context_overflow = "truncate_oldest",
+        context_policy = "rolling",
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    sent = payloads[-1]["messages"]
+    assert str(sent[-1]["content"]).endswith(partial[-200:])
+    document = next(m["content"] for m in sent if m.get("name") == "search_knowledge_base")
+    if whole_fits:
+        assert lines[0] in document and lines[-1] in document
+    else:
+        assert document == '<chunk id="3" source="orders.csv">\n' + hit["text"] + "\n</chunk>"
+
+
 @pytest.mark.parametrize("policy", ["checkpoint", "rolling"])
 @pytest.mark.parametrize("taken_by", [None, "mcp", "tools", "thoughts", "auto_compact"])
 def test_a_long_document_that_does_not_fit_the_request_leaves_its_passages(

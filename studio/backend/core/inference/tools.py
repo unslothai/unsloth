@@ -17299,6 +17299,19 @@ def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) ->
     return [{**msg, "content": shorter[id(msg)]} if id(msg) in shorter else msg for msg in messages]
 
 
+def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | None) -> str:
+    """The parts of a sent document that a search finds, under the numbers already cited."""
+    found = build_rag_autoinject(conversation, rag_scope, passages_only = True)
+    if not found:
+        return ""
+    passages = found["messages"][1]["content"]
+    return "\n\n".join(
+        chunk
+        for chunk in re.split(r'\n\n(?=<chunk id=")', document)
+        if chunk.partition(">\n")[2].removesuffix("\n</chunk>") in passages
+    )
+
+
 def _last_searchable_text(messages):
     """The most recent EARLIER user turn that names something to search for, or None."""
     try:
