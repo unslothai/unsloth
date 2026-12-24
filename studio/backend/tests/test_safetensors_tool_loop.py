@@ -3421,6 +3421,7 @@ class TestGGUFSafetensorsHealingParity:
             "I'll remember that and save it to memory.",
             "I'll remember that by updating the notes file.",
             "From now on I'll use tabs, let me update the file.",
+            "From now on I'll use tabs, and I'll update the file now.",
             "Next time I'll ask first. For now I'll search the docs.",
             'I\'ll search for "Next Time I Fall" lyrics.',
             "Now I have to call web_search",

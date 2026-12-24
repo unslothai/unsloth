@@ -251,7 +251,7 @@ _STANDING_PROMISE = re.compile(
     r"(?i)\b(?:i['’]ll|i\s+will)\s+(?:(?:also|always|definitely)\s+)?"
     r"(?:remember\b(?!\s+to\b)|(?:keep|bear)\s+(?:that|this|it|them|these|those)\s+in\s+mind\b)"
     r"(?![^.!?\n]*\b(?:and|then|by|let me|now)\b(?!\s+on\b))"
-    r"|(?<![^.!?\n])(?![^.!?\n]*\blet me\b)[^.!?\n\"`“]*\b(?:from\s+now\s+on|going\s+forward|next\s+time"
+    r"|(?<![^.!?\n])(?![^.!?\n]*\b(?:let me|now)\b(?!\s+on\b))[^.!?\n\"`“]*\b(?:from\s+now\s+on|going\s+forward|next\s+time"
     r"|in\s+(?:all\s+|any\s+)?future\s+(?:repl(?:y|ies)|answers?|messages?|sessions?|chats?|turns?))\b[^.!?\n]*"
 )
 
