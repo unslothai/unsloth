@@ -1136,6 +1136,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         for c in caps.CELLS
         if c.name.startswith("MoE ")
         and not c.name.endswith((", block compile", ", Unsloth checkpoint", ", multimodal"))
+        and ", two stages" not in c.name
     ]
     assert len(moe) == len(caps.MOE_FAMILIES) * 4 * 2 * 8
     proven = sorted(c.name for c in moe if not c.missing())
@@ -1223,7 +1224,8 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     finally:
         del os.environ["UNSLOTH_CP_ROUTER_AUX"]
     # Pipeline parallel carries the Qwen3-MoE router auxiliary loss (tests/test_pp_moe_aux_gloo.py): gpipe /
-    # 1f1b, one stage per rank, aux on or off; other families, full finetuning and checkpointing stay refused.
+    # 1f1b, one stage per rank, aux on or off; other families, full finetuning and checkpointing over more than two
+    # stages stay refused.
     for aux in (True, False):
         for schedule in ("gpipe", "1f1b"):
             pp_q = _q(pp = 2, pp_schedule = schedule, router_aux_loss = aux, **moe_q)
@@ -1265,7 +1267,8 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     with pytest.raises(NotImplementedError, match = r"^Unsloth: pp x mode"):
         caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**moe_q, "mode": "full"}))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(pp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))
+        caps.check(_q(pp = 4, pp_schedule = "gpipe", memory = "gc", **moe_q))
+    caps.check(_q(pp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))  # two stages: proven
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
         caps.check(_q(pp = 2, dp = 2, pp_schedule = "gpipe", **moe_q))
     # Tensor parallel MoE runs (main's tp_native support): reported, not refused.
