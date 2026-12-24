@@ -4628,8 +4628,8 @@ def _h3_sink_decode_vae_gb(
     references: Any = None,
     rows: int = 1,
 ) -> Optional[float]:
-    """Built VAE GB when this request's decode streams into a host uint8 clip (its length then costs the card nothing),
-    else None, which keeps the full-clip price. So do references, as the denoise price does not count their rows."""
+    """Built VAE GB when this request's decode streams into a host uint8 clip, else None: the full-clip price.
+    References keep that price too: the denoise price does not count their rows."""
     from .video_minimax_h3 import h3_sink_decode_floor_enabled
 
     pipe = getattr(state, "pipe", None)
@@ -20386,7 +20386,8 @@ class VideoBackend:
                                 f"MiniMax-H3 needs about {required_vram_gb:.1f} GB available "
                                 f"VRAM for {width}x{height} at {frames} frames; "
                                 f"{max(0.0, available_vram_gb):.1f} GB is available. Lower the resolution "
-                                "or duration, or load the GGUF artifact."
+                                "or duration, or load the GGUF artifact. Closing other programs that use the "
+                                "GPU also helps."
                             )
 
                         check_host_ram(int(getattr(residency, "released_bytes", 0) or 0))

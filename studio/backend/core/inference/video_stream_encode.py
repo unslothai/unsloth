@@ -1044,7 +1044,7 @@ def open_h3_stream_encode(
 
 
 def h3_decode_streams_to_host(pipe: Any, fps: int) -> bool:
-    """Whether a MiniMax-H3 render of ``pipe`` decodes into a host uint8 clip: asks the session the render opens."""
+    """Whether a render of ``pipe`` decodes into a host uint8 clip, asked of the session the render itself opens."""
     session = open_h3_stream_encode(pipe, fps, engage = True)
     if session is None:
         return False

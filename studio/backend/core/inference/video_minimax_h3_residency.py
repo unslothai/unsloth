@@ -27,8 +27,7 @@ H3_VAE_DECODE_GB = 6.0
 H3_VAE_DECODE_BASE_GB = 5.2
 H3_VAE_DECODE_GB_PER_MPIXEL_FRAME = 0.035
 H3_PHASE_OVERHEAD_GB = 1.8
-#   a decode that sends each chunk to a host uint8 clip keeps one chunk on the card, not the clip: 0.87 GB beside the
-#   VAE weights at 864x480x124, 1.10 GB at 1344x768x192 and x243 (L4, A100)
+#   a decode into a host uint8 clip keeps one chunk on the card: 0.87 GB beside the VAEs at 864x480, 1.10 at 1344x768
 H3_VAE_SINK_DECODE_BASE_GB = 0.75
 H3_VAE_SINK_DECODE_GB_PER_MPIXEL = 0.4
 #   top-level group: 0.81 GB int8

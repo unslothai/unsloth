@@ -28,7 +28,6 @@ from core.inference import video_minimax_h3_vae as h3_vae  # noqa: E402
 diffusers = pytest.importorskip("diffusers")
 
 FLOOR = "UNSLOTH_H3_SINK_DECODE_FLOOR"
-ROW = "UNSLOTH_H3_DIFFUSERS_8GB_TIER"
 ROW_12GB = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
 SINK = "UNSLOTH_H3_VAE_U8_SINK"
 # Built int8 VAEs (video 4.00 + audio 0.61 GB), from the "pinned swap" log lines.
@@ -45,10 +44,17 @@ class _PastTheGuard(Exception):
 
 @pytest.fixture(autouse = True)
 def _linux(monkeypatch):
-    for name in (FLOOR, ROW, ROW_12GB, SINK, "UNSLOTH_H3_DIFFUSERS_WIDE_TIERS"):
+    for name in (FLOOR, ROW_12GB, SINK, "UNSLOTH_H3_DIFFUSERS_WIDE_TIERS"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(path_utils, "_is_wsl", lambda: False)
+
+
+def _run_on(monkeypatch, system):
+    if system == "WSL2":
+        monkeypatch.setattr(path_utils, "_is_wsl", lambda: True)
+    else:
+        monkeypatch.setattr(platform, "system", lambda: system)
 
 
 def _offered(
@@ -82,15 +88,15 @@ def test_the_others_keep_the_gguf(gpu_gib, ram_gib, nvidia, name):
     assert not _offered(gpu_gib, ram_gib, nvidia, name)
 
 
-@pytest.mark.parametrize("switch", [ROW, FLOOR])
-def test_a_switch_hides_the_row_and_keeps_the_12_gb_one(monkeypatch, switch):
-    monkeypatch.setenv(switch, "0")
+def test_the_switch_hides_the_row_and_keeps_the_12_gb_one(monkeypatch):
+    monkeypatch.setenv(FLOOR, "0")
     assert not _offered(8.0, 54.0)
     assert _offered(12.0, 54.0)
 
 
-def test_windows_keeps_its_rows(monkeypatch):
-    monkeypatch.setattr(platform, "system", lambda: "Windows")
+@pytest.mark.parametrize("system", ["Windows", "WSL2"])
+def test_windows_and_wsl_keep_their_rows(monkeypatch, system):
+    _run_on(monkeypatch, system)
     monkeypatch.setenv(ROW_12GB, "1")
     assert not _offered(8.0, 54.0)
     assert _offered(12.0, 54.0)
@@ -231,10 +237,13 @@ def test_without_the_streamed_decode_the_refusal_stands(monkeypatch, switch):
     assert not _render(monkeypatch, RTX_3070_FREE_GB, 864, 480, 124)[0]
 
 
-def test_amd_and_windows_keep_the_refusal(monkeypatch):
-    with monkeypatch.context() as m:
-        m.setattr(platform, "system", lambda: "Windows")
-        assert not _render(m, RTX_3070_FREE_GB, 864, 480, 124)[0]
+@pytest.mark.parametrize("system", ["Windows", "WSL2"])
+def test_windows_and_wsl_keep_the_refusal(monkeypatch, system):
+    _run_on(monkeypatch, system)
+    assert not _render(monkeypatch, RTX_3070_FREE_GB, 864, 480, 124)[0]
+
+
+def test_amd_keeps_the_refusal(monkeypatch):
     monkeypatch.setattr(torch.version, "hip", "7.2", raising = False)
     assert not _render(monkeypatch, RTX_3070_FREE_GB, 864, 480, 124)[0]
 

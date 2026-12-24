@@ -529,25 +529,20 @@ H3_DIFFUSERS_CATALOG_TIER_RAM_GIB = 80.0
 # Measured with 11.6 GiB free on 12 GB NVIDIA cards; Windows, WSL2 and laptops are unmeasured, so they stay off unless the switch is "1".
 H3_12GB_TIER_ENV = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
 H3_12GB_TIER_GPU_GIB = 11.5
-# 8 and 10 GB cards take the 12 GB row's rules (Linux, no laptop) and need the streamed decode's price to render at all.
-H3_8GB_TIER_ENV = "UNSLOTH_H3_DIFFUSERS_8GB_TIER"
+# 8 and 10 GB cards under the same rules: they render only with the streamed decode's price.
 H3_8GB_TIER_GPU_GIB = 7.5
-# "0": the refusal charges every decode as a whole clip on the card, as before; the 8 GB row then goes too.
+# "0": the request check charges every decode as a whole clip on the card, and the 8 GB row goes with it.
 H3_SINK_DECODE_FLOOR_ENV = "UNSLOTH_H3_SINK_DECODE_FLOOR"
 
 
 def h3_sink_decode_floor_enabled() -> bool:
-    """Windows keeps the old price: card memory counts against RAM plus page file there and long clips ran out of it."""
+    """Linux only: on Windows and WSL2 card memory also counts against the PC's RAM, and long clips ran out of it."""
     value = os.environ.get(H3_SINK_DECODE_FLOOR_ENV, "").strip().lower()
-    return platform.system() != "Windows" and value not in ("0", "off", "false", "no")
+    if value in ("0", "off", "false", "no") or platform.system() != "Linux":
+        return False
+    from utils.paths.path_utils import _is_wsl
 
-
-def h3_8gb_tier_applies(laptop: bool = False) -> bool:
-    return (
-        h3_12gb_tier_applies(laptop)
-        and h3_sink_decode_floor_enabled()
-        and os.environ.get(H3_8GB_TIER_ENV, "").strip().lower() not in ("0", "off", "false", "no")
-    )
+    return not _is_wsl()
 
 
 def h3_12gb_tier_applies(laptop: bool = False) -> bool:
@@ -623,7 +618,7 @@ def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[d
         tiers.append(
             {
                 "gpu_gb": H3_8GB_TIER_GPU_GIB
-                if h3_8gb_tier_applies(laptop)
+                if h3_sink_decode_floor_enabled()
                 else H3_12GB_TIER_GPU_GIB,
                 "system_ram_gb": ram_gib,
                 "requires_quantised_streaming": True,
