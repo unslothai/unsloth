@@ -395,11 +395,11 @@ def test_rows_without_a_picture_are_left_out():
 
 
 @pytest.mark.parametrize("marker", ["", "<image>\n"])
-@pytest.mark.parametrize("address", ["images", "image_url"])
-def test_the_picture_itself_is_used_before_its_address(address, marker):
-    url = "https://example.invalid/a.png"
+@pytest.mark.parametrize("address", ["https://example.invalid/a.png", "images/001.png"])
+@pytest.mark.parametrize("column", ["images", "image_url"])
+def test_the_picture_itself_is_used_before_its_address(column, address, marker):
     row = {
-        address: [url] if address == "images" else url,
+        column: [address] if column == "images" else address,
         "image": _image(),
         "messages": _messages(f"{marker}What is wrong?"),
     }
@@ -414,8 +414,11 @@ def test_two_addresses_are_not_replaced_by_one_picture():
     assert detect_vlm_dataset_structure(rows)["image_column"] == "images"
 
 
-def test_a_picture_file_is_not_replaced_by_the_mask_beside_it():
-    rows = [{"image": "images/001.png", "image_mask": _image(), "messages": _messages()}]
+@pytest.mark.parametrize("marker", ["", "<image>\n"])
+@pytest.mark.parametrize("address", ["https://example.invalid/a.png", "images/001.png"])
+@pytest.mark.parametrize("mask", ["image_mask", "mask image", "depth"])
+def test_an_address_is_not_replaced_by_the_mask_beside_it(mask, address, marker):
+    rows = [{"image": address, mask: _image(), "messages": _messages(f"{marker}What is wrong?")}]
 
     assert detect_vlm_dataset_structure(rows)["image_column"] == "image"
 
