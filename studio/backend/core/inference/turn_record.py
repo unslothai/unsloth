@@ -567,9 +567,13 @@ def _without_lead_in(first: str, others: list[str]) -> list[str]:
 
 
 def _telling(units: list[_Unit]) -> frozenset:
-    counts = Counter(feature for unit in units for feature in unit.features)
-    common = max(_COMMON, len(units) * _COMMON_SHARE)
-    return frozenset(feature for feature, count in counts.items() if count <= common)
+    """Words of the request that few passages have, also without what the model wrote in between."""
+    telling = {feature for unit in units for feature in unit.features}
+    for some in (units, [unit for unit in units if not unit.own]):
+        counts = Counter(feature for unit in some for feature in unit.features)
+        common = max(_COMMON, len(some) * _COMMON_SHARE)
+        telling -= {feature for feature, count in counts.items() if count > common}
+    return frozenset(telling)
 
 
 def _ranked(units: list[_Unit], items: list[frozenset]) -> tuple[list[_Unit], int]:
@@ -1061,7 +1065,13 @@ class _Draft:
         common: list[_Unit] = []
         if unusual:
             telling = _telling(units)
-            common = [u for u in ranked if not u.features & telling and _gives_value(u)]
+            said = Counter(unit.text for unit in units)
+            common = [
+                unit
+                for unit in sorted(units, key = lambda unit: (unit.own, unit.order))
+                # "Status: final" on each page tells nothing.
+                if not unit.features & telling and said[unit.text] < _COMMON and _gives_value(unit)
+            ]
             ranked = [unit for unit in ranked if unit.features & telling]
         last = live[-1:]
         doing = " ".join(
@@ -1103,18 +1113,18 @@ class _Draft:
             )
             left = spare - taken - len(_UNUSUAL) - 1
             # Values asked for that every result has: first if half the room holds all, else in the rest.
-            asked, used = _fill(common, left / 2, left / 2, 0, lines, named)
-            if len(asked) < len(common):
+            values = [unit for unit in common if not unit.own]
+            asked, used = _fill(values, left / 2, left / 2, 0, lines, named)
+            if len(asked) < len(values):
                 asked, used = [], 0
             held = {id(unit) for unit in (*picked, *asked)}
             rest = [unit for unit in unusual if id(unit) not in held]
             others, more = _fill(rest, left - used, left - used, 0, lines, named)
             missing = len(others) < len(rest) or any(unit not in picked for unit in ranked[:leads])
-            if not asked:
-                held = {id(unit) for unit in others}
-                asked = [unit for unit in common if id(unit) not in held]
-                asked = _fill(asked, left - more, left - more, 0, lines, named)[0]
-            picked = [*picked, *asked]
+            held.update(id(unit) for unit in others)
+            rest = [unit for unit in common if id(unit) not in held]
+            rest = _fill(rest, left - used - more, left - used - more, 0, lines, named)[0]
+            picked = [*picked, *asked, *rest]
             parts = [picked, recent, [], others]
             left = chars - _size(notes.texts(listed, *parts)) - len(_OVERVIEW) - 1
             if not brief and not recent and not unusual and left >= _RECENT_MIN_CHARS:

@@ -809,6 +809,29 @@ def test_long_addresses_do_not_cost_the_record():
     assert "Harbour fee: 412 euros" in json.dumps(prompt)
 
 
+@pytest.mark.parametrize("note", ["", "So far I have the revenue of {} plants. Next report."])
+def test_what_the_model_says_between_pages_does_not_cost_their_values(note):
+    pages = [
+        call(
+            i,
+            body = f"# Plant {i}\n\nRevenue was {i * 37 + 401} million.\n\n"
+            + "A heron nests above the turbine hall.\n\n" * (i == 3)
+            + "Report status: final\n\nBudget: approved\n\n"
+            + "The board met and closed the books of the plant as usual.\n" * 40,
+            note = note.format(i),
+            url = f"https://example.org/plant-{i}",
+        )
+        for i in range(1, 13)
+    ]
+    _, prompts, resets = loop(
+        "Open each of these 12 reports and then list the revenue of every plant.", pages
+    )
+    assert resets
+    for read, prompt in enumerate(prompts, 1):
+        text = "\n".join(str(message["content"]) for message in prompt)
+        assert [i for i in range(1, read + 1) if f"{i * 37 + 401} million" not in text] == []
+
+
 @pytest.mark.parametrize(
     "line",
     [
