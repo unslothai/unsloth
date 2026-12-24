@@ -29,7 +29,7 @@ import { reopenClosedTab } from "./native-support";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { SurfaceMenuItems } from "./surface-tab";
 import { usePanelRunning } from "./surfaces";
-import { chatTabs, currentEntry, useBrowserStore } from "./store";
+import { useBrowserStore } from "./store";
 
 // Long enough that passing over the button, or crossing the gap to the menu, doesn't toggle it.
 const HOVER_OPEN_MS = 150;
@@ -84,14 +84,7 @@ export function BrowserToggleButton({
     clearTimer();
     restore.current = null;
     setMenuOpen(false);
-    const state = useBrowserStore.getState();
-    const page = [...chatTabs(state)].reverse().find((tab) => currentEntry(tab).kind === "web");
-    if (!page) {
-      openNewTab("split");
-      return;
-    }
-    state.activateTab(page.id);
-    state.openPanel();
+    useBrowserStore.getState().openBrowser();
   };
   // The chat stays mounted on other pages: its shortcuts only work while it is shown.
   useShortcut(

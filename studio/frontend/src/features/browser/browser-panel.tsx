@@ -189,6 +189,7 @@ import {
   cachedPage,
   chatTabs,
   currentEntry,
+  isWebStart,
   entryKey,
   pageDownload,
   useBrowserStore,
@@ -422,7 +423,7 @@ function useTabTitle() {
   return (tab: BrowserTab, entry: BrowserEntry) => {
     if (tab.customTitle) return tab.customTitle;
     if (tab.title) return tab.title;
-    if (entry.kind === "newtab") return t("browser.newTab");
+    if (entry.kind === "newtab") return t(isWebStart(entry) ? "browser.title" : "browser.newTab");
     if (entry.kind === "internal") return t(`browser.pages.${entry.page}`);
     if (entry.kind === "surface") return t(views[entry.surface]?.title ?? "browser.newTab");
     return entry.kind === "web" ? hostOf(entry.url) : entry.name;
@@ -908,7 +909,7 @@ function AddressBar({
     // Each request once: the bar remounts per tab, and refocusing would leave it editing.
     if (focusSequence === handledFocusSequence) return;
     const input = inputRef.current;
-    if (!input || (!hero && tab && currentEntry(tab).kind === "newtab")) return;
+    if (!input || (!hero && tab && currentEntry(tab).kind === "newtab" && !isWebStart(currentEntry(tab)))) return;
     if (hero && tab && useBrowserStore.getState().activeTabId !== tab.id) return;
     handledFocusSequence = focusSequence;
     input.focus();
@@ -2928,7 +2929,8 @@ export const BrowserPanel = memo(function BrowserPanel({
     }
   };
   const fileTab = activeEntry?.kind === "file";
-  const surfaceShown = activeEntry?.kind === "surface" || activeEntry?.kind === "newtab";
+  const surfaceShown =
+    activeEntry?.kind === "surface" || (activeEntry?.kind === "newtab" && !isWebStart(activeEntry));
   const floatingFileControls = activeEntry?.kind === "file" && !usesBrowserChrome(activeEntry);
   const documentShown = fileTab || Boolean(activeTab?.documentType);
   const deviceWidth =

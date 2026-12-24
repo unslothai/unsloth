@@ -53,3 +53,30 @@ test("the panel button's menu has one way to the browser, and offers research an
   assert.match(menu, /canReopen \? \(\s*<DropdownMenuItem onSelect=\{reopenClosedTab\}>/);
   assert.match(readSrc("features/browser/surface-tab.tsx"), /MENU_ORDER[^=]*= \[\.\.\.SURFACE_ORDER, "research"\]/);
 });
+
+test("Browser opens its start page in place of a blank tab, then returns to it or to the page it became", () => {
+  const entries = () => chatTabs(state()).map(currentEntry);
+  state().newTab();
+  state().openBrowser();
+  assert.deepEqual(entries(), [{ kind: "newtab", web: true }]);
+  const start = active();
+  state().newTab();
+  state().openBrowser();
+  assert.equal(active(), start);
+  assert.equal(chatTabs(state()).length, 2);
+  state().navigate(start, { url: "https://one.example/" });
+  state().newTab();
+  state().openBrowser();
+  assert.equal(active(), start);
+  assert.equal(entries()[0].kind, "web");
+});
+
+test("the browser's start page outlives a reload and a switch to another chat", () => {
+  state().openBrowser();
+  const { chat } = state();
+  const kept = parseTabSession(serializeTabSession(state()));
+  assert.deepEqual(kept.tabs.at(-1)?.history, [{ kind: "newtab", web: true }]);
+  state().showChat("another-chat");
+  state().showChat(chat);
+  assert.deepEqual(chatTabs(state()).map(currentEntry), [{ kind: "newtab", web: true }]);
+});
