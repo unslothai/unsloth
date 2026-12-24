@@ -424,3 +424,23 @@ def test_a_remote_media_model_is_not_listed(monkeypatch):
     instance = linked_instances_db.create_instance("gpu", "https://example.com", REMOTE_KEY)
     result = asyncio.run(linked_instances.probe(instance))
     assert [m["id"] for m in result["models"]] == ["qwen", "gemma"]
+
+
+def test_responses_api_replies_are_recorded(monkeypatch):
+    seen = {"text": [], "first": 0, "usage": []}
+    monitor = linked_instances.api_monitor
+    monkeypatch.setattr(monitor, "append_reply", lambda _id, text, **_: seen["text"].append(text))
+    monkeypatch.setattr(monitor, "mark_first_token", lambda _id: seen.update(first = 1))
+    monkeypatch.setattr(monitor, "set_usage", lambda _id, **usage: seen["usage"].append(usage))
+    usage = {"input_tokens": 3, "output_tokens": 5}
+    for event in (
+        {"type": "response.created", "response": {"usage": None}},
+        {"type": "response.reasoning_text.delta", "delta": "hm"},
+        {"type": "response.output_text.delta", "delta": "hi"},
+        {"type": "response.completed", "response": {"usage": usage}},
+    ):
+        linked_instances._record_sse_line("e", f"data: {json.dumps(event)}")
+    message = {"type": "message", "content": [{"type": "output_text", "text": "yo"}]}
+    linked_instances._record_json("e", {"output": [message], "usage": usage})
+    counted = {"prompt_tokens": 3, "completion_tokens": 5}
+    assert seen == {"text": ["hi", "yo"], "first": 1, "usage": [counted, counted]}

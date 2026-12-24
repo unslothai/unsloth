@@ -495,6 +495,15 @@ def _colab(session: str, auth: Optional[str], *args: str) -> str:
     return f"mkdir -p {CONFIG_DIR} && " + " ".join(parts)
 
 
+def _allocate(session: str, auth: Optional[str], gpu: str) -> str:
+    """`colab new`, then stop the VM if nobody reads the output any more: Studio quit meanwhile."""
+    new = _colab(session, auth, "new", "-s", session, "--gpu", gpu)
+    stop = _colab(session, auth, "stop", "-s", session)
+    return (
+        f"{new}; rc=$?; trap '' PIPE; echo 2>/dev/null || {{ {stop}; }} >/dev/null 2>&1; exit $rc"
+    )
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -653,7 +662,7 @@ def _run_job(job: LaunchJob) -> None:
         result = _step(
             job,
             runner,
-            _colab(job.session, auth, "new", "-s", job.session, "--gpu", job.gpu),
+            _allocate(job.session, auth, job.gpu),
             timeout = ALLOCATE_TIMEOUT,
             # Killed between Google assigning the VM and the CLI saving it, `colab stop` can't find it.
             interruptible = False,

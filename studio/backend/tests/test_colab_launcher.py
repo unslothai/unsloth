@@ -738,7 +738,7 @@ def test_exit_waits_for_a_failed_launch_to_stop_its_vm(monkeypatch):
     stopping, release = threading.Event(), threading.Event()
 
     def run_shell(runner, script, **kwargs):
-        if " stop " in script:
+        if " stop " in script and " new " not in script:
             stopping.set()
             release.wait(10)
         return fake(runner, script, **kwargs)
@@ -752,3 +752,31 @@ def test_exit_waits_for_a_failed_launch_to_stop_its_vm(monkeypatch):
     cl._stop_unfinished_launch()
     assert fake.kinds()[-1] == "stop" and cl.list_sessions() == []
     assert cl.current_job()["state"] == "failed"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason = "needs bash")
+@pytest.mark.parametrize("studio_quit", [True, False])
+def test_a_vm_allocated_after_studio_quit_is_stopped(tmp_path, studio_quit):
+    bindir = tmp_path / ".local" / "bin"
+    bindir.mkdir(parents = True)
+    colab, calls, go = bindir / "colab", tmp_path / "calls", tmp_path / "go"
+    colab.write_text(
+        f"#!/bin/sh{NL}"
+        f'case " $* " in *" new "*) while [ ! -e "{go}" ]; do sleep 0.1; done ;; esac{NL}'
+        f'echo "$*" >> "{calls}"{NL}'
+    )
+    colab.chmod(0o755)
+    argv = cl.Runner("native").argv(cl._allocate("unsloth-a", "oauth2", "L4"))
+    proc = subprocess.Popen(
+        [shutil.which("bash"), *argv[1:]],
+        stdout = subprocess.PIPE,
+        env = {**os.environ, "HOME": str(tmp_path)},
+    )
+    if studio_quit:
+        proc.stdout.close()
+    go.touch()
+    if not studio_quit:
+        proc.stdout.read()
+    assert proc.wait(20) == 0
+    ran = calls.read_text()
+    assert " new " in ran and (" stop " in ran) is studio_quit

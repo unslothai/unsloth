@@ -154,7 +154,7 @@ def _record_usage(entry_id: str, usage: object) -> None:
 
 
 def _record_json(entry_id: str, payload: object) -> None:
-    """Reply text and usage from an OpenAI or Anthropic response body."""
+    """Reply text and usage from a chat, Responses or Anthropic response body."""
     if not isinstance(payload, dict):
         return
     text = ""
@@ -163,6 +163,14 @@ def _record_json(entry_id: str, payload: object) -> None:
         text = (choices[0].get("message") or {}).get("content") or choices[0].get("text") or ""
     elif isinstance(payload.get("content"), list):
         text = "".join(b.get("text", "") for b in payload["content"] if isinstance(b, dict))
+    elif isinstance(payload.get("output"), list):
+        text = "".join(
+            part.get("text", "")
+            for item in payload["output"]
+            if isinstance(item, dict) and item.get("type") == "message"
+            for part in item.get("content") or []
+            if isinstance(part, dict)
+        )
     if isinstance(text, str):
         api_monitor.append_reply(entry_id, text, stamp_first_token = False)
     _record_usage(entry_id, payload.get("usage"))
@@ -188,12 +196,20 @@ def _record_sse_line(entry_id: str, line: str) -> Optional[dict]:
         delta = event.get("delta") or {}
         text = delta.get("text") or ""
         thinking = bool(delta.get("thinking"))
+    elif event.get("type") == "response.output_text.delta":
+        text = event.get("delta") or ""
+    elif str(event.get("type")).startswith("response.reasoning"):
+        thinking = bool(event.get("delta"))
     if isinstance(text, str) and text:
         api_monitor.append_reply(entry_id, text)
     elif thinking:
         # A reasoning model's first tokens are thinking; without this TTFT waits for the answer.
         api_monitor.mark_first_token(entry_id)
-    _record_usage(entry_id, event.get("usage") or (event.get("message") or {}).get("usage"))
+    # Anthropic nests usage under "message", the Responses API under "response".
+    nested = event.get("message") or event.get("response")
+    _record_usage(
+        entry_id, event.get("usage") or (nested.get("usage") if isinstance(nested, dict) else None)
+    )
     return event
 
 
