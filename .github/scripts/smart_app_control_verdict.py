@@ -55,7 +55,7 @@ def collect(
     grace: float,
     poll: float,
 ) -> dict:
-    """Wait for every machine, but not for one that hangs: they start together, so the real use must be over `use` seconds after the first answer about the installers, and by then `grace` seconds are enough for the others. A refusal ends the wait."""
+    """Wait for every machine, but not for one that hangs: the real use must be over `use` seconds after the last answer about the installers (a runner can start minutes late), and then `grace` seconds are enough for the others. A refusal ends the wait."""
     reports: dict[str, dict] = {}
     seen: set[int] = set()
     start = time.monotonic()
@@ -68,13 +68,13 @@ def collect(
                     print(f"{name}: not about these files, ignored", flush = True)
                     continue
                 reports[name] = report
+                if name.startswith(STARTS) and "verdict" in report:
+                    answered = time.monotonic()
                 print(f"{name}: {'answered' if proven(report) else 'cannot tell'}", flush = True)
         except (subprocess.SubprocessError, OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
             print(f"could not read the reports, trying again: {e}", flush = True)
         now = time.monotonic()
         done = [report for name, report in reports.items() if name.startswith(USE)]
-        if answered is None and any("verdict" in report for report in reports.values()):
-            answered = now
         if finished is None and len(done) >= uses:
             finished = now
         if (

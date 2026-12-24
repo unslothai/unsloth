@@ -278,6 +278,12 @@ def test_a_hung_machine_costs_only_the_grace_time(tmp_path, monkeypatch, capsys)
     assert "::warning::Only 2 of 3 machines could check" in capsys.readouterr().out
 
 
+def test_a_runner_that_starts_late_still_gets_its_time(tmp_path, monkeypatch):
+    # Seen on staging: the machine that uses the app answered four minutes after the first one.
+    uploads = [_starts(2, 200), _starts(3, 430), *_machine(1, 450, 945)]
+    assert _run(tmp_path, monkeypatch, uploads) == (0, 945)
+
+
 def test_a_machine_that_hangs_in_the_real_use_still_answers_for_the_installers(
     tmp_path, monkeypatch, capsys
 ):
