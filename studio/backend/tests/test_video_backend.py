@@ -8850,9 +8850,8 @@ def test_h3_reference_video_trim_seeks_and_stops_both_decoders(monkeypatch):
             return self.inner.seek(*args, **kwargs)
 
         def decode(self, *args, **kwargs):
-            media_type = "video" if "video" in kwargs else "audio"
             for frame in self.inner.decode(*args, **kwargs):
-                self.decoded[media_type] += 1
+                self.decoded["video" if isinstance(frame, av.VideoFrame) else "audio"] += 1
                 yield frame
 
         def __enter__(self):
@@ -8862,6 +8861,7 @@ def test_h3_reference_video_trim_seeks_and_stops_both_decoders(monkeypatch):
         def __exit__(self, *args):
             return self.inner.__exit__(*args)
 
+    monkeypatch.setenv("UNSLOTH_VIDEO_DECODE_THREADS", "0")  # the stand-in counts decode()
     monkeypatch.setattr(av, "open", _CountingContainer)
     frames, waveform, sample_rate = decode_h3_reference_video(
         blob,
@@ -9244,6 +9244,7 @@ def test_h3_reference_video_falls_back_when_timestamps_are_missing(monkeypatch):
         def __exit__(self, *exc):
             return self._container.__exit__(*exc)
 
+    monkeypatch.setenv("UNSLOTH_VIDEO_DECODE_THREADS", "0")  # the stand-in replaces decode()
     monkeypatch.setattr(av, "open", lambda *a, **k: _PtsLess(real_open(*a, **k)))
 
     frames, _, _ = h3.decode_h3_reference_video(

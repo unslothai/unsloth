@@ -20,11 +20,14 @@ NONFINITE_CHECK_ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
 # "0" reads clips with non-square pixels in their stored shape (squeezed or stretched).
 PIXEL_ASPECT_ENV = "UNSLOTH_VIDEO_PIXEL_ASPECT"
 _WIDEN_MAX = 4096
-# "0" decodes clips without frame threads: one core for the usual one-slice-per-frame H.264 / HEVC clip.
+# "0" decodes clips without frame threads: one core for the usual one-slice-per-frame H.264 clip.
 DECODE_THREADS_ENV = "UNSLOTH_VIDEO_DECODE_THREADS"
 # Each frame thread holds about one more decoded frame (12 MB at 4K).
 _DECODE_THREADS_MAX = 8
-_FRAME_THREADED_CODECS = frozenset(("h264", "hevc", "vp9"))
+# Larger frames (8K) keep the plain decode: 8 more of them could take 800 MB.
+_DECODE_THREADS_MAX_PIXELS = 5120 * 2880
+# Not HEVC: a damaged clip then gives other pixels, and FFmpeg reports nothing.
+_FRAME_THREADED_CODECS = frozenset(("h264", "vp9"))
 _DAMAGED = "damaged clip, decoding it again without frame threads"
 
 
@@ -33,10 +36,12 @@ class _ThreadedDecode:
         from utils.cpu_threads import _usable_cpus
 
         self.threads = min(_usable_cpus(), _DECODE_THREADS_MAX)
+        self.engaged = False
         self.damaged = False
         self.restart()
 
     def restart(self) -> None:
+        self.started = False
         self.packets = 0
         self.waiting: collections.deque = collections.deque(maxlen = 64)
 
@@ -53,7 +58,16 @@ def decoded_frames(container: Any, stream: Any) -> Iterator[Any]:
         yield from container.decode(stream)
         return
     state.restart()
-    for packet in container.demux(stream):
+    packets = container.demux(stream)
+    while True:
+        try:
+            packet = next(packets)
+        except StopIteration:
+            return
+        except Exception:
+            # The plain decode had already given the frames still in the frame threads.
+            state.damaged = True
+            raise
         yield from packet_frames(packet)
 
 
@@ -61,7 +75,14 @@ def packet_frames(packet: Any) -> Iterator[Any]:
     """``packet.decode()``, on several cores inside a ``frame_threads_first`` function."""
     state = _threaded_decode.get()
     codec = packet.stream.codec_context
-    if state is None or state.threads < 2 or codec.name not in _FRAME_THREADED_CODECS:
+    if state is not None and not codec.is_open:
+        state.engaged = (
+            state.threads > 1
+            and packet.is_keyframe
+            and codec.name in _FRAME_THREADED_CODECS
+            and codec.width * codec.height <= _DECODE_THREADS_MAX_PIXELS
+        )
+    if state is None or not state.engaged:
         yield from packet.decode()
         return
     from av.error import FFmpegError
@@ -69,6 +90,13 @@ def packet_frames(packet: Any) -> Iterator[Any]:
     if not codec.is_open:
         codec.thread_type = "AUTO"
         codec.thread_count = state.threads
+        # An error the plain decode hides in the picture ends this one: the hidden pixels differ.
+        codec.options = {**(codec.options or {}), "err_detect": "explode"}
+    # A read from between two keyframes (a seek in a transport stream) starts on pictures it has to make up.
+    if getattr(packet, "is_corrupt", False) or not (state.started or packet.is_keyframe):
+        state.damaged = True
+        raise RuntimeError(_DAMAGED)
+    state.started = True
     last = not packet.size
     if not last and not getattr(packet, "is_discard", False):
         state.packets += 1
@@ -110,7 +138,10 @@ def frame_threads_first(fn: Callable[..., Any]) -> Callable[..., Any]:
                 raise
         finally:
             _threaded_decode.reset(token)
-        return fn(*args, **kwargs) if state.damaged else result
+        if not state.damaged:
+            return result
+        result = None  # not held during the second read
+        return fn(*args, **kwargs)
 
     return run
 

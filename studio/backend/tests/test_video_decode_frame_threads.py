@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import random
+import types
 
 import pytest
 
@@ -213,3 +215,94 @@ def test_one_cpu_or_the_switch_keeps_the_plain_decode(
     monkeypatch.setenv(video_frames.DECODE_THREADS_ENV, switch)
     video_restyle.frames_from_video(clip_bytes)
     assert ["SLICE" in str(codec.thread_type) for codec in opened] == [True]
+
+
+def _stream_time_seek(blob):
+    """Every frame after a seek; a transport stream seek can land between two keyframes."""
+
+    @video_frames.frame_threads_first
+    def run():
+        with av.open(io.BytesIO(blob)) as src:
+            stream = src.streams.video[0]
+            src.seek(int(stream.start_time + 1.7 / stream.time_base), stream = stream)
+            return [
+                (f.pts, f.to_ndarray().tobytes()) for f in video_frames.decoded_frames(src, stream)
+            ]
+
+    return run()
+
+
+def test_a_read_from_between_keyframes_is_the_plain_one(clip_bytes, opened, monkeypatch):
+    out = io.BytesIO()
+    with av.open(io.BytesIO(clip_bytes)) as src, av.open(out, "w", format = "mpegts") as dst:
+        stream = dst.add_stream("libx264", rate = FPS)
+        stream.width, stream.height, stream.pix_fmt = 320, 192, "yuv420p"
+        stream.options = {"bf": "2", "g": "200", "threads": "1"}
+        for frame in src.decode(video = 0):
+            for packet in stream.encode(frame):
+                dst.mux(packet)
+        for packet in stream.encode():
+            dst.mux(packet)
+    opened.clear()
+    threaded = _stream_time_seek(out.getvalue())
+    assert "SLICE" in str(opened[-1].thread_type)
+    monkeypatch.setenv(video_frames.DECODE_THREADS_ENV, "0")
+    assert threaded == _stream_time_seek(out.getvalue())
+
+
+@pytest.mark.parametrize("site", ["restyle", "continuation", "h3_reference", "last_frame"])
+def test_a_cut_clip_gives_the_same_pixels(site, clip_bytes, monkeypatch, tmp_path):
+    monkeypatch.setattr("utils.cpu_threads._usable_cpus", lambda: 4)
+    blob = _damaged(clip_bytes, "truncated")
+    threaded = _outcome(site, blob, tmp_path)
+    monkeypatch.setenv(video_frames.DECODE_THREADS_ENV, "0")
+    assert threaded == _outcome(site, blob, tmp_path)
+
+
+def test_a_file_that_breaks_off_still_gives_the_frames_before_the_break(clip_bytes, opened):
+    """The frames still in the frame threads when reading fails are not lost."""
+
+    @video_frames.frame_threads_first
+    def first_frames(count):
+        with av.open(io.BytesIO(clip_bytes)) as src:
+
+            def demux(stream):
+                for number, packet in enumerate(src.demux(stream)):
+                    if number == 20:
+                        raise OSError("read error")
+                    yield packet
+
+            broken = types.SimpleNamespace(
+                demux = demux, decode = lambda s: (f for p in demux(s) for f in p.decode())
+            )
+            frames = []
+            for frame in video_frames.decoded_frames(broken, src.streams.video[0]):
+                frames.append(frame.pts)
+                if len(frames) == count:
+                    break
+            return frames
+
+    assert len(first_frames(15)) == 15
+    assert len(opened) == 2
+
+
+def test_an_8k_clip_keeps_the_plain_decode(clip_bytes, opened, monkeypatch):
+    monkeypatch.setattr(video_frames, "_DECODE_THREADS_MAX_PIXELS", 320 * 192 - 1)
+    video_restyle.frames_from_video(clip_bytes)
+    assert ["SLICE" in str(codec.thread_type) for codec in opened] == [True]
+
+
+@pytest.mark.parametrize("name,threads", [("h264", 8), ("vp9", 8), ("hevc", 0), ("av1", 0)])
+def test_only_codecs_that_report_their_damage_get_frame_threads(name, threads, opened):
+    codec = types.SimpleNamespace(
+        name = name, is_open = False, width = 320, height = 192, options = {}, thread_count = 0
+    )
+    packet = types.SimpleNamespace(
+        stream = types.SimpleNamespace(codec_context = codec),
+        is_keyframe = True,
+        size = 1,
+        pts = 0,
+        decode = lambda: [],
+    )
+    video_frames.frame_threads_first(lambda: list(video_frames.packet_frames(packet)))()
+    assert codec.thread_count == threads
