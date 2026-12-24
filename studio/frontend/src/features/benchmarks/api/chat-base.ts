@@ -6,11 +6,15 @@
 
 import {
   type InferenceStatusResponse,
+  applyActiveModelStatusToStore,
+  isExternalModelId,
+  isSpeechOnlyStatus,
   type loadModel,
+  resolveInferenceCheckpointId,
   useChatRuntimeStore,
 } from "@/features/chat";
 import { useShallow } from "zustand/react/shallow";
-import { type BaseSetting, fmtTokens, userExtraArgs } from "../lib/bench-math";
+import { type BaseSetting, fmtTokens } from "../lib/bench-math";
 
 type LoadModelRequest = Parameters<typeof loadModel>[0];
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -29,7 +33,6 @@ function orAuto(v: number | null | undefined): string {
   return v === null || v === undefined ? "auto" : String(v);
 }
 
-/** The sheet's values in its own words and order. */
 export function chatSettings(s: ChatState): BaseSetting[] {
   const spec = s.speculativeType ?? "auto";
   const rows: BaseSetting[] = [
@@ -90,7 +93,6 @@ export function chatSettings(s: ChatState): BaseSetting[] {
       label: "Reasoning Budget Message",
       value: s.reasoningBudgetMessage,
     });
-  // Every row prints, defaults included, so a chart never leaves a reader guessing what ran.
   rows.push(
     {
       field: "spec_draft_cache_type",
@@ -119,7 +121,7 @@ export function chatSettings(s: ChatState): BaseSetting[] {
       value: s.cacheRam === null ? "auto" : `${s.cacheRam} MiB`,
     },
   );
-  const extra = userExtraArgs(s.loadedLlamaExtraArgs);
+  const extra = s.loadedLlamaExtraArgs ?? [];
   rows.push({
     field: "llama_extra_args",
     label: "Extra llama-server args",
@@ -187,9 +189,35 @@ export function chatSampling(s: ChatState): ChatSampling {
   };
 }
 
-/** The load chat would send for the loaded model with its sheet as it stands now. */
+/**
+ * Chat's sheet takes the loaded model's settings when Chat opens. A tab opened on Benchmarks never
+ * did that, so its rows and the restore would run on defaults.
+ */
+export async function adoptLoadedModel(status: InferenceStatusResponse): Promise<void> {
+  // Saved settings first, or hydrating them later would overwrite the model's.
+  await useChatRuntimeStore.getState().hydratePersistedSettings();
+  const s = useChatRuntimeStore.getState();
+  const checkpoint = s.params.checkpoint;
+  const id = resolveInferenceCheckpointId(status);
+  const variant = status.gguf_variant ?? null;
+  if (!id || status.loading?.length || isSpeechOnlyStatus(status)) return;
+  if (isExternalModelId(checkpoint)) return;
+  if (id === checkpoint && variant === (s.activeGgufVariant ?? null)) return;
+  s.setCheckpoint(id, variant);
+  applyActiveModelStatusToStore(status, {
+    previousCheckpoint: checkpoint,
+    previousGgufVariant: s.activeGgufVariant,
+    adoptingExistingServerModel: checkpoint === "",
+  });
+}
+
+/**
+ * The load chat would send for the loaded model with its sheet as it stands now. `ownModel` false
+ * loads another model with chat's settings, minus those that only fit chat's own.
+ */
 export function chatBaseLoad(
   status: InferenceStatusResponse,
+  ownModel = true,
 ): LoadModelRequest {
   const s = useChatRuntimeStore.getState();
   const base: LoadModelRequest = {
@@ -205,7 +233,7 @@ export function chatBaseLoad(
     n_parallel: s.nParallel,
     reasoning_budget: s.reasoningBudget,
     reasoning_budget_message: s.reasoningBudgetMessage,
-    llama_extra_args: userExtraArgs(s.loadedLlamaExtraArgs),
+    llama_extra_args: [...(s.loadedLlamaExtraArgs ?? [])],
     tensor_parallel: s.tensorParallel,
     disable_vision: s.disableVision,
     gpu_memory_mode: s.gpuMemoryMode,
@@ -222,5 +250,11 @@ export function chatBaseLoad(
   if (s.cacheRam != null) base.cache_ram = s.cacheRam;
   if (s.splitRatio) base.tensor_split = s.splitRatio;
   if (s.selectedGpuIds?.length) base.gpu_ids = s.selectedGpuIds;
+  // Left out, the server drops them, and chat then clears its own copy from the status.
+  if (ownModel) {
+    if (s.chatTemplateOverride?.trim())
+      base.chat_template_override = s.chatTemplateOverride;
+    if (s.engramPrecision != null) base.engram_precision = s.engramPrecision;
+  }
   return base;
 }

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The sweep being set up, the one running, and the runs on record. The runner lives here
-// rather than in the page, so a sweep keeps going while the user is in chat. Runs are
-// saved to studio.db as they go; only the setup sheet stays in localStorage.
+// The runner lives here, not in the page, so a sweep keeps going while the user is in chat.
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -45,7 +43,7 @@ export function presetConfig(
 
 export const DEFAULT_CONFIG: BenchConfig = {
   ...presetConfig("spec"),
-  promptSet: "chat",
+  promptSet: "session",
   customPrompt: "",
   rotatePrompts: true,
   maxTokens: 256,
@@ -63,12 +61,9 @@ interface LiveRun {
 
 interface BenchmarksState {
   config: BenchConfig;
-  /** Variant labels switched off for the next run. */
   disabled: string[];
-  /** Newest first, from studio.db. */
   runs: BenchRunSummary[];
   runsLoaded: boolean;
-  /** Full runs already fetched, by id. */
   loaded: Record<string, BenchRun>;
   selectedRunId: string | null;
   live: LiveRun | null;
@@ -144,8 +139,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           disabled: [],
         })),
       applyToChat: async (run) => {
-        // Never apply a row that errored mid-run: its partial sample stays in aggregate,
-        // so restrict the verdict to rows whose outcome reached "done".
+        // A row that errored mid-run keeps a partial sample in aggregate, so only "done" rows count.
         const done = new Set(
           run.outcomes.filter((o) => o.state === "done").map((o) => o.label),
         );
@@ -239,8 +233,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         } finally {
           starting = false;
         }
-        // A missed renewal retries; another runner's lease stops this run. Checked against this
-        // run's controller, so a late renewal can't stop the next one.
+        // Another runner's lease stops this run, checked so a late renewal can't stop the next one.
         let leaseLost: string | null = null;
         const runController = new AbortController();
         const renew = window.setInterval(
@@ -253,6 +246,9 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             }),
           15_000,
         );
+        // Or a reloaded page could not load a model or run again until the lease expired.
+        const onPageHide = () => void releaseBenchLease(holder);
+        window.addEventListener("pagehide", onPageHide);
         const effective: BenchConfig = {
           ...config,
           variants,
@@ -287,7 +283,6 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           set((s) => {
             if (!s.live) return s;
             const run = fn(s.live.run);
-            // Saved as it goes, so a crash mid-sweep keeps the rows that finished.
             if (run.id !== "pending" && run.results.length) save.save(run);
             return { live: { run, progress: progress ?? s.live.progress } };
           });
@@ -295,8 +290,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           const measured = await runBenchmark(
             effective,
             {
-              // Copy results: the runner keeps pushing into its own array and also emits
-              // onResult, so sharing the reference would count the first sample twice.
+              // Copied: the runner keeps pushing into its own array and also emits onResult.
               onStart: (run) =>
                 patchLive(() => ({ ...run, results: [...run.results] })),
               onOutcome: (o) =>
@@ -324,8 +318,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           const run: BenchRun = outside
             ? { ...measured, meta: { ...measured.meta, outsideRequests: outside } }
             : measured;
-          // Keep the run when it measured rows, or when it only produced failure/skip
-          // diagnostics, so those reasons survive in History. A bare cancel is dropped.
+          // Failure and skip reasons are worth keeping in History; a bare cancel is not.
           const worthSaving =
             run.results.length > 0 ||
             run.outcomes.some(
@@ -334,8 +327,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           if (worthSaving) {
             let saved = run;
             try {
-              // Let any queued checkpoint save land first: every PUT replaces all rows, so
-              // a late partial snapshot must not overwrite the finished run.
+              // Queued saves first: every PUT replaces all rows, so a late partial must not land after this.
               await save.drain();
               saved = await saveBenchRun(run);
             } catch (err) {
@@ -363,6 +355,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         } finally {
           controller = null;
           window.clearInterval(renew);
+          window.removeEventListener("pagehide", onPageHide);
           if (leaseLost) set({ error: leaseLost });
           void releaseBenchLease(holder);
         }

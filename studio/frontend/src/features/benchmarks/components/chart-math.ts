@@ -10,7 +10,6 @@ export const TOP = 18;
 export const AXIS_H = 52;
 export const FOOT_LINE = 17;
 export const FONT = "Inter Variable, ui-sans-serif, system-ui, sans-serif";
-/** Height of a group's heading row in a grouped bar chart. */
 export const GROUP_H = 30;
 
 /** SVG text never wraps: break long footer lines on their " · " joins, about 160 chars at 11px. */
@@ -49,7 +48,6 @@ export function tickText(t: number): string {
   return Number.isInteger(t) ? String(t) : t.toFixed(1);
 }
 
-/** A bar anchored flat at the baseline with only its data end rounded. */
 export function barPath(
   x0: number,
   x1: number,
@@ -65,7 +63,6 @@ export function clip(s: string, n: number): string {
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 }
 
-/** Rows tighten as a chart fills up, so twenty settings still fit a screen. */
 export function barDensity(count: number): {
   rowH: number;
   barH: number;
@@ -82,17 +79,13 @@ export interface BarLayout {
   rowH: number;
   barH: number;
   fontSize: number;
-  /** Top of each group's heading, or null for an unlabelled group. */
   headTops: (number | null)[];
-  /** Top of each row's band, per group. */
   rowTops: number[][];
   pendingTops: number[];
-  /** Bottom of the last row, where the axis starts. */
   bottom: number;
   plotH: number;
 }
 
-/** Vertical placement of every row; an unlabelled group takes no heading space. */
 export function layoutBars(
   groups: { labelled: boolean; rows: number }[],
   pending: number,
@@ -122,7 +115,6 @@ export function layoutBars(
   };
 }
 
-/** A whisker clamped to the axis, or null when there is nothing to draw. */
 export function clampWhisker(
   low: number | null | undefined,
   high: number | null | undefined,

@@ -57,8 +57,8 @@ const routeTree = rootRoute.addChildren([
   dataRecipesRoute,
   dataRecipeRoute,
   apiMonitorRoute,
-  benchmarksRoute,
   monitorRoute,
+  benchmarksRoute,
 ]);
 
 function DefaultNotFound() {

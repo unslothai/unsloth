@@ -3794,6 +3794,18 @@ export function AppSidebar() {
         </button>
       ),
     },
+    benchmarks: {
+      icon: DashboardSpeed01Icon,
+      label: t("shell.navigation.benchmarks"),
+      active: pathname === "/benchmarks",
+      onClick: () => {
+        navigateFromRow({ to: "/benchmarks" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/benchmarks" }));
+      },
+    },
     translate: {
       icon: AiTranslateIcon,
       label: t("shell.navigation.translate"),
@@ -3891,18 +3903,6 @@ export function AppSidebar() {
           </span>
         </button>
       ),
-    },
-    benchmarks: {
-      icon: DashboardSpeed01Icon,
-      label: t("shell.navigation.benchmarks"),
-      active: pathname === "/benchmarks",
-      onClick: () => {
-        navigateFromRow({ to: "/benchmarks" });
-        closeMobileIfOpen();
-      },
-      onIntent: () => {
-        preloadSilently(router.preloadRoute({ to: "/benchmarks" }));
-      },
     },
   };
   const navRowPinned = (item: SidebarNavItemPref) =>

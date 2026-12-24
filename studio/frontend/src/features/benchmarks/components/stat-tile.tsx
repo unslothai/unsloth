@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils";
 import type { ReactElement, ReactNode } from "react";
 import { BENCH_CARD } from "./bench-ui";
 
-/** The headline number above a Benchmarks chart: label, value, one muted line of detail. */
 export function StatTile({
   label,
   value,

@@ -27,7 +27,7 @@ export async function applyVariantToChat(
   const base = same
     ? chatBaseLoad(status)
     : {
-        ...chatBaseLoad({ ...status, active_model: target }),
+        ...chatBaseLoad({ ...status, active_model: target }, false),
         gguf_variant: ggufVariant ?? null,
       };
   const payload = variantLoad(base, variant);

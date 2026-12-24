@@ -11117,6 +11117,31 @@ def _extra_args_ngram_rows_n_max(
     return n
 
 
+def _served_spec(
+    spec_flags: Optional[Iterable[str]], extra_args: Optional[Iterable[str]]
+) -> tuple[Optional[str], Optional[int]]:
+    """Spec mode and draft depth on the launched argv; extras come after the built flags, so theirs win."""
+    from core.inference.llama_server_args import _flag_name
+
+    def mode(raw_args: Optional[Iterable[str]]) -> Optional[str]:
+        args = [str(a) for a in raw_args or ()]
+        found = None
+        for i, raw in enumerate(args):
+            flag = _flag_name(raw)
+            if flag == "--spec-default":
+                found = "default"
+            elif flag == "--spec-type":
+                _, eq, inline = raw.partition("=")
+                found = inline if eq else (args[i + 1] if i + 1 < len(args) else None)
+        return found
+
+    kind = mode(extra_args) or mode(spec_flags)
+    if not kind or not any(t in kind for t in ("draft", "mtp")):
+        return kind, None
+    depth = _extra_args_spec_draft_n_max(extra_args) or _extra_args_spec_draft_n_max(spec_flags)
+    return kind, depth
+
+
 def _extra_args_mtp_draft_path(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[str]:
@@ -19757,6 +19782,9 @@ class LlamaCppBackend:
         self._requested_spec_mode: Optional[str] = None
         # User --spec-draft-n-max override (None = platform default).
         self._spec_draft_n_max: Optional[int] = None
+        # Spec mode and depth on the launched argv, defaults included (*_served properties).
+        self._spec_type_emitted: Optional[str] = None
+        self._spec_draft_depth_emitted: Optional[int] = None
         # KV-cache estimation fields (populated by _read_gguf_metadata)
         self._n_layers: Optional[int] = None
         # Leading dense-layer count offsets --n-cpu-moe, which counts from layer 0.
@@ -21944,6 +21972,21 @@ class LlamaCppBackend:
     def requested_spec_mode(self) -> Optional[str]:
         """Canonical UI-facing mode the user requested (see field doc)."""
         return self._requested_spec_mode
+
+    @property
+    def speculative_type_served(self) -> Optional[str]:
+        """Spec mode llama-server runs (draft-mtp, ngram-mod, none, ...), pass-through flags included."""
+        # The MTP crash retry and binary fallbacks relaunch with --spec-default.
+        if self._speculative_type == "default":
+            return "default"
+        return self._spec_type_emitted
+
+    @property
+    def spec_draft_n_max_served(self) -> Optional[int]:
+        """Depth llama-server drafts at, Auto's and platform defaults included; None when nothing drafts."""
+        if self.speculative_type_served in (None, "default"):
+            return None
+        return self._spec_draft_depth_emitted
 
     @property
     def spec_draft_n_max(self) -> Optional[int]:
@@ -56148,6 +56191,9 @@ class LlamaCppBackend:
                     else:
                         self._kv_resident_plan = None
                         self._kv_resident_seqs_planned = 0
+                self._spec_type_emitted, self._spec_draft_depth_emitted = _served_spec(
+                    spec_flags, extra_args
+                )
                 # Spec block start, so a drafter-load failure retries with flags swapped out.
                 _spec_start = len(cmd)
                 cmd.extend(spec_flags)
@@ -63533,6 +63579,8 @@ class LlamaCppBackend:
             self._speculative_type = None
             self._requested_spec_mode = None
             self._spec_draft_n_max = None
+            self._spec_type_emitted = None
+            self._spec_draft_depth_emitted = None
             self._n_layers = None
             self._n_experts = None
             self._leading_dense_block_count = None

@@ -29,6 +29,11 @@ RESULT_COLUMNS = (
     "draft_accepted",
     "load_ms",
     "at",
+    "streams",
+    "stream",
+    "turn",
+    "tools",
+    "cached_tokens",
 )
 
 # The wire shape is the frontend's camelCase; the table keeps snake_case like its siblings.
@@ -48,7 +53,21 @@ _RESULT_KEYS = {
     "draft_accepted": "draftAccepted",
     "load_ms": "loadMs",
     "at": "at",
+    "streams": "streams",
+    "stream": "stream",
+    "turn": "turn",
+    "tools": "tools",
+    "cached_tokens": "cachedTokens",
 }
+
+# Added after the table first shipped on this branch; a database that has it gets them added.
+_ADDED_RESULT_COLUMNS = (
+    ("streams", "INTEGER"),
+    ("stream", "INTEGER"),
+    ("turn", "INTEGER"),
+    ("tools", "TEXT"),
+    ("cached_tokens", "INTEGER"),
+)
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
@@ -93,10 +112,19 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             draft_n INTEGER,
             draft_accepted INTEGER,
             load_ms REAL,
-            at INTEGER NOT NULL
+            at INTEGER NOT NULL,
+            streams INTEGER,
+            stream INTEGER,
+            turn INTEGER,
+            tools TEXT,
+            cached_tokens INTEGER
         )
         """
     )
+    have = {row[1] for row in conn.execute("PRAGMA table_info(benchmark_results)")}
+    for name, kind in _ADDED_RESULT_COLUMNS:
+        if name not in have:
+            conn.execute(f"ALTER TABLE benchmark_results ADD COLUMN {name} {kind}")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_benchmark_results_run ON benchmark_results(run_id, variant, rep)"
     )
@@ -147,10 +175,40 @@ def _result_params(run_id: str, result: dict[str, Any]) -> tuple:
     return tuple(values)
 
 
+def _row_rate(rows: list[sqlite3.Row], concurrent: bool) -> float | None:
+    if concurrent:
+        # A stream's chat-session turns run one after another, so its wall is their sum; the rep
+        # lasts as long as its slowest stream. A rep with a stream of unknown token count is left
+        # out, as the page's aggregate does, rather than counted as zero tokens.
+        unknown = {r["rep"] for r in rows if r["gen_tokens"] is None}
+        tokens = 0.0
+        stream_wall: dict[tuple[int, int], float] = {}
+        for r in rows:
+            if r["rep"] in unknown:
+                continue
+            tokens += r["gen_tokens"] or 0
+            key = (r["rep"], r["stream"] or 0)
+            stream_wall[key] = stream_wall.get(key, 0.0) + (r["wall_ms"] or 0)
+        rep_wall: dict[int, float] = {}
+        for (rep, _), w in stream_wall.items():
+            rep_wall[rep] = max(rep_wall.get(rep, 0.0), w)
+        wall = sum(rep_wall.values())
+        return tokens / wall * 1000 if wall > 0 else None
+    tokens = seconds = 0.0
+    for r in rows:
+        rate = r["tps"] if r["tps"] is not None else r["client_tps"]
+        if rate is None or rate <= 0:
+            continue
+        n = r["gen_tokens"] if r["gen_tokens"] and r["gen_tokens"] > 0 else 1
+        tokens += n
+        seconds += n / rate
+    return tokens / seconds if seconds > 0 else None
+
+
 def list_runs(limit: int = 100) -> list[dict[str, Any]]:
     """Newest first, results left out: the list is for picking a run, not reading it. Each
-    run carries its per-row mean throughput so the history can say what won without the
-    measurements."""
+    run carries its per-row mean throughput and per-rep range so the history can say what won,
+    or that the top rows tie, without the measurements."""
     conn = get_connection()
     try:
         ensure_schema(conn)
@@ -159,27 +217,51 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
         ).fetchall()
         counts: dict[str, int] = {}
         means: dict[str, dict[str, float]] = {}
+        ranges: dict[str, dict[str, list[float]]] = {}
         run_ids = [row["id"] for row in rows]
-        # Per completion: the server rate, else the client rate. Scoped to the listed runs so the
-        # scan does not grow with every run ever stored.
+        # The row's rate is total tokens over total decode time, as the page's aggregate; a run with
+        # streams in flight together counts every stream's tokens over each run's wall time instead.
+        # Scoped to the listed runs so the scan does not grow with every run ever stored.
         placeholders = ",".join("?" for _ in run_ids)
-        for run_id, variant, n, rate in (
+        measured = (
             conn.execute(
-                "SELECT run_id, variant, COUNT(*), AVG(COALESCE(tps, client_tps)) FROM benchmark_results"
-                f" WHERE warmup = 0 AND run_id IN ({placeholders}) GROUP BY run_id, variant",
+                "SELECT run_id, variant, rep, streams, stream, gen_tokens, tps, client_tps, wall_ms"
+                f" FROM benchmark_results WHERE warmup = 0 AND run_id IN ({placeholders})",
                 run_ids,
             ).fetchall()
             if run_ids
             else []
-        ):
-            counts[run_id] = counts.get(run_id, 0) + int(n)
-            if rate is not None:
-                means.setdefault(run_id, {})[variant] = round(float(rate), 3)
+        )
+        by_run: dict[str, list[sqlite3.Row]] = {}
+        for r in measured:
+            by_run.setdefault(r["run_id"], []).append(r)
+        for run_id, results in by_run.items():
+            counts[run_id] = len(results)
+            concurrent = any((r["streams"] or 1) > 1 for r in results)
+            by_variant: dict[str, list[sqlite3.Row]] = {}
+            for r in results:
+                by_variant.setdefault(r["variant"], []).append(r)
+            for variant, rows_v in by_variant.items():
+                rate = _row_rate(rows_v, concurrent)
+                if rate is not None:
+                    means.setdefault(run_id, {})[variant] = round(rate, 3)
+                by_rep: dict[int, list[sqlite3.Row]] = {}
+                for r in rows_v:
+                    by_rep.setdefault(r["rep"], []).append(r)
+                reps = [
+                    x for x in (_row_rate(v, concurrent) for v in by_rep.values()) if x is not None
+                ]
+                if reps:
+                    ranges.setdefault(run_id, {})[variant] = [
+                        round(min(reps), 3),
+                        round(max(reps), 3),
+                    ]
         out = []
         for row in rows:
             summary = _summary_from_row(row)
             summary["resultCount"] = counts.get(row["id"], 0)
             summary["rowMeans"] = means.get(row["id"], {})
+            summary["rowRanges"] = ranges.get(row["id"], {})
             out.append(summary)
         return out
     finally:

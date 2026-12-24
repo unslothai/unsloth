@@ -50,8 +50,11 @@ import {
   depthSeries,
   familyOf,
   fmtMs,
-  fmtPct,
+  acceptText,
   fmtRate,
+  ngramIdle,
+  ngramIdleNote,
+  servedNote,
   footerLines,
   headline,
   highlights,
@@ -61,6 +64,7 @@ import {
   runSeries,
   toCsv,
   toMarkdown,
+  vsBaselineText,
 } from "../lib/bench-math";
 import { BENCH_CARD } from "./bench-ui";
 import { BenchChart, type ChartKind, type PendingRow } from "./bench-chart";
@@ -97,10 +101,11 @@ function Legend({ families }: { families: Family[] }): ReactElement | null {
 function ResultsTable({
   rows,
   vram,
+  served,
 }: {
   rows: AggRow[];
-  /** VRAM in use after each row's load, when it was read. */
   vram: Record<string, number>;
+  served: Record<string, string>;
 }): ReactElement {
   const colors = useFamilyColors();
   const showVram = Object.keys(vram).length > 0;
@@ -110,6 +115,7 @@ function ResultsTable({
         <thead>
           <tr className="text-left text-ui-10 uppercase tracking-wider text-muted-foreground [&>th]:px-3 [&>th]:py-2.5 [&>th]:font-medium">
             <th>Setting</th>
+            <th>Ran with</th>
             <th className="text-right">Throughput</th>
             <th className="text-right">Range</th>
             <th className="text-right">vs baseline</th>
@@ -137,7 +143,16 @@ function ResultsTable({
                     client-timed
                   </span>
                 )}
+                {r.draftNote && (
+                  <span
+                    className="text-ui-10 text-muted-foreground"
+                    title={r.draftNote}
+                  >
+                    {ngramIdle(rows) ? "ngram drafted 0" : "both drafters"}
+                  </span>
+                )}
               </td>
+              <td className="text-muted-foreground">{served[r.label] || "—"}</td>
               <td className="text-right font-semibold text-foreground">
                 {fmtRate(r.mean)}
               </td>
@@ -147,12 +162,12 @@ function ResultsTable({
               <td
                 className={cn(
                   "text-right",
-                  r.pct !== null && r.pct > 0
+                  r.pct !== null && r.pct > 0 && !r.tie
                     ? "text-foreground"
                     : "text-muted-foreground",
                 )}
               >
-                {r.isBaseline ? "baseline" : fmtPct(r.pct) || "—"}
+                {vsBaselineText(r) || "—"}
               </td>
               <td className="text-right text-muted-foreground">
                 {fmtMs(r.ttftMs) || "—"}
@@ -166,9 +181,7 @@ function ResultsTable({
                 </td>
               )}
               <td className="text-right text-muted-foreground">
-                {r.acceptRate === null
-                  ? "—"
-                  : `${Math.round(r.acceptRate * 100)}%`}
+                {r.acceptRate === null ? "—" : acceptText(r)}
               </td>
             </tr>
           ))}
@@ -182,7 +195,6 @@ const CARD = BENCH_CARD;
 
 const TOP_ROWS = 8;
 
-/** The fastest few plus the baseline: the chart answers "what wins" without a scroll. */
 function visibleRows(rows: AggRow[], expanded: boolean): AggRow[] {
   if (expanded || rows.length <= TOP_ROWS + 1) return rows;
   const base = rows.find((r) => r.isBaseline);
@@ -303,14 +315,13 @@ export function RunResults({
     () => depthSeries(rows, run.config.variants),
     [rows, run],
   );
-  // Only a row that ran every rep can win the Fastest card or set the speed-up; one that
-  // errored or was cancelled after a measured rep keeps its samples in the chart but is not
-  // ranked. Matches history-grid and tune-section.
+  // Only a row that ran every rep can win; a partial one stays in the chart, unranked.
   const done = new Set(
     run.outcomes.filter((o) => o.state === "done").map((o) => o.label),
   );
   const ranked = rows.filter((r) => done.has(r.label));
-  const hl = highlights(ranked);
+  const hl = highlights(ranked, run.config.variants);
+  const idleNote = ngramIdleNote(run, rows);
   const ramping = rampingRows(rows);
   const skipped = run.outcomes.filter(
     (o) => (o.state === "skipped" || o.state === "error") && o.reason,
@@ -343,20 +354,19 @@ export function RunResults({
         })
     : [];
   const perRow = run.config.warmup + run.config.repetitions;
+  // Counted in reps: a session's turns and a parallel row's streams share one.
+  const repsRun = (label?: string) =>
+    new Set(
+      run.results
+        .filter((r) => label === undefined || r.variant === label)
+        .map((r) => `${r.variant}\u0000${r.rep}`),
+    ).size;
   // A row that stopped early still owes the reps it never ran.
   const settled = run.outcomes
     .filter((o) => o.state === "skipped" || o.state === "error")
-    .reduce(
-      (n, o) =>
-        n +
-        Math.max(0, perRow - run.results.filter((r) => r.variant === o.label).length),
-      0,
-    );
+    .reduce((n, o) => n + Math.max(0, perRow - repsRun(o.label)), 0);
   const fraction = run.config.variants.length
-    ? Math.min(
-        1,
-        (run.results.length + settled) / (run.config.variants.length * perRow),
-      )
+    ? Math.min(1, (repsRun() + settled) / (run.config.variants.length * perRow))
     : 0;
   const current = run.outcomes.find(
     (o) => o.state === "loading" || o.state === "running",
@@ -449,7 +459,7 @@ export function RunResults({
             </div>
             <div className="flex justify-between text-xs text-muted-foreground">
               <span>
-                {run.results.length} of {run.config.variants.length * perRow}{" "}
+                {repsRun()} of {run.config.variants.length * perRow}{" "}
                 generations
               </span>
               <span>{Math.round(fraction * 100)}%</span>
@@ -465,7 +475,13 @@ export function RunResults({
         <StatTile
           label="Fastest"
           value={hl.best ? fmtRate(hl.best.mean) : "—"}
-          detail={hl.best?.label ?? "Waiting on the first row"}
+          detail={
+            !hl.best
+              ? "Waiting on the first row"
+              : hl.fastest
+                ? `${hl.best.label} · ties ${inSentence(hl.fastest.label)} (${fmtRate(hl.fastest.mean)}), so the simpler setting wins`
+                : hl.best.label
+          }
         />
         <StatTile
           label="Speedup"
@@ -479,6 +495,8 @@ export function RunResults({
               ? "Star a row to compare against it"
               : hl.speedup !== null && hl.speedup < 1
                 ? `nothing beat ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
+                : ranked.find((r) => !r.isBaseline)?.tie
+                  ? `within the run-to-run spread of ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
                 : `vs ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
           }
         />
@@ -506,8 +524,9 @@ export function RunResults({
               size="compact"
             />
           </Tabs>
-          <Legend families={families} />
           <div className="flex-1" />
+          {/* One group, so the actions wrap together rather than leaving Export on a line alone. */}
+          <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
           {ramping.length > 0 && (
             <NoteChip
               tone="warn"
@@ -522,6 +541,15 @@ export function RunResults({
               the average.
               {!run.config.rotatePrompts &&
                 " Turning on Rotate prompts makes this much smaller."}
+            </NoteChip>
+          )}
+          {idleNote && (
+            <NoteChip
+              tone="info"
+              label="ngram idle"
+              title="ngram drafted nothing"
+            >
+              {idleNote}
             </NoteChip>
           )}
           {skipped.length > 0 && (
@@ -615,6 +643,10 @@ export function RunResults({
               </DropdownMenuContent>
             </DropdownMenu>
           )}
+          </div>
+        </div>
+        <div className="shrink-0 px-1">
+          <Legend families={families} />
         </div>
 
         <div className="-mr-1.5 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1.5 [scrollbar-width:thin]">
@@ -627,6 +659,9 @@ export function RunResults({
                     ? [[o.label, o.served.vram_used_gb]]
                     : [],
                 ),
+              )}
+              served={Object.fromEntries(
+                run.outcomes.map((o) => [o.label, servedNote(o.served)]),
               )}
             />
           ) : (

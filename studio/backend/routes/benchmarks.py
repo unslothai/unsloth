@@ -5,6 +5,7 @@
 the run here as it goes, so a run survives a reload and shows up on every device."""
 
 import asyncio
+import contextvars
 import threading
 import time
 from typing import Any, Callable, Literal, Optional
@@ -13,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
-from hub.utils.host_paths import host_paths_visible, redact_host_paths
+from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from storage.benchmark_runs_db import delete_run, get_run, list_runs, upsert_run
 
 router = APIRouter()
@@ -32,7 +33,9 @@ _loads_in_flight: dict[Optional[str], int] = {}
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     """Hide the local GGUF path in `model` and `config.tuneModel` from API-key callers, as inference
-    status does. The redactor keys on field names it knows, so map them through those and back."""
+    status does, and any path in chat's saved settings (`--model-draft /...` in the extra args) or
+    in a row's failure reason.
+    The redactor keys on field names it knows, so map them through those and back."""
     if host_paths_visible(via_api_key):
         return run
     config = run.get("config")
@@ -43,6 +46,23 @@ def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     )
     out = dict(run)
     out["model"] = ids["active_model"]
+    if isinstance(run.get("base"), list):
+        out["base"] = [
+            # Whole value: from a path on it is removed, since the joined args lost their
+            # boundaries and any token after it could still be part of the path.
+            {**b, "value": redact_paths_in_text(b["value"])}
+            if isinstance(b, dict) and isinstance(b.get("value"), str)
+            else b
+            for b in run["base"]
+        ]
+    if isinstance(run.get("outcomes"), list):
+        # A failed load's reason is the server's error, which can name the GGUF path.
+        out["outcomes"] = [
+            {**o, "reason": redact_paths_in_text(o["reason"])}
+            if isinstance(o, dict) and isinstance(o.get("reason"), str)
+            else o
+            for o in run["outcomes"]
+        ]
     if isinstance(config, dict) and "tuneModel" in config:
         out["config"] = {**config, "tuneModel": ids["model_name"]}
     return out
@@ -66,6 +86,11 @@ class BenchmarkResult(BaseModel):
     draftAccepted: Optional[int] = None
     loadMs: Optional[float] = None
     at: int
+    streams: Optional[int] = Field(default = None, ge = 1)
+    stream: Optional[int] = Field(default = None, ge = 0)
+    turn: Optional[int] = Field(default = None, ge = 0)
+    tools: Optional[str] = Field(default = None, max_length = 2000)
+    cachedTokens: Optional[int] = None
 
 
 class BenchmarkRun(BaseModel):
@@ -200,6 +225,62 @@ def release_lease(
             _lease = None
 
 
+def _drafter_offered(backend, kind: str) -> Optional[bool]:
+    """Whether the loaded model has a DSpark or DFlash sidecar, from its snapshot or the Hub listing,
+    without fetching it. None when that can't be told (a loose local file, an unanswered listing)."""
+    from core.inference import llama_cpp as lc
+
+    pick = lc._is_dspark_drafter_path if kind == "dspark" else lc._is_root_dflash_drafter_path
+    path = getattr(backend, "_gguf_path", None)
+    if path:
+        snap = lc._snapshot_dir_of(path)
+        if snap is not None and any(pick(n) for n in lc._gguf_snapshot_files(snap)):
+            return True
+    repo = getattr(backend, "_hf_repo", None)
+    if not repo:
+        return None
+    try:
+        return any(pick(n) for n in lc._companion_repo_files(repo, None))
+    except Exception:
+        return None
+
+
+@router.get("/capabilities")
+def capabilities(
+    drafters: bool = Query(default = False), current_subject: str = Depends(get_current_subject)
+):
+    """What the installed llama-server takes that a load's status can't show. The draft KV dtype
+    is dropped silently on builds without its flags, so a draft-cache row would chart the default.
+    With `drafters`, whether DSpark and DFlash can run on the loaded model, so a row that can't
+    is skipped without loading a server first."""
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    try:
+        caps = LlamaCppBackend.probe_server_capabilities() or {}
+    except Exception:
+        caps = {}
+    # Unknown (no binary, probe failed) stays None so the runner doesn't skip rows on a guess.
+    draft_cache = (
+        bool(caps.get("spec_draft_cache_k_flag") and caps.get("spec_draft_cache_v_flag"))
+        if caps.get("found")
+        else None
+    )
+    out: dict[str, Any] = {"draft_cache_type": draft_cache}
+    if drafters:
+        from routes.inference import get_llama_cpp_backend
+
+        backend = get_llama_cpp_backend()
+        offered: dict[str, Any] = {}
+        for kind in ("dspark", "dflash"):
+            if caps.get("found") and not caps.get(f"supports_{kind}"):
+                offered[kind] = {"available": False, "reason": "binary"}
+                continue
+            has = _drafter_offered(backend, kind) if backend.is_loaded else None
+            offered[kind] = {"available": has, "reason": "sidecar" if has is False else None}
+        out["drafters"] = offered
+    return out
+
+
 LEASE_HEADER = b"x-unsloth-bench-lease"
 # Compared without a trailing slash. main.py mounts the inference router under /v1 too, and
 # /models/* are the llama-server-compatible root routes.
@@ -213,6 +294,8 @@ LOAD_PATHS = (
 )
 # Matched by _is_inference_path but never generate on the server.
 _NOT_GENERATIONS = ("/count_tokens", "/embeddings")
+# Chat's durable turn (a thread is open): generates on the same server, outside _is_inference_path.
+CHAT_RUN_PATH = "/api/inference/chat-runs"
 
 
 def _sweep_holds_against(holder: Optional[str]) -> bool:
@@ -224,28 +307,63 @@ def _sweep_holds_against(holder: Optional[str]) -> bool:
     )
 
 
+def _swap_refusal(holder: Optional[str]) -> Optional[str]:
+    """Why this caller may not swap the model now, or None. A sweep's rows and an eval's score both
+    belong to the model that was loaded when they started. Call under _lease_lock."""
+    if _sweep_holds_against(holder):
+        return SWEEP_BUSY_DETAIL
+    if _lease and _lease["kind"] == "evals" and holder != _lease["holder"]:
+        return EVAL_BUSY_DETAIL
+    return None
+
+
+# The lease header of the request being served, for code below the routes.
+_request_holder: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "benchmark_request_holder", default = None
+)
+
+
+def refuse_chat_eviction() -> None:
+    """Called before the GPU arbiter unloads chat for an image or video model: mid-run that would
+    take the server from under a sweep or an eval. Media routes answer a RuntimeError with 409."""
+    with _lease_lock:
+        refused = _swap_refusal(_request_holder.get())
+    if refused:
+        raise RuntimeError(refused)
+
+
+def _holder_is_loading(holder: Optional[str]) -> bool:
+    with _lease_lock:
+        return holder is not None and _loads_in_flight.get(holder, 0) > 0
+
+
 def _loads_pending(holder: Optional[str]) -> bool:
     return any(n > 0 for h, n in _loads_in_flight.items() if h != holder)
 
 
-def _admit_load(holder: Optional[str]) -> Optional[bool]:
+def _admit_load(holder: Optional[str]) -> tuple[Optional[bool], Optional[str]]:
     """A load reloads the one llama-server, so mid-sweep it would run the next rows under other
-    settings. Checked and counted under one lock, so a lease can't slip in between. None: the
-    holder's previous load is still running (a stopped variant left detached), so wait for it."""
+    settings, and mid-eval score another model. Checked and counted under one lock, so a lease
+    can't slip in between. (False, why) when refused. (None, None): the holder's previous load is
+    still running (a stopped variant left detached), so wait for it."""
     with _lease_lock:
-        if _sweep_holds_against(holder):
-            return False
+        refused = _swap_refusal(holder)
+        if refused:
+            return False, refused
         if holder is not None and _loads_in_flight.get(holder):
-            return None
+            return None, None
         _loads_in_flight[holder] = _loads_in_flight.get(holder, 0) + 1
-        return True
+        return True, None
 
 
-async def _admit_load_in_turn(holder: Optional[str]) -> bool:
-    """A runner's restore after Stop must land after the variant load it abandoned, not race it."""
-    while (admitted := _admit_load(holder)) is None:
+async def _admit_load_in_turn(holder: Optional[str]) -> Optional[str]:
+    """The refusal, or None once admitted. A runner's restore after Stop must land after the
+    variant load it abandoned, not race it."""
+    while True:
+        admitted, refused = _admit_load(holder)
+        if admitted is not None:
+            return refused
         await asyncio.sleep(0.1)
-    return admitted
 
 
 def _load_done(holder: Optional[str]) -> None:
@@ -264,56 +382,19 @@ SWEEP_BUSY_DETAIL = (
 EVAL_BUSY_DETAIL = SWEEP_BUSY_DETAIL.replace("A benchmark", "An eval", 1)
 
 
-def refuse_if_sweep_holds(request) -> Callable[[], None]:
-    """409 a model swap that bypasses LOAD_PATHS (auto-switch, preview) while a sweep or an Eval holds the server.
-    An admitted swap counts as a load in flight, so no lease is claimed under it; call the returned release when it ends."""
+def admit_swap(request) -> Optional[Callable[[], None]]:
+    """A model swap that skips LOAD_PATHS (auto-switch, preview), admitted like a load: 409 while a
+    sweep or an eval holds the server, else counted in flight until the returned release runs."""
+    if request is None:
+        return None
     headers = getattr(request, "headers", None)
     holder = headers.get(LEASE_HEADER.decode()) if headers is not None else None
-    with _lease_lock:
-        own = bool(
-            _lease
-            and holder
-            and _lease["holder"] == holder
-            and _lease["expires"] > time.monotonic()
-        )
-        if _eval_running() and not own:
-            refused = EVAL_BUSY_DETAIL
-        elif _sweep_holds_against(holder):
-            refused = SWEEP_BUSY_DETAIL
-        else:
-            refused = None
-            _loads_in_flight[holder] = _loads_in_flight.get(holder, 0) + 1
-    if refused:
+    admitted, refused = _admit_load(holder)
+    if admitted is False:
         raise HTTPException(status_code = 409, detail = refused)
-    released = [False]
-
-    def release() -> None:
-        with _lease_lock:
-            if released[0]:
-                return
-            released[0] = True
-        _load_done(holder)
-
-    return release
-
-
-def _holds_lease(holder: Optional[str]) -> bool:
-    with _lease_lock:
-        return bool(
-            _lease
-            and holder
-            and _lease["holder"] == holder
-            and _lease["expires"] > time.monotonic()
-        )
-
-
-def _eval_running() -> bool:
-    """An Eval scores whatever the llama-server holds, so a load mid-run would credit its tasks to another model."""
-    from core.benchmark import orchestrator
-
-    backend = orchestrator._orchestrator
-    # A stopped run's in-flight requests still reach the server until its worker returns.
-    return backend is not None and (backend.is_active() or backend.is_draining())
+    if admitted is None:
+        return None
+    return lambda: _load_done(holder)
 
 
 def note_inference_request(holder: Optional[str]) -> None:
@@ -351,14 +432,15 @@ class BenchmarkTrafficMiddleware:
                 ),
                 None,
             )
+            if holder is not None:
+                _request_holder.set(holder)
+            # A runner cancelling its own load: waiting for that load to end would defeat the cancel.
+            if path.rstrip("/").endswith("/unload") and _holder_is_loading(holder):
+                await self.app(scope, receive, send)
+                return
             # Uncredentialed calls go on to the route's own 401.
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
-                refused = None
-                if _eval_running() and not _holds_lease(holder):
-                    refused = EVAL_BUSY_DETAIL
-                elif not await _admit_load_in_turn(holder):
-                    refused = SWEEP_BUSY_DETAIL
-                if refused:
+                if refused := await _admit_load_in_turn(holder):
                     from starlette.responses import JSONResponse
                     await JSONResponse({"detail": refused}, status_code = 409)(scope, receive, send)
                     return
@@ -387,10 +469,9 @@ class BenchmarkTrafficMiddleware:
                     detached_work_hold.reset(token)
                     release()
                 return
-            if (
-                _lease is not None
-                and _is_inference_path(path)
-                and not path.endswith(_NOT_GENERATIONS)
+            if _lease is not None and (
+                (_is_inference_path(path) and not path.endswith(_NOT_GENERATIONS))
+                or path.rstrip("/") == CHAT_RUN_PATH
             ):
                 note_inference_request(holder)
         await self.app(scope, receive, send)
