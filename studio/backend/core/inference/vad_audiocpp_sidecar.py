@@ -66,7 +66,7 @@ def resolve_vad_model(
     try:
         require_runnable(found, "vad")
     except AudioCppModelError as exc:
-        # A cached row omits files not downloaded yet, so a picked one that is missing can be fetched.
+        # A cached row omits files not downloaded yet: report those as fetchable.
         if not network and variant:
             row = resolve(base, None, hf_token, network = False)
             if row is not None and row.task == "vad" and row.unsupported is None:

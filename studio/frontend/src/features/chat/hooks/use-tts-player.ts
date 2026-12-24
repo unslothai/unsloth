@@ -46,7 +46,7 @@ interface Stream {
   reqId: number;
   sentences: string[];
   next: number;
-  /** Sentences of the text this one continues: feedText and endStream count from here. */
+  /** Sentences queued before a continued reply's own. */
   base: number;
   final: boolean;
 }
@@ -222,7 +222,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
             }
           }
         } else if (st.final) {
-          // Checked until the last clip ends: a continued reply can still reopen the stream.
+          // A continued reply can reopen the stream until the last clip ends.
           const ctx = getVoicePlayContext();
           if (clipsRef.current.size === 0) break;
           if (ctx && ctx.currentTime > playHeadRef.current + 0.5) break;

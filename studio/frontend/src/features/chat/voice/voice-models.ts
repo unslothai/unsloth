@@ -39,7 +39,7 @@ export function migrateVoiceTtsModel(saved: string | null | undefined): string {
     : VOICE_DEFAULT_TTS_MODEL;
 }
 
-/** One pick as "id" or "id:variant": one voice can ship several files, some of them different models. */
+/** "id" or "id:variant": one voice can ship several files, some of them different models. */
 export function voiceRef(id: string, variant: string): string {
   return variant ? `${id}:${variant}` : id;
 }
@@ -49,7 +49,7 @@ export function splitVoiceRef(ref: string): { id: string; variant: string } {
   return at < 0 ? { id: ref, variant: "" } : { id: ref.slice(0, at), variant: ref.slice(at + 1) };
 }
 
-// The whole id: speech is requested by it, so another repo's folder of the same name cannot answer.
+// The whole id: another repo's folder of the same name cannot answer for it.
 export function voiceIdServes(serving: string, id: string): boolean {
   const a = serving.trim().replace(/[\\/]+$/, "").toLowerCase();
   const b = id.trim().replace(/[\\/]+$/, "").toLowerCase();

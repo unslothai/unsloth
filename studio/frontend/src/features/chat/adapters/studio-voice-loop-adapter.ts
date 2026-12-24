@@ -149,7 +149,7 @@ let missingMic: { id: string; epoch: number } | null = null;
 const micLive = (stream: MediaStream) =>
   stream.getAudioTracks().some((track) => track.readyState === "live");
 
-// The mic graph between two sessions: words said while the last clip is in VAD and STT open the next one.
+// Mic graph kept between sessions: words said during VAD and STT open the next one.
 type CarriedCapture = {
   stream: MediaStream;
   audioCtx: AudioContext;
@@ -180,7 +180,7 @@ function carryCapture(capture: Omit<CarriedCapture, "frames">): void {
       dropCarried();
       return;
     }
-    // Only the reply's own echo could be in these: barge-in needs a live session.
+    // Likely the reply's own echo: barge-in needs a live session.
     if (isVoicePlaybackActive()) frames.length = 0;
     else frames.push({ data: new Float32Array(event.inputBuffer.getChannelData(0)), at });
   };
@@ -801,7 +801,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           onFrame(event.inputBuffer.getChannelData(0), performance.now());
         for (const [i, frame] of backlog.entries()) {
           if (finalizing) {
-            // A whole phrase was in the backlog: the rest belongs to the session after this one.
+            // The backlog held a whole phrase: the rest goes to the session after this one.
             carried?.frames.push(...backlog.slice(i));
             break;
           }

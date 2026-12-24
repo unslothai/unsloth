@@ -14,7 +14,7 @@ export function latestReplyText(messages: readonly ReplyMessage[]): string {
     const msg = messages[i];
     if (msg.role === "user") return "";
     if (msg.role !== "assistant") continue;
-    // A model that speaks its own reply stores the clip as a text part of base64.
+    // A reply the model spoke itself holds the clip as base64 text.
     return stripAudioPlayerTags(
       msg.content.map((part) => (part.type === "text" ? (part.text ?? "") : "")).join(""),
     );
@@ -22,7 +22,7 @@ export function latestReplyText(messages: readonly ReplyMessage[]): string {
   return "";
 }
 
-/** What a continued reply adds to `spoken`; the whole text when it does not start with it. */
+/** `text` without the `spoken` part it continues. */
 export function replyAfter(text: string, spoken: string): string {
   return text.startsWith(spoken) ? text.slice(spoken.length) : text;
 }

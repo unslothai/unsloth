@@ -159,7 +159,7 @@ export const VoiceEngine: FC = () => {
   beginStreamRef.current = beginStream;
   const continueStreamRef = useRef(continueStream);
   continueStreamRef.current = continueStream;
-  // Read out by an earlier stream: this one speaks only what the reply adds to it.
+  // Already read out by an earlier stream.
   const spokenBeforeRef = useRef("");
   const feedTextRef = useRef(feedText);
   feedTextRef.current = feedText;
@@ -439,7 +439,7 @@ export const VoiceEngine: FC = () => {
         if (composer.getState().dictation) composer.stopDictation();
         const continued = getContinuedText(useChatRuntimeStore.getState().activeThreadId);
         if (continued) {
-          // The run may start before the last one's tail was handed over.
+          // This run may start before the last one's tail was queued.
           endStreamRef.current(replyAfter(continued, spokenBeforeRef.current));
           continueStreamRef.current();
         } else {

@@ -145,7 +145,7 @@ export function noteTypedSend(): void {
   voiceTypedSend?.();
 }
 
-// Per chat, the text its run resumes ("" for a new reply): the reply repeats it before any new token.
+// Per chat, the text its run resumes: the reply repeats it before any new token.
 const continuedTexts = new Map<string, string>();
 export function noteContinuedText(threadId: string | null | undefined, text: string): void {
   if (!threadId) return;
