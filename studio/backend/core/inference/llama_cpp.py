@@ -19640,6 +19640,8 @@ def _count_memo_key(backend, *parts) -> Optional[bytes]:
 _RENDER_COUNT_MEMO = ("_count_memo_state", _COUNT_MEMO_SIZE)
 # Separate from the render memo so native re-costs never evict renders.
 _NATIVE_COUNT_MEMO = ("_native_count_memo_state", 2)
+# Counts of what stands between two control tokens: prompts of one chat share most of it.
+_PART_COUNT_MEMO = ("_part_count_memo_state", 4096)
 
 
 def _count_memo(backend, slot = _RENDER_COUNT_MEMO):
@@ -19679,6 +19681,61 @@ def _count_memo_put(
         memo.move_to_end(key)
         while len(memo) > slot[1]:
             memo.popitem(last = False)
+
+
+def _control_tokens(backend, tokens) -> dict:
+    """The control tokens the chat template writes, with their ids; read once per server process."""
+    process = getattr(backend, "_process", None)
+    known_for, known = getattr(backend, "_known_control_tokens", (None, {}))
+    if process is not known_for:
+        template = (
+            getattr(backend, "_chat_template_override", None)
+            or getattr(backend, "_chat_template", None)
+            or ""
+        )
+        written = [t for t in getattr(backend, "_markup_tokens", ()) if t in template]
+
+        def pieces(parse_special: bool) -> dict:
+            options = {"parse_special": parse_special, "add_special": False, "with_pieces": True}
+            found = tokens("\n".join(written), **options)
+            return {str(t["piece"]): t["id"] for t in found if isinstance(t, dict)}
+
+        # Without parse_special control tokens, and nothing else, are read as plain text.
+        plain = pieces(False) if written else {}
+        special = pieces(True) if plain else {}
+        known = {t: special[t] for t in written if t in special and t not in plain}
+        backend._known_control_tokens = process, known
+    return known
+
+
+def _count_by_parts(backend, prompt: str, tokens) -> Optional[int]:
+    """Exact: the tokenizer cuts at control tokens before all else, so a prompt counts what its parts
+    count, and only parts no earlier prompt had are sent. None when it cannot be cut."""
+    known = _control_tokens(backend, tokens)
+    if not known:
+        return None
+    lead, *parts = re.split(f"(?={'|'.join(map(re.escape, known))})", prompt)
+    if not parts:
+        return None
+    # The first part goes with what comes before it, which is where the tokenizer adds its own.
+    parts[0] = lead + parts[0]
+    keys = [_count_memo_key(backend, "part", not n, part) for n, part in enumerate(parts)]
+    counts = {key: _count_memo_get(backend, key, _PART_COUNT_MEMO) for key in keys}
+    if None in counts:
+        return None
+    new = {key: part for key, part in zip(keys, parts) if counts[key] is None}
+    if new:
+        first = keys[0] in new
+        ids = tokens("".join(new.values()), add_special = first)
+        starts = [n for n, token in enumerate(ids) if token in known.values()]
+        added = len(starts) - len(new)
+        if added not in (0, 1) or added and not first:
+            return None
+        ends = [*starts[added + 1 :], len(ids)]
+        for key, start, end in zip(new, [0, *ends], ends):
+            counts[key] = end - start
+            _count_memo_put(backend, key, end - start, _PART_COUNT_MEMO)
+    return sum(counts[key] for key in keys)
 
 
 def _count_timeout(messages, system_text, tools) -> float:
@@ -74426,21 +74483,25 @@ class LlamaCppBackend:
                 verify = _local_ssl_context(),
             ) as client:
 
-                def _tokenize(text: str) -> int:
+                def _tokens(text: str, **options) -> list:
                     r = client.post(
                         f"{self.base_url}/tokenize",
-                        json = {"content": text, "add_special": True},
+                        json = {"content": text, "add_special": True, **options},
                     )
                     if r.status_code != 200:
                         if strict:
                             raise RuntimeError("llama-server tokenizer failed")
-                        return 0
+                        return []
                     tokens = r.json().get("tokens", [])
                     if not isinstance(tokens, list):
                         if strict:
                             raise RuntimeError("llama-server tokenizer returned invalid tokens")
-                        return 0
-                    return len(tokens)
+                        return []
+                    return tokens
+
+                def _tokenize(text: str) -> int:
+                    count = _count_by_parts(self, text, _tokens)
+                    return len(_tokens(text)) if count is None else count
 
                 # 1. Try /apply-template to render the real chat prompt.
                 def _render_count(render_messages) -> tuple[Optional[int], bool]:

@@ -4,6 +4,8 @@
 """A tool round near the window recounts the prompt it just fitted; one llama-server render serves both."""
 
 import json
+import random
+import re
 from types import MethodType, SimpleNamespace
 
 import pytest
@@ -141,3 +143,61 @@ def test_memo_stays_bounded(monkeypatch):
     for i in range(3 * llama_cpp._COUNT_MEMO_SIZE):
         backend.count_chat_tokens([{"role": "user", "content": f"turn {i}"}], strict = True)
     assert len(llama_cpp._count_memo(backend)[1]) == llama_cpp._COUNT_MEMO_SIZE
+
+
+_CONTROL = {"<s>": 1, "<|turn|>": 2, "<|end|>": 3}
+
+
+def _tokenizer(text, add_special = True, parse_special = True, with_pieces = False):
+    """Like llama-server: cut at control tokens first, each run of text on its own."""
+    marks = "|".join(map(re.escape, _CONTROL)) if parse_special else "(?!)"
+    pieces = ["<s>"] * add_special
+    for part in re.split(f"({marks})", text):
+        # Two letters a token from the start of the run: a cut anywhere else changes the count.
+        pieces += [part] if part in _CONTROL and parse_special else re.findall(r"(?s).{1,2}", part)
+    ids = [_CONTROL.get(p, 9 + len(p)) for p in pieces]
+    return [{"id": i, "piece": p} for i, p in zip(ids, pieces)] if with_pieces else ids
+
+
+def _cut_backend(template = "{{ '<s><|turn|>' }}<|end|> [note]"):
+    tokens = [*_CONTROL, "[note]", "<unused>"]
+    return SimpleNamespace(
+        _process = SimpleNamespace(pid = 1), _chat_template = template, _markup_tokens = tokens
+    )
+
+
+def test_a_prompt_counts_what_its_parts_count():
+    from core.inference.llama_cpp import _count_by_parts
+
+    backend, sent, rng = _cut_backend(), [], random.Random(1)
+
+    def tokens(text, **options):
+        sent.append(text)
+        return _tokenizer(text, **options)
+
+    turns = [f"<|turn|>user\n{'word ' * n}<|end|>\n" for n in range(12)]
+    for k in range(200):
+        prompt = rng.choice(["", "<s>", "Hi "]) + "".join(rng.sample(turns, rng.randint(1, 9)))
+        del sent[:]
+        assert _count_by_parts(backend, prompt, tokens) == len(_tokenizer(prompt))
+        # One request at most, once the control tokens are known, and none for what was sent before.
+        assert k == 0 or len(sent) <= 1
+    del sent[:]
+    assert _count_by_parts(backend, prompt, tokens) and not sent
+    assert backend._known_control_tokens[1] == _CONTROL
+
+
+def test_a_prompt_that_cannot_be_cut_is_counted_whole():
+    from core.inference.llama_cpp import _count_by_parts
+
+    prompt = "<s><|turn|>user\nHi<|end|>"
+    # No control token in the template, none in the prompt, a server that does not name its tokens.
+    assert _count_by_parts(_cut_backend("{{ x }}"), prompt, _tokenizer) is None
+    assert _count_by_parts(_cut_backend(), "Hi", _tokenizer) is None
+    old = lambda text, with_pieces = False, **options: _tokenizer(text, **options)
+    assert _count_by_parts(_cut_backend(), prompt, old) is None
+    # A tokenizer that adds or drops a control token.
+    backend = _cut_backend()
+    assert _count_by_parts(backend, prompt, _tokenizer) == len(_tokenizer(prompt))
+    more = lambda text, **options: [*_tokenizer(text, **options), 3, 3]
+    assert _count_by_parts(backend, prompt + "<|turn|>new", more) is None
