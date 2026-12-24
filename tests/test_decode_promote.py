@@ -805,9 +805,9 @@ def test_routed_experts_are_read_until_training_when_the_layers_do_not_all_fit(m
     # One reader serves both generates: it is told the next prompt's size and what the cache may take beside the KV cache.
     assert seen[0] is seen[1] is sw._experts and seen[0].prompts == [600]
     assert callable(seen[0].spare) and not sw.lifted and sw.budgets == []
-    assert mod.caches_experts(model)
+    assert mod.cached_experts(model) is sw._experts
     model.train()
-    assert sw._experts is None and not mod.caches_experts(model)
+    assert sw._experts is None and mod.cached_experts(model) is None
     assert (
         capsys.readouterr().out.count("experts each token is routed to in 12 offloaded layers") == 1
     )
@@ -921,10 +921,68 @@ def test_other_errors_beside_the_experts_are_raised(mod):
         )
 
 
-def test_decode_graphs_decline_a_step_that_copies_experts():
+class _Recorder:
+    """Stands in for the CUDA backend: a graph is the list of ops run while it was open."""
+
+    def __init__(self):
+        self.open, self.log = None, []
+
+    def current_device(self):
+        return 0
+
+    def new_graph(self):
+        ops = []
+        return types.SimpleNamespace(ops = ops, replay = lambda: self.log.extend(ops))
+
+    def begin_on(self, graph, pool, card):
+        self.open = graph.ops
+
+    def end_on(self, graph):
+        assert self.open is graph.ops
+        self.open = None
+
+    def capturing(self):
+        return self.open is not None
+
+    def device(self, index):
+        import contextlib
+        return contextlib.nullcontext()
+
+
+def test_a_captured_step_is_cut_where_it_copies_experts(monkeypatch):
     from unsloth.models import _generic_decode_graphs as GG
 
-    model = torch.nn.Module()
-    model._unsloth_block_swap = types.SimpleNamespace(blocks = [0], _experts = object())
-    state = GG._State()
-    assert GG._fingerprint(model, state) is None and "routed experts" in state.fp_reason
+    backend = _Recorder()
+    monkeypatch.setattr(GG, "_BACKEND", backend)
+    experts, copied = types.SimpleNamespace(cut = None), []
+
+    def step():
+        for layer in range(2):
+            backend.open.append(f"route {layer}")
+            experts.cut(
+                lambda layer = layer: (copied.append(layer), backend.log.append(f"copy {layer}"))
+            )
+            backend.open.append(f"experts {layer}")
+        return "logits"
+
+    segments, out = GG._record_between_fills(None, step, experts)
+    assert out == "logits" and copied == [0, 1] and experts.cut is None and backend.open is None
+    backend.log.clear()
+    segments.replay()
+    assert copied == [0, 1, 0, 1]
+    assert backend.log == ["route 0", "copy 0", "experts 0", "route 1", "copy 1", "experts 1"]
+
+
+def test_a_failed_capture_ends_its_graph(monkeypatch):
+    from unsloth.models import _generic_decode_graphs as GG
+
+    backend = _Recorder()
+    monkeypatch.setattr(GG, "_BACKEND", backend)
+    experts = types.SimpleNamespace(cut = None)
+
+    def step():
+        experts.cut(lambda: (_ for _ in ()).throw(ValueError("copy failed")))
+
+    with pytest.raises(ValueError, match = "copy failed"):
+        GG._record_between_fills(None, step, experts)
+    assert backend.open is None and experts.cut is None

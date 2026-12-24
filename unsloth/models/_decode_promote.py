@@ -14,7 +14,7 @@ __all__ = [
     "demote_for_training",
     "before_cache_growth",
     "layers_lifted",
-    "caches_experts",
+    "cached_experts",
 ]
 
 # Set by an out-of-memory generate after a promotion: promotion stays off for the process.
@@ -80,10 +80,10 @@ def _caches_experts(swapper):
     return getattr(swapper, "_experts", None) is not None
 
 
-def caches_experts(model):
-    """Whether forwards of `model` copy routed experts to the card: host work a captured graph would skip."""
-    swapper = _live_swap(model)
-    return swapper is not None and _caches_experts(swapper)
+def cached_experts(model):
+    """The running generate's reader of routed experts (unsloth_zoo.offloaded_experts), else None. A captured decode
+    step is cut where it copies them."""
+    return getattr(_live_swap(model), "_experts", None)
 
 
 def layers_lifted(model):
