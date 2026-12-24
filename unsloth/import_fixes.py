@@ -3040,6 +3040,16 @@ def _keyword_arguments(signature, args, kwargs):
     return keywords
 
 
+# Largest mask (batch x query x key tokens) built without compiling: it takes milliseconds, compiling the builder
+# takes 2 to 5 s for every kind of mask and again at the second length.
+_UNCOMPILED_BLOCK_MASK = 4096 * 4096
+
+
+def _small_block_mask(kwargs):
+    sizes = kwargs.get("B") or 1, kwargs.get("Q_LEN"), kwargs.get("KV_LEN")
+    return all(type(n) is int for n in sizes) and math.prod(sizes) <= _UNCOMPILED_BLOCK_MASK
+
+
 def fix_transformers_flex_mask_graph_breaks():
     """While dynamo traces, always apply the padding mask (all-ones gives an equal BlockMask) instead
     of branching on `fast_all`, and drop `_compile`, whose deprecation warnings.warn breaks the graph."""
@@ -3061,7 +3071,7 @@ def fix_transformers_flex_mask_graph_breaks():
                 _original = builder,
                 **kwargs,
             ):
-                if _is_dynamo_compiling():
+                if _is_dynamo_compiling() or _small_block_mask(kwargs):
                     kwargs.pop("_compile", None)
                 return _original(*args, **kwargs)
 
