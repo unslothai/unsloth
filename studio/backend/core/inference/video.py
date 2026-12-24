@@ -20257,12 +20257,17 @@ class VideoBackend:
                     continuation = _resolved_inputs.continuation
                     shift = _resolved_inputs.flow_shift
                     audio_shift = _resolved_inputs.audio_flow_shift
-                from .video_ltx2_frame_rows import frame_rows, frame_rows_enabled
+                from .video_ltx2_frame_rows import (
+                    frame_rows,
+                    frame_rows_apply,
+                    frame_rows_enabled,
+                )
 
                 ltx2_rows = (
                     first_pil is not None
                     and fam.name in ("ltx-2", "ltx-2.5")
                     and frame_rows_enabled()
+                    and frame_rows_apply(getattr(state.pipe, "transformer", None))
                 )
                 frames = snap_num_frames(fam, num_frames or fam.default_num_frames)
                 validate_video_fps(fam, fps)

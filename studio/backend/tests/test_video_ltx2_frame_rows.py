@@ -153,6 +153,83 @@ def test_compiled_blocks_keep_their_input():
         assert "get_mod_params" not in dit.transformer_blocks[0].__dict__
 
 
+def test_a_compiled_clip_does_not_share_the_smaller_learned_peak(backend, saved, monkeypatch):
+    """The first clip renders eagerly while its blocks compile; the next, compiled one needs the full table again."""
+    import dataclasses
+
+    from core.inference import video_stream_residency
+
+    keys: list = []
+    real = video_stream_residency.calibration_key
+
+    def key(*args, **kwargs):
+        keys.append(kwargs["first_frame"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(video_stream_residency, "calibration_key", key)
+    monkeypatch.setattr(video_stream_residency, "arm_request", lambda *a, **k: None)
+    monkeypatch.setattr(video_stream_residency, "applies", lambda *a, **k: False)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a, **k: (2**36, 2**36))
+    real_state = backend._state
+    blocks = real_state.pipe.transformer.transformer_blocks
+
+    def render(video_id, first_frame):
+        # The key is only built for a streamed load on a card; the clip itself may stop there.
+        backend._state = dataclasses.replace(
+            real_state, device = "cuda", offload_policy = "group", vram_floor_mib = 1
+        )
+        i2v._solo(backend, "a cat on a sofa", 11, video_id, first_frame)
+        backend._state = real_state
+
+    render("eager", i2v.RED)
+    for block in blocks:
+        block._compiled_call_impl = block._call_impl
+    render("compiled", i2v.RED)
+    render("text", None)
+    assert keys == ["rows", True, False]
+
+
+@pytest.mark.parametrize("error", [RuntimeError, torch.cuda.OutOfMemoryError])
+def test_nothing_stays_behind_after_a_failed_clip(backend, saved, error):
+    dit = backend._state.pipe.transformer
+    hooked = [dit, *(getattr(dit, name) for name in ("time_embed", "av_cross_attn_video_a2v_gate"))]
+    count = lambda: [len(m._forward_pre_hooks) + len(m._forward_hooks) for m in hooked]  # noqa: E731
+    seen: list = []
+
+    def fail(_module, _args, _kwargs):
+        seen.append("get_mod_params" in dit.transformer_blocks[0].__dict__)
+        raise error("stopped here")
+
+    handle = dit.transformer_blocks[-1].register_forward_pre_hook(fail, with_kwargs = True)
+    before = count()
+    i2v._solo(backend, "a cat on a sofa", 11, "fails", i2v.RED)
+    handle.remove()
+    assert seen and all(seen) and backend._gen.get("error")
+    assert count() == before
+    assert all("get_mod_params" not in block.__dict__ for block in dit.transformer_blocks)
+
+
+def test_a_block_that_does_something_else_with_a_row_raises():
+    from core.inference.video_ltx2_frame_rows import FrameRows
+
+    x, value = torch.randn(1, 24, 4), torch.randn(1, 3, 4)
+    rows, table = FrameRows(value), value.repeat_interleave(8, dim = 1)
+    assert torch.equal(x * (1 + rows) + rows, x * (1 + table) + table)
+    assert torch.equal(rows * x, table * x)
+    for other in (
+        lambda: x - rows,
+        lambda: x / rows,
+        lambda: rows + x,
+        lambda: rows[:, :1],
+        lambda: rows.to(x.dtype),
+        lambda: torch.addcmul(x, x, rows),
+        lambda: torch.cat([x, rows], dim = 1),
+        lambda: x[:, :20] * rows,
+    ):
+        with pytest.raises((TypeError, AttributeError, RuntimeError)):
+            other()
+
+
 def test_a_denoiser_with_a_second_card_replica_keeps_its_input():
     """The replica gets the same inputs without the hooks, and declines a denoiser that carries any."""
     import types

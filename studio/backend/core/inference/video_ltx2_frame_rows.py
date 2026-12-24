@@ -101,10 +101,11 @@ def frame_rows(transformer: Any) -> Iterator[None]:
             return values
         return tuple(FrameRows(v) for v in values)
 
-    handles = [transformer.register_forward_pre_hook(before_model, with_kwargs = True)]
-    for name in _EMBEDDERS:
-        handles.append(getattr(transformer, name).register_forward_hook(after_embed))
+    handles: list = []
     try:
+        handles.append(transformer.register_forward_pre_hook(before_model, with_kwargs = True))
+        for name in _EMBEDDERS:
+            handles.append(getattr(transformer, name).register_forward_hook(after_embed))
         for block in blocks:
             block.__dict__["get_mod_params"] = get_mod_params
         yield
