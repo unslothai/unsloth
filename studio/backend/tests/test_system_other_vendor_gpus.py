@@ -118,7 +118,7 @@ def test_nvidia_only_host_is_unchanged_but_for_the_vendor_tags(monkeypatch):
         torch_backend = "cuda",
         torch_cards = [("NVIDIA GeForce RTX 4090", 23.99)],
         vendors = {"nvidia"},
-        inventory = None,  # a single-vendor host never starts the inventory probe
+        inventory = None,
     )
     gpu = _system_gpu()
 
@@ -189,7 +189,6 @@ def test_mixed_host_with_rocm_torch_lists_the_nvidia_card_beside_devices(monkeyp
 
 
 def test_emptied_cuda_mask_on_a_mixed_host_hides_both_cards(monkeypatch):
-    """HIP reads CUDA_VISIBLE_DEVICES when HIP_ and ROCR_VISIBLE_DEVICES are unset, so the AMD card is hidden too."""
     _host(
         monkeypatch,
         torch_backend = "cuda",
@@ -409,7 +408,6 @@ def _windows_amd_host(monkeypatch, amd_rows):
 
 
 def test_windows_amd_rows_drop_the_rocm_id_when_luid_order_cannot_match_hip(monkeypatch):
-    """DirectX LUID order and HIP order can differ across AMD adapters, and llama-server lists neither LUID nor PCI."""
     hw = _windows_amd_host(
         monkeypatch,
         [

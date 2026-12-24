@@ -623,7 +623,6 @@ _R9700_LISTED = ("ROCm0", "AMD Radeon AI PRO R9700 (32624 MiB, 32176 MiB free)")
 
 
 def test_cuda_torch_with_a_rocm_llama_cpp_reports_the_amd_card(monkeypatch):
-    """RTX 4090 beside an R9700, CUDA torch, ROCm llama.cpp: the GGUF row showed only the 4090."""
     import utils.hardware.amd as amd
     import utils.hardware.nvidia as nvidia
 
@@ -683,7 +682,6 @@ def test_a_hip_mask_reports_the_amd_card_under_its_physical_id(monkeypatch):
 
 
 def test_an_unmappable_hip_mask_keeps_the_training_inventory(monkeypatch):
-    """Under a UUID mask llama-server's ordinals have no provable physical ids, so the listing is not used."""
     _mixed_host(monkeypatch, torch_rocm = False, llama_backend = "rocm")
     calls = _rocm_llama_server_lists(monkeypatch, [_R9700_LISTED])
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "GPU-0123456789abcdef")
