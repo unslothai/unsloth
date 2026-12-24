@@ -1342,6 +1342,18 @@ def build_rl_trainer(
                     f"GRPO trains whole groups of {num_generations} generations per step, so the "
                     f"batch size was raised to {num_generations}."
                 )
+        from core.training.parallel_launch import data_parallel_size
+
+        # Tensor-parallel ranks hold the same completions, so each needs whole groups on its own.
+        shared_rows = data_parallel_size() < world
+        if shared_rows and (device_batch * accumulation) % num_generations:
+            device_batch = -(-device_batch // num_generations) * num_generations
+            grpo_base["per_device_train_batch_size"] = device_batch
+            if on_warning is not None:
+                on_warning(
+                    f"GRPO trains whole groups of {num_generations} generations on each GPU group, "
+                    f"so the batch size was raised to {device_batch}."
+                )
         batch = device_batch * world
         per_step = batch * accumulation
         if per_step % num_generations:
@@ -1362,7 +1374,7 @@ def build_rl_trainer(
             )
         eval_batch = grpo_base.get("per_device_eval_batch_size")
         if eval_batch:
-            step = num_generations // math.gcd(world, num_generations)
+            step = num_generations // (1 if shared_rows else math.gcd(world, num_generations))
             grpo_base["per_device_eval_batch_size"] = -(-int(eval_batch) // step) * step
         args = _build_config(
             trl.GRPOConfig,

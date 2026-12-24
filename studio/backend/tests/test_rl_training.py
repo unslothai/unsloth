@@ -741,6 +741,52 @@ def test_grpo_generation_batch_counts_every_process(monkeypatch):
     assert kw["args"].generation_batch_size is None
 
 
+@dataclasses.dataclass
+class _FakeGRPOConfigWithBatches(_FakeGRPOConfig):
+    per_device_train_batch_size: int = 8
+    per_device_eval_batch_size: int = 8
+
+
+@pytest.mark.parametrize(
+    "spec, batch, accumulation, train, evaluation",
+    [
+        ("tp=2", 2, 1, 4, 4),
+        ("tp=2", 2, 2, 2, 4),
+        ("tp=2", 6, 1, 8, 8),
+        ("dp=2", 2, 1, 2, 2),
+    ],
+)
+def test_tensor_parallel_ranks_each_hold_whole_grpo_groups(
+    monkeypatch, spec, batch, accumulation, train, evaluation
+):
+    for name, value in {
+        "WORLD_SIZE": "2",
+        "UNSLOTH_STUDIO_PARALLEL_WORLD": "2",
+        "UNSLOTH_PARALLEL": spec,
+    }.items():
+        monkeypatch.setenv(name, value)
+    fake = types.SimpleNamespace(GRPOConfig = _FakeGRPOConfigWithBatches, GRPOTrainer = lambda **kw: kw)
+    monkeypatch.setitem(sys.modules, "trl", fake)
+    kw = build_rl_trainer(
+        "grpo",
+        model = None,
+        tokenizer = None,
+        train_dataset = None,
+        eval_dataset = None,
+        config_args = {
+            "output_dir": "o",
+            "max_seq_length": 1024,
+            "per_device_train_batch_size": batch,
+            "per_device_eval_batch_size": batch,
+            "gradient_accumulation_steps": accumulation,
+        },
+        settings = {"num_generations": 4},
+        reward_specs = [{"name": "len", "rule": {"type": "length", "max_chars": 9}}],
+    )
+    args = kw["args"]
+    assert (args.per_device_train_batch_size, args.per_device_eval_batch_size) == (train, evaluation)
+
+
 def test_resume_refuses_a_changed_reward_set():
     from types import SimpleNamespace as S
 
