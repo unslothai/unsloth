@@ -17980,6 +17980,11 @@ def _moe_pin_sized_cache_on(
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
 # Below this a prompt cache cannot hold a useful saved state; 0 turns it off instead.
 _CACHE_RAM_MIN_USEFUL_MIB = 256
+# Pinned experts stay in RAM even with a copy on the card: the prompt cache leaves room for all. "0": old sizing.
+_MOE_PINNED_CACHE_RAM_ENV = "UNSLOTH_MOE_PINNED_CACHE_RAM"
+# llama-server's own RAM with pinned experts, measured 2.1 to 2.6 GB (RTX 3060, T4).
+_MOE_PINNED_SERVER_MIB = {"gemma4": 2304, "inkling2": 2304, "inkling2_loop": 2304}
+_MOE_PINNED_CACHE_RAM_FLOOR_MIB = 1024
 # Share of room beside the load a lowered --cache-ram may take; the cache fills to its cap (keeps
 # earlier prompts), the other half absorbs what the fit does not price (desktop, browser, WDDM
 # sysmem spill), keeping the 8 GB + 16 GB Inkling-2-Mini peak under 9 GiB on Linux and Windows.
@@ -31457,6 +31462,45 @@ class LlamaCppBackend:
             else:
                 high = mid - 1
         return low if low > _LLAMA_CACHE_RAM_DEFAULT_MIB else None
+
+    def _pinned_moe_cache_ram_mib(
+        self, fit_kwargs: Mapping[str, Any], planned_mib: Optional[int], card_expert_bytes: int
+    ) -> Optional[int]:
+        """Lower ``planned_mib`` (None: llama.cpp's default) to what still fits beside pinned experts."""
+        planned = _LLAMA_CACHE_RAM_DEFAULT_MIB if planned_mib is None else int(planned_mib)
+        if planned <= _MOE_PINNED_CACHE_RAM_FLOOR_MIB or not fit_kwargs.get("model_size"):
+            return planned_mib
+        server = _MOE_PINNED_SERVER_MIB.get(
+            getattr(self, "_architecture", None) or "", _LLAMA_SERVER_HOST_MIB
+        )
+        avail = self._host_ram_budget_mib()
+
+        def fits(size: int) -> bool:
+            return (
+                self._fit_derived_load_mode(
+                    **{
+                        **fit_kwargs,
+                        "model_size": max(1, fit_kwargs["model_size"] - card_expert_bytes),
+                        "host_only_bytes": fit_kwargs["host_only_bytes"]
+                        + card_expert_bytes
+                        + (size + server) * 1024 * 1024,
+                        "avail_mib": avail,
+                        "announce": False,
+                    }
+                )
+                == self._FIT_LOAD_MODE
+            )
+
+        if fits(planned):
+            return planned_mib
+        low, high = _MOE_PINNED_CACHE_RAM_FLOOR_MIB, planned - 1
+        while low < high:
+            mid = (low + high + 1) // 2
+            if fits(mid):
+                low = mid
+            else:
+                high = mid - 1
+        return low
 
     @staticmethod
     def _small_card_overflow_total_mib(
@@ -54243,6 +54287,21 @@ class LlamaCppBackend:
                                 _cache_fit["kv_cache_bytes"]
                                 + _cache_fit["mtp_bytes"]
                                 + _ckpt_host_bytes,
+                            )
+                        if (
+                            _fit_load_mode == self._FIT_LOAD_MODE
+                            and _moe_cache_candidate
+                            and _moe_cache_ram_ok
+                            and not _moe_cache_on_mmap
+                            # HIP keeps its own load margin (_ROCM_MOE_PIN_LOAD_MARGIN_MIB).
+                            and not _moe_on_rocm
+                            and _moe_pin_avail_experts_on(_fit_env)
+                            and _moe_switch(_MOE_PINNED_CACHE_RAM_ENV, env = _fit_env) != "off"
+                        ):
+                            _planned_cache_ram = self._pinned_moe_cache_ram_mib(
+                                _cache_fit,
+                                _planned_cache_ram,
+                                max(0, _moe_expert_bytes - _moe_host_expert_bytes),
                             )
                         if (
                             _planned_cache_ram is not None
