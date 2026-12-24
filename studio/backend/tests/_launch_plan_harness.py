@@ -548,6 +548,12 @@ for _n in (
     "r9700_hip_torch_igpu",
 ):
     PROFILES[_n + "_pk"] = {**PROFILES[_n], "prompt_kernel_lib": True}
+PROFILES["rx9060_hip_pk"] = {
+    "card": "AMD Radeon RX 9060 XT",
+    "hc_lib": True,
+    "rocm_torch": "gfx1200",
+    "prompt_kernel_lib": True,
+}
 PROFILES["r9700_hip_pk_off"] = {
     **PROFILES["r9700_hip_pk"],
     "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
@@ -989,6 +995,8 @@ def cells(full = None):
             add(group, "qwen4_35b_a3b_q4kxl", vram, 4, 64, "r9700_hip_torch_pk")
             add(group, "qwen4_35b_a3b_iq3xxs", vram, 4, 64, "r9700_hip_torch_pk")
         add(group, "gemma4_26b_a4b_q4kxl", 32, 4, 64, "r9700_hip_pk")
+        for model in ("qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl"):
+            add(group, model, 16, 3, 32, "rx9060_hip_pk")
     add("rocm-linux", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "r9700_hip_torch_igpu_pk")
     for model in ("qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl"):
         add("rocm-linux", model, 32, 4, 64, "r9700_hip_torch_igpu")
@@ -2122,6 +2130,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 "LLAMA_QSA_COMPACT_ALLFIT",
                 "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
                 "GGML_CUDA_MOE_REDUCE_INPLACE",
+                *prof.get("bigub_extra", ()),
             }
         )
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _bigub_names or _bigub_reads(

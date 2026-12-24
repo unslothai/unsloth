@@ -784,8 +784,13 @@ def _host_room_for(nbytes: int) -> tuple[bool, str]:
     return not pressure, reason
 
 
-def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
-    """Device copies of ``sources`` (byte-identical), read through a pinned ring on worker threads."""
+def _ring_copy(
+    sources: list[Any],
+    device: Any,
+    reader: Any = None,
+) -> list[Any]:
+    """Device copies of ``sources`` (byte-identical), read through a pinned ring on worker threads. ``reader`` (a
+    ``MappedFileReader``) takes what still lies in its file from there."""
     from concurrent.futures import ThreadPoolExecutor
 
     import torch
@@ -816,10 +821,14 @@ def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
     # The targets come from the current stream's pool: wait for its queued work before the side stream writes them.
     stream.wait_stream(torch.cuda.current_stream(device))
 
+    views = [memoryview(buffer.numpy()) for buffer in staging] if reader is not None else []
+
     def _fill(slot: int, src8: Any, offset: int, size: int) -> None:
         event = done[slot]
         if event is not None:
             event.synchronize()
+        if reader is not None and reader.fill(views[slot], src8.data_ptr() + offset, size):
+            return
         staging[slot][:size].copy_(src8[offset : offset + size])
 
     try:
@@ -848,7 +857,7 @@ def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
             stream.synchronize()
         except Exception:  # noqa: BLE001
             pass
-        del staging
+        del staging, views
         try:
             torch._C._host_emptyCache()
         except Exception:  # noqa: BLE001 - older torch keeps the ring cached
@@ -856,6 +865,60 @@ def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
     # The default stream must not read the targets before the side stream wrote them.
     torch.cuda.current_stream(device).wait_stream(stream)
     return targets
+
+
+def upload_mapped(
+    sources: Iterable[Any],
+    device: Any,
+    logger: Any = None,
+) -> dict:
+    """``{id(tensor): device copy}`` of those of ``sources`` that lie in a mapped file, read from it through the ring.
+    Windows only (``mapped_file_read``); empty when that does not apply or fails: the caller copies as before."""
+    import torch
+
+    from .mapped_file_read import mapped_file_read_enabled, mapped_file_reader
+
+    if not (mapped_file_read_enabled() and fast_upload_enabled()):
+        return {}
+    reader = None
+    try:
+        from .host_pinning import host_pinning_allowed
+
+        target = torch.device(device)
+        if not host_pinning_allowed(target):
+            return {}
+        unique = {
+            id(t): t
+            for t in sources
+            if type(t) in (torch.Tensor, torch.nn.Parameter)
+            and t.device.type == "cpu"
+            and t.is_contiguous()
+            and t.numel() * t.element_size() >= _UPLOAD_MIN_TENSOR_BYTES
+        }
+        reader = mapped_file_reader(unique.values())
+        if reader is None:
+            return {}
+        mapped = [t for t in unique.values() if reader.holds(t)]
+        total = sum(t.numel() * t.element_size() for t in mapped)
+        if total < _UPLOAD_MIN_TOTAL_BYTES:
+            return {}
+        with torch.no_grad():
+            copies = _ring_copy(mapped, target, reader)
+        if logger is not None:
+            logger.info(
+                "diffusion.fast_upload: %.1f GiB of resident groups onto %s, %.1f GiB read from the file",
+                total / 2**30,
+                target,
+                reader.read_bytes / 2**30,
+            )
+        return {id(src): dst for src, dst in zip(mapped, copies)}
+    except Exception as exc:  # noqa: BLE001 - each group still copies its own weights
+        if logger is not None:
+            logger.warning("diffusion.fast_upload: groups copy one by one (%s)", exc)
+        return {}
+    finally:
+        if reader is not None:
+            reader.close()
 
 
 def _same_device(a: Any, b: Any) -> bool:
@@ -918,8 +981,19 @@ def fast_upload(
                             room_reason,
                         )
                 if sources and total >= _UPLOAD_MIN_TOTAL_BYTES:
-                    with torch.no_grad():
-                        copies = _ring_copy(sources, target)
+                    from .mapped_file_read import mapped_file_reader
+
+                    reader = mapped_file_reader(sources)
+                    try:
+                        with torch.no_grad():
+                            copies = (
+                                _ring_copy(sources, target)
+                                if reader is None
+                                else _ring_copy(sources, target, reader)
+                            )
+                    finally:
+                        if reader is not None:
+                            reader.close()
                     staged = {id(src): (src, dst) for src, dst in zip(sources, copies)}
                     wrapped = {
                         id(tensor): (tensor, names, ctx, inner)
@@ -928,11 +1002,14 @@ def fast_upload(
                     mode = _StagedTo(staged, target, wrapped)
                     if logger is not None:
                         logger.info(
-                            "diffusion.fast_upload: staged %.1f GiB in %d tensor(s) onto %s%s",
+                            "diffusion.fast_upload: staged %.1f GiB in %d tensor(s) onto %s%s%s",
                             total / 2**30,
                             len(sources),
                             target,
                             f" ({len(wrapped)} quantized weight(s))" if wrapped else "",
+                            f", {reader.read_bytes / 2**30:.1f} GiB read from the file"
+                            if reader is not None
+                            else "",
                         )
     except Exception as exc:  # noqa: BLE001 - the stock .to() still runs inside the block
         if logger is not None:
