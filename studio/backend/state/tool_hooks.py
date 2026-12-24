@@ -475,6 +475,17 @@ def held_without_card(
     )
 
 
+def restricts_chat(
+    *, model: Optional[str], session_id: Optional[str], thread_id: Optional[str]
+) -> bool:
+    """Whether any ask or deny rule applies in this chat, for a caller that would run its tools elsewhere."""
+    rules = _active_rules()
+    return rules is None or any(
+        rule.action != "allow" and _scope_matches(rule, model, session_id, thread_id)
+        for rule in rules
+    )
+
+
 def asking_rule(
     name: str,
     arguments: Any,

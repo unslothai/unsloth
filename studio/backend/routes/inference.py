@@ -4124,6 +4124,7 @@ from state import active_generations, resumable_streams
 from state.resumable_streams import RESUMABLE_STREAM_HEADER
 from state.tool_hooks import (
     held_without_card,
+    restricts_chat,
     set_card_channel as set_tool_hook_card_channel,
 )
 
@@ -37056,6 +37057,15 @@ def _only_this_machine_reason(payload, *, ui_events: bool, shared_by_owner: bool
         )
     if _sandbox_has_user_files(payload.session_id):
         return "This chat or project has files kept on this computer. Start a new chat to use tools there."
+    if restricts_chat(
+        model = payload.external_model or payload.model,
+        session_id = payload.session_id,
+        thread_id = payload.thread_id,
+    ):
+        return (
+            "Your Ask and Block tool rules are checked only on this computer. Turn off the ones that "
+            "apply to this chat to use tools there."
+        )
     return None
 
 
