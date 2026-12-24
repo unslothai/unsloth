@@ -282,12 +282,14 @@ _ANNOUNCED_ANSWER = re.compile(
     # Listing files is what `ls` does.
     r"|list(?![^.:!?\n]*\b(?:files|director(?:y|ies)|folders?|contents?|processes|what)\b))\b"
     r"(?!(?:[^.!?\n]|[.!?](?=\S))*?(?:\b(?:after|before|once|when|until|then|so\s+far|progress|plan|approach|steps"
-    r"|by\s+\w+ing|let me|i['’]ll|i\s+(?:will|need)|first(?=\W*(?:\n|[.!?]\s))"
+    r"|by\s+\w+ing|let me|i['’]ll|i\s+will|first(?=\W*(?:\n|[.!?]\s))"
     r"|and\s+(?:\w+ly\s+)?(?:"
     + _ACTION_VERB
     + r"|save|write|create|update|edit|fix|open|execute|test|continue|move|start))\b"
     r"|\b(?:in|to|into)\s+(?:(?:the|a)\s+)?(?:\w+\s+)?(?:files?\b|[\w-]*/|[\w-]+\.\w)))"
-    r"(?!(?:.|\n)*(?:\b(?:remaining|pending|not\s+yet|still\s+(?:need|have|to)|next\s+steps?)\b|:\s*\Z))"
+    r"(?!(?:.|\n)*(?:\b(?:remaining|pending|still|yet|to-?do|next\s+(?:steps?|up|commands?)|ha(?:ve|s)\s+to\s+be"
+    r"|(?:i|we)\s+(?:(?:also|now|first|then)\s+)?(?:need|must|should|have\s+to|have\s+not|haven['’]t)"
+    r"|(?:now|next|then),?\s+" + _ACTION_VERB + r")\b|:\s*\Z))"
     r"(?:[^.!?\n]|[.!?](?=\S))*(?=[^\n]*\n\s*\S(?:.|\n){40})"
 )
 
