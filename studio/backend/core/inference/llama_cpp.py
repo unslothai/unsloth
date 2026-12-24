@@ -70933,7 +70933,7 @@ class LlamaCppBackend:
                         _keys.add(_spec.key)
                         _next += 1
 
-                tool_controller.begin_batch()
+                tool_controller.begin_batch(tool_calls)
                 for _call_index, tc in enumerate(tool_calls or []):
                     func = tc.get("function", {})
                     tool_name = func.get("name", "")

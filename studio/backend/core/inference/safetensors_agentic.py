@@ -1640,7 +1640,7 @@ def run_safetensors_tool_loop(
         # A forced turn runs only its tool; a dropped forced tool forces nothing.
         _forced = {forced_tool_name(tool_choice)} & _offered if _forced_turn else set()
         _turn_allowed = (_forced or None) if client_tool_names else None
-        tool_controller.begin_batch()
+        tool_controller.begin_batch(tool_calls)
         for _call_index, tc in enumerate(tool_calls or []):
             func = tc.get("function", {}) or {}
             tool_name = func.get("name", "") or ""
@@ -2043,7 +2043,11 @@ def run_safetensors_tool_loop(
             if browser_turns:
                 # A new step may stall in the same words as the last one (external loop parity).
                 last_reprompt_text = ""
-        if _executed_tool_iters >= max_tool_iterations and not final_attempt_done:
+        # The last pass is always the answer: wrong names use passes without using the cap.
+        _last_pass_next = iteration + 1 >= max_tool_iterations + _extra_iters
+        if (
+            _executed_tool_iters >= max_tool_iterations or _last_pass_next
+        ) and not final_attempt_done:
             final_attempt_done = True
             # Ride a trailing user turn, as the GGUF loop does.
             if over_cap or conversation[-1].get("role") == "user":
