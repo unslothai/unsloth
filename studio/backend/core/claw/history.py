@@ -239,6 +239,12 @@ def conversations(current: Optional[str]) -> list[dict]:
     ]
 
 
+def owner_said() -> list[str]:
+    """The owner's messages of all conversations, oldest first."""
+    rows = [row for c in _with_rows(conversations(None)) for row in c["rows"] if row[2] == "owner"]
+    return [row[3] for row in sorted(rows, key = lambda row: row[1])]
+
+
 def short_id(thread_id: str) -> str:
     return thread_id.replace("-", "")[:8]
 

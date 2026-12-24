@@ -369,6 +369,30 @@ def _words(lines: Iterable[str]) -> set[str]:
     return {word for line in lines for word in re.findall(r"\w+", line.lower())}
 
 
+def _values(text: str) -> set[str]:
+    """Names, dates and numbers; "09:05" is "9:05" and "4,750" is "4750"."""
+    found = set()
+    for word in re.findall(r"\w+(?:[:.,/@-]\w+)*", text):
+        if word.isalpha() and word.islower():
+            continue
+        if re.search(r"\d", word):
+            word = re.sub(r"(?<=\d)[.,](?=\d{3}\b)", "", word).lstrip("0")
+        found.add(word.lower())
+    return found
+
+
+def said_before(gone: str, new: str, said: str, earlier: Iterable[str]) -> bool:
+    """Whether all that is known of `new` was said before all that is known of `gone`."""
+    old, put = _values(gone), _values(new)
+    if (put := put - old) & _values(said) or not put or not (old := old - _values(new)):
+        return False
+    last = {}
+    for at, text in enumerate(earlier):
+        last.update(dict.fromkeys(_values(text) & (old | put), at))
+    put_at, old_at = ([last[value] for value in side if value in last] for side in (put, old))
+    return bool(put_at and old_at) and max(put_at) < min(old_at)
+
+
 def memory_text(path: str) -> str:
     return _read(name) if (name := _memory_file(path)) else ""
 
@@ -392,6 +416,14 @@ def old_value(path: str, edits: object, said: str, turn: str) -> str:
                 f'Error: nothing was changed. "{line}" is an old value: it was replaced in an earlier '
                 f"turn, and the owner's message does not say it.{text_now(path)}"
             )
+    from core.claw import history
+
+    gone, new = "\n".join(out), "\n".join(line for key, line in will.items() if key not in was)
+    if gone and new and said_before(gone, new, said, history.owner_said()):
+        return (
+            f'Error: nothing was changed. The owner said "{gone[:200]}" later than "{new[:200]}", and their '
+            f"message now does not say it.{text_now(path)}"
+        )
     return ""
 
 

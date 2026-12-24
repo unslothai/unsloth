@@ -799,8 +799,16 @@ async def test_a_night_of_reports_leaves_room_for_the_question(claw):
     await _send_in_window(service, "Good night")
     thread = store.get_state("thread_id")
     for number in range(60):
-        item = {"id": uuid.uuid4().hex, "kind": "finding", "job": "disk", "jobKind": "job", "at": number}
-        service.conversation.write_delivery(thread, {**item, "text": f"Report {number}: " + "x " * 200})
+        item = {
+            "id": uuid.uuid4().hex,
+            "kind": "finding",
+            "job": "disk",
+            "jobKind": "job",
+            "at": number,
+        }
+        service.conversation.write_delivery(
+            thread, {**item, "text": f"Report {number}: " + "x " * 200}
+        )
     await _send_in_window(service, "Anything new?")
     short = prompt.history_messages(thread, window = 8192)[-2]["content"]
     assert len(short) < fit.away_chars(8192) + 1000
@@ -811,8 +819,12 @@ async def test_a_night_of_reports_leaves_room_for_the_question(claw):
 
 @pytest.mark.parametrize("window, most", [(4096, 1700), (8192, 3400), (131072, 8200), (None, 8200)])
 async def test_a_long_job_state_leaves_room_for_the_run(claw, window, most):
-    jobs.manage({"action": "add", "name": "disks", "schedule": "daily 09:00", "goal": "Look."}, "UTC")
-    workspace.write_job_state("disks", "first line\n" + "- machine 12 was fine\n" * 600 + "last line")
+    jobs.manage(
+        {"action": "add", "name": "disks", "schedule": "daily 09:00", "goal": "Look."}, "UTC"
+    )
+    workspace.write_job_state(
+        "disks", "first line\n" + "- machine 12 was fine\n" * 600 + "last line"
+    )
     shown = jobs.run_user_message(store.get_job("disks"), store.now_ms(), None, None, window)
     state = shown.split("PREVIOUS STATE:\n")[1].split("\n\nJOB DIRECTORY")[0]
     assert len(state) < most + 250 and "first line" in state and "last line" in state
@@ -822,8 +834,13 @@ async def test_the_record_of_a_chat_quotes_only_the_owner(tmp_path):
     from core.inference import checkpoint
 
     said = "[Thu 2026-12-24 06:10 Europe/Berlin (UTC+01:00); first message]\nThe plumber comes on 14 March."
-    note = "[Your memory files have changed since you were shown them:\nUSER.md:\n  there now: - Tea]"
-    turns = [{"role": "user", "content": f"{note}\n\n{said}"}, {"role": "assistant", "content": "Ok"}]
+    note = (
+        "[Your memory files have changed since you were shown them:\nUSER.md:\n  there now: - Tea]"
+    )
+    turns = [
+        {"role": "user", "content": f"{note}\n\n{said}"},
+        {"role": "assistant", "content": "Ok"},
+    ]
     assert checkpoint.carried_forward_items(turns) == [f"{note}\n\n{said}"]
     token = tools.activate(tools.ClawContext("chat", str(tmp_path), False, "UTC"))
     try:
@@ -838,7 +855,9 @@ async def test_a_corrected_or_forgotten_fact_is_not_brought_back(claw):
     await _send_in_window(service, "The phone number of my sister is 06-55512347.")
     workspace._write("USER.md", "- Home address: Tulpstraat 14, Delft\n- Sister: 06-55512347\n")
     await _send_in_window(service, "I moved, my home address is Kanaalweg 82 in Utrecht now.")
-    await _send_in_window(service, "Please forget the phone number of my sister, I do not want it here.")
+    await _send_in_window(
+        service, "Please forget the phone number of my sister, I do not want it here."
+    )
     workspace._write("USER.md", "- Home address: Kanaalweg 82, Utrecht\n")
     service.conversation.new_thread()
     await _send_in_window(service, "What is my home address?")
@@ -861,6 +880,36 @@ async def test_a_note_lost_by_mistake_does_not_hide_the_newest_word(claw):
     await _send_in_window(service, "When is my appointment with the notary?")
     asked = script.calls[-1]["messages"][-1]["content"]
     assert asked.index("Thursday") < asked.index("Friday") < asked.index("the one said later holds")
+
+
+async def test_a_question_does_not_put_an_earlier_word_over_a_later_one(claw):
+    from core.inference.tools import execute_tool
+
+    service, _, _ = claw
+    thursday, friday = "- Date: Thursday\n- Time: 14:40", "- Date: Friday\n- Time: 09:05"
+
+    def edit(said, old, new):
+        token = tools.activate(context := service.context("chat"))
+        context.said = said
+        try:
+            args = {"path": "MEMORY.md", "edits": [{"old_string": old, "new_string": new}]}
+            return execute_tool("edit_file", args, session_id = workspace.session_id())
+        finally:
+            tools.deactivate(token)
+
+    await _send_in_window(service, "The appointment with the notary is on Thursday at 14:40.")
+    await _send_in_window(service, "The notary called again: it is Friday at 9:05.")
+    service.conversation.new_thread()
+    await _send_in_window(service, "Our house number is 27 B.")
+    # Thursday was never in a memory file: only the conversations know that it is older.
+    workspace._write("MEMORY.md", f"# Memory\n\n{friday}\n")
+    refused = edit("When is my appointment with the notary?", friday, thursday)
+    assert refused.startswith("Error: nothing was changed.") and "Friday" in refused
+    assert "Thursday" not in workspace._read("MEMORY.md")
+    assert edit("When is it?", "Friday", "Friday, 2026-12-25").startswith("Edited")
+    assert edit("So it is Thursday after all.", "Friday, 2026-12-25", "Thursday").startswith(
+        "Edited"
+    )
 
 
 async def test_a_small_window_reads_its_memory_anew(claw, monkeypatch):
