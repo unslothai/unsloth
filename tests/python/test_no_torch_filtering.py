@@ -41,7 +41,6 @@ class TestFilterRequirements:
             timm>=1.0
             numpy
             torchcodec>=0.1
-            torch-c-dlpack-ext
         """,
         )
         result = ips._filter_requirements(req, ips.NO_TORCH_SKIP_PACKAGES)
@@ -251,16 +250,15 @@ class TestRealRequirementsFiltering:
             f"Extra: {set(filtered) - set(expected)}"
         )
 
-    def test_extras_no_deps_txt_torchcodec_and_dlpack_removed(self):
-        """extras-no-deps.txt: torchcodec and torch-c-dlpack-ext must be removed."""
+    def test_extras_no_deps_txt_torchcodec_removed(self):
+        """extras-no-deps.txt: torchcodec must be removed."""
         result = self._filter(EXTRAS_NO_DEPS_TXT, ips.NO_TORCH_SKIP_PACKAGES)
         filtered = self._non_blank_non_comment(Path(result))
         original = self._non_blank_non_comment(EXTRAS_NO_DEPS_TXT)
 
-        for pkg in ["torchcodec", "torch-c-dlpack-ext"]:
-            assert not any(
-                l.lower().startswith(pkg) for l in filtered
-            ), f"{pkg} should be removed from extras-no-deps.txt"
+        assert not any(
+            l.lower().startswith("torchcodec") for l in filtered
+        ), "torchcodec should be removed from extras-no-deps.txt"
 
         expected = [
             l

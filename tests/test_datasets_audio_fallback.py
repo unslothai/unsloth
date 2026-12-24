@@ -308,13 +308,67 @@ def test_the_load_failure_is_classified_for_the_warning(monkeypatch):
     assert import_fixes._torchcodec_load_failure(ffmpeg_gone) == "ffmpeg"
     monkeypatch.setattr(import_fixes, "_ffmpeg_on_loader_path", lambda: True)
     assert import_fixes._torchcodec_load_failure(ffmpeg_gone) == "native"
+    refused = raised(
+        "Could not load libtorchcodec. FFmpeg version 6: [WinError 4551] Eine Richtlinie hat die Datei blockiert"
+    )
+    assert import_fixes._torchcodec_load_failure(refused) == "refused"
     assert (
         import_fixes._torchcodec_load_failure(
             raised("DLL load failed while importing _core", ImportError)
         )
         == "broken"
     )
-    assert set(import_fixes._TORCHCODEC_FALLBACK_NOTES) == {"ffmpeg", "native", "broken"}
+    assert set(import_fixes._TORCHCODEC_FALLBACK_NOTES) == {"ffmpeg", "native", "refused", "broken"}
+
+
+@pytest.mark.parametrize(
+    "policy, ffmpeg, tried",
+    [(1, False, False), (1, True, True), (0, False, True), (2, False, True), (None, False, True)],
+    ids = ["blocking", "blocking-with-ffmpeg", "off", "evaluation", "no-such-value"],
+)
+def test_smart_app_control_is_not_asked_about_a_codec_that_cannot_work(
+    broken_torchcodec, monkeypatch, tmp_path, policy, ffmpeg, tried
+):
+    import contextlib
+    import sys
+    import types
+    import warnings
+
+    def query(key, name):
+        assert name == "VerifiedAndReputablePolicyState"
+        if policy is None:
+            raise FileNotFoundError(name)
+        return policy, 4
+
+    fake = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE = 0,
+        OpenKey = lambda *a: contextlib.nullcontext(),
+        QueryValueEx = query,
+    )
+    mark = tmp_path / "tried"
+    pkg = tmp_path / "torchcodec"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        f"open({str(mark)!r}, 'w').close()\nraise RuntimeError('libtorchcodec')\n",
+        encoding = "utf-8",
+    )
+    for name in [n for n in sys.modules if n == "torchcodec" or n.startswith("torchcodec.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    monkeypatch.setattr(import_fixes.sys, "platform", "win32")
+    monkeypatch.setattr(import_fixes, "_ffmpeg_on_loader_path", lambda: ffmpeg)
+    monkeypatch.setattr(import_fixes, "_torchcodec_version_mismatch_hint", lambda: None)
+    monkeypatch.setattr(import_fixes, "_torchcodec_provenance_hint", lambda: None)
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter("always")
+        import_fixes.patch_torchcodec_audio_decoder()
+        import_fixes.disable_torchcodec_if_broken()
+    assert mark.exists() is tried
+    assert sys.modules["torchcodec"] is None
+    said = [str(w.message) for w in caught if "torchcodec is installed but" in str(w.message)]
+    assert len(said) == 1 and "soundfile and PyAV" in said[0]
+    assert ("FFmpeg libraries;" in said[0]) is not ffmpeg
 
 
 def test_a_missing_index_picks_the_default_track_not_the_first(broken_torchcodec, tmp_path):

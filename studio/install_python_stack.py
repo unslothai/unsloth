@@ -7002,10 +7002,8 @@ WINDOWS_ARM64_SKIP_PACKAGES = {
     "mecab",
     "sqlite-vec",
     "tiktoken",
-    "tensorboard",
     "librosa",
     "openai-whisper",
-    "torch-c-dlpack-ext",
     "hf_transfer",
     "xformers",
 }
@@ -7217,7 +7215,6 @@ def _requirement_pins(req: "Path | None") -> "dict[str, list[str]]":
 
 # Skipped for their dependencies: whisper needs tiktoken unconditionally, so filtering the direct line is not enough.
 WINDOWS_ARM64_SKIP_UNBLOCKED_BY = {
-    "tensorboard": ("grpcio",),
     # soxr too: librosa 0.11.0 requires it and soxr has no win_arm64 wheel.
     "librosa": ("llvmlite", "numba", "soxr"),
     "openai_whisper": ("llvmlite", "numba", "tiktoken"),
@@ -7226,7 +7223,6 @@ WINDOWS_ARM64_SKIP_UNBLOCKED_BY = {
 
 # Blocker floors from the packages' own metadata: {blocker: (specifier, read from, its pinned version)}.
 WINDOWS_ARM64_BLOCKER_FLOORS: "dict[str, tuple[str, str, str]]" = {
-    "grpcio": (">=1.74.0", "tensorboard", "2.21.0"),
     "numba": (">=0.51.0", "librosa", "0.11.0"),
     "soxr": (">=0.3.2", "librosa", "0.11.0"),
 }
@@ -7853,13 +7849,9 @@ NO_TORCH_SKIP_PACKAGES = {
     "torch-stoi",
     "timm",
     "torchcodec",
-    "torch-c-dlpack-ext",
     "openai-whisper",
     "librosa",
 }
-
-# Only macosx_14_0 wheels, and the sdist needs torch at build time.
-MACOS_14_ONLY_PACKAGES = {"torch-c-dlpack-ext"}
 
 # No wheel on PyPI at any version, so always built from source (antlr4 arrives via omegaconf).
 # claude-agent-sdk wheels bundle a ~150 MB Claude Code CLI Studio never runs.
@@ -10963,9 +10955,6 @@ def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
             temps.append(actual)
     if NO_TORCH and NO_TORCH_SKIP_PACKAGES:
         actual = _filter_requirements(actual, NO_TORCH_SKIP_PACKAGES)
-        temps.append(actual)
-    if IS_MAC_ARM and (_macos_release_major() or 0) < _MLX_MIN_MACOS_MAJOR:
-        actual = _filter_requirements(actual, MACOS_14_ONLY_PACKAGES)
         temps.append(actual)
     if PLATFORM_LACKS_TORCHCODEC_WHEEL and not _wheelhouse_hosts("torchcodec"):
         # No torchcodec wheel on these hosts; step 13b installs a wheelhouse copy itself.
