@@ -225,7 +225,7 @@ def test_pdf_page_cap_does_not_claim_later_pages_are_textless(monkeypatch):
     )
 
 
-def test_pdf_result_discarded_after_fetch_deadline(monkeypatch):
+def test_pdf_read_after_fetch_deadline_times_out_and_the_retry_works(monkeypatch):
     clock = {"time": 1000.0}
     monkeypatch.setattr(tools.time, "monotonic", lambda: clock["time"])
 
@@ -234,8 +234,9 @@ def test_pdf_result_discarded_after_fetch_deadline(monkeypatch):
         return "late PDF text"
 
     monkeypatch.setattr(tools, "_extract_pdf_text", slow_extract)
-    out = _fetch_with(monkeypatch, _pdf_bytes("Readable text"), "application/pdf")
-    assert out == "Failed to fetch URL: timed out."
+    body = _pdf_bytes("Readable text")
+    out = [_fetch_with(monkeypatch, body, "application/pdf") for _ in range(2)]
+    assert out == ["Failed to fetch URL: timed out.", "late PDF text"]
 
 
 def test_pdf_read_queued_behind_indexing_stops_on_cancel(monkeypatch):

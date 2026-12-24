@@ -16,6 +16,7 @@ import re
 import sys
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import pytest
@@ -415,7 +416,7 @@ def local_sites(monkeypatch):
 
     monkeypatch.setattr(tools, "_validate_and_resolve_host", resolve)
     monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
-    tools._WEB_PDF_TEXTS.clear()
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS", OrderedDict(), raising = False)
     yield server.server_address[1]
     server.shutdown()
     server.server_close()
