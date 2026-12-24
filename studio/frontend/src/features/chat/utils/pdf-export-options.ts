@@ -106,6 +106,8 @@ export function togglePickedRange(
 }
 
 export function pdfMessagePreview(text: string, max = 90): string {
-  const flat = text.replace(/```[\w+-]*/g, " ").replace(/\s+/g, " ").trim();
+  const flatten = (value: string) => value.replace(/\s+/g, " ").trim();
+  // A message that is only a fence still prints, so its preview must not be empty.
+  const flat = flatten(text.replace(/```[\w+-]*/g, " ")) || flatten(text);
   return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
 }

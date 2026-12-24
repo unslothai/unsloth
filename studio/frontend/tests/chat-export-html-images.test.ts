@@ -306,3 +306,12 @@ test("the dialog names each half of a compare chat by its model", async () => {
   const half = await exportedBodies(THINKING_TURNS, DEFAULT_PDF_EXPORT_PREFS, { pairId: "p" });
   assert.equal(half.dialog.title, "Chart - Qwen3-0.6B");
 });
+
+test("a message that is only a code fence is listed and exported", async () => {
+  const turns = [
+    { id: "u1", threadId: "t", parentId: null, role: "user", content: [{ type: "text", text: "```python" }], createdAt: 1 },
+  ];
+  const { dialog, pdf } = await exportedBodies(turns, { ...DEFAULT_PDF_EXPORT_PREFS, scope: "custom", picked: [0] });
+  assert.deepEqual([...dialog.rows.map(({ preview }) => preview)], ["```python"]);
+  assert.match(pdf ?? "", /```python/);
+});

@@ -82,6 +82,8 @@ test("PDF thinking stays out unless asked for", () => {
 test("previews flatten whitespace and cut long messages", () => {
   assert.equal(pdfMessagePreview("  a\n\n b  "), "a b");
   assert.equal(pdfMessagePreview("Use this:\n```python\nprint(1)\n```"), "Use this: print(1)");
+  // Printed as typed, so an empty preview would hide the message from the picker.
+  assert.equal(pdfMessagePreview("```hello```"), "```hello```");
   assert.equal(pdfMessagePreview("x".repeat(200), 10), `${"x".repeat(9)}…`);
 });
 

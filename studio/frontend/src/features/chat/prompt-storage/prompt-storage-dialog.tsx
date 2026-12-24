@@ -854,11 +854,7 @@ export async function exportConversationPdf(
     const role = String(msg.role ?? "");
     const preview = pickerPreview(msg);
     // Same test the renderer uses to drop a message, so the picker lists only what would print.
-    const prints =
-      preview ||
-      hasImageParts(msg) ||
-      (role !== "user" && role !== "system" && messageToMarkdown(msg, "pdf").trim());
-    if (prints) return [{ index, role, preview }];
+    if (preview || hasImageParts(msg)) return [{ index, role, preview }];
     const thought = role === "assistant" ? thinkingText(msg.content) : "";
     return thought ? [{ index, role, preview: pdfMessagePreview(thought), thinkingOnly: true }] : [];
   });
