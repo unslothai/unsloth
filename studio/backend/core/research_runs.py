@@ -142,6 +142,8 @@ _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
 # Each section keeps a floor: overflow on a tiny context is recoverable, an empty prompt is not.
 _MIN_QUESTION_CHARS = 800
 _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
+# Digits, punctuation and scripts from Devanagari on take about a token each.
+_DENSE_CHARS = re.compile(r"[^A-Za-z \u00a0-\u08ff]")
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
 # Nothing between here and the provider bounds what is sent, and published caps reach 384_000.
@@ -182,6 +184,8 @@ _MODEL_SWITCH_RETRY_SECONDS = 5.0
 _NAMED_MODEL_WAIT_SECONDS = 60.0
 # Transport keepalives prevent HTTP read timeouts without proving that a model is progressing.
 _MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS = 120.0
+# Longer prompts get proportionally longer; only llama.cpp reports progress while it reads.
+_FIRST_OUTPUT_PROMPT_TOKENS = 12_000
 _MODEL_OUTPUT_IDLE_TIMEOUT_SECONDS = 120.0
 # FastFlowLM serves one request at a time and Lemonade sends headers at once, so a queued call's wait counts.
 _NPU_FIRST_OUTPUT_TIMEOUT_SECONDS = 900.0
@@ -205,7 +209,7 @@ _MODEL_CALL_KEY_LIFETIME_SECONDS = 2 * 60 * 60
 _STREAM_READ_TIMEOUT_MARGIN_SECONDS = 30.0
 
 
-def _first_output_budget(config: dict) -> float:
+def _first_output_budget(config: dict, prompt_tokens: int = 0) -> float:
     """Seconds a call may wait for its first token; never past a finite run wall clock."""
     budgets = config["budgets"]
     budget = float(budgets.get("firstOutputTimeoutSeconds", _MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS))
@@ -214,6 +218,7 @@ def _first_output_budget(config: dict) -> float:
         inference.get("model") or config.get("model")
     ):
         budget = max(budget, _NPU_FIRST_OUTPUT_TIMEOUT_SECONDS)
+    budget *= max(1.0, prompt_tokens / _FIRST_OUTPUT_PROMPT_TOKENS)
     model_timeout = float(budgets["modelTimeoutSeconds"])
     if model_timeout > 0:
         budget = min(budget, model_timeout)
@@ -414,9 +419,9 @@ def _fit_conversation_context(context: str, limit: int) -> str:
     return json.dumps(turns, ensure_ascii = False)
 
 
-def _research_attachments(thread_id: str, user_message_id: str, question: str) -> list[str]:
+def _research_attachments(thread_id: str, user_message_id: str, question: str) -> dict[str, str]:
     by_id = {str(message["id"]): message for message in list_chat_messages(thread_id)}
-    texts: list[str] = []
+    texts: list[tuple[str, str]] = []
     seen: set[str] = set()
     message = by_id.get(user_message_id)
     while message is not None and str(message["id"]) not in seen:
@@ -428,10 +433,10 @@ def _research_attachments(thread_id: str, user_message_id: str, question: str) -
                     continue
                 text = content_to_text(attachment.get("content")).strip()
                 if text and (pasted_text_body(text) or text) not in question:
-                    texts.append(text)
+                    texts.append((text, str(attachment.get("name") or "attachment")))
         parent_id = message.get("parentId")
         message = by_id.get(parent_id) if isinstance(parent_id, str) else None
-    return list(dict.fromkeys(reversed(texts)))
+    return dict(reversed(texts))
 
 
 def _positive_int_or_none(value: object) -> int | None:
@@ -973,9 +978,25 @@ async def _wall_clock_timeout(seconds: float | None) -> AsyncIterator[None]:
         handle.cancel()
 
 
-def _prompt_char_budget(reserve_tokens: int, inference: dict[str, Any] | None = None) -> int | None:
+def _published_context_length(inference: dict[str, Any] | None) -> int | None:
+    """A hosted model's catalogued window; a self-hosted server may serve less than it lists."""
+    provider_type = (inference or {}).get("providerType")
+    if not provider_type or provider_type in _SERVED_WINDOW_PROVIDERS:
+        return None
+    from routes.providers import cached_catalog_model_context
+
+    return cached_catalog_model_context(provider_type, inference["externalModel"])
+
+
+def _prompt_char_budget(
+    reserve_tokens: int,
+    inference: dict[str, Any] | None = None,
+    published: bool = False,
+) -> int | None:
     """Prompt char budget; the output reserve is capped at half the window so a reserve cannot empty it."""
     ctx = _loaded_context_length(inference)
+    if not ctx and published:
+        ctx = _published_context_length(inference)
     if not ctx:
         return None
     reserve = min(reserve_tokens, max(1, ctx // 2))
@@ -1055,6 +1076,19 @@ def _bounded_synthesis_evidence(
             )
         )
     return separator.join(bounded)[:max_chars]
+
+
+def _prompt_cost(text: str) -> int:
+    return len(text) + 2 * len(_DENSE_CHARS.findall(text))
+
+
+def _fit_attachments(attachments: list[str], room: int, floor: int) -> str:
+    limit = max(room, floor)
+    while True:
+        fitted = _bounded_synthesis_evidence(attachments, limit)
+        if limit <= floor or (cost := _prompt_cost(fitted)) <= room:
+            return fitted
+        limit = max(floor, limit * room // cost)
 
 
 def _fit_synthesis_context(
@@ -1264,18 +1298,19 @@ def _as_literal_markdown(text: str) -> str:
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
-def _with_partly_read_note(report: str, sources: list[dict], unread: dict) -> str:
-    links = ", ".join(
+def _with_partly_read_note(report: str, sources: list[dict], unread: dict, *files: str) -> str:
+    links = [
         f"[{_citation_title(source, source['url'])}]({_escape_link_destination(source['url'])})"
         for source in sources
         if source["url"] in unread
-    )
-    if not (report and links):
+    ]
+    partly_read = ", ".join([*map(_as_literal_markdown, files), *links])
+    if not (report and partly_read):
         return report
     # A report cut off inside a code block would swallow the note.
     if fence := _closing_fence(report):
         report += f"\n{fence}"
-    return f"{report}\n\n*Read only in part, because of length: {links}*"
+    return f"{report}\n\n*Read only in part, because of length: {partly_read}*"
 
 
 def _report_under_notice(report: str, lead: str, notice: str) -> str:
@@ -2085,7 +2120,7 @@ class ResearchSupervisor:
         try:
             await self._note_phase(run["id"], "phase.started", phase, call_id, step_position)
             model_timeout = float(config["budgets"]["modelTimeoutSeconds"])
-            first_output_budget = _first_output_budget(config)
+            first_output_budget = _first_output_budget(config, _estimate_prompt_tokens(messages))
             # Unlimited drops only the wall clock; the gap bound must still clear the queue-notice heartbeat.
             admission_gap_budget = max(
                 first_output_budget,
@@ -3328,9 +3363,28 @@ class ResearchSupervisor:
             )
             // 2,
         )
+        synthesis_max_tokens = await asyncio.to_thread(
+            _synthesis_max_tokens,
+            run["config"].get("inferenceRequest") or {},
+            (run["config"].get("budgets") or {}).get("modelTimeoutSeconds"),
+        )
+        beside_attachments = [
+            max(audit_system, report_system, key = len),
+            question,
+            plan_json,
+            source_catalog,
+            document_source_catalog,
+            conversation_context,
+            json.dumps(research_state, ensure_ascii = False),
+            _bounded_synthesis_evidence(notes),
+        ]
+        window = _prompt_char_budget(
+            synthesis_max_tokens, _run_inference_request(run), published = True
+        )
         attachment_text = (
-            _bounded_synthesis_evidence(
-                attachments,
+            _fit_attachments(
+                list(attachments),
+                (window or 0) - sum(map(_prompt_cost, beside_attachments)),
                 min(
                     _MAX_ATTACHMENT_CHARS,
                     _trimmable_budget(
@@ -3348,6 +3402,9 @@ class ResearchSupervisor:
             if attachments
             else ""
         )
+        partly_read_files = [
+            name for text, name in attachments.items() if text not in attachment_text
+        ]
         if (
             attachments_are_only_evidence
             and not _ATTACHMENT_WRAPPER_LINE.sub("", attachment_text).strip()
@@ -3499,7 +3556,10 @@ class ResearchSupervisor:
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
             return _with_partly_read_note(
-                _validate_report(draft, sources, document_sources), sources, unread
+                _validate_report(draft, sources, document_sources),
+                sources,
+                unread,
+                *partly_read_files,
             )
 
         def _keep_draft(
@@ -3531,11 +3591,6 @@ class ResearchSupervisor:
             )
             _keep_draft(draft, finish_reason)
 
-        synthesis_max_tokens = await asyncio.to_thread(
-            _synthesis_max_tokens,
-            run["config"].get("inferenceRequest") or {},
-            (run["config"].get("budgets") or {}).get("modelTimeoutSeconds"),
-        )
         try:
             (
                 report,

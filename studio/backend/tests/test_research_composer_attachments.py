@@ -19,6 +19,9 @@ HANDOFF = "Identify the highest and lowest yield sites in the attached audit and
 USER_TEXT = "Which sites in the attached audit had the highest and lowest yield?"
 SEARCH = "Title: Yield report\nURL: https://example.test/yield\nSnippet: Plant yields vary by site."
 STALE = "[PDF: old.pdf]\nSite CEDAR-9 is from an abandoned branch."
+CONTRACT = "[PDF: contract.pdf]" + "".join(
+    f"\nClause {n}." + " The tenant accepts this rule of the house." * 11 for n in range(1, 61)
+)
 PLAN = {"title": "Plan", "steps": [{"title": "Sites", "query": "audit site yield public records"}]}
 
 
@@ -87,6 +90,7 @@ def _run(
     monkeypatch,
     messages: list[dict],
     question: str = HANDOFF,
+    provider: dict | None = None,
     context_length = None,
     search: str = SEARCH,
     status: str = "completed",
@@ -105,7 +109,7 @@ def _run(
         assistant_message_id = None,
         config = {
             "model": "local-model",
-            "inferenceRequest": {"model": "local-model"},
+            "inferenceRequest": {"model": "local-model", **(provider or {})},
             "ragScope": None,
             "instructions": "",
             "question": question,
@@ -356,6 +360,110 @@ def test_attachments_take_room_from_evidence_not_past_the_budget(tmp_path, monke
         sizes[name] = [len(_text(prompts, phase)) for phase in ("synthesis", "synthesis_audit")]
 
     assert all(w <= wo for w, wo in zip(sizes["with"], sizes["without"]))
+
+
+def _attachment_block(prompts: dict, phase: str = "synthesis") -> str:
+    user_prompt = prompts[phase][0][-1]["content"]
+    return user_prompt.split("<user_attachments>\n")[1].split("\n</user_attachments>")[0]
+
+
+@pytest.mark.parametrize("context_length", [32_768, 65_536, 131_072])
+def test_a_long_attachment_reaches_the_report_whole(research_home, monkeypatch, context_length):
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [_document(CONTRACT, "contract.pdf")])],
+        context_length = context_length,
+    )
+
+    assert len(CONTRACT) > 25_000
+    for phase in ("synthesis_audit", "synthesis"):
+        assert _attachment_block(prompts, phase) == CONTRACT
+    assert "Read only in part" not in research_db.get_run("run-1")["report"]
+
+
+def test_two_long_attachments_both_reach_the_report_whole(research_home, monkeypatch):
+    lease = CONTRACT.replace("contract.pdf", "lease.pdf").replace("Clause", "Section")
+    files = [_document(CONTRACT, "contract.pdf"), _document(lease, "lease.pdf")]
+    prompts, _ = _run(
+        monkeypatch, [_message("user-1", "user", USER_TEXT, None, files)], context_length = 65_536
+    )
+
+    assert _attachment_block(prompts) == f"{CONTRACT}\n\n{lease}"
+
+
+@pytest.mark.parametrize("context_length", [None, 8_192, 32_768])
+def test_the_report_names_a_file_it_read_only_in_part(research_home, monkeypatch, context_length):
+    files = [_document(CONTRACT * 3, "contract.pdf"), _document(PDF)]
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, files)],
+        context_length = context_length,
+    )
+
+    assert PDF in _attachment_block(prompts)
+    assert research_db.get_run("run-1")["report"].endswith(
+        "\n\n*Read only in part, because of length: `contract.pdf`*"
+    )
+
+
+@pytest.mark.parametrize("context_length", [24_576, 32_768, 131_072])
+@pytest.mark.parametrize(
+    "line, tokens_per_char",
+    [
+        ("2024-05-17,8431.20,77\n", 1),
+        ("承租人应当提前三十天书面通知出租人。", 1),
+        ("Plain words ", 1 / 3),
+    ],
+)
+def test_a_huge_attachment_leaves_room_for_a_full_report(
+    research_home, monkeypatch, context_length, line, tokens_per_char
+):
+    from core import research_runs as worker
+
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [_document(line * 60_000, "big.txt")])],
+        context_length = context_length,
+        search = SEARCH + "\n" + "Plant yields vary by site. " * 400,
+    )
+
+    block = _attachment_block(prompts)
+    rest = len(_text(prompts, "synthesis")) - len(block)
+    report = min(worker._SYNTHESIS_MAX_TOKENS, context_length // 2)
+    assert len(block) > worker._MAX_ATTACHMENT_CHARS - 100
+    if len(block) > worker._MAX_ATTACHMENT_CHARS:
+        assert rest / 3 + len(block) * tokens_per_char + report <= context_length
+
+
+def test_a_hosted_model_reads_what_its_published_window_holds(research_home, monkeypatch):
+    from routes import providers
+
+    monkeypatch.setattr(
+        providers, "cached_catalog_model_context", lambda _type, model: {"big": 200_000}.get(model)
+    )
+    message = _message("user-1", "user", USER_TEXT, None, [_document(CONTRACT, "contract.pdf")])
+    prompts, _ = _run(
+        monkeypatch,
+        [message],
+        provider = {"providerType": "openai", "providerId": "c1", "externalModel": "big"},
+    )
+
+    assert _attachment_block(prompts) == CONTRACT
+
+
+def test_a_silent_self_hosted_server_is_not_sized_by_the_catalog(research_home, monkeypatch):
+    from core import research_runs as worker
+    from routes import providers
+
+    monkeypatch.setattr(providers, "cached_catalog_model_context", lambda *_: 200_000)
+    message = _message("user-1", "user", USER_TEXT, None, [_document(CONTRACT, "contract.pdf")])
+    prompts, _ = _run(
+        monkeypatch,
+        [message],
+        provider = {"providerType": "ollama", "providerId": "c1", "externalModel": "big"},
+    )
+
+    assert len(_attachment_block(prompts)) <= worker._MAX_ATTACHMENT_CHARS
 
 
 def test_an_attachment_cannot_close_its_own_block(research_home, monkeypatch):
