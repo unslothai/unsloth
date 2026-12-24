@@ -7342,16 +7342,14 @@ def disable_block_compile(model):
 
 
 def pin_compile_on_one_rank():
-    """A compiled collective (context, tensor or expert parallel) reads torch.compiler.config.compile_on_one_rank, so its
-    graph guards on how the option is stored: per thread, and Inductor's first compile leaves a value behind in the main
-    thread only. The guard then fails between a layer's forward and its checkpoint recompute, which runs in a backward
-    thread, and torch raises CheckpointError. The value an environment variable forces is one for all threads: store the
-    current one there."""
+    """A compiled collective's graph guards on how torch stores compile_on_one_rank. Inductor's first compile leaves a
+    value in the main thread only, so the guard fails in the backward thread's checkpoint recompute (CheckpointError).
+    env_value_force is read by every thread. Never pin True: torch patches the option to False while it traces patterns."""
     try:
         from torch.compiler import config
         entry = config._config["compile_on_one_rank"]
-        if hasattr(entry, "env_value_force"):
-            entry.env_value_force = config.compile_on_one_rank
+        if hasattr(entry, "env_value_force") and not config.compile_on_one_rank:
+            entry.env_value_force = False
     except (AttributeError, ImportError, KeyError):
         pass  # older torch: no such option
 

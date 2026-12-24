@@ -87,20 +87,34 @@ def test_recompute_runs_the_forward_graph_when_a_later_graph_fits_too(ran):
     assert len(compiled) == 2, "both graphs must fit one layer, else this shows nothing"
 
 
-def test_every_thread_reads_the_same_compile_on_one_rank():
-    """A compiled all-to-all guards on how torch stores this option: Inductor leaves a value behind in one thread only."""
+@pytest.fixture
+def one_rank():
     config = pytest.importorskip("torch.compiler.config")
     entry = getattr(config, "_config", {}).get("compile_on_one_rank")
     if entry is None:
         pytest.skip(reason = "this torch has no compile_on_one_rank")
     before = entry.env_value_force
-    try:
+    yield config, entry
+    entry.env_value_force = before
+
+
+def test_every_thread_reads_the_same_compile_on_one_rank(one_rank):
+    """A compiled all-to-all guards on how torch stores this option: Inductor leaves a value behind in one thread only."""
+    config, entry = one_rank
+    bc.pin_compile_on_one_rank()
+    seen = [entry.env_value_force]
+    with config.patch(compile_on_one_rank = False):
+        thread = threading.Thread(target = lambda: seen.append(entry.env_value_force))
+        thread.start()
+        thread.join()
+    assert seen == [False, False] and config.compile_on_one_rank is False
+
+
+def test_compile_on_one_rank_that_is_on_is_not_pinned(one_rank):
+    """Torch turns the option off while it traces its patterns: a pinned True would stay on there."""
+    config, _ = one_rank
+    with config.patch(compile_on_one_rank = True):
         bc.pin_compile_on_one_rank()
-        seen = [entry.env_value_force]
+        assert config.compile_on_one_rank is True
         with config.patch(compile_on_one_rank = False):
-            thread = threading.Thread(target = lambda: seen.append(entry.env_value_force))
-            thread.start()
-            thread.join()
-        assert seen == [False, False] and config.compile_on_one_rank is False
-    finally:
-        entry.env_value_force = before
+            assert config.compile_on_one_rank is False
