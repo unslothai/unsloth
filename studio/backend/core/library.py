@@ -2423,13 +2423,20 @@ def mark_opened(item_id: str) -> bool:
 
 def delete_item(item_id: str, fingerprint: Optional[str] = None) -> bool:
     """False if gone; a path-derived item needs its listed fingerprint to still match, else ItemChanged."""
+    kind, _, ref = item_id.partition(":")
+    if kind == "attachment":
+        from storage.studio_db import chat_attachment_files, chat_message_thread_id
+        threads = [chat_message_thread_id(_attachment_ref(ref)[0])]
+        files = chat_attachment_files(threads)
     with _overlay_lock:
         deleted = _delete_item(item_id, fingerprint)
-    if deleted and item_id.startswith("attachment:"):
+    if deleted and kind == "attachment":
         # May have held the last reference to an original. Swept outside the lock.
         from core import chat_originals
+        from core.inference.tools import drop_attachment_copies
         from storage.studio_db import reclaim_free_space
 
+        drop_attachment_copies(files, threads)
         chat_originals.sweep()
         reclaim_free_space()
     return deleted

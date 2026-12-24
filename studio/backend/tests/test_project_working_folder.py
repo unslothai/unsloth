@@ -1167,6 +1167,175 @@ def test_attachment_copies_are_git_ignored_in_the_users_folder(env, monkeypatch)
     assert (copies / ".gitignore").read_text() == "mine\n"
 
 
+def _attach(
+    env,
+    chat,
+    project = "p1",
+    data = b"940 euros\n",
+    name = "lease.txt",
+):
+    from core import chat_originals
+
+    sha256, size = chat_originals.save([data])
+    studio_db.upsert_chat_thread(
+        {"id": chat, "title": chat, "modelType": "base", "projectId": project, "createdAt": 1}
+    )
+    original = {"sha256": sha256, "sizeBytes": size}
+    attachment = {"id": f"{name}-{chat}", "type": "document", "name": name, "original": original}
+    message = {"id": f"{chat}-{name}", "threadId": chat, "role": "user", "content": []}
+    studio_db.upsert_chat_message({**message, "attachments": [attachment], "createdAt": 1})
+    session = f"project-{project}" if project else chat
+    env.tools.materialize_sandbox_attachments(session, [(sha256, name)])
+    copy = Path(env.tools._get_workdir(session), env.tools.sandbox_attachment_path(sha256, name))
+    assert copy.read_bytes() == data
+    return copy
+
+
+def _delete_file(chat, name = "lease.txt"):
+    from core import library
+    assert library.delete_item(f"attachment:{chat}-{name}:{name}-{chat}")
+
+
+def _delete_chats(*ids, delete_files = True):
+    from routes import chat_history
+    asyncio.run(
+        chat_history.delete_threads(
+            chat_history.ChatDeleteRequest(ids = list(ids), delete_files = delete_files),
+            SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace())),
+            "u",
+        )
+    )
+
+
+@pytest.mark.parametrize("project", [None, "p1"])
+@pytest.mark.parametrize("page", ["library", "settings"])
+def test_a_deleted_file_leaves_no_copy_for_the_tools(env, project, page):
+    from routes import chat_history
+
+    copy = _attach(env, "c1", project)
+    beside = _attach(env, "c1", project, name = "other name.txt")
+    if page == "library":
+        _delete_file("c1")
+    else:
+        chat_history.delete_attachment("c1-lease.txt", "lease.txt-c1", "u")
+    assert not copy.exists()
+    assert beside.exists()
+    _delete_file("c1", "other name.txt")
+    assert not beside.parent.exists()
+
+
+@pytest.mark.parametrize("delete_files", [True, False])
+@pytest.mark.parametrize("own_folder", [True, False])
+def test_a_deleted_project_chat_leaves_no_copy_of_its_files(env, own_folder, delete_files):
+    if own_folder:
+        _use_repo(env)
+    copy = _attach(env, "c1")
+    mine = Path(env.tools._get_workdir("project-p1"), "lease.txt")
+    made = copy.with_name("lease_summary.txt")
+    for path in (mine, made):
+        path.write_bytes(copy.read_bytes())
+    _delete_chats("c1", delete_files = delete_files)
+    assert not copy.exists()
+    assert mine.exists() and made.exists()
+
+
+def test_a_copy_stays_while_another_chat_that_uses_the_folder_has_the_file(env):
+    _use_repo(env)
+    studio_db.upsert_chat_project(
+        {"id": "p2", "name": "Same folder", "createdAt": 1, "updatedAt": 1},
+        working_folder = (str(env.repo), _identity(env.repo)),
+    )
+    copy = _attach(env, "c1")
+    _attach(env, "c2")
+    assert _attach(env, "c3", "p2") == copy
+    studio_db.fork_chat_thread("c1", None, "fork", 2, lambda: uuid.uuid4().hex)
+    _delete_file("c1")
+    _delete_chats("c1")
+    assert copy.exists()
+    _delete_chats("fork")
+    assert copy.exists()
+    _delete_file("c2")
+    assert copy.exists()
+    _delete_chats("c3")
+    assert not copy.exists()
+
+
+def test_an_edited_copy_outlives_its_file_and_chat(env):
+    copy = _attach(env, "c1")
+    copy.write_text("940 euros, paid\n")
+    _delete_file("c1")
+    _delete_chats("c1")
+    assert copy.read_text() == "940 euros, paid\n"
+
+
+@pytest.mark.parametrize("project", [None, "p1"])
+def test_a_copy_goes_once_the_tool_running_beside_it_ends(env, project):
+    copy = _attach(env, "c1", project)
+    with env.tools._session_in_flight("project-p1" if project else "c1"):
+        _delete_file("c1")
+        time.sleep(0.7)
+        assert copy.exists()
+    deadline = time.monotonic() + 10
+    while copy.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not copy.exists()
+
+
+def test_a_file_sent_again_while_a_tool_runs_keeps_its_copy(env):
+    copy = _attach(env, "c1")
+    with env.tools._session_in_flight("project-p1"):
+        _delete_file("c1")
+        _attach(env, "c2")
+    time.sleep(1)
+    assert copy.exists()
+
+
+def test_a_copy_left_in_the_folder_a_chat_moved_out_of_goes_too(env):
+    copy = _attach(env, "c1")
+    studio_db.update_chat_thread("c1", {"projectId": None})
+    _use_repo(env)
+    _delete_file("c1")
+    assert not copy.exists()
+
+
+@pytest.mark.parametrize("delete_files", [True, False])
+def test_a_deleted_project_leaves_no_copies_in_the_users_folder(env, delete_files):
+    from routes import chat_history
+
+    managed = _attach(env, "c1")
+    _use_repo(env)
+    copy = _attach(env, "c2", data = b"plan\n", name = "plan.txt")
+    edited = _attach(env, "c2", data = b"costs\n", name = "costs.txt")
+    edited.write_text("costs, added up\n")
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    asyncio.run(chat_history.delete_project("p1", request, delete_files, "u"))
+    assert not copy.exists() and not managed.exists()
+    assert edited.exists() and (env.repo / "main.py").exists()
+
+
+def test_clearing_all_chats_leaves_no_copies_in_projects(env):
+    from routes import chat_history
+
+    copy = _attach(env, "c1")
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    asyncio.run(chat_history.clear_history(request, None, False, "u"))
+    assert not copy.exists()
+
+
+def test_a_copy_is_never_deleted_through_a_link(env, tmp_path):
+    _use_repo(env)
+    copy = _attach(env, "c1")
+    outside = tmp_path / "outside"
+    copies = env.repo / env.tools._ATTACHMENTS_DIR
+    copies.rename(outside)
+    try:
+        copies.symlink_to(outside, target_is_directory = True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    _delete_file("c1")
+    assert copy.exists()
+
+
 def test_windows_cmd_isolated_keeps_cmd_in_auto_for_the_users_folder(env, monkeypatch):
     from core.inference import os_sandbox
 

@@ -61,6 +61,8 @@ from storage.studio_db import (
     ProjectWorkspaceError,
     ProjectWorkspaceUnavailableError,
     build_chat_history_export,
+    chat_attachment_files,
+    chat_message_thread_id,
     clear_chat_history,
     clear_chat_history_with_replay_status,
     mark_clear_operation_caches_cleared,
@@ -1284,8 +1286,11 @@ async def delete_threads(
 ):
     from starlette.concurrency import run_in_threadpool
 
+    from core.inference.tools import drop_attachment_copies
+
     # Before the rows go, so a thread id that comes back in the gap is cut here.
     cutoff = _archive_cutoff()
+    files = await run_in_threadpool(chat_attachment_files, payload.ids)
     deleted_research_run_ids, deleted_chat_run_ids = await run_in_threadpool(
         delete_chat_threads_with_active_runs,
         payload.ids,
@@ -1295,6 +1300,7 @@ async def delete_threads(
     _cancel_active_generations(payload.ids)
     # Off-loop: the legacy move can be a cross-filesystem copy; folder is keyed by thread id, so unreachable once the thread is gone.
     removed, kept = await _remove_sandboxes(payload.ids, payload.delete_files)
+    await run_in_threadpool(drop_attachment_copies, files)
     # Archives and uploads are keyed by thread id; drop them so each deleted chat does not leak a scope.
     await run_in_threadpool(_remove_thread_rag_data, payload.ids, cutoff = cutoff)
     await run_in_threadpool(_forget_claude_agent_sessions, payload.ids)
@@ -1607,6 +1613,10 @@ def delete_attachment(
     current_subject: str = Depends(get_current_subject),
 ) -> dict:
     """Remove one attachment from its chat message."""
+    from core.inference.tools import drop_attachment_copies
+
+    threads = [chat_message_thread_id(message_id)]
+    files = chat_attachment_files(threads)
     try:
         deleted = delete_chat_attachment(message_id, attachment_id)
     except ChatMessageProtectedError as exc:
@@ -1620,6 +1630,7 @@ def delete_attachment(
         ) from exc
     if not deleted:
         raise HTTPException(status_code = 404, detail = "Attachment not found")
+    drop_attachment_copies(files, threads)
     chat_originals.sweep()
     reclaim_free_space()
     return {"ok": True}
@@ -2158,8 +2169,11 @@ async def delete_project(
 ):
     from starlette.concurrency import run_in_threadpool
 
+    from core.inference.tools import drop_attachment_copies, project_session_id
+
     # Rows first, files last: a member chat tool may still run there, and a vanished cwd kills the call or strands what it writes.
     cutoff = _archive_cutoff()
+    files = await run_in_threadpool(chat_attachment_files, [project_session_id(project_id)])
     try:
         project = await run_in_threadpool(
             lambda: delete_chat_project(project_id, delete_files = False)
@@ -2202,7 +2216,6 @@ async def delete_project(
             forget_orphaned_project,
             forget_orphaned_project_if_gone,
             live_project_owns,
-            project_session_id,
             record_orphaned_project,
             wait_for_sessions_idle,
         )
@@ -2290,6 +2303,7 @@ async def delete_project(
             if not idle:
                 # Nothing else returns to it; otherwise collection waits on a later delete that may never happen.
                 finish_workspace_delete_when_idle(project_id)
+    await run_in_threadpool(drop_attachment_copies, files, deleted_project = project)
     # Member chats keep pre-join sandboxes; deleting the project removes the only records of them.
     _, sandboxes_kept = await _remove_sandboxes(member_ids, delete_files)
     # Surviving folders are unreachable now, so the response lists them for a one-time delete offer.
@@ -2763,6 +2777,8 @@ async def clear_history(
 ):
     from starlette.concurrency import run_in_threadpool
 
+    from core.inference.tools import drop_attachment_copies
+
     cutoff = _archive_cutoff()
     # Fence pending and legacy ids too so a delayed POST cannot recreate a chat.
     thread_ids = (
@@ -2771,8 +2787,11 @@ async def clear_history(
         else [thread["id"] for thread in await run_in_threadpool(list_chat_threads)]
     )
 
+    files: set[tuple[str, str]] = set()
+
     def _clear_rows() -> tuple[list[str], list[str], list[str], bool, Optional[set]]:
         """One threadpool call for clear and snapshot, so no await lets new-chat images get reaped; narrows the race, does not close it."""
+        files.update(chat_attachment_files())
         if payload is None:
             cleared, cleared_runs, cleared_chat_runs = clear_chat_history(
                 include_chat_generation_runs = True
@@ -2832,6 +2851,7 @@ async def clear_history(
     await run_in_threadpool(reclaim_free_space)
     # delete_files off by default, as in DELETE /threads: the files are the user's.
     removed, kept = await _remove_sandboxes(list(dict.fromkeys(thread_ids + cleared)), delete_files)
+    await run_in_threadpool(drop_attachment_copies, files)
     # Reap uses the original clear's snapshot so a replay can't reach newer chats' images.
     if not replayed or reapable_image_ids:
         from core.inference.search_images import clear_cache
