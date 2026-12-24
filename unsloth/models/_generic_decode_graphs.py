@@ -2635,7 +2635,7 @@ def decode_step(
     experts = state.experts = cached_experts(model)
     if experts is not None and not hasattr(experts, "cut"):
         return _refusal(state, "this unsloth_zoo cannot cut a graph where it copies experts")
-    if experts is not None and (state.others or experts.many(int(ids.shape[0]))):
+    if experts is not None and experts.many(int(ids.shape[0])):
         return _refusal(state, "offload_layers streams whole expert stacks in this step")
 
     from ..kernels import utils as K
@@ -2654,6 +2654,8 @@ def decode_step(
         state.optimizer_steps = K._OPTIMIZER_STEPS
     elif state.fingerprint is None:
         return _refusal(state, state.fp_reason or "not one CUDA device / adapters")
+    if experts is not None and state.others:  # known from the fingerprint
+        return _refusal(state, "offload_layers copies experts on several cards")
 
     kwargs = _host_embeds(
         model,

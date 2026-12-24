@@ -1004,3 +1004,28 @@ def test_a_reader_that_cannot_be_cut_keeps_the_step_eager(monkeypatch):
         for _ in range(2):  # the first forward is the prefill
             assert GG.decode_step(model, lambda **k: None, {"input_ids": ids}) is None
     assert any("cannot cut a graph" in reason for reason in GG.stats(model)["refusals"])
+
+
+def test_experts_on_several_cards_keep_the_first_step_eager(monkeypatch):
+    from unsloth.models import _generic_decode_graphs as GG
+
+    backend = _Recorder()
+    backend.device_type = "cpu"
+    monkeypatch.setattr(GG, "_BACKEND", backend)
+    monkeypatch.setattr(GG, "_cache_reason", lambda cache: None)
+    monkeypatch.setattr(GG, "_window_reason", lambda cache, n: None)
+    monkeypatch.setattr(GG.KV, "needs_growth", lambda cache, n: False)
+
+    def fingerprint(model, state):
+        state.others = (1,)
+        return ("two cards",)
+
+    monkeypatch.setattr(GG, "_fingerprint", fingerprint)
+    model = torch.nn.Module()
+    experts = types.SimpleNamespace(cut = None, serial = 1, many = lambda tokens: False)
+    model._unsloth_block_swap = types.SimpleNamespace(blocks = [0], _experts = experts)
+    ids = torch.zeros(1, 1, dtype = torch.long)
+    with torch.no_grad():
+        for _ in range(2):  # the first forward is the prefill
+            assert GG.decode_step(model, lambda **k: None, {"input_ids": ids}) is None
+    assert any("several cards" in reason for reason in GG.stats(model)["refusals"])
