@@ -13920,7 +13920,9 @@ def _training_reserve_bytes(
     if trainable:
         params = [p for p in model.parameters() if p.requires_grad]
         extra = sum(p.numel() * p.element_size() for p in params)
-        if getattr(model, "_unsloth_expert_lora_room", 0) and "adam" in str(optim).lower():
+        from ..optimizers.bf16_stochastic_rounding import optim_rounds_bf16
+
+        if getattr(model, "_unsloth_expert_lora_room", 0) and optim_rounds_bf16(optim, args):
             # The trainer casts these to bfloat16 after this plan: the half it frees holds their gradients.
             extra -= sum(
                 p.numel() * 4

@@ -2244,6 +2244,18 @@ def _turned_off_in_optim_args(args):
     return False
 
 
+def optim_rounds_bf16(optim, args = None):
+    """Whether TrainingArguments.optim steps bfloat16 adapters: restore_unrounded_auto_bf16_adapters_'s answer before the
+    optimizer exists. Other names (GaLore, Apollo, schedule-free, SGD) are taken to keep float32."""
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    known = ("adamw_torch", "adamw_8bit", "adamw_bnb_8bit", "adamw_4bit", "unsloth_adamw_4bit")
+    return (
+        name.removeprefix("paged_").startswith((*known, "adamw_32bit"))
+        and bf16_stochastic_rounding_enabled()
+        and not _turned_off_in_optim_args(args)
+    )
+
+
 def _refresh_accelerate_saved_step(optimizer):
     """Re-point accelerate's GradScaler-saved step at inner.step: step hooks added after prepare() would be dropped."""
     seen = set()

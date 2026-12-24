@@ -232,7 +232,11 @@ def test_the_trainers_own_check_charges_the_adapters_once(monkeypatch):
     n = sum(p.numel() for p in out.parameters() if p.requires_grad)
     # Weights shrink from 4 to 2 bytes, which holds their bf16 gradients; the 8-bit moments are new.
     assert U._training_reserve_bytes(out, 1024, optim = "adamw_8bit")[0] == 2 * n
+    # What the optimizer does not round stays float32.
     assert U._training_reserve_bytes(out, 1024, optim = "sgd")[0] == (4 + 8) * n
+    assert U._training_reserve_bytes(out, 1024, optim = "stable_adamw")[0] == (4 + 12) * n
+    off = SimpleNamespace(optim = "adamw_torch_8bit", optim_args = "bf16_stochastic_round=False")
+    assert U._training_reserve_bytes(out, 1024, optim = off.optim, args = off)[0] == (4 + 2) * n
     assert out._unsloth_expert_lora_room == 1024
 
 
