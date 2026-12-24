@@ -764,7 +764,7 @@ def test_collapsed_tauri_keeps_history_arrows_and_adds_new_chat_by_model_picker(
     assert 'aria-label={t("chatPage.newChat")}' in chat_page
     new_chat_tokens = _new_chat_button_class_tokens(chat_page)
     assert "!size-[30px]" in new_chat_tokens, new_chat_tokens
-    assert "rounded-[10px]" in new_chat_tokens, new_chat_tokens
+    assert "rounded-full" in new_chat_tokens, new_chat_tokens
     assert "text-muted-foreground" in new_chat_tokens, new_chat_tokens
     # The model picker moved into the composer; New chat leads the header's model controls.
     new_chat_click = chat_page.index("onClick={handleDesktopNewChat}")

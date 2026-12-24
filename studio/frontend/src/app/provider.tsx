@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { AppReadinessBoundary } from "@/components/app-readiness";
+import { useImageViewerStore } from "@/components/image-viewer";
 import { LlamaUpdateBanner } from "@/components/llama-update-banner";
 import {
   ClosingScreen,
@@ -33,6 +34,7 @@ import {
   dismissStartToasts,
 } from "@/features/hub/download-manager";
 import { LoadedModelsIndicator } from "@/features/loaded-models";
+import { FloatingStopReading } from "@/components/floating-stop-reading";
 import { NativeIntentDrain } from "@/features/native-intents/native-intent-drain";
 import {
   NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
@@ -48,6 +50,7 @@ import {
   applyInterfaceScale,
   useInterfaceScaleStore,
 } from "@/features/settings/stores/interface-scale-store";
+import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { notifyRendererReady } from "@/features/settings/api/gpu-rendering";
 import {
   syncBrowserThemeColor,
@@ -617,6 +620,11 @@ function TauriUpdateLayer({
   // Sync the parent titlebar before paint to avoid flashing sidebar chrome.
   useLayoutEffect(() => {
     onUpdateScreenChange(isUpdating);
+    // An update can start with Settings or an image open, which would cover the update screen.
+    if (isUpdating) {
+      useSettingsDialogStore.getState().closeDialog();
+      useImageViewerStore.getState().close();
+    }
     return () => onUpdateScreenChange(false);
   }, [isUpdating, onUpdateScreenChange]);
 
@@ -692,18 +700,18 @@ const MAC_NATIVE_CHROME_STYLE = {
   "--studio-mac-titlebar-height": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   "--studio-desktop-titlebar-height": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   "--studio-titlebar-navigation-margin-top": "4px",
-  "--studio-titlebar-navigation-offset-y": "4px",
+  "--studio-titlebar-navigation-offset-y": "2px",
   "--studio-mac-traffic-light-inset": NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR,
-  "--studio-collapsed-chat-controls-inset": `calc(110px + ${NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR})`,
+  "--studio-collapsed-chat-controls-inset": `calc(108px + ${NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR})`,
   "--studio-startup-top-inset": `calc(24px + ${NATIVE_MAC_TITLEBAR_HEIGHT_VAR})`,
   "--studio-content-top-inset": "0px",
   "--studio-non-chat-content-top-inset": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   "--studio-hidden-route-top-inset": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   // Chat chrome follows the UI font size; window geometry is the OS window's and does not.
   "--studio-chat-header-height": "calc(44px * var(--ui-space-scale, 1))",
-  "--studio-chat-header-padding-top": "calc(9px * var(--ui-space-scale, 1))",
+  "--studio-chat-header-padding-top": "calc(7px * var(--ui-space-scale, 1))",
   "--studio-media-header-left-inset": "calc(0.5rem * var(--ui-space-scale, 1))",
-  "--studio-chat-control-height": "calc(33px * var(--ui-space-scale, 1))",
+  "--studio-chat-control-height": "calc(30px * var(--ui-space-scale, 1))",
   "--studio-chat-header-right-inset": "0px",
 } as CSSProperties;
 
@@ -721,10 +729,10 @@ const CUSTOM_CHROME_STYLE = {
   "--studio-chat-scroller-top": "34px",
   "--studio-hidden-route-top-inset": "34px",
   // Same split as the native-mac block: chat chrome scales, window chrome does not.
-  "--studio-chat-header-height": "calc(48px * var(--ui-space-scale, 1))",
-  "--studio-chat-header-padding-top": "calc(9px * var(--ui-space-scale, 1))",
+  "--studio-chat-header-height": "calc(44px * var(--ui-space-scale, 1))",
+  "--studio-chat-header-padding-top": "calc(7px * var(--ui-space-scale, 1))",
   "--studio-media-header-left-inset": "calc(0.5rem * var(--ui-space-scale, 1))",
-  "--studio-chat-control-height": "calc(33px * var(--ui-space-scale, 1))",
+  "--studio-chat-control-height": "calc(30px * var(--ui-space-scale, 1))",
   "--studio-chat-header-right-inset": "0px",
   "--studio-window-control-inset": "138px",
 } as CSSProperties;
@@ -1077,6 +1085,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
             enabled={!WEB_UPDATE_HIDDEN_ROUTES.has(pathname)}
           />
           <DownloadManagerPanel positioned={false} />
+          <FloatingStopReading />
           {/* Last in the stack, so the persistent card sits at the corner. */}
           <LoadedModelsIndicator positioned={false} />
         </div>
@@ -1115,6 +1124,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
                 enabled={!hidesTitlebarSidebar}
               />
               <DownloadManagerPanel positioned={false} />
+              <FloatingStopReading />
               <LoadedModelsIndicator positioned={false} />
             </TauriUpdateLayer>
           </AppReadinessBoundary>
@@ -1274,7 +1284,7 @@ function LowDeviceScaleEffect() {
     if (CSS.supports("selector(::-webkit-scrollbar)")) {
       gutterSheet = document.createElement("style");
       gutterSheet.textContent =
-        ":is(.aui-thread-viewport, .aui-thread-composer-dock, .compare-pane-fade, [data-side-panel-inset]):not(.chat-full-view-dock *) {}";
+        ":is(.aui-thread-viewport, .thread-glass-cover, .aui-thread-composer-dock, .compare-pane-fade, [data-side-panel-inset]):not(.chat-full-view-dock *) {}";
       document.head.append(gutterSheet);
       const rule = gutterSheet.sheet?.cssRules[0] as CSSStyleRule | undefined;
       if (rule) {

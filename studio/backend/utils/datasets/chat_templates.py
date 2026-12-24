@@ -4,7 +4,7 @@
 import json
 import warnings as python_warnings
 
-from .cells import cell_text, content_text, only_text_parts, system_cells
+from .cells import cell_text, content_text, join_question_options, only_text_parts, system_cells
 from .format_detection import detect_dataset_format, detect_multimodal_dataset, detect_custom_format_heuristic
 from .iterable import is_streaming_dataset
 from .model_mappings import MODEL_TO_TEMPLATE_MAPPER
@@ -171,6 +171,15 @@ def _set_chat_template(tokenizer, chat_template):
     inner = getattr(tokenizer, "tokenizer", None)
     if inner is not None and inner is not tokenizer and hasattr(inner, "chat_template"):
         inner.chat_template = chat_template
+
+
+def allow_null_thinking(tokenizer):
+    """OpenAI's gpt-oss template fails on the null `thinking` Arrow gives turns without reasoning."""
+    template = getattr(tokenizer, "chat_template", None)
+    if isinstance(template, str) and '"thinking" in message' in template:
+        _set_chat_template(
+            tokenizer, template.replace('"thinking" in message', "message.thinking is string")
+        )
 
 
 def _drop_none_values(value):
@@ -668,6 +677,7 @@ def apply_chat_template_to_dataset(
             is_user_provided = dataset_info.get("custom_format_mapping") is not None
 
             def _apply_custom_mapping(examples):
+                examples = join_question_options(examples, custom_format_mapping)
                 conversations = []
                 num_examples = len(examples[list(examples.keys())[0]])
 

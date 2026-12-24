@@ -62,6 +62,7 @@ from core.inference.passthrough_healing import StreamToolCallHealer, heal_gate, 
 from core.inference.sse_control_frames import is_sse_error, sanitize_provider_sse_line
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
+    answered_before_tools,
     is_reprompt_repeat,
     is_short_intent_without_action,
     reprompt_to_act_message,
@@ -126,6 +127,7 @@ from state.tool_approvals import (
     decision_reason,
     new_approval_id,
     bind_mcp_approval,
+    connection_token,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -1701,6 +1703,7 @@ async def _stream_with_studio_tools(
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
     thought_nudged = False
+    reply_before_tools = ""
     provider_turns = 0
     used_call_ids: set[str] = _replayed_call_ids(conversation)
     # The client keeps one card list across rounds, so numbering carries over.
@@ -2070,6 +2073,7 @@ async def _stream_with_studio_tools(
                 and reprompts < max_reprompts
                 and (
                     not thought_nudged
+                    and not answered_before_tools(conversation, reply_before_tools)
                     if thought_only
                     else is_short_intent_without_action(visible_answer)
                 )
@@ -2079,8 +2083,8 @@ async def _stream_with_studio_tools(
                 thought_nudged = thought_nudged or thought_only
                 last_reprompt_text = intent_text
                 stalled_hosted = turn.hosted_replay_text()
-                if stalled_hosted:
-                    # A hosted tool ran with no local call after it; this path skips the replay the reprompt relies on.
+                if stalled_hosted or visible_answer.strip():
+                    # Without its own reply in the prompt the model answers the same message again.
                     stalled_message: dict[str, Any] = {
                         "role": "assistant",
                         "content": visible_answer,
@@ -2241,6 +2245,8 @@ async def _stream_with_studio_tools(
             start_event = decision.tool_start_event()
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirmation
+            if connection:
+                start_event["mcp_connection"] = connection_token(connection)
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if needs_confirmation:
@@ -2538,6 +2544,7 @@ async def _stream_with_studio_tools(
 
         yield _status_sse("")
 
+        reply_before_tools = "".join(turn.text)
         assistant_message: dict[str, Any] = {
             "role": "assistant",
             # Markup never replays: the call is carried structurally below.

@@ -467,6 +467,7 @@ def _worker(rank, port, case, out_dir):
             result = _gkd_case(rank, rr, model, teacher, accelerator)
         else:
             result = _dpo_case(rank, rr, model, accelerator)
+        dist.barrier()  # the FSDP1 cases never talk: a rank that leaves first can cut off a joining peer
         if rank == 0:
             with open(os.path.join(out_dir, f"{case}.json"), "w") as f:
                 json.dump(result, f)

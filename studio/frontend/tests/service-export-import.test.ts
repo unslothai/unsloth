@@ -5,19 +5,17 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
 import { strToU8, zipSync } from "fflate";
-import { type ViteDevServer, createServer } from "vite";
+import type { ViteDevServer } from "vite";
 import type { ParsedConversation } from "../src/features/chat/types.ts";
 import { serviceExportToRecord } from "../src/features/chat/utils/service-export-import.ts";
 import { zipEntries } from "../src/features/chat/utils/zip-entries.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 let vite: ViteDevServer;
 let parseImportText: (text: string, filename: string) => ParsedConversation[];
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   const loaded = await vite.ssrLoadModule("/src/features/chat/utils/chat-import.ts");
   parseImportText = loaded.parseImportText as typeof parseImportText;
 });
@@ -192,6 +190,31 @@ test("an imported ChatGPT chat keeps the time of each message", () => {
     [november * 1000 + 2, "estimated"],
     [november * 1000 + 90_000, "real"],
   ]);
+});
+
+test("a chat created at a fraction of a second imports with whole times, which the server requires", () => {
+  const text = (value: string) => ({ content_type: "text", parts: [value] });
+  const chatGPT = {
+    title: "Cheapest shop",
+    create_time: 1_746_575_281.395516,
+    current_node: "a1",
+    mapping: {
+      u1: node("u1", null, { author: { role: "user" }, create_time: null, content: text("Which shop?") }),
+      a1: node("a1", "u1", { author: { role: "assistant" }, create_time: 1_746_575_284.612516, content: text("Corner Books") }),
+    },
+  };
+  const messages = [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }];
+  const conversations = [{ from: "human", value: "hi" }, { from: "gpt", value: "hello" }];
+  for (const [record, createdAt, lastAt] of [
+    [chatGPT, 1_746_575_281_396, 1_746_575_284_613],
+    [{ created_at: 1_746_575_281.120934, messages }, 1_746_575_281_121, 1_746_575_281_122],
+    [{ created_at: 1_746_575_281_120.934, messages }, 1_746_575_281_121, 1_746_575_281_122],
+    [{ created_at: 1_746_575_281.120934, conversations }, 1_746_575_281_121, 1_746_575_281_122],
+  ] as const) {
+    const [conversation] = parseImportText(JSON.stringify(record), "chats.jsonl");
+    assert.equal(conversation.thread?.createdAt, createdAt);
+    assert.deepEqual(conversation.messages.map((message) => message.createdAt), [createdAt, lastAt]);
+  }
 });
 
 test("an imported chat keeps its creation date when its first message is later", () => {

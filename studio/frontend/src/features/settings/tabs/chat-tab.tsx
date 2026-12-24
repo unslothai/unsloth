@@ -383,6 +383,12 @@ export function ChatTab() {
     });
     return () => window.cancelAnimationFrame(frame);
   }, [consumeScrollTarget, scrollTarget]);
+  const temporaryChatByDefault = useChatPreferencesStore(
+    (state) => state.temporaryChatByDefault,
+  );
+  const setTemporaryChatByDefault = useChatPreferencesStore(
+    (state) => state.setTemporaryChatByDefault,
+  );
   const autoTitle = useChatRuntimeStore((state) => state.autoTitle);
   const setAutoTitle = useChatRuntimeStore((state) => state.setAutoTitle);
   const projectAttachmentTarget = useChatRuntimeStore(
@@ -758,6 +764,17 @@ export function ChatTab() {
             onCheckedChange={(checked) =>
               setProjectAttachmentTarget(checked ? "project" : "thread")
             }
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.temporaryByDefault")}
+          description={t("settings.chat.temporaryByDefaultDescription")}
+          hint={t("settings.chat.temporaryByDefaultHint")}
+        >
+          <Switch
+            aria-label={t("settings.chat.temporaryByDefault")}
+            checked={temporaryChatByDefault}
+            onCheckedChange={setTemporaryChatByDefault}
           />
         </SettingsRow>
         <SettingsRow

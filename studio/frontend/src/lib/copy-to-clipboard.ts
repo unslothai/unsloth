@@ -44,7 +44,9 @@ function copyWithExecCommand(text: string): boolean {
 
   document.addEventListener("copy", onCopy, true);
   try {
-    return document.execCommand("copy") && written;
+    // Its result is ignored: WebKit returns false for an empty selection even when onCopy wrote.
+    document.execCommand("copy");
+    return written;
   } catch {
     return false;
   } finally {

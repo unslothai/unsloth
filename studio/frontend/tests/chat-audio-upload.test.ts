@@ -192,7 +192,7 @@ test("the main composer has one Dictate entry and does not gate it on draft text
 test("a later disabled transition cancels the active upload", () => {
   assert.match(
     hookSource,
-    /useLayoutEffect\(\(\) => \{\s*if \(!disabled\) return;\s*invalidateRefs\(\);[\s\S]*?queueMicrotask\([\s\S]*?setBusy\(false\);/,
+    /useLayoutEffect\(\(\) => \{\s*if \(!disabled \|\| recordingRunRef\.current\) return;\s*invalidateRefs\(\);[\s\S]*?queueMicrotask\([\s\S]*?setBusy\(false\);/,
   );
 });
 

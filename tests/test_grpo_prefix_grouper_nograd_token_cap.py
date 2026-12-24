@@ -87,6 +87,7 @@ def _run(
         "logits_to_keep": KEEP,
         "left_pad_tokens_per_prompt": torch.zeros(ROWS, dtype = torch.long),
         "max_left_pad": 0,
+        "_sampling_support": None,
         "total_rows": ROWS,
         "seq_len": L,
         "batch_size": batch_size,

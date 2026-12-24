@@ -10,6 +10,8 @@ every plain HiDream render after a LoRA differed from the one before it."""
 
 from __future__ import annotations
 
+import gc
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -162,7 +164,6 @@ def test_frozen_weights_stay_frozen_after_detach(tmp_path):
 
 
 def test_the_record_does_not_keep_replaced_weights_alive(tmp_path):
-    import gc
     import weakref
 
     pipe = _pipe()
@@ -175,3 +176,49 @@ def test_the_record_does_not_keep_replaced_weights_alive(tmp_path):
     gc.collect()
     assert old() is None
     lf.unload_adapters(pipe)
+
+
+def test_an_attached_adapter_leaves_the_base_weights_swappable(tmp_path):
+    """Group offload moves a torchao weight with torch.utils.swap_tensors, which refuses one that has a weakref: every
+    render of a streamed fp8 single file with a LoRA failed."""
+    pipe = _pipe()
+    lf.load_adapter(pipe, _lora_file(tmp_path, pipe.transformer), "a", "hidream-i1")
+    for param in list(pipe.transformer.parameters()):
+        param.requires_grad_(False)
+        torch.utils.swap_tensors(
+            param, torch.nn.Parameter(param.detach().clone(), requires_grad = False)
+        )
+    lf.unload_adapters(pipe)
+    assert not any(_requires_grad(pipe.transformer).values())  # streamed weights must stay frozen
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.int8])
+def test_a_later_weight_that_reuses_the_id_keeps_its_own_flag(tmp_path, dtype):
+    pipe = _pipe()
+    lf.load_adapter(pipe, _lora_file(tmp_path, pipe.transformer), "a", "hidream-i1")
+    layer = pipe.transformer.double_stream_blocks[0].block.attn1.to_q.base_layer
+    shape, ident = layer.weight.shape, id(layer.weight)
+    layer.weight = None
+    gc.collect()
+    held = []
+    for _ in range(1000):
+        held.append(torch.nn.Parameter(torch.zeros(shape, dtype = dtype), requires_grad = False))
+        if id(held[-1]) == ident:
+            break
+    else:
+        pytest.skip("the allocator did not hand the address out again")
+    layer.weight = held[-1]
+    lf.unload_adapters(pipe)
+    assert not layer.weight.requires_grad
+
+
+def test_a_dtype_change_under_an_adapter_keeps_the_flags(tmp_path):
+    pipe = _pipe()
+    path = _lora_file(tmp_path, pipe.transformer)
+    flags = _requires_grad(pipe.transformer)
+    for name, dtype in (("a", torch.float64), ("b", torch.float32)):
+        lf.load_adapter(pipe, path, name, "hidream-i1")
+        pipe.transformer.to(dtype)
+        lf.unload_adapters(pipe)
+        assert _requires_grad(pipe.transformer) == flags
+    assert not any(lf.REQUIRES_GRAD_ATTR in p.__dict__ for p in pipe.transformer.parameters())

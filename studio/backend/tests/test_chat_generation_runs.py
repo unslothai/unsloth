@@ -330,6 +330,78 @@ def test_generation_message_writes_are_run_bound_and_monotonic(chat_home):
     assert preserved["responseDetails"] == {"durationMs": 1}
 
 
+def _settled_by_another_window():
+    _create()
+    token = runs_db.get_worker_token("run-1")
+    assert runs_db.mark_running("run-1", token)
+    assert runs_db.finish_run("run-1", worker_token = token, status = "completed", finish_reason = "stop")
+    row = studio_db.get_chat_message("thread-1", "assistant-1")
+    row["metadata"].update(
+        {
+            "generationSeq": runs_db.get_run("run-1", "alice")["lastEventSeq"],
+            "generationStatus": "completed",
+            "generationSettled": True,
+            "timing": {"totalStreamTime": 1098, "totalChunks": 22},
+            "responseDetails": {"modelId": "model", "durationMs": 1098},
+        }
+    )
+    studio_db.upsert_chat_message(row)
+    return studio_db.get_chat_message("thread-1", "assistant-1")
+
+
+_SENDER_FINISH = {
+    "modelStamp": {"modelId": "model", "label": "Model"},
+    "reasoningDuration": 3,
+    "timing": {"totalStreamTime": 1378, "totalChunks": 22, "tokensPerSecond": 18.9},
+    "responseDetails": {"modelId": "model", "durationMs": 1378, "tools": {"search": False}},
+}
+
+
+def test_sending_window_adds_its_finish_details_to_a_reply_another_window_settled(chat_home):
+    settled = _settled_by_another_window()
+    sender = {**settled, "metadata": {**settled["metadata"], **_SENDER_FINISH}}
+    for _ in range(2):
+        saved = studio_db.upsert_chat_message(sender)
+        assert saved["metadata"] == sender["metadata"]
+        assert saved["content"] == settled["content"]
+
+    # The other window has nothing to add, so it cannot take them back.
+    _assert_protected(settled)
+    assert studio_db.get_chat_message("thread-1", "assistant-1")["metadata"] == sender["metadata"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"content": [{"type": "text", "text": "rewritten"}]},
+        {"parentId": "other"},
+        {"createdAt": 99},
+        {"attachments": [{"id": "a"}]},
+        {"generationRunId": "other-run"},
+        {"generationSeq": 0},
+        {"generationStatus": "failed"},
+        {"generationSettled": False},
+        {"incomplete": {"reason": "empty"}},
+        {"serverManaged": False},
+    ],
+)
+def test_finish_details_are_only_added_to_the_same_settled_reply(chat_home, change):
+    settled = _settled_by_another_window()
+    row_fields = {"content", "parentId", "createdAt", "attachments"}
+    _assert_protected(
+        {
+            **settled,
+            **{k: v for k, v in change.items() if k in row_fields},
+            "metadata": {
+                **settled["metadata"],
+                **_SENDER_FINISH,
+                **{k: v for k, v in change.items() if k not in row_fields},
+            },
+        }
+    )
+    assert studio_db.get_chat_message("thread-1", "assistant-1") == settled
+
+
 def test_settled_generation_response_can_be_explicitly_edited(chat_home):
     _create()
     token = runs_db.get_worker_token("run-1")

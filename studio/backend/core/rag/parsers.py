@@ -7,6 +7,7 @@ deps are lazy so importing never fails on a missing one."""
 from __future__ import annotations
 
 import codecs
+import contextlib
 import functools
 import logging
 import os
@@ -825,6 +826,30 @@ def _pdf_markdown_skipping_tables(pymupdf4llm, doc, indices, calls, kwargs) -> l
     return [by_page[i] for i in indices]
 
 
+# The pymupdf4llm release _text_on_drawings_kept was checked against.
+_DRAWINGS_PYMUPDF4LLM = "0.3.4"
+
+
+# pymupdf4llm takes shapes close together, like highlights, for a picture and drops their text.
+@contextlib.contextmanager
+def _text_on_drawings_kept():
+    try:
+        from pymupdf4llm import VERSION
+        from pymupdf4llm.helpers import pymupdf_rag
+    except Exception:
+        VERSION = None
+    if VERSION != _DRAWINGS_PYMUPDF4LLM:
+        yield
+        return
+    is_significant = pymupdf_rag.is_significant
+    pymupdf_rag.is_significant = lambda box, paths: False
+    try:
+        yield
+    finally:
+        pymupdf_rag.is_significant = is_significant
+
+
+@_text_on_drawings_kept()
 def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
     """Per-page Markdown via pymupdf4llm (index i is page i+1); None when unavailable or misaligned,
     so the caller falls back to plain PyMuPDF text."""
@@ -924,6 +949,7 @@ def _pdf(
     source: str | bytes,
     want_images: bool,
     max_pages: int | None = None,
+    first_page: int = 0,
 ) -> tuple[list[Page], list[ParsedImage], int]:
     import fitz
 
@@ -936,14 +962,14 @@ def _pdf(
         if doc.needs_pass:
             raise ValueError("encrypted PDF requires a password")
         total_pages = doc.page_count
-        page_numbers = range(total_pages if max_pages is None else min(total_pages, max_pages))
+        page_numbers = range(total_pages)[first_page:][:max_pages]
         # Read before pymupdf4llm, which bakes the widgets into page content.
         form_fields = (
             {n: _pdf_form_field_lines(doc[n]) for n in page_numbers} if doc.is_form_pdf else {}
         )
         if not config.PDF_MARKDOWN:
             md = None
-        elif max_pages is None:
+        elif max_pages is None and not first_page:
             md = _pdf_markdown(doc)
         else:
             md = _pdf_markdown(doc, page_numbers)
@@ -1003,9 +1029,16 @@ def _pdf(
     return pages, images, total_pages
 
 
-def parse_pdf_bytes(data: bytes, *, max_pages: int | None = None) -> tuple[list[Page], int]:
+def parse_pdf_bytes(
+    data: bytes,
+    *,
+    max_pages: int | None = None,
+    first_page: int = 0,
+) -> tuple[list[Page], int]:
     """Returns capped pages plus the full page count, so a max_pages cut differs from a short PDF."""
-    pages, _images, total_pages = _pdf(data, want_images = False, max_pages = max_pages)
+    pages, _images, total_pages = _pdf(
+        data, want_images = False, max_pages = max_pages, first_page = first_page
+    )
     return pages, total_pages
 
 

@@ -70,6 +70,7 @@ export function withSpeakerStatus(runtime: ChatRuntime, checkpoint: string, stat
       hasAudioInput: status.has_audio_input ?? false,
       hasVideoInput: status.has_video_input ?? false,
       speaks: status.speaks ?? false,
+      chatAudio: status.chat_audio ?? false,
     }),
   };
 }

@@ -18,6 +18,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 from typing import Any, Callable, Optional
 
 DEFERRED_FAILURE_CLEANUP_ENV = "UNSLOTH_DIFFUSION_ROCM_DEFERRED_FAILURE_CLEANUP"
@@ -108,3 +109,24 @@ def wait_idle(logger: Any = None, timeout: Optional[float] = WAIT_IDLE_TIMEOUT_S
             "diffusion.load: the previous failed load still releases its memory; loading anyway"
         )
     return idle
+
+
+def clear_exception_frames(exc: BaseException) -> None:
+    """Release failed-call locals while preserving traceback locations."""
+    errors, seen = [exc], set()
+    while errors:
+        error = errors.pop()
+        if id(error) in seen:
+            continue
+        seen.add(id(error))
+        traceback.clear_frames(error.__traceback__)
+        errors.extend(cause for cause in (error.__cause__, error.__context__) if cause is not None)
+
+
+def forget_exception_frames(exc: BaseException) -> None:
+    """Also drops the tracebacks, so log them first: what an inner function captured (the pipeline) outlives cleared
+    frames, and the collection that follows would not free it."""
+    from .diffusion_vae_oom import drop_tracebacks
+
+    clear_exception_frames(exc)
+    drop_tracebacks(exc)

@@ -25,6 +25,7 @@ from unsloth_pwsh_runner import run_pwsh
         ("2.15.0", "triton-windows>=3.9,<3.10"),
         ("2.15.0+cu130", "triton-windows>=3.9,<3.10"),
         ("2.15.1", "triton-windows>=3.9,<3.10"),
+        ("2.16.0+cu132", "triton-windows>=3.9,<3.10"),
         ("2.11.0+cu128", "triton-windows<3.7"),
         ("2.12.1+cu130", "triton-windows>=3.7,<3.8"),
         ("2.12.0", "triton-windows>=3.7,<3.7.1"),
@@ -77,9 +78,10 @@ def test_unreadable_torch_keeps_the_old_range(monkeypatch):
         # The x64 per-minor upper bound, never below the first win_arm64 wheel.
         ("2.14.0+cu134", "triton-windows>=3.8.0.post28,<3.9"),
         ("2.15.0", "triton-windows>=3.9,<3.10"),
-        ("2.16.0", "triton-windows>=3.8.0.post28"),
-        # The nightly index's torch: a minor the table does not name keeps the open floor.
-        ("2.16.0.dev20261126+cu135", "triton-windows>=3.8.0.post28"),
+        ("2.16.0", "triton-windows>=3.9,<3.10"),
+        ("2.16.0.dev20261126+cu135", "triton-windows>=3.9,<3.10"),
+        # A minor the table does not name yet keeps the open floor.
+        ("2.17.0.dev20270105+cu135", "triton-windows>=3.8.0.post28"),
     ],
 )
 def test_windows_on_arm_pairs_by_torch_minor(monkeypatch, torch_version, spec):
@@ -100,6 +102,7 @@ def test_windows_on_arm_pairs_by_torch_minor(monkeypatch, torch_version, spec):
         "2.15.0+cu134",
         "2.16.0",
         "2.16.0.dev20261126+cu135",
+        "2.17.0.dev20270105+cu135",
     ],
 )
 def test_windows_on_arm_hint_matches_setup_ps1(monkeypatch, torch_version):
