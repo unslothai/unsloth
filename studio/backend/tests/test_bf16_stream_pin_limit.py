@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import inspect
+import sys
 import types
 
 import pytest
@@ -173,3 +174,57 @@ def test_a_streamed_controlnet_follows_the_same_limit(host, monkeypatch, size, w
     monkeypatch.setattr(dm, "_module_pin_mib", lambda _m: size)
     assert diffusion._offload_controlnet_module(torch.nn.Linear(4, 4), "cuda", None)
     assert asked["use_stream"] and asked["low_cpu_mem_usage"] is not whole
+
+
+@pytest.mark.parametrize("mapped, whole", [(True, True), (False, False)])
+def test_windows_does_not_charge_a_mapped_checkpoint_twice(host, monkeypatch, mapped, whole):
+    # 64 GB PC: the RAM has room for 39 GB, the commit left beside the mapped file does not
+    host.update(available = 58_000, total = 64_000, platform = "win32")
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 26_000)
+    monkeypatch.setattr(dm, "_mapped_commit_mib", lambda _m: 39_005 if mapped else 0)
+    assert _locked_mib(monkeypatch, host, 39_005) == (39_005 if whole else 0)
+    # the credit never lifts the limit of the RAM itself
+    host.update(available = 40_000)
+    assert _locked_mib(monkeypatch, host, 39_005) == 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "file mappings are looked up on Windows only")
+def test_mapped_weights_are_found_on_windows(tmp_path):
+    from safetensors.torch import load_file, save_file
+
+    save_file({"weight": torch.ones(1024, 2048)}, tmp_path / "w.safetensors")
+    layer = torch.nn.Linear(2048, 1024, bias = False)
+    assert dm._mapped_commit_mib([layer]) == 0
+    layer.weight.data = load_file(tmp_path / "w.safetensors")["weight"]
+    assert dm._mapped_commit_mib([layer]) == 8
+
+
+def test_a_streamed_controlnet_waits_for_the_denoiser_lock(monkeypatch):
+    import threading
+
+    from core.inference import diffusion
+    from core.inference.diffusion_controlnet import ResolvedControlNet
+
+    order = []
+
+    class Model(torch.nn.Module):
+        from_pretrained = classmethod(lambda cls, *a, **k: cls())
+
+    fake = types.SimpleNamespace(CN = Model, CNPipe = object)
+    monkeypatch.setitem(sys.modules, "diffusers", fake)
+    monkeypatch.setattr(diffusion, "_controlnet_streams", lambda _s: True)
+    monkeypatch.setattr(diffusion, "finish_background_pins", lambda *_a: order.append("pinned"))
+    monkeypatch.setattr(
+        diffusion, "_offload_controlnet_module", lambda *_a: order.append("controlnet") or True
+    )
+    monkeypatch.setattr(diffusion.prompt_cache, "install", lambda *a, **k: None)
+    backend = diffusion.DiffusionBackend()
+    monkeypatch.setattr(backend, "_from_pipe_no_recast", lambda *a, **k: object())
+    family = types.SimpleNamespace(
+        name = "flux.1", controlnet_pipeline_class = "CNPipe", controlnet_model_class = "CN"
+    )
+    backend._state = state = types.SimpleNamespace(
+        family = family, dtype = "bfloat16", device = "cuda", hf_token = None, pipe = object()
+    )
+    backend._controlnet_pipe(state, ResolvedControlNet("x", "y", is_local = True), threading.Event())
+    assert order == ["pinned", "controlnet"]
