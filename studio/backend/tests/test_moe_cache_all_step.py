@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A 32 GB card reads Flash-Next prompts in steps of 2048 at every amount of free memory (UNSLOTH_MOE_CACHE_ALL_STEP=0: not
-where only the smaller step keeps a quarter of the experts on the card)."""
+"""A 32 GB card reads Flash-Next prompts in steps of 2048 at every amount of free memory."""
 
 from __future__ import annotations
 
@@ -24,7 +23,6 @@ SWITCH = "UNSLOTH_MOE_CACHE_ALL_STEP"
 GAP = "cuda-linux|qwen38_flash_next_q4kxl|v32|g4|r256|free_31g"
 BELOW = "cuda-linux|qwen38_flash_next_q4kxl|v32|g4|r256|free_30g"
 OTHER = "cuda-linux|qwen36_35b_a3b_q4kxl|v12|g4|r64|free_11g"
-# A desktop session holds about 1 GB of the 32 GB card.
 PROFILES = {
     "free_31g": {"free_mib": 31200},
     "free_30g": {"free_mib": 30300},

@@ -17567,8 +17567,8 @@ _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
 _UNUSED_MTP_HEAD_ENV = "UNSLOTH_UNUSED_MTP_HEAD"
 # Smaller caches lost prefill (Qwen3.6-35B-A3B, 2.9 GB cache: 0.89-0.93x).
 _MOE_CACHE_ALL_MIN_MIB = 3072
-# Flash-Next keeps the full micro-batch where only the smaller one leaves the band's 0.25 share: a 32 GB card with 30.7 to
-# 31.4 GB free read prompts in steps of 1536, with less and with more free memory 2048. "on": every MoE, "0": none.
+# Full micro-batch where only the smaller one keeps the band's 0.25 share (32 GB card, about 31 GB free). auto: Flash-Next,
+# "on": every MoE, "0": none.
 _MOE_CACHE_ALL_STEP_ENV = "UNSLOTH_MOE_CACHE_ALL_STEP"
 # gpt-oss-20b decoded 0.88x with the cache on an 8 GB card.
 _MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
@@ -33679,17 +33679,16 @@ class LlamaCppBackend:
         return not LlamaCppBackend._llama_server_runs_on_rocm()
 
     def _moe_cache_takes_full_step(self, model_path: Optional[str]) -> bool:
-        """Whether the expert cache pays for the full micro-batch: every all_moe model, and by _MOE_CACHE_ALL_STEP_ENV one
-        that the band's share admitted first (_moe_cache_follow_main)."""
+        """All_moe models, and by _MOE_CACHE_ALL_STEP_ENV those the band admitted first (_moe_cache_follow_main)."""
         if self._moe_cache_all_moe(model_path):
             return True
         switch = _moe_switch(_MOE_CACHE_ALL_STEP_ENV)
         if switch == "off" or not self._moe_cache_follow_main:
             return False
-        flashnext = getattr(
-            self, "_architecture", None
-        ) == _MOE_CACHE_ANY_SPILL_ARCH and not self._is_qwen4_model(model_path)
-        return switch == "on" or flashnext
+        return switch == "on" or (
+            getattr(self, "_architecture", None) == _MOE_CACHE_ANY_SPILL_ARCH
+            and not self._is_qwen4_model(model_path)
+        )
 
     def _moe_cache_all_min_share(self, model_path: Optional[str]) -> float:
         """Smallest resident share the all_moe gate admits: a few tokens' routed experts and llama.cpp's
