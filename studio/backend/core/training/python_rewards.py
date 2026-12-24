@@ -256,8 +256,17 @@ _MEMORY_CHECK_SECONDS = 0.25
 IDLE_CPU_SECONDS = HEARTBEAT_SECONDS / 2
 REWARD_NOFILE = 4096
 REWARD_NPROC = 10000
+# The chat tools' override: the cap counts every process and thread the user already runs.
+_NPROC_ENV = "UNSLOTH_STUDIO_SANDBOX_NPROC"
 # Resolved before the fork: the settings store cannot be read in the child.
 _reward_as_bytes: Optional[int] = None
+
+
+def _reward_nproc() -> int:
+    try:
+        return int(os.environ.get(_NPROC_ENV, REWARD_NPROC))
+    except ValueError:
+        return REWARD_NPROC
 
 
 def _reward_worker_preexec() -> None:
@@ -267,7 +276,7 @@ def _reward_worker_preexec() -> None:
     limits = [
         (_resource.RLIMIT_FSIZE, REWARD_FSIZE_BYTES),
         (_resource.RLIMIT_NOFILE, REWARD_NOFILE),
-        (getattr(_resource, "RLIMIT_NPROC", None), REWARD_NPROC),
+        (getattr(_resource, "RLIMIT_NPROC", None), _reward_nproc()),
         (_resource.RLIMIT_AS, _reward_as_bytes),
     ]
     for limit, value in limits:
