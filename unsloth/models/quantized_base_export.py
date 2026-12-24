@@ -15,6 +15,7 @@ __all__ = [
     "dense_state_dict",
     "saved_as_dense",
     "refuse_merged_4bit",
+    "refuse_packed_merge",
 ]
 
 _PACKED = ".weight_packed"
@@ -76,6 +77,35 @@ def refuse_merged_4bit(model):
         f"Unsloth: merged_4bit writes a bitsandbytes 4-bit model, but `{name}` was loaded from an FP8 / NVFP4 "
         'checkpoint. Nothing was written. Use `save_method = "merged_16bit"`, or `save_method = "lora"` for the adapter.'
     )
+
+
+def refuse_packed_merge(
+    model,
+    save_method,
+    token = None,
+):
+    """unsloth_zoo's refusal to merge into a GPTQ, AWQ or otherwise packed checkpoint, before a Hub repository exists."""
+    from unsloth_zoo import saving_utils
+
+    refuse = getattr(saving_utils, "_refuse_packed_quant_base", None)
+    quant = _quantization_config(model)
+    if refuse is None or quant is None:
+        return
+    name = getattr(model.config, "_name_or_path", "")
+    if "merged_4bit" in save_method:
+        refuse(quant, name, "merged_4bit")
+        return
+    try:
+        refuse(quant, name, save_method)
+        return
+    except RuntimeError:
+        pass
+    from ..save import _merge_base_resolver
+
+    # The merge reads this checkpoint, which is not packed when the model was quantized while loading.
+    name = _merge_base_resolver(False)(name, load_in_4bit = False)
+    source = saving_utils._source_config_dict(name, token)
+    refuse(saving_utils._find_quantization_config(source), name, save_method)
 
 
 def _unchanged_checkpoint_folder(model, token = None):
