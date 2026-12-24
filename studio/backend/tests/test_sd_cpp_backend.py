@@ -1792,6 +1792,20 @@ def test_server_load_spawns_once_and_status_reports_mode(monkeypatch):
     assert b.status()["native_mode"] == "server"
 
 
+@pytest.mark.parametrize(
+    "help_text,weights",
+    [("LLM text encoders read it as typed", False), ("the prompt to render", True), (None, True)],
+)
+def test_status_never_runs_the_binary_for_prompt_weighting(monkeypatch, help_text, weights):
+    # Failed --help results are not cached; asking on every status poll would respawn the binary.
+    b = SdCppDiffusionBackend()
+    monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: help_text)
+    _run_server_load(monkeypatch, b, [])
+    monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: pytest.fail("probed"))
+    assert b.status()["parses_prompt_attention"] is weights
+    assert b.parses_prompt_attention is weights
+
+
 def test_server_status_preserves_explicit_family_provenance(monkeypatch):
     b = SdCppDiffusionBackend()
     servers: list = []
@@ -4155,9 +4169,16 @@ def test_cpu_torch_cuda_offload_reads_a_sole_card_from_nvidia_smi(
     monkeypatch.setattr(dd, "smi_free_total_mib", lambda ordinal: (None, None))
     bindir = tmp_path / "smi-bin"
     bindir.mkdir()
-    smi = bindir / "nvidia-smi"
-    smi.write_text("#!/bin/sh\nprintf '%s\\n' " + " ".join(repr(r) for r in smi_rows) + "\n")
-    smi.chmod(0o755)
+    if os.name == "nt":  # Windows cannot run a shell script
+        smi = bindir / "nvidia-smi.bat"
+        smi.write_text("@echo off\n" + "".join(f"echo {r}\n" for r in smi_rows), encoding = "utf-8")
+    else:
+        smi = bindir / "nvidia-smi"
+        smi.write_text(
+            "#!/bin/sh\nprintf '%s\\n' " + " ".join(repr(r) for r in smi_rows) + "\n",
+            encoding = "utf-8",
+        )
+        smi.chmod(0o755)
     monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
     if mask is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
