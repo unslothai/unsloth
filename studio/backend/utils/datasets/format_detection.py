@@ -1104,7 +1104,11 @@ def first_cell(
     return None
 
 
-def is_text_chat(value, part_types = ("text",)) -> bool:
+def is_text_chat(
+    value,
+    part_types = ("text",),
+    own_tokens = False,
+) -> bool:
     if not isinstance(value, list) or not value:
         return False
     for turn in value:
@@ -1113,7 +1117,7 @@ def is_text_chat(value, part_types = ("text",)) -> bool:
             for keys in (_CHATML_KEYS, _SHAREGPT_KEYS, PAIR_KEYS)
         ):
             return False
-        if _MODEL_IMAGE_TOKEN.search(str(turn)):
+        if not own_tokens and _MODEL_IMAGE_TOKEN.search(str(turn)):
             return False
         content = turn.get("content")
         for part in content if isinstance(content, list) else []:
@@ -1154,7 +1158,10 @@ def _find_image_chat(dataset):
     for row in islice(dataset, 32):
         if not any(col in row for col in CONVERSATION_COLUMNS):
             return None
-        chat_col = next((col for col in CONVERSATION_COLUMNS if is_text_chat(row.get(col))), None)
+        chat_col = next(
+            (col for col in CONVERSATION_COLUMNS if is_text_chat(row.get(col), own_tokens = True)),
+            None,
+        )
         if chat_col is None:
             continue
         named = [
@@ -1168,8 +1175,10 @@ def _find_image_chat(dataset):
             images = [value for value in cell if value is not None]
             if images and all(_is_picture(value, col in named) for value in images):
                 found.append(col)
-        if found:
-            return _image_column(row, found), chat_col
+        image_col = _image_column(row, found) if found else None
+        # The collator itself pairs the model's own token with `images`, and only that column.
+        if image_col and (image_col != "images" or is_text_chat(row[chat_col])):
+            return image_col, chat_col
     return None
 
 
