@@ -529,12 +529,14 @@ _heal_not_before = 0.0
 
 
 def heal_missing_install(model: Optional[str] = None) -> bool:
+    """Installs a missing whisper.cpp in the background; ``model`` is the one Transformers serves meanwhile."""
     global _heal_not_before
     try:
         if _find_binary() is not None or time.monotonic() < _heal_not_before:
             return False
         from utils import llama_cpp_update
 
+        # Polled every 500 ms during an update: each poll would run a GitHub lookup.
         if llama_cpp_update._operation_lock.locked():
             return False
         if not _heal_lock.acquire(blocking = False):
