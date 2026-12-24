@@ -3,6 +3,7 @@
 
 """Data Recipes on Windows find JSONPath values without jsonpath-rust-bindings, and find the same ones."""
 
+import importlib
 import subprocess
 import sys
 import textwrap
@@ -52,10 +53,30 @@ _QUERIES = {
 }
 
 
+@pytest.fixture(scope = "module")
+def library():
+    """The real one or None. Not importorskip: on Windows the stand-in in sys.modules answers that."""
+    loaded = sys.modules.pop("jsonpath_rust_bindings", None)
+    try:
+        return importlib.import_module("jsonpath_rust_bindings")
+    except ImportError:
+        return None
+    finally:
+        if loaded is not None:
+            sys.modules["jsonpath_rust_bindings"] = loaded
+
+
+def _needs(library):
+    if library is None:
+        pytest.skip(
+            "jsonpath-rust-bindings does not load here; only the fixed results were checked"
+        )
+
+
 @pytest.mark.parametrize("query", _QUERIES)
-def test_finds_what_the_library_finds(query):
+def test_finds_what_the_library_finds(query, library):
     assert [found.data for found in Finder(_SHOP).find(query)] == _QUERIES[query]
-    library = pytest.importorskip("jsonpath_rust_bindings")
+    _needs(library)
     assert [found.data for found in library.Finder(_SHOP).find(query)] == _QUERIES[query]
 
 
@@ -73,10 +94,10 @@ def test_finds_what_the_library_finds(query):
         "$[?no(@)]",
     ],
 )
-def test_refuses_what_the_library_refuses(query):
+def test_refuses_what_the_library_refuses(query, library):
     with pytest.raises(ValueError):
         Finder(_SHOP).find(query)
-    library = pytest.importorskip("jsonpath_rust_bindings")
+    _needs(library)
     with pytest.raises(ValueError):
         library.Finder(_SHOP).find(query)
 
@@ -91,10 +112,12 @@ def test_text_true_and_numbers_are_told_apart_and_names_are_in_order():
 
 
 @pytest.mark.parametrize("platform", ["win32", "linux"])
-def test_only_windows_uses_it_and_never_loads_the_library(platform, tmp_path, monkeypatch):
+def test_only_windows_uses_it_and_never_loads_the_library(platform, tmp_path, monkeypatch, library):
     pytest.importorskip("data_designer")
     if platform != "win32":
-        pytest.importorskip("jsonpath_rust_bindings")
+        _needs(library)
+        if sys.platform == "win32":
+            pytest.skip("importing core.data_recipe puts the stand-in there on a real Windows")
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     code = f"""
         import runpy, sys
@@ -135,14 +158,14 @@ def test_only_windows_uses_it_and_never_loads_the_library(platform, tmp_path, mo
         (r"$.l[?search(@, '\\bab\\b')]", ["ab", "ab\n"]),
     ],
 )
-def test_a_pattern_finds_what_it_finds_in_the_library(query, found):
+def test_a_pattern_finds_what_it_finds_in_the_library(query, found, library):
     data = {"l": ["ab", "ab\n", "b$"]}
     assert [each.data for each in Finder(data).find(query)] == found
-    library = pytest.importorskip("jsonpath_rust_bindings")
+    _needs(library)
     assert [each.data for each in library.Finder(data).find(query)] == found
 
 
-def test_a_pattern_without_end_fails_the_row_and_does_not_hang(monkeypatch):
+def test_a_pattern_without_end_stops_the_recipe_and_does_not_hang(monkeypatch):
     from core.data_recipe import jsonpath_compat
     monkeypatch.setattr(jsonpath_compat, "_PATTERN_SECONDS", 0.05)
     with pytest.raises(ValueError, match = "takes too long"):
