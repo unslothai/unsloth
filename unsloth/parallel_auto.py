@@ -54,7 +54,10 @@ EP_AUTO = "UNSLOTH_PARALLEL_AUTO_EP"
 EP_SIZE = "UNSLOTH_EP_SIZE"
 DDP, FSDP2, EP = "ddp", "fsdp2", "ep"
 # Families with an expert parallel parity run (see parallel_capabilities).
-_EP_AUTO_FAMILIES = ("qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe")
+_EP_AUTO_FAMILIES = (
+    "qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe", "gemma4", "qwen4_moe", "qwen4_exp",
+    "qwen3_5_moe", "qwen3_next", "qwen2_moe", "mixtral", "deepseek_v3",
+)  # fmt: skip
 _EXPERT_COUNT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 # Matches loader_utils._plan_fits_first_device. Kaggle 2x T4 sweep: DDP training peak above post-setup
 # reserved was 0.97 GB median, 3.04 GB p90 (21% of a 14.56 GB T4).
@@ -1670,7 +1673,8 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
         local_weights = _ep_packed_expert_bytes(kind, routed, ep, sizing.get("dtype_bytes", 2))
     gone_lora = expert_lora - expert_lora // ep
     ep_trainable = trainable - gone_lora
-    ep_full = training_state_bytes(ep_trainable, grad_itemsize = 4)
+    # The expert LoRA stays out of DDP, so its gradients have no bucket copy.
+    ep_full = training_state_bytes(ep_trainable, grad_itemsize = 4) - 4 * (expert_lora // ep)
     largest = probe.get("largest_trainable", 0)
     ep_state = _state_with_offload(
         ep_full,

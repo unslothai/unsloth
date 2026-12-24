@@ -175,6 +175,55 @@ REFUSED = {
 EXPERT_LORA = dict(target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"])
 _SEQ = (7, 5, 6, 4)
 
+# Hyper connections, an n-gram table and an attention indexer around the block (the indexer keeps 4 of 7 positions).
+_QWEN4 = dict(
+    vocab_size = 128,
+    hidden_size = 32,
+    num_hidden_layers = 2,
+    layer_types = ["linear_attention", "full_attention"],
+    full_attention_interval = 2,
+    num_attention_heads = 2,
+    num_key_value_heads = 1,
+    head_dim = 16,
+    linear_conv_kernel_dim = 4,
+    linear_num_key_heads = 2,
+    linear_num_value_heads = 2,
+    linear_key_head_dim = 8,
+    linear_value_head_dim = 8,
+    num_experts = 4,
+    num_experts_per_tok = 2,
+    moe_intermediate_size = 16,
+    shared_expert_intermediate_size = 16,
+    hc_count = 4,
+    hc_lowrank = 8,
+    indexer_budget = 4,
+    indexer_compress_ratio = 2,
+    indexer_head_dim = 16,
+    indexer_kv_heads = 1,
+    indexer_n_heads = 2,
+    ple_layer_ids = [1],
+    ple_embed_dim = 32,
+    heads_per_ngram = 8,
+    ngram_size = 3,
+    ngram_vocab_size_base = 127,
+    split_ngram_parts = 4,
+    make_ngram_vocab_size_divisible_by = 8,
+    ple_conv_kernel_size = 4,
+    mtp_num_hidden_layers = 0,
+    max_position_embeddings = 64,
+    bos_token_id = 1,
+    eos_token_id = 2,
+    pad_token_id = 0,
+)
+# The indexer only picks positions: a LoRA on it gets no gradient and would hold back DDP's bucket all-reduce.
+_NO_INDEXER = r".*\.indexer\..*"
+FAMILIES["qwen4_exp"] = dict(
+    config = dict(_QWEN4, model_type = "qwen4_exp_text"), exclude_modules = _NO_INDEXER
+)
+FAMILIES["qwen4_moe"] = dict(
+    config = dict(_QWEN4, model_type = "qwen4_moe_text"), exclude_modules = _NO_INDEXER
+)
+
 
 def _modules():
     from test_tp_native_oracle import build, tpn
