@@ -64,6 +64,10 @@ from torch_config_guard import install_monkeypatch_fix  # noqa: E402
 
 install_monkeypatch_fix()
 
+from mkl_first_call import install as _settle_mkl_vector_math  # noqa: E402
+
+_settle_mkl_vector_math()
+
 if os.environ.get("UNSLOTH_BACKEND_READS"):
     pytest_plugins = ("backend_reads",)
 
@@ -192,6 +196,19 @@ def _unsloth_zoo_installed() -> bool:
     except PackageNotFoundError:
         return False
     return True
+
+
+@pytest.hookimpl(wrapper = True)
+def pytest_make_collect_report(collector):
+    """Drop a fake unsloth a test file leaves behind when it is imported: collection imports every file before the
+    first test runs, and find_spec("unsloth") raises on a fake, so later tests could not find the real package."""
+    report = yield
+    if isinstance(collector, pytest.Module):
+        fake = sys.modules.get("unsloth")
+        if fake is not None and getattr(fake, "__spec__", None) is None:
+            for name in [n for n in sys.modules if n == "unsloth" or n.startswith("unsloth.")]:
+                del sys.modules[name]
+    return report
 
 
 @pytest.fixture(autouse = True)

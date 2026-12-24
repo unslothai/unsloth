@@ -100,9 +100,7 @@ jobs:
       UNSLOTH_TEST_RANK_ZYGOTE_STATS: /tmp/unsloth_rank_zygote_stats
       PYTEST_ADDOPTS: --durations=40
     strategy:
-      # The multi-rank shards of Backend CI's Repo tests (CPU), moved here unchanged. Together with
-      # studio-backend-ci.yml's repo-cpu-tests matrix every tests/ file lands in exactly one shard
-      # (tests/test_ci_repo_cpu_shards.py reads both). fail-fast off to show every red shard.
+      # With core-repo-tests-ci.yml's matrix and the Studio workflows, each tests/ file lands in exactly one shard (tests/test_ci_repo_cpu_shards.py).
       fail-fast: false
       matrix:
         include:
@@ -295,14 +293,14 @@ jobs:
         with:
           python-version: '3.12'
 
-      # No pip cache, node or ruff-unsloth here, unlike Backend CI's repo-cpu-tests: uv installs every
+      # No pip cache, node or ruff-unsloth here, unlike core-repo-tests-ci.yml: uv installs every
       # package below without reading pip's cache, which then only served `pip install uv` and took 5 to
       # 16 s to restore, and no multi-rank test runs node or ruff. The
-      # install itself stays identical to Backend CI's (tests/test_ci_repo_cpu_shards.py).
+      # install itself stays identical to core-repo-tests-ci.yml's (tests/test_ci_repo_cpu_shards.py).
       - name: Install uv (the installer of the next step)
         run: pip install uv
 
-      # Backend CI's install minus sentence-transformers (tests/test_ci_repo_cpu_shards.py checks the rest is
+      # core-repo-tests-ci.yml's install minus sentence-transformers (tests/test_ci_repo_cpu_shards.py checks the rest is
       # identical). It is there for tests/test_st_modules_json_trust_gate.py, not a multi-rank test, and the
       # scikit-learn and scipy it pulls in are imported by transformers in every process: about 2.7 of 13.5
       # CPU s per `import unsloth`, which every rank of every test here pays.

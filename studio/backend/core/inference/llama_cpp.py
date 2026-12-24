@@ -36,6 +36,7 @@ from core.inference.inference_gate import holds_inference
 from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
+from utils.current_date_prompt_settings import date_as_own_turns
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
@@ -19550,10 +19551,11 @@ class LlamaCppBackend:
         from core.inference.mcp_images import prepare_image_turn_boundaries
 
         # Before pricing: a stand-in hides an image turn from Ministral's alternation fix-up.
-        messages = prepare_image_turn_boundaries(
-            messages,
-            getattr(self, "_chat_template_override", None) or getattr(self, "_chat_template", None),
+        template = getattr(self, "_chat_template_override", None) or getattr(
+            self, "_chat_template", None
         )
+        messages = prepare_image_turn_boundaries(messages, template)
+        messages = date_as_own_turns(messages, template)
         return messages_with_priced_images(messages, self._price_image)
 
     def _estimate_countable_message(self, message: dict) -> int:
@@ -64669,12 +64671,13 @@ class LlamaCppBackend:
         from core.inference.mcp_images import prepare_image_turn_boundaries
 
         if "messages" in payload:
+            template = getattr(self, "_chat_template_override", None) or getattr(
+                self, "_chat_template", None
+            )
             payload = {
                 **payload,
-                "messages": prepare_image_turn_boundaries(
-                    payload["messages"],
-                    getattr(self, "_chat_template_override", None)
-                    or getattr(self, "_chat_template", None),
+                "messages": date_as_own_turns(
+                    prepare_image_turn_boundaries(payload["messages"], template), template
                 ),
             }
         from core.rag.conversation_archive import inference_running
@@ -71775,13 +71778,15 @@ class LlamaCppBackend:
         try:
             from core.inference.mcp_images import prepare_image_turn_boundaries
 
+            template = getattr(self, "_chat_template_override", None) or getattr(
+                self, "_chat_template", None
+            )
             template_messages = prepare_image_turn_boundaries(
-                list(messages) if messages else [],
-                getattr(self, "_chat_template_override", None)
-                or getattr(self, "_chat_template", None),
+                list(messages) if messages else [], template
             )
             if system_text:
                 template_messages = [{"role": "system", "content": system_text}] + template_messages
+            template_messages = date_as_own_turns(template_messages, template)
             # Memo skipped with prefer_native or on_prompt; a hit has no text for on_prompt.
             memo_key = (
                 None

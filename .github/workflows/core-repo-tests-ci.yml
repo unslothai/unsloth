@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 # The Repo tests (CPU) shards for unsloth itself. Root tests that read studio/ or scan the whole repository belong
-# in Backend CI (tests/test_core_repo_tests_scope.py). The nightly run catches unsloth_zoo drift no path can see.
+# in studio-cross-tests-ci.yml (tests/test_core_repo_tests_scope.py). The nightly run catches unsloth_zoo drift no path can see.
 
 name: Core repo tests CI
 
@@ -111,6 +111,91 @@ jobs:
               --ignore=tests/saving/vision_models
               --ignore=tests/saving/test_unsloth_save.py
               --ignore=tests/utils/test_qat.py
+              tests/python/test_adapter_probe_no_exist.py
+              tests/python/test_audio_processor_load.py
+              tests/python/test_bitsandbytes_kernel_readiness.py
+              tests/python/test_block_compile_ddp_no_split.py
+              tests/python/test_change_system_message.py
+              tests/python/test_chat_template_tool_calls_none.py
+              tests/python/test_chatml_bos_parity.py
+              tests/python/test_construct_chat_template_validation.py
+              tests/python/test_cpo_processor_text_tokenizer.py
+              tests/python/test_docker_single_compile_worker_options.py
+              tests/python/test_dpo_vision_model_detection.py
+              tests/python/test_dpo_vision_processor_passthrough.py
+              tests/python/test_fast_language_model_text_only.py
+              tests/python/test_fast_model_config_passthrough.py
+              tests/python/test_fast_sentence_transformer_lora_seed.py
+              tests/python/test_feature_extractor_only_checkpoints.py
+              tests/python/test_flat_adamw8bit.py
+              tests/python/test_flat_adamw8bit_eligibility.py
+              tests/python/test_fused_linear_bco.py
+              tests/python/test_fused_linear_dpo_compute_loss.py
+              tests/python/test_fused_linear_grpo_scorer_parity.py
+              tests/python/test_fused_linear_kto_compute_loss.py
+              tests/python/test_fused_linear_online_dpo.py
+              tests/python/test_fused_linear_trl_routes.py
+              tests/python/test_fused_linear_xpo_nash_md.py
+              tests/python/test_gemma3n_4bit_altup_skip.py
+              tests/python/test_gemma4_base_bos_token.py
+              tests/python/test_get_chat_template_escaping.py
+              tests/python/test_get_chat_template_sharegpt_mapping.py
+              tests/python/test_get_lora_parameters_bias_fp8_block_size.py
+              tests/python/test_get_lora_parameters_fp8_block_size.py
+              tests/python/test_get_lora_parameters_fsdp2_quant_state.py
+              tests/python/test_gkd_chunked_jsd.py
+              tests/python/test_gkd_frozen_teacher_placement.py
+              tests/python/test_gkd_fused_linear_jsd.py
+              tests/python/test_gkd_generated_token_count.py
+              tests/python/test_gkd_liger_objective.py
+              tests/python/test_gpt_oss_final_return_token.py
+              tests/python/test_gptoss_harmony_developer_block.py
+              tests/python/test_gpu_init_ldconfig_guard.py
+              tests/python/test_grpo_ddp_gradient_sync.py
+              tests/python/test_grpo_ddp_model_config.py
+              tests/python/test_grpo_head_hooks.py
+              tests/python/test_grpo_hidden_states_pre_head.py
+              tests/python/test_grpo_logit_transform_fallback.py
+              tests/python/test_grpo_logit_transform_families.py
+              tests/python/test_grpo_update_sampling_params.py
+              tests/python/test_import_without_bitsandbytes.py
+              tests/python/test_load_probe_memo.py
+              tests/python/test_mistral_template_parity.py
+              tests/python/test_mistral_tools_chat_template.py
+              tests/python/test_mlx_public_trainer_api.py
+              tests/python/test_moonshine_4bit_head_skip.py
+              tests/python/test_new_mapper_cache_fork.py
+              tests/python/test_online_dpo_mm_token_type_ids.py
+              tests/python/test_opd_hidden_state_scoring.py
+              tests/python/test_orpo_processor_text_tokenizer.py
+              tests/python/test_pad_row_kept_when_emitted.py
+              tests/python/test_pad_token_fix.py
+              tests/python/test_patch_trl_rl_trainers_defensive.py
+              tests/python/test_peft_non_generative_heads.py
+              tests/python/test_phi3_template_eos.py
+              tests/python/test_plain_trainer_ddp_gc.py
+              tests/python/test_preference_chunked_compile.py
+              tests/python/test_preference_chunked_logprobs.py
+              tests/python/test_quantization_config_remap.py
+              tests/python/test_qwen3_asr_package_layout.py
+              tests/python/test_qwen3_template_null_content.py
+              tests/python/test_qwen4_4bit_hyper_connection_skip.py
+              tests/python/test_remove_special_tokens_no_bos.py
+              tests/python/test_resolve_revision_once.py
+              tests/python/test_revision_forwarding.py
+              tests/python/test_rl_compile_versions_scope.py
+              tests/python/test_rl_config_pickling.py
+              tests/python/test_rocm_bf16_capability.py
+              tests/python/test_sentence_transformer_config_kwargs.py
+              tests/python/test_sentence_transformer_ddp_gc.py
+              tests/python/test_sentence_transformer_fsdp2_save.py
+              tests/python/test_sentence_transformer_merged_pair_loss.py
+              tests/python/test_sentence_transformer_unpadding.py
+              tests/python/test_text_only_remote_composite.py
+              tests/python/test_to_sharegpt_optional_none.py
+              tests/python/test_v100_fullft_precision.py
+              tests/python/test_vision_lora_targeting.py
+              tests/python/test_wavlm_4bit_attention_skip.py
           - shard: rest
             selection: >-
               tests/

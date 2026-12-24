@@ -1416,6 +1416,31 @@ def _dits_merge_streams(dits: list) -> bool:
     return False
 
 
+@contextmanager
+def _once_per_prompt_blocks_eager(transformer: Any, logger: Any, *, offloaded: bool) -> Any:
+    """Leaves ``_once_per_prompt_blocks`` uncompiled, unless offloaded: those run every step, so they compile there."""
+    once = set(getattr(transformer, "_once_per_prompt_blocks", None) or ())
+    names = list(getattr(transformer, "_repeated_blocks", None) or ())
+    kept = [name for name in names if name not in once]
+    if offloaded or not kept or len(kept) == len(names):
+        yield
+        return
+    own = "_repeated_blocks" in vars(transformer)
+    transformer._repeated_blocks = kept
+    try:
+        yield
+    finally:
+        if own:
+            transformer._repeated_blocks = names
+        else:
+            del transformer._repeated_blocks
+    if logger is not None:
+        logger.info(
+            "diffusion.speed: %s stays uncompiled (runs once per prompt)",
+            ", ".join(name for name in names if name in once),
+        )
+
+
 def _compile_repeated_blocks(
     pipe: Any,
     logger: Any,
@@ -1595,7 +1620,9 @@ def _compile_repeated_blocks(
             denoiser_offloaded = denoiser_offloaded,
         )
         try:
-            transformer.compile_repeated_blocks(**dit_kwargs)
+            offloaded = offload_active if denoiser_offloaded is None else denoiser_offloaded
+            with _once_per_prompt_blocks_eager(transformer, logger, offloaded = bool(offloaded)):
+                transformer.compile_repeated_blocks(**dit_kwargs)
             from .diffusion_tp2 import stages_uncompiled
 
             if stages_uncompiled(transformer):
