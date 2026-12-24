@@ -259,6 +259,12 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_torch_jit_script_removed as _fix_jit_script
+        _fix_jit_script()
+        del _fix_jit_script
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_transformers_is_torch_fx_available as _fix_torch_fx
         _fix_torch_fx()
         del _fix_torch_fx
@@ -2444,6 +2450,14 @@ else:
         )
         _patch_resume_converted()
         del _patch_resume_converted
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_without_grad_scaler as _patch_resume_scaler,
+        )
+        _patch_resume_scaler()
+        del _patch_resume_scaler
     except Exception:
         pass
     try:

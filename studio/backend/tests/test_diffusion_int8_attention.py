@@ -2940,14 +2940,29 @@ def test_h3_image_linux_rdna_requires_a_full_block_win(monkeypatch, caplog, arch
     def run(dev = "cuda:1", sage = False):
         return H._race_int8_kernel(model, mods, {}, dev, torch.bfloat16, sage, False, log)[0]
 
+    def skipped(reason, *args, **kwargs):
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            assert not run(*args, **kwargs)
+        lines = [r.getMessage() for r in caplog.records if "keeps the standard" in r.getMessage()]
+        return len(lines) == 1 and f"for SimpleNamespace ({reason}" in lines[0]
+
     monkeypatch.setattr(I, "install_int8_attention", check)
     monkeypatch.setenv(switch, "0")
-    assert not run()
+    assert skipped(f"{switch}=0")
     monkeypatch.delenv(switch)
     monkeypatch.setattr(H.sys, "platform", "win32")
-    assert not run()
+    assert skipped("it was measured on Linux only")
     monkeypatch.setattr(H.sys, "platform", "linux")
-    assert not run("cuda:0") and not run("cuda:2") and not run(sage = None) and not run(sage = True)
+    assert not run("cuda:0") and skipped("no measurement switched it on for", "cuda:2")
+    assert skipped("SageAttention runs", sage = None) and skipped("SageAttention runs", sage = True)
+    with monkeypatch.context() as m:
+        m.setattr(I, "_is_rocm", lambda: False)
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            assert not run()
+        assert not caplog.records
+    caplog.clear()
     assert not calls
     monkeypatch.setattr(H, "race_checkpoint_attention", lambda *a, **kw: None)
     assert not run() and len(calls) == 1 and not proc._unsloth_int8
@@ -3043,7 +3058,7 @@ def test_rocm_check_builds_exactly_the_kernels_it_launches(monkeypatch):
     monkeypatch.setattr(I, "int8_attention", attend)
     monkeypatch.setattr(I, "native_attention", lambda q, k, v: q)
     monkeypatch.setattr(
-        I, "_median_ms", lambda fns: {n: fn() is None or 1.0 for n, fn in fns.items()}
+        I, "_race_ms", lambda fns, burst = True: {n: fn() is None or 1.0 for n, fn in fns.items()}
     )
     monkeypatch.setattr(I, "RACE_TOKENS", (64, 32))
     for name in ("_VERIFIED", "_LONG_VERIFIED", "_VBLK_VERIFIED"):

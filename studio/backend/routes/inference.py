@@ -4369,6 +4369,8 @@ from utils.current_date_prompt_settings import (
     PROBE_TOOLS,
     contains_current_date_prompt_line,
     current_date_prompt_line,
+    date_as_own_turns,
+    template_dates_itself,
     template_system_turn,
     replace_current_date_prompt_lines,
 )
@@ -7650,6 +7652,12 @@ def _local_template_system_turn(
     return template_system_turn(_local_chat_template(image, tools), today, tools, controls)
 
 
+def _local_template_dates_itself(today: Any, image: bool, tools: bool, controls: tuple) -> bool:
+    if _local_managed_engine() or _local_extra_args_pick_the_template():
+        return False
+    return template_dates_itself(_local_chat_template(image, tools), today, tools, controls)
+
+
 def _template_controls(payload: Any) -> tuple:
     """The template kwargs this request's chat template is rendered with."""
     names = ("enable_thinking", "reasoning_effort", "preserve_thinking")
@@ -7690,10 +7698,12 @@ def _apply_current_date_prompt(
     refreshed_prompt, stated, _ = _refresh_stated_date(system_prompt, date_line)
     if stated:
         return refreshed_prompt
-    if not system_prompt:
-        from datetime import date
+    from datetime import date
 
-        today = date.fromisoformat(date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1])
+    today = date.fromisoformat(date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1])
+    if _local_template_dates_itself(today, image, tools, controls):
+        return system_prompt
+    if not system_prompt:
         takes_turn, default = _local_template_system_turn(today, image, tools, controls)
         if not takes_turn or (template_default and default is None):
             # No system turn renders here as the template's own would; the date never goes into user turns.
@@ -7784,6 +7794,8 @@ def _prepend_current_date_to_messages(
         today = date.fromisoformat(date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1])
         takes_turn, default = template_system_turn(served_template, today, tools, controls)
         if not takes_turn or default is None:
+            return messages
+        if template_dates_itself(served_template, today, tools, controls):
             return messages
         if default:
             date_line = f"{date_line}\n\n{default}"
@@ -25620,8 +25632,8 @@ def _cached_estimate_config(
     # Offline FIRST: repo is on disk, so avoid Hub round trips per tick; the reachable retry stays as fallback, since a slow right answer beats a blank row.
     config = None
     try:
-        from utils.utils import force_hf_offline
-        with force_hf_offline():
+        from utils.utils import hub_scope
+        with hub_scope(True):
             config = _resolve()
     except Exception as exc:
         logger.debug(
@@ -34109,8 +34121,10 @@ def _external_token_counter(
     )
 
     tool_tokens = _openai_llama_admission_injected_tool_tokens(tools)
+    template = getattr(payload, "_served_template", None)
 
     def _count(fitted):
+        fitted = date_as_own_turns(fitted, template)
         estimate_messages, image_parts = _openai_llama_admission_messages_for_estimate(fitted)
         media_tokens = _openai_llama_admission_media_tokens(
             payload,
@@ -36106,6 +36120,7 @@ async def _proxy_to_external_provider(
     ):
         if provider_type == "llama_cpp":
             _served_template = await client.served_chat_template(model)
+            payload._served_template = _served_template
         elif await client.serves_ollama():
             _date_provider_type = "ollama"
     chat_messages = _prepend_current_date_to_messages(
@@ -59600,10 +59615,9 @@ def _sd_controls_kwargs(generate: Any, request: Any) -> dict:
     if controls.prompt_weighting is False and getattr(
         getattr(generate, "__self__", None), "parses_prompt_attention", False
     ):
-        # sd.cpp reads (word:1.5) itself, so the prompt would still render weighted.
         raise ValueError(
             "Turning prompt weighting off is supported on the diffusers engine only: the native "
-            "sd.cpp engine always reads (word:1.2) attention syntax."
+            "sd.cpp engine always reads (word:1.2) attention syntax for this model."
         )
     return {}
 
@@ -60161,7 +60175,7 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     _direct_image_runs += 1
     headers = http_request.headers if http_request is not None else {}
     more = headers.get("x-unsloth-more-runs") == "1"
-    sequence = headers.get("x-unsloth-run-sequence") or ""
+    sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
     # This run is the continuation its sequence was holding the queue for.
     _direct_sequences.pop(sequence, None)
     stops = _direct_stops
@@ -60176,8 +60190,8 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     finally:
         _direct_image_runs -= 1
         _direct_image_last_end = time.monotonic()
-        # A stopped or failed run ends the sequence: the page sends no more.
-        if more and finished and stops == _direct_stops:
+        # A stopped or failed run ends the sequence, and so does a page that left: no more runs follow.
+        if more and finished and stops == _direct_stops and sequence not in _ended_sequences:
             _direct_sequences[sequence] = _direct_image_last_end + _DIRECT_SEQUENCE_HOLD_S
 
 
@@ -60357,7 +60371,8 @@ async def _generate_diffusion_image_run(
     pinned_load = None,
     coalesce: bool = False,
 ) -> DiffusionGenerateResponse:
-    from core.inference import image_gallery
+    global _diffusion_persist_active
+    from core.inference import finished_images, image_gallery
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_hires import record_fields as hires_record_fields
     from core.inference.diffusion_families import (
@@ -60413,7 +60428,140 @@ async def _generate_diffusion_image_run(
         _cancel_upsampler_warm_start()
     # As the upsampler leaves before the DiT denoises, so does the mask segmenter (Find's SAM 3 on its keep-alive).
     await asyncio.to_thread(_release_mask_segmenter_for_render)
+    created_at: list[float] = []
+
+    def _save_images(result: dict, indices: Any, seconds: float) -> Iterator[dict]:
+        """``seconds``: what the images at ``indices`` took together."""
+        # A prompts/seeds LIST drives the image count and each image's own seed, so persist those as single-image recipes keyed on that seed.
+        list_driven = bool(request.prompts or request.seeds)
+        per_image_seeds = result.get("seeds")
+        if not created_at:
+            created_at.append(time.time())
+        items = []
+        for index in indices:
+            image = result["images"][index]
+            seed = (
+                per_image_seeds[index]
+                if per_image_seeds and index < len(per_image_seeds)
+                else result["seed"]
+            )
+            # A prompts-list batch records each image's OWN prompt so its recipe replays exactly.
+            typed_prompt = (
+                request.prompts[index]
+                if request.prompts and index < len(request.prompts)
+                else request.prompt
+            )
+            items.append(
+                (
+                    image,
+                    {
+                        "prompt": typed_prompt,
+                        # The caption actually encoded (FLUX.3 prompt upsampling); replaying it with
+                        # enhance_prompt=false reproduces the image.
+                        "enhanced_prompt": enhancement.caption_for(typed_prompt),
+                        "prompt_enhancement": enhancement.status_for(typed_prompt),
+                        "negative_prompt": result.get("negative_prompt"),
+                        # Persist the ACTUAL output size, not the request sliders: the conditioned workflows derive it from the upload.
+                        "width": getattr(image, "width", None) or request.width,
+                        "height": getattr(image, "height", None) or request.height,
+                        "steps": request.steps,
+                        "guidance": request.guidance,
+                        "seed": seed,
+                        # Base seed the batch launched with. The native engine derives per-image seeds as base + index, so restore replays from this base. A list-driven image carries its OWN seed.
+                        "batch_seed": seed if list_driven else result["seed"],
+                        # Position within the batch (shared timestamp), so the export filename stays unique.
+                        "batch_index": index,
+                        # The batch shares one seed, so reproducing a batch_index>0 image needs the original batch_size.
+                        "batch_size": 1 if list_driven else request.batch_size,
+                        **_coalesced_recipe(result, index),
+                        "generation_seconds": seconds,
+                        "generation_count": len(indices),
+                        **({"warmup_render": True} if result.get("warmup_render") else {}),
+                        "model": result.get("repo_id"),
+                        **({"engine": result["engine"]} if result.get("engine") else {}),
+                        # The BUILD the image came off, not just the repo id: a GGUF repo holds many quants, a dense load may be torchao-
+                        # quantised, and a bake is not the same build as the adapter-less one. Absent on records written before this existed.
+                        "model_kind": result.get("model_kind"),
+                        "gguf_filename": result.get("gguf_filename"),
+                        "transformer_quant": result.get("transformer_quant"),
+                        # Text encoder quant changes conditioning, is often the largest part; memory mode gates torchao TE.
+                        "text_encoder_quant": result.get("text_encoder_quant"),
+                        "memory_mode": result.get("memory_mode"),
+                        "offload_policy": result.get("offload_policy"),
+                        "denoiser_offload": result.get("denoiser_offload"),
+                        "speed_mode": result.get("speed_mode"),
+                        "attention_backend": result.get("attention_backend"),
+                        "transformer_cache": result.get("transformer_cache"),
+                        "cpu_offload": result.get("cpu_offload"),
+                        "baked_loras": list(result.get("baked_loras") or []),
+                        # The adapters APPLIED to this generation. A baked-but-disabled adapter is recorded above as part of the build instead.
+                        "loras": [f"{l.id}:{l.weight:g}" for l in request.loras or []],
+                        "controlnet": (
+                            f"{request.controlnet.id}:{request.controlnet.control_type}:"
+                            f"{request.controlnet.strength:g}"
+                            # strength 0 is disabled and skipped before loading/conditioning, so do not claim a ControlNet was applied in the recipe/metadata.
+                            if request.controlnet and request.controlnet.strength > 0
+                            else None
+                        ),
+                        # Uploaded images are deliberately not persisted; the client asks for them again on restore.
+                        "workflow": (
+                            "outpaint"
+                            if request.workflow == "outpaint"
+                            and result.get("workflow") == "inpaint"
+                            else result.get("workflow")
+                        ),
+                        "strength": request.strength,
+                        "upscale": request.upscale,
+                        "upscale_model": result.get("upscale_model"),
+                        **hires_record_fields(result.get("hires")),
+                        "controlnet_guidance": (
+                            f"{request.controlnet.guidance_start:g}:{request.controlnet.guidance_end:g}"
+                            if request.controlnet and request.controlnet.strength > 0
+                            else None
+                        ),
+                        "reference_image_count": len(request.reference_images or []) or None,
+                        # From the engine, not the request: an omitted resolution resolves to the family default.
+                        "reference_resolution": result.get("reference_resolution"),
+                        "localized_edit": result.get("localized_edit"),
+                        "sampler": result.get("sampler"),
+                        "schedule_type": result.get("schedule_type"),
+                        "prompt_weighting": result.get("prompt_weighting"),
+                        "clip_skip": result.get("clip_skip"),
+                        "cfg_rescale": result.get("cfg_rescale"),
+                        "variation_seed": (
+                            result["variation_seeds"][index]
+                            if result.get("variation_seeds")
+                            and index < len(result["variation_seeds"])
+                            else None
+                        ),
+                        "variation_strength": result.get("variation_strength"),
+                        **{
+                            key: result[key]
+                            for key in (
+                                "cfg_interval_end",
+                                "shift",
+                                "base_shift",
+                                "max_shift",
+                                "embeddings",
+                                "mask_blur",
+                                "inpaint_only_masked",
+                                "inpaint_padding",
+                            )
+                            if result.get(key) not in (None, [])
+                        },
+                        **(
+                            {"detailer": result["detailer"][index]}
+                            if result.get("detailer") and index < len(result["detailer"])
+                            else {}
+                        ),
+                        "created_at": created_at[0],
+                    },
+                )
+            )
+        return image_gallery.save_many(items)
+
     result = None
+    early: Optional[finished_images.FinishedImages] = None
     for attempt in range(2):
         request = submitted
         status = None
@@ -60578,10 +60726,26 @@ async def _generate_diffusion_image_run(
                         and os.environ.get("UNSLOTH_IMAGE_SERIAL_STOP", "1") != "0"
                         and account_access.tracked_generation_account() is not None
                     )
-                    with _serial_image_ticket() if track else nullcontext():
-                        result = await _image_generate_in_thread(
-                            backend.generate, **generate_kwargs
+                    if detailer is None and captured is None:
+                        early = finished_images.FinishedImages(
+                            _save_images, current_account_id(), generation_started
                         )
+                    try:
+                        with (
+                            _serial_image_ticket() if track else nullcontext(),
+                            finished_images.collecting(early) if early else nullcontext(),
+                        ):
+                            result = await _image_generate_in_thread(
+                                backend.generate, **generate_kwargs
+                            )
+                    finally:
+                        # After a Stop or a failure too: what is finished is in the gallery before the answer.
+                        if early is not None:
+                            _diffusion_persist_active += 1
+                            try:
+                                await asyncio.to_thread(early.wait)
+                            finally:
+                                _diffusion_persist_active -= 1
             break
         except ImageActivationShortfallError as exc:
             # Tagged so the Images page can offer "Generate anyway".
@@ -60634,7 +60798,6 @@ async def _generate_diffusion_image_run(
                 status_code = 500, detail = _generate_failure_detail(str(exc), remedies)
             )
 
-    global _diffusion_persist_active
     if detailer is not None:
         # The render's active marker is down: hold "active" through the persist so recovery never sees it finished.
         _diffusion_persist_active += 1
@@ -60654,134 +60817,17 @@ async def _generate_diffusion_image_run(
     if captured is not None:
         captured.extend(result["images"])
     # Persist each image with its full recipe. BOTH engines batch with a distinct seed per image, returned in ``seeds``, so each is individually reproducible.
-    created_at = time.time()
-    per_image_seeds = result.get("seeds")
-    # A prompts/seeds LIST drives the image count and each image's own seed, so persist those as single-image recipes keyed on that seed.
-    list_driven = bool(request.prompts or request.seeds)
+    saved = {} if early is None else early.records
+    left = [index for index in range(len(result["images"])) if index not in saved]
+    if saved:
+        generation_seconds = early.lap()
 
     def _persist() -> list[dict]:
         _yield_to_next_render(backend)
-        items = []
-        for index, image in enumerate(result["images"]):
-            seed = (
-                per_image_seeds[index]
-                if per_image_seeds and index < len(per_image_seeds)
-                else result["seed"]
-            )
-            # A prompts-list batch records each image's OWN prompt so its recipe replays exactly.
-            typed_prompt = (
-                request.prompts[index]
-                if request.prompts and index < len(request.prompts)
-                else request.prompt
-            )
-            items.append(
-                (
-                    image,
-                    {
-                        "prompt": typed_prompt,
-                        # The caption actually encoded (FLUX.3 prompt upsampling); replaying it with
-                        # enhance_prompt=false reproduces the image.
-                        "enhanced_prompt": enhancement.caption_for(typed_prompt),
-                        "prompt_enhancement": enhancement.status_for(typed_prompt),
-                        "negative_prompt": result.get("negative_prompt"),
-                        # Persist the ACTUAL output size, not the request sliders: the conditioned workflows derive it from the upload.
-                        "width": getattr(image, "width", None) or request.width,
-                        "height": getattr(image, "height", None) or request.height,
-                        "steps": request.steps,
-                        "guidance": request.guidance,
-                        "seed": seed,
-                        # Base seed the batch launched with. The native engine derives per-image seeds as base + index, so restore replays from this base. A list-driven image carries its OWN seed.
-                        "batch_seed": seed if list_driven else result["seed"],
-                        # Position within the batch (shared timestamp), so the export filename stays unique.
-                        "batch_index": index,
-                        # The batch shares one seed, so reproducing a batch_index>0 image needs the original batch_size.
-                        "batch_size": 1 if list_driven else request.batch_size,
-                        **_coalesced_recipe(result, index),
-                        "generation_seconds": generation_seconds,
-                        "generation_count": len(result["images"]),
-                        **({"warmup_render": True} if result.get("warmup_render") else {}),
-                        "model": result.get("repo_id"),
-                        **({"engine": result["engine"]} if result.get("engine") else {}),
-                        # The BUILD the image came off, not just the repo id: a GGUF repo holds many quants, a dense load may be torchao-
-                        # quantised, and a bake is not the same build as the adapter-less one. Absent on records written before this existed.
-                        "model_kind": result.get("model_kind"),
-                        "gguf_filename": result.get("gguf_filename"),
-                        "transformer_quant": result.get("transformer_quant"),
-                        # Text encoder quant changes conditioning, is often the largest part; memory mode gates torchao TE.
-                        "text_encoder_quant": result.get("text_encoder_quant"),
-                        "memory_mode": result.get("memory_mode"),
-                        "offload_policy": result.get("offload_policy"),
-                        "denoiser_offload": result.get("denoiser_offload"),
-                        "speed_mode": result.get("speed_mode"),
-                        "attention_backend": result.get("attention_backend"),
-                        "transformer_cache": result.get("transformer_cache"),
-                        "cpu_offload": result.get("cpu_offload"),
-                        "baked_loras": list(result.get("baked_loras") or []),
-                        # The adapters APPLIED to this generation. A baked-but-disabled adapter is recorded above as part of the build instead.
-                        "loras": [f"{l.id}:{l.weight:g}" for l in request.loras or []],
-                        "controlnet": (
-                            f"{request.controlnet.id}:{request.controlnet.control_type}:"
-                            f"{request.controlnet.strength:g}"
-                            # strength 0 is disabled and skipped before loading/conditioning, so do not claim a ControlNet was applied in the recipe/metadata.
-                            if request.controlnet and request.controlnet.strength > 0
-                            else None
-                        ),
-                        # Uploaded images are deliberately not persisted; the client asks for them again on restore.
-                        "workflow": (
-                            "outpaint"
-                            if request.workflow == "outpaint"
-                            and result.get("workflow") == "inpaint"
-                            else result.get("workflow")
-                        ),
-                        "strength": request.strength,
-                        "upscale": request.upscale,
-                        "upscale_model": result.get("upscale_model"),
-                        **hires_record_fields(result.get("hires")),
-                        "controlnet_guidance": (
-                            f"{request.controlnet.guidance_start:g}:{request.controlnet.guidance_end:g}"
-                            if request.controlnet and request.controlnet.strength > 0
-                            else None
-                        ),
-                        "reference_image_count": len(request.reference_images or []) or None,
-                        # From the engine, not the request: an omitted resolution resolves to the family default.
-                        "reference_resolution": result.get("reference_resolution"),
-                        "localized_edit": result.get("localized_edit"),
-                        "sampler": result.get("sampler"),
-                        "schedule_type": result.get("schedule_type"),
-                        "prompt_weighting": result.get("prompt_weighting"),
-                        "clip_skip": result.get("clip_skip"),
-                        "cfg_rescale": result.get("cfg_rescale"),
-                        "variation_seed": (
-                            result["variation_seeds"][index]
-                            if result.get("variation_seeds")
-                            and index < len(result["variation_seeds"])
-                            else None
-                        ),
-                        "variation_strength": result.get("variation_strength"),
-                        **{
-                            key: result[key]
-                            for key in (
-                                "cfg_interval_end",
-                                "shift",
-                                "base_shift",
-                                "max_shift",
-                                "embeddings",
-                                "mask_blur",
-                                "inpaint_only_masked",
-                                "inpaint_padding",
-                            )
-                            if result.get(key) not in (None, [])
-                        },
-                        **(
-                            {"detailer": result["detailer"][index]}
-                            if result.get("detailer") and index < len(result["detailer"])
-                            else {}
-                        ),
-                        "created_at": created_at,
-                    },
-                )
-            )
-        return list(image_gallery.save_many(items))
+        # An image deleted while the rest rendered stays deleted.
+        kept = {i: record for i, record in saved.items() if image_gallery.image_path(record["id"])}
+        kept.update(zip(left, list(_save_images(result, left, generation_seconds))))
+        return [kept[index] for index in sorted(kept)]
 
     # Hold generate-progress "active" across the persist so a reload mount probe cannot refresh the gallery before these records exist.
     _diffusion_persist_active += 1
@@ -60811,8 +60857,12 @@ async def list_gallery_images(
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
     if not archived and offset == 0:  # the Images page opened (settings lists archived rows only)
-        from utils.torch_warmup import warm_media_imports_on_page_open
+        from utils.torch_warmup import (
+            read_last_model_on_page_open,
+            warm_media_imports_on_page_open,
+        )
         warm_media_imports_on_page_open()
+        read_last_model_on_page_open("images")
 
     # Validate inside the pager so offset/limit/has_more count only valid rows (else scroll stalls).
     def _valid_gallery_image(record: dict) -> bool:
@@ -61946,7 +61996,9 @@ async def diffusion_generate_progress(
     # A finished generation still persisting its gallery record counts as active, so a reload probe keeps polling.
     if _diffusion_persist_active > 0 and not progress["active"]:
         progress = {**progress, "active": True}
-    return DiffusionGenerateProgressResponse(**progress)
+    from core.inference.finished_images import running_ids
+
+    return DiffusionGenerateProgressResponse(**progress, finished = running_ids(current_account_id()))
 
 
 def _stop_batched_image_work() -> bool:
@@ -62039,10 +62091,13 @@ _direct_image_runs = 0
 _direct_image_last_end = 0.0
 # The page sends a multi-run Generate one request at a time: a queued job must not slip into the gap between two.
 # A request marked X-Unsloth-More-Runs holds the queue until the next run of its X-Unsloth-Run-Sequence arrives (or
-# Stop, or the hold lapses); holds are per sequence, so another client's run never releases one.
+# Stop, or the page leaves, or the hold lapses); holds are per account and sequence, so another client's run never
+# releases one.
 _DIRECT_RUN_SETTLE_S = 1.5
 _DIRECT_SEQUENCE_HOLD_S = 60.0
-_direct_sequences: dict[str, float] = {}
+_direct_sequences: dict[tuple[Any, str], float] = {}
+# Sequences whose page left: a run still rendering must not hold the queue when it ends. Ids are never reused.
+_ended_sequences: collections.deque[tuple[Any, str]] = collections.deque(maxlen = 256)
 # Bumped by Stop: a run that still returns (a Detailer keeps its render) must not re-arm the hold.
 _direct_stops = 0
 _image_queue = None
@@ -62206,6 +62261,19 @@ def _queued_job_or_404(queue, job_id: str):
     if job is None:
         raise HTTPException(status_code = 404, detail = "Queued image job not found.")
     return job
+
+
+@studio_router.post("/images/generate/end-sequence", status_code = 204)
+async def end_image_run_sequence(
+    request: Request, current_subject: str = Depends(get_current_subject)
+):
+    """No more runs of this X-Unsloth-Run-Sequence follow, so the queue need not wait for them. Stops nothing."""
+    sequence_id = request.headers.get("x-unsloth-run-sequence")
+    if sequence_id:
+        sequence = (current_account_id(), sequence_id)
+        _direct_sequences.pop(sequence, None)
+        _ended_sequences.append(sequence)
+    return Response(status_code = 204)
 
 
 @studio_router.post("/images/queue", response_model = ImageQueueJob)

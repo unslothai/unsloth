@@ -30,8 +30,12 @@ __all__ = [
     "EXTRA_GGUF_ARCHS",
     "EXTRA_GGUF_CONFIG_ARCHS",
     "EXTRA_GGUF_IGNORE_MERGES",
+    "EXTRA_GGUF_NFC",
     "EXTRA_GGUF_PRE_TOKENIZER_SPLITS",
     "EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES",
+    "GGUF_PRE_TOKENIZER_CORRECTIONS",
+    "GPT2_SPLIT_GGUF_PRE_TOKENIZERS",
+    "gguf_stripped_specials",
     "GGUF_ARCH_LOAD_HOOKS",
     "GGUF_ARCH_DROPPED_TENSORS",
 ]
@@ -1765,12 +1769,26 @@ _QWEN35_SPLIT = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+"
     r"|\s+(?!\S)|\s+"
 )
+_QWEN2_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+"
+    r"|\s+(?!\S)|\s+"
+)
+_TEKKEN_SPLIT = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
 EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
     "glm4": _LLAMA3_SPLIT,
     "glm5": _LLAMA3_SPLIT,
     "inkling2": _GPT4O_SPLIT,
     "qwen35": _QWEN35_SPLIT,
     "qwen4": _QWEN35_SPLIT,
+    "seed-coder": (
+        r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1}| ?[^\s\p{L}\p{N}\r\n]+|\s*[\r\n]+"
+        r"|\s+(?!\S)|\s+"
+    ),
+    "stablelm2": _QWEN2_SPLIT,
 }
 # `tokenizer.ggml.pre` -> Split regexes applied in order, for a pre-tokenizer transformers' one-regex table cannot hold.
 # `joyai-llm` (DeepSeek V4 / V4.1) = DeepSeek V3's split, verbatim from DeepSeek V4.1's tokenizer.json (llama.cpp
@@ -1778,8 +1796,16 @@ EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
 EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
     # Single digits, then GPT-2's split (llama.cpp's SMOLLM pre-type; tokenizer.json is Digits + ByteLevel).
     **dict.fromkeys(
-        ("smollm", "codeshell", "exaone", "minerva-7b", "mellum2"),
+        ("smollm", "starcoder", "codeshell", "exaone", "minerva-7b", "mellum2"),
         (r"\p{N}", r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)"),
+    ),
+    # DeepSeek Coder's tokenizer.json, verbatim.
+    "deepseek-coder": (
+        "[\r\n]",
+        r"\s?\p{L}+",
+        r"\s?\p{P}+",
+        "[\u4e00-\u9fa5\u0800-\u4e00\uac00-\ud7ff]+",
+        r"\p{N}",
     ),
     "joyai-llm": (
         r"\p{N}{1,3}",
@@ -1788,8 +1814,83 @@ EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
         "| ?[\\p{P}\\p{S}]+[\r\n]*|\\s*[\r\n]+|\\s+(?!\\S)|\\s+",
     ),
 }
-# `tokenizer.ggml.pre` names llama.cpp tokenizes with `ignore_merges` (as does the model's tokenizer.json).
-EXTRA_GGUF_IGNORE_MERGES = frozenset({"inkling2"})
+EXTRA_GGUF_IGNORE_MERGES = frozenset(
+    {
+        "glm4",
+        "glm5",
+        "inkling2",
+        "lfm2",
+        "llama-bpe",
+        "llama-v3",
+        "llama3",
+        "pixtral",
+        "qwen4",
+        "tekken",
+    }
+)
+# Names whose tokenizer.json composes accents first (NFC); newer GGUFs also set `tokenizer.ggml.normalizer.nfc`.
+EXTRA_GGUF_NFC = frozenset({"deepseek-r1-qwen", "minimax-m2", "qwen2", "qwen35", "seed-coder"})
+GGUF_PRE_TOKENIZER_CORRECTIONS = {
+    "falcon3": (
+        {"type": "Punctuation", "behavior": "Contiguous"},
+        {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": True},
+        {"type": "Digits", "individual_digits": True},
+    ),
+    "pixtral": (
+        {
+            "type": "Split",
+            "pattern": {"Regex": _TEKKEN_SPLIT},
+            "behavior": "Isolated",
+            "invert": False,
+        },
+        {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": False},
+    ),
+}
+GPT2_SPLIT_GGUF_PRE_TOKENIZERS = frozenset(
+    {
+        "a.x-4.0",
+        "exaone4",
+        "gigachat",
+        "gpt-2",
+        "granite-docling",
+        "jais",
+        "jina-de",
+        "jina-es",
+        "jina-v1-en",
+        "jina-v2-code",
+        "jina-v2-de",
+        "jina-v2-es",
+        "mellum",
+        "modern-bert",
+        "mpt",
+        "olmo",
+        "phi-2",
+        "roberta-bpe",
+        "trillion",
+    }
+)
+_PHI3_STRIPPED = frozenset(
+    {"</s>", "<|assistant|>", "<|end|>", "<|system|>", "<|user|>"}
+    | {f"<|placeholder{i}|>" for i in range(1, 7)}
+    | {"<|tool|>", "<|/tool|>", "<|tool_call|>", "<|/tool_call|>", "<|tool_response|>", "<|tag|>"}
+)
+
+
+def gguf_stripped_specials(architecture, tokens):
+    """Specials that swallow the whitespace beside them, which a GGUF cannot say: Phi-4 both sides; Phi-3 right side."""
+    tokens = set(tokens)
+    if {"<|im_sep|>", "<|dummy_0|>"} <= tokens:
+        kept = {
+            t
+            for t in tokens
+            if t in ("<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|im_sep|>")
+            or t.startswith(("<|dummy_", "<|fim_"))
+        }
+        return kept, True
+    if architecture == "phi3":
+        return tokens & _PHI3_STRIPPED, False
+    return set(), False
+
 
 # gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {

@@ -1450,6 +1450,125 @@ def test_every_prompt_over_budget_is_a_clear_error():
         grpo.drop_overlong_prompts(ds, _WordTokenizer(), 2)
 
 
+class _Processor:
+    """As a vision model's processor: images come first in a call, and the text tokenizer sits inside.
+    With `typed_only` its chat template skips content that is plain text, as LLaVA's does."""
+
+    chat_template = "{% if content['type'] == 'text' %}"
+
+    def __init__(self, typed_only = False):
+        self.tokenizer = _WordTokenizer()
+        self.typed_only = typed_only
+
+    def apply_chat_template(
+        self,
+        conversation,
+        tokenize = False,
+        add_generation_prompt = False,
+    ):
+        if isinstance(conversation[0], list):
+            return [self.apply_chat_template(turns) for turns in conversation]
+        words = []
+        for turn in conversation:
+            content = turn["content"]
+            if isinstance(content, list):
+                words += [part["text"] for part in content if part["type"] == "text"]
+            elif not self.typed_only:
+                words.append(content)
+        return " ".join(words + ["<assistant>"] * add_generation_prompt)
+
+    def __call__(
+        self,
+        images = None,
+        text = None,
+    ):
+        return {"input_ids": [text[0].split()]}
+
+
+def test_prompts_are_counted_with_the_tokenizer_inside_a_processor():
+    grpo = _grpo_module()
+    chat = [{"role": "user", "content": "a b c"}]
+    assert grpo.prompt_token_count(_Processor(), chat) == 4
+    ds = _dataset([{"prompt": chat}, {"prompt": [{"role": "user", "content": "a b c d e f"}]}])
+    kept, dropped = grpo.drop_overlong_prompts(ds, _Processor(), 5)
+    assert dropped == 1 and kept[0]["prompt"] == chat
+
+
+def test_a_template_without_a_tool_role_is_named_in_the_error():
+    class NoTools(_WordTokenizer):
+        def apply_chat_template(self, messages, **kwargs):
+            raise ValueError("Conversation roles must alternate")
+
+    count = _grpo_module().prompt_token_count
+    chat = [{"role": "user", "content": "a"}, {"role": "tool", "content": "3"}]
+    with pytest.raises(_grpo_module().GRPOConfigError, match = "cannot show tool results.*alternate"):
+        count(NoTools(), chat)
+    with pytest.raises(ValueError, match = "^Conversation roles must alternate$"):
+        count(NoTools(), chat[:1])
+
+
+def test_a_batched_tokenizer_result_counts_its_tokens_not_its_rows():
+    class Batched(_WordTokenizer):
+        def __call__(
+            self,
+            text,
+            add_special_tokens = True,
+        ):
+            return {"input_ids": [text.split()]}
+
+    chat = [{"role": "user", "content": "a b c"}]
+    assert _grpo_module().prompt_token_count(Batched(), chat) == 4
+
+
+@pytest.mark.parametrize("typed_only", [False, True])
+def test_train_grpo_with_a_processor_shows_the_model_every_prompt(
+    monkeypatch, tmp_path, typed_only
+):
+    host, dataset, recorded, finalized = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host.tokenizer = processor = _Processor(typed_only)
+
+    def rollout(self, resume_from_checkpoint = None):
+        render = recorded["trainer"]["processing_class"].apply_chat_template
+        prompts = recorded["trainer"]["train_dataset"]["prompt"][:]
+        recorded["batch"] = render(conversation = prompts)  # TRL 1.x
+        recorded["single"] = [render(prompt) for prompt in prompts]
+
+    monkeypatch.setattr(sys.modules["trl"].GRPOTrainer, "train", rollout)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 1,
+        max_steps = 1,
+        max_seq_length = 1024,
+        eval_dataset = dataset,
+        eval_steps = 1,
+    )
+    assert finalized, host.progress[-1]
+    assert recorded["batch"] == recorded["single"] == [f"q{i}" for i in range(6)]
+    assert "apply_chat_template" not in vars(processor)
+
+
+def test_a_processor_whose_template_shows_plain_text_renders_the_same_ids():
+    from core.training.preference import tool_call_rendering
+
+    chats = [[{"role": "user", "content": f"a b {i}"}] for i in range(3)]
+    processor, seen = _Processor(), []
+    render = processor.apply_chat_template
+    ids = lambda: [
+        processor.tokenizer(processor.apply_chat_template(c))["input_ids"] for c in chats
+    ]
+    before = ids()
+    processor.apply_chat_template = lambda turns, **kw: seen.append(turns) or render(turns, **kw)
+    own = processor.apply_chat_template
+    with tool_call_rendering(processor, _dataset([{"prompt": c} for c in chats])):
+        assert processor.apply_chat_template is own
+        assert len(seen) == 1  # one probe for the whole run, not one per batch
+        assert ids() == before
+        assert seen[1:] == chats
+
+
 # ---------------------------------------------------------------- held-out reward evaluation
 
 
@@ -1579,6 +1698,7 @@ def _prepare_harness():
         "detect_streaming_dataset": lambda dataset: False,
         "build_prompt_dataset": grpo.build_prompt_dataset,
         "GRPOConfigError": grpo.GRPOConfigError,
+        "check_answers": getattr(grpo, "check_answers", None),
         "GRPO_EVAL_MAX_PROMPTS": grpo.GRPO_EVAL_MAX_PROMPTS,
     }
     module = ast.Module(
@@ -1652,6 +1772,50 @@ def test_prepare_grpo_dataset_keeps_qa_context():
         g.build_prompt_dataset(held.remove_columns("context"), g.build_prompt_dataset(train)[1])
 
 
+def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
+    dataset = pytest.importorskip("datasets").Dataset.from_list
+    g = _grpo_module()
+    rewards = [{"type": "exact_match"}]
+    for source, extra, suffix in (
+        ("passage", {}, ""),
+        ("article", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
+    ):
+        rows = dataset(
+            [
+                {source: text, "question": "Did it rain?", "answer": key, **extra}
+                for text, key in [("It rained.", "A"), ("It was dry.", "B")]
+            ]
+        )
+        info, held = _prepare_harness()._prepare_grpo_dataset(
+            rows, _grpo(rewards = rewards), eval_dataset = rows.select([1, 0])
+        )
+        expected = [f"{text}\n\nDid it rain?{suffix}" for text in ("It rained.", "It was dry.")]
+        for data, order in ((info["dataset"], 1), (held, -1)):
+            assert [p[-1]["content"] for p in data["prompt"]] == expected[::order]
+            assert list(data["answer"]) == ["A", "B"][::order]
+        assert g.build_prompt_dataset(rows, "question")[1] == "question"
+        _, selector, answer = g.build_prompt_dataset(rows)
+        with pytest.raises(g.GRPOConfigError, match = source):
+            g.build_prompt_dataset(rows.remove_columns(source), selector, answer)
+
+    for row, expected in (
+        ({"passage": "Read.", "context": "Original."}, "Original.\n\nWho?"),
+        ({"passage": ["metadata"]}, "Who?"),
+        ({"passage": "Read.", "article": "Other."}, "Who?"),
+        ({"article": "Read.", "question": "Read. Who?"}, "Read. Who?"),
+    ):
+        source = dataset([{"question": "Who?", "answer": "B", **row}])
+        assert g.build_prompt_dataset(source)[0][0]["prompt"][-1]["content"] == expected
+    urls = dataset(
+        [{"article": "one\ntwo", "question": "Which?", "options": ["one", "two"], "answer": "A"}]
+    )
+    assert g.build_prompt_dataset(urls)[0][0]["prompt"][-1]["content"] == (
+        "one\ntwo\n\nWhich?\n\nA. one\nB. two"
+    )
+    source = dataset([{"question": "Who?", "passage": "B"}])
+    assert g.build_prompt_dataset(source, answer_column = "passage")[1] == "question"
+
+
 def test_prepare_grpo_dataset_keeps_the_passage_of_nested_answers():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     rows = dataset(
@@ -1677,6 +1841,198 @@ def test_prepare_grpo_dataset_keeps_the_passage_of_nested_answers():
     explicit = g.build_prompt_dataset(rows, prompt_column = "question", answer_column = "answers")
     assert explicit[0][0]["prompt"][-1]["content"] == "Who?"
     assert g.build_prompt_dataset(rows.add_column("answer", ["A", "B"]))[2] == "answer"
+
+
+ANSWER_ONLY_REWARDS = [{"type": "numeric_match"}, {"type": "exact_match"}]
+
+
+def _reward_model_rows(references, **columns):
+    return _dataset(
+        [
+            {
+                "prompt": [{"role": "user", "content": f"q{i}"}],
+                "reward_model": {"style": "rule", "ground_truth": reference},
+                "extra_info": {"answer": "not this", "index": i},
+                **columns,
+            }
+            for i, reference in enumerate(references)
+        ]
+    )
+
+
+@pytest.mark.parametrize("column", [None, "reward_model"])
+def test_reward_model_rows_are_scored_against_their_ground_truth(column):
+    request = _request(grpo = _grpo(answer_column = column, rewards = ANSWER_ONLY_REWARDS))
+    settings = _start(request)["grpo"]
+    for references in (["4", "0"], [4, 0], [0.5, 1.5]):
+        rows = _reward_model_rows(references)
+        host = _prepare_harness()
+        info, held = host._prepare_grpo_dataset(rows, settings, eval_dataset = rows)
+        assert "answer column 'reward_model'" in host.progress[-1]["status_message"]
+        for data in (info["dataset"], held):
+            assert [prompt[-1]["content"] for prompt in data["prompt"]] == ["q0", "q1"]
+            assert list(data["answer"]) == [str(r) for r in references]
+            for spec in ANSWER_ONLY_REWARDS:
+                assert _score(spec, [str(references[0])] * 2, list(data["answer"])) == [1, 0]
+        assert not [p for p in host.progress if "warning" in p]
+
+
+def test_nested_ground_truth_is_the_last_choice():
+    build = _grpo_module().build_prompt_dataset
+    rows = _reward_model_rows(["4", "0"])
+    for name in ("ground_truth", "answer", "solution", "label", "expected_answer"):
+        rows = rows.add_column(name, ["1", "2"] if name != "ground_truth" else ["3", "4"])
+        mapped, _, column = build(rows, rewards = GSM8K_REWARDS)
+        assert (column, list(mapped["answer"])) == (name, rows[name][:])
+        rows = rows if name == "ground_truth" else rows.remove_columns(name)
+    row = {"context": "c", "question": "q", "ground_truth": "4"}
+    rows = _dataset([{**row, "reward_model": {"ground_truth": "4"}}])
+    mapped, _, column = build(rows, rewards = [{"type": "xml_format"}])
+    assert column is None and mapped[0] == {"prompt": [{"role": "user", "content": "q"}]}
+
+
+@pytest.mark.parametrize(
+    "cell, answer",
+    [
+        ({"answer": "4", "score": 1}, "4"),
+        ({"target": 98, "numbers": [1, 2]}, "98"),
+        ({"ground_truth": ["4"], "style": "rule"}, "4"),
+        ({"ground_truth": {"target": ["Paris"]}, "style": "rule"}, "Paris"),
+        ({"ground_truth": {"target": 0, "numbers": None}}, "0"),
+        ({"ground_truth": r"{1, 2}", "style": "rule"}, r"{1, 2}"),
+        ({"ground_truth": "[0, 1]", "style": "rule"}, "[0, 1]"),
+        ({"value": "first", "ground_truth": "4"}, "first"),
+        ({"text": ["first"], "answer": "4"}, "first"),
+    ],
+)
+def test_a_dict_answer_gives_its_answer_field(cell, answer):
+    rows = _dataset([{"prompt": "q", "gold": cell}])
+    mapped, _, _ = _grpo_module().build_prompt_dataset(rows, answer_column = "gold")
+    assert mapped[0]["answer"] == answer
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        {"style": "model"},
+        {"style": "rule", "ground_truth": " "},
+        {"style": "rule", "ground_truth": None},
+        {"style": "rule", "ground_truth": {"inputs": ["1"], "outputs": ["2"]}},
+        {"style": "rule", "ground_truth": {"target": 98, "numbers": [1, 2]}},
+        {"style": "rule", "ground_truth": {"target": ["4", "four"]}},
+        {"style": "rule", "ground_truth": ["4", "four"]},
+        {"style": "rule", "ground_truth": []},
+        {"style": "rule", "ground_truth": '{"inputs": ["1"], "outputs": ["2"]}'},
+        {"style": "rule", "ground_truth": '[{"input": "1", "output": "2"}]'},
+    ],
+)
+def test_rows_without_a_reference_stop_the_run(cell):
+    grpo = _grpo_module()
+    rows = _dataset([{"prompt": f"q{i}", "reward_model": cell} for i in range(3)])
+    with pytest.raises(grpo.GRPOConfigError, match = "none was found"):
+        grpo.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
+    host = _prepare_harness()
+    assert host._prepare_grpo_dataset(rows, _grpo(answer_column = "reward_model")) is None
+    error = host.progress[-1]["error"]
+    assert "3 of 3 rows have no answer in column 'reward_model'" in error
+    assert "always score 0 on numeric_match (" in error
+    assert "row 1: {" in error and "\n" not in error
+
+
+@pytest.mark.parametrize(
+    "cells, answers",
+    [
+        (["4", "0", "5"], ["4", "0", "5"]),
+        ([4, 0, 5], ["4", "0", "5"]),
+        ([["4"], ["0"], ["5", "five"]], ["4", "0", ""]),
+        ([{"target": ["4"]}, {"target": ["0"]}, {"target": ["5", "five"]}], ["4", "0", ""]),
+        (["4", "0", '{"inputs": ["1"], "outputs": ["2"]}'], ["4", "0", ""]),
+    ],
+)
+def test_a_ground_truth_column_is_found_like_the_nested_one(cells, answers):
+    rows = _dataset([{"question": "q", "ground_truth": cell} for cell in cells])
+    nested = _dataset([{"question": "q", "reward_model": {"ground_truth": c}} for c in cells])
+    for data, column in ((rows, "ground_truth"), (nested, "reward_model")):
+        host = _prepare_harness()
+        info, held = host._prepare_grpo_dataset(data, _grpo(), eval_dataset = data)
+        assert list(info["dataset"]["answer"]) == list(held["answer"]) == answers
+        warnings = [p["warning"] for p in host.progress if "warning" in p]
+        assert len(warnings) == 2 * answers.count("")
+        assert all(f"1 of 3 rows have no answer in column '{column}'" in w for w in warnings)
+        assert all("row 3: " in w for w in warnings)
+
+
+def test_a_ground_truth_column_without_one_answer_is_not_picked():
+    grpo = _grpo_module()
+    for cell in (["4", "four"], {"inputs": ["1"]}, '{"inputs": ["1"]}', ""):
+        rows = _dataset([{"question": "q", "ground_truth": cell}])
+        with pytest.raises(grpo.GRPOConfigError, match = "none was found"):
+            grpo.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
+    rows = _dataset([{"question": "q", "ground_truth": ["4", "four"]}])
+    mapped, _, _ = grpo.build_prompt_dataset(rows, answer_column = "ground_truth")
+    assert mapped[0]["answer"] == "4"
+
+
+def test_blank_answers_are_reported_before_training():
+    def prepare(
+        answers,
+        rewards = GSM8K_REWARDS,
+        held = None,
+    ):
+        make = lambda values: _dataset([{"question": "q", "answer": a} for a in values])
+        host = _prepare_harness()
+        out = host._prepare_grpo_dataset(
+            make(answers), _grpo(rewards = rewards), eval_dataset = held and make(held)
+        )
+        return out, [p["warning"] for p in host.progress if "warning" in p], host.progress[-1]
+
+    out, _, last = prepare(["4", "", None])
+    assert out is None and "2 of 3 rows have no answer in column 'answer'" in last["error"]
+    assert "row 2: ''" in last["error"]
+
+    out, warnings, _ = prepare(["4", "5", " "], held = ["4", ""])
+    assert len(out[0]["dataset"]) == 3 and len(out[1]) == 2
+    assert "1 of 3 rows" in warnings[0] and "row 3: ' '" in warnings[0]
+    assert "Eval dataset: 1 of 2 rows" in warnings[1]
+
+    out, warnings, _ = prepare(["4"], held = ["", ""])
+    assert len(out[1]) == 2 and "Eval dataset: 2 of 2 rows" in warnings[0]
+
+    unscored = [{"type": "exact_match", "weight": 0}, {"type": "xml_format"}]
+    for rewards in ([{"type": "xml_format"}], unscored):
+        out, warnings, _ = prepare(["", ""], rewards)
+        assert out is not None and not warnings
+
+    chats = [
+        {"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": text}]}
+        for text in ("4", "", "")
+    ]
+    host = _prepare_harness()
+    assert host._prepare_grpo_dataset(_dataset(chats), _grpo()) is None
+    assert "2 of 3 rows have no answer in column 'messages'" in host.progress[-1]["error"]
+
+
+@pytest.mark.parametrize("role, text", [("from", "value"), ("role", "content")])
+def test_a_chat_column_picked_as_prompt_and_answer_gives_its_last_reply(role, text):
+    chats = [[{role: "user", text: "q"}, {role: "assistant", text: a}] for a in ("4", "5", "")]
+    rows = _dataset([{"chat": chat} for chat in chats])
+    host = _prepare_harness()
+    picked = _grpo(prompt_column = "chat", answer_column = "chat")
+    info, held = host._prepare_grpo_dataset(rows, picked, eval_dataset = rows)
+    assert list(info["dataset"]["answer"]) == list(held["answer"]) == ["4", "5", ""]
+    assert [prompt[-1]["content"] for prompt in info["dataset"]["prompt"]] == ["q"] * 3
+    assert "1 of 3 rows" in host.progress[0]["warning"] and "row 3: " in host.progress[0]["warning"]
+
+
+def test_eval_answers_are_checked_in_the_column_the_eval_split_uses():
+    chat = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "4"}]
+    rows = _dataset([{"messages": chat}] * 2)
+    host = _prepare_harness()
+    eval_rows = rows.add_column("answer", ["4", ""])
+    _, held = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = eval_rows)
+    assert list(held["answer"]) == ["4", ""]
+    (warning,) = [p["warning"] for p in host.progress if "warning" in p]
+    assert "1 of 2 rows have no answer in column 'answer'" in warning and "row 2: ''" in warning
 
 
 def _choice_rows(

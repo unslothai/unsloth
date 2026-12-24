@@ -8,6 +8,7 @@ ring, step graph or capture"""
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import weakref
 from collections import deque
@@ -720,6 +721,12 @@ def _kept_noop(*_a: Any, **_k: Any) -> None:
     return None
 
 
+def forward_raised(out: Any) -> bool:
+    """For an always-called forward hook: torch calls it with None from its ``except`` block when the forward raised.
+    A module that returns None did not raise."""
+    return out is None and sys.exc_info()[0] is not None
+
+
 class GroupPrefetcher:
     """``ready``: group id -> CUDA event of its queued copy (None once waited on); a group is on the device exactly
     while its id is in ``ready``."""
@@ -1342,7 +1349,8 @@ class GroupPrefetcher:
                 self.stream.wait_event(after_top)
             self._fill()
 
-    def end(self) -> None:
+    def end(self, aborted: bool = False) -> None:
+        """``aborted``: the forward raised. The groups it reached are no order: the next forward keeps the one before."""
         if not self.active:
             return
         # carried copies survive only an on-order (or skipped) forward: otherwise the next may read other groups
@@ -1371,7 +1379,7 @@ class GroupPrefetcher:
         if getattr(self, "capturing", False):
             self.capturing = False
             self._compute().wait_stream(self.stream)
-        if self.seen:
+        if self.seen and not aborted:
             self.order = list(self.seen)
         if getattr(self, "_drop_slots_at_end", False):
             self._drop_ring()
@@ -1645,7 +1653,10 @@ def install_group_prefetch(
             group._unsloth_prefetch_onload = group.onload_
             group._unsloth_prefetcher = pf
         module.register_forward_pre_hook(_eager(lambda *_a, **_k: pf.begin()))
-        module.register_forward_hook(_eager(lambda *_a, **_k: pf.end()), always_call = True)
+        module.register_forward_hook(
+            _eager(lambda _m, _a, out: pf.end(aborted = forward_raised(out))),
+            always_call = True,
+        )
         setattr(module, PREFETCHER_ATTR, pf)
         bump_placement_epoch()
         state = getattr(module, "_unsloth_stream_state", None)
@@ -2056,12 +2067,16 @@ def _list_stream_refusal(device: Any) -> Optional[str]:
     return None
 
 
-def _end_stream_forward(pf: Any, release_after_forward: bool) -> None:
+def _end_stream_forward(
+    pf: Any,
+    release_after_forward: bool,
+    aborted: bool = False,
+) -> None:
     """``end()`` clears ``capturing``, so read it first; never ``empty_cache`` inside a graph capture."""
     import torch
 
     capturing = bool(getattr(pf, "capturing", False))
-    pf.end()
+    pf.end(aborted = aborted)
     if release_after_forward and not capturing and not torch.cuda.is_current_stream_capturing():
         torch.cuda.empty_cache()
 
@@ -2270,8 +2285,8 @@ def stream_module_list(
             pf.begin()
             pf.kick()  # the first streamed members copy while the resident ones run
 
-        def _end(*_a: Any, **_k: Any) -> None:
-            _end_stream_forward(pf, release_after_forward)
+        def _end(_module: Any, _args: Any, out: Any) -> None:
+            _end_stream_forward(pf, release_after_forward, aborted = forward_raised(out))
 
         streamer.handles.append(owner.register_forward_pre_hook(_eager(_begin)))
         streamer.handles.append(owner.register_forward_hook(_eager(_end), always_call = True))

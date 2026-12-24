@@ -514,8 +514,8 @@ def test_the_persist_marker_check_catches_each_imbalance():
             "    finally:\n        pass\n\n    return ImageGen",
         ),
         "a return between the hold and its release": source.replace(
-            "    created_at = time.time()\n    per_image_seeds",
-            "    if not result:\n        return None\n    created_at = time.time()\n    per_image_seeds",
+            "    saved = {} if early is None else early.records\n",
+            "    if not result:\n        return None\n    saved = {} if early is None else early.records\n",
         ),
     }
     for why, mutant in mutants.items():
