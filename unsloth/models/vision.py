@@ -2038,8 +2038,8 @@ _FLEX_GENERATE_SERIAL = _ModelMap()
 _FLEX_GENERATE_ROUTING = _ModelMap()
 _NON_FLEX_DECODE = "eager"
 # Prompt tokens of a batch x attention heads that run on the decode path: flex would first compile for seconds, again
-# per prompt size. RTX 3060 / 5060 Ti: Gemma 3 1B (4 heads) reads up to 1024 tokens faster this way, 4B (8 heads) 512;
-# 4B is 2% slower at 4 x 250 tokens, 7% at 1500.
+# per prompt size. RTX 3060 / 5060 Ti: Gemma 3 1B (4 heads) reads up to 1024 tokens faster this way, 4B (8 heads) 512.
+# Past that flex wins: 4B took 6% longer at 4 x 250 tokens, 7% at 1500.
 _SHORT_PROMPT = 4096
 
 

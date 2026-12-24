@@ -347,6 +347,16 @@ def fix_torch_check_is_size():
         return
 
 
+def settle_mkl_vector_math():
+    """One element on one thread: several threads making the first vector math call can pick a low accuracy kernel (pytorch/pytorch#188792)."""
+    try:
+        import torch
+        if torch.backends.mkl.is_available():
+            torch.sqrt(torch.ones(1, dtype = torch.float32, device = "cpu"))
+    except Exception:
+        return
+
+
 # Fix MessageFactory.GetPrototype AttributeError (caused by tensorflow) first.
 def fix_message_factory_issue():
     try:
