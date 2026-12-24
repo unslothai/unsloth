@@ -15859,7 +15859,7 @@ def _gemma_lend_fit_target_argv(
         elif _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1]:
             want = _GEMMA_12GB_FIT_TARGET_MIB
             if env.get("LLAMA_MOE_LAYER_MAJOR_STRIDE") == "all":
-                want += _GEMMA_12GB_PROMPT_GROUPS_EXTRA_MIB
+                want = _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB
     if not 0 < have < want:
         return None
     out = list(cmd)
@@ -16458,6 +16458,8 @@ def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bo
         _x86_64_linux()
         and "ud-q4_k_xl" in os.path.basename(model).lower()
         and str(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS))) == "1536"
+        and _last_flag_value(cmd, frozenset(_PARALLEL_FLAGS)) == "1"
+        and fit_is_effectively_on(cmd, env)
         and int(env.get("LLAMA_KV_LEND") or 0) > 0
         and env.get("LLAMA_KV_LEND_KEEP", "0").strip() not in ("", "0")
         and _extra_args_requests_mtp(cmd, env)
@@ -16651,8 +16653,8 @@ _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
 _GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
 # RTX 3060 with LLAMA_KV_LEND_KEEP: 512 left 95 MiB free, 640 left 195, 704 only 149, 832 left 273.
 _GEMMA_12GB_FIT_TARGET_MIB = 832
-# On top with grouped prompts, for an RTX 3060, which ends up to 60 MiB lower than the T4 they were measured on.
-_GEMMA_12GB_PROMPT_GROUPS_EXTRA_MIB = 64
+# With grouped prompts: at least 308 MiB free over 82 requests on an RTX 3060.
+_GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB = 896
 # RTX 3080 10 GB with LLAMA_KV_LEND_KEEP: 512 left 108 MiB free and slowed 8K prompts by 15%, 768 left 236, 832 left 300.
 _GEMMA_10GB_FIT_TARGET_MIB = 832
 
@@ -42642,9 +42644,15 @@ class LlamaCppBackend:
             return _hip_listed_arch_for_load(cmd[0], env)
 
         _env = dict(env)
+        margin = fit_target_margin_in(user_args or (), os.environ)
+        rows = _PIN_OPT_INS
+        if margin is not None and margin < _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB:
+            # A target the user set is not raised, and with 512 the grouped prompts leave less than 256 MiB free.
+            rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
         _set = _pin_opt_in_env(
             cmd,
             _env,
+            rows = rows,
             architecture = _arch,
             backend = _pin_backend,
             n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
@@ -42658,7 +42666,7 @@ class LlamaCppBackend:
             and row.grow_floor
             and _LM_GROW_FLOOR_ENV not in _env
             # The floor without the raised target is slower, and a target the user set is not raised.
-            and fit_target_margin_in(user_args or (), os.environ) is None
+            and margin is None
             and _pin_backend() == "cuda"
             and _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
         ):
