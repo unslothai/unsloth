@@ -108,6 +108,8 @@ def test_the_load_puts_the_lora_on_the_file_it_has_read(load, monkeypatch):
         return {"transformer": loads.tb._FakeDenoiser()}
 
     monkeypatch.setattr(DP, "denoiser_prequant_pipe_kwargs", seed)
+    # the plan tests above ask the real rule; here it has answered already
+    monkeypatch.setattr(D, "_rocm_hosted_int8_route_reason", lambda *_a, **_k: "planned")
     status, built_at_load, attached = load(
         loads.KLEIN, loads.RX9060XT, LORA, _pipeline_prequant_planned = "int8"
     )
