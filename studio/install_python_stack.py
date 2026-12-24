@@ -54,6 +54,7 @@ def _nvidia_library_inventory():
     return _nvidia_probe.probe() if _nvidia_probe is not None else None
 
 
+from backend.utils.code_integrity import code_integrity_block_reason  # noqa: E402
 from backend.utils.kernel_install import (
     KERNELS,
     gpu_below_flash_attn_floor,
@@ -78,6 +79,7 @@ from backend.utils.wheel_utils import (
     xformers_torch_requirement_unmet,
     xformers_wheel_url,
 )
+from backend.utils.subprocess_compat import turn_windows_loader_error_boxes_off  # noqa: E402
 from backend.utils.uv_path_safety import uv_safe_path as _uv_safe_path
 from backend.utils import rocm_flash_attn as _rocm_flash_attn
 
@@ -1233,11 +1235,39 @@ _TORCH_PROBE_MARKER = "UNSLOTH_TORCH_PROBE|"
 # Five states share exit 1, so callers (CI) read this line to see which input decided.
 _AMD_FASTPATH_DECISION_MARKER = "UNSLOTH_AMD_FASTPATH|"
 
+# Windows can refuse a library on its first load (Smart App Control) and allow it in a later process.
+_TORCH_PROBE_REFUSED_ATTEMPTS = 3
+_TORCH_PROBE_REFUSED_DELAY_S = 5.0
+
 
 def _invalidate_torch_runtime_probe() -> None:
     """Forget the memoized torch classification after a pip operation."""
     global _TORCH_RUNTIME_PROBE
     _TORCH_RUNTIME_PROBE = None
+
+
+def _torch_import_refusal(probe: "subprocess.CompletedProcess[str]") -> "str | None":
+    """Why a Windows application control policy refused the probe's ``import torch``, else None."""
+    if probe.returncode == 0:
+        return None
+    reason = code_integrity_block_reason(probe.stderr) or code_integrity_block_reason(
+        probe.returncode
+    )
+    # A failed signature check can also be a damaged file, which a reinstall does repair.
+    return reason if reason and "Control" in reason else None
+
+
+def _torch_version_py_value(name: str) -> str:
+    """One string assignment from torch/version.py ("" when absent or None), without importing torch."""
+    try:
+        spec = importlib.util.find_spec("torch")
+        text = (
+            Path(spec.origin).with_name("version.py").read_text(encoding = "utf-8", errors = "replace")
+        )
+    except Exception:
+        return ""
+    match = re.search(rf"""^{name}\s*(?::[^=]*)?=\s*['"]([^'"]*)['"]""", text, re.MULTILINE)
+    return match.group(1) if match else ""
 
 
 def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
@@ -1263,34 +1293,44 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
     probe was bounded at 90s INDEPENDENTLY, so a stalled GPU driver (exactly the host
     these paths exist to rescue) could hang an update for many minutes before the first
     on-disk fallback ran. One probe per repair point bounds that at a single 90s wait.
+
+    An import Windows refuses by policy is asked again in a fresh process. If it stays
+    refused, the answer comes from torch/version.py and reads as importable: the wheel is
+    not broken, and a forced reinstall would only fetch the same files again.
     """
-    global _TORCH_RUNTIME_PROBE
+    global _TORCH_RUNTIME_PROBE, _TORCH_RUNTIME_XPU
     if _TORCH_RUNTIME_PROBE is not None:
         return _TORCH_RUNTIME_PROBE
     try:
-        probe = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                (
-                    "import torch; "
-                    "v = getattr(torch, '__version__', '') or ''; "
-                    # torch.version may be missing; reaching through it would read as a broken torch and reinstall.
-                    "_v = getattr(torch, 'version', None); "
-                    "h = getattr(_v, 'hip', '') or ''; "
-                    "c = getattr(_v, 'cuda', '') or ''; "
-                    "x = getattr(_v, 'xpu', '') or ''; "
-                    f"print('{_TORCH_PROBE_MARKER}' + '|'.join((v, h, c, x)))"
-                ),
-            ],
-            stdout = subprocess.PIPE,
-            stderr = subprocess.DEVNULL,
-            text = True,
-            # text=True decodes strictly and UnicodeDecodeError would escape the except below; replace instead.
-            errors = "replace",
-            timeout = 90,
-            **_windows_hidden_subprocess_kwargs(),
-        )
+        for attempt in range(_TORCH_PROBE_REFUSED_ATTEMPTS):
+            if attempt:
+                time.sleep(_TORCH_PROBE_REFUSED_DELAY_S)
+            probe = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import torch; "
+                        "v = getattr(torch, '__version__', '') or ''; "
+                        # torch.version may be missing; reaching through it would read as a broken torch and reinstall.
+                        "_v = getattr(torch, 'version', None); "
+                        "h = getattr(_v, 'hip', '') or ''; "
+                        "c = getattr(_v, 'cuda', '') or ''; "
+                        "x = getattr(_v, 'xpu', '') or ''; "
+                        f"print('{_TORCH_PROBE_MARKER}' + '|'.join((v, h, c, x)))"
+                    ),
+                ],
+                stdout = subprocess.PIPE,
+                stderr = subprocess.PIPE,
+                text = True,
+                # text=True decodes strictly and UnicodeDecodeError would escape the except below; replace instead.
+                errors = "replace",
+                timeout = 90,
+                **_windows_hidden_subprocess_kwargs(),
+            )
+            refusal = _torch_import_refusal(probe)
+            if refusal is None:
+                break
     except (OSError, subprocess.TimeoutExpired):
         _TORCH_RUNTIME_PROBE = (False, False, None, "", "")
         return _TORCH_RUNTIME_PROBE
@@ -1301,7 +1341,20 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
     ]
     version: "str | None" = None
     hip = cuda = ""
-    global _TORCH_RUNTIME_XPU
+    if refusal is not None:
+        _safe_print(
+            f"   [WARN] PyTorch did not import: {refusal}. Keeping the installed build; "
+            "Windows can allow the file on a later try."
+        )
+        _TORCH_RUNTIME_XPU = _torch_version_py_value("xpu")
+        _TORCH_RUNTIME_PROBE = (
+            True,
+            True,
+            _installed_torch_version_label() or None,
+            _torch_hip_version_on_disk(),
+            _torch_version_py_value("cuda"),
+        )
+        return _TORCH_RUNTIME_PROBE
     if _marked:
         _fields = _marked[-1][len(_TORCH_PROBE_MARKER) :].split("|")
         version, hip, cuda = (_fields + ["", "", ""])[:3]
@@ -12965,6 +13018,9 @@ def install_python_stack() -> int:
 
 
 if __name__ == "__main__":
+    # The import probes run in children, which inherit this: a DLL Windows refuses (Smart App Control) fails the probe
+    # instead of holding it on an error box until it times out.
+    turn_windows_loader_error_boxes_off()
     if sys.argv[1:] == ["--amd-torch-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         _needs_pass = _amd_torch_needs_dependency_pass()
