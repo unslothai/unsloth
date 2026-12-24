@@ -25,6 +25,9 @@ needs_two_gpus = pytest.mark.skipif(
 @pytest.mark.parametrize("family", FAMILIES)
 def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
     four = CASES[case].get("four", 0)
+    # Not compiled: older torch, and a 4-bit Qwen3-MoE without bf16 (loaded in forced float32, on one GPU too).
+    bf16 = torch.cuda.is_bf16_supported(including_emulation = False)
+    compiles = BLOCKS and (bf16 or not (four and family == "qwen3_moe"))
     path = str(tmp_path / "model")
     _checkpoint(family, path)
     for aux in (True, False) if family == "qwen3_moe" else (True,):
@@ -33,7 +36,7 @@ def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
         # Measured on 2x RTX 3090: loss 1.6e-3, gradients 1.2e-2; one GPU with and without its defaults: 1.7e-3, 1.4e-2.
         for res in two:
             assert res["memory"] == "unsloth_offload", res["memory"]  # the default stays on
-            if BLOCKS:  # older torch runs the stages without block compile
+            if compiles:
                 assert res["compiled"] == "block", res["compiled"]
                 [blocks] = res["blocks"].values()
                 assert blocks["compiled"] == 2 and not blocks["fallback"], blocks
