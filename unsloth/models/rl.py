@@ -269,18 +269,40 @@ def _generate_accepts_use_model_defaults():
 
 
 def _caller_sampling_only(model, kwargs):
-    # transformers 4.50-4.x refills TRL's default-valued fields from the model (Qwen3: top_p 0.8),
-    # skewing rollout logprobs vs training; keep TRL's sampling, take only token ids (TRL's eos) from the model.
+    # transformers 4.50-4.x refills TRL's default-valued fields from the model (Qwen3: top_p 0.8, Qwen2.5-VL:
+    # temperature 1e-6), skewing rollout logprobs vs training; keep TRL's sampling, take only token ids (TRL's eos)
+    # from the model. transformers 5 refills only unset fields (top_k = None up to TRL 0.26 becomes the model's, else 50).
     generation_config = kwargs.get("generation_config", None)
-    if (
-        generation_config is None
-        or "use_model_defaults" in kwargs
-        or not _generate_accepts_use_model_defaults()
-    ):
+    if generation_config is None or "use_model_defaults" in kwargs:
         return kwargs
-    generation_config = copy.deepcopy(generation_config)
     model_config = getattr(model, "generation_config", None)
-    for key in ("bos_token_id", "eos_token_id", "pad_token_id", "decoder_start_token_id"):
+    if not _generate_accepts_use_model_defaults():
+        # The value at which each field does nothing.
+        neutral = {"temperature": 1.0, "top_k": 0, "top_p": 1.0, "min_p": 0.0, "typical_p": 1.0}
+        neutral.update(epsilon_cutoff = 0.0, eta_cutoff = 0.0)
+        neutral.update(repetition_penalty = 1.0, no_repeat_ngram_size = 0)
+        defaults = getattr(model_config, "_get_default_generation_params", dict)()
+        refilled = {}
+        for key, off in neutral.items():
+            if getattr(generation_config, key, None) is None:
+                value = getattr(model_config, key, None)
+                if (defaults.get(key) if value is None else value) not in (None, off):
+                    refilled[key] = off
+        if not refilled:
+            return kwargs
+        generation_config = copy.deepcopy(generation_config)
+        for key, off in refilled.items():
+            setattr(generation_config, key, off)
+        return {**kwargs, "generation_config": generation_config}
+    generation_config = copy.deepcopy(generation_config)
+    for key in (
+        "bos_token_id",
+        "eos_token_id",
+        "pad_token_id",
+        "decoder_start_token_id",
+        "suppress_tokens",
+        "bad_words_ids",
+    ):
         if getattr(generation_config, key, None) is None:
             setattr(generation_config, key, getattr(model_config, key, None))
     return {**kwargs, "generation_config": generation_config, "use_model_defaults": False}
@@ -406,8 +428,7 @@ def PatchRL(FastLanguageModel):
             original_generate = generating_model.generate
 
             def generate_with_clone(*args, **kwargs):
-                if generating_model is not unwrapped_model:
-                    kwargs = _caller_sampling_only(generating_model, kwargs)
+                kwargs = _caller_sampling_only(generating_model, kwargs)
                 # RL rollouts on the training model: CUDA-graph decode defaults on here
                 # (UNSLOTH_DECODE_CUDA_GRAPHS=0 opts out), off for plain model.generate().
                 # The rollout returns to training: the inner generate() (model in eval mode) keeps the int8 codes.
@@ -417,9 +438,7 @@ def PatchRL(FastLanguageModel):
                     return out.clone()
                 return out
 
-            generate_with_clone._unsloth_caller_sampling_only = (
-                generating_model is not unwrapped_model
-            )
+            generate_with_clone._unsloth_caller_sampling_only = True
             generating_model.generate = generate_with_clone
 
             try:
@@ -486,8 +505,9 @@ def PatchRL(FastLanguageModel):
                 if has_labels or loss_without_labels:
                     with self.compute_loss_context_manager():
                         try:
+                            from unsloth.models._utils import eval_count_batch
                             num_items_in_batch = self._get_num_items_in_batch(
-                                [inputs], self.args.device
+                                [eval_count_batch(self, inputs)], self.args.device
                             )
                         except (AttributeError, TypeError):
                             num_items_in_batch = None
@@ -3382,11 +3402,19 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    # Mixed precision training. bf16 only if the GPU supports it; V100/T4 use fp16.\n"
             # XPU keeps an explicit bf16 model in bf16 (emulated if need be), so autocast follows it.
             "    use_bf16_amp = (not float16) and (_bf16_supported() or (bfloat16 and _unsloth_device_type == 'xpu'))\n"
-            "    args.fp16 = not use_bf16_amp\n"
+            "    use_fp16_amp = not use_bf16_amp\n"
+            # Defer to the CPU backend: native bf16 only, never emulated (slow; fp16 over a bf16 model overflows).
+            "    if _unsloth_device_type == 'cpu' and not float16:\n"
+            "        from unsloth_zoo.cpu.runtime import cpu_autocast_dtype\n"
+            "        use_bf16_amp = cpu_autocast_dtype() == torch.bfloat16\n"
+            "        use_fp16_amp = float32 and cpu_autocast_dtype() == torch.float16\n"
+            "    amp = 'bf16' if use_bf16_amp else 'fp16' if use_fp16_amp else 'no'\n"
+            "    args.fp16 = use_fp16_amp\n"
             "    args.bf16 = use_bf16_amp\n"
-            "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'bf16' if use_bf16_amp else 'fp16'\n"
-            "    if hasattr(args, 'mixed_precision'): args.mixed_precision = 'bf16' if use_bf16_amp else 'fp16'\n"
+            "    os.environ['ACCELERATE_MIXED_PRECISION'] = amp\n"
+            "    if hasattr(args, 'mixed_precision'): args.mixed_precision = amp\n"
             "    # args.mixed_precision is a new argument which needs to be set now\n"
+            "    print('Unsloth: Neither bf16 nor fp16 is set, so training uses ' + amp + ' mixed precision.')\n"
             "elif mixed_precision_dtype == 'bfloat16':\n"
             "    # Both False since bfloat16 full finetuning doesn't do any autocasting.\n"
             "    args.fp16 = False\n"

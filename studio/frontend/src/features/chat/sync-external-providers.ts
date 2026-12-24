@@ -68,7 +68,7 @@ import {
   toExternalBackendProviderType,
 } from "./external-providers";
 import { clearDeletedProviderSelection, useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { refreshServedModelCatalog } from "./served-model-catalog";
+import { refreshServedModelCatalog, reportsServedControls } from "./served-model-catalog";
 import { learnServedWindows } from "./served-windows";
 import {
   providerSavesInFlight,
@@ -722,7 +722,7 @@ export async function refreshProviderModelCatalogs(
   // Not in the loop below, where an unreachable server would hold up the rest until it times out.
   const served = Promise.all(
     providers
-      .filter((provider) => provider.providerType === "llama_cpp")
+      .filter(reportsServedControls)
       .map((provider) => refreshServedModelCatalog(provider, isCurrent)),
   );
   for (const provider of providers) {

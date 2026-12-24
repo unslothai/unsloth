@@ -107,6 +107,10 @@ _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(f"{m}:api_monitor=2.5" for m in _GLASS_MODES)
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
 
+# Without this wait, a recheck's fresh-page warm-up is billed to the failing area.
+QUIET_SAMPLE_MS, QUIET_SAMPLES, QUIET_SCRIPT_MS = 250, 6, 40.0
+QUIET_LIMIT_MS = 20_000
+
 # After an open or close is visible: room for its animation, so its frames are in the window.
 SETTLE_MS = 60
 
@@ -496,7 +500,7 @@ AREAS: dict[str, dict] = {
         "gone": ("gone", PANE),
         "covers": ["dropdown-menu-trigger:Open side panel"],
     },
-    "pane_activity": pane_tab("Activity"),
+    "pane_activity": pane_tab("Steps"),
     "pane_files": pane_tab("Files"),
     "pane_side_chat": pane_tab("Side chat"),
     "account_menu": {
@@ -651,6 +655,7 @@ NOT_AREAS = {
     "popover-trigger:Request failed": "the gate's API stub has no model runtime; this chip only shows a failed status call",
     "dropdown-menu-trigger:Open preset list": "inside the run settings panel, measured as run_settings",
     "dropdown-menu-trigger:Run settings for this model": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
+    "dropdown-menu-trigger:Attach files or connect apps": "inside the Activity sidebar, measured as chat_summary",
     "select-trigger:Inference engine": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
     "message-timing-trigger:Message timing": "a hover readout on the reply the stream area streamed; the seeded turns carry no timing",
 }
@@ -671,10 +676,10 @@ SHORTCUT_AREAS = {
     "newBrowserTab": "browser_pane",
     "reopenBrowserTab": "browser_pane",
     "openSidePanelActivity": "pane_activity",
-    # The to-do list is the top of the Activity tab.
     "openSidePanelPlan": "pane_activity",
     "openSidePanelFiles": "pane_files",
     "openSidePanelSideChat": "pane_side_chat",
+    "toggleSidePanel": "browser_pane",
     # The editor preview opens as a browser tab (#22785): the same pane, on its internal editor page.
     "toggleEditorPreview": "browser_pane",
 }
@@ -739,6 +744,7 @@ SHORTCUT_NOT_AREAS = {
         "toggleBrowserFullView",
         "openMcpServers",
         "openProjectPicker",
+        "openSidePanelChanges",
     ],
 }
 
@@ -1180,6 +1186,19 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
   return Object.keys(out); }"""
 
 
+def wait_quiet(script_ms, wait) -> bool:
+    """Wait for the page's own work to end; False if it is still busy at QUIET_LIMIT_MS."""
+    last, calm = script_ms(), 0
+    for _ in range(QUIET_LIMIT_MS // QUIET_SAMPLE_MS):
+        wait(QUIET_SAMPLE_MS)
+        now = script_ms()
+        calm = calm + 1 if now - last < QUIET_SCRIPT_MS else 0
+        last = now
+        if calm == QUIET_SAMPLES:
+            return True
+    return False
+
+
 class Page:
     """One app page at one chat length and one appearance mode."""
 
@@ -1290,6 +1309,17 @@ class Page:
         self.hovered = False
         page.mouse.move(1435, 450)
         self.cdp = browser.new_browser_cdp_session()
+        metrics = self.ctx.new_cdp_session(page)
+        metrics.send("Performance.enable")
+        self.quiet = wait_quiet(
+            lambda: next(
+                1000 * m["value"]
+                for m in metrics.send("Performance.getMetrics")["metrics"]
+                if m["name"] == "ScriptDuration"
+            ),
+            page.wait_for_timeout,
+        )
+        metrics.detach()
 
     def close(self) -> None:
         self.ctx.close()
@@ -1758,7 +1788,15 @@ def _run_jobs(
                 page.close()
             except Exception:  # noqa: BLE001 - the error above is the one to report
                 pass
-        log(f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s)", flush = True)
+        busy = (
+            ""
+            if getattr(page, "quiet", True)
+            else f", still busy {QUIET_LIMIT_MS // 1000} s after loading"
+        )
+        log(
+            f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s{busy})",
+            flush = True,
+        )
 
 
 def _worker(

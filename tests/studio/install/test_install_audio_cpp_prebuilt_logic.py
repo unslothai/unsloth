@@ -2527,8 +2527,8 @@ def test_the_sweep_skips_a_retired_tree_it_cannot_read(monkeypatch, tmp_path):
 
 
 def _siblings(root):
-    lock = M.core.install_lock_path(root).name
-    return sorted(p.name for p in root.parent.iterdir() if p.name != lock)
+    ours = (M.core.install_lock_path(root).name, M.core.INSTALL_STAGING_ROOT_NAME)
+    return sorted(p.name for p in root.parent.iterdir() if p.name not in ours)
 
 
 def _refuse_renaming_the_install(
@@ -2564,6 +2564,7 @@ def test_an_install_overlayfs_cannot_rename_is_copied_aside_and_replaced(
     assert server.read_bytes() == b"binary " + CPU_ZIP.encode()
     assert M.read_install_record(root)["release_tag"] == FORK_TAG
     assert not (root / "bin" / "leftover.txt").exists()
+    assert not (tmp_path / M.core.INSTALL_STAGING_ROOT_NAME).exists()
     assert _siblings(root) == ["audio.cpp", "src"]
     assert "copying" in capsys.readouterr().out
 

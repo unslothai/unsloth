@@ -1768,7 +1768,13 @@ async def get_model_config(
                 model_name = resolved
 
             logger.info(f"Getting model config for: {model_name}")
-            from utils.models.model_config import detect_audio_type_checked
+            from utils.models.model_config import (
+                _offline_metadata_target,
+                detect_audio_type_checked,
+            )
+            from core.training.training import should_use_mlx_training_backend
+            from utils.models.unsloth_mirror import unsloth_public_mirror
+            from utils.utils import hf_env_offline
 
             inspection_target = _model_config_inspection_target(
                 model_name,
@@ -1776,6 +1782,11 @@ async def get_model_config(
                 local_path,
                 hf_token,
             )
+            offline_copy = False
+            if inspection_target == model_name and hf_env_offline():
+                # Only the copy Unsloth loads for this name is downloaded: describe the model from that one.
+                inspection_target = _offline_metadata_target(model_name, hf_token)
+                offline_copy = inspection_target != model_name
             config_dict = load_model_defaults(model_name)
             training_gguf_file, training_gguf_quant = _training_gguf_choice(
                 model_name, prefer_local_cache, local_path
@@ -1830,7 +1841,9 @@ async def get_model_config(
             except Exception:
                 pass
 
-            selected_snapshot = prefer_local_cache and inspection_target != model_name
+            selected_snapshot = (
+                prefer_local_cache and inspection_target != model_name and not offline_copy
+            )
             bnb_4bit = False
             config_read = False
             num_params = None
@@ -1841,12 +1854,20 @@ async def get_model_config(
                 from types import SimpleNamespace
 
                 _cfg = _load_config_json(inspection_target, hf_token = hf_token)
+                if _cfg is None:
+                    # The reader above also picks a transformers version, and transformers opens no Mistral release.
+                    from utils.models.model_config import read_mistral_release_config
+                    _cfg = read_mistral_release_config(
+                        inspection_target, hf_token, probe_local_only
+                    )
                 if isinstance(_cfg, dict):
                     config_read = True
                     num_params = language_model_params(_cfg)
                     quant = _cfg.get("quantization_config")
+                    # The picked name is not a 4-bit repo when only its copy is: both load modes stay open.
                     bnb_4bit = (
-                        isinstance(quant, dict)
+                        not offline_copy
+                        and isinstance(quant, dict)
                         and quant.get("quant_method") == "bitsandbytes"
                         and quant.get("load_in_4bit", quant.get("_load_in_4bit")) is True
                     )
@@ -1891,6 +1912,7 @@ async def get_model_config(
                 is_decision = is_decision,
                 num_params = num_params,
             )
+            loads_mapped = not (is_embedding or is_decision or should_use_mlx_training_backend())
             logger.info(
                 f"Model config result for {model_name}: is_vision={is_vision}, is_embedding={is_embedding}, audio_type={audio_type}, audio_type_known={audio_type_definitive}, is_lora={is_lora}, max_position_embeddings={max_position_embeddings}"
             )
@@ -1918,6 +1940,8 @@ async def get_model_config(
                     else _get_model_size_bytes(model_name, hf_token)
                 ),
                 bnb_4bit = bnb_4bit,
+                load_repo_4bit = unsloth_public_mirror(model_name, True) if loads_mapped else None,
+                load_repo_16bit = unsloth_public_mirror(model_name, False) if loads_mapped else None,
                 training_gguf_file = training_gguf_file,
                 training_gguf_quant = training_gguf_quant,
             )
@@ -3845,11 +3869,15 @@ async def get_kv_cache_estimate(
                     from core.inference.llama_cpp import (
                         _companion_snapshot_sibling,
                         _mmproj_picker,
+                        _resolved_mmproj_offload,
                         _snapshot_dir_of,
                     )
 
                     if _snapshot_dir_of(path) is not None:
-                        mmproj = _companion_snapshot_sibling(path, _mmproj_picker(repo_id, path))
+                        _on_cpu = _resolved_mmproj_offload(_planner_extras) is False
+                        mmproj = _companion_snapshot_sibling(
+                            path, _mmproj_picker(repo_id, path, _on_cpu)
+                        )
                     else:
                         mmproj = detect_mmproj_file(path, search_root = repo_id if is_local else None)
                         if not mmproj and is_local:

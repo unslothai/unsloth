@@ -1391,10 +1391,13 @@ export interface OffloadFitTier {
   requiresDenseQuant?: boolean;
 }
 
+// Cards report slightly under their nominal size: 23.99 GiB on an RTX 4090, 47.99 on an RTX 6000 Ada.
+const CARD_SIZE_SLACK_GB = 0.1;
+
 function offloadTierMet(tier: OffloadFitTier, budget: DeviceBudget): boolean {
   if (tier.requiresQuantisedStreaming && budget.quantisedStreaming !== true) return false;
   if (tier.requiresDenseQuant && !budget.denseQuantSchemes?.length) return false;
-  return budget.gpuGb >= tier.gpuGb && budget.systemRamGb >= tier.systemRamGb;
+  return budget.gpuGb + CARD_SIZE_SLACK_GB >= tier.gpuGb && budget.systemRamGb >= tier.systemRamGb;
 }
 
 export interface DeviceBudget {
@@ -1410,7 +1413,7 @@ export interface DeviceBudget {
   denseQuantSchemes?: readonly string[];
   /** Group offload can stream torchao weights; absent = unknown, so streamed tiers are not offered. */
   quantisedStreaming?: boolean;
-  /** Backend extra tiers by lower-cased repo id; only widen catalog tiers, ignored elsewhere. */
+  /** Backend extra tiers by lower-cased repo id; they only widen a row's own rule. */
   extraOffloadFitTiers?: Readonly<Record<string, readonly OffloadFitTier[]>>;
 }
 
@@ -1422,6 +1425,16 @@ function artifactOffloadTiers(
   if (!own.length) return own;
   const extra = budget.extraOffloadFitTiers?.[artifact.repoId.trim().toLowerCase()];
   return extra?.length ? [...own, ...extra] : own;
+}
+
+/** Least free RAM among the measured tiers this device meets; undefined when it meets none. */
+export function metOffloadTierRamGb(
+  artifact: ModelArtifact,
+  budget: DeviceBudget,
+): number | undefined {
+  const extra = budget.extraOffloadFitTiers?.[artifact.repoId.trim().toLowerCase()] ?? [];
+  const met = [...(artifact.offloadFitTiers ?? []), ...extra].filter((tier) => offloadTierMet(tier, budget));
+  return met.length ? Math.min(...met.map((tier) => tier.systemRamGb)) : undefined;
 }
 
 /** GGUF fit, delegated to the formula the Hub badge uses. */

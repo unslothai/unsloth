@@ -6,7 +6,7 @@ set -e
 TESTS_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 echo "=== Bash tests ==="
-# Discovered, not listed: hand lists drift; test_ci_shell_suite_coverage.py checks Backend CI.
+# Discovered, not listed: hand lists drift; test_ci_shell_suite_coverage.py checks the installer CI.
 SH_SKIP=""
 for _t in "$TESTS_DIR"/sh/test_*.sh; do
     case " $SH_SKIP " in
