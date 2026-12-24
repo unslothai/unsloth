@@ -15,6 +15,7 @@ import type { CopySupportDiagnosticsResult } from "@/lib/tauri-diagnostics";
 
 import { AnimatePresence, motion } from "motion/react";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { useRef } from "react";
 
 interface UpdateScreenProps {
   status: UpdateStatus;
@@ -97,6 +98,7 @@ export function UpdateScreen({
 }: UpdateScreenProps) {
   const t = useT();
   const surfaceRef = useSurfaceRef<HTMLDivElement>(MODAL_SURFACE);
+  const interrupted = useRef<HTMLElement | null>(null);
   const isError = status === "error";
   const backendDownload =
     status === "updating-backend"
@@ -122,8 +124,14 @@ export function UpdateScreen({
             }}
             style={{ pointerEvents: "auto" }}
             onOpenAutoFocus={(event) => {
+              interrupted.current = document.activeElement as HTMLElement | null;
               event.preventDefault();
               (event.currentTarget as HTMLElement).focus();
+            }}
+            // Radix returns focus only to a Dialog.Trigger, and this screen has none.
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              interrupted.current?.focus();
             }}
           >
             {shouldUseNativeMacWindowTitlebar() && (

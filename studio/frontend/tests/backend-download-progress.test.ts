@@ -23,6 +23,7 @@ function translate(key: string, values: Record<string, string | number> = {}) {
 const { UpdateScreen } = loadWithStubs<typeof UpdateScreenModule>(
   new URL("../src/components/tauri/update-screen.tsx", import.meta.url),
   {
+    react: React,
     "react/jsx-runtime": jsxRuntime,
     "motion/react": motion,
     "@/components/tauri/backend-download-progress": {
