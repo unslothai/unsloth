@@ -40,7 +40,7 @@ export function otherVendorGpuRows(
   devices: OtherVendorGpuDevice[] | null | undefined,
   llamaCpp?: LlamaCppGpus | null,
 ): OtherVendorGpuRow[] {
-  // Both sides use the same ids: nvidia-smi rows for NVIDIA, HIP order for AMD.
+  // Both sides use the same ids: nvidia-smi rows for NVIDIA, HIP order for AMD (null when it is unknown).
   const llamaIndices = new Set(
     (llamaCpp?.devices ?? []).map((d) => d.index).filter((i) => typeof i === "number"),
   );
