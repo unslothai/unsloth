@@ -12796,18 +12796,39 @@ def _qsa_compact_indexer(binary: Optional[str], env: Optional[Mapping[str, str]]
         return False
 
 
-# unslothai/llama.cpp#545 scores the pooled Qwen4 indexer keys in place. Vulkan refuses that view of a quantized cache, so
-# every step ran on the CPU (#25596). A build that reads LLAMA_QSA_VIEW_CHECK asks the device first and needs no help.
+# unslothai/llama.cpp#545 scores the pooled Qwen4 indexer keys in place. In a quantized cache their byte offset (q4_0: 504,
+# q8_0: 952) suits AMD's Vulkan alignment (4) but not Intel's on Windows (64) or NVIDIA's (16), where every step then ran on
+# the CPU (#25596). A build that reads LLAMA_QSA_VIEW_CHECK asks the device first.
 _QSA_VIEW_ENV = "LLAMA_QSA_VIEW"
 _QSA_VIEW_CHECK_ENV = "LLAMA_QSA_VIEW_CHECK"
+_AMD_GPU_NAME_RE = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
 
 
-def _vulkan_qsa_view_off(cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]) -> bool:
+def _vulkan_launch_is_all_amd(
+    cmd: Sequence[str], env: Mapping[str, str], devices: Iterable[Mapping[str, object]]
+) -> bool:
+    """Whether every Vulkan device this launch may use is AMD by name; unread devices or names decline."""
+    names = {f"vulkan{d.get('index')}": str(d.get("name") or "") for d in devices}
+    main = _extra_args_main_device(cmd)
+    main = env.get("LLAMA_ARG_DEVICE") if main is None else main
+    picked = f"{main},{_extra_args_draft_device(cmd) or ''}" if main else ",".join(names)
+    used = [d.strip().lower() for d in picked.split(",") if d.strip()]
+    return bool(used) and all(_AMD_GPU_NAME_RE.search(names.get(d, "")) for d in used)
+
+
+def _vulkan_qsa_view_off(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    devices: Iterable[Mapping[str, object]] = (),
+) -> bool:
     """Whether this Vulkan launch of Qwen4 with a quantized KV cache needs ``LLAMA_QSA_VIEW=0``."""
     if arch != "qwen4exp" or _QSA_VIEW_ENV in env:
         return False
     types = (_effective_main_cache_types(cmd, env)[0], _extra_args_draft_cache_types(cmd, env)[0])
     if all((t or "f16").strip().lower() == "f16" for t in types):
+        return False
+    if _vulkan_launch_is_all_amd(cmd, env, devices):
         return False
     try:
         lib_dir = _llama_lib_dir(cmd[0])
@@ -40233,7 +40254,7 @@ class LlamaCppBackend:
             return False
         wanted = set(gpu_indices) if gpu_indices else None
         names = [str(r.get("name") or "") for r in rows if wanted is None or r["index"] in wanted]
-        return bool(names) and all(re.search(r"\b(?:amd|radeon)\b", n, re.I) for n in names)
+        return bool(names) and all(_AMD_GPU_NAME_RE.search(n) for n in names)
 
     @staticmethod
     def _vulkan_targets_are_amd_igpus(binary: Optional[str]) -> bool:
@@ -40246,7 +40267,7 @@ class LlamaCppBackend:
         return bool(rows) and all(
             r.get("type_known")
             and r.get("is_igpu")
-            and re.search(r"\b(?:amd|radeon)\b", str(r.get("name") or ""), re.I)
+            and _AMD_GPU_NAME_RE.search(str(r.get("name") or ""))
             for r in rows
         )
 
@@ -57181,7 +57202,13 @@ class LlamaCppBackend:
                         raise GpuMemoryShortError(_win_commit_msg, host = True)
                     raise RuntimeError(_win_commit_msg)
 
-                if is_vulkan_backend and _vulkan_qsa_view_off(cmd, env, self._architecture):
+                if is_vulkan_backend and _vulkan_qsa_view_off(
+                    cmd,
+                    env,
+                    self._architecture,
+                    # This load's probe, never a new one.
+                    _load_probe_memo_get("vulkan", binary) or (),
+                ):
                     # In the launch's own env, so every retry keeps it.
                     env[_QSA_VIEW_ENV] = "0"
                     logger.info(

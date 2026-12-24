@@ -221,6 +221,55 @@ def test_qwen4_with_a_quantized_cache_scores_on_the_gpu(tmp_path, arch, argv, en
     assert llama_cpp_module._vulkan_qsa_view_off([str(server), *argv], env, arch) is off
 
 
+_AMD, _INTEL = "AMD Radeon(TM) 8060S Graphics", "Intel(R) Arc(TM) 140T GPU (16GB)"
+
+
+@pytest.mark.parametrize(
+    "names, argv, env, off",
+    [
+        ([_AMD], [], {}, False),
+        ([_AMD, "AMD Radeon Pro W6800 (RADV NAVI21)"], [], {}, False),
+        ([_INTEL], [], {}, True),
+        (["NVIDIA GeForce RTX 5090"], [], {}, True),
+        ([_AMD, _INTEL], [], {}, True),
+        ([_AMD, _INTEL], ["--device", "Vulkan0"], {}, False),
+        ([_AMD, _INTEL], ["--device", "Vulkan1"], {}, True),
+        ([_AMD, _INTEL], [], {"LLAMA_ARG_DEVICE": "Vulkan0"}, False),
+        ([_AMD, _INTEL], ["--device", "Vulkan0", "--device-draft", "Vulkan1"], {}, True),
+        ([""], [], {}, True),
+        ([], ["--device", "Vulkan0"], {}, True),
+    ],
+)
+def test_amd_cards_keep_the_faster_path(tmp_path, names, argv, env, off):
+    server = tmp_path / "llama-server"
+    server.write_bytes(b"")
+    for name in ("libllama.so", "libllama.dylib", "llama.dll"):
+        (tmp_path / name).write_bytes(b"LLAMA_QSA_VIEW\0")
+    devices = [{"index": i, "name": name} for i, name in enumerate(names)]
+    cmd = [str(server), "-ctk", "q8_0", *argv]
+
+    assert llama_cpp_module._vulkan_qsa_view_off(cmd, env, "qwen4exp", devices) is off
+
+
+def test_the_launch_hands_over_the_devices_it_already_read(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        llama_cpp_module, "_vulkan_qsa_view_off", lambda *args: bool(seen.append(args[3]))
+    )
+    backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, 24 * 1024, 24 * 1024)])
+    rows = [{"index": 0, "name": _AMD}]
+    real = llama_cpp_module._load_probe_memo_get
+    monkeypatch.setattr(
+        llama_cpp_module,
+        "_load_probe_memo_get",
+        lambda kind, binary: rows if kind == "vulkan" else real(kind, binary),
+    )
+
+    _launch(backend, gguf)
+
+    assert seen == [rows]
+
+
 @pytest.mark.parametrize("vulkan", [True, False])
 def test_the_switch_reaches_the_vulkan_child_only(tmp_path, monkeypatch, vulkan):
     monkeypatch.setattr(
