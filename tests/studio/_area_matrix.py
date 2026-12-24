@@ -107,6 +107,14 @@ _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(f"{m}:api_monitor=2.5" for m in _GLASS_MODES)
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
 
+# A page is measured once its own startup work is over. For about 3 s after it loads the app warms up what
+# it may need next (Settings panels, menus, code highlighting, the holiday frost: 0.5-0.9 s of CPU in every
+# look), with pauses in between. A recheck runs a failing area first on a fresh page, so that work was
+# billed to the area and a recheck could not clear an unusually high first reading.
+# Quiet: QUIET_SAMPLES readings in a row with less than QUIET_SCRIPT_MS of page script each.
+QUIET_SAMPLE_MS, QUIET_SAMPLES, QUIET_SCRIPT_MS = 250, 6, 40.0
+QUIET_LIMIT_MS = 20_000
+
 # After an open or close is visible: room for its animation, so its frames are in the window.
 SETTLE_MS = 60
 
@@ -1182,6 +1190,20 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
   return Object.keys(out); }"""
 
 
+def wait_quiet(script_ms, wait) -> bool:
+    """Wait until the page has nothing left to do by itself; False if it is still busy at QUIET_LIMIT_MS.
+    `script_ms()` is the page's script time so far, `wait(ms)` lets it run on."""
+    last, calm = script_ms(), 0
+    for _ in range(QUIET_LIMIT_MS // QUIET_SAMPLE_MS):
+        wait(QUIET_SAMPLE_MS)
+        now = script_ms()
+        calm = calm + 1 if now - last < QUIET_SCRIPT_MS else 0
+        last = now
+        if calm == QUIET_SAMPLES:
+            return True
+    return False
+
+
 class Page:
     """One app page at one chat length and one appearance mode."""
 
@@ -1292,6 +1314,17 @@ class Page:
         self.hovered = False
         page.mouse.move(1435, 450)
         self.cdp = browser.new_browser_cdp_session()
+        metrics = self.ctx.new_cdp_session(page)
+        metrics.send("Performance.enable")
+        self.quiet = wait_quiet(
+            lambda: next(
+                1000 * m["value"]
+                for m in metrics.send("Performance.getMetrics")["metrics"]
+                if m["name"] == "ScriptDuration"
+            ),
+            page.wait_for_timeout,
+        )
+        metrics.detach()
 
     def close(self) -> None:
         self.ctx.close()
