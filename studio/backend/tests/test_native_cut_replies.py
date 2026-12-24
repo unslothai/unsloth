@@ -290,7 +290,7 @@ def test_a_cut_call_runs_whole(monkeypatch, window, style, thought):
 @pytest.mark.parametrize(
     "style, spelled, text",
     [
-        ("json", lambda call: call.replace("\u2600", "\\u2600"), _PAGE),
+        ("python", lambda call: call.replace("\u2600", "\\u2600"), _PAGE),
         ("json", lambda call: call.replace('\\"', '"'), _PAGE),
         ("python", lambda call: call.replace('\\"', '"'), _PAGE),
         ("invoke", str, _json([{"name": f"row {n}", "text": "word"} for n in range(500)])),
