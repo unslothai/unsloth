@@ -59,3 +59,10 @@ def test_native_fsdp2_takes_an_expert_parallel_model():
     assert not fn._refuse_tensor_parallel_model(model)
     assert not fn._refuse_tensor_parallel_model(model, mesh = object(), compose = True)
     assert not fn._refuse_tensor_parallel_model(nn.Linear(2, 2))
+
+
+def test_full_state_export_of_an_expert_parallel_model_is_refused():
+    model = nn.Linear(2, 2)
+    model.__dict__["_unsloth_ep"] = object()
+    with pytest.raises(NotImplementedError, match = "one rank's experts"):
+        fn.native_full_state_dict(model)

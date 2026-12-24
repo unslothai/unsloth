@@ -3818,6 +3818,12 @@ def native_full_state_dict(
     {} on the others."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_model_state_dict
 
+    if _is_unsloth_expert_parallel(model):
+        raise NotImplementedError(
+            "Unsloth: native_full_state_dict / accelerator.get_state_dict under expert parallel would hold only one "
+            "rank's experts. Call model.save_pretrained(directory) or trainer.save_model(directory) on every rank, "
+            "which gather them."
+        )
     from .fsdp2_save import mesh_writer_rank
 
     writer_rank = mesh_writer_rank(model) if cpu_offload else 0
