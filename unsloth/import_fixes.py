@@ -10861,6 +10861,7 @@ def disable_torchcodec_if_broken():
 
         if importlib.util.find_spec("torchcodec") is None:
             _warn_mismatch()
+            patch_datasets_audio_decoding_without_torchcodec()
             return  # absent or already disabled
 
         if _torchcodec_would_only_be_refused():

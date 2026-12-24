@@ -414,6 +414,21 @@ def test_a_torchcodec_that_only_fails_on_the_first_decode_is_replaced(
     assert any("torchcodec is installed but" in str(w.message) for w in caught) is broken
 
 
+def test_an_audio_column_decodes_when_torchcodec_is_not_installed(broken_torchcodec, monkeypatch):
+    """Studio does not install it on Linux and Windows without FFmpeg."""
+    import sys
+
+    from datasets import Audio, Dataset
+
+    monkeypatch.setitem(sys.modules, "torchcodec", None)
+    monkeypatch.setattr(import_fixes, "_torchcodec_version_mismatch_hint", lambda: None)
+    ds = Dataset.from_dict({"audio": [{"path": "a.wav", "bytes": _wav_bytes()}]})
+    ds = ds.cast_column("audio", Audio())
+    for _ in range(2):
+        import_fixes.disable_torchcodec_if_broken()
+        assert len(ds[0]["audio"]["array"]) == 1600
+
+
 def test_a_torchcodec_that_already_loaded_is_kept(monkeypatch):
     """os.add_dll_directory before `import torchcodec` works without FFmpeg on PATH."""
     import contextlib
