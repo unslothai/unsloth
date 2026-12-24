@@ -198,20 +198,25 @@ def round_merged_on_grid(merged, delta_rows, scale, grid, key):
         size = size.masked_fill(size == 0, math.inf)
         delta = delta_rows(part.start, part.stop).to(merged.device)
         base = (merged[part].float() - delta).div_(size)
-        delta = delta.div_(size)
+        delta = delta / size
         unit = _step(base, grid)
         nearest = (base / unit).round_().mul_(unit).clamp_(low, high)
         if start == 0:
             if ((base - nearest).abs() / unit).mean() > _ON_GRID:
                 return None
-            want = nearest + delta
-            unit = _step(want, grid)
-            kept = (want / unit).round_().mul_(unit).clamp_(low, high).sub_(nearest)
             # In real units: rows with a large scale count more.
-            kept, total = kept.mul_(size).mul_(delta * size), (delta * size).square()
-            if kept.nansum() >= _NEAREST_KEEPS * total.nansum():
+            weighted = delta * size.square()
+            total = (weighted * delta).nansum()
+            # A LoRA that resembles the base moves the scales with it: from the new grid it would count twice.
+            moved = ((nearest - base) * base).sum(1) / base.square().sum(1).clamp_(min = 1e-30)
+            twice = (moved * (base * weighted).sum(1)).nansum().abs() > 0.05 * total
+            origin = base if twice else nearest
+            want = origin + delta
+            unit = _step(want, grid)
+            kept = (want / unit).round_().mul_(unit).clamp_(low, high).sub_(origin)
+            if kept.mul_(weighted).nansum() >= _NEAREST_KEEPS * total:
                 return None
-        want = nearest.add_(delta)
+        want = (base if twice else nearest).add_(delta)
         unit = _step(want, grid)
         chance = _chance(key, part.start, *want.shape, merged.device).clamp_(max = 1 - 2.0**-12)
         codes = (

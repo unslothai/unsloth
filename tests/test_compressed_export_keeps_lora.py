@@ -92,6 +92,22 @@ def test_torchao_export(tmp_path, kind, on_grid):
     assert 0.9 < _share(new, base, delta) < 1.1
 
 
+@pytest.mark.parametrize("noise", [0.0, 0.004])
+def test_a_lora_that_scales_the_base_is_not_counted_twice(noise):
+    base = torch.full((64, 512), 0.5)
+    base[:, 0] = 1.0
+    delta = base / 128 + _factors(base, noise, "a")[1]
+    merged = base + delta
+    scale = merged.abs().amax(1, keepdim = True) / 448
+    new = rounding.round_merged_on_grid(
+        merged, lambda i, j: delta[i:j], scale, rounding.FP8_GRID, "a"
+    )
+    if noise == 0:
+        assert new is None
+    else:
+        assert 0.9 < _share(new, base, delta) < 1.1
+
+
 def test_checkpoint_keys_with_older_prefixes():
     key = rounding._checkpoint_key
     layer = "layers.0.self_attn.q_proj"
