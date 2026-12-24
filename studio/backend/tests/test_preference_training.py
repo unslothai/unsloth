@@ -12,6 +12,7 @@ import dataclasses
 import importlib.util
 import json
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -1960,7 +1961,7 @@ def _preference_trainer_harness(
         for n in _tree(_TRAINER).body
         if isinstance(n, ast.FunctionDef)
         and n.name
-        in ("_preference_trainer_classes", "_start_wandb", "_warmup_args", "_base_training_args")
+        in ("_preference_trainer_classes", "_set_wandb_env", "_warmup_args", "_base_training_args")
     ]
     methods = _trainer_methods(
         "_train_preference",
@@ -2016,10 +2017,13 @@ def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypa
     assert not any(p.get("error") for p in host.progress)
 
 
-def test_train_preference_opens_the_chosen_wandb_project_without_a_token(monkeypatch, tmp_path):
+def test_train_preference_hands_the_wandb_project_to_the_callback_without_a_token(
+    monkeypatch, tmp_path
+):
     host, dataset, recorded, _ = _preference_trainer_harness(monkeypatch)
     inits = []
     monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
+    monkeypatch.setenv("WANDB_PROJECT", "from-env")
     host._train_preference(
         dataset,
         preference = {"method": "dpo"},
@@ -2027,7 +2031,8 @@ def test_train_preference_opens_the_chosen_wandb_project_without_a_token(monkeyp
         enable_wandb = True,
         wandb_project = "dpo-proj",
     )
-    assert inits == [{"project": "dpo-proj"}]
+    assert inits == []
+    assert os.environ["WANDB_PROJECT"] == "dpo-proj"
     assert "config" in recorded
 
 

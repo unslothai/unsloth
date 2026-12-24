@@ -1260,7 +1260,7 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         n
         for n in _tree(_TRAINER).body
         if isinstance(n, ast.FunctionDef)
-        and n.name in ("_start_wandb", "_warmup_args", "_base_training_args")
+        and n.name in ("_set_wandb_env", "_warmup_args", "_base_training_args")
     ]
     methods = _trainer_methods(
         "_train_grpo",
@@ -1424,6 +1424,7 @@ def test_train_grpo_logs_in_to_wandb_with_the_studio_token(monkeypatch, tmp_path
     inits = []
     monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
     monkeypatch.delenv("WANDB_API_KEY", raising = False)
+    monkeypatch.setenv("WANDB_PROJECT", "from-env")
     host._train_grpo(
         {"dataset": dataset},
         grpo = _request().grpo.model_dump(),
@@ -1447,19 +1448,17 @@ def test_train_grpo_logs_in_to_wandb_with_the_studio_token(monkeypatch, tmp_path
     [
         ("grpo-proj", "from-env", "grpo-proj"),
         ("", "from-env", "from-env"),
-        (None, None, "unsloth-training"),
+        (None, "", "unsloth-training"),
     ],
 )
-def test_train_grpo_opens_a_wandb_project_without_a_token(
+def test_train_grpo_hands_the_wandb_project_to_the_callback_without_a_token(
     monkeypatch, tmp_path, project, variable, opened
 ):
     host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
     inits = []
     monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
     monkeypatch.setenv("WANDB_API_KEY", "host-login")
-    monkeypatch.delenv("WANDB_PROJECT", raising = False)
-    if variable:
-        monkeypatch.setenv("WANDB_PROJECT", variable)
+    monkeypatch.setenv("WANDB_PROJECT", variable)
     host._train_grpo(
         {"dataset": dataset},
         grpo = _request().grpo.model_dump(),
@@ -1469,7 +1468,9 @@ def test_train_grpo_opens_a_wandb_project_without_a_token(
         wandb_token = None,
         wandb_project = project,
     )
-    assert inits == [{"project": opened}]
+    # The callback opens the run, once per job: under torchrun every process gets here.
+    assert inits == []
+    assert os.environ["WANDB_PROJECT"] == opened
     assert os.environ["WANDB_API_KEY"] == "host-login"
     assert "config" in recorded
 

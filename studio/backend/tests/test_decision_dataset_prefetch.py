@@ -144,7 +144,7 @@ def fake_decision_runtime(monkeypatch):
     trainer = ModuleType("core.training.trainer")
     trainer._drop_hf_stdout_callbacks = lambda *_a: None
     trainer._hf_stdout_progress_disabled = lambda: True
-    trainer._start_wandb = lambda *_a: None
+    trainer._set_wandb_env = lambda *_a: None
     trainer.normalize_gradient_checkpointing = lambda value: value
     monkeypatch.setitem(sys.modules, "core.training.trainer", trainer)
     worker = ModuleType("core.training.worker")

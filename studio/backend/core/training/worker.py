@@ -6911,7 +6911,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     from core.training.trainer import (
         _base_training_args,
         _drop_hf_stdout_callbacks,
-        _start_wandb,
+        _set_wandb_env,
         _warmup_args,
     )
 
@@ -6959,8 +6959,8 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     _send_status(event_queue, "Starting embedding training...")
     early_stopping = None
     try:
-        # Before the trainer is built: it sets WANDB_PROJECT to its own name.
-        _start_wandb(config)
+        # Before the trainer is built: it sets an unset WANDB_PROJECT to its own name.
+        _set_wandb_env(config)
         trainer = SentenceTransformerTrainer(
             model = model,
             train_dataset = dataset,

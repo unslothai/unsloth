@@ -319,7 +319,8 @@ def test_embedding_run_uses_the_wandb_token_and_project(run_embedding, monkeypat
     )
 
     assert args["report_to"] == ["wandb"]
-    assert inits == [{"project": "my-project"}]
+    assert inits == []
+    assert os.environ["WANDB_PROJECT"] == "my-project"
     assert os.environ["WANDB_API_KEY"] == "job-token"
 
 

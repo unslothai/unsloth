@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -164,7 +165,7 @@ def test_a_full_warmup_ratio_covers_the_whole_text_run(trainer, tmp_path, monkey
     assert args.get("warmup_ratio", args.get("warmup_steps")) == math.nextafter(1.0, 0.0)
 
 
-def test_the_chosen_wandb_project_is_opened_without_a_token(trainer, tmp_path, monkeypatch):
+def test_the_callback_gets_the_chosen_wandb_project_without_a_token(trainer, tmp_path, monkeypatch):
     # transformers looks wandb up while it loads, so load it before the stand-in.
     from transformers import TrainingArguments  # noqa: F401
 
@@ -175,7 +176,8 @@ def test_the_chosen_wandb_project_is_opened_without_a_token(trainer, tmp_path, m
     args = _sft_config_args(
         trainer, tmp_path, monkeypatch, enable_wandb = True, wandb_project = "my-project"
     )
-    assert inits == [{"project": "my-project"}]
+    assert inits == []
+    assert os.environ["WANDB_PROJECT"] == "my-project"
     assert args["report_to"] == ["wandb"]
 
 

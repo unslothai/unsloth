@@ -187,19 +187,15 @@ def _build_report_targets(training_args) -> list[str] | str:
     return report_to or "none"
 
 
-def _start_wandb(training_args) -> None:
-    """Open the W&B run in the project the user chose; the trainer's own callback reuses an open run."""
-    if not training_args.get("enable_wandb", False) or not _parallel_launch.is_main_rank():
+def _set_wandb_env(training_args) -> None:
+    """Give W&B the project and key of the request; the trainer's callback opens the run."""
+    if not training_args.get("enable_wandb", False):
         return
+    os.environ["WANDB_PROJECT"] = (
+        training_args.get("wandb_project") or os.environ.get("WANDB_PROJECT") or "unsloth-training"
+    )
     if training_args.get("wandb_token"):
         os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
-    import wandb
-
-    wandb.init(
-        project = training_args.get("wandb_project")
-        or os.environ.get("WANDB_PROJECT")
-        or "unsloth-training"
-    )
 
 
 def _warmup_args(steps, ratio) -> dict:
@@ -1629,7 +1625,14 @@ class UnslothTrainer:
         self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
         self.training_start_time = time.time()
         self._update_progress(is_training = True, error = None)
-        _start_wandb(training_args)
+        _set_wandb_env(training_args)
+        if (
+            training_args.get("enable_wandb", False)
+            and training_args.get("wandb_token")
+            and _parallel_launch.is_main_rank()
+        ):
+            import wandb
+            wandb.init(project = os.environ["WANDB_PROJECT"])
 
     def _run_trainer(self, training_args, label, total_steps) -> None:
         self._update_progress(
