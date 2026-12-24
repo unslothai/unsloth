@@ -1485,6 +1485,41 @@ def test_the_interpreter_spelling_the_launch_execs_is_bound(tmp_path, monkeypatc
     assert str(user_bin) not in paths, paths
 
 
+def _uv_python(tmp_path, monkeypatch, base_executable):
+    patch = tmp_path / "python" / "cpython-3.13.18-linux-x86_64-gnu"
+    for name in ("bin", "lib"):
+        (patch / name).mkdir(parents = True)
+    (patch / "bin" / "python3.13").write_bytes(b"")
+    (tmp_path / "python" / "cpython-3.13-linux-x86_64-gnu").symlink_to(patch)
+    base = tmp_path / base_executable
+    base.parent.mkdir(parents = True, exist_ok = True)
+    if not base.exists():
+        base.symlink_to(patch / "bin" / "python3.13")
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents = True)
+    (venv / "bin" / "python").symlink_to(base)
+    for name in ("prefix", "exec_prefix"):
+        monkeypatch.setattr(sys, name, str(venv))
+    for name in ("base_prefix", "base_exec_prefix"):
+        monkeypatch.setattr(sys, name, str(patch))
+    monkeypatch.setattr(sys, "executable", str(venv / "bin" / "python"))
+    monkeypatch.setattr(sys, "_base_executable", str(base), raising = False)
+    return sandbox_linux._runtime_read_paths(str(tmp_path / "session"), ("/usr/lib",))
+
+
+def test_a_uv_minor_version_link_is_bound_when_no_prefix_names_it(tmp_path, monkeypatch):
+    linked = tmp_path / "python" / "cpython-3.13-linux-x86_64-gnu"
+    paths = _uv_python(tmp_path, monkeypatch, "python/cpython-3.13-linux-x86_64-gnu/bin/python3.13")
+    assert str(linked / "bin") in paths, paths
+    assert str(linked / "lib") in paths, paths
+
+
+def test_a_base_executable_outside_the_runtime_does_not_bind_its_directory(tmp_path, monkeypatch):
+    (tmp_path / "home" / "lib").mkdir(parents = True)
+    paths = _uv_python(tmp_path, monkeypatch, "home/bin/python3.13")
+    assert not any(_within_for_test(path, str(tmp_path / "home")) for path in paths), paths
+
+
 def test_a_wedged_cache_mount_drops_the_cache_instead_of_hanging_the_launch(tmp_path, monkeypatch):
     cache = tmp_path / "hostcache"
     (cache / "hub").mkdir(parents = True)

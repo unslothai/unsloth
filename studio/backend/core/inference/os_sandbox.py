@@ -681,6 +681,16 @@ def _linux_userns_blocked_by_apparmor() -> bool:
     return probe.returncode != 0
 
 
+def runtime_prefixes() -> tuple[str, ...]:
+    prefixes = (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
+    base = getattr(sys, "_base_executable", "") or sys.executable
+    # uv venvs run through a cpython-3.13-* directory link that newer builds report as no prefix.
+    linked = os.path.dirname(os.path.dirname(base))
+    if os.path.realpath(linked) in map(os.path.realpath, prefixes):
+        return (*prefixes, linked)
+    return prefixes
+
+
 @functools.lru_cache(maxsize = 1)
 def editable_source_roots() -> tuple[str, ...]:
     """Editable code outside site-packages, from PEP 610 records shared by .pth and PEP 660 installs."""
