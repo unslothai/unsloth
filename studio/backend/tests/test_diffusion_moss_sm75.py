@@ -141,6 +141,7 @@ def ready_block(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     monkeypatch.setattr(moss, "dispatch_attention_fn", half._attention)
     monkeypatch.setattr(rotq75, "_fits_fp16", lambda *a: True)
+    monkeypatch.setattr(cut, "eligible", lambda *a: True)
     monkeypatch.setattr(rotq75, "_settled", lambda index: {cut.native_point(4200): 3})
     return block
 
@@ -150,7 +151,17 @@ def test_a_plain_int8_block_takes_the_kernels(ready_block):
 
 
 @pytest.mark.parametrize(
-    "why", ["switch", "float32 attention", "float32 backend", "lora", "hook", "overflow", "capture"]
+    "why",
+    [
+        "switch",
+        "float32 attention",
+        "float32 backend",
+        "lora",
+        "hook",
+        "layout",
+        "overflow",
+        "capture",
+    ],
 )
 def test_anything_else_keeps_the_port(ready_block, monkeypatch, why):
     block = ready_block
@@ -164,6 +175,8 @@ def test_anything_else_keeps_the_port(ready_block, monkeypatch, why):
         block.proj["o"] = torch.nn.Sequential(block.proj["o"])
     elif why == "hook":
         block.proj["v"].register_forward_hook(lambda *a: None)
+    elif why == "layout":
+        monkeypatch.setattr(cut, "eligible", lambda *a: False)
     elif why == "overflow":
         monkeypatch.setattr(rotq75, "_fits_fp16", lambda *a: False)
     else:
@@ -179,3 +192,37 @@ def test_a_failed_launch_falls_back_for_good(monkeypatch):
     )
     assert sm75.forward(None, _Card(), None, None) is None
     assert "no kernel" in sm75._STATE["cards"][0]
+
+
+def test_a_failed_eligibility_check_keeps_the_port(monkeypatch):
+    def broken(block, x):
+        raise RuntimeError("no plan")
+
+    monkeypatch.setitem(sm75._STATE, "cards", {0: None})
+    monkeypatch.setattr(sm75, "_tile", broken)
+    assert sm75.forward(None, _Card(), None, None) is None
+    assert "no plan" in sm75._STATE["cards"][0]
+
+
+@pytest.mark.parametrize("why", ["no Triton", "cannot compile", "differs", "out of memory"])
+def test_a_card_that_fails_its_check_keeps_the_port(monkeypatch, why):
+    asked = []
+
+    def verdict(index):
+        asked.append(index)
+        if why == "cannot compile":
+            raise OSError("blocked by policy")
+        if why == "out of memory":
+            raise torch.cuda.OutOfMemoryError("full")
+        return None if index else "differs from float64"
+
+    monkeypatch.delenv(sm75.ENV, raising = False)
+    monkeypatch.setitem(sm75._STATE, "cards", {})
+    monkeypatch.setattr(rotq75, "ready", lambda index: True)
+    monkeypatch.setattr(sm75, "_kernels", lambda: None if why == "no Triton" else object())
+    monkeypatch.setattr(sm75, "_verdict", verdict)
+    assert not sm75.ready(0) and not sm75.ready(0)
+    # out of memory is asked again; every other answer stands
+    assert asked == {"no Triton": [], "out of memory": [0, 0]}.get(why, [0])
+    if why == "differs":
+        assert sm75.ready(1) and not sm75.ready(0)

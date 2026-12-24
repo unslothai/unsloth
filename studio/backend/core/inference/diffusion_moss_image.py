@@ -19,8 +19,9 @@ from torch.nn import functional as F
 
 from loggers import get_logger
 
-# MOSS feeds its Qwen3.5 encoder text only; re-exported for callers of this module.
 from . import diffusion_moss_sm75
+
+# MOSS feeds its Qwen3.5 encoder text only; re-exported for callers of this module.
 from .diffusion_te_vision import drop_vision_tower  # noqa: F401
 from .diffusion_compiling import is_compiling as _thread_compiling
 

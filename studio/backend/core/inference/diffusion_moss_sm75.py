@@ -3,14 +3,11 @@
 
 """MOSS-Image's float32 blocks on T4 / RTX 20: everything between the int8 multiplies in five kernels.
 
-A T4 runs the residual stream in float32 (it overflows float16). Eager, one block reads and writes that stream about 60
-times: norm, modulation, rotation, rounding, RoPE, SiTU-GLU and residual are separate passes over 50 to 270 MB. Here each
-int8 layer input is built where its codes are made (``codes``: norm + modulation + rotation + rounding, optionally with
-the residual sum before it; ``situ``: the gated product + rotation + rounding), and the multiplies' float16 outputs are
-read as they are, each with its row's factor.
+The residual stream overflows float16, so it is float32, and eager passes over it dominate a block. Here each int8 layer
+input is built where its codes are made, and the multiplies' float16 outputs are read with their row's factor.
 
-The maths is the port's, with the roundings left out; each card is checked once against float64, and any block that is
-not plain int8 (a LoRA, another card, a trace) keeps its own forward. ``UNSLOTH_MOSS_T4_FUSED=0`` disables."""
+Each card is checked once against float64; a block that is not plain int8 (a LoRA, another card, a trace) keeps its own
+forward. ``UNSLOTH_MOSS_T4_FUSED=0`` disables."""
 
 from __future__ import annotations
 
@@ -29,7 +26,7 @@ _EPS = 1e-6  # _RMSNorm's
 # group rows per program, warps
 _CODES_TILE = (64, 16)
 _SITU_TILE = (64, 16)
-_HEAD_TILE = (8, 4)  # heads per program
+_HEAD_TILE = (8, 4)  # heads per program, warps
 
 
 def disabled() -> bool:
@@ -61,7 +58,6 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 
     @triton.jit
     def _emit(z, q_ptr, s_ptr, base, live, sel, first, M, ROWS, TM: tl.constexpr):
-        # rotate z's groups, one scale per activation row, int8 codes
         z = _digit(z, TM)
         z = _digit(z, TM)
         z = _digit(z, TM)
@@ -97,7 +93,6 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         TM: tl.constexpr,
     ):
         # x [M, K]; ADD: x += d * c[row] * g[col], stored to o. NORM: x / rms(x) * a[col] + b[col], else x * a[col].
-        # One program = ROWS whole rows, so a row's sums close inside the tile.
         first = tl.program_id(0) * ROWS
         t = tl.arange(0, TM)
         lr = t // NG
@@ -146,7 +141,6 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 
     @triton.jit(do_not_specialize = ["M"])
     def add(x_ptr, d_ptr, c_ptr, g_ptr, o_ptr, M, K, BLOCK: tl.constexpr):
-        # x + d * c[row] * g[col]
         row = tl.program_id(0)
         for k in range(0, K, BLOCK):
             col = k + tl.arange(0, BLOCK)
@@ -204,7 +198,6 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 
     @triton.jit(do_not_specialize = ["M"])
     def head_max(v_ptr, c_ptr, o_ptr, M, H, D: tl.constexpr, RB: tl.constexpr):
-        # largest |v| of each head over RB rows
         r0 = tl.program_id(0) * RB
         h = tl.program_id(1)
         row = r0 + tl.arange(0, RB)
@@ -377,8 +370,7 @@ _STATE: dict = {"cards": {}, "blocks": 0}
 
 
 def _probe(index: int) -> Optional[str]:
-    """Every kernel against float64 on card ``index``: codes by ``diffusion_native_rotq_sm75.close``, sums and float16
-    values to a few roundings."""
+    """Every kernel against float64 on card ``index``: None, else what differs."""
     import torch
 
     from .diffusion_moss_image import _rotate, _situ
@@ -464,7 +456,7 @@ def _log() -> Any:
 
 
 def ready(index: Any) -> bool:
-    """Card ``index`` is sm75, rotates int8 inputs in one kernel, and passed the check (made on the first call)."""
+    """Card ``index`` is sm75 and passed the check (made on the first call)."""
     if index is None or disabled():
         return False
     cards = _STATE["cards"]
@@ -502,6 +494,8 @@ def ready(index: Any) -> bool:
 
 def _tile(block: Any, x: Any) -> Optional[int]:
     """The int8 GEMM tile for this call, or None: the block keeps its own forward."""
+    if disabled() or not x.is_cuda or x.dim() != 3 or x.shape[0] != 1:
+        return None
     import torch
 
     from . import diffusion_fp16_attention as half
@@ -511,11 +505,7 @@ def _tile(block: Any, x: Any) -> Optional[int]:
     from . import diffusion_native_rotq_sm75 as rotq75
 
     if (
-        disabled()
-        or not x.is_cuda
-        or x.dim() != 3
-        or x.shape[0] != 1
-        or (torch.is_grad_enabled() and x.requires_grad)
+        (torch.is_grad_enabled() and x.requires_grad)
         # Q and K were proven to fit float16 by the install of this wrapper
         or port.dispatch_attention_fn is not half._attention
         or getattr(block.processor._attention_backend, "dtype", torch.float16) != torch.float16
@@ -534,8 +524,12 @@ def _tile(block: Any, x: Any) -> Optional[int]:
             or layer._forward_hooks
             or layer._forward_pre_hooks
             or layer.weight_q.device != x.device
-            or not rotq75._fits_fp16(layer, layer.weight_q, layer.weight_scale.view(torch.float32))
         ):
+            return None
+        weight, scale = layer.weight_q, layer.weight_scale.view(torch.float32)
+        if not cut.eligible(
+            weight, weight, scale, scale, None, torch.float16
+        ) or not rotq75._fits_fp16(layer, weight, scale):
             return None
     entry = rotq75._settled(x.device.index)
     return None if entry is None else entry.get(cut.native_point(x.shape[1]))
@@ -545,10 +539,10 @@ def forward(block: Any, x: Any, rope: tuple, modulation: Any) -> Optional[Any]:
     """``_Block.forward`` for one float32 row, or None: the caller runs its own."""
     import torch
 
-    tile = _tile(block, x)
-    if tile is None:
-        return None
     try:
+        tile = _tile(block, x)
+        if tile is None:
+            return None
         out = _forward(block, x, rope, modulation, tile)
     except torch.cuda.OutOfMemoryError:
         raise
