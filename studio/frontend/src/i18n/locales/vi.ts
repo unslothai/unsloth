@@ -8611,6 +8611,7 @@ export const vi = {
       changed:
         "Cuộc trò chuyện hoặc lời nhắc đã thay đổi. Hãy mở lại trình chỉnh sửa trước khi lưu.",
       characterChat: "Câu trả lời của nhân vật không dùng lời nhắc này; \"Xem lời nhắc\" cho thấy những gì chúng dùng. Nghiên cứu chuyên sâu vẫn đọc nó.",
+      assistantChat: "Ở đây câu trả lời và nghiên cứu chuyên sâu theo trợ lý, không theo lời nhắc này; \"Xem lời nhắc\" cho thấy những gì chúng dùng.",
     },
     sampling: {
       temperature: "Nhiệt độ",

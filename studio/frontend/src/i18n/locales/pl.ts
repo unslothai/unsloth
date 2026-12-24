@@ -8669,6 +8669,7 @@ export const pl = {
       clear: "Wyczyść",
       changed: "Czat lub prompt się zmienił. Otwórz edytor ponownie przed zapisaniem.",
       characterChat: "Odpowiedzi postaci nie używają tego promptu; „Pokaż prompt” pokazuje, czego używają. Dogłębne badanie nadal go czyta.",
+      assistantChat: "Odpowiedzi i dogłębne badanie kierują się tu asystentem, a nie tym promptem; „Pokaż prompt” pokazuje, czego używają.",
     },
     sampling: {
       temperature: "Temperatura",

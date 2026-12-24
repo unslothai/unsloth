@@ -8232,6 +8232,7 @@ export const zhTW = {
       clear: "清除",
       changed: "聊天或提示詞已變更。請重新開啟編輯器後再儲存。",
       characterChat: "角色回覆不會使用這個提示詞；「檢視提示詞」會顯示它們實際使用的內容。深度研究仍會讀取它。",
+      assistantChat: "這裡的回覆與深度研究會依照助理的指示，而不是這個提示詞；「檢視提示詞」會顯示它們實際使用的內容。",
     },
     sampling: {
       temperature: "溫度",

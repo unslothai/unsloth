@@ -8459,6 +8459,7 @@ export const sv = {
       clear: "Rensa",
       changed: "Chatten eller prompten har ändrats. Öppna redigeraren igen innan du sparar.",
       characterChat: "Karaktärers svar använder inte den här prompten; ”Visa prompt” visar vad de använder. Djupsökning läser den fortfarande.",
+      assistantChat: "Svar och djupsökning följer assistenten här, inte den här prompten; ”Visa prompt” visar vad de använder.",
     },
     sampling: {
       temperature: "Temperatur",

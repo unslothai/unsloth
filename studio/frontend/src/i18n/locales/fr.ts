@@ -8320,6 +8320,7 @@ export const fr = {
       clear: "Effacer",
       changed: "Le chat ou le prompt a changé. Rouvrez l'éditeur avant d'enregistrer.",
       characterChat: "Les réponses des personnages n'utilisent pas ce prompt ; « Voir le prompt » montre ce qu'elles utilisent. La recherche approfondie le lit toujours.",
+      assistantChat: "Ici, les réponses et la recherche approfondie suivent l'assistant, pas ce prompt ; « Voir le prompt » montre ce qu'elles utilisent.",
     },
     sampling: {
       temperature: "Température",

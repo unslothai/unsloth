@@ -78,6 +78,7 @@ from core.research.prompts import (
     _ATTACHMENTS_PROMPT,
     _MARCO_REPORT_GRAMMAR,
     _MARCO_REPORT_INSTRUCTION,
+    _NO_REPLY_PROMPT,
     _PAGE_PART_LABEL,
     _READ_ON_MARK,
     _READ_ON_PROMPT,
@@ -241,6 +242,15 @@ def _select_synthesis_report(content: str, reasoning: str) -> str:
 
 def _synthesis_needs_recovery(report: str, finish_reason: str | None) -> bool:
     return finish_reason == "length" or not report
+
+
+def _asks_back(content: str) -> bool:
+    """Neither the boundary nor headings: a question to the user, as instructions to ask first can bring."""
+    return (
+        bool(content.strip())
+        and _REPORT_BOUNDARY_MARKER not in content
+        and len(re.findall(r"(?m)^#{1,6} ", content)) < 2
+    )
 
 
 # Missing/unknown finish reasons may be a bare EOF, so only 'stop' counts as natural.
@@ -980,6 +990,18 @@ def _prompt_char_budget(reserve_tokens: int, inference: dict[str, Any] | None = 
         return None
     reserve = min(reserve_tokens, max(1, ctx // 2))
     return int(max(0, ctx - reserve) * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
+
+
+def _phase_system_prompt(base: str, run: dict) -> str:
+    config = run["config"]
+    instructions = str(config.get("instructions") or "")
+    total = _prompt_char_budget(_SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run))
+    # Up to half of what the phase's own rules leave, or no room stays for sources.
+    if total is not None and len(instructions) > (room := max(0, total - len(base)) // 2):
+        # Both ends stay: an assistant's role and reply language open its text, its last rules close it.
+        start, end = instructions[: room // 2], instructions[len(instructions) - room // 2 :]
+        config = {**config, "instructions": f"{start}\n[Instructions truncated]\n{end}"}
+    return _system_prompt_with_instructions(base, config)
 
 
 def _trimmable_budget(total: int | None, fixed_chars: int, hard_cap: int) -> int:
@@ -2559,11 +2581,10 @@ class ResearchSupervisor:
         if not question:
             raise ValueError("User message has no text to research")
         max_steps = int(run["config"]["budgets"]["maxSteps"])
-        planner_system = _system_prompt_with_instructions(
-            _planner_system_prompt(max_steps, run["config"].get("websitePolicy")),
-            run["config"],
-        )
         await _refresh_served_context_length(run)
+        planner_system = _phase_system_prompt(
+            _planner_system_prompt(max_steps, run["config"].get("websitePolicy")), run
+        )
         # The question needs its own budget: a pasted document arrives verbatim and would overflow planning.
         planning_total = _prompt_char_budget(
             _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
@@ -2850,13 +2871,13 @@ class ResearchSupervisor:
                     for source in sources
                 )
                 evidence = "\n\n".join(decision_notes)
-                decision_system = _system_prompt_with_instructions(
+                await _refresh_served_context_length(run)
+                decision_system = _phase_system_prompt(
                     _AGENT_SYSTEM_PROMPT
                     + (_READ_ON_PROMPT if unread else "")
                     + (f"\n\n{policy_prompt}" if policy_prompt else ""),
-                    run["config"],
+                    run,
                 )
-                await _refresh_served_context_length(run)
                 # A fixed 60k tail dwarfs small contexts and runs every step; overflow kills the run pre-synthesis.
                 decision_total = _prompt_char_budget(
                     _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
@@ -3306,12 +3327,12 @@ class ResearchSupervisor:
         )
         plan_json = json.dumps(run["plan"], ensure_ascii = False)
         attachments_prompt = _ATTACHMENTS_PROMPT if attachments else ""
-        audit_system = _system_prompt_with_instructions(
-            _SYNTHESIS_AUDIT_SYSTEM_PROMPT + attachments_prompt,
-            run["config"],
+        audit_system = _phase_system_prompt(
+            _SYNTHESIS_AUDIT_SYSTEM_PROMPT + attachments_prompt, run
         )
-        report_system = _system_prompt_with_instructions(
-            _REPORT_SYSTEM_PROMPT + attachments_prompt, run["config"]
+        no_reply_prompt = _NO_REPLY_PROMPT if run["config"].get("instructions") else ""
+        report_system = _phase_system_prompt(
+            _REPORT_SYSTEM_PROMPT + attachments_prompt + no_reply_prompt, run
         )
         catalog_chars = len("\n".join(web_entries)) + len("\n".join(document_entries))
         source_catalog, document_source_catalog = _fit_synthesis_catalogs(
@@ -3575,12 +3596,13 @@ class ResearchSupervisor:
                 max_tokens = synthesis_max_tokens,
                 on_partial = _keep_partial,
             )
+        asked_back = bool(run["config"].get("instructions")) and _asks_back(report)
         report = _select_synthesis_report(report, synthesis_reasoning)
         # Before the checks below, which can fail once the report already exists.
         _keep_draft(report, synthesis_finish_reason)
         await self._check_active(run["id"])
         truncation_notice = ""
-        if _synthesis_needs_recovery(report, synthesis_finish_reason):
+        if asked_back or _synthesis_needs_recovery(report, synthesis_finish_reason):
             recovery_reason = (
                 "exhausted its output budget"
                 if synthesis_finish_reason == "length"

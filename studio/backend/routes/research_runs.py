@@ -87,7 +87,8 @@ class CreateResearchRun(BaseModel):
     mcpSources: list[ResearchMcpSource] = Field(default_factory = list, max_length = 20)
     budgets: dict[str, int] | None = None
     websitePolicy: dict[str, list[str]] | None = None
-    instructions: str | None = Field(default = None, max_length = 32_000)
+    # An assistant's prompt joins several fields of up to 200,000 characters each.
+    instructions: str | None = Field(default = None, max_length = 1_000_000)
     question: str | None = Field(default = None, max_length = 2000)
     recoveredGenerationId: str | None = None
     # The owner's "stop when I close the tab": cancel the run once no tab has followed it for a

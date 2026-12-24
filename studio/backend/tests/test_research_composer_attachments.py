@@ -90,6 +90,8 @@ def _run(
     context_length = None,
     search: str = SEARCH,
     status: str = "completed",
+    instructions: str = "",
+    report: str = "## Findings\n\nBIRCH-114 had the highest yield.",
 ):
     from core import research_runs as worker
 
@@ -107,7 +109,7 @@ def _run(
             "model": "local-model",
             "inferenceRequest": {"model": "local-model"},
             "ragScope": None,
-            "instructions": "",
+            "instructions": instructions,
             "question": question,
             "budgets": {
                 "maxSteps": 2,
@@ -130,7 +132,9 @@ def _run(
         if phase == "planning":
             return json.dumps(PLAN), "", "stop", None
         if phase == "synthesis":
-            return "## Findings\n\nBIRCH-114 had the highest yield.", "", "stop", None
+            return report, "First <!-- UNSLOTH_FINAL_REPORT -->, then the text.", "stop", None
+        if phase == "synthesis_recovery":
+            return "# Recovered\n\nBIRCH-114 had the highest yield.", "", "stop", None
         return "not json", "", "stop", None
 
     monkeypatch.setattr(worker, "execute_tool", fake_execute_tool)
@@ -315,6 +319,57 @@ def test_research_without_attachments_keeps_its_prompts(research_home, monkeypat
     ):
         assert "<user_attachments>" not in _text(prompts, phase)
         assert prompts[phase][0][0]["content"].endswith(system)
+
+
+@pytest.mark.parametrize(
+    "reply, recovered",
+    [
+        ("Hello! What do you already know about birches?", True),
+        ("# Birches\n\nTall.\n\n## Yield\n\nBIRCH-114.", False),
+        ("<!-- UNSLOTH_FINAL_REPORT -->\nBIRCH-114 had the highest yield.", False),
+    ],
+)
+def test_instructions_that_ask_first_still_get_a_report(
+    research_home, monkeypatch, reply, recovered
+):
+    from core.research.prompts import _NO_REPLY_PROMPT
+
+    ask_first = "You are Teacher. First ask what the user already knows."
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [])],
+        instructions = ask_first,
+        report = reply,
+    )
+
+    for phase in ("planning", "synthesis_audit", "synthesis"):
+        system = prompts[phase][0][0]["content"]
+        assert f"<chat_instructions>\n{ask_first}\n</chat_instructions>" in system
+        assert system.endswith(_NO_REPLY_PROMPT) == (phase == "synthesis")
+    assert ("synthesis_recovery" in prompts) == recovered
+    assert research_db.get_run("run-1")["report"].startswith("# Recovered") == recovered
+
+
+@pytest.mark.parametrize("context_length", [4096, 16384, None])
+def test_long_chat_instructions_leave_room_for_the_research(
+    research_home, monkeypatch, context_length
+):
+    long = "Always reply in Spanish.\n" + "Be kind. " * 5_000 + "\nLast rule."
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [_document(PDF)])],
+        context_length = context_length,
+        instructions = long,
+    )
+
+    for phase in ("planning", "decision", "synthesis_audit", "synthesis"):
+        system, user = prompts[phase][0][0]["content"], prompts[phase][0][1]["content"]
+        assert "Always reply in Spanish.\n" in system and "\nLast rule." in system
+        assert (long in system) == (context_length is None)
+        if context_length is not None:
+            assert len(system) + len(user) <= context_length * 3
+    if context_length != 4096:
+        assert HIGH in _text(prompts, "synthesis")
 
 
 @pytest.mark.parametrize("context_length", [None, 8192])
