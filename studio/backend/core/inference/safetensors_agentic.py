@@ -68,6 +68,7 @@ from core.inference.mcp_images import (
 )
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
+from core.inference.turn_record import request_text
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
     RagSearchProgress,
@@ -668,6 +669,7 @@ def run_safetensors_tool_loop(
     # response in them.
     # Restored dicts are new; the branch matches by identity.
     _live_branch = list(conversation)
+    request = request_text(_live_branch)
     # Loop replies and tool results count, not its own user notices: a fit can evict the request
     # tool exchange to the archive, and the branch last user turn must stay the request.
     _live_branch_ids = {id(message) for message in _live_branch}
@@ -1883,6 +1885,8 @@ def run_safetensors_tool_loop(
                         reply_returns = True,
                     )
                 # No rolling fit downstream, so cap every tool result, not just retrieval.
+                if _accepts_kwarg(execute_tool, "request_text"):
+                    kwargs["request_text"] = request
                 if context_length and _accepts_kwarg(execute_tool, "result_budget_tokens"):
                     if _accepts_kwarg(execute_tool, "result_reader"):
                         kwargs["result_reader"] = result_reader_for(
