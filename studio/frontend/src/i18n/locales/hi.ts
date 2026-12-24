@@ -4913,6 +4913,11 @@ export const hi = {
         dockerUpdateCommand: "Docker अपडेट कमांड",
         dockerPullThenRecreate: "सबसे नई इमेज पर जाने के लिए उसे pull करें, फिर कंटेनर हटाएँ और उसी docker run कमांड और उन्हीं volumes के साथ फिर से शुरू करें। volumes Unsloth का डेटा रखते हैं:",
         dockerPullCommand: "docker pull कमांड",
+        dockerDataNotKept: "Unsloth का डेटा किसी नाम वाले volume या होस्ट के फ़ोल्डर पर नहीं है, इसलिए यह कंटेनर हटाने पर आपका अकाउंट, चैट, प्रोजेक्ट और ट्रेन किए गए मॉडल खो जाएँगे।",
+        dockerCopyData: "इन्हें बचाने के लिए, सबसे नई इमेज पर जाने से पहले इन्हें एक नए volume में कॉपी करें। यह कमांड पहले Unsloth को रोकता है। कंटेनर के दूसरे फ़ोल्डरों में सहेजी गई फ़ाइलें कॉपी नहीं होतीं। Windows पर इसे कमांड प्रॉम्प्ट (cmd) में चलाएँ, क्योंकि PowerShell कॉपी को खराब कर सकता है:",
+        dockerCopyDataCommand: "Docker कॉपी कमांड",
+        dockerPullThenAddVolume: "फिर सबसे नई इमेज pull करें, कंटेनर हटाएँ और उसी docker run कमांड में नीचे दिया गया volume विकल्प जोड़कर उसे फिर से शुरू करें:",
+        dockerVolumeOption: "docker run का volume विकल्प",
         desktopReady: "डेस्कटॉप ऐप अपडेट",
         desktopReadyDescription:
           "जाँचें कि डेस्कटॉप ऐप का कोई नया संस्करण उपलब्ध है या नहीं।",
