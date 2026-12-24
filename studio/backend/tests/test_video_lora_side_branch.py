@@ -510,6 +510,7 @@ def test_plan_and_load_stop_at_a_lora_they_may_not_read(monkeypatch, kind, quant
 
 def test_a_load_keeps_the_denoiser_it_planned_with_its_loras(tmp_path, monkeypatch):
     """The download already left the released shards out, so the load must not decide a second time."""
+    pytest.importorskip("diffusers")
     from core.inference import video as video_mod
 
     monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
