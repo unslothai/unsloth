@@ -18,10 +18,10 @@ cpu-linux|qwen38_27b_q4kxl|v00|g0|r32|auto  c=65536 np=4 b=- ub=- kv=-/- fa=on s
 cpu-linux|qwen38_27b_q4kxl|v00|g0|r64|auto  c=200960 np=4 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:3 fit=on ft=- ngl=- ncmoe=- moe=- share=- cram=17092 ckpt=5 load=none mmproj=mmproj-F16.gguf
 cpu-linux|qwen4_35b_a3b_iq3xxs|v00|g0|r16|auto  c=8192 np=1 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=0 ckpt=16 load=- mmproj=mmproj-F16.gguf repack=off
 cpu-linux|qwen4_35b_a3b_iq3xxs|v00|g0|r16|cpu_build_4g  c=8192 np=1 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=0 ckpt=16 load=- mmproj=mmproj-F16.gguf repack=off
-cpu-linux|qwen4_35b_a3b_iq3xxs|v00|g0|r32|auto  c=8192 np=1 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=2594 ckpt=26 load=- mmproj=mmproj-F16.gguf
+cpu-linux|qwen4_35b_a3b_iq3xxs|v00|g0|r32|auto  c=8192 np=4 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=2531 ckpt=6 load=- mmproj=mmproj-F16.gguf
 cpu-linux|qwen4_35b_a3b_iq3xxs|v00|g0|r64|auto  c=101120 np=4 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=- ckpt=13 load=none mmproj=mmproj-F16.gguf
 cpu-linux|qwen4_35b_a3b_q4kxl|v00|g0|r16|auto  c=8192 np=1 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=0 ckpt=16 load=- mmproj=mmproj-F16.gguf repack=off
-cpu-linux|qwen4_35b_a3b_q4kxl|v00|g0|r32|auto  c=8192 np=1 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=0 ckpt=26 load=- mmproj=mmproj-F16.gguf
+cpu-linux|qwen4_35b_a3b_q4kxl|v00|g0|r32|auto  c=8192 np=4 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=0 ckpt=6 load=- mmproj=mmproj-F16.gguf
 cpu-linux|qwen4_35b_a3b_q4kxl|v00|g0|r64|auto  c=65536 np=4 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=- ckpt=13 load=none mmproj=mmproj-F16.gguf
 cpu-linux|qwen4_35b_a3b_q4kxl|v00|g0|r64|pin_oi_lib  c=65536 np=4 b=- ub=- kv=-/- fa=on spec=ngram-mod,mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=- ckpt=13 load=none mmproj=mmproj-F16.gguf env=GGML_CPU_Q8_THREE=1,LLAMA_GRAMMAR_INDEX=1,LLAMA_GRAMMAR_TILES=1
 cuda-linux-cpubuild|gemma4_26b_a4b_q4kxl|v04|g3|r16|cpu_build_4g  c=8192 np=1 b=- ub=1120 kv=-/- fa=on spec=ngram-mod,mtp:3+md fit=on ft=- ngl=- ncmoe=- moe=- share=- cram=0 ckpt=5 load=- mmproj=mmproj-F16.gguf repack=off

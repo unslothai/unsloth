@@ -23786,6 +23786,25 @@ class LlamaCppBackend:
         architecture, named, _experts = scan
         return _lazy_read_bytes(architecture, named, mode)
 
+    def _table_bytes_on_fast_disk(
+        self,
+        model_path: Optional[str],
+        caps: Optional[Mapping[str, object]],
+        extra_args: Optional[Iterable[str]],
+    ) -> int:
+        """Lookup table bytes read from disk as needed, which need no RAM; 0 where that is slow (hard disk, network drive)."""
+        try:
+            lazy = self._lazy_read_host_bytes(
+                model_path, caps = caps, extra_args = extra_args, env = os.environ
+            )
+            if lazy <= 0:
+                return 0
+            from core.inference import page_read_ahead
+
+            return lazy if page_read_ahead._drive_is_fast(os.path.realpath(model_path)) else 0
+        except Exception:  # noqa: BLE001 -- unknown: the whole file counts
+            return 0
+
     def _lazy_auto_resolves_off(
         self,
         *,
@@ -31249,12 +31268,12 @@ class LlamaCppBackend:
         return largest if model_size > free_bytes else None
 
     @staticmethod
-    def _cpu_load_overflows_ram(model_size: Optional[int]) -> bool:
+    def _cpu_load_overflows_ram(model_size: Optional[int], on_disk_bytes: int = 0) -> bool:
         avail = LlamaCppBackend._available_system_memory_mib()
         if avail is None or not model_size:
             return False
         budget = avail - _HOST_RAM_HEADROOM_MIB - _LLAMA_SERVER_HOST_MIB
-        return model_size > budget * 1024 * 1024
+        return model_size - on_disk_bytes > budget * 1024 * 1024
 
     # The last launch's projected llama-server host RSS at peak; None when unpriced.
     _host_peak_estimate_bytes: Optional[int] = None
@@ -44204,7 +44223,10 @@ class LlamaCppBackend:
                         and n_parallel > 1
                         and intent.n_parallel_from_default
                         and _extra_args_n_parallel(extra_args, env = {}) is None
-                        and self._cpu_load_overflows_ram(model_size)
+                        and self._cpu_load_overflows_ram(
+                            model_size,
+                            self._table_bytes_on_fast_disk(model_path, server_caps, extra_args),
+                        )
                     ):
                         logger.info(
                             "Auto: serving slots reduced %d -> 1; the model runs on the CPU and "
