@@ -9835,9 +9835,14 @@ def _pin_budget_after_unload_mib(reclaimable_mib: int, **kwargs: Any) -> Optiona
     )
 
 
-def _pin_budget_mib(pageable: bool = False, reclaimable_mib: int = 0) -> Optional[int]:
+def _pin_budget_mib(
+    pageable: bool = False,
+    reclaimable_mib: int = 0,
+    commit_credit_mib: int = 0,
+) -> Optional[int]:
     """Pinnable host MiB leaving ``max(4 GiB, 15%)`` of the cgroup-capped total free, or None if unreadable.
-    ``pageable``: the same share for a copy that is not pinned (WSL2 bounds the pinned one further)."""
+    ``pageable``: the same share for a copy that is not pinned (WSL2 bounds the pinned one further).
+    ``commit_credit_mib``: Windows commit charge the pin gives back (``_mapped_commit_mib``)."""
     total = _host_ram_capacity_mib()
     available = _available_system_memory_mib()
     if total is None or available is None:
@@ -9849,7 +9854,7 @@ def _pin_budget_mib(pageable: bool = False, reclaimable_mib: int = 0) -> Optiona
         headroom = _windows_commit_headroom_mib()
         if headroom is None:
             return None
-        available = min(available, int(headroom) + reclaimable_mib)
+        available = min(available, int(headroom) + reclaimable_mib + commit_credit_mib)
     elif not pageable and _is_wsl2_nvidia() and not _WSL2_VIDEO_LOAD.is_set():
         reserve = max(reserve, int(int(total) * _WSL2_PIN_FREE_SHARE))
         locked = max(0, _locked_host_mib() - reclaimable_mib)
@@ -10007,6 +10012,7 @@ def _streamed_pin_plan(
     encoder_mib: int,
     logger: Any = None,
     device: Any = None,
+    commit_credit_mib: int = 0,
 ) -> tuple[bool, bool]:
     """(pin transformer, pin encoders), transformer first. ``device``: the onload target the pins serve."""
     forced = str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower()
@@ -10014,7 +10020,8 @@ def _streamed_pin_plan(
         return False, False
     if forced in ("1", "on", "true", "yes"):
         return True, True
-    budget = None if _pinned_memory_capped() else _pin_budget_mib()
+    credit = {"commit_credit_mib": commit_credit_mib} if commit_credit_mib else {}
+    budget = None if _pinned_memory_capped() else _pin_budget_mib(**credit)
     if budget is None or budget <= 0:
         pin_transformer = pin_encoders = False
     else:
@@ -10809,6 +10816,25 @@ def _mapped_region(address: int) -> Optional[tuple[int, int]]:
 def _mapped_file_base(address: int) -> Optional[int]:
     region = _mapped_region(address)
     return None if region is None else region[0]
+
+
+def _mapped_commit_mib(modules: Iterable[Any]) -> int:
+    """Windows: MiB of ``modules`` still mapped from their checkpoints. A mapping is charged to commit like a copy, and
+    an up-front pin releases it file by file, so the pin does not need that commit twice."""
+    if sys.platform != "win32":
+        return 0
+    try:
+        return (
+            sum(
+                int(t.nbytes)
+                for m in modules
+                for t in _unique_tensors(m)
+                if t.device.type == "cpu" and t.numel() and _mapped_file_base(t.data_ptr())
+            )
+            >> 20
+        )
+    except Exception:  # noqa: BLE001 - no credit: the stricter limit
+        return 0
 
 
 def _trim_mapping(base: int) -> None:
@@ -12639,9 +12665,12 @@ def _apply_group_offload(
         pin_streamed = (True, True)
         dit_pin_mib = 0
         partial_dits = False
-        if (stream_text_encoders or getattr(pipe, _PARTIAL_PIN_ATTR, False)) and (
-            "low_cpu_mem_usage" in _params
-        ):
+        # A torchao denoiser beside resident encoders keeps its up-front pin: its planner already checked the host RAM.
+        if (
+            stream_text_encoders
+            or getattr(pipe, _PARTIAL_PIN_ATTR, False)
+            or (use_stream and not any(_torchao_weight_classes(m) for m in streamed.values()))
+        ) and "low_cpu_mem_usage" in _params:
             # The streamed path PINS every offloaded parameter in host RAM when a copy stream is in use (diffusers
             # group_offloading `_init_cpu_param_dict`), which is a fine trade when group offload was already the plan.
             # Pin only what host RAM covers (unbounded pinning hurt #8188); unpinned re-pins on every onload.
@@ -12658,6 +12687,7 @@ def _apply_group_offload(
                 sum(enc_pin_mib(m) for m in streamed_encoders.values()),
                 logger,
                 device = onload,
+                commit_credit_mib = 0 if streamed_encoders else _mapped_commit_mib(streamed.values()),
             )
             if partial_dits:
                 pin_streamed = (False, pin_streamed[1])
@@ -12779,7 +12809,7 @@ def _apply_group_offload(
                     logger,
                 )
                 if (
-                    not defer
+                    (not defer or not stream_text_encoders)
                     and gkwargs.get("low_cpu_mem_usage", False)
                     and _late_denoiser_pin_enabled(module, use_stream, onload)
                     and _defer_late_denoiser_pin(pipe, module, onload, logger)
