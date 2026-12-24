@@ -1537,6 +1537,15 @@ _ROCM_SHORT_ROW_TOKENS = 512
 # Whole flex blocks stay on flex: it has a faster kernel for them, and only four such lengths to build.
 _ROCM_FLEX_BLOCK_TOKENS = 128
 _ROCM_SHORT_ROW_ENV_VAR = "UNSLOTH_ROCM_SHORT_ROW_SDPA"
+# Longer rows are padded to whole flex blocks, so one kernel serves 128 row lengths. The padded mask costs a
+# byte per token pair: above this size (one row of 8192 tokens, two of 5760) rows keep their exact length.
+_ROCM_WHOLE_BLOCK_MAX_MASK_BYTES = 64 * 1024 * 1024
+# A returning length earns its own kernel, which is a few percent faster per step than a padded one: after this many
+# masks (Gemma 3 builds two per step), or after the lower number if it is a large part of the run.
+_ROCM_OWN_KERNEL_MASKS = 64
+_ROCM_FREQUENT_MASKS = 8
+_ROCM_FREQUENT_SHARE = 1 / 8
+_ROCM_WHOLE_BLOCK_ENV_VAR = "UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS"
 
 
 def _rocm_short_rows_to_sdpa():
@@ -1562,8 +1571,8 @@ def _dense_block_mask(block_mask, batch_size, q_len, kv_len, device):
     return block_mask.mask_mod(batch, head, q_idx, kv_idx)
 
 
-def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
-    """SDPA output for a training call with a BlockMask over a short row, else None (the call stays on flex)."""
+def _rocm_training_block_mask(query, key, value, args, kwargs):
+    """The BlockMask of a plain large-head training call whose length is not a whole number of flex blocks, else None."""
     from torch.nn.attention.flex_attention import BlockMask
 
     block_mask = args[0] if len(args) > 0 else kwargs.get("attention_mask", None)
@@ -1577,12 +1586,20 @@ def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
         return None
     if any(kwargs.get(name) is not None for name in ("softcap", "s_aux", "position_bias")):
         return None
-    tokens = query.shape[2]
-    if tokens != key.shape[2] or tokens > _ROCM_SHORT_ROW_TOKENS:
-        return None
-    if tokens % _ROCM_FLEX_BLOCK_TOKENS == 0:
+    if query.shape[2] != key.shape[2] or query.shape[2] % _ROCM_FLEX_BLOCK_TOKENS == 0:
         return None
     if block_mask.kv_num_blocks.shape[1] != 1:  # one mask per head
+        return None
+    return block_mask
+
+
+def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
+    """SDPA output for a training call with a BlockMask over a short row, else None (the call stays on flex)."""
+    tokens = query.shape[2]
+    if tokens > _ROCM_SHORT_ROW_TOKENS:
+        return None
+    block_mask = _rocm_training_block_mask(query, key, value, args, kwargs)
+    if block_mask is None:
         return None
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
@@ -1596,6 +1613,90 @@ def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
         dropout = kwargs.get("dropout", 0.0),
         scaling = args[1] if len(args) > 1 else kwargs.get("scaling", None),
     )
+
+
+def _rocm_flex_whole_blocks():
+    """Read at wrap time. UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS=0 turns it off."""
+    return _is_hip_build() and os.environ.get(_ROCM_WHOLE_BLOCK_ENV_VAR, "").strip() != "0"
+
+
+def _earns_own_kernel(lengths_seen, key):
+    """True for the first length, so a run with one row length never changes, and for one that keeps coming back."""
+    count = lengths_seen[key] = lengths_seen.get(key, 0) + 1
+    if key == next(iter(lengths_seen)) or count > _ROCM_OWN_KERNEL_MASKS:
+        return True
+    if count <= _ROCM_FREQUENT_MASKS:
+        return False
+    return count >= _ROCM_FREQUENT_SHARE * sum(lengths_seen.values())
+
+
+def _whole_block_mask(block_mask, batch_size, tokens, padded, device, lengths_seen):
+    """The same BlockMask over `padded` tokens with the added rows and columns masked, or None for a length with its
+    own kernel. Decided once per mask: every layer and every checkpoint recompute of a step must agree."""
+    # With the model split over several GPUs each layer gets a new copy of the BlockMask; the copies share mask_mod.
+    owner = block_mask.mask_mod
+    if getattr(owner, "__closure__", None) is None:
+        owner = block_mask
+    decided = getattr(owner, "_unsloth_whole_blocks", None)
+    if decided is None:
+        decided = owner._unsloth_whole_blocks = {}
+    key = (batch_size, tokens)
+    if key not in decided:
+        decided[key] = None if _earns_own_kernel(lengths_seen, key) else {}
+    per_device = decided[key]
+    if per_device is None:
+        return None
+    if device in per_device:
+        return per_device[device]
+    # Inference tensors break a later backward.
+    with torch.inference_mode(False), torch.no_grad():
+        dense = _dense_block_mask(block_mask, batch_size, tokens, tokens, device)[:, 0]
+        dense = dense.expand(batch_size, tokens, tokens)
+        visible = torch.zeros((batch_size, padded, padded), dtype = torch.bool, device = device)
+        visible[:, :tokens, :tokens] = dense
+
+    def mask_mod(b, h, q_idx, kv_idx):
+        return visible[b, q_idx, kv_idx]
+
+    # The block lists stay valid: they count started blocks, and a started block is never listed as fully visible.
+    whole = copy.copy(block_mask)
+    whole.__dict__.pop("_unsloth_whole_blocks", None)  # no reference cycle through the copy
+    whole.seq_lengths = (padded, padded)
+    whole.mask_mod = mask_mod
+    per_device[device] = whole
+    return whole
+
+
+def _whole_block_inputs(query, key, value, args, kwargs, lengths_seen):
+    """The call padded to whole flex blocks as (query, key, value, args, kwargs), or None to leave it as it is."""
+    # Inside a graph the enclosing compile owns the lengths.
+    if torch.compiler.is_compiling():
+        return None
+    tokens = query.shape[2] if _is_4d(query) else 0
+    padded = -(-tokens // _ROCM_FLEX_BLOCK_TOKENS) * _ROCM_FLEX_BLOCK_TOKENS
+    if tokens <= _ROCM_FLEX_BLOCK_TOKENS or (
+        query.shape[0] * padded * padded > _ROCM_WHOLE_BLOCK_MAX_MASK_BYTES
+    ):
+        return None
+    block_mask = _rocm_training_block_mask(query, key, value, args, kwargs)
+    if block_mask is None or tuple(block_mask.seq_lengths) != (tokens, tokens):
+        return None
+    if tuple(block_mask.BLOCK_SIZE) != (_ROCM_FLEX_BLOCK_TOKENS, _ROCM_FLEX_BLOCK_TOKENS):
+        return None
+    whole = _whole_block_mask(
+        block_mask, query.shape[0], tokens, padded, query.device, lengths_seen
+    )
+    if whole is None:
+        return None
+    query, key, value = (
+        torch.nn.functional.pad(tensor, (0, 0, 0, padded - tokens))
+        for tensor in (query, key, value)
+    )
+    if len(args) > 0:
+        args = (whole,) + tuple(args[1:])
+    else:
+        kwargs = dict(kwargs, attention_mask = whole)
+    return query, key, value, args, kwargs
 
 
 _CAUSAL_BLOCK_MASKS = {}
@@ -1696,6 +1797,8 @@ def _wrap_flex_attention_forward(flex_attention_forward):
         return flex_attention_forward
 
     short_rows_to_sdpa = _rocm_short_rows_to_sdpa()
+    whole_blocks = _rocm_flex_whole_blocks()
+    lengths_seen = {}
     tuned_bwd_device_ok = _flex_tuned_bwd_device_ok()
     small_smem_device_ok = _flex_small_smem_device_ok()
     small_smem_autocasts = small_smem_device_ok and _flex_autocasts_cuda_inputs()
@@ -1722,6 +1825,12 @@ def _wrap_flex_attention_forward(flex_attention_forward):
             output = _short_row_sdpa_forward(module, query, key, value, args, kwargs)
             if output is not None:
                 return output
+        tokens = None
+        if whole_blocks:
+            padded_call = _whole_block_inputs(query, key, value, args, kwargs, lengths_seen)
+            if padded_call is not None:
+                tokens = query.shape[2]
+                query, key, value, args, kwargs = padded_call
         requested = kwargs.get("kernel_options") or {}
         if not isinstance(requested, dict):
             requested = dict(requested)
@@ -1829,7 +1938,14 @@ def _wrap_flex_attention_forward(flex_attention_forward):
                 else:
                     kernel_options = dict(requested)
             kwargs["kernel_options"] = kernel_options
-        return flex_attention_forward(module, query, key, value, *args, **kwargs)
+        output = flex_attention_forward(module, query, key, value, *args, **kwargs)
+        if tokens is None:
+            return output
+        # (batch, tokens, heads, head_dim) and the logsumexp as (batch, heads, tokens)
+        attention, logsumexp = output
+        if logsumexp is not None:
+            logsumexp = logsumexp[..., :tokens]
+        return attention[:, :tokens], logsumexp
 
     unsloth_flex_attention_forward._unsloth_flex_kernel_options = True
     unsloth_flex_attention_forward._unsloth_maskless_causal_sdpa = _FLEX_MASKLESS_SDPA_ENABLED
@@ -5072,6 +5188,10 @@ from transformers.modeling_utils import logger as transformers_logger
 from ._windows_safetensors import patch_windows_safetensors_pread
 
 patch_windows_safetensors_pread()
+
+from ._large_file_maps import patch_private_file_maps
+
+patch_private_file_maps()
 
 # Faster safetensors loads on UMA GPUs; the lazy gate keeps this import fork-safe (no CUDA init). No-op off-UMA, opt out with UNSLOTH_DISABLE_UMA_CLONE_LOAD=1.
 from ._uma_safetensors import patch_unified_memory_safetensors_load
@@ -8684,6 +8804,9 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         # Before anything is sharded: a prebuilt Muon (or args.optim naming one) would orthogonalize shards.
         from ..parallel_capabilities import _optimizer_name, refuse_shard_unaware_optimizer
 
+        if tp_env_set:
+            from .tp_native import tp_refuse_swapped_layers
+            tp_refuse_swapped_layers(model)
         optimizer = _prebuilt_optimizer(trainer, init, args, kwargs)
         if optimizer is None:
             optimizer = _optimizer_name(
@@ -8703,7 +8826,7 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     ):
         return
     from ..parallel_env import env_cp_backend, env_cp_size
-    from ..parallel_capabilities import check_layout
+    from ..parallel_capabilities import check_layout, settle_pipeline_moe_defaults
 
     cp = env_cp_size()
     if cp > 1 and not getattr(type(trainer), "__unsloth_context_parallel__", False):
@@ -8737,6 +8860,7 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
         if isinstance(override, (tuple, list)) and override and isinstance(override[0], type):
             optimizer_cls = override[0]
+    settle_pipeline_moe_defaults(layout, type(trainer), model, training_args)
     check_layout(
         layout, type(trainer), model, training_args, cp_backend = backend, optimizer = optimizer_cls
     )
@@ -15424,12 +15548,7 @@ def _give_back_after_oom(trainer, planner, marks):
         or not _drop_partial_grads(trainer.model, marks)
     ):
         return None
-    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
-    if zoo_gc is not None:
-        # The aborted graph is gone: the next checkpointed layer is the first of a new one.
-        zoo_gc.CURRENT_GC_INDEX = 0
-        zoo_gc.BACKWARD_PASS = True
-        _AutoCheckpointSkip._recount_offload()
+    _checkpoint_calls_start_over(recount = True)
     again = kept and planner.checkpoint_all()
     if cached:
         cache.clear_dequant_cache(oom = True)
@@ -15437,6 +15556,58 @@ def _give_back_after_oom(trainer, planner, marks):
         if cache.STATS["oom_clears"] > 1:
             cache._DISABLED = True
     return "less" if again else "kept" if kept else "cached"
+
+
+def _checkpoint_calls_start_over(recount):
+    import sys
+    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    if zoo_gc is not None:
+        zoo_gc.CURRENT_GC_INDEX = 0
+        zoo_gc.BACKWARD_PASS = True
+        # An unfinished count is wrong; a finished one stays right for the batches that still run together.
+        if recount or getattr(zoo_gc, "FIRST_PASS", True):
+            _AutoCheckpointSkip._recount_offload()
+
+
+def _step_draws_random(trainer, state):
+    """Dropout: rows alone draw other masks than the batch, so loss and random state would differ."""
+    _, cpu, cuda, _ = state
+    if not torch.equal(cpu, torch.get_rng_state()):
+        return True
+    if cuda is not None and any(
+        not torch.equal(a, b) for a, b in zip(cuda, torch.cuda.get_rng_state_all())
+    ):
+        return True
+    for m in trainer.model.modules():
+        p = m.p if isinstance(m, torch.nn.modules.dropout._DropoutNd) else None
+        p = getattr(m, "attention_dropout", None) if p is None else p
+        if m.training and isinstance(p, (int, float)) and p > 0:
+            return True
+    return False
+
+
+def _rows_alone_after_oom(trainer, marks, state):
+    import sys
+
+    varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+    held = trainer.__dict__
+    last = None if varlen_pack is None else held.pop(varlen_pack.TOGETHER, None)
+    if last is None:
+        return None
+    # KTO: the forward that holds the activations, not a shorter one without gradients after it.
+    failed = last[1] or last[0]
+    if (
+        failed >= held.get(varlen_pack.ALONE_FROM, math.inf)
+        or varlen_pack.rows_alone_mode() != "auto"
+        or marks is None
+        or _step_runs_once(trainer)
+        or _step_draws_random(trainer, state)
+        or not _drop_partial_grads(trainer.model, marks)
+    ):
+        return None
+    _checkpoint_calls_start_over(recount = False)
+    held[varlen_pack.ALONE_FROM] = failed
+    return "rows"
 
 
 def _oom_retry_covers(trainer):
@@ -15449,9 +15620,37 @@ def _oom_retry_covers(trainer):
     return plan.RETRY_ALWAYS if micro_batches == 1 and not chunks else plan.RETRY_MOSTLY
 
 
-def _retry_step_on_oom(training_step):
-    """Runs a step that ran out of memory once more, without what Unsloth kept on the GPU only for speed."""
+def _before_oom_retry(trainer, state, freed):
+    import gc
 
+    gc.collect()
+    torch.cuda.empty_cache()
+    _restore_step_state(trainer, state)
+    if freed == "rows":
+        if trainer.__dict__.get("_unsloth_rows_alone_said", False):
+            return
+        trainer.__dict__["_unsloth_rows_alone_said"] = True
+        note = (
+            "Out of memory with all answers of the batch in one forward. Retrying this step one answer at a time, "
+            "as for every batch of this size or longer from now on: same loss and gradients, less memory. "
+            "UNSLOTH_PREFERENCE_ROWS_ALONE = 1 always does this, 0 never."
+        )
+    elif freed == "cached":
+        note = (
+            "Out of memory while decoded 4-bit weights were cached in free GPU memory. Retrying this step without "
+            "them. UNSLOTH_NF4_DEQUANT_CACHE = 0 never caches them."
+        )
+    else:
+        note = (
+            "Out of memory while gradient checkpointing kept some decoder layers' activations. Retrying this step "
+            "with every layer recomputed, "
+            + ("then keeping fewer. " if freed == "less" else "and training on that way. ")
+            + "UNSLOTH_GC_KEEP_LAYERS = 0 always recomputes them."
+        )
+    print("Unsloth: " + note)
+
+
+def _retry_step_on_oom(training_step):
     @functools.wraps(training_step)
     def _unsloth_training_step_retrying_oom(self, *args, **kwargs):
         import sys
@@ -15472,30 +15671,32 @@ def _retry_step_on_oom(training_step):
             marks = {}
         else:
             marks = None if planner is None else planner.grad_marks()
-        state = _step_state(self)
+        state, freed = _step_state(self), None
+        varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+        if varlen_pack is not None:
+            adds = marks != {} and not _step_runs_once(self)
+            self.__dict__[varlen_pack.ADDS_TO_GRADS] = adds
+            varlen_pack.step_starts(self)
         try:
-            return training_step(self, *args, **kwargs)
-        except torch.cuda.OutOfMemoryError:
-            freed = _give_back_after_oom(self, planner, marks)
-            if freed is None:
-                raise
-        # Outside the handler: the traceback, and with it the aborted graph, is gone.
-        del marks
-        import gc
-
-        gc.collect()
-        torch.cuda.empty_cache()
-        _restore_step_state(self, state)
-        print(
-            "Unsloth: Out of memory while gradient checkpointing kept some decoder layers' activations. Retrying this "
-            "step with every layer recomputed, "
-            + ("then keeping fewer. " if freed == "less" else "and training on that way. ")
-            + "UNSLOTH_GC_KEEP_LAYERS = 0 always recomputes them."
-            if freed != "cached"
-            else "Unsloth: Out of memory while decoded 4-bit weights were cached in free GPU memory. Retrying this step "
-            "without them. UNSLOTH_NF4_DEQUANT_CACHE = 0 never caches them."
-        )
-        return training_step(self, *args, **kwargs)
+            while True:
+                try:
+                    return training_step(self, *args, **kwargs)
+                except torch.cuda.OutOfMemoryError:
+                    if varlen_pack is not None:
+                        marks = varlen_pack.restore_held_grads(self, marks)
+                    if freed == "rows":
+                        raise
+                    freed = None if freed else _give_back_after_oom(self, planner, marks)
+                    freed = freed or _rows_alone_after_oom(self, marks, state)
+                    if freed is None:
+                        raise
+                # Outside the handler: the traceback, and with it the aborted graph, is gone.
+                _before_oom_retry(self, state, freed)
+                state = _step_state(self)
+        finally:
+            if varlen_pack is not None:
+                self.__dict__.pop(varlen_pack.HELD_GRADS, None)
+                self.__dict__[varlen_pack.ADDS_TO_GRADS] = False
 
     return _unsloth_training_step_retrying_oom
 

@@ -141,11 +141,33 @@ def test_auto_mode_never_pads_under_context_parallel(monkeypatch):
     assert bc.BUCKET_STATS["extra_tokens"] == 0
 
 
-def test_auto_mode_pads_only_padded_rows_on_several_ranks(monkeypatch):
-    """Auto mode never graphs packed rows under DDP / FSDP2; padded rows still use buckets there."""
+@pytest.mark.parametrize(
+    "session, moe, env, length",
+    [
+        ({"kind": "DDP", "why": None}, False, True, 112),
+        ({"why": None}, False, True, 112),
+        ({"kind": "FSDP2", "why": None}, False, True, 112),
+        ({"kind": "FSDP2", "why": "FSDP2 CPU offload"}, False, True, 100),
+        ({"kind": "DeepSpeed", "why": None}, False, True, 100),
+        ({"kind": "DDP", "why": None}, True, True, 100),
+        ({"kind": "DDP", "why": None}, False, False, 100),
+        (None, False, True, 100),
+    ],
+)
+def test_several_ranks_pad_packed_rows_only_where_graphs_may_follow(
+    monkeypatch, session, moe, env, length
+):
     monkeypatch.setattr(bc, "_auto_world", lambda: 2)
+    monkeypatch.setattr(bc, "_AUTO_DIST_PACKED", env)
+    trainer = type("SFTTrainer", (), {})()
+    monkeypatch.setattr(bc, "_TRAINER", [weakref.ref(trainer)])
+    bc._CUDAGRAPH_STATE["auto"].update(ddp = session, moe = moe)
     out = bc.bucket_training_inputs(_Model().train(), _packed())
-    assert out["input_ids"].shape == (1, 100) and out["packed_seq_lengths"].tolist() == [60, 40]
+    assert out["input_ids"].shape == (1, length)
+    assert out["packed_seq_lengths"].tolist() == [60, 40] + [12] * (length == 112)
+    assert (
+        bc.packed_row_bucket()(100) == 100
+    )  # rows packed inside the model (DPO, KTO) keep their length
     ids = torch.randint(10, 50, (2, 100))
     padded = {"input_ids": ids, "attention_mask": torch.ones_like(ids), "labels": ids.clone()}
     assert bc.bucket_training_inputs(_Model().train(), padded)["input_ids"].shape == (2, 112)

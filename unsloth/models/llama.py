@@ -35,7 +35,12 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
-from ._decode_promote import generate_with_decode_promote, demote_for_training
+from ._decode_promote import (
+    generate_with_decode_promote,
+    demote_for_training,
+    before_cache_growth,
+    layers_lifted,
+)
 from ._utils import __version__, importlib_version
 from ._utils import move_to_device
 from ._utils import per_layer_device, refresh_moved_layer_devices
@@ -2186,6 +2191,8 @@ def _LlamaModel_fast_forward_inference(
 
         next_decoder_cache = []
         block_swap = getattr(self.model.layers, "_unsloth_block_swap", None)
+        if block_swap is not None and static is None:
+            before_cache_growth(self, self.model.layers, block_swap, kv_seq_len, past_key_values)
         refresh_moved_layer_devices(self.model.layers, block_swap)
 
         for idx, decoder_layer in enumerate(self.model.layers):
@@ -3614,6 +3621,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
                 else:
                     plan, token = _decode_graphs.plan_call(
                         self, ids, dtype, KV_CACHE_INCREMENT, plan_len, bsz = bsz, eager = short,
+                        lifted = layers_lifted(self),
                     )  # fmt: skip
                     if short:
                         plan, token = "eager", None

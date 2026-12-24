@@ -1320,7 +1320,7 @@ test("a collapsed sidebar section is not published for the chords", async () => 
 test("the MCP chord does not live behind the MCP pill", async () => {
   const button = await readSrcAsync("features/chat/mcp-composer-button.tsx");
   // MCP ships off and the pill only renders once on, so the chord mounts with the chat instead.
-  const pill = button.indexOf("export function AppsSkillsComposerButton");
+  const pill = button.indexOf("export function McpComposerButton");
   const mount = button.indexOf("export function AppsPageShortcut");
   assert.ok(pill !== -1 && mount > pill, "the mount moved");
   assert.ok(

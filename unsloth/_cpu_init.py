@@ -50,6 +50,11 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+from .import_fixes import fix_compressed_tensors_kv_cache_in_training
+
+fix_compressed_tensors_kv_cache_in_training()
+del fix_compressed_tensors_kv_cache_in_training
+
 # FP8 checkpoints dequantize on CPU: cast their tensors to the requested dtype, as the GPU route does.
 from .import_fixes import fix_transformers_fp8_modulelist_experts
 
@@ -367,6 +372,9 @@ def _attach_cpu_lora_gguf(model):
                 outtype = save._lora_gguf_outtype(quantization_method),
                 token = kwargs.get("token"),
             )
+        _load_by_file(
+            "_cpu_deepseek_v41_lora_gguf", "models", "deepseek_v41", "lora_gguf.py"
+        ).refuse_merged_deepseek_v41_gguf(self)
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
         with _gguf_packed_module().gguf_source_tokenizer_for_export(self):
             return export(
@@ -657,7 +665,15 @@ def _cpu_from_pretrained(
         _register_cpu_glm5_next(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
-    with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
+    tokenizer_hub = contextlib.nullcontext()
+    if kwargs.get("gguf_file"):
+        tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(
+            kwargs.get("model_name", args[0] if args else None),
+            kwargs.get("token"),
+            kwargs.get("local_files_only"),
+            kwargs.get("cache_dir"),
+        )
+    with packed_load or contextlib.nullcontext(), tokenizer_overrides, tokenizer_hub, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):
         # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
@@ -1606,6 +1622,22 @@ def _cpu_router_collate(collator, examples):
     return batch
 
 
+def _cpu_pack_short_convs(args, kwargs):
+    # Before unsloth_zoo's probe: stock LFM2 torch convs mix packed examples and would turn packing off.
+    model = kwargs.get("model", args[0] if args else None)
+    config = kwargs.get("args", args[1] if len(args) > 1 else None)
+    if not (getattr(config, "packing", False) or getattr(config, "padding_free", False)):
+        return
+    if not isinstance(model, torch.nn.Module) or not any(
+        "ShortConv" in type(m).__name__ for m in model.modules()
+    ):
+        return
+    from .utils.packing import _iter_stateful_mixers, patch_hybrid_linear_attention_varlen
+
+    if all(kind == "short_conv" for _, kind in _iter_stateful_mixers(model)):
+        patch_hybrid_linear_attention_varlen(model)
+
+
 def _install_cpu_context_parallel():
     # context_parallel loads the GPU model stack, so load it lazily on the first trainer requesting CP;
     # that trainer gets CP or an error before __init__, never silent plain DDP.
@@ -1730,6 +1762,8 @@ def _install_cpu_context_parallel():
         if init is None:
             # context_parallel_size = 1 / None opts out, but stock TRL still rejects the keyword.
             init = cp_fields_into_config if any(key in kwargs for key in cp_keys) else original_init
+        if not requested:
+            _cpu_pack_short_convs(args, kwargs)
         init(self, *args, **kwargs)
         manager = getattr(self, "_context_parallel_manager", None)
         ulysses = manager is not None and manager.backend == "ulysses"
