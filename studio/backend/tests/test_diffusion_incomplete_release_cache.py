@@ -19,11 +19,7 @@ from core.inference.diffusion_families import (
 )
 from core.inference.diffusion_memory import OFFLOAD_NONE, DeviceMemory
 
-# A sibling test may put this directory on sys.path and import this file top-level.
-try:
-    from ._sparse_file import extend_sparse
-except ImportError:
-    from _sparse_file import extend_sparse
+from ._sparse_file import extend_sparse
 
 MIRROR = "unsloth/FLUX.1-dev"
 UPSTREAM = "black-forest-labs/FLUX.1-dev"

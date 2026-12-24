@@ -22,11 +22,7 @@ from .test_video_routes import (  # noqa: F401 -- fixtures
 )
 from utils import host_memory
 
-# A sibling test may put this directory on sys.path and import this file top-level.
-try:
-    from ._sparse_file import extend_sparse
-except ImportError:
-    from _sparse_file import extend_sparse
+from ._sparse_file import extend_sparse
 
 GIB = 1024**3
 REPO = "unsloth/MiniMax-H3-GGUF"

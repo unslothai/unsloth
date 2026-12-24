@@ -14,11 +14,7 @@ from pathlib import Path
 
 import pytest
 
-# A sibling test may put this directory on sys.path and import this file top-level.
-try:
-    from ._sparse_file import extend_sparse
-except ImportError:
-    from _sparse_file import extend_sparse
+from ._sparse_file import extend_sparse
 
 # Stub heavy deps before import; test_backend_tests_stub_heavy_imports.py enforces this.
 

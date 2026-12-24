@@ -16,11 +16,7 @@ import core.inference.diffusion_compat as diffusion_compat
 import core.inference.llama_cpp as llama_cpp
 from .test_mmproj_placement_policy import GIB, _backend, _launch
 
-# A sibling test may put this directory on sys.path and import this file top-level.
-try:
-    from ._sparse_file import extend_sparse
-except ImportError:
-    from _sparse_file import extend_sparse
+from ._sparse_file import extend_sparse
 
 REPO = "org/Muse-GGUF"
 MODEL, F16, Q8, Q4 = "Muse-Q4_K_S.gguf", "mmproj-F16.gguf", "mmproj-Q8_0.gguf", "mmproj-Q4_K_M.gguf"

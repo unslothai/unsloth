@@ -10,11 +10,7 @@ import pytest
 import core.inference.llama_cpp as L
 from core.inference.llama_cpp import LlamaCppBackend
 
-# A sibling test may put this directory on sys.path and import this file top-level.
-try:
-    from ._sparse_file import extend_sparse
-except ImportError:
-    from _sparse_file import extend_sparse
+from ._sparse_file import extend_sparse
 
 MIB = 1024**2
 Q4_K, Q8_0, IQ2_XXS, BF16, MXFP4, MXFP8 = 12, 8, 16, 30, 39, 63

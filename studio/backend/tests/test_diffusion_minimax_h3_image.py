@@ -18,11 +18,7 @@ from pathlib import Path
 
 import pytest
 
-# A sibling test may put this directory on sys.path and import this file top-level.
-try:
-    from ._sparse_file import extend_sparse
-except ImportError:
-    from _sparse_file import extend_sparse
+from ._sparse_file import extend_sparse
 
 _BACKEND = Path(__file__).resolve().parents[1]
 for p in (_BACKEND, Path(__file__).resolve().parent):

@@ -32,11 +32,7 @@ from core.inference.sd_cpp_args import (
     sd_cpp_vae_tile_size_in_pixels,
 )
 
-# A sibling test may put this directory on sys.path and import this file top-level.
-try:
-    from ._sparse_file import extend_sparse
-except ImportError:
-    from _sparse_file import extend_sparse
+from ._sparse_file import extend_sparse
 
 PIXEL_HELP = (
     "  --vae-tile-size                          tile size for vae encode and decode in image pixels, format [W]x[H] or [S]\n"
