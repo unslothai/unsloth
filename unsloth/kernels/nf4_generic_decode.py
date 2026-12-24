@@ -23,7 +23,7 @@ _DTYPES = (torch.float16, torch.bfloat16)
 # leaves its compiled region for it, which costs a little, so the kernel must win clearly. ms per token, bitsandbytes / ours:
 #   RTX 5060 Ti, 4 rows: Gemma 4 E4B 35.1 / 27.4, Gemma 3 4B 31.4 / 25.5, Gemma 3 1B 10.7 / 10.3; one 2560 x 10240 weight
 #     161 / 111 us. 2 rows: E4B 22.0 / 23.6. 3 rows: Gemma 3 1B 9.62 / 9.75.
-#   RTX 4090, 4 rows: Gemma 4 12B (3840 x 15360) 31.2 / 27.4, but E4B 16.6 / 16.7 and Gemma 3 4B (both 2560 x 10240)
+#   RTX 4090, 4 rows: Gemma 4 12B (3840 x 15360) 37.1 / 30.5, but E4B 16.6 / 16.7 and Gemma 3 4B (both 2560 x 10240)
 #     16.6 / 16.6. 1 row: E4B 12.2 / 12.7.
 # A GPU that is not listed keeps bitsandbytes. Fixed like _GEMV_ROWS_BY_ARCH, not timed at the first decode: the kernels
 # round differently, so a timed choice could change the tokens from run to run.
