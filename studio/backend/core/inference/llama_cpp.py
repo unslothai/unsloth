@@ -16452,27 +16452,22 @@ _HIP_PROMPT_GFX11_MOE = {
 
 
 def _hip_prompt_gfx11_moe(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
-    if not model or not _hip_prompt_kernels_f16_kv(cmd, env):
-        return False
-    from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
-
-    keys = (f"{arch}.embedding_length", f"{arch}.expert_count")
-    dims = read_gguf_ints(str(model), keys)
-    return tuple(dims.get(key) for key in keys) == _HIP_PROMPT_GFX11_MOE[arch][0]
+    width, experts = _HIP_PROMPT_GFX11_MOE[arch][0]
+    return _hip_prompt_kernels_f16_kv(cmd, env) and _argv_gguf_ints_match(
+        cmd, env, {f"{arch}.embedding_length": width, f"{arch}.expert_count": experts}
+    )
 
 
 def _argv_gguf_ints_match(
-    cmd: Sequence[str], env: Mapping[str, str], *measured: Mapping[str, int]
+    cmd: Sequence[str], env: Mapping[str, str], want: Mapping[str, int]
 ) -> bool:
-    """The GGUF header of the launch has every value of one of ``measured``; False if unreadable."""
+    """The launch's GGUF header holds every value of ``want``; False if unreadable."""
     model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
     if not model:
         return False
     from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
 
-    found = read_gguf_ints(str(model), {key for want in measured for key in want})
-    return any(all(found.get(key) == n for key, n in want.items()) for want in measured)
+    return read_gguf_ints(str(model), want) == want
 
 
 def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
@@ -16645,8 +16640,8 @@ def _cpu_has_avx512_vnni() -> bool:
     return False
 
 
-def _qwen38_27b_with_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Measured on Linux only: whole on the card, drafting with the MTP layer in the model file."""
+def _qwen35_27b_with_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Qwen3.8-27B and the same-shaped Qwen3.5 / 3.6-27B MTP files, whole on the card (measured on Linux only)."""
     return (
         sys.platform.startswith("linux")
         and _argv_fully_gpu_resident(cmd, env)
@@ -17029,15 +17024,14 @@ _PIN_OPT_INS = (
         single_gpu = False,
         when = _argv_keeps_projector_on_gpu,
     ),
-    # Matrix products of checked drafts. Qwen3.8-27B (qwen35) with MTP on one R9700, Linux: time per step -10% with MULTI,
-    # prompts level, KLD to the CPU unchanged. Other sizes, models and Radeon generations stay as they are.
+    # unslothai/llama.cpp#916, measured with MULTI: Qwen3.8-27B MTP, one R9700, time per step -10%, KLD unchanged.
     _PinOptIn(
         "GGML_HIP_MMVQ_WIDE",
         "UNSLOTH_HIP_MMVQ_WIDE",
         _GGML_GPU_LIB_GLOBS["hip"],
         frozenset({"qwen35"}),
         backends = frozenset({"rocm"}),
-        when = _qwen38_27b_with_mtp,
+        when = _qwen35_27b_with_mtp,
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
     ),
@@ -17060,7 +17054,7 @@ _PIN_OPT_INS = (
         frozenset({"qwen35"}),
         backends = frozenset({"rocm"}),
         requires = ("GGML_HIP_MMVQ_WIDE",),
-        when = _qwen38_27b_with_mtp,
+        when = _qwen35_27b_with_mtp,
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
     ),
