@@ -144,7 +144,6 @@ export function LoraParamsSection(): ReactElement | null {
             min={0}
             max={0.5}
             step={0.01}
-            format={(value) => value.toFixed(2)}
           />
           {!store.isDecision && !store.isEmbedding && deviceType !== "mac" && (
             <ParamsRow

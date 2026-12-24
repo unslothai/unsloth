@@ -384,7 +384,9 @@ def test_check_names_what_is_still_unsigned(mod, tmp_path, capsys):
     assert "b-1.0-py3-none-win_amd64.whl: b/y.dll" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("name", ["prebuilt-int8-gemm.yml", "prebuilt-cuda-wheels.yml"])
+@pytest.mark.parametrize(
+    "name", ["prebuilt-int8-gemm.yml", "prebuilt-cuda-wheels.yml", "prebuilt-triton-helper.yml"]
+)
 def test_the_prebuilt_wheels_are_signed_for_windows_too(name):
     """Sigstore signs the wheel. Smart App Control refused the unsigned DLL inside it."""
     import yaml

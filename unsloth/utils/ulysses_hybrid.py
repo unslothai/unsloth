@@ -115,8 +115,10 @@ def _kernel_params(fn):
 
 def _gated_delta_kernels(module):
     # transformers 4.57 binds the kernels on the instance; 5.x calls module globals.
+    from .packing import _mixer_globals
+
     attrs = vars(module)
-    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
+    globs = _mixer_globals(module)
     conv = attrs.get("_unsloth_varlen_orig_conv") or attrs.get(
         "causal_conv1d_fn", globs.get("causal_conv1d_fn")
     )
