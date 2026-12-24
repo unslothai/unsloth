@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Qwen4's n-gram layer runs with autocast off. With LoRA on the int8 base its block compile was refused ("Global
-autocast(cuda)_enabled state changed while dynamo tracing"), and every linear attention layer after it stayed eager."""
 
 import importlib
 
@@ -17,7 +15,7 @@ from unsloth.models import _dynamo_abandoned_contexts as contexts
 
 @pytest.fixture
 def compiled(monkeypatch):
-    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)  # CI sets it for the whole run
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
     if not contexts.close_abandoned_contexts():
         pytest.skip("this torch does not trace a backward twice")
     torch._dynamo.reset()
@@ -70,12 +68,10 @@ def test_a_backward_traced_twice_keeps_the_autocast_state(compiled):
     x = torch.randn(4, 4, requires_grad = True)
     want = _grads(block, [x])
     _same(_grads(compiled(block), [x]), want)
-    assert contexts.ABANDONED["traces"] >= 1  # the case under test did happen
+    assert contexts.ABANDONED["traces"] >= 1
 
 
 class _Trace:
-    """What the fix sees of Dynamo's translator: the list of contexts still to leave."""
-
     def __init__(self):
         self.output = self
         self.cleanup_hooks = []
@@ -90,7 +86,7 @@ def test_the_fix_adds_nothing_when_torch_leaves_the_context_itself(torch_does):
 
     left, tx, depth = [], _Trace(), [1]
 
-    def leave():  # torch's own hooks do nothing the second time too
+    def leave():
         if depth[0] == 1:
             depth[0] = 0
             left.append("autocast")
@@ -107,8 +103,8 @@ def test_the_fix_adds_nothing_when_torch_leaves_the_context_itself(torch_does):
     tx.output.cleanup_hooks.append(outer)
     with pytest.raises(GivenUp):
         contexts._closing(speculate, GivenUp)(tx)
-    assert left == ["autocast"]  # once, whoever did it
-    assert tx.output.cleanup_hooks == [outer]  # contexts opened before the backward stay open
+    assert left == ["autocast"]
+    assert tx.output.cleanup_hooks == [outer]
 
 
 def test_the_fix_is_absent_where_torch_never_gives_up_a_trace(monkeypatch):
@@ -121,7 +117,6 @@ def test_the_fix_is_absent_where_torch_never_gives_up_a_trace(monkeypatch):
 
 
 def _torch_int8_kernels(monkeypatch):
-    """The int8 GEMMs in plain torch, so that the traced LoRA backward runs without a GPU."""
     if IL.triton is None:
         pytest.skip("the int8 LoRA base needs Triton")
     rotation = lambda like: IL._hadamard_pm1(like.device, torch.float32) / IL.GROUP**0.5
@@ -134,7 +129,7 @@ def _torch_int8_kernels(monkeypatch):
     def rotate(x):
         return (x.float().reshape(-1, IL.GROUP) @ rotation(x)).view(x.shape)
 
-    exact = torch.autocast("cpu", enabled = False)  # as autocast does not reach Triton
+    exact = torch.autocast("cpu", enabled = False)
 
     @exact
     def forward(xq, xs, wq, ws, XA, Bt, alpha, dtype):
@@ -193,15 +188,13 @@ def test_int8_lora_backward_is_traced_once(monkeypatch, compiled, autocast_off):
 
     x = torch.randn(1, 2 * IL._MIN_ROWS, size, requires_grad = True)
     eager = _grads(lambda x, A, B: block(x), [x, A, B])
-    assert used == [True]  # the int8 input gradient ran, with the LoRA term inside
+    assert used == [True]
     _same(_grads(lambda x, A, B: compiled(block)(x), [x, A, B]), eager)
     assert used == [True, True]
     assert contexts.ABANDONED["traces"] == 0
 
 
 class Int8LoRALinear(torch.nn.Module):
-    """A projection as LoRA training runs it on the int8 base."""
-
     def __init__(self, linear):
         super().__init__()
         self.weight = torch.nn.Parameter(linear.weight.detach().to(torch.bfloat16), False)
@@ -223,7 +216,6 @@ NGRAM_LAYERS = {
 @pytest.mark.skipif(not FL.TRACE_LORA_FUNCTIONS, reason = "older torch runs LoRA functions eagerly")
 @pytest.mark.parametrize("model", NGRAM_LAYERS)
 def test_the_real_ngram_layers_compile_on_the_int8_base(monkeypatch, compiled, model):
-    """The families whose LoRA projections sit in a part that runs with autocast off."""
     family, prefix = NGRAM_LAYERS[model]
     path = f"transformers.models.{family}."
     modeling = pytest.importorskip(path + f"modeling_{family}")
@@ -265,18 +257,17 @@ def test_the_real_ngram_layers_compile_on_the_int8_base(monkeypatch, compiled, m
     weight = torch.randn(2 * IL.GROUP, 2 * IL.GROUP)
 
     def block(x):
-        return (x + layer(x, ids, None)) @ weight  # the matmul after it needs autocast back on
+        return (x + layer(x, ids, None)) @ weight
 
     leaves = [x] + [p for p in layer.parameters() if p.requires_grad]
     run = lambda fn: _grads(lambda x, *rest: fn(x), leaves)
     want = run(block)
-    assert len(used) == 2 and want[0].dtype == torch.bfloat16  # both projections on the int8 base
+    assert len(used) == 2 and want[0].dtype == torch.bfloat16
     _same(run(compiled(block)), want)
     assert contexts.ABANDONED["traces"] == 0
 
 
 def test_deepseek_v41_is_never_block_compiled():
-    """Its fp32 projections run with autocast off too, but hold no LoRA, and the layer is not compiled as a whole."""
     from unsloth.models.deepseek_v41 import modeling
     assert modeling.DeepseekV41DecoderLayer.__name__ in M._SKIP
 
@@ -305,7 +296,6 @@ class LinearAttentionLayer(torch.nn.Module):
 
 @pytest.fixture
 def attempts(monkeypatch):
-    """Every block that is compiled; one with an extra part fails."""
     monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
     tried = []
 
@@ -367,7 +357,7 @@ def test_a_failing_kind_is_tried_once_however_many_layers_it_has(attempts, atten
                 y = layer(y)
             y.sum().backward()
         failed = [layer for layer, _ in attempts if layer.extra is not None]
-        assert failed == layers[1:2] * tries  # the first of its kind only, in the first step only
+        assert failed == layers[1:2] * tries
         assert [layer._unsloth_block_mode for layer in layers] == [M._FULL, M._OFF] * 4
     finally:
         cls.forward = original

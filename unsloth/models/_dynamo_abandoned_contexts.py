@@ -14,8 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Dynamo traces an autograd.Function's backward again when the first try reads something unknown (a stride), but leaves
-the first try's contexts open: autocast then stays off after the region and the finished graph is refused."""
+"""Close the contexts an abandoned backward trace leaves open, or autocast stays off and the graph is refused."""
 
 import functools
 
@@ -23,7 +22,6 @@ ABANDONED = {"traces": 0}
 
 
 def close_abandoned_contexts():
-    """Installs the fix once; returns whether this torch traces backwards that way."""
     try:
         from torch._dynamo.exc import UnknownPropertiesDuringBackwardTrace
         from torch._dynamo.variables import higher_order_ops
