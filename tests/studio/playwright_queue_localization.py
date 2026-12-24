@@ -29,7 +29,11 @@ def seed(
     locale = "en",
     shortcut = "enter",
 ):
+    # The list is a lazy chunk, so a row means that every module has loaded.
+    ready = page.locator("[data-queue-item-id]").first
     page.goto(base + PAGE, wait_until = "domcontentloaded", timeout = NAV_TIMEOUT_MS)
+    # Reloading while the modules still load aborts them, which Firefox reports as a page error.
+    ready.wait_for(state = "visible", timeout = 60_000)
     page.evaluate(
         """([locale, shortcut]) => {
             localStorage.setItem("unsloth_locale", locale);
@@ -41,9 +45,7 @@ def seed(
         [locale, shortcut],
     )
     page.reload(wait_until = "domcontentloaded", timeout = NAV_TIMEOUT_MS)
-    page.get_by_role("button", name = "Reset fixture", exact = True).wait_for(
-        state = "visible", timeout = 60_000
-    )
+    ready.wait_for(state = "visible", timeout = 60_000)
 
 
 def open_editor(page, more_name, edit_name):

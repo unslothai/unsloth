@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Optional, Union, Generator, Tuple
 from utils.models import ModelConfig, get_base_model_from_lora
 from utils.paths import is_model_cached
+from utils.torch_thread import generation_thread
 from utils.transformers_dtype import dtype_kwargs
 from utils.utils import format_error_message
 from utils.hardware import (
@@ -2706,7 +2707,7 @@ class InferenceBackend:
                         except Exception:
                             pass
 
-            thread = threading.Thread(target = generate_fn)
+            thread = generation_thread(generate_fn)
             thread.start()
 
             output = think_prefix
@@ -2914,7 +2915,7 @@ class InferenceBackend:
                         except Exception:
                             pass
 
-            thread = threading.Thread(target = generate_fn)
+            thread = generation_thread(generate_fn)
             thread.start()
 
             output = ""
@@ -3463,7 +3464,7 @@ class InferenceBackend:
 
             err: dict[str, str] = {}
             gen_outputs: dict = {}
-            thread = threading.Thread(target = generate_fn)
+            thread = generation_thread(generate_fn)
             thread.start()
 
             output = think_prefix

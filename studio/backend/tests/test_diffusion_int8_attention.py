@@ -3058,7 +3058,7 @@ def test_rocm_check_builds_exactly_the_kernels_it_launches(monkeypatch):
     monkeypatch.setattr(I, "int8_attention", attend)
     monkeypatch.setattr(I, "native_attention", lambda q, k, v: q)
     monkeypatch.setattr(
-        I, "_median_ms", lambda fns: {n: fn() is None or 1.0 for n, fn in fns.items()}
+        I, "_race_ms", lambda fns, burst = True: {n: fn() is None or 1.0 for n, fn in fns.items()}
     )
     monkeypatch.setattr(I, "RACE_TOKENS", (64, 32))
     for name in ("_VERIFIED", "_LONG_VERIFIED", "_VBLK_VERIFIED"):
