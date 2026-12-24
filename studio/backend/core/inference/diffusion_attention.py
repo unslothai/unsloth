@@ -727,7 +727,11 @@ ROCM_CONTIGUOUS_KV_ATTR = "_unsloth_rocm_contiguous_kv"
 _ROCM_CONTIGUOUS_KV_L2: dict[int, int] = {}  # device index -> L2 bytes, gfx1151 cards only
 # gfx1201 (R9700): strided k/v is slower only at a power-of-two token stride >= 8 KiB (32 / 64 heads of 128 bf16),
 # 1.7x-4x from 144 MiB of k + v, none at 128 MiB; other head counts never gain, so the L2 rule would only cost.
-ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {"gfx1201": (136 * 1024**2, 8 * 1024)}
+# gfx1200 (RX 9060 XT): an LTX-2.5 full-size step took 10 half-size ones without the copy, on an R9700 with it 4.5.
+ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {
+    "gfx1200": (136 * 1024**2, 8 * 1024),
+    "gfx1201": (136 * 1024**2, 8 * 1024),
+}
 _ROCM_CONTIGUOUS_KV_BYTES: dict[
     int, tuple[int, int]
 ] = {}  # device index -> (k + v byte floor, stride floor)
@@ -943,7 +947,7 @@ def _install_contiguous_native() -> bool:
 
 
 def install_rocm_contiguous_kv(target: Any) -> bool:
-    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1201: large k/v with a power-of-two
+    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1200 / gfx1201: large k/v with a power-of-two
     token stride. False elsewhere: other GPUs untouched."""
     if os.environ.get(ROCM_CONTIGUOUS_KV_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return False
