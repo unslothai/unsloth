@@ -50,11 +50,13 @@ function useConversations() {
       },
     );
   }, [current]);
+  const refreshes = useRef(0);
   const refresh = useCallback(() => {
     const ticket = generation.current;
+    const asked = ++refreshes.current;
     listClawConversations().then(
       (result) => {
-        if (ticket !== generation.current) return;
+        if (ticket !== generation.current || asked !== refreshes.current) return;
         const fresh = new Map(result.items.map((item) => [item.thread_id, item]));
         setItems((previous) => previous?.map((item) => fresh.get(item.thread_id) ?? item) ?? null);
       },
@@ -62,6 +64,11 @@ function useConversations() {
     );
   }, []);
   useEffect(() => onClawEffect((effect) => effect.kind === "turnFinished" && refresh()), [refresh]);
+  // Also when a turn starts: the row of a new or completed chat must be up to date before the turn ends.
+  const turnActive = useClawStore((state) => state.status?.turn.active ?? false);
+  useEffect(() => {
+    if (turnActive) refresh();
+  }, [turnActive, refresh]);
   // A new observer after each page: one does not fire again while the end stays in view.
   useEffect(() => {
     if (!sentinel || !nextPage || loadingMore || moreFailed) return;
@@ -245,9 +252,10 @@ export function ClawActivityPane({
   if ((items === null && !failed) || !settled) {
     return <Spinner className="mx-auto my-10 size-4" />;
   }
-  const morePages = more && !failed && (filter.status === null || filter.status === "completed");
-  const { attention, working, recent, completed } = buildTasks({
+  const morePages = more && !failed && (filter.status === null || filter.status === "earlier");
+  const groups = buildTasks({
     chats: items ?? [],
+    current,
     jobs: jobs ? allJobs(jobs) : [],
     moreChats: morePages,
     filter,
@@ -255,9 +263,10 @@ export function ClawActivityPane({
   });
   const meta = (task: Task): string => {
     const parts = (...rest: (string | false | null | undefined)[]) =>
-      [task.state === "attention" && search && t("claw.panel.needsAttention"), ...rest].filter(Boolean).join(" · ");
+      rest.filter(Boolean).join(" · ");
     if (task.chat) {
       if (task.state === "working") return t("claw.status.workingShort");
+      if (task.state === "attention") return t("claw.panel.needsAttention");
       return parts(when(task.at), oneLine(task.chat.reply));
     }
     const { job } = task;
@@ -333,18 +342,23 @@ export function ClawActivityPane({
       </>
     );
   }
-  const shown = attention.length + working.length + recent.length + completed.length;
+  const shown = groups.attention.length + groups.current.length + groups.earlier.length;
   return (
     <>
       {box}
       <div className="flex flex-col gap-5 pb-6" data-claw-activity="">
-        {attention.length > 0 ? <Section title={t("claw.panel.needsAttention")}>{attention.map(row)}</Section> : null}
-        {working.length > 0 ? <Section title={t("claw.panel.inProgress")}>{working.map(row)}</Section> : null}
+        {groups.attention.length > 0 ? (
+          <Section title={t("claw.panel.needsAttention")}>{groups.attention.map(row)}</Section>
+        ) : null}
         <div>
-          {recent.length > 0 ? (
-            <Section title={t("shell.search.recents")}>{(all ? recent : recent.slice(0, SHOWN)).map(row)}</Section>
+          {groups.current.length > 0 ? (
+            <Section title={t("claw.panel.current")}>
+              {(all ? groups.current : groups.current.slice(0, SHOWN)).map(row)}
+            </Section>
           ) : null}
-          {!all && recent.length > SHOWN ? <More onClick={() => setAll(true)}>{t("shell.navigation.showMore")}</More> : null}
+          {!all && groups.current.length > SHOWN ? (
+            <More onClick={() => setAll(true)}>{t("shell.navigation.showMore")}</More>
+          ) : null}
           {jobs && !filter.hideScheduled && filter.status === null ? (
             <div className="flex justify-center px-5 pt-1.5">
               <Button
@@ -361,7 +375,9 @@ export function ClawActivityPane({
             </div>
           ) : null}
         </div>
-        {completed.length > 0 ? <Section title={t("claw.panel.completed")}>{completed.map(row)}</Section> : null}
+        {groups.earlier.length > 0 ? (
+          <Section title={t("claw.panel.earlier")}>{groups.earlier.map(row)}</Section>
+        ) : null}
         {failed ? (
           <Empty>{t("claw.conversations.loadFailed")}</Empty>
         ) : shown === 0 && !morePages ? (

@@ -16586,8 +16586,11 @@ def execute_tool(
             )
     # Keep the workdir alive if the chat is deleted during an edit.
     if name == "edit_file":
-        from core.claw.tools import after_edit, before_edit
+        from core.claw.tools import after_edit, before_edit, refused_edit
+
         arguments = before_edit(arguments)
+        if refused := refused_edit(arguments):
+            return _fit_result_to_room(refused, name)
         with _session_in_flight(session_id):
             edited = _edit_file(
                 arguments,

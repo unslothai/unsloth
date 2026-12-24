@@ -24,6 +24,7 @@ from core.claw import fit, prompt, research, store, studio_tools, tools, voice, 
 from core.claw import settings as claw_settings
 from core.claw import workspace
 from core.claw.approvals import claw_confirmation_rule, detail, summarize
+from core.claw.channels.studio import recent_notices
 from core.claw.conversation import save_message
 from core.rag import store as rag_store
 from hub.services.models import cache_inventory
@@ -133,6 +134,8 @@ def _fixed_parts(service, kind: str, window: int) -> tuple[str, set[str], int]:
     finally:
         tools.deactivate(token)
     specs = fit._specs(enabled, own, "read_skill" in enabled)
+    if "background_task" in context.left_out:
+        specs = [spec for spec in specs if fit._name(spec) != "background_task"]
     names = {spec["function"]["name"] for spec in specs}
     return system, names, fit.tokens(system) + sum(fit.tokens(json.dumps(spec)) for spec in specs)
 
@@ -144,14 +147,14 @@ def _fill_memory_files(service) -> None:
         (Path(folder) / name).write_text(lines)
 
 
-@pytest.mark.parametrize("window", [8192, 16384, 32768])
+@pytest.mark.parametrize("window", [4096, 8192, 16384, 32768])
 @pytest.mark.parametrize("kind", ["chat", "job"])
 def test_a_tool_result_still_has_room_at_every_window(service, kind, window):
     _fill_memory_files(service)
 
     _, _, used = _fixed_parts(service, kind, window)
 
-    assert used <= 0.75 * fit.room(window)
+    assert used <= (0.75 if window >= 8192 else 0.9) * fit.room(window)
 
 
 def test_a_small_window_says_which_tools_it_left_out_and_offers_none_of_them(service):
@@ -178,6 +181,30 @@ def test_a_small_window_says_which_tools_it_left_out_and_offers_none_of_them(ser
         "Not available at the model's current context length: the browser, Deep Research" in small
     )
     assert "Not available" not in large and prompt.PREAMBLE in large
+
+
+def test_a_4k_window_keeps_the_memory_tools_and_never_what_a_run_needs_to_finish(service):
+    offered = {kind: _fixed_parts(service, kind, 4096)[1] for kind in ("chat", "job", "heartbeat")}
+    memory = {"edit_file", "terminal", "search_conversation", "search_past_conversations"}
+    assert memory <= offered["chat"] and not {"job", "heartbeat", "send_file"} & offered["chat"]
+    assert "job_done" in offered["job"] and {"job_done", "heartbeat"} <= offered["heartbeat"]
+
+    context = service.context("chat")
+    for window, background in ((4096, False), (8192, True)):
+        service.system_prompt("chat", context, None, window)
+        fields = service.tool_fields("chat", True, context = context)
+        assert fields["background_tool_calls"] is background
+
+
+@pytest.mark.asyncio
+async def test_the_owner_is_told_once_that_the_window_is_too_small_for_all_of_the_agent(service):
+    for window in (4096, 4096, 8192, 32768):
+        context = service.context("chat")
+        service.system_prompt("chat", context, None, window)
+        await service.lane.tell_small_window(context, window)
+
+    (notice,) = [n for n in recent_notices() if n["kind"] == "window"]
+    assert "only 4,096 tokens" in notice["text"] and "scheduled jobs" in notice["text"]
 
 
 @pytest.mark.parametrize("kind", ["chat", "job", "heartbeat"])

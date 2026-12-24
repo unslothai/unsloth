@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import stat
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -48,6 +49,11 @@ class ClawContext:
     research: Optional[Callable[[str], str]] = None
     loaded_model: Optional[Callable[[], Optional[str]]] = None
     left_out: frozenset = frozenset()
+    missing: tuple[str, ...] = ()
+    tool_tokens: int = 0
+    said: str = ""
+    turn: str = field(default_factory = lambda: uuid.uuid4().hex)
+    memory_before: str = ""
     memory_shown: str = ""
     # The steps of the turn going now, kept if it is cut off.
     live: Any = None
@@ -325,9 +331,27 @@ def before_edit(arguments: Any) -> Any:
     from core.claw import workspace
 
     path = arguments.get("path")
-    return (
-        {**arguments, "path": workspace.memory_path(path)} if isinstance(path, str) else arguments
-    )
+    if not isinstance(path, str):
+        return arguments
+    edits = arguments.get("edits")
+    path = workspace.file_with(workspace.memory_path(path), edits)
+    edits = {"edits": workspace.without_repeats(path, edits)} if edits else {}
+    return {**arguments, "path": path, **edits}
+
+
+def refused_edit(arguments: Any) -> str:
+    context = current()
+    if context is None or not isinstance(arguments, dict):
+        return ""
+    from core.claw import workspace
+
+    path, edits = str(arguments.get("path") or ""), arguments.get("edits")
+    try:
+        context.memory_before = workspace.memory_text(path)
+        return workspace.old_value(path, edits, context.said, context.turn)
+    except Exception:
+        logger.exception("claw: could not check an edit of the memory")
+        return ""
 
 
 def after_edit(arguments: Any, result: str) -> str:
@@ -341,8 +365,13 @@ def after_edit(arguments: Any, result: str) -> str:
     from core.claw import workspace
 
     note = workspace.text_now if missed else workspace.edit_note
+    path = str(arguments.get("path") or "")
     try:
-        return result + note(str(arguments.get("path") or ""))
+        if not missed:
+            context = current()
+            after = workspace.memory_text(path)
+            workspace.note_replaced(context.memory_before, after, context.turn)
+        return result + note(path)
     except Exception:
         logger.exception("claw: could not check the edited file's size")
         return result

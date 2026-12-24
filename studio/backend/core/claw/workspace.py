@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import stat
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from core.claw import store
 from core.claw.config import _write_private, claw_home
@@ -33,6 +34,8 @@ JOB_STATE_CAP = 8192
 HEARTBEAT_DONE_KEEP = 20
 NEARLY_FULL = 0.8
 MIN_FILE_SHARE = 512
+REPLACED_KEY = "memory_replaced"
+REPLACED_KEEP = 300
 
 TEMPLATES: dict[str, str] = {
     "IDENTITY.md": """# Identity
@@ -175,7 +178,12 @@ def _capped(
     head = head[:line_end] if line_end > len(head) // 2 else head
     tail = tail[line_start:] if line_start < len(tail) // 2 else tail
     note = f"[... {name} is {_kb(len(raw))} and only {_kb(cap)} fit here: its middle is not shown.{advice} ...]"
-    return f"{head.strip()}\n\n{note}\n\n{tail.strip()}"
+    cut, whole = (
+        f"{head.strip()}\n\n{note}\n\n{tail.strip()}",
+        raw.decode("utf-8", "replace").strip(),
+    )
+    # The note may be longer than what it stands for.
+    return cut if len(cut) < len(whole) else whole
 
 
 def read_capped(path: Path, cap: int) -> str:
@@ -195,12 +203,13 @@ def _shares(sizes: dict[str, int], budget: int) -> dict[str, int]:
     if sum(wanted.values()) <= budget:
         return caps
     left, open_names, shares = budget, set(wanted), {}
+    least = min(MIN_FILE_SHARE, max(0, budget) // 4)
     while open_names:
         weight = sum(caps[name] for name in open_names)
         fits = {name for name in open_names if wanted[name] <= left * caps[name] // weight}
         if not fits:
             for name in open_names:
-                shares[name] = max(MIN_FILE_SHARE, left * caps[name] // weight)
+                shares[name] = max(least, left * caps[name] // weight)
             break
         for name in fits:
             shares[name] = caps[name]
@@ -291,6 +300,113 @@ def memory_path(path: str) -> str:
     folder = os.path.dirname(os.path.join(root, os.path.expanduser(str(path).strip())))
     misplaced = os.path.realpath(folder) == os.path.join(root, "out") or not os.path.isdir(folder)
     return name if misplaced else path
+
+
+def file_with(path: str, edits: object) -> str:
+    """The memory file an edit means. A model that names the wrong one adds the new fact beside the
+    old one, which then stays: when only one other memory file holds the text to replace, it is that."""
+    name = _memory_file(path)
+    items = edits if isinstance(edits, list) else []
+    old = [str(item.get("old_string") or "") for item in items if isinstance(item, dict)]
+    if not name or not old or not all(text.strip() for text in old):
+        return path
+
+    def holds(other: str) -> bool:
+        text = _read(other)
+        return all(part in text for part in old)
+
+    if holds(name):
+        return path
+    others = [other for other in (MEMORY_FILE, *dict(PERSONA_FILES)) if holds(other)]
+    return others[0] if len(others) == 1 else path
+
+
+def without_repeats(path: str, edits: object) -> object:
+    """``edits`` of a memory file without the list items it would write a second time. A model that
+    adds a line often sends the lines around it again, and a later correction of one of them then
+    matches two places and is refused."""
+    text = _read(name) if (name := _memory_file(path)) else ""
+    if not text or not isinstance(edits, list):
+        return edits
+    kept = []
+    for edit in edits:
+        old, new = (
+            (edit.get(k) for k in ("old_string", "new_string"))
+            if isinstance(edit, dict)
+            else (0, 0)
+        )
+        if isinstance(old, str) and isinstance(new, str) and old and text.count(old) == 1:
+            there = {line.strip() for line in text.replace(old, "\n").splitlines()}
+            lines = [
+                line
+                for line in new.split("\n")
+                if not (line.lstrip().startswith("- ") and line.strip() in there)
+            ]
+            if len(lines) < new.count("\n") + 1:
+                new = "\n".join(lines)
+                if new == old and len(edits) > 1:
+                    continue
+                edit = {**edit, "new_string": new}
+        kept.append(edit)
+    return kept
+
+
+def _notes(text: str) -> dict[str, str]:
+    """The lines of a memory file by a key of their words, so another bullet, comma or small word
+    between them ("Ada 14, Delft", "Ada 14 in Delft") is still the same line."""
+    notes = {}
+    for line in text.splitlines():
+        line = line.strip().lstrip("-*+ ").rstrip(". ")
+        if len(line) <= 3 or line.startswith("#"):
+            continue
+        words = re.findall(r"\w+", line)
+        main = {word.lower() for word in words if len(word) > 2 or not word.islower()}
+        key = " ".join(sorted(main)) or line.lower()
+        notes[hashlib.sha256(key.encode()).hexdigest()[:20]] = line
+    return notes
+
+
+def _words(lines: Iterable[str]) -> set[str]:
+    return {word for line in lines for word in re.findall(r"\w+", line.lower())}
+
+
+def memory_text(path: str) -> str:
+    return _read(name) if (name := _memory_file(path)) else ""
+
+
+def old_value(path: str, edits: object, said: str, turn: str) -> str:
+    """Refuses an edit that puts back a line which an earlier turn replaced, unless the owner's
+    message says it. A model that meets the old value in an older message takes it for the right
+    one, and undoes the correction while it only answers a question."""
+    before = after = memory_text(path)
+    for edit in edits if isinstance(edits, list) else []:
+        old, new = str(edit.get("old_string") or ""), str(edit.get("new_string") or "")
+        if not old or old not in after:
+            return ""
+        after = after.replace(old, new)
+    was, will = _notes(before), _notes(after)
+    out = [line for key, line in was.items() if key not in will]
+    replaced = {item["key"] for item in store.get_state(REPLACED_KEY, []) if item["turn"] != turn}
+    for key, line in will.items():
+        if key in was or key not in replaced or not out:
+            continue
+        if (value := _words([line]) - _words(out)) and not value <= _words([said]):
+            return (
+                f'Error: nothing was changed. "{line}" is an old value: it was replaced in an earlier '
+                f"turn, and the owner's message does not say it.{text_now(path)}"
+            )
+    return ""
+
+
+def note_replaced(before: str, after: str, turn: str) -> None:
+    """Only the key of a line is kept, never what the owner had replaced."""
+    was, now = _notes(before), _notes(after)
+    gone, new = was.keys() - now.keys(), now.keys() - was.keys()
+    if not before or not gone or not new:
+        return
+    kept = [item for item in store.get_state(REPLACED_KEY, []) if item["key"] not in gone | new]
+    kept += [{"key": key, "turn": turn} for key in sorted(gone)]
+    store.set_state(REPLACED_KEY, kept[-REPLACED_KEEP:])
 
 
 def text_now(path: str) -> str:

@@ -566,7 +566,8 @@ class ClawService:
 
         # Not the context of the request that pressed Start: it would keep that request's rights, such as
         # tools over the public link.
-        return asyncio.create_task(run(), name = f"claw-{name}", context = _loop_context())
+        # create_task copies the context it is called in; its context argument needs Python 3.11.
+        return _loop_context().run(asyncio.create_task, run(), name = f"claw-{name}")
 
     async def _watchdog(self) -> None:
         while self.running:
@@ -693,7 +694,9 @@ class ClawService:
         window: Optional[int] = None,
     ) -> str:
         enabled = self.enabled_tools(kind, True, context)
-        context.left_out, missing, tool_tokens = fit.choose(window, enabled, own_tools(context))
+        chosen = fit.choose(window, enabled, own_tools(context))
+        context.left_out, missing, context.tool_tokens = chosen
+        context.missing = tuple(missing)
         text, context.memory_shown = prompt.system_prompt(
             kind,
             "full" if context.full_access else "sandbox",
@@ -702,9 +705,9 @@ class ClawService:
             browser = "browser_navigate" in enabled and "browser_navigate" not in context.left_out,
             training_alerts = bool((self.config.get("training") or {}).get("notify", True)),
             studio = "studio" not in context.left_out,
-            missing = missing,
+            missing = context.missing,
             window = window,
-            tool_tokens = tool_tokens,
+            tool_tokens = context.tool_tokens,
         )
         context.saw(text)
         return text
@@ -745,7 +748,7 @@ class ClawService:
             "run_tools_locally": True,
             "mcp_enabled": bool(context is not None and context.mcp),
             "nudge_tool_calls": nudge,
-            "background_tool_calls": True,
+            "background_tool_calls": "background_task" not in left_out,
             **({"rag_scope": {"kb_id": knowledge}} if knowledge else {}),
             **({"image_generator": images} if images else {}),
         }

@@ -9,6 +9,7 @@ import * as eventShare from "../src/features/claw/event-share.ts";
 import * as events from "../src/features/claw/events.ts";
 import { createTellOnce } from "../src/features/claw/tell-once.ts";
 import type { ClawEvent, ClawStatus } from "../src/features/claw/types.ts";
+import { openStreamResponse } from "../src/lib/open-stream-response.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -80,12 +81,14 @@ function browser({ shared = true } = {}) {
         "@/features/auth": {
           AUTH_SESSION_CLEARED_EVENT: "cleared",
           getAuthSessionEpoch: () => 1,
-          authFetch: async (url: string, { signal }: { signal: AbortSignal }) => {
+          authFetch: async (url: string, { method, signal }: { method: string; signal: AbortSignal }) => {
+            assert.equal(method, "POST");
             const after = Number(url.split("after=")[1]);
             server.opened.push(after);
             return { ok: true, body: { after, signal } };
           },
         },
+        "@/lib/open-stream-response": { openStreamResponse },
         "@/lib/sse-json-events": {
           readSseJsonEvents: async function* ({ after, signal }: { after: number; signal: AbortSignal }) {
             let sent = after;

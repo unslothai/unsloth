@@ -17,7 +17,7 @@ from core.claw import models
 from core.claw.models import ModelKeeper
 from state import active_generations
 
-from .test_claw_service import _say, _start, _until, claw, fake  # noqa: F401
+from .test_claw_service import _say, _settled, _start, _until, claw, fake  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
 
@@ -114,6 +114,40 @@ async def test_the_configured_model_loads_only_when_studio_serves_none(claw, mon
     assert service.config["model"] == claw_config.load_config()["model"] == "owner/bigger-GGUF"
     [notice] = [n for n in service.status()["notices"] if n.get("kind") == "model"]
     assert "huge" in notice["text"] and "Still using bigger" in notice["text"]
+
+
+@pytest.mark.parametrize("loads_at_start", [True, False])
+async def test_a_message_loads_the_model_again_after_the_load_at_start(
+    claw,  # noqa: F811
+    monkeypatch,
+    loads_at_start,
+):
+    service, script, telegram = claw
+    studio = Studio()
+
+    async def load(keeper, model, *_args):
+        if not loads_at_start and not studio.loads:
+            studio.loads.append(model)
+            return False, "The repo was not found."
+        return await studio.load(keeper, model)
+
+    monkeypatch.setattr(ModelKeeper, "model_state", lambda keeper: studio.state(keeper))
+    monkeypatch.setattr(ModelKeeper, "load_model", load)
+    monkeypatch.setattr(keepwarm, "get_last_unloaded_model", lambda: None)
+
+    await service.stop()
+    config = claw_config.load_config()
+    config["model"] = CONFIGURED
+    claw_config.save_config(config)
+    await _start(service)
+    assert await _until(lambda: service.models.loading_task.done())
+    assert studio.loads == [CONFIGURED]
+
+    studio.model = None
+    await _say(telegram, "hi")
+    assert await _until(lambda: script.calls and not service.lane.turn_active)
+    assert studio.loads == [CONFIGURED, CONFIGURED]
+    await _settled("done")
 
 
 async def test_a_pick_waits_for_running_replies_instead_of_being_dropped(claw, monkeypatch):  # noqa: F811

@@ -3,7 +3,7 @@
 
 import type { ClawConversation, ClawJob, ClawJobs, ClawRun } from "../types";
 
-export type TaskFilterStatus = "progress" | "attention" | "completed";
+export type TaskFilterStatus = "attention" | "current" | "earlier";
 
 export interface TaskFilter {
   status: TaskFilterStatus | null;
@@ -76,17 +76,19 @@ const URGENCY: Record<TaskState, number> = { attention: 0, working: 1, open: 2, 
 
 export function buildTasks({
   chats,
+  current,
   jobs,
   moreChats,
   filter: { status, hideScheduled },
   live,
 }: {
   chats: ClawConversation[];
+  current: string | null;
   jobs: ClawJob[];
   moreChats: boolean;
   filter: TaskFilter;
   live: LiveThreads;
-}): Record<"attention" | "working" | "recent" | "completed", Task[]> {
+}): Record<TaskFilterStatus, Task[]> {
   const tasks: Task[] = [];
   for (const chat of chats) {
     const state = chatState(chat, live);
@@ -102,13 +104,16 @@ export function buildTasks({
     if (state === "done" && at < from) continue;
     tasks.push({ key: jobKey(job.slug), at, state, job });
   }
-  tasks.sort((a, b) => URGENCY[a.state] - URGENCY[b.state] || b.at - a.at);
-  const group = (state: TaskState, shown: TaskFilterStatus) =>
-    status === null || status === shown ? tasks.filter((task) => task.state === state) : [];
-  return {
-    attention: group("attention", "attention"),
-    working: group("working", "progress"),
-    recent: group("open", "completed"),
-    completed: group("done", "completed"),
+  // The current chat stays first through a turn and its approvals: only its mark and text change.
+  const pinned = (task: Task) => task.chat?.thread_id === current && task.state !== "done";
+  const groupOf = (task: Task): TaskFilterStatus => {
+    if (task.state === "done") return "earlier";
+    return task.state === "attention" && (status === "attention" || !pinned(task)) ? "attention" : "current";
   };
+  tasks.sort(
+    (a, b) => Number(pinned(b)) - Number(pinned(a)) || URGENCY[a.state] - URGENCY[b.state] || b.at - a.at,
+  );
+  const group = (name: TaskFilterStatus) =>
+    status === null || status === name ? tasks.filter((task) => groupOf(task) === name) : [];
+  return { attention: group("attention"), current: group("current"), earlier: group("earlier") };
 }

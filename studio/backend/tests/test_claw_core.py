@@ -627,3 +627,104 @@ def test_a_memory_edit_in_the_wrong_folder_lands_in_the_memory(ws, monkeypatch, 
     assert (ws / "shop" / "MEMORY.md").read_text() == "for the shop\n"
     assert (ws / "out" / "AGENTS.md").read_text() == "a draft\n"
     assert not (ws / "out" / "MEMORY.md").exists()
+
+
+def test_an_edit_of_the_wrong_memory_file_lands_where_the_text_is(ws, monkeypatch):
+    from core.inference import tools as studio_tools
+
+    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
+    old, new = "Address: Tulpstraat 14", "Address: Kanaalweg 82"
+    files = {"USER.md": f"# User\n- {old}\n", "SOUL.md": "# Soul\n- Short\n", "MEMORY.md": "# M\n"}
+    for name, text in files.items():
+        (ws / name).write_text(text)
+
+    def edit(path, *pairs):
+        edits = [{"old_string": a, "new_string": b} for a, b in pairs]
+        with _claw(ws):
+            call = {"path": path, "edits": edits}
+            return studio_tools.execute_tool("edit_file", call, session_id = "agent")
+
+    assert edit("SOUL.md", (old, new)).startswith("Edited ./USER.md")
+    assert (ws / "USER.md").read_text() == f"# User\n- {new}\n"
+    assert (ws / "SOUL.md").read_text() == files["SOUL.md"]
+    # Text no file holds, text two files hold, and other files: as before.
+    assert "SOUL.md says now" in edit("SOUL.md", (old, new))
+    (ws / "MEMORY.md").write_text(f"# M\n- {new}\n")
+    assert "SOUL.md says now" in edit("SOUL.md", (new, ""))
+    (ws / "notes.txt").write_text("nothing\n")
+    assert edit("notes.txt", (new, "")).startswith("Error: ")
+    assert new in (ws / "USER.md").read_text() and new in (ws / "MEMORY.md").read_text()
+
+
+def test_a_memory_edit_does_not_write_a_line_a_second_time(ws, monkeypatch):
+    from core.inference import tools as studio_tools
+
+    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
+    memory, notes = ws / workspace.MEMORY_FILE, ws / "notes.md"
+    text = "# Memory\n\n## Inbox\n- Boat: Marigold\n- Code: 7719\n"
+
+    def edit(path, *pairs):
+        path.write_text(text)
+        edits = [{"old_string": a, "new_string": b} for a, b in zip(pairs[::2], pairs[1::2])]
+        call = {"path": path.name, "edits": edits}
+        with _claw(ws):
+            result = studio_tools.execute_tool("edit_file", call, session_id = "agent")
+        return result, path.read_text()
+
+    again = "## Inbox\n- Boat: Marigold\n- Code: 7719\n- Bike: Gazelle"
+    assert edit(memory, "## Inbox", again)[1] == text.replace(
+        "## Inbox", "## Inbox\n- Bike: Gazelle"
+    )
+    # What the edit replaces is not a second copy, and other files are the model's own.
+    assert edit(memory, "- Code: 7719", "- Code: 7719\n- Pin: 1")[1] == text + "- Pin: 1\n"
+    assert edit(memory, "- Boat: Marigold\n- Code: 7719", "- Code: 7719")[1].count("Code") == 1
+    assert edit(notes, "## Inbox", again)[1].count("Marigold") == 2
+    # Nothing new at all: said so, unless another edit of the same call has something.
+    pair = ("## Inbox", "## Inbox\n- Code: 7719")
+    assert "8824" in edit(memory, *pair, "- Code: 7719", "- Code: 8824")[1]
+    result, after = edit(memory, "## Inbox", "## Inbox\n- Code: 7719")
+    assert result.startswith("Error: ") and after == text
+
+
+def test_a_corrected_fact_is_not_put_back_unless_the_owner_says_so(ws, monkeypatch):
+    from core.inference import tools as studio_tools
+
+    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
+    memory = ws / workspace.MEMORY_FILE
+    memory.write_text("# Memory\n\n## Inbox\n- Kitchen budget: 4200 euros\n- Key: Yusuf\n")
+
+    def turn(said, *edits):
+        with _claw(ws) as context:
+            context.said = said
+            for old, new in edits:
+                pair = [{"old_string": old, "new_string": new}]
+                call = {"path": "MEMORY.md", "edits": pair}
+                result = studio_tools.execute_tool("edit_file", call, session_id = "agent")
+        return result
+
+    b4200, b5100, b4750 = (f"- Kitchen budget: {n} euros" for n in (4200, 5100, 4750))
+    assert turn("The budget is 5100 euros now.", (b4200, b5100)).startswith("Edited ")
+    assert turn("We have 4750 euros for it.", (b5100, b4750)).startswith("Edited ")
+    for old in (b4200, b5100):
+        refused = turn("What is the budget for the kitchen?", (b4750, old))
+        assert refused.startswith("Error: nothing was changed.") and b4750 in refused
+    assert b4750 in memory.read_text()
+    # Written in other words it is the same old value.
+    street = "- Home: Tulpstraat 14"
+    moved = (
+        ("- Key: Yusuf", f"- Key: Yusuf\n{street}, Delft"),
+        (f"{street}, Delft", "- Home: Kade 8"),
+    )
+    assert turn("Home is Tulpstraat 14, Delft.", moved[0]).startswith("Edited ")
+    assert turn("I moved to Kade 8.", moved[1]).startswith("Edited ")
+    assert "is an old value" in turn("Where do I live?", ("- Home: Kade 8", f"{street} in Delft"))
+    # What was replaced is not kept: the owner may have asked to forget it.
+    assert "4200" not in json.dumps(store.get_state(workspace.REPLACED_KEY))
+
+    assert turn("No, 5100 euros after all.", (b4750, b5100)).startswith("Edited ")
+    assert "4750" in turn("How much is it?", (b5100, b4750))
+    # A line that was only lost can come back, and one turn may change its mind.
+    assert turn("Tidy up.", ("- Key: Yusuf\n", "")).startswith("Edited ")
+    assert turn("Who has the key?", (b5100, f"{b5100}\n- Key: Yusuf")).startswith("Edited ")
+    first, second = ("Key: Yusuf", "Key: Annelies"), ("Key: Annelies", "Key: Yusuf")
+    assert turn("Annelies has the key.", first, second).startswith("Edited ")

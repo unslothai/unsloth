@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from loggers import get_logger
 
-from core.claw import carry, engine, prompt, store, workspace
+from core.claw import carry, engine, fit, prompt, store, workspace
 from core.claw.channels.base import Outgoing
 from core.claw.conversation import USAGE_PREFIX
 from core.claw.engine import TurnFailed, _task_cancelling, answer_parts, chat_sampling
@@ -51,6 +51,7 @@ class ChatLane:
         self.before: list[dict] = []
         self.done: list[dict] = []
         self.cut: list[str] = []
+        self.told_window: Optional[int] = None
 
     def reset(self) -> None:
         self.wake = asyncio.Event()
@@ -149,7 +150,10 @@ class ChatLane:
                     "The model sent an empty reply. Try again or rephrase.", kind = "turn"
                 )
             if (result.finish_reason or "") == "length":
-                reply += "\n\n[claw] The reply hit the length limit and was cut off."
+                reply += (
+                    "\n\n[claw] The reply hit the length limit and was cut off. "
+                    'Send "continue" for the rest.'
+                )
             # From here the answer is durable: a restart sends it instead of answering again.
             entries = claw.delivery.entries(
                 Outgoing("reply", reply, tuple(context.files), "reply"), reach
@@ -383,9 +387,11 @@ class ChatLane:
         from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, tool_calls_paused
 
         claw = self.claw
+        context.said = "\n".join(item["text"] or "" for item in queued)
         system = await asyncio.to_thread(
             claw.system_prompt, "chat", context, None, state.get("context")
         )
+        await self.tell_small_window(context, state.get("context"))
         history = await asyncio.to_thread(
             lambda: prompt.history_messages(thread_id, with_tools = with_tools)
         )
@@ -393,6 +399,9 @@ class ChatLane:
             history.pop()
         if not history:
             raise TurnFailed("empty", "Nothing to answer.")
+        if state.get("context"):
+            used = context.tool_tokens + fit.tokens(system)
+            prompt.quote_long_reply(history, fit.last_reply_tokens(state["context"], used))
         if state.get("vision", False) is not False:
             images = [f for item in queued for f in item["files"] if f.get("kind") == "image"]
             if images:
@@ -454,6 +463,21 @@ class ChatLane:
             ),
             confirmation_rule = claw.confirmation_rule(context),
             private_attrs = claw.mcp_attrs(context),
+        )
+
+    async def tell_small_window(self, context: "ClawContext", window: Optional[int]) -> None:
+        """Once per window: what the agent does without, when even its jobs had to go."""
+        if "job" not in context.left_out or window == self.told_window:
+            return
+        self.told_window = window
+        await self.claw.studio.clear("window")
+        await self.claw.delivery.notify(
+            f"[claw] The model's context length is only {window:,} tokens, so I work without "
+            f"{', '.join(context.missing)}. I see less of my memory and of earlier messages, and "
+            "little of what a command, a file or a web page returns. A longer context length in "
+            "the model's settings brings all of it back.",
+            origins = self.reach,
+            kind = "window",
         )
 
     def chat_tool_calls(self) -> int:

@@ -341,6 +341,24 @@ async def test_an_answer_before_and_after_a_tool_call_is_delivered_and_saved(cla
     assert call["extra"]["user_message_id"] == saved[0]["id"]
 
 
+@pytest.mark.parametrize("lines", [150, 5])
+async def test_after_a_long_reply_the_next_message_says_how_it_ended(claw, monkeypatch, lines):
+    async def small_model(keeper) -> dict:
+        return {**await model_ready(keeper), "context": 4096}
+
+    _service, script, fake = claw
+    monkeypatch.setattr(ModelKeeper, "model_state", small_model)
+    story = "\n".join(f"part {n} of the story" for n in range(1, lines + 1))
+    script.reply = _answers(story, "ok")
+    told, said = await _say(fake, "Tell me a story", count = 2)
+    assert "only 4,096 tokens" in told and said == story
+    assert await _say(fake, "continue") == ["ok"]
+    newest = script.calls[1]["messages"][-1]["content"]
+    assert newest.endswith("\ncontinue")
+    assert (f"part {lines} of the story\n[End of your last reply]" in newest) == (lines == 150)
+    assert "part 1 of the story" not in newest
+
+
 async def test_stranger_and_group_messages_are_ignored(claw):
     service, script, fake = claw
     fake.inject_text("hello", from_id = STRANGER_ID)

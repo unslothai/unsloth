@@ -224,7 +224,9 @@ async def claw_erase(request: Request, subject: str = Depends(owner)):
         raise HTTPException(status_code = 409, detail = str(exc)) from None
 
 
-@router.get("/events")
+# POST too: quick tunnels hold a streamed GET until it closes. The hidden GET is for `unsloth claw`.
+@router.post("/events")
+@router.get("/events", include_in_schema = False)
 async def claw_events(
     request: Request,
     lease_id: Optional[str] = Query(default = None, max_length = 64),

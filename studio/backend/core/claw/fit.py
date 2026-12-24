@@ -13,16 +13,23 @@ from core.claw.browser import CLAW_BROWSER_TOOLS
 TOOL_SHARE = 0.4
 MEMORY_SHARE = 0.4
 SHORT_INTRO_BELOW = 9216
+LAST_REPLY_SHARE = 0.25
+REPLY_END_TOKENS = 500
 # What Studio adds to the system prompt itself: how to use its tools and to look up older turns.
 STUDIO_GUIDANCE_TOKENS = 320
 
-# Dropped in this order until the rest fits; no label: another tool does the same.
+# Dropped in this order until the rest fits; no label: another tool does the same. A job never loses
+# what it needs to finish: the first tool of a group decides whether the group is offered at all.
 _OPTIONAL: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("the browser", CLAW_BROWSER_TOOLS),
     ("Deep Research", ("start_research",)),
     ("skills", ("read_skill", "create_skill")),
     ("looking up Unsloth's training runs, models and Library", ("studio",)),
-    ("", ("claw_status", "python")),
+    ("", ("python", "claw_status")),
+    ("background commands", ("background_task",)),
+    ("looking at pictures", ("view_image",)),
+    ("scheduled jobs and the heartbeat", ("job", "heartbeat")),
+    ("sending files", ("send_file",)),
 )
 
 
@@ -75,7 +82,7 @@ def choose(
         if sum(cost.values()) <= room(window) * TOOL_SHARE:
             break
         found = cost.keys() & set(names)
-        if found:
+        if names[0] in cost:
             left_out |= found
             labels += [label] if label else []
             for name in found:
@@ -85,6 +92,23 @@ def choose(
 
 def short_intro(window: Optional[int]) -> bool:
     return bool(window) and room(window) < SHORT_INTRO_BELOW
+
+
+def last_reply_tokens(window: int, used: int) -> int:
+    return int(max(0, room(window) - used - STUDIO_GUIDANCE_TOKENS) * LAST_REPLY_SHARE)
+
+
+def end_of(text: str, limit: int) -> str:
+    """The last lines of ``text`` that take at most ``limit`` tokens."""
+    if tokens(text) <= limit:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high) // 2
+        low, high = (middle + 1, high) if tokens(text[middle:]) > limit else (low, middle)
+    kept = text[low:]
+    line = kept.find("\n") + 1
+    return kept[line:] if line < len(kept) // 2 else kept
 
 
 def memory_tokens(window: int, used: int) -> int:

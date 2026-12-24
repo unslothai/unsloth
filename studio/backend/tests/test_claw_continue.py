@@ -175,11 +175,20 @@ async def test_a_failed_pick_goes_back_to_the_connection(claw, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_loops_do_not_keep_the_rights_of_the_request_that_started_them():
+async def test_the_loops_do_not_keep_the_rights_of_the_request_that_started_them(claw):
+    service, *_ = claw
+    seen: list = []
+
+    async def loop() -> None:
+        seen.append(tool_policy._direct_local.get())
+        await asyncio.Event().wait()
+
     token = tool_policy._direct_local.set(True)
     try:
-        from core.claw.service import _loop_context
-        assert _loop_context().run(tool_policy._direct_local.get) is False
+        task = service._supervised("rights", loop)
+        assert await _until(lambda: seen)
+        task.cancel()
+        assert seen == [False]
         assert tool_policy._direct_local.get() is True
     finally:
         tool_policy._direct_local.reset(token)
