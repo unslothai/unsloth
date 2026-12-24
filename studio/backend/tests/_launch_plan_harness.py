@@ -1054,6 +1054,10 @@ def cells(full = None):
             add(group, model, 4, 3, 64, "cpu_build_64g")
     for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
         add("cpu-linux", model, 0, 0, 16, "cpu_build_4g")
+    # Qwen3.6 with its MTP head inside the file, unused here: 24 GB holds the whole model, 16 GB keeps experts in RAM.
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (16, 24):
+            add(group, "qwen36_35b_a3b_mtp_q4kxl", vram, 4, 32)
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
