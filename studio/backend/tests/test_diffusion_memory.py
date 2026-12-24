@@ -2581,7 +2581,10 @@ def test_the_pin_env_overrides_the_ram_gate(monkeypatch, value, pinned):
 
 def test_the_pin_budget_leaves_the_reserve_free(monkeypatch):
     import core.inference.diffusion_memory as mem
+    from utils import host_memory
 
+    # the host's own memory limit must not reach the numbers below
+    monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: None)
     monkeypatch.setattr(mem, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(mem, "_system_memory_mib", lambda: (65_536, 30_000))
     monkeypatch.setattr(mem, "_available_system_memory_mib", lambda: 30_000)

@@ -1223,3 +1223,199 @@ def test_update_checks_disabled_refuses_before_planning_audio(monkeypatch, tmp_p
     assert res["started"] is False
     assert res["reason"] == "update_checks_disabled"
     assert plans == []
+
+
+_NEW_WHISPER = "v1.9.6-unsloth.18"
+_WHISPER_ASSETS = {
+    f"whisper-{_NEW_WHISPER}-{host}": size
+    for size, host in enumerate(
+        (
+            "linux-x64-slim.tar.gz",
+            "linux-arm64-slim.tar.gz",
+            "macos-x64-slim.tar.gz",
+            "macos-arm64-slim.tar.gz",
+            "windows-x64-slim.zip",
+            "windows-arm64-slim.zip",
+        ),
+        start = 1,
+    )
+}
+
+
+def _patch_whisper_installer(monkeypatch, install):
+    stream = wupd._flow.stream_installer
+
+    def _stream(cmd, env, **kw):
+        if "install_whisper_prebuilt" in str(cmd[1]):
+            return install([str(part) for part in cmd])
+        return stream(cmd, env, **kw)
+
+    monkeypatch.setattr(wupd._flow, "stream_installer", _stream)
+
+
+@pytest.fixture
+def missing_whisper(monkeypatch, tmp_path):
+    home = tmp_path / "studio_home"
+    home.mkdir()
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(home))
+    monkeypatch.delenv("UNSLOTH_HOME", raising = False)
+    monkeypatch.delenv("UNSLOTH_SKIP_WHISPER_INSTALL", raising = False)
+    monkeypatch.delenv("UNSLOTH_DISABLE_UPDATE_CHECK", raising = False)
+    llama_dir = _setup_llama(monkeypatch, tmp_path)
+    _patch_llama_installer(
+        monkeypatch, on_start = lambda cmd: _write_llama_install(llama_dir, "b9518")
+    )
+    whisper_dir = home / "whisper.cpp"
+    commands = []
+
+    def _install(cmd):
+        commands.append(cmd)
+        _write_whisper_install(whisper_dir, _NEW_WHISPER)
+
+    monkeypatch.setattr(
+        wupd,
+        "_find_binary",
+        lambda: next(map(str, whisper_dir.glob("build/bin/whisper-server")), None),
+    )
+    monkeypatch.setattr(wupd, "_installer_script", lambda: tmp_path / "install_whisper_prebuilt.py")
+    monkeypatch.setattr(
+        wupd, "_resolve_prebuilt_for_host", lambda **kw: {"prebuilt_available": True}
+    )
+    _patch_whisper_installer(monkeypatch, _install)
+    monkeypatch.setattr(wfresh, "_fetch_latest_release_tag", lambda repo, timeout = 5.0: _NEW_WHISPER)
+    monkeypatch.setattr(
+        wfresh, "_fetch_latest_release_assets", lambda repo, timeout = 5.0: _WHISPER_ASSETS
+    )
+    return whisper_dir, commands
+
+
+def _run_update():
+    result = upd.start_update()
+    assert result["started"] is True, result
+    return _wait_for_job()
+
+
+def test_llama_update_installs_the_missing_whisper(missing_whisper):
+    whisper_dir, commands = missing_whisper
+    offer = upd.get_update_status(force_refresh = True)["whisper"]
+    assert offer["update_available"] is True
+    assert (offer["installed_tag"], offer["latest_tag"]) == (None, _NEW_WHISPER)
+    assert offer["update_size_bytes"] in _WHISPER_ASSETS.values()
+
+    job = _run_update()
+    assert job["state"] == "success", job
+    assert job["phases"]["whisper"]["state"] == "success"
+    assert job["to_tag"] == "b9518"
+    assert f"Installed whisper.cpp {_NEW_WHISPER} for dictation." in job["message"]
+    (cmd,) = commands
+    assert cmd[cmd.index("--install-dir") + 1] == str(whisper_dir)
+    assert "--backend" not in cmd and "--published-release-tag" not in cmd
+
+
+@pytest.mark.parametrize("failure", ["exit_1", "exit_2", "no_sidecar", "nothing_left"])
+def test_a_failed_first_install_never_fails_the_llama_update(missing_whisper, monkeypatch, failure):
+    def _fail(cmd):
+        if failure == "exit_1":
+            raise wupd._flow.InstallerExit(1, "installer exited 1: checksum mismatch")
+        if failure == "exit_2":
+            raise wupd._flow.InstallerExit(2, "installer exited 2")
+
+    _patch_whisper_installer(monkeypatch, _fail)
+    if failure == "no_sidecar":
+        import core.inference.stt_ggml_sidecar as sidecar
+        monkeypatch.delattr(sidecar, "get_ggml_stt_sidecar")
+    job = _run_update()
+    assert job["state"] == "success", job
+    assert job["error"] is None
+    assert job["to_tag"] == "b9518"
+    assert job["phases"]["whisper"]["state"] == "skipped"
+    assert job["phases"]["whisper"]["reason"] == "install_failed"
+    assert "unsloth studio update" in job["message"]
+    assert not wupd._choice_record().exists()
+
+
+def test_no_release_that_pairs_is_a_quiet_skip(missing_whisper, monkeypatch):
+    _, commands = missing_whisper
+    monkeypatch.setattr(
+        wupd,
+        "_resolve_prebuilt_for_host",
+        lambda **kw: {"prebuilt_available": False, "unavailable_reason": "incompatible"},
+    )
+    job = _run_update()
+    assert job["state"] == "success", job
+    assert job["phases"]["whisper"]["reason"] == "paired_llama_unavailable"
+    assert "whisper" not in job["message"] and commands == []
+
+
+def test_deleting_whisper_is_respected(missing_whisper):
+    whisper_dir, commands = missing_whisper
+    _write_whisper_install(whisper_dir, _NEW_WHISPER)
+    upd.get_update_status(force_refresh = True)
+    for path in sorted(whisper_dir.rglob("*"), reverse = True):
+        path.unlink() if path.is_file() else path.rmdir()
+    whisper_dir.rmdir()
+    offer = upd.get_update_status(force_refresh = True)["whisper"]
+    assert offer["update_available"] is False and offer["skip_reason"] == "not_installed"
+    assert _run_update()["phases"]["whisper"]["reason"] == "not_installed"
+    assert commands == []
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "WHISPER_SERVER_PATH",
+        "UNSLOTH_WHISPER_CPP_PATH",
+        "UNSLOTH_SKIP_WHISPER_INSTALL",
+        "setup_skipped",
+        "foreign_folder",
+        "no_asset_for_host",
+        "no_latest",
+        "no_installer",
+    ],
+)
+def test_stays_missing_where_setup_would_not_install_it(missing_whisper, monkeypatch, case):
+    whisper_dir, commands = missing_whisper
+    if case == "setup_skipped":
+        wupd._choice_record().write_text("skipped\n")
+    elif case == "foreign_folder":
+        whisper_dir.mkdir()
+        (whisper_dir / "CMakeLists.txt").write_text("mine")
+    elif case == "no_asset_for_host":
+        monkeypatch.setattr(wupd.platform, "machine", lambda: "riscv64")
+    elif case == "no_latest":
+        monkeypatch.setattr(wfresh, "_fetch_latest_release_tag", lambda repo, timeout = 5.0: None)
+    elif case == "no_installer":
+        monkeypatch.setattr(wupd, "_installer_script", lambda: None)
+    else:
+        monkeypatch.setenv(case, "1")
+    job = _run_update()
+    assert job["state"] == "success", job
+    assert job["phases"]["whisper"]["reason"] == "not_installed"
+    assert commands == []
+
+
+def test_a_missing_whisper_alone_offers_nothing(missing_whisper, monkeypatch, tmp_path):
+    _setup_llama(monkeypatch, tmp_path, installed = "b9518", latest = "b9518")
+    status = upd.get_update_status(force_refresh = True)
+    assert status["update_available"] is False
+    assert status["whisper"]["skip_reason"] == "not_installed"
+    assert upd.start_update()["reason"] == "up_to_date"
+
+
+@pytest.mark.parametrize(
+    "platform_name,machine,expected",
+    [
+        ("linux", "x86_64", "linux-x64-slim.tar.gz"),
+        ("linux", "aarch64", "linux-arm64-slim.tar.gz"),
+        ("darwin", "arm64", "macos-arm64-slim.tar.gz"),
+        ("darwin", "x86_64", "macos-x64-slim.tar.gz"),
+        ("win32", "AMD64", "windows-x64-slim.zip"),
+        ("win32", "ARM64", "windows-arm64-slim.zip"),
+    ],
+)
+def test_every_published_host_finds_its_bundle(monkeypatch, platform_name, machine, expected):
+    monkeypatch.setattr(wupd.sys, "platform", platform_name)
+    monkeypatch.setattr(wupd.platform, "machine", lambda: machine)
+    assert [name for name in _WHISPER_ASSETS if wupd._host_slim_asset(name)] == [
+        f"whisper-{_NEW_WHISPER}-{expected}"
+    ]

@@ -391,6 +391,43 @@ def test_a_quick_unit_gives_way_inside_the_first_tile_probe(monkeypatch):
         cut._PROBE_PARTIAL.pop(9, None)
 
 
+@pytest.mark.parametrize("known", [None, (1,)])
+def test_the_idle_check_gives_way_between_cutlass_tiles(monkeypatch, known):
+    """The idle check stops between CUTLASS tiles and keeps them; ``probed_tiles`` runs none of them again."""
+    from core.inference import diffusion_native_w8a8_cuda as native
+    from core.inference.diffusion_triton_build import CheckStopped, stoppable
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = None: (8, 6))
+    monkeypatch.setattr(g8, "_cutlass_settled", lambda index, probe = True: ((0,), (2,)))
+    monkeypatch.setattr(cut, "library", lambda: object())
+    monkeypatch.setattr(cut, "tiles", lambda fam: ((1,), (2,), (3,)))
+    monkeypatch.setattr(cut, "_stored_tiles", lambda index, fam: known)
+    monkeypatch.setattr(cut, "_store_tiles", lambda *a: None)
+    monkeypatch.setattr(cut, "_alloc_failures", lambda index: 0)
+    probed = []
+    monkeypatch.setattr(cut, "_probe_tile", lambda index, fam, t, pairs: probed.append(t) or True)
+    cut._PROBED.pop(9, None)
+    cut._PROBE_PARTIAL.pop(9, None)
+    try:
+        native._probe_cutlass_tiles(9)
+        assert not probed
+        fire = iter([False, False, True])
+        with stoppable(lambda: next(fire, True)):
+            if known is not None:
+                native._probe_cutlass_tiles(9)
+                assert not probed and cut.probed_tiles(9) == known
+                return
+            with pytest.raises(CheckStopped):
+                native._probe_cutlass_tiles(9)
+        assert probed == [0, 1] and 9 not in cut._PROBED
+        with stoppable(lambda: False):
+            native._probe_cutlass_tiles(9)
+        assert cut.probed_tiles(9) == (0, 1, 2) and probed == [0, 1, 2]
+    finally:
+        cut._PROBED.pop(9, None)
+        cut._PROBE_PARTIAL.pop(9, None)
+
+
 def test_an_oom_before_a_give_way_still_voids_the_resumed_probe(monkeypatch):
     """Tile 0 runs out of memory, the unit gives way, the resumed probe's confirmation passes: the verdict is not
     kept, as when the probe runs in one go, and the next call probes again."""
