@@ -3,6 +3,7 @@
 
 import { docxMathText } from "../../lib/office-math.ts";
 import { Inflate, type Unzipped, inflateSync, strFromU8, unzipSync } from "fflate";
+import { savedSystemLanguages } from "../../i18n/system-languages.ts";
 
 import { listNumber } from "../../lib/list-number.ts";
 
@@ -332,6 +333,20 @@ const BUILTIN_FORMATS: Record<number, string> = {
   49: "@",
 };
 
+interface Signs {
+  group: string;
+  decimal: string;
+}
+
+const US_SIGNS: Signs = { group: ",", decimal: "." };
+
+// In a number format "," and "." stand for the thousands and decimal signs of the reader's region.
+function regionalSigns(): Signs {
+  const parts = new Intl.NumberFormat(savedSystemLanguages()?.[0], { numberingSystem: "latn" }).formatToParts(1234567.8);
+  const sign = (type: keyof Signs) => parts.find((part) => part.type === type)?.value ?? US_SIGNS[type];
+  return { group: sign("group"), decimal: sign("decimal") };
+}
+
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const DATE_TOKEN = /"[^"]*"|\\.|y+|m+|d+|h+|s+|am\/pm|a\/p|\.0+|./gi;
@@ -360,7 +375,7 @@ const dateTokens = memo((code) => {
 });
 
 /** `m` is minutes after an hour or before a second, otherwise the month. */
-function formatDate(serial: number, code: string): string | null {
+function formatDate(serial: number, code: string, signs: Signs): string | null {
   const { tokens, kinds, twelve, fraction } = dateTokens(code);
   const unit = 1000 / 10 ** fraction;
   // The 1900 system counts a 29 February 1900 that never was (serial 60), so earlier serials run a day ahead.
@@ -404,7 +419,7 @@ function formatDate(serial: number, code: string): string | null {
       }
       if (/^am\/pm$/i.test(token)) return hours < 12 ? "AM" : "PM";
       if (/^a\/p$/i.test(token)) return hours < 12 ? "A" : "P";
-      if (/^\.0+$/.test(token)) return `.${pad(date.getUTCMilliseconds(), 3).slice(0, n - 1)}`;
+      if (/^\.0+$/.test(token)) return `${signs.decimal}${pad(date.getUTCMilliseconds(), 3).slice(0, n - 1)}`;
       if (token.startsWith('"')) return token.slice(1, -1);
       return token.startsWith("\\") ? token.slice(1) : token;
     })
@@ -461,7 +476,7 @@ function formatFraction(value: number, format: string): string | null {
   return `${value < 0 ? "-" : ""}${unquote(format.slice(0, at))}${body}${unquote(format.slice(at + text.length))}`.trim();
 }
 
-function formatElapsed(value: number, format: string): string {
+function formatElapsed(value: number, format: string, signs: Signs): string {
   const tokens: string[] = format.match(/"[^"]*"|\\.|\[[hms]+\]|h+|m+|s+|\.0+|[\s\S]/gi) ?? [];
   const digits = tokens.find((token) => /^\.0+$/.test(token))?.length ?? 1;
   const scale = 10 ** (digits - 1);
@@ -478,7 +493,7 @@ function formatElapsed(value: number, format: string): string {
       if (unit[0] === "h") return pad(Math.floor(total / 3600) % 24, unit.length);
       if (unit[0] === "m") return pad(Math.floor((total % 3600) / 60), unit.length);
       if (unit[0] === "s") return pad(total % 60, unit.length);
-      if (/^\.0+$/.test(token)) return `.${String(ticks % scale).padStart(digits - 1, "0")}`;
+      if (/^\.0+$/.test(token)) return `${signs.decimal}${String(ticks % scale).padStart(digits - 1, "0")}`;
       if (token.startsWith('"')) return token.slice(1, -1);
       return token.startsWith("\\") ? token.slice(1) : token;
     })
@@ -486,8 +501,8 @@ function formatElapsed(value: number, format: string): string {
   return value < 0 ? `-${out}` : out;
 }
 
-function generalText(value: number): string {
-  return String(Number.isInteger(value) ? value : Number(value.toPrecision(15)));
+function generalText(value: number, signs: Signs): string {
+  return String(Number.isInteger(value) ? value : Number(value.toPrecision(15))).replace(".", signs.decimal);
 }
 
 const isPlaceholder = (token: string) => token === "0" || token === "#" || token === "?";
@@ -532,21 +547,21 @@ function decimalFixed(number: number, places: number): string {
   return Number(`${scaled}e-${places}`).toFixed(places);
 }
 
-function placeDigits(number: number, format: string): string {
+function placeDigits(number: number, format: string, signs: Signs): string {
   const { dot, whole, part, first, places, grouped, zeros, before, after } = digitLayout(format);
   const shown = number ? 14 - Math.floor(Math.log10(Math.abs(number))) : 100;
   const [intDigits = "", fracDigits = ""] = decimalFixed(
     number,
     Math.max(0, Math.min(places.length, shown, 100)),
   ).split(".");
-  if (/e/i.test(intDigits)) return generalText(number);
+  if (/e/i.test(intDigits)) return generalText(number, signs);
   const significant = intDigits === "0" ? "" : intDigits;
   let integer: string;
   // No whole-number placeholders (".00"): Excel still shows the integer, just left of the point.
   if (first === -1) {
     integer = `${whole.map(literalText).join("")}${significant}`;
   } else if (grouped) {
-    integer = `${before}${significant.padStart(zeros, "0").replace(/\B(?=(\d{3})+$)/g, ",")}${after}`;
+    integer = `${before}${significant.padStart(zeros, "0").replace(/\B(?=(\d{3})+$)/g, signs.group)}${after}`;
   } else {
     let left = significant;
     const out = whole.map(() => "");
@@ -565,7 +580,7 @@ function placeDigits(number: number, format: string): string {
     digits[i] = emptyPlaceholder(places[i]!);
   }
   let next = 0;
-  return `${integer}.${part.map((token) => (isPlaceholder(token) ? digits[next++] : literalText(token))).join("")}`;
+  return `${integer}${signs.decimal}${part.map((token) => (isPlaceholder(token) ? digits[next++] : literalText(token))).join("")}`;
 }
 
 const CONDITION = /\[(<=|>=|<>|<|>|=)\s*(-?\d+(?:\.\d+)?)\]/;
@@ -666,7 +681,7 @@ function exponentAt(format: string): number {
   return -1;
 }
 
-function formatScientific(value: number, format: string): string {
+function formatScientific(value: number, format: string, signs: Signs): string {
   const at = exponentAt(format);
   const mantissaFormat = format.slice(0, at);
   const exponentFormat = format.slice(at + 2);
@@ -683,23 +698,23 @@ function formatScientific(value: number, format: string): string {
     mantissa = decimalFixed(Number(`${digits}e${at10 - exponent}`), places);
   }
   const expSign = exponent < 0 ? "-" : format[at + 1] === "+" ? "+" : "";
-  return `${placeDigits(Number(mantissa), mantissaFormat)}E${expSign}${placeDigits(Math.abs(exponent), exponentFormat)}`;
+  return `${placeDigits(Number(mantissa), mantissaFormat, signs)}E${expSign}${placeDigits(Math.abs(exponent), exponentFormat, signs)}`;
 }
 
-export function formatNumber(value: number, rawCode: string | undefined, date1904 = false): string {
-  if (!rawCode || rawCode === "General" || rawCode === "@") return generalText(value);
+export function formatNumber(value: number, rawCode: string | undefined, date1904 = false, signs = US_SIGNS): string {
+  if (!rawCode || rawCode === "General" || rawCode === "@") return generalText(value, signs);
   const sections = splitSections(rawCode);
   const { index, sign } = pickSection(value, sections);
   const { tagged, code, kind, percents, scale } = readSection(sections[index] ?? rawCode);
-  if (kind === "elapsed") return `${sign}${formatElapsed(Math.abs(value), tagged)}`;
-  if (kind === "date") return formatDate(date1904 ? value + 1462 : value, tagged) ?? generalText(value);
-  if (kind === "literal") return `${sign}${code.replace(/general/i, generalText(Math.abs(value)))}`.trim();
+  if (kind === "elapsed") return `${sign}${formatElapsed(Math.abs(value), tagged, signs)}`;
+  if (kind === "date") return formatDate(date1904 ? value + 1462 : value, tagged, signs) ?? generalText(value, signs);
+  if (kind === "literal") return `${sign}${code.replace(/general/i, generalText(Math.abs(value), signs))}`.trim();
   const number = (Math.abs(value) * 100 ** percents) / scale;
   const unscaled = (format: string) => (scale === 1 ? format : format.replace(SCALE_COMMAS, "$1"));
-  if (kind === "scientific") return `${sign}${formatScientific(number, unscaled(tagged)).trim()}`;
+  if (kind === "scientific") return `${sign}${formatScientific(number, unscaled(tagged), signs).trim()}`;
   const fraction = formatFraction(number, unscaled(tagged));
   if (fraction !== null) return `${sign}${fraction}`;
-  return `${sign}${placeDigits(number, tagged).trim()}`;
+  return `${sign}${placeDigits(number, tagged, signs).trim()}`;
 }
 
 function formatText(text: string, rawCode: string | undefined): string {
@@ -926,6 +941,7 @@ function readSheet(
   budget: { cells: number },
   limits: SheetLimits,
   keepHidden: boolean,
+  signs: Signs,
 ): Sheet {
   const rows: (SheetCell | undefined)[][] = [];
   const widths: (number | undefined)[] = [];
@@ -991,7 +1007,7 @@ function readSheet(
         value = formatText(type === "s" ? string(Number(raw)) : type === "inlineStr" ? stringText(body) : decodeXstring(raw), cellStyle.format);
       } else if (type === "b") value = isTrue(raw) ? "TRUE" : "FALSE";
       else if (type !== "str" && type !== "e" && raw !== "" && Number.isFinite(Number(raw))) {
-        value = formatNumber(Number(raw), cellStyle.format, date1904);
+        value = formatNumber(Number(raw), cellStyle.format, date1904, signs);
         numeric = true;
       }
       if (value === "" && !cellStyle.bold) continue;
@@ -1202,6 +1218,7 @@ export function readXlsx(
     return styles[index];
   };
   const date1904 = ["1", "true"].includes(first(workbook, "workbookPr")?.getAttribute("date1904") ?? "");
+  const signs = regionalSigns();
   const paths = new Map(rels.map((rel) => [rel.id, rel.path]));
   const sheets: Sheet[] = [];
   const budget = { cells: MAX_WORKBOOK_CELLS };
@@ -1226,7 +1243,7 @@ export function readXlsx(
     const whole = part.length <= MAX_SHEET_XML_BYTES;
     const { text, cut } = sheetText(part, Math.min(limits.rows, budget.cells), whole);
     missed = false;
-    const parsed = readSheet(text, sheet.getAttribute("name") ?? "Sheet", string, style, date1904, budget, limits, keepHidden);
+    const parsed = readSheet(text, sheet.getAttribute("name") ?? "Sheet", string, style, date1904, budget, limits, keepHidden, signs);
     if (cut || missed) parsed.truncated = true;
     sheets.push(parsed);
   }

@@ -109,6 +109,57 @@ test("number formats round a written half up, as Excel does", () => {
   for (const [value, format, expected] of cases) assert.equal(formatNumber(value, format), expected, `${value} ${format}`);
 });
 
+test("xlsx: amounts use the thousands and decimal signs of the reader's region, on screen and for the model", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const formats: [number, string][] = [
+    [27300, "#,##0\\ &quot;€&quot;"],
+    [1455, "#,##0"],
+    [-1234567.891, "#,##0.00;(#,##0.00)"],
+    [1.989, "General"],
+    [0.125, "0.0%"],
+    [1234, "0.00E+00"],
+    [1.5 / 86400, "[h]:mm:ss.0"],
+    [1.5 / 86400, "mm:ss.0"],
+    [1.5, "# ?/?"],
+    [1, "&quot;v1.0,2 &quot;0"],
+    [45000, "dd.mm.yyyy"],
+  ];
+  const sheet = `<worksheet xmlns="${MAIN}"><sheetData><row r="1">${formats.map(([value], i) => `<c s="${i}"><v>${value}</v></c>`).join("")}</row></sheetData></worksheet>`;
+  const styles =
+    `<styleSheet xmlns="${MAIN}"><numFmts>${formats.map(([, code], i) => `<numFmt numFmtId="${164 + i}" formatCode="${code}"/>`).join("")}</numFmts>` +
+    `<cellXfs>${formats.map((_, i) => `<xf numFmtId="${164 + i}"/>`).join("")}</cellXfs></styleSheet>`;
+  const book = workbook(sheet, { "xl/styles.xml": strToU8(styles) });
+  const { NumberFormat } = Intl;
+  const shown = async (region: string) => {
+    Intl.NumberFormat = function (locale?: string, options?: Intl.NumberFormatOptions) {
+      return new NumberFormat(locale ?? region, options);
+    } as typeof Intl.NumberFormat;
+    try {
+      const cells = readXlsx(book)[0]!.rows[0]!.map((cell) => cell!.text);
+      const sent = await extractOfficeAttachmentText(new File([new Uint8Array(book)], "a.xlsx"), "XLSX");
+      assert.equal(sent, `Sheet: One\n${cells.join("\t")}`, region);
+      return cells;
+    } finally {
+      Intl.NumberFormat = NumberFormat;
+    }
+  };
+  const rest = ["1 1/2", "v1.0,2 1", "15.03.2023"];
+  const american = ["27,300 €", "1,455", "(1,234,567.89)", "1.989", "12.5%", "1.23E+03", "0:00:01.5", "00:01.5", ...rest];
+  const german = ["27.300 €", "1.455", "(1.234.567,89)", "1,989", "12,5%", "1,23E+03", "0:00:01,5", "00:01,5", ...rest];
+  for (const region of ["en-US", "en-GB", "es-MX", "ja-JP", "en-IN", "fa-IR", "ar-EG"]) assert.deepEqual(await shown(region), american, region);
+  for (const region of ["de-DE", "es-ES", "it-IT", "pt-BR", "tr-TR"]) assert.deepEqual(await shown(region), german, region);
+  assert.deepEqual((await shown("fr-FR")).slice(0, 4), ["27\u202f300 €", "1\u202f455", "(1\u202f234\u202f567,89)", "1,989"]);
+  assert.deepEqual((await shown("de-CH")).slice(0, 4), ["27’300 €", "1’455", "(1’234’567.89)", "1.989"]);
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => '["de-DE"]' } });
+  try {
+    assert.deepEqual(await shown("en-US"), german);
+  } finally {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
 test("xlsx: reads only the parts and rows it keeps", () => {
   let rows = "";
   for (let r = 1; r <= 5200; r++) {
