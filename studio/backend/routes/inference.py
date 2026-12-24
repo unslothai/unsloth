@@ -38868,8 +38868,7 @@ async def produce_openai_chat_completions(
         _studio_local_tool_loop = bool(_use_tools_intent) and (
             _explicit_studio_tool_loop_requested(payload) or not _client_tool_passthrough
         )
-        # Only the caller's own tools, which never ask. Research and a saved thread's archive still
-        # add one of ours, so those are refused here, before the switch evicts the model.
+        # Only the caller's own tools run, none of Studio's, so nothing can ask for approval.
         _client_only_loop = (
             _studio_local_tool_loop
             and bool(payload.tools)

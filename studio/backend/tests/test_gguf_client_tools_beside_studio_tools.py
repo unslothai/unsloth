@@ -523,7 +523,6 @@ def test_count_tokens_prices_client_tools_beside_studio_tools(monkeypatch):
     ]
 
 
-# Model auto-switch or a preview chat turns the early check on, so pin it both ways.
 @pytest.mark.parametrize("validate_before_switch", [False, True])
 def test_client_only_catalogue_needs_no_approval_channel(monkeypatch, validate_before_switch):
     monkeypatch.setattr(
@@ -584,7 +583,6 @@ def test_ask_with_an_unsloth_tool_still_needs_an_approval_channel(
     assert response.status_code == 400, response.text
     assert "requires stream=true" in response.text
     assert backend.kwargs is None
-    # Refused before a switch could evict the loaded model.
     assert bool(switches) is not validate_before_switch
 
 
