@@ -4266,7 +4266,14 @@ def _decode_packed_int8_embedding(module):
             packed = packed.cpu()
             module._parameters.pop("weight_packed", None)
             torch.cuda.empty_cache()
-    weight = torch.empty((rows, columns), dtype = dtype, device = device)
+    try:
+        weight = torch.empty((rows, columns), dtype = dtype, device = device)
+    except torch.cuda.OutOfMemoryError as error:
+        name = getattr(module, "_unsloth_ct_name", None) or "an embedding table"
+        size = rows * columns * dtype.itemsize / 2**30
+        raise torch.cuda.OutOfMemoryError(
+            f"`{name}` needs {size:.2f} GiB in 16-bit. {error}"
+        ) from error
     step = max(_EMBEDDING_DECODE_VALUES // max(columns, 1), 1)
     for start in range(0, rows, step):
         block = slice(start, min(start + step, rows))

@@ -310,6 +310,28 @@ def test_the_route_without_kernels_decodes_the_embedding_the_same_way(e2b_checkp
     assert torch.allclose(table.weight.float(), want, atol = 1e-3 * want.abs().max().item())
 
 
+def test_a_table_without_room_is_named_with_its_size(e2b_checkpoint, monkeypatch):
+    """The load stops there: decoding every other layer instead took 3.5 GiB more and failed again."""
+    from unsloth.models import loader_utils
+
+    model, _ = _load(e2b_checkpoint[0])
+    loader_utils._tag_compressed_tensors_modules(model)
+    others = []
+    monkeypatch.setattr(
+        model.hf_quantizer.compressor, "decompress_model", lambda *a, **k: others.append(a)
+    )
+
+    def full(*args, **kwargs):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    monkeypatch.setattr(torch, "empty", full)
+    with pytest.raises(
+        torch.cuda.OutOfMemoryError, match = r"embed_tokens_per_layer` needs 0\.00 GiB"
+    ):
+        loader_utils._decompress_compressed_tensors_model(model)
+    assert not others
+
+
 def test_running_out_of_memory_stops_the_load(e2b_checkpoint, monkeypatch):
     from unsloth.models import loader_utils
 
