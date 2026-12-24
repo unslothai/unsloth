@@ -5807,7 +5807,9 @@ export function ChatPage({
             className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px))] z-20 h-6 bg-gradient-to-b from-background to-transparent"
           />
         )}
+        {/* Stays left-to-right: its insets and the pinned panel toggle are tied to physical window edges. */}
         <div
+          dir="ltr"
           data-side-panel-inset=""
           className={cn(
             "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",

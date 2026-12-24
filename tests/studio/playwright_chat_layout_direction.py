@@ -35,6 +35,18 @@ def main() -> None:
                 _json(route, {"models": []})
             elif parsed.path == "/api/settings/chat-memory":
                 _json(route, {"text": "", "enabled": False})
+            elif parsed.path == "/api/characters/chat-index":
+                _json(route, {"chats": {}})
+            elif parsed.path.startswith("/api/characters/chats/"):
+                route.fulfill(status = 204)
+            elif parsed.path == "/api/models/loras":
+                _json(route, {"loras": []})
+            elif parsed.path == "/api/mcp/servers/":
+                _json(route, [])
+            elif parsed.path == "/api/prompts/entries":
+                _json(route, {"entries": []})
+            elif parsed.path == "/api/prompts/lists":
+                _json(route, {"lists": []})
             elif parsed.path.startswith("/api/"):
                 _json(
                     route, _api_payload(parsed.path, parse_qs(parsed.query), full_footprint = False)
@@ -63,6 +75,13 @@ def main() -> None:
         assert greeting.evaluate("el => getComputedStyle(el).direction") == "ltr"
         dialog.get_by_role("button", name = "Close settings").click()
         assert tools.bounding_box()["x"] > send.bounding_box()["x"]
+        # The side panel toggle is pinned to the right corner, so the chat title must stay on the left.
+        title = page.locator("[data-chat-model-controls]")
+        settings = page.get_by_role("button", name = "Open run settings")
+        assert (
+            title.evaluate("el => el.getBoundingClientRect().x")
+            < settings.bounding_box()["x"] - 200
+        )
         page.screenshot(path = os.path.join(tempfile.gettempdir(), "unsloth-rtl-desktop.png"))
         page.reload(wait_until = "domcontentloaded", timeout = 90_000)
         expect(root).to_have_attribute("dir", "rtl", timeout = 90_000)
