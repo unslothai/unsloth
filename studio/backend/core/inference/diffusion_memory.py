@@ -3708,6 +3708,11 @@ def replans_on_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
     return _wrapper
 
 
+def system_ram_reserve_mib(available_mib: int) -> int:
+    """RAM that such a load and its pictures leave to the desktop and other programs."""
+    return max(4096, int(available_mib * 0.10))
+
+
 def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
     """Whether the RAM of a Linux Ryzen AI PC holds a load that its GPU's pool does not.
 
@@ -3738,7 +3743,7 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         needed = sum(
             int(v or 0) for v in (weights, working, plan.estimates.get("base_overhead_mib"))
         )
-        return needed + max(4096, int(ram * 0.10)) <= int(ram)
+        return needed + system_ram_reserve_mib(ram) <= int(ram)
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands
         return False
 

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discrete Radeon cards: PyTorch leaves room on the card for the kernels a render loads.
+"""Discrete Radeon cards: PyTorch leaves room on the card for the kernels a render loads. Ryzen AI PCs with an offloaded
+image model: it leaves RAM for the system (``shared_ram_room``).
 
 hipBLASLt, Triton and MIOpen load each kernel onto the card at its first use, outside PyTorch: about 390 MiB at Krea-2's
 first picture on an R9700, 70 MiB at its third, which turns on TF32 and the compiled blocks. PyTorch keeps freed memory
@@ -38,10 +39,14 @@ _SETTLE_S = 0.2
 _GIVEN_BACK_S = 1.0
 
 
+def _off() -> bool:
+    return os.environ.get(ROOM_ENV, "").strip().lower() in ("0", "false", "no", "off")
+
+
 def _card(device: Any) -> Optional[int]:
     """The index of a card known to be a discrete ROCm one, else None. Not on Windows and WSL2: a full card spills to
     system memory there, and a limit older PyTorch cannot take off again would end that."""
-    if os.environ.get(ROOM_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+    if _off():
         return None
     try:
         import torch
@@ -200,6 +205,37 @@ def _state_card(state: Any) -> Optional[int]:
     if placed is None:
         placed = getattr(state, "gpu_ordinal", None)
     return _card(f"cuda:{placed}" if placed is not None and str(device) == "cuda" else device)
+
+
+@contextlib.contextmanager
+def shared_ram_room(state: Any) -> Iterator[None]:
+    """Around one picture of a model that an integrated GPU keeps in the RAM beside its pool (``apu_pool_offload_fits``).
+    The pool is RAM too, and PyTorch's cache would fill it: Z-Image-Turbo held 14 GB for a need of 10 GB. At this limit
+    PyTorch gives the cache back first, then the decode tiles, instead of the PC swapping."""
+    before = None
+    try:
+        if getattr(state, "offload_policy", None) not in (None, "none") and not _off():
+            import torch
+
+            from .diffusion_memory import _available_system_memory_mib, system_ram_reserve_mib
+            from .host_pinning import rocm_is_integrated
+
+            available = _available_system_memory_mib()
+            if available is not None and rocm_is_integrated(state.device):
+                room = max(0, available - system_ram_reserve_mib(available)) << 20
+                read = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+                before = float(read()) if callable(read) else 1.0
+                total = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
+                limit = (torch.cuda.memory_reserved() + room) / int(total)
+                torch.cuda.set_per_process_memory_fraction(min(before, limit))
+    except Exception as exc:  # noqa: BLE001 - render without it
+        logging.getLogger(__name__).debug("diffusion.rocm_room: RAM limit not set (%s)", exc)
+    try:
+        yield
+    finally:
+        if before is not None:
+            with contextlib.suppress(Exception):
+                torch.cuda.set_per_process_memory_fraction(before)
 
 
 @contextlib.contextmanager

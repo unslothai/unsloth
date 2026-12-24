@@ -266,3 +266,37 @@ def test_a_request_is_checked_against_the_pool_of_an_offloaded_model():
     card = dm.request_device_memory(memory, "group")
     assert card.memory_kind == "discrete_vram" and card.free_mib == 9_000
     assert dm.image_activation_verdict(device_memory = card, **call).action == "refuse"
+
+
+@pytest.mark.parametrize(
+    "policy, integrated, ram_free_gib, off, limits",
+    [
+        ("group", True, 14, False, [0.75, 1.0]),  # 2 held + 14 free - 4 for the system, of 16 GB
+        ("group", True, 40, False, [1.0, 1.0]),
+        ("none", True, 14, False, []),
+        ("group", False, 14, False, []),
+        ("group", True, 14, True, []),
+    ],
+)
+def test_a_picture_leaves_ram_to_the_system(
+    monkeypatch, policy, integrated, ram_free_gib, off, limits
+):
+    import torch
+
+    from core.inference import host_pinning, rocm_card_room
+
+    _pc(monkeypatch, ram_free_gib = ram_free_gib)
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: integrated)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a: 2 << 30)
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda *a: 1.0, raising = False
+    )
+    seen = []
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, *a: seen.append(f))
+    if off:
+        monkeypatch.setenv(rocm_card_room.ROOM_ENV, "0")
+    with rocm_card_room.shared_ram_room(
+        types.SimpleNamespace(offload_policy = policy, device = "cuda")
+    ):
+        pass
+    assert seen == limits

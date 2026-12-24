@@ -21077,6 +21077,7 @@ class DiffusionBackend:
                     stance_rows, width, height, guidance, steps
                 ),
             ),
+            rocm_card_room.shared_ram_room(self._state),
             rocm_card_room.render_room(
                 self._state,
                 loras,
