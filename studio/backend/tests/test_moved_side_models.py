@@ -30,12 +30,11 @@ _MODEL_ID = "qwen3-asr-1.7b"
 _SPEC = stt_mtmd_sidecar.MTMD_STT_MODELS[_MODEL_ID]
 
 
-# The healthy folder has the same budget as the hung one, and a busy runner can need 0.2 s for it.
+# Healthy folders get the same budget: a busy runner can need 0.2 s for one.
 _BUDGET_S, _HANG_S = 1.0, 10
 
 
 def _record_given_up(monkeypatch) -> list[str]:
-    """The folders whose scan ran into the budget, once per wait."""
     from hub.services.models import local_inventory
 
     given_up, real = [], local_inventory._abandon_custom_folder_scan
@@ -327,7 +326,7 @@ def test_a_hung_custom_folder_is_skipped_within_the_hub_budget(
         started = time.monotonic()
         assert _paths()[0] == str(good / _SPEC.model_file)
         assert time.monotonic() - started < _HANG_S / 2
-        assert given_up == [str(hung)]  # not waited for again
+        assert given_up == [str(hung)]
     finally:
         release.set()
         local_inventory._custom_folder_scans[str(hung)][1].result(timeout = 5)
@@ -389,7 +388,7 @@ def test_a_hung_previous_models_folder_does_not_hide_other_locations(
         started = time.monotonic()
         assert _paths()[0] == expected
         assert time.monotonic() - started < _HANG_S / 2
-        assert given_up == [str(hung)]  # not waited for again
+        assert given_up == [str(hung)]
     finally:
         release.set()
         local_inventory._custom_folder_scans[str(hung)][1].result(timeout = 5)
