@@ -442,9 +442,29 @@ def test_the_tab_names_its_run(bench):
     assert bad.status_code == 422
 
 
+def test_an_export_sees_a_run_that_started_while_it_was_being_checked(monkeypatch):
+    from fastapi import HTTPException
+
+    import utils.hardware
+    from routes import export
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+
+    def run_starts_meanwhile():
+        benchmarks_routes.claim_lease("llama-bench-0123456789ab", "llama-bench")
+        return {"export_supported": True}
+
+    monkeypatch.setattr(utils.hardware, "export_capability", run_starts_meanwhile)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(export._ensure_export_supported())
+    assert refused.value.detail == benchmarks_routes.GPU_BUSY_DETAIL
+
+
 def test_other_gpu_work_is_refused_during_a_run(bench):
     from fastapi import HTTPException
 
+    from core.inference import stt_sidecar
+    from core.rag import conversation_archive
     from routes import export, openai_fine_tuning, video
 
     client, slow, _ = bench
@@ -459,7 +479,8 @@ def test_other_gpu_work_is_refused_during_a_run(bench):
     auth = {"Authorization": "Bearer token"}
     for guard in guards:
         guard()
-    assert not openai_fine_tuning._training_busy()
+    assert not openai_fine_tuning._training_busy() and not stt_sidecar._training_active()
+    assert not conversation_archive._other_work_busy()
     slow["on"] = True
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
     mounted = TestClient(app, root_path = "/studio")
@@ -475,6 +496,8 @@ def test_other_gpu_work_is_refused_during_a_run(bench):
         assert refused.value.detail == benchmarks_routes.GPU_BUSY_DETAIL
     # A fine-tuning job sent to the API waits in its queue.
     assert openai_fine_tuning._training_busy()
+    # Dictation loads on the CPU, and chats are not indexed in the background.
+    assert stt_sidecar._training_active() and conversation_archive._other_work_busy()
     client.delete("/api/benchmarks/llama-bench/run")
     _wait(client)
 

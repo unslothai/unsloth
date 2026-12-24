@@ -1121,6 +1121,13 @@ def cancel_model_download(model: Optional[str] = None, download_id: Optional[str
 
 
 def _training_active() -> bool:
+    """A training run or a benchmark has the GPU, so new loads stay on the CPU."""
+    try:
+        from routes.benchmarks import benchmark_holds_gpu
+        if benchmark_holds_gpu():
+            return True
+    except Exception:
+        pass
     try:
         from core.training import get_training_backend
         return bool(get_training_backend().is_training_active())

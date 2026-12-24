@@ -76,10 +76,6 @@ async def _ensure_export_supported(adapter: bool = False) -> None:
             detail = "A transformers installation is in progress. Retry when it completes.",
         )
 
-    from routes.benchmarks import refuse_if_sweep_holds
-
-    refuse_if_sweep_holds()
-
     from utils.hardware import export_capability
 
     # Off-loop: detection is deferred past bind, so the first call can wait on a cold import.
@@ -92,6 +88,11 @@ async def _ensure_export_supported(adapter: bool = False) -> None:
             detail = cap.get("export_unsupported_message")
             or "Export is not supported on this platform.",
         )
+
+    from routes.benchmarks import refuse_if_sweep_holds
+
+    # Last, after the await: a run that starts later sees the export's worker instead.
+    refuse_if_sweep_holds()
 
 
 def _resolve_export_hf_token(

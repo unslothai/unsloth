@@ -662,7 +662,7 @@ def _start_prewarm() -> None:
 
 
 def _other_work_busy() -> bool:
-    """Image / video generation or a training run holds the accelerator. Read only from modules already
+    """Image / video generation, a training run or a benchmark holds the accelerator. Read only from modules already
     imported (never constructs a service), and an unreadable probe counts as busy."""
     import sys
 
@@ -674,6 +674,9 @@ def _other_work_busy() -> bool:
             service = getattr(sys.modules.get(module), attr, None)
             if service is not None and getattr(service, probe)():
                 return True
+        benchmarks = sys.modules.get("routes.benchmarks")
+        if benchmarks is not None and benchmarks.benchmark_holds_gpu():
+            return True
         residency = sys.modules.get("core.inference.gpu_residency")
         if residency is not None:
             for owner in residency.MEDIA_OWNERS:
