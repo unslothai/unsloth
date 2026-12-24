@@ -43,7 +43,7 @@ def _range_of(header, size):
 
 class _HTTPServer(ThreadingHTTPServer):
     daemon_threads = True
-    # The default of 5 drops a connection when all of a download's arrive at once; it is retried a second later.
+    # The default backlog of 5 drops connections when a download's Range requests arrive at once.
     request_queue_size = 64
 
 
