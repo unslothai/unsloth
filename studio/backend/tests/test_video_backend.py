@@ -693,6 +693,9 @@ def _load_h3_modular(backend, *, hf_token = None):
 
 
 class _FakeLtx25Encoder:
+    def __init__(self, te_quant = None):
+        self.config = {"te_quant": te_quant}  # the real client reports the encoder it was asked for
+
     def wait_ready(self, cancel = None):
         return {}
 
@@ -735,7 +738,8 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     monkeypatch.setattr(diffusion_manual_cast, "_CLASSES", {})
     # LTX-2.5's Gemma 4 encoder is a spawned worker on the transformers sidecar: never start one here.
     monkeypatch.setattr(
-        "core.inference.video_ltx25.start_text_encoder", lambda **_kw: _FakeLtx25Encoder()
+        "core.inference.video_ltx25.start_text_encoder",
+        lambda **kw: _FakeLtx25Encoder(kw.get("te_quant")),
     )
     monkeypatch.setattr("core.inference.video_ltx25.attach_to_pipeline", lambda *_a, **_kw: None)
     # MP4 encode needs real frames + PyAV; the contract under test is the byte handoff, so stub the encoder.
