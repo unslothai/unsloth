@@ -119,6 +119,21 @@ def test_gemini_draws_one_picture_per_call_in_the_nearest_shape(wire):
     assert sent[0]["inlineData"]["mimeType"] == "image/png" and sent[-1] == {"text": "a fox"}
 
 
+def test_one_refused_picture_does_not_lose_the_paid_ones(monkeypatch):
+    drawn = {"candidates": [{"content": {"parts": [{"inlineData": {"data": "eA=="}}]}}]}
+
+    def run(*replies):
+        left = list(replies)
+        client = httpx.AsyncClient(transport = httpx.MockTransport(lambda _request: left.pop(0)))
+        monkeypatch.setattr(external_provider, "_client", lambda: client)
+        return _run("gemini", GEMINI, "gemini-nano-banana-3", (64, 64), None, n = len(replies))
+
+    refused = httpx.Response(429, json = {})
+    assert run(httpx.Response(200, json = drawn), refused) == ["eA=="]
+    with pytest.raises(httpx.HTTPStatusError):
+        run(refused, refused)
+
+
 @pytest.mark.parametrize(
     "payload,match",
     [

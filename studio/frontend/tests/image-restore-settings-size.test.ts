@@ -85,7 +85,7 @@ test("restoreSettings puts the record through restorableSize", () => {
   const body = restoreSettingsBody();
   assert.match(
     body,
-    /restorableSize\(base\.width, base\.height, image\.workflow, sizeLimits\)/,
+    /restorableSize\(base\.width, base\.height, image\.workflow, limits\)/,
   );
   // A Hires fix record restores its base pass, an X/Y grid its cell size, every other record its own size.
   assert.match(

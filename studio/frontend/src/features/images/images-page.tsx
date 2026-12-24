@@ -2820,7 +2820,7 @@ export function ImagesPage({
     busy === "generating" && livePreview ? (genStep?.preview ?? undefined) : undefined;
   const stagePreviewSrc = pickedDuringRun ? undefined : livePreviewSrc;
   const [viewerId, setViewerId] = useState<string | null>(null);
-  const viewerImage = viewerId ? (images.find((image) => image.id === viewerId) ?? null) : null;
+  const viewerImage = viewerId ? (images.find((image) => image.id === viewerId) ?? (olderVersion?.id === viewerId ? olderVersion : null)) : null;
   const viewerSrc = viewerImage ? srcById[viewerImage.id] : undefined;
   if (viewerId && (!active || !viewerImage)) setViewerId(null);
   // The strip tile whose actions menu a right-click opened. A tile's <img> would otherwise get the
@@ -3319,7 +3319,8 @@ export function ImagesPage({
     }
     // A Hires fix image records its output size; the Width / Height controls take the base pass.
     const base = hiresBaseSize(image) ?? xyGridCellSize(image) ?? { width: image.width, height: image.height };
-    const restored = restorableSize(base.width, base.height, image.workflow, sizeLimits);
+    const limits = connection ? sizeLimitsFrom(connectedConditioning(connection)) : sizeLimits;
+    const restored = restorableSize(base.width, base.height, image.workflow, limits);
     setHires(resolveRestoredHires(hiresFromRecipe(image), status?.hires));
     setUpscaleModel(image.upscale_model ?? null);
     setWidth(restored.width);
@@ -3376,7 +3377,7 @@ export function ImagesPage({
     setControlImage(null);
     const rescaled =
       restored.width !== base.width || restored.height !== base.height
-        ? { description: `Size scaled to ${restored.width} × ${restored.height} to fit the ${MIN_DIM}-${sizeLimits.maxSide} range.` }
+        ? { description: `Size scaled to ${restored.width} × ${restored.height} to fit the ${MIN_DIM}-${limits.maxSide} range.` }
         : undefined;
     const conditioned =
       restoreInputsNote(image) ?? CONDITIONED_WORKFLOW_INPUTS[image.workflow ?? ""];
@@ -6389,6 +6390,11 @@ export function ImagesPage({
           toast.warning("The Detailer did not run on this image", {
             id: "images-detailer-error",
             description: detailFailed.join("; "),
+          });
+        }
+        if (hosted && res.images.length < batchSize) {
+          toast.warning(`${hosted.label} made ${res.images.length} of ${batchSize} images`, {
+            description: "The others were refused or failed.",
           });
         }
         compare?.onImages(i, pending.available(res.images));

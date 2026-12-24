@@ -2618,6 +2618,7 @@ class _RedrawServer(_FakeServer):
         import base64
 
         self.payloads.append(payload)
+        _kw["on_step"]("  7/13 - 1.00s/it")
         if on_preview is not None:
             on_preview({"step": 1, "pass": 0, "b64_json": "QUJD"})
             self.seen = self.backend.generate_progress()
@@ -2649,6 +2650,8 @@ def test_native_transform_takes_the_source_shape_and_the_strength():
     assert (sent["width"], sent["height"], sent["strength"]) == (512, 384, 0.4)
     assert sent["init_image"].startswith("data:image/png;base64,") and "mask_image" not in sent
     assert out["workflow"] == "img2img"
+    b.generate(prompt = "x", steps = 20, seed = 1, init_image = _RED, strength = 0.6)
+    assert (server.seen["step"], server.seen["total_steps"]) == (7, 13)
     b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, upscale = 2.0)
     assert (server.payloads[-1]["width"], server.payloads[-1]["height"]) == (1024, 768)
 
