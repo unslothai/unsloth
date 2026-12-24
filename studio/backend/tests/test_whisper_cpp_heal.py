@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A missing whisper.cpp is installed in the background once a release fits, without stopping dictation."""
-
 from __future__ import annotations
 
 import threading
@@ -18,7 +16,6 @@ import utils.whisper_cpp_update as wupd
 
 @pytest.fixture
 def host(monkeypatch, tmp_path):
-    """No whisper.cpp; `steps` records what the worker did, in order."""
     for name in (*wupd._SETUP_SKIP_VARS, "UNSLOTH_SKIP_WHISPER_INSTALL"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.delenv("UNSLOTH_DISABLE_UPDATE_CHECK", raising = False)
@@ -92,10 +89,8 @@ def test_no_partner_yet_is_tried_again_later_not_on_every_poll(host, monkeypatch
 
 def test_the_model_in_use_is_there_before_the_engine_takes_over(host):
     host.transformers_files = {"small"}
-    # An update check cannot tell which model is used, so it leaves working dictation alone.
     host.run()
     assert host.steps == []
-    # The next dictation names it, without waiting out the retry time.
     host.run("small")
     assert host.steps == ["resolve", "download small", "install"]
 
@@ -107,7 +102,6 @@ def test_a_failed_model_download_keeps_transformers(host):
 
 
 def test_a_running_update_is_left_alone(host):
-    # The status is polled twice a second meanwhile: no poll may look releases up.
     with upd._operation_lock:
         assert [host.run() for _ in range(3)] == [False] * 3
     assert host.steps == []

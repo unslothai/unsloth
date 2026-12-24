@@ -1559,10 +1559,7 @@ def _release_plan_for_host(
 
     Explicit published release pins never walk. An upstream ``whisper_tag``
     searches published manifests for that exact upstream version. An unpinned
-    install may walk older published releases when the newest one needs a newer
-    llama.cpp than the installed one, and on macOS also when its manifest has no
-    host-compatible artifact. Checksum and archive failures are outside this
-    search and remain hard failures.
+    install may walk to older releases; checksum and archive failures never do.
     """
     requested_specific_tag = whisper_tag.strip().lower() not in ("", "latest")
     first_bundle: ReleaseBundle | None = None
@@ -1648,7 +1645,6 @@ def _release_plan_for_host(
             select_artifact_with_cpu_fallback(bundle.manifest, host, requested_backend)
         except PrebuiltFallback:
             if releases_follow_llama and _installed_llama_is_ahead(bundle.manifest, host):
-                # Every release left was built for a still older llama.cpp.
                 break
             continue
         checksums = fetch_release_checksums(bundle) if verify_checksums else {}

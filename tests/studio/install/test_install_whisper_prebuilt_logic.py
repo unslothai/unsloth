@@ -3176,7 +3176,6 @@ def test_macos_still_walks_back_for_a_same_build_mix_not_known_to_be_newer(
 
 
 def _releases_built_for(monkeypatch, tmp_path, whisper_os, llama_tags, installed_llama_tag):
-    """Published whisper.cpp releases, newest first, each built for one llama.cpp tag."""
     tags = [f"v1.9.6-unsloth.{len(llama_tags) - n}" for n in range(len(llama_tags))]
     libraries = {
         "linux": ["libggml.so.1", "libggml-cpu.so"],
@@ -3243,7 +3242,6 @@ def test_an_older_llama_gets_the_whisper_release_built_for_it(monkeypatch, tmp_p
         "b200-mix-bbbbbbb",
     )
     assert _plan_for(whisper_os).bundle.release_tag == "v1.9.6-unsloth.2"
-    # A pin names one release and still never walks.
     with pytest.raises(M.LlamaPairingGapError):
         _plan_for(whisper_os, "v1.9.6-unsloth.3")
 

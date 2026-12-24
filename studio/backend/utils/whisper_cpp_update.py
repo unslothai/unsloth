@@ -523,25 +523,18 @@ def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
     return plan
 
 
-# A gap between the llama.cpp and whisper.cpp releases lasts minutes to hours.
 _HEAL_RETRY_SECONDS = 3600.0
 _heal_lock = threading.Lock()
 _heal_not_before = 0.0
 
 
 def heal_missing_install(model: Optional[str] = None) -> bool:
-    """Install a missing whisper.cpp in the background once a release fits the installed llama.cpp.
-
-    Setup leaves none behind when it runs before that release is out, and nothing else would add it
-    later. ``model`` is the dictation model Transformers is serving meanwhile. Never raises or waits;
-    True means a worker was started."""
     global _heal_not_before
     try:
         if _find_binary() is not None or time.monotonic() < _heal_not_before:
             return False
         from utils import llama_cpp_update
 
-        # The status is polled twice a second during an update: do not look releases up on each poll.
         if llama_cpp_update._operation_lock.locked():
             return False
         if not _heal_lock.acquire(blocking = False):
@@ -607,7 +600,6 @@ def _only_transformers_has_a_model() -> bool:
 
 
 def _fetch_whisper_cpp_model(model: str) -> bool:
-    """Download the file before the engine, so dictation never stops while whisper.cpp takes over."""
     from core.inference import stt_ggml_sidecar
 
     model_id = stt_ggml_sidecar.resolve_ggml_model_id(model)
@@ -672,7 +664,6 @@ def chained_phase_plan(
             published_repo = repo if repo != DEFAULT_PUBLISHED_REPO else None,
         )
         fitting = (resolved or {}).get("release_tag")
-        # The installer takes the newest release that fits the installed llama.cpp, which can be the one already here.
         if not (resolved or {}).get("prebuilt_available") or (
             isinstance(fitting, str) and not is_behind(marker.get("release_tag"), fitting)
         ):
@@ -680,7 +671,6 @@ def chained_phase_plan(
             return plan
         if isinstance(fitting, str) and fitting != pin_release_tag:
             pin_release_tag = fitting
-            # Show the release that will be installed; the size was the newest one's.
             plan["status"] = {**status, "latest_tag": fitting, "update_size_bytes": None}
     script = _installer_script()
     if script is None:

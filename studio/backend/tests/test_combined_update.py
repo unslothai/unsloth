@@ -455,7 +455,6 @@ def test_a_slim_whisper_updates_only_to_a_release_that_fits_the_installed_llama(
 
     monkeypatch.setattr(wupd, "_resolve_prebuilt_for_host", resolve)
 
-    # The newest release needs a newer llama.cpp and the one that fits is installed already.
     plan = wupd.chained_phase_plan(force_refresh = True)
     assert (plan["update_available"], plan["skip_reason"]) == (False, "paired_llama_unavailable")
 
@@ -463,11 +462,9 @@ def test_a_slim_whisper_updates_only_to_a_release_that_fits_the_installed_llama(
     plan = wupd.chained_phase_plan(force_refresh = True)
     assert plan["update_available"] is True
     assert plan["phase"]["pin_release_tag"] == "v1.9.1-unsloth.99"
-    # The UI names the release that gets installed, not the newest one.
     assert plan["status"]["latest_tag"] == "v1.9.1-unsloth.99"
     assert plan["status"]["update_size_bytes"] is None
 
-    # The pin is a tag of the install's own repo, so that repo is the one asked.
     marker["published_repo"] = "someone/whisper.cpp"
     marker_path.write_text(json.dumps(marker))
     wfresh.reset_caches()

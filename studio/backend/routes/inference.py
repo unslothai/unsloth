@@ -30294,7 +30294,7 @@ def _prepare_runtime_fallback_checkpoint(
     model: Optional[str],
     hf_token: Optional[str] = None,
 ) -> None:
-    """Fetches the Transformers snapshot a broken whisper.cpp falls back to; without it every retry raises SttModelNotDownloadedError. A missing whisper.cpp is installed in the background instead."""
+    """Fetches the Transformers snapshot a broken whisper.cpp falls back to; without it every retry raises SttModelNotDownloadedError."""
     if serving_engine != "transformers" or _resolve_stt_engine(requested_engine) != "gguf":
         return
     from core.inference import stt_ggml_sidecar, stt_sidecar

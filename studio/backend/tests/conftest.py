@@ -975,7 +975,6 @@ def _isolate_xet_health_state():
 
 @pytest.fixture(autouse = True)
 def _no_background_whisper_install(monkeypatch):
-    """A status or dictation route test must not really install whisper.cpp or download its model."""
     from utils import whisper_cpp_update
     monkeypatch.setattr(whisper_cpp_update, "_heal_not_before", float("inf"), raising = False)
 
