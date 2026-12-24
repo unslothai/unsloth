@@ -8735,8 +8735,7 @@ if [ -n "${UNSLOTH_CI_SOURCE_OVERLAY:-}" ]; then
         --no-deps -e "$UNSLOTH_CI_SOURCE_OVERLAY"
 fi
 
-# Opt-in (#12248): a second venv holding the other vendor's torch on a mixed NVIDIA+AMD host,
-# so one install can run jobs on both cards. Parsed like _rocm_torch_explicitly_requested.
+# Parsed like _rocm_torch_explicitly_requested.
 _second_vendor_torch_requested() {
     case "$(printf '%s' "${UNSLOTH_SECOND_VENDOR_TORCH:-}" \
             | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')" in
@@ -8745,8 +8744,7 @@ _second_vendor_torch_requested() {
     esac
 }
 
-# The vendor the main venv did NOT get: rocm, cuda, or failure (cpu, xpu). From the index leaf,
-# or, for a mirror whose leaf names no flavor, from the torch the main venv actually imports.
+# The vendor the main venv did NOT get. A mirror leaf naming no flavor falls back to the installed torch.
 _second_vendor_for_index() {  # main index URL, main venv python
     if _torch_index_url_is_rocm "${1:-}"; then
         echo cuda
@@ -8764,8 +8762,7 @@ _second_vendor_for_index() {  # main index URL, main venv python
     echo "$_svf"
 }
 
-# Index URL for the second venv, or failure when this host has no index for the other vendor.
-# Reuses get_torch_index_url with the vendor forced; the main venv's pins do not carry over.
+# The main venv's index pins do not carry over.
 _second_vendor_torch_index_url() {  # vendor
     _svt_url="${UNSLOTH_SECOND_VENDOR_TORCH_INDEX_URL:-}"
     _svt_url="${_svt_url#"${_svt_url%%[![:space:]]*}"}"; _svt_url="${_svt_url%"${_svt_url##*[![:space:]]}"}"
@@ -8798,8 +8795,7 @@ _second_vendor_torch_index_url() {  # vendor
     echo "$_svt_url"
 }
 
-# Index, then torch / torchvision / torchaudio specs, one per line: the second venv gets the
-# main venv's per-arch ROCm routing and cu130 window. An override URL is taken as is.
+# Prints the index, then the torch / torchvision / torchaudio specs, one per line.
 _second_vendor_torch_plan() {  # vendor
     _svp_url=$(_second_vendor_torch_index_url "$1") || return 1
     _svp_torch="torch>=2.4,<${_TORCH_CEILING}"
@@ -8815,7 +8811,6 @@ _second_vendor_torch_plan() {  # vendor
         (
             TORCH_INDEX_URL="$_svp_url"
             _torch_index_leaf=$(_torch_index_url_leaf "$_svp_url")
-            # The defaults above, which the ROCm route narrows per arch; the cu130 window is CUDA only.
             TORCH_CONSTRAINT="torch>=2.4,<${_TORCH_CEILING}"
             TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"
             TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
@@ -9286,7 +9281,7 @@ if [ "$_SETUP_EXIT" -ne 0 ]; then
 fi
 
 # ── Opt-in: the other vendor's torch in its own venv (mixed NVIDIA+AMD hosts, #12248) ──
-# After the main venv is committed: a rollback restores only that one, not the second venv it was paired with.
+# After the main venv is committed: a rollback restores only that one.
 if [ "$SKIP_TORCH" = false ] && { [ "$OS" = "linux" ] || [ "$OS" = "wsl" ]; } && _second_vendor_torch_requested; then
     _install_second_vendor_torch "$_VENV_PY" "$TORCH_INDEX_URL"
 fi
