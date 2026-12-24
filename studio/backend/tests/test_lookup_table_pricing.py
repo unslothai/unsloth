@@ -17,6 +17,12 @@ from types import SimpleNamespace
 
 import pytest
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -1347,7 +1353,7 @@ class TestHubDiscovery:
         path = tmp_path / "dsv41-last.gguf"
         with open(path, "wb") as f:
             f.write(header)
-            f.truncate(size)
+            extend_sparse(f, size)
         assert glt.local_lookup_info(str(path)) == ("deepseek41", DSV41_TABLE)
         got = glt.remote_lookup_info(
             "o/unknown-type",

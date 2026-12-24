@@ -15,6 +15,12 @@ from unittest.mock import patch
 
 import pytest
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -78,7 +84,7 @@ class _Proc:
 def _sparse(path, size):
     with open(path, "wb") as f:
         if size > 0:
-            f.truncate(size)
+            extend_sparse(f, size)
 
 
 def _fake_proc_reader(rss_kb):

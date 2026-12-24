@@ -11,6 +11,12 @@ from typing import Optional
 
 import pytest
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -49,7 +55,7 @@ def blobs(monkeypatch, tmp_path):
 def _write(path: Path, size: int) -> Path:
     path.write_bytes(b"")
     with path.open("wb") as handle:
-        handle.truncate(size)
+        extend_sparse(handle, size)
     return path
 
 
@@ -167,7 +173,7 @@ def _sparse(path: Path, written: int, logical: int) -> Path:
     """A real sparse file: *written* bytes allocated, *logical* bytes reported."""
     with path.open("wb") as handle:
         handle.write(b"\xa5" * written)
-        handle.truncate(logical)
+        extend_sparse(handle, logical)
     return path
 
 

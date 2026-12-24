@@ -28,6 +28,12 @@ from core.inference.sd_cpp_backend import (
 )
 from core.inference.sd_cpp_engine import SdCppCancelled
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 
 def _shared_setup_1(b, fake, monkeypatch):
     monkeypatch.setattr(b, "_resolve_engine", lambda: fake)
@@ -1644,7 +1650,7 @@ def _mint_host(
     for name, mib in (("diffusion_model", 12132), ("llm", 17375), ("vae", 2229)):
         f = tmp_path / f"{name}.bin"
         with open(f, "wb") as fh:
-            fh.truncate(mib << 20)
+            extend_sparse(fh, mib << 20)
         paths[name] = str(f)
     monkeypatch.setattr(bk, "_installed_accelerator_of", lambda binary: "vulkan")
     monkeypatch.setattr(bk, "sd_cpp_listed_device", lambda *_a, **_k: ("vulkan", card))

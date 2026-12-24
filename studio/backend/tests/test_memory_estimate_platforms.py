@@ -14,6 +14,12 @@ from pathlib import Path
 
 import pytest
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 # Stub heavy deps before import; test_backend_tests_stub_heavy_imports.py enforces this.
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
@@ -298,7 +304,7 @@ def _pad_to(path: Path, pad: int) -> None:
     with open(path, "r+b") as handle:
         if not _try_make_sparse(handle):
             pad = max(len(handle.read()), pad // _DENSE_PAD_DIVISOR)
-        handle.truncate(pad)
+        extend_sparse(handle, pad)
 
 
 def _write_gguf(directory: Path, name: str, arch: str, fields: dict, *, pad: int) -> str:
