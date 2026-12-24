@@ -271,11 +271,11 @@ _STANDING_PROMISE = re.compile(
 
 
 _SPEAKER = re.compile(r"(?i)\W*(?:(?:first\W+)?i\b|let me|allow me|now i|next i)")
-# Under an announcement, a shell command or a list of steps is what is still to do.
+# Under an announcement, a shell command or a list of steps is what is still to do; "Read speed: 125 MB/s" is a value.
 _STILL_TO_DO = re.compile(
-    r"(?im)^(?:[^\S\n]*```(?:bash|sh|shell|console|powershell)|(?:[^\S\n]|[\d.)*#>-])*"
+    r"(?im)^(?:[^\S\n]*```(?:bash|sh|shell|console|powershell)\b|(?:[^\S\n]|[\d.)*#>-])*"
     + _ACTION_VERB
-    + r")\b"
+    + r"\b(?!(?: \w+)?[^\w\n]*:[^\w\n]*\d))"
 )
 
 

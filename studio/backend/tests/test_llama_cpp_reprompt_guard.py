@@ -429,6 +429,7 @@ CODES = "\n\n1. 39bee1\n2. 80cdf5\n3. f06b27\n4. b0c0c6\n5. 462fba\n6. b66b03"
         ("I will now present the final list.\n\nThe six codes are:" + CODES, False),
         ("Je vais répondre. I'll give you the six codes:" + CODES, False),
         ("First, I'll list the six codes in order:" + CODES, False),
+        ("I'll sum up:\n\n1. Read throughput: 125 MB/s\n2. Write throughput: 90 MB/s", False),
         # Nothing under it.
         ("Let me list them in order:", True),
         ("First, I'll list the six codes in order:", True),
@@ -436,6 +437,10 @@ CODES = "\n\n1. 39bee1\n2. 80cdf5\n3. f06b27\n4. b0c0c6\n5. 462fba\n6. b66b03"
         ("Let me list the codes so far:" + CODES + "\n\nLet me run the seventh command.", True),
         # What stands under it is the work itself.
         ("Let me present the plan:\n\n1. Read the first list\n2. Read the second list", True),
+        (
+            "Let me present the plan:\n\n1. **Read files**: open each list\n2. **Add**: the totals",
+            True,
+        ),
         ("I'll compile the code:\n\n```bash\nmake -j8 && ./run_tests --all --verbose\n```", True),
         ("Let me run it:\n\n<tool_call>\n<function=terminal>\n<parameter=command>\nls -la", True),
     ],
