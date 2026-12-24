@@ -159,7 +159,6 @@ def _take_and_give_back(mib: int, stopped: Callable[[], bool] = lambda: False) -
                 ):
                     stop.set()
     finally:
-        # Given back before the load goes on, not when the last thread happens to end.
         stop.set()
         for thread in running:
             thread.join()

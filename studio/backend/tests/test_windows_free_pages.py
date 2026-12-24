@@ -219,7 +219,6 @@ def test_a_second_load_waits_for_the_first_and_can_be_stopped(pc):
 
 @pytest.fixture
 def ram(monkeypatch):
-    """The arrays the step takes: when each is given back, and whether a thread was still running then."""
     import weakref
 
     import numpy as np
