@@ -69,6 +69,7 @@ def test_the_non_ascii_cases_are_word_characters():
         ("unsloth__1771227800", None),
         ("unsloth__Qwen3-8B_1771227800", "unsloth/_Qwen3-8B"),
         ("unsloth_Qwen3-8B__project-demo_1771227800", "unsloth/Qwen3-8B"),
+        ("unsloth_Qwen3-8B__project-demo__project-v2_1771227800", "unsloth/Qwen3-8B"),
         ("unsloth_x__project--y_1771227800", "unsloth/x__project-y"),
         # A non-timestamp tail is part of the name, so the whole name is unparseable.
         ("unsloth_llama_3_8b", None),
@@ -100,11 +101,15 @@ def test_base_model_from_run_dir_name(dir_name, expected):
         "unsloth/Llama-3.2-3B-Instruct",
     ],
 )
-@pytest.mark.parametrize("project_name", [None, "Demo Project", "customer support"])
+@pytest.mark.parametrize(
+    "project_name",
+    [None, "Demo Project", "customer support", "demo__project-v2", "demo__project--v2"],
+)
 def test_a_generated_run_dir_name_parses_back_to_its_model(repo_id, project_name):
     """The parser is the generator read backwards; this is what stops the two drifting."""
     dir_name = build_default_output_dir_name(repo_id, project_name, timestamp = 1771227800)
     assert base_model_from_run_dir_name(dir_name) == repo_id
+    assert model_segment_from_default_output_dir_name(dir_name) == repo_id.replace("/", "_")
 
 
 def test_the_bare_org_is_never_returned():
@@ -226,6 +231,7 @@ def _write_adapter(directory):
         ("unsloth_llama_3_8b", None),
         ("unsloth_Qwen3-8B_1771227800", "unsloth/Qwen3-8B"),
         ("unsloth_Qwen3-8B__project-demo_1771227800", "unsloth/Qwen3-8B"),
+        ("unsloth_Qwen3-8B__project-demo__project-v2_1771227800", "unsloth/Qwen3-8B"),
     ],
 )
 def test_lora_detection_end_to_end(tmp_path, dir_name, expected):
@@ -241,6 +247,7 @@ def test_lora_detection_end_to_end(tmp_path, dir_name, expected):
         ("unsloth_llama_3_8b", None),
         ("unsloth_Qwen3-8B_1771227800", "unsloth/Qwen3-8B"),
         ("unsloth_Qwen3-8B__project-demo_1771227800", "unsloth/Qwen3-8B"),
+        ("unsloth_Qwen3-8B__project-demo__project-v2_1771227800", "unsloth/Qwen3-8B"),
     ],
 )
 def test_checkpoint_detection_end_to_end(tmp_path, dir_name, expected):

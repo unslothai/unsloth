@@ -42,9 +42,11 @@ def _unescape_project_marker(segment: str) -> str:
 
 
 def _appended_project_marker_index(segment: str) -> int:
-    marker_index = segment.rfind(_PROJECT_MARKER)
+    # Model markers are escaped, but the project slug may contain the marker too.
+    # The first unescaped marker is the start of the appended suffix.
+    marker_index = segment.find(_PROJECT_MARKER)
     while marker_index >= 0 and segment.startswith(_PROJECT_MARKER_ESCAPE, marker_index):
-        marker_index = segment.rfind(_PROJECT_MARKER, 0, marker_index)
+        marker_index = segment.find(_PROJECT_MARKER, marker_index + 1)
     return marker_index
 
 
