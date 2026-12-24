@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { Element, ElementContent, Root, Text } from "hast";
+import type { Nodes } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Plugin } from "unified";
 
 export const CITATION_REF_TAG = "citation-ref";
@@ -252,7 +254,20 @@ export function passageMatcher(
 
 const PLAIN_LINE =
   /^(?!\s*(?:#{1,6}\s|```|~~~|\||>|<|\$\$|!\[|-{3,}\s*$|\*{3,}\s*$|\[[^\]]+\]:)).*[\p{L}\p{N}]/u;
-const FENCE = /^\s*(```|~~~)/;
+
+/** 1-based lines inside code blocks, indented ones included; an indented list item is not code. */
+function codeLines(markdown: string): Set<number> {
+  const lines = new Set<number>();
+  const visit = (node: Nodes) => {
+    if (node.type === "code" && node.position) {
+      const { start, end } = node.position;
+      for (let line = start.line; line <= end.line; line++) lines.add(line);
+    }
+    if ("children" in node) node.children.forEach(visit);
+  };
+  visit(fromMarkdown(markdown));
+  return lines;
+}
 
 export function addMissingCitations(
   markdown: string,
@@ -260,15 +275,11 @@ export function addMissingCitations(
 ): string {
   if (passages.length === 0) return markdown;
   const match = passageMatcher(passages);
-  let fenced = false;
+  const code = codeLines(markdown);
   return markdown
     .split("\n")
-    .map((line) => {
-      if (FENCE.test(line)) {
-        fenced = !fenced;
-        return line;
-      }
-      if (fenced || !PLAIN_LINE.test(line)) return line;
+    .map((line, index) => {
+      if (code.has(index + 1) || !PLAIN_LINE.test(line)) return line;
       const sentences = splitSentences(line);
       const cited = sentences.map((sentence) => match(sentence));
       return sentences

@@ -93,9 +93,17 @@ test("a reply without numbers gets only the ones it plainly comes from", () => {
     ),
     "The Falcon speaker has a mass of 495 grams. A full charge gives 14 hours. [4]\nFaults on the Harbor are repaired free for 40 months. [5]",
   );
+  assert.match(
+    addMissingCitations(
+      "- Speakers\n    - The Falcon speaker has a mass of 495 grams.",
+      PASSAGES,
+    ),
+    /grams\. \[4\]$/,
+  );
   for (const text of [
     "The documents do not say how long the Falcon speaker is under guarantee.",
     "```\nFalcon speaker mass 495 grams strap attached\n```",
+    "Run this:\n\n    Falcon speaker mass 495 grams strap attached",
     "| Falcon speaker | mass 495 grams | strap attached |",
   ]) {
     assert.equal(addMissingCitations(text, PASSAGES), text);
