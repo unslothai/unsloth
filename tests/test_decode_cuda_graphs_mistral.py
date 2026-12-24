@@ -10,6 +10,7 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 import unsloth.models._decode_graphs as G
 import unsloth.models.mistral as M
@@ -57,7 +58,7 @@ def _decode(model, **kwargs):
 def test_mistral_is_a_graphed_family():
     model = types.SimpleNamespace(config = types.SimpleNamespace(model_type = "mistral"))
     assert G.graphable(model)
-    assert G._eligible(model, types.SimpleNamespace()) is None
+    assert G._eligible(model, torch.nn.ModuleList()) is None
 
 
 def _no_eager(runtime):
@@ -113,7 +114,7 @@ def test_mistral_kill_switch_and_loss_steps_stay_eager(runtime):
 
 
 # GPU: bitwise against eager through the real generate().
-cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
+cuda = pytest.mark.skipif(not has_real_cuda(), reason = "CUDA only")
 PROMPTS = ["Once upon a time there was", "The capital of France is Paris and"]
 NEW = 40
 

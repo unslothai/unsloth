@@ -95,6 +95,7 @@ const TRANSLATE = readSrc("features/translate/translate-runner.ts");
 
 test("translate in Chat-model mode runs on the selected quant's copy", () => {
   const fn = TRANSLATE.slice(TRANSLATE.indexOf("async function chatModel("));
+  assert.match(fn, /useChatModel: modelId === CHAT_TRANSLATE_MODEL/);
   assert.match(fn, /servedCheckpoint\(loadedModels, picked, activeGgufVariant\)/);
   assert.match(fn, /getInferenceStatus\(signal, served \|\| undefined\)/);
   assert.match(fn, /const pinned = pinnedCheckpoint\(served, activeGgufVariant\);/);

@@ -649,6 +649,42 @@ def test_dense_fallback_pure_kd_keeps_one_gradient():
     assert torch.equal(s.grad, s_ref.grad)
 
 
+@pytest.mark.parametrize("coef", [1.0, 0.5])
+def test_fused_pure_kd_builds_no_ce_gradient(coef, monkeypatch):
+    from unsloth_zoo.fused_losses import fused_linear as fl
+
+    real, modes = fl.fused_linear_cross_entropy, []
+
+    def recording(*args, **kwargs):
+        modes.append(torch.is_grad_enabled())
+        return real(*args, **kwargs)
+
+    x = _ids(3, 12, seed = 2)
+    labels = x.clone()
+    labels[0, :4] = -100
+    runs = {}
+    for arm in ("grad_on", "patched"):
+        student, _ = _student(
+            "int8", distill = {"coef": coef, "beta": 0.0, "temperature": 1.0}, seed = 3
+        )
+        student.train()
+        if arm == "grad_on":
+            monkeypatch.setattr(
+                fl, "fused_linear_cross_entropy", lambda *a, **k: torch.enable_grad()(real)(*a, **k)
+            )
+        else:
+            monkeypatch.setattr(fl, "fused_linear_cross_entropy", recording)
+        loss = qd.qat_distill_compute_loss(_Trainer(), student, {"input_ids": x, "labels": labels})
+        stats = qd.qat_distill_stats()
+        loss.backward()
+        runs[arm] = (loss.detach(), stats["last_ce"], stats["last_kd"], _lora_grads(student))
+    assert modes == [coef < 1.0]
+    (l0, ce0, kd0, g0), (l1, ce1, kd1, g1) = runs["grad_on"], runs["patched"]
+    assert torch.equal(l0, l1) and torch.equal(ce0, ce1) and torch.equal(kd0, kd1)
+    assert ce1.item() > 0
+    assert g0.keys() == g1.keys() and all(torch.equal(g0[k], g1[k]) for k in g0)
+
+
 def test_dense_fallback_float16_small_gradients_survive_loss_scaling():
     """float16 logits: gradients below float16's range must reach the student once the loss scale is applied, as on the
     unchunked float32 graph (a float16 copy stored before backward would flush them to zero)."""
@@ -664,3 +700,33 @@ def test_dense_fallback_float16_small_gradients_survive_loss_scaling():
     (kd_ref * scale).backward()
     assert s_ref.grad[0, 0, 1:].ne(0).all()
     assert torch.equal(s.grad, s_ref.grad)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+@pytest.mark.parametrize("ce_grad", [False, True])
+def test_dense_fallback_candidate_k_saves_only_candidate_gradients(dtype, ce_grad, monkeypatch):
+    """Flip test: with candidate_k the KD gradient is zero off the teacher's top-K ids, so the dense fallback keeps
+    only the [rows, K] candidate gradients (+ ids) for backward, not a [rows, V] plane; the result still matches the
+    float64 formula, ties included."""
+    monkeypatch.setattr(qd, "_DENSE_CHUNK_ELEMENTS", 5 * 512)  # several chunks, a ragged last one
+    s, t, labels = _dense_inputs(rows = 64, vocab = 512, dtype = dtype)
+    t[0, 0, :3] = 50.0  # tied top teacher logits
+    k, divisor = 8, torch.tensor(7.0)
+    ce, kd = qd.dense_qat_distill_losses(
+        s, t, labels, divisor, 0.5, 2.0, candidate_k = k, ce_grad = ce_grad
+    )
+    exclude = {s.untyped_storage().data_ptr(), t.untyped_storage().data_ptr()}
+    saved = _graph_saved_bytes((ce, kd), exclude)
+    logits_bytes = s.numel() * s.element_size()
+    g_bytes = s.numel() * (2 if dtype == torch.bfloat16 else 4)
+    allowed = (g_bytes if ce_grad else 0) + g_bytes // 8 + 4096
+    assert saved <= allowed, f"{saved} bytes saved for backward, logits are {logits_bytes}"
+    loss = (0.3 * ce + 0.7 * kd) if ce_grad else kd
+    (loss * 1024.0).backward()
+    s_ref = s.detach().double().requires_grad_(True)
+    ce_ref, kd_ref = _dense_reference(s_ref, t.double(), labels, divisor, 0.5, 2.0, 1.0, 0.0, k)
+    loss_ref = (0.3 * ce_ref + 0.7 * kd_ref) if ce_grad else kd_ref
+    (loss_ref * 1024.0).backward()
+    tol = dict(rtol = 1e-4, atol = 1e-5) if dtype == torch.float32 else dict(rtol = 2e-2, atol = 2e-2)
+    torch.testing.assert_close(kd.double(), kd_ref, **tol)
+    torch.testing.assert_close(s.grad.double(), s_ref.grad, **tol)

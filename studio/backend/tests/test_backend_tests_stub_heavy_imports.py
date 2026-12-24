@@ -10,6 +10,10 @@ import warnings
 from functools import lru_cache
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.xdist_group("backend_tests_stub_heavy_imports")
+
 _TESTS_DIR = Path(__file__).resolve().parent
 _BACKEND = _TESTS_DIR.parent
 
@@ -780,7 +784,10 @@ def _importorskip_offenders() -> list[str]:
     offenders: list[str] = []
     for path in sorted(_TESTS_DIR.glob("test_*.py")):
         try:
-            tree = _parse(path.read_text(encoding = "utf-8"))
+            source = path.read_text(encoding = "utf-8")
+            if "importorskip" not in source:
+                continue
+            tree = _parse(source)
         except (SyntaxError, UnicodeDecodeError):
             continue
         if _importorskip_offence(tree, heavy):
@@ -1636,7 +1643,8 @@ def test_no_test_importorskips_bare_unsloth():
     offenders = sorted(
         path.name
         for path in _TESTS_DIR.glob("test_*.py")
-        if _bare_unsloth_importorskips(_parse(path.read_text(encoding = "utf-8")))
+        for source in [path.read_text(encoding = "utf-8")]
+        if "importorskip" in source and _bare_unsloth_importorskips(_parse(source))
     )
     assert (
         not offenders

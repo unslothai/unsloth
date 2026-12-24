@@ -18,6 +18,7 @@ import shutil
 import stat
 import sys
 import tarfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -47,36 +48,36 @@ UPSTREAM_FALLBACK_REPO = "leejet/stable-diffusion.cpp"
 # ignores the MOSS-Image moss_uncond_skip* sample args; master-968 predates MOSS-Image (master-975, split-QKV GGUF loading in the same
 # release); master-951 before it predated FLUX.3 Image Klein (master-968), and master-813 Qwen-Image-2.1 (master-883)
 # and its reference-alpha fix (master-896). CUDA bundles carry no CUDA runtime.
-DEFAULT_TAG = "master-982-0518b34-ub8ee94c"
+DEFAULT_TAG = "master-982-0518b34-u8eda82b"
 
 # Pins each DEFAULT_TAG asset on DEFAULT_REPO with its sha256, so installs survive when the releases
 # API refuses anonymous lookups (60/h per IP) or is unreachable; fixed URLs are still verified
 # against these digests; refresh with DEFAULT_TAG (test_sd_cpp_install_ratelimit checks it).
 PINNED_RELEASE_ASSETS: dict[str, dict[str, str]] = {
     DEFAULT_TAG: {
-        "sd-master-982-0518b34-ub8ee94c-bin-Darwin-macOS-arm64.zip": "51457b0aa68cd8f0ce93aa89f18718c0b14420447d525af85698885dca040032",
-        "sd-master-982-0518b34-ub8ee94c-bin-Darwin-macOS-x86_64.zip": "8296eeb2fb3157efeb81216297816436dbd44dd00693b7cbce37e647c43134cd",
-        "sd-master-982-0518b34-ub8ee94c-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "1149c4c3a8c7078938f132dd1e003e09469e26ed0fc13712807942796e82f0bc",
-        "sd-master-982-0518b34-ub8ee94c-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "7c6ecf6a3d22ef75bf7a6b3f162471c7ee275bca8c986fb79e21e0efe6f1726f",
-        "sd-master-982-0518b34-ub8ee94c-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "c283a31b53cbdba7197cd1b15bad6a54363ed1fad591f35a9012d872c1ebf8f0",
-        "sd-master-982-0518b34-ub8ee94c-bin-Linux-Ubuntu-22.04-x86_64.zip": "018187a189a8105ad390b8b20cda9d958a359d4c7786474008c94c5f366dbc48",
-        "sd-master-982-0518b34-ub8ee94c-bin-Linux-Ubuntu-24.04-aarch64.zip": "a9c30d39d7ebd3719911814a8238b9a84b1a8c8d5a27402a61b992a76d5a0e75",
-        "sd-master-982-0518b34-ub8ee94c-bin-win-cpu-arm64.zip": "832cfb92db0af52a4249f0ccb264165c3fce1e0af1eeb39a520b6e3289c63f07",
-        "sd-master-982-0518b34-ub8ee94c-bin-win-cpu-x64.zip": "1536cb89b89dde80802ec4c486ee7b6cd3bf66c8a9eb0e26b927a9369da19c78",
-        "sd-master-982-0518b34-ub8ee94c-bin-win-cuda12-x64.zip": "a830369edd124d95dfa92555e534495d96f4c57bcca4fac87a232dba29bfc9f3",
-        "sd-master-982-0518b34-ub8ee94c-bin-win-cuda13-x64.zip": "b864280338d67d6ad310a499cdf40a9b5929f554fa2336add324656b2381e291",
-        "sd-master-982-0518b34-ub8ee94c-bin-win-vulkan-arm64.zip": "4b11f0d820c57dd73ecdeb349e233dab27c073129bae3a379220fd68d90631ad",
-        "sd-master-982-0518b34-ub8ee94c-bin-win-vulkan-x64.zip": "9759ab999d517f8ba1d6abc6c21f0d31f0a5b4e2b6b2bcfca960342b670ca258",
-        "sd-master-982-0518b34-ub8ee94c-linux-x64-cuda12-newer.tar.gz": "ffcbc57d685e289e3cccbb3026a588c65dea1806089a990acfab36bd8e6a6a49",
-        "sd-master-982-0518b34-ub8ee94c-linux-x64-cuda12-older.tar.gz": "bace5f96de7f996cfd5d924f1b3bf9d9836b7f2b11db3db88d8fe8b0f4e1286a",
-        "sd-master-982-0518b34-ub8ee94c-linux-x64-cuda13-newer.tar.gz": "e3cfee0a24934c7adb40a098c693d8c6c753e6830e69f1884f632e4bc246c7e9",
-        "sd-master-982-0518b34-ub8ee94c-linux-x64-cuda13-older.tar.gz": "30e9a3d4a070c081481eb97c0cf83eec8a8f33d1d9f9ee5c0878d4833fa1866c",
-        "sd-master-982-0518b34-ub8ee94c-windows-x64-cuda12-newer.zip": "53339120da02d920dc17beb3e1e8cf30cac9f129c5eb15ffde4a092124726869",
-        "sd-master-982-0518b34-ub8ee94c-windows-x64-cuda12-older.zip": "18941202a9b630bac8de7fcf05c8344a44fb5170e5fea149b4f7a55f66db252f",
-        "sd-master-982-0518b34-ub8ee94c-windows-x64-cuda13-newer.zip": "c12bde809bd22b28b081a43bf360cd48e7ae975fbf4e13429f3147d0f98fe623",
-        "sd-master-982-0518b34-ub8ee94c-windows-x64-cuda13-older.zip": "1a0629bafbfa904f21e77dc8154deafac2c3737d9e89194e6a0d441289c020e8",
-        "sd-prebuilt-manifest.json": "87a0c3ad2a98e55e8564f1685fdc0429b8dfa6e38bcafd357b0cc9f5477543df",
-        "sd-prebuilt-sha256.json": "67faf2fea7f492511682e04931f6d8a6bc6a615449651e9b05a505acc58336a1",
+        "sd-master-982-0518b34-u8eda82b-bin-Darwin-macOS-arm64.zip": "1693ac67dc8b2497edc07df52ca05d3942003af107fbfc8c61509f759381f8a7",
+        "sd-master-982-0518b34-u8eda82b-bin-Darwin-macOS-x86_64.zip": "0e71e415d2ffa5e7dadf306e3e6a2445a5069ca3b0fd18df967cf66bc3852af2",
+        "sd-master-982-0518b34-u8eda82b-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "3c0b189d7496a88cc8ce61a72c0e6aff44af14f4f03c03bb49803e6772b939b6",
+        "sd-master-982-0518b34-u8eda82b-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "91e7e64e797c33e56482d2ed2cdfbd2dd713f975b015e0c72dc96c68c39be4a6",
+        "sd-master-982-0518b34-u8eda82b-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "1d8d2e7ac2d43fa3c9e61b3d75e5b884f104f3d34d8f28fd4b9b7d137e0c78ce",
+        "sd-master-982-0518b34-u8eda82b-bin-Linux-Ubuntu-22.04-x86_64.zip": "20e74df9289ff0b62c66ce396d56aadc5a938d81301dfe007ef7d457dd645566",
+        "sd-master-982-0518b34-u8eda82b-bin-Linux-Ubuntu-24.04-aarch64.zip": "96ce1f2b12fa94906fa53a84995f90a31fbb5a99517cfa2cc297d50919d14b0e",
+        "sd-master-982-0518b34-u8eda82b-bin-win-cpu-arm64.zip": "88b2f7c13abe21701c47a94c98a16946a01cfb95bec70c168f560e22cd4d633a",
+        "sd-master-982-0518b34-u8eda82b-bin-win-cpu-x64.zip": "e195887e9f70fe47b6facfef2fec9d99325e4e01269b5eb6447867b56a5437bc",
+        "sd-master-982-0518b34-u8eda82b-bin-win-cuda12-x64.zip": "a2b92f31da7a524c03fa10a486bd662c549c64459bc119c2fe27082e9cd01dd7",
+        "sd-master-982-0518b34-u8eda82b-bin-win-cuda13-x64.zip": "8c7941d81f1e6e0fbe82f213699ed1f53daa1b45bf368aee7ebd43f0e47b9ffa",
+        "sd-master-982-0518b34-u8eda82b-bin-win-vulkan-arm64.zip": "3bd15d796736f423ba1a30a093e00cf6c4dbdeca0bdcb036caef2577cf73f081",
+        "sd-master-982-0518b34-u8eda82b-bin-win-vulkan-x64.zip": "a7f698c83675288c3d10fb42a7d97a73fa1d987da9d2949598d3dd2c389bd998",
+        "sd-master-982-0518b34-u8eda82b-linux-x64-cuda12-newer.tar.gz": "97e97d3a884630e70ee156a78fe89780ea83b76439c430797efd7d51df3802a6",
+        "sd-master-982-0518b34-u8eda82b-linux-x64-cuda12-older.tar.gz": "1fcebfb5cf4ea09620fd88f444eae8a6f88f348c7755f5356814ced7278798a9",
+        "sd-master-982-0518b34-u8eda82b-linux-x64-cuda13-newer.tar.gz": "c8fcb274073fc97a0eee0ddafa9fd4d7dc617c3423d10dcbae648454c50daa04",
+        "sd-master-982-0518b34-u8eda82b-linux-x64-cuda13-older.tar.gz": "1df79880f5924bee91bd55a712ed9cc5db3a197414c7cfe852c9a221a4e41db4",
+        "sd-master-982-0518b34-u8eda82b-windows-x64-cuda12-newer.zip": "98f58b478802121df41eb4d8e29c181ea45df20c04740f2a2f487bc69e36c08c",
+        "sd-master-982-0518b34-u8eda82b-windows-x64-cuda12-older.zip": "528617ad1207477a3ee036621bfc4f71be16c07713a836b25b7822fc675d777b",
+        "sd-master-982-0518b34-u8eda82b-windows-x64-cuda13-newer.zip": "690069fe487b66d5cc8d6585ab984280535ded13e94ebb40623d8675833d163e",
+        "sd-master-982-0518b34-u8eda82b-windows-x64-cuda13-older.zip": "1bde471c503d2791ae19ba26e1bef3897f2e247843ba7c63aa4e89880f50ccd7",
+        "sd-prebuilt-manifest.json": "37d7dd5e1f02db31ae5cf191ab2ed737e1b43cb6629eb018cd7bf58541681488",
+        "sd-prebuilt-sha256.json": "14e6eb3f1d434d828a6d37e0936033daa18293c5a9baa55ada7614bf25218921",
     },
 }
 
@@ -910,6 +911,7 @@ def _download(
 # Transient download failures (5xx / 429 / socket) retried this many times in all, backoff 2, 4, 8 s.
 _DOWNLOAD_ATTEMPTS = 4
 _DOWNLOAD_BACKOFF_S = 2.0
+_STALE_LEFTOVER_SECONDS = 24 * 60 * 60
 
 
 # PATH_MAX: a larger link payload is a decompression bomb.
@@ -1183,7 +1185,7 @@ def _rocm_version_key(name: str) -> tuple:
 
 
 def windows_hip_sdk_bin_dirs() -> list[str]:
-    """HIP SDK 7.x bin dirs with hipblas.dll: HIP_PATH / ROCM_PATH, then Program Files newest first (installer never adds bin to PATH)."""
+    """HIP SDK bin dirs with hipblas.dll and amdhip64_7.dll: HIP_PATH / ROCM_PATH, then Program Files newest first (installer never adds bin to PATH)."""
     roots = [os.environ.get("HIP_PATH"), os.environ.get("ROCM_PATH")]
     base = Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "AMD" / "ROCm"
     try:
@@ -1199,7 +1201,7 @@ def windows_hip_sdk_bin_dirs() -> list[str]:
         if not root:
             continue
         bindir = os.path.join(root, "bin")
-        # amdhip64_7.dll marks a 7.x SDK: a 6.x hipblas.dll binds the other HIP runtime.
+        # amdhip64_7.dll is the HIP ABI, not the ROCm release: a 6.x hipblas.dll binds amdhip64_6.dll.
         if bindir not in dirs and all(
             os.path.isfile(os.path.join(bindir, dll)) for dll in ("hipblas.dll", "amdhip64_7.dll")
         ):
@@ -1310,6 +1312,23 @@ def _should_verify(chosen: str) -> bool:
     return verify_install_enabled() and "cuda" not in chosen.lower()
 
 
+def _remove_stale_leftovers(target: Path) -> None:
+    """Remove day-old leftovers of killed installs: installs share no lock file, so age is the only guard."""
+    cutoff = time.time() - _STALE_LEFTOVER_SECONDS
+    found = list(target.parent.glob(".sd-cpp-verify-*"))
+    found += [p for pattern in ("*.zip", "*.tar.gz") for p in target.glob(pattern)]
+    for path in found:
+        try:
+            if path.is_symlink() or path.stat().st_mtime > cutoff:
+                continue
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors = True)
+            else:
+                path.unlink()
+        except OSError:
+            continue
+
+
 def _verify_bundle_starts(
     archive: Path, target: Path, *, accelerator: str, chosen: str, tag: Optional[str]
 ) -> None:
@@ -1357,7 +1376,7 @@ def _verify_bundle_starts(
         hint = ""
         if sys.platform == "win32" and accelerator_class(accelerator) == "rocm":
             hint = (
-                " The ROCm build needs the AMD HIP SDK 7.x runtime (hipblas.dll, rocblas.dll), found on PATH or "
+                " The ROCm build needs the AMD HIP SDK 7.x or 10.x runtime (hipblas.dll, rocblas.dll), found on PATH or "
                 f"under HIP_PATH; install it from {HIP_SDK_URL}."
             )
         raise UnrunnableBuildError(
@@ -1534,6 +1553,8 @@ def install(
             marker.touch()
         except OSError:
             pass
+    if _may_own:
+        _remove_stale_leftovers(target)
     archive = target / chosen
     # A .tar.gz bundle is repacked to this zip, then installed exactly as a .zip is.
     repacked = target / (chosen + ".zip") if chosen.endswith(".tar.gz") else None

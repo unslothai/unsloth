@@ -10,6 +10,7 @@ import re
 import sys
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List, Literal, Optional
 
 import typer
@@ -132,6 +133,8 @@ def raise_for_deferred_error(url: str, body):
     if not isinstance(status, int) or isinstance(status, bool):
         status = 500
     detail = deferred.get("detail")
+    if isinstance(detail, dict) and isinstance(detail.get("message"), str):
+        detail = detail["message"]
     if not isinstance(detail, str) or not detail:
         detail = "unknown error" if detail is None else json.dumps(detail)
     headers = email.message.Message()
@@ -792,11 +795,42 @@ class ChatBackend:
         return self._backend.share_distributed_object(obj, timeout = timeout)
 
 
-def resolve_model_config(model: str, *, hf_token: Optional[str]):
+def resolve_model_config(
+    model: str,
+    *,
+    hf_token: Optional[str],
+    defer_hub_errors: bool = False,
+):
     ensure_studio_backend_path()
     from utils.models import ModelConfig
 
-    model_config = ModelConfig.from_identifier(model_id = model, hf_token = hf_token)
+    from unsloth_cli.commands.studio import _split_repo_variant
+
+    repo, variant = (
+        (model, None)
+        if os.path.exists(model) or model.startswith(("ollama/", "ollama-manifest:"))
+        else _split_repo_variant(model)
+    )
+    try:
+        model_config = ModelConfig.from_identifier(
+            model_id = repo, hf_token = hf_token, gguf_variant = variant
+        )
+    except ValueError as exc:
+        if not variant:
+            raise
+        # A warm Unsloth server may hold this quant (and the token); fail only on a local load.
+        if defer_hub_errors:
+            return SimpleNamespace(
+                display_name = f"{repo.rsplit('/', 1)[-1]} ({variant})",
+                is_gguf = True,
+                is_lora = False,
+                path = None,
+                base_model = None,
+                gguf_variant = variant,
+                unresolved = True,
+            )
+        typer.echo(f"Error: {exc}", err = True)
+        raise typer.Exit(code = 1)
     if not model_config:
         typer.echo("Could not resolve model config", err = True)
         raise typer.Exit(code = 1)
@@ -888,6 +922,8 @@ def _http_error_text(exc: Exception) -> str:
             detail = body.get("detail") or body.get("error", {}).get("message")
         except Exception:
             detail = None
+        if isinstance(detail, dict):
+            detail = detail.get("message")
         if isinstance(detail, str) and detail:
             return f"HTTP Error {exc.code}: {detail}"
     return str(exc)
@@ -1212,12 +1248,35 @@ def _path_key(path: str) -> str:
     return os.path.normcase(path).replace("\\", "/").rstrip("/")
 
 
+def _local_load_path(model: str, quant: Optional[str]) -> str:
+    if quant:
+        base = model.removesuffix(f":{quant}")
+        if base != model and _is_local(base) and not os.path.exists(model):
+            return base
+    return model
+
+
 def _served_key(served: tuple) -> tuple:
-    return _path_key(served[0]), (served[1] or "").lower()
+    return _path_key(_local_load_path(*served)), (served[1] or "").lower()
 
 
 def _served_label(served: tuple) -> str:
     return f"'{served[0]}' ({served[1]})" if served[1] else f"'{served[0]}'"
+
+
+def chat_resident(status: Optional[dict]) -> Optional[str]:
+    if not status or status.get("yours") is False:
+        return None
+    return status.get("model_identifier") or (
+        status.get("active_model") if status.get("is_gguf") else None
+    )
+
+
+def chat_resident_key(status: dict) -> Optional[tuple[str, Optional[str]]]:
+    if not chat_resident(status):
+        return None
+    key = status.get("model_identifier") or status.get("native_load_id")
+    return (key, status.get("gguf_variant")) if key else None
 
 
 class HttpChatBackend:
@@ -1237,6 +1296,7 @@ class HttpChatBackend:
         self._model_id = "default"
         # (path, (checkpoint, quant)): Unsloth answers an unloaded path with whatever is loaded.
         self._watched: Optional[tuple] = None
+        self._native_resident: Optional[tuple] = None
 
     def _request(
         self,
@@ -1315,9 +1375,11 @@ class HttpChatBackend:
         spec_draft_n_max: Optional[int] = None,
         llama_extra_args: Optional[List[str]] = None,
         trust_remote_code: bool = False,
+        require_idle: bool = False,
+        expected_resident: Optional[tuple[str, Optional[str]]] = None,
     ) -> None:
         typer.echo(f"Loading {model} on the Unsloth server", err = True)
-        status = self._inference_status()
+        status = self._picker_status() if expected_resident else self._inference_status()
         payload = {"model_path": model, "hf_token": hf_token}
         if max_seq_length is not None:
             payload["max_seq_length"] = max_seq_length
@@ -1333,14 +1395,43 @@ class HttpChatBackend:
             payload["spec_draft_n_max"] = spec_draft_n_max
         if trust_remote_code:
             payload["trust_remote_code"] = trust_remote_code
+        if require_idle:
+            payload["require_idle"] = True
+        if expected_resident is not None:
+            current = status or {}
+            if (
+                current.get("load_in_flight")
+                or current.get("loading")
+                or chat_resident_key(current) != expected_resident
+            ):
+                typer.echo(
+                    "Studio changed while the picker was open. Run unsloth chat again.", err = True
+                )
+                raise typer.Exit(code = 1)
+            payload["expected_resident"] = expected_resident
         resident = self._serves(model, status)
         resident_variant = (
             status.get("gguf_variant")
-            if resident and status.get("is_gguf") and not model.lower().endswith(".gguf")
+            if resident
+            and (
+                status.get("is_mlx")
+                or (
+                    # Managed engines serve a GGUF quant with is_gguf False.
+                    (status.get("is_gguf") or status.get("engine") not in (None, "auto"))
+                    and not model.lower().endswith(".gguf")
+                )
+            )
             else None
         )
         if resident_variant:
             payload["gguf_variant"] = resident_variant
+            if expected_resident:
+                from unsloth_cli.commands.start import _is_hub_model_id
+                repo = model.removesuffix(f":{resident_variant}")
+                payload["model_path"] = (
+                    repo if _is_hub_model_id(repo) else _local_load_path(model, resident_variant)
+                )
+        scoped_resident = payload["model_path"] != model
         self.gguf_variant = resident_variant
         if resident:
             from unsloth_cli.commands.start import _resident_reload_payload
@@ -1360,22 +1451,52 @@ class HttpChatBackend:
             raise typer.Exit(code = 1)
         loaded = loaded if isinstance(loaded, dict) else {}
         if self.image_generator and (
-            loaded.get("is_mlx")
-            or loaded.get("is_npu")
+            loaded.get("is_npu")
             or loaded.get("is_audio")
             or loaded.get("is_diffusion")
             or loaded.get("engine", "auto") != "auto"
         ):
             raise typer.BadParameter(
-                "Image swapping requires a GGUF or Transformers chat model.",
+                "Image swapping requires a GGUF, MLX or Transformers chat model.",
                 param_hint = "--image-generator",
             )
         self.supports_images = bool(loaded.get("is_vision"))
-        self._model_id = self._pinned_model_id(loaded.get("model") or model, loaded, payload)
-        if _is_local(self._model_id):
+        self._model_id = (
+            model
+            if scoped_resident
+            else self._pinned_model_id(loaded.get("model") or model, loaded, payload)
+        )
+        if scoped_resident and _is_local(payload["model_path"]):
+            self._watched = (model, (payload["model_path"], resident_variant))
+        elif _is_local(self._model_id):
             serving = self._serving(self._model_id)
             if serving and _path_key(serving[0]) == _path_key(self._model_id):
                 self._watched = (self._model_id, serving)
+
+    def _picker_status(self) -> Optional[dict]:
+        status = self._inference_status()
+        if (
+            status
+            and status.get("yours") is not False
+            and not status.get("active_model")
+            and not status.get("model_identifier")
+            and not status.get("loading")
+            and not status.get("load_in_flight")
+            and status.get("serving_checkpoints")
+        ):
+            return self._inference_status(status["serving_checkpoints"][0])
+        return status
+
+    def _native_status(self, expected: tuple) -> Optional[dict]:
+        status = self._picker_status() or {}
+        if (
+            status.get("loading")
+            or status.get("load_in_flight")
+            or status.get("model_identifier")
+            or chat_resident_key(status) != expected
+        ):
+            return None
+        return status
 
     def _serving(self, model_id: str) -> Optional[tuple]:
         """(checkpoint, quant) of the slot serving *model_id*, or None when status names none."""
@@ -1392,7 +1513,9 @@ class HttpChatBackend:
             return model_id
         # Ask by the load's own key: a low-disk load may serve a smaller quant than asked.
         key, variant = payload["model_path"], payload.get("gguf_variant")
-        status = self._inference_status(f"{key}:{variant}" if variant else key) or {}
+        if variant and not key.endswith(f":{variant}"):
+            key = f"{key}:{variant}"
+        status = self._inference_status(key) or {}
         served_id = str(status.get("active_model") or "")
         # The load can echo an ownerless or differently cased id (ModelConfig.from_identifier).
         echoed = model_id if "/" in model_id else f"unsloth/{model_id}"
@@ -1462,11 +1585,17 @@ class HttpChatBackend:
                     f"{_served_label(serving)}, not {_served_label(loaded)}. Rerun the command, "
                     "or load it again in Unsloth Studio."
                 )
+        if self._native_resident and not self._native_status(self._native_resident):
+            raise RuntimeError("The loaded model changed. Run unsloth chat again.")
         msgs = list(messages)
         if system_prompt:
             msgs = [{"role": "system", "content": system_prompt}, *msgs]
         body = {
-            "model": self._model_id,
+            **(
+                {"expected_native_load_id": self._native_resident[0]}
+                if self._native_resident
+                else {"model": self._model_id}
+            ),
             "messages": msgs,
             "stream": True,
             "enable_thinking": enable_thinking,
@@ -1614,6 +1743,9 @@ def connect_studio_server(
     llama_extra_args: Optional[List[str]] = None,
     trust_remote_code: bool = False,
     image_generator: Optional[str] = None,
+    require_idle: bool = False,
+    expected_resident: Optional[tuple[str, Optional[str]]] = None,
+    attach_native: bool = False,
 ):
     """Backend on a running Unsloth server, or None (caller loads locally)."""
     base_url = find_studio_server()
@@ -1652,6 +1784,17 @@ def connect_studio_server(
     if image_generator:
         backend._require_image_swap_support()
         backend.image_generator = image_generator
+    if attach_native:
+        status = backend._native_status(expected_resident) if expected_resident else None
+        if not status:
+            typer.echo(
+                "Studio changed while the picker was open. Run unsloth chat again.", err = True
+            )
+            raise typer.Exit(code = 1)
+        backend._native_resident = expected_resident
+        backend.gguf_variant = status.get("gguf_variant")
+        backend.supports_images = bool(status.get("is_vision"))
+        return backend
     from unsloth_cli._npu import npu_model_path, prepare_npu_model
 
     npu_path = npu_model_path(model)
@@ -1677,5 +1820,15 @@ def connect_studio_server(
         spec_draft_n_max = spec_draft_n_max,
         llama_extra_args = llama_extra_args,
         trust_remote_code = trust_remote_code,
+        require_idle = require_idle,
+        expected_resident = expected_resident,
     )
     return backend
+
+
+def studio_chat_status() -> Optional[dict]:
+    base = find_studio_server()
+    if not base or not is_loopback_url(base) or not verify_studio_identity(base):
+        return None
+    token = _studio_token()
+    return HttpChatBackend(base, token)._picker_status() if token else None

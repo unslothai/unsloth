@@ -484,6 +484,7 @@ test("no default takes a chord the browser owns without a reason", () => {
     "Mod+KeyF",
     "Mod+KeyP",
     "Mod+Alt+KeyR",
+    "Mod+Shift+KeyT",
   ]);
   for (const def of SHORTCUT_DEFS) {
     for (const slot of SHORTCUT_SLOTS) {
@@ -932,6 +933,23 @@ test("exactly one owner exists per contested chord", () => {
   );
 });
 
+test("all shortcut listeners share one registry scan per overrides snapshot", () => {
+  let reads = 0;
+  const overrides = new Proxy({}, {
+    get() {
+      reads++;
+      return undefined;
+    },
+  });
+  assert.equal(shortcutOwningBinding(overrides, "Mod+KeyK"), "searchChats");
+  const first = reads;
+  assert.ok(first > 0);
+  assert.equal(shortcutOwningBinding(overrides, "Mod+Comma"), "openSettings");
+  assert.equal(shortcutOwningBinding(overrides, "Mod+Alt+KeyZ"), null);
+  assert.equal(reads, first);
+  assert.equal(shortcutOwningBinding({ searchChats: { disabled: true } }, "Mod+KeyK"), null);
+});
+
 test("an unbound or unclaimed chord has no owner", () => {
   assert.equal(shortcutOwningBinding({}, null), null);
   assert.equal(shortcutOwningBinding({}, "Mod+Alt+KeyZ"), null);
@@ -976,7 +994,7 @@ test("every locale overlay carries the shortcut strings", async () => {
       `${locale} is missing the settings.keyboardShortcuts subtree`,
     );
     const subtree = source.slice(at, source.indexOf("\n    },", at));
-    for (const key of ["title", "resetAll", "conflictShadowed", "unassigned"]) {
+    for (const key of ["title", "resetAll", "conflictShadowed", "addShortcut", "remove"]) {
       assert.ok(
         subtree.includes(`${key}:`),
         `${locale} is missing settings.keyboardShortcuts.${key}`,
@@ -995,11 +1013,33 @@ test("every locale overlay carries the shortcut strings", async () => {
   }
 });
 
-test("a cleared alternate keeps its row, so it can be restored", async () => {
-  // Clearing a slot stores null, so keying off the resolved value would hide its restore control.
+test("Reset all to defaults also resets the Send message dropdown", async () => {
   assert.match(
     KEYBOARD_SHORTCUTS_TAB,
-    /hasAlternate =\s*\n\s*defaultBindingFor\(def, "alternate", mac\) !== null/,
+    /const pristine =\s*Object\.keys\(overrides\)\.length === 0 && sendShortcut === "enter";[\s\S]*<SettingsResetButton\s+pristine=\{pristine\}/,
+  );
+  assert.match(KEYBOARD_SHORTCUTS_TAB, /resetAll\(\);\s*setSendShortcut\("enter"\);/);
+});
+
+test("a Send message chord saved before the dropdown-only row stays visible and removable", async () => {
+  const row = KEYBOARD_SHORTCUTS_TAB.slice(
+    KEYBOARD_SHORTCUTS_TAB.indexOf("const renderSendRow"),
+    KEYBOARD_SHORTCUTS_TAB.indexOf("const renderRow"),
+  );
+  assert.match(row, /resolveBinding\(overrides, def\.id, slot\)/);
+  assert.match(row, /onClick=\{\(\) => removeShortcut\(def\.id\)\}/);
+  assert.doesNotMatch(row, /PlusSignIcon/);
+});
+
+test("a cleared chord leaves + and the row's restore control", async () => {
+  // Clearing a slot stores null, so the restore control keys off the override entry, not the chord.
+  assert.match(
+    KEYBOARD_SHORTCUTS_TAB,
+    /const freeSlot = SHORTCUT_SLOTS\.find\(\(slot\) => !shownSlots\.includes\(slot\)\);/,
+  );
+  assert.match(
+    KEYBOARD_SHORTCUTS_TAB,
+    /\{Object\.hasOwn\(overrides, def\.id\) && !isRecording \? \(\s*<IconButton\s+icon=\{UndoIcon\}/,
   );
 });
 
@@ -1038,7 +1078,6 @@ test("a chord's surface does not come back open on the next visit", async () => 
   const read = async (path: string) =>
     readFile(new URL(path, import.meta.url), "utf8");
   const chatPage = await read("../src/features/chat/chat-page.tsx");
-  const mcp = await read("../src/features/chat/mcp-composer-button.tsx");
 
   assert.match(
     chatPage,
@@ -1056,13 +1095,6 @@ test("a chord's surface does not come back open on the next visit", async () => 
     chatPage,
     /\{view\.mode !== "compare" && currentProjectId && \(/,
     "the reset no longer matches what the switcher renders by",
-  );
-
-  // The MCP dialog's flag lives in a store, so an unmount alone leaves it armed.
-  assert.match(mcp, /if \(!chatActive && open\) setOpen\(false\);/);
-  assert.match(
-    mcp,
-    /useEffect\(\(\) => \{\n\s*return \(\) => useMcpServersDialogStore\.getState\(\)\.setOpen\(false\);\n\s*\}, \[\]\);/,
   );
 });
 
@@ -1289,16 +1321,13 @@ test("the MCP chord does not live behind the MCP pill", async () => {
   const button = await readSrcAsync("features/chat/mcp-composer-button.tsx");
   // MCP ships off and the pill only renders once on, so the chord mounts with the chat instead.
   const pill = button.indexOf("export function McpComposerButton");
-  const mount = button.indexOf("export function McpServersDialogMount");
+  const mount = button.indexOf("export function AppsPageShortcut");
   assert.ok(pill !== -1 && mount > pill, "the mount moved");
   assert.ok(
     button.indexOf('useShortcut("openMcpServers"') > mount,
     "the chord is back inside the pill",
   );
-  // The flag lives in a store, so an open dialog has to be closed on the way out.
-  assert.match(CHAT_PAGE, /\n\s*<McpServersDialogMount \/>/);
-  assert.match(button, /if \(!chatActive && open\) setOpen\(false\);/);
-  assert.match(button, /open=\{chatActive && open\}/);
+  assert.match(CHAT_PAGE, /\n\s*<AppsPageShortcut \/>/);
 });
 
 test("the copy chords keep their gesture across the read", async () => {
@@ -1476,14 +1505,17 @@ test("every action has a useShortcut call site", async () => {
     "../src/components/ui/sidebar.tsx",
     "../src/components/assistant-ui/thread.tsx",
     "../src/components/assistant-ui/tool-confirmation-controls.tsx",
+    "../src/components/assistant-ui/voice-shortcuts.tsx",
     "../src/features/chat/chat-page.tsx",
     "../src/features/chat/shared-composer.tsx",
     "../src/features/chat/mcp-composer-button.tsx",
     "../src/features/chat/components/chat-search-dialog.tsx",
+    "../src/features/chat/components/chat-files-menu.tsx",
     "../src/features/api-monitor/api-monitor-overlay.tsx",
     "../src/features/find-in-page/components/find-in-page.tsx",
     "../src/features/browser/browser-panel.tsx",
     "../src/features/browser/browser-toggle.tsx",
+    "../src/features/chat/workspace-surfaces.tsx",
   ];
   const sources = await Promise.all(
     files.map((file) => readFile(new URL(file, import.meta.url), "utf8")),

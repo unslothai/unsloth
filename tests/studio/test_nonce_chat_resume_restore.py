@@ -214,14 +214,18 @@ def test_the_provider_gates_the_restore_on_a_nonce_view_that_is_visible() -> Non
         "<NonceThreadResumeRestore",
         "<ThreadScopedSettingsSync",
     )
+    assert "ownsActiveChat &&" in jsx
+    owns = slice_between(read(PROVIDER), "const ownsActiveChat =", ";")
+    gate = f"{owns} && {jsx}"
     for clause in (
         'modelType === "base"',
+        "!detached",
         "!pairId",
         "!!newThreadNonce",
         "!initialThreadId",
         "!backgrounded",
     ):
-        assert clause in jsx, f"NonceThreadResumeRestore must be gated on {clause}"
+        assert clause in gate, f"NonceThreadResumeRestore must be gated on {clause}"
 
 
 def test_the_harness_binds_every_name_the_effect_reaches() -> None:

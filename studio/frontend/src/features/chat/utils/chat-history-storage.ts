@@ -32,6 +32,8 @@ import { DEXIE_DB_NAME, db } from "../db";
 import type {
   MessageRecord,
   ModelType,
+  ProjectMemoryMode,
+  ProjectPatch,
   ProjectRecord,
   ThreadRecord,
 } from "../types";
@@ -43,6 +45,29 @@ import {
 import { ThreadRecordWriteCoordinator } from "./thread-record-write-coordinator";
 // eslint-disable-next-line no-restricted-imports -- this file is in the startup cycle; the chat barrel closes it.
 import { setForkBoundary } from "../stores/fork-boundary-store";
+
+const stoppedByUser = new Set<string>();
+
+/** assistant-ui drops the adapter's last yield after an abort, so a Stop's "cancelled" is applied at save time. */
+export function noteStoppedByUser(messageId: string | null | undefined): void {
+  if (messageId) stoppedByUser.add(messageId);
+}
+
+function withUserStop(
+  messageId: string,
+  metadata: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!stoppedByUser.has(messageId)) return metadata;
+  const reason = (metadata?.incomplete as { reason?: unknown } | undefined)?.reason;
+  if (reason !== undefined && reason !== "interrupted") return metadata;
+  return { ...metadata, incomplete: { reason: "cancelled" } };
+}
+
+function withStopReason(message: MessageRecord): MessageRecord {
+  if (message.role !== "assistant") return message;
+  const metadata = withUserStop(message.id, message.metadata as Record<string, unknown> | undefined);
+  return metadata === message.metadata ? message : { ...message, metadata } as MessageRecord;
+}
 
 // Incognito is tagged per thread at creation, never read from the live toggle, so mid-stream
 // toggling is safe.
@@ -966,11 +991,15 @@ export async function getStoredChatProject(
   return getChatProject(projectId, args);
 }
 
+export type CreateChatProjectOptions = SaveChatProjectOptions & {
+  memoryMode?: ProjectMemoryMode;
+};
+
 export async function createStoredChatProject(
   name: string,
   nativePathLease?: string,
   id: string = crypto.randomUUID(),
-  options: SaveChatProjectOptions = {},
+  options: CreateChatProjectOptions = {},
 ): Promise<ProjectRecord> {
   const trimmed = name.trim();
   if (!trimmed) {
@@ -981,6 +1010,7 @@ export async function createStoredChatProject(
     id,
     name: trimmed,
     instructions: "",
+    ...(options.memoryMode ? { memoryMode: options.memoryMode } : {}),
     archived: false,
     createdAt: now,
     updatedAt: now,
@@ -989,7 +1019,7 @@ export async function createStoredChatProject(
 
 export async function updateStoredChatProject(
   projectId: string,
-  patch: Partial<ProjectRecord>,
+  patch: ProjectPatch,
 ): Promise<ProjectRecord> {
   return updateChatProject(projectId, {
     ...patch,
@@ -1096,8 +1126,9 @@ function forgetChatThreads(threadIds: string[]): void {
 }
 
 export async function saveStoredChatMessage(
-  message: MessageRecord,
+  incoming: MessageRecord,
 ): Promise<MessageRecord> {
+  const message = withStopReason(incoming);
   if (isThreadIncognito(message.threadId)) return message;
   if (isChatThreadDeleted(message.threadId)) {
     throw new Error(`Thread ${message.threadId} was deleted`);
@@ -1126,12 +1157,13 @@ export async function syncStoredChatMessages(
     pruneMissing?: boolean;
     deletedMessageIds?: string[];
     echo?: boolean;
+    storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
   if (isThreadIncognito(threadId)) return messages;
   if (isChatThreadDeleted(threadId)) return [];
   await ensureStoredChatThread(threadId);
-  const synced = await syncChatMessages(threadId, messages, options);
+  const synced = await syncChatMessages(threadId, messages.map(withStopReason), options);
   // Only on actual deletions; ordinary syncs run constantly and would wipe the cache.
   if (options.pruneMissing || (options.deletedMessageIds?.length ?? 0) > 0) {
     clearServerOwnedChatMessages();

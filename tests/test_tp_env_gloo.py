@@ -12,7 +12,8 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -431,12 +432,23 @@ def _case_dp_average_buckets(rank, world, tmp):
         calls.append(tensor.numel())
         return all_reduce(tensor, *args, **kwargs)
 
+    copies = []
+    foreach_copy = torch._foreach_copy_
+
+    def counting_copy(dst, src, *args, **kwargs):
+        copies.append(len(dst))
+        return foreach_copy(dst, src, *args, **kwargs)
+
+    grads = [p.grad for p in params]
     ep_native._REPLICA_BUCKET_BYTES, dist.all_reduce = 64, counting
+    torch._foreach_copy_ = counting_copy
     try:
         tp_native._dp_average(params, mesh["dp"])
     finally:
-        dist.all_reduce = all_reduce
+        dist.all_reduce, torch._foreach_copy_ = all_reduce, foreach_copy
     return {
+        "foreach_copies": copies,
+        "grads_kept": all(p.grad is g for p, g in zip(params, grads)),
         "equal": [torch.equal(p.grad, want) for p, want in zip(params, reference)],
         "dtypes": [p.grad.dtype == want.dtype for p, want in zip(params, reference)],
         "reduces": len(calls) - 1,  # the first one is the has-gradient vote
@@ -656,6 +668,8 @@ def _worker(rank, world, port, case, tmp, env, kwargs):
     try:
         res = CASES[case](rank, world, tmp, **kwargs)
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
+        if dist.is_initialized():
+            dist.barrier()  # a refused case never talks: a rank that leaves first can cut off a joining peer
     finally:
         if dist.is_initialized():
             dist.destroy_process_group()
@@ -889,6 +903,7 @@ def test_dp_average_caps_buckets_and_matches_per_tensor_mean():
         assert all(res["equal"]) and all(res["dtypes"]), res
         # An uncapped flatten makes one buffer per dtype (3 all-reduces); a 64-byte cap must split them.
         assert res["reduces"] > 3, res
+        assert res["foreach_copies"] and min(res["foreach_copies"]) > 1 and res["grads_kept"], res
 
 
 def test_dp_average_keeps_fp16_finite_and_bf16_fp32_unchanged():

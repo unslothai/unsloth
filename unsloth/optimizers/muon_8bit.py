@@ -15,6 +15,7 @@ except Exception:
 BLOCK = 256
 _LEVELS = 127.0
 _OK = {}
+_KERNEL_DEVICES = ("cuda", "xpu")
 
 __all__ = [
     "BLOCK",
@@ -177,12 +178,13 @@ def _sr_enabled():
 
 
 def _kernel_ok(device):
-    if triton is None or device.type != "cuda":
+    if triton is None or device.type not in _KERNEL_DEVICES:
         return False
     key = str(device)
     if key not in _OK:
         try:
-            with torch.cuda.device(device):
+            backend = getattr(torch, device.type)
+            with backend.device(device):
                 g = torch.ones(2, 3, device = device)
                 q, s = q8_state(g)
                 x = torch.empty(2, 3, dtype = torch.bfloat16, device = device)
@@ -191,7 +193,7 @@ def _kernel_ok(device):
                     NESTEROV = True, WRITE_X = True, SR = False, BLOCK = BLOCK,
                     enable_fp_fusion = True,
                 )  # fmt: skip
-                torch.cuda.synchronize(device)
+                backend.synchronize(device)
             _OK[key] = bool(q.eq(127).all().item()) and abs(float(s[0, 0]) - 0.5) < 1e-6
         except torch.cuda.OutOfMemoryError:
             return False
@@ -208,6 +210,31 @@ def _generator(device, seed):
 
 
 _FALLBACK_BLOCKS = 4096
+
+
+_PACK_BLOCKS = 16384
+
+
+def q8_pack_momentum_(codes, absmax, values):
+    """q8_quantize_ (round to nearest) of a dense momentum buffer into its 8-bit state, bitwise equal, in tiles of
+    whole blocks: float32 work stays at one tile instead of several full-size copies."""
+    if (
+        absmax.numel() <= _PACK_BLOCKS
+        or codes.numel() != absmax.numel() * BLOCK
+        or not all(t.is_contiguous() for t in (codes, absmax, values))
+    ):
+        q8_quantize_(codes, absmax, values.to(codes.device))
+        return
+    # Rows are whole blocks here, so the flat run of blocks is the same blocks q8_quantize_ sees.
+    dst, scales, src = codes.view(-1, BLOCK), absmax.view(-1), values.view(-1, BLOCK)
+    for b0 in range(0, dst.shape[0], _PACK_BLOCKS):
+        b1 = min(dst.shape[0], b0 + _PACK_BLOCKS)
+        blocks = src[b0:b1].to(device = codes.device, dtype = torch.float32)
+        amax = torch.linalg.vector_norm(blocks, float("inf"), dim = -1)
+        scale = torch.where(amax > 0, _LEVELS / amax, torch.zeros_like(amax))
+        x = blocks * scale.unsqueeze(-1)
+        dst[b0:b1].copy_(x.add_(0.5).floor_().clamp_(-_LEVELS, _LEVELS))
+        scales[b0:b1].copy_(amax)
 
 
 def _torch_update(grad, codes, absmax, beta, nesterov, gen, out):
@@ -313,9 +340,15 @@ def q8_update(
     out = None,
     block_offset = 0,
 ):
-    if grad.is_cuda and torch.cuda.is_current_stream_capturing():
-        # The seed is a launch argument: a replayed graph would draw the same rounding every step.
-        raise RuntimeError("Unsloth: Muon 8-bit momentum cannot run inside a CUDA graph capture.")
+    kind = grad.device.type
+    if kind in _KERNEL_DEVICES:
+        backend = getattr(torch, kind)
+        with backend.device(grad.device):
+            if getattr(backend, "is_current_stream_capturing", lambda: False)():
+                # The seed is a launch argument: a replayed graph would draw the same rounding every step.
+                raise RuntimeError(
+                    f"Unsloth: Muon 8-bit momentum cannot run inside {kind.upper()} graph capture."
+                )
     sr = _sr_enabled()
     k = absmax.shape[0]
     n = grad.numel() // k
@@ -329,7 +362,7 @@ def q8_update(
         and absmax.is_contiguous()
         and target.is_contiguous()
     ):
-        with torch.cuda.device(grad.device):
+        with backend.device(grad.device):
             _q8_kernel[(k * absmax.shape[1],)](
                 grad, codes, absmax, target, n, absmax.shape[1], seed & 0x7FFFFFFF, block_offset,
                 float(beta), float(1 - beta),

@@ -57,6 +57,8 @@ export interface ModelCheckpoints {
     non_uniform?: boolean | null;
   } | null;
   gguf_base?: GgufRunBase | null;
+  /** QAT scheme of the Studio LoRA run (e.g. "int4"); null when it did not train with QAT. */
+  qat_scheme?: string | null;
 }
 
 export interface CheckpointListResponse {
@@ -79,7 +81,7 @@ export interface ExportOperationResponse {
 
 /** The trained speculative-decoding drafter an export carried (backend `details.drafter`). */
 export interface ExportDrafterInfo {
-  strategy: "mtp" | "eagle3";
+  strategy: "mtp" | "eagle3" | "dspark";
   files?: string[];
   vllm_command?: string | null;
   llama_cpp_args?: string[] | string | null;

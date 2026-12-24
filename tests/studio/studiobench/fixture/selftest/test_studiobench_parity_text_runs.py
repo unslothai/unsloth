@@ -88,3 +88,52 @@ def test_added_and_removed_text_still_moves_the_signature():
     a = {"tag": "p", "children": ["hello ", "world"]}
     b = {"tag": "p", "children": ["hello ", "there"]}
     assert sig(a) != sig(b)
+
+
+def message_timing_badge(rate: str) -> dict:
+    """The `message-timing-trigger` badge an API reply has shown since #16506."""
+    return {
+        "tag": "button",
+        "attrs": {"data-slot": "message-timing-trigger", "type": "button"},
+        "children": [rate + " tok/s"],
+    }
+
+
+def test_a_measured_token_rate_is_normalised():
+    # Seen flipping 81.0 / 81.1 between two runs of one build on the paced stream.
+    assert sig(message_timing_badge("81.0")) == sig(message_timing_badge("81.1"))
+    assert sig(message_timing_badge("1,234")) == sig(message_timing_badge("987"))
+    assert sig(message_timing_badge("1,234.5")) == sig(message_timing_badge("12"))
+
+
+def test_a_token_rate_split_across_text_nodes_is_normalised():
+    def split(rate: str) -> dict:
+        return {"tag": "span", "children": [rate, " tok/s"]}
+
+    assert sig(split("58.3")) == sig(split("61.0"))
+
+
+def test_the_rate_badge_still_moves_the_signature_when_it_becomes_a_duration():
+    # Rate replaced by total time is a rendering change, not a reading of the clock.
+    duration = {
+        "tag": "button",
+        "attrs": {"data-slot": "message-timing-trigger", "type": "button"},
+        "children": ["3.21s"],
+    }
+    assert sig(message_timing_badge("81.0")) != sig(duration)
+
+
+def test_a_token_count_is_not_a_rate():
+    def count(n: str) -> dict:
+        return {"tag": "span", "children": [n + " tokens"]}
+
+    assert sig(count("361")) != sig(count("362"))
+
+
+def test_long_number_lists_stay_fast():
+    import time
+
+    text = ",".join(str(i) for i in range(20000))
+    t = time.perf_counter()
+    sig({"tag": "p", "children": [text]})
+    assert time.perf_counter() - t < 5

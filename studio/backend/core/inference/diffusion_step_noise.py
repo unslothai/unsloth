@@ -7,6 +7,7 @@ FlowMatchLCMScheduler would otherwise draw per-step noise from the global RNG, i
 from __future__ import annotations
 
 import inspect
+import os
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
@@ -69,5 +70,118 @@ def seeded_scheduler_step(pipe: Any, generator: Any) -> Iterator[None]:
         else:
             try:
                 del scheduler.step
+            except AttributeError:
+                pass
+
+
+# Stock pipes sample one source posterior from generator[0] and repeat it: later seeds lose their own draw.
+_EDIT_ROW_SEED_PIPES = frozenset(
+    {
+        "QwenImageImg2ImgPipeline",
+        "QwenImageInpaintPipeline",
+        "FluxImg2ImgPipeline",
+        "FluxInpaintPipeline",
+        "ZImageImg2ImgPipeline",
+        "ZImageInpaintPipeline",
+    }
+)
+_EDIT_ROW_SEED_METHODS = (
+    "__call__",
+    "prepare_latents",
+    "prepare_mask_latents",
+    "_encode_vae_image",
+)
+_EDIT_ROW_SEED_DIFFUSERS = ("0.41.0", "0.42.1")
+EDIT_ROW_SEEDS_ENV = "UNSLOTH_EDIT_ROW_SEEDS"
+
+
+def _stock_edit_pipe(pipe: Any) -> bool:
+    """True if ``pipe`` runs the pinned diffusers source preparation unchanged (Studio's from_pipe subclass included)."""
+    import diffusers
+
+    name = type(pipe).__name__
+    stock = getattr(diffusers, name, None)
+    if (
+        name not in _EDIT_ROW_SEED_PIPES
+        or diffusers.__version__ not in _EDIT_ROW_SEED_DIFFUSERS
+        or not isinstance(stock, type)
+        or not isinstance(pipe, stock)
+    ):
+        return False
+    try:
+        own = vars(pipe)
+    except TypeError:
+        return False
+    for method in _EDIT_ROW_SEED_METHODS:
+        if method in own or getattr(type(pipe), method, None) is not getattr(stock, method, None):
+            return False
+    return True
+
+
+@contextmanager
+def edit_row_seeds(pipe: Any, call: dict) -> Iterator[None]:
+    """Give each row of a one-source edit its own posterior draw, so every seed matches its solo render."""
+    generators = call.get("generator")
+    if (
+        not isinstance(generators, list)
+        or len(generators) < 2
+        or call.get("num_images_per_prompt") != len(generators)
+        or type(pipe).__name__ not in _EDIT_ROW_SEED_PIPES
+        or os.environ.get(EDIT_ROW_SEEDS_ENV, "1").strip() == "0"
+    ):
+        yield
+        return
+    from PIL import Image
+
+    vae = getattr(pipe, "vae", None)
+    if vae is None or not isinstance(call.get("image"), Image.Image) or not _stock_edit_pipe(pipe):
+        yield
+        return
+    try:
+        own = vars(vae)
+    except TypeError:
+        yield
+        return
+
+    import torch
+
+    encode = vae.encode
+    had_own = "encode" in own
+
+    def _all_rows(generator: Any) -> bool:
+        # Qwen-Image and Z-Image pass generator[0] for a one-image source; FLUX.1 inpaint passes the whole list.
+        if generator is generators[0] or generator is generators:
+            return True
+        return (
+            isinstance(generator, list)
+            and len(generator) == len(generators)
+            and all(a is b for a, b in zip(generator, generators))
+        )
+
+    def encode_rows(*args: Any, **kwargs: Any) -> Any:
+        result = encode(*args, **kwargs)
+        posterior = getattr(result, "latent_dist", None)
+        mean = getattr(posterior, "mean", None)
+        if posterior is None or getattr(mean, "shape", (0,))[0] != 1:
+            return result
+        sample = posterior.sample
+
+        def sample_rows(generator: Any = None) -> Any:
+            if not _all_rows(generator):
+                return sample(generator)
+            return torch.cat([sample(g) for g in generators], dim = 0)
+
+        posterior.sample = sample_rows
+        return result
+
+    vae.encode = encode_rows
+    try:
+        yield
+    finally:
+        if had_own:
+            vae.encode = encode
+        else:
+            try:
+                del vae.encode
             except AttributeError:
                 pass

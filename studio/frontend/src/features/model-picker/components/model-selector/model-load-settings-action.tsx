@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useT } from "@/i18n";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -17,7 +19,7 @@ export function ModelLoadSettingsAction({
   onConfigure,
   className,
   iconClassName,
-  tooltip = "Configure run settings before loading model",
+  tooltip,
   savedFor,
 }: {
   ariaLabel: string;
@@ -28,6 +30,7 @@ export function ModelLoadSettingsAction({
   tooltip?: string;
   savedFor?: ModelPickTarget;
 }) {
+  const t = useT();
   const saved = useHasRememberedRunSettings(savedFor ?? null);
   return (
     <Tooltip delayDuration={0} disableHoverableContent={true}>
@@ -54,7 +57,7 @@ export function ModelLoadSettingsAction({
         </button>
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
-        {saved ? "Edit saved run settings" : tooltip}
+        {saved ? t("composerModelPicker.loadSettings.editSaved") : (tooltip ?? t("composerModelPicker.loadSettings.configure"))}
       </TooltipContent>
     </Tooltip>
   );

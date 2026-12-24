@@ -187,18 +187,31 @@ def non_reentrant_checkpointing_only(model) -> Optional[bool]:
     """None: no checkpointing; True: all non-reentrant torch checkpointing; False otherwise."""
     import torch.utils.checkpoint as checkpointing
 
-    # unsloth_zoo smart checkpointing patches checkpoint (original kept as _old_checkpoint).
+    # unsloth_zoo smart checkpointing patches checkpoint (original kept as _old_checkpoint). Unsloth's
+    # non_reentrant_checkpoint wrapper (models/non_reentrant_checkpoint.py) replaces it too, but calls torch's
+    # (kept as _unsloth_original) with use_reentrant = False whatever it is passed.
     original = getattr(checkpointing, "_old_checkpoint", None) or checkpointing.checkpoint
-    patched = checkpointing.checkpoint is not original
+    original = getattr(original, "_unsloth_original", original)
+
+    def non_reentrant_wrapper(func):
+        return getattr(func, "_unsloth_original", None) is original
+
+    current = checkpointing.checkpoint
+    patched = current is not original and not non_reentrant_wrapper(current)
     found = False
     for module in model.modules():
         if getattr(module, "gradient_checkpointing", False) is not True:
             continue
         found = True
-        func = getattr(module, "_gradient_checkpointing_func", None)
-        if patched or not isinstance(func, functools.partial) or func.func is not original:
+        if patched:
             return False
-        if func.keywords.get("use_reentrant", True) is not False:
+        func = getattr(module, "_gradient_checkpointing_func", None)
+        if isinstance(func, functools.partial):
+            if non_reentrant_wrapper(func.func):
+                continue
+            if func.func is not original or func.keywords.get("use_reentrant", True) is not False:
+                return False
+        elif not non_reentrant_wrapper(func):
             return False
     from unsloth.models._gc_config_default import (
         is_activation_checkpointing as _is_activation_checkpointing,

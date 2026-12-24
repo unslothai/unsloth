@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from _en_catalog import en_string
 from tests.studio import _playwright_robust as robust
 
 
@@ -40,14 +41,20 @@ def _nested_def(src: str, header: str) -> str:
 
 def test_the_collapsed_row_label_is_the_one_the_picker_renders():
     suffix = robust.PICKER_SHOW_ALL_SUFFIX
-    assert re.search(r"aria-label=\{`\$\{\w+\}" + re.escape(suffix) + r"`\}", PICKER), (
-        f"composer-model-picker.tsx no longer renders an aria-label ending in {suffix!r} on the "
-        "collapsed row; update PICKER_SHOW_ALL_SUFFIX in _playwright_robust.py"
+    assert re.search(
+        r'aria-label=\{t\("composerModelPicker\.showAll", \{ name: \w+ \}\)\}', PICKER
+    ), "composer-model-picker.tsx no longer labels the collapsed row with composerModelPicker.showAll"
+    assert en_string("composerModelPicker.showAll") == "{name}" + suffix, (
+        f"the collapsed row's label no longer ends in {suffix!r}; "
+        "update PICKER_SHOW_ALL_SUFFIX in _playwright_robust.py"
     )
 
 
 def test_the_expanded_picker_marker_is_the_one_the_picker_renders():
-    assert re.search(r'role="tablist"\s+aria-label="Model sources"', PICKER)
+    assert re.search(
+        r'role="tablist"\s+aria-label=\{t\("composerModelPicker\.tabs\.listLabel"\)\}', PICKER
+    )
+    assert en_string("composerModelPicker.tabs.listLabel") == "Model sources"
     assert robust.PICKER_SOURCES_TABLIST == '[role="tablist"][aria-label="Model sources"]'
 
 
@@ -109,7 +116,8 @@ def test_open_picker_expands_after_clicking_the_trigger():
 
 def test_the_context_field_name_is_the_one_the_run_settings_render():
     label = robust.RUN_SETTINGS_CONTEXT_LABEL
-    assert f'ariaLabel="{label}"' in CONFIG_PAGE, (
+    assert 'ariaLabel={t("modelConfigPage.context.label")}' in CONFIG_PAGE
+    assert en_string("modelConfigPage.context.label") == label, (
         f"model-config-page.tsx no longer names its context field {label!r}; update "
         "RUN_SETTINGS_CONTEXT_LABEL in _playwright_robust.py"
     )

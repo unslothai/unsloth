@@ -114,8 +114,15 @@ def verdict_key(state: Any, width: Any, height: Any, steps: Any, size: int) -> s
             ):
                 i8 = "#i8sx"
         # the pageable DiT stream copies on the compute stream: its timing is not the pinned prefetch's
-        from .diffusion_minimax_h3_image import ModuleListStreamer
+        from .diffusion_minimax_h3_image import ATTENTION_SAVED_ATTR, ModuleListStreamer
 
+        # A batched call must have matched the current solo attention route byte for byte.
+        saved = getattr(pipe, ATTENTION_SAVED_ATTR, None)
+        if saved and any(
+            getattr(m.processor, "_unsloth_int8_image_2k", False) and m.processor._unsloth_int8
+            for m in saved[0]
+        ):
+            i8 += "#gfx1151_2k"
         if any(
             isinstance(s, ModuleListStreamer)
             and getattr(s, "_unsloth_role", None) == "transformer"

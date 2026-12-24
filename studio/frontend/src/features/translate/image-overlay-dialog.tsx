@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -23,7 +24,11 @@ import {
   overlayFileName,
 } from "./translate-image-overlay";
 import { TranslateRunError, runTextListTranslation } from "./translate-runner";
-import { type TranslatePrefs, translatePromptOptions } from "./translate-store";
+import {
+  type TranslatePrefs,
+  samplingOverrides,
+  translatePromptOptions,
+} from "./translate-store";
 
 export type ImageOverlaySource = {
   file: File;
@@ -71,6 +76,7 @@ function ImageOverlay({
     prompt: translatePromptOptions(prefs),
     modelId: prefs.modelId,
     custom: prefs.customModel,
+    sampling: samplingOverrides(prefs),
     target: prefs.target,
   }));
 
@@ -87,6 +93,7 @@ function ImageOverlay({
           prompt,
           modelId: setup.modelId,
           custom: setup.custom,
+          sampling: setup.sampling,
           signal: controller.signal,
           onPhase: () => {},
         }),

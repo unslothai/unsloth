@@ -471,7 +471,7 @@ def _decode_grid(hex_bytes, grid_map, width):
     for byte in bytes.fromhex(hex_bytes.decode("ascii")):
         for shift in range(0, 8, step):
             values.append(float(grid_map[(byte >> shift) & mask]))
-    return torch.tensor(values, dtype = torch.float32).reshape(-1, width)
+    return torch.tensor(values, dtype = torch.float32, device = "cpu").reshape(-1, width)
 
 
 def _e4m3_values():
@@ -502,12 +502,15 @@ def _ksigns_values():
     return [i | ((bin(i).count("1") & 1) << 7) for i in range(128)]
 
 
+# Built on the CPU: they are cached under the cpu key, whatever torch.set_default_device says.
 _TABLE_BUILDERS = {
-    "e2m1": lambda: torch.tensor(_E2M1_KVALUES, dtype = torch.float32),
-    "iq4nl": lambda: torch.tensor(_IQ4NL_KVALUES, dtype = torch.float32),
-    "e4m3": lambda: torch.tensor(_e4m3_values(), dtype = torch.float32),
-    "ue4m3_half": lambda: torch.tensor(_ue4m3_half_values(), dtype = torch.float32),
-    "ksigns": lambda: torch.tensor(_ksigns_values(), dtype = torch.uint8),
+    "e2m1": lambda: torch.tensor(_E2M1_KVALUES, dtype = torch.float32, device = "cpu"),
+    "iq4nl": lambda: torch.tensor(_IQ4NL_KVALUES, dtype = torch.float32, device = "cpu"),
+    "e4m3": lambda: torch.tensor(_e4m3_values(), dtype = torch.float32, device = "cpu"),
+    "ue4m3_half": lambda: torch.tensor(_ue4m3_half_values(), dtype = torch.float32, device = "cpu"),
+    "ksigns": lambda: _sign_from_bits(
+        _bits8(torch.tensor(_ksigns_values(), dtype = torch.uint8, device = "cpu"))
+    ),
 }
 for _name, _spec in _GRID_SPECS.items():
     _TABLE_BUILDERS[_name] = lambda _spec = _spec: _decode_grid(*_spec)
@@ -790,8 +793,8 @@ def _deq_f8_e4m3(b):
 
 
 def _iq_signs(idx7, device):
-    # 7-bit index -> 8 signs (+1 / -1) through ksigns_iq2xs.
-    return _sign_from_bits(_bits8(_table("ksigns", device)[idx7]))
+    # 7-bit index -> 8 signs (+1 / -1): a row of the pre-expanded ksigns_iq2xs table.
+    return _table("ksigns", device)[idx7]
 
 
 def _deq_iq2_xxs(b):
@@ -804,7 +807,7 @@ def _deq_iq2_xxs(b):
     sidx = _shifts(aux, (0, 7, 14, 21), 0x7F, -1)
     signs = _iq_signs(sidx, b.device)
     grid = _table("iq2xxs", b.device)[qs[..., :4].long()]
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _iq2_scales(scales, d):
@@ -820,7 +823,7 @@ def _deq_iq2_xs(b):
     db = _iq2_scales(b[:, 66:74], d)
     signs = _iq_signs((qs >> 9).long(), b.device).reshape(n, 16, 2, 8)
     grid = _table("iq2xs", b.device)[(qs & 511).long()].reshape(n, 16, 2, 8)
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _deq_iq2_s(b):
@@ -843,7 +846,7 @@ def _deq_iq3_xxs(b):
     db = (d * (0.5 + (aux >> 28).to(torch.float32)) * 0.5).reshape(n, 8, 1, 1)
     signs = _iq_signs(_shifts(aux, (0, 7, 14, 21), 0x7F, -1), b.device)
     grid = _table("iq3xxs", b.device)[qs.long()].reshape(n, 8, 4, 8)
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _deq_iq3_s(b):

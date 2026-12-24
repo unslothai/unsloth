@@ -126,9 +126,13 @@ def _writer(
         "_lora_gguf_conversion_error",
         "_local_base_config_dir",
         "_live_base_config_dir",
+        "_with_mtp_layer_count",
         "_place_gguf_output",
         "_partial_gguf_path",
-        "_is_glm5_next_config",
+        "_is_split_kv_b_config",
+        "_lora_gguf_split_kv_b_adapter",
+        "_lora_gguf_adapter_name",
+        "_lora_gguf_adapter_dir",
     }
     nodes = _load(names)
     _assert_save_helpers_resolve(nodes, namespace)
@@ -265,6 +269,58 @@ def test_a_gguf_base_with_an_mtp_capable_converter_gets_an_mtp_layer_count(
         seen = json.load(f)
     assert seen["config"]["architectures"] == [architecture]
     assert seen["config"]["mtp_num_hidden_layers"] == 1
+
+
+@pytest.mark.parametrize("source", ("local", "hub", "live"))
+@pytest.mark.parametrize(
+    "config",
+    (
+        {"model_type": "qwen3_next", "architectures": ["Qwen3NextForCausalLM"]},
+        {
+            "model_type": "qwen3_5_moe",
+            "architectures": ["Qwen3_5MoeForConditionalGeneration"],
+            "text_config": {"model_type": "qwen3_5_moe_text", "mtp_num_hidden_layers": 0},
+        },
+    ),
+    ids = ("qwen3_next", "qwen3_5_moe"),
+)
+def test_a_qwen_config_without_an_mtp_layer_count_gets_one(tmp_path, source, config):
+    import json
+
+    folder = tmp_path / "base"
+    folder.mkdir()
+    original = json.dumps(config)
+    (folder / "config.json").write_text(original, encoding = "utf-8")
+    base = str(folder) if source == "local" else "Qwen/base"
+    save = _writer(tmp_path, _CONVERTER_READS_BASE, base = base)
+    if source == "hub":
+        hub = tmp_path / "hub"
+        shutil.copytree(folder, hub)
+        save.__globals__["_base_config_dir"] = lambda base, token: str(hub)
+    out = save(
+        _GgufPeft(json.loads(original), config["architectures"][0]), None, str(tmp_path / "out")
+    )
+    seen = json.loads(pathlib.Path(out).read_text(encoding = "utf-8"))
+    assert {**seen["config"], **seen["config"].get("text_config", {})}["mtp_num_hidden_layers"] == 1
+    assert not os.path.exists(seen["base"])
+    assert (folder / "config.json").read_text(encoding = "utf-8") == original
+
+
+def test_a_qwen_base_with_an_mtp_layer_count_is_passed_as_is(tmp_path):
+    import json
+
+    folder = tmp_path / "base"
+    folder.mkdir()
+    config = {
+        "model_type": "qwen3_5",
+        "text_config": {"model_type": "qwen3_5_text", "mtp_num_hidden_layers": 1},
+    }
+    (folder / "config.json").write_text(json.dumps(config), encoding = "utf-8")
+    save = _writer(tmp_path, _CONVERTER_READS_BASE, base = str(folder))
+    seen = json.loads(
+        pathlib.Path(save(_Peft(), None, str(tmp_path / "out"))).read_text(encoding = "utf-8")
+    )
+    assert seen["base"] == str(folder) and seen["config"] == config
 
 
 def test_a_gguf_inkling2_loop_base_gets_the_converters_loop_config(tmp_path):
@@ -551,3 +607,30 @@ def test_a_lora_trained_on_a_packed_gguf_names_that_gguf(tmp_path, capsys, packe
         "adapter.unsloth.base_gguf.repo": "unsloth/Qwen3-0.6B-GGUF",
     }
     assert "trained on the packed weights of Qwen3-0.6B-Q4_K_M.gguf" in out
+
+
+def test_only_models_whose_converter_splits_kv_b_proj_get_it_split():
+    nodes = _load({"_is_split_kv_b_config"})
+    namespace = {}
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    split = namespace["_is_split_kv_b_config"]
+
+    def config(model_type):
+        text = SimpleNamespace(
+            model_type = model_type, kv_lora_rank = 16, qk_nope_head_dim = 24, v_head_dim = 16
+        )
+        return SimpleNamespace(model_type = "wrapper", get_text_config = lambda: text)
+
+    for name in (
+        "glm5_next_text",
+        "deepseek_v2",
+        "deepseek_v3",
+        "deepseek_v32",
+        "kimi_k2",
+        "youtu",
+        "glm4_moe_lite",
+        "glm_moe_dsa",
+        "kimi_linear",
+    ):
+        assert split(config(name)), name
+    assert not split(config("minicpm3"))

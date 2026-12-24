@@ -202,9 +202,9 @@ export function musicDurationRange(requiresCuda: boolean): {
     : { min: AUDIO_CPP_MUSIC_MIN_SECONDS, max: AUDIO_CPP_MUSIC_MAX_SECONDS };
 }
 
-/** GGUF runtime speech keeps each family's sampling and server-bounded length. */
+/** The audio runtime and LFM3 use the checkpoint’s own speech sampling settings. */
 export function audioSamplingControlsApply(audioType?: string | null): boolean {
-  return audioType !== AUDIO_CPP_TTS_AUDIO_TYPE;
+  return audioType !== AUDIO_CPP_TTS_AUDIO_TYPE && audioType !== "audio_vlm";
 }
 
 export function minimaxMusicFramesForSeconds(seconds: number): number {
@@ -241,6 +241,16 @@ export function mossTtsMaxFrames(
   return Number.isFinite(detected) && detected > 0
     ? detected
     : MOSS_TTS_MAX_FRAMES;
+}
+
+export function chatModelReadsAloud(
+  status?: Pick<InferenceStatusResponse, "audio_type" | "audio_workflows" | "speaks"> | null,
+): boolean {
+  return (
+    status?.audio_type === "audio_vlm" &&
+    status.speaks === true &&
+    status.audio_workflows?.includes("speak") === true
+  );
 }
 
 export function isTtsAudioType(
@@ -477,20 +487,20 @@ export function isGgufTtsTarget({
 
 export type MacTtsPickAction = "allow" | "use-gguf-sibling" | "reject";
 
-/** MLX has no codec TTS decoder. Curated native PyTorch audio models bypass MLX; other Mac
- *  picks still need GGUF or a family GGUF sibling. */
 export function macTtsPickAction({
   isMac,
   isGguf,
   ggufSibling,
   nativeRuntime = false,
+  mlxSpeech = false,
 }: {
   isMac: boolean;
   isGguf: boolean;
   ggufSibling: string | null;
   nativeRuntime?: boolean;
+  mlxSpeech?: boolean;
 }): MacTtsPickAction {
-  if (!isMac || isGguf || nativeRuntime) return "allow";
+  if (!isMac || isGguf || nativeRuntime || mlxSpeech) return "allow";
   return ggufSibling ? "use-gguf-sibling" : "reject";
 }
 
@@ -772,23 +782,28 @@ export function reconcileSttSelection({
   return preservePending ? selectedRepo : null;
 }
 
+interface AudioSlot {
+  status: InferenceStatusResponse;
+  slotModel: string | null;
+  slotLabel: string | null;
+}
+
 /** The audio model the Audio page shows, generates with and ejects. A kept model is never promoted,
  *  so each other serving model is probed (GET /status?model=). */
 export async function describeAudioSlot(
   primary: InferenceStatusResponse,
   probe: (model: string) => Promise<InferenceStatusResponse>,
-): Promise<{
-  status: InferenceStatusResponse;
-  slotModel: string | null;
-  slotLabel: string | null;
-}> {
-  if (primary.is_audio) {
-    return { status: primary, slotModel: null, slotLabel: null };
-  }
+  selectedSpeaker?: string | null,
+): Promise<AudioSlot> {
   const serving = primary.serving ?? [];
   const checkpoints = primary.serving_checkpoints ?? [];
+  const active = { status: primary, slotModel: null, slotLabel: null };
+  let dedicated: AudioSlot | null = primary.is_audio ? active : null;
+  let speakingChat: AudioSlot | null = chatModelReadsAloud(primary) ? active : null;
   // A kept model can share the active one's short name: compare checkpoints when sent.
   const primaryId = primary.model_identifier || primary.active_model;
+  if (speakingChat && selectedSpeaker === primaryId) return speakingChat;
+  if (dedicated && !selectedSpeaker) return dedicated;
   for (let i = 0; i < serving.length; i++) {
     const checkpoint = checkpoints[i];
     const id = checkpoint || serving[i];
@@ -803,10 +818,20 @@ export async function describeAudioSlot(
       () => null,
     );
     // Route by the probed id: a local model's status shows only a short name.
-    if (slot?.is_audio && slot.active_model) {
-      return { status: slot, slotModel: id, slotLabel: slot.active_model };
+    if (!slot?.active_model) continue;
+    const slotId = slot.model_identifier || slot.active_model;
+    if (slotId === primaryId) continue;
+    const view = { status: slot, slotModel: id, slotLabel: slot.active_model };
+    if (slot.is_audio) {
+      if (!selectedSpeaker) return view;
+      dedicated ??= view;
+    } else if (chatModelReadsAloud(slot)) {
+      if (slotId === selectedSpeaker || id === selectedSpeaker) return view;
+      speakingChat ??= view;
     }
   }
+  if (dedicated) return dedicated;
+  if (speakingChat) return speakingChat;
   // No audio model loaded: never let Eject or the header act on the chat model.
   return {
     status: {
