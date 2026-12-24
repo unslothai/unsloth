@@ -86,6 +86,7 @@ def test_versions_keep_both_branches_of_an_image_edited_twice(gallery):
 
 
 def test_snapback_restores_only_what_barely_changed():
+    pytest.importorskip("cv2")
     source = Image.new("RGB", (512, 512), (90, 140, 200))
     ImageDraw.Draw(source).rectangle((300, 300, 420, 420), fill = (40, 90, 40))
     edited = Image.eval(source, lambda v: min(255, v + 6))
