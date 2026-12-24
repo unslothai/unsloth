@@ -137,7 +137,7 @@ _TRANSIENT_ERRORS = (
     "winerror 4559]",
     "winerror 4581]",
 )
-_PROBE_CACHE_FORMAT = 2  # 1 also remembered a Smart App Control refusal
+_PROBE_CACHE_FORMAT = 2
 # Environment that picks which native library bitsandbytes loads.
 _PROBE_ENV = ("BNB_CUDA_VERSION", "BNB_ROCM_VERSION", "LD_LIBRARY_PATH", "CUDA_HOME", "ROCM_PATH")
 
@@ -318,7 +318,6 @@ def _probe_cache_write(key):
 
 @contextlib.contextmanager
 def _no_loader_box():
-    """A library Windows refuses fails its load instead of opening a box that waits for a click."""
     if os.name != "nt":
         yield
         return
@@ -326,7 +325,7 @@ def _no_loader_box():
 
     kernel32 = ctypes.WinDLL("kernel32")
     before = kernel32.GetThreadErrorMode()
-    kernel32.SetThreadErrorMode(before | 1, None)  # SEM_FAILCRITICALERRORS
+    kernel32.SetThreadErrorMode(before | 1, None)
     try:
         yield
     finally:
