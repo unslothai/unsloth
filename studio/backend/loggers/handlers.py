@@ -128,6 +128,9 @@ _QUIET_SUCCESS_PATHS = {
     "/api/hub/datasets/download-progress",
     "/api/hub/datasets/active-downloads",
     "/api/hub/datasets/transport-status",
+    # The Sample answers card's 5s poll, and Train's 10s recheck while the OS sandbox is missing.
+    "/api/train/rl-samples",
+    "/api/rewards/python-isolation",
     # Catalog reads refetched on auth change and dialog open; the UI already shows each outcome.
     "/api/providers/registry",
     "/api/providers/",
