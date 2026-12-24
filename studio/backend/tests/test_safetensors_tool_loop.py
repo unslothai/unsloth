@@ -6059,10 +6059,10 @@ def test_a_caller_tool_neither_runs_in_a_forced_turn_nor_loads_skills(monkeypatc
 @pytest.mark.parametrize("clients", [True, False])
 @pytest.mark.parametrize(
     "pages, turns_left, forced, raised",
-    [(1, 5, None, True), (2, 5, None, False), (1, 1, None, False)]
+    [(1, 5, None, True), (2, 5, None, True), (1, 1, None, False)]
     + [(1, 5, "lookup", True), (1, 5, "web_search", False)],
 )
-def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(
+def test_page_reads_share_the_room_a_checkpoint_reset_would_free(
     pages, turns_left, forced, raised, clients
 ):
     from core.inference.context_window import tool_result_budget
@@ -6088,9 +6088,11 @@ def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(
             max_tool_iterations = turns_left,
         )
     )
-    # Only the batch's last read sees no call still to come, as on llama-server.
-    assert (budgets[0] == tool_result_budget(8_192, 1_024, 100)) is raised
-    assert [p["role"] for p in previewed] == ["tool"] * (turns_left > 1 and forced != "web_search")
+    # A read leaves its share to the calls still to come, and room for their arguments.
+    freed = tool_result_budget(8_192, 1_024, 100)
+    assert (budgets[-1] == freed) is raised
+    assert (freed // pages - 100 < budgets[0] <= freed // pages) is raised
+    assert [p["role"] for p in previewed] == ["tool"] * (pages if budgets[0] else 0)
 
 
 @pytest.mark.parametrize(

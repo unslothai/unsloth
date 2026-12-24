@@ -78,6 +78,8 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
     default = None,
 )
 
+# None: the GGUF backend's tokenizer, if any.
+_REQUEST_COUNT_TEXT: ContextVar = ContextVar("unsloth_request_count_text", default = None)
 _REQUEST_TEXT: ContextVar = ContextVar("unsloth_request_text", default = "")
 
 import uuid
@@ -16448,6 +16450,7 @@ def execute_tool(
     background_tasks: bool = False,
     edit_version = None,
     result_reader: str | None = None,
+    count_text = None,
     request_text: str = "",
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
@@ -16459,6 +16462,7 @@ def execute_tool(
     _REQUEST_CONTEXT_TOKENS.set(context_tokens)
     # A stale budget predates this turn's tool results, undercounting so the last result overflows.
     _REQUEST_RESULT_BUDGET.set(result_budget_tokens)
+    _REQUEST_COUNT_TEXT.set(count_text)
     _REQUEST_TEXT.set(request_text or "")
     from .skills import session_project_skills, set_project_skills
 
@@ -19786,14 +19790,30 @@ def set_local_tokenizer_applies(applies: bool) -> None:
     _LOCAL_TOKENIZER_APPLIES.set(bool(applies))
 
 
+class _RequestTokenizer:
+    """Stands in for the GGUF backend in `_loaded_token_counter`."""
+
+    is_loaded = True
+
+    def __init__(self, count_text, context_length: int):
+        self._count_text = count_text
+        self.context_length = context_length
+
+    def count_chat_tokens(self, messages, *_, **__) -> int:
+        return self._count_text(messages[0]["content"])
+
+
 def _loaded_token_counter(ctx: int):
     """Uses the GGUF backend only when its window matches, so other models are never priced by it."""
-    if not _LOCAL_TOKENIZER_APPLIES.get():
+    count_text = _REQUEST_COUNT_TEXT.get()
+    if count_text is None and not _LOCAL_TOKENIZER_APPLIES.get():
         return None
     try:
         from routes.inference import get_llama_cpp_backend  # noqa: PLC0415
 
-        llama = get_llama_cpp_backend()
+        llama = (
+            get_llama_cpp_backend() if count_text is None else _RequestTokenizer(count_text, ctx)
+        )
         if not getattr(llama, "is_loaded", False):
             return None
         if getattr(llama, "context_length", None) != ctx:
