@@ -5,15 +5,20 @@
 
 import ctypes
 import importlib
+import importlib.resources
 import importlib.util
+import inspect
 import os
+import pickle
 import subprocess
 import sys
 import textwrap
 import time
-from importlib.machinery import ExtensionFileLoader, ModuleSpec
+import zipfile
+from importlib.machinery import ExtensionFileLoader, ModuleSpec, SourceFileLoader
 from pathlib import Path
 from types import SimpleNamespace
+from zipimport import zipimporter
 
 import pytest
 
@@ -244,6 +249,108 @@ def test_hf_xet_is_switched_off_only_when_it_cannot_load(windows, monkeypatch, r
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
 
 
+RUNTIME = "constants = None\ndef is_package_available(name):\n    return True\n"
+ANSWER = "def answer():\n    return 42\n"
+FILES = {
+    "huggingface_hub/__init__.py": "",
+    "huggingface_hub/utils/__init__.py": "",
+    "huggingface_hub/utils/_runtime.py": RUNTIME,
+    "huggingface_hub/utils/_second.py": "value = 2\n",
+    "transformers/__init__.py": "",
+    "transformers/models/__init__.py": ANSWER,
+    "transformers/models/data.txt": "data",
+}
+
+
+@pytest.fixture
+def small_packages():
+    """Room for the packages in FILES; the real ones come back afterwards."""
+
+    def ours():
+        roots = ("huggingface_hub", "transformers")
+        return {n: m for n, m in sys.modules.items() if n.partition(".")[0] in roots}
+
+    real = ours()
+    for name in real:
+        del sys.modules[name]
+    yield
+    for name in ours():
+        del sys.modules[name]
+    sys.modules.update(real)
+
+
+def test_one_loader_object_for_many_modules(windows, small_packages):
+    """pytest's assertion rewriting hook is one loader for every module it rewrites."""
+
+    class Shared:
+        def find_spec(
+            self,
+            name,
+            path = None,
+            target = None,
+        ):
+            file = name.replace(".", "/")
+            for file, package in ((f"{file}/__init__.py", True), (f"{file}.py", False)):
+                if file in FILES:
+                    spec = importlib.util.spec_from_loader(name, self, is_package = package)
+                    spec.loader_state = FILES[file]
+                    return spec
+
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
+            exec(module.__spec__.loader_state, vars(module))
+
+    shared = Shared()
+    sys.meta_path.insert(1, shared)
+    first = importlib.import_module("huggingface_hub.utils._runtime")
+    assert first.is_package_available.__module__ == windows.module.__name__
+    assert importlib.import_module("huggingface_hub.utils._second").value == 2
+    assert vars(shared) == {}
+    assert first.__loader__ is first.__spec__.loader is shared
+
+
+@pytest.mark.parametrize("zipped", [True, False])
+def test_the_original_loader_still_answers(windows, monkeypatch, tmp_path, small_packages, zipped):
+    """A zip file has one loader per folder. What asks a loader or a spec something must not notice ours."""
+    place = tmp_path / "packages.zip"
+    if zipped:
+        with zipfile.ZipFile(place, "w") as file:
+            for name, text in FILES.items():
+                file.writestr(name, text)
+    else:
+        for name, text in FILES.items():
+            (place / name).parent.mkdir(parents = True, exist_ok = True)
+            (place / name).write_text(text, encoding = "utf-8", newline = "")
+    monkeypatch.syspath_prepend(str(place))
+    importlib.import_module("huggingface_hub.utils._runtime")
+    assert importlib.import_module("huggingface_hub.utils._second").value == 2
+
+    name = "transformers.models"
+
+    found = importlib.util.find_spec(name)  # not run yet
+    assert found.loader.get_source(name) == ANSWER and found.loader.is_package(name)
+    assert found.loader.get_filename(name) == found.origin
+    assert found.loader.get_data(found.origin) == ANSWER.encode()
+    assert pickle.loads(pickle.dumps(found)).loader.get_source(name) == ANSWER
+
+    models = importlib.import_module(name)
+    assert models.answer() == 42 and inspect.getsource(models.answer) == ANSWER
+    assert importlib.resources.files(models).joinpath("data.txt").read_text() == "data"
+    assert type(models.__loader__) is (zipimporter if zipped else SourceFileLoader)
+    assert models.__spec__.loader is models.__loader__
+    assert pickle.loads(pickle.dumps(models.__spec__)).origin == models.__spec__.origin
+    assert importlib.reload(models).answer() == 42
+
+
+@pytest.mark.parametrize("loader", [None, SimpleNamespace(load_module = None)])
+def test_a_loader_without_exec_module_is_left_alone(windows, loader):
+    spec = ModuleSpec("trl.old", loader)
+    sys.meta_path.insert(1, SimpleNamespace(find_spec = lambda *asked: spec))
+    assert sys.meta_path[0].find_spec("trl.old") is spec and spec.loader is loader
+
+
 def test_error_boxes_stay_closed(windows):
     assert windows.mode.value == 0x8001
 
@@ -395,6 +502,8 @@ def test_import_unsloth_with_regex_refused_for_good(tmp_path):
 def test_cpu_training_with_an_optional_library_refused_for_good(tmp_path, package):
     _needs("unsloth_zoo")
     _needs(package)
+    if package == "PIL" and importlib.util.find_spec("vllm") is not None:
+        pytest.skip("vLLM needs Pillow, and there is no vLLM on Windows")
     done = _run(tmp_path, rf"^{package}\.", 999, _TRAIN)
     assert done.returncode == 0, done.stderr[-3000:]
     assert "TRAINED 2" in done.stdout

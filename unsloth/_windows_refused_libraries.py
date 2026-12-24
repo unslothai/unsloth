@@ -3,7 +3,7 @@
 
 """Windows: keeps `import unsloth` alive when Smart App Control refuses a library. Stdlib only; Studio loads it by path."""
 
-import functools
+import copy
 import importlib
 import os
 import re
@@ -255,6 +255,27 @@ def _execute(name, run, module):
 _HUB_RUNTIME = "huggingface_hub.utils._runtime"
 
 
+class _Loader:
+    """For one spec. The original loader may serve other modules too (pytest, a zip file), so it is never changed."""
+
+    def __init__(self, name, spec):
+        self._name, self._spec, self._original = name, spec, spec.loader
+
+    def __getattr__(self, attribute):
+        return getattr(self._original, attribute)
+
+    def __reduce__(self):  # Studio loads this file by path, so pickle could not find this class
+        return copy.copy, (self._original,)
+
+    def exec_module(self, module):
+        # The module gets the original back first, as from importlib.util.LazyLoader.
+        if self._spec.loader is self:
+            self._spec.loader = self._original
+        if getattr(module, "__loader__", None) is self:
+            module.__loader__ = self._original
+        _execute(self._name, self._original.exec_module, module)
+
+
 class _Finder:
     def __init__(self):
         self.busy = threading.local()
@@ -284,12 +305,8 @@ class _Finder:
                 return None
         finally:
             self.busy.name = None
-        run = getattr(spec.loader, "exec_module", None)
-        if run is not None:
-            try:
-                spec.loader.exec_module = functools.partial(_execute, name, run)
-            except AttributeError:
-                pass
+        if hasattr(spec.loader, "exec_module"):
+            spec.loader = _Loader(name, spec)
         return spec
 
 
