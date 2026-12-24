@@ -882,7 +882,7 @@ def test_nemochonk_draft_head_on_the_windows_plan_for_32gb_with_mapped_experts(
 
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert run() == ([mapped, head], {share: "1", mapped: "1", head: "1", rows: "512"})
-    assert run([*plan, "--load-mode", "none"])[0] == []  # 128 GB of RAM
+    assert run([*plan, "--load-mode", "none"])[0] == []
     assert run(shared = "0")[0] == run(CACHE)[0] == [mapped]
     for free in ((24100,), (28672,), (33793,), (30991, 30991), None):
         assert run(free = free)[0] == [mapped], free

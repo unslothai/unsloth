@@ -16505,8 +16505,7 @@ _PIN_OPT_INS = (
         requires = ("GGML_ALLOC_NEMO_PAIR",),
         when = _moe_cache_on,
     ),
-    # unslothai/llama.cpp#780: drafts from the frequent tokens only. Measured on the Windows plan for a 32 GB card and 64 GB of
-    # RAM, the one that leaves the experts mapped to the model file; 128 GB plans and Linux are open.
+    # unslothai/llama.cpp#780. Measured only on the Windows 32 GB, 64 GB RAM plan (experts mapped); 128 GB and Linux unmeasured.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
         "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",

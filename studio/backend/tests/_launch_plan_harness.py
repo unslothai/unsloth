@@ -389,7 +389,6 @@ PROFILES = {
         "nemochonk_rollback_lib": True,
         "env": {"UNSLOTH_SPILL_MTP_CACHE_ALL": "0"},
     },
-    # A build that shares the drafter's compute buffers and reads every pin opt-in switch.
     "nemo_shared": {
         "prebuilt": True,
         "release_tag": "b13171-mix-036ab38",
