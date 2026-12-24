@@ -1848,7 +1848,6 @@ def h3_gguf_host_fit(
         offload = offload_flags("model" if mode == "low_vram" else "group", vae_on_cpu = False)
 
         if target.backend == "mps":
-            # The load replaces a build of an older pin first.
             kept = None if binary and _pin_moved(binary, accelerator) else binary
             mappable = metal_maps_weights(kept, to_install = True)
         else:
@@ -1860,7 +1859,7 @@ def h3_gguf_host_fit(
         def judge(te_bytes: int, ram_bytes: int) -> Any:
             fit = h3.h3_native_memory_fit(
                 offload,
-                # AMD: only the RAM + swap total is judged. What a build pins there is known once installed.
+                # AMD: RAM + swap only; the pin's size is unknown until installed.
                 accelerator = {"cuda": "cuda", "mps": "metal"}.get(target.backend, "vulkan"),
                 pinned_free_bytes = 1 << 62 if amd else None,
                 pageable_offload = amd,
@@ -3589,7 +3588,7 @@ def _h3_budgeted_launch_flags(
         return _h3_spare_user_reserve(runtime, out, read_free = True)
     probe = getattr(runtime, "vram_free_probe", None)
     if getattr(getattr(runtime, "fit_inputs", None), "accelerator", None) == "metal":
-        # "-1" reads Metal's working set, not free RAM: an offloaded render would copy layers until the Mac swaps.
+        # "-1" is Metal's working set, not free RAM: an offloaded render would copy layers until the Mac swaps.
         probe = (
             functools.partial(_h3_metal_unified_free_bytes, offloaded = True)
             if "--offload-to-cpu" in out
@@ -3901,7 +3900,6 @@ def _h3_one_shot_with_vram_retry(
                 "encoder on the CPU: %s",
                 str(exc)[:300],
             )
-            # The encoder is loaded now, not mapped: refuse rather than swap.
             _h3_launch_flags(runtime, list(render_flags), None)
             return _h3_one_shot_with_vram_retry(runtime, run, render_flags, cancel)
         if _h3_sage_refused(runtime, launch, str(exc)):
@@ -4850,10 +4848,8 @@ H3_NATIVE_METAL_RESIDENT_ENV = "UNSLOTH_H3_NATIVE_METAL_RESIDENT"
 def _h3_metal_unified_free_bytes(
     credit_bytes: int = 0, *, offloaded: bool = False
 ) -> Optional[int]:
-    """What a resident sd.cpp render can hold on an Apple Silicon Mac running Metal: the host RAM available now (the
-    one unified pool, less sd.cpp's own host overhead), capped at Metal's recommended working set for one process.
-    None off Metal (paravirtual GPU, Intel Mac, another OS), when either reading fails, or with the resident kill
-    switch unless ``offloaded``."""
+    """What a resident Metal render can hold: free unified RAM less sd.cpp's overhead, capped at Metal's working set;
+    None off Metal, when a reading fails, or with the kill switch unless ``offloaded``."""
     import sys
 
     if sys.platform != "darwin":

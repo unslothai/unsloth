@@ -270,7 +270,6 @@ def test_modules_on_the_cpu_need_a_build_that_keeps_their_repack(
 @pytest.mark.parametrize("mode", ["auto", "balanced"])
 @pytest.mark.parametrize("host, swap", [(10, 0), (20, 0), (32, 4), (24, 16)])
 def test_h3_on_a_mac_keeps_the_encoder_on_the_gpu(mode, host, swap):
-    """Metal page-locks nothing: no refusal, no text encoder on the CPU, no flag a Mac launch adds by itself."""
     fit = _fit(AUTO, mode, host, swap = swap, accelerator = "metal")
     assert fit.refusal is None and fit.flags == AUTO
     assert "from the disk" in fit.notice
@@ -286,12 +285,11 @@ def test_h3_on_a_mac_without_mapping_needs_ram_and_swap_for_the_weights():
 def test_h3_on_a_mac_below_the_floor_is_refused():
     fit = _fit(AUTO, "auto", 9.9, swap = 30, accelerator = "metal")
     assert "needs about 10.0 GiB of free memory on a Mac" in fit.refusal
-    # Low VRAM loads the encoder into RAM of its own: Auto is the way out.
     low = _fit(LOW_VRAM, "low_vram", 20, accelerator = "metal")
     assert "Memory mode to Auto" in low.refusal
     assert _fit(LOW_VRAM, "low_vram", 28, accelerator = "metal").flags == LOW_VRAM
     swapping = _fit(LOW_VRAM, "low_vram", 24, swap = 16, accelerator = "metal")
-    assert swapping == h3.H3NativeFit(LOW_VRAM)  # as before: the encoder it loads can swap
+    assert swapping == h3.H3NativeFit(LOW_VRAM)
 
 
 @pytest.mark.parametrize("mode", ["auto", "balanced"])
@@ -343,7 +341,6 @@ def test_h3_on_a_mac_the_cpu_encoder_retry_is_fitted_again(monkeypatch):
 
 
 def test_h3_mac_launch_budget_follows_free_ram(monkeypatch):
-    """ "-1" is Metal's working set less 1 GiB, whatever else the Mac holds; a resident render keeps it."""
     inputs = h3.H3NativeFitInputs(
         base_flags = AUTO,
         accelerator = "metal",
@@ -360,7 +357,6 @@ def test_h3_mac_launch_budget_follows_free_ram(monkeypatch):
     assert render == list(AUTO)
     out = v._h3_budgeted_launch_flags(runtime, render)
     assert float(out[out.index("--max-vram") + 1]) == 12.0
-    # Plenty of RAM: the budget still holds the largest module whole, so nothing is cut.
     monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda *a, **k: 48 * GIB)
     out = v._h3_budgeted_launch_flags(runtime, render)
     assert float(out[out.index("--max-vram") + 1]) == 46.0

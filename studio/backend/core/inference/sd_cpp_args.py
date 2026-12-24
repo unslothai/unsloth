@@ -802,8 +802,7 @@ def _cpu_mmap_repack_in_help(binary: str, size: int, mtime_ns: int) -> bool:
 
 
 def metal_maps_weights(binary: Optional[str], *, to_install: bool = False) -> bool:
-    """Whether a Mac launches ``binary`` with --mmap by itself (``mac_mmap_flags``), so weights stay file pages; no
-    binary plus ``to_install`` answers for the pinned install."""
+    """Whether a Mac runs ``binary`` with --mmap itself; with no binary, ``to_install`` means the pinned install."""
     if binary or not to_install:
         return bool(mac_mmap_flags(binary))
     return os.environ.get(SD_CPP_MMAP_ENV, "").strip().lower() not in ("0", "false", "no", "off")

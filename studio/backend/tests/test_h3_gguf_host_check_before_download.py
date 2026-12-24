@@ -263,7 +263,6 @@ def _mac(host, total, available, **room):
 
 @pytest.fixture
 def mac(host, monkeypatch):
-    """A Mac with the pinned Metal build still to install; ``chip`` is what macOS calls it."""
     monkeypatch.delenv(SD_CPP_MMAP_ENV)
     monkeypatch.setattr(sd_cpp_args, "_runs_on_apple_metal", lambda *a, **k: True)
 
@@ -285,10 +284,9 @@ def test_a_mac_short_of_ram_reads_the_weights_from_disk(host, mac, total, availa
 
 
 def test_a_mac_below_the_floor_is_refused_before_the_download(host, mac, monkeypatch):
-    _mac(host, 16, 8.5)  # 1 GiB more is Studio's own
+    _mac(host, 16, 8.5)
     assert "needs about 10.0 GiB of free memory on a Mac" in _plan()["incompatible_reason"]
     assert v.h3_gguf_host_shortfall(REPO, Q3)
-    # Nothing maps the weights: the RAM and swap total decides, as before.
     monkeypatch.setenv(SD_CPP_MMAP_ENV, "0")
     _mac(host, 36, 29)
     assert "34.3 GiB" in _plan()["incompatible_reason"]
@@ -296,7 +294,7 @@ def test_a_mac_below_the_floor_is_refused_before_the_download(host, mac, monkeyp
 
 def test_a_mac_build_of_an_older_pin_counts_as_the_one_the_load_installs(host, mac, monkeypatch):
     _mac(host, 24, 17, binary = "/managed/sd-cli", managed = True)
-    assert v.h3_gguf_host_shortfall(REPO, Q3)  # undated, and nothing will replace it
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
     monkeypatch.setattr(sd_cpp_backend, "_pin_moved", lambda *a: True)
     assert v.h3_gguf_host_shortfall(REPO, Q3) is None
 
@@ -313,7 +311,6 @@ def test_a_slow_mac_is_told_before_the_download_how_long_a_clip_takes(host, mac,
     mac("Apple M4")
     notice = _plan()["memory_notice"]
     assert "from the disk" in notice and "an hour or more" in notice
-    # Already downloaded: said once, before the 31 GB.
     _mac(host, 48, 42)
     monkeypatch.setattr(
         "core.inference.diffusion.DiffusionBackend._hub_file_is_loadable",

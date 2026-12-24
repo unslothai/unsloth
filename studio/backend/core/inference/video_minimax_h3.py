@@ -2200,9 +2200,8 @@ def h3_native_render_flags(
 H3_NATIVE_PINNED_MARGIN_BYTES = 1 << 30
 # sd-cli's own host use beyond the weights (CPU compute buffers, decoded frames, audio), and Studio itself.
 H3_NATIVE_HOST_OVERHEAD_BYTES = 3 << 30
-# Apple Silicon, weights read from disk: the GPU's working copy is system RAM too. The overhead above, the 2 GiB
-# --max-vram reserve, and 5 GiB for the denoiser's 4.2 GiB of activations (864x480x124, measured on Metal) plus a few
-# of its layers.
+# Apple Silicon, weights from disk: the GPU's working copy is RAM too. The floor covers the overhead above, a 2 GiB
+# --max-vram reserve, and 5 GiB for the denoiser's activations (4.2 GiB measured at 864x480x124) plus a few layers.
 H3_NATIVE_METAL_MIN_RAM_BYTES = 10 << 30
 H3_NATIVE_FIT_ENV = "UNSLOTH_H3_NATIVE_FIT_CHECK"
 # Published sizes of the smallest pair (minimax_h3_fl2va_pruned-Q2_K + its Q2_K_M encoder), for the refusal text.
@@ -2356,8 +2355,6 @@ class H3NativeFit:
 
 
 def h3_mac_speed_notice() -> Optional[str]:
-    """What to say before the download on a Mac where a default clip may take an hour or more, else None. Only the M5
-    Max is measured; the other chips are scaled by llama.cpp's published prompt speeds (M4 about 1/14)."""
     from .diffusion_probe_cache import _mac_read
     from .sd_cpp_args import _runs_on_apple_metal
 
@@ -2413,8 +2410,7 @@ def h3_native_memory_fit(
     build that keeps Vulkan-offloaded weights in pageable RAM, ``vulkan_pageable_offload``) charges GTT only for what
     the GPU holds at once: on a UMA device the one module running (the denoiser with its activations, else the text
     encoder or VAE when they run on the GPU), on a discrete card only the activation spill; the weights then count against RAM plus swap
-    and no reserve is taken. ``mappable``: RAM-short weights stay file pages, not a refusal. ``accelerator`` "metal"
-    page-locks nothing, and a mappable Mac build always runs with --mmap, so its flags never change."""
+    and no reserve is taken. ``mappable``: RAM-short weights stay file pages, not a refusal; the flags never change."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)
@@ -2425,7 +2421,6 @@ def h3_native_memory_fit(
     mode = memory_mode or "auto"
     vae_on_cpu = "--vae-on-cpu" in flags
     metal = (accelerator or "").strip().lower() == "metal"
-    # A Mac launch adds this flag itself (kill switch, or the encoder aborted on Metal).
     te_forced = metal and "--clip-on-cpu" in metal_text_encoder_flags()
     te_given = te_forced or "--clip-on-cpu" in flags
     total = dit_bytes + te_bytes + vae_bytes
@@ -2461,8 +2456,7 @@ def h3_native_memory_fit(
         if host_ram_bytes is None:
             return None
         if metal:
-            # File pages never go to swap, so mapped weights count against RAM alone. An encoder the user put on the
-            # CPU is loaded, not mapped.
+            # Mapped weights never swap, so only RAM counts; a user-set CPU encoder is loaded, not mapped.
             room = host_ram_bytes if mappable and not te_given else host_ram_bytes + swap
             return "total" if total + overhead > room else None
         if pinned(te_on_cpu) + overhead > host_ram_bytes:
