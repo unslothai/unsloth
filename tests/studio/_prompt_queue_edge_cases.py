@@ -62,7 +62,6 @@ def check_edge_cases(page):
     expect(attempts).to_have_text("1")
     expect(rows.last).to_have_attribute("data-queue-item-id", "q0")
 
-    # Some IMEs end the composition first, then report the key that confirmed the word with keyCode 229.
     reset()
     rows.first.get_by_role("button", name = re.compile("^More options")).click()
     page.get_by_role("menuitem", name = "Edit message", exact = True).click()
