@@ -35,12 +35,14 @@ import {
   reasoningTailCapped,
   resolveReasoningGroupDuration,
   resolveReasoningOpen,
+  setReasoningRoundHost,
   setReasoningRoundOpen,
   startsNewReasoningRound,
   useChatPreferencesStore,
   useChatRuntimeStore,
   useReasoningRoundStore,
 } from "@/features/chat";
+import { createPortal } from "react-dom";
 import {
   countFoldedToolParts,
   endsFoldedSpan,
@@ -639,6 +641,9 @@ const FoldedReasoningRound: ReasoningGroupComponent = ({
   const open = useReasoningRoundStore(
     (state) => roundKey !== null && (state.open[roundKey] ?? false),
   );
+  const host = useReasoningRoundStore((state) =>
+    roundKey === null ? null : (state.hosts[roundKey] ?? null),
+  );
   const isStreaming = useAuiState(({ message }) => {
     if (message.status?.type !== "running") return false;
     const parts = message.parts;
@@ -665,15 +670,12 @@ const FoldedReasoningRound: ReasoningGroupComponent = ({
     reasoningDocuments,
     reasoningContentRef,
   });
-  const closesTrace = useMessageMemo(
-    (message) => endsFoldedSpan(message.parts, endIndex),
-    [endIndex],
-  );
   // Hidden, not unmounted, so the text keeps streaming in while the lead is closed.
-  return (
+  const body = (
     <div
       ref={reasoningContentRef}
       data-slot="reasoning-folded-round"
+      style={host ? { order: startIndex } : undefined}
       className={cn(!open && "hidden")}
     >
       <ReasoningBody
@@ -686,9 +688,9 @@ const FoldedReasoningRound: ReasoningGroupComponent = ({
       >
         {children}
       </ReasoningBody>
-      {closesTrace && <ReasoningEndRule capped={false} />}
     </div>
   );
+  return host && open ? createPortal(body, host) : body;
 };
 
 const ReasoningGroupBlock = ({
@@ -863,6 +865,13 @@ const ReasoningGroupBlock = ({
     setReasoningRoundOpen(roundKey, isOpen);
   }, [foldLead, isOpen, roundKey]);
   useLayoutEffect(() => () => clearReasoningRound(roundKey), [roundKey]);
+  const setHost = useCallback(
+    (node: HTMLElement | null) => {
+      if (!foldLead) return;
+      setReasoningRoundHost(roundKey, node);
+    },
+    [foldLead, roundKey],
+  );
 
   const detachFromBottom = useDetachThreadFromBottom();
   const messageRunning = useAuiState(
@@ -879,21 +888,46 @@ const ReasoningGroupBlock = ({
     [detachIfComplete],
   );
 
+  const headerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isOpen || isReasoningStreaming) return;
+    const header = headerRef.current;
+    const root = header?.closest('[data-slot="reasoning-root"]') as HTMLElement | null;
+    const viewport = root?.closest(".aui-thread-viewport") as HTMLElement | null;
+    if (!root || !viewport) return;
+    let timer = 0;
+    const checkScrollPast = () => {
+      window.clearTimeout(timer);
+      // Wait for scroll momentum to settle so collapsing never fights or snaps an active scroll.
+      timer = window.setTimeout(() => {
+        const rootRect = root.getBoundingClientRect();
+        const viewportRect = viewport.getBoundingClientRect();
+        // `paddingTop` holds the browser-resolved pixel value of `--thread-header-offset`.
+        const offset = Number.parseFloat(getComputedStyle(viewport).paddingTop) || 48;
+        if (rootRect.height > 0 && rootRect.bottom <= viewportRect.top + offset) {
+          setOverride(false);
+        }
+      }, 180);
+    };
+    viewport.addEventListener("scroll", checkScrollPast, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      viewport.removeEventListener("scroll", checkScrollPast);
+    };
+  }, [isOpen, isReasoningStreaming]);
+
   return (
     <ReasoningRoot
       open={isOpen}
       onOpenChange={handleOpenChange}
-      className={cn(
-        foldLead &&
-          isOpen &&
-          "sticky top-[calc(var(--studio-chat-header-height,48px)+8px)] z-20 max-w-full bg-background",
-      )}
     >
       <div
+        ref={headerRef}
         data-slot="reasoning-header"
         className={cn(
-          "flex min-w-0 items-center gap-2",
-          foldLead && isOpen && "sticky top-0 z-10 bg-background py-1",
+          "flex min-w-0 items-center gap-2 py-1",
+          isOpen &&
+            "sticky top-[var(--thread-header-offset,var(--studio-chat-header-height,48px))] z-20 bg-background before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-[var(--thread-header-offset,var(--studio-chat-header-height,48px))] before:bg-background after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-4 after:bg-gradient-to-b after:from-background after:to-transparent",
         )}
       >
         <ReasoningTrigger
@@ -934,35 +968,41 @@ const ReasoningGroupBlock = ({
         aria-busy={isReasoningStreaming}
         streaming={isReasoningStreaming}
         ref={reasoningContentRef}
-        className={cn(
-          foldLead && isOpen && "max-h-[min(60vh,36rem)] max-w-full overflow-y-auto",
-        )}
       >
-        <ReasoningTail
-          capped={capped && !tailExpanded}
-          expanded={capped && tailExpanded}
-          streaming={isReasoningStreaming}
-          onOverflowChange={setTailOverflowing}
+        <div
+          className={cn(
+            foldLead && "mb-2 flex max-w-full flex-col gap-2 pb-1",
+          )}
         >
-          <ReasoningBody
-            transcript={transcript}
-            messageId={messageId}
-            roundStart={startIndex}
-            messageHasRenderableRenderHtmlTool={
-              messageHasRenderableRenderHtmlTool
-            }
-            isStreaming={isReasoningStreaming}
-            bounded={capped && !tailExpanded}
-          >
-            {children}
-          </ReasoningBody>
-        </ReasoningTail>
-        {foldLead && isOpen && foldedToolCount > 0 ? (
-          <div className="mt-2">
-            <SourcesGroup />
+          <div className={foldLead ? "order-0" : undefined}>
+            <ReasoningTail
+              capped={capped && !tailExpanded}
+              expanded={capped && tailExpanded}
+              streaming={isReasoningStreaming}
+              onOverflowChange={setTailOverflowing}
+            >
+              <ReasoningBody
+                transcript={transcript}
+                messageId={messageId}
+                roundStart={startIndex}
+                messageHasRenderableRenderHtmlTool={
+                  messageHasRenderableRenderHtmlTool
+                }
+                isStreaming={isReasoningStreaming}
+                bounded={capped && !tailExpanded}
+              >
+                {children}
+              </ReasoningBody>
+            </ReasoningTail>
           </div>
-        ) : null}
-        {closesTrace && <ReasoningEndRule capped={capped} />}
+          {foldLead && <div ref={setHost} className="contents" />}
+          {foldLead && foldedToolCount > 0 ? (
+            <div style={{ order: 999999 }} className="mt-1">
+              <SourcesGroup showAll />
+            </div>
+          ) : null}
+          {!foldLead && closesTrace && <ReasoningEndRule capped={capped} />}
+        </div>
       </ReasoningContent>
     </ReasoningRoot>
   );

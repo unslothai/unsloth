@@ -196,6 +196,7 @@ export {
 } from "./stores/sidebar-drag-source";
 export {
   clearReasoningRound,
+  setReasoningRoundHost,
   setReasoningRoundOpen,
   useReasoningRoundStore,
   type ReasoningRoundState,

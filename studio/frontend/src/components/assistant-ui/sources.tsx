@@ -104,7 +104,7 @@ function Source({
       variant={variant}
       size={size}
       className={cn(
-        "btn-fill rounded-full cursor-pointer border-transparent bg-transparent px-0 outline-none hover:bg-transparent! hover:text-chat-icon-fg-hover! focus-visible:border-ring",
+        "rounded-full cursor-pointer border-transparent bg-transparent px-0 text-muted-foreground outline-none transition-colors hover:bg-transparent! hover:text-foreground! focus-visible:border-ring",
         className,
       )}
     >
@@ -192,6 +192,7 @@ const NO_SOURCES: readonly SourceData[] = [];
 // A string selector stays equal while streaming rebuilds the content array.
 const urlSourcesKey = memoOnArray((content: readonly unknown[]): string => {
   const sources: SourceData[] = [];
+  const seenUrls = new Set<string>();
   for (const item of content) {
     const part = item as {
       type?: unknown;
@@ -209,6 +210,9 @@ const urlSourcesKey = memoOnArray((content: readonly unknown[]): string => {
       part.url
     ) {
       const url = part.url as string;
+      const normalizedUrl = url.trim().replace(/\/+$/, "");
+      if (seenUrls.has(normalizedUrl)) continue;
+      seenUrls.add(normalizedUrl);
       sources.push({
         id: typeof part.id === "string" ? part.id : url,
         url,
@@ -220,9 +224,14 @@ const urlSourcesKey = memoOnArray((content: readonly unknown[]): string => {
   return sources.length === 0 ? "" : JSON.stringify(sources);
 });
 
-const SourcesGroup: FC<{ sources?: SourceData[]; allowRemoteIcons?: boolean }> = ({
+const SourcesGroup: FC<{
+  sources?: SourceData[];
+  allowRemoteIcons?: boolean;
+  showAll?: boolean;
+}> = ({
   sources: suppliedSources,
   allowRemoteIcons = true,
+  showAll = false,
 }) => {
   const key = useAuiState(({ message }) =>
     suppliedSources || !Array.isArray(message.content)
@@ -237,6 +246,7 @@ const SourcesGroup: FC<{ sources?: SourceData[]; allowRemoteIcons?: boolean }> =
     <SourcesGroupView
       sources={suppliedSources ?? messageSources}
       allowRemoteIcons={allowRemoteIcons}
+      showAll={showAll}
     />
   );
 };
@@ -244,7 +254,8 @@ const SourcesGroup: FC<{ sources?: SourceData[]; allowRemoteIcons?: boolean }> =
 const SourcesGroupView = memo<{
   sources: readonly SourceData[];
   allowRemoteIcons: boolean;
-}>(({ sources, allowRemoteIcons }) => {
+  showAll: boolean;
+}>(({ sources, allowRemoteIcons, showAll }) => {
   const showLinkPreviews = useChatPreferencesStore((s) => s.showLinkPreviews);
   const containerRef = useRef<HTMLDivElement>(null);
   const [visibleCount, setVisibleCount] = useState<number | null>(null);
@@ -291,9 +302,12 @@ const SourcesGroupView = memo<{
 
   if (sources.length === 0) return null;
 
-  const shouldCollapse = visibleCount !== null && visibleCount < sources.length;
+  const shouldCollapse =
+    !showAll && visibleCount !== null && visibleCount < sources.length;
   const displayedSources =
-    expanded || !shouldCollapse ? sources : sources.slice(0, visibleCount);
+    showAll || expanded || !shouldCollapse
+      ? sources
+      : sources.slice(0, visibleCount);
   const hiddenCount = sources.length - (visibleCount ?? sources.length);
 
   return (
