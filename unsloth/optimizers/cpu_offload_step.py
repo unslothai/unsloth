@@ -333,11 +333,15 @@ def float_moments(
     return out
 
 
+def _adam_eps(group):
+    """The eps packed Adam moments were made with. Adafactor's is a pair, and it has no such moments."""
+    eps = group.get("eps", 1e-8)
+    return 1e-8 if eps is None or isinstance(eps, (tuple, list)) else float(eps)
+
+
 def _optimizer_eps(optimizer, p):
-    return float(
-        next((g for g in optimizer.param_groups if any(q is p for q in g["params"])), {}).get(
-            "eps", 1e-8
-        )
+    return _adam_eps(
+        next((g for g in optimizer.param_groups if any(q is p for q in g["params"])), {})
     )
 
 
@@ -349,7 +353,7 @@ def float_moments_of(
     dense_8bit = False,
 ):
     meta = {
-        key: (tuple(p.shape), float(saved.get("eps", 1e-8)))
+        key: (tuple(p.shape), _adam_eps(saved))
         for live, saved in zip(optimizer.param_groups, state_dict.get("param_groups") or [])
         for p, key in zip(live["params"], saved.get("params", []))
     }
