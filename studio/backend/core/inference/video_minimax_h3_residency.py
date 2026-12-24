@@ -85,6 +85,25 @@ def h3_phase_need_gb(
     return max(te_streamed_gb, denoise, decode) + H3_PHASE_OVERHEAD_GB
 
 
+def h3_references_set_floor(
+    width: int, height: int, num_frames: int, reference_volume: float
+) -> bool:
+    """True when the references raise the refusal floor above the decode, so fewer of them would lower it."""
+
+    def floor(volume: float) -> float:
+        return h3_phase_need_gb(
+            width,
+            height,
+            num_frames,
+            reference_volume = volume,
+            te_streamed_gb = 0.0,
+            fragmentation = False,
+            top_gb = H3_TOP_LEVEL_GB,
+        )
+
+    return floor(reference_volume) > floor(0.0)
+
+
 def _tensor_bytes(tensor: Any) -> int:
     try:
         from .diffusion_prequant import tensor_payload_bytes

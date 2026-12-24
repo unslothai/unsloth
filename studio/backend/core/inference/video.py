@@ -4648,7 +4648,7 @@ def _h3_sink_decode_vae_gb(
     rows: int = 1,
 ) -> Optional[float]:
     """Built VAE GB when this request's decode streams into a host uint8 clip, else None: the full-clip price.
-    References keep that price too: the denoise price does not count their rows."""
+    References keep that price too: the smaller one was not measured with them."""
     from .video_minimax_h3 import h3_sink_decode_floor_enabled
 
     pipe = getattr(state, "pipe", None)
@@ -20573,9 +20573,12 @@ class VideoBackend:
                             ):
                                 required_vram_gb = rotation_gb
                         if available_vram_gb + 0.25 < required_vram_gb:
+                            from .video_minimax_h3_residency import h3_references_set_floor
                             with_references = (
                                 " with these references (fewer or shorter ones need less)"
-                                if reference_volume
+                                if getattr(state, "denoiser_streamed", False)
+                                and getattr(state, "te_streamed", False)
+                                and h3_references_set_floor(width, height, frames, reference_volume)
                                 else ""
                             )
                             raise RuntimeError(

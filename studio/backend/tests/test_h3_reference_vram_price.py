@@ -76,11 +76,14 @@ def _plan(
     references = None,
     frames = 124,
     usable_gb = 24.8,
+    residency = None,
     **request,
 ):
     """``generate`` up to its last memory check: (blocks kept on the card, GB left beside them)."""
-    residency = _Residency(on_card = 39)
-    residency.te_share = _Encoder()
+    if residency is None:
+        residency = _Residency(on_card = 39)
+        residency.te_share = _Encoder()
+    residency.moves.clear()
 
     def checked(*_a, **_k):
         if residency.moves:
@@ -153,6 +156,21 @@ def test_references_no_card_of_this_size_can_hold_are_refused_first(fake_runtime
         match = r"864x480 at 124 frames with these references \(fewer or shorter ones need less\); 12\.0 GB is available",
     ):
         _plan(monkeypatch, refs, usable_gb = 12.0)
+
+
+def test_the_message_names_the_references_only_when_they_are_the_reason(fake_runtime, monkeypatch):
+    still = _refs(images = [Image.new("RGB", (640, 640))])
+    with pytest.raises(RuntimeError, match = r"for 864x480 at 124 frames; 8\.0 GB is available"):
+        _plan(monkeypatch, still, usable_gb = 8.0)
+
+
+def test_the_blocks_come_back_for_the_next_clip_in_the_queue(fake_runtime, monkeypatch):
+    residency = _Residency(on_card = 39)
+    residency.te_share = _Encoder()
+    still = _refs(images = [Image.new("RGB", (640, 640))])
+    videos = _refs(videos = [_video(124)] * 2)
+    kept = [_plan(monkeypatch, r, residency = residency)[0] for r in (still, videos, still)]
+    assert kept[1] < kept[0] == kept[2]
 
 
 def test_only_the_denoise_carries_the_references():
