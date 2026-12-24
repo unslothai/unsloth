@@ -6087,12 +6087,13 @@ def _load_commit(
     model_name,
     revision = None,
     token = None,
+    cache_dir = None,
 ):
-    """The commit this load reads `revision` at, looked up at most once per load; None outside a load or if unknown."""
+    """The commit this load reads `revision` at; None outside a load, offline or if unknown."""
     memo = _LOAD_PROBE_MEMO.get()
     if memo is None or _env_says_offline():
         return None
-    resolved = _resolved_revision(model_name, revision, token)
+    resolved = _resolved_revision(model_name, revision, token, cache_dir = cache_dir)
     if _ResolvedRevision is not None and isinstance(resolved, _ResolvedRevision):
         return resolved.resolved
     # transformers < 5.18 resolves no revision itself.
@@ -6111,7 +6112,7 @@ def _cached_safetensors_repo_dtypes(
     token = None,
     cache_dir = None,
 ):
-    """What get_safetensors_metadata reads from the Hub, from the local cache of `commit`; None unless every file is there."""
+    """get_safetensors_metadata's dtypes from the local cache of `commit`; None unless every file is there."""
     from huggingface_hub import _CACHED_NO_EXIST, file_exists, try_to_load_from_cache
 
     def cached(filename):
@@ -6130,13 +6131,13 @@ def _cached_safetensors_repo_dtypes(
     weight_map = _index_weight_map(index)
     out = dict.fromkeys(weight_map)
     shards = sorted(set(weight_map.values()))
-    # An index can name any path: only files inside the snapshot count.
+    # An index can name paths outside the snapshot.
     if not shards or any(_explicit_weights_filename(shard) != shard for shard in shards):
         return None
     paths = [cached(shard) for shard in shards]
     if not all(isinstance(path, str) for path in paths):
         return None
-    # model.safetensors outranks its index, so it must be known absent, not just uncached.
+    # model.safetensors outranks its index: uncached is not absent.
     if single is not _CACHED_NO_EXIST and file_exists(
         model_name, "model.safetensors", revision = commit, token = token
     ):
@@ -6249,6 +6250,7 @@ def _checkpoint_tensor_dtypes(
                     raise _UnreadableCheckpointNames(path)
             return None
 
+        commit = None if local_files_only else _load_commit(model_name, revision, token, cache_dir)
         if (
             not local_files_only
             and not subfolder
@@ -6257,13 +6259,11 @@ def _checkpoint_tensor_dtypes(
             and explicit is None
         ):
             memo = _LOAD_PROBE_MEMO.get()
-            commit = _load_commit(model_name, revision, token)
-            # Only complete answers are kept: a failure asks the Hub again.
-            memo_key = ("checkpoint_tensor_dtypes", model_name, commit, token, str(cache_dir))
-            if commit is not None and memo_key in memo:
-                return dict(memo[memo_key])
+            memo_key = ("checkpoint_tensor_dtypes", model_name, commit)
             out = None
             if commit is not None:
+                if memo_key in memo:
+                    return dict(memo[memo_key])
                 try:
                     out = _cached_safetensors_repo_dtypes(model_name, commit, token, cache_dir)
                 except Exception:
@@ -6272,7 +6272,9 @@ def _checkpoint_tensor_dtypes(
                 try:
                     from huggingface_hub import get_safetensors_metadata
 
-                    metadata = get_safetensors_metadata(model_name, revision = revision, token = token)
+                    metadata = get_safetensors_metadata(
+                        model_name, revision = commit or revision, token = token
+                    )
                     out = dict.fromkeys(metadata.weight_map)
                     for file_metadata in metadata.files_metadata.values():
                         for name, info in file_metadata.tensors.items():
@@ -6289,7 +6291,7 @@ def _checkpoint_tensor_dtypes(
         if not local_files_only and not _env_says_offline():
             # Cached files of a moved branch are stale: look them up under the commit it names now
             # (a miss falls through to the live header read), as transformers' online resolver does.
-            live_commit = _hub_live_commit(model_name, revision, token)
+            live_commit = commit or _hub_live_commit(model_name, revision, token)
             if live_commit is not None:
                 hub["revision"] = live_commit
 

@@ -75,7 +75,7 @@ class _Hub:
         self.requests.append("headers")
         if self.down:
             raise ConnectionError("hub down")
-        return _hub_metadata(self.commits[self.head])
+        return _hub_metadata(self.commits[revision or self.head])
 
     def _file_exists(
         self,
@@ -112,10 +112,10 @@ class _Hub:
                 os.makedirs(marker)
                 open(os.path.join(marker, "model.safetensors"), "w").close()
 
-    def load(self, times = 2):
+    def load(self, **kwargs):
         self.requests.clear()
-        probe = lambda: loader_utils._checkpoint_tensor_dtypes(REPO, cache_dir = self.cache)
-        return loader_utils._load_probe_memo_scope(lambda: [probe() for _ in range(times)])()
+        probe = lambda: loader_utils._checkpoint_tensor_dtypes(REPO, cache_dir = self.cache, **kwargs)
+        return loader_utils._load_probe_memo_scope(lambda: [probe(), probe()])()
 
 
 @pytest.fixture
@@ -176,6 +176,39 @@ def test_the_next_load_sees_a_new_commit(hub):
     assert SPLIT in hub.load()[0]
     hub.publish(NEW, _shards(FUSED), cached = [])
     assert hub.load() == [_expected(_shards(FUSED))] * 2
+
+
+def test_headers_come_from_the_commit_this_load_resolved(hub, monkeypatch):
+    class Resolved(str):
+        resolved = OLD
+
+    seen = []
+
+    def resolve(
+        repo,
+        revision,
+        cache_dir = None,
+        **kwargs,
+    ):
+        seen.append(cache_dir)
+        return Resolved("main")
+
+    monkeypatch.setattr(loader_utils, "_ResolvedRevision", Resolved)
+    monkeypatch.setattr(loader_utils, "_hub_resolve_revision", resolve)
+    hub.publish(OLD, _shards(SPLIT), cached = [])
+    hub.publish(NEW, _shards(FUSED), cached = [])
+    assert hub.load() == [_expected(_shards(SPLIT))] * 2
+    assert seen == [hub.cache]
+
+
+def test_a_variant_looks_the_commit_up_once(hub, monkeypatch):
+    def no_header(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(loader_utils, "_hub_safetensors_header_dtypes", no_header)
+    hub.publish(NEW, _shards(SPLIT), cached = [])
+    hub.load(variant = "fp16")
+    assert hub.requests.count("commit") == 1
 
 
 def test_a_failure_is_never_kept(hub):
