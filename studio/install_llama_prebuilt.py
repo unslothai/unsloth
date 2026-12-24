@@ -11442,14 +11442,12 @@ def _rocm_torch_preferred() -> bool:
 
 
 def _nvidia_device_reachable(probed: HostInfo) -> bool:
-    """/proc alone lists the host's NVIDIA cards even in a container given only the AMD devices;
-    compute caps need a driver query that answered."""
+    """/proc lists the host's cards even in an AMD-only container; caps need a driver that answered."""
     return os.path.exists("/dev/nvidiactl") or bool(probed.physical_compute_caps)
 
 
 def _rocm_request_refused_for_igpu(probed: HostInfo) -> bool:
-    """The torch installers keep CUDA when UNSLOTH_FORCE_ROCM_TORCH would only reach an integrated
-    GPU nobody named (_forced_rocm_route_is_viable in install_python_stack.py); llama.cpp follows."""
+    """Mirrors the integrated GPU refusal in install_python_stack._forced_rocm_route_is_viable."""
     if (
         not probed.is_linux
         or any(

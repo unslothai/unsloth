@@ -3058,8 +3058,7 @@ def _forced_rocm_route_is_viable() -> bool:
         # Keyed on the SELECTED target: _miscomputing_arch_host needs every arch bad, a mask can pick one.
         if _target in _ROCM_MISCOMPUTING_GFX:
             return False
-        # Forcing ROCm onto an iGPU would take CUDA torch off the NVIDIA card for it (#12248), unless
-        # the user named it or ROCm torch is already installed for it.
+        # No forced swap off CUDA onto an iGPU nobody named (#12248).
         if (
             _target in _SHADOWING_INTEGRATED_GFX
             and not any(
@@ -3215,7 +3214,6 @@ def _generic_only_target_below_floor(gfx: "str | None", ver: "tuple[int, int] | 
 
 
 def _nvidia_smi_listing() -> str:
-    """`nvidia-smi -L` from the first candidate that lists a GPU, or ""."""
     for _exe in _nvidia_smi_usable_candidates():
         try:
             _out = subprocess.run(
@@ -3261,8 +3259,7 @@ def _nvidia_device_reachable() -> bool:
 
 
 def _nvidia_gpu_visible() -> bool:
-    """NVIDIA card usable and the leading CUDA_VISIBLE_DEVICES token names one: an in-range
-    ordinal, or a GPU-/MIG- UUID prefix one listed NVIDIA device matches. Anything else stays HIP's."""
+    """Only the leading CUDA_VISIBLE_DEVICES token counts: CUDA stops at the first invalid one."""
     if not _has_usable_nvidia_gpu() or not _nvidia_device_reachable():
         return False
     if "CUDA_VISIBLE_DEVICES" not in os.environ:

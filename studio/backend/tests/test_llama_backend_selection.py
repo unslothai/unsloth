@@ -545,7 +545,6 @@ def test_a_mask_ordinal_counts_every_kfd_card(monkeypatch, cvd, keeps_cuda):
 def test_forced_rocm_takes_the_igpu_when_nvidia_is_only_in_proc(
     monkeypatch, node, caps, keeps_cuda
 ):
-    """A container given only the AMD devices still reads the host's /proc/driver/nvidia/gpus."""
     for name in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "UNSLOTH_ROCM_GFX_ARCH"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setenv("UNSLOTH_FORCE_ROCM_TORCH", "1")

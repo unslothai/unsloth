@@ -4779,7 +4779,6 @@ _nvidia_gpu_count() {
             | awk '/^GPU[[:space:]]+[0-9]+:/ { n++ } END { if (n) print n }' || true)
     fi
     [ -n "$_ngc" ] || _ngc=$(ls -A /proc/driver/nvidia/gpus 2>/dev/null | awk 'NF { n++ } END { if (n) print n }')
-    # Both library readers list physical devices, one capability each.
     [ -n "$_ngc" ] || _ngc=$(_nvidia_library_inventory 2>/dev/null \
         | awk 'NF >= 2 { print split($2, c, ","); exit }')
     printf '%s' "$_ngc"
@@ -4793,8 +4792,7 @@ _nvidia_device_reachable() {
     _nvidia_library_inventory >/dev/null 2>&1
 }
 
-# NVIDIA card usable and the leading CUDA_VISIBLE_DEVICES token names one: an in-range ordinal,
-# or a GPU-/MIG- UUID prefix exactly one nvidia-smi device matches. Anything else stays HIP's.
+# Only the leading CUDA_VISIBLE_DEVICES token counts; a UUID prefix must match exactly one device.
 _nvidia_gpu_visible() {
     _has_usable_nvidia_gpu && _nvidia_device_reachable || return 1
     [ -n "${CUDA_VISIBLE_DEVICES+x}" ] || return 0
@@ -4957,9 +4955,7 @@ _amd_request_has_a_wheel_route() {
     _arwr_sel=$(_amd_prefer_discrete_gfx "$_arwr_pref" "$_arwr_sel")
     [ "$_arwr_sel" = gfx906 ] && [ "$_arwr_count" -gt 1 ] && return 1
     _amd_gfx_has_wheel_route "$_arwr_sel" || return 1
-    # Forcing ROCm onto an iGPU would take CUDA torch off the NVIDIA card for it (#12248), unless
-    # an AMD mask names it or the replaced install already ran ROCm torch. gfx1033 computes wrong
-    # results, so neither buys it.
+    # No forced swap off CUDA onto an iGPU nobody named (#12248); gfx1033 computes wrong results.
     _arwr_keep="${HIP_VISIBLE_DEVICES:-}${ROCR_VISIBLE_DEVICES:-}"
     case "${_PREV_TORCH_VER:-}" in *rocm*) _arwr_keep=1 ;; esac
     if _amd_gfx_is_shadowing_integrated "$_arwr_sel" && _rocm_torch_explicitly_requested && \

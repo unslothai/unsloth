@@ -2555,7 +2555,6 @@ def test_an_amd_mask_naming_the_igpu_is_honored(stack, monkeypatch, mask):
 
 
 def test_a_cuda_mask_hiding_the_nvidia_card_lets_the_igpu_through(stack):
-    """CUDA_VISIBLE_DEVICES=1 hides the one NVIDIA card, so CUDA torch has nothing to stay for."""
     stubs = _igpu_host(["gfx1201", "gfx1036"])
     assert (
         _forced_target("export UNSLOTH_FORCE_ROCM_TORCH=1 CUDA_VISIBLE_DEVICES=1;", stubs)
@@ -2637,7 +2636,6 @@ def test_an_update_repairs_a_rocm_torch_that_cannot_import(stack, monkeypatch):
 
 
 def test_an_nvidia_card_with_no_device_node_does_not_refuse_the_igpu(stack, monkeypatch):
-    """A container given only the AMD devices still reads the host's /proc/driver/nvidia/gpus."""
     _mixed_host(stack, monkeypatch, archs = ["gfx1036"], nvidia_reachable = False)
     assert stack._forced_rocm_route_is_viable() is True
     env = "export UNSLOTH_FORCE_ROCM_TORCH=1; _NV_UNREACHABLE=1;"
@@ -2689,8 +2687,6 @@ def test_the_python_target_keeps_a_cuda_mask_without_nvidia(stack, monkeypatch):
 
 @pytest.mark.parametrize("cvd, visible", [("1", False), ("0", True)])
 def test_the_shell_count_falls_back_to_the_driver_libraries(stack, cvd, visible):
-    """No nvidia-smi and an empty /proc: the library inventory counts the cards, so
-    CUDA_VISIBLE_DEVICES=1 with one GPU is not taken as a visible NVIDIA mask."""
     script = "\n".join(
         [
             "_nvsmi=''",
@@ -2710,7 +2706,6 @@ def test_the_shell_count_falls_back_to_the_driver_libraries(stack, cvd, visible)
 
 @pytest.mark.parametrize("source, count", [("nvml", 2), ("cuda", None)])
 def test_the_python_count_falls_back_to_nvml_only(stack, monkeypatch, source, count):
-    """NVML rows are physical; CUDA driver rows honour the mask, so they cannot count it."""
     monkeypatch.setattr(stack, "_nvidia_smi_usable_candidates", lambda: [])
     monkeypatch.setattr(stack.os, "listdir", lambda p: [])
     inv = types.SimpleNamespace(source = source, devices = [{"index": "0"}, {"index": "1"}])
@@ -2737,7 +2732,6 @@ _SMI_L = (
     ],
 )
 def test_a_cuda_mask_uuid_must_name_a_listed_nvidia_card(stack, monkeypatch, cvd, visible):
-    """A stale UUID exposes no CUDA device, so CUDA torch has nothing to stay for."""
     monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda: True)
     monkeypatch.setattr(stack, "_nvidia_smi_listing", lambda: _SMI_L)
     monkeypatch.setattr(stack, "_nvidia_library_inventory", lambda: None)
