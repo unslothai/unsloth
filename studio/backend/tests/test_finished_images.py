@@ -245,7 +245,7 @@ def test_a_pair_whose_second_save_fails_is_not_saved_twice(client, monkeypatch):
                 "repo_id": "x/flux.3-klein",
             }
 
-        fi.current().offer([None, None], lambda: result(2))
+        fi.current().offer([object(), object()], lambda: result(2))
         return result(batch_size)
 
     monkeypatch.setattr(gallery_module, "save", _second_fails_once)
