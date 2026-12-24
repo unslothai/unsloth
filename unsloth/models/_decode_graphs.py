@@ -31,6 +31,9 @@ ENABLED = None
 FULL = os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_FULL", "0") == "1"
 # Larger batches stay segmented (bit-exact); batched whole-step 9-15% slower on T4: GPU bound.
 FULL_MAX_BSZ = int(os.environ.get("UNSLOTH_DECODE_FULL_GRAPH_MAX_BSZ", "1"))
+# Padded batches: attention runs inside the graph too, in a kernel that reads the cache length and the padding on the
+# GPU (kernels/decode_attention.py), so one graph fits every length. 0: masked from Python, once per layer and token.
+PADDED_GRAPH = os.environ.get("UNSLOTH_DECODE_PADDED_GRAPH", "1") != "0"
 # KV-cache rows are allocated in multiples of this with graphs on.
 BUCKET = 256
 # Rows the Llama-family decode path adds to the KV cache past the prompt, and grows it by.
@@ -875,7 +878,8 @@ class _StepStatics:
         # Whole-step cache rows read; bool keep [bsz, 1, 1, rows] refilled before every replay.
         self.span = span
         self.keep = keep
-        self.drop = drop  # ~keep, so the graph does not invert it once per layer
+        # ~keep, so the graph does not invert it once per layer; None: kernels/decode_attention.py attends.
+        self.drop = drop
         self.embeds = embeds
 
 
@@ -1194,6 +1198,9 @@ class _ModelGraphs:
         # K._OPTIMIZER_STEPS when training last took the decode memory back (keep_for_training).
         self.released_at = None
         self.host_embedding = None
+        # Padded batches: why their graph is off, and (generate() call, buffer, length) of the padding on the GPU.
+        self.padded_off = None
+        self.padding = None
 
     def clear(self):
         self.graphs.clear()
@@ -1596,6 +1603,47 @@ def _fill_keep(state, s, mask, bsz, kv_len, cap, device):
     return keep
 
 
+def _padded_step(state, model, paged, attention_mask, kv_len):
+    """Whether this is a step of a padded batch inside generate() whose attention can run inside the graph."""
+    rows, _, bsz, n_kv_heads, head_dim = paged.shape
+    if not PADDED_GRAPH or bsz == 1 or state.padded_off is not None:
+        return False
+    # full_mask() has looked at this call's mask: new tokens only add ones.
+    if getattr(attention_mask, "_unsloth_full", None) is not False or attention_mask.shape != (
+        bsz,
+        kv_len,
+    ):
+        return False
+    sliding_window = getattr(model.config, "sliding_window", None)
+    if sliding_window is not None and rows > sliding_window:
+        return False
+    from ..kernels.decode_attention import supported
+
+    return supported(paged.device, model.config.num_attention_heads, n_kv_heads, head_dim)
+
+
+def _padding_on_gpu(state, s, attention_mask, bsz, kv_len, cap, device):
+    """The static bool buffer [bsz, cap] of the cache rows to attend to. Rows past the length are True but not read, so
+    one write per generate() call is enough: every new token is attended to."""
+    keep = s.get("attend")
+    if keep is None or keep.shape != (bsz, cap):
+        if keep is not None:
+            # Graphs captured against the old buffer would read freed memory.
+            state.clear()
+        with _no_inference_tensors():
+            keep = s["attend"] = torch.ones((bsz, cap), dtype = torch.bool, device = device)
+        state.padding = None
+    call = getattr(_TLS, "call", None)
+    last = state.padding
+    if (
+        last is None or call is None or last[0] is not call or last[1] is not keep
+        or last[2] + 1 != kv_len
+    ):  # fmt: skip
+        keep[:, :kv_len] = attention_mask != 0
+        keep[:, kv_len:] = True
+    state.padding = (call, keep, kv_len)
+
+
 def _static_inputs(state, bsz, device, dtype, hidden_size):
     key = (bsz, device)
     s = state.statics.get(key)
@@ -1774,15 +1822,18 @@ def decode_step(
     s["pos"].copy_(last.view(bsz, 1))
     s["slot"].fill_(seq_len)
 
-    span = _full_span(model, kv_len, cap, bsz)
-    if span is not None:
+    padded = _padded_step(state, model, paged, attention_mask, kv_len)
+    span = cap if padded else _full_span(model, kv_len, cap, bsz)
+    if padded:
+        _padding_on_gpu(state, s, attention_mask, bsz, kv_len, cap, device)
+    elif span is not None:
         mask = mask_fn(model, attention_mask, bsz, 1, s["like"], seq_len)
         if mask is not None and mask.shape[-2] != 1:
             return None
         _fill_keep(state, s, mask, bsz, kv_len, cap, device)
 
     autocast = _autocast_state()
-    key = (bsz, device, autocast, torch.is_inference_mode_enabled(), span)
+    key = (bsz, device, autocast, torch.is_inference_mode_enabled(), span, padded)
     step = state.graphs.get(key)
     if step is None and not worth_capturing(kv_len):
         state.eager_steps += 1
@@ -1795,12 +1846,18 @@ def decode_step(
         try:
             step = _capture(
                 state, model, fast_forward_inference, logits_fn, mask_fn, s, rope_len,
-                past_key_values, autocast, attention_mask, seq_len, span,
+                past_key_values, autocast, attention_mask, seq_len, span, padded,
             )  # fmt: skip
             # The warmup may have built LoRA cast caches or RoPE rows the graph now reads.
             state.fingerprint = _fingerprint(model, layers, rope_len)
         except Exception as error:
-            state.disabled = f"capture failed: {type(error).__name__}: {error}"
+            reason = f"capture failed: {type(error).__name__}: {error}"
+            if padded:
+                # Only this graph: the next step captures the one that masks from Python.
+                state.padded_off = reason
+                state.eager_steps += 1
+            else:
+                state.disabled = reason
             state.clear()
             _reset_rng_capture_flag(device)
             if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_STRICT", "0") == "1":
@@ -1851,14 +1908,17 @@ def _capture(
     attention_mask,
     seq_len,
     span = None,
+    padded = False,
 ):
     if state.stream is not None and state.stream.device.index != torch.cuda.current_device():
         state.pool = None
     if state.pool is None:
         state.pool = torch.cuda.graph_pool_handle()
+    keep = drop = None
+    if span is not None:
+        keep, drop = (s["attend"], None) if padded else (s.get("keep"), s.get("drop"))
     st = _StepStatics(
-        rope_len, s["slot"], span,
-        s.get("keep") if span is not None else None, s.get("drop") if span is not None else None,
+        rope_len, s["slot"], span, keep, drop,
         s["embeds"] if state.host_embedding is not None else None,
     )  # fmt: skip
     step = _Step(st)
@@ -1976,4 +2036,5 @@ def stats(model):
         "eager_steps": state.eager_steps,
         "short_skips": state.short_skips,
         "disabled": state.disabled,
+        "padded_off": state.padded_off,
     }
