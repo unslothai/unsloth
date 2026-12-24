@@ -113,6 +113,11 @@ class TestEvaluate:
             hooks.evaluate("write_file", {"files": [{"path": "/x/SECRETS.env"}]}).action == "deny"
         )
 
+    def test_a_boolean_argument_is_matched(self, rules, owner):
+        rules([{"tool": "terminal", "field": "use_host_gh_config", "pattern": "^true$"}])
+        assert hooks.evaluate("terminal", {"use_host_gh_config": True}).action == "ask"
+        assert hooks.evaluate("terminal", {"use_host_gh_config": False}) is None
+
     def test_disabled_rules_do_nothing(self, rules, owner):
         rules([{"tool": "*", "action": "deny", "enabled": False}])
         assert hooks.evaluate("terminal", {"command": "ls"}) is None
@@ -347,6 +352,13 @@ def test_a_stream_that_shows_cards_keeps_an_ask_rule_an_ask_under_full_access(ru
     # Full access sends confirm_tool_calls=false; the UI stream can still answer the card.
     assert contextvars.copy_context().run(with_cards) is None
     assert hooks.denial("terminal", push, confirm_tool_calls = False) is not None
+
+    def without_cards():
+        hooks.set_card_channel(False)
+        return hooks.denial("terminal", push, confirm_tool_calls = True)
+
+    # A non-streaming auto request confirms tool calls but cannot be asked, so it must not wait.
+    assert "can't show an approval card" in contextvars.copy_context().run(without_cards)
 
 
 class TestToolLoop:

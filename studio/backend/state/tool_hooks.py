@@ -70,9 +70,9 @@ class _Rule:
 
 _lock = threading.Lock()
 _cache: Optional[tuple[_Rule, ...]] = None
-# Whether this request's stream can show an approval card; Full access sends confirm_tool_calls=false.
-_card_channel: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "tool_hooks_card_channel", default = False
+# Whether this request can show an approval card; None when no route said, so confirm_tool_calls decides.
+_card_channel: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
+    "tool_hooks_card_channel", default = None
 )
 
 
@@ -262,7 +262,10 @@ def _strings(value: Any, depth: int = 0) -> Iterator[str]:
         return
     if isinstance(value, str):
         yield value
-    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+    elif isinstance(value, bool):
+        # As JSON writes it, for a pattern such as ^true$.
+        yield "true" if value else "false"
+    elif isinstance(value, (int, float)):
         yield str(value)
     elif isinstance(value, dict):
         for item in value.values():
@@ -391,7 +394,8 @@ def denial(
         return denied_message(verdict)
     from core.inference.llama_keepwarm import is_unattended
 
-    if is_unattended() or not (confirm_tool_calls or _card_channel.get()):
+    cards = _card_channel.get()
+    if is_unattended() or not (confirm_tool_calls if cards is None else cards):
         return UNANSWERABLE_MESSAGE.format(name = verdict.rule_name)
     return None
 
