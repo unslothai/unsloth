@@ -2540,9 +2540,11 @@ def test_strata_passes_when_torch_names_only_some_amd_gpus(strata_on_rocm, monke
     torch = SimpleNamespace(cuda = SimpleNamespace(device_count = lambda: 2))
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {0: "gfx1034"})
-    _inventory(monkeypatch, {"gfx": "gfx1034"}, {"gfx": None})
+    # The inventory can omit the card torch could not name.
+    _inventory(monkeypatch, {"gfx": "gfx1034"})
     assert engine_install.support_reason("strata") is None
     assert "found gfx1034" in engine_install.support_reason("strata", 0)
+    assert engine_install.support_reason("strata", 1) is None
     torch.cuda.device_count = lambda: 1
     assert "found gfx1034" in engine_install.support_reason("strata")
 

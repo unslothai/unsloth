@@ -1106,9 +1106,9 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
     arches = dict(enumerate(amd_kfd_gpu_gfx_targets() or ()))
     if not arches:
         arches = _known_rocm_gpu_arches(wait = wait)
-        if gpu_id not in arches if gpu_id is not None else len(arches) < _torch_gpu_count():
-            # torch named only some GPUs; the OS inventory may name the rest.
-            arches = {}
+        if arches and gpu_id is None and len(arches) < _torch_gpu_count():
+            # torch left a GPU unnamed, and the inventory can omit one too.
+            return None
     if not arches:
         from utils.hardware import hardware
 
