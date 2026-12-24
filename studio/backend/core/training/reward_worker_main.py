@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 
 POLL_SECONDS = 0.002
 # Between batches (minutes of generation) the worker polls slower.
@@ -103,7 +104,6 @@ def _install_unsloth_helpers(path):
     if not path or "unsloth" in sys.modules:
         return
     import importlib.util
-    import types
 
     spec = importlib.util.spec_from_file_location("unsloth_rl_environments", path)
     helpers = importlib.util.module_from_spec(spec)
@@ -119,7 +119,10 @@ def _load(specs):
     funcs, errors = {}, {}
     for spec in specs:
         name = spec["name"]
-        namespace = {"__name__": "reward_" + name.replace("-", "_"), "__builtins__": __builtins__}
+        # Registered, as an import would be: dataclasses and pickle look a class's module up by name.
+        module = types.ModuleType("reward_" + name.replace("-", "_"))
+        sys.modules[module.__name__] = module
+        namespace = module.__dict__
         try:
             code = compile(spec["code"], "<reward " + name + ">", "exec")
             exec(code, namespace)
@@ -241,13 +244,14 @@ class _BoundedLog:
 
 _JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x100
 _JOB_OBJECT_LIMIT_JOB_MEMORY = 0x200
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 
 
-def _limit_job_memory(kernel32, handle, limit_bytes):
-    """RLIMIT_AS for the Windows reward job: a commit cap on every process in it and on the job
-    as a whole, so children can't add up past it. Windows has nothing like RLIMIT_FSIZE."""
-    if not limit_bytes or not handle:
+def _limit_job(kernel32, handle, limit_bytes):
+    """The Windows reward job ends its processes when its owner dies, and stands in for RLIMIT_AS:
+    a commit cap on every process in it and on the job as a whole, so children can't add up past it."""
+    if not handle:
         return False
     import ctypes
     from ctypes import wintypes
@@ -289,11 +293,13 @@ def _limit_job_memory(kernel32, handle, limit_bytes):
         ]
 
     info = _Extended()
-    info.BasicLimitInformation.LimitFlags = (
-        _JOB_OBJECT_LIMIT_PROCESS_MEMORY | _JOB_OBJECT_LIMIT_JOB_MEMORY
-    )
-    info.ProcessMemoryLimit = int(limit_bytes)
-    info.JobMemoryLimit = int(limit_bytes)
+    info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if limit_bytes:
+        info.BasicLimitInformation.LimitFlags |= (
+            _JOB_OBJECT_LIMIT_PROCESS_MEMORY | _JOB_OBJECT_LIMIT_JOB_MEMORY
+        )
+        info.ProcessMemoryLimit = int(limit_bytes)
+        info.JobMemoryLimit = int(limit_bytes)
     return bool(
         kernel32.SetInformationJobObject(
             handle,
@@ -330,7 +336,7 @@ def _cap_own_memory(limit_bytes, kernel32 = None):
         kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
         kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     job = kernel32.CreateJobObjectW(None, None)
-    if not job or not _limit_job_memory(kernel32, job, limit_bytes):
+    if not job or not _limit_job(kernel32, job, limit_bytes):
         return False
     # The handle stays open for the worker's life; the job goes when the worker does.
     return bool(kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()))
@@ -357,11 +363,46 @@ def _kill_sandbox_members():
         pass
 
 
+def _kill_descendants():
+    # Linux: the worker is a child subreaper, so a process a reward detached is still below it.
+    if not sys.platform.startswith("linux"):
+        return
+    me = os.getpid()
+    for _ in range(50):
+        parent = {}
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open("/proc/" + entry + "/stat", encoding = "utf-8", errors = "replace") as f:
+                    state, ppid = f.read().rpartition(")")[2].split()[:2]
+            except (OSError, ValueError):
+                continue
+            if state != "Z":
+                parent[int(entry)] = int(ppid)
+        below = {me}
+        while True:
+            more = {pid for pid, ppid in parent.items() if ppid in below} - below
+            if not more:
+                break
+            below |= more
+        below.discard(me)
+        if not below:
+            return
+        for pid in below:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.02)
+
+
 def _orphaned(workdir, log):
     try:
         log.close()
     except Exception:  # noqa: BLE001
         pass
+    _kill_descendants()
     shutil.rmtree(workdir, ignore_errors = True)
     _kill_sandbox_members()
     if os.name != "nt" and os.getpgrp() == os.getpid():
@@ -456,6 +497,7 @@ def main(watch_host = False):
                 if quiet is None or quiet > ALIVE_TIMEOUT_SECONDS:
                     # The host died without cleaning up (OOM kill, SIGTERM): nobody else will.
                     log.close()
+                    _kill_descendants()
                     shutil.rmtree(workdir, ignore_errors = True)
                     _kill_sandbox_members()
                     return 0
