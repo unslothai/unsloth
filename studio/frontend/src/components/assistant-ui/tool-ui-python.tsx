@@ -20,10 +20,16 @@ import {
   useToolAwaitingApproval,
   useToolOutput,
 } from "@/features/chat";
+import { openImageViewer } from "@/components/image-viewer";
+import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
 import { memo, useMemo } from "react";
+import { loadSandboxFile } from "./link-context-menu";
 import { pythonToolImagePath } from "./python-tool-image-path";
+import { MAX_PICTURES_BELOW_CARD, picturesBelowCard } from "./tool-pictures";
+import { useMessageMemo } from "./use-message-memo";
 import { useSandboxImage } from "./use-sandbox-image";
 import { CopyBtn, ToolCodeCell } from "./tool-code-cell";
 import { isToolCallRunning, toolArgText } from "./tool-arg-text";
@@ -62,24 +68,91 @@ function isStructuredResult(val: unknown): val is StructuredResult {
 function PythonToolImage({
   sessionId,
   filename,
+  onOpen,
 }: {
   sessionId: string;
   filename: string;
+  onOpen: () => void;
 }) {
+  const t = useT();
   // Shared hook: authed fetch, object URL lifetime, keyed by url so stale responses cannot land.
   const path = pythonToolImagePath(sessionId, filename);
   const { ref, state } = useSandboxImage(path);
 
+  // Deleted since: nothing to show.
+  if (state.status === "failed") return null;
+
   return (
-    <img
-      ref={ref}
-      data-chat-sandbox-path={path}
-      src={state.status === "loaded" ? state.url : undefined}
-      alt={filename}
-      loading="lazy"
-      className="max-w-full rounded-lg border border-border"
-    />
+    <button
+      type="button"
+      aria-label={t("library.viewer.openImageNamed", { prompt: filename })}
+      onClick={onOpen}
+      className="max-w-full cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <img
+        ref={ref}
+        data-chat-sandbox-path={path}
+        src={state.status === "loaded" ? state.url : undefined}
+        alt={filename}
+        loading="lazy"
+        className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-lg border border-border"
+      />
+    </button>
   );
+}
+
+export function ToolPictures({
+  sessionId,
+  images,
+  className,
+}: {
+  sessionId: string;
+  images: readonly string[];
+  className?: string;
+}) {
+  if (!sessionId || images.length === 0) return null;
+  const open = (index: number) =>
+    openImageViewer(
+      images.map((name) => ({
+        key: name,
+        title: name,
+        fileName: name.slice(name.lastIndexOf("/") + 1),
+        load: () => loadSandboxFile(sessionId, name),
+      })),
+      index,
+    );
+  return (
+    <div className={cn("mt-2 flex flex-col items-start gap-2", className)}>
+      {images.map((filename, index) => (
+        <PythonToolImage
+          key={filename}
+          sessionId={sessionId}
+          filename={filename}
+          onOpen={() => open(index)}
+        />
+      ))}
+    </div>
+  );
+}
+
+const sameNames = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((name, index) => name === b[index]);
+
+export function PicturesBelowCard({
+  toolCallId,
+  sessionId,
+  images,
+}: {
+  toolCallId: string;
+  sessionId: string;
+  images: readonly string[];
+}) {
+  const names = useMessageMemo(
+    (message) => picturesBelowCard(message.parts, toolCallId, images),
+    [toolCallId, images],
+    sameNames,
+  );
+  return <ToolPictures className="ml-5" sessionId={sessionId} images={names} />;
 }
 
 const PythonToolUIImpl: ToolCallMessagePartComponent = ({
@@ -192,19 +265,12 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
             </div>
           ) : null}
 
-          {images.length > 0 && sessionId && (
-            <div className="mt-2 flex flex-col gap-2">
-              {images.map((filename) => (
-                <PythonToolImage
-                  key={filename}
-                  sessionId={sessionId}
-                  filename={filename}
-                />
-              ))}
-            </div>
+          {images.length > MAX_PICTURES_BELOW_CARD && (
+            <ToolPictures sessionId={sessionId} images={images} />
           )}
         </div>
       </ToolFallbackContent>
+      <PicturesBelowCard toolCallId={toolCallId} sessionId={sessionId} images={images} />
       <SandboxFiles className="ml-5" sessionId={sessionId} files={files} />
     </ToolFallbackRoot>
   );

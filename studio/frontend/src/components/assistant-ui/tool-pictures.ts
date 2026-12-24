@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { findCodeBlockRegions, isInRegion } from "../../lib/latex.ts";
+import { SANDBOX_RUN_TOOLS, isSandboxToolResult, sandboxFileForSrc } from "./sandbox-files.ts";
+import { carriesImages } from "./tool-fold-exemptions.ts";
+
+/** More than this is a run of frames or a build's assets, which stays in the card. */
+export const MAX_PICTURES_BELOW_CARD = 4;
+
+type Part = {
+  readonly type: string;
+  readonly text?: unknown;
+  readonly toolCallId?: string;
+  readonly toolName?: string;
+  readonly args?: unknown;
+  readonly result?: unknown;
+};
+
+const IMAGE_RE =
+  /(?<!\\)!\[(?:[^[\]]|\[[^[\]]*\])*\]\(\s*(?:<([^>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))|<img\s[^>]*?\bsrc=["']([^"']+)/gi;
+
+function filesShownIn(text: string): (string | null)[] {
+  const images = [...text.matchAll(IMAGE_RE)];
+  if (images.length === 0) return [];
+  const code = findCodeBlockRegions(text);
+  return images
+    .filter((match) => !isInRegion(match.index, code))
+    .map(([, bracketed, bare, html]) => sandboxFileForSrc(bracketed ?? bare ?? html ?? ""));
+}
+
+function isViewOf(part: Part, name: string): boolean {
+  const path = (part.args as { path?: unknown } | null)?.path;
+  if (part.toolName !== "view_image" || typeof path !== "string" || !carriesImages(part.result)) {
+    return false;
+  }
+  // null: an absolute path, which the tool takes too.
+  const file = sandboxFileForSrc(path);
+  return file === null ? path.replaceAll("\\", "/").endsWith(`/${name}`) : file === name;
+}
+
+/** The pictures of one run that nothing after it in the reply shows. */
+export function picturesBelowCard(
+  parts: readonly Part[],
+  toolCallId: string,
+  images: readonly string[],
+): string[] {
+  if (images.length === 0 || images.length > MAX_PICTURES_BELOW_CARD) return [];
+  const later = parts.slice(parts.findIndex((part) => part.toolCallId === toolCallId) + 1);
+  const shown = new Set(
+    later.flatMap((part) => {
+      if (part.type === "text" && typeof part.text === "string") return filesShownIn(part.text);
+      if (!SANDBOX_RUN_TOOLS.has(part.toolName ?? "") || !isSandboxToolResult(part.result)) return [];
+      const { images: rewritten } = part.result as unknown as { images: string[] };
+      return rewritten.length > MAX_PICTURES_BELOW_CARD ? [] : rewritten;
+    }),
+  );
+  return images.filter((name) => !shown.has(name) && !later.some((part) => isViewOf(part, name)));
+}
