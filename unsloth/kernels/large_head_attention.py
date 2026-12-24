@@ -744,9 +744,10 @@ _TILES = {
         "sm80": {"fwd": (64, 32, 4, 2), "dq": (64, 64, 4, 2), "dkdv": (64, 64, 8, 1)},
         "sm12x": {"fwd": (32, 32, 4, 3), "dq": (32, 32, 4, 3), "dkdv": (16, 64, 8, 3)},
     },
-    # Radeon 8060S at Qwen3 / Llama shapes, 800 and 2048 tokens (rocm_attention.py).
-    128: {"rdna": {"fwd": (64, 64, 4, 1), "dq": (32, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
-    64: {"rdna": {"fwd": (64, 32, 4, 2), "dq": (64, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
+    # Radeon 8060S at Qwen3 / Llama shapes, 800 and 2048 tokens (rocm_attention.py). dense: the backward reads
+    # copies with each head's rows side by side, not the model's [B, S, H, D] views.
+    128: {"rdna": {"dense": True, "fwd": (64, 64, 4, 1), "dq": (32, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
+    64: {"rdna": {"dense": True, "fwd": (64, 32, 4, 2), "dq": (64, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
 }  # fmt: skip
 _TILE_CLASS = {}
 
@@ -924,10 +925,12 @@ def _bwd_impl(do, q, k, v, o, lse, lo, hi, scale):
     G = H // HKV
     if do.stride(-1) != 1 or _row_span(do) > _INT32_MAX:
         do = do.contiguous()
+    tiles = _tiles(q.device, D)
+    if tiles is not None and tiles.get("dense"):
+        q, k, v, do = q.contiguous(), k.contiguous(), v.contiguous(), do.contiguous()
     dq = torch.empty_like(q)
     dk = torch.empty_like(k)
     dv = torch.empty_like(v)
-    tiles = _tiles(q.device, D)
     if tiles is None or os.environ.get("UNSLOTH_LH_SPLIT_DKDV", "1") == "0":
         passes = [(None, True, True)]
     elif "dkdv" in tiles:
