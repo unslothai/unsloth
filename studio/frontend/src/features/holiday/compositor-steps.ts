@@ -7,6 +7,7 @@
 
 import { softwareCompositing } from "../chat-background/software-compositing.ts";
 import { isBlink } from "./canvas-2d.ts";
+import { onHolidayHold } from "./hold.ts";
 
 export const STEP_MS = 1000 / 15;
 const HALF_VSYNC_MS = 1000 / 120;
@@ -131,6 +132,40 @@ function sync(): void {
   }
 }
 
+function holdCopies(held: boolean): void {
+  const edge = stepEdge(Number(document.timeline.currentTime));
+  for (const made of copies.values()) {
+    if (held) {
+      made.pause();
+    } else {
+      made.startTime =
+        edge - Math.round(Number(made.currentTime) / STEP_MS) * STEP_MS;
+    }
+  }
+}
+
+// Decorations that neither the clock nor a copy drives run by themselves.
+let pausedByHold: Animation[] = [];
+
+onHolidayHold((held) => {
+  if (held) {
+    pausedByHold = (document.getAnimations?.() ?? []).filter(
+      (a) => a.playState === "running" && endlessDecoration(a),
+    );
+    for (const a of pausedByHold) {
+      a.pause();
+    }
+    return;
+  }
+  for (const a of pausedByHold) {
+    // Cancelled meanwhile by a style change: playing it would revive it.
+    if (a.playState === "paused") {
+      a.play();
+    }
+  }
+  pausedByHold = [];
+});
+
 let holders = 0;
 let stopWatching: (() => void) | undefined;
 
@@ -155,7 +190,9 @@ function watch(): () => void {
     attributeFilter: ["class"],
   });
   sync();
+  const stopHolding = onHolidayHold(holdCopies);
   return () => {
+    stopHolding();
     document.removeEventListener("animationstart", onStart);
     motion.disconnect();
     clearTimeout(timer);

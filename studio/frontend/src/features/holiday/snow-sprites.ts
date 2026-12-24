@@ -6,6 +6,7 @@
 // compositor moves it, so a step redraws only the box around the flakes and the page itself has no frame at all.
 
 import { STEP_MS, stepEdge } from "./compositor-steps.ts";
+import { holidayHeld, holidayTime, onHolidayHold } from "./hold.ts";
 
 export type SnowSprite = {
   size: number;
@@ -133,7 +134,7 @@ export function createSnowSprites(
     running = [];
   };
   const fly = () => {
-    if (document.hidden) {
+    if (document.hidden || holidayHeld()) {
       return;
     }
     land();
@@ -155,7 +156,7 @@ export function createSnowSprites(
     for (const [i, { frame, art }] of els.entries()) {
       const { place, drawing } = flight(
         sprites[i],
-        (edge - start) / 1000,
+        (holidayTime(edge) - start) / 1000,
         w,
         h,
         px,
@@ -173,6 +174,17 @@ export function createSnowSprites(
   });
   ro.observe(field);
   document.addEventListener("visibilitychange", fly);
+  const stopHolding = onHolidayHold((held) => {
+    if (!held) {
+      fly();
+      return;
+    }
+    clearTimeout(timer);
+    timer = undefined;
+    for (const a of running) {
+      a.pause();
+    }
+  });
 
   return {
     paint(img) {
@@ -180,6 +192,7 @@ export function createSnowSprites(
       paint();
     },
     destroy() {
+      stopHolding();
       land();
       ro.disconnect();
       document.removeEventListener("visibilitychange", fly);

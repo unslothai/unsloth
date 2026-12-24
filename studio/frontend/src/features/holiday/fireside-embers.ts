@@ -3,6 +3,7 @@
 
 import { surface2D } from "./canvas-2d.ts";
 import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
+import { holidayTime } from "./hold.ts";
 
 /** Per-frame drag tuned at 30 frames a second, scaled to `dt` so a slower clock does not let embers fly farther. */
 export function emberDrag30(dt: number): [number, number, number] {
@@ -199,8 +200,8 @@ export function createEmbers(
   let carry = 0;
   let nextCrack = rand(1.5, 4);
   let seeded = false;
-  let last = performance.now();
-  let lastDraw = 0;
+  let last = holidayTime();
+  let lastDraw = Number.NEGATIVE_INFINITY;
 
   const frame = (now: number) => {
     if (now - lastDraw < holidayFrameMs() - 1) {

@@ -19,6 +19,7 @@ import { stepDecorations } from "./compositor-steps.ts";
 import { HolidayEmberWindow } from "./holiday-fireside.tsx";
 import { useHolidayDecor, useHolidayStore } from "./holiday-store.ts";
 import type { Snow } from "./snow-engine.ts";
+import { followWindowCover } from "./window-cover.ts";
 
 const SNOW_COLOR = { dark: "#ffffff", light: "#7fb9e0" } as const;
 
@@ -141,6 +142,7 @@ export function HolidaySnow({ page }: { page: "login" | "chat" | null }) {
   const showPill = login || (page === "chat" && welcome);
   const onHolidayPalette = isHolidayThemeId(usePalette().palette);
   useEffect(() => (dressed ? stepDecorations() : undefined), [dressed]);
+  useEffect(() => (dressed ? followWindowCover() : undefined), [dressed]);
   return (
     <>
       {snow && login && (
