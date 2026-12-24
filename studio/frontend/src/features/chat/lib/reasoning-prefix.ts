@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { estimatePartsTokens } from "../utils/estimate-chat-tokens.ts";
+import { replayedPartChars } from "../utils/estimate-chat-tokens.ts";
 
 export const REASONING_PREFIX_WARN_TOKENS = 8000;
 
@@ -42,7 +42,6 @@ export function shouldWarnReasoningChange(
 
 export type ReasoningReplyUsage = {
   reasoningKey?: string;
-  promptTokens?: number;
   reasoningCacheRef?: string;
   contextTokens?: number;
   totalTokens?: number;
@@ -51,11 +50,13 @@ export type ReasoningReplyUsage = {
 type ReplyMessage = {
   role: string;
   content: readonly unknown[];
-  metadata?: { custom?: Record<string, unknown> };
+  attachments?: readonly { content?: readonly unknown[] }[];
 };
 
-/** About how many tokens a Preserve thinking switch re-reads: everything from
- * the first past thought on, plus or minus the thoughts themselves. */
+/** About how many tokens a Preserve thinking switch re-reads. The text after the
+ * first thought it adds or drops, as a share of the cached text, scales the chat's
+ * current size. Older replies' own counts are wrong after a compaction and missing
+ * on imported or stopped replies. */
 export function preserveSwitchTokens(
   groups: ReasoningPrefixGroups,
   messages: readonly ReplyMessage[],
@@ -64,50 +65,33 @@ export function preserveSwitchTokens(
 ): number {
   const always = groups.preserve_on !== groups.preserve_off;
   const withTools = groups.preserve_tools_on !== groups.preserve_tools_off;
-  let start: number | null = null;
-  let thoughts = 0;
-  // Turning it on keeps the last reply as generated. Turning it off drops its thought too.
+  let cached = 0;
+  let reread = 0;
+  let rewriting = false;
   for (const [index, message] of messages.entries()) {
-    if (preserve && index === messages.length - 1) break;
-    if (message.role !== "assistant") continue;
-    const parts = message.content as readonly { type?: unknown }[];
-    const calledTool = parts.some((part) => part.type === "tool-call");
-    if (!(calledTool ? withTools : always)) continue;
-    // Gemma 4 never replays the thought after the last tool call. The last reply still has it cached.
-    const replayed =
-      always || index === messages.length - 1
-        ? parts
-        : parts.slice(0, parts.map((part) => part.type).lastIndexOf("tool-call"));
-    const thought = estimatePartsTokens(
-      replayed.filter((part) => part.type === "reasoning"),
-    );
-    if (thought === 0) continue;
-    thoughts += thought;
-    if (start !== null) continue;
-    const usage = message.metadata?.custom?.contextUsage as
-      | ReasoningReplyUsage
-      | undefined;
-    const prompt = usage?.promptTokens;
-    if (typeof prompt !== "number") {
-      // Imported and stopped replies report no usage. Past thoughts are cached
-      // only while Preserve thinking is on.
-      const cached = messages.slice(index).flatMap((later, i, rest) =>
-        (later.content as readonly { type?: unknown }[]).filter(
-          (part) =>
-            !preserve || i === rest.length - 1 || part.type !== "reasoning",
-        ),
-      );
-      start = Math.max(0, chatTokens - estimatePartsTokens(cached));
-      continue;
+    const isLast = index === messages.length - 1;
+    const parts = [
+      ...(message.attachments ?? []).flatMap(({ content }) => content ?? []),
+      ...message.content,
+    ] as { type?: unknown }[];
+    const lastTool = parts.map((part) => part.type).lastIndexOf("tool-call");
+    for (const [at, part] of parts.entries()) {
+      const chars = replayedPartChars(part);
+      if (chars === 0) continue;
+      if (part.type !== "reasoning") {
+        cached += chars;
+        if (rewriting) reread += chars;
+        continue;
+      }
+      // Gemma 4 keeps only the thoughts that led to a tool call.
+      const switched = lastTool < 0 ? always : withTools && (always || at < lastTool);
+      // The last reply still has its thought cached as generated.
+      if (isLast || (switched && !preserve)) cached += chars;
+      if (switched && !(preserve && isLast)) rewriting = true;
+      if (rewriting && switched && preserve) reread += chars;
     }
-    // After a tool call the prompt already holds this reply's earlier passes.
-    const total = usage?.contextTokens ?? usage?.totalTokens ?? prompt;
-    start = calledTool
-      ? Math.max(0, Math.min(prompt, total - estimatePartsTokens(parts)))
-      : prompt;
   }
-  if (start === null) return 0;
-  return Math.max(0, chatTokens - start + (preserve ? thoughts : -thoughts));
+  return cached === 0 ? 0 : Math.round((chatTokens * reread) / cached);
 }
 
 /** Compare against the request that produced the last reply. The context meter

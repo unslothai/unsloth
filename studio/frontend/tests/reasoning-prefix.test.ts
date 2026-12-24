@@ -225,14 +225,16 @@ const QWEN38_PRESERVE = {
   preserve_tools_off: 0,
   preserve_tools_on: 1,
 };
-const question = { role: "user", content: [{ type: "text", text: "q" }] };
-const reply = (promptTokens: number, thought = "four") => ({
+const question = (chars: number) => ({
+  role: "user",
+  content: [{ type: "text", text: "q".repeat(chars) }],
+});
+const reply = (thought: number, answer: number) => ({
   role: "assistant",
   content: [
-    { type: "reasoning", text: thought },
-    { type: "text", text: "a" },
+    { type: "reasoning", text: "t".repeat(thought) },
+    { type: "text", text: "a".repeat(answer) },
   ],
-  metadata: { custom: { contextUsage: { promptTokens } } },
 });
 const preserved = (reasoning_effort: string) => ({
   totalTokens: 13140,
@@ -242,7 +244,8 @@ const preserved = (reasoning_effort: string) => ({
     preserve_thinking: true,
   }),
 });
-const chat = [question, reply(2583), question, reply(9000)];
+// 10% before the first thought, 10% thoughts, 80% after it.
+const chat = [question(100), reply(50, 400), question(400), reply(50, 0)];
 
 test("turning Thinking off with Preserve thinking warns within one prefix group", () => {
   assert.deepEqual(
@@ -258,7 +261,7 @@ test("turning Thinking off with Preserve thinking warns within one prefix group"
       to: "off",
       preserve: true,
       whole: false,
-      tokens: 10555,
+      tokens: 10512,
       reference: null,
     },
   );
@@ -285,92 +288,71 @@ test("Preserve thinking is silent where it rewrites little or nothing", () => {
   const off = { enabled: false, effort: "medium", preserve: false };
   const notice = (groups: Record<string, number>, messages: typeof chat) =>
     reasoningPrefixNotice(groups, preserved("medium"), off, null, messages);
+  assert.notEqual(notice(QWEN38_PRESERVE, chat), null);
   // The template replays the same text either way.
   assert.equal(notice(QWEN38, chat), null);
   // A long opening document stays cached.
-  assert.equal(
-    notice(QWEN38_PRESERVE, [question, reply(9000), question, reply(12000)]),
-    null,
-  );
+  assert.equal(notice(QWEN38_PRESERVE, [question(5000), reply(50, 4000)]), null);
   // No reply has a thought.
-  assert.equal(
-    notice(QWEN38_PRESERVE, [question, reply(100, ""), question, reply(200, "")]),
-    null,
-  );
+  assert.equal(notice(QWEN38_PRESERVE, [question(100), reply(0, 900)]), null);
 });
 
+const count = (
+  messages: Parameters<typeof preserveSwitchTokens>[1],
+  preserve: boolean,
+  groups: Record<string, number> = QWEN38_PRESERVE,
+) => preserveSwitchTokens(groups, messages, 10000, preserve);
+
 test("the estimate runs from the first thought the switch adds or drops", () => {
-  const count = (
-    messages: Parameters<typeof preserveSwitchTokens>[1],
-    preserve: boolean,
-    groups: Record<string, number> = QWEN38_PRESERVE,
-  ) => preserveSwitchTokens(groups, messages, 13140, preserve);
-  assert.equal(count(chat, false), 13140 - 2583 - 2);
-  assert.equal(count(chat, true), 13140 - 2583 + 1);
-  assert.equal(count([question, reply(100, ""), ...chat], false), 10555);
+  assert.equal(count(chat, false), 8000);
+  // The first thought was not cached and is read with the text after it.
+  assert.equal(count(chat, true), Math.round((10000 * 900) / 950));
   // The last answer is cached behind its thought, so dropping the thought re-reads it.
-  assert.equal(count([question, reply(100)], false), 13039);
-  assert.equal(count([question, reply(100)], true), 0);
-  // An imported reply has no usage, so its text and what follows is measured.
+  assert.equal(count([question(100), reply(100, 800)], false), 8000);
+  assert.equal(count([question(100), reply(100, 800)], true), 0);
+  // Dropped thoughts are not read again.
+  assert.equal(count([question(100), reply(800, 100)], false), 1000);
+});
+
+test("the estimate counts attachments and imported tool results", () => {
+  const attached = {
+    ...question(100),
+    attachments: [{ content: [{ type: "text", text: "d".repeat(800) }] }],
+  };
+  assert.equal(count([attached, reply(50, 50)], false), 500);
   const imported = {
     role: "assistant",
     content: [
-      { type: "reasoning", text: "four" },
-      { type: "text", text: "a".repeat(36000) },
+      { type: "reasoning", text: "t".repeat(100) },
+      { type: "tool-call", argsText: "", result: "r".repeat(800) },
     ],
   };
-  // 36012 thought and answer characters plus 5 from the other messages.
-  assert.equal(count([question, imported, ...chat], false), 9004 - 3);
-  const longThought = {
-    ...imported,
-    content: [{ type: "reasoning", text: "t".repeat(20000) }],
-  };
-  // Turning it on adds the thought once: it was not in the cache yet.
-  assert.equal(count([question, longThought, question, reply(100)], true), 5002);
-  // Dropped thoughts are not read again.
-  assert.equal(count([question, reply(100, "t".repeat(40000))], false), 3040);
+  assert.equal(count([question(100), imported, reply(0, 0)], false), 8000);
 });
 
-test("Gemma 4 rewrites only the turns that called a tool", () => {
+test("Gemma 4 rewrites only the thoughts that led to a tool call", () => {
   const gemma4 = { off: 0, on: 1, preserve_tools_off: 0, preserve_tools_on: 1 };
-  const toolReply = {
-    role: "assistant",
-    content: [
-      { type: "reasoning", text: "four" },
-      {
-        type: "tool-call",
-        argsText: "",
-        result: "r".repeat(20000),
-        provenance: { source: "local" },
-      },
-      { type: "text", text: "done" },
-    ],
-    // The final pass's prompt already holds the thought and the tool result.
-    metadata: { custom: { contextUsage: { promptTokens: 5200, totalTokens: 5202 } } },
-  };
-  const later = [question, reply(9000)];
-  assert.equal(preserveSwitchTokens(gemma4, chat, 13140, false), 0);
+  const thought = { type: "reasoning", text: "t".repeat(100) };
+  const tool = { type: "tool-call", argsText: "", result: "r".repeat(400) };
+  const answer = { type: "text", text: "a".repeat(400) };
+  const assistant = (...content: unknown[]) => ({ role: "assistant", content });
+  assert.equal(count(chat, false, gemma4), 0);
   assert.equal(
-    preserveSwitchTokens(gemma4, [question, toolReply, ...later], 13140, false),
-    13140 - 200 - 1,
+    count([question(100), assistant(thought, tool, answer)], false, gemma4),
+    8000,
   );
-  // An earlier reply's thought after its last tool call was already gone.
-  const thinksTwice = {
-    ...toolReply,
-    content: [
-      ...toolReply.content.slice(0, 2),
-      { type: "reasoning", text: "t".repeat(4000) },
-      { type: "text", text: "done" },
-    ],
-    metadata: { custom: { contextUsage: { promptTokens: 5200, totalTokens: 6202 } } },
-  };
+  // Both settings drop the thought behind the final answer.
   assert.equal(
-    preserveSwitchTokens(gemma4, [question, thinksTwice, ...later], 13140, false),
-    13140 - 200 - 1,
+    count([question(100), assistant(tool, thought, answer)], false, gemma4),
+    0,
   );
-  // As the last reply, it is cached and the next prompt drops it.
+  // In an earlier reply that thought is already out of the cache.
   assert.equal(
-    preserveSwitchTokens(gemma4, [question, thinksTwice], 13140, false),
-    13140 - 200 - 1001,
+    count(
+      [question(100), assistant(thought, tool, thought), assistant(answer)],
+      false,
+      gemma4,
+    ),
+    8000,
   );
 });
