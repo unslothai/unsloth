@@ -21,7 +21,6 @@ import time
 import traceback
 
 POLL_SECONDS = 0.002
-# Between batches (minutes of generation) the worker polls slower.
 IDLE_POLL_SECONDS = 0.05
 IDLE_AFTER_SECONDS = 1.0
 # The host touches "alive" every few seconds; a host that died without saying stop goes quiet.
@@ -359,8 +358,7 @@ def _kill_sandbox_members():
 
 
 def _orphaned(workdir, log):
-    # Same cleanup as the idle loop's, from a thread, for a reward stuck mid-score when the
-    # host died: the process exits with whatever the reward started in its group.
+    # The idle loop's cleanup, for a reward stuck mid-score when the host died.
     try:
         log.close()
     except Exception:  # noqa: BLE001
@@ -478,8 +476,6 @@ def main(watch_host = False):
                 result["errors"][name] = errors.get(name, "reward is not loaded")
                 continue
             try:
-                # Each reward gets its own copy: one that edits its inputs in place must not
-                # change what the next one scores (training calls them one request each).
                 result["scores"][name] = _score(fn, request)
             except RewardRaised as exc:
                 result["errors"][name] = str(exc)[:2000]

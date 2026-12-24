@@ -29,8 +29,7 @@ WARMUP_SPLIT = "cot"
 WARMUP_LEARNING_RATE = 2e-4
 # Its shortest examples are ~800 tokens and only those under half the context are kept.
 WARMUP_MIN_SEQ_LENGTH = 2048
-# The notebooks pre fine-tune for about this many steps before GRPO, one example per step
-# whatever the GRPO batch is.
+# As in the notebooks, one example per step whatever the GRPO batch is.
 WARMUP_DEFAULT_STEPS = 100
 WARMUP_BATCH = 1
 
@@ -331,7 +330,6 @@ def warmup_then_build(
                     reward_worker.close()
                 return None
         logger.info(f"Configuring {objective.upper()} trainer\n")
-        # The trainer owns the worker once built; until then a failure closes it here.
         return build(reward_worker)
     except BaseException:
         if reward_worker is not None:

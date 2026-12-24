@@ -46,7 +46,6 @@ _WORKER_SOURCE = Path(__file__).with_name("reward_worker_main.py")
 _TRAINER_KWARGS = frozenset(
     {"trainer_state", "completion_ids", "log_extra", "log_metric", "environments"}
 )
-# The bundled exact-answer rule's reference_extract.
 _HASH_ANSWER = re.compile(r"####[ \t]*([^\n]+?)\s*\Z")
 
 
@@ -115,9 +114,7 @@ def _jsonable(value: Any) -> Any:
 
 
 def _final_answers(kwargs: dict[str, Any]) -> dict[str, Any]:
-    # GSM8K answers end in "#### 72". The notebooks map them to the bare answer before TRL sees
-    # them and the bundled rules extract it, so Python rewards get it too; the full text stays
-    # under answer_raw.
+    # GSM8K answers end in "#### 72"; the notebooks map them to the bare answer before TRL.
     answers = kwargs.get("answer")
     if not isinstance(answers, (list, tuple)):
         return kwargs
@@ -535,7 +532,6 @@ class RewardWorker:
         # Without this a crashed trainer would leave the worker polling forever.
         last = None
         while not self._closed.wait(HEARTBEAT_SECONDS):
-            # A reward's background thread or child can keep writing between batches.
             if self._check_quota():
                 return
             last = self._check_idle_cpu(last)
@@ -887,8 +883,7 @@ def reward_call_inputs(prompts: Any, completions: Any, kwargs: dict[str, Any]) -
     """(prompts, completions, kwargs) the worker gets for one TRL reward call; Try it sends its
     row through here too."""
     kwargs = dict(kwargs)
-    # A prompt rendered to text (render_grpo_prompts) comes back as its turns, with the
-    # assistant prefill TRL would have put in front of the completion.
+    # Undo render_grpo_prompts: turns again, with the assistant prefill before the completion.
     turns = kwargs.pop(PROMPT_TURNS_COLUMN, None)
     tools = kwargs.pop(TOOLS_COLUMN, None)
     if isinstance(tools, list) and "tools" not in kwargs:
@@ -906,8 +901,7 @@ def reward_call_inputs(prompts: Any, completions: Any, kwargs: dict[str, Any]) -
 
 
 def _with_prefill(prefill, completion):
-    # Training renders the prompt to text, so its completion is a string; Try it sends the
-    # same reply as one assistant turn. Either way the reward sees prefill + generated text.
+    # Training sends the completion as a string, Try it as one assistant turn.
     if not isinstance(prefill, str) or not prefill:
         return completion
     if isinstance(completion, str):

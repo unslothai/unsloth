@@ -309,8 +309,6 @@ def grpo_reward_inputs(
         system_prompt = system_prompt,
     )
     out = formatted[0]
-    # render_grpo_prompts drops the schemas; Python rewards get them, and the prompt's turns,
-    # as it stores them.
     if any(spec.get("kind") == "python" for spec in reward_specs or []):
         out.update(python_reward_columns(out, keep_tools = "tools" in out))
     out.pop("tools", None)
@@ -343,13 +341,8 @@ def format_rl_dataset(
     if not columns:
         raise ValueError(f"{objective.upper()} training needs a dataset with known columns.")
     roles = resolve_role_columns(columns, objective, mapping)
-    # Rewards read their compare_to column by name, so keep it even when it also fills a role.
-    # "*": Python rewards can read any column, so keep them all. TRL passes its own reward
-    # arguments by name, so a column called one of them would collide.
-    # TRL reads these as dataset schema keys and refuses them beside a prompt, and an image-named
-    # column as images.
-    # Columns named like Unsloth Studio's own (_studio_prefill, ...) are never passed through:
-    # reward_call_inputs would read a dataset's copy as what Unsloth Studio generated.
+    # Rewards read columns by name ("*": any), so keep them even when they also fill a role, except
+    # names TRL or reward_call_inputs would read as their own.
     wanted = (
         [
             c
@@ -450,8 +443,7 @@ def format_rl_dataset(
             else:
                 out["chosen"] = _split_conversation(row[roles["chosen"]])[1]
                 out["rejected"] = _split_conversation(row[roles["rejected"]])[1]
-            # The reply trained on is the last one; an empty earlier assistant turn stays in the
-            # prompt as it is (dropping it would put two user turns together).
+            # An empty earlier assistant turn stays: dropping it would put two user turns together.
             for name in ("chosen", "rejected"):
                 if not _has_reply(out[name]):
                     raise _EmptyPreference(name)
@@ -598,10 +590,8 @@ def render_grpo_prompts(
     drop = [c for c in ("tools", "chat_template_kwargs") if c in columns]
     from core.training.rewards import PREFILL_COLUMN, TOOLS_COLUMN
 
-    # Python rewards may read the schemas; JSON, as Arrow would pad them.
     keep_tools = (keep_turns if keep_tools is None else keep_tools) and "tools" in drop
-    # TRL drops an assistant prefill's continuation, and the rewards need the prefill
-    # (make_reward_func): such prompts are rendered here, and the prefill kept beside them.
+    # TRL drops an assistant prefill's continuation, so render it here and keep it for the rewards.
     prefills = any(
         isinstance(p, list) and p and isinstance(p[-1], dict) and p[-1].get("role") == "assistant"
         for p in dataset["prompt"]
@@ -670,7 +660,6 @@ def reasoning_format_refusal(dataset) -> Optional[str]:
             "The reasoning format renders only user and assistant text, so this dataset's tool "
             "schemas and tool turns would be lost. Turn the reasoning format off for it."
         )
-    # The template renders a leading system turn, then user and assistant turns only.
     dropped = sorted(
         {
             str(m.get("role"))
@@ -1151,8 +1140,7 @@ def build_rl_trainer(
         if k not in ("dataset_text_field", "packing", "max_seq_length", "dataset_kwargs")
     }
 
-    # Python rewards read the turns and tool schemas. Sample answers read only the turns, to
-    # show the question of a prompt rendered to text; that is a JSON copy of each such prompt.
+    # Python rewards read the turns and tool schemas; sample answers read only the turns.
     python_rewards = objective == "grpo" and any(
         s.get("kind") == "python" for s in reward_specs or []
     )
@@ -1224,7 +1212,6 @@ def build_rl_trainer(
         if not reward_specs:
             raise ValueError("GRPO needs at least one reward selected.")
         if settings.get("reasoning_format"):
-            # The eval rows are rendered with the same template, so they lose the same turns.
             for rows in (train_dataset, eval_dataset):
                 refusal = reasoning_format_refusal(rows) if rows is not None else None
                 if refusal:

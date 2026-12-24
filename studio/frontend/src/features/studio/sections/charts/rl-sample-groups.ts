@@ -7,9 +7,8 @@ export function newestSeq(groups: readonly { seq: number }[], floor = 0): number
   return groups.reduce((max, g) => Math.max(max, g.seq), floor);
 }
 
-// The newest groups, plus the one being browsed even when it is older than those: a trim must
-// never move the card to another sample while the user reads it. Seqs already seen are dropped,
-// so a late or overlapping poll can neither duplicate a group nor bring an old one back.
+// Keeps the browsed group past the trim, so the card never moves while the user reads it, and
+// drops seen seqs, so a late or overlapping poll can't duplicate a group or bring one back.
 export function keepNewest<T extends { seq: number }>(
   prev: T[],
   fresh: T[],
@@ -30,8 +29,7 @@ export function keepNewest<T extends { seq: number }>(
   return selected ? [selected, ...kept] : kept;
 }
 
-// The selection is a group's seq, not its position. null follows the newest group; a selection
-// that is gone (a new run) falls to the oldest kept.
+// null follows the newest group; a selection that is gone falls to the oldest kept.
 export function shownIndex(
   groups: readonly { seq: number }[],
   selectedSeq: number | null,
