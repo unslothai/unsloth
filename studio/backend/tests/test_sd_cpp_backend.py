@@ -4155,9 +4155,16 @@ def test_cpu_torch_cuda_offload_reads_a_sole_card_from_nvidia_smi(
     monkeypatch.setattr(dd, "smi_free_total_mib", lambda ordinal: (None, None))
     bindir = tmp_path / "smi-bin"
     bindir.mkdir()
-    smi = bindir / "nvidia-smi"
-    smi.write_text("#!/bin/sh\nprintf '%s\\n' " + " ".join(repr(r) for r in smi_rows) + "\n")
-    smi.chmod(0o755)
+    if os.name == "nt":  # Windows cannot run a shell script
+        smi = bindir / "nvidia-smi.bat"
+        smi.write_text("@echo off\n" + "".join(f"echo {r}\n" for r in smi_rows), encoding = "utf-8")
+    else:
+        smi = bindir / "nvidia-smi"
+        smi.write_text(
+            "#!/bin/sh\nprintf '%s\\n' " + " ".join(repr(r) for r in smi_rows) + "\n",
+            encoding = "utf-8",
+        )
+        smi.chmod(0o755)
     monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
     if mask is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
