@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""What a temporary chat makes is listed nowhere until that chat is saved."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import json
+import os
+import threading
+import time
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from PIL import Image
+from starlette.requests import Request
+
+from core import library
+from core.inference import (
+    audio_gallery,
+    generate_image_tool,
+    generate_video_tool,
+    image_gallery,
+    studio_tools_mcp,
+    transcript_gallery,
+    video_gallery,
+)
+from models.inference import ChatCompletionRequest
+from routes import chat_history, inference, video as video_routes
+from utils.account_context import OWNER, run_as
+
+from .mcp_harness import isolated_auth, seed_owner  # noqa: F401
+from .test_generate_image_tool import engine, isolated, keepwarm, server_loop  # noqa: F401
+from .test_generate_video_tool import _wait_phase, backend  # noqa: F401
+from .test_generate_video_tool import keepwarm as video_keepwarm  # noqa: F401
+
+
+def in_chat(
+    monkeypatch,
+    run,
+    *,
+    temporary = True,
+    chat = "chat-1",
+):
+    """Runs ``run`` where a chat's tools run: inside the request the chat route has read."""
+    answer = []
+
+    def during_the_request(_payload):
+        answer.append(contextvars.copy_context().run(run_as, OWNER, run))
+        raise HTTPException(status_code = 418)
+
+    monkeypatch.setattr(inference, "_reject_unsupported_content_parts", during_the_request)
+    payload = ChatCompletionRequest(
+        messages = [{"role": "user", "content": "hi"}],
+        thread_id = chat,
+        **({"temporary_chat": True} if temporary else {}),
+    )
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+    with pytest.raises(HTTPException):
+        asyncio.run(
+            inference.produce_openai_chat_completions(
+                payload, request, "unsloth", cancel_on_disconnect = False
+            )
+        )
+    return answer[0]
+
+
+def save_chat(chat = "chat-1"):
+    thread = chat_history.ChatThread(id = chat, title = "Kept", modelType = "base", createdAt = 1)
+    chat_history.save_thread(thread, current_subject = "unsloth")
+
+
+def listed(kind):
+    list_them = {
+        "image": image_gallery.list_images,
+        "video": video_gallery.list_videos,
+        "audio": audio_gallery.list_audio,
+    }[kind]
+    records = list_them() + list_them(archived = True)
+    in_library = [item["id"] for item in library._gallery_items(kind)]
+    assert in_library == [f"{kind}:{record['id']}" for record in records]
+    return [record["prompt"] for record in records]
+
+
+def draw(workdir, **kwargs):
+    arguments = {"prompt": "a private thing", "width": 256, "height": 256}
+    return generate_image_tool.run_generate_image(arguments, workdir = str(workdir), **kwargs)
+
+
+def test_a_temporary_chats_picture_shows_in_the_chat_and_is_listed_once_it_is_saved(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    result = in_chat(monkeypatch, lambda: draw(tmp_path))
+    name = json.loads(result.split("__IMAGES__:")[1])[0]
+    assert os.path.getsize(tmp_path / name) > 0
+    assert listed("image") == []
+
+    save_chat("another-chat")
+    assert listed("image") == []
+    save_chat()
+    assert listed("image") == ["a private thing"]
+    in_chat(monkeypatch, lambda: draw(tmp_path))
+    assert len(listed("image")) == 2
+
+
+def test_a_normal_chats_picture_is_listed_at_once(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    in_chat(monkeypatch, lambda: draw(tmp_path), temporary = False)
+    assert listed("image") == ["a private thing"]
+
+
+def test_a_picture_that_finishes_after_the_chat_stopped_waiting_is_not_listed(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    finish, saved = threading.Event(), threading.Event()
+    render, publish = engine.generate, image_gallery.save_many
+
+    def ignores_the_stop(**kwargs):
+        engine.started.set()
+        finish.wait(20)
+        return render(**kwargs)
+
+    monkeypatch.setattr(engine, "generate", ignores_the_stop)
+    monkeypatch.setattr(
+        image_gallery, "save_many", lambda items: [*publish(items), saved.set()][:-1]
+    )
+    monkeypatch.setattr(generate_image_tool, "_stop", lambda future, ticket: None)
+    result = in_chat(monkeypatch, lambda: draw(tmp_path, timeout = 1))
+    assert result == generate_image_tool.ERR_TIMEOUT
+    finish.set()
+    assert saved.wait(20)
+    assert listed("image") == []
+    save_chat()
+    assert listed("image") == ["a private thing"]
+
+
+def test_a_picture_that_finishes_after_the_chat_was_saved_is_listed(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    render = engine.generate
+    monkeypatch.setattr(engine, "generate", lambda **kwargs: [save_chat(), render(**kwargs)][1])
+    in_chat(monkeypatch, lambda: draw(tmp_path))
+    assert listed("image") == ["a private thing"]
+
+
+def test_a_clip_is_listed_once_the_chat_is_saved_even_if_it_finishes_after_the_timeout(
+    healthy_diffusers, backend, video_keepwarm, monkeypatch, tmp_path
+):
+    def film(**kwargs):
+        arguments = {"prompt": "a private clip"}
+        return generate_video_tool.run_generate_video(arguments, workdir = str(tmp_path), **kwargs)
+
+    def page_progress():
+        return asyncio.run(video_routes.video_generate_progress("unsloth", video_id = None))
+
+    assert "__FILES__:" in in_chat(monkeypatch, film)
+    assert listed("video") == [] and page_progress().video is None
+
+    backend.gate.clear()
+    late = in_chat(monkeypatch, lambda: film(timeout = 0.2))
+    assert late == generate_video_tool.STILL_RENDERING_TEMPORARY_MSG
+    backend.gate.set()
+    _wait_phase(backend, "completed")
+    assert listed("video") == [] and page_progress().video is None
+
+    save_chat()
+    assert listed("video") == ["a private clip"] * 2
+    assert page_progress().video.prompt == "a private clip"
+
+
+def test_the_tool_server_keeps_a_temporary_chats_picture_reachable_but_unlisted(
+    engine, server_loop, keepwarm, isolated_auth, monkeypatch
+):
+    seed_owner()
+    app = FastAPI()
+    app.state.server_port, app.state.cloudflare_url = 8888, None
+    app.include_router(inference.studio_router, prefix = "/api/inference")
+    monkeypatch.setattr(studio_tools_mcp, "_studio_app", app)
+
+    def draw_by_tool_server():
+        arguments = {"prompt": "a private thing", "width": 256, "height": 256}
+        return studio_tools_mcp.call("generate_image", arguments, timeout = 30.0)
+
+    result = in_chat(monkeypatch, draw_by_tool_server)
+    assert "1 image returned" in result, result
+    assert listed("image") == []
+    [picture] = image_gallery.gallery_dir().glob("*.png")
+    assert picture.stem in result and image_gallery.owned_image_path(picture.stem) == picture
+
+    in_chat(monkeypatch, draw_by_tool_server, temporary = False, chat = "chat-2")
+    assert listed("image") == ["a private thing"]
+    save_chat()
+    assert listed("image") == ["a private thing"] * 2
+
+
+def test_audio_and_transcripts_of_a_temporary_chat_are_listed_once_it_is_saved(
+    isolated, monkeypatch, tmp_path
+):
+    def speak():
+        meta = {"prompt": "a private line", "model": "m", "workflow": "speak", "sample_rate": 8000}
+        meta.update(audio_type = "tts", duration_s = 1.0, created_at = "2026-01-01T00:00:00Z")
+        audio_gallery.save(b"RIFF", meta)
+        (tmp_path / "stem.wav").write_bytes(b"RIFF")
+        audio_gallery.save_file(tmp_path / "stem.wav", meta)
+        transcript_gallery.save({"text": "a private word", "model": "tiny"}, "call.wav")
+
+    def transcripts():
+        return [row["title"] for row in transcript_gallery.list_transcripts()["transcripts"]]
+
+    in_chat(monkeypatch, speak)
+    assert listed("audio") == transcripts() == []
+    save_chat()
+    assert listed("audio") == ["a private line"] * 2 and transcripts() == ["call.wav"]
+
+
+def test_a_day_later_the_picture_of_a_chat_nobody_saved_is_deleted(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    from core.inference import temporary_media
+
+    in_chat(monkeypatch, lambda: draw(tmp_path), chat = "left")
+    monkeypatch.setattr(chat_history.temporary_media, "release", lambda chat_id: None)
+    in_chat(monkeypatch, lambda: draw(tmp_path), chat = "kept")
+    save_chat("kept")
+    folder = image_gallery.gallery_dir()
+
+    temporary_media.sweep()
+    assert len(list(folder.glob("*.png"))) == 2
+    assert listed("image") == ["a private thing"]
+
+    now = time.time()
+    monkeypatch.setattr(temporary_media.time, "time", lambda: now + 25 * 3600)
+    temporary_media.sweep()
+    assert [path.stem for path in folder.glob("*.png")] == [image_gallery.list_images()[0]["id"]]

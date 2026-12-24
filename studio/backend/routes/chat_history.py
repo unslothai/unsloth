@@ -30,6 +30,7 @@ from pydantic import (
 
 from auth.authentication import get_current_subject
 from core import chat_originals
+from core.inference import temporary_media
 from auth import policy
 from routes.project_git import router as project_git_router
 from routes.sidebar_sections import router as sidebar_sections_router
@@ -1083,6 +1084,7 @@ def save_thread(
         write = payload.model_dump()
         with _files_follow(payload.id, write), chat_revision_probe(payload.id) as probe:
             saved = upsert_chat_thread(write, check_settings = _api_check(_check_api_thread_settings))
+        temporary_media.release(payload.id)
         _set_revision_header(response, probe)
         return thread_from_row(saved)
     except ChatThreadDeletedError as exc:

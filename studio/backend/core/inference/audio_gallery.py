@@ -20,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
-from core.inference import gallery_flags
+from core.inference import gallery_flags, temporary_media
 from core.inference.audio_workflows import workflow_for_audio_type
 from loggers import get_logger
 from utils.account_context import is_owner_context
@@ -65,6 +65,7 @@ def save(
         os.replace(wav_tmp, wav_path)
         if source_wav is not None:
             os.replace(source_tmp, source_path)
+        temporary_media.hold(directory, audio_id)
         os.replace(sidecar_tmp, sidecar)
     except BaseException:
         for path in (wav_tmp, sidecar_tmp, source_tmp, wav_path, source_path, sidecar):
@@ -99,6 +100,7 @@ def save_file(
             shutil.copyfile(src, wav_tmp)
             os.replace(wav_tmp, wav_path)
         sidecar_tmp.write_text(json.dumps(meta), encoding = "utf-8")
+        temporary_media.hold(directory, audio_id)
         os.replace(sidecar_tmp, sidecar)
     except BaseException:
         for path in (wav_tmp, sidecar_tmp, wav_path, sidecar):
@@ -516,7 +518,7 @@ def _list_audio_entries(
             mtime,
         )
         for stem, mtime in clips
-        if (stem in flags and gallery_flags.is_archived(flags, stem)) == archived
+        if gallery_flags.on_shelf(flags, stem, archived)
     ]
     keyed.sort(key = lambda item: item[0], reverse = True)
     want = None if limit is None else offset + limit

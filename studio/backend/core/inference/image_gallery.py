@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from core.inference import gallery_flags, png_encode
+from core.inference import gallery_flags, png_encode, temporary_media
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, studio_root
@@ -246,6 +246,7 @@ def _publish(image_id: str, meta: dict[str, Any], data: bytes) -> dict[str, Any]
     tmp_path = directory / f".{image_id}.png.tmp"
     try:
         tmp_path.write_bytes(data)
+        temporary_media.hold(directory, image_id)
         os.replace(tmp_path, final_path)
     except BaseException:
         try:
@@ -510,7 +511,7 @@ def list_images(
     pngs = [
         (stem, entry, _entry_stat(entry))
         for stem, entry in listed
-        if gallery_flags.is_archived(flags, stem) == archived
+        if gallery_flags.on_shelf(flags, stem, archived)
     ]
     pngs.sort(
         key = lambda png: (

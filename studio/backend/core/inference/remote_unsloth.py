@@ -53,6 +53,7 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "use_adapter",
         "image_generator",
         "create_image_server",
+        "temporary_chat",
         "run_tools_locally",
     }
 )

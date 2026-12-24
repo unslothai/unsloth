@@ -1180,6 +1180,16 @@ async def _start_page_video(
         reset_media_generation_progress("video")
 
 
+def _generate_progress_response(progress: dict) -> VideoGenerateProgressResponse:
+    from core.inference import video_gallery
+
+    video = progress.get("video")
+    # The Video page adds the clip it reads here to its list.
+    if video and video_gallery.is_held(video["id"]):
+        progress = {**progress, "video": None}
+    return VideoGenerateProgressResponse(**progress)
+
+
 @router.get("/video/generate-progress", response_model = VideoGenerateProgressResponse)
 async def video_generate_progress(
     current_subject: str = Depends(get_current_subject),
@@ -1196,14 +1206,14 @@ async def video_generate_progress(
     if video_id and callable(outcome_of):
         outcome = outcome_of(video_id, current_account_id())
         if outcome is not None:
-            return VideoGenerateProgressResponse(**outcome)
+            return _generate_progress_response(outcome)
     # A clip riding the running job's batch answers its own account, never the job's owner's view.
     member_of = getattr(backend, "member_progress", None)
     if callable(member_of):
         member = member_of(video_id, current_account_id())
         if member is not None:
             log_media_generation_progress("video", member)
-            return VideoGenerateProgressResponse(**member)
+            return _generate_progress_response(member)
     # The backend rechecks the owner under its lock; a successor can reserve mid-poll.
     reserved = _reserved_generation_account(backend)
     if reserved is not None:
@@ -1221,7 +1231,7 @@ async def video_generate_progress(
         from core.inference.diffusion_preview import note_preview_watch
         note_preview_watch("video")
     log_media_generation_progress("video", progress)
-    return VideoGenerateProgressResponse(**progress)
+    return _generate_progress_response(progress)
 
 
 @router.get("/video/queue", response_model = VideoQueueResponse)
@@ -3629,7 +3639,11 @@ async def _create_or_queue_openai_video(
     hf_token: Optional[str],
     kind: str = "api",
 ) -> VideoJob:
+    from core.inference import temporary_media, video_gallery
+
     video_id = _new_video_id()
+    if temporary_media.temporary_chat.get() is not None:
+        await asyncio.to_thread(temporary_media.hold, video_gallery.gallery_dir(), video_id)
     seed = _video_seed(body)
     arrival = next(_arrivals)
     started, job = await _start_now(

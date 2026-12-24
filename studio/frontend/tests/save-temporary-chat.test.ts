@@ -222,3 +222,20 @@ test("opening another temporary chat during the save leaves that chat untouched"
   assert.deepEqual(world.events, []);
   assert.equal(world.chats["temp-2"], second);
 });
+
+test("a temporary chat's request says so, which keeps its pictures out of Images; a side chat's does not", () => {
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  const mark = adapter.match(/if \(browserTemporary && [^{]+\{\s*requestPayload = [^;]+;\s*\}/)?.[0];
+  assert.ok(mark, "the request is never marked temporary");
+  const send = new Function(
+    "browserTemporary",
+    "options",
+    "SIDE_CHAT_TOOL_SCOPE",
+    "requestPayload",
+    `${mark}\nreturn requestPayload;`,
+  );
+  const request = { thread_id: "t" };
+  assert.deepEqual(send(true, {}, "side", request), { thread_id: "t", temporary_chat: true });
+  assert.equal(send(true, { toolScope: "side" }, "side", request), request);
+  assert.equal(send(false, {}, "side", request), request);
+});

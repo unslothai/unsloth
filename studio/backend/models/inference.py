@@ -3504,6 +3504,13 @@ class ChatCompletionRequest(BaseModel):
             "turn; its generate_image tool gets the Create image hint."
         ),
     )
+    temporary_chat: Optional[bool] = Field(
+        None,
+        description = (
+            "[x-unsloth] The chat thread_id names is not saved: what its tools make for the "
+            "Images, Video and Audio pages and the Library is not listed there until it is."
+        ),
+    )
     enabled_tools: Optional[list[str]] = Field(
         None,
         description = (

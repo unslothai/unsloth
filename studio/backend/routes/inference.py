@@ -38699,6 +38699,7 @@ async def produce_openai_chat_completions(
         stopped = stopped,
     )
     from core.inference.chat_media_swap import request_image_model
+    from core.inference.temporary_media import temporary_chat
 
     if payload.image_generator and (
         current_account().via_api_key
@@ -38711,6 +38712,7 @@ async def produce_openai_chat_completions(
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()

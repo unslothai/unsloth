@@ -413,6 +413,7 @@ import { withComparePaneQwenSampling } from "../utils/qwen-params";
 import {
   shouldPreserveFullOutput,
   toolOutputKey,
+  SIDE_CHAT_TOOL_SCOPE,
   toolPaneScope,
   toolThreadScope,
 } from "../tool-output-scope";
@@ -7982,6 +7983,10 @@ export function createOpenAIStreamAdapter(
                 requestPayload = withLocalCreateImage(requestPayload, createImageGenerator);
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
+              }
+              // A side chat carries the temporary mark too, but its pictures stay in Images.
+              if (browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE) {
+                requestPayload = { ...requestPayload, temporary_chat: true };
               }
               // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.

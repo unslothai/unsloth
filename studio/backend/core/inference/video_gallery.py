@@ -813,6 +813,13 @@ def _listed_mp4s(directory: Path, keep: Callable[[str], bool]) -> list[tuple[str
     return found
 
 
+def is_held(video_id: str) -> bool:
+    try:
+        return video_id in gallery_flags.held(gallery_dir())
+    except OSError:
+        return False
+
+
 def list_videos(
     limit: Optional[int] = None,
     offset: int = 0,
@@ -825,9 +832,7 @@ def list_videos(
         directory = gallery_dir()
         flags = gallery_flags.read(directory)
         # Shelf split and pin sort use stems only, before any stat or sidecar read.
-        clips = _listed_mp4s(
-            directory, lambda stem: gallery_flags.is_archived(flags, stem) == archived
-        )
+        clips = _listed_mp4s(directory, lambda stem: gallery_flags.on_shelf(flags, stem, archived))
     except OSError:
         return []
     clips.sort(

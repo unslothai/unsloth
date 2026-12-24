@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
+from core.inference.temporary_media import temporary_chat
 from studio_mcp.caller import Caller
 
 # RFC 5737 TEST-NET-1 and an RFC 6761 .invalid name: neither can be loopback, private or resolvable.
@@ -90,6 +91,7 @@ async def forward(
 async def _send(
     caller: Caller, method: str, path: str, body: dict[str, Any], headers: dict[str, str]
 ) -> httpx.Response:
+    temporary_chat.set(caller.temporary_chat)
     transport = httpx.ASGITransport(app = caller.studio_app, client = FORWARD_CLIENT)
     async with httpx.AsyncClient(
         transport = transport, base_url = FORWARD_BASE_URL, timeout = None

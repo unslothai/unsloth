@@ -17,7 +17,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.inference import gallery_flags
+from core.inference import gallery_flags, temporary_media
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
 from utils.paths.storage_roots import account_path
@@ -156,7 +156,9 @@ def save(result: dict, title: str) -> dict:
     }
     if details:
         record = _sanitize_details({**record, **details})
-    _write(gallery_dir(), record)
+    directory = gallery_dir()
+    temporary_media.hold(directory, transcript_id)
+    _write(directory, record)
     return record
 
 
@@ -278,7 +280,7 @@ def list_transcripts(
     rows = []
     for path in directory.glob("*.json"):
         # Archive state comes from the flags store, never from a cached row.
-        if gallery_flags.is_archived(flags, path.stem) != archived:
+        if not gallery_flags.on_shelf(flags, path.stem, archived):
             continue
         row = _cached_row(directory, path.stem)
         if row is None:
