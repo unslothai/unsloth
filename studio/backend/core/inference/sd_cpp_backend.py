@@ -3680,11 +3680,11 @@ def _batch_one_by_one(state: Any) -> bool:
         "off",
     ):
         return False
-    return (
-        state.device in ("cpu", "mps")
-        and state.vram_budget is None
-        and not without_device_backend_flags(state.offload_flags)
-    )
+    if state.vram_budget is not None or without_device_backend_flags(state.offload_flags):
+        return False
+    # A Mac short of memory: the engine reads what it could not place again for every request.
+    on_device = getattr(state.server, "weights_on_device", None)
+    return state.device == "cpu" or (state.device == "mps" and on_device is True)
 
 
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
