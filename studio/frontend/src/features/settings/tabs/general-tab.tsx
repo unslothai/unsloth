@@ -55,19 +55,16 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useEffect, useRef, useState } from "react";
 import {
-  type HelperPrecacheSettings,
   loadHelperPrecacheSettings,
   updateHelperPrecacheSettings,
 } from "../api/helper-precache";
 import {
-  type PreviewSharingSettings,
   loadPreviewSharing,
   rotatePreviewLinks,
   updatePreviewSharing,
 } from "../api/preview-sharing";
 import {
   DEFAULT_UPLOAD_LIMIT_MB,
-  type UploadLimitSettings,
   loadUploadLimitSettings,
   updateUploadLimitSettings,
 } from "../api/upload-limit";
@@ -106,6 +103,7 @@ import { SettingsSection } from "../components/settings-section";
 import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { StudioVersionSection } from "../components/studio-version-section";
 import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
+import { useServerSetting } from "../hooks/use-server-setting";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
 import { SETTINGS_PANEL_PREFS_STORAGE_KEY } from "../stores/settings-panel-prefs-store";
@@ -276,26 +274,28 @@ export function GeneralTab() {
   const [draftToken, setDraftToken] = useState(hfToken ?? "");
   const [showToken, setShowToken] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [uploadLimit, setUploadLimit] = useState<UploadLimitSettings | null>(
-    null,
-  );
-  const [draftUploadLimit, setDraftUploadLimit] = useState(
-    String(DEFAULT_UPLOAD_LIMIT_MB),
-  );
-  const [uploadLimitError, setUploadLimitError] = useState<string | null>(null);
-  const [isSavingUploadLimit, setIsSavingUploadLimit] = useState(false);
-  const [helperPrecache, setHelperPrecache] =
-    useState<HelperPrecacheSettings | null>(null);
-  const [helperPrecacheError, setHelperPrecacheError] = useState<string | null>(
-    null,
-  );
-  const [isSavingHelperPrecache, setIsSavingHelperPrecache] = useState(false);
-  const [previewSharing, setPreviewSharing] =
-    useState<PreviewSharingSettings | null>(null);
-  const [previewSharingError, setPreviewSharingError] = useState<string | null>(
-    null,
-  );
-  const [isSavingPreviewSharing, setIsSavingPreviewSharing] = useState(false);
+  const uploadLimit = useServerSetting({
+    enabled: isOwner,
+    load: loadUploadLimitSettings,
+    loadError: "Failed to load upload limit.",
+    saveError: "Failed to save upload limit.",
+  });
+  const [uploadLimitEdit, setUploadLimitEdit] = useState<string | null>(null);
+  const draftUploadLimit =
+    uploadLimitEdit ??
+    String(uploadLimit.settings?.maxUploadSizeMb ?? DEFAULT_UPLOAD_LIMIT_MB);
+  const helperPrecache = useServerSetting({
+    enabled: isOwner,
+    load: loadHelperPrecacheSettings,
+    loadError: t("settings.general.helperLlm.loadError"),
+    saveError: t("settings.general.helperLlm.saveError"),
+  });
+  const previewSharing = useServerSetting({
+    enabled: isOwner,
+    load: loadPreviewSharing,
+    loadError: t("settings.general.previewSharing.loadError"),
+    saveError: t("settings.general.previewSharing.saveError"),
+  });
   const [revokePreviewOpen, setRevokePreviewOpen] = useState(false);
   const [isRevokingPreview, setIsRevokingPreview] = useState(false);
   const launchAtLoginSetting = useDesktopBooleanSetting({
@@ -415,106 +415,12 @@ export function GeneralTab() {
   const tokenValidation = useHfTokenValidation(hfToken ?? "");
   const tokenValidated = tokenIsCurrent && tokenValidation.isValid === true;
 
-  useEffect(() => {
-    if (!isOwner) return;
-    let cancelled = false;
-    void loadUploadLimitSettings()
-      .then((settings) => {
-        if (cancelled) return;
-        setUploadLimit(settings);
-        setDraftUploadLimit(String(settings.maxUploadSizeMb));
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        setUploadLimitError(
-          error instanceof Error
-            ? error.message
-            : "Failed to load upload limit.",
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isOwner]);
-
-  useEffect(() => {
-    if (!isOwner) return;
-    let cancelled = false;
-    void loadHelperPrecacheSettings()
-      .then((settings) => {
-        if (cancelled) return;
-        setHelperPrecache(settings);
-        setHelperPrecacheError(null);
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        setHelperPrecacheError(
-          error instanceof Error
-            ? error.message
-            : t("settings.general.helperLlm.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t, isOwner]);
-
-  useEffect(() => {
-    if (!isOwner) return;
-    let cancelled = false;
-    void loadPreviewSharing()
-      .then((settings) => {
-        if (cancelled) return;
-        setPreviewSharing(settings);
-        setPreviewSharingError(null);
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        setPreviewSharingError(
-          error instanceof Error
-            ? error.message
-            : t("settings.general.previewSharing.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t, isOwner]);
-
-  const saveHelperPrecache = async (enabled: boolean) => {
-    setIsSavingHelperPrecache(true);
-    setHelperPrecacheError(null);
-    try {
-      const settings = await updateHelperPrecacheSettings(enabled);
-      setHelperPrecache(settings);
-    } catch (error) {
-      setHelperPrecacheError(
-        error instanceof Error
-          ? error.message
-          : t("settings.general.helperLlm.saveError"),
-      );
-    } finally {
-      setIsSavingHelperPrecache(false);
-    }
-  };
-
   const savePreviewSharing = async (enabled: boolean) => {
-    setIsSavingPreviewSharing(true);
-    setPreviewSharingError(null);
-    try {
-      const settings = await updatePreviewSharing(enabled);
-      setPreviewSharing(settings);
-      // Sharing toggles whether /api/train/runs returns preview_sig.
-      emitTrainingRunsChanged();
-    } catch (error) {
-      setPreviewSharingError(
-        error instanceof Error
-          ? error.message
-          : t("settings.general.previewSharing.saveError"),
-      );
-    } finally {
-      setIsSavingPreviewSharing(false);
-    }
+    const saved = await previewSharing.save(() =>
+      updatePreviewSharing(enabled),
+    );
+    // Sharing toggles whether /api/train/runs returns preview_sig.
+    if (saved) emitTrainingRunsChanged();
   };
 
   const revokePreviewLinks = async () => {
@@ -538,28 +444,19 @@ export function GeneralTab() {
   const saveUploadLimit = async () => {
     const parsed = Number(draftUploadLimit);
     if (!Number.isInteger(parsed)) {
-      setUploadLimitError("Enter a whole number of MB.");
+      uploadLimit.setError("Enter a whole number of MB.");
       return;
     }
-    const min = uploadLimit?.minUploadSizeMb ?? 1;
-    const max = uploadLimit?.maxAllowedUploadSizeMb ?? 8192;
+    const min = uploadLimit.settings?.minUploadSizeMb ?? 1;
+    const max = uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192;
     if (parsed < min || parsed > max) {
-      setUploadLimitError(`Enter a value from ${min} to ${max} MB.`);
+      uploadLimit.setError(`Enter a value from ${min} to ${max} MB.`);
       return;
     }
-    setIsSavingUploadLimit(true);
-    setUploadLimitError(null);
-    try {
-      const settings = await updateUploadLimitSettings(parsed);
-      setUploadLimit(settings);
-      setDraftUploadLimit(String(settings.maxUploadSizeMb));
-    } catch (error) {
-      setUploadLimitError(
-        error instanceof Error ? error.message : "Failed to save upload limit.",
-      );
-    } finally {
-      setIsSavingUploadLimit(false);
-    }
+    const saved = await uploadLimit.save(() =>
+      updateUploadLimitSettings(parsed),
+    );
+    if (saved) setUploadLimitEdit(null);
   };
 
   return (
@@ -878,13 +775,14 @@ export function GeneralTab() {
               label={t("settings.general.uploads.maxUploadSize")}
               description={t("settings.general.uploads.maxUploadSizeDescription", {
                 defaultSize: String(
-                  uploadLimit?.defaultUploadSizeMb ?? DEFAULT_UPLOAD_LIMIT_MB,
+                  uploadLimit.settings?.defaultUploadSizeMb ??
+                    DEFAULT_UPLOAD_LIMIT_MB,
                 ),
               })}
               below={
-                uploadLimitError ? (
+                uploadLimit.error ? (
                   <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
-                    {uploadLimitError}
+                    {uploadLimit.error}
                   </span>
                 ) : null
               }
@@ -893,12 +791,12 @@ export function GeneralTab() {
                 <div className="flex items-center gap-1.5">
                   <Input
                     type="number"
-                    min={uploadLimit?.minUploadSizeMb ?? 1}
-                    max={uploadLimit?.maxAllowedUploadSizeMb ?? 8192}
+                    min={uploadLimit.settings?.minUploadSizeMb ?? 1}
+                    max={uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192}
                     step={1}
                     value={draftUploadLimit}
                     aria-label={t("settings.general.uploads.maxUploadSize")}
-                    onChange={(event) => setDraftUploadLimit(event.target.value)}
+                    onChange={(event) => setUploadLimitEdit(event.target.value)}
                     className="h-control w-24"
                   />
                   <span className="text-xs font-medium text-muted-foreground">
@@ -908,10 +806,10 @@ export function GeneralTab() {
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={isSavingUploadLimit}
+                  disabled={uploadLimit.saving}
                   onClick={() => void saveUploadLimit()}
                 >
-                  {isSavingUploadLimit ? t("common.saving") : t("common.save")}
+                  {uploadLimit.saving ? t("common.saving") : t("common.save")}
                 </Button>
               </div>
             </SettingsRow>
@@ -924,25 +822,29 @@ export function GeneralTab() {
                 "settings.general.helperLlm.preloadOnStartupDescription",
               )}
               below={
-                helperPrecache?.disabledByEnv ? (
+                helperPrecache.settings?.disabledByEnv ? (
                   <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-muted-foreground">
                     {t("settings.general.helperLlm.disabledByEnv")}
                   </span>
-                ) : helperPrecacheError ? (
+                ) : helperPrecache.error ? (
                   <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
-                    {helperPrecacheError}
+                    {helperPrecache.error}
                   </span>
                 ) : null
               }
             >
               <Switch
-                checked={helperPrecache?.enabled ?? false}
+                checked={helperPrecache.settings?.enabled ?? false}
                 disabled={
-                  !helperPrecache ||
-                  isSavingHelperPrecache ||
-                  helperPrecache.disabledByEnv
+                  !helperPrecache.settings ||
+                  helperPrecache.saving ||
+                  helperPrecache.settings.disabledByEnv
                 }
-                onCheckedChange={(enabled) => void saveHelperPrecache(enabled)}
+                onCheckedChange={(enabled) =>
+                  void helperPrecache.save(() =>
+                    updateHelperPrecacheSettings(enabled),
+                  )
+                }
               />
             </SettingsRow>
           </MlWarmupSection>
@@ -954,16 +856,16 @@ export function GeneralTab() {
               label={t("settings.general.previewSharing.enableLabel")}
               description={t("settings.general.previewSharing.enableDescription")}
               below={
-                previewSharingError ? (
+                previewSharing.error ? (
                   <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
-                    {previewSharingError}
+                    {previewSharing.error}
                   </span>
                 ) : null
               }
             >
               <Switch
-                checked={previewSharing?.enabled ?? false}
-                disabled={!previewSharing || isSavingPreviewSharing}
+                checked={previewSharing.settings?.enabled ?? false}
+                disabled={!previewSharing.settings || previewSharing.saving}
                 onCheckedChange={(enabled) => void savePreviewSharing(enabled)}
               />
             </SettingsRow>

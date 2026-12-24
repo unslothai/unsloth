@@ -11,11 +11,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useT } from "@/i18n";
-import { useEffect, useState } from "react";
-import {
-  type FirstTokenTimeoutSettings,
-  firstTokenTimeoutSettings,
-} from "../api/first-token-timeout";
+import { useState } from "react";
+import { firstTokenTimeoutSettings } from "../api/first-token-timeout";
+import { useServerSetting } from "../hooks/use-server-setting";
 import { SettingsRow } from "./settings-row";
 
 type Mode = "default" | "custom" | "unlimited";
@@ -28,31 +26,21 @@ const modeFor = (minutes: number, defaultMinutes: number): Mode =>
 
 export function FirstTokenTimeoutRow() {
   const t = useT();
-  const [settings, setSettings] = useState<FirstTokenTimeoutSettings | null>(
-    null,
-  );
-  const [mode, setMode] = useState<Mode>("default");
-  const [customMinutes, setCustomMinutes] = useState("60");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    void firstTokenTimeoutSettings(t("settings.chat.firstTokenLoadError"))
-      .then((value) => {
-        if (cancelled) return;
-        setSettings(value);
-        setMode(modeFor(value.minutes, value.default_minutes));
-        if (value.minutes > 0) setCustomMinutes(String(value.minutes));
-      })
-      .catch((reason) => {
-        if (!cancelled)
-          setError(String(reason instanceof Error ? reason.message : reason));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
+  const setting = useServerSetting({
+    load: () =>
+      firstTokenTimeoutSettings(t("settings.chat.firstTokenLoadError")),
+    loadError: t("settings.chat.firstTokenLoadError"),
+    saveError: t("settings.chat.firstTokenSaveError"),
+  });
+  const { settings, error, saving } = setting;
+  const [modeEdit, setModeEdit] = useState<Mode | null>(null);
+  const [minutesEdit, setMinutesEdit] = useState<string | null>(null);
+  const mode =
+    modeEdit ??
+    (settings
+      ? modeFor(settings.minutes, settings.default_minutes)
+      : "default");
+  const customMinutes = minutesEdit ?? String(settings?.minutes || 60);
 
   const minutes =
     mode === "unlimited"
@@ -66,22 +54,16 @@ export function FirstTokenTimeoutRow() {
       Number.isInteger(minutes) &&
       minutes >= 1 &&
       minutes <= (settings?.max_minutes ?? 10080));
-  const save = async () => {
+  const save = () => {
     if (!valid || !settings) return;
-    setSaving(true);
-    setError(null);
-    try {
-      setSettings(
-        await firstTokenTimeoutSettings(
-          t("settings.chat.firstTokenSaveError"),
-          minutes,
-        ),
-      );
-    } catch (reason) {
-      setError(String(reason instanceof Error ? reason.message : reason));
-    } finally {
-      setSaving(false);
-    }
+    // Saving Default or Unlimited must not forget the custom minutes.
+    setMinutesEdit(customMinutes);
+    void setting.save(() =>
+      firstTokenTimeoutSettings(
+        t("settings.chat.firstTokenSaveError"),
+        minutes,
+      ),
+    );
   };
 
   return (
@@ -93,7 +75,7 @@ export function FirstTokenTimeoutRow() {
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Select
             value={mode}
-            onValueChange={(value) => setMode(value as Mode)}
+            onValueChange={(value) => setModeEdit(value as Mode)}
             disabled={!settings || saving}
           >
             <SelectTrigger
@@ -121,7 +103,7 @@ export function FirstTokenTimeoutRow() {
               max={settings?.max_minutes ?? 10080}
               step={1}
               value={customMinutes}
-              onChange={(event) => setCustomMinutes(event.target.value)}
+              onChange={(event) => setMinutesEdit(event.target.value)}
               aria-label={t("settings.chat.firstTokenMinutes")}
               aria-invalid={!valid}
               disabled={saving}
@@ -131,7 +113,7 @@ export function FirstTokenTimeoutRow() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void save()}
+            onClick={save}
             disabled={
               !settings || saving || !valid || minutes === settings.minutes
             }

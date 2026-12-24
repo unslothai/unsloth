@@ -82,6 +82,7 @@ beforeEach(() => {
     "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT, AUTH_SESSION_MARK_KEY: SESSION_MARK },
     "@/features/chat": chat,
     "@/features/chat/api/chat-api": { listChatProjects: async () => projects },
+    "../hooks/use-server-setting": loadWithStubs(new URL("hooks/use-server-setting.ts", SETTINGS), { react }),
     "./learned-memory-section": { LearnedMemorySection: "LearnedMemorySection" },
     "../lib/chat-memory-size": { chatMemoryBytes: (s: string) => s.length, normaliseChatMemory: (s: string) => s.trim() },
     "../stores/settings-dialog-store": {

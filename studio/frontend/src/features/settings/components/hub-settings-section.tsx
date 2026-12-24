@@ -12,12 +12,12 @@ import { cn } from "@/lib/utils";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
   type HubEndpointSettings,
-  type HubSettings,
   InvalidHubEndpointError,
   loadHubSettings,
   updateHubSettings,
   updateHubSource,
 } from "../api/hub-settings";
+import { useServerSetting } from "../hooks/use-server-setting";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
@@ -31,10 +31,18 @@ export function HubSettingsSection({ children }: { children?: ReactNode } = {}) 
   const t = useT();
   const pillId = useId();
   const isOwner = useIsAccountOwner();
-  const [settings, setSettings] = useState<HubSettings | null>(null);
-  const [draftEndpoint, setDraftEndpoint] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // The server's own message is never shown here.
+  const setting = useServerSetting({
+    load: loadHubSettings,
+    loadError: () => t("settings.general.hub.loadFailed"),
+    saveError: (cause) =>
+      cause instanceof InvalidHubEndpointError
+        ? t("settings.general.hub.invalidEndpoint")
+        : t("settings.general.hub.saveFailed"),
+  });
+  const { settings, error, saving } = setting;
+  const [endpointEdit, setEndpointEdit] = useState<string | null>(null);
+  const draftEndpoint = endpointEdit ?? settings?.hfEndpoint ?? "";
   const sectionRef = useRef<HTMLElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore(
@@ -50,60 +58,16 @@ export function HubSettingsSection({ children }: { children?: ReactNode } = {}) 
     return () => window.cancelAnimationFrame(frame);
   }, [consumeScrollTarget, scrollTarget]);
 
-  useEffect(() => {
-    let cancelled = false;
-    loadHubSettings()
-      .then((loaded) => {
-        if (cancelled) {
-          return;
-        }
-        setSettings(loaded);
-        setDraftEndpoint(loaded.hfEndpoint);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setError(t("settings.general.hub.loadFailed"));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
-
   const save = async (next: HubEndpointSettings) => {
-    setSaving(true);
-    setError(null);
-    try {
-      const saved = await updateHubSettings(next);
-      setSettings(saved);
-      if (next.hfEndpoint === draftEndpoint) {
-        setDraftEndpoint(saved.hfEndpoint);
-      }
-    } catch (err) {
-      setError(
-        err instanceof InvalidHubEndpointError
-          ? t("settings.general.hub.invalidEndpoint")
-          : t("settings.general.hub.saveFailed"),
-      );
-    } finally {
-      setSaving(false);
-    }
+    const saved = await setting.save(() => updateHubSettings(next));
+    if (saved && next.hfEndpoint === draftEndpoint) setEndpointEdit(null);
   };
 
   const locked = !settings || saving || !isOwner;
   const endpointChanged =
     settings !== null && draftEndpoint.trim() !== settings.hfEndpoint;
-  const saveSource = async (source: HubSource) => {
-    setSaving(true);
-    setError(null);
-    try {
-      setSettings(await updateHubSource(source));
-    } catch {
-      setError(t("settings.general.hub.saveFailed"));
-    } finally {
-      setSaving(false);
-    }
-  };
+  const saveSource = (source: HubSource) =>
+    setting.save(() => updateHubSource(source));
 
   const showEndpointRows = settings?.activeSource !== "modelscope";
   const sourceFallback = settings && settings.source !== settings.activeSource;
@@ -185,7 +149,7 @@ export function HubSettingsSection({ children }: { children?: ReactNode } = {}) 
                 placeholder={DEFAULT_HF_ENDPOINT}
                 disabled={locked}
                 aria-label={t("settings.general.hub.endpoint")}
-                onChange={(event) => setDraftEndpoint(event.target.value)}
+                onChange={(event) => setEndpointEdit(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && endpointChanged) {
                     saveEndpoint();

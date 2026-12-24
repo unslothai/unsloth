@@ -28,6 +28,10 @@ const react = {
   useEffect(effect: () => void) {
     if (mounting) effect();
   },
+  useEffectEvent: <T>(handler: T) => handler,
+  useRef<T>(initial: T) {
+    return (slots[cursor++] ??= { value: { current: initial } }).value;
+  },
 };
 
 const section = loadWithStubs<typeof SectionModule>(
@@ -50,6 +54,10 @@ const section = loadWithStubs<typeof SectionModule>(
         return { ...stored };
       },
     },
+    "../hooks/use-server-setting": loadWithStubs(
+      new URL("../src/features/settings/hooks/use-server-setting.ts", import.meta.url),
+      { react },
+    ),
     "./settings-row": { SettingsRow: () => null },
     "./settings-section": { SettingsSection: () => null },
   },

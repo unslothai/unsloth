@@ -9,12 +9,9 @@ import { forgetAgentsMd, refreshContextUsage } from "@/features/chat";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { useEffect, useId, useState } from "react";
-import {
-  type ChatMemorySettings,
-  loadChatMemory,
-  updateChatMemory,
-} from "../api/chat-memory";
+import { useId } from "react";
+import { loadChatMemory, updateChatMemory } from "../api/chat-memory";
+import { useServerSetting } from "../hooks/use-server-setting";
 import { chatMemoryBytes, normaliseChatMemory } from "../lib/chat-memory-size";
 import { usePersonalizationDraftsStore } from "../stores/personalization-drafts-store";
 import { SettingsRow } from "./settings-row";
@@ -26,65 +23,34 @@ const setDraft = (instructions: string | null) =>
 export function ChatMemorySection() {
   const t = useT();
   const editorId = useId();
-  const [settings, setSettings] = useState<ChatMemorySettings | null>(null);
+  const setting = useServerSetting({
+    load: () => loadChatMemory(t("settings.chat.memory.loadError")),
+    loadError: t("settings.chat.memory.loadError"),
+    saveError: t("settings.chat.memory.saveError"),
+  });
+  const { settings, error, saving } = setting;
   const unsaved = usePersonalizationDraftsStore((state) => state.instructions);
   const draft = unsaved ?? settings?.text ?? "";
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    void loadChatMemory(t("settings.chat.memory.loadError"))
-      .then((loaded) => {
-        if (cancelled) return;
-        setSettings(loaded);
-        setError(null);
-      })
-      .catch((loadError) => {
-        if (cancelled) return;
-        setError(
-          loadError instanceof Error
-            ? loadError.message
-            : t("settings.chat.memory.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
 
   const save = async (patch: { enabled?: boolean; text?: string }) => {
-    setSaving(true);
-    setError(null);
-    try {
-      const saved = await updateChatMemory(
-        patch,
-        t("settings.chat.memory.saveError"),
-      );
-      setSettings(saved);
-      const submitted = patch.text;
-      if (submitted !== undefined) {
-        // Keep anything typed while the save was in flight.
-        const current = usePersonalizationDraftsStore.getState().instructions;
-        if (
-          current !== null &&
-          normaliseChatMemory(current) === normaliseChatMemory(submitted)
-        ) {
-          setDraft(null);
-        }
-        toast.success(t("settings.chat.memory.saved"));
+    const saved = await setting.save(() =>
+      updateChatMemory(patch, t("settings.chat.memory.saveError")),
+    );
+    if (!saved) return;
+    const submitted = patch.text;
+    if (submitted !== undefined) {
+      // Keep anything typed while the save was in flight.
+      const current = usePersonalizationDraftsStore.getState().instructions;
+      if (
+        current !== null &&
+        normaliseChatMemory(current) === normaliseChatMemory(submitted)
+      ) {
+        setDraft(null);
       }
-      forgetAgentsMd();
-      void refreshContextUsage({ invalidate: true });
-    } catch (saveError) {
-      setError(
-        saveError instanceof Error
-          ? saveError.message
-          : t("settings.chat.memory.saveError"),
-      );
-    } finally {
-      setSaving(false);
+      toast.success(t("settings.chat.memory.saved"));
     }
+    forgetAgentsMd();
+    void refreshContextUsage({ invalidate: true });
   };
 
   const bytes = chatMemoryBytes(draft);
