@@ -1753,7 +1753,11 @@ async def _stream_with_studio_tools(
             heal_gate(policy.auto_heal, turn_heal_tools, tool_choice) if loaded else heal_names
         )
         tools_available = (
-            tool_choice != "none" and bool(active_tools) and (unlimited or remaining > 0)
+            tool_choice != "none"
+            and bool(active_tools)
+            and (unlimited or remaining > 0)
+            # The last turn is always the answer.
+            and provider_turns < max_provider_turns
         )
         # Withdraw the catalog and pin "none" so the model cannot call a tool it was just denied.
         turn_tool_choice = tool_choice if tools_available else "none"
@@ -2116,7 +2120,7 @@ async def _stream_with_studio_tools(
         started_fetches.clear()
         # Read per batch: Ollama reports a window only once the first turn has loaded the model.
         window = await run.served_window() if run.served_window is not None else None
-        controller.begin_batch()
+        controller.begin_batch(calls)
         for call_index, call in enumerate(calls):
             if cancel_event.is_set():
                 break
@@ -2596,12 +2600,15 @@ async def _stream_with_studio_tools(
             reprompts = 0
             fruitless_turns = 0
         # A listing released in this round still owes the model the declared tools.
-        elif not (held and controller.release_mcp_listing):
+        elif not (held and controller.release_mcp_listing) and not controller.retrying_wrong_name:
             fruitless_turns += 1
             if fruitless_turns >= _MAX_FRUITLESS_TURNS:
                 # Stop once tools were requested twice with none runnable; another pass would only repeat it.
                 break
-        if remaining <= 0 and not unlimited and not controller.force_final_answer:
+        out_of_turns = provider_turns == max_provider_turns - 1
+        if (
+            out_of_turns or (remaining <= 0 and not unlimited)
+        ) and not controller.force_final_answer:
             if spent_budget_passes:
                 # After the budget-gone nudge it asked for a tool anyway: allow one answer pass, then stop.
                 break

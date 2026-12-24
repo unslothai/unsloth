@@ -61,6 +61,7 @@ from .browser_agent import (
 )
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
+from .web_documents import document_text, may_be_document
 from . import file_history
 from . import self_kill_guard
 
@@ -11874,13 +11875,38 @@ def apply_terminal_profile_for_request(
     return apply_terminal_profile_description(tools, profile)
 
 
+def _open_script(text: str, workdir: str, prefix: str, suffix: str) -> tuple[int, str]:
+    """A new file for the code or command ``text``, named after it: errors show the name, and the same
+    failure has to read the same, or a loop of it looks like progress. A random name if that is taken.
+    The caller drops the name from ``_active_scratch``, which holds one entry per name for all chats."""
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    name = f"{prefix}{digest}{suffix}"
+    path = os.path.join(workdir, name)
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    with _scratch_lock:
+        try:
+            if name not in _active_scratch:
+                fd = os.open(path, flags, 0o600)
+                _active_scratch.add(name)
+                return fd, path
+        except (
+            FileExistsError,
+            PermissionError,
+        ):  # Windows refuses the name of a file being deleted.
+            pass
+    fd, path = tempfile.mkstemp(suffix = suffix, prefix = prefix, dir = workdir)
+    with _scratch_lock:
+        _active_scratch.add(os.path.basename(path))
+    return fd, path
+
+
 def _shell_argv(command: str, workdir: str, confinement) -> "tuple[list[str], str | None]":
     """Keep a confined account's command text off argv: other accounts' tools can read
     /proc/<pid>/cmdline and Landlock cannot deny per-pid reads."""
     argv = _get_shell_cmd(command)
     if confinement is None or sys.platform == "win32" or argv[1] != "-c":
         return argv, None
-    fd, path = tempfile.mkstemp(suffix = ".sh", prefix = ".studio_cmd_", dir = workdir)
+    fd, path = _open_script(command, workdir, ".studio_cmd_", ".sh")
     with os.fdopen(fd, "w", encoding = "utf-8") as f:
         f.write(command)
     name = os.path.basename(path)
@@ -14157,13 +14183,13 @@ WEB_SEARCH_TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "The search query",
-                },
                 "url": {
                     "type": "string",
-                    "description": "A URL to fetch full page content from (instead of searching). Use this to read a page found in search results.",
+                    "description": "A URL to fetch full page content from (instead of searching): one the user gave or one found in search results.",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "The words to search for. To read a page whose address you have, give url instead.",
                 },
                 "start": {
                     "type": "integer",
@@ -14179,6 +14205,7 @@ WEB_SEARCH_TOOL = {
 # Local models often emit q/search_query instead of query, or uri/href instead of url.
 _WEB_SEARCH_QUERY_ALIASES = ("query", "q", "search_query", "search", "text")
 _WEB_SEARCH_URL_ALIASES = ("url", "uri", "href", "link")
+_ADDRESS_RE = re.compile(r"(?:https?://|www\.)[^\s/.]+\.\S+", re.IGNORECASE)
 
 
 def _first_nonempty_arg(arguments: dict, keys: tuple[str, ...]) -> str:
@@ -14209,6 +14236,9 @@ def canonicalize_web_search_arguments(arguments) -> dict:
     # A page is read without image_queries; the query picks which passages of a cut page are shown.
     args = dict(arguments) if isinstance(arguments, dict) else {}
     query, url = _resolve_web_search_args(args)
+    # As search words, a bare address only finds other pages.
+    if not url and _ADDRESS_RE.fullmatch(query) and not args.get("image_queries"):
+        query, url = "", query
     if url:
         start = _web_search_start(args)
         if start:
@@ -16984,6 +17014,9 @@ def execute_tool(
         if not query and not url and not _clean_image_queries(image_queries):
             return "No query provided."
         start = _web_search_start(arguments)
+        own_file, read_it = _own_file(url or query, session_id, result_reader, is_url = bool(url))
+        if url and own_file:
+            return f"Error: {own_file}{_NOT_READ}, not a web page. {read_it}"
         if url and query:
             _REQUEST_TEXT.set(f"{query}\n{request_text or ''}")
         if started_read is not None:
@@ -16998,6 +17031,9 @@ def execute_tool(
                 include_images = search_images,
                 image_queries = image_queries,
                 start = start,
+                note = f"\n\n{own_file}{_NOT_READ}, and this search did not read it. {read_it}"
+                if own_file
+                else "",
             ),
         )
     # Both run with the session's sandbox as cwd, so a chat deleted mid-call must not unlink it from under them.
@@ -18050,7 +18086,7 @@ _HTML_CONTENT_START_RE = re.compile(rb"<(main|article|h1)[\s>]", re.IGNORECASE)
 # keep % safe to avoid encoding existing escapes as %25.
 _IRI_PATH_SAFE = "/%:@!$&'()*+,;="
 _IRI_QUERY_SAFE = "/%:@!$&'()*+,;=?"
-# PDF cross-reference data at EOF requires the whole body.
+# The index of a PDF or an Office file is at its end, so the whole body is needed.
 _MAX_PDF_FETCH_BYTES = 10 * 1024 * 1024
 _MAX_WEB_PDF_PAGES = 50
 # binary threshold excludes whitespace and ESC; allow 16 glitches or 12.5%, whichever is larger.
@@ -19532,7 +19568,7 @@ def _fetch_url_raw(
                     meta_out["reason"] = str(getattr(resp, "reason", "") or "")
                     meta_out["headers"] = list(resp.headers.items())
                 return http_error, raw_bytes, content_type
-            if not declared_pdf and _has_pdf_magic(raw_bytes):
+            if not declared_pdf and (_has_pdf_magic(raw_bytes) or may_be_document(raw_bytes)):
                 tail_error, tail = _read_capped_body(
                     resp,
                     _MAX_PDF_FETCH_BYTES - len(raw_bytes) + 1,
@@ -19593,6 +19629,34 @@ def _fetch_url_raw(
                 pdf_text = "(PDF contains no extractable text)"
             # The true type routes extracted text away from html_to_markdown.
             return None, pdf_text, "application/pdf"
+
+        if may_be_document(raw_bytes):
+            if len(raw_bytes) > _MAX_PDF_FETCH_BYTES:
+                return (
+                    "(document exceeds the download limit; not readable as text)",
+                    "",
+                    content_type,
+                )
+            budget_error = _fetch_budget_exceeded(deadline, cancel_event)
+            if budget_error is not None:
+                return budget_error, "", content_type
+            try:
+                document = document_text(
+                    raw_bytes,
+                    _MAX_FETCH_BYTES,
+                    lambda: _fetch_budget_exceeded(deadline, cancel_event),
+                )
+            except Exception as exc:
+                logger.debug("web document text extraction failed (%s)", type(exc).__name__)
+                unreadable = "(document could not be read; not readable as text)"
+                return (
+                    _fetch_budget_exceeded(deadline, cancel_event) or unreadable,
+                    "",
+                    content_type,
+                )
+            if document is not None:
+                empty = "(document contains no text; not readable as text)"
+                return None, document or empty, "text/plain"
 
         # Reject known-binary MIME types before decoding; show a placeholder, not replacement chars.
         if not _is_text_candidate_content_type(content_type):
@@ -20922,6 +20986,80 @@ def _note_text_search_outcome(found: bool, error, timeout) -> None:
         _text_search_failed_at = None if empty else time.monotonic()
 
 
+_ADDRESS_IN_QUERY = re.compile(
+    r"(?<!site:)(?:https?://|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|dev|ai|app)/)"
+    r"[^\s\"'<>`“”，。；：！？、（）【】《》「」]+",
+    re.IGNORECASE,
+)
+
+
+_NOT_OPENED = "\n\nThis was a search: it did not open "
+_NOT_READ = " is a file in your working folder"
+_SEARCH_NOTE = re.compile(rf"{_NOT_OPENED}|\n\n\S+{_NOT_READ}")
+
+
+def _not_opened(query: str, website_policy) -> str:
+    from .web_access_policy import check_url_access
+
+    match = _ADDRESS_IN_QUERY.search(query)
+    if match is None:
+        return ""
+    address = match.group()
+    while address[-1] in ".,;:!?]}*" or (
+        address[-1] == ")" and address.count(")") > address.count("(")
+    ):
+        address = address[:-1]
+    if "://" not in address:
+        address = f"https://{address}"
+    if not check_url_access(address, website_policy)[0]:
+        return ""
+    return f'{_NOT_OPENED}{address}. To open it, call web_search with {{"url": "{address}"}}.'
+
+
+_FILE_IN_QUERY = re.compile(
+    r"(?<![\w@:/.-])(?:\.?/)?((?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.[a-z]\w{0,7})(?![\w/-])", re.I
+)
+
+
+def _own_file(
+    text: str,
+    session_id,
+    reader: str | None,
+    is_url: bool = False,
+) -> "tuple[str, str]":
+    if is_url:
+        whole = _FILE_IN_QUERY.fullmatch(text.removeprefix("file://"))
+        names = [whole[1]] if whole else []
+    else:
+        names = list(dict.fromkeys(_FILE_IN_QUERY.findall(text)))
+    if not names or not reader:
+        return "", ""
+    try:
+        folder = resolve_sandbox_workdir(session_id)
+    except Exception:  # a missing project folder must not fail the search
+        return "", ""
+    for name in names[:8]:
+        path = os.path.join(folder, name)
+        if os.path.isfile(path) and _contained_in_root(path, folder):
+            # cmd reads the / of `type src/app.js` as a switch.
+            show = f"cat {name}" if _posix_tools_available() else "type " + name.replace("/", "\\")
+            call = (
+                {"command": show}
+                if reader == "terminal"
+                else {"code": f"print(open('{name}').read())"}
+            )
+            return name, f"To read it, call {reader} with {json.dumps(call, ensure_ascii = False)}."
+    return "", ""
+
+
+def is_own_file_url(url: str, session_id) -> bool:
+    return bool(_own_file(url.strip(), session_id, "python", is_url = True)[0])
+
+
+def found_nothing(web_result: str) -> bool:
+    return _SEARCH_NOTE.split(web_result, 1)[0].strip() in EMPTY_SEARCH_RESULTS
+
+
 def _search_snippets(parts, footer):
     separator = "\n\n---\n\n"
     room = _request_result_room()
@@ -20962,6 +21100,7 @@ def _web_search(
     include_images: bool = False,
     image_queries = None,
     start: int = 0,
+    note: str = "",
 ) -> str:
     """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
     if url and url.strip():
@@ -20998,6 +21137,7 @@ def _web_search(
     if cancel_event is not None and cancel_event.is_set():
         return "Search cancelled."
     sweep = None
+    not_opened = _not_opened(query, website_policy) or note
     try:
         from .web_access_policy import check_url_access, scope_search_query
 
@@ -21088,9 +21228,12 @@ def _web_search(
             raise last_error
         if not results:
             return _empty_result_with_requested_images(
-                EMPTY_SEARCH_RESULTS[1]
-                if rejected_results and restricted
-                else EMPTY_SEARCH_RESULTS[0],
+                (
+                    EMPTY_SEARCH_RESULTS[1]
+                    if rejected_results and restricted
+                    else EMPTY_SEARCH_RESULTS[0]
+                )
+                + not_opened,
                 subjects,
                 include_images,
                 timeout,
@@ -21111,7 +21254,7 @@ def _web_search(
             parts.append((f"Title: {title}\nURL: {href}\nSnippet: ", snippet))
         if not parts:
             return _empty_result_with_requested_images(
-                EMPTY_SEARCH_RESULTS[1],
+                EMPTY_SEARCH_RESULTS[1] + not_opened,
                 subjects,
                 include_images,
                 timeout,
@@ -21124,7 +21267,7 @@ def _web_search(
             "To get the full page content, call web_search with "
             'the url parameter (e.g. {"url": "<URL>"}).'
         )
-        text = _search_snippets(parts, footer)
+        text = _search_snippets(parts, footer + not_opened)
         if wikipedia_fallback:
             text = (
                 "General web search was unavailable or returned no usable results. "
@@ -21154,7 +21297,7 @@ def _web_search(
         # ddgs raises on an empty sweep; attach requested images only to empty results, not genuine errors.
         if failure == EMPTY_SEARCH_RESULTS[0]:
             return _empty_result_with_requested_images(
-                failure,
+                failure + not_opened,
                 subjects,
                 include_images,
                 timeout,
@@ -21162,7 +21305,7 @@ def _web_search(
                 website_policy,
                 sweep,
             )
-        return failure
+        return failure + not_opened
 
 
 # Bounds the credential scan; no search engine uses a query this long.
@@ -26207,7 +26350,8 @@ def _drain_process_output(
         # Also kill the pre-captured group in case the leader was reaped first.
         _killpg_captured(pgid)
         try:
-            _wait_process(proc, 5)
+            # A dispatched Windows container stops the call 5s after our limit: wait past that.
+            _wait_process(proc, 10 if getattr(proc, "_mxc_dispatched", False) else 5)
         except subprocess.TimeoutExpired:
             pass
     # A grandchild holding the inherited stdout outlives the leader: stop the group once the reader has
@@ -26809,11 +26953,9 @@ def _python_exec(
     _before = _snapshot_and_history_begin(workdir, call_token, session_id)
     try:
         # In the workdir: sys.path[0] keeps earlier helpers importable and __file__ in the sandbox.
-        fd, tmp_path = tempfile.mkstemp(suffix = ".py", prefix = "studio_exec_", dir = workdir)
+        fd, tmp_path = _open_script(code, workdir, "studio_exec_", ".py")
         # utf-8 so non-ASCII code survives Windows cp1252.
         _scratch_name = os.path.basename(tmp_path)
-        with _scratch_lock:
-            _active_scratch.add(_scratch_name)
         with os.fdopen(fd, "w", encoding = source_encoding) as f:
             f.write(code)
 
@@ -27163,9 +27305,6 @@ def _bash_exec(
             shell_argv, _scratch_name = [_windows_system_cmd(), "/c", command], None
         else:
             shell_argv, _scratch_name = _shell_argv(command, workdir, confinement)
-        if _scratch_name:
-            with _scratch_lock:
-                _active_scratch.add(_scratch_name)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
         # A chosen project folder in Auto keeps this cmd but runs it with software safeguards, unless the project keeps the sandbox.

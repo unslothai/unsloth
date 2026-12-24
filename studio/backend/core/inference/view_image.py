@@ -6,7 +6,7 @@ import json
 import os
 import stat
 
-from .mcp_images import SENTINEL, _png_data_url
+from .mcp_images import SENTINEL, _png_data_url, image_file_name
 
 MAX_FILE_BYTES = 12 * 1024 * 1024
 
@@ -110,9 +110,10 @@ def view_image(
     url = _png_data_url(base64.b64encode(raw).decode("ascii"))
     if url is None:
         return "Error: file is not a supported image or exceeds the 40 megapixel limit."
+    name = image_file_name(path)
     return (
-        "Opened image."
+        f"Opened {name}."
         + "\n"
         + SENTINEL
-        + json.dumps([{"data": url.split(",", 1)[1], "mimeType": "image/png"}])
+        + json.dumps([{"data": url.split(",", 1)[1], "mimeType": "image/png", "name": name}])
     )

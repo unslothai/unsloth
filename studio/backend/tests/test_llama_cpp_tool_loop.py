@@ -2204,6 +2204,31 @@ def test_disabled_tool_call_is_internal_noop(monkeypatch):
     assert "tool_calls" not in reasoning_turn
 
 
+def test_a_wrong_tool_name_does_not_end_the_run(monkeypatch):
+    streams = [
+        [_tool_call_sse("bash", {"command": "ls"}, "call_wrong"), _done()],
+        [_tool_call_sse("terminal", {"command": "ls"}, "call_right"), _done()],
+        [_sse({"content": "There is one file."}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    ran = []
+
+    def execute(name, arguments, **_kwargs):
+        ran.append((name, arguments))
+        return "a.py"
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "which files are here?"}],
+        [{"type": "function", "function": {"name": "terminal"}}],
+    )
+
+    assert ran == [("terminal", {"command": "ls"})]
+    assert payloads[1].get("tools")
+    assert "The tools you have are: terminal." in str(payloads[1]["messages"][-1]["content"])
+
+
 def test_render_html_success_does_not_reprompt_render_html_intent(monkeypatch):
     """Once render_html succeeds, its intent text is not re-prompted, since the canvas already exists."""
 
