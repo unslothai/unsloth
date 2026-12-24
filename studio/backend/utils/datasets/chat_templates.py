@@ -603,33 +603,57 @@ def _with_system_turn(convo, system):
     return convo
 
 
+def _with_template(tokenizer):
+    if getattr(tokenizer, "chat_template", None):
+        return tokenizer
+    return getattr(tokenizer, "tokenizer", tokenizer)
+
+
 def takes_system_beside_image(tokenizer):
-    """Llama 3.2 Vision's template raises on a system turn when the chat has an image."""
-    if not getattr(tokenizer, "chat_template", None):
-        tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    """Whether the system turn rows get, one text part, renders as its text beside an image: Llama 3.2
+    Vision raises, GLM-4.1V prints the part's repr."""
+    tokenizer = _with_template(tokenizer)
     probe = "unsloth-studio-vision-probe"
 
-    def _renders(parts, *roles):
-        messages = [
-            {
-                "role": role,
-                "content": [
-                    *([{"type": "image"}] if role == "user" else []),
-                    {"type": "text", "text": f"{probe}-{role}"},
-                ]
-                if parts
-                else f"{probe}-{role}",
-            }
-            for role in roles
-        ]
+    def _turn(role, parts):
+        text = f"{probe}-{role}"
+        if not parts:
+            return {"role": role, "content": text}
+        image = [{"type": "image"}] if role == "user" else []
+        return {"role": role, "content": [*image, {"type": "text", "text": text}]}
+
+    def _renders(*turns):
         try:
-            text = tokenizer.apply_chat_template(messages, tokenize = False)
+            text = tokenizer.apply_chat_template([_turn(*turn) for turn in turns], tokenize = False)
         except Exception:
             return False
-        return f"{probe}-{roles[0]}" in text and "'type': 'text'" not in text
+        return f"{probe}-{turns[0][0]}" in text and "'type': 'text'" not in text
 
-    parts = _renders(True, "user", "assistant")
-    return _renders(parts, "system", "user", "assistant")
+    # The collator sends answers as strings, or every turn for a template that takes no parts, if it must.
+    for answer in (True, False):
+        chat = (("user", True), ("assistant", answer))
+        if _renders(*chat):
+            return _renders(("system", True), *chat)
+    return _renders(("system", False), ("user", False), ("assistant", False))
+
+
+def accepted_tool_turns(tokenizer, messages, tools = None):
+    """Image chat turns and tools in the first form the template renders, None when it refuses them all.
+    Llama 3.2 Vision raises on two calls in one turn and, given tools, prints the image instead of placing it."""
+    from core.inference.chat_template_helpers import _normalize_tool_call_arguments
+
+    tokenizer = _with_template(tokenizer)
+    parsed = _normalize_tool_call_arguments(messages)
+    for schemas in (tools, None) if tools else (None,):
+        for turns in (parsed, messages, _one_call_per_message(parsed)):
+            for shown in (turns, [_flatten_text_parts(turn) for turn in turns]):
+                try:
+                    text = tokenizer.apply_chat_template(shown, tokenize = False, tools = schemas)
+                except Exception:
+                    continue
+                if "'type': 'image'" not in text and "'type': 'text'" not in text:
+                    return shown, schemas
+    return None
 
 
 def apply_chat_template_to_dataset(

@@ -763,7 +763,13 @@ def convert_to_vlm_format(
         else:
             current_instruction = instruction
 
-        if is_image_list and current_instruction.count("<image>") == len(images):
+        marker_count = current_instruction.count("<image>") if is_image_list else 0
+        if marker_count not in (0, len(images)):
+            raise ValueError(
+                f"Image list has {len(images)} images but the question has "
+                f"{marker_count} <image> placeholders"
+            )
+        if marker_count:
             content = _content_at_markers(current_instruction, iter(images))
         else:
             content = [
@@ -938,6 +944,7 @@ def convert_to_vlm_format(
     logger.info(f"🔄 Converting {total} samples to VLM format...")
     converted_list = []
     failed_count = 0
+    first_failure = None
 
     if has_urls:
         import time
@@ -970,6 +977,7 @@ def convert_to_vlm_format(
                     except Exception as e:
                         failed_count += 1
                         if failed_count == 1:
+                            first_failure = e
                             logger.info(f"First VLM conversion failure: {type(e).__name__}: {e}")
 
             converted_list.extend(r for r in batch_results if r is not None)
@@ -994,7 +1002,7 @@ def convert_to_vlm_format(
         )
 
         def _record(row, future = None):
-            nonlocal failed_count
+            nonlocal failed_count, first_failure
             index, sample = row
             try:
                 fetched = future.result() if future is not None else None
@@ -1002,6 +1010,7 @@ def convert_to_vlm_format(
             except Exception as e:
                 failed_count += 1
                 if failed_count == 1:
+                    first_failure = e
                     logger.info(f"First VLM conversion failure: {type(e).__name__}: {e}")
             pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
@@ -1075,7 +1084,8 @@ def convert_to_vlm_format(
             friendly
             or (
                 f"All {total} samples failed during VLM conversion — no usable images found. "
-                "This dataset may contain only image URLs that are no longer accessible."
+                "This dataset may contain only image URLs that are no longer accessible. "
+                f"First failure: {str(first_failure)[:300]}"
             )
         )
 
@@ -1424,12 +1434,13 @@ def convert_sharegpt_with_images_to_vlm_format(
     progress_callback = None,
     dataset_revision = None,
     system_column = None,
+    tokenizer = None,
 ):
     """Convert ShareGPT/ChatML datasets carrying a separate image column, e.g. {"image": "sam/images/sa_545504.jpg", "conversations": [{"from": "human", "value": "<image> What is this photo about?"}, ...]}. Image lists match ``<image>`` placeholders in conversation order; a row without any gets its images at the start of the first user turn. Returns a list of dicts in standard VLM messages format, PIL Images inline."""
     from PIL import Image
     from tqdm import tqdm
     from utils.account_context import current_account
-    from .chat_templates import _row_tools
+    from .chat_templates import _row_tools, accepted_tool_turns
 
     account = current_account()
     _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff")
@@ -1451,8 +1462,8 @@ def convert_sharegpt_with_images_to_vlm_format(
     for sample in dataset:
         image_data = sample.get(image_column)
         if isinstance(image_data, list):
-            image_data = next((image for image in image_data if image is not None), None)
-        if image_data is not None:
+            image_data = next((image for image in image_data if image not in (None, "")), None)
+        if image_data not in (None, ""):
             first_image = image_data
             break
 
@@ -1528,13 +1539,14 @@ def convert_sharegpt_with_images_to_vlm_format(
 
     def _convert_single_sample(sample):
         """Convert one ShareGPT+image sample to standard VLM format."""
-        image_data = sample[image_column]
+        # A column without a single picture belongs to a text chat.
+        image_data = [] if first_image is None else sample[image_column]
         conversation = _chat_turns(sample[messages_column])
         texts = [_marker_text(msg) for msg in conversation]
         marker_count = sum(text.count("<image>") for text in texts if isinstance(text, str))
         is_image_list = isinstance(image_data, list)
         if is_image_list:
-            if not image_data or marker_count not in (0, len(image_data)):
+            if marker_count not in (0, len(image_data)) or not (image_data or first_image is None):
                 raise ValueError(
                     f"Image list has {len(image_data)} images but conversation has "
                     f"{marker_count} <image> placeholders"
@@ -1564,11 +1576,12 @@ def convert_sharegpt_with_images_to_vlm_format(
                 {"type": "image", "image": image} for image in pil_images
             ]
 
+        messages = _with_system_column(new_messages, sample.get(system_column))
         tools = _row_tools(sample.get("tools"))
-        return {
-            "messages": _with_system_column(new_messages, sample.get(system_column)),
-            **({"tools": tools} if tools else {}),
-        }
+        if tokenizer is not None and (tools or any(len(turn) > 2 for turn in messages)):
+            plain = [{key: turn[key] for key in ("role", "content")} for turn in messages]
+            messages, tools = accepted_tool_turns(tokenizer, messages, tools) or (plain, None)
+        return {"messages": messages, **({"tools": tools} if tools else {})}
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = []
@@ -1618,7 +1631,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     if len(converted_list) == 0:
         raise ValueError(
             f"All {total} samples failed during ShareGPT+image conversion — "
-            f"no usable samples found. First failure: {first_failure}"
+            f"no usable samples found. First failure: {str(first_failure)[:300]}"
         )
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")

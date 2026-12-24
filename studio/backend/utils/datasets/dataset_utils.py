@@ -1037,7 +1037,7 @@ def format_and_template_dataset(
         system_col = system_column([c for c in first if roles.get(c) in (None, "system")])
         if system_col and tokenizer is not None and not takes_system_beside_image(tokenizer):
             warnings.append(
-                f"Left out the '{system_col}' column: this model's chat template takes no system prompt with an image"
+                f"Left out the '{system_col}' column: this model's chat template does not take it next to an image"
             )
             logger.warning(warnings[-1])
             system_col = None
@@ -1234,6 +1234,7 @@ def format_and_template_dataset(
                     progress_callback = progress_callback,
                     dataset_revision = dataset_revision,
                     system_column = system_col,
+                    tokenizer = tokenizer,
                 )
                 warnings.append("Converted from ShareGPT+image format to standard VLM format")
             except Exception as e:

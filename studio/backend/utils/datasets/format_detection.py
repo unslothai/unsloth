@@ -19,6 +19,10 @@ _CHATML_KEYS = frozenset({"role", "content"})
 _SHAREGPT_KEYS = frozenset({"from", "value"})
 # One question and its answer per item: the_cauldron, FineVision.
 PAIR_KEYS = frozenset({"user", "assistant"})
+# The text already places its picture with a model's own token (Qwen, Llama, Gemma, Pixtral, InternVL).
+_MODEL_IMAGE_TOKEN = re.compile(
+    r"<\|image(_pad|_start)?\|>|<start_of_image>|<image_soft_token>|<IMG_CONTEXT>|\[IMG\]"
+)
 _TRACE_SUFFIXES = ("__trace", "_trace")
 _PLAIN_TEXT_SAMPLE_ROWS = 10
 
@@ -1094,6 +1098,8 @@ def is_text_chat(value, part_types = ("text",)) -> bool:
             keys <= turn.keys() and any(turn[key] is not None for key in keys)
             for keys in (_CHATML_KEYS, _SHAREGPT_KEYS, PAIR_KEYS)
         ):
+            return False
+        if _MODEL_IMAGE_TOKEN.search(str(turn)):
             return False
         content = turn.get("content")
         for part in content if isinstance(content, list) else []:

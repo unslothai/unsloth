@@ -2,6 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import io
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from datasets import Dataset, Features, Value
@@ -10,6 +12,8 @@ from PIL import Image
 
 from hub.utils.dataset_format import check_dataset_format
 from utils.datasets import format_and_template_dataset, format_conversion, llm_assist
+
+from ._chat_template_fixtures import byte_level_tokenizer, family_tokenizer
 
 RED, BLUE = (255, 0, 0), (0, 0, 255)
 
@@ -177,6 +181,79 @@ def test_tool_calls_and_their_schemas_are_kept():
     assert first["tools"] == [{"type": "function", "function": {"name": "zoom"}}]
 
 
+def _tool_row(
+    *calls,
+    tools = None,
+    marker = "<image>",
+):
+    turns = [
+        {"role": "user", "content": f"{marker}Look."},
+        *([{"role": "assistant", "content": "", "tool_calls": list(calls)}] if calls else []),
+        *({"role": "tool", "content": "Rust.", "tool_call_id": call["id"]} for call in calls),
+        {"role": "assistant", "content": "Rust."},
+    ]
+    return {"image": _image(), "messages": turns, **({"tools": tools} if tools else {})}
+
+
+def _zoom(call_id, arguments = '{"x": 1}'):
+    function = {"name": "zoom", "arguments": arguments}
+    return {"id": call_id, "type": "function", "function": function}
+
+
+def _llama_3_2_vision():
+    template = Path(__file__).parent / "fixtures" / "llama_3_2_vision_chat_template.jinja"
+    return byte_level_tokenizer(
+        template.read_text(encoding = "utf-8"), ["<|image|>"], "<bos>", "<eos>"
+    )
+
+
+@pytest.mark.parametrize("marker", ["<image>", ""], ids = ["marker", "no marker"])
+@pytest.mark.parametrize("calls", [0, 1, 2])
+def test_llama_3_2_vision_keeps_its_picture_beside_tools_and_calls(calls, marker):
+    tokenizer = _llama_3_2_vision()
+    schemas = [{"type": "function", "function": {"name": "zoom", "parameters": {}}}]
+    row = _tool_row(*(_zoom(f"call0000{i}") for i in range(calls)), tools = schemas, marker = marker)
+
+    (converted,) = _run([row], tokenizer = tokenizer)["dataset"]
+
+    assert set(converted) == {"messages"}
+    text = tokenizer.apply_chat_template(converted["messages"], tokenize = False)
+    assert text.count("<|image|>") == 1 and "'type'" not in text
+    assert text.count('"name": "zoom"') == calls
+
+
+def test_ministral_3_gets_tool_results_as_text():
+    tokenizer = family_tokenizer("unsloth/Ministral-3-3B-Instruct-2512")
+
+    (converted,) = _run([_tool_row(_zoom("call00001"))], tokenizer = tokenizer)["dataset"]
+
+    text = tokenizer.apply_chat_template(converted["messages"], tokenize = False)
+    assert text.count("[IMG]") == 1 and "zoom" in text and "'type'" not in text
+
+
+def test_calls_the_template_refuses_leave_the_turns_as_text():
+    def _refuses_calls(
+        messages,
+        tools = None,
+        **_kwargs,
+    ):
+        if tools or any("tool_calls" in turn for turn in messages):
+            raise ValueError("no tools")
+        return "text"
+
+    tokenizer = SimpleNamespace(chat_template = "x", apply_chat_template = _refuses_calls)
+    rows = [
+        _tool_row(_zoom("call00001"), tools = [{"name": "zoom"}]),
+        {"image": _image(), "messages": _messages()},
+    ]
+
+    refused, plain = _run(rows, tokenizer = tokenizer)["dataset"]
+
+    assert set(refused) == {"messages"}
+    assert [set(turn) for turn in refused["messages"]] == [{"role", "content"}] * 4
+    assert plain["messages"][0]["content"][1] == {"type": "text", "text": "What is wrong?"}
+
+
 @pytest.mark.parametrize("as_list", [False, True], ids = ["single", "list"])
 @pytest.mark.parametrize("image_column", ["image", "photo"])
 def test_parquet_image_bytes_are_decoded(image_column, as_list, tmp_path):
@@ -205,6 +282,40 @@ def test_text_chat_with_an_empty_image_column_is_not_an_image_chat():
     rows = Dataset.from_list([{"images": [], "messages": _messages()}])
 
     assert check_dataset_format(rows, is_vlm = True)["detected_format"] == "unknown"
+
+
+@pytest.mark.parametrize("cell", [None, "", []], ids = ["null", "blank", "empty list"])
+def test_mapped_text_chat_without_a_single_picture_trains_as_text(cell):
+    rows = Dataset.from_list([{"image": cell, "messages": _messages()}] * 2)
+
+    assert (
+        _format(rows, {"image": "image", "messages": "text"})
+        == [[("user", "What is wrong?"), ("assistant", "Rust.")]] * 2
+    )
+
+
+@pytest.mark.parametrize("mapping", [None, {"images": "image", "messages": "text"}])
+@pytest.mark.parametrize(
+    "token",
+    ["<|vision_start|><|image_pad|><|vision_end|>", "<|image|>", "<start_of_image>", "[IMG]"],
+)
+def test_text_with_the_models_own_image_token_gets_no_second_one(token, mapping):
+    rows = Dataset.from_list([{"images": [_image()], "messages": _messages(f"{token}Wrong?")}])
+    result = _run(rows, mapping)
+
+    assert result["success"], result["errors"]
+    (row,) = result["dataset"]
+    assert row["messages"] == rows[0]["messages"]
+    assert [image.getpixel((0, 0)) for image in row["images"]] == [RED]
+
+
+def test_an_unreadable_base64_image_is_not_printed_whole():
+    data = "data:image/png;base64," + "A" * 5000
+    rows = Dataset.from_list([{"image": data, "messages": _messages()}])
+    result = _run(rows, {"image": "image", "messages": "text"})
+
+    assert result["success"] is False
+    assert "data:image/png" in result["errors"][0] and len(result["errors"][0]) < 600
 
 
 @pytest.mark.parametrize("image_column", ["image", "images"])
@@ -248,6 +359,20 @@ def test_flat_rows_take_several_images():
         [("user", "Compare them.", RED, BLUE), ("assistant", "Bluer.")],
         [("user", RED, "to", BLUE, "?"), ("assistant", "Yes.")],
     ]
+
+
+def test_flat_row_whose_markers_do_not_match_its_images_is_left_out():
+    rows = [
+        {"images": [_image(), _image(BLUE)], "problem": "<image>Compare.", "answer": "Bluer."},
+        {"images": [_image(), _image(BLUE)], "problem": "Compare.", "answer": "Bluer."},
+    ]
+
+    assert _format(Dataset.from_list(rows), {"images": "image", "answer": "text"}) == [
+        [("user", "Compare.", RED, BLUE), ("assistant", "Bluer.")]
+    ]
+
+    result = _run(Dataset.from_list(rows[:1]), {"images": "image", "answer": "text"})
+    assert "2 images but the question has 1 <image>" in result["errors"][0]
 
 
 def test_flat_rows_fetch_each_listed_url_once(monkeypatch):
@@ -368,3 +493,17 @@ def test_system_column_is_left_out_when_the_template_refuses_it_beside_an_image(
     row = {"system": "Be brief.", "image": _image(), "messages": _messages()}
 
     assert _format([row], tokenizer = _Llama32Vision()) == [CHAT]
+
+
+def test_system_column_is_left_out_when_the_template_prints_its_parts():
+    def _glm_4_1v(messages, **_kwargs):
+        user = messages[-2]["content"]
+        text = "".join(part.get("text", "") for part in user) if isinstance(user, list) else user
+        return "".join(
+            [*(str(turn["content"]) for turn in messages[:-2]), text, str(messages[-1]["content"])]
+        )
+
+    row = {"system": "Be brief.", "image": _image(), "messages": _messages()}
+    tokenizer = SimpleNamespace(chat_template = "x", apply_chat_template = _glm_4_1v)
+
+    assert _format([row], tokenizer = tokenizer) == [CHAT]
