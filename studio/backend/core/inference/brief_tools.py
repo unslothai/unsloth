@@ -96,6 +96,7 @@ def _short(tool: dict) -> dict:
 
 
 def brief_tools(tools: list[dict], room: float, tokens: float) -> list[dict]:
+    """Fit ``tools`` to ``room``, keeping as many in full as fit. Names, parameters, types and allowed values stay."""
     if not tools or tokens <= room:
         return tools
 
