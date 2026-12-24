@@ -357,7 +357,7 @@ class eager_scope:
 class plan_scope:
     """Per-thread: the decode plan ("graph" / "eager") Unsloth's generate() chose for the call it runs."""
 
-    __slots__ = ("plan", "_saved", "stage_prefill")
+    __slots__ = ("plan", "_saved", "stage_prefill", "_call")
 
     def __init__(
         self,
@@ -370,11 +370,47 @@ class plan_scope:
     def __enter__(self):
         self._saved = getattr(_TLS, "plan", None), getattr(_TLS, "stage_prefill", False)
         _TLS.plan, _TLS.stage_prefill = self.plan, self.stage_prefill
+        # What the host has read of this generate() call's inputs: position_bound(), full_mask().
+        self._call, _TLS.call = getattr(_TLS, "call", None), {}
         return self
 
     def __exit__(self, *exc):
         _TLS.plan, _TLS.stage_prefill = self._saved
+        _TLS.call = self._call
         return False
+
+
+def position_bound(position_ids, width):
+    """One past the largest position of a generate() step whose rows are width tokens long. None for the first step,
+    whose tensors can be the caller's own, and outside generate(). Every new token's position is the last one + 1, so
+    the host reads the GPU once per call: a read per token makes Python wait for this token to finish before it can
+    queue the next one."""
+    call = getattr(_TLS, "call", None)
+    if call is None:
+        return None
+    if "positions" not in call:
+        call["positions"] = (width, int(position_ids[..., -1:].max()) + 1)
+        return None
+    first_width, first = call["positions"]
+    return first + width - first_width
+
+
+def full_mask(attention_mask):
+    """Whether generate()'s 2D mask has no padding, read once per call: new tokens only add ones. None as in
+    position_bound()."""
+    call = getattr(_TLS, "call", None)
+    if call is None:
+        return None
+    if "full_mask" not in call:
+        call["full_mask"] = bool((attention_mask == 1).all())
+        return None
+    return call["full_mask"]
+
+
+def step_positions(position_ids):
+    """One past the largest position of a decode step, read on the host only when position_bound() did not run."""
+    bound = getattr(position_ids, "_unsloth_position_bound", None)
+    return int(position_ids.max()) + 1 if bound is None else bound
 
 
 def call_plan():
@@ -1681,10 +1717,8 @@ def decode_step(
         rope_len,
         getattr(getattr(attn0, "rotary_emb", None), "original_max_position_embeddings", rope_len),
     )
-    bound = getattr(position_ids, "_unsloth_position_bound", None)
-    if bound is None:
-        # Caller-supplied positions can exceed the KV length: one host read, as the eager step does.
-        bound = int(position_ids.max()) + 1
+    # Caller-supplied positions can exceed the KV length.
+    bound = step_positions(position_ids)
     if bound > rope_len:
         state.eager_steps += 1
         state.generation_epoch = -1

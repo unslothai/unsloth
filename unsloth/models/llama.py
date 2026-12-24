@@ -713,9 +713,12 @@ def _fast_prepare_inputs_for_generation(
             position_ids = original_attention_mask.long().cumsum(-1) - 1
             position_ids.masked_fill_(original_attention_mask == 0, 1)
             position_ids = position_ids[:, -seq_length:]
-            if _decode_graphs.enabled():
+            bound = _decode_graphs.position_bound(position_ids, original_attention_mask.shape[-1])
+            if bound is None and _decode_graphs.enabled():
                 # Positions from the mask stay below its length: graphed decode skips a host read.
-                position_ids._unsloth_position_bound = original_attention_mask.shape[-1]
+                bound = original_attention_mask.shape[-1]
+            if bound is not None:
+                position_ids._unsloth_position_bound = bound
             kwargs["position_ids"] = position_ids
         elif kwargs.get("cache_position", None) is not None:
             cp = kwargs["cache_position"]
@@ -723,7 +726,18 @@ def _fast_prepare_inputs_for_generation(
                 cp = cp.unsqueeze(0).expand(bs, -1)
             kwargs["position_ids"] = cp
     else:
-        kwargs["position_ids"] = _slice_position_ids(kwargs["position_ids"], seq_length)
+        # transformers 5.2+: generate() makes the positions and appends one per token.
+        position_ids = kwargs["position_ids"]
+        kwargs["position_ids"] = _slice_position_ids(position_ids, seq_length)
+        if position_ids.numel():
+            bound = _decode_graphs.position_bound(position_ids, position_ids.shape[-1])
+            if bound is not None:
+                kwargs["position_ids"]._unsloth_position_bound = bound
+
+    if attention_mask is original_attention_mask and getattr(attention_mask, "ndim", 0) == 2:
+        full = _decode_graphs.full_mask(attention_mask)
+        if full is not None:
+            attention_mask._unsloth_full = full
 
     result = {
         "attention_mask": attention_mask,
@@ -2184,7 +2198,7 @@ def _LlamaModel_fast_forward_inference(
         if static is not None:
             rotary_seq_len = static.rope_len
         else:
-            rotary_seq_len = int(position_ids.max().item()) + 1
+            rotary_seq_len = _decode_graphs.step_positions(position_ids)
             # LongRoPE picks factors from positions, as prefill does, not the (padded) KV length.
             if not isinstance(getattr(self.model, "rotary_emb", None), LongRopeRotaryEmbedding):
                 rotary_seq_len = max(kv_seq_len, rotary_seq_len)
@@ -2868,7 +2882,7 @@ def _decode_rotary_seq_len(rotary_emb, kv_seq_len, position_ids):
         and floor >= max_position_embeddings
     ):
         return kv_seq_len
-    return max(kv_seq_len, int(position_ids.max().item()) + 1)
+    return max(kv_seq_len, _decode_graphs.step_positions(position_ids))
 
 
 class _PerDeviceRopeCache:

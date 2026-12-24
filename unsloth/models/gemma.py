@@ -17,6 +17,7 @@ from .llama import (
     _rope_scaling_as_dict,
 )
 from .._gc_passes import collect_garbage
+from . import _decode_graphs
 from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, embedding_applies_scale
@@ -216,7 +217,7 @@ def GemmaModel_fast_forward_inference(
             attention_mask = attention_mask.eq(0)
 
     # Compute rotary_seq_len once to avoid a per-layer GPU-CPU sync from .item().
-    rotary_seq_len = max(kv_seq_len, int(position_ids.max().item()) + 1)
+    rotary_seq_len = max(kv_seq_len, _decode_graphs.step_positions(position_ids))
 
     next_decoder_cache = []
     block_swap = getattr(self.model.layers, "_unsloth_block_swap", None)
