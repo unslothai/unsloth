@@ -4,6 +4,7 @@
 """Smart App Control refuses a library with error 4551, often only on its first load. Simulated here: no Windows."""
 
 import ctypes
+import hashlib
 import importlib
 import importlib.resources
 import importlib.util
@@ -509,3 +510,85 @@ def test_cpu_training_with_an_optional_library_refused_for_good(tmp_path, packag
     assert "TRAINED 2" in done.stdout
     if package != "sklearn":  # transformers 5 imports scikit-learn only for assisted generation
         assert f"going on without {package}" in done.stderr
+
+
+_NVIDIA, _AMD = "int cuda;\n", 'hipLibSearchPaths[] = {"%s"};\n'
+_ENTRIES = {
+    "3.8": "def _compile_so(src, src_path, name, load_module = True):\n    return 'built here', name\n",
+    "3.7": "def compile_module_from_src(src, name, library_dirs = None):\n    return 'built here', name\n",
+}
+
+
+def _triton_loads(tmp_path, monkeypatch, entry, sources):
+    """What Triton gets for each (helper, source) once Unsloth's import hook has seen triton.runtime.build."""
+    module = _load()
+    monkeypatch.setattr(importlib.machinery, "EXTENSION_SUFFIXES", [".py"])
+    for folder, body in (("triton", ""), ("triton/runtime", ""), ("unsloth_triton_helper", "")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "__init__.py").write_text(body)
+    (tmp_path / "triton" / "runtime" / "build.py").write_text(_ENTRIES[entry])
+    for name, source in (
+        ("cuda_utils", _NVIDIA),
+        ("hip_utils", _AMD % "/*py_libhip_search_path*/"),
+    ):
+        folder = (
+            tmp_path / "unsloth_triton_helper" / hashlib.sha256(source.encode()).hexdigest()[:16]
+        )
+        folder.mkdir()
+        (folder / f"{name}.py").write_text(
+            "import os\nlibhip = os.environ.get('UNSLOTH_TRITON_LIBHIP')\nsigned = True\n"
+        )
+    for name in ("triton", "triton.runtime", "triton.runtime.build", "unsloth_triton_helper"):
+        monkeypatch.delitem(sys.modules, name, raising = False)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "meta_path", [module._Finder(), *sys.meta_path])
+    monkeypatch.delenv("UNSLOTH_TRITON_LIBHIP", raising = False)
+    build = importlib.import_module("triton.runtime.build")
+    if entry == "3.8":
+        return [build._compile_so(src = s.encode(), src_path = "x.c", name = n) for n, s in sources]
+    return [build.compile_module_from_src(src = s, name = n) for n, s in sources]
+
+
+@pytest.mark.parametrize("entry", _ENTRIES)
+def test_triton_loads_the_signed_helper_and_builds_only_what_is_missing(
+    tmp_path, monkeypatch, entry
+):
+    hip = _AMD % r"C:\\venv\\torch\\lib\\amdhip64_7.dll"
+    cuda, amd, newer, other = _triton_loads(
+        tmp_path,
+        monkeypatch,
+        entry,
+        [
+            ("cuda_utils", _NVIDIA.replace("\n", "\r\n")),
+            ("hip_utils", hip),
+            ("cuda_utils", "int a_newer_triton;\n"),
+            ("something_else", _NVIDIA),
+        ],
+    )
+    assert cuda.signed and amd.signed
+    assert amd.libhip == r"C:\venv\torch\lib\amdhip64_7.dll"
+    assert newer == ("built here", "cuda_utils") and other == ("built here", "something_else")
+
+
+def test_triton_builds_its_own_helper_when_the_signed_one_does_not_load(
+    tmp_path, monkeypatch, capsys
+):
+    folder = tmp_path / "site"
+    folder.mkdir()
+    sources = [("cuda_utils", _NVIDIA)]
+    monkeypatch.setattr(
+        importlib.util,
+        "module_from_spec",
+        _raise_for("cuda_utils", importlib.util.module_from_spec),
+    )
+    assert _triton_loads(folder, monkeypatch, "3.8", sources) == [("built here", "cuda_utils")]
+    assert "the signed one does not load" in capsys.readouterr().err
+
+
+def _raise_for(name, original):
+    def module_from_spec(spec):
+        if spec.name == name:
+            raise ImportError("DLL load failed")
+        return original(spec)
+
+    return module_from_spec

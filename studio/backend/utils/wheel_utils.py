@@ -193,6 +193,22 @@ def int8_gemm_wheel_url(env: dict[str, str] | None) -> str | None:
     )
 
 
+# studio/native_kernels/triton_helper: the C helper Triton compiles on each Windows PC, prebuilt and signed.
+TRITON_HELPER_DISTRIBUTION = "unsloth-triton-helper"
+TRITON_HELPER_VERSION = "1.0.0"
+
+
+def triton_helper_wheel_url() -> str | None:
+    """The signed Triton helper for this Windows PC, else None."""
+    platform = wheel_platform_tag()
+    if platform not in ("win_amd64", "win_arm64"):
+        return None
+    return (
+        f"{UNSLOTH_PREBUILT_RELEASE_BASE_URL}/{UNSLOTH_PREBUILT_RELEASE_TAG}/"
+        f"unsloth_triton_helper-{TRITON_HELPER_VERSION}-py3-none-{platform}.whl"
+    )
+
+
 def mamba_ssm_pure_wheel_url(env: dict[str, str] | None = None) -> str:
     """The extension-free mamba_ssm wheel (the same file for every environment)."""
     return (
