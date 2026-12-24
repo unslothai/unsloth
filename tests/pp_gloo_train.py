@@ -125,8 +125,17 @@ elif kind == "orpo":
     except ImportError:
         from trl.experimental.orpo import ORPOConfig as Config, ORPOTrainer as Trainer
     data = pairs
-elif kind == "grpo":
-    from trl import GRPOConfig as Config, GRPOTrainer as Trainer
+elif kind == "cpo":
+    try:
+        from trl import CPOConfig as Config, CPOTrainer as Trainer
+    except ImportError:
+        from trl.experimental.cpo import CPOConfig as Config, CPOTrainer as Trainer
+    data = pairs
+elif kind in ("grpo", "rloo"):
+    if kind == "grpo":
+        from trl import GRPOConfig as Config, GRPOTrainer as Trainer
+    else:
+        from trl import RLOOConfig as Config, RLOOTrainer as Trainer
     data = [dict(prompt = prompt(i)) for i in range(rows)]
     def reward(completions, **kwargs):
         texts = [c if isinstance(c, str) else c[0]["content"] for c in completions]

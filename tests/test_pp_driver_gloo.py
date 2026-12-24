@@ -101,6 +101,18 @@ def test_pp2_sft_with_another_loss_matches_one_process(args, tmp_path):
     same_training(two, one)
 
 
+@pytest.mark.parametrize("trainer", ["rloo", "cpo"])
+def test_pp2_more_trainers_match_one_process(trainer, tmp_path):
+    pytest.importorskip("trl")
+    checkpoint("llama", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = {k: v for k, v in GRPO.items() if k != "beta"} if trainer == "rloo" else {}
+    [one] = train(str(tmp_path), "one", path, trainer = trainer, args = args)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, trainer = trainer, args = args)
+    same_training(two, one, limit = 2e-4, loss = 1e-4)
+    _same_logs(two, one)
+
+
 @pytest.mark.parametrize("family", [f for f in MULTIMODAL if f != "gemma4_moe"])
 @pytest.mark.parametrize("trainer", ["dpo", "grpo"])
 def test_pp2_multimodal_checkpoints_train_on_text(trainer, family, tmp_path):
