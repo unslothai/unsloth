@@ -890,7 +890,8 @@ class _ModulePinner:
     ``_GroupPinner``, so the load, the request, Stop and Unload treat both alike. Without room for everything it does
     nothing, and each module pins on its first onload as before."""
 
-    late = False
+    # A clip starts without waiting: the prompt encodes meanwhile, and each module's first onload waits for its own pin.
+    late = True
 
     def __init__(
         self,
@@ -906,6 +907,7 @@ class _ModulePinner:
         self.after: list = []
         self.pinned = self.copied = 0
         self._left = list(modules)
+        self._settled = {id(m): threading.Event() for m in modules}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -955,8 +957,16 @@ class _ModulePinner:
                         self.pinned += done
                         self.copied += done
                     self._left = self._left[1:]
+                    self._settled[id(module)].set()
         finally:
             self._left = []
+            for settled in self._settled.values():
+                settled.set()
+
+    def wait(self, module: Any) -> None:
+        """Block until this thread no longer replaces ``module``'s weights; the modules after it may still be pinning."""
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._settled[id(module)].wait()
 
     def join(self, timeout: Optional[float] = None) -> bool:
         thread = self._thread
@@ -1100,7 +1110,7 @@ def _wrap_cpu_offload_hook(
             ref = state.pop("pinner", None)
             pinner = ref() if ref is not None else None
             if pinner is not None:
-                pinner.join()  # never read weights a background pin is replacing
+                pinner.wait(mod)  # never read weights a background pin is replacing
             for name, p in mod.named_parameters():
                 kept = host.get(name)
                 if kept is not None and (

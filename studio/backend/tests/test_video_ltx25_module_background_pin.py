@@ -124,6 +124,37 @@ def test_an_onload_waits_for_the_pin_that_replaces_its_weights(placed, monkeypat
     assert _locked(pipe.transformer)
 
 
+def test_a_clip_starts_beside_the_pin_and_each_module_waits_for_its_own(placed, monkeypatch):
+    """The prompt encodes while the denoiser is still being locked, and the connectors run without waiting for it."""
+    pipe = placed()
+    inside, release = threading.Event(), threading.Event()
+    real = dm._pin_host_weights
+
+    def slow(module, *args, **kwargs):
+        if module is pipe.transformer:
+            inside.set()
+            assert release.wait(30)
+        return real(module, *args, **kwargs)
+
+    monkeypatch.setattr(dm, "_pin_host_weights", slow)
+    dm.start_background_pins(pipe)
+    assert inside.wait(30)
+
+    def clip():
+        dm.finish_background_pins(pipe, include_late = False)  # as generate() does before it encodes
+        pipe.connectors._hf_hook.pre_forward(pipe.connectors, torch.zeros(1, 8))
+
+    started = threading.Thread(target = clip)
+    started.start()
+    started.join(10)
+    waited = started.is_alive()
+    release.set()
+    started.join(30)
+    assert not waited
+    dm.finish_background_pins(pipe)
+    assert all(_locked(m) for m in pipe.components.values())
+
+
 def test_unload_stops_the_pin_between_chunks(placed, monkeypatch):
     pipe = placed()
     inside, release = threading.Event(), threading.Event()
