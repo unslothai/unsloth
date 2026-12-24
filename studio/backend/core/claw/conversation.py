@@ -234,7 +234,7 @@ class Conversation:
         window = state.get("context")
         thread_id = await asyncio.to_thread(self.ensure_thread)
         context = claw.context("chat")
-        files = await asyncio.to_thread(memory_view.held, thread_id)
+        files = await asyncio.to_thread(memory_view.held, thread_id, window)
         system = await asyncio.to_thread(claw.system_prompt, "chat", context, None, window, files)
         history = await asyncio.to_thread(prompt.history_messages, thread_id, window = window)
         messages = [{"role": "system", "content": system}, *history]

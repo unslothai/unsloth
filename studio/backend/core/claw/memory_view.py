@@ -71,9 +71,9 @@ def gone() -> set[str]:
     return set(words)
 
 
-def held(thread_id: Optional[str]) -> Optional[dict[str, str]]:
+def held(thread_id: Optional[str], window: Optional[int]) -> Optional[dict[str, str]]:
     view = store.get_state(STATE_KEY, {}).get(thread_id or "")
-    return view["files"] if view else None
+    return view["files"] if view and view["key"][0] == window else None
 
 
 def update(thread_id: str, window: Optional[int]) -> tuple[dict[str, str], str]:

@@ -394,7 +394,10 @@ class ChatLane:
 
         claw = self.claw
         context.said = "\n".join(item["text"] or "" for item in queued)
-        files, note = await asyncio.to_thread(memory_view.update, thread_id, state.get("context"))
+        files, note = None, ""
+        # A smaller window is compacted so often that the memory might as well be read anew.
+        if (state.get("context") or fit.FIXED_MEMORY_FROM) >= fit.FIXED_MEMORY_FROM:
+            files, note = await asyncio.to_thread(memory_view.update, thread_id, state.get("context"))
         if note:
             await asyncio.to_thread(add_note, thread_id, queued[-1]["id"], "memory", note)
         system = await asyncio.to_thread(

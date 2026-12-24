@@ -838,6 +838,7 @@ async def test_a_corrected_or_forgotten_fact_is_not_brought_back(claw):
     await _send_in_window(service, "The phone number of my sister is 06-55512347.")
     workspace._write("USER.md", "- Home address: Tulpstraat 14, Delft\n- Sister: 06-55512347\n")
     await _send_in_window(service, "I moved, my home address is Kanaalweg 82 in Utrecht now.")
+    await _send_in_window(service, "Please forget the phone number of my sister, I do not want it here.")
     workspace._write("USER.md", "- Home address: Kanaalweg 82, Utrecht\n")
     service.conversation.new_thread()
     await _send_in_window(service, "What is my home address?")
@@ -845,3 +846,33 @@ async def test_a_corrected_or_forgotten_fact_is_not_brought_back(claw):
     assert "Kanaalweg" in asked and "Tulpstraat" not in asked
     await _send_in_window(service, "What is the phone number of my sister?")
     assert "55512347" not in script.calls[-1]["messages"][-1]["content"]
+
+
+async def test_a_note_lost_by_mistake_does_not_hide_the_newest_word(claw):
+    service, script, _ = claw
+    await _send_in_window(service, "The appointment with the notary is on Thursday at 14:40.")
+    await _send_in_window(service, "The appointment with the notary is on Friday at 9:05.")
+    workspace._write("USER.md", "- Notary: Friday at 9:05\n")
+    await _send_in_window(service, "Thanks.")
+    workspace._write("USER.md", "- Spare key: Annelies\n")
+    service.conversation.new_thread()
+    await _send_in_window(service, "When is my appointment with the notary?")
+    service.conversation.new_thread()
+    await _send_in_window(service, "When is my appointment with the notary?")
+    asked = script.calls[-1]["messages"][-1]["content"]
+    assert asked.index("Thursday") < asked.index("Friday") < asked.index("the one said later holds")
+
+
+async def test_a_small_window_reads_its_memory_anew(claw, monkeypatch):
+    service, script, _ = claw
+
+    async def small(keeper):
+        return {**await model_ready(keeper), "context": 8192}
+
+    monkeypatch.setattr(ModelKeeper, "model_state", small)
+    workspace._write("USER.md", "- Home address: Tulpstraat 14\n")
+    await _send_in_window(service, "Hello")
+    workspace._write("USER.md", "- Home address: Kanaalweg 82\n")
+    await _send_in_window(service, "Hello again")
+    messages = script.calls[-1]["messages"]
+    assert "Kanaalweg" in messages[0]["content"] and "Kanaalweg" not in messages[-1]["content"]
