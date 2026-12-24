@@ -429,15 +429,16 @@ class _ForkGate:
         with self._changed:
             self._computing -= 1
             self._changed.notify_all()
-            self._changed.wait_for(lambda: not self._forks, _FORK_WAIT_SECONDS)
-            self._computing += 1
+            try:
+                self._changed.wait_for(lambda: not self._forks, _FORK_WAIT_SECONDS)
+            finally:
+                self._computing += 1
 
     def before_fork(self) -> None:
         with self._changed:
             self._forks += 1
-            free = getattr(self._mine, "depth", 0) or self._changed.wait_for(
-                lambda: not self._computing, _FORK_WAIT_SECONDS
-            )
+            mine = 1 if getattr(self._mine, "depth", 0) else 0
+            free = self._changed.wait_for(lambda: self._computing <= mine, _FORK_WAIT_SECONDS)
         if not free:
             logging.getLogger(__name__).warning(
                 "Starting a process while a matrix product has been running for %.0f s.",
@@ -469,6 +470,9 @@ def _fresh_fork_gate() -> None:
 
 
 if hasattr(os, "register_at_fork"):
+    # Before ours for the same reason: while its hook holds, os.fork raises in every other thread.
+    with contextlib.suppress(Exception):
+        import filelock  # noqa: F401
     os.register_at_fork(
         before = lambda: _fork_gate.before_fork(),
         after_in_parent = lambda: _fork_gate.after_fork(),

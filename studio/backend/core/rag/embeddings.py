@@ -590,13 +590,11 @@ def _let_forks_wait(model) -> None:
             return forward(*args, **kwargs)
 
     model.forward = gated
-    lists = [
-        module
-        for module in (model.modules() if hasattr(model, "modules") else ())
-        if type(module).__name__ == "ModuleList"
-    ]
-    for layer in max(lists, key = len, default = ()):
-        layer.register_forward_pre_hook(lambda *_: let_waiting_forks_in())
+    # Every list: a model of text and pictures keeps the layers of each in its own.
+    for module in model.modules() if hasattr(model, "modules") else ():
+        if type(module).__name__ == "ModuleList":
+            for layer in module:
+                layer.register_forward_pre_hook(lambda *_: let_waiting_forks_in())
 
 
 def _get(model_name: str | None = None):

@@ -887,6 +887,110 @@ def test_forks_wait_for_one_layer_of_the_embedder():
     assert (pl._fork_gate._computing, pl._fork_gate._forks) == (0, 0)
 
 
+@_forks
+def test_a_fork_from_inside_a_product_waits_for_another_threads_product():
+    entered, order = threading.Event(), []
+
+    def product():
+        with pl.forks_wait():
+            entered.set()
+            time.sleep(0.5)
+            order.append("product")
+
+    worker = threading.Thread(target = product, daemon = True)
+    worker.start()
+    assert entered.wait(10)
+    with pl.forks_wait():
+        _fork()
+        order.append("fork")
+    worker.join(10)
+    assert order == ["product", "fork"]
+    assert (pl._fork_gate._computing, pl._fork_gate._forks) == (0, 0)
+
+
+def test_an_interrupted_step_leaves_the_count_right(monkeypatch):
+    """A count off by one would make every later start wait for the whole bound."""
+    gate = pl._ForkGate()
+
+    def interrupted(*_):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt), gate.computing():
+        gate._forks = 1
+        monkeypatch.setattr(gate._changed, "wait_for", interrupted)
+        gate.let_waiting_in()
+    assert gate._computing == 0
+
+
+_FORK_WHILE_A_START_WAITS = """
+import os, subprocess, sys, threading, time
+sys.path.insert(0, {backend!r})
+import utils.process_lifetime as pl
+import filelock
+
+with filelock.FileLock({lock!r}):
+    pass
+entered, leave = threading.Event(), threading.Event()
+
+
+def product():
+    with pl.forks_wait():
+        entered.set()
+        leave.wait(20)
+
+
+threading.Thread(target = product, daemon = True).start()
+entered.wait()
+start = threading.Thread(
+    target = lambda: subprocess.run(["true"], preexec_fn = lambda: None), daemon = True
+)
+start.start()
+while not pl._fork_gate._forks:
+    time.sleep(0.01)
+threading.Timer(0.5, leave.set).start()
+pid = os.fork()
+if not pid:
+    os._exit(0)
+os.waitpid(pid, 0)
+start.join(20)
+print("both", not start.is_alive())
+"""
+
+
+@_forks
+def test_os_fork_works_while_another_start_waits(tmp_path):
+    """filelock's fork hook makes os.fork raise in other threads; the sandbox check forks that way."""
+    pytest.importorskip("filelock")
+    code = _FORK_WHILE_A_START_WAITS.format(backend = str(_BACKEND), lock = str(tmp_path / "x.lock"))
+    run = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True, timeout = 90)
+    assert "both True" in run.stdout, run.stdout + run.stderr
+
+
+def test_every_list_of_layers_lets_a_fork_in(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from core.rag import embeddings
+
+    class TextAndPictures(torch.nn.Module):
+        device = torch.device("cpu")
+
+        def __init__(self):
+            super().__init__()
+            self.text = torch.nn.ModuleList([torch.nn.Identity() for _ in range(3)])
+            self.pictures = torch.nn.ModuleList([torch.nn.Identity() for _ in range(5)])
+
+        def forward(self, x):
+            for layer in [*self.text, *self.pictures]:
+                x = layer(x)
+            return x
+
+    let_in = []
+    monkeypatch.setattr(embeddings, "let_waiting_forks_in", lambda: let_in.append(1))
+    model = TextAndPictures()
+    embeddings._let_forks_wait(model)
+    assert model(1) == 1
+    assert len(let_in) == 8
+
+
 def test_an_embedder_on_the_gpu_keeps_no_fork_waiting():
     from core.rag import embeddings
 
