@@ -234,6 +234,7 @@ PERSIST_SOURCES = (
     "diffusion_int8_attention_triton.py",
     "diffusion_int8_attention_dispatch.py",
     "diffusion_qwenimage21_attn.py",
+    "diffusion_race_timing.py",
 )
 _PERSISTED: list = [None]
 WARM_TOKENS = 128
@@ -2009,6 +2010,33 @@ def _median_ms(fns: dict, rounds: int = 5) -> dict:
     return {name: sorted(ts)[len(ts) // 2] for name, ts in times.items()}
 
 
+def _race_ms(fns: dict, burst: bool = True) -> dict:
+    """``_median_ms`` for a race whose verdict is stored: at working clocks, best of alternating rounds."""
+    from .diffusion_race_timing import BURST_S, time_arms
+
+    _RACE.path = False
+    try:
+        return time_arms(fns, BURST_S if burst else 0.0)
+    finally:
+        _RACE.path = None
+
+
+def _implausible(ms: dict) -> bool:
+    """A loss at the large race size that comes from the card's clocks, not the kernel: INT8 wins at the small size,
+    where its fixed costs weigh more, or grew faster than tokens squared. 49 of 2522 logged NVIDIA races, all on one
+    RTX 5090; the 13 real losses, on other cards, grew at most 6x."""
+    rows = [ms.get(tokens) for tokens in RACE_TOKENS]
+    if not all(isinstance(row, dict) and {"int8", "incumbent"} <= set(row) for row in rows):
+        return False
+    large, small = rows
+    if large["int8"] < RACE_MARGIN * large["incumbent"]:
+        return False
+    growth = (RACE_TOKENS[0] / RACE_TOKENS[1]) ** 2
+    return (
+        small["int8"] < RACE_MARGIN * small["incumbent"] or large["int8"] > growth * small["int8"]
+    )
+
+
 def _long_aligned_keys(config: dict) -> int:
     """First long key count with a full last key tile: EVEN_K (a constexpr) makes it its own Triton binary."""
     long_keys = int(config["long_keys"])
@@ -2258,25 +2286,59 @@ def _check(
             out["long"] = long
     if not out["ok"] or not timed:
         return out
-    wins = {}
-    for tokens in RACE_TOKENS:
-        with torch.no_grad():
-            q, k, v = probe_inputs(device, dtype, tokens, heads, head_dim, seed = tokens)
-            fns = {
-                "incumbent": (lambda: incumbent(q, k, v))
-                if incumbent
-                else (lambda: native_attention(q, k, v)),
-                "int8": lambda: int8_attention(q, k, v),
-            }
-            try:
-                ms = _median_ms(fns)
-            except torch.OutOfMemoryError:
-                raise
-            except Exception as exc:  # noqa: BLE001 -- an incumbent that cannot be timed is kept
-                out["error"] = repr(exc)[:300]
-                return out
-        out["ms"][tokens] = {name: round(value, 4) for name, value in ms.items()}
-        wins[tokens] = ms["int8"] < RACE_MARGIN * ms["incumbent"]
+    from .diffusion_race_timing import Times, settle
+
+    def arms(q: Any, k: Any, v: Any) -> dict:
+        return {
+            "incumbent": (lambda: incumbent(q, k, v))
+            if incumbent
+            else (lambda: native_attention(q, k, v)),
+            "int8": lambda: int8_attention(q, k, v),
+        }
+
+    # both sizes up front: the host needs up to half a second for them, long enough for the card's clocks to drop
+    fns = {
+        tokens: arms(*probe_inputs(device, dtype, tokens, heads, head_dim, seed = tokens))
+        for tokens in RACE_TOKENS
+    }
+
+    def measure(first: bool) -> Times:
+        got, steady = Times(), True
+        for tokens in RACE_TOKENS:
+            with torch.no_grad():
+                ms = _race_ms(fns[tokens], burst = first and tokens == RACE_TOKENS[0])
+            got.update({(tokens, name): value for name, value in ms.items()})
+            steady = steady and getattr(ms, "steady", True)
+            got.awake_s = getattr(ms, "awake_s", got.awake_s)
+        got.steady = steady
+        return got
+
+    def rows(got: dict) -> dict:
+        return {
+            tokens: {name: got[(tokens, name)] for name in ("incumbent", "int8")}
+            for tokens in RACE_TOKENS
+        }
+
+    def beats(row: dict) -> bool:
+        return row["int8"] < RACE_MARGIN * row["incumbent"]
+
+    try:
+        best = settle(
+            measure,
+            lambda got: all(beats(row) for row in rows(got).values()),
+            lambda got: not _implausible(rows(got)),
+        )
+    except torch.OutOfMemoryError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- an incumbent that cannot be timed is kept
+        out["error"] = repr(exc)[:300]
+        return out
+    out["ms"] = {
+        tokens: {name: round(value, 4) for name, value in row.items()}
+        for tokens, row in rows(best).items()
+    }
+    out["settled"] = bool(best.settled)
+    wins = {tokens: beats(row) for tokens, row in rows(best).items()}
     large, small = RACE_TOKENS
     if wins[large]:
         out["min_tokens"] = 0 if wins[small] else (large + small) // 2
@@ -2290,6 +2352,8 @@ def _verdict_key(key: tuple) -> str:
 
 def _storable(found: dict) -> bool:
     long = found.get("long") or {}
+    if found.get("settled") is False:  # timed on a disturbed card: raced again at the next start
+        return False
     if found.get("error") or found.get("failed") or long.get("failed") or long.get("vblk_error"):
         return False
     return not (
@@ -2366,6 +2430,8 @@ def _adopt_verdict(index: int, dtype: Any, head_dim: int, key: tuple) -> Optiona
     found["ms"] = {
         int(t): v for t, v in (found.get("ms") or {}).items()
     }  # JSON keys come back as strings
+    if _implausible(found["ms"]):
+        return None
     if found.get("ok"):
         try:
             _warm(index, dtype, head_dim, impl, found)

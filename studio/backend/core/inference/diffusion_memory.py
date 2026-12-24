@@ -3152,9 +3152,9 @@ def plan_fits_total_capacity(plan: Any) -> bool:
     return int(required) <= budget
 
 
-def mps_plan_tight(plan: Any) -> bool:
-    """Whether an Apple MPS plan, which stays resident whatever it needs (unified memory), needs more than the 0.85
-    share of its budget a discrete plan stays resident in. False on every other device or when a size is unknown."""
+def mps_plan_tight(plan: Any, share: float = 0.85) -> bool:
+    """Whether an Apple MPS plan, which stays resident whatever it needs (unified memory), needs more than ``share``
+    of its budget (0.85: where a discrete plan stops staying resident). False on every other device or when a size is unknown."""
     try:
         if plan.device_memory.device != "mps":
             return False
@@ -3164,7 +3164,7 @@ def mps_plan_tight(plan: Any) -> bool:
         return False
     if required is None or budget is None:
         return False
-    return int(required) > int(int(budget) * 0.85)
+    return int(required) > int(int(budget) * share)
 
 
 def total_capacity_budget_mib(memory: DeviceMemory) -> Optional[int]:
@@ -11164,6 +11164,15 @@ def _offload_groups(module: Any) -> list:
             seen.add(id(group))
             groups.append(group)
     return groups
+
+
+def host_copied_ids(modules: Iterable[Any]) -> set:
+    return {
+        id(t)
+        for module in modules
+        for group in _offload_groups(module)
+        for t in getattr(group, "cpu_param_dict", None) or ()
+    }
 
 
 # Video loads only. "0" restores the per-tensor ``pin_memory()``.

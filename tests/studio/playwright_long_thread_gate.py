@@ -641,17 +641,18 @@ def main() -> int:
 
 
 def lint_has(browser, failures: list[str], details: list[str]) -> None:
-    """Static: no non-subject :has() rule in the built CSS beyond the allowlisted ones (_has_lint.py)."""
     scratch = browser.new_context()
     try:
         page = scratch.new_page()
         selectors: list[str] = []
         for css in sorted((DIST / "assets").glob("*.css")):
             text = css.read_text(encoding = "utf-8", errors = "replace")
-            if ":has(" in text:
+            if ":has(" in text or "[class" in text:
                 selectors += page.evaluate(has_lint.SELECTORS_JS, text)
     finally:
         scratch.close()
+    by_class = has_lint.class_attribute_offenders(selectors)
+    selectors = [s for s in selectors if ":has(" in s]
     found = has_lint.offenders(selectors)
     if os.environ.get("LONG_THREAD_HAS_LINT_WRITE") == "1":
         has_lint.write_allowlist(found)
@@ -668,6 +669,14 @@ def lint_has(browser, failures: list[str], details: list[str]) -> None:
         ),
         flush = True,
     )
+    if by_class:
+        failures.append(
+            f"{len(by_class)} CSS rule(s) put a [class*=...] attribute selector before a combinator "
+            '(`[class*="x"] Y`). Any class added to or removed from any element then restyles everything '
+            "inside it that Y could match, even where the rule never applies. Spell the classes out "
+            "(`.x Y`) or keep the attribute selector in the last compound"
+        )
+        details += [f"  non-subject [class*=]: {short(sel, 200)}" for sel in by_class[:8]]
     if new:
         failures.append(
             f"{len(new)} new CSS rule(s) put :has() before a combinator (`X:has(...) Y` / `X:has(...) > Y`). "

@@ -149,11 +149,11 @@ def test_the_switch_turns_persistence_off(machine, monkeypatch):
 def test_long_and_mid_races_persist_but_an_out_of_memory_loss_does_not(machine, monkeypatch):
     timed = []
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         timed.append(1)
         return {"incumbent": 10.0, "int8": 5.0}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     assert D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 16384)
@@ -161,13 +161,13 @@ def test_long_and_mid_races_persist_but_an_out_of_memory_loss_does_not(machine, 
     assert D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 16384)
     assert len(timed) == 1
 
-    def oom(fns, rounds = 5):
+    def oom(fns, burst = True):
         raise torch.OutOfMemoryError("CUDA out of memory")
 
-    monkeypatch.setattr(I, "_median_ms", oom)
+    monkeypatch.setattr(I, "_race_ms", oom)
     assert not D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 8192)
     machine["new_process"]()
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     assert D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 8192)
     assert len(timed) == 2
 
@@ -177,14 +177,14 @@ def test_a_transient_out_of_memory_race_is_retried_and_never_cached(machine, mon
     timed = []
     script = {"ooms": 1}
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         if script["ooms"]:
             script["ooms"] -= 1
             raise torch.OutOfMemoryError("CUDA out of memory")
         timed.append(1)
         return {"incumbent": 10.0, "int8": 5.0}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     # retried within the call: the second probe wins
@@ -421,7 +421,7 @@ def test_a_long_race_is_keyed_by_the_implementation_that_served_it(machine, monk
     serving = {"impl": "triton"}
     monkeypatch.setattr(I, "implementation", lambda index, hd: serving["impl"])
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         timed.append(serving["impl"])
         return (
             {"incumbent": 10.0, "int8": 5.0}
@@ -429,7 +429,7 @@ def test_a_long_race_is_keyed_by_the_implementation_that_served_it(machine, monk
             else {"incumbent": 5.0, "int8": 10.0}
         )
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     assert not D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 16384)

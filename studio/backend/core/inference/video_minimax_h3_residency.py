@@ -18,7 +18,7 @@ H3_DIT_RESIDENT_ENV = "UNSLOTH_H3_DIT_RESIDENT"
 H3_STREAM_WINDOW_GB = 1.5
 #   per million pixel-frames; measured peak reserved <= 0.039 (INT8, G4, up to 1344x768x192), 0.045 with slack
 H3_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.03
-#   picker tier keeps the old charge (new one validated only for residency + guard), so 12 GB cards keep GGUF
+#   picker tier keeps the old charge
 H3_PICKER_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.08
 #   fraction of the activations: 1-2 GB MLP buffers fragment the caching allocator (OOM at 1344x768x124 without it)
 H3_FRAGMENTATION_FRACTION = 0.5
