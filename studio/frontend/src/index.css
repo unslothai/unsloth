@@ -7952,7 +7952,8 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
   from { mask-image: none; }
   to { mask-image: linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem)), linear-gradient(#000, #000); }
 }
-/* Where view timelines are, the viewport stays unmasked so the composer keeps its blur while scrolling: each block fades itself.
+/* Where view timelines are, the viewport stays unmasked so the composer keeps its blur while scrolling: each block fades itself,
+   including the files panel and notices stacked above the composer surface.
    The bottom layout's greeting fades in its own box, since its block holds the announcement card and would be its backdrop root.
    WebKit (data-glass-layers) ignores no-clip, so it keeps the viewport fade. */
 @property --welcome-fade-cut {
@@ -7966,7 +7967,7 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
   }
   html[data-glass]:not([data-glass-layers]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-welcome-center > .aui-thread-welcome-spacer,
   html[data-glass]:not([data-glass-layers]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-welcome-center > .aui-thread-welcome-message:only-child > :not([data-composer-announcement]),
-  html[data-glass]:not([data-glass-layers]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-welcome-message :is(.unsloth-composer-surface, .glass-float-surface) {
+  html[data-glass]:not([data-glass-layers]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-welcome-message :is(.unsloth-composer-surface, .unsloth-files-panel, .glass-float-surface, .aui-composer-root > :not(.contents), .unsloth-composer-shell > [role="status"]) {
     mask-image: linear-gradient(to bottom, transparent calc(var(--welcome-fade-cut) - 1.5rem), #000 var(--welcome-fade-cut));
     mask-size: 100% calc(100% + 8rem);
     mask-position: 0 -4rem;
