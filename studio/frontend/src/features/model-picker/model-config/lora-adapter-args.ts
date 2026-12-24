@@ -214,15 +214,10 @@ export function withLoraScale(
   path: string,
   scale: number,
 ): string[] {
-  const trimmed = path.trim();
-  if (!trimmed) {
-    return [...(tokens ?? [])];
-  }
-  const rest = withoutLoraAdapter(tokens, trimmed) ?? [];
-  if (scale === 1) {
-    return withLoraAdapter(rest, trimmed);
-  }
-  return [...rest, "--lora-scaled", `${trimmed}:${scale}`];
+  const rest = withoutLoraAdapter(tokens, path) ?? [];
+  return scale === 1
+    ? withLoraAdapter(rest, path)
+    : [...rest, "--lora-scaled", `${path}:${scale}`];
 }
 
 export function loraArgsSignature(tokens: readonly string[] | null | undefined): string {

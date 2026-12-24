@@ -13,12 +13,15 @@ import { enText } from "./helpers/en-text.ts";
 import { installLocalStorageFake, readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-installLocalStorageFake();
+const { store, fireWindowEvent } = installLocalStorageFake();
 const { loraBaseKey, splitLoraChoicesByBase } = await import(
   "../src/features/model-picker/model-config/lora-base-match.ts"
 );
-const { loadLoraShelf, loraCollection, loraShelfSnapshot, normalizeShelf, saveLoraShelf, subscribeLoraShelf } = await import(
-  "../src/features/model-picker/model-config/lora-shelf.ts"
+const { modelLoras, useModelLorasStore } = await import(
+  "../src/features/model-picker/model-config/model-loras-store.ts"
+);
+const { normalizeModelIdentity } = await import(
+  "../src/features/model-picker/model-config/model-identity.ts"
 );
 
 const A = "/exports/qwen-pirate-lora-f16.gguf";
@@ -69,19 +72,19 @@ test("adapters are grouped by the base model they were trained from", () => {
   assert.deepEqual(other.map((c) => c.path), [B, "/c.gguf"]);
 });
 
-test("the extra args decide what is on and at what scale; the saved list only adds switched-off ones", () => {
-  const shelf = [
+test("the extra args decide what is on and at what scale; the remembered list only adds switched-off ones", () => {
+  const remembered = [
     { path: A, scale: 0.75 },
     { path: B, scale: 0.5 },
   ];
-  assert.deepEqual(loraCollection(shelf, ["--lora-scaled", `${B}:0.25`, "--lora", "/typed.gguf"]), [
+  assert.deepEqual(modelLoras(remembered, ["--lora-scaled", `${B}:0.25`, "--lora", "/typed.gguf"]), [
     { path: A, scale: 0.75, enabled: false },
     { path: B, scale: 0.25, enabled: true },
     { path: "/typed.gguf", scale: 1, enabled: true },
   ]);
   // Reset, a saved set without LoRA, or deleting the text turns them off instead of being undone.
   assert.deepEqual(
-    loraCollection(shelf, null).map((e) => [e.path, e.enabled]),
+    modelLoras(remembered, null).map((e) => [e.path, e.enabled]),
     [
       [A, false],
       [B, false],
@@ -96,43 +99,26 @@ test("switching an adapter off removes only its flag", () => {
   ]);
 });
 
-test("a stored list is cleaned of junk and duplicates", () => {
-  assert.deepEqual(
-    normalizeShelf([{ path: A, scale: 0.5 }, { path: A }, { path: "" }, null, { scale: 2 }, { path: B, scale: "x" }]),
-    [
-      { path: A, scale: 0.5 },
-      { path: B, scale: 1 },
-    ],
-  );
-  assert.deepEqual(normalizeShelf("nope"), []);
+test("adapters are remembered per model, under any spelling of its id", () => {
+  const { remember } = useModelLorasStore.getState();
+  const recall = (id: string) => useModelLorasStore.getState().byModel[normalizeModelIdentity(id)];
+  remember("org/one", [{ path: A, scale: 0.5 }]);
+  remember("C:\\models\\Qwen3.gguf", [{ path: B, scale: 1 }]);
+  remember("org/one", []);
+  remember("Org/Two", modelLoras([], ["--lora-scaled", `${A}:0.25`]));
+  assert.deepEqual(recall("org/one"), []);
+  assert.deepEqual(recall("C:/models/Qwen3.gguf"), [{ path: B, scale: 1 }]);
+  assert.deepEqual(recall("org/two"), [{ path: A, scale: 0.25 }]);
 });
 
-test("the list is kept per model across a page reload", () => {
-  saveLoraShelf("org/one", [{ path: A, scale: 0.5 }]);
-  saveLoraShelf("org/two", [{ path: B, scale: 1 }]);
-  assert.deepEqual(loadLoraShelf("org/one"), [{ path: A, scale: 0.5 }]);
-  saveLoraShelf("org/one", []);
-  assert.deepEqual(loadLoraShelf("org/one"), []);
-  assert.deepEqual(loadLoraShelf("org/two"), [{ path: B, scale: 1 }]);
-  // The same model under another spelling, as the other run settings match it.
-  assert.deepEqual(loadLoraShelf("Org/Two"), [{ path: B, scale: 1 }]);
-  saveLoraShelf("C:\\models\\Qwen3.gguf", [{ path: A, scale: 1 }]);
-  assert.deepEqual(loadLoraShelf("C:/models/Qwen3.gguf"), [{ path: A, scale: 1 }]);
-});
-
-test("a save reaches every open editor", () => {
-  const seen: (string | null)[] = [];
-  const stop = [1, 2].map(() => subscribeLoraShelf(() => seen.push(loraShelfSnapshot())));
-  saveLoraShelf("org/shared", [{ path: A, scale: 0.25 }]);
-  assert.equal(seen.length, 2);
-  assert.match(seen[0] ?? "", /"scale":0\.25/);
-  for (const unsubscribe of stop) {
-    unsubscribe();
-  }
-  saveLoraShelf("org/shared", []);
-  assert.equal(seen.length, 2);
-  const manager = readSrc("features/model-picker/components/lora-manager.tsx");
-  assert.match(manager, /useSyncExternalStore\(subscribeLoraShelf, loraShelfSnapshot\)/);
+test("another window's list is picked up instead of overwritten", () => {
+  const key = "unsloth_model_loras";
+  const saved = JSON.parse(store.get(key) ?? "");
+  saved.state.byModel["org/other-window"] = [{ path: B, scale: 0.75 }];
+  store.set(key, JSON.stringify(saved));
+  fireWindowEvent("storage", { key });
+  useModelLorasStore.getState().remember("org/one", [{ path: A, scale: 1 }]);
+  assert.deepEqual(JSON.parse(store.get(key) ?? "").state.byModel["org/other-window"], [{ path: B, scale: 0.75 }]);
 });
 
 test("the args signature ignores order and spelling, not scale", () => {

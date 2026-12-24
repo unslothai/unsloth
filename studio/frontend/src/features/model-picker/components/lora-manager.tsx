@@ -4,7 +4,7 @@
 import "@/i18n/en/surfaces";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import {
@@ -32,14 +32,8 @@ import {
   withoutLoraAdapter,
 } from "../model-config/lora-adapter-args";
 import { splitLoraChoicesByBase } from "../model-config/lora-base-match";
-import {
-  type LoraCollectionEntry,
-  loadLoraShelf,
-  loraCollection,
-  loraShelfSnapshot,
-  saveLoraShelf,
-  subscribeLoraShelf,
-} from "../model-config/lora-shelf";
+import { normalizeModelIdentity } from "../model-config/model-identity";
+import { type ModelLora, modelLoras, useModelLorasStore } from "../model-config/model-loras-store";
 import type { PerModelConfig } from "../model-config/per-model-config";
 
 const ROW_CLASS = "config-row flex min-h-8 items-center justify-between gap-3";
@@ -132,10 +126,9 @@ export function LoraManager({
     [loras, downloaded],
   );
   const args = config.llamaExtraArgs;
-  // The sidebar and the composer can both show this list.
-  useSyncExternalStore(subscribeLoraShelf, loraShelfSnapshot);
-  const shelf = loadLoraShelf(modelKey);
-  const collection = loraCollection(shelf, args);
+  const remembered = useModelLorasStore((s) => s.byModel[normalizeModelIdentity(modelKey)]);
+  const remember = useModelLorasStore((s) => s.remember);
+  const collection = modelLoras(remembered ?? [], args);
   const inCollection = new Set(collection.map((e) => e.path));
   const { matching, other } = splitLoraChoicesByBase(
     choices.filter((c) => !inCollection.has(c.path)),
@@ -153,19 +146,15 @@ export function LoraManager({
     ? t("modelConfigPage.lora.otherPath")
     : t("modelConfigPage.lora.path");
 
-  const setEntry = (entry: LoraCollectionEntry) => {
+  const setEntry = (entry: ModelLora) => {
     const { path, scale, enabled } = entry;
-    saveLoraShelf(
-      modelKey,
-      collection.some((e) => e.path === path)
-        ? collection.map((e) => (e.path === path ? entry : e))
-        : [...collection, entry],
-    );
+    const current = collection.find((e) => e.path === path);
     if (enabled) {
       update({ llamaExtraArgs: withLoraScale(args, path, scale) });
-    } else if (collection.some((e) => e.path === path && e.enabled)) {
+    } else if (current?.enabled) {
       update({ llamaExtraArgs: withoutLoraAdapter(args, path) });
     }
+    remember(modelKey, current ? collection.map((e) => (e === current ? entry : e)) : [...collection, entry]);
   };
 
   const attach = (path: string) => {
@@ -180,11 +169,11 @@ export function LoraManager({
     setPathDraft("");
     setOtherOpen(false);
   };
-  const remove = ({ path, enabled }: LoraCollectionEntry) => {
-    saveLoraShelf(modelKey, collection.filter((e) => e.path !== path));
-    if (enabled) {
-      update({ llamaExtraArgs: withoutLoraAdapter(args, path) });
+  const remove = (entry: ModelLora) => {
+    if (entry.enabled) {
+      update({ llamaExtraArgs: withoutLoraAdapter(args, entry.path) });
     }
+    remember(modelKey, collection.filter((e) => e !== entry));
   };
 
   const choiceItems = (list: typeof matching) =>
