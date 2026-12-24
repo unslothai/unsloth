@@ -971,7 +971,11 @@ def _packed_rows_verdict(
     if next(target.parameters(), None) is None or not isinstance(vocab, int) or vocab < 20:
         return None
     if known and any(p.is_meta or hasattr(p, "ds_id") for p in target.parameters()):
-        return None  # Offloaded or ZeRO-3 weights: a forward outside the trainer's own wrappers cannot run.
+        # Offloaded or ZeRO-3 weights: a forward outside the trainer's own wrappers cannot run.
+        model_type = str(getattr(model_config, "model_type", "") or "").removesuffix("_text")
+        if mrope and model_type not in _PROCESSOR_TEXT_PACKING_MROPE_MODELS:
+            raise RuntimeError("the weights of this mRoPE model are offloaded or partitioned")
+        return None
     cache = getattr(target, "_unsloth_packed_rows_verdicts", None)
     key = (getattr(text_config, "_attn_implementation", None), bool(hybrid), packed_lengths)
     if isinstance(cache, dict) and key in cache:

@@ -223,6 +223,16 @@ def test_remote_code_that_mixes_documents_falls_back_to_padded_rows(packing):
     assert not trainer.args.padding_free and not trainer.args.packing
 
 
+@pytest.mark.parametrize("asked", [(True, None), (False, True), (False, None)])
+@pytest.mark.parametrize("name", ["qwen2_vl", "qwen2_5_vl"])
+def test_mrope_weights_that_cannot_be_probed_train_on_padded_rows(name, asked):
+    model = _qwen_vl(name)
+    for index, param in enumerate(model.parameters()):
+        param.ds_id = index
+    trainer = _trainer(model, *asked)
+    assert not trainer.args.padding_free and not trainer.args.packing
+
+
 def test_probe_ignores_functional_attention_dropout():
     model = _qwen_vl("qwen3_vl")
     attention = [
