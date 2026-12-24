@@ -1010,7 +1010,7 @@ def bake_into_module_(
 SIDE_BRANCH_ENV = "UNSLOTH_VIDEO_LORA_SIDE_BRANCH"
 SIDE_BRANCH_ADAPTER = "unsloth_video_lora"
 SIDE_BRANCH_ATTR = "_unsloth_lora_side_branch"
-# On the pipe: every LoRA of the build with its strength, those set to 0 included.
+# Zero strengths included, unlike BAKED_SPECS_ATTR.
 SIDE_BRANCH_SPECS_ATTR = "_unsloth_side_branch_specs"
 
 
@@ -1037,8 +1037,7 @@ def _side_branch_factors(
     family: Optional[str],
     keep_zero: bool = False,
 ) -> tuple[dict, set]:
-    """``({layer: (A, B)}, native int8 layer types)`` of ``files``, stacked along the rank, each file's ``scale *
-    weight`` in ``B``. Validates every layer."""
+    """``({layer: (A, B)}, native int8 layer types)``, validated and stacked along the rank."""
     import torch
 
     from .diffusion_native_quant import NATIVE_INT8, is_native_linear
@@ -1145,7 +1144,7 @@ def attach_side_branch_(
 
 
 STRENGTH_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_STRENGTH_IN_PLACE"
-# On the pipe of an attached side branch: (what the load asked for, ((id, path, size, time), ...) in stacking order).
+# (what the load asked for, ((id, path, size, time), ...) in stacking order)
 SIDE_BRANCH_SOURCE_ATTR = "_unsloth_side_branch_source"
 
 
@@ -1158,7 +1157,6 @@ def side_branch_source(request: tuple, specs: Any, paths: Iterable[str]) -> tupl
 
 
 def names_side_branch(pipe: Any, loras: Any) -> bool:
-    """Whether ``loras`` lists the adapters of the attached side branch, whatever their strengths (0 included)."""
     import os
 
     source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None)
@@ -1173,8 +1171,8 @@ def names_side_branch(pipe: Any, loras: Any) -> bool:
 def strength_change_files(
     pipe: Any, request: Optional[tuple], loras: Any, baked: tuple
 ) -> Optional[list[tuple[str, float]]]:
-    """``[(path, new strength), ...]`` when a load asks for the resident side-branch build with nothing but other
-    strengths, else None. ``baked``: the adapters above 0 as this load resolved them."""
+    """``[(path, new strength), ...]`` when only strengths differ from the resident build, else None. ``baked``: the
+    adapters above 0 as this load resolved them."""
     specs = normalize_specs(loras)
     if not names_side_branch(pipe, loras) or specs == getattr(pipe, SIDE_BRANCH_SPECS_ATTR, None):
         return None
@@ -1197,10 +1195,8 @@ def rescale_side_branch_(
     label: str = "denoiser",
     family: Optional[str] = None,
 ) -> int:
-    """Give an attached side branch the strengths in ``files``, whose order must be the attached one: every ``B`` is
-    rewritten in its own storage with the values ``attach_side_branch_`` would build, on the device and in the host
-    copies streamed blocks are read from. Compiled code and shapes stay; strength 0 leaves zeros. Not while a render
-    runs. Raises before the first write when the layers do not match."""
+    """Rewrite every ``B`` in its own storage, device and host copies alike, as ``attach_side_branch_`` would build it
+    for ``files`` (in the attached order). Not while a render runs. Raises before the first write on a mismatch."""
     import torch
 
     from .diffusion_memory import _BG_PIN_ATTR, _offload_groups

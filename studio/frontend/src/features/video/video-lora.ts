@@ -58,8 +58,7 @@ export function videoLoraReloadNeeded(
   return specKey(videoLoraSpecs(selection)) !== specKey(bakedVideoLoraSpecs(status));
 }
 
-/** True when an unmerged (side-branch) build holds the picker's LoRAs at other strengths, 0 included: the backend
- * then changes them in the loaded model. */
+/** True when the backend can apply the picker to the loaded model: an unmerged build, same LoRAs, other strengths. */
 export function videoLoraStrengthOnly(
   selection: readonly LoraSpecInput[],
   status: VideoStatus | null | undefined,

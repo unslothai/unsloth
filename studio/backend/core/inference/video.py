@@ -16949,8 +16949,7 @@ class VideoBackend:
         token: Optional[int],
         cancel_event: Any = None,
     ) -> bool:
-        """Apply a load that differs from the resident MiniMax-H3 build only in its LoRA strengths without loading
-        anything. False: load as usual."""
+        """Apply a load that only changes LoRA strengths to the resident MiniMax-H3 build. False: load as usual."""
         state = self._state
         loras = asked.get("loras")
         if state is None or not video_lora.names_side_branch(state.pipe, loras):
@@ -16975,7 +16974,6 @@ class VideoBackend:
                 self._active_generate_cancel.set()
             self._teardown_waiters += 1
         try:
-            # The running clip leaves first, as before a reload.
             with self._generate_lock:
                 with self._lock:
                     if token is not None and token != self._load_token:
