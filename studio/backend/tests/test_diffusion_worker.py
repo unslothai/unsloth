@@ -172,6 +172,12 @@ _FAKE = textwrap.dedent(
 
             return _pinned_checkpoint.get(), oom_split_blocked(), current_batch_rows()
 
+        def hub(self):
+            from utils.hf_cache_settings import get_hf_cache_paths
+
+            offline = [os.environ.get(n) for n in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")]
+            return str(get_hf_cache_paths().hub_cache), offline
+
         def planned_ordinal(self):
             from core.inference.diffusion_device import _PLANNED_ORDINAL, _UNPLANNED
 
@@ -449,6 +455,44 @@ def test_a_card_pinned_to_none_is_not_unplanned(backend):
         assert backend.planned_ordinal() is None
     finally:
         _PLANNED_ORDINAL.reset(token)
+
+
+def test_a_changed_cache_folder_reaches_a_running_worker(backend, monkeypatch, tmp_path):
+    from utils import hf_cache_settings
+
+    pid = backend.status()["pid"]
+    for name in ("one", "two"):
+        hub = tmp_path / name / "hub"
+        monkeypatch.setitem(hf_cache_settings._EXPLICIT_CACHE_ENV, "HF_HUB_CACHE", str(hub))
+        hf_cache_settings._invalidate_cache_views()
+        assert backend.hub()[0] == str(hub.resolve())
+    assert backend.status()["pid"] == pid
+
+
+def test_a_worker_started_in_an_offline_guard_is_not_offline_for_life(fake_dir, monkeypatch):
+    from utils.utils import force_hf_offline
+    for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        monkeypatch.delenv(name, raising = False)
+    with force_hf_offline():
+        proxy = DiffusionWorkerBackend(_client(fake_dir))
+        try:
+            assert proxy.hub()[1] == [None, None]
+        finally:
+            proxy.shutdown()
+
+
+@pytest.mark.parametrize("reserved, flushes", [(2 << 30, 2), (64 << 20, 0)])
+def test_the_servers_unused_vram_is_released_first(backend, monkeypatch, reserved, flushes):
+    import utils.hardware
+    from core.inference import diffusion_worker
+
+    stats = {"memory_reserved": [reserved], "memory_allocated": [0]}
+    monkeypatch.setattr(diffusion_worker, "_memory_stat", stats.__getitem__)
+    flushed = []
+    monkeypatch.setattr(utils.hardware, "clear_gpu_cache", lambda: flushed.append(True))
+    backend.generate(steps = 1)
+    backend.begin_load("repo")
+    assert len(flushed) == flushes
 
 
 def test_images_finished_before_a_stop_are_saved_by_the_server(backend):

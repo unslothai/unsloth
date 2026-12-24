@@ -75,6 +75,8 @@ _HUB_ENV = (
     "NO_PROXY",
     "no_proxy",
 )
+# A flush can be slow on a busy card, so small caches stay.
+_IDLE_CACHE_BYTES = 256 << 20
 # Request scopes the backend reads during a call: (module, ContextVar).
 _CONTEXT_VARS = (
     ("core.inference.diffusion_families", "_pinned_checkpoint"),
@@ -128,7 +130,11 @@ def _enter_context(context: dict[tuple[str, str], Any]) -> None:
 
 
 def _hub_env() -> dict[str, Optional[str]]:
-    return {name: os.environ.get(name) for name in _HUB_ENV}
+    from utils.hf_cache_settings import get_hf_cache_paths
+
+    paths = get_hf_cache_paths()
+    env = {name: os.environ.get(name) for name in _HUB_ENV}
+    return {**env, "HF_HUB_CACHE": str(paths.hub_cache), "HF_XET_CACHE": str(paths.xet_cache)}
 
 
 _hub_env_lock = threading.Lock()
@@ -136,16 +142,20 @@ _hub_env_lock = threading.Lock()
 
 def _enter_hub_env(env: dict[str, Optional[str]]) -> None:
     with _hub_env_lock:
-        if env == _hub_env():
+        if all(os.environ.get(name) == value for name, value in env.items()):
             return
         for name, value in env.items():
             if value is None:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
-        from utils import hub_settings
+        from utils import hf_cache_settings, hub_settings
         from utils.utils import reset_hf_reachability_cache
 
+        # This process took the paths it started with as fixed by the environment.
+        for name in ("HF_HUB_CACHE", "HF_XET_CACHE"):
+            hf_cache_settings._EXPLICIT_CACHE_ENV[name] = env[name]
+        hf_cache_settings._invalidate_cache_views()
         hub_settings._refresh_imported_hub_libraries()
         reset_hf_reachability_cache()
 
@@ -241,7 +251,10 @@ class DiffusionWorkerClient:
         return session.proc.pid if session is not None and session.dead is None else None
 
     def _child_env(self) -> dict[str, str]:
-        env = dict(os.environ if self._env is None else self._env)
+        from utils.hf_cache_settings import get_hf_cache_paths
+
+        # Not a plain copy: an offline guard open now would keep the worker offline for life.
+        env = get_hf_cache_paths().child_env(self._env)
         env[_CHILD_ENV] = "1"
         env.pop("UNSLOTH_DIFFUSION_WORKER", None)
         env["PYTHONPATH"] = os.pathsep.join(
@@ -631,6 +644,8 @@ class DiffusionWorkerBackend:
         if isinstance(value, tuple) and len(value) == 3 and value[0] == _CALLABLE:
 
             def forward(*args: Any, **kwargs: Any) -> Any:
+                if name == "begin_load":
+                    _release_cached_vram()
                 return self._client.call(name, *args, account = self._account(), **kwargs)
 
             forward.__name__ = name
@@ -736,6 +751,7 @@ class DiffusionWorkerBackend:
             object.__setattr__(self, "_in_flight", self._in_flight + 1)
             self._holders.append(cancel)
         try:
+            _release_cached_vram()
             call_id, pending = self._client.submit(
                 "generate",
                 kwargs,
@@ -931,20 +947,28 @@ def _ref_ident(name: str, value: Any) -> str:
         return ident
 
 
-def _memory_reserved() -> list[int]:
+def _memory_stat(stat: str) -> list[int]:
     torch = sys.modules.get("torch")
     for name in ("cuda", "xpu"):
         device = getattr(torch, name, None)
         if device is not None and device.is_available():
-            return [int(device.memory_reserved(i)) for i in range(device.device_count())]
+            return [int(getattr(device, stat)(i)) for i in range(device.device_count())]
     return []
 
 
+def _memory_reserved() -> list[int]:
+    return _memory_stat("memory_reserved")
+
+
 def _release_cached_vram() -> None:
-    """Another model is about to run on this card from the server, which cannot reuse this allocator's cache."""
-    if any(_memory_reserved()):
-        from utils.hardware import clear_gpu_cache
-        clear_gpu_cache()
+    """The other process is about to run a model and cannot reuse this allocator's cache."""
+    try:
+        pairs = zip(_memory_reserved(), _memory_stat("memory_allocated"))
+        if any(reserved - used >= _IDLE_CACHE_BYTES for reserved, used in pairs):
+            from utils.hardware import clear_gpu_cache
+            clear_gpu_cache()
+    except Exception as exc:  # noqa: BLE001 - the run may still fit
+        sys.stderr.write(f"image worker: could not release cached VRAM: {exc}\n")
 
 
 def _encode_attr(name: str, value: Any) -> Any:
@@ -1052,10 +1076,7 @@ def serve(target: Any, stdin, stdout) -> None:
                 name, blocking, timeout = payload
                 value = getattr(target, name).acquire(blocking, timeout)
                 if value and name == "_generate_lock":
-                    try:
-                        _release_cached_vram()
-                    except Exception:  # noqa: BLE001 - the lock is held either way
-                        pass
+                    _release_cached_vram()
             elif op == "unlock":
                 value = getattr(target, payload[0]).release()
             elif op == "locked":
