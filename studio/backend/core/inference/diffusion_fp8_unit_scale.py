@@ -497,6 +497,31 @@ def _triton_status_kinds(tg: Any, index: Any) -> str:
     return "+".join(names) or "none"
 
 
+def shift_weights_for_short_sums(pipe: Any, logger: Any = None) -> int:
+    """Shift fp8 weights on short-sum cards, except host-copied ones: a later pin restores their unshifted codes."""
+    cards = _STATE.get("triton_acc16") or ()
+    if not cards:
+        return 0
+    try:
+        from . import diffusion_fp8_triton_gemm as tg
+
+        parts = [
+            c
+            for c in dict(getattr(pipe, "components", None) or {}).values()
+            if hasattr(c, "modules")
+        ]
+        from .diffusion_memory import host_copied_ids
+
+        n = tg.shift_weights((m for c in parts for m in c.modules()), cards, host_copied_ids(parts))
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.warning("fp8: weights not prepared for short sums: %s", exc)
+        return 0
+    if logger is not None:
+        logger.info("fp8: %d weight(s) prepared for short fp16 sums", n)
+    return n
+
+
 def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
     """Patch torchao addmm; idempotent, False when off, no qualifying GPU, or layout moved."""
     if _STATE["installed"]:
@@ -572,6 +597,15 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
             frozenset(),
             None,
         )
+    triton_acc16 = frozenset()
+    if tg is not None:
+        triton_acc16 = frozenset(i for i in sorted(triton_compiled) if tg.verify_acc16(i))
+        if logger is not None and triton_acc16:
+            logger.info(
+                "fp8: short fp16 sums on cuda:%s (%s=0 disables)",
+                ",".join(str(i) for i in sorted(triton_acc16)),
+                tg.ACC16_ENV,
+            )
     # Live eager set: an OOM-deferred self-check that passes later joins it from an eager call, and eager calls read
     # the accuracy verdicts live. Traced calls read only the frozen install-time kinds, which the compile tag names.
     live_eager = set(triton_eager)
@@ -649,6 +683,13 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     and tg.eligible(a_data, a_scale, b_data, b_scale, bias, output_dtype)
                     and not tg.card_failed(index)
                 ):
+                    short = (
+                        {"acc16": True}
+                        if index in triton_acc16
+                        and output_dtype == torch.bfloat16
+                        and tg.acc16_eligible(a_data)
+                        else {}
+                    )
                     return tg.traced_gemm(
                         a_data,
                         a_scale,
@@ -658,6 +699,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                         output_dtype,
                         fast_accum = bool(use_fast_accum),
                         acc_fp32 = index in fp32_acc,
+                        **short,
                     )
             else:
                 if index in pending["eager"] or index in pending["accuracy"]:
@@ -667,7 +709,17 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     and tg.accurate(index, output_dtype, use_fast_accum)
                     and tg.eligible(a_data, a_scale, b_data, b_scale, bias, output_dtype)
                 ):
-                    out = tg.eager_gemm(a_data, a_scale, b_data, b_scale, bias, output_dtype)
+                    short = (
+                        {"acc16": True}
+                        if index in triton_acc16
+                        and output_dtype == torch.bfloat16
+                        and tg.acc16_eligible(a_data)
+                        and tg.acc16_ready(a_data, b_data.t())
+                        else {}
+                    )
+                    out = tg.eager_gemm(
+                        a_data, a_scale, b_data, b_scale, bias, output_dtype, **short
+                    )
                     if out is not None:
                         _COUNTS["triton_gemm"] += 1
                         return out
@@ -729,6 +781,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         triton_eager = live_eager,
         triton_compiled = triton_compiled,
         triton_kinds = triton_kinds,
+        triton_acc16 = triton_acc16,
         triton_pending = pending,
     )
     # Only a fallback install changes the tag: an sm_89 / force install keys exactly as before.
@@ -746,6 +799,8 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         )
         # The request kinds traced to the kernel: graphs from installs with other verdicts must not share a cache entry.
         missing_tag += f":kinds={'+'.join(_kind_names(triton_kinds))}"
+        if triton_acc16:
+            missing_tag += f":shortw={'+'.join(str(i) for i in sorted(triton_acc16))}-{tg._ACC16_K}"
     _set_compile_cache_tag(f"{min_rows}{':force' if force else ''}{missing_tag}")
     if logger is not None:
         try:
@@ -788,6 +843,7 @@ def uninstall() -> None:
             triton_eager = frozenset(),
             triton_compiled = frozenset(),
             triton_kinds = frozenset(),
+            triton_acc16 = frozenset(),
             triton_pending = None,
         )
         _set_compile_cache_tag(None)
