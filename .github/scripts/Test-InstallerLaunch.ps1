@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-<#
-.SYNOPSIS
-    Would Windows refuse to start these installers?
-
-.DESCRIPTION
-    A file scan is not enough: v0.1.941-beta scanned clean while Defender blocked it on launch and
-    Smart App Control refused it (#25581). Each installer is copied to Downloads with a
-    mark-of-the-web, its process is created suspended and killed (no installer code runs), and it is
-    read back, as the in-app updater does.
-
-    Exit 0: every installer may start. 1: at least one is refused. 2: this machine cannot tell.
-#>
+<# Would Windows refuse to start these installers, not just scan them (#25581)? Exit 0: all may start. 1: at least one is refused. 2: this machine cannot tell. #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string[]]$Path,
@@ -25,7 +14,8 @@ param(
 $ErrorActionPreference = 'Continue'
 $ciLog = 'Microsoft-Windows-CodeIntegrity/Operational'
 $defenderLog = 'Microsoft-Windows-Windows Defender/Operational'
-$blockedErrors = @(225, 226, 4551)  # virus found, virus removed, Application Control
+# Virus found, virus removed, Application Control policy, then its bad reputation verdicts.
+$blockedErrors = @(225, 226, 4551, 4556, 4557, 4558)
 
 Add-Type -TypeDefinition @'
 using System;
@@ -91,17 +81,18 @@ function New-UnsignedProgram([string]$File) {
 $downloads = Join-Path $env:USERPROFILE 'Downloads'
 New-Item -ItemType Directory -Force -Path $downloads | Out-Null
 
-# Hosted images exclude C:\ and D:\ and turn protection or cloud lookups off; both guards need them.
+# A user's defaults: hosted images turn all of this off, the release's scan step raises the cloud level.
 if ($env:GITHUB_ACTIONS) {
     foreach ($x in 'C:\', 'D:\', $downloads) { Remove-MpPreference -ExclusionPath $x -ErrorAction SilentlyContinue }
     foreach ($try in 1..5) {
-        Set-MpPreference -DisableRealtimeMonitoring $false -DisableIOAVProtection $false -MAPSReporting Advanced -ErrorAction SilentlyContinue
+        Set-MpPreference -DisableRealtimeMonitoring $false -DisableIOAVProtection $false -DisableBehaviorMonitoring $false `
+            -DisableBlockAtFirstSeen $false -MAPSReporting Advanced -SubmitSamplesConsent SendSafeSamples -CloudBlockLevel Default -ErrorAction SilentlyContinue
         if ((Get-MpComputerStatus -ErrorAction SilentlyContinue).RealTimeProtectionEnabled) { break }
         Start-Sleep (3 * $try)
     }
 }
 
-# Both guards ask Microsoft's cloud about a file. Without it a signed installer is simply allowed.
+# Both guards ask Microsoft's cloud; without it a signed installer is simply allowed.
 $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
 $cloud = $false
 foreach ($try in 1..6) {
@@ -112,7 +103,7 @@ foreach ($try in 1..6) {
 }
 Write-Host "Microsoft cloud lookups work: $cloud"
 
-# A machine that refuses nothing says nothing, so each half needs a control that is refused.
+# A guard that refuses nothing proves nothing: each half needs a control file it refuses.
 $measured = $false
 if ($SmartAppControl) {
     & wevtutil.exe sl $ciLog /e:true 2>$null
@@ -144,14 +135,18 @@ $rows = foreach ($p in $Path) {
     $leaf = Split-Path $p -Leaf
     # Each copy has a name of its own, so an event can only be about it.
     # A cloud lookup that times out lets the file start, so one "allowed" is not believed.
+    $started = $false
     foreach ($try in 1..3) {
         $r = Test-Start $p ('{0}-{1}' -f [guid]::NewGuid().ToString('N').Substring(0, 8), $leaf)
+        $started = $started -or -not $r.start
         if ($r.refused) { break }
     }
+    # Any other error every time (a damaged installer) is no start either.
+    $refused = $r.refused -or -not $started
     $sha = (Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash
     $why = (@($r.threat, $(if ($r.policy) { "status $($r.policy)" }), $(if ($r.start) { "start error $($r.start)" }), $(if ($r.read) { "read error $($r.read)" })) | Where-Object { $_ }) -join ', '
-    if ($r.refused) { Write-Host "::error::$guard refuses to start ${leaf}: $why (try $try)" } else { Write-Host "allowed: $leaf" }
-    [pscustomobject]@{ guard = $guard; file = $leaf; refused = $r.refused; reason = $why; sha256 = "$sha".ToLowerInvariant() }
+    if ($refused) { Write-Host "::error::$guard refuses to start ${leaf}: $why (try $try)" } else { Write-Host "allowed: $leaf" }
+    [pscustomobject]@{ guard = $guard; file = $leaf; refused = $refused; reason = $why; sha256 = "$sha".ToLowerInvariant() }
 }
 if ($Report) { ConvertTo-Json @($rows) | Set-Content -LiteralPath $Report -Encoding utf8 }
 if (@($rows | Where-Object refused)) { exit 1 }

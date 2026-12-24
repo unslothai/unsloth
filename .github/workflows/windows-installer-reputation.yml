@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-# Does Windows still let people start the released installers? Microsoft's cloud verdict on a file can
-# change after it is published: v0.1.941-beta passed its release checks and was blocked hours later
-# (#25581). Red means users are being refused right now; the job summary says what to do.
+# Re-check released installers: a cloud verdict can flip after publishing (#25581).
 
 name: Windows installer reputation
 
@@ -35,8 +33,7 @@ jobs:
       (github.event_name != 'schedule' || github.repository == 'unslothai/unsloth')
       && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     name: ${{ matrix.guard }} (${{ matrix.machine }})
-    # Only a refusal is red, and the verdict job decides that: these machines sometimes hang for good
-    # once Smart App Control is on, so that half runs on two.
+    # Machines can hang for good with Smart App Control on, so only the verdict job decides red.
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -63,8 +60,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:RUNNER_TEMP 'installers'
-          # Kept out of reach of a quarantine; the check starts copies from Downloads.
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          # lint-allow: AV006 keeps the downloads out of quarantine; the check starts copies from Downloads
           Add-MpPreference -ExclusionPath $dir
           $tag = $env:RELEASE_TAG
           if (-not $tag) { $tag = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name }

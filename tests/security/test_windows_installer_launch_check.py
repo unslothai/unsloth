@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The released Windows installers are started, not only scanned (#25581)."""
-
 import json
 import os
 import re
@@ -53,7 +51,6 @@ def test_every_windows_installer_is_started_before_it_is_handed_to_publish(job, 
     assert uploads and names.index(launch) < min(uploads)
     assert "Test-InstallerLaunch.ps1" in step["run"]
     assert step["env"]["ARTIFACT_PATHS"] == steps[names.index(scan)]["env"]["ARTIFACT_PATHS"]
-    # Only "cannot tell" is let through; a refusal keeps its non-zero exit.
     assert re.findall(r"exit \S+", step["run"]) == ["exit 0", "exit $code"]
     assert "-eq 2) { exit 0 }" in step["run"]
 
@@ -75,7 +72,6 @@ def test_the_released_installers_are_checked_again_after_publishing():
     [
         ({"defender-1": False, "sac-1": False}, 0),
         ({"defender-1": True, "sac-1": False}, 1),
-        # One machine that was refused outweighs another that was not.
         ({"defender-1": False, "sac-1": True, "sac-2": False}, 1),
         # A machine that hung leaves no report: not checked, not refused.
         ({"defender-1": False}, 0),
@@ -111,6 +107,12 @@ def test_the_check_never_runs_installer_code_and_needs_working_controls():
     assert "Start-Process $file" not in text
     verdict = text.index("$rows = foreach")
     assert text.index("if (-not ($measured -and $cloud))") < verdict
+    for setting in (
+        "-DisableBlockAtFirstSeen $false",
+        "-SubmitSamplesConsent SendSafeSamples",
+        "-CloudBlockLevel Default",
+    ):
+        assert setting in text, "the check no longer sees what a user's Defender does"
     # The EICAR string must not make this file a sample itself.
     assert "STANDARD-ANTIVIRUS-TEST-FILE!' +" in text and "7}$EICAR" not in text
 
