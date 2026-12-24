@@ -11966,7 +11966,7 @@ def list_orphaned_projects(
         try:
             with open(os.path.join(_orphan_records_dir(), name), encoding = "utf-8") as fh:
                 raw = fh.read(4096).strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # Finder leaves a binary .DS_Store in here.
             continue
         try:
             record = _json.loads(raw)
