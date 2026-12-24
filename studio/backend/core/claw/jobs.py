@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import difflib
+import math
 import re
 import unicodedata
 from typing import Any, Callable, Optional
@@ -100,12 +101,15 @@ _DELIVER_ALIASES = {
 def _run_limit_s(value: Any) -> int:
     try:
         minutes = float(str(value).strip().lower().removesuffix("min").removesuffix("m"))
+        if not minutes >= 0:
+            raise ValueError
     except ValueError:
         raise JobError(
             f"max_minutes must be a number of minutes, {MIN_TIMEOUT_S // 60} to "
             f"{MAX_TIMEOUT_S // 60}, or 0 for no limit."
         ) from None
-    return _bounded(round(minutes * 60))
+    # Rounded up: only 0 itself means no limit.
+    return _bounded(math.ceil(min(minutes, MAX_TIMEOUT_S) * 60))
 
 
 def _bounded(seconds: int) -> int:

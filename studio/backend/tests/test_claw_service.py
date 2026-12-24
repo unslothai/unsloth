@@ -13,7 +13,7 @@ import pytest
 import pytest_asyncio
 
 from core.claw import config as claw_config
-from core.claw import conversation, delivery, engine, jobs, lane, runner
+from core.claw import conversation, delivery, engine, jobs, lane, models, runner
 from core.claw import service as claw_service
 from core.claw import store, tools, workspace
 from core.claw.channels.base import Inbound
@@ -304,6 +304,31 @@ async def test_a_failed_turn_is_retried_but_not_a_cut_one(claw, monkeypatch, fai
     assert text == "alive" if tries == 2 else text.startswith("[claw] ")
     assert len(script.calls) == tries
     assert await _say(fake, "are you there?") == ["alive"]
+
+
+async def test_a_message_waits_once_for_a_model_then_says_so(claw, monkeypatch):
+    _service, script, fake = claw
+
+    async def none_loaded(keeper):
+        return {"ready": False, "loading": False, "model": None, "context": None}
+
+    monkeypatch.setattr(ModelKeeper, "model_state", none_loaded)
+    monkeypatch.setattr(models, "MODEL_WAIT_S", 0.2)
+    monkeypatch.setattr(lane, "RETRY_DELAYS_S", (0.05,) * 7)
+    seq = len(fake.sent)
+    fake.inject_text("hello")
+    await _settled("failed")
+    await _outbox_empty()
+    told = [text for text in _texts(_messages(fake, seq)) if "Could not answer" in text]
+    assert len(told) == 1 and "No model became available" in told[0] and script.calls == []
+
+
+def test_only_zero_turns_the_time_limit_of_a_job_off():
+    limits = {"0": 0, "0.001": 60, "0.4 min": 60, "90": 5400, "inf": jobs.MAX_TIMEOUT_S}
+    assert {value: jobs._run_limit_s(value) for value in limits} == limits
+    for value in ("-5", "nan", "soon"):
+        with pytest.raises(jobs.JobError):
+            jobs._run_limit_s(value)
 
 
 async def test_job_on_finding_policy_and_repeats(claw):
