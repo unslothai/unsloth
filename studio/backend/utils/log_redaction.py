@@ -10,8 +10,8 @@ import re
 
 REDACTED = "<redacted>"
 
-# The host starts after the last "@". Past a "?" or "#" only the first "@" counts, so an "@" in a query cannot hide the host.
-# Scheme capped at 32 chars: unbounded, every log string is scanned quadratically ("a." * 50000 took seconds).
+# The host starts after the last "@"; past a "?" or "#" only the first "@" counts, so a login's query keeps the host visible.
+# The scheme cap keeps the scan linear on long text such as "a." * 50000.
 URL_LOGIN_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,31}://)(?:[^/\s'\"?#]+|[^/\s@'\"]+)@")
 
 # Strip ANSI first, as escapes defeat the anchored rules. Output must stay identical to the old regex: fixing truncated cases moved a leak.
