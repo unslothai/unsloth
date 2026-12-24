@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Word packages python-docx refuses, reviewers' comments, and Word's list numbering rules."""
+"""Word packages and tables python-docx refuses, reviewers' comments, and Word's list numbering rules."""
 
 import io
 import zipfile
@@ -208,6 +208,53 @@ def test_only_a_reader_that_asks_gets_the_comments(rag_home, tmp_path):
     assert result["text"] == '12%\n\nComments\n[Comment by Sam on "12%": Check]'
     assert result["truncated"] is False
     assert extract()["text"] == "12%"
+
+
+_MERGED = "<w:vMerge/>"
+
+
+def _cell(text, props = ""):
+    return f"<w:tc><w:tcPr>{props}</w:tcPr>{_p(text)}</w:tc>"
+
+
+def _row(*cells, props = ""):
+    return f"<w:tr><w:trPr>{props}</w:trPr>{''.join(cells)}</w:tr>"
+
+
+def _table(tmp_path, *rows):
+    return _text(_word(tmp_path, f"<w:tbl>{''.join(rows)}</w:tbl>")).split("\n")
+
+
+@pytest.mark.parametrize(
+    "rows, expected",
+    [
+        (  # starts inside the wide cell above
+            [
+                _row(_cell("a", '<w:gridSpan w:val="2"/>'), _cell("b")),
+                _row(_cell("c"), _cell("d", _MERGED), _cell("e")),
+            ],
+            ["a |  | b", "c | d | e"],
+        ),
+        ([_row(_cell("a", _MERGED), _cell("b"))], ["a | b"]),  # no row above
+        ([_row(_cell("a")), _row(_cell("b"), _cell("c", _MERGED))], ["a", "b | c"]),  # past its end
+    ],
+)
+def test_a_merged_cell_with_nothing_above_it_is_an_ordinary_cell(tmp_path, rows, expected):
+    assert _table(tmp_path, *rows) == expected
+
+
+def test_a_cell_merged_down_a_long_table_is_read_once(tmp_path):
+    first = _row(_cell("Region", '<w:vMerge w:val="restart"/>'), _cell("0"))
+    rest = [_row(_cell("", _MERGED), _cell(str(n))) for n in range(1, 1200)]
+    assert _table(tmp_path, first, *rest) == ["Region | 0", *(f" | {n}" for n in range(1, 1200))]
+
+
+@pytest.mark.parametrize("value", ["", "x", "-1"])
+def test_an_unreadable_column_count_is_ignored(tmp_path, value):
+    span, before, after = (
+        f'<w:{tag} w:val="{value}"/>' for tag in ("gridSpan", "gridBefore", "gridAfter")
+    )
+    assert _table(tmp_path, _row(_cell("a", span), _cell("b"), props = before + after)) == ["a | b"]
 
 
 _DECIMAL = ("decimal", "%1.")

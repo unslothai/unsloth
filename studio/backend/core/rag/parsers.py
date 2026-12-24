@@ -1897,20 +1897,16 @@ def _docx_row_grid_elements(tr):
 
 
 def _docx_clamp_grid(tbl) -> None:
-    """Clamp declared grid widths in place, so a few bytes of XML cannot expand into a giant row."""
+    """Clamp declared grid widths in place, so a few bytes of XML cannot expand into a giant row and
+    python-docx does not refuse the file over an unreadable one."""
     # iter() still reaches nested tables' rows, but each row only spends its own declarations.
     for tr in tbl.iter(_W + "tr"):
         budget = _DOCX_GRID_MAX
         for el in _docx_row_grid_elements(tr):
-            try:
-                value = int(el.get(_W + "val"))
-            except (TypeError, ValueError):
-                continue
             floor = 1 if el.tag == _W + "gridSpan" else 0
-            clamped = min(value, max(budget, floor))
-            if clamped != value:
-                el.set(_W + "val", str(clamped))
-            budget = max(0, budget - max(clamped, 0))
+            clamped = max(floor, min(_docx_int(el.get(_W + "val")), budget))
+            el.set(_W + "val", str(clamped))
+            budget = max(0, budget - clamped)
 
 
 def _docx_table_rows(table) -> list[str]:
@@ -1920,20 +1916,15 @@ def _docx_table_rows(table) -> list[str]:
 
     _docx_clamp_grid(table._tbl)
     rows: list[str] = []
-    seen: set = set()
     for row in table.rows:
         cells: list[str] = [""] * getattr(row, "grid_cols_before", 0)
         trailing: list[str] = []
-        for cell in row.cells:
-            # Merged cells share one <w:tc>: emit text once, then placeholders to keep alignment.
-            if cell._tc in seen:
-                cells.append("")
-                continue
-            seen.add(cell._tc)
+        # Not row.cells: it looks up vertically merged cells in the row above, and raises if none lines up.
+        for tc in row._tr.tc_lst:
             # Text before a nested table is the aligned field; the table and anything after it flatten below.
             field: list[str] = []
             after_table = False
-            for item in _docx_blocks(cell._tc, cell):
+            for item in _docx_blocks(tc, table):
                 if isinstance(item, Table):
                     after_table = True
                     trailing.extend(_docx_table_rows(item))
@@ -1941,7 +1932,8 @@ def _docx_table_rows(table) -> list[str]:
                     text = " ".join(_docx_paragraph_text(item).split())
                     if text:
                         (trailing if after_table else field).append(text)
-            cells.append(" ".join(field))  # empty cells kept so columns line up
+            # Empty cells and the rest of a wide cell are kept so columns line up.
+            cells.extend([" ".join(field), *[""] * (tc.grid_span - 1)])
         cells.extend([""] * getattr(row, "grid_cols_after", 0))
         if any(c.strip() for c in cells):
             rows.append(" | ".join(cells))
