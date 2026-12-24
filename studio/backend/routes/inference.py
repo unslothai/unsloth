@@ -60202,6 +60202,8 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     if await asyncio.to_thread(_image_load_in_flight):
         stops_before = _direct_stops
         waited = await _wait_image_load_tail(lambda: _direct_stops != stops_before)
+        if not waited:
+            _direct_sequences.pop(sequence, None)
         if waited is None:
             # Stop while waiting: this run never reached the engine, so cancel_generate could not end it.
             from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
@@ -60250,10 +60252,8 @@ async def _take_image_turn(sequence: tuple[Any, str]) -> None:
         stop = (account, ticket)
         _xy_grid_stops.append(stop)
         try:
-            # The job that went first must hold the engine before this run lines up behind it.
-            while not queue.direct_goes_first(account) or (
-                queue.running() and not _engine_rendering()
-            ):
+            # Until that job has ended: beside another account's render this run's prompt would not be enhanced.
+            while not queue.direct_goes_first(account) or queue.running():
                 # The next run of a sequence, already here: the jobs after this turn wait for it.
                 _direct_sequences[sequence] = time.monotonic() + _DIRECT_SEQUENCE_HOLD_S
                 await asyncio.sleep(0.25)

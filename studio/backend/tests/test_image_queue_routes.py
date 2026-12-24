@@ -889,3 +889,60 @@ def test_the_switch_also_restores_the_hold_of_many_runs(gated, monkeypatch):
     sending.join(20)
     _until(lambda: len(order) == 4)
     assert order == [*runs, "theirs"]
+
+
+def test_a_run_that_waited_starts_only_when_the_other_picture_is_finished(gated, monkeypatch):
+    """Beside another account's picture its prompt would not be enhanced (FLUX.3, MiniMax-H3-Image)."""
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    access = inference_routes.account_access
+    real = inference_routes._enhance_generate_prompts
+    beside: dict[str, int] = {}
+
+    async def enhance(
+        backend,
+        request,
+        probe = None,
+    ):
+        beside[request.prompt] = access.foreign_media_generations(access.current_account_id())
+        return await real(backend, request, probe)
+
+    monkeypatch.setattr(inference_routes, "_enhance_generate_prompts", enhance)
+    monkeypatch.setattr(
+        inference_routes,
+        "_engine_rendering",
+        lambda: "theirs" in order and not _gate(gates, "theirs").is_set(),
+    )
+    runs = ["run-0", "run-1", "run-2"]
+    for prompt in runs[1:]:
+        _gate(gates, prompt).set()
+    sending = two.runs(runs)
+    _until(lambda: order == ["run-0"])
+    job = two.queue("theirs")
+    _gate(gates, "run-0").set()
+    _until(lambda: "theirs" in order)
+    time.sleep(0.8)
+    _gate(gates, "theirs").set()
+    sending.join(10)
+    _until(lambda: two.status(job) == "done")
+    assert two.replies == dict.fromkeys(runs, 200)
+    assert beside == dict.fromkeys([*runs, "theirs"], 0)
+
+
+def test_a_run_refused_after_its_wait_does_not_hold_its_accounts_queue(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    busy = {"on": True}
+    monkeypatch.setattr(inference_routes, "_engine_rendering", lambda: busy["on"])
+    queue = inference_routes._get_image_queue()
+    job = two.queue("theirs")
+    account = inference_routes.current_account_id()
+    client.portal.call(lambda: queue.direct_started(account))
+    sending = two.runs(["run"])
+    _until(lambda: inference_routes._direct_sequences)
+    monkeypatch.setattr(inference_routes, "_image_load_in_flight", lambda: True)
+    client.portal.call(lambda: queue.cancel("second", job.id))
+    sending.join(10)
+    assert two.replies["run"] == 409 and not order
+    assert not inference_routes._direct_sequences
+    busy["on"] = False
