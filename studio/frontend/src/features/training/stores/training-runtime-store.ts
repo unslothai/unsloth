@@ -192,7 +192,6 @@ function hasRlPoint(existing: RlMetricPoint, point: RlMetricPoint): boolean {
   return true;
 }
 
-/** Returns `current` itself when nothing changed, so the charts do not rebuild on each poll. */
 export function mergeRlHistory(
   current: RlMetricPoint[],
   incoming: RlMetricPoint[] | undefined,

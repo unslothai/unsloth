@@ -4010,21 +4010,14 @@ async def get_training_status(
         )
 
 
-# get_training_status over HTTP; the name keeps its OpenAPI operation id and summary.
+# name= pins the OpenAPI operation id and summary; the function name does not.
 @router.get("/status", name = "get_training_status")
 async def read_training_status(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """
-    Get the current training status.
-
-    Redacted for an API-key caller like every other route that can name a host path: the
-    worker's own progress line quotes the model it is loading, and for a local model that is
-    an absolute path, which would hand back what the inventory took the trouble to hide.
-    """
+    """Get the current training status; host paths are redacted for API-key callers."""
     status = await get_training_status(current_subject = current_subject, via_api_key = via_api_key)
-    # Encode off the event loop; FastAPI's encoder would walk the whole history on it.
     body = await asyncio.to_thread(to_json, status, inf_nan_mode = "null")
     return Response(body, media_type = "application/json")
 

@@ -667,7 +667,6 @@ test("a status poll that repeats the RL history keeps the same array", () => {
   ];
   const poll = () => JSON.parse(JSON.stringify(current)) as typeof current;
   assert.equal(mergeRlHistory(current, poll()), current);
-  // A lagging status (fewer rows or keys) must not change anything.
   assert.equal(mergeRlHistory(current, poll().slice(0, 1)), current);
   assert.equal(
     mergeRlHistory(current, [{ step: 2, reward: 0.7 }]),
