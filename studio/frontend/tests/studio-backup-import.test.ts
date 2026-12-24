@@ -131,6 +131,7 @@ function originalsStubs(chatApi: Record<string, unknown>) {
         "./api/chat-api": chatApi,
         "@/lib/audio-utils": loadWithStubs(new URL("../src/lib/audio-utils.ts", import.meta.url), {}),
         "@/lib/base64-bytes": loadWithStubs(new URL("../src/lib/base64-bytes.ts", import.meta.url), {}),
+        "./utils/project-files": {},
       },
     ),
   };
@@ -1128,6 +1129,7 @@ test("a backup embeds only as many originals as the importer can read back as on
     },
     "@/lib/audio-utils": { fileToBase64: async () => "data" },
     "@/lib/base64-bytes": {},
+    "./utils/project-files": {},
   });
   const sizes = [50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 1024];
   const messages = [{

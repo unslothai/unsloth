@@ -8,10 +8,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { useAui } from "@assistant-ui/react";
 import { FolderGitIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { GitBranchIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -23,6 +25,8 @@ import {
 } from "../api/project-git-api";
 import { refreshChatProjects } from "../hooks/use-chat-projects";
 import { gitErrorText } from "../lib/git-actions";
+import { moveDraftFiles } from "../utils/draft-files";
+import { chatHasMessages } from "./chat-summary";
 import { useStartInProject } from "./folder-chooser";
 import { useGitAction, useReplyElsewhere, useReplyRunning } from "./git-common";
 import {
@@ -75,6 +79,7 @@ function Branches({
 }) {
   const t = useT();
   const start = useStartInProject();
+  const aui = useAui();
   const [typed, setTyped] = useState("");
   const query = typed.trim();
   const read = useBranches(projectId, query);
@@ -99,6 +104,10 @@ function Branches({
   const openWorktree = (branch: string) =>
     act(async () => {
       const project = await gitOpenWorktree(projectId, branch);
+      if (!chatHasMessages()) {
+        const files = aui.composer().getState().attachments.flatMap(({ file }) => file ?? []);
+        moveDraftFiles(files, sandboxSessionIdFor(undefined, projectId)!, sandboxSessionIdFor(undefined, project.id)!);
+      }
       refreshChatProjects();
       await start(project.id);
       toast.success(

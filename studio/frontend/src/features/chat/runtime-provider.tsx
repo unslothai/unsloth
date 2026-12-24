@@ -324,6 +324,7 @@ import {
   pastedTextOf,
 } from "./utils/pasted-text";
 import { annotationsOfFile } from "./utils/document-annotations";
+import { projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { completeTextAttachment } from "./utils/queued-text-attachments";
 import {
   adoptPreStreamRunReservation,
@@ -408,7 +409,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
       toast.error(reason, { description: UNSUPPORTED_ATTACHMENT_HINT });
       throw new Error(reason);
     }
-    if (file !== state.file) state = { ...state, file };
+    if (file !== state.file) state = { ...state, file: withProjectPlace(file, projectPlaceOf(state.file)) };
     // A composite picks its adapter synchronously from the name and MIME type, and both say "video"
     // for an audio-only 3GP recording or a TypeScript .ts, so settle that from the file's own bytes
     // first, as the native readers do. Every other file goes straight through.
@@ -421,7 +422,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   private async addInspected(state: {
     file: File;
   }): Promise<PendingAttachment> {
-    const file = await classifiedAttachmentFile(state.file);
+    const file = withProjectPlace(await classifiedAttachmentFile(state.file), projectPlaceOf(state.file));
     const added = await this.delegate.add({ ...state, file });
     if (Symbol.asyncIterator in added) {
       let last: PendingAttachment | undefined;

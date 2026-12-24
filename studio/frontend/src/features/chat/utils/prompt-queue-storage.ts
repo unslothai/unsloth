@@ -14,10 +14,11 @@ import {
   keepDraftFiles,
   savedDraftFiles,
 } from "./draft-files.ts";
+import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
 import type { QueuedPrompt } from "./queued-text-attachments.ts";
 
 type QueueItem = QueuedPrompt & { id: string };
-type StoredFile = { name: string; type: string; text: string; base64?: string };
+type StoredFile = { name: string; type: string; text: string; base64?: string; projectPlace?: ProjectPlace };
 
 type ChannelMessage =
   | { type: "alive"; tabId: string }
@@ -113,6 +114,7 @@ function serializeFiles(files: File[] | undefined): StoredFile[] | undefined {
       type: file.type,
       text: cachedTextAttachment(file) ?? "",
       ...(bytes && { base64: btoa(strFromU8(bytes, true)) }),
+      projectPlace: projectPlaceOf(file),
     };
   });
 }
@@ -151,11 +153,11 @@ function serializeItem(threadId: string, item: QueueItem, inline: boolean) {
   return { prompt, storedFiles: { id, names: attachments?.map(({ name }) => name) ?? [] } };
 }
 
-function restoreFile({ name, type, text, base64 }: StoredFile): File {
+function restoreFile({ name, type, text, base64, projectPlace }: StoredFile): File {
   const bytes = base64 === undefined ? undefined : new Uint8Array(strToU8(atob(base64), true));
   const file = new File([bytes ?? text], name, { type });
   rememberTextAttachment(file, text, bytes);
-  return file;
+  return withProjectPlace(file, projectPlace);
 }
 
 function readStoredQueue(key: string) {

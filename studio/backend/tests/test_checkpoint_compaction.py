@@ -5141,6 +5141,9 @@ SANDBOX_NOTE = (
         "<attachment name=contract.txt>\n" + CONTRACT + "\n</attachment>",
         "<pasted_text name=contract.txt bytes=60300>\n" + CONTRACT + "\n</pasted_text>",
         SANDBOX_NOTE + "\n[PDF: contract.pdf]\n" + CONTRACT,
+        SANDBOX_NOTE[:-1]
+        + '; to change the file, edit "legal/contract.pdf" in the project]\n[PDF: contract.pdf]\n'
+        + CONTRACT,
         "[PDF: a.pdf]\n" + CONTRACT + "\n<attachment name=b.txt>\n" + CONTRACT + "\n</attachment>",
     ],
 )

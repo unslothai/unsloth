@@ -3844,8 +3844,12 @@ def _report_then_correction(sent_report):
 
 @pytest.mark.parametrize(
     "sent_report",
-    [_REPORT, f"{_REPORT_NOTE}\n{_REPORT}"],
-    ids = ["python-off", "python-on"],
+    [
+        _REPORT,
+        f"{_REPORT_NOTE}\n{_REPORT}",
+        f'{_REPORT_NOTE[:-1]}; to change the file, edit "ops/report.pdf" in the project]\n{_REPORT}',
+    ],
+    ids = ["python-off", "python-on", "from-a-project"],
 )
 def test_a_turn_sent_with_an_attachment_keeps_its_place(conn, sent_report):
     """Stored rows keep the document under attachments but requests inline it after the python path

@@ -9,6 +9,7 @@ import type {
 import { fileToBase64 } from "@/lib/audio-utils";
 import { decodeBase64Bytes } from "@/lib/base64-bytes";
 import { fetchChatAttachmentBlob, uploadChatAttachmentOriginal } from "./api/chat-api";
+import { projectPlaceOf } from "./utils/project-files";
 
 export interface ChatAttachmentOriginal {
   sha256: string;
@@ -47,6 +48,8 @@ export async function withAttachmentOriginal(
   epoch: number,
   forPythonTool: boolean,
 ): Promise<CompleteAttachment> {
+  const projectPlace = projectPlaceOf(pending.file);
+  if (projectPlace) complete = { ...complete, projectPlace } as CompleteAttachment;
   // Other documents are uploaded only for the python tool's sandbox.
   const upload =
     complete.type === "document" && !attachmentOriginal(complete)

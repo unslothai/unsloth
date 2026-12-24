@@ -1269,7 +1269,8 @@ def fit_rolling_context(
 # withSandboxAttachmentPaths' note (sandbox-attachments.ts): only these attachments have a copy to point at.
 _SANDBOX_ATTACHMENT_NOTE_RE = re.compile(
     r"\[(?P<name>[^\n]*?): its text is below, so answer from it\. For calculations, the python tool has the "
-    r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*)?\]\n'
+    r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*?)??'
+    r'(?P<edit>; to change the file, (?:edit|save your change to) "(?:[^"\\\n]|\\.)*" in the project)?\]\n'
 )
 _SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calculations, the python tool has the file at path = "
 # The frontend's wrapper tag (attachment, pasted_text, document_annotations); the cut goes inside it.
@@ -1372,7 +1373,8 @@ def _cut_attachment_bodies(text: str, keep_chars: int, *, excerpt: bool) -> str:
             )
         else:
             out.append(
-                f"[{name} ({total} lines) is too long for the context window to show. {where}.]{tail}"
+                f"[{name} ({total} lines) is too long for the context window to show. "
+                f"{where}{note.group('edit') or ''}.]{tail}"
             )
     return "".join(out)
 

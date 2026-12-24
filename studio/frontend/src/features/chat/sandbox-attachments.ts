@@ -3,6 +3,8 @@
 
 import { attachmentOriginal } from "./attachment-originals";
 import { isToolOnlyAttachmentName } from "./open-document-accept";
+import { isTextAttachmentName } from "./text-attachment-accept";
+import type { ProjectPlace } from "./utils/project-files";
 
 const NAME_BYTES = 80;
 const encoder = new TextEncoder();
@@ -38,7 +40,7 @@ export function sandboxAttachmentPath(sha256: string, name: string): string {
 // Backend cap: past it the whole request is refused.
 const MAX_SANDBOX_ATTACHMENTS = 64;
 
-type Attachment = { name?: string; content?: readonly unknown[] };
+type Attachment = { name?: string; content?: readonly unknown[]; projectPlace?: ProjectPlace };
 
 export function toolOnlyPlaceholder(name: string): string {
   return `[${name}: only the python tool can read this file]`;
@@ -63,9 +65,15 @@ function sandboxCopy(attachment: unknown): { sha256: string; path: string } | nu
   return { sha256: original.sha256, path: sandboxAttachmentPath(original.sha256, name) };
 }
 
+function editHint(name: string, path: string): string {
+  // Told to "edit" a .docx, small models write plain text over it.
+  const verb = isTextAttachmentName(name) || /\.x?html?$/i.test(name) ? "edit" : "save your change to";
+  return `; to change the file, ${verb} ${JSON.stringify(path)} in the project`;
+}
+
 export function withSandboxAttachmentPaths<
   M extends { attachments?: readonly unknown[] },
->(messages: readonly M[]) {
+>(messages: readonly M[], sessionId?: string) {
   const latest = new Map<string, string>();
   for (const message of messages) {
     for (const attachment of message.attachments ?? []) {
@@ -86,15 +94,16 @@ export function withSandboxAttachmentPaths<
       const copy = sandboxCopy(attachment);
       if (!copy || !carried.has(copy.path)) return attachment;
       changed = true;
-      const { name = "", content = [] } = attachment as Attachment;
+      const { name = "", content = [], projectPlace } = attachment as Attachment;
+      const edit = projectPlace && projectPlace.sessionId === sessionId ? editHint(name, projectPlace.file) : "";
       const reader = sandboxReader(copy.path);
       const path = JSON.stringify(copy.path);
       // By content, not name: an .epub sent before its text was inlined still holds only a placeholder.
       const textless =
         isToolOnlyPlaceholder(content, name) || (isToolOnlyAttachmentName(name) && !hasInlineText(content));
       const note = textless
-        ? `[${name} is saved at ${copy.path} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}]`
-        : `[${name}: its text is below, so answer from it. For calculations, the python tool has the file at path = ${path}${reader ? `; ${reader}` : ""}]`;
+        ? `[${name} is saved at ${copy.path} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}${edit}]`
+        : `[${name}: its text is below, so answer from it. For calculations, the python tool has the file at path = ${path}${reader ? `; ${reader}` : ""}${edit}]`;
       return {
         ...(attachment as object),
         content: [{ type: "text", text: note }, ...content],

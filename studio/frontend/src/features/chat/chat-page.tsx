@@ -407,6 +407,7 @@ import {
   refreshContextUsage,
 } from "./utils/refresh-context-usage";
 import { orderBySelectedBranch } from "./utils/message-order";
+import { projectPlaceOf } from "./utils/project-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import {
   consumeProjectSourcesPending,
@@ -496,7 +497,7 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
         const composer = aui.composer();
         const attached = composer.getState().attachments.some((held) => {
           const own = (held as { file?: File }).file;
-          return own?.name === file?.name && own?.size === file?.size;
+          return own?.name === file?.name && own?.size === file?.size && projectPlaceOf(own)?.file === projectPlaceOf(file)?.file;
         });
         if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
