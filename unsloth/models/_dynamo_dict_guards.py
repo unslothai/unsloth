@@ -46,11 +46,13 @@ def _install_on_dunder_dict(cls):
     original = cls.install_dict_contains_guard
 
     @functools.wraps(original)
-    def install_dict_contains_guard(self, tx, args):
-        original(self, tx, args)
+    def install_dict_contains_guard(self, tx, key, *args, **kwargs):
+        original(self, tx, key, *args, **kwargs)
+        # The key: a list of one variable up to torch 2.15, a tracker holding the variable from 2.16 on.
+        key = key[0] if isinstance(key, (list, tuple)) else getattr(key, "vt", key)
         obj = getattr(self.items, "item", None)
-        if obj is not None and hasattr(obj, "value") and args[0].is_python_constant():
-            _guard_own_dict(tx, obj, args[0].as_python_constant())
+        if obj is not None and hasattr(obj, "value") and key.is_python_constant():
+            _guard_own_dict(tx, obj, key.as_python_constant())
 
     install_dict_contains_guard._unsloth_dict_guards = True
     cls.install_dict_contains_guard = install_dict_contains_guard
