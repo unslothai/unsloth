@@ -17479,9 +17479,8 @@ _WIN_MOE_PIN_MIN_TOTAL_MIB = 16 * 1024
 _ROCM_MOE_PIN_ENV = "UNSLOTH_ROCM_MOE_PIN"
 # A cushion, not a measured term: a load right after an mmap load of the same file pushed other memory to swap.
 _ROCM_MOE_PIN_LOAD_MARGIN_MIB = 4 * 1024
-# CUDA pins the experts for the expert cache where they fit beside the prompt cache the plan gives, not only beside
-# llama-server's 8 GB default: with a little less RAM free, Inkling 2 fell back to mapped experts and a prompt step of 512.
-# "on": every MoE and Windows, "0": the 8 GB are set aside again.
+# CUDA pins the experts where they fit beside the prompt cache the plan gives, not only beside llama-server's 8 GB
+# default. "on": every MoE and Windows, "0": the 8 GB are set aside again.
 _MOE_PIN_SIZED_CACHE_ENV = "UNSLOTH_MOE_PIN_SIZED_CACHE"
 # Smallest prompt cache such a pin keeps (a 60K-token Inkling 2 chat); with less the experts stay memory-mapped.
 _MOE_PIN_SIZED_CACHE_MIN_MIB = 1024
@@ -52526,8 +52525,8 @@ class LlamaCppBackend:
                                     + _moe_host_expert_bytes,
                                     "_avail_host_expert_extra": _moe_avail_expert_extra,
                                 },
-                                # Room for the prompt cache, which takes _CACHE_RAM_LOWERED_SHARE of what is left beside
-                                # the load; on 8 GB cards the mapped experts would leave room for saved chats too.
+                                # The prompt cache gets _CACHE_RAM_LOWERED_SHARE of this; on 8 GB cards the mapped
+                                # experts would leave room for saved chats too.
                                 _cache_growth_floor
                                 + max(
                                     _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB if _lent_share else 0,
