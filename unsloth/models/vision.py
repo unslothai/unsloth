@@ -2117,6 +2117,12 @@ def _step_query_length(model_inputs):
     return None
 
 
+def _prompt_length(*tensors):
+    return max(
+        (x.shape[1] for x in tensors if isinstance(x, torch.Tensor) and x.dim() >= 2), default = None
+    )
+
+
 class _NonFlexGenerate:
     """Threads are serialised per model: they share one config, switched between mask build and forward."""
 
@@ -2124,9 +2130,12 @@ class _NonFlexGenerate:
         self,
         model,
         flex_decode = True,
+        prompt = None,
     ):
         self.model = model
         self.flex_decode = flex_decode
+        # Whole prompt: chunked prefill and continued caches hand prepare_inputs_for_generation only a part of it.
+        self.prompt = prompt
         self.active = False
         self.serial = None
         self.base = model.get_base_model() if hasattr(model, "get_base_model") else model
@@ -2176,16 +2185,14 @@ class _NonFlexGenerate:
             static = _static_cache(get_cache_kwarg(kwargs))
             ids = args[0] if args else kwargs.get("input_ids")
             batch = ids.shape[0] if isinstance(ids, torch.Tensor) and ids.dim() >= 1 else None
-            embeds = kwargs.get("inputs_embeds")
-            prompt = next(
-                (x.shape[1] for x in (embeds, ids) if isinstance(x, torch.Tensor) and x.dim() >= 2),
-                None,
-            )
+            prompt = _prompt_length(ids, kwargs.get("inputs_embeds"), kwargs.get("attention_mask"))
+            if scope.prompt is not None:
+                prompt = max(prompt or 0, scope.prompt)
             scope._set(decode, static, batch, prompt)
             model_inputs = prepare(*args, **kwargs)
             q_len = _step_query_length(model_inputs)
             if q_len is not None and (q_len == 1) != decode:
-                scope._set(q_len == 1, static, batch, q_len)
+                scope._set(q_len == 1, static, batch, prompt)
                 model_inputs = prepare(*args, **kwargs)
             return model_inputs
 
@@ -2983,7 +2990,13 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         retry = False,
     ):
         with (
-            _NonFlexGenerate(self, flex_decode = not _wants_attentions(self, kwargs)),
+            _NonFlexGenerate(
+                self,
+                flex_decode = not _wants_attentions(self, kwargs),
+                prompt = _prompt_length(
+                    input_ids, kwargs.get("inputs_embeds"), kwargs.get("attention_mask")
+                ),
+            ),
             decode_scope,
             scope,
             _decode_graphs.plan_scope(plan),
