@@ -49,7 +49,7 @@ from core.inference.context_window import (
     estimate_messages_tokens_conservative,
     group_turns,
     has_unpriced_media,
-    is_users_turn,
+    newest_users_group,
     prompt_budget,
     truncate_oldest_messages,
     window_groups,
@@ -515,14 +515,11 @@ def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
     """The tool exchanges of the turn in progress, oldest first: the groups after the newest user
     message, minus the last group, which `truncate_oldest_messages` always keeps."""
     groups = window_groups(messages)
-    newest = next(
-        (index for index in range(len(groups) - 1, -1, -1) if is_users_turn(groups[index])),
-        None,
-    )
+    newest = newest_users_group(groups)
     live: list[list[dict]] = []
     for group in [] if newest is None else groups[newest + 1 : -1]:
         if live and live[-1][-1].get("role") == "user":
-            live[-1] = live[-1] + group
+            live[-1] += group
         else:
             live.append(group)
     return live

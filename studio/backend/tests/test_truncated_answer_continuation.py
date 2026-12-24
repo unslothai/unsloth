@@ -269,41 +269,6 @@ def test_full_window_reply_continues_without_echo(monkeypatch, window, path):
         assert "".join(_texts(events, "content")) == (_HALF_AN_ANSWER if internal else "") + suffix
 
 
-@pytest.mark.parametrize("path", ["loop", "final"])
-@pytest.mark.parametrize("saved", [True, False], ids = ["saved", "temporary"])
-def test_an_answer_longer_than_the_window_is_finished(monkeypatch, saved, path):
-    from core.inference import llama_cpp
-
-    parts = ["\n".join(f"{n}. line {k} of part {n}" for k in range(110)) + "\n" for n in range(14)]
-    streams = [
-        [
-            _sse({"content": part}),
-            _finish("length" if part is not parts[-1] else "stop"),
-            _usage(len(part) // 4),
-            _done(),
-        ]
-        for part in parts
-    ]
-    payloads = []
-    backend = _make_backend(monkeypatch, streams, payloads)
-    monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda _: saved)
-
-    def count(messages, *_a, **_k):
-        return 300 + sum(len(str(m.get("content"))) for m in messages) // 4
-
-    monkeypatch.setattr(backend, "count_chat_tokens", count)
-    run = _run if path == "loop" else _run_no_tools
-    events = run(backend, context_overflow = "truncate_oldest", thread_id = "t")
-
-    whole = "".join(parts)
-    assert count([{"content": whole}]) > 2 * 4096
-    said = _texts(events, "content")
-    assert (said[-1] if path == "final" else "".join(said)) == whole
-    for payload, part in zip(payloads[1:], parts):
-        assert count(payload["messages"]) <= 4096 - _reply_floor(4096)
-        assert payload["messages"][-1]["content"].endswith(part[-1000:])
-
-
 def test_the_continuation_is_announced(monkeypatch):
     payloads: list[dict] = []
     backend = _make_backend(

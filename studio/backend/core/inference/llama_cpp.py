@@ -67627,31 +67627,22 @@ class LlamaCppBackend:
                     yield {"type": "context_truncated", **truncation}
             except Exception as exc:
                 logger.warning("Could not preflight the rolling context window: %s", exc)
-
-        def _closing_budget(sent, auto_resume = True):
-            return self._window_thinking_budget(
-                sent["messages"],
-                None,
-                max_tokens,
-                thinking_budget_tokens,
-                enable_thinking,
-                _reasoning_kw,
-                bool(sent.get("continue_final_message")),
-                cancel_event,
-                recoverable = (
-                    record_cut_thought
-                    and _request_uses_checkpoint(context_policy)
-                    and (
-                        _can_reset
-                        if retry_preflight_context_length is not None
-                        else _retry_can_reset
-                    )
-                ),
-                auto_resume = auto_resume,
-            )
-
-        _reopens_thoughts = self._reopens_thoughts(context_overflow)
-        _budget = thinking_budget_tokens if _reopens_thoughts else _closing_budget(payload)
+        _budget = self._window_thinking_budget(
+            openai_messages,
+            None,
+            max_tokens,
+            thinking_budget_tokens,
+            enable_thinking,
+            _reasoning_kw,
+            bool(payload.get("continue_final_message")),
+            cancel_event,
+            recoverable = (
+                record_cut_thought
+                and _request_uses_checkpoint(context_policy)
+                and (_can_reset if retry_preflight_context_length is not None else _retry_can_reset)
+            ),
+            goes_on = self._reopens_thoughts(context_overflow),
+        )
         if _budget is not None:
             payload["thinking_budget_tokens"] = _budget
         answer_stops = self._answer_stops(stop, enable_thinking, _reasoning_kw)
@@ -67746,18 +67737,15 @@ class LlamaCppBackend:
                 )
                 live = [response]
                 if self._reopens_replies(context_overflow):
-                    from core.inference.cut_thought import read_on
-                    chunks = read_on(
+                    chunks = self._read_on(
                         chunks,
-                        self._reply_reader(
-                            payload,
-                            cancel_event,
-                            resumed_reasoning,
-                            _closing_budget,
-                            thread_id,
-                            live,
-                        ),
-                        thoughts = _reopens_thoughts,
+                        payload,
+                        live,
+                        cancel_event,
+                        thread_id,
+                        resumed_reasoning,
+                        thinking_budget_tokens,
+                        enable_thinking,
                     )
                 if repair_marco:
                     chunks = repair_marco_reasoning_stream(
@@ -67998,13 +67986,6 @@ class LlamaCppBackend:
         count = len(tokens) if isinstance(tokens, list) else -(-len(reasoning) // 4)
         return min(count, int(completion_tokens))
 
-    def _reopens_thoughts(self, context_overflow: Optional[str]) -> bool:
-        return bool(
-            self._supports_reasoning
-            and self._reopens_replies(context_overflow)
-            and os.environ.get("UNSLOTH_CHECKPOINT_REASONING", "unlimited") == "unlimited"
-        )
-
     def _reopens_replies(self, context_overflow: Optional[str]) -> bool:
         return bool(
             getattr(self, "_resumes_thoughts", False)
@@ -68013,60 +67994,56 @@ class LlamaCppBackend:
             and self._effective_context_length
         )
 
-    def _carry_on(
-        self,
-        payload,
-        thought,
-        written,
-        usage,
-        cancel_event,
-        left: Optional[int] = None,
-    ) -> tuple[str, int]:
-        """The next prompt's text for a cut thought; its notes get at most half of ``left``."""
-        from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
-        from core.inference.cut_thought import CutThought
+    def _reopens_thoughts(self, context_overflow: Optional[str]) -> bool:
+        return bool(
+            self._supports_reasoning
+            and self._reopens_replies(context_overflow)
+            and os.environ.get("UNSLOTH_CHECKPOINT_REASONING", "unlimited") == "unlimited"
+        )
 
-        before = list(payload["messages"])
-        if payload.get("continue_final_message"):
-            before.pop()
+    def _stream_text(self, payload, cancel_event, live: list):
+        url = f"{self.base_url}/v1/chat/completions"
+        with self._open_stream(url, payload, cancel_event) as (response, deadline):
+            live[:] = [response]
+            yield from self._iter_text_cancellable(
+                response, cancel_event, first_token_deadline = deadline
+            )
+
+    def _carry_on(
+        self, payload, thought, written, usage, cancel_event, left: Optional[int]
+    ) -> tuple[str, int]:
+        """What the next prompt holds of a cut thought, and the tokens its notes took: at most half of
+        ``left``. ``written``: the characters of it in this reply."""
+        from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
+        from core.inference.cut_thought import CutThought, stream_events
+
         cut = CutThought(
             thought,
             written,
-            int(usage.get("completion_tokens") or 0),
-            int(usage.get("prompt_tokens") or 0),
+            usage.get("completion_tokens") or 0,
+            usage.get("prompt_tokens") or 0,
             self._effective_context_length,
         )
+        before = payload["messages"][: -1 if payload.get("continue_final_message") else None]
         asked = cut.ask_for_notes(payload, before, shown = bool(self._thought_close()))
         if left is not None:
             asked["max_tokens"] = max(1, min(asked["max_tokens"], left // 2))
         asked["messages"][-1:] = neutralize_control_markup_in_messages(
             asked["messages"][-1:], None, self.markup_profile
         )
-        notes, spent = "", 0
+        notes, spent = "", {}
         try:
-            url = f"{self.base_url}/v1/chat/completions"
-            with self._open_stream(url, asked, cancel_event) as (response, deadline):
-                text = "".join(
-                    self._iter_text_cancellable(
-                        response, cancel_event, first_token_deadline = deadline
-                    )
-                )
-            for line in text.split("\n"):
-                event = json.loads(line[6:]) if line.startswith("data: {") else {}
+            text = "".join(self._stream_text(asked, cancel_event, []))
+            for event in stream_events(text.split("\n")):
                 for choice in event.get("choices") or ():
                     notes += (choice.get("delta") or {}).get("content") or ""
-                    spent += 1
                 spent = (
-                    _backfill_usage_from_timings(event.get("usage"), event.get("timings")) or {}
-                ).get("completion_tokens") or spent
+                    _backfill_usage_from_timings(event.get("usage"), event.get("timings")) or spent
+                )
         except Exception:
             logger.info("No notes of the cut thought", exc_info = True)
-        logger.info(
-            "Thought cut off after %d tokens; going on from %d characters of notes and its last part",
-            cut.spent,
-            len(notes),
-        )
-        return cut.carried_on(notes), spent
+        logger.info("Thought cut off; going on from %d characters of notes", len(notes))
+        return cut.carried_on(notes), spent.get("completion_tokens") or 0
 
     def _with_open_answer(self, payload: dict, said: str, thread_id) -> Optional[list[dict]]:
         """The prompt a cut answer goes on in, or None if no window holds it; long ones keep start and end."""
@@ -68078,9 +68055,7 @@ class LlamaCppBackend:
         window = self._effective_context_length
         messages = list(payload["messages"])
         if payload.get("continue_final_message"):
-            said = (trailing_assistant_text(messages) or "") + said
-            messages.pop()
-        messages.append({"role": "assistant", "content": said})
+            said = (trailing_assistant_text([messages.pop()]) or "") + said
 
         def _count(fitted):
             return self.count_chat_tokens(
@@ -68088,7 +68063,7 @@ class LlamaCppBackend:
                     self._countable_messages(fitted), None, self.markup_profile
                 ),
                 None,
-                None,
+                payload.get("tools"),
                 strict = True,
                 chat_template_kwargs = payload.get("chat_template_kwargs"),
                 continue_final_message = True,
@@ -68096,7 +68071,7 @@ class LlamaCppBackend:
 
         try:
             fitted, _truncation = _fit_with_instruction_pins(
-                messages,
+                [*messages, {"role": "assistant", "content": said}],
                 continue_final_message = True,
                 trims_reply = True,
                 keeps_boundary = _keeps_compaction_boundary(thread_id),
@@ -68113,53 +68088,53 @@ class LlamaCppBackend:
             return None
         return neutralize_control_markup_in_messages(fitted, None, self.markup_profile)
 
-    def _reply_reader(self, payload, cancel_event, thought, closing_budget, thread_id, live):
-        """``reopen`` for ``cut_thought.read_on``: the request that goes on after a cut reply.
-        ``live`` holds the response being read."""
+    def _read_on(
+        self,
+        chunks,
+        payload,
+        live: list,
+        cancel_event,
+        thread_id,
+        begun: str,
+        thinking_budget_tokens,
+        enable_thinking,
+    ):
+        """The stream of ``payload``'s reply, gone on with where the window cuts it. ``live`` holds
+        the response being read, ``begun`` the thought the request itself goes on with."""
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
+        from core.inference.cut_thought import read_on
 
-        window = self._effective_context_length
-        url = f"{self.base_url}/v1/chat/completions"
-        before = payload["messages"][: -1 if thought else None]
-        cuts, last = [0, 0], [payload]
+        window, cap = self._effective_context_length, payload["max_tokens"]
+        before = payload["messages"][: -1 if begun else None]
+        thoughts = self._reopens_thoughts("truncate_oldest")
+        last, cuts, cut_tokens = payload, 0, 0
 
-        def _read(sent):
-            with self._open_stream(url, sent, cancel_event) as (response, deadline):
-                live[0] = response
-                yield from self._iter_text_cancellable(
-                    response, cancel_event, first_token_deadline = deadline
-                )
-
-        def _stopped():
-            return cancel_event is not None and cancel_event.is_set()
-
-        def reopen(written, said, usage):
+        def _reopen(thought, said, usage):
+            nonlocal last, cuts, cut_tokens
             spent, notes = usage["completion_tokens"], 0
-            cap = payload.get("max_tokens")
-            left = cap - cuts[1] - spent if cap and cap < window else None
-            over = cuts[0] >= _MAX_LENGTH_CONTINUATIONS and cuts[1] >= _CUT_REPLY_TOKENS
+            left = cap - cut_tokens - spent if cap < window else None
             if (
-                over
+                (cuts >= _MAX_LENGTH_CONTINUATIONS and cut_tokens >= _CUT_REPLY_TOKENS)
                 or (left is not None and left <= 0)
-                or _stopped()
-                or is_repetition_dominated(said or written)
+                or is_repetition_dominated(said or thought)
                 # A grammar starts over with each request.
-                or (said and payload.get("grammar"))
+                or (payload.get("grammar") if said else not thoughts)
             ):
                 return None
-            sent = dict(payload)
+            sent = {**payload, "continue_final_message": True, "add_generation_prompt": False}
             if said:
-                sent["messages"] = self._with_open_answer(last[0], said, thread_id)
+                sent["messages"] = self._with_open_answer(last, said, thread_id)
                 if sent["messages"] is None:
                     return None
-                sent.update(continue_final_message = True, add_generation_prompt = False)
             else:
-                begun = "" if cuts[0] else thought
                 text, notes = self._carry_on(
-                    last[0], begun + written, len(written), usage, cancel_event, left
+                    last,
+                    thought if cuts else begun + thought,
+                    len(thought),
+                    usage,
+                    cancel_event,
+                    left,
                 )
-                if _stopped():
-                    return None
                 carried = [
                     {"role": "assistant", "content": text},
                     {"role": "user", "content": _continue_after_length_message()},
@@ -68168,28 +68143,35 @@ class LlamaCppBackend:
                     *before,
                     *neutralize_control_markup_in_messages(carried, None, self.markup_profile),
                 ]
-                sent.pop("continue_final_message", None)
-                sent.pop("add_generation_prompt", None)
-            cuts[0], cuts[1] = cuts[0] + 1, cuts[1] + spent + notes
+                del sent["continue_final_message"], sent["add_generation_prompt"]
+            cuts, cut_tokens, last = cuts + 1, cut_tokens + spent + notes, sent
             if left is not None:
                 sent["max_tokens"] = max(1, left - notes)
-            if not said and cuts[0] >= _MAX_LENGTH_CONTINUATIONS and cuts[1] >= _CUT_REPLY_TOKENS:
-                budget = closing_budget(sent, auto_resume = False)
+            if not said:
+                budget = self._window_thinking_budget(
+                    sent["messages"],
+                    sent.get("tools"),
+                    sent["max_tokens"],
+                    thinking_budget_tokens,
+                    enable_thinking,
+                    sent.get("chat_template_kwargs"),
+                    cancel_event = cancel_event,
+                    goes_on = cuts < _MAX_LENGTH_CONTINUATIONS or cut_tokens < _CUT_REPLY_TOKENS,
+                )
                 if budget is not None:
                     sent["thinking_budget_tokens"] = budget
-            last[0] = sent
-            chunks = _read(sent)
+            chunks = self._stream_text(sent, cancel_event, live)
             try:
                 first = next(chunks, "")
             except RuntimeError as exc:
-                if _stopped() or _is_gpu_device_lost(exc):
+                if (cancel_event and cancel_event.is_set()) or _is_gpu_device_lost(exc):
                     raise
                 # Refused: what is there already is the reply, not an error.
                 logger.warning("A cut reply could not go on: %s", exc)
                 return None
             return itertools.chain((first,), chunks), notes
 
-        return reopen
+        return read_on(chunks, _reopen)
 
     def _window_thinking_budget(
         self,
@@ -68204,8 +68186,10 @@ class LlamaCppBackend:
         prompt_tokens: Optional[int] = None,
         recoverable: bool = False,
         auto_resume: bool = True,
+        goes_on: bool = False,
     ) -> Optional[int]:
-        if (
+        """``goes_on``: a thought the window cuts is taken up where it stopped, so none is forced shut."""
+        if goes_on or (
             recoverable
             and not continue_final_message
             and os.environ.get(
@@ -68996,13 +68980,14 @@ class LlamaCppBackend:
 
         def _shorten_notes(rows, tools, reasoning_kw):
             """Once a call follows the notes, a full prompt drops the notes' last part first."""
-            short = with_newest_notes_alone(rows)
-            if short is rows or not self._effective_context_length:
+            at = max((i for i, row in enumerate(rows) if goes_on_from_notes(row)), default = 0) - 1
+            text = rows[at].get("content") if at >= 0 else None
+            short = notes_alone(text) if isinstance(text, str) else text
+            window = self._effective_context_length
+            if short == text or not window:
                 return
             target = prompt_budget(
-                *local_fit_limits(
-                    self._effective_context_length, _iteration_max_tokens, compaction_percent
-                )
+                *local_fit_limits(window, _iteration_max_tokens, compaction_percent)
             )
             try:
                 if _fit_count_tokens(rows, tools, reasoning_kw) <= target * 3 // 4:
@@ -69011,8 +68996,8 @@ class LlamaCppBackend:
                 logger.debug("notes of a cut thought: prompt count failed", exc_info = True)
                 return
             _extend_live_branch(rows)
-            _projected.update((id(new), new) for new, old in zip(short, rows) if new is not old)
-            rows[:] = short
+            rows[at] = {**rows[at], "content": short}
+            _projected[id(rows[at])] = rows[at]
 
         def _evict_until_it_fits(
             candidate,
@@ -69112,8 +69097,7 @@ class LlamaCppBackend:
             )
 
         def _thoughts_go_on():
-            """Whether a thought the window cuts is taken up where it stopped, so none is forced shut."""
-            return bool(
+            return (
                 _reopens_thoughts
                 and requested_choice == "auto"
                 and _edit_draft is None
@@ -69132,11 +69116,11 @@ class LlamaCppBackend:
         # Resent on the final pass with tool_choice "none": tools head the system prompt.
         _last_sent_tools = None
         _handoff_enabled = os.environ.get("UNSLOTH_WARM_HANDOFF") == "1"
-        from core.inference.cut_thought import ReplyRoom, with_newest_notes_alone
+        from core.inference.cut_thought import ReplyRoom, notes_alone
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES, pending_call_note
 
         _edit_draft = None
-        _calls_go_on = self._reopens_replies(context_overflow)
+        _replies_go_on = self._reopens_replies(context_overflow)
         _reply_room = ReplyRoom(self._effective_context_length)
         _cut_reply_tokens = 0
         _retry_pins = ()
@@ -69871,29 +69855,26 @@ class LlamaCppBackend:
                                     _reply_target,
                                     _where,
                                 )
-                _budget = (
-                    thinking_budget_tokens
-                    if _thoughts_go_on()
-                    else self._window_thinking_budget(
-                        conversation,
-                        safe_tools,
-                        _iteration_max_tokens,
-                        thinking_budget_tokens,
-                        enable_thinking,
-                        payload.get("chat_template_kwargs"),
-                        bool(payload.get("continue_final_message")),
-                        cancel_event,
-                        recoverable = (
-                            record_cut_thought
-                            and _preflight_succeeded
-                            and not _archive_health.get("degraded")
-                            and _iteration_can_reset
-                            and not _edit_draft
-                            and _request_uses_checkpoint(context_policy)
-                        ),
-                        auto_resume = requested_choice == "auto"
-                        and _length_continuations < _MAX_LENGTH_CONTINUATIONS,
-                    )
+                _budget = self._window_thinking_budget(
+                    conversation,
+                    safe_tools,
+                    _iteration_max_tokens,
+                    thinking_budget_tokens,
+                    enable_thinking,
+                    payload.get("chat_template_kwargs"),
+                    bool(payload.get("continue_final_message")),
+                    cancel_event,
+                    recoverable = (
+                        record_cut_thought
+                        and _preflight_succeeded
+                        and not _archive_health.get("degraded")
+                        and _iteration_can_reset
+                        and not _edit_draft
+                        and _request_uses_checkpoint(context_policy)
+                    ),
+                    auto_resume = requested_choice == "auto"
+                    and _length_continuations < _MAX_LENGTH_CONTINUATIONS,
+                    goes_on = _thoughts_go_on(),
                 )
                 if _budget is not None:
                     payload["thinking_budget_tokens"] = _budget
@@ -70661,7 +70642,7 @@ class LlamaCppBackend:
                                 )
                                 pins = (
                                     _recovery_turn(_cand_c)
-                                    if _last_progress and not _calls_go_on
+                                    if _last_progress and not _replies_go_on
                                     else ()
                                 )
                                 if _cap_left_c != 0 and not _fits_c:
@@ -70703,8 +70684,14 @@ class LlamaCppBackend:
                                     }
                                     continue
 
-                        _goes_on = _thoughts_go_on() and not is_repetition_dominated(
-                            reasoning_accum
+                        _fu_l = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
+                        _spent_l = _fu_l.get("completion_tokens", 0) or int(
+                            payload.get("max_tokens") or 0
+                        )
+                        _goes_on = (
+                            _thoughts_go_on()
+                            and _loop_budget_left(_spent_l) != 0
+                            and not is_repetition_dominated(reasoning_accum)
                         )
                         if (
                             _iter_finish_reason == "length"
@@ -70727,27 +70714,19 @@ class LlamaCppBackend:
                                 )
                             )
                         ):
-                            _fu_l = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
-                            _spent_l = _fu_l.get("completion_tokens", 0) or int(
-                                payload.get("max_tokens") or 0
-                            )
-                            _progress, _notes_l = (
-                                # The stream holds only the resumed thought's tail.
-                                _unfinished_thought_progress(_resumed_reasoning + reasoning_accum),
-                                0,
-                            )
-                            if _goes_on and _loop_budget_left(_spent_l) != 0:
+                            # The stream holds only the resumed thought's tail.
+                            _thought_l = _resumed_reasoning + reasoning_accum
+                            _progress = _unfinished_thought_progress(_thought_l)
+                            if _goes_on:
                                 yield {"type": "status", "text": _CONTINUE_AFTER_LENGTH_STATUS}
                                 _progress, _notes_l = self._carry_on(
                                     payload,
-                                    _resumed_reasoning + reasoning_accum,
+                                    _thought_l,
                                     len(reasoning_accum),
                                     {**_fu_l, "completion_tokens": _spent_l},
                                     cancel_event,
                                     _loop_budget_left(_spent_l),
                                 )
-                                if cancel_event is not None and cancel_event.is_set():
-                                    return
                                 _cut_reply_tokens += _spent_l + _notes_l
                                 _reply_room.replied(_spent_l, cut = True)
                                 _accumulated_completion_tokens += _notes_l
@@ -70806,7 +70785,7 @@ class LlamaCppBackend:
                                 conversation[:] = _cand_l
                                 _retry_pins = pins
                                 _thought_before_retries = _join_thoughts(
-                                    _thought_before_retries, _resumed_reasoning + reasoning_accum
+                                    _thought_before_retries, _thought_l
                                 )
                                 if _cap_left_l is not None:
                                     _continuation_max_tokens = _cap_left_l
@@ -72834,7 +72813,6 @@ class LlamaCppBackend:
                     turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
-                    trims_reply = _length_continuations > 0,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _final_can_reset,
                     reserve_tokens = _conversation_recall_reserve(thread_id),
@@ -72936,18 +72914,15 @@ class LlamaCppBackend:
                 stream_payload["logit_bias"] = _with_banned_token(logit_bias, _final_opener_id)
         if _reasoning_kw is not None:
             stream_payload["chat_template_kwargs"] = _reasoning_kw
-        _budget = (
-            thinking_budget_tokens
-            if _reopens_thoughts
-            else self._window_thinking_budget(
-                conversation,
-                _final_tools,
-                _final_max_tokens,
-                thinking_budget_tokens,
-                enable_thinking,
-                _reasoning_kw,
-                cancel_event = cancel_event,
-            )
+        _budget = self._window_thinking_budget(
+            conversation,
+            _final_tools,
+            _final_max_tokens,
+            thinking_budget_tokens,
+            enable_thinking,
+            _reasoning_kw,
+            cancel_event = cancel_event,
+            goes_on = _reopens_thoughts,
         )
         if _budget is not None:
             stream_payload["thinking_budget_tokens"] = _budget
@@ -73024,7 +72999,6 @@ class LlamaCppBackend:
                     turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
-                    trims_reply = _length_continuations + _final_length_continuations > 0,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset_epoch(
                         thread_id,
@@ -73096,7 +73070,20 @@ class LlamaCppBackend:
                             )
                         )
                     _final_respawn_truncations.append(truncation)
-                _final_thinking_budget()
+                stream_payload.pop("thinking_budget_tokens", None)
+                budget = self._window_thinking_budget(
+                    stream_payload["messages"],
+                    _final_tools,
+                    stream_payload["max_tokens"],
+                    thinking_budget_tokens,
+                    enable_thinking,
+                    _reasoning_kw,
+                    bool(stream_payload.get("continue_final_message")),
+                    cancel_event,
+                    goes_on = _reopens_thoughts,
+                )
+                if budget is not None:
+                    stream_payload["thinking_budget_tokens"] = budget
             except Exception as exc:
                 logger.warning("Could not refit rolling context after respawn: %s", exc)
                 raise
@@ -73117,8 +73104,8 @@ class LlamaCppBackend:
         _stream_done = False
 
         # A caller cap yields only its remainder, never a fresh one, so continuations cannot exceed the limit; None when unset or the whole window.
-        _final_length_continuations = 0
-        _last_progress = _shown_progress = None
+        _final_length_continuations = _MAX_LENGTH_CONTINUATIONS if _replies_go_on else 0
+        _last_progress = None
         _continue_final = False
         _final_replayed_chars = 0
         _final_call_retried = False
@@ -73184,31 +73171,6 @@ class LlamaCppBackend:
             )
             return False
 
-        _cut_reply_tokens = 0
-
-        def _final_replies_go_on():
-            return (
-                _final_length_continuations < _MAX_LENGTH_CONTINUATIONS
-                or _cut_reply_tokens < _CUT_REPLY_TOKENS
-            )
-
-        def _final_thinking_budget():
-            stream_payload.pop("thinking_budget_tokens", None)
-            budget = thinking_budget_tokens
-            if not (_reopens_thoughts and _final_replies_go_on()):
-                budget = self._window_thinking_budget(
-                    stream_payload["messages"],
-                    _final_tools,
-                    stream_payload["max_tokens"],
-                    thinking_budget_tokens,
-                    enable_thinking,
-                    _reasoning_kw,
-                    bool(stream_payload.get("continue_final_message")),
-                    cancel_event,
-                )
-            if budget is not None:
-                stream_payload["thinking_budget_tokens"] = budget
-
         # Per-attempt mark: emitted state is cumulative across continuations.
         _attempt_started_at = ""
         while True:
@@ -73233,6 +73195,18 @@ class LlamaCppBackend:
                         cancel_event,
                         first_token_deadline = first_token_deadline,
                     )
+                    live = [response]
+                    if _replies_go_on:
+                        chunks = self._read_on(
+                            chunks,
+                            stream_payload,
+                            live,
+                            cancel_event,
+                            thread_id,
+                            "",
+                            thinking_budget_tokens,
+                            enable_thinking,
+                        )
                     if self._repair_marco_reasoning(stream_payload):
                         chunks = repair_marco_reasoning_stream(chunks)
                     for raw_chunk in chunks:
@@ -73320,7 +73294,7 @@ class LlamaCppBackend:
 
                                     reasoning = delta.get("reasoning_content", "")
                                     if reasoning and _degenerate.feed(reasoning):
-                                        self._abort_degenerate_stream(response)
+                                        self._abort_degenerate_stream(live[0])
                                     if reasoning:
                                         if _final_reasoning_started_at is None:
                                             _final_reasoning_started_at = time.monotonic()
@@ -73349,7 +73323,7 @@ class LlamaCppBackend:
 
                                     token = delta.get("content", "")
                                     if token and _degenerate.feed(token):
-                                        self._abort_degenerate_stream(response)
+                                        self._abort_degenerate_stream(live[0])
                                     if (
                                         token
                                         and answer_stops is not None
@@ -73414,7 +73388,7 @@ class LlamaCppBackend:
                         _metadata_finish_reason == "length"
                         and has_content_tokens
                         and _shown_this_attempt.strip()
-                        and _final_replies_go_on()
+                        and _final_length_continuations < _MAX_LENGTH_CONTINUATIONS
                         and not is_repetition_dominated(_last_emitted)
                     ):
                         from core.inference.chat_template_helpers import (  # noqa: PLC0415
@@ -73423,9 +73397,10 @@ class LlamaCppBackend:
 
                         _final_length_continuations += 1
                         logger.info(
-                            "Final answer cut off at %d chars; continuing (%d)",
+                            "Final answer cut off at %d chars; continuing %d/%d",
                             len(_last_emitted),
                             _final_length_continuations,
+                            _MAX_LENGTH_CONTINUATIONS,
                         )
                         # Neutralize the replayed text before it is counted, so delimiters are not read back as chat structure and the count matches the payload.
                         _candidate_messages = list(stream_payload["messages"])
@@ -73453,7 +73428,7 @@ class LlamaCppBackend:
                                 stream_payload.get("chat_template_kwargs"),
                                 True,
                                 set(map(id, _recovery_turn(_candidate_messages)))
-                                if _last_progress and not _reopens_thoughts
+                                if _last_progress
                                 else None,
                             )
                             if _evicted_f is not None and _continuation_would_be_served(
@@ -73479,9 +73454,6 @@ class LlamaCppBackend:
                                 or {}
                             )
                             _accumulated_completion_tokens += _fu_f.get("completion_tokens", 0)
-                            _cut_reply_tokens += _fu_f.get("completion_tokens", 0) or int(
-                                stream_payload.get("max_tokens") or 0
-                            )
                             _it_f = _metadata_timings or {}
                             _accumulated_predicted_ms += _it_f.get("predicted_ms", 0)
                             _accumulated_predicted_n += _it_f.get("predicted_n", 0)
@@ -73509,36 +73481,8 @@ class LlamaCppBackend:
                         and not _shown_this_attempt.strip()
                         and reasoning_text[_thought_start:].strip()
                     ):
-                        _written = reasoning_text[_thought_start:]
-                        progress, _notes_r = _unfinished_thought_progress(_written), 0
-                        _goes_on = (
-                            _reopens_thoughts
-                            and _final_replies_go_on()
-                            and _remaining_output_budget() != 0
-                            and not is_repetition_dominated(_written)
-                        )
-                        if _goes_on:
-                            _fu_o = (
-                                _backfill_usage_from_timings(_metadata_usage, _metadata_timings)
-                                or {}
-                            )
-                            _spent_o = _fu_o.get("completion_tokens", 0) or int(
-                                stream_payload.get("max_tokens") or 0
-                            )
-                            yield {"type": "status", "text": _CONTINUE_AFTER_LENGTH_STATUS}
-                            progress, _notes_r = self._carry_on(
-                                stream_payload,
-                                _written,
-                                len(_written),
-                                {**_fu_o, "completion_tokens": _spent_o},
-                                cancel_event,
-                                _remaining_output_budget(),
-                            )
-                            if cancel_event is not None and cancel_event.is_set():
-                                return
-                            _cut_reply_tokens += _spent_o + _notes_r
-                            _accumulated_completion_tokens += _notes_r
-                        if _goes_on or (
+                        progress = _unfinished_thought_progress(reasoning_text[_thought_start:])
+                        if (
                             _final_length_continuations < _MAX_LENGTH_CONTINUATIONS
                             and _last_progress != progress
                         ):
@@ -73549,9 +73493,9 @@ class LlamaCppBackend:
                             _final_length_continuations += 1
                             _candidate_r = list(stream_payload["messages"])
                             replacing = bool(
-                                _shown_progress
+                                _last_progress
                                 and len(_candidate_r) >= 2
-                                and _candidate_r[-2].get("content") == _shown_progress
+                                and _candidate_r[-2].get("content") == _last_progress
                                 and _candidate_r[-1].get("content")
                                 == _continue_after_length_message()
                             )
@@ -73579,12 +73523,9 @@ class LlamaCppBackend:
                             _candidate_r = neutralize_control_markup_in_messages(
                                 _candidate_r, None, self.markup_profile
                             )
-                            _shown_progress = _candidate_r[-2].get("content")
                             _next_cap_r = _remaining_output_budget()
                             _recovery_tail = _candidate_r[-2:]
-                            _recovery_protect = (
-                                None if _goes_on else set(map(id, _recovery_turn(_candidate_r)))
-                            )
+                            _recovery_protect = set(map(id, _recovery_turn(_candidate_r)))
                             _served_r = _next_cap_r != 0 and _continuation_would_be_served(
                                 _candidate_r, False, _reasoning_kw
                             )
@@ -73613,7 +73554,6 @@ class LlamaCppBackend:
                                 stream_payload.pop("add_generation_prompt", None)
                                 if _next_cap_r is not None:
                                     stream_payload["max_tokens"] = _next_cap_r
-                                _final_thinking_budget()
                                 _fu_r = (
                                     _backfill_usage_from_timings(_metadata_usage, _metadata_timings)
                                     or {}
