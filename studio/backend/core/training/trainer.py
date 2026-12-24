@@ -3850,7 +3850,7 @@ class UnslothTrainer:
         # This worker lacks the API process's torchcodec shim; install it before Audio decode.
         try:
             ensure_audio_decoding()
-        except Exception:  # noqa: BLE001 - never let a broken librosa stop a text run
+        except Exception:  # noqa: BLE001 - never let a broken audio library stop a text run
             pass
 
         # Every map below and TRL's / Unsloth's tokenization hash the tokenizer to name cache files.
@@ -4357,7 +4357,7 @@ class UnslothTrainer:
                     raise RuntimeError(
                         "This host cannot decode audio datasets: torchcodec cannot load its "
                         "FFmpeg libraries, and the soundfile fallback needs soundfile and "
-                        "librosa. Install an FFmpeg full-shared build, or install both."
+                        "PyAV. Install an FFmpeg full-shared build, or install both."
                     )
             if self._audio_type == "csm":
                 processed = self._preprocess_csm_dataset(dataset, custom_format_mapping)
