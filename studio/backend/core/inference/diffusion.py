@@ -10408,7 +10408,7 @@ class DiffusionBackend:
             with diffusion_device_scope(gpu_ordinal):
                 target = self._target_for_ordinal(fam, gpu_ordinal)
                 if not dense_transformer_supported(target):
-                    if lora or balanced:
+                    if balanced:
                         return None
                     # ROCm seeds no torchao checkpoint; an explicit int8 RDNA pick still reads the hosted int8 file.
                     return self._rocm_hosted_int8_seed(
@@ -13251,6 +13251,7 @@ class DiffusionBackend:
                         turing_auto_int8,
                     )
                     transformer_quant = transformer_quant_pinned = TQ_INT8
+                # With a LoRA too (not ROCM_DISCRETE_LORA_KEEPS_BF16): the 16-bit model would stream in every step.
                 rocm_discrete_auto_int8 = (
                     self._rocm_discrete_auto_int8(
                         plan,
@@ -13265,12 +13266,12 @@ class DiffusionBackend:
                         fetch_base = fetch_base,
                         base_local_dir = _base_local_dir,
                         text_encoder_quant = text_encoder_quant,
+                        lora = _has_active_lora(loras),
                     )
                     if turing_auto_int8 is None
                     and transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and pipeline_seed_scheme is None
-                    and not _has_active_lora(loras)
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
                     else None
                 )
@@ -16022,6 +16023,7 @@ class DiffusionBackend:
                         and speed_mode is None
                         and effective_speed == SPEED_OFF
                         and not comfy_compile
+                        and not _has_active_lora(loras)
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
                         and not fp16_compile_explicit_only(target)
                     ):
@@ -16030,10 +16032,12 @@ class DiffusionBackend:
                             "place of the INT8 default, which compiled from render 1 too)"
                         )
                         effective_speed = SPEED_DEFAULT
-                    # A family whose eager path is measured far slower than compiled skips the deferred profile.
+                    # A family whose eager path is measured far slower than compiled skips the deferred profile. Not with a
+                    # LoRA in the load: a compiled 16-bit model takes none, so every picture would be refused.
                     compile_first_reason = (
                         compile_from_render_one_reason(fam)
                         if speed_mode is None
+                        and not _has_active_lora(loras)
                         and effective_speed == SPEED_OFF
                         and transformer_quant_engaged is None
                         and not comfy_compile
@@ -18534,10 +18538,12 @@ class DiffusionBackend:
         fetch_base: Optional[str] = None,
         base_local_dir: Optional[str] = None,
         text_encoder_quant: Optional[str] = None,
+        lora: bool = False,
     ) -> Optional[str]:
         """Reason AUTO picks native int8 for this load (int8 plan priced as an int8 request's replan), else None."""
         try:
             from .diffusion_rocm_discrete import (
+                ROCM_DISCRETE_LORA_KEEPS_BF16,
                 rocm_discrete_auto_int8_reason,
                 rocm_discrete_enabled,
                 rocm_discrete_int8_family,
@@ -18547,6 +18553,7 @@ class DiffusionBackend:
                 kind != "pipeline"
                 or plan is None
                 or not rocm_discrete_enabled()
+                or (lora and fam.name in ROCM_DISCRETE_LORA_KEEPS_BF16)
                 or getattr(target, "backend", None) != "rocm"
                 or not rocm_discrete_int8_family(fam, target)
                 or plan_keeps_transformer_resident(plan)
