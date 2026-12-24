@@ -124,9 +124,10 @@ def test_a_comfyui_denoiser_file_is_priced_at_its_own_precision(
 @pytest.mark.parametrize(
     "total_gb, kind, refused",
     [
-        (33.4, "unified_memory", True),
-        (67.4, "unified_memory", False),  # enough RAM for the offload tier: as before
-        (33.4, "discrete_vram", False),  # the load gate alone judges a discrete card, as before
+        (33.4, "unified_memory", "60 GB free on this GPU.*about 40 GB of system RAM"),
+        (67.4, "unified_memory", None),
+        (33.4, "discrete_vram", "about 40 GB of free system RAM with the 60 GB free on this GPU"),
+        (67.4, "discrete_vram", None),
     ],
 )
 def test_a_load_that_would_park_weights_after_all_is_refused_at_placement(
@@ -135,6 +136,8 @@ def test_a_load_that_would_park_weights_after_all_is_refused_at_placement(
     # Another process holds part of the pool, or a hosted component fell back to bf16.
     host(total_gb = total_gb, available_gb = 24.0)
     card(96, kind)
+    monkeypatch.setattr(v.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda torch: False)
     offloads = []
 
     class Manager:
@@ -165,7 +168,7 @@ def test_a_load_that_would_park_weights_after_all_is_refused_at_placement(
         )
 
     if refused:
-        with pytest.raises(RuntimeError, match = "60 GB free on this GPU.*about 40 GB of system RAM"):
+        with pytest.raises(RuntimeError, match = refused):
             load()
         assert not offloads
     else:

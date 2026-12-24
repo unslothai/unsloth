@@ -3036,14 +3036,15 @@ def test_the_client_lets_the_worker_pin_only_after_a_render(monkeypatch):
         (False, False, 20000, True),
         (True, True, 20000, False),
         (True, True, 300, True),
-        (True, False, 300, False),
+        (True, False, 20000, False),
+        (True, False, 300, True),
     ],
 )
 def test_client_frees_the_servers_cached_blocks_before_an_encode(
     monkeypatch, resident, unified, free_mib, frees
 ):
     """A cache miss releases the server's cached blocks before its reservation is sent; for a worker that keeps its
-    weights on the card, only on unified memory that is short."""
+    weights on the card, only when the card is short (its own memory or shared)."""
     import torch
 
     events = []

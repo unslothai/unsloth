@@ -8,7 +8,7 @@ import { isWebUrl } from "./address";
 import type { BrowserEntry, BrowserTab, InternalPage } from "./store";
 import { surfaceOpenKey } from "./surfaces";
 
-const SURFACES = new Set(["files", "plan", "activity", "edits", "side"]);
+const SURFACES = new Set(["files", "plan", "activity", "edits", "side", "monitor"]);
 
 type ChatBrowser = { open: boolean; activeTabId: string | null; fullView: boolean; floating: boolean };
 

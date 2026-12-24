@@ -6,6 +6,7 @@ torch-free at import"""
 
 from __future__ import annotations
 
+import os
 from typing import Any, Optional
 
 from .diffusion_families import IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME
@@ -22,6 +23,29 @@ _UNSEEDABLE_PIPELINE_FAMILIES = (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME)
 def pipeline_seed_supported(fam: Any) -> bool:
     name = str(getattr(fam, "name", "") or "")
     return bool(name) and name not in _UNSEEDABLE_PIPELINE_FAMILIES
+
+
+HOSTED_INT8_LORA_ENV = "UNSLOTH_DIFFUSION_HOSTED_INT8_LORA"
+# Not every hosted family: MiniMax-H3-Image merges adapters into its dense weights, FLUX.2 Klein LoKr files fail on int8
+# weights (diffusers fuses q/k/v for them), the rest are not checked.
+_HOSTED_INT8_LORA_FAMILIES = frozenset(
+    {
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "krea-2",
+        "moss-image",
+        "qwen-image-2.1",
+        "z-image",
+    }
+)
+
+
+def hosted_int8_takes_loras(fam: Any) -> bool:
+    """Whether a load that names LoRAs may put them on the hosted int8 denoiser instead of fetching the released bf16
+    one to quantize it again. ``UNSLOTH_DIFFUSION_HOSTED_INT8_LORA=0``: always the released one."""
+    if (os.environ.get(HOSTED_INT8_LORA_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    return getattr(fam, "name", None) in _HOSTED_INT8_LORA_FAMILIES
 
 
 def denoiser_prequant_source(
@@ -104,6 +128,8 @@ def denoiser_prequant_pipe_kwargs(
     cache_dir: Optional[str] = None,
     logger: Any = None,
     placement_device: Optional[str] = None,
+    host_copy_follows: bool = False,
+    on_host_memory_error: Optional[Any] = None,
 ) -> dict[str, Any]:
     """``_denoiser_prequant_pipe_kwargs`` with the native ROCm ConvRot read scoped to a ROCm int8 seed."""
     from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
@@ -122,6 +148,8 @@ def denoiser_prequant_pipe_kwargs(
             cache_dir = cache_dir,
             logger = logger,
             placement_device = placement_device,
+            host_copy_follows = host_copy_follows,
+            on_host_memory_error = on_host_memory_error,
         )
 
 
@@ -140,10 +168,12 @@ def _denoiser_prequant_pipe_kwargs(
     cache_dir: Optional[str] = None,
     logger: Any = None,
     placement_device: Optional[str] = None,
+    host_copy_follows: bool = False,
+    on_host_memory_error: Optional[Any] = None,
 ) -> dict[str, Any]:
     """``{"transformer": module}`` for pipeline assembly, or ``{}`` when it cannot be seeded, which
     obliges the caller to re-plan at bf16 and restore the dropped shards. ``placement_device``: where the
-    module is materialised (see ``load_prequantized_transformer``)."""
+    module is materialised, ``on_host_memory_error``: see ``load_prequantized_transformer``."""
     try:
         if not pipeline_seed_supported(fam):
             return {}
@@ -230,13 +260,14 @@ def _denoiser_prequant_pipe_kwargs(
             local_files_only = local_files_only,
             logger = logger,
             placement_device = placement_device,
+            host_copy_follows = host_copy_follows,
             family = getattr(fam, "name", None),
+            on_host_memory_error = on_host_memory_error,
         )
         if module is None:
             if logger is not None:
                 logger.info(
-                    "diffusion.denoiser_prequant: no usable %s checkpoint for %s, so the released "
-                    "denoiser is loaded and quantised at runtime instead",
+                    "diffusion.denoiser_prequant: the %s checkpoint for %s was not loaded",
                     scheme,
                     getattr(fam, "name", None),
                 )
@@ -250,6 +281,15 @@ def _denoiser_prequant_pipe_kwargs(
             )
         return {DENOISER_COMPONENT: module}
     except Exception as exc:  # noqa: BLE001 -- seeding is an optimisation, never a blocker
+        from .diffusion_batched import HostMemoryLoadError, is_host_memory_error
+
+        if isinstance(exc, HostMemoryLoadError):
+            raise
+        if on_host_memory_error is not None and is_host_memory_error(exc):
+            # The native ROCm read raises its own allocation failure.
+            short = on_host_memory_error(exc)
+            if short is not None:
+                raise short from exc
         _warn(logger, "pipe_kwargs", exc)
         return {}
 

@@ -15,10 +15,17 @@ import {
 import { decodeBase64Bytes } from "@/lib/base64-bytes";
 import { blobToDataUrl } from "@/lib/image-fit";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
-import { pickHolidayTheme } from "../../holiday/holiday-store.ts";
+import {
+  pickHolidayTheme,
+  useHolidayStore,
+} from "../../holiday/holiday-store.ts";
 import { isHolidayThemeId } from "../lib/color-themes.ts";
 import { forcePending } from "../lib/client-prefs-pending.ts";
-import { useAppearanceCustomStore } from "../stores/appearance-custom-store.ts";
+import {
+  DEFAULT_CUSTOMIZATION,
+  isDefaultCustomization,
+  useAppearanceCustomStore,
+} from "../stores/appearance-custom-store.ts";
 import { getPalette, setPalette } from "../stores/theme-store.ts";
 import {
   type AppearanceSnapshot,
@@ -71,6 +78,30 @@ export function applyAppearanceSnapshot(next: AppearanceTarget): void {
   );
 }
 
+const defaultLook = (): AppearanceTarget => ({
+  palette: "standard",
+  customization: DEFAULT_CUSTOMIZATION,
+  glass: useMaterialStore.getInitialState(),
+});
+
+/** Glass counts only while it is on: the page hides its options when it is off. */
+export function isDefaultLook(
+  look: Pick<AppearanceTarget, "palette" | "customization"> & {
+    glass: Pick<AppearanceTarget["glass"], "material">;
+  },
+): boolean {
+  const { palette, glass } = defaultLook();
+  return (
+    look.palette === palette &&
+    look.glass.material === glass.material &&
+    isDefaultCustomization(look.customization)
+  );
+}
+
+export function resetLook(): void {
+  applyAppearanceSnapshot(defaultLook());
+}
+
 /** Off macOS, native-only glass would render solid while its switch reads on, so use Liquid 3D. */
 export function portableGlass<T extends AppearanceTarget>(target: T): T {
   if (nativeMaterialAvailable()) return target;
@@ -94,6 +125,29 @@ export function restoreBackground(
     ...prev.adjustments,
     blob: prev.blob,
   });
+}
+
+/** For Undo. `restore` resolves false when the background image can't be put back. */
+export async function rememberLook(): Promise<{
+  before: AppearanceSnapshot;
+  restore: (
+    target: AppearanceTarget,
+    withBackground: boolean,
+  ) => Promise<boolean>;
+}> {
+  const before = await readLoadedAppearanceSnapshot();
+  const { restorePalette, removedSeason } = useHolidayStore.getState();
+  return {
+    before,
+    restore: (target, withBackground) => {
+      applyAppearanceSnapshot(target);
+      // Undo is not a holiday pick: restore the holiday state as it was.
+      useHolidayStore.setState({ restorePalette, removedSeason });
+      return withBackground
+        ? restoreBackground(before.background)
+        : Promise.resolve(true);
+    },
+  };
 }
 
 /** Goes through the normal upload checks and re-encode; resolves false when it can't. */

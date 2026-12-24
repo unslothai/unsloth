@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Images of a running batch that are already done: saved to the gallery while the next one renders.
+
+The route opens a scope; an engine that renders one image after the other offers what it has, and generate-progress
+names the saved ids. The last images are never offered: the request itself saves them."""
+
+from __future__ import annotations
+
+import contextvars
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from typing import Any, Callable, Iterable, Iterator, Optional
+
+from loggers import get_logger
+
+logger = get_logger(__name__)
+
+_CURRENT: contextvars.ContextVar[Optional["FinishedImages"]] = contextvars.ContextVar(
+    "finished_images", default = None
+)
+_running: list["FinishedImages"] = []
+
+
+class FinishedImages:
+    """``save(result, indices, seconds)`` returns the gallery records of ``result["images"]`` at ``indices``."""
+
+    def __init__(
+        self,
+        save: Callable[[dict, range, float], Iterable[dict]],
+        account: Optional[str],
+        since: Optional[float] = None,
+    ):
+        self.account = account
+        self.records: dict[int, dict] = {}
+        self._save = save
+        self._offered = 0
+        self._since = time.perf_counter() if since is None else since
+        self._pending: list[Future] = []
+        # One thread keeps the images in order; per request, so a slow disk never holds up another account's answer.
+        self._saver = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "finished-image")
+
+    def offer(self, images: list, describe: Callable[[], dict]) -> None:
+        """Render thread: ``images`` is every finished image so far, ``describe`` the run's result for them."""
+        indices = range(self._offered, len(images))
+        if not indices:
+            return
+        try:
+            result = describe()
+            seconds = self.lap()
+            context = contextvars.copy_context()
+            self._pending.append(
+                self._saver.submit(context.run, self._run, result, indices, seconds)
+            )
+        except Exception as exc:  # noqa: BLE001 -- the request saves them at its end, as before
+            logger.debug("finished_images: not saved early (%s)", exc)
+            return
+        self._offered = len(images)
+
+    def lap(self) -> float:
+        now = time.perf_counter()
+        seconds, self._since = now - self._since, now
+        return seconds
+
+    def _run(self, result: dict, indices: range, seconds: float) -> None:
+        try:
+            # Read lazily: a pair whose second save fails keeps the first, so it is not saved again.
+            self.records.update(zip(indices, self._save(result, indices, seconds)))
+        except Exception as exc:  # noqa: BLE001 -- not in records, so the request tries again and reports it
+            logger.warning("finished_images: saving a finished image failed: %s", exc)
+
+    def wait(self) -> None:
+        for future in self._pending:
+            future.result()
+
+
+@contextmanager
+def collecting(finished: FinishedImages) -> Iterator[None]:
+    """Offers inside this scope go to ``finished``, whose ids are listed until it ends."""
+    token = _CURRENT.set(finished)
+    _running.append(finished)
+    try:
+        yield
+    finally:
+        _CURRENT.reset(token)
+        _running.remove(finished)
+
+
+def current() -> Optional[FinishedImages]:
+    return _CURRENT.get()
+
+
+def running_ids(account: Optional[str]) -> list[str]:
+    """Gallery ids already saved by this account's running requests, oldest first."""
+    return [
+        finished.records[index]["id"]
+        for finished in list(_running)
+        if finished.account == account
+        for index in sorted(finished.records)
+    ]

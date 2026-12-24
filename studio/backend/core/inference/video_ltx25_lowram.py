@@ -270,6 +270,20 @@ def compute_components(pipe: Any) -> list[tuple[str, Any]]:
 
 
 _CAST_HOOK = "layerwise_casting"
+_WIDEN_SLICE_BYTES = 64 << 20
+
+
+def _widened_on(card: Any, data: Any, dtype: Any) -> Any:
+    """``data`` on ``card`` at ``dtype``, in slices: never whole on the card in both widths."""
+    import torch
+
+    if data.ndim < 2:
+        return data.to(card).to(dtype)
+    out = torch.empty(data.shape, dtype = dtype, device = card)
+    rows = max(1, _WIDEN_SLICE_BYTES // max(1, data[0].numel() * data.element_size()))
+    for at in range(0, data.shape[0], rows):
+        out[at : at + rows].copy_(data[at : at + rows].to(card))
+    return out
 
 
 def _storage_cast_hook_class():
@@ -277,6 +291,9 @@ def _storage_cast_hook_class():
     from diffusers.hooks.layerwise_casting import LayerwiseCastingHook
 
     class StorageCastHook(LayerwiseCastingHook):
+        # set by ``widen_from_host_``: the call itself brings the weights over from host RAM
+        card = None
+
         def initialize_hook(self, module: Any) -> Any:
             return module  # already at its storage dtype; no copy
 
@@ -291,10 +308,14 @@ def _storage_cast_hook_class():
                 (p, p.data)
                 for p in module.parameters(recurse = False)
                 if p.dtype == self.storage_dtype
+                or (self.card is not None and p.device.type == "cpu")
             ]
             try:
                 for p, data in stored:
-                    p.data = data.to(self.compute_dtype, non_blocking = self.non_blocking)
+                    if self.card is not None and data.device.type == "cpu":
+                        p.data = _widened_on(self.card, data, self.compute_dtype)
+                    else:
+                        p.data = data.to(self.compute_dtype, non_blocking = self.non_blocking)
                 return self.fn_ref.original_forward(*args, **kwargs)
             finally:
                 for p, data in stored:
@@ -344,3 +365,114 @@ def upcast_compute_(pipe: Any, compute_dtype: Any) -> dict[str, int]:
                         sub._buffers[bname] = b.to(compute_dtype)
             out[name] = kept // (1024 * 1024)
     return out
+
+
+# "0" keeps the text connectors at float32 in host RAM.
+CONNECTORS_BF16_ENV = "UNSLOTH_LTX2_CONNECTORS_BF16"
+
+
+def _exact_bf16(tensor: Any) -> Optional[Any]:
+    """Float32 ``tensor`` as bfloat16, or None when a value would round (its low 16 bits are not zero)."""
+    import sys
+
+    import torch
+
+    if sys.byteorder != "little" or not tensor.is_contiguous():
+        return None
+    halves = tensor.view(torch.int16).reshape(-1, 2)
+    if bool(halves[:, 0].any()):
+        return None
+    return halves[:, 1].clone().view(torch.bfloat16).reshape(tensor.shape)
+
+
+def keep_connectors_bf16_(pipe: Any) -> int:
+    """Store the float32 load's text connectors at bf16 and widen each layer as it runs. Weights a LoRA changed stay
+    float32. Returns the MiB kept at bf16."""
+    import os
+
+    import torch
+
+    if (os.environ.get(CONNECTORS_BF16_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return 0
+    connectors = getattr(pipe, "connectors", None)
+    if type(connectors).__name__ != "LTX2TextConnectors":
+        return 0
+    from diffusers.hooks import HookRegistry
+
+    from .diffusion_memory import CARD_BYTES_ATTR
+
+    hook_cls = _storage_cast_hook_class()
+    kept = 0
+    layers = [
+        (sub, sub._parameters.get("weight"))
+        for sub in connectors.modules()
+        if isinstance(sub, torch.nn.Linear)
+    ]
+    layers = [
+        (sub, weight)
+        for sub, weight in layers
+        if type(weight) is torch.nn.Parameter
+        and weight.dtype == torch.float32
+        and weight.device.type == "cpu"
+    ]
+    # Smallest first: what they free covers the largest layer's second copy, so the load's RAM peak does not rise.
+    layers.sort(key = lambda pair: pair[1].numel())
+    with torch.no_grad():
+        for sub, weight in layers:
+            narrow = _exact_bf16(weight.data)
+            if narrow is None:
+                continue
+            HookRegistry.check_if_exists_or_initialize(sub).register_hook(
+                hook_cls(torch.bfloat16, torch.float32, False), _CAST_HOOK
+            )
+            weight.data = narrow
+            setattr(weight, CARD_BYTES_ATTR, narrow.numel() * 4)
+            kept += narrow.numel() * 2
+    return kept // (1024 * 1024)
+
+
+def widen_from_host_(pipe: Any) -> int:
+    """After placement: group-offloaded bf16 connector layers stay in RAM and their call widens them on the card. The
+    stock offload holds a layer there in both widths and, unpinned, copies it back into new RAM. Returns the count."""
+    import torch
+
+    from .diffusion_memory import _BG_PIN_ATTR, _offload_groups
+
+    connectors = getattr(pipe, "connectors", None)
+    if type(connectors).__name__ != "LTX2TextConnectors":
+        return 0
+    done = 0
+    for group in _offload_groups(connectors):
+        modules = list(getattr(group, "modules", None) or ())
+        weight = getattr(modules[0], "weight", None) if len(modules) == 1 else None
+        if (
+            weight is None
+            or weight.dtype != torch.bfloat16
+            or weight.device.type != "cpu"
+            or getattr(group, "offload_to_disk_path", None)
+        ):
+            continue
+        hook = modules[0]._diffusers_hook.get_hook(_CAST_HOOK)
+        if hook is None:
+            continue
+
+        def onload_(
+            *args: Any,
+            _group: Any = group,
+            _stream: Any = getattr(group, "stream", None),
+            **kwargs: Any,
+        ) -> None:
+            pinner = getattr(_group, _BG_PIN_ATTR, None)
+            if pinner is not None:
+                pinner.wait(_group)
+            # the layer before relies on this wait for its own copy
+            if _stream is not None:
+                _stream.synchronize()
+
+        def offload_(*args: Any, **kwargs: Any) -> None:
+            return None
+
+        hook.card = group.onload_device
+        group.onload_, group.offload_ = onload_, offload_
+        done += 1
+    return done

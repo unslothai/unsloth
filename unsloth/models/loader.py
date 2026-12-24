@@ -45,6 +45,7 @@ from .inkling2_default_load import (
     inkling2_resolver_target,
 )
 from .onthefly_quant import onthefly_fp4_active, onthefly_lowbit_load
+from .fsdp2_load import refuse_resize, table_rows
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
     convert_model_to_float8_training,
@@ -740,10 +741,11 @@ def _output_vocab_rows(output):
         out_features = getattr(output, "out_features", None)
         if isinstance(out_features, int):
             return out_features
-    return output.weight.shape[0]
+    return table_rows(output.weight)
 
 
 def _resize_vocab(model, new_size):
+    refuse_resize(model, new_size)
     try:
         getter = getattr(model, "get_output_embeddings", None)
         output = getter() if callable(getter) else None
@@ -793,7 +795,7 @@ def _replay_added_rows(model, gguf_load = False):
         base = first[0] if isinstance(first, list) and first else None
         if type(base) is not int:
             return False
-        rows = model.get_input_embeddings().weight.shape[0]
+        rows = table_rows(model.get_input_embeddings().weight)
         output = model.get_output_embeddings()
         out_rows = _output_vocab_rows(output) if output is not None else base
     except Exception:
@@ -850,7 +852,7 @@ def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     if rows is None:
         return False
     try:
-        current = model.get_input_embeddings().weight.shape[0]
+        current = table_rows(model.get_input_embeddings().weight)
         # patch_model_and_tokenizer grows only the input embedding to len(tokenizer), so lm_head can still be short.
         output = model.get_output_embeddings()
         if output is not None:
@@ -1302,11 +1304,11 @@ def _fix_rope_inv_freq(model):
                 )
                 inv_freq = module._apply_inv_freq_scaling(inv_freq)
             module.inv_freq = inv_freq
-            for device_idx in range(len(module.multi_gpu_cos_cached)):
-                if module.multi_gpu_cos_cached[device_idx] is not None:
+            for cached in list(module.multi_gpu_cos_cached):
+                if cached is not None:
                     module._set_cos_sin_cache(
                         seq_len = module.current_rope_size,
-                        device = torch.device(DEVICE_TYPE_TORCH, device_idx),
+                        device = cached.device,
                         dtype = torch.get_default_dtype(),
                     )
 
@@ -1350,7 +1352,7 @@ def _fix_rope_inv_freq(model):
                         )
                     for device_idx in range(len(module.multi_gpu_short_cos_cached)):
                         if module.multi_gpu_short_cos_cached[device_idx] is not None:
-                            device_obj = torch.device(DEVICE_TYPE_TORCH, device_idx)
+                            device_obj = module.multi_gpu_short_cos_cached[device_idx].device
                             module.multi_gpu_short_cos_cached[device_idx] = (
                                 emb.cos() * module.scaling_factor
                             ).to(dtype = dtype, device = device_obj, non_blocking = True)
@@ -1382,8 +1384,8 @@ def _patch_from_pretrained_rope_fix():
     PreTrainedModel.from_pretrained = classmethod(wrapped)
 
 
-# transformers >= 5.24 kernelizes every load by default (use_kernels = None means on) through the `kernels`
-# package, which resolves each Hub kernel on the Hub. The load dies after the weights are in when that fails:
+# transformers >= 5.25 kernelizes every load by default (use_kernels = None means on; Unsloth keeps that for Mamba
+# layers only) through the `kernels` package. The load dies after the weights are in when a kernel cannot be resolved:
 # offline (HF_HUB_OFFLINE, Studio's GGUF runs) with the kernel not cached, or online when the lookup cannot complete
 # (rate limited, publisher trust unverifiable, token refused). The model runs without the kernel.
 _OFFLINE_KERNEL_MISS = re.compile(
@@ -1428,6 +1430,46 @@ def _offline_kernel_miss(error, stop = None):
     return None
 
 
+# Set by the user, this keeps transformers' own default.
+_HUB_KERNELS_ENV = "USE_HUB_KERNELS"
+_HUB_KERNELS_SAID = False
+# Layers whose torch version steps through the sequence in Python: the Hub kernel is their only fast path.
+_HUB_SCAN_KERNELS = frozenset(
+    ("mamba_chunk_scan_combined", "mamba_inner_fn", "selective_scan_fn", "selective_state_update")
+)
+
+
+def _needs_hub_kernels(model):
+    """True for a model with Mamba layers, by the names kernelize looks up."""
+    return any(
+        getattr(type(layer), "kernel_layer_name", None) in _HUB_SCAN_KERNELS
+        for module in model.modules()
+        for layer in (module, *(getattr(module, "_kernel_funcs", None) or {}).values())
+    )
+
+
+def _say_hub_kernels_on():
+    global _HUB_KERNELS_SAID
+    if not _HUB_KERNELS_SAID:
+        _HUB_KERNELS_SAID = True
+        _print_best_effort(
+            "Unsloth: Hub kernels are on, so transformers may download compiled kernels from Hugging Face and run "
+            "them in place of some layers. use_kernels = False turns them off."
+        )
+
+
+def _print_best_effort(line):
+    """A non-ASCII cache path on a strict stdout (redirected Windows cp1252) or a closed pipe or stream must not
+    fail the load."""
+    try:
+        try:
+            print(line)
+        except UnicodeEncodeError:
+            print(line.encode("ascii", "backslashreplace").decode("ascii"))
+    except (OSError, ValueError):
+        pass
+
+
 def _set_use_kernels_or_skip(original, model, args, kwargs):
     """original(model, *args, **kwargs). Under the default use_kernels, a Hub kernel that cannot be resolved resets
     the model to its torch forwards instead of failing the load: the weights are already in, so nothing is reloaded.
@@ -1438,7 +1480,12 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         if use_kernels:
             # The caller's own kernelize: no longer the default load's.
             _HUB_KERNEL_FORWARDS.pop(model, None)
+            _say_hub_kernels_on()
         return original(model, *args, **kwargs)
+    if default is True:
+        if _HUB_KERNELS_ENV not in os.environ and not _needs_hub_kernels(model):
+            return original(model, False)
+        _say_hub_kernels_on()
     # Each layer the default kernelize bound -> its repo, and the kernel forward functions it bound.
     layers, hub_forwards = _HUB_KERNEL_FORWARDS.get(model, ((), ()))
 
@@ -1535,19 +1582,14 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         + ("Load once online, or pass" if offline else "Pass")
         + " use_kernels = False to skip this."
     )
-    # Best effort: a non-ASCII cache path on a strict stdout (redirected Windows cp1252) or a closed pipe or stream must not
-    # fail the recovered load.
-    try:
-        try:
-            print(line)
-        except UnicodeEncodeError:
-            print(line.encode("ascii", "backslashreplace").decode("ascii"))
-    except (OSError, ValueError):
-        pass
+    _print_best_effort(line)
     return None
 
 
 def _patch_from_pretrained_offline_kernels():
+    """Hub kernels fetch and run Hub code at load, need a network and change numerics. Unless the caller passes
+    use_kernels / kernel_config / kernels_mode or sets USE_HUB_KERNELS, only models in need of them get them
+    (_needs_hub_kernels). A kernel that cannot be resolved does not fail such a load."""
     import functools
     from transformers import PreTrainedModel
 
@@ -3768,6 +3810,12 @@ class FastModel(FastBaseModel):
             trust_remote_code = trust_remote_code,
         )
         model_types_all = ",".join(model_types) + ","
+        if getattr(_model_type_config, "model_type", None) == "glm5_next_text" or (
+            peft_config is not None and "glm5_next" in model_types
+        ):
+            # transformers has no causal LM class for a text-only merged GLM-5.3-Flash GGUF save.
+            from .gguf_packed_archs import glm5_next_causal_lm
+            glm5_next_causal_lm()
         _maybe_advise_fla_install(model_types)
         _raise_if_modeling_ignores_config(model_config, model_types)
         _vllm_unsupported = _vllm_unsupported_model_types(model_types) if fast_inference else []

@@ -54,16 +54,31 @@ for _up in Path(__file__).resolve().parents:
             sys.path.insert(0, str(_repo_shared))
         break
 
+# A run that hides every GPU never opens one; before anything can import torch or load the driver.
+import hidden_gpu_guard  # noqa: E402
+
+hidden_gpu_guard.install()
+
 # pytest 9.2's monkeypatch deletes a torch config entry on undo instead of restoring it; see torch_config_guard.py.
 from torch_config_guard import install_monkeypatch_fix  # noqa: E402
 
 install_monkeypatch_fix()
+
+from mkl_first_call import install as _settle_mkl_vector_math  # noqa: E402
+
+_settle_mkl_vector_math()
+
+if os.environ.get("UNSLOTH_BACKEND_READS"):
+    pytest_plugins = ("backend_reads",)
 
 # Let the diffusion patch backend lazily import unsloth_zoo on a CPU-only test host: unsloth_zoo runs accelerator
 # detection at import and raises without a GPU unless this is set. setdefault so an explicit override wins.
 os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
 # unsloth_zoo refuses to import without this; mirrors run.py and main.py.
 os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
+# Tests fake a CUDA card in this process: the load-time Triton check would find no driver and switch Triton off for
+# every later test. test_triton_guard.py runs it in processes of its own.
+os.environ.setdefault("UNSLOTH_TRITON_GUARD", "0")
 # Avoid real pip installs for attention backends; setdefault so an override wins.
 os.environ.setdefault("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "0")
 os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")
@@ -181,6 +196,19 @@ def _unsloth_zoo_installed() -> bool:
     except PackageNotFoundError:
         return False
     return True
+
+
+@pytest.hookimpl(wrapper = True)
+def pytest_make_collect_report(collector):
+    """Drop a fake unsloth a test file leaves behind when it is imported: collection imports every file before the
+    first test runs, and find_spec("unsloth") raises on a fake, so later tests could not find the real package."""
+    report = yield
+    if isinstance(collector, pytest.Module):
+        fake = sys.modules.get("unsloth")
+        if fake is not None and getattr(fake, "__spec__", None) is None:
+            for name in [n for n in sys.modules if n == "unsloth" or n.startswith("unsloth.")]:
+                del sys.modules[name]
+    return report
 
 
 @pytest.fixture(autouse = True)
@@ -321,87 +349,16 @@ def _cuda_device_info_from_the_test_torch():
     return devices
 
 
-def _c_cuda_mask():
-    """CUDA_VISIBLE_DEVICES as cuInit reads it: the C environment, which os.environ writes reach."""
-    import ctypes
-
-    getenv = ctypes.CDLL(None).getenv
-    getenv.restype, getenv.argtypes = ctypes.c_char_p, [ctypes.c_char_p]
-    raw = getenv(b"CUDA_VISIBLE_DEVICES")
-    return None if raw is None else raw.decode(errors = "replace").strip()
-
-
-# A run hiding every GPU must not open CUDA contexts; a CPU test reaching real CUDA init fails.
-_SESSION_HID_GPUS = os.name != "nt" and _c_cuda_mask() in ("", "-1")
-_cuda_init_state = {"cpu_test": False, "attempts": []}
-
-
-def _refuse_cuda_init_once_unhidden(torch):
-    c = getattr(torch, "_C", None)
-    real = getattr(c, "_cuda_init", None)
-    if real is None or getattr(real, "_studio_cpu_test_check", False):
-        return
-
-    def _cuda_init(*a, **k):
-        mask = _c_cuda_mask()
-        if _cuda_init_state["cpu_test"] and mask not in ("", "-1"):
-            import traceback
-            _cuda_init_state["attempts"].append(
-                (mask, "".join(traceback.format_stack(limit = 12)[:-1]))
-            )
-            raise RuntimeError("a CPU test initialised CUDA after unhiding the GPUs (refused)")
-        return real(*a, **k)
-
-    _cuda_init._studio_cpu_test_check = True
-    c._cuda_init = _cuda_init
-
-
-class _AfterTorchImport:
-    def find_spec(
-        self,
-        name,
-        path = None,
-        target = None,
-    ):
-        if name != "torch" or "torch" in sys.modules:
-            return None
-        sys.meta_path.remove(self)
-        spec = _ilu.find_spec("torch")
-        if spec is None or spec.loader is None:
-            return spec
-        exec_module = spec.loader.exec_module
-
-        def _exec(module):
-            exec_module(module)
-            _refuse_cuda_init_once_unhidden(module)
-
-        spec.loader.exec_module = _exec
-        return spec
-
-
-if _SESSION_HID_GPUS:
-    if "torch" in sys.modules:
-        _refuse_cuda_init_once_unhidden(sys.modules["torch"])
-    else:
-        sys.meta_path.insert(0, _AfterTorchImport())
-
-
 @pytest.fixture(autouse = True)
-def _no_cuda_context_from_a_cpu_test(request):
-    if not _SESSION_HID_GPUS or request.node.get_closest_marker("gpu") is not None:
-        yield
-        return
-    _cuda_init_state["cpu_test"], _cuda_init_state["attempts"] = True, []
-    try:
-        yield
-    finally:
-        _cuda_init_state["cpu_test"] = False
-    if _cuda_init_state["attempts"]:
-        mask, stack = _cuda_init_state["attempts"][0]
+def _no_cuda_context_from_a_cpu_test():
+    hidden_gpu_guard.attempts.clear()
+    yield
+    if hidden_gpu_guard.attempts:
+        mask, stack = hidden_gpu_guard.attempts[0]
         pytest.fail(
-            f"this CPU test initialised CUDA with CUDA_VISIBLE_DEVICES={mask!r} after the run had hidden "
-            f"every GPU; its next device call opens a context on each card it names. Fake the device query (torch.cuda, "
-            f"utils.hardware.nvidia.get_cuda_device_info) or mark the test gpu. First call:\n{stack}",
+            f"this test initialised CUDA with CUDA_VISIBLE_DEVICES={mask!r} after the run had hidden every GPU. "
+            "Fake the device query (torch.cuda, utils.hardware.nvidia.get_cuda_device_info). "
+            f"First call:\n{stack}",
             pytrace = False,
         )
 
@@ -416,6 +373,7 @@ def _no_real_cuda_device_query(monkeypatch):
         nvidia, "get_cuda_device_info", _cuda_device_info_from_the_test_torch, raising = False
     )
     monkeypatch.setattr(nvidia, "_CUDA_DEVICE_INFO_CACHE", {}, raising = False)
+    monkeypatch.setattr(nvidia, "get_cuda_memory", lambda: None, raising = False)
 
 
 @pytest.hookimpl(trylast = True)
@@ -660,6 +618,23 @@ def _forget_load_budget_snapshots():
         for name, module in list(sys.modules.items()):
             if name.endswith("core.inference.diffusion_memory"):
                 getattr(module, "_LOAD_BUDGET_FRACTIONS", {}).clear()
+
+    _forget()
+    yield
+    _forget()
+
+
+@pytest.fixture(autouse = True)
+def _forget_wsl2_pin_switches():
+    """A video load, or a refused pin, keeps WSL2's streamed weights pageable until the next load."""
+
+    def _forget():
+        for name, module in list(sys.modules.items()):
+            if name.endswith("core.inference.diffusion_memory"):
+                for switch in ("_WSL2_PIN_REFUSED", "_WSL2_VIDEO_LOAD"):
+                    event = getattr(module, switch, None)
+                    if event is not None:
+                        event.clear()
 
     _forget()
     yield
@@ -1118,7 +1093,7 @@ def _no_live_metal_wired_ceiling(monkeypatch):
     # written against a CPU or CUDA host expect to be silent. Tests of the budget itself,
     # or of the Metal path, set it explicitly or ask for real_apple_metal_budget.
     monkeypatch.setattr(
-        LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0)
+        LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda **_kw: 0)
     )
 
 

@@ -8,7 +8,7 @@ import contextvars
 import os
 import threading
 import time
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 
 class StopRequested(RuntimeError):
@@ -33,12 +33,12 @@ def record_device_event() -> Any:
         return None
 
 
-def _paced_check(
+def paced_check(
     check_cancel: Any,
     record_event: Optional[Any] = None,
     long_call_s: Optional[float] = None,
     short_call_s: Optional[float] = None,
-) -> Any:
+) -> Callable[..., None]:
     """A function to run before each device call: call n waits for call n-2 to finish, so at most one earlier call is
     pending, and a Stop ends the wait.
 
@@ -82,8 +82,8 @@ def stop_before_calls(
     record_event: Optional[Any] = None,
     long_call_s: Optional[float] = None,
 ):
-    """``_paced_check`` before each call of ``modules``."""
-    before_call = _paced_check(check_cancel, record_event, long_call_s)
+    """``paced_check`` before each call of ``modules``."""
+    before_call = paced_check(check_cancel, record_event, long_call_s)
     handles: list = []
     for module in modules:
         register = getattr(module, "register_forward_pre_hook", None)
@@ -147,7 +147,7 @@ def stop_between_blocks(
     turns some fused paths off. A denoiser compiled as a whole keeps its steps in one piece."""
     from .diffusion_offload_prefetch import module_prefetcher
 
-    before_block = _paced_check(check_cancel, record_event, long_call_s = 0.5, short_call_s = 0.05)
+    before_block = paced_check(check_cancel, record_event, long_call_s = 0.5, short_call_s = 0.05)
     thread = threading.get_ident()
     swapped: list = []
     stopped: list = []

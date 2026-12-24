@@ -1654,6 +1654,21 @@ def _variant_reason(variants: tuple[tuple[str, str], ...], base: Optional[str]) 
     return None
 
 
+# The variants match by name alone; these need the released repo or Studio's mirror, as a fine-tune can keep the name.
+_TURING_AUTO_INT8_RELEASE_ONLY = frozenset({"qwen/qwen-image-2.1"})
+
+
+def _only_named_like_a_release(base: Optional[str]) -> bool:
+    from .diffusion_families import canonical_base
+
+    path = str(base or "").replace("\\", "/").strip().rstrip("/").lower()
+    names = {repo.rsplit("/", 1)[-1] for repo in _TURING_AUTO_INT8_RELEASE_ONLY}
+    return (
+        path.rsplit("/", 1)[-1] in names
+        and canonical_base(path).lower() not in _TURING_AUTO_INT8_RELEASE_ONLY
+    )
+
+
 def turing_auto_int8_reason(
     target: Any,
     family: Optional[str],
@@ -1664,6 +1679,8 @@ def turing_auto_int8_reason(
         _FAMILY_TURING_AUTO_INT8_VARIANTS.get(key, ()), base
     )
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
+        return None
+    if _only_named_like_a_release(base):
         return None
     return reason
 
@@ -1762,9 +1779,12 @@ def _rocm_cuda(target: Any) -> bool:
 
 
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
-# AUTO W8A8 rows measured on gfx1151 only: other RDNA archs keep bf16 for these families (Qwen rows are arch-free).
+# AUTO W8A8 rows for measured archs only (gfx1151; FLUX.3 Klein also gfx1200 and small gfx1201 cards): others keep bf16
+# (Qwen rows are arch-free).
 # These read the hosted int8 ConvRot file, never a quantise at load.
-RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein", "z-image"})
+RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset(
+    {"flux.3-klein", "moss-image", "moss-image-base", "z-image"}
+)
 # =0 keeps that family's AUTO on bf16.
 RDNA_AUTO_W8A8_ROW_SWITCHES = {"z-image": "UNSLOTH_DIFFUSION_RDNA_AUTO_ZIMAGE_W8A8"}
 # No hosted int8 file: the load-time build loses the cold start unless the resident build cache serves it back.
@@ -1819,7 +1839,7 @@ def rdna_auto_w8a8_row(target: Any, family: Optional[str]) -> Optional[str]:
         return None
     if (
         name in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY or name in RDNA_AUTO_W8A8_CACHED_BUILD
-    ) and not _rdna_explicit_w8a8_arch_measured(target):
+    ) and not _rdna_explicit_w8a8_arch_measured(target, name):
         return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
         return None
@@ -1929,24 +1949,57 @@ def fp16_card_w8a8_host_quant_device(
         return None
 
 
-def _rdna_explicit_w8a8_arch_measured(target: Any) -> bool:
-    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. Never raises."""
+def _rdna_explicit_w8a8_arch_measured(target: Any, family: Optional[str] = None) -> bool:
+    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. ``family`` adds the
+    archs measured with its hosted file, while that route is on. Never raises."""
+    try:
+        import torch
+
+        from .diffusion_rocm_hosted_int8 import (
+            rocm_hosted_int8_card_measured,
+            rocm_image_hosted_int8_enabled,
+        )
+        from .rocm_bf16 import _device_gfx_arch
+
+        ordinal = getattr(target, "ordinal", None)
+        arch = _device_gfx_arch(torch, ordinal)
+        if arch in RDNA_EXPLICIT_W8A8_ARCHS:
+            return True
+        return bool(
+            family
+            and rocm_image_hosted_int8_enabled()
+            and rocm_hosted_int8_card_measured(torch, arch, ordinal, family)
+        )
+    except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
+        return False
+
+
+# Cards where int8 compiles at load, not in its first image. Widen per measurement.
+RDNA_COMPILE_AFTER_LOAD_ARCHS = frozenset({"gfx1151"})
+
+
+def rdna_compiles_after_load(target: Any, engaged: Optional[str]) -> bool:
+    if engaged != TQ_INT8 or not _rocm_cuda(target):
+        return False
     try:
         import torch
 
         from .rocm_bf16 import _device_gfx_arch
-        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in RDNA_EXPLICIT_W8A8_ARCHS
-    except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
+
+        arch = _device_gfx_arch(torch, getattr(target, "ordinal", None))
+        return arch in RDNA_COMPILE_AFTER_LOAD_ARCHS
+    except Exception:  # noqa: BLE001 - the first image compiles, as before
         return False
 
 
 def rdna_explicit_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
     """Measured reason an explicit int8 request runs W8A8 for ``family`` on ROCm RDNA, else None (weight-only).
-    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``)."""
+    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``, plus the family's own cards in
+    ``rocm_hosted_int8_card_measured``)."""
     reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
     if reason is None or rdna_explicit_int8_reason(target, family) is None:
         return None
-    if not _rdna_explicit_w8a8_arch_measured(target):
+    if not _rdna_explicit_w8a8_arch_measured(target, family):
         return None
     return reason
 
@@ -2013,11 +2066,72 @@ def rdna_eager_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
 
 # "0" keeps an explicit int8 video DiT on ROCm weight-only and quantised from the dense shards at load.
 ROCM_VIDEO_HOSTED_INT8_ENV = "UNSLOTH_ROCM_VIDEO_HOSTED_INT8"
+# "0" restricts ROCm video hosted W8A8 back to RDNA_EXPLICIT_W8A8_ARCHS (gfx1151 only).
+ROCM_VIDEO_DISCRETE_W8A8_ENV = "UNSLOTH_ROCM_VIDEO_DISCRETE_W8A8"
+# "0" keeps an offloaded AUTO video load on ROCm on the dense shards / weight-only runtime build.
+ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV = "UNSLOTH_ROCM_VIDEO_OFFLOAD_HOSTED_AUTO"
+# Discrete RDNA4 with 32 GB (R9700). A 16 GB RX 9060 XT made every later LTX-2.5 clip slower with the hosted file.
+ROCM_VIDEO_DISCRETE_W8A8_ARCHS = frozenset({"gfx1201"})
+ROCM_VIDEO_DISCRETE_W8A8_MIN_VRAM_GIB = 28
 
 
 def rocm_video_hosted_int8_enabled() -> bool:
     raw = (_os.environ.get(ROCM_VIDEO_HOSTED_INT8_ENV) or "").strip().lower()
     return raw not in ("0", "off", "false", "no")
+
+
+def rocm_video_discrete_w8a8_enabled() -> bool:
+    raw = (_os.environ.get(ROCM_VIDEO_DISCRETE_W8A8_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_video_offload_hosted_auto_enabled() -> bool:
+    raw = (_os.environ.get(ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def _rdna_video_w8a8_arch_measured(target: Any) -> bool:
+    """Whether ``target``'s own card (by its ordinal) is a measured ROCm RDNA video W8A8 card. Never raises."""
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        ordinal = getattr(target, "ordinal", None)
+        arch = _device_gfx_arch(torch, ordinal)
+        if arch in RDNA_EXPLICIT_W8A8_ARCHS:
+            return True
+        if arch not in ROCM_VIDEO_DISCRETE_W8A8_ARCHS or not rocm_video_discrete_w8a8_enabled():
+            return False
+        total = torch.cuda.get_device_properties(ordinal).total_memory
+        return total >= ROCM_VIDEO_DISCRETE_W8A8_MIN_VRAM_GIB * 2**30
+    except Exception:  # noqa: BLE001 - an unreadable card keeps the weight-only build
+        return False
+
+
+def rdna_video_w8a8_reason(
+    target: Any,
+    family: Optional[str],
+    requested: Optional[str],
+    *,
+    offload_auto: bool = False,
+) -> Optional[str]:
+    """Why a video request reads the hosted int8 file as W8A8 on this ROCm RDNA card (explicit int8, or AUTO when the
+    bf16 DiT offloads), else None. Kill switches UNSLOTH_ROCM_VIDEO_HOSTED_INT8=0, UNSLOTH_ROCM_VIDEO_DISCRETE_W8A8=0,
+    UNSLOTH_ROCM_VIDEO_OFFLOAD_HOSTED_AUTO=0, UNSLOTH_NATIVE_INT8_ACT=0."""
+    norm = normalize_transformer_quant(requested)
+    if norm != TQ_INT8 and not (
+        offload_auto and norm == TQ_AUTO and rocm_video_offload_hosted_auto_enabled()
+    ):
+        return None
+    if not rocm_video_hosted_int8_enabled() or not _rocm_cuda(target):
+        return None
+    reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
+    if reason is None or rdna_explicit_int8_reason(target, family) is None:
+        return None
+    if not _rdna_video_w8a8_arch_measured(target):
+        return None
+    return reason
 
 
 def rdna_video_explicit_w8a8_reason(

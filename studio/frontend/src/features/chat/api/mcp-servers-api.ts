@@ -5,6 +5,7 @@ import { authFetch } from "@/features/auth";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 
 import {
+  announceMcpDataCleared,
   getMcpServerMutationEpoch,
   readAfterPendingMcpServerMutations,
   readMcpServerMutationSnapshot,
@@ -22,7 +23,12 @@ export const DEFAULT_MCP_OAUTH_CALLBACK_HOST: McpOauthCallbackHost = "127.0.0.1"
 
 export type SlackPermission = "private" | "messages" | "send" | "upload";
 
+export type McpPermission = "allow" | "ask" | "changes";
+export const EVERY_MCP_TOOL = "*";
+
 export interface McpServerConfig {
+  program?: string | null;
+  tool_permissions?: Record<string, McpPermission>;
   id: string;
   builtin_id: string | null;
   display_name: string;
@@ -50,6 +56,8 @@ export interface McpServerProbeResult {
   access_refused?: boolean;
   discord_app?: { application_id: string; message_content: boolean } | null;
   sign_in_required?: boolean;
+  offers_sign_in?: boolean;
+  needs_token?: boolean;
   ok: boolean;
   tool_count: number;
   error: string | null;
@@ -165,6 +173,35 @@ export interface McpServerImportResult {
   created: McpServerConfig[];
   skipped: string[];
   errors: string[];
+  changed: string[];
+  updated: string[];
+  notes: string[];
+}
+
+export interface McpPasteServer {
+  name: string;
+  url: string;
+  local: boolean;
+  program: string;
+  headers: Record<string, string>;
+  missing: string[];
+  use_oauth: boolean;
+  client_id: string | null;
+  client_secret: string | null;
+  needs_secret: boolean;
+  oauth_scopes: string[] | null;
+  oauth_resource: string | null;
+  disabled_tools: string[];
+  allowed_tools: string[] | null;
+  turned_off: boolean;
+  exists: boolean;
+}
+
+export function parseMcpPaste(
+  text: string,
+  suggested = false,
+): Promise<{ servers: McpPasteServer[]; errors: string[] }> {
+  return mcpRequest("/parse", { method: "POST", body: { text, suggested } });
 }
 
 export interface McpStdioCommand {
@@ -270,6 +307,10 @@ export function createMcpServer(payload: {
   connectorId?: string | null;
   slackPermissions?: SlackPermission[];
   oauthFlow?: "web" | null;
+  disabledTools?: string[];
+  allowedTools?: string[] | null;
+  oauthScopes?: string[] | null;
+  oauthResource?: string | null;
 }): Promise<McpServerConfig> {
   return trackMcpServerMutation(
     mcpRequest("/", {
@@ -288,6 +329,10 @@ export function createMcpServer(payload: {
         connector_id: payload.connectorId ?? null,
         slack_permissions: payload.slackPermissions,
         oauth_flow: payload.oauthFlow ?? null,
+        disabled_tools: payload.disabledTools ?? [],
+        allowed_tools: payload.allowedTools ?? null,
+        oauth_scopes: payload.oauthScopes ?? null,
+        oauth_resource: payload.oauthResource ?? null,
       },
     }),
   );
@@ -312,6 +357,7 @@ export function updateMcpServer(
     disabledTools?: string[];
     enableTools?: string[];
     disableTools?: string[];
+    toolPermissions?: Record<string, McpPermission>;
   },
 ): Promise<McpServerConfig> {
   const body: Record<string, unknown> = {};
@@ -333,10 +379,16 @@ export function updateMcpServer(
   if (payload.slackPermissions !== undefined) body.slack_permissions = payload.slackPermissions;
   if (payload.enableTools) body.enable_tools = payload.enableTools;
   if (payload.disableTools) body.disable_tools = payload.disableTools;
+  if (payload.toolPermissions) body.tool_permissions = payload.toolPermissions;
   if (payload.disabledTools !== undefined)
     body.disabled_tools = payload.disabledTools;
+  const stricter = Object.values(payload.toolPermissions ?? {}).some((choice) => choice !== "allow");
   return trackMcpServerMutation(
-    mcpRequest(`/${serverId}`, { method: "PUT", body }),
+    mcpRequest<McpServerConfig>(`/${serverId}`, { method: "PUT", body }).then((server) => {
+      // A chat's remembered "Always allow" would answer the prompt this choice asks for.
+      if (stricter) announceMcpDataCleared(`mcp__${server.builtin_id ?? serverId}__`);
+      return server;
+    }),
   );
 }
 
@@ -345,6 +397,13 @@ export function deleteMcpServer(serverId: string, ifUpdatedAt?: string): Promise
   return trackMcpServerMutation(
     mcpRequest(`/${serverId}${condition}`, { method: "DELETE" }),
   );
+}
+
+export async function clearMcpData(server: McpServerConfig | null): Promise<void> {
+  await trackMcpServerMutation(
+    mcpRequest(server ? `/${server.id}/clear-data` : "/clear-data", { method: "POST" }),
+  );
+  announceMcpDataCleared(server ? `mcp__${server.builtin_id ?? server.id}__` : "mcp__");
 }
 
 export function refreshMcpServerTools(
@@ -362,6 +421,7 @@ export interface McpServerToolInfo {
   description?: string;
   readOnly?: boolean;
   destructive?: boolean;
+  changes?: boolean;
 }
 
 export function listMcpServerTools(
@@ -440,9 +500,10 @@ export function encodeMcpStdioCommand(payload: McpStdioCommand): Promise<{
 // Backend skips duplicates and reports per-entry errors instead of failing the batch.
 export function importMcpServers(
   config: unknown,
+  replace = false,
 ): Promise<McpServerImportResult> {
   return trackMcpServerMutation(
-    mcpRequest("/import", { method: "POST", body: { config } }),
+    mcpRequest("/import", { method: "POST", body: { config, replace } }),
   );
 }
 

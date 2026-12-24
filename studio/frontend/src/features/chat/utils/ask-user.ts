@@ -4,7 +4,8 @@
 export const ASK_USER_TOOL_NAME = "ask_user";
 export const ASK_USER_SHOWN_PREFIX = "Asked the user:";
 const MAX_OPTIONS = 4;
-const OPTION_CHARS = 120;
+// Older chats saved an answer cut at this length.
+const OLD_ANSWER_CHARS = 120;
 const LIST_MARKER = /^\s*(?:[-*•]|\d+[.)]|[A-Da-d][.)])\s+/;
 const LONE_SURROGATE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -28,16 +29,12 @@ export function askUserOptions(raw: unknown): string[] {
       item = entry.label || entry.text || entry.value || "";
     }
     if (typeof item !== "string" && typeof item !== "number") continue;
-    const option = Array.from(
-      String(item)
-        .replace(LONE_SURROGATE, "\uFFFD")
-        .replace(LIST_MARKER, "")
-        .split(/\s+/)
-        .filter(Boolean)
-        .join(" "),
-    )
-      .slice(0, OPTION_CHARS)
-      .join("");
+    const option = String(item)
+      .replace(LONE_SURROGATE, "\uFFFD")
+      .replace(LIST_MARKER, "")
+      .split(/\s+/)
+      .filter(Boolean)
+      .join(" ");
     const key = option.toLocaleLowerCase();
     if (option && !seen.has(key)) {
       seen.add(key);
@@ -82,7 +79,10 @@ export function askUserChosen(
 ): number {
   if (!answer) return -1;
   const said = answer.trim().split(/\s+/).join(" ").toLocaleLowerCase();
-  return options.findIndex((option) => option.toLocaleLowerCase() === said);
+  return options.findIndex((option) => {
+    const old = Array.from(option).slice(0, OLD_ANSWER_CHARS).join("").trimEnd();
+    return [option, old].some((text) => text.toLocaleLowerCase() === said);
+  });
 }
 
 export function askUserSkipped(

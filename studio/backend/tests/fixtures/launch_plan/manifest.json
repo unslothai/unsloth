@@ -128,6 +128,58 @@
    "header_bytes": 20224,
    "size": 927607488
   },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-BF16.gguf": {
+   "header_bytes": 3003904,
+   "size": 7770760320
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-Q4_K_M.gguf": {
+   "header_bytes": 3003904,
+   "size": 2786204800
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf": {
+   "header_bytes": 3003904,
+   "size": 4137429120
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-BF16.gguf": {
+   "header_bytes": 3003840,
+   "size": 5227963456
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf": {
+   "header_bytes": 3003840,
+   "size": 1907151936
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf": {
+   "header_bytes": 3003840,
+   "size": 2786568256
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf": {
+   "header_bytes": 3003840,
+   "size": 10946618
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf": {
+   "header_bytes": 46112,
+   "size": 49720539552
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf": {
+   "header_bytes": 31776,
+   "size": 32803030176
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf": {
+   "header_bytes": 192,
+   "size": 28800138432
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/mmproj-BF16.gguf": {
+   "header_bytes": 19936,
+   "size": 907542944
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/mmproj-F16.gguf": {
+   "header_bytes": 19936,
+   "size": 904004000
+  },
+  "unsloth__Qwen3.8-Flash-Next-GGUF/mtp-Qwen3.8-Flash-Next-Q8_0.gguf": {
+   "header_bytes": 3003904,
+   "size": 4137429120
+  },
   "unsloth__Qwen4-35B-A3B-GGUF/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf": {
    "header_bytes": 3008960,
    "size": 240357440
@@ -350,6 +402,16 @@
    "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
    "weights": [
     "unsloth__Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_XL.gguf"
+   ]
+  },
+  "qwen38_flash_next_q4kxl": {
+   "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
+   "revision": "f5d175de2cf7f720d45d6064019a81fcf056e986",
+   "weights": [
+    "unsloth__Qwen3.8-Flash-Next-GGUF/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+    "unsloth__Qwen3.8-Flash-Next-GGUF/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf",
+    "unsloth__Qwen3.8-Flash-Next-GGUF/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf",
+    "unsloth__Qwen3.8-Flash-Next-GGUF/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf"
    ]
   },
   "qwen4_35b_a3b_iq3xxs": {

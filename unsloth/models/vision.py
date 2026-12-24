@@ -336,10 +336,13 @@ from .loader_utils import (
     backfill_fp8_modules_to_convert,
     planner_quantization_kwargs,
     raise_if_bnb_cpu_spill,
+    note_all_cpu_bnb_load,
+    refuse_training_all_cpu_load,
     requested_device_map,
     load_may_need_host_tables,
     load_needs_host_tables,
     resolve_auto_block_swap,
+    auto_block_swap_last_depth,
     auto_block_swap_last_plan,
     auto_block_swap_spans_gpus,
     auto_plan_expert_lora_note,
@@ -385,7 +388,7 @@ except ImportError:  # its non_reentrant_offload_hooks takes no owner
 import torch.utils.checkpoint as torch_checkpoint
 import transformers.modeling_utils as hf_modeling_utils
 from peft import LoraConfig, TaskType, get_peft_model as _get_peft_model
-from peft import PeftModel, PeftModelForCausalLM, PeftModelForSeq2SeqLM
+from peft import PeftModel
 from transformers import set_seed as transformers_set_seed
 from unsloth_zoo.peft_utils import (
     get_peft_regex,
@@ -4853,6 +4856,18 @@ def apply_vision_tower_checkpoint_policy(model):
     return switched
 
 
+def _patch_large_head_attention(model):
+    """head_dim 512 layers (Gemma-4 globals) otherwise fall to SDPA's efficient / math kernels."""
+    # Lazy: the kernel module defines Triton autotuners, which need a driver at import.
+    try:
+        from ..kernels.large_head_attention import patch_large_head_attention
+    except ModuleNotFoundError as error:
+        if (error.name or "").split(".")[0] != "triton":
+            raise
+        return False  # no Triton here: SDPA stays
+    return patch_large_head_attention(model)
+
+
 class FastBaseModel:
     @staticmethod
     @_offline_aware_load
@@ -5401,6 +5416,7 @@ class FastBaseModel:
             load_in_4bit, load_in_8bit = _checked_4bit, _checked_8bit
         from .modelopt_fp8 import (
             keep_fp8_scale_names_on_save,
+            keep_task_heads_out_of_bnb,
             keep_task_heads_unquantized,
             modelopt_planner_quantization_config,
             modelopt_rewritten,
@@ -5410,6 +5426,7 @@ class FastBaseModel:
         _modelopt_rewritten = modelopt_rewritten(auto_config)
         if _modelopt_rewritten:
             keep_task_heads_unquantized(auto_config, auto_model, model_class)
+        keep_task_heads_out_of_bnb(auto_config, auto_model, model_class)
         pop_modelopt_key_mapping(auto_config, kwargs, model_class)
         # Correct UNSLOTH_MODEL_NAME's bnb tokens now the effective bnb state is known (the per-load env was built before remap/disable). gpt-oss only.
         sync_unsloth_model_name_bnb_flags(
@@ -5712,6 +5729,7 @@ class FastBaseModel:
         _ddp_auto_swap = False
         _expert_lora_note = None
         _expert_lora_rank = None
+        _auto_depth = None
         _offload_layers_auto = _offload_layers == "auto"
         if _offload_layers == "auto":
             _gguf_plan_kwargs, _gguf_plan_skip = (
@@ -5742,6 +5760,7 @@ class FastBaseModel:
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
             _expert_lora_rank = auto_plan_expert_lora_rank() or 0
+            _auto_depth = auto_block_swap_last_depth()
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = False
@@ -6407,6 +6426,15 @@ class FastBaseModel:
         finally:
             raise_handler.remove()
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = old_hf_transfer
+        note_all_cpu_bnb_load(
+            model,
+            model_name,
+            _offload_layers_requested,
+            device_map = device_map,
+            load_in_8bit = load_in_8bit,
+            quantization_config = _quantization_config_requested,
+            max_memory = kwargs.get("max_memory"),
+        )
         if _modelopt_rewritten:
             keep_fp8_scale_names_on_save(model)
 
@@ -6932,7 +6960,7 @@ class FastBaseModel:
         finish_block_swap_load(
             model,
             _block_swap_state,
-            planned_prefetch_depth(device_map_planner_kwargs),
+            planned_prefetch_depth(device_map_planner_kwargs, _auto_depth),
             auto = _offload_layers_auto,
         )
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
@@ -6952,7 +6980,9 @@ class FastBaseModel:
             and use_gradient_checkpointing
         ):
             # "auto" planned no layer; the trainer still re-plans for its real batch.
-            model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
+            model._unsloth_offload_layers_auto = planned_prefetch_depth(
+                device_map_planner_kwargs, _auto_depth
+            )
 
         # Run last: patch_model_and_tokenizer drops embedding _hf_hook; split models hit cross-device lookups
         _base = model.get_base_model() if hasattr(model, "get_base_model") else model
@@ -6975,12 +7005,6 @@ class FastBaseModel:
                     f"({type(_exc).__name__}: {_exc})."
                 )
         _install_bnb_nf4_override()
-        # head_dim 512 layers (Gemma-4 globals) otherwise fall to SDPA's efficient / math kernels.
-        # Lazy: the kernel module defines Triton autotuners, which need a driver at import.
-        from ..kernels.large_head_attention import (
-            patch_large_head_attention as _patch_large_head_attention,
-        )
-
         _patch_large_head_attention(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
@@ -7018,6 +7042,7 @@ class FastBaseModel:
         checkpoint_skip_layers = 0,
         **kwargs,
     ):
+        refuse_training_all_cpu_load(model)
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
         # QAT distillation (models/_qat_distill.py); Unsloth's own option, never a LoraConfig field.
@@ -7116,10 +7141,7 @@ class FastBaseModel:
         if r <= 0:
             raise TypeError(f"Unsloth: Rank of {str(r)} must be larger than 0.")
 
-        if (
-            isinstance(model, (PeftModelForCausalLM, PeftModelForSeq2SeqLM))
-            or type(model) is PeftModel
-        ):
+        if isinstance(model, PeftModel):
             raise RuntimeError("Unsloth: You already added LoRA adapters to your model!")
         if task_type == TaskType.CAUSAL_LM and _is_seq2seq_lm_config(
             getattr(model, "config", None)
@@ -7323,6 +7345,15 @@ class FastBaseModel:
                     target_modules = expert_regex
                 _target_modules_auto_regex = True
                 _target_modules_from_explicit_list = True
+            else:
+                try:
+                    from unsloth_zoo.peft_utils import exclude_token_selectors
+                except ImportError:  # older unsloth_zoo
+                    pass
+                else:
+                    kwargs["exclude_modules"] = exclude_token_selectors(
+                        model, target_modules, target_modules, kwargs.get("exclude_modules")
+                    )
 
         if hasattr(model, "vllm_engine"):
             if (
@@ -7736,6 +7767,9 @@ class FastBaseModel:
             float32_mixed_precision = float32_mixed_precision,
             patch_modules_to_save = True,
         )
+        from .llama import _match_promoted_copies
+
+        _match_promoted_copies(model)
         freeze_peft_variant_weights(model)
         if full_finetuning:
             # prepare_model_for_training re-enabled every parameter, a kept wrapper's siblings too.

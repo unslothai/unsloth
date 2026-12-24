@@ -1078,12 +1078,16 @@ def push_to_hub_clef(
 
     api = HfApi(token = token)
     repo_id = api.create_repo(repo_id, private = private, exist_ok = True).repo_id
-    from ..save import _refuse_private_push_to_public_repo
+    from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
 
     _refuse_private_push_to_public_repo(repo_id, private, api = api)
     with tempfile.TemporaryDirectory() as folder:
         self.save_pretrained(folder, tokenizer)
-        api.upload_folder(folder_path = folder, repo_id = repo_id)
+        api.upload_folder(
+            folder_path = folder,
+            repo_id = repo_id,
+            ignore_patterns = ["README.md"] if _keep_hub_model_card(api, repo_id) else None,
+        )
     print(f"Unsloth: Saved the decision model to https://huggingface.co/{repo_id}")
 
 

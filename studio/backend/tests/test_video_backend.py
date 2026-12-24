@@ -719,6 +719,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     # A CLASS named as diffusers names it: the cache layer matches on type(...).__name__.
     diffusers.FirstBlockCacheConfig = FirstBlockCacheConfig
 
+    monkeypatch.setattr("core.inference.diffusion_sdpa_pin.install", lambda: None)
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.video.clear_gpu_cache", lambda: None)
@@ -2128,6 +2129,27 @@ def test_video_dense_speed_defaults_to_compile_profile(fake_runtime):
     )
     assert status_off["speed_mode"] == "off"
     assert status_off["resolved"]["speed_mode"]["source"] == "explicit"
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_video_int8_that_auto_picked_keeps_the_auto_badge(fake_runtime, monkeypatch, auto):
+    import core.inference.video as video_mod
+
+    monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
+    monkeypatch.setattr(video_mod, "quantize_transformer", lambda view, target, **kw: "int8")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+        model_kind = "pipeline",
+        transformer_quant = "int8",
+        _int8_auto = auto,
+    )
+    resolved = status["resolved"]["transformer_quant"]
+    assert resolved["value"] == "int8"
+    assert (resolved["source"], resolved["requested"]) == (
+        ("auto", None) if auto else ("explicit", "int8")
+    )
+    backend.unload()
 
 
 def test_video_speed_off_suppresses_auto_dtype_quant(fake_runtime, monkeypatch):
@@ -11799,6 +11821,45 @@ def test_a_seed_declined_by_the_loads_own_offload_plan_reads_the_hosted_native_b
     assert len(hosted_reads) == (0 if switch == "0" else 1)
 
 
+def test_a_failed_hosted_read_builds_and_caches_as_a_dense_load(fake_runtime, monkeypatch):
+    import core.inference.video as video_mod
+
+    monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
+    monkeypatch.setattr(video_mod, "quantize_transformer", lambda *a, **k: "int8")
+    _stub_denoiser_seed(monkeypatch, scheme = "int8", plan_scheme = "int8")
+    real_plan = video_mod.plan_diffusion_memory
+    monkeypatch.setattr(
+        video_mod,
+        "plan_diffusion_memory",
+        lambda **kwargs: dataclasses.replace(real_plan(**kwargs), offload_policy = "model"),
+    )
+    _stub_apply_memory_plan(monkeypatch, video_mod)
+    monkeypatch.setattr(video_mod, "_video_native_hosted_scheme", lambda *a: "int8")
+    monkeypatch.setattr(
+        video_mod,
+        "_video_native_cache_spec",
+        lambda fam, hosted_read = False, **kw: {"scheme": "int8", "act_int8": hosted_read},
+    )
+    monkeypatch.setattr(video_mod, "_read_native_quant_from_hosted", lambda *a, **k: {})
+    read, built = [], []
+    monkeypatch.setattr(
+        video_mod,
+        "_read_native_quant_from_cache",
+        lambda fam, spec, **k: read.append(spec["act_int8"]) or {},
+    )
+    monkeypatch.setattr(
+        video_mod,
+        "_video_native_stream_build",
+        lambda fam, spec, **k: built.append(spec["act_int8"]) or {},
+    )
+    # The fake target lacks a native int8 kernel, so the load refuses after the read.
+    with contextlib.suppress(RuntimeError):
+        VideoBackend().load_pipeline(
+            "Wan-AI/Wan2.2-T2V-A14B-Diffusers", model_kind = "pipeline", transformer_quant = "int8"
+        )
+    assert (read, built) == ([True, False], [False])
+
+
 def _plans_for(monkeypatch, video_mod):
     """Every ``model_dense_mib`` the memory planner was asked to judge, in order."""
     real_plan = video_mod.plan_diffusion_memory
@@ -15737,3 +15798,64 @@ def test_h3_replacement_audio_full_selection_agrees_with_no_trim(monkeypatch):
     full = resolve(trim_start_seconds = 0.0, trim_end_seconds = 3.0)
     assert full.shape == (96000, 2)
     assert np.array_equal(resolve(), full)
+
+
+@pytest.mark.parametrize(
+    "filename, speed, offered, prebuilt",
+    [
+        ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", None, True, True),
+        # max compiles the blocks: its load builds no INT8 checks
+        ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", "max", True, False),
+        (
+            "ltx-2.5-22b-dev-UD-Q4_K_XL.gguf",
+            None,
+            False,
+            False,
+        ),  # the INT8 build was measured on the distilled DiT only
+    ],
+)
+def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
+    fake_runtime, tmp_path, monkeypatch, filename, speed, offered, prebuilt
+):
+    from core.inference import diffusion_autoopt as autoopt
+    from core.inference import diffusion_gguf_w8a8, video_ltx25
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
+    seen: list = []
+
+    def _install(
+        transformer,
+        family,
+        target,
+        *,
+        requested = None,
+        logger = None,
+    ):
+        seen.append((family.name, requested))
+        return 288
+
+    monkeypatch.setattr(diffusion_gguf_w8a8, "install", _install)
+    monkeypatch.setattr(
+        video_ltx25, "load_ltx25_transformer", lambda *_a, **_kw: _FakeTransformer()
+    )
+    monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
+    (tmp_path / filename).write_bytes(b"weights")
+    early: list = []
+    monkeypatch.setattr(
+        diffusion_gguf_w8a8,
+        "early_build_spec",
+        lambda fam, target, requested: early.append(requested),
+    )
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = filename,
+        base_repo = "Lightricks/LTX-2.5-Diffusers",
+        family_override = "ltx-2.5",
+        speed_mode = speed,
+        _load_token = backend._load_token,
+    )
+    assert status["loaded"] is True
+    assert seen == ([("ltx-2.5", None)] if offered else [])
+    assert early == ([None] if prebuilt else [])
+    assert ("gguf_int8_matmul" in status["speed_optims"]) is offered

@@ -370,6 +370,10 @@ def torch_compile_runtime_available() -> bool:
     """Triton has no Windows wheel; TORCHDYNAMO_DISABLE is honored on every platform."""
     if os.environ.get("TORCHDYNAMO_DISABLE", "").strip() not in ("", "0"):
         return False
+    from .._triton_guard import triton_off_reason
+
+    if triton_off_reason() is not None:
+        return False
     if sys.platform != "win32":
         return True
     try:
@@ -1412,6 +1416,31 @@ def _dits_merge_streams(dits: list) -> bool:
     return False
 
 
+@contextmanager
+def _once_per_prompt_blocks_eager(transformer: Any, logger: Any, *, offloaded: bool) -> Any:
+    """Leaves ``_once_per_prompt_blocks`` uncompiled, unless offloaded: those run every step, so they compile there."""
+    once = set(getattr(transformer, "_once_per_prompt_blocks", None) or ())
+    names = list(getattr(transformer, "_repeated_blocks", None) or ())
+    kept = [name for name in names if name not in once]
+    if offloaded or not kept or len(kept) == len(names):
+        yield
+        return
+    own = "_repeated_blocks" in vars(transformer)
+    transformer._repeated_blocks = kept
+    try:
+        yield
+    finally:
+        if own:
+            transformer._repeated_blocks = names
+        else:
+            del transformer._repeated_blocks
+    if logger is not None:
+        logger.info(
+            "diffusion.speed: %s stays uncompiled (runs once per prompt)",
+            ", ".join(name for name in names if name in once),
+        )
+
+
 def _compile_repeated_blocks(
     pipe: Any,
     logger: Any,
@@ -1591,7 +1620,9 @@ def _compile_repeated_blocks(
             denoiser_offloaded = denoiser_offloaded,
         )
         try:
-            transformer.compile_repeated_blocks(**dit_kwargs)
+            offloaded = offload_active if denoiser_offloaded is None else denoiser_offloaded
+            with _once_per_prompt_blocks_eager(transformer, logger, offloaded = bool(offloaded)):
+                transformer.compile_repeated_blocks(**dit_kwargs)
             from .diffusion_tp2 import stages_uncompiled
 
             if stages_uncompiled(transformer):
@@ -2080,12 +2111,13 @@ def _rocm_fused_vae_planned(pipe: Any) -> bool:
 
 def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
     """U-Nets always; DiTs only in max mode or when the env forces it; never for a VAE with an attention head wider
-    than 256 on Windows ROCm, where compiled decode skips the routing that keeps it off the broken fused kernels."""
+    than 256 where ROCm computes it wrong: compiled decode skips the routing that keeps it off those fused kernels."""
     if _fused_vae_planned(pipe) or _rocm_fused_vae_planned(pipe):
         return False
-    from .diffusion_vae_attn_chunked import vae_has_untrusted_head, windows_rocm
+    from .diffusion_vae_attn_chunked import rocm_wide_heads_untrusted, vae_has_untrusted_head
 
-    if windows_rocm() and vae_has_untrusted_head(getattr(pipe, "vae", None)):
+    vae = getattr(pipe, "vae", None)
+    if rocm_wide_heads_untrusted(getattr(vae, "device", None)) and vae_has_untrusted_head(vae):
         return False
     if _denoiser_unet(pipe) is not None:
         return True

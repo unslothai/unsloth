@@ -937,12 +937,24 @@ def attention_cost_weight(config):
         except Exception:
             pass
 
+    def usable(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+    def read(name):
+        # One value, or a list with one per layer: Gemma 4 raises on a global read of a size that differs by layer.
+        try:
+            return getattr(config, name, None)
+        except Exception:
+            return [getattr(c, name, None) for c in getattr(config, "per_layer_config", None) or ()]
+
     def positive(*names):
-        for name in names:
-            value = getattr(config, name, None)
-            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-                return value
-        return None
+        return next((value for value in map(read, names) if usable(value)), None)
+
+    def each_layer(name, default):
+        values = read(name)
+        if not isinstance(values, list) or len(values) != layers:
+            values = [values] * layers
+        return [value if usable(value) else default for value in values]
 
     hidden = positive("hidden_size")
     layers = positive("num_hidden_layers")
@@ -950,8 +962,8 @@ def attention_cost_weight(config):
     vocab = positive("vocab_size")
     if None in (hidden, layers, heads, vocab):
         return None
-    head_dim = positive("head_dim") or hidden // heads
-    kv_heads = positive("num_key_value_heads") or heads
+    head_dims = each_layer("head_dim", hidden // heads)
+    kv_heads = each_layer("num_key_value_heads", heads)
     inter = positive("intermediate_size")
     routed = positive("num_experts_per_tok")
     expert = positive("moe_intermediate_size")
@@ -964,23 +976,23 @@ def attention_cost_weight(config):
     ):
         # Mixtral / gpt-oss style: intermediate_size is one expert's width.
         inter = routed * inter
-    if inter is None or head_dim <= 0:
+    if inter is None or min(head_dims) <= 0:
         return None
     layer_types = getattr(config, "layer_types", None)
     if isinstance(layer_types, (list, tuple)) and len(layer_types) > 0:
-        full = sum(1 for kind in layer_types if kind == "full_attention")
+        full = [dim for kind, dim in zip(layer_types, head_dims) if kind == "full_attention"]
     elif getattr(config, "use_sliding_window", False) and getattr(config, "sliding_window", None):
-        full = 0
+        full = []
     else:
-        full = layers
-    if full == 0:
+        full = head_dims
+    if not full:
         return None
     linear = (
-        layers
-        * (2 * hidden * heads * head_dim + 2 * hidden * kv_heads * head_dim + 3 * hidden * inter)
+        sum(2 * hidden * (heads + kv) * dim for kv, dim in zip(kv_heads, head_dims))
+        + layers * 3 * hidden * inter
         + vocab * hidden
     )
-    return full * heads * head_dim / linear
+    return heads * sum(full) / linear
 
 
 def _packed_square_sums(dataset, lengths):

@@ -136,7 +136,7 @@ def _unfinished(
         events.append(_Event(polls))
         return events[-1]
 
-    check = stop_pacing._paced_check(lambda: None, record, **kw)
+    check = stop_pacing.paced_check(lambda: None, record, **kw)
     for _ in range(12 * passes):
         check()
     return sum(e.polls >= 0 for e in events)

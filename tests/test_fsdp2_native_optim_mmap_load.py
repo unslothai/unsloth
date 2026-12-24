@@ -7,6 +7,7 @@ its own shards, so an eager torch.load gives each rank an anonymous copy of the 
 
 import io
 import os
+import pickle
 import sys
 
 import pytest
@@ -75,8 +76,17 @@ def test_legacy_serialization_falls_back_to_eager(tmp_path, monkeypatch):
         calls.append(kwargs.get("mmap"))
         return real(*args, **kwargs)
 
+    try:
+        real(path, weights_only = True)
+        readable = True
+    except pickle.UnpicklingError:  # torch >= 2.16 reads this format only with weights_only = False
+        readable = False
     monkeypatch.setattr(torch, "load", spy)
-    assert _same(m._load_full_optimizer_state(str(path)), _state())
+    if readable:
+        assert _same(m._load_full_optimizer_state(str(path)), _state())
+    else:
+        with pytest.raises(pickle.UnpicklingError, match = "re-save"):
+            m._load_full_optimizer_state(str(path))
     assert calls == [True, None]
 
 

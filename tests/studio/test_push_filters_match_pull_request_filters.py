@@ -17,6 +17,14 @@ DELIBERATELY_UNFILTERED_ON_PUSH = {
     "security-audit.yml",
 }
 
+# One broad push list, so a PR-list gap shows on main (test_these_start_together_on_main).
+RUNS_EVERYTHING_ON_MAIN = {
+    "studio-backend-ci.yml",
+    "studio-contract-tests-ci.yml",
+    "studio-cross-tests-ci.yml",
+    "studio-installer-tests-ci.yml",
+}
+
 
 def _on(doc):
     """The `on:` mapping, which PyYAML parses as the boolean True."""
@@ -101,6 +109,8 @@ def test_the_push_filter_matches_the_pull_request_filter(name):
     """Narrower on push than on PR drops the post-merge backstop; broader wastes slots."""
     if name in DELIBERATELY_UNFILTERED_ON_PUSH:
         pytest.skip(f"{name} is deliberately unfiltered on push")
+    if name in RUNS_EVERYTHING_ON_MAIN:
+        pytest.skip(f"{name} is broader on push: test_these_start_together_on_main")
     doc = yaml.safe_load((WORKFLOWS / name).read_text(encoding = "utf-8"))
     on = _on(doc)
     pr_paths = (on.get("pull_request") or {}).get("paths")
@@ -111,3 +121,28 @@ def test_the_push_filter_matches_the_pull_request_filter(name):
         f"  only on pull_request: {sorted(set(pr_paths) - set(push_paths))}\n"
         f"  only on push:         {sorted(set(push_paths) - set(pr_paths))}"
     )
+
+
+def test_these_start_together_on_main():
+    import subprocess
+    import sys
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    from ci_lock_untriggered_paths import untriggered
+
+    scoped = {name: (pr, push.get("paths")) for name, pr, push in _scoped_on_pull_request()}
+    lists = {tuple(scoped[name][1]) for name in RUNS_EVERYTHING_ON_MAIN}
+    assert len(lists) == 1, "these workflows start for different pushes to main"
+    push = list(lists.pop())
+    files = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "-z"], capture_output = True, text = True
+    ).stdout.split("\0")
+    files = [f for f in files if f]
+    if len(files) < 100:
+        pytest.skip("needs a git checkout")
+    dropped = set(untriggered(files, push))
+    for name in RUNS_EVERYTHING_ON_MAIN:
+        only_pr = dropped - set(untriggered(files, scoped[name][0]))
+        assert (
+            not only_pr
+        ), f"{name} starts on a pull request but not on main for {sorted(only_pr)[:5]}"

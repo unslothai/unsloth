@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -16,13 +17,19 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { ProjectIcon } from "@/lib/project-icon";
 import { toast } from "@/lib/toast";
 import { useT } from "@/i18n";
-import { openLink } from "@/lib/open-link";
+import { openExternalLink, openLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import {
-  Activity01Icon,
   Attachment01Icon,
   CheckListIcon,
+  ComputerIcon,
+  ComputerTerminal01Icon,
+  GitCommitHorizontalIcon,
+  GitPullRequestIcon,
+  LaptopIcon,
+  Note01Icon,
+  Telescope02Icon,
   Brain03Icon,
   InternetIcon,
   McpServerIcon,
@@ -34,6 +41,7 @@ import {
 import { WrenchIcon } from "@/lib/wrench-icon";
 import { LoadedModelMark } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { GitBranchIcon } from "lucide-react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
@@ -46,18 +54,30 @@ import { useChatActive } from "../runtime-provider";
 import { taskProgress } from "../lib/task-list";
 import { codeToolsOn, useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useChatEdits } from "../stores/chat-edits-store";
-import { useRunningActivityLine } from "./activity";
+import { useStudioDevice } from "../hooks/use-studio-device";
+import { pullRequestUrl, syncStep } from "../lib/git-actions";
+import { useResearchRunStore } from "../stores/research-run-store";
+import { useInstructionsRequest } from "../stores/run-settings-dock";
+import { useFinishedSteps, useRunningActivityLine } from "./activity";
+import {
+  openProjectFolderFiles,
+  useFilesProjectId,
+  useFilesProjectTurns,
+} from "./chat-files-menu";
+import { openChanges, useGitState } from "./git-common";
 import { Counts } from "./edits";
 import { useTaskList } from "./task-list";
-import {
-  useEnabledMcpServersStore,
-  useMcpServersDialogStore,
-} from "../stores/mcp-servers-dialog-store";
+import { openAppsPage } from "@/features/connectors";
+import { useEnabledMcpServersStore } from "../stores/enabled-mcp-servers-store";
 
 const useSummaryStore = create<{ sources: SummarySource[]; hasMessages: boolean }>(() => ({
   sources: [],
   hasMessages: false,
 }));
+
+export function chatHasMessages(): boolean {
+  return useSummaryStore.getState().hasMessages;
+}
 
 export function useChatHasMessages(): boolean {
   return useSummaryStore((state) => state.hasMessages);
@@ -196,6 +216,7 @@ export function SummaryRow({
   label,
   meta,
   muted = false,
+  wide = false,
   onClick,
   data,
 }: {
@@ -203,6 +224,7 @@ export function SummaryRow({
   label: ReactNode;
   meta?: ReactNode;
   muted?: boolean;
+  wide?: boolean;
   onClick?: () => void;
   data?: string;
 }) {
@@ -212,7 +234,7 @@ export function SummaryRow({
       <span dir="auto" className="min-w-0 flex-1 truncate">
         {label}
       </span>
-      {meta ? <span className={META}>{meta}</span> : null}
+      {meta ? <span className={cn(META, wide && "max-w-[75%]")}>{meta}</span> : null}
     </>
   );
   return (
@@ -277,7 +299,7 @@ function SourcesSection({ onJump, onClose }: { onJump: (messageId: string) => vo
   const sources = useSummaryStore((state) => state.sources);
   const [expanded, setExpanded] = useState(false);
   const attach = () => afterClose(onClose, () => triggerShortcut("attachFiles"));
-  const connect = () => afterClose(onClose, () => useMcpServersDialogStore.getState().setOpen(true));
+  const connect = () => afterClose(onClose, () => openAppsPage());
   const more = sources.length > SUMMARY_PREVIEW_ROWS;
   return (
     <SummarySection
@@ -397,11 +419,14 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
   const plan = useTaskList();
   const running = useRunningActivityLine();
   const edits = useChatEdits();
-  if (!plan && !running && edits.length === 0) return null;
+  const { finished, failed } = useFinishedSteps();
+  const research = useLatestResearch();
+  if (!plan && !running && !research && !finished && edits.length === 0)
+    return null;
   const progress = plan ? taskProgress(plan) : null;
   const open = () => afterClose(onClose, () => useBrowserStore.getState().openSurface({ surface: "activity" }));
   return (
-    <SummarySection id="activity" label={t("browser.surfaces.activity")}>
+    <SummarySection id="activity" label={t("chatFiles.summary.activity")}>
       {progress ? (
         <SummaryRow
           data="plan"
@@ -414,10 +439,44 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
       {running ? (
         <SummaryRow
           data="running"
-          icon={summaryGlyph(Activity01Icon)}
+          icon={summaryGlyph(ComputerTerminal01Icon)}
           label={t("browser.surfaces.activityRunning")}
           meta={running}
           onClick={open}
+        />
+      ) : null}
+      {finished > 0 ? (
+        <SummaryRow
+          data="finished"
+          wide={true}
+          icon={summaryGlyph(ComputerTerminal01Icon)}
+          label={t("browser.surfaces.activity")}
+          meta={
+            <>
+              {t("browser.surfaces.activityFinished", { count: finished })}
+              {failed ? (
+                <span className="text-destructive">
+                  {" · "}
+                  {t("browser.surfaces.activityFailed", { count: failed })}
+                </span>
+              ) : null}
+            </>
+          }
+          onClick={open}
+        />
+      ) : null}
+      {research ? (
+        <SummaryRow
+          data="research"
+          icon={summaryGlyph(Telescope02Icon)}
+          label={research.title ?? t("browser.surfaces.research")}
+          onClick={() =>
+            afterClose(onClose, () =>
+              useBrowserStore
+                .getState()
+                .openSurface({ surface: "research", runId: research.runId }),
+            )
+          }
         />
       ) : null}
       {edits.length > 0 ? (
@@ -442,6 +501,76 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
   );
 }
 
+function useLatestResearch(): { runId: string; title?: string } | null {
+  const threadId = useChatRuntimeStore((state) => state.activeThreadId);
+  const runId = useResearchRunStore((state) =>
+    threadId ? state.latestRunByThreadId[threadId] : undefined,
+  );
+  const title = useResearchRunStore((state) =>
+    runId ? state.sessions[runId]?.run.plan?.title : undefined,
+  );
+  return runId ? { runId, title } : null;
+}
+
+function GitSection({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const projectId = useFilesProjectId();
+  const turns = useFilesProjectTurns();
+  const { projects } = useChatProjects();
+  const known = projects.find(({ id }) => id === projectId)?.workingFolderBranch;
+  const { state } = useGitState(known ? projectId : null, String(turns));
+  const branch = state?.branch ?? known;
+  if (!branch) return null;
+  const counts = [
+    state?.ahead ? `↑${state.ahead}` : null,
+    state?.incoming || state?.behind ? `↓${state.incoming || state.behind}` : null,
+  ];
+  const meta = [state?.worktree ? t("chatFiles.summary.worktree") : null, ...counts]
+    .filter(Boolean)
+    .join(" ");
+  const pullRequest = state && !syncStep(state) ? pullRequestUrl(state) : null;
+  const show = (scope: "uncommitted" | "history") => () =>
+    afterClose(onClose, () => openChanges(scope));
+  return (
+    <SummarySection id="git" label="Git">
+      <SummaryRow
+        data="branch"
+        icon={
+          <GitBranchIcon aria-hidden="true" strokeWidth={1.75} className={SUMMARY_ICON} />
+        }
+        label={branch}
+        meta={meta}
+        onClick={show("uncommitted")}
+      />
+      {state?.changed ? (
+        <SummaryRow
+          data="uncommitted"
+          icon={summaryGlyph(PlusMinusSquare01Icon)}
+          label={t("chatExtras.edits.uncommitted")}
+          meta={state.changed}
+          onClick={show("uncommitted")}
+        />
+      ) : null}
+      {state?.last ? (
+        <SummaryRow
+          data="last-commit"
+          icon={summaryGlyph(GitCommitHorizontalIcon)}
+          label={state.last.subject}
+          onClick={show("history")}
+        />
+      ) : null}
+      {pullRequest ? (
+        <SummaryRow
+          data="pull-request"
+          icon={summaryGlyph(GitPullRequestIcon)}
+          label={t("chatExtras.git.createPullRequest")}
+          onClick={() => openExternalLink(pullRequest)}
+        />
+      ) : null}
+    </SummarySection>
+  );
+}
+
 type Tool = "search" | "code" | "mcp" | "research";
 
 function EnvironmentSection({ onClose }: { onClose: () => void }) {
@@ -452,7 +581,15 @@ function EnvironmentSection({ onClose }: { onClose: () => void }) {
   const variant = useChatRuntimeStore((state) => state.activeGgufVariant);
   const projectId = useChatRuntimeStore((state) => state.activeProjectId);
   const { projects } = useChatProjects();
-  const project = projectId ? (projects.find((entry) => entry.id === projectId)?.name ?? null) : null;
+  const project = projectId ? projects.find((entry) => entry.id === projectId) : undefined;
+  const folder = (project?.workingFolderDisplay ?? project?.workingFolder)
+    ?.split(/[\\/]/)
+    .filter(Boolean)
+    .pop();
+  const device = useStudioDevice();
+  const instructed = useChatRuntimeStore((state) => Boolean(state.params.systemPrompt?.trim()));
+  const editInstructions = () =>
+    afterClose(onClose, () => useInstructionsRequest.setState({ asked: true }));
   const tools = useChatRuntimeStore(
     useShallow((state) =>
       [
@@ -483,7 +620,29 @@ function EnvironmentSection({ onClose }: { onClose: () => void }) {
         meta={checkpoint ? variant : null}
         onClick={pickModel}
       />
-      {project ? <SummaryRow icon={summaryGlyph(ProjectIcon)} label={project} data="project" /> : null}
+      {device?.name ? (
+        <SummaryRow
+          data="device"
+          icon={summaryGlyph(device.platform === "mac" ? LaptopIcon : ComputerIcon)}
+          label={device.name}
+        />
+      ) : null}
+      {project ? (
+        <SummaryRow
+          data="project"
+          icon={summaryGlyph(ProjectIcon)}
+          label={project.name}
+          meta={folder === project.name ? undefined : folder}
+          onClick={() => afterClose(onClose, openProjectFolderFiles)}
+        />
+      ) : null}
+      <SummaryRow
+        data="instructions"
+        icon={summaryGlyph(Note01Icon)}
+        label={t("chatFiles.summary.instructions")}
+        meta={t(instructed ? "chatFiles.summary.on" : "chatFiles.summary.add")}
+        onClick={editInstructions}
+      />
       <MemoryRow />
       <SummaryRow
         icon={summaryGlyph(WrenchIcon)}
@@ -502,7 +661,7 @@ function EnvironmentSection({ onClose }: { onClose: () => void }) {
 function ConnectorsSection({ onClose }: { onClose: () => void }) {
   const t = useT();
   const names = useEnabledMcpServersStore((state) => state.names);
-  const open = () => afterClose(onClose, () => useMcpServersDialogStore.getState().setOpen(true));
+  const open = () => afterClose(onClose, () => openAppsPage());
   return (
     <SummarySection
       id="connectors"
@@ -540,6 +699,7 @@ export function ChatSummaryPage({
       </SummarySection>
       <SourcesSection onJump={onJump} onClose={onClose} />
       <ActivitySection onClose={onClose} />
+      <GitSection onClose={onClose} />
       <EnvironmentSection onClose={onClose} />
       <ConnectorsSection onClose={onClose} />
     </div>
