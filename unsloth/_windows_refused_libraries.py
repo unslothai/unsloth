@@ -42,6 +42,7 @@ _GO_ON_WITHOUT = {
 _TRANSFORMERS_NAME = {"PIL": "vision"}
 
 _spent = 0.0
+_told_to_wait = False
 _still_refused = []  # (package, file, its time), one entry per failed load
 _absent = {}  # the packages this process goes on without -> None
 _refused_texts = None
@@ -117,7 +118,7 @@ def _try_again(
     clear_error = None,
 ):
     """load() until Windows allows it or the time is used up; then raise the refusal."""
-    global _spent
+    global _spent, _told_to_wait
     try:
         changed = os.path.getmtime(file)
     except OSError:
@@ -136,6 +137,12 @@ def _try_again(
                     break
                 wait = 0.0
             if wait:
+                if not _told_to_wait:
+                    _told_to_wait = True
+                    _say(
+                        f"Windows Smart App Control is checking {file}. Trying again for up to "
+                        f"{SECONDS_PER_PROCESS:.0f} seconds."
+                    )
                 time.sleep(wait)
             tries += 1
             try:

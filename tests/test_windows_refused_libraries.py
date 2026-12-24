@@ -117,7 +117,12 @@ def test_refused_once_then_allowed(windows, capsys, text):
     assert _open("regex._regex") == "loaded regex._regex"
     assert windows.calls == ["regex._regex"] * 4
     said = capsys.readouterr().err.splitlines()
-    assert len(said) == 1 and "_regex.pyd" in said[0] and "allowed it after 12.0 s" in said[0]
+    assert len(said) == 2 and "_regex.pyd" in said[1] and "allowed it after 12.0 s" in said[1]
+    # Said before the wait, once per process.
+    assert "is checking" in said[0] and "_regex.pyd" in said[0] and "up to 30 seconds" in said[0]
+    windows.plan["numpy.a"] = [_refusal("numpy.a", text)]
+    assert _open("numpy.a") == "loaded numpy.a"
+    assert "is checking" not in capsys.readouterr().err
 
 
 def test_refused_for_good_is_explained_and_waited_for_once(windows, capsys):
@@ -131,7 +136,7 @@ def test_refused_for_good_is_explained_and_waited_for_once(windows, capsys):
     assert caught.value.__cause__ is first and caught.value.name == "regex._regex"
     waited = windows.module.time.now
     assert waited == sum(windows.module.WAITS) == 27 and len(windows.calls) == 5
-    assert len(capsys.readouterr().err.splitlines()) == 1
+    assert len(capsys.readouterr().err.splitlines()) == 2
 
     calls = len(windows.calls)
     with pytest.raises(ImportError):
