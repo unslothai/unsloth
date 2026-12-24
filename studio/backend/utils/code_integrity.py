@@ -117,7 +117,6 @@ def code_integrity_block_reason(error: object) -> str | None:
 
 
 def is_policy_refusal(error: object) -> bool:
-    """Error 4551, by its number or by its text."""
     return code_integrity_block_reason(error) == _REASON_SAC_OR_POLICY
 
 

@@ -343,7 +343,7 @@ def gate_torch_compile_on_windows(log: logging.Logger) -> None:
         )
     if off is not None:
         os.environ["TORCHDYNAMO_DISABLE"] = "1"
-        sys.modules["triton"] = None  # type: ignore[assignment] # `import triton` now raises ImportError
+        sys.modules["triton"] = None  # type: ignore[assignment]
         log.warning(
             "Triton and torch.compile stay off, everything still works, only slower: %s.", off
         )

@@ -46,7 +46,6 @@ def _enabled() -> bool:
 
 
 def refused_before() -> bool:
-    """Windows refused Triton in this process or the one that started it: nobody asks again until a restart."""
     return os.environ.get(REFUSED_ENV) == "1"
 
 
@@ -62,7 +61,6 @@ def is_refusal(exc: BaseException | None) -> bool:
 
 
 def _off_already() -> str | None:
-    """Why Triton is off although this check did not run yet, or None."""
     if refused_before():
         return "Windows Smart App Control refused it earlier in this session"
     # `import unsloth` came first (a training start) and hid Triton; modules loaded before that still hold it.
