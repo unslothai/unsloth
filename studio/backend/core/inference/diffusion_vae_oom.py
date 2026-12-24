@@ -487,11 +487,12 @@ class DecodeSession:
         self.vae_offloaded = False
 
     def return_vae(self) -> bool:
-        """The VAE's weights back on the card for a decode that reads them itself. False: they stay streamed."""
+        """The VAE's weights back on the card for a decode that reads them itself. False: they stay streamed.
+        Model offload's hook has them there during a decode."""
         if self.vae_offloaded and self.log and self.log[-1].label == "vae_offload":
             self.rollback(self.log.pop())
             self.vae_offloaded = False
-        return not _hooked(self.vae)
+        return _whole_on(self.vae, self.device) and not any(map(_group_hooked, self.vae.modules()))
 
     def free_others(self, pipe: Any) -> int:
         """Step (a). Returns how many things were released (0: nothing on the card to free)."""
@@ -853,7 +854,10 @@ def _strip_decode(vae: Any, z: Any, args: tuple, kwargs: dict) -> Any:
     """The whole-map decode in row strips, as a larger picture gets it; an out-of-memory error where it cannot run."""
     from .diffusion_vae_tiling import full_map_decode
 
-    out = full_map_decode(vae, z, args[0] if args else kwargs.get("return_dict", True))
+    return_dict = args[0] if args else kwargs.get("return_dict", True)
+    out = full_map_decode(vae, z, return_dict)
+    if out is None and free_first(vae, z):
+        out = full_map_decode(vae, z, return_dict)
     if out is None:
         raise RuntimeError("out of memory: the row strips do not fit either")
     return out
@@ -868,11 +872,11 @@ def _ladder_steps(
     """Ladder rungs, in order, for the _decode retry and the outer scope: freed (rest of pipeline
     off the card, decode again); eager (scope only, a compiled guard below: eager path, where
     _decode ladder runs); tiled (stock tile sizes); offload (VAE weights streamed from host).
-    ``one_tile``: tiles cannot cut this latent, so row strips come in their place, last: they round differently."""
+    ``one_tile``: tiles cannot cut this latent, so row strips follow, last: they round differently."""
     steps: list = [("freed", tiled_now, False, False)]
     if eager_rung:
         steps.append(("eager", tiled_now, False, True))
-    if can_tile and not tiled_now and not one_tile:
+    if can_tile and not tiled_now:
         steps.append(("tiled", True, False, eager_rung))
     steps.append(("offload", tiled_now or can_tile, True, eager_rung))
     if one_tile:
@@ -1058,13 +1062,15 @@ def install(
     def make_retry(inner: Callable, layer: Any) -> Callable:
         depth = [0]
         split = _BatchSplit(vae, stats, logger)
-        strip_memo: list = [
-            None
-        ]  # (shape, pipeline ref, MiB free) of a latent that only the strips could decode
+        # (shape and pipeline ref, most MiB free) of a latent that only the strips could decode
+        strip_memo: list = [(None, 0.0)]
+
+        def _strip_key(z: Any) -> tuple:
+            return tuple(z.shape), vae.__dict__.get(_PIPE_ATTR)
 
         def _strips_known(z: Any) -> bool:
-            shape, pipe, floor = strip_memo[0] or (None, None, 0.0)
-            if tuple(z.shape) != shape or pipe is not vae.__dict__.get(_PIPE_ATTR):
+            key, floor = strip_memo[0]
+            if key != _strip_key(z):
                 return False
             free = split._free_mib(z)
             return free is not None and free <= floor + BATCH_RETRY_MIB
@@ -1079,8 +1085,9 @@ def install(
             if name == _STRIPS:
                 free = split._free_mib(z)
                 out = _strip_decode(vae, z, args, kwargs)
-                if free is not None:
-                    strip_memo[0] = (tuple(z.shape), vae.__dict__.get(_PIPE_ATTR), free)
+                key, floor = strip_memo[0]
+                if free is not None and (key != _strip_key(z) or free > floor):
+                    strip_memo[0] = (_strip_key(z), free)
                 return out
             prev = bool(getattr(vae, "use_tiling", False))
             vae._unsloth_vae_oom_active = True
@@ -1128,7 +1135,8 @@ def install(
             one_tile = _one_tile(vae, z)
             steps = _ladder_steps(tiled_now, can_tile, one_tile = one_tile)
             recovered = holder.get("recovered")
-            if recovered is None and one_tile and _strips_known(z):
+            known = recovered is None and one_tile and _strips_known(z)
+            if known:
                 recovered = _STRIPS
             if recovered is not None:
                 names = [step[0] for step in steps]
@@ -1142,7 +1150,10 @@ def install(
                     drop_tracebacks(exc)
                     holder.setdefault("first_oom", exc)
                     stats["oom"] += 1
-                steps = steps[start + 1 :]
+                if known:
+                    strip_memo[0] = (None, 0.0)
+                else:
+                    steps = steps[start + 1 :]
             else:
                 gate_owned = False
                 if split.remembers(z):
