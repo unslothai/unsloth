@@ -302,7 +302,7 @@ try:
             )
         )
         if kept is not None:
-            return tuple(t.read() for t in kept)  # a checkpoint replay: the first pass's outputs
+            return tuple(t.read() for t in kept)
         fwd, _, l2_fwd, _ = _FLA
         q, k, v, g, beta = (t.contiguous() for t in (q, k, v, g, beta))
         with torch.cuda.device(q.device):

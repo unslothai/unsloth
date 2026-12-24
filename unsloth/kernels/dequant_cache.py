@@ -1000,14 +1000,11 @@ try:
 except Exception:
     _KEPT = None
 
-# True only inside the Trainer.training_step of a model with offloaded layers. unsloth_zoo's LINEARS stays set after
-# any offloaded load, so inference and later runs without offload cannot go by it.
+# True only in training_step of an offloaded model; not unsloth_zoo's LINEARS, which stays set after any offloaded load.
 KEEPING = [False]
 
 
 def keeps_linear(inputs):
-    """Whether this packed base's forward runs as gguf_cached_mm, whose checkpoint replay can take the first pass's
-    output from host RAM (unsloth_zoo.kept_outputs)."""
     return KEEPING[0] and inputs >= _KEPT.LINEAR_MIN_INPUTS and GGUF_OPS_SYMBOLIC
 
 

@@ -10,8 +10,6 @@
 # GNU Affero General Public License for more details.
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""A tiny packed GGUF MoE model under torch's checkpoint, eager and compiled: replays take the experts' and the packed
-linears' outputs from host RAM, and every gradient is the one of a full replay. CPU: a device seam of CPU copies."""
 
 import types
 
@@ -69,9 +67,7 @@ def model(tmp_path, monkeypatch):
     monkeypatch.setattr(KO, "_DEVICE", _Host())
     monkeypatch.setattr(KO, "LINEAR_MIN_INPUTS", 1)
     monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "1")
-    monkeypatch.setenv(
-        "UNSLOTH_MOE_FROZEN_EXPERTS_OP", "1"
-    )  # by default only on Linux with one NVIDIA card
+    monkeypatch.setenv("UNSLOTH_MOE_FROZEN_EXPERTS_OP", "1")
     KO.reset_kept_outputs()
     FE.FROZEN_EXPERTS_STATS.clear()
     m = _load(tmp_path).train()
@@ -175,7 +171,7 @@ def test_a_packed_linear_takes_its_output(monkeypatch):
     assert (
         KO.KEPT_OUTPUT_STATS["taken_linear"] >= 3 and KO.KEPT_OUTPUT_STATS["taken_linear_wide"] >= 3
     )
-    assert calls.count(False) == 6  # the first pass only
+    assert calls.count(False) == 6
     assert all(torch.equal(p, q) for p, q in zip(got, want))
     KO.reset_kept_outputs()
 
@@ -187,7 +183,7 @@ class _Swap:
 @pytest.fixture
 def fresh_state(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "1")
-    monkeypatch.setattr(KO, "LINEARS", [True])  # as any earlier offloaded load leaves it
+    monkeypatch.setattr(KO, "LINEARS", [True])
     monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
     KO.reset_kept_outputs()
     yield
@@ -243,12 +239,11 @@ def test_only_training_steps_of_offloaded_models_keep(fresh_state, monkeypatch, 
     assert train(swap) == {True} and KO._STATE.steps == 3
     assert train(swap, fail = True) == {True}
     assert train(None) == {False} and KO._STATE.steps == 0
-    monkeypatch.setattr(dequant_cache, "_KEPT", None)  # an older unsloth_zoo
+    monkeypatch.setattr(dequant_cache, "_KEPT", None)
     assert train(_Swap()) == {False}
 
 
 def test_other_calls_keep_their_path(monkeypatch):
-    # No `shape`: reading it would guard compiled layers on their ggml type.
     module = types.SimpleNamespace(training = True, in_features = 4096)
     packed = types.SimpleNamespace(is_cuda = True)
     monkeypatch.setattr(dequant_cache, "GGUF_OPS_SYMBOLIC", True)

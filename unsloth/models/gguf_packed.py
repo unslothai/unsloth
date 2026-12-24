@@ -279,7 +279,6 @@ def _gguf_route(packed):
 
 
 def _keeps_output(module, packed):
-    # A checkpoint replay takes this layer's output from host RAM: no decoded weight is kept for dX instead.
     # in_features, not module.shape: that reads the ggml type, a Dynamo guard that splits shared graphs.
     return module.training and packed.is_cuda and _dequant_cache.keeps_linear(module.in_features)
 
