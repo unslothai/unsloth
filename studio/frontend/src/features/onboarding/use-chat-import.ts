@@ -25,7 +25,7 @@ export type ChatImport = {
   start: () => void;
 };
 
-/** Held by the dialog, not its first page: an import goes on while the user moves through setup. */
+/** Held by the dialog, so an import outlives the first page. */
 export function useChatImport(onStart: () => void): ChatImport {
   const t = useT();
   const isOwner = useIsAccountOwner();
@@ -45,7 +45,6 @@ export function useChatImport(onStart: () => void): ChatImport {
   useEffect(() => {
     if (!isOwner) return;
     let cancelled = false;
-    // Shown once all have answered, so the page moves once.
     void Promise.all([
       loadExternalImportOverview(),
       Promise.all(
@@ -87,7 +86,6 @@ export function useChatImport(onStart: () => void): ChatImport {
     setPhase("importing");
     setProblem(null);
     const failed: string[] = [];
-    // One at a time: the server runs one import at once anyway.
     for (const { source } of apps.filter((app) => !left.has(app.source))) {
       try {
         await importExternalChats(source);

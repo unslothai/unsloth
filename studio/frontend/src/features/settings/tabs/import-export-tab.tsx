@@ -725,7 +725,7 @@ export function ImportExportTab() {
               {t("settings.chat.importChatsAction")}
             </Button>
           </SettingsRow>
-          {/* Never names an app that is not here: that would read as an ad for it. */}
+          {/* Never names an app that is not here. */}
           {checking || (detected.length === 0 && !hasLlamaCpp) ? (
             <SettingsRow
               label={t("settings.importExport.otherApps")}

@@ -32,7 +32,6 @@ _state_lock = threading.Lock()
 def source_states() -> dict[str, dict]:
     states = studio_db.get_app_setting(SOURCES_KEY, {})
     return {
-        # A project left out under another spelling of its Windows folder stays out.
         k: {**v, "excluded": sorted({one_spelling(str(e)) for e in v.get("excluded") or []})}
         for k, v in (states.items() if isinstance(states, dict) else ())
         if isinstance(v, dict)

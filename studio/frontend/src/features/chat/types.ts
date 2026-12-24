@@ -96,11 +96,10 @@ export interface ParsedConversation {
   branchHeadId?: string;
   archived?: boolean;
   createdAt?: number;
-  /** The exported chat's lasting id here, so importing a newer export of it adds to it. */
+  /** Stable across exports of the same chat. */
   importId?: string;
-  /** Message id to the id the source gave it. */
   sourceIds?: Map<string, string>;
-  /** The source's own grouping, made a project unless the user picked a destination. */
+  /** Used unless the user picked a destination. */
   project?: { id: string; name: string };
   thread?: Partial<Omit<ThreadRecord, "id" | "title" | "archived">>;
 }

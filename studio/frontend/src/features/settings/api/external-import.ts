@@ -42,7 +42,6 @@ export type UnslothInstall = { path: string; chats: number };
 export type ExternalImportStatus = {
   available: boolean;
   chats: number;
-  /** The app is here, but its chats could not be read. */
   unreadable?: boolean;
 };
 

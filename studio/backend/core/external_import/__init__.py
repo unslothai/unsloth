@@ -100,7 +100,6 @@ class Source:
     count_sessions: Optional[Callable[[Path], int]] = None
     # Thread identity for a session file; Codex keys by session_meta.id (a revert writes a new file).
     session_key: Optional[Callable[[Path], str]] = None
-    # The app's folder where the OS decides it; unset is ``default_home`` in the user's home.
     locate: Optional[Callable[[Machine], Path]] = None
     # "<label> · <folder>" tells imported tool projects apart; another Unsloth's projects keep their names.
     prefix_projects: bool = True
@@ -121,7 +120,6 @@ class Source:
         managed = [
             home for home in (self.managed_homes() if self.managed_homes else ()) if home.is_dir()
         ]
-        # A folder named by an environment variable is the user's answer: nothing else is searched.
         other = [] if self._env_home() else [self._home_on(machine) for machine in elsewhere()]
         for home in (self.home(), *managed, *(home for home in other if home.is_dir())):
             found.setdefault(home.resolve(), home)
@@ -256,7 +254,6 @@ def project_root(cwd: str) -> Optional[str]:
 
 
 def respelled(cwd: str, folder: Optional[str]) -> Optional[str]:
-    """The project an earlier build filed this chat under, when only the folder's spelling differed."""
     return cwd if folder and cwd != folder == one_spelling(cwd) else None
 
 
@@ -400,8 +397,7 @@ def text_part(text: object) -> list[dict]:
 
 
 def with_reasoning(parts: list[dict], reasoning: object) -> list[dict]:
-    """``parts`` after the model's thinking. Thinking alone adds no turn: earlier builds skipped those,
-    and a re-import counts turns."""
+    """Thinking alone adds no turn: a re-import counts turns, and earlier builds skipped those."""
     cleaned = clean_text(reasoning) if isinstance(reasoning, str) else ""
     return [{"type": "reasoning", "text": cleaned}, *parts] if cleaned and parts else parts
 
@@ -746,7 +742,7 @@ def _import_session(
 
 
 def _all_filed(source: Source, project: SourceProject) -> bool:
-    """Every chat is here already, outside this project: making it would leave it empty on every sync."""
+    """Making this project would leave it empty."""
     return not project.moved_from and all(
         studio_db.get_chat_thread(thread_id_for(source, source.session_id(path)))
         for path in project.sessions

@@ -84,7 +84,6 @@ export interface ImportOptions {
 export interface ImportResult {
   imported: number;
   failed: number;
-  /** Chats imported before: ones this file added messages to, and ones it had nothing new for. */
   updated?: number;
   unchanged?: number;
 }

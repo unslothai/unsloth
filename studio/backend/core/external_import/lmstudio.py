@@ -52,7 +52,6 @@ def _conversations(home: Path) -> list[Path]:
 
 
 def list_projects(home: Path) -> list[SourceProject]:
-    """A folder made in LM Studio is a folder on disk; it becomes a project."""
     root = home / "conversations"
     projects: dict[str, SourceProject] = {}
     for path in _conversations(home):
@@ -141,7 +140,6 @@ def _assistant_parts(steps) -> list[dict]:
                 if call is not None:
                     content = item.get("content")
                     call["result"] = clean_text(content) if isinstance(content, str) else ""
-    # Thinking alone adds no turn, as in with_reasoning.
     return parts if any(part["type"] != "reasoning" for part in parts) else []
 
 

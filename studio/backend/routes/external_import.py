@@ -51,7 +51,6 @@ SourceKey = Literal[
 class ExternalImportStatus(BaseModel):
     available: bool = False
     chats: int = 0
-    # Set when the app is here but its chats could not be read, which is not the same as having none.
     unreadable: Optional[bool] = None
 
 

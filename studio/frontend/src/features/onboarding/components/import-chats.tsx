@@ -127,7 +127,6 @@ export function ImportChats({ state }: { state: ChatImport }) {
                 key={source}
                 checked={!left.has(source)}
                 onCheckedChange={() => toggle(source)}
-                // Stays open: several apps are often changed in one go.
                 onSelect={(event) => event.preventDefault()}
               >
                 <ImportSourceLogo source={source} />

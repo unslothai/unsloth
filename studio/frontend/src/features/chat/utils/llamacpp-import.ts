@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** llama.cpp's web UI keeps chats in the browser, so its Settings > Data export is the way out: a JSONL
- * per chat (a `session` line, then `message` lines), a ZIP of those, or older `{conv, messages}` JSON. */
+/** llama.cpp exports: JSONL per chat (`session`, then `message` lines) or older `{conv, messages}` JSON. */
 
 import type { MessageRecord, ParsedConversation } from "../types";
 import { orderedMessageTree } from "./openwebui-import";
@@ -26,8 +25,7 @@ export function isLlamaCppChat(value: unknown): value is LlamaCppChat {
   );
 }
 
-/** Rebuilds chats from JSONL lines. `read` answers undefined for a line that is not llama.cpp's, null
- * while a chat is still being read, and the finished chat once the next one starts. */
+/** `read` answers undefined for a foreign line, null mid-chat, and the chat once the next one starts. */
 export function llamaCppReader() {
   let open: LlamaCppChat | null = null;
   const finish = () => {
@@ -75,7 +73,6 @@ function parsedArguments(raw: unknown): Json {
     const parsed: unknown = JSON.parse(str(raw) || "{}");
     if (isObject(parsed)) return parsed;
   } catch {
-    // Kept as written below.
   }
   return { _raw: str(raw) };
 }
@@ -110,7 +107,6 @@ function assistantParts(message: Json, results: Map<string, string>): Json[] {
   return parts;
 }
 
-/** Pictures stay pictures; what llama.cpp read out of a file stays text, as the model saw it. */
 function userParts(message: Json): Json[] {
   const images: string[] = [];
   const texts = [str(message.content)];
@@ -160,7 +156,7 @@ export function llamaCppToConversation(
   for (const { id: sourceId, parentId, raw: row } of nodes) {
     const parent = parentId ? (kept.get(parentId) ?? null) : null;
     kept.set(sourceId, parent);
-    // The tree's root, summaries the model wrote for itself and notes the page wrote are not turns.
+    // Not turns: the root, compaction summaries and synthetic notes.
     if (row.type === "root" || row.type === "compaction" || row.isSynthetic) {
       continue;
     }

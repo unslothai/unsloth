@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Where apps keep their data on each OS, including the other side of a WSL install: Studio in WSL also
-sees the Windows profile, and Studio on Windows also sees the distros that are running."""
+"""Where apps keep their data on each OS, and on the other side of WSL."""
 
 from __future__ import annotations
 
@@ -22,17 +21,16 @@ _WINDOWS_PROFILE = re.compile(
     r"^(?P<mount>.*)/(?P<drive>[a-z])/Users/(?P<user>[^/]+)/AppData/", re.I
 )
 _SHARED_PROFILES = {"all users", "default", "default user", "public", "wdagutilityaccount"}
-# Studio's own engine distro and Docker's hold no one's chats.
 _SERVICE_DISTROS = ("docker-desktop", "unsloth-engines-")
 _RUNNING_TTL_SECONDS = 60.0
 
 
 @dataclass(frozen = True)
 class Machine:
-    os: str  # "windows", "macos" or "linux"
+    os: str  # windows, macos or linux
     home: Path
     env: Mapping[str, str] = field(default_factory = dict)
-    # Where this machine's own absolute paths start as seen from here; "" for this computer.
+    # Prefix of its absolute paths as seen from here.
     mount: str = ""
 
     def _env_dir(self, name: str, *default: str) -> Path:
@@ -56,7 +54,6 @@ class Machine:
         return self.home / "Library" / "Application Support"
 
     def path(self, text: str) -> Optional[Path]:
-        """A path this machine's apps wrote, as Studio can open it; None for one that is not absolute."""
         if not self.mount:
             path = Path(text).expanduser()
             return path if path.is_absolute() else None
@@ -74,7 +71,6 @@ def here() -> Machine:
 
 
 def _windows_from_wsl() -> list[Machine]:
-    # Windows puts its own PATH on the distro's, which names the profile without starting a Windows process.
     for entry in (os.environ.get("PATH") or "").split(":"):
         if match := _WINDOWS_PROFILE.match(f"{entry}/"):
             mount = match["mount"] or "/"
@@ -83,7 +79,6 @@ def _windows_from_wsl() -> list[Machine]:
     found = []
     try:
         for entry in Path("/mnt/c/Users").iterdir():
-            # Other people's profiles are unreadable, so AppData shows only in this user's.
             if entry.name.lower() not in _SHARED_PROFILES and os.access(entry / "AppData", os.R_OK):
                 found.append(Machine("windows", entry, mount = "/mnt"))
     except OSError:
@@ -130,7 +125,6 @@ def _wsl_from_windows(share: str = r"\\wsl$") -> list[Machine]:  # Windows 10 la
 
 
 _elsewhere: tuple[float, list[Machine]] = (0.0, [])
-# The page asks about every app at once: one of those requests looks, the rest wait for its answer.
 _lock = threading.Lock()
 
 

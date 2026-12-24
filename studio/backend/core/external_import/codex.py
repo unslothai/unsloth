@@ -102,7 +102,6 @@ def _thread_id(path: Path) -> str:
 
 
 def count_sessions(home: Path) -> int:
-    """Threads as the import lists them, from file names and each file's first bytes."""
     threads: dict[str, Path] = {}
     for path in _rollouts(home):
         name = session_id_of(path)[len("rollout-YYYY-MM-DDThh-mm-ss-") :]
@@ -115,7 +114,6 @@ def _is_subagent(path: Path) -> bool:
         return False
     try:
         with path.open("rb") as handle:
-            # The source comes before the long base instructions.
             return _SUBAGENT.search(handle.read(4096)) is not None
     except OSError:
         return False

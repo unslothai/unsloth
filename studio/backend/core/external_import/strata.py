@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Strata's desktop app: ``$STRATA_HOME/data/chats/<id>.json``, ``~/.strata`` on every OS. Pictures stay
-in its window's own storage, so only their names come over."""
+"""Strata: ``~/.strata/data/chats/<id>.json``. Pictures stay in its window's storage, so only names come over."""
 
 from __future__ import annotations
 
@@ -25,13 +24,11 @@ from core.external_import import (
     with_reasoning,
 )
 
-# Where a chat with no folder of its own runs.
 _DEFAULT_WORKSPACE = re.compile(r"[/\\]Strata[/\\]Workspace[/\\]?$", re.IGNORECASE)
 
 
 def _chats(home: Path) -> list[Path]:
     root = home / "data" / "chats"
-    # A save writes "<id>.json.tmp-<pid>-<n>" first, and index.json is only a list.
     return sorted(p for p in root.glob("*.json") if p.name != "index.json")
 
 
@@ -51,7 +48,7 @@ def list_projects(home: Path) -> list[SourceProject]:
         try:
             session = _session(path)
         except (OSError, ValueError):
-            session = {}  # listed anyway, so the import names the file it could not read
+            session = {}
         if session.get("showcase"):
             continue
         chosen = folders.get(path.stem) if isinstance(folders, dict) else None
@@ -98,11 +95,10 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     for index, message in enumerate(session.get("messages") or []):
         if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
             continue
-        # Lines the app wrote itself, and its built-in examples.
         if message.get("local") or message.get("example") or message.get("demo"):
             continue
         if message.get("streaming"):
-            break  # still being written: the next import brings it whole
+            break
         # A question and its answer can share a time, and stored messages sort by it.
         last = max(last + 1, iso_ms(message.get("at")) or created + index)
         message_id = str(message.get("id") or index)
@@ -131,6 +127,5 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
-    # Not the default split at the first dot: Strata's ids may hold dots.
     session_key = lambda path: path.stem,
 )

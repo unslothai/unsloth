@@ -8,7 +8,6 @@ export type ImportableApp<Source extends string> = {
   chats: number;
 };
 
-/** Apps worth offering on the first page: found here, holding chats, and never imported before. */
 export function importableApps<Source extends string>(
   sources: readonly Source[],
   statuses: Partial<Record<Source, { chats: number } | null>>,

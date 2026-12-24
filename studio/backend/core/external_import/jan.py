@@ -119,7 +119,6 @@ def _parts(role: str, content) -> list[dict]:
                     else json.dumps(output)
                 )
             parts.append(call)
-    # Thinking alone adds no turn, as in with_reasoning.
     return parts if any(part["type"] != "reasoning" for part in parts) else []
 
 

@@ -467,7 +467,6 @@ function activePath(byId: Map<string, Node>, currentId: unknown): Set<string> {
   return path;
 }
 
-/** Every message, parents first and the branch on screen last. */
 export function orderedMessageTree(chat: Dict): Node[] {
   const history = isDict(chat.history) ? chat.history : null;
   const historyMessages = history && isDict(history.messages) ? history.messages : null;

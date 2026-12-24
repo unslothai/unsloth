@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whether the user has llama.cpp themselves. Its chats stay in the browser, so they come in as an export
-file; this only decides whether to offer that. The copy Studio installs for itself does not count."""
+"""Whether the user has their own llama.cpp, whose chats come in as an export file."""
 
 from __future__ import annotations
 
@@ -32,11 +31,20 @@ def _programs(machine: Machine) -> list[Path]:
     if machine.os == "windows":
         links = machine.local_app_data / "Microsoft" / "WinGet" / "Links"
         return [links / "llama-server.exe"]
-    bins = [machine.home / ".local/bin", machine.home / ".nix-profile/bin", machine.home / ".pixi/bin"]
+    bins = [
+        machine.home / ".local/bin",
+        machine.home / ".nix-profile/bin",
+        machine.home / ".pixi/bin",
+    ]
     if not machine.mount:
         bins += map(
             Path,
-            ("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/home/linuxbrew/.linuxbrew/bin"),
+            (
+                "/opt/homebrew/bin",
+                "/usr/local/bin",
+                "/opt/local/bin",
+                "/home/linuxbrew/.linuxbrew/bin",
+            ),
         )
     return [folder / "llama-server" for folder in bins]
 

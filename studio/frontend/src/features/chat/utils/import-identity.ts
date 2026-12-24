@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Gives an exported chat the same ids every time, so a newer export of it adds what is new. */
+/** Stable ids, so a newer export of a chat adds to it. */
 
 import type { MessageRecord, ParsedConversation } from "../types";
 import { isLlamaCppChat } from "./llamacpp-import";
@@ -12,7 +12,6 @@ import {
 
 const SAFE_ID = /^[\w-]{8,100}$/;
 
-/** The thread an exported chat is stored under, or null for a file that names no chat. */
 export function importedThreadId(record: unknown): string | null {
   let app = "";
   let id: unknown;
@@ -51,8 +50,7 @@ export function withImportedIds(
   };
 }
 
-/** What a newer export adds to the stored chat. A message missing before the last one kept was deleted
- * here, and with none kept there is nothing to continue from. */
+/** A message missing before the last one kept was deleted here, so it stays out. */
 export function newImportedMessages(
   messages: MessageRecord[],
   storedIds: ReadonlySet<string>,

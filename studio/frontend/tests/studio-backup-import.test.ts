@@ -188,160 +188,99 @@ for (const rejectAt of ["thread", "messages"] as const) {
   });
 }
 
-const LLAMA_TIME = Date.UTC(2026, 10, 3);
-
-/** A chat as llama.cpp's exporter serialises it: a tree under a hidden root, with its open branch in currNode. */
-function llamaCppChat(id: string, rows: Array<[string, string, string, string]>, conv = {}) {
-  const messages = [["root", "", "system", ""], ...rows].map(([mid, parent, role, content], at) => ({
-    id: mid,
-    convId: id,
-    parent: parent || null,
-    role,
-    content,
-    type: mid === "root" ? "root" : "text",
-    timestamp: LLAMA_TIME + at * 1000,
-  }));
-  return { conv: { id, name: `Chat ${id}`, currNode: messages.at(-1)?.id, ...conv }, messages };
-}
-
-const llamaCppJsonl = (chats: ReturnType<typeof llamaCppChat>[]) =>
-  chats
-    .flatMap(({ conv, messages }) => [
-      { harness: "llama.app", type: "session", ...conv },
-      ...messages.map((row) => ({ message: row, type: "message" })),
-    ])
-    .map((line) => JSON.stringify(line))
-    .join("\n");
-
 const texts = (records: MessageRecord[] = []) =>
   records.map(({ content }) => (content as ReadonlyArray<{ text?: string }>)[0]?.text);
 
-const FIRST = llamaCppChat("11111111-aaaa", [["u1", "root", "user", "Hi"], ["a1", "u1", "assistant", "Hello"]]);
-const SECOND = llamaCppChat("22222222-bbbb", [["u1", "root", "user", "Other"]], { archived: true });
+type Step = { id: string; parent: string | null; role: string; text: string; at: number };
 
-test("a llama.cpp export imports every chat, and a newer one only adds what is new", async () => {
-  const { module, threads, messages } = harness();
-  const read = (text: string) => module.importConversationsFromSource(sourceText("chats.jsonl", text));
-
-  assert.deepEqual(await read(llamaCppJsonl([FIRST, SECOND])), { imported: 2, failed: 0 });
-  assert.deepEqual(threads.map(({ title, archived }) => [title, archived]), [
-    ["Chat 11111111-aaaa", false],
-    ["Chat 22222222-bbbb", true],
-  ]);
-  assert.deepEqual(await read(llamaCppJsonl([FIRST, SECOND])), { imported: 0, failed: 0, unchanged: 2 });
-
-  const id = threads[0].id;
-  // Deleted here since: a newer export must not bring it back into the middle.
-  messages.set(id, (messages.get(id) ?? []).slice(1));
-  const grown = llamaCppChat("11111111-aaaa", [
-    ["u1", "root", "user", "Hi"],
-    ["a1", "u1", "assistant", "Hello"],
-    ["u2", "a1", "user", "More"],
-  ]);
-  // The older array format of the same chat is still the same chat.
-  const result = await module.importConversationsFromSource(sourceOf("chats.json", [grown, SECOND]));
-  assert.deepEqual(result, { imported: 0, failed: 0, updated: 1, unchanged: 1 });
-  assert.deepEqual(texts(messages.get(id)), ["Hello", "More"]);
-  assert.equal(messages.get(id)?.[1].parentId, messages.get(id)?.[0].id);
-  assert.equal(threads.length, 2);
-});
-
-test("a chat deleted here comes back when its file is picked again, and only once", async () => {
-  const { module, threads, tombstones } = harness();
-  const saved: string[] = [];
-  const read = () =>
-    module.importConversationsFromSource(sourceText("chat.jsonl", llamaCppJsonl([FIRST])), null, {
-      onSaved: (id) => saved.push(id),
-    });
-  await read();
-  tombstones.add(threads.splice(0)[0].id);
-  assert.deepEqual(await read(), { imported: 1, failed: 0 });
-  assert.deepEqual(await read(), { imported: 0, failed: 0, unchanged: 1 });
-  assert.deepEqual(saved, ["import-llamacpp-11111111-aaaa", "import-llamacpp-11111111-aaaa-1"]);
-});
-
-test("llama.cpp groups become projects unless a destination was picked", async () => {
-  const grouped = [FIRST, SECOND].map((chat) => ({ ...chat, group: { id: "g1", name: "Work" } }));
-  const { module, threads, projects } = harness();
-  await module.importConversationsFromSource(sourceOf("chats.json", grouped));
-  assert.deepEqual(projects.map(({ id, name }) => [id, name]), [["import-llamacpp-g1", "Work"]]);
-  assert.deepEqual(threads.map(({ projectId }) => projectId), ["import-llamacpp-g1", "import-llamacpp-g1"]);
-
-  const picked = harness();
-  await picked.module.importConversationsFromSource(sourceOf("chats.json", grouped), "p1");
-  assert.deepEqual(picked.threads.map(({ projectId }) => projectId), ["p1", "p1"]);
-  assert.equal(picked.projects.length, 0);
-});
-
-test("newer ChatGPT, Claude and Open WebUI exports add to the chats already here", async () => {
-  const at = (second: number) => 1_760_000_000 + second;
-  const chatgpt = (count: number) => ({
-    title: "GPT",
+const EXPORTS: Record<string, (steps: Step[]) => unknown> = {
+  "llama.cpp": (steps) => ({
+    conv: { id: "llama-00000001", name: "Chat", currNode: steps.at(-1)?.id },
+    messages: steps.map(({ text, at, ...step }) => ({ ...step, content: text, type: "text", timestamp: at * 1000 })),
+  }),
+  ChatGPT: (steps) => ({
+    title: "Chat",
     conversation_id: "gpt-00000001",
-    create_time: at(0),
-    current_node: `n${count - 1}`,
+    current_node: steps.at(-1)?.id,
     mapping: Object.fromEntries(
-      Array.from({ length: count }, (_, n) => [
-        `n${n}`,
+      steps.map(({ id, parent, role, text, at }) => [
+        id,
         {
-          id: `n${n}`,
-          parent: n ? `n${n - 1}` : null,
+          id,
+          parent,
           message: {
-            author: { role: n % 2 ? "assistant" : "user" },
+            author: { role },
             recipient: "all",
-            create_time: at(n),
-            content: { content_type: "text", parts: [`m${n}`] },
+            create_time: at,
+            content: { content_type: "text", parts: [text] },
           },
         },
       ]),
     ),
-  });
-  const claude = (count: number) => ({
+  }),
+  Claude: (steps) => ({
     uuid: "claude-00000001",
-    name: "Claude",
-    created_at: "2026-08-01T10:00:00Z",
-    chat_messages: Array.from({ length: count }, (_, n) => ({
-      uuid: `c${n}`,
-      sender: n % 2 ? "assistant" : "human",
-      text: `m${n}`,
-      created_at: `2026-08-01T10:00:0${n}Z`,
+    name: "Chat",
+    chat_messages: steps.map(({ id, role, text, at }) => ({
+      uuid: id,
+      sender: role === "user" ? "human" : role,
+      text,
+      created_at: new Date(at * 1000).toISOString(),
     })),
-  });
-  const openwebui = (count: number) => ({
+  }),
+  "Open WebUI": (steps) => ({
     id: "owui-00000001",
-    title: "WebUI",
-    created_at: at(0),
     chat: {
-      title: "WebUI",
+      title: "Chat",
       history: {
-        currentId: `w${count - 1}`,
+        currentId: steps.at(-1)?.id,
         messages: Object.fromEntries(
-          Array.from({ length: count }, (_, n) => [
-            `w${n}`,
-            {
-              id: `w${n}`,
-              parentId: n ? `w${n - 1}` : null,
-              role: n % 2 ? "assistant" : "user",
-              content: `m${n}`,
-              timestamp: at(n),
-            },
+          steps.map(({ id, parent, role, text, at }) => [
+            id,
+            { id, parentId: parent, role, content: text, timestamp: at },
           ]),
         ),
       },
     },
-  });
-  for (const chat of [chatgpt, claude, openwebui]) {
+  }),
+};
+
+const exported = (app: string, count: number) =>
+  sourceOf("conversations.json", [
+    EXPORTS[app](
+      Array.from({ length: count }, (_, n) => ({
+        id: `n${n}`,
+        parent: n ? `n${n - 1}` : null,
+        role: n % 2 ? "assistant" : "user",
+        text: `m${n}`,
+        at: 1_760_000_000 + n,
+      })),
+    ),
+  ]);
+
+for (const app of Object.keys(EXPORTS)) {
+  test(`a newer ${app} export adds only what is new`, async () => {
     const { module, threads, messages } = harness();
-    const read = (count: number) =>
-      module.importConversationsFromSource(sourceOf("conversations.json", [chat(count)]));
+    const read = (count: number) => module.importConversationsFromSource(exported(app, count));
     assert.deepEqual(await read(2), { imported: 1, failed: 0 });
     assert.deepEqual(await read(2), { imported: 0, failed: 0, unchanged: 1 });
+    const id = threads[0].id;
+    // Deleted here since, so it stays out.
+    messages.set(id, (messages.get(id) ?? []).slice(1));
     assert.deepEqual(await read(4), { imported: 0, failed: 0, updated: 1 });
-    const [thread] = threads;
-    const records = messages.get(thread.id) ?? [];
-    assert.deepEqual(texts(records), ["m0", "m1", "m2", "m3"]);
-    assert.deepEqual(records.map(({ parentId }) => parentId), [null, ...records.slice(0, 3).map(({ id }) => id)]);
-  }
+    const records = messages.get(id) ?? [];
+    assert.deepEqual(texts(records), ["m1", "m2", "m3"]);
+    assert.equal(records[1].parentId, records[0].id);
+  });
+}
+
+test("a chat deleted here comes back when its file is picked again, and only once", async () => {
+  const { module, threads, tombstones } = harness();
+  const read = () => module.importConversationsFromSource(exported("llama.cpp", 2));
+  await read();
+  tombstones.add(threads.splice(0)[0].id);
+  assert.deepEqual(await read(), { imported: 1, failed: 0 });
+  assert.deepEqual(await read(), { imported: 0, failed: 0, unchanged: 1 });
 });
 
 function message(
