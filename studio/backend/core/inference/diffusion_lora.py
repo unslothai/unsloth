@@ -1029,6 +1029,11 @@ _NATIVE_LORA_LAYER_RE = {
         r"|time_in|ref_time_in|early_stream_modulations|single_stream_modulations|final_layer)\."
     ),
 }
+# Layers only other models have (FLUX.1 and SD3 on Qwen-Image, Qwen-Image on Krea 2): sd.cpp would skip or half-apply the file.
+_FOREIGN_LORA_LAYER_RE = {
+    "qwen-image": re.compile(r"single_transformer_blocks[._]|[._]ff(?:_context)?[._]net[._]"),
+    "krea-2": re.compile(r"[._]add_[qkv]_proj[._]|[._](?:img|txt)_mlp[._]|[._]ff[._]net[._]"),
+}
 # Older diffusers files write lora.down / lora.up instead of lora_A / lora_B.
 _FULL_WEIGHT_KEY_RE = re.compile(
     r"^(?!.*\.(?:lora[._]|(?:lokr|hada|loha|oft)_)).*\.(?:weight|bias)$"
@@ -1086,6 +1091,11 @@ def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
     stems = [key for key in header if layers.match(_strip(native_lora_key(key, family)))]
     if not stems:
         raise LoraSelectionError(f"{name} holds no LoRA weights for {family}.")
+    foreign = _FOREIGN_LORA_LAYER_RE.get(_native_lora_family(family))
+    if foreign and any(foreign.search(key) for key in header):
+        raise LoraSelectionError(
+            f"{name} was made for another model than {family}. Remove it or pick a LoRA for this model."
+        )
     if any("norm_out.linear.lokr_" in key or "norm_out.linear.hada_" in key for key in stems):
         raise LoraSelectionError(
             f"{name} adapts norm_out with a LoKr / LoHa, which the native sd.cpp engine cannot apply to {family}."
@@ -1359,7 +1369,7 @@ _NATIVE_LORA_FAMILY_TOKENS = (
     "stable-diffusion",
 )
 # Matched whole: Qwen-Image-Layered shares the name but no LoRA was checked on it.
-_NATIVE_LORA_FAMILIES = ("krea-2", "qwen-image", "qwen-image-edit")
+NATIVE_LORA_FAMILIES = ("krea-2", "qwen-image", "qwen-image-edit")
 # Adapters bake on the dense transformer BEFORE torchao quantize_ + compile: peft's
 # TorchaoLoraLinear needs quantizer metadata a manual quantize_ lacks.
 _DIFFUSERS_LORA_BAKED_QUANT = ("int8", "fp8", "nvfp4")
@@ -1424,7 +1434,7 @@ def lora_unavailable_reason(
             return None
         return f"The MLX engine does not apply LoRAs to {name} yet."
     if engine == "sd_cpp":
-        if fam in _NATIVE_LORA_FAMILIES or any(tok in fam for tok in _NATIVE_LORA_FAMILY_TOKENS):
+        if fam in NATIVE_LORA_FAMILIES or any(tok in fam for tok in _NATIVE_LORA_FAMILY_TOKENS):
             return None
         if fam == "minimax-h3-image":
             # sd-cli has no key mapping for this DiT's adapters; the diffusers engine merges them at load.

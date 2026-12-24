@@ -1527,7 +1527,7 @@ def annotate_status(status: dict[str, Any]) -> dict[str, Any]:
 def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
     """Engine-choice status for the Images page: the env pin wins over the pick; native needs a GGUF
     of an sd.cpp family (binary checked on reload, not on poll); reload may enable LoRA."""
-    from .diffusion_lora import supports_lora
+    from .diffusion_lora import NATIVE_LORA_FAMILIES, supports_lora
 
     fam = None
     if status.get("loaded") and status.get("model_kind") == "gguf" and status.get("family"):
@@ -1548,8 +1548,10 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
         and family_sd_cpp_supported(fam)
         and not status.get("component_files")
     )
+    # PyTorch takes LoRAs on the large families of NATIVE_LORA_FAMILIES once Speed is off, and is far faster on a card.
     lora_via_native = bool(
         native_eligible
+        and fam.name not in NATIVE_LORA_FAMILIES
         and status.get("engine") != ENGINE_SD_CPP
         and not status.get("supports_lora")
         and supports_lora(

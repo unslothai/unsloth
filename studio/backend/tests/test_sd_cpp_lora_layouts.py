@@ -312,6 +312,28 @@ def test_a_file_for_another_model_or_kind_is_refused(tmp_path, family, other, wh
 
 
 @pytest.mark.parametrize(
+    "family, shared, only_there",
+    [
+        # FLUX.1 and SD3 name their attention layers as Qwen-Image does; so do Qwen-Image files on Krea 2.
+        ("qwen-image", "attn.to_q", "single_transformer_blocks.0.attn.to_q"),
+        ("qwen-image-edit", "attn.to_q", "transformer_blocks.0.ff.net.0.proj"),
+        ("krea-2", "attn.to_q", "transformer_blocks.0.attn.add_k_proj"),
+        ("krea-2", "attn.to_q", "transformer_blocks.0.img_mlp.net.2"),
+    ],
+)
+@pytest.mark.parametrize("prefix", ["", "transformer.", "lora_unet_"])
+def test_a_file_that_shares_only_some_layer_names_is_refused(
+    tmp_path, family, shared, only_there, prefix
+):
+    shared = f"transformer_blocks.0.{shared}"
+    if prefix == "lora_unet_":
+        shared, only_there = shared.replace(".", "_"), only_there.replace(".", "_")
+    assert _staged(tmp_path, _pair(prefix + shared), family)
+    with pytest.raises(dl.LoraSelectionError, match = "made for another model"):
+        _staged(tmp_path, {**_pair(prefix + shared), **_pair(prefix + only_there)}, family)
+
+
+@pytest.mark.parametrize(
     "key", ["blocks.0.attn.qkv", "transformer.transformer_blocks.0.attn.to_qkv"]
 )
 def test_krea2_with_one_layer_for_q_k_and_v_is_refused(tmp_path, key):
