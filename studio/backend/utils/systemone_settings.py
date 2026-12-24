@@ -178,6 +178,7 @@ def validate(
     from core.systemone.catalog import (
         CHECKPOINTS,
         CLEF_NEEDS_GPU_SETTING,
+        clef_unsupported_reason,
         decision_connections,
         fine_tune,
         parse_connection,
@@ -240,25 +241,22 @@ def validate(
     local = parse_connection(name) is None and not llama_cpp_only(name)
     if serving and local and (reason := runtime_unavailable_reason()):
         raise ValueError(reason)
-    # PyTorch Clef has no CPU path: refuse a CPU device with it, or move an unsaid device to GPU.
+    # PyTorch Clef has no CPU path, so it is refused with a CPU device, sent now or saved before.
     active = enabled if enabled is not None else get_enabled()
-    if active and local:
-        from core.systemone.catalog import clef_unsupported_reason
+    chooses = any(value is not None for value in (enabled, model, device, backend))
+    if active and local and chooses:
         from core.systemone.laya_runtime import native_ready
-
         chosen = resolve(name)
-        wanted = device or (get_device() if device_chosen() else "gpu")
         if (
             getattr(chosen, "layout", None) == "clef"
             # A d1 fine-tune is a Clef layout only MLX serves, so no PyTorch device rule applies.
             and chosen.backend == "pytorch"
-            and wanted != "gpu"
+            and (backend or get_backend()) in ("auto", "pytorch")
+            and (device or (get_device() if device_chosen() else "gpu")) != "gpu"
             and clef_unsupported_reason(wait = False) is None
             and not native_ready(chosen, backend)
         ):
-            if device is not None or device_locked():
-                raise ValueError(CLEF_NEEDS_GPU_SETTING)
-            values[DEVICE_KEY] = "gpu"
+            raise ValueError(CLEF_NEEDS_GPU_SETTING)
     return values
 
 

@@ -1188,8 +1188,11 @@ def test_clef_needs_the_decision_api_device_set_to_gpu(home, client, clef, monke
     assert refused.status_code == 400 and catalog.CLEF_NEEDS_GPU_SETTING in refused.text
     assert client.get("/api/settings/systemone").json()["device"] == "cpu"
 
-    # Device unsaid (Use in Decision API): the device moves to GPU with the model.
-    chosen = _put(client, enabled = True, model = served)
+    # Device unsaid (Use in Decision API): the saved CPU choice is refused, never overwritten.
+    refused = _put(client, enabled = True, model = served)
+    assert refused.status_code == 400 and catalog.CLEF_NEEDS_GPU_SETTING in refused.text
+    assert client.get("/api/settings/systemone").json()["device"] == "cpu"
+    chosen = _put(client, enabled = True, model = served, device = "gpu")
     assert chosen.status_code == 200 and chosen.json()["device"] == "gpu"
     assert _post(client).status_code == 200
     models = client.get("/api/settings/systemone").json()["models"]
@@ -1231,8 +1234,20 @@ def test_clef_on_llama_cpp_keeps_a_cpu_device(home, client, clef, monkeypatch):
     assert kept.status_code == 200 and kept.json()["device"] == "cpu"
     chosen = _put(client, enabled = True, model = "clef")
     assert chosen.status_code == 200 and chosen.json()["device"] == "cpu"
-    refused = _put(client, backend = "pytorch", device = "cpu")
-    assert refused.status_code == 400 and catalog.CLEF_NEEDS_GPU_SETTING in refused.text
+    for change in ({"backend": "pytorch"}, {"backend": "pytorch", "device": "cpu"}):
+        refused = _put(client, **change)
+        assert refused.status_code == 400 and catalog.CLEF_NEEDS_GPU_SETTING in refused.text
+
+
+def test_a_saved_cpu_device_survives_an_unrelated_change(home, client, clef, monkeypatch):
+    from core.systemone import native_worker
+
+    monkeypatch.setattr(native_worker, "resolve_binary", lambda: str(home / "llama-server"))
+    assert _put(client, enabled = True, model = "clef", device = "cpu").status_code == 200
+    monkeypatch.setattr(native_worker, "resolve_binary", lambda: None)
+    for change in ({"native_ctx": 8192}, {"backend": "llama.cpp"}):
+        saved = _put(client, **change)
+        assert saved.status_code == 200 and saved.json()["device"] == "cpu"
 
 
 def test_a_failed_device_probe_does_not_refuse_clef(monkeypatch):
