@@ -35,6 +35,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._generation_blas import with_generation_blas
 from ._decode_promote import (
     generate_with_decode_promote,
     demote_for_training,
@@ -5481,8 +5482,10 @@ class FastLlamaModel:
             model._old_generate = model.generate
             unsloth_fast_generate.__doc__ = model._old_generate.__doc__
             model.generate = types.MethodType(
-                generate_with_decode_promote(
-                    unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                with_generation_blas(
+                    generate_with_decode_promote(
+                        unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                    )
                 ),
                 model,
             )
