@@ -5248,6 +5248,11 @@ export const pl = {
         dockerUpdateCommand: "Polecenie aktualizacji w Dockerze",
         dockerPullThenRecreate: "Aby przejść na najnowszy obraz, pobierz go, a następnie usuń kontener i uruchom go ponownie tym samym poleceniem docker run z tymi samymi wolumenami. Wolumeny zachowują dane Unsloth:",
         dockerPullCommand: "Polecenie docker pull",
+        dockerDataNotKept: "Dane Unsloth nie znajdują się na nazwanym wolumenie ani w folderze hosta, więc po usunięciu tego kontenera stracisz konto, czaty, projekty i wytrenowane modele.",
+        dockerCopyData: "Aby je zachować, skopiuj je do nowego wolumenu przed przejściem na najnowszy obraz. Polecenie najpierw zatrzymuje Unsloth. Pliki zapisane w innych folderach kontenera nie są kopiowane. W systemie Windows uruchom je w Wierszu polecenia (cmd), ponieważ PowerShell może uszkodzić kopię:",
+        dockerCopyDataCommand: "Polecenie kopiowania Dockera",
+        dockerPullThenAddVolume: "Następnie pobierz najnowszy obraz, usuń kontener i uruchom go ponownie tym samym poleceniem docker run, dodając poniższą opcję wolumenu:",
+        dockerVolumeOption: "Opcja wolumenu docker run",
         desktopReady: "Aktualizacje aplikacji komputerowej",
         desktopReadyDescription:
           "Sprawdź, czy dostępna jest nowsza wersja aplikacji komputerowej.",
