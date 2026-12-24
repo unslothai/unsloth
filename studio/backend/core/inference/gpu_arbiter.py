@@ -125,7 +125,9 @@ def _evict_chat() -> None:
     from routes.inference import get_llama_cpp_backend
 
     from core.inference.llama_cpp import chat_load_active
+    from routes.benchmarks import refuse_chat_eviction
 
+    refuse_chat_eviction()
     unload_extra_models(strict = True)
     llama = get_llama_cpp_backend()
     # is_active, not is_loaded: a model still starting holds VRAM. chat_load_active covers HF GGUF downloads.

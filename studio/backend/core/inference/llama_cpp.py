@@ -11203,6 +11203,34 @@ def _extra_args_ngram_rows_n_max(
     return n
 
 
+def _served_spec(
+    spec_flags: Optional[Iterable[str]], extra_args: Optional[Iterable[str]]
+) -> tuple[Optional[str], Optional[int]]:
+    """Spec mode and draft depth on the launched argv; extras come after the built flags, so theirs win.
+    Repeated --spec-type flags add up in llama.cpp, so every type is reported, comma-separated."""
+    from core.inference.llama_server_args import _flag_name
+
+    def mode(raw_args: Optional[Iterable[str]]) -> Optional[str]:
+        args = [str(a) for a in raw_args or ()]
+        kinds: list[str] = []
+        for i, raw in enumerate(args):
+            flag = _flag_name(raw)
+            if flag == "--spec-default":
+                return "default"
+            if flag == "--spec-type":
+                _, eq, inline = raw.partition("=")
+                value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+                kinds += [k.strip() for k in value.split(",") if k.strip()]
+        kinds = list(dict.fromkeys(kinds))
+        return ",".join([k for k in kinds if k != "none"] or kinds[:1]) or None
+
+    kind = mode(extra_args) or mode(spec_flags)
+    if not kind or not any(t in kind for t in ("draft", "mtp")):
+        return kind, None
+    depth = _extra_args_spec_draft_n_max(extra_args) or _extra_args_spec_draft_n_max(spec_flags)
+    return kind, depth
+
+
 def _extra_args_mtp_draft_path(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[str]:
@@ -11763,6 +11791,17 @@ def _args_run_a_draft_context(
     return bool(
         _accumulated_spec_types(tokens, env) & (_TARGET_ROLLBACK_SPEC_TYPES | {"draft-simple"})
     )
+
+
+def _launched_draft_cache_types(
+    args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+) -> Optional[tuple[str, str]]:
+    """Draft KV types (K, V) on a launched argv, or None when it runs no draft context."""
+    env = env or {}
+    if not _args_run_a_draft_context(args, env):
+        return None
+    k_type, v_type = _extra_args_draft_cache_types(args, env)
+    return (k_type or "f16").strip().lower(), (v_type or "f16").strip().lower()
 
 
 _DRAFT_GPU_LAYER_FLAGS = frozenset(
@@ -20050,6 +20089,9 @@ class LlamaCppBackend:
         self._requested_spec_mode: Optional[str] = None
         # User --spec-draft-n-max override (None = platform default).
         self._spec_draft_n_max: Optional[int] = None
+        # Spec mode and depth on the launched argv, defaults included (*_served properties).
+        self._spec_type_emitted: Optional[str] = None
+        self._spec_draft_depth_emitted: Optional[int] = None
         # KV-cache estimation fields (populated by _read_gguf_metadata)
         self._n_layers: Optional[int] = None
         # Leading dense-layer count offsets --n-cpu-moe, which counts from layer 0.
@@ -20221,6 +20263,8 @@ class LlamaCppBackend:
         self._launched_batch_sizes: Optional[tuple[int, int]] = None
         self._flash_attn_enabled: bool = True
         self._effective_cache_types: tuple[str, str] = ("f16", "f16")
+        # None when no draft context runs.
+        self._effective_draft_cache_types: Optional[tuple[str, str]] = None
         # The pair this load ASKED for, before any launch-time rewrite.
         self._requested_cache_types: tuple[str, str] = ("f16", "f16")
         # Total KV context over all slots; _effective_context_length becomes the per-slot limit after /props.
@@ -22239,6 +22283,21 @@ class LlamaCppBackend:
     def requested_spec_mode(self) -> Optional[str]:
         """Canonical UI-facing mode the user requested (see field doc)."""
         return self._requested_spec_mode
+
+    @property
+    def speculative_type_served(self) -> Optional[str]:
+        """Spec mode llama-server runs (draft-mtp, ngram-mod, none, ...), pass-through flags included."""
+        # The MTP crash retry and binary fallbacks relaunch with --spec-default.
+        if self._speculative_type == "default":
+            return "default"
+        return self._spec_type_emitted
+
+    @property
+    def spec_draft_n_max_served(self) -> Optional[int]:
+        """Depth llama-server drafts at, Auto's and platform defaults included; None when nothing drafts."""
+        if self.speculative_type_served in (None, "default"):
+            return None
+        return self._spec_draft_depth_emitted
 
     @property
     def spec_draft_n_max(self) -> Optional[int]:
@@ -38139,6 +38198,7 @@ class LlamaCppBackend:
         self._idle_slot_clearing_active = False
         self._flash_attn_enabled = True
         self._effective_cache_types = ("f16", "f16")
+        self._effective_draft_cache_types = None
         self._requested_cache_types = ("f16", "f16")
         self._requested_cache_type_kv = None
         self._kv_cache_context_total = None
@@ -56616,6 +56676,9 @@ class LlamaCppBackend:
                     else:
                         self._kv_resident_plan = None
                         self._kv_resident_seqs_planned = 0
+                self._spec_type_emitted, self._spec_draft_depth_emitted = _served_spec(
+                    spec_flags, extra_args
+                )
                 # Spec block start, so a drafter-load failure retries with flags swapped out.
                 _spec_start = len(cmd)
                 cmd.extend(spec_flags)
@@ -62617,6 +62680,9 @@ class LlamaCppBackend:
                     _last_spawn_cmd,
                     env,
                 )
+                self._effective_draft_cache_types = _launched_draft_cache_types(
+                    _last_spawn_cmd, env
+                )
                 if self._effective_cache_type_kv is not None:
                     _ek, _ev = self._effective_cache_types
                     self._effective_cache_type_kv = _ek if _ek == _ev else None
@@ -63977,6 +64043,7 @@ class LlamaCppBackend:
             self._launched_batch_sizes = None
             self._flash_attn_enabled = True
             self._effective_cache_types = ("f16", "f16")
+            self._effective_draft_cache_types = None
             self._requested_cache_types = ("f16", "f16")
             self._requested_cache_type_kv = None
             self._kv_cache_context_total = None
@@ -64017,6 +64084,8 @@ class LlamaCppBackend:
             self._speculative_type = None
             self._requested_spec_mode = None
             self._spec_draft_n_max = None
+            self._spec_type_emitted = None
+            self._spec_draft_depth_emitted = None
             self._n_layers = None
             self._n_experts = None
             self._leading_dense_block_count = None
@@ -69119,6 +69188,12 @@ class LlamaCppBackend:
         _loop_reasoning: list[str] = []
         _accumulated_predicted_ms = 0.0
         _accumulated_predicted_n = 0
+        _accumulated_drafts = {"draft_n": 0, "draft_n_accepted": 0}
+
+        def _count_drafts(timings) -> None:
+            for key in _accumulated_drafts:
+                _accumulated_drafts[key] += timings.get(key, 0)
+
         _stop_sequence = None
         # GGUF buffers reasoning; emit server-side timing before answer text.
         _reasoning_started_at: Optional[float] = None
@@ -69281,6 +69356,10 @@ class LlamaCppBackend:
                     _mt["predicted_per_second"] = _mt["predicted_n"] / (
                         _mt["predicted_ms"] / 1000.0
                     )
+            # llama-server leaves these out of a pass that drafted nothing.
+            for _key, _drafts in _accumulated_drafts.items():
+                if _drafts:
+                    _mt[_key] = _mt.get(_key, 0) + _drafts
             _usage = {
                 "prompt_tokens": _fp,
                 "completion_tokens": _tc,
@@ -71082,6 +71161,7 @@ class LlamaCppBackend:
                                     _it_c = _iter_timings or {}
                                     _accumulated_predicted_ms += _it_c.get("predicted_ms", 0)
                                     _accumulated_predicted_n += _it_c.get("predicted_n", 0)
+                                    _count_drafts(_it_c)
                                     if _continuation_credits < _MAX_CONTINUATION_CREDITS:
                                         _continuation_credits += 1
                                     yield {"type": "status", "text": ""}
@@ -71181,6 +71261,7 @@ class LlamaCppBackend:
                                 _it_l = _iter_timings or {}
                                 _accumulated_predicted_ms += _it_l.get("predicted_ms", 0)
                                 _accumulated_predicted_n += _it_l.get("predicted_n", 0)
+                                _count_drafts(_it_l)
                                 # Blank status first so the route resets its text cursor.
                                 if _continuation_credits < _MAX_CONTINUATION_CREDITS:
                                     _continuation_credits += 1
@@ -71300,6 +71381,7 @@ class LlamaCppBackend:
                             _it_r = _iter_timings or {}
                             _accumulated_predicted_ms += _it_r.get("predicted_ms", 0)
                             _accumulated_predicted_n += _it_r.get("predicted_n", 0)
+                            _count_drafts(_it_r)
                             # Blank first (the route resets its cursor only on empty status).
                             yield {"type": "status", "text": ""}
                             yield {"type": "status", "text": _NUDGE_TOOL_CALLS_STATUS}
@@ -71544,6 +71626,7 @@ class LlamaCppBackend:
                                 timings = _iter_timings or {}
                                 _accumulated_predicted_ms += timings.get("predicted_ms", 0)
                                 _accumulated_predicted_n += timings.get("predicted_n", 0)
+                                _count_drafts(timings)
                                 yield {
                                     "type": "status",
                                     "text": "Continuing the unfinished edit..."
@@ -71690,6 +71773,7 @@ class LlamaCppBackend:
                 _it = _iter_timings or {}
                 _accumulated_predicted_ms += _it.get("predicted_ms", 0)
                 _accumulated_predicted_n += _it.get("predicted_n", 0)
+                _count_drafts(_it)
                 # Reuses llama-server's reported usage (no recount); sent after the first tool starts.
                 _pending_context_usage = _context_usage_event(_iter_usage, _iter_timings)
 
@@ -73768,6 +73852,7 @@ class LlamaCppBackend:
                             _it_f = _metadata_timings or {}
                             _accumulated_predicted_ms += _it_f.get("predicted_ms", 0)
                             _accumulated_predicted_n += _it_f.get("predicted_n", 0)
+                            _count_drafts(_it_f)
                             _stream_done = False
                             _metadata_finish_reason = None
                             # Reset per attempt so the next one is not charged twice.
@@ -73873,6 +73958,7 @@ class LlamaCppBackend:
                                 _it_r = _metadata_timings or {}
                                 _accumulated_predicted_ms += _it_r.get("predicted_ms", 0)
                                 _accumulated_predicted_n += _it_r.get("predicted_n", 0)
+                                _count_drafts(_it_r)
                                 _stream_done = False
                                 _metadata_finish_reason = None
                                 # Reset per attempt so the next one is not charged twice.
@@ -73984,6 +74070,7 @@ class LlamaCppBackend:
                         _it_t = _metadata_timings or {}
                         _accumulated_predicted_ms += _it_t.get("predicted_ms", 0)
                         _accumulated_predicted_n += _it_t.get("predicted_n", 0)
+                        _count_drafts(_it_t)
                         _stream_done = False
                         _metadata_finish_reason = None
                         _metadata_usage = None

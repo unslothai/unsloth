@@ -1358,6 +1358,7 @@ export const th = {
       settings: "การตั้งค่า",
       api: "API",
       apiMonitor: "ตัวตรวจสอบ API",
+      benchmarks: "เบนช์มาร์ก",
       lightMode: "โหมดสว่าง",
       darkMode: "โหมดมืด",
       guidedTour: "ทัวร์แนะนำ",
