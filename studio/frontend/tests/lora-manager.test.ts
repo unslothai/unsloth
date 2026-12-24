@@ -114,6 +114,10 @@ test("the list is kept per model across a page reload", () => {
   saveLoraShelf("org/one", []);
   assert.deepEqual(loadLoraShelf("org/one"), []);
   assert.deepEqual(loadLoraShelf("org/two"), [{ path: B, scale: 1 }]);
+  // The same model under another spelling, as the other run settings match it.
+  assert.deepEqual(loadLoraShelf("Org/Two"), [{ path: B, scale: 1 }]);
+  saveLoraShelf("C:\\models\\Qwen3.gguf", [{ path: A, scale: 1 }]);
+  assert.deepEqual(loadLoraShelf("C:/models/Qwen3.gguf"), [{ path: A, scale: 1 }]);
 });
 
 test("the args signature ignores order and spelling, not scale", () => {

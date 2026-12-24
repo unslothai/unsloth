@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { attachedLoraAdapters } from "./lora-adapter-args";
+import { normalizeModelIdentity } from "./model-identity";
 
 // The adapters each model remembers. llamaExtraArgs alone says which are on and at what scale, so
 // this list must never be written back onto it: saved sets, imports and typed arguments also set it.
@@ -41,16 +42,17 @@ export function normalizeShelf(value: unknown): ShelvedLora[] {
 }
 
 export function loadLoraShelf(modelKey: string): ShelvedLora[] {
-  return normalizeShelf(readAll()[modelKey]);
+  return normalizeShelf(readAll()[normalizeModelIdentity(modelKey)]);
 }
 
 export function saveLoraShelf(modelKey: string, shelf: readonly ShelvedLora[]): void {
   try {
     const all = readAll();
+    const key = normalizeModelIdentity(modelKey);
     if (shelf.length > 0) {
-      all[modelKey] = normalizeShelf(shelf);
+      all[key] = normalizeShelf(shelf);
     } else {
-      delete all[modelKey];
+      delete all[key];
     }
     globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(all));
   } catch {
