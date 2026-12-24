@@ -207,7 +207,7 @@ def _lora_rounding():
 
 
 def _grid(module, rounding):
-    """(scale per weight, ascending values) of a module's quantized weight grid, or None for a format not known here."""
+    """(scale per weight, grid) of a module's quantized weight, or None for a format not known here."""
     import torch
     from compressed_tensors.quantization.lifecycle.forward import dequantize
 
@@ -216,15 +216,19 @@ def _grid(module, rounding):
     if not args.symmetric:
         return None
     if kind == "float" and bits == 8:
-        values = rounding.fp8_values()
+        grid = rounding.FP8_GRID
     elif kind == "float" and bits == 4:
-        values = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
-        values = torch.cat([-values.flip(0)[:-1], values])
+        grid = rounding.FP4_GRID
     elif kind == "int":
-        values = torch.arange(-(1 << (bits - 1)), 1 << (bits - 1)).float()
+        grid = rounding.int_grid(bits)
     else:
         return None
     weight = module.weight
+    if (
+        module.weight_scale.shape == (len(weight), 1)
+        and getattr(module, "weight_global_scale", None) is None
+    ):
+        return module.weight_scale.float(), grid  # one scale per row
     # What a code of 1 decodes to is the scale, whatever the layout of the scales.
     scale = dequantize(
         torch.ones_like(weight, dtype = torch.float32),
@@ -233,7 +237,7 @@ def _grid(module, rounding):
         args = args,
         global_scale = getattr(module, "weight_global_scale", None),
     )
-    return scale, values
+    return scale, grid
 
 
 def _keep_lora(model, path):
@@ -254,13 +258,17 @@ def _keep_lora(model, path):
             A, B = (factors.get_tensor(f"{name}.lora_{x}").to(weight.device) for x in "AB")
             if grid is None or tuple(weight.shape) != (B.shape[0], A.shape[1]):
                 continue
-            scale, values = grid
+            scale, grid = grid
             rounded = rounding.round_merged_on_grid(
-                weight.data, lambda start, stop: B[start:stop] @ A, scale, values, name
+                weight.data, lambda start, stop: B[start:stop] @ A, scale, grid, name
             )
             if rounded is not None:
-                # An offloaded layer hands out a copy of its weight: writing into that would be lost.
-                update_offload_parameter(module, "weight", rounded)
+                if type(module._parameters) is dict and not hasattr(module, "_hf_hook"):
+                    # Not a copy into the old weight, whose pages are those of the checkpoint file.
+                    weight.data = rounded
+                else:
+                    # An offloaded layer hands out a copy of its weight: writing into that would be lost.
+                    update_offload_parameter(module, "weight", rounded)
                 done += 1
     return done
 
@@ -379,7 +387,8 @@ def main():
                 **moe_kwargs,
             )
     else:
-        oneshot(model = model, recipe = _make_recipe())
+        # Without a processor, oneshot loads the tokenizer a second time.
+        oneshot(model = model, recipe = _make_recipe(), processor = tokenizer)
 
     if args.lora:
         try:

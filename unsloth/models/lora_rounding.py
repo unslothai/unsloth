@@ -30,7 +30,6 @@ __all__ = [
     "nearest_keeps_gguf",
     "round_16bit",
     "sample_rows",
-    "fp8_values",
     "keep_lora_in_torchao",
     "round_merged_on_grid",
     "GGUF_CODE_TYPES",
@@ -167,45 +166,59 @@ def _nf4_nearest_is_better(base, delta, values, scale, block):
 # The 16-bit copy and a row maximum the LoRA moved leave weights that were on it below 0.1.
 _ON_GRID = 0.15
 
+# A grid of codes: bits behind the leading one (None: even steps), smallest step, lowest and highest value.
+FP8_GRID = (3, 2.0**-9, -448.0, 448.0)
+FP4_GRID = (1, 0.5, -6.0, 6.0)
+
+
+def int_grid(bits):
+    return (None, 1.0, -(2.0 ** (bits - 1)), 2.0 ** (bits - 1) - 1)
+
+
+def _step(values, grid):
+    """Distance to the next value of `grid` away from zero, for float32 values."""
+    if grid[0] is None:
+        return 1.0
+    power = (values.view(torch.int32) & 0x7F800000).view(torch.float32)
+    return power.mul_(2.0 ** -grid[0]).clamp_(min = grid[1])
+
 
 @torch.no_grad()
-def round_merged_on_grid(merged, delta_rows, scale, values, key):
-    """Values of the grid `values * scale` for a 2-D weight `merged` = base + LoRA, or None where round to nearest
-    keeps the LoRA: a base that is not on that grid, or a large LoRA. A quantizer that rounds the result to nearest returns it."""
+def round_merged_on_grid(merged, delta_rows, scale, grid, key):
+    """`merged` = base + LoRA, a 2-D weight, on `grid` times `scale`, or None where round to nearest keeps the LoRA: a base
+    that is not on that grid, or a large LoRA. A quantizer that rounds the result to nearest returns it."""
     rows, cols = merged.shape
-    values = values.to(device = merged.device, dtype = torch.float32)
-    middles = (values[1:] + values[:-1]) / 2
+    low, high = grid[2:]
     out = torch.empty_like(merged)
-    step = max(1, _CHUNK_ELEMENTS // cols)
+    # Fits a CPU's caches; the first rows decide for the tensor, so it is the same on every device.
+    step = max(1, (_CHUNK_ELEMENTS >> 3) // cols)
     for start in range(0, rows, step):
         part = slice(start, min(start + step, rows))
         size = scale[part].float()
+        size = size.masked_fill(size == 0, math.inf)
         delta = delta_rows(part.start, part.stop).to(merged.device)
-        base = merged[part].float() - delta
-        codes = torch.bucketize(base / torch.where(size > 0, size, 1.0), middles, out_int32 = True)
-        on_grid = values[codes] * size
+        base = (merged[part].float() - delta).div_(size)
+        delta = delta.div_(size)
+        unit = _step(base, grid)
+        nearest = (base / unit).round_().mul_(unit).clamp_(low, high)
         if start == 0:
-            gap = (
-                values[(codes + 1).clamp_(max = len(values) - 1)] - values[codes - (codes > 0).int()]
-            ) * size
-            inside = gap > 0
-            if ((base - on_grid).abs() / gap.where(inside, 1.0) * 2)[inside].mean() > _ON_GRID:
+            if ((base - nearest).abs() / unit).mean() > _ON_GRID:
                 return None
-            near = torch.bucketize(
-                (on_grid + delta) / torch.where(size > 0, size, 1.0), middles, out_int32 = True
-            )
-            kept = ((values[near] * size - on_grid) * delta).sum()
-            if kept >= _NEAREST_KEEPS * delta.square().sum():
+            want = nearest + delta
+            unit = _step(want, grid)
+            kept = (want / unit).round_().mul_(unit).clamp_(low, high).sub_(nearest)
+            # In real units: rows with a large scale count more.
+            kept, total = kept.mul_(size).mul_(delta * size), (delta * size).square()
+            if kept.nansum() >= _NEAREST_KEEPS * total.nansum():
                 return None
-        chance = _chance(key, part.start, *delta.shape, merged.device)
-        codes = _round_uneven(codes, on_grid, delta, values, size, chance)
-        out[part] = (values[codes] * size).to(out.dtype)
+        want = nearest.add_(delta)
+        unit = _step(want, grid)
+        chance = _chance(key, part.start, *want.shape, merged.device).clamp_(max = 1 - 2.0**-12)
+        codes = (
+            (want / unit).abs_().add_(chance).floor_().mul_(unit).copysign_(want).clamp_(low, high)
+        )
+        out[part] = codes.mul_(size).nan_to_num_(nan = 0.0).to(out.dtype)
     return out
-
-
-def fp8_values():
-    values = torch.arange(256, dtype = torch.uint8).view(torch.float8_e4m3fn).float()
-    return values[values.isfinite()].unique()
 
 
 def _checkpoint_key(name, keys):
@@ -252,11 +265,8 @@ def keep_lora_in_torchao(model, checkpoint, factors):
             zero = getattr(weight, "zero_point", None)
             if zero is not None and zero.any():
                 continue
-            if codes.dtype == torch.float8_e4m3fn:
-                values = fp8_values()
-            elif codes.dtype == torch.int8:
-                values = torch.arange(-128, 128).float()
-            else:
+            grid = {torch.float8_e4m3fn: FP8_GRID, torch.int8: int_grid(8)}.get(codes.dtype)
+            if grid is None:
                 continue
             with safe_open(os.path.join(checkpoint, files[key]), "pt") as file:
                 merged = file.get_tensor(key)
@@ -266,7 +276,7 @@ def keep_lora_in_torchao(model, checkpoint, factors):
             A, B = (lora.get_tensor(f"{name}.lora_{x}").to(codes.device) for x in "AB")
             scale = scale.float()
             rounded = round_merged_on_grid(
-                merged, lambda start, stop: B[start:stop] @ A, scale, values, name
+                merged, lambda start, stop: B[start:stop] @ A, scale, grid, name
             )
             if rounded is None:
                 continue
