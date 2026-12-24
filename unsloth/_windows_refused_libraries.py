@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows: keep a library that Smart App Control refuses from ending `import unsloth` or a training run.
-
-Smart App Control refuses some unsigned .pyd / .dll files (error 4551), a few of them only for the first seconds.
-install() tries exactly that error again a few times, and lets the libraries text training can do without (scipy,
-scikit-learn, Pillow, hf_xet) count as not installed when they stay refused.
-
-Standard library only and no import of unsloth: Studio loads this file by path. Does nothing on other systems."""
+"""Windows: keeps `import unsloth` alive when Smart App Control refuses a library. Stdlib only; Studio loads it by path."""
 
 import functools
 import importlib
@@ -17,23 +11,19 @@ import sys
 import threading
 import time
 
-# Seconds. Measured with Smart App Control on: a load can take 14 s while Windows asks its service, one of the few files
-# allowed later came back after 19 s, most never did. Every refused try may also show a Windows notification: few tries.
+# Measured with Smart App Control (a load can take 14 s); each try may show a notice, so there are few.
 WAITS = (1.0, 3.0, 8.0, 15.0)
 SECONDS_PER_PROCESS = 30.0
-# `import unsloth` cannot go on without these. Any other package, or any file once the time is used up, gets one more
-# try at once.
 WAIT_FOR = frozenset("numpy pandas pyarrow regex safetensors tokenizers torch triton".split())
-# Triton compiles these on this computer. A cached one that is refused is compiled again at once, by Triton itself, so
-# only a new one is waited for.
+# Triton builds these here; a refused cached one is rebuilt by Triton at once, so only a fresh build waits.
 COMPILED_HERE = frozenset(("cuda_utils", "hip_utils"))
 
-_REFUSED = 4551  # ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION
+_REFUSED = 4551
 _REFUSED_ENGLISH = "Application Control policy has blocked this file"
 _MARK = "_unsloth_tries_refused_libraries_again"
 _SEM_FAILCRITICALERRORS = 0x0001
 
-# Refused for good -> what must count as not installed: scikit-learn needs scipy, torchvision needs Pillow.
+# Refused for good, these count as not installed (scikit-learn needs scipy, torchvision needs Pillow).
 _GO_ON_WITHOUT = {
     "scipy": ("scipy", "sklearn"),
     "sklearn": ("sklearn",),
@@ -43,8 +33,8 @@ _TRANSFORMERS_NAME = {"PIL": "vision"}
 
 _spent = 0.0
 _told_to_wait = False
-_still_refused = []  # (package, file, its time), one entry per failed load
-_absent = {}  # the packages this process goes on without -> None
+_still_refused = []
+_absent = {}
 _refused_texts = None
 
 
@@ -60,7 +50,7 @@ def _plain(text):
 
 
 def is_refusal(error):
-    """Only error 4551. An ImportError has no winerror, just the text in the language of this Windows."""
+    """Error 4551: by winerror, or else by the text of an ImportError (English or this Windows' language)."""
     global _refused_texts
     if getattr(error, "winerror", None) == _REFUSED:
         return True
@@ -89,7 +79,6 @@ def came_from_refusal(error):
 
 
 def _try_again(load, error, package, file):
-    """load() until Windows allows it or the time is used up; then raise the refusal, explained."""
     global _spent, _told_to_wait
     try:
         changed = os.path.getmtime(file)
@@ -99,7 +88,7 @@ def _try_again(load, error, package, file):
     new = package in COMPILED_HERE and changed is not None and time.time() - changed < 60
     waits = WAITS if new or package in WAIT_FOR else (0.0,)
     if refused in _still_refused:
-        waits = ()  # already waited for
+        waits = ()
     start = time.monotonic()
     tries = 0
     try:
@@ -159,7 +148,7 @@ def _wrap_extension_modules(loader):
                 lambda: original(self, spec), refused, package, spec.origin or spec.name
             )
         except ImportError:
-            # Before datasets sees a half imported PIL and imports the rest of it for every text row.
+            # Else datasets imports the rest of a half-imported PIL for every text row.
             if spec.name == "PIL._imaging":
                 _go_on_without("PIL")
             raise
@@ -184,7 +173,6 @@ def _wrap_ctypes(ctypes):
                 raise
             refused = error
         file = str(name)
-        # ...\site-packages\scipy.libs\openblas.dll -> scipy
         inside = re.split(r"[\\/](?:site|dist)-packages[\\/]", file)[-1]
         package = re.split(r"[\\/]", inside)[0].partition(".")[0]
         _try_again(lambda: original(self, name, *args, **kwargs), refused, package, file)
@@ -193,7 +181,6 @@ def _wrap_ctypes(ctypes):
 
 
 def _go_on_without(package):
-    """Make `package` look not installed: find_spec() answers None and an import raises ModuleNotFoundError."""
     names = _GO_ON_WITHOUT[package]
     if _absent.keys() >= set(names):
         return
@@ -236,8 +223,7 @@ def _check_hf_xet(runtime):
 
 
 def _execute(name, run, module):
-    """The body of torch, a transformers / trl module or huggingface_hub's runtime check."""
-    # Again: Python takes a package out of sys.modules when its import, under way at the refusal, ends in the error.
+    # Python drops a module from sys.modules when its import fails, so the absent ones go back in.
     sys.modules.update(_absent)
     try:
         run(module)
@@ -252,14 +238,13 @@ def _execute(name, run, module):
     if name == "torch":
         if not isinstance(refused, OSError) or not is_refusal(refused):
             raise refused  # an extension module, already tried again
-        # torch loads its DLLs through kernel32 before anything else, so its body can simply start over.
+        # torch loads its DLLs through kernel32 first, so its body can simply run again.
         named = re.search(r'"([^"]+\.(?:dll|pyd))"', str(refused))
         _try_again(lambda: run(module), refused, "torch", named.group(1) if named else "torch")
         return
     package = _still_refused[-1][0] if _still_refused else None
     if package not in _GO_ON_WITHOUT:
         raise refused
-    # transformers imports scipy where it is installed, although only detection losses use it.
     _go_on_without(package)
     try:
         run(module)
@@ -271,8 +256,6 @@ _HUB_RUNTIME = "huggingface_hub.utils._runtime"
 
 
 class _Finder:
-    """Hands the modules above to _execute; every other import passes by."""
-
     def __init__(self):
         self.busy = threading.local()
 
@@ -311,7 +294,6 @@ class _Finder:
 
 
 def _keep_error_boxes_closed(ctypes):
-    """Windows also opens a modal "Bad Image" box for each refused file, unless the process asks it not to."""
     try:
         kernel32 = ctypes.WinDLL("kernel32")
         kernel32.SetErrorMode(kernel32.GetErrorMode() | _SEM_FAILCRITICALERRORS)

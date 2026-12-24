@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 _LOCK = threading.Lock()
 _DRIVER = {"ready": None, "log": logger}
 _MARK = "_unsloth_driver_checked"
-_BLOCKED = "Windows Smart App Control blocked"  # the words of _windows_refused_libraries.py
+_BLOCKED = "Windows Smart App Control blocked"  # must match _windows_refused_libraries.py
 
 
 def _is_out_of_memory(exc):

@@ -23,7 +23,6 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
-# Windows, before anything native: Smart App Control refuses some libraries, a few of them only at first.
 from ._windows_refused_libraries import install as _survive_refused_libraries
 
 _survive_refused_libraries()

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A card whose Triton cannot build its C helper (no C compiler, no Python.h), or whose Triton Windows Smart App
-Control blocks: no Triton kernel starts in this process.
+"""A card whose Triton cannot build its C helper, or Smart App Control blocks Triton: no Triton kernel starts here.
 
 ``switch_off`` then makes `import unsloth` take the route it has for a machine without Triton, once, before anything
 asks for a kernel. ``install_plain_kernels`` adds PyTorch versions of the kernels that route has none for. Where Triton
@@ -65,7 +64,7 @@ def switch_off():
         import triton  # noqa: F401
     except Exception as error:
         if not came_from_refusal(error):
-            # Not installed or broken: handled, and said, by the rest of `import unsloth`.
+            # Not installed or broken: the rest of `import unsloth` handles and reports it.
             return False
         logger.warning(
             "Unsloth: Triton cannot load, so PyTorch's standard kernels are used instead (same maths, slower, also "
@@ -85,7 +84,7 @@ def switch_off():
         if hasattr(entry, "default"):
             entry.default = True
     saved = {n: m for n, m in sys.modules.items() if n == "triton" or n.startswith("triton.")}
-    # `import triton` raises ModuleNotFoundError from here on. A refused Triton left only submodules behind.
+    # Makes `import triton` raise ModuleNotFoundError; a refused Triton left only submodules behind.
     sys.modules.update(dict.fromkeys(saved), triton = None)
     if "torch.utils._triton" in sys.modules:  # its answers from before are cached
         for asked in vars(torch.utils._triton).values():

@@ -147,8 +147,7 @@ def turn_windows_loader_error_boxes_off() -> None:
 
 
 def survive_refused_windows_libraries() -> None:
-    """Before the first native import: try a library Smart App Control refuses again, and do without optional ones.
-    unsloth/_windows_refused_libraries.py, loaded by path because importing unsloth would load torch."""
+    """Before the first native import. Loads the refused-library module by path: importing unsloth loads torch."""
     if sys.platform != "win32":
         return
     try:

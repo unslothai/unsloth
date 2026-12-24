@@ -45,7 +45,6 @@ def _load():
 
 @pytest.fixture
 def windows(monkeypatch):
-    """Installs the module over a loader that follows `plan`: extension or file name -> errors still to raise."""
     plan, calls = {}, []
 
     def load(name):
@@ -83,7 +82,7 @@ def windows(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(sys, "platform", "win32")
         assert module.install() is True
-        assert _load().install() is False  # a second copy, as Studio and unsloth have
+        assert _load().install() is False
     yield SimpleNamespace(module = module, plan = plan, calls = calls, mode = mode, load = loader)
 
 
@@ -116,7 +115,6 @@ def test_refused_once_then_allowed(windows, capsys, text):
     assert windows.calls == ["regex._regex"] * 4
     said = capsys.readouterr().err.splitlines()
     assert len(said) == 2 and "_regex.pyd" in said[1] and "allowed it after 12.0 s" in said[1]
-    # Said before the wait, once per process.
     assert "is checking" in said[0] and "_regex.pyd" in said[0] and "up to 30 seconds" in said[0]
     windows.plan["numpy.a"] = [_refusal("numpy.a", text)]
     assert _open("numpy.a") == "loaded numpy.a"
@@ -171,7 +169,7 @@ def test_all_files_share_one_budget(windows):
             _open(name)
     assert module.time.now <= module.SECONDS_PER_PROCESS
     windows.plan["regex._regex"] = [_refusal("regex._regex")]
-    assert _open("regex._regex") == "loaded regex._regex"  # one more try is free
+    assert _open("regex._regex") == "loaded regex._regex"
     assert module.time.now <= module.SECONDS_PER_PROCESS
 
 
@@ -196,7 +194,6 @@ def test_ctypes_refusal(windows):
 
 @pytest.mark.parametrize("times", [2, 99])
 def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times):
-    """torch/__init__.py loads its DLLs through kernel32, out of reach of the two wrappers."""
     package = tmp_path / "torch"
     package.mkdir()
     package.joinpath("__init__.py").write_text(
@@ -253,7 +250,6 @@ def test_error_boxes_stay_closed(windows):
 
 @pytest.mark.parametrize("name", ["hip_utils", "cuda_utils"])
 def test_triton_compiles_its_refused_helper_again(windows, monkeypatch, tmp_path, name):
-    """Triton's own cache repair: a cached helper that cannot load is compiled once more, in place."""
     build = pytest.importorskip("triton.runtime.build")
     file = tmp_path / f"{name}.pyd"
     file.write_bytes(b"old")
@@ -290,8 +286,7 @@ def test_triton_compiles_its_refused_helper_again(windows, monkeypatch, tmp_path
     assert module.__name__ == name and built == [name]
 
 
-# Runs in a new process: refuses the files matching REFUSE, the first TIMES loads of each, and makes the module under
-# test (only it) believe this is Windows. The clock is fake, so nothing waits.
+# Refuses files matching REFUSE on their first TIMES loads; the module under test sees Windows and a fake clock.
 _SIMULATION = r"""
 import ctypes, importlib.machinery as m, os, re, sys, time, types
 refuse, times, seen = os.environ["REFUSE"], int(os.environ["TIMES"]), {}
