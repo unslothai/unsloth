@@ -1903,6 +1903,26 @@ def test_a_base_stored_as_its_artifact_mirror_goes_with_its_dependent(pair_cache
     assert _cached(pair_cache) == before
 
 
+def test_a_mirror_delete_preview_counts_the_upstream_copy_that_stays(pair_cache):
+    """Deleting the mirror's folder leaves the upstream download, which still needs the companions."""
+    upstream, mirror = "Qwen/Qwen-Image-2.1-Turbo", "unsloth/Qwen-Image-2.1-Turbo-FP8"
+    pipeline = {
+        "model_index.json": "{}",
+        "transformer/diffusion_pytorch_model.safetensors": "dit",
+        "vae/diffusion_pytorch_model.safetensors": "vae",
+    }
+    _hf_snapshot(pair_cache, upstream, pipeline)
+    _hf_snapshot(pair_cache, mirror, pipeline)
+    mirror_dir = pair_cache / f"models--{mirror.replace('/', '--')}"
+    for listed_as in (upstream, mirror):
+        impact = asyncio.run(
+            companion_cleanup.delete_impact_response(listed_as, cache_path = str(mirror_dir))
+        )
+        assert impact["retained_companions"], listed_as
+        for row in impact["retained_companions"]:
+            assert upstream in row["needed_by"], (listed_as, row)
+
+
 def test_a_dependent_loaded_under_its_upstream_id_refuses_the_group(monkeypatch, pair_cache):
     """A pipeline reports the id it was picked by, not the mirror its files are stored under."""
     before = _cached(pair_cache)

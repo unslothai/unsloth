@@ -50,7 +50,11 @@ import {
 } from "./catalog-states";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
-import { type NestableInventoryItem, splitPinnedWithSharedAssets } from "./shared-assets";
+import {
+  type NestableInventoryItem,
+  splitPinnedWithSharedAssets,
+  withListedUserNames,
+} from "./shared-assets";
 import {
   CATALOG_COLUMN_GAP_PX,
   InventoryRow,
@@ -313,10 +317,10 @@ export function DownloadedList({
   const pinnedIds = usePinnedModelsStore((s) => s.pinned);
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const inventoryItems = useMemo<InventoryItem[]>(() => {
-    const merged: InventoryItem[] = [
+    const merged = withListedUserNames([
       ...cachedRows.map((row) => ({ variant: "cached" as const, row })),
       ...localRows.map((row) => ({ variant: "local" as const, row })),
-    ];
+    ]);
     // Pinned rows order by pin recency, not the active sort.
     const rank = makeRepoPinRank(isDataset ? [] : pinnedIds);
     const pinRank = (item: InventoryItem) => {

@@ -6,6 +6,7 @@ import { test } from "node:test";
 import {
   nestSharedAssets,
   splitPinnedWithSharedAssets,
+  withListedUserNames,
 } from "../src/features/hub/catalog/shared-assets.ts";
 import type { InventoryItem } from "../src/features/hub/catalog/inventory-sort.ts";
 
@@ -58,4 +59,20 @@ test("a shared-assets row follows its pinned model into the pinned list", () => 
   const { pinned, unpinned } = splitPinnedWithSharedAssets(items, 1);
   assert.deepEqual(ids(pinned), [GGUF, "  unsloth/Qwen-Image-2.1-Turbo-FP8"]);
   assert.deepEqual(ids(unpinned), ["unsloth/gemma-3-270m-it-GGUF"]);
+});
+
+test("a base stored in its mirror's folder is matched by the name its row shows", () => {
+  const mirror = "unsloth/Qwen-Image-2.1-Turbo-FP8";
+  const base = "Qwen/Qwen-Image-2.1-Turbo";
+  for (const sep of ["/", "\\"]) {
+    const cachePath = ["hub", "models--unsloth--Qwen-Image-2.1-Turbo-FP8"].join(sep);
+    const items = withListedUserNames([
+      cached(base, { cachePath }),
+      cached("unsloth/gemma-3-270m-it-GGUF"),
+      cached("unsloth/Qwen-Image-2.1-FP8", { companionPrefetch: true, sharedBy: [mirror] }),
+    ]);
+    assert.deepEqual(items[2].row.sharedBy, [base]);
+    const { pinned } = splitPinnedWithSharedAssets(items, 1);
+    assert.deepEqual(ids(pinned), [base, "  unsloth/Qwen-Image-2.1-FP8"]);
+  }
 });

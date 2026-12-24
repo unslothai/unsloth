@@ -3,6 +3,42 @@
 
 import type { InventoryItem } from "./inventory-sort.ts";
 
+/** The repo id of the cache folder a row's files sit in; a base stored as its mirror is listed by another id. */
+function storedRepoId(item: InventoryItem): string | null {
+  if (item.variant !== "cached") return null;
+  const folder = item.row.cachePath
+    ?.split(/[\\/]/)
+    .find((part) => part.startsWith("models--"));
+  return folder ? folder.slice("models--".length).replace("--", "/") : null;
+}
+
+/** Name the models using shared assets as their own rows do. */
+export function withListedUserNames(items: InventoryItem[]): InventoryItem[] {
+  const listedAs = new Map<string, string>();
+  for (const item of items) {
+    const stored = storedRepoId(item)?.toLowerCase();
+    const repoId = item.row.repoId;
+    if (stored && repoId && stored !== repoId.toLowerCase()) {
+      listedAs.set(stored, repoId);
+    }
+  }
+  if (listedAs.size === 0) return items;
+  const rename = <T extends InventoryItem["row"]>(row: T): T =>
+    row.companionPrefetch && row.sharedBy?.length
+      ? {
+          ...row,
+          sharedBy: [
+            ...new Set(row.sharedBy.map((id) => listedAs.get(id.toLowerCase()) ?? id)),
+          ],
+        }
+      : row;
+  return items.map((item) =>
+    item.variant === "cached"
+      ? { ...item, row: rename(item.row) }
+      : { ...item, row: rename(item.row) },
+  );
+}
+
 export type NestableInventoryItem = InventoryItem & { nested?: boolean };
 
 /** Move each shared-assets row directly under the first listed model that uses it. */

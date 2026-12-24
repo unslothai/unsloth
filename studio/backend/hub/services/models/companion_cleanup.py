@@ -290,7 +290,8 @@ def _delete_impact_blocking(
                 removes_last_checkpoint = False
                 break
 
-    ignore = target_ids if removes_last_checkpoint else []
+    # Only the stored copy goes: an upstream install beside a mirror still needs its companions.
+    ignore = [stored_id] if removes_last_checkpoint else []
     required_after = companion_assets.required_companion_bases(scans, ignore_repo_ids = ignore)
 
     own_bases = companion_assets.required_companion_bases(
