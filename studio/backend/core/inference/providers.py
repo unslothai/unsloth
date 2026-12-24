@@ -667,6 +667,16 @@ def speaks_native_gemini(base_url: str | None) -> bool:
     return is_google_gemini_host(parts.hostname) and "/endpoints/openapi" not in parts.path.lower()
 
 
+def is_deepseek_api(provider_type: str | None, base_url: str | None) -> bool:
+    """The DeepSeek connection, or a custom one pointed at DeepSeek's own API."""
+    if provider_type != "custom":
+        return provider_type == "deepseek"
+    try:
+        return (urlsplit(base_url or "").hostname or "").lower() == "api.deepseek.com"
+    except ValueError:
+        return False
+
+
 def provider_probes_with_chat(provider_type: str, base_url: str | None = None) -> bool:
     """No usable model list, so a connection check has to send a one-token chat."""
     info = PROVIDER_REGISTRY.get(provider_type) or {}
