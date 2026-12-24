@@ -540,6 +540,33 @@ def test_worker_files_are_removed_on_close(worker_factory):
     assert not os.path.exists(workdir)
 
 
+@pytest.mark.parametrize("reply", ["[]", '{"errors": [1]}'])
+def test_a_malformed_ready_reply_leaves_no_worker_behind(reply):
+    code = (
+        "import os, time\n"
+        f"open('ready.tmp', 'w').write({reply!r})\n"
+        "os.replace('ready.tmp', 'ready.json')\n"
+        "time.sleep(30)\n"
+        "def reward(completions, **kw):\n    return [0.0] * len(completions)\n"
+    )
+    worker = RewardWorker([_spec("t", code)], mode = "full")
+    procs = []
+    wait_for = worker._wait_for
+
+    def waiting(*args):
+        procs.append(worker._proc)
+        return wait_for(*args)
+
+    worker._wait_for = waiting
+    try:
+        with pytest.raises(PythonRewardError, match = "unreadable ready.json"):
+            worker.start()
+        assert worker._workdir is None and worker._closed.is_set()
+        assert procs[0].poll() is not None
+    finally:
+        worker.close()
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(rewards, "_user_root", lambda: tmp_path / "rewards")

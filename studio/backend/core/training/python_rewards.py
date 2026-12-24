@@ -618,15 +618,17 @@ class RewardWorker:
                 "os_isolation": bool(record and record.os_isolation),
             }
             ready = self._wait_for("ready.json", READY_TIMEOUT_SECONDS)
+            # The reward can write this file itself, so its shape is checked in here too.
+            errors = ready.get("errors") if isinstance(ready, dict) else None
+            if not isinstance(ready, dict) or not isinstance(errors or {}, dict):
+                raise PythonRewardError("The reward worker wrote an unreadable ready.json.")
+            if errors and self.strict:
+                raise PythonRewardError(
+                    "; ".join(f"{name}: {message}" for name, message in sorted(errors.items()))
+                )
         except BaseException:
             self.close()
             raise
-        if ready.get("errors") and self.strict:
-            errors = ready["errors"]
-            self.close()
-            raise PythonRewardError(
-                "; ".join(f"{name}: {message}" for name, message in sorted(errors.items()))
-            )
         self._ready = True
         atexit.register(self.close)
         logger.info("Python reward worker started (%s)", self.isolation)

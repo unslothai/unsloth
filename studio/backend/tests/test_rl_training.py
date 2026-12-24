@@ -1987,6 +1987,54 @@ def test_declared_nullable_tool_arguments_keep_their_null():
     }
 
 
+def _tool_arguments(arguments, parameters):
+    from core.training.rl import _clean_turns
+
+    tools = [{"type": "function", "function": {"name": "find", "parameters": parameters}}]
+    call = {"function": {"name": "find", "arguments": arguments}}
+    turns = _clean_turns([{"role": "assistant", "content": "", "tool_calls": [call]}], tools)
+    return turns[0]["tool_calls"][0]["function"]["arguments"]
+
+
+def test_padding_inside_nested_tool_arguments_is_dropped():
+    place = {
+        "type": "object",
+        "properties": {"city": {"type": "string"}, "country": {"type": "string"}},
+    }
+    parameters = {
+        "$defs": {"Place": place},
+        "properties": {
+            "query": place,
+            "stops": {"type": "array", "items": {"$ref": "#/$defs/Place"}},
+            "home": {"anyOf": [{"$ref": "#/$defs/Place"}, {"type": "null"}]},
+            "note": {"type": "object", "properties": {"text": {"type": ["string", "null"]}}},
+            "extra": {"type": "object"},
+        },
+    }
+    padded = {"city": "Paris", "country": None}
+    arguments = {
+        "query": padded,
+        "stops": [padded],
+        "home": padded,
+        "note": {"text": None},
+        "extra": {"x": None},
+    }
+    assert _tool_arguments(arguments, parameters) == {
+        "query": {"city": "Paris"},
+        "stops": [{"city": "Paris"}],
+        "home": {"city": "Paris"},
+        "note": {"text": None},
+        "extra": {"x": None},
+    }
+
+
+def test_json_string_tool_arguments_keep_their_nulls():
+    parameters = {"properties": {"city": {"type": "string"}, "units": {"type": "string"}}}
+    arguments = {"city": "Paris", "units": None}
+    assert _tool_arguments(json.dumps(arguments), parameters) == arguments
+    assert _tool_arguments(arguments, parameters) == {"city": "Paris"}
+
+
 def test_padded_null_is_dropped_where_the_schema_does_not_allow_null():
     from core.training.rl import _without_padded_arguments
 

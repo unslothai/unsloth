@@ -558,7 +558,7 @@ def python_reward_columns(row: dict, keep_tools: bool) -> dict:
     row_tools = _row_tools(row)
     out = {}
     if PROMPT_TURNS_COLUMN not in row:
-        messages = _without_padded_arguments(_without_nulls(row["prompt"]), row_tools)
+        messages = _clean_turns(row["prompt"], row_tools)
         out[PROMPT_TURNS_COLUMN] = json.dumps(messages, default = str)
     if keep_tools:
         out[TOOLS_COLUMN] = json.dumps(row_tools)
@@ -621,7 +621,7 @@ def render_grpo_prompts(
         prefill = (
             isinstance(prompt, list) and bool(prompt) and prompt[-1].get("role") == "assistant"
         )
-        messages = _without_padded_arguments(_without_nulls(prompt), row_tools)
+        messages = _clean_turns(prompt, row_tools)
         if isinstance(messages, list):
             messages = _thinking_as_reasoning_content(tokenizer, messages)
         tool_kwargs = {"tools": row_tools} if row_tools else {}
@@ -737,6 +737,55 @@ def _allows_null(schema: Any) -> bool:
     )
 
 
+def _resolved(schema: Any, root: dict, depth: int = 0) -> Any:
+    """The schema with its local $ref, and those of its anyOf/oneOf members, followed."""
+    if not isinstance(schema, dict) or depth > 16:
+        return schema
+    ref = schema.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/"):
+        target: Any = root
+        for part in ref[2:].split("/"):
+            part = part.replace("~1", "/").replace("~0", "~")
+            target = target.get(part) if isinstance(target, dict) else None
+        if isinstance(target, dict):
+            rest = {k: v for k, v in schema.items() if k != "$ref"}
+            return _resolved({**target, **rest}, root, depth + 1)
+    members = {
+        k: [_resolved(s, root, depth + 1) for s in schema[k]]
+        for k in ("anyOf", "oneOf")
+        if isinstance(schema.get(k), list)
+    }
+    return {**schema, **members} if members else schema
+
+
+def _with_members(schema: Any) -> list[dict]:
+    if not isinstance(schema, dict):
+        return []
+    members = [s for k in ("anyOf", "oneOf") for s in schema.get(k) or ()]
+    return [schema] + [s for m in members for s in _with_members(m)]
+
+
+def _without_padding_in(value: Any, schemas: list, root: dict) -> Any:
+    """Drop the nulls no schema allows, at any depth. Objects without declared properties stay."""
+    known = [s for schema in schemas for s in _with_members(_resolved(schema, root))]
+    if isinstance(value, list):
+        items = [s["items"] for s in known if isinstance(s.get("items"), dict)]
+        return [_without_padding_in(v, items, root) for v in value]
+    if not isinstance(value, dict):
+        return value
+    declared = [s["properties"] for s in known if isinstance(s.get("properties"), dict)]
+    if not declared:
+        return value
+    out = {}
+    for k, v in value.items():
+        own = [props[k] for props in declared if k in props]
+        if v is not None:
+            out[k] = _without_padding_in(v, own, root)
+        elif any(_allows_null(_resolved(s, root)) for s in own):
+            out[k] = v
+    return out
+
+
 def _without_padded_arguments(messages: Any, tools: Any) -> Any:
     """Drop null arguments the tool schema does not allow (Arrow padding); nullable ones keep theirs."""
     if not isinstance(messages, list) or not isinstance(tools, list):
@@ -745,16 +794,16 @@ def _without_padded_arguments(messages: Any, tools: Any) -> Any:
     for tool in tools:
         fn = tool.get("function", tool) if isinstance(tool, dict) else None
         if isinstance(fn, dict) and fn.get("name"):
-            props = (fn.get("parameters") or {}).get("properties") or {}
-            declared[fn["name"]] = {k for k, v in props.items() if _allows_null(v)}
+            parameters = fn.get("parameters") or {}
+            declared[fn["name"]] = {**parameters, "properties": parameters.get("properties") or {}}
 
     def prune(call: Any) -> Any:
         fn = call.get("function") if isinstance(call, dict) else None
         args = fn.get("arguments") if isinstance(fn, dict) else None
         if not isinstance(args, dict) or fn.get("name") not in declared:
             return call
-        keep = declared[fn["name"]]
-        args = {k: v for k, v in args.items() if v is not None or k in keep}
+        schema = declared[fn["name"]]
+        args = _without_padding_in(args, [schema], schema)
         return {**call, "function": {**fn, "arguments": args}}
 
     return [
@@ -763,6 +812,11 @@ def _without_padded_arguments(messages: Any, tools: Any) -> Any:
         else m
         for m in messages
     ]
+
+
+def _clean_turns(messages: Any, tools: Any) -> Any:
+    # Padding first: _without_nulls parses JSON-string arguments, whose nulls are never padding.
+    return _without_nulls(_without_padded_arguments(messages, tools))
 
 
 def _without_nulls(value: Any) -> Any:
@@ -851,7 +905,7 @@ def render_preference_rows(
     from utils.datasets.chat_templates import _thinking_as_reasoning_content
 
     def messages(value: Any, tools: Any) -> Any:
-        value = _without_padded_arguments(_without_nulls(value), tools)
+        value = _clean_turns(value, tools)
         return (
             _thinking_as_reasoning_content(tokenizer, value) if isinstance(value, list) else value
         )
@@ -931,7 +985,7 @@ def drop_long_prompts(
             if prompt and isinstance(prompt[-1], dict) and prompt[-1].get("role") == "assistant":
                 kwargs["continue_final_message"] = True
             prompt = tokenizer.apply_chat_template(
-                _without_padded_arguments(_without_nulls(prompt), tools),
+                _clean_turns(prompt, tools),
                 tokenize = False,
                 add_generation_prompt = not kwargs.get("continue_final_message"),
                 **kwargs,
@@ -976,7 +1030,7 @@ def fold_system_into_user(dataset, keep_turns: bool = False):
         out = {}
         if keep_turns and isinstance(prompt, list):
             from core.training.rewards import PROMPT_TURNS_COLUMN
-            turns = _without_padded_arguments(_without_nulls(prompt), _row_tools(row))
+            turns = _clean_turns(prompt, _row_tools(row))
             out[PROMPT_TURNS_COLUMN] = json.dumps(turns, default = str)
         if not isinstance(prompt, list) or not prompt or prompt[0].get("role") != "system":
             return out
