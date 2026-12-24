@@ -1120,7 +1120,8 @@ def test_a_long_skill_is_read_whole_lines_at_a_time(isolated_skills, monkeypatch
 
     pages = _skill_room(isolated_skills, monkeypatch, "\n".join(steps))
 
-    assert "\n".join(steps) in "".join(pages)
+    # Windows writes the skill file with \r\n.
+    assert "\n".join(steps) in "".join(pages).replace("\r\n", "\n")
     assert all(page.endswith("\n") for page in pages[:-1])
     # Halved until it fitted, each page took 1,000 characters.
     assert min(map(len, pages[:-1])) > 1100
