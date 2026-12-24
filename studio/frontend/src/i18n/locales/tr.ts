@@ -2076,7 +2076,7 @@ export const tr = {
       addedInstructions: "Talimatlar belleğe eklendi.",
       addedMcpServer: "1 MCP sunucusu kapalı olarak eklendi.",
       addedMcpServers: "{count} MCP sunucusu kapalı olarak eklendi.",
-      notFound: "Bu bilgisayarda {source} sohbetleri bulunamadı.",
+      notFound: "Bu bilgisayarda sohbet içeren başka bir uygulama bulunamadı.",
       unreadable:
         "{source} burada, ancak sohbetleri okunamadı. Uygulamayı kapatıp yeniden deneyin.",
       checkingApps: "Bu bilgisayardaki uygulamalar aranıyor…",

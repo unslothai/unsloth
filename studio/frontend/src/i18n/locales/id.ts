@@ -2079,7 +2079,8 @@ export const id = {
       addedInstructions: "Instruksi ditambahkan ke memori.",
       addedMcpServer: "1 server MCP ditambahkan dalam keadaan nonaktif.",
       addedMcpServers: "{count} server MCP ditambahkan dalam keadaan nonaktif.",
-      notFound: "Chat dari {source} tidak ditemukan di komputer ini.",
+      notFound:
+        "Tidak ada aplikasi lain dengan chat yang ditemukan di komputer ini.",
       unreadable:
         "{source} ada di sini, tetapi chatnya tidak dapat dibaca. Tutup lalu coba lagi.",
       checkingApps: "Mencari aplikasi di komputer ini…",

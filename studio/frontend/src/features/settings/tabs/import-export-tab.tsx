@@ -118,6 +118,7 @@ export function ImportExportTab() {
   const [exportSelectOpen, setExportSelectOpen] = useState(false);
   const [unslothImportOpen, setUnslothImportOpen] = useState(false);
   const [llamaCppOpen, setLlamaCppOpen] = useState(false);
+  const [hasLlamaCpp, setHasLlamaCpp] = useState(false);
   const [savingSync, setSavingSync] = useState(false);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -168,6 +169,10 @@ export function ImportExportTab() {
     void refreshOverview();
     for (const source of EXTERNAL_IMPORT_SOURCES)
       void refreshExternalStatus(source);
+    loadExternalImportStatus("llamacpp").then(
+      ({ available }) => setHasLlamaCpp(available),
+      () => undefined,
+    );
   }, [isOwner, refreshCount, refreshOverview, refreshExternalStatus]);
 
   const announceImport = async (
@@ -560,7 +565,6 @@ export function ImportExportTab() {
     (s) => externalStatus[s]?.available || externalStatus[s]?.unreadable,
   );
   const checking = EXTERNAL_IMPORT_SOURCES.some((s) => !externalStatus[s]);
-  const missing = EXTERNAL_IMPORT_SOURCES.filter((s) => !detected.includes(s));
   const lastImported = (ms: number | null | undefined) =>
     ms ? relative(new Date(ms).toISOString(), t, locale) : null;
   const sourceSummary = (source: ExternalImportSource) => {
@@ -670,24 +674,26 @@ export function ImportExportTab() {
               </Button>
             </SettingsRow>
           ))}
-          <SettingsRow
-            label="llama.cpp"
-            description={t("settings.importExport.llamaCppDescription")}
-            icon={
-              <AppTile>
-                <ImportSourceLogo source="llamacpp" />
-              </AppTile>
-            }
-          >
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setLlamaCppOpen(true)}
-              disabled={importing}
+          {hasLlamaCpp ? (
+            <SettingsRow
+              label="llama.cpp"
+              description={t("settings.importExport.llamaCppDescription")}
+              icon={
+                <AppTile>
+                  <ImportSourceLogo source="llamacpp" />
+                </AppTile>
+              }
             >
-              {t("settings.chat.importChatsAction")}
-            </Button>
-          </SettingsRow>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setLlamaCppOpen(true)}
+                disabled={importing}
+              >
+                {t("settings.chat.importChatsAction")}
+              </Button>
+            </SettingsRow>
+          ) : null}
           <SettingsRow
             label={t("settings.importExport.unslothRow")}
             description={
@@ -719,17 +725,14 @@ export function ImportExportTab() {
               {t("settings.chat.importChatsAction")}
             </Button>
           </SettingsRow>
-          {checking || missing.length > 0 ? (
+          {/* Never names an app that is not here: that would read as an ad for it. */}
+          {checking || (detected.length === 0 && !hasLlamaCpp) ? (
             <SettingsRow
               label={t("settings.importExport.otherApps")}
               description={
                 checking
                   ? t("settings.importExport.checkingApps")
-                  : t("settings.importExport.notFound", {
-                      source: missing
-                        .map((s) => EXTERNAL_IMPORT_LABELS[s])
-                        .join(", "),
-                    })
+                  : t("settings.importExport.notFound")
               }
               icon={
                 <AppTile>

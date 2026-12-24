@@ -2095,7 +2095,7 @@ export const nl = {
       addedInstructions: "Instructies toegevoegd aan het geheugen.",
       addedMcpServer: "1 MCP-server toegevoegd en uitgeschakeld gelaten.",
       addedMcpServers: "{count} MCP-servers toegevoegd en uitgeschakeld gelaten.",
-      notFound: "Er zijn op deze computer geen chats van {source} gevonden.",
+      notFound: "Er zijn op deze computer geen andere apps met chats gevonden.",
       unreadable:
         "{source} staat hier, maar de chats konden niet worden gelezen. Sluit de app en probeer het opnieuw.",
       checkingApps: "Apps op deze computer zoeken…",

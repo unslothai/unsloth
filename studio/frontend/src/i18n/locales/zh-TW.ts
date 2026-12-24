@@ -2001,7 +2001,7 @@ export const zhTW = {
       addedInstructions: "已將指示加入記憶。",
       addedMcpServer: "已加入 1 部 MCP 伺服器，目前停用。",
       addedMcpServers: "已加入 {count} 部 MCP 伺服器，目前皆停用。",
-      notFound: "在這部電腦上找不到來自 {source} 的聊天。",
+      notFound: "在這部電腦上找不到其他有聊天的應用程式。",
       unreadable: "已找到 {source}，但無法讀取其中的對話。請關閉該應用程式後再試一次。",
       checkingApps: "正在尋找這部電腦上的應用程式…",
       llamaCppDescription: "對話儲存在瀏覽器中，請先匯出",

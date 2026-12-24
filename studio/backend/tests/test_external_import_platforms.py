@@ -390,3 +390,45 @@ def test_every_app_in_the_registry_is_reachable_by_the_api():
     # "unsloth" has its own route, which takes the folder to read.
     assert {*get_args(SourceKey), "unsloth"} == set(sources())
     assert gemini.SOURCE.key in sources() and cursor.SOURCE.key in sources()
+
+
+@pytest.mark.parametrize(
+    ("system", "folder"),
+    [
+        ("windows", "AppData/Roaming/llama"),
+        ("windows", "AppData/Local/llama.cpp"),
+        ("macos", ".config/llama"),
+        ("macos", "Library/Caches/llama.cpp"),
+        ("linux", ".config/llama"),
+        ("linux", ".cache/llama.cpp"),
+    ],
+)
+def test_llama_cpp_is_offered_only_to_people_who_have_it(
+    monkeypatch, tmp_path, client, system, folder
+):
+    from core.external_import import llamacpp
+
+    monkeypatch.setattr(homes, "here", lambda: Machine(system, tmp_path))
+    monkeypatch.setattr(homes, "elsewhere", lambda: [])
+    monkeypatch.setattr(llamacpp, "_programs", lambda machine: [])
+    ours = tmp_path / ".unsloth" / "llama.cpp" / "llama-server"
+    ours.parent.mkdir(parents = True)
+    ours.write_text("")
+    monkeypatch.setattr(llamacpp.shutil, "which", lambda name: str(ours))
+    status = lambda: client.get("/api/import/llamacpp/status").json()["available"]
+    assert status() is False
+    (tmp_path / folder).mkdir(parents = True)
+    assert status() is True
+
+
+def test_a_llama_server_of_their_own_counts(monkeypatch, tmp_path):
+    from core.external_import import llamacpp
+
+    monkeypatch.setattr(homes, "here", lambda: Machine("windows", tmp_path))
+    monkeypatch.setattr(homes, "elsewhere", lambda: [])
+    monkeypatch.setattr(llamacpp.shutil, "which", lambda name: None)
+    assert not llamacpp.installed()
+    program = tmp_path / "AppData/Local/Microsoft/WinGet/Links/llama-server.exe"
+    program.parent.mkdir(parents = True)
+    program.write_text("")
+    assert llamacpp.installed()

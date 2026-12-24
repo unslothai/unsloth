@@ -65,7 +65,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export function loadExternalImportStatus(
-  source: ExternalImportSource,
+  source: ExternalImportSource | "llamacpp",
 ): Promise<ExternalImportStatus> {
   return request(`/api/import/${source}/status`);
 }

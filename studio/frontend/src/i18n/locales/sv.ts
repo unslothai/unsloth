@@ -2027,7 +2027,7 @@ export const sv = {
       addedInstructions: "Instruktionerna lades till i minnet.",
       addedMcpServer: "1 MCP-server lades till i avstängt läge.",
       addedMcpServers: "{count} MCP-servrar lades till i avstängt läge.",
-      notFound: "Inga chattar från {source} hittades på den här datorn.",
+      notFound: "Inga andra appar med chattar hittades på den här datorn.",
       unreadable:
         "{source} finns här, men chattarna kunde inte läsas. Stäng appen och försök igen.",
       checkingApps: "Letar efter appar på den här datorn…",

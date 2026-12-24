@@ -1942,7 +1942,7 @@ export const ko = {
       addedInstructions: "지침을 메모리에 추가했습니다.",
       addedMcpServer: "MCP 서버 1개를 비활성 상태로 추가했습니다.",
       addedMcpServers: "MCP 서버 {count}개를 비활성 상태로 추가했습니다.",
-      notFound: "이 컴퓨터에서 {source}의 채팅을 찾을 수 없습니다.",
+      notFound: "이 컴퓨터에서 채팅이 있는 다른 앱을 찾을 수 없습니다.",
       unreadable: "{source}이(가) 있지만 채팅을 읽을 수 없습니다. 앱을 닫고 다시 시도하세요.",
       checkingApps: "이 컴퓨터에서 앱을 찾는 중…",
       llamaCppDescription: "채팅이 브라우저에 저장되어 있으니 먼저 내보내세요",

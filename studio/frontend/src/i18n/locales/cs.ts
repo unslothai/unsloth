@@ -2084,7 +2084,8 @@ export const cs = {
       addedInstructions: "Pokyny byly přidány do paměti.",
       addedMcpServer: "Byl přidán 1 server MCP ve vypnutém stavu.",
       addedMcpServers: "Přidáno serverů MCP: {count}. Všechny jsou vypnuté.",
-      notFound: "V tomto počítači nebyly nalezeny žádné chaty z aplikace {source}.",
+      notFound:
+        "V tomto počítači nebyly nalezeny žádné další aplikace s chaty.",
       unreadable:
         "Aplikace {source} je tu, ale její chaty se nepodařilo přečíst. Zavřete ji a zkuste to znovu.",
       checkingApps: "Hledám aplikace v tomto počítači…",

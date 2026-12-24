@@ -1943,7 +1943,7 @@ export const ja = {
       addedInstructions: "指示をメモリーに追加しました。",
       addedMcpServer: "MCP サーバー 1 件を無効の状態で追加しました。",
       addedMcpServers: "MCP サーバー {count} 件を無効の状態で追加しました。",
-      notFound: "このコンピューターに {source} のチャットが見つかりませんでした。",
+      notFound: "このコンピューターに、チャットのある他のアプリは見つかりませんでした。",
       unreadable: "{source} は見つかりましたが、チャットを読み取れませんでした。アプリを終了してもう一度お試しください。",
       checkingApps: "このコンピューターでアプリを探しています…",
       llamaCppDescription: "チャットはブラウザ内にあるため、先にエクスポートしてください",

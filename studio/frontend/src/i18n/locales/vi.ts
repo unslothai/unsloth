@@ -2079,7 +2079,8 @@ export const vi = {
       addedInstructions: "Đã thêm hướng dẫn vào bộ nhớ.",
       addedMcpServer: "Đã thêm 1 máy chủ MCP ở trạng thái tắt.",
       addedMcpServers: "Đã thêm {count} máy chủ MCP ở trạng thái tắt.",
-      notFound: "Không tìm thấy cuộc trò chuyện nào từ {source} trên máy tính này.",
+      notFound:
+        "Không tìm thấy ứng dụng nào khác có cuộc trò chuyện trên máy tính này.",
       unreadable:
         "{source} có ở đây nhưng không đọc được các cuộc trò chuyện. Hãy đóng ứng dụng rồi thử lại.",
       checkingApps: "Đang tìm ứng dụng trên máy tính này…",

@@ -1955,7 +1955,7 @@ export const ptBR = {
       addedInstructions: "Instruções adicionadas à memória.",
       addedMcpServer: "1 servidor MCP foi adicionado desativado.",
       addedMcpServers: "{count} servidores MCP foram adicionados desativados.",
-      notFound: "Nenhum chat de {source} foi encontrado neste computador.",
+      notFound: "Nenhum outro app com chats foi encontrado neste computador.",
       unreadable:
         "{source} está aqui, mas não foi possível ler os chats. Feche o app e tente novamente.",
       checkingApps: "Procurando apps neste computador…",

@@ -1958,7 +1958,8 @@ export const fr = {
       addedInstructions: "Instructions ajoutées à la mémoire.",
       addedMcpServer: "1 serveur MCP ajouté et laissé désactivé.",
       addedMcpServers: "{count} serveurs MCP ajoutés et laissés désactivés.",
-      notFound: "Aucune discussion de {source} trouvée sur cet ordinateur.",
+      notFound:
+        "Aucune autre application contenant des discussions n’a été trouvée sur cet ordinateur.",
       unreadable:
         "{source} est bien là, mais ses discussions n’ont pas pu être lues. Fermez l’application et réessayez.",
       checkingApps: "Recherche d’applications sur cet ordinateur…",

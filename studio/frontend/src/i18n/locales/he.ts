@@ -1996,7 +1996,7 @@ export const he = {
       addedInstructions: "ההוראות נוספו לזיכרון.",
       addedMcpServer: "שרת MCP אחד נוסף במצב כבוי.",
       addedMcpServers: "נוספו {count} שרתי MCP במצב כבוי.",
-      notFound: "לא נמצאו במחשב הזה צ'אטים מהמקור {source}.",
+      notFound: "לא נמצאו במחשב הזה אפליקציות אחרות עם צ'אטים.",
       unreadable:
         "האפליקציה {source} נמצאת כאן, אבל לא ניתן היה לקרוא את הצ'אטים שלה. סגרו אותה ונסו שוב.",
       checkingApps: "מחפש אפליקציות במחשב הזה…",

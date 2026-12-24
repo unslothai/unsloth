@@ -2090,7 +2090,7 @@ export const es419 = {
       addedInstructions: "Se agregaron las instrucciones a la memoria.",
       addedMcpServer: "Se agregó 1 servidor MCP desactivado.",
       addedMcpServers: "Se agregaron {count} servidores MCP desactivados.",
-      notFound: "No se encontraron chats de {source} en esta computadora.",
+      notFound: "No se encontraron otras apps con chats en esta computadora.",
       unreadable:
         "{source} está aquí, pero no se pudieron leer sus chats. Ciérralo e inténtalo de nuevo.",
       checkingApps: "Buscando apps en esta computadora…",

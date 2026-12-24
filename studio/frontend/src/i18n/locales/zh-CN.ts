@@ -1939,7 +1939,7 @@ export const zhCN = {
       addedInstructions: "指令已添加到记忆。",
       addedMcpServer: "已添加 1 个 MCP 服务器，当前已停用。",
       addedMcpServers: "已添加 {count} 个 MCP 服务器，当前均已停用。",
-      notFound: "在此电脑上未找到来自 {source} 的对话。",
+      notFound: "在此电脑上未找到其他包含对话的应用。",
       unreadable: "已找到 {source}，但无法读取其中的对话。请关闭该应用后重试。",
       checkingApps: "正在查找此电脑上的应用…",
       llamaCppDescription: "对话保存在浏览器中，请先导出",

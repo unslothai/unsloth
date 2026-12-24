@@ -1958,7 +1958,8 @@ export const de = {
       addedInstructions: "Anweisungen zum Gedächtnis hinzugefügt.",
       addedMcpServer: "1 MCP-Server wurde deaktiviert hinzugefügt.",
       addedMcpServers: "{count} MCP-Server wurden deaktiviert hinzugefügt.",
-      notFound: "Auf diesem Computer wurden keine Chats aus {source} gefunden.",
+      notFound:
+        "Auf diesem Computer wurden keine anderen Apps mit Chats gefunden.",
       unreadable:
         "{source} ist vorhanden, aber die Chats konnten nicht gelesen werden. Schließe die App und versuche es erneut.",
       checkingApps: "Apps auf diesem Computer werden gesucht…",

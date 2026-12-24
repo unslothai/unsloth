@@ -2091,7 +2091,7 @@ export const pl = {
       addedInstructions: "Dodano instrukcje do pamięci.",
       addedMcpServer: "Dodano 1 serwer MCP w stanie wyłączonym.",
       addedMcpServers: "Dodano serwery MCP ({count}). Wszystkie są wyłączone.",
-      notFound: "Na tym komputerze nie znaleziono czatów z aplikacji {source}.",
+      notFound: "Na tym komputerze nie znaleziono innych aplikacji z czatami.",
       unreadable:
         "Aplikacja {source} jest tutaj, ale nie udało się odczytać jej czatów. Zamknij ją i spróbuj ponownie.",
       checkingApps: "Szukanie aplikacji na tym komputerze…",

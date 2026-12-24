@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from auth.authentication import get_current_subject
 from auth.policy import OwnerOnly
-from core.external_import import setup, sources, sync
+from core.external_import import llamacpp, setup, sources, sync
 from core.external_import import unsloth as unsloth_source
 from loggers import get_logger
 from utils.account_context import is_owner_context, via_api_key_context
@@ -185,6 +185,13 @@ def unsloth_import(body: UnslothImportRequest, current_subject: str = Depends(ge
             log = logger,
         ) from exc
     return ExternalImportResult(**vars(summary))
+
+
+@router.get(
+    "/llamacpp/status", response_model = ExternalImportStatus, response_model_exclude_none = True
+)
+def llamacpp_import_status(current_subject: str = Depends(get_current_subject)):
+    return ExternalImportStatus(available = is_owner_context() and llamacpp.installed())
 
 
 @router.get(

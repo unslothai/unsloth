@@ -1961,7 +1961,7 @@ export const en = {
       addedInstructions: "Instructions added to memory.",
       addedMcpServer: "1 MCP server added, turned off.",
       addedMcpServers: "{count} MCP servers added, turned off.",
-      notFound: "{source} chats were not found on this computer.",
+      notFound: "No other apps with chats were found on this computer.",
       unreadable:
         "{source} is here, but its chats could not be read. Close it and try again.",
       checkingApps: "Looking for apps on this computer…",

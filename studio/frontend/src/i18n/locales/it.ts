@@ -1701,7 +1701,7 @@ export const it = {
       addedInstructions: "Istruzioni aggiunte alla memoria.",
       addedMcpServer: "1 server MCP aggiunto e lasciato disattivato.",
       addedMcpServers: "{count} server MCP aggiunti e lasciati disattivati.",
-      notFound: "Nessuna chat di {source} trovata su questo computer.",
+      notFound: "Nessun'altra app con chat trovata su questo computer.",
       unreadable:
         "{source} è presente, ma non è stato possibile leggere le sue chat. Chiudila e riprova.",
       checkingApps: "Ricerca delle app su questo computer…",
