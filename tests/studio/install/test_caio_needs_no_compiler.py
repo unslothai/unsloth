@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""caio 1.0.0 has no wheel for native ARM64 Python on Windows or for Intel Macs, so setup compiled it there."""
+
 import re
 from pathlib import Path
 
