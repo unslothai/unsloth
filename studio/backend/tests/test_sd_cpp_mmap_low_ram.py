@@ -6,7 +6,7 @@ import types
 
 import pytest
 
-from core.inference import diffusion_small_host, sd_cpp_args, sd_cpp_backend
+from core.inference import diffusion_small_host, sd_cpp_args, sd_cpp_backend, sd_cpp_multigpu
 from core.inference import video as v
 from core.inference import video_minimax_h3 as h3
 
@@ -149,14 +149,14 @@ def image_host(monkeypatch, tmp_path):
     monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.setattr(sd_cpp_backend, "_RAM_SETTLE_S", 0.0)
     monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda *a: "  --mmap   map weights")
-    paths = {}
+    paths, sizes = {}, {}
     for name, size in (("diffusion_model", 7), ("llm", 4), ("vae", 1)):
-        paths[name] = tmp_path / name
-        with open(paths[name], "wb") as f:
-            f.truncate(size * GIB)
+        paths[name] = str(tmp_path / name)
+        sizes[paths[name]] = size * 1024
+    monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: sizes.get(path, 0))
     binary = tmp_path / "sd-server"
     binary.write_bytes(b"x")
-    files = sd_cpp_args.SdCppModelFiles(**{k: str(p) for k, p in paths.items()})
+    files = sd_cpp_args.SdCppModelFiles(**paths)
 
     def run(
         free,
