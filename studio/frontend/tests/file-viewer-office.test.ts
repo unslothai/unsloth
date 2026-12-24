@@ -381,6 +381,60 @@ test("pptx attachments keep speaker notes without the slide number", async () =>
   );
 });
 
+test("pptx: a box with an equation keeps its words and the equation", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const deck = (math: string) => {
+    const ns =
+      'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' +
+      'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" ' +
+      `xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" xmlns:m="${math}"`;
+    const run = (t: string) => `<a:r><a:t>${t}</a:t></a:r>`;
+    const sp = (body: string) =>
+      `<p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="6858000"/></a:xfrm></p:spPr><p:txBody><a:p>${body}</a:p></p:txBody></p:sp>`;
+    const table = (cell: string) =>
+      `<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr><a:tc><a:txBody><a:p>${run("Speed")}</a:p></a:txBody></a:tc><a:tc><a:txBody><a:p>${cell}</a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+    const square =
+      '<a14:m><m:oMath><m:sSup><m:e><m:r><m:rPr><m:sty m:val="p"/></m:rPr><a:rPr sz="2400" b="1"/><m:t>v</m:t></m:r></m:e><m:sup><m:r><a:rPr sz="2400"/><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></a14:m>';
+    const either = (choice: string, fallback: string, requires = "a14") =>
+      `<mc:AlternateContent><mc:Choice Requires="${requires}">${choice}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`;
+    return zipSync({
+      "ppt/presentation.xml": strToU8(
+        `<p:presentation ${ns} xmlns:r="${REL}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": rels(`<Relationship Id="rId1" Type="${REL}/slide" Target="slides/slide1.xml"/>`),
+      "ppt/slides/slide1.xml": strToU8(
+        `<p:sld ${ns}><p:cSld><p:spTree>` +
+          either(sp(run("Energy grows with ") + square + run(" at all speeds")), sp(run(" "))) +
+          `<p:grpSp>${either(sp(square), sp(run(" ")))}</p:grpSp>` +
+          either(table(square), table(run(" "))) +
+          either(sp(run("new only")), sp(run("old readers see this")), "p14") +
+          `</p:spTree></p:cSld></p:sld>`,
+      ),
+      "ppt/slides/_rels/slide1.xml.rels": rels(
+        `<Relationship Id="rId2" Type="${REL}/notesSlide" Target="../notesSlides/notesSlide1.xml"/>`,
+      ),
+      "ppt/notesSlides/notesSlide1.xml": strToU8(
+        `<p:notes ${ns}><p:cSld><p:spTree>${either(sp(run("Explain ") + square), sp(run(" ")))}</p:spTree></p:cSld></p:notes>`,
+      ),
+    });
+  };
+  for (const math of [
+    "http://schemas.openxmlformats.org/officeDocument/2006/math",
+    "http://purl.oclc.org/ooxml/officeDocument/math",
+  ]) {
+    const zip = deck(math);
+    assert.equal(
+      await extractOfficeAttachmentText(new File([zip as Uint8Array<ArrayBuffer>], "deck.pptx"), "PPTX"),
+      "Slide 1\nEnergy grows with v^{2} at all speeds\nv^{2}\nSpeed\tv^{2}\nold readers see this\nNotes:\nExplain v^{2}",
+    );
+    const [box, alone, table] = readPptx(zip).slides[0]!.boxes;
+    assert.deepEqual(box!.frame, { x: 0, y: 0, w: 0.5, h: 1 });
+    assert.equal(box!.paragraphs?.[0]?.text, "Energy grows with v^{2} at all speeds");
+    assert.deepEqual([alone!.paragraphs?.[0]?.size, alone!.paragraphs?.[0]?.bold], [24, true]);
+    assert.deepEqual(table!.table, [["Speed", "v^{2}"]]);
+  }
+});
+
 test("pptx attachments keep hidden slides and the deck's slide numbers", async () => {
   const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
   const P = "http://schemas.openxmlformats.org/presentationml/2006/main";

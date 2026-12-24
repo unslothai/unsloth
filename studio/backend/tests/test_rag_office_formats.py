@@ -677,6 +677,57 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
     ]
 
 
+def _equation_deck(path):
+    ns = (
+        f'{P} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" '
+        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+    )
+    run = lambda text: f"<a:r><a:t>{text}</a:t></a:r>"
+    sp = lambda body: f"<p:sp><p:txBody><a:p>{body}</a:p></p:txBody></p:sp>"
+    cell = lambda body: f"<a:tc><a:txBody><a:p>{body}</a:p></a:txBody></a:tc>"
+    table = lambda body: (
+        "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>"
+        f"<a:tr>{cell(run('Speed'))}{cell(body)}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+    )
+    either = lambda choice, fallback: (
+        f'<mc:AlternateContent><mc:Choice Requires="a14">{choice}</mc:Choice>'
+        f"<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
+    )
+    square = (
+        "<m:sSup><m:e><m:r><a:rPr/><m:t>v</m:t></m:r></m:e>"
+        "<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>"
+    )
+    half = "<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f>"
+    bracket = f'<m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr><m:e>{half}</m:e><m:e>{square}</m:e></m:d>'
+    math = lambda body: f"<a14:m><m:oMathPara><m:oMath>{body}</m:oMath></m:oMathPara></a14:m>"
+    with zipfile.ZipFile(build_pptx(path.with_name("plain.pptx"))) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    members["ppt/slides/slide1.xml"] = (
+        f"<p:sld {ns}><p:cSld><p:spTree>"
+        + either(sp(run("Energy is ") + math(half + square) + run(" at all speeds")), sp(run(" ")))
+        + either(table(math(square)), table(run(" ")))
+        + either(sp(math(bracket)), sp(run(" ")))
+        + "</p:spTree></p:cSld></p:sld>"
+    )
+    members["ppt/notesSlides/notesSlide1.xml"] = (
+        f"<p:notes {ns}><p:cSld><p:spTree>"
+        + either(sp(run("Explain ") + math(square)), sp(run(" ")))
+        + "</p:spTree></p:cSld></p:notes>"
+    )
+    return _zip(path, members)
+
+
+def test_pptx_reads_equations_where_they_sit(tmp_path):
+    deck = _equation_deck(tmp_path / "deck.pptx")
+    expected = (
+        "Energy is \\frac{1}{2}v^{2} at all speeds\nSpeed | v^{2}\n[\\frac{1}{2}|v^{2}]"
+        "\nNotes:\nExplain v^{2}"
+    )
+    assert _text(deck) == expected
+    assert _text(_strict(deck, tmp_path / "strict.pptx")) == expected
+
+
 def test_odt_skips_inline_image_data_but_keeps_text(tmp_path):
     path = _odf(
         tmp_path / "image.odt",
@@ -1693,6 +1744,10 @@ def _strict(source, target):
         (
             b"http://schemas.openxmlformats.org/officeDocument/2006/relationships",
             b"http://purl.oclc.org/ooxml/officeDocument/relationships",
+        ),
+        (
+            b"http://schemas.openxmlformats.org/officeDocument/2006/math",
+            b"http://purl.oclc.org/ooxml/officeDocument/math",
         ),
     ]
     with zipfile.ZipFile(source) as z:

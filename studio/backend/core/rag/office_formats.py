@@ -20,6 +20,7 @@ from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
 from .cfb import CompoundFile, CompoundFileError
+from .parsers import _docx_math_text
 
 Section = tuple[str, "int | None"]
 
@@ -42,6 +43,9 @@ _NS = {
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
     "c": "http://schemas.openxmlformats.org/drawingml/2006/chart",
     "dgm": "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+    "a14": "http://schemas.microsoft.com/office/drawing/2010/main",
+    "m": "http://schemas.openxmlformats.org/officeDocument/2006/math",
+    "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
     "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
     "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
@@ -60,6 +64,7 @@ _STRICT_NS = {
         ("drawingml/chart", "c"),
         ("drawingml/diagram", "dgm"),
         ("officeDocument/relationships", "r"),
+        ("officeDocument/math", "m"),
     )
 }
 
@@ -700,8 +705,19 @@ def _drawing_lines(root: ET.Element) -> list[str]:
     """Paragraphs of a DrawingML part in document order; table rows as one line each."""
     lines: list[str] = []
     in_table: set[ET.Element] = set()
+    repeats: set[ET.Element] = set()
     for node in root.iter():
-        if node.tag == _q("a", "tbl"):
+        if node in repeats:
+            continue
+        if node.tag == _q("mc", "AlternateContent"):
+            fallback = node.find(_q("mc", "Fallback"))
+            # The fallback of an equation is a picture that repeats its table with blanks.
+            if (
+                fallback is not None
+                and node.find(f"{_q('mc', 'Choice')}//{_q('a14', 'm')}") is not None
+            ):
+                repeats.update(fallback.iter())
+        elif node.tag == _q("a", "tbl"):
             for tr in node.iter(_q("a", "tr")):
                 cells = []
                 for tc in tr.findall(_q("a", "tc")):
@@ -721,7 +737,9 @@ def _drawing_lines(root: ET.Element) -> list[str]:
 def _drawing_paragraph(p: ET.Element) -> str:
     parts = []
     for node in p.iter():
-        if node.tag == _q("a", "t"):
+        if node.tag == _q("a14", "m"):
+            parts.append(_docx_math_text(node))
+        elif node.tag == _q("a", "t"):
             parts.append(node.text or "")
         elif node.tag == _q("a", "br"):
             parts.append("\n")

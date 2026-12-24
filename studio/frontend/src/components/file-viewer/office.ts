@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { docxMathText } from "../../lib/office-math.ts";
 import { Inflate, type Unzipped, inflateSync, strFromU8, unzipSync } from "fflate";
 
 
@@ -1543,6 +1544,16 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
 
 const clip = (text: string) => (text.length > MAX_CELL_TEXT ? text.slice(0, MAX_CELL_TEXT) : text);
 
+const isEquation = (node: Element) =>
+  node.localName === "m" && node.namespaceURI === "http://schemas.microsoft.com/office/drawing/2010/main";
+
+function alternateBranch(node: Element): Element | undefined {
+  const choice = children(node, "Choice")[0];
+  // The fallback of an equation is a picture, with a blank for the text around it.
+  if (choice && all(choice, "m").some(isEquation)) return choice;
+  return children(node, "Fallback")[0] ?? choice;
+}
+
 function paragraphText(p: Element): string {
   return clip(Array.from(p.children)
     .map((child) =>
@@ -1550,7 +1561,9 @@ function paragraphText(p: Element): string {
         ? "\n"
         : child.localName === "r" || child.localName === "fld"
           ? all(child, "t").map((t) => t.textContent ?? "").join("")
-          : "",
+          : isEquation(child)
+            ? docxMathText(child, "")
+            : "",
     )
     .join(""));
 }
@@ -1703,7 +1716,7 @@ export function readPptx(
           break;
         }
         const runs = all(p, "r");
-        const rPr = runs[0] && first(runs[0], "rPr");
+        const rPr = runs[0] && all(runs[0], "rPr").at(-1);
         const pPr = first(p, "pPr");
         const sz = Number(rPr?.getAttribute("sz"));
         paragraphs.push({
@@ -1783,8 +1796,7 @@ export function readPptx(
     const walk = (parent: Element): boolean => {
       for (let node = parent.firstElementChild; node; node = node.nextElementSibling) {
         const name = node.localName;
-        const branch =
-          name === "AlternateContent" ? (children(node, "Fallback")[0] ?? children(node, "Choice")[0]) : undefined;
+        const branch = name === "AlternateContent" ? alternateBranch(node) : undefined;
         const stop =
           name === "grpSp"
             ? walk(node)
