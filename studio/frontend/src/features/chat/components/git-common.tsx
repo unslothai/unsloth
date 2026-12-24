@@ -44,14 +44,20 @@ export function useGitState(
 ): GitRead {
   const [read, setRead] = useState<GitRead & { of: string }>();
   const [polls, setPolls] = useState(0);
+  const asking = useRef<AbortController | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh and polls only ask again
   useEffect(() => {
     if (!projectId) return;
     const controller = new AbortController();
-    getGitState(projectId, controller.signal).then(
-      (found) => setRead({ of: projectId, ...found }),
-      () => undefined,
-    );
+    asking.current = controller;
+    getGitState(projectId, controller.signal)
+      .then(
+        (found) => setRead({ of: projectId, ...found }),
+        () => undefined,
+      )
+      .finally(() => {
+        if (asking.current === controller) asking.current = null;
+      });
     return () => controller.abort();
   }, [projectId, refresh, polls]);
   const found = read && read.of === projectId ? read : NOTHING;
@@ -61,10 +67,10 @@ export function useGitState(
     if (waited.current && !waiting) rereadProject();
     waited.current = waiting;
     if (!waiting) return;
-    const timer = setInterval(
-      () => setPolls((count) => count + 1),
-      REPLY_POLL_MS,
-    );
+    // Asking again drops the read under way, so a slow repository would never answer.
+    const timer = setInterval(() => {
+      if (!asking.current) setPolls((count) => count + 1);
+    }, REPLY_POLL_MS);
     return () => clearInterval(timer);
   }, [waiting]);
   return found;

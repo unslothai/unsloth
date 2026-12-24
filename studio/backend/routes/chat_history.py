@@ -2061,10 +2061,15 @@ def get_project_changes(
     current_subject: str = Depends(get_current_subject),
 ):
     """Changed files when the project's folder is the root of a git repository."""
+    import subprocess
+
     from core import project_files
 
     root, _ = _project_files_root(project_id)
-    return ProjectChanges(**project_files.git_changes(root, scope, counts))
+    try:
+        return ProjectChanges(**project_files.git_changes(root, scope, counts))
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(status_code = 503, detail = "Git took too long to answer.") from exc
 
 
 @router.get("/projects/{project_id}/changes/diff", response_model = ProjectFileDiff)
