@@ -79,7 +79,26 @@ def take(kwargs):
         depth = prefetch_depth_arg(kwargs)
     else:
         depth = planned_prefetch_depth(kwargs.get("device_map_planner_kwargs"))
-    return (count, depth) if count else None
+    if not count:
+        return None
+    _check_zoo_keeps_shards()
+    return count, depth
+
+
+def _check_zoo_keeps_shards():
+    """unsloth_zoo 2026.12.13 and older lose a tensor parallel shard when Trainer.train() moves the model."""
+    from .tp_env import env_layout
+
+    layout = env_layout()
+    if layout is None or layout.tp <= 1:
+        return
+    from unsloth_zoo import block_swap
+
+    if not hasattr(block_swap, "_KeepShards"):
+        raise ImportError(
+            "Unsloth: offload_layers with tensor parallel needs a newer unsloth_zoo. Run "
+            "`pip install --upgrade unsloth_zoo`, or load with offload_layers = 0."
+        )
 
 
 def note(model, request):

@@ -58,6 +58,21 @@ def test_take_only_where_the_layout_cuts(launch):
         layout_offload.take({"offload_layers": -1})
 
 
+def test_tensor_parallel_asks_for_a_zoo_that_keeps_its_shards(launch, monkeypatch):
+    from unsloth.models import tp_env
+    from unsloth_zoo import block_swap
+
+    launch("tp")
+    monkeypatch.setattr(tp_env, "env_layout", lambda: types.SimpleNamespace(tp = 2, pp = 1))
+    monkeypatch.setattr(block_swap, "_KeepShards", object, raising = False)
+    assert layout_offload.take({"offload_layers": 3}) == (3, 2)
+    monkeypatch.delattr(block_swap, "_KeepShards")
+    with pytest.raises(ImportError, match = "pip install --upgrade unsloth_zoo"):
+        layout_offload.take({"offload_layers": 3})
+    monkeypatch.setattr(tp_env, "env_layout", lambda: types.SimpleNamespace(tp = 1, pp = 2))
+    assert layout_offload.take({"offload_layers": 3}) == (3, 2)  # the other layouts never needed it
+
+
 def test_cpu_keeps_the_loaders_own_message(launch, monkeypatch):
     launch("tp")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
