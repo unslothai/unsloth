@@ -496,6 +496,12 @@ test("a table of right-to-left words on a left-to-right page keeps its columns",
   assert.equal(await readLines([head, row, letters]), "Item Qty Total\nאב 3 15.00\nא 1 ב 20");
 });
 
+test("numbers close to a right-to-left cell of a left-to-right row stay in their columns", async () => {
+  const head: Word[] = [[40, "Item", "F2"], [80, "Hebrew", "F2"], [124, "Qty", "F2"], [150, "Total", "F2"]];
+  const row: Word[] = [[40, "Pen", "F2"], [80, "DC"], [96, "BA"], [112, "3", "F2"], [122, "15", "F2"]];
+  assert.equal(await readLines([head, row]), "Item Hebrew Qty Total\nPen אב גד 3 15");
+});
+
 test("a table drawn from left to right on a right-to-left page keeps its headings over its numbers", async () => {
   const rows: Word[][] = [
     [[40, "BA"], [76, "DC"], [112, "FE"]],

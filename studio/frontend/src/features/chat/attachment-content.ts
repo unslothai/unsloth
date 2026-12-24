@@ -2155,6 +2155,8 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
   const reach = rtlPage && !table ? 4 : 0.75;
   // Runs drawn from left to right, each from its first word to its last, and between them the gaps and line ends.
   const runs: PdfPiece[][] = [];
+  // Cells of a left-to-right row: a number at the right end of one is the next cell, not the start of its text.
+  const cells = new Set<PdfPiece[]>();
   let last: PdfPiece | undefined;
   let before: PdfPiece | undefined;
   let gap: PdfPiece[] = [];
@@ -2168,7 +2170,10 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
         if (before && last.x + last.width < before.x + last.height * 0.1 && before.x < piece.x) last = undefined;
       }
       const run = last && drawnAfter(last, piece, reach) ? runs.at(-1)! : [];
-      if (!run.length) before = last;
+      if (!run.length) {
+        before = last;
+        if (!rtlPage && last?.kind === "ltr") cells.add(run);
+      }
       const mark = run.at(-1);
       if (!run.length) runs.push(gap, run);
       else if (mark?.kind !== "mark" || piece.kind === "mark") run.push(...gap);
@@ -2199,7 +2204,7 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
   };
   const read = (turn: boolean) =>
     runs.flatMap((run) => {
-      const whole = run.every((piece) => piece.kind !== "ltr") || (rtlPage && !isLtrLine(run));
+      const whole = (!cells.has(run) && run.every((piece) => piece.kind !== "ltr")) || (rtlPage && !isLtrLine(run));
       const pieces: PdfPiece[] = [];
       for (let start = 0, end = 0; start < run.length; start = end) {
         end = whole ? run.length : start + 1;
