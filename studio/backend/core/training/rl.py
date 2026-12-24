@@ -64,6 +64,8 @@ _REWARD_CALL_KEYS = (
 )
 REWARD_ISOLATION_METRIC = "sandbox/python_rewards_os_isolation"
 DEFAULT_BETA = {"dpo": 0.1, "orpo": 0.1, "grpo": 0.0}
+# Mirrored by RL_LEARNING_RATES in the frontend's config/training.ts.
+DEFAULT_LEARNING_RATES = {"dpo": "5e-6", "orpo": "8e-6", "grpo": "5e-6"}
 # variant -> (loss_type, importance_sampling_level); gspo = sequence-level dr_grpo.
 GRPO_VARIANTS = {
     "dapo": ("dapo", "token"),
@@ -422,6 +424,7 @@ def format_rl_dataset(
         if (
             roles.get("prompt") == "instruction"
             and "input" not in roles.values()
+            and "input" not in keep_columns
             and (mapping or {}).get("input") != _IGNORE_ROLE
             and isinstance(value, str)
             and isinstance(extra_input, str)
@@ -649,7 +652,7 @@ def render_grpo_prompts(
         prefill = (
             isinstance(prompt, list) and bool(prompt) and prompt[-1].get("role") == "assistant"
         )
-        messages = _without_padded_arguments(_without_nulls(prompt), row_tools)
+        messages = _without_nulls(_without_padded_arguments(prompt, row_tools))
         tool_kwargs = {"tools": row_tools} if row_tools else {}
         template_kwargs = {**kwargs, **_row_template_kwargs(row)}
         variants = _template_variants(tokenizer, [messages], **tool_kwargs, **template_kwargs)
@@ -762,24 +765,51 @@ def _allows_null(schema: Any) -> bool:
     )
 
 
+def _without_padding(value: Any, schema: Any) -> Any:
+    """``value`` without the nulls its JSON schema does not allow, at any depth it describes."""
+    if not isinstance(schema, dict):
+        return value
+    # Optional[Model] is written as anyOf [object, null].
+    shapes = [
+        s
+        for s in (schema, *(schema.get("anyOf") or ()), *(schema.get("oneOf") or ()))
+        if isinstance(s, dict) and (s.get("properties") or s.get("items"))
+    ]
+    if len(shapes) != 1:
+        return value
+    props, items = shapes[0].get("properties"), shapes[0].get("items")
+    if isinstance(value, list):
+        return [_without_padding(v, items) for v in value]
+    if isinstance(value, dict) and props:
+        return {
+            k: _without_padding(v, props.get(k))
+            for k, v in value.items()
+            if v is not None or _allows_null(props.get(k))
+        }
+    return value
+
+
 def _without_padded_arguments(messages: Any, tools: Any) -> Any:
-    """Drop null arguments the tool schema does not allow (Arrow padding); nullable ones keep theirs."""
+    """Drop null arguments the tool schema does not allow (Arrow padding); nullable ones keep theirs.
+    Runs before JSON-string arguments are decoded: a null written there is the row's own."""
     if not isinstance(messages, list) or not isinstance(tools, list):
         return messages
     declared = {}
     for tool in tools:
         fn = tool.get("function", tool) if isinstance(tool, dict) else None
         if isinstance(fn, dict) and fn.get("name"):
-            props = (fn.get("parameters") or {}).get("properties") or {}
-            declared[fn["name"]] = {k for k, v in props.items() if _allows_null(v)}
+            declared[fn["name"]] = fn.get("parameters") or {}
 
     def prune(call: Any) -> Any:
         fn = call.get("function") if isinstance(call, dict) else None
         args = fn.get("arguments") if isinstance(fn, dict) else None
         if not isinstance(args, dict) or fn.get("name") not in declared:
             return call
-        keep = declared[fn["name"]]
-        args = {k: v for k, v in args.items() if v is not None or k in keep}
+        schema = declared[fn["name"]]
+        if schema.get("properties"):
+            args = _without_padding(args, schema)
+        else:  # a tool declared without arguments: every null is padding
+            args = {k: v for k, v in args.items() if v is not None}
         return {**call, "function": {**fn, "arguments": args}}
 
     return [
@@ -876,7 +906,7 @@ def render_preference_rows(
     from utils.datasets.chat_templates import _thinking_as_reasoning_content
 
     def messages(value: Any, tools: Any) -> Any:
-        value = _without_padded_arguments(_without_nulls(value), tools)
+        value = _without_nulls(_without_padded_arguments(value, tools))
         return (
             _thinking_as_reasoning_content(tokenizer, value) if isinstance(value, list) else value
         )
@@ -956,7 +986,7 @@ def drop_long_prompts(
             if prompt and isinstance(prompt[-1], dict) and prompt[-1].get("role") == "assistant":
                 kwargs["continue_final_message"] = True
             prompt = tokenizer.apply_chat_template(
-                _without_padded_arguments(_without_nulls(prompt), tools),
+                _without_nulls(_without_padded_arguments(prompt, tools)),
                 tokenize = False,
                 add_generation_prompt = not kwargs.get("continue_final_message"),
                 **kwargs,

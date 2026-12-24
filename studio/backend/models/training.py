@@ -1382,6 +1382,11 @@ class TrainingStartRequest(BaseModel):
             )
         if self.grpo_format_warmup_steps:
             self._fit_completion_to_warmup()
+        if "learning_rate" not in self.model_fields_set:
+            from core.training.rl import DEFAULT_LEARNING_RATES
+
+            # The SFT default 2e-4 is far too high for these losses.
+            self.learning_rate = DEFAULT_LEARNING_RATES[objective]
         return self
 
     def _fit_completion_to_warmup(self) -> None:

@@ -163,13 +163,13 @@ export function joinedPromptColumns(
     columns.includes(column) &&
     !(column in roles) &&
     mapping[column] !== RL_IGNORE;
+  const unread = (column: string) => free(column) && !compareTo.includes(column);
   if (prompt === "instruction") {
-    return free("input") && typeof row.input === "string"
+    return unread("input") && typeof row.input === "string"
       ? { before: [], after: ["input"] }
       : none;
   }
   if (objective !== "grpo" || !answer) return none;
-  const unread = (column: string) => free(column) && !compareTo.includes(column);
   const passages = unread("context")
     ? ["context"]
     : ["passage", "article"].filter(unread);

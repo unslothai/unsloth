@@ -2450,3 +2450,50 @@ def test_human_assistant_transcripts_become_turns(objective):
     ]
     assert out[0]["chosen"] == [{"role": "assistant", "content": "It is 2."}]
     assert out[0]["rejected"] == [{"role": "assistant", "content": "No."}]
+
+
+def test_an_alpaca_input_a_reward_reads_stays_out_of_the_prompt():
+    row = {"instruction": "What is 6 * 7?", "input": "42"}
+    out, _ = format_rl_dataset(Dataset.from_list([row]), "grpo", keep_columns = ("input",))
+    assert out[0] == {"prompt": [{"role": "user", "content": "What is 6 * 7?"}], "input": "42"}
+
+
+@pytest.mark.parametrize("objective, rate", [("dpo", 5e-6), ("orpo", 8e-6), ("grpo", 5e-6)])
+def test_an_objective_request_defaults_to_its_own_learning_rate(objective, rate):
+    base = {
+        "model_name": "m",
+        "training_type": "LoRA/QLoRA",
+        "format_type": "auto",
+        "objective": objective,
+        "grpo_rewards": [{"name": "exact-answer"}],
+    }
+    assert float(TrainingStartRequest(**base).learning_rate) == rate
+    assert float(TrainingStartRequest(**base, learning_rate = "2e-4").learning_rate) == 2e-4
+
+
+def test_nested_argument_padding_is_dropped_and_written_nulls_are_kept():
+    from core.training.rl import _without_nulls, _without_padded_arguments
+
+    person = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}, "nick": {"type": "string"}, "tag": {}},
+    }
+    props = {
+        "one": person,
+        "maybe": {"anyOf": [person, {"type": "null"}]},
+        "many": {"type": "array", "items": person},
+        "free": {"type": "object"},
+    }
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {"properties": props}}}]
+
+    def arguments(value):
+        call = {"function": {"name": "f", "arguments": value}}
+        message = {"role": "assistant", "content": None, "tool_calls": [call]}
+        [out] = _without_nulls(_without_padded_arguments([message], tools))
+        return out["tool_calls"][0]["function"]["arguments"]
+
+    padded, clean = {"name": "A", "nick": None, "tag": None}, {"name": "A", "tag": None}
+    given = {"one": padded, "maybe": padded, "many": [padded], "free": {"x": None}}
+    assert arguments(given) == {"one": clean, "maybe": clean, "many": [clean], "free": {"x": None}}
+    # A JSON string has no Arrow padding, so its null is the row's own.
+    assert arguments(json.dumps(given)) == given
