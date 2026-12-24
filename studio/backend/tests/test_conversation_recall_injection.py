@@ -3,6 +3,7 @@
 
 """How recalled turns get back into a compacted request, and what must not ride along."""
 
+import json
 import os
 import sys
 
@@ -1309,6 +1310,26 @@ def test_tool_recall_anchors_the_synthetic_exchange(archived, monkeypatch):
     )
 
     assert [id(message) for message in out["anchored"]] == [id(m) for m in out["conversation"][-2:]]
+
+
+@pytest.mark.parametrize("prefix", ["conv_recall_", "rag_auto_"])
+def test_an_automatic_search_does_not_repeat_a_long_request(prefix):
+    def shown(query):
+        built = tools_mod.build_synthetic_search_exchange(
+            tool_name = "search_conversation",
+            call_prefix = prefix,
+            status_label = "Searching",
+            query = query,
+            text = "found",
+            sources = [],
+        )
+        sent = json.loads(built["messages"][0]["tool_calls"][0]["function"]["arguments"])["query"]
+        assert built["events"][1]["arguments"] == {"query": sent}
+        return sent
+
+    pasted = "Compare these two contracts. " + "The tenant pays on the first day. " * 200
+    assert len(shown(pasted)) < 210 and pasted.startswith(shown(pasted).removesuffix("..."))
+    assert shown("what did I say about the budget?") == "what did I say about the budget?"
 
 
 def test_an_over_budget_recall_is_retried_with_fewer_turns(archived, monkeypatch):

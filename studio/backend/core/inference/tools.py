@@ -17428,6 +17428,9 @@ def _last_user_text(conversation: list[dict]) -> str:
     return ""
 
 
+_SHOWN_QUERY_CHARS = 200
+
+
 def build_synthetic_search_exchange(
     *,
     tool_name: str,
@@ -17444,6 +17447,9 @@ def build_synthetic_search_exchange(
     import uuid as _uuid
 
     call_id = call_prefix + _uuid.uuid4().hex[:id_digits]
+    # The model reads the whole request right before this call: a long one would take its room twice.
+    if len(query) > _SHOWN_QUERY_CHARS:
+        query = query[:_SHOWN_QUERY_CHARS].rstrip() + "..."
     args = {"query": query}
     full_result = (
         text
