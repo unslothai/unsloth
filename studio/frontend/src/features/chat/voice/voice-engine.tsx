@@ -437,7 +437,7 @@ export const VoiceEngine: FC = () => {
       if (voiceModeRef.current === "active") {
         const composer = auiRef.current.composer();
         if (composer.getState().dictation) composer.stopDictation();
-        const continued = getContinuedText();
+        const continued = getContinuedText(useChatRuntimeStore.getState().activeThreadId);
         if (continued) {
           // The run may start before the last one's tail was handed over.
           endStreamRef.current(replyAfter(continued, spokenBeforeRef.current));

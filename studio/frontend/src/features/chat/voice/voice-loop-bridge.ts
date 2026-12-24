@@ -145,14 +145,16 @@ export function noteTypedSend(): void {
   voiceTypedSend?.();
 }
 
-let continuedText = "";
-// The text a run resumes ("" for a new reply): its reply repeats it before any new token.
-export function noteContinuedText(text: string): void {
-  continuedText = text;
+// Per chat, the text its run resumes ("" for a new reply): the reply repeats it before any new token.
+const continuedTexts = new Map<string, string>();
+export function noteContinuedText(threadId: string | null | undefined, text: string): void {
+  if (!threadId) return;
+  if (text) continuedTexts.set(threadId, text);
+  else continuedTexts.delete(threadId);
 }
 
-export function getContinuedText(): string {
-  return continuedText;
+export function getContinuedText(threadId: string | null | undefined): string {
+  return (threadId && continuedTexts.get(threadId)) || "";
 }
 
 export function registerVoiceBargeIn(fn: (() => void) | null): void {
