@@ -757,6 +757,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         estimate_safetensors_dense_mib,
         file_size_mib,
     )
+    from core.inference.mac_native_route import gguf_outgrows_mac
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_MLX
 
     repo, name = request.model_path, request.gguf_filename
@@ -766,6 +767,21 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
     fam = detect_family_for_pick(repo, name, request.family_override)
     if fam is None:
         return None
+    blocker = mlx_load_blocker(
+        transformer_quant = getattr(request, "transformer_quant", None),
+        text_encoder_quant = getattr(request, "text_encoder_quant", None),
+    )
+    outgrows_mac = gguf_outgrows_mac(
+        fam,
+        repo,
+        name,
+        model_kind = kind,
+        base_repo = request.base_repo,
+        with_loras = has_active_loras(getattr(request, "loras", None)),
+        load_blocker = blocker,
+        allow_oversized = bool(getattr(request, "allow_oversized_load", False)),
+        allow_network = False,
+    )
     engine = predict_engine(
         fam,
         model_kind = kind,
@@ -773,10 +789,8 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         gguf_filename = name,
         engine = getattr(request, "engine", None),
         with_loras = has_active_loras(getattr(request, "loras", None)),
-        mlx_blocker = mlx_load_blocker(
-            transformer_quant = getattr(request, "transformer_quant", None),
-            text_encoder_quant = getattr(request, "text_encoder_quant", None),
-        ),
+        mlx_blocker = blocker,
+        **({"outgrows_mac": True} if outgrows_mac else {}),
     )
     if engine == ENGINE_MLX:
         return _mlx_image_need(request, fam)
