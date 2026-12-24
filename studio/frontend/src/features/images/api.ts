@@ -7,6 +7,7 @@ import { dropVramBudgetRetry, loadVramBudgetSettings, settleVramBudgetSave, setV
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { parseLoadJson } from "@/lib/multi-model-refusal";
+import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
 import { withAllowOversizedLoad } from "@/lib/unified-memory-load-refusal";
 import {
   isMemoryEstimateRefusal,
@@ -37,7 +38,11 @@ export interface DiffusionResolvedControl {
 import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 
 export interface DiffusionStatus {
+  /** The load in flight or resident. */
+  load_id?: string | null;
+  resident_load_id?: string | null;
   chat_swap_available?: boolean;
+  chat_swap_model?: string | null;
   loaded: boolean;
   /** Per transformer scheme, why the loaded family or card refuses it (null = nothing known); absent on older backends. */
   precision_options?: Record<string, string | null> | null;
@@ -77,6 +82,8 @@ export interface DiffusionStatus {
   baked_loras?: string[] | null;
   // The {id, weight} pairs the load baked in (int8 / fp8 builds); absent on older backends.
   baked_lora_specs?: LoraSpecInput[] | null;
+  /** Tensor-parallel shards run adapters per request (no load-time bake). */
+  tp_lora?: boolean;
   // Whether the attached LoRA set is folded into the weights, and why not; null without LoRAs or on older backends.
   lora_fuse?: string | null;
   // Multi-card placement (component split, layer split, guidance replica) and why; null for a one-card load.
@@ -100,6 +107,8 @@ export interface DiffusionStatus {
   lora_after_reload?: boolean;
   // Whether the loaded model + quantisation can apply LoRA adapters (drives the LoRA picker enabled state).
   supports_lora?: boolean;
+  // Native sd.cpp only: false = this model's encoder brackets and (word:1.2) are plain text. Unset on older backends.
+  parses_prompt_attention?: boolean | null;
   // Why supports_lora is false, shown in the LoRA slot when no reload would turn LoRA on.
   lora_unavailable_reason?: string | null;
   supports_controlnet?: boolean;
@@ -124,6 +133,8 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   // Provenance per Advanced control; set only with a loaded model, absent on older backends.
   resolved?: Record<string, DiffusionResolvedControl> | null;
+  // A damaged model file the load refused, for a warning toast; absent on older backends.
+  load_notice?: string | null;
   // Default steps / guidance the backend renders the loaded model with (file header before base repo).
   generation_defaults?: { steps?: number; guidance?: number } | null;
   // Prompt upsampler (FLUX.3), default-on flag; absent on older backend: no Enhance toggle.
@@ -175,6 +186,8 @@ export interface DiffusionGenerateProgress {
   preview_seq?: number;
   // "connection" while the run is on a saved image connection: the Stop target for a resumed run.
   target?: "connection" | null;
+  // Gallery ids of the images the running batch has finished, oldest first. Absent on an older backend.
+  finished?: string[];
 }
 
 export interface DiffusionLoadProgress {
@@ -208,6 +221,11 @@ export interface DiffusionLoadRequest {
   // Separate .safetensors files (e.g. ComfyUI models/text_encoders, models/vae); gguf / single_file only.
   text_encoder_file?: string | string[];
   vae_file?: string;
+  /** Load only from local files when a transfer was not authorized. */
+  local_files_only?: boolean;
+  /** Only on load, after confirming the selected local or staged encoder. */
+  require_cached_text_encoder?: "fp8" | "int8" | null;
+  planned_te_bf16_auto?: boolean;
   // Advanced (load-time) tuning. All optional; omit for the backend's auto defaults.
   speed_mode?: "off" | "eager" | "default" | "max";
   transformer_quant?: "auto" | "none" | "off" | "int8" | "fp8" | "nvfp4" | "mxfp8";
@@ -459,8 +477,25 @@ export async function chatImageSwapSetting(
 
 export async function getDiffusionStatus(
   signal?: AbortSignal,
+  options?: { explicitImage?: boolean },
 ): Promise<DiffusionStatus> {
-  return parseJson(await authFetch("/api/inference/images/status", { signal }));
+  const query = options?.explicitImage ? "?explicit_image=true" : "";
+  return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
+}
+
+export interface ChatImageModel {
+  name: string;
+  repo_id: string | null;
+  model_path: string;
+  model_kind: "gguf" | "single_file" | "pipeline";
+  gguf_filename: string | null;
+  quant: string | null;
+  loaded: boolean;
+}
+
+export async function listChatImageModels(): Promise<ChatImageModel[]> {
+  const response = await authFetch("/api/inference/images/chat-models");
+  return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
 }
 
 export interface DiffusionInferenceInfo {
@@ -550,6 +585,8 @@ export async function loadDiffusionModel(body: DiffusionLoadRequest): Promise<Di
 }
 
 export interface DiffusionDownloadPlan {
+  reused_text_encoder?: "fp8" | null;
+  planned_te_bf16_auto?: boolean;
   plan_failed?: boolean;
   entries: {
     repo_id: string;
@@ -565,6 +602,7 @@ export interface DiffusionDownloadPlan {
   checkpoint_bytes?: number;
   /** Why this pick cannot load as selected, or null when nothing is known to be wrong. */
   incompatible_reason?: string | null;
+  memory_notice?: string | null;
   /** Absent on an older backend. */
   incompatible_code?: string | null;
   /** Per transformer scheme, why the planned family or card refuses it (null = nothing known); absent on older backends. */
@@ -594,6 +632,29 @@ export class GenerateResponseLostError extends Error {
 // 524 is Cloudflare's ~100s cap, which a slow run routinely exceeds.
 const RESPONSE_LOST_STATUSES = new Set([408, 502, 503, 504, 522, 524]);
 
+/**
+ * Between two runs the server keeps queued jobs waiting for the next one. Tells it when none follows: the page is closed
+ * or reloaded, or the returned function is called with `complete` false. Best effort: the wait also lapses by itself.
+ */
+export function endSequenceWithPage(id: string): (complete: boolean) => void {
+  const end = () => {
+    void authFetch(
+      "/api/inference/images/generate/end-sequence",
+      { method: "POST", headers: { "X-Unsloth-Run-Sequence": id }, keepalive: true },
+      { retryNetworkErrors: false },
+    ).catch(() => undefined);
+  };
+  // A page kept in the back/forward cache may come back and go on.
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (!event.persisted) end();
+  };
+  window.addEventListener("pagehide", onPageHide);
+  return (complete) => {
+    window.removeEventListener("pagehide", onPageHide);
+    if (!complete) end();
+  };
+}
+
 /** A run past the proxy window throws GenerateResponseLostError; settle it, do not retry. */
 /** `sequence`: while `more` runs follow, the server holds the next job until the next request. */
 export async function generateDiffusionImage(
@@ -603,12 +664,13 @@ export async function generateDiffusionImage(
   let response: Response;
   try {
     // No network retry: a re-sent POST re-runs the whole generation; a dropped reply surfaces below as lost.
-    response = await authFetch(
+    const reply = await authFetch(
       "/api/inference/images/generate",
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...PADDED_REPLY_HEADER,
           ...(sequence && { "X-Unsloth-Run-Sequence": sequence.id }),
           ...(sequence?.more && { "X-Unsloth-More-Runs": "1" }),
         },
@@ -616,6 +678,7 @@ export async function generateDiffusionImage(
       },
       { retryNetworkErrors: false },
     );
+    response = await readPaddedReply(reply);
   } catch (err) {
     throw new GenerateResponseLostError(
       err instanceof Error ? err.message : "Lost connection during image generation",

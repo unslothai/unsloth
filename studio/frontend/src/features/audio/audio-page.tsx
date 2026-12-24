@@ -20,7 +20,7 @@ import {
   type InferenceStatusResponse,
   buildExternalModelId,
   getInferenceStatus,
-  isDecisionConnection,
+  servesMediaRequests,
   syncKeepModelsLoaded,
   useExternalProvidersStore,
 } from "@/features/chat";
@@ -316,6 +316,7 @@ export function AudioPage({
     controller.abort();
   }, [updateGenerationPhase]);
   const ttsStatusRefreshGeneration = useRef(0);
+  const selectedSpeaker = useRef<string | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
   const modeRef = useRef(mode);
@@ -341,8 +342,10 @@ export function AudioPage({
       const next = await getInferenceStatus();
       if (generation !== ttsStatusRefreshGeneration.current) return;
       syncKeepModelsLoaded(next.multi_model_mode);
-      const view = await describeAudioSlot(next, (model) =>
-        getInferenceStatus(undefined, model),
+      const view = await describeAudioSlot(
+        next,
+        (model) => getInferenceStatus(undefined, model),
+        selectedSpeaker.current,
       );
       if (generation !== ttsStatusRefreshGeneration.current) return;
       setAudioSlotModel(view.slotModel, view.slotLabel);
@@ -532,6 +535,7 @@ export function AudioPage({
     invalidatePendingTtsSelection,
     trainedTtsModels,
   } = useAudioModelSlot({
+    selectedSpeaker,
     active,
     activeRef,
     busy,
@@ -1451,7 +1455,7 @@ export function AudioPage({
     () =>
       connectionsEnabled
         ? connections
-            .filter((c) => !isDecisionConnection(c))
+            .filter((c) => servesMediaRequests(c))
             .flatMap((c) =>
               connectionTranscribeModels(
                 c,
@@ -1865,7 +1869,7 @@ export function AudioPage({
       />
       {/* Keep the tabs centered over the preview at every width. The model rail holds at its
           (draggable) width when space permits and shrinks only to preserve the controls. */}
-      <div className="pointer-events-none relative z-40 grid h-[calc(48px*var(--ui-space-scale,1))] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(13rem,1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto]">
+      <div className="pointer-events-none relative z-40 grid h-[calc(48px*var(--ui-space-scale,1))] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(13rem,1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
         <div
           className={cn(
             "pointer-events-none flex h-full min-w-0 items-start overflow-hidden pr-3 @[50rem]:border-r @[50rem]:border-border/60",

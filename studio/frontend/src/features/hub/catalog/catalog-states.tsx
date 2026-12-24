@@ -22,7 +22,7 @@ import {
 } from "../lib/network";
 import { useIsAccountOwner } from "@/features/auth";
 import { updateHubSource, useSettingsDialogStore } from "@/features/settings";
-import { useT } from "@/i18n";
+import { translate, useT } from "@/i18n";
 import { useHubName, useHubSource } from "@/lib/hf-endpoint";
 
 // Only navigator offline earns "You're offline"; DNS filters and blockers are not offline.
@@ -40,19 +40,24 @@ function describeFailure(
   switch (failure?.kind) {
     case "browser-offline":
       return {
-        title: "You're offline",
-        body: `Reconnect to the internet to browse ${resourceLabel} from ${hub}.`,
+        title: translate("picker.offlineTitle"),
+        body: translate(
+          resourceLabel === "datasets"
+            ? "composerModelPicker.hubFailure.offlineDatasets"
+            : "composerModelPicker.hubFailure.offlineModels",
+          { hub },
+        ),
         offlineLike: true,
       };
     case "timeout":
       return {
-        title: `${hub} timed out`,
+        title: translate("composerModelPicker.hubFailure.timedOut", { hub }),
         body: failure.message,
         offlineLike: false,
       };
     case "auth-rejected":
       return {
-        title: `${hub} rejected your token`,
+        title: translate("composerModelPicker.hubFailure.tokenRejected", { hub }),
         body: failure.message,
         offlineLike: false,
         tokenRejected: true,
@@ -63,10 +68,13 @@ function describeFailure(
       break;
   }
   return {
-    title: `Can't reach ${hub}`,
-    body: offersModelScope
-      ? `Unable to reach ${hub}. Check your network connection or try ModelScope instead.`
-      : `Unable to reach ${hub}. Check your network connection or try again.`,
+    title: translate("composerModelPicker.hubFailure.unreachable", { hub }),
+    body: translate(
+      offersModelScope
+        ? "composerModelPicker.hubFailure.unreachableModelScope"
+        : "composerModelPicker.hubFailure.unreachableRetry",
+      { hub },
+    ),
     offlineLike: false,
   };
 }
@@ -136,6 +144,7 @@ export function NetworkErrorState({
   onSwitchDevice?: () => void;
   resourceLabel?: "models" | "datasets";
 }) {
+  const t = useT();
   // An SDK 401 error carries only text, so the refusal is recovered from the message.
   const shown = failure ?? hubAuthFailure({ message });
   const { title, body, offlineLike, tokenRejected } = describeFailure(
@@ -184,7 +193,7 @@ export function NetworkErrorState({
             strokeWidth={1.75}
             className="size-3.5"
           />
-          Try again
+          {t("composerModelPicker.hubFailure.tryAgain")}
         </button>
       </div>
     </div>
@@ -198,6 +207,7 @@ export function HubFailureHint({
   message: string | null;
   onRetry: () => void;
 }) {
+  const t = useT();
   const { phase, failure: availabilityFailure } = useHubAvailability();
   const failure = availabilityFailure ?? hubAuthFailure({ message });
   const { title, body, offlineLike, tokenRejected } = describeFailure(
@@ -232,7 +242,7 @@ export function HubFailureHint({
             strokeWidth={1.75}
             className="size-3.5"
           />
-          Try again
+          {t("composerModelPicker.hubFailure.tryAgain")}
         </Button>
       </div>
     </div>

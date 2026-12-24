@@ -41,6 +41,18 @@ def test_regex_mlp_targets_discover_moe_parameters(target_modules):
     ]
 
 
+@pytest.mark.parametrize("prefix", ["", "thinker."])
+def test_regex_keeps_different_expert_leaves_in_their_own_layers(prefix):
+    from unsloth.models._utils import get_moe_target_parameters
+    pattern = re.escape(prefix) + (
+        r"model\.layers\.(?:0\.mlp\.experts\.(gate_proj|up_proj)|1\.mlp\.experts\.down_proj)"
+    )
+    assert get_moe_target_parameters(_SharedExpertMoeModel(), pattern, path_prefix = prefix) == [
+        "model.layers.0.mlp.experts.gate_up_proj",
+        "model.layers.1.mlp.experts.down_proj",
+    ]
+
+
 def test_explicit_dotted_module_target_does_not_discover_moe_parameters():
     from unsloth.models._utils import get_moe_target_parameters
     assert (
@@ -764,11 +776,7 @@ def test_generated_regex_is_not_read_for_experts_once_a_family_is_scoped_off():
     )
     matched = [name for name, _ in model.named_modules() if re.fullmatch(regex, name)]
     assert matched and not any(".mlp." in name for name in matched)
-    # Read as text it still asks for the experts: this is what get_peft_model used to hand to detection.
-    assert get_moe_target_parameters(model, regex) == [
-        "mlp.experts.gate_up_proj",
-        "mlp.experts.down_proj",
-    ]
+    assert get_moe_target_parameters(model, regex) is None
     for flags in (
         dict(finetune_mlp_modules = False, finetune_language_layers = True),
         dict(finetune_mlp_modules = True, finetune_language_layers = False),
@@ -779,3 +787,170 @@ def test_generated_regex_is_not_read_for_experts_once_a_family_is_scoped_off():
     # Both families in scope, or a regex the caller wrote: read as before.
     assert _select_moe_detection_targets(None, regex, auto_regex = True) is regex
     assert _select_moe_detection_targets(None, regex, finetune_mlp_modules = False) is regex
+
+
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        r".*\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.shared_expert\.(gate_proj|up_proj|down_proj))",
+        r".*mlp\.shared_experts?\.(gate_proj|up_proj|down_proj)",
+    ],
+)
+def test_shared_expert_scoped_regex_does_not_discover_moe_parameters(target_modules):
+    from unsloth.models._utils import get_moe_target_parameters
+    assert get_moe_target_parameters(_FakeMoeModel(), target_modules) is None
+
+
+def test_regex_naming_both_shared_and_routed_experts_still_discovers_them():
+    from unsloth.models._utils import get_moe_target_parameters
+    assert get_moe_target_parameters(
+        _FakeMoeModel(), r".*mlp\.(shared_expert|experts)\.(gate_proj|up_proj|down_proj)"
+    ) == ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+
+
+class _SiblingExpertLayer(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.mlp = torch.nn.Module()
+        for leaf in ("gate_proj", "up_proj", "down_proj"):
+            setattr(self.mlp, leaf, torch.nn.Linear(4, 4, bias = False))
+        self.experts = _ExpertWeights()
+
+
+class _SiblingExpertMoeModel(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.config = SimpleNamespace(num_experts = 2, model_type = "gemma4_text")
+        self.model = torch.nn.Module()
+        self.model.layers = torch.nn.ModuleList([_SiblingExpertLayer(), _SiblingExpertLayer()])
+
+
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        r"(?:\bmodel\.layers\.[\d]{1,}\.(?:mlp)\.(?:gate_proj|up_proj|down_proj))",
+        r".*\.mlp\.(gate_proj|up_proj|down_proj)",
+    ],
+)
+def test_mlp_regex_still_discovers_sibling_experts(target_modules):
+    from unsloth.models._utils import get_moe_target_parameters
+    assert get_moe_target_parameters(_SiblingExpertMoeModel(), target_modules) == [
+        "experts.gate_up_proj",
+        "experts.down_proj",
+    ]
+
+
+def test_shared_expert_regex_does_not_discover_sibling_experts():
+    from unsloth.models._utils import get_moe_target_parameters
+    assert (
+        get_moe_target_parameters(
+            _SiblingExpertMoeModel(), r".*mlp\.shared_expert\.(gate_proj|up_proj|down_proj)"
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        r".*mlp\.experts\.\d+\.(gate_proj|up_proj|down_proj)",
+        r".*experts\.\d+\.(gate_proj|up_proj|down_proj)",
+    ],
+)
+def test_transformers_4_per_expert_regex_still_discovers_fused_experts(target_modules):
+    from unsloth.models._utils import get_moe_target_parameters
+    assert get_moe_target_parameters(_FakeMoeModel(), target_modules) == [
+        "mlp.experts.gate_up_proj",
+        "mlp.experts.down_proj",
+    ]
+    assert get_moe_target_parameters(_SiblingExpertMoeModel(), target_modules) == [
+        "experts.gate_up_proj",
+        "experts.down_proj",
+    ]
+
+
+def test_mlp_experts_regex_still_discovers_sibling_experts():
+    from unsloth.models._utils import get_moe_target_parameters
+    assert get_moe_target_parameters(
+        _SiblingExpertMoeModel(), r".*mlp\.experts\.(gate_up_proj|down_proj)"
+    ) == ["experts.gate_up_proj", "experts.down_proj"]
+
+
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        r"thinker\.model\.layers\.\d+\.mlp\.(gate_proj|up_proj|down_proj)",
+        r"^thinker\..*\.(q_proj|gate_proj|up_proj|down_proj)$",
+    ],
+)
+def test_text_core_probe_keeps_the_wrapper_prefix(target_modules):
+    from unsloth.models._utils import get_moe_target_parameters
+
+    core = _FakeMoeModel()
+    core.model = torch.nn.Module()
+    core.model.layers = torch.nn.ModuleList([torch.nn.Module() for _ in range(2)])
+    for layer in core.model.layers:
+        layer.mlp = _Mlp()
+    del core.mlp
+    assert get_moe_target_parameters(core, target_modules) is None
+    assert get_moe_target_parameters(core, target_modules, path_prefix = "thinker.") == [
+        "mlp.experts.gate_up_proj",
+        "mlp.experts.down_proj",
+    ]
+
+
+def _get_peft_model(model, target_modules, monkeypatch):
+    from transformers.trainer import Trainer
+    from unsloth.models.vision import FastBaseModel
+
+    # from_pretrained patches the trainer, get_peft_model checks that it did.
+    def _fast_inner_training_loop(self):
+        raise NotImplementedError
+
+    monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
+    model.max_seq_length = 32
+    return FastBaseModel.get_peft_model(
+        model, r = 2, target_modules = target_modules, use_gradient_checkpointing = False
+    )
+
+
+_TINY = dict(
+    vocab_size = 128,
+    hidden_size = 32,
+    moe_intermediate_size = 16,
+    num_hidden_layers = 2,
+    num_attention_heads = 4,
+    num_key_value_heads = 2,
+    head_dim = 8,
+    num_experts = 4,
+)
+
+
+@pytest.mark.parametrize("target_modules", (None, "all-linear"))
+def test_default_targets_train_every_expert_stack(target_modules, monkeypatch):
+    """Zaya's only gate/up/down_proj Linear is the router's down_proj, so the default LoRA left gate_up_proj frozen."""
+    transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, "ZayaForCausalLM"):
+        pytest.skip(reason = "Zaya needs a newer transformers than the oldest one supported")
+    model = transformers.ZayaForCausalLM(transformers.ZayaConfig(router_hidden_size = 8, **_TINY))
+    model = _get_peft_model(model, target_modules, monkeypatch)
+    wrapped = {
+        module.parameter_name for module in model.modules() if hasattr(module, "parameter_name")
+    }
+    assert wrapped == {"gate_up_proj", "down_proj"}
+
+
+@pytest.mark.parametrize("target_modules", (None, "all-linear"))
+def test_default_targets_warn_only_when_the_experts_stay_frozen(target_modules, monkeypatch):
+    """transformers 4.x has one Linear per expert, which the default regex skips: that must not go unreported."""
+    from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
+    from unsloth.models import _utils
+
+    records = []
+    monkeypatch.setattr(_utils.logger, "warning", lambda message, *a, **k: records.append(message))
+    model = Qwen3MoeForCausalLM(Qwen3MoeConfig(intermediate_size = 32, **_TINY))
+    model = _get_peft_model(model, target_modules, monkeypatch)
+    trained = any(
+        "experts" in name for name, param in model.named_parameters() if param.requires_grad
+    )
+    assert any("will NOT be trained" in message for message in records) is not trained

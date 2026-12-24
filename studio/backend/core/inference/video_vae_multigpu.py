@@ -21,6 +21,8 @@ import traceback
 import types
 from typing import Any, Optional
 
+from .stop_pacing import StopRequested, stop_before_calls
+
 ENV = "UNSLOTH_VIDEO_VAE_MULTIGPU"
 _ATTR = "_unsloth_vae_multigpu"
 # ast.unparse of AutoencoderKLWan.tiled_decode's body without its docstring (diffusers 0.42.1 and 0.43.0).
@@ -141,6 +143,7 @@ def install(
         "tiles": None,
         "resized_failures": 0,
         "resized_oom_px": None,
+        "check_cancel": None,
     }
     vae.__dict__[_ATTR] = state
     stock = _stock_tiled_decode(vae)
@@ -191,6 +194,21 @@ def stats(pipe: Any) -> Optional[dict]:
             for k in ("partner", "split", "one_card", "last", "plan", "tiles", "resized_failures")
         }
     )
+
+
+@contextlib.contextmanager
+def stop_scope(vae: Any, check_cancel: Any):
+    """While open, a split decode of ``vae`` also stops on the partner card. The caller hooks ``vae.decoder`` itself."""
+    state = getattr(vae, "__dict__", {}).get(_ATTR)
+    if state is None:
+        yield
+        return
+    outer = state.get("check_cancel")
+    state["check_cancel"] = check_cancel
+    try:
+        yield
+    finally:
+        state["check_cancel"] = outer
 
 
 def _module_mib(module: Any) -> int:
@@ -578,6 +596,8 @@ def _try_split(vae: Any, z: Any, state: dict, logger: Any) -> tuple[Optional[Any
         state["plan"] = "split" if resized is None else "resized split"
         state["tiles"] = resized if resized is not None else _tile_plan(vae)
         return out, "split" if resized is None else f"split, partner-sized tiles {resized}"
+    except StopRequested:
+        raise
     except Exception as exc:  # noqa: BLE001 - the stock decode reruns every tile on the load card
         if sticky_cuda_error(exc):
             raise  # the context is lost: a one-card retry would fail on its first kernel
@@ -692,25 +712,35 @@ def split_tiled_decode(
     )  # thread-local too: the partner must decode at the caller's precision
 
     def run(module: Any, latents: Any, todo: list) -> None:
-        for i, j in todo:
-            module.clear_cache()
-            time = []
-            for k in range(num_frames):
-                module._conv_idx = [0]
-                tile = latents[
-                    :, :, k : k + 1, i : i + tile_latent_min_height, j : j + tile_latent_min_width
-                ]
-                tile = module.post_quant_conv(tile)
-                time.append(
-                    module.decoder(
-                        tile,
-                        feat_cache = module._feat_map,
-                        feat_idx = module._conv_idx,
-                        first_chunk = (k == 0),
+        try:
+            for i, j in todo:
+                module.clear_cache()
+                time = []
+                for k in range(num_frames):
+                    module._conv_idx = [0]
+                    tile = latents[
+                        :,
+                        :,
+                        k : k + 1,
+                        i : i + tile_latent_min_height,
+                        j : j + tile_latent_min_width,
+                    ]
+                    tile = module.post_quant_conv(tile)
+                    time.append(
+                        module.decoder(
+                            tile,
+                            feat_cache = module._feat_map,
+                            feat_idx = module._conv_idx,
+                            first_chunk = (k == 0),
+                        )
                     )
-                )
-            decoded[(i, j)] = torch.cat(time, dim = 2)
-        module.clear_cache()
+                decoded[(i, j)] = torch.cat(time, dim = 2)
+        finally:
+            # also on an error: the source and a kept replica would hold their causal caches until the next decode
+            cache = getattr(module, "_feat_map", None)
+            module.clear_cache()
+            if isinstance(cache, list):
+                cache.clear()  # the traceback of a Stop still holds the list (1.8 GiB per card at 1280x704)
 
     home = z.device
     partner = torch.device(partner) if not isinstance(partner, torch.device) else partner
@@ -723,6 +753,7 @@ def split_tiled_decode(
         ready.record(caller)
     box: dict = {}
     errors: list = []
+    check_cancel = (vae.__dict__.get(_ATTR) or {}).get("check_cancel")
 
     def streams():
         if not on_cuda:
@@ -765,7 +796,13 @@ def split_tiled_decode(
                 finally:
                     copied.set()
                 box["copy"] = copy
-                run(copy, z.to(partner), todo)
+                # events are recorded on this thread's current stream, ``side``
+                with (
+                    contextlib.nullcontext()
+                    if check_cancel is None
+                    else stop_before_calls([copy.decoder], check_cancel, long_call_s = 0.5)
+                ):
+                    run(copy, z.to(partner), todo)
         except BaseException as exc:  # noqa: BLE001 - re-raised on the caller's thread
             errors.append(exc)
         finally:
@@ -788,6 +825,9 @@ def split_tiled_decode(
             worker.join()
             for exc in errors:
                 traceback.clear_frames(exc.__traceback__)
+                if isinstance(exc, StopRequested):
+                    # its hook frames would keep the copy's decoder on the partner card
+                    exc.__traceback__ = None
         if errors:
             raise errors[0]
         if on_cuda:

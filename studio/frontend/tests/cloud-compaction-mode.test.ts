@@ -82,7 +82,7 @@ test("the connection's mode reaches the request and the saved connection", () =>
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
-    /\?\.contextLength,\s*compactionMode: externalProvider\.compactionMode,\s*autoCompactTokens: externalProvider\.autoCompactTokens,\s*autoCompactPercent: autoCompactPercentForModel\(\s*externalProvider,\s*externalModelId,\s*\),/,
+    /\?\.contextLength,\s*compactionMode: externalProvider\.compactionMode,\s*autoCompactTokens: externalProvider\.autoCompactTokens,[\s\S]*?autoCompactPercent: effectiveAutoCompactPercent\([\s\S]*?autoCompactPercentForModel\(externalProvider, externalModelId\),/,
   );
   const sync = readSrc("features/chat/sync-external-providers.ts");
   assert.match(sync, /compactionMode: normalizeCompactionMode\(config\.compaction_mode\)/);

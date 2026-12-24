@@ -20,6 +20,7 @@ except ImportError:
     from _torchao_installed import needs_torchao
 
 from core.inference import diffusion as dmod
+from core.inference import diffusion_denoiser_prequant as denoiser_mod
 from core.inference import diffusion_prequant as pqmod
 from core.inference import diffusion_transformer_quant as tqmod
 from core.inference.diffusion import DiffusionBackend
@@ -399,9 +400,126 @@ def test_a_baked_lora_keeps_the_dense_path(monkeypatch):
     assert _settle(backend, loras = [("adapter", 0.0)]) == "fp8"
 
 
-def test_balanced_keeps_the_released_weights(monkeypatch):
-    """balanced streams through group-offload hooks the preflight refuses torchao weights under."""
-    assert _settle(_settle_backend(monkeypatch), memory_mode = "balanced") is None
+LORA = [("adapter", 0.8)]
+
+
+def test_a_lora_load_reads_the_hosted_int8_denoiser(monkeypatch):
+    """The plain load of this pick already fetched it; the released bf16 denoiser is a second, larger download."""
+    backend = _settle_backend(monkeypatch, scheme = "int8")
+    assert _settle(backend, loras = LORA) == "int8"
+    assert _settle(backend, loras = LORA, transformer_quant = "int8") == "int8"
+
+
+def test_a_lora_load_on_an_offloaded_plan_reads_the_hosted_int8_denoiser(monkeypatch):
+    backend = _settle_backend(monkeypatch, scheme = "int8", offload = "group")
+    monkeypatch.setattr(dmod, "torchao_survives_plan", lambda *_a, **_k: True)
+    monkeypatch.setattr(dmod, "plan_keeps_transformer_resident", lambda _plan: False)
+    assert _settle(backend, loras = LORA) == "int8"
+
+
+@pytest.mark.parametrize("why", ["switch", "family", "rocm", "native"])
+def test_a_lora_load_keeps_the_dense_path_where_adapters_cannot_attach(monkeypatch, why):
+    backend = _settle_backend(monkeypatch, scheme = "int8")
+    if why == "switch":
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_HOSTED_INT8_LORA", "0")
+    elif why == "family":
+        monkeypatch.setattr(denoiser_mod, "_HOSTED_INT8_LORA_FAMILIES", frozenset(), raising = False)
+    elif why == "rocm":
+        monkeypatch.setattr(dmod, "dense_transformer_supported", lambda _t: False)
+        monkeypatch.setattr(DiffusionBackend, "_rocm_hosted_int8_seed", lambda *_a, **_k: "int8")
+    else:
+        monkeypatch.setattr(dmod, "native_quant_scheme", lambda *_a, **_k: "int8")
+    assert _settle(backend, loras = LORA) is None
+
+
+def _balanced_backend(
+    monkeypatch,
+    *,
+    ram_pins_it,
+    full_size_on_disk = False,
+    int8_on_disk = False,
+    scheme = "int8",
+):
+    backend = _settle_backend(monkeypatch, scheme = scheme, offload = "group")
+    monkeypatch.setattr(
+        dmod,
+        "torchao_survives_plan",
+        lambda *_a, staged = False, **_k: scheme == "int8" and (staged or ram_pins_it),
+    )
+    monkeypatch.setattr(dmod, "plan_keeps_transformer_resident", lambda _plan: False)
+    monkeypatch.setattr(dmod, "native_quant_scheme", lambda *_a, **_k: None)
+    monkeypatch.setattr(dmod, "estimate_dense_quant", lambda *_a, **_k: _estimate())
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_released_transformer_cached",
+        staticmethod(lambda _repo: full_size_on_disk),
+    )
+    monkeypatch.setattr(dmod, "denoiser_prequant_cached", lambda *_a, **_k: int8_on_disk)
+    return backend
+
+
+@pytest.mark.parametrize(
+    "ram_pins_it, full_size, int8, expected",
+    [
+        (False, True, False, None),
+        (True, False, True, "int8"),
+        (False, True, True, "int8"),
+        (True, True, True, None),
+    ],
+)
+@pytest.mark.parametrize("offline", [False, True])
+def test_balanced_loads_what_is_on_disk(
+    monkeypatch, ram_pins_it, full_size, int8, expected, offline
+):
+    backend = _balanced_backend(
+        monkeypatch, ram_pins_it = ram_pins_it, full_size_on_disk = full_size, int8_on_disk = int8
+    )
+    monkeypatch.setattr(dmod, "denoiser_prequant_source", lambda *_a, **_k: ("repo", "int8"))
+    assert _settle(backend, memory_mode = "balanced", local_files_only = offline) == expected
+
+
+@pytest.mark.parametrize("takes_loras, expected", [(True, "int8"), (False, None)])
+def test_balanced_lora_follows_the_family(monkeypatch, takes_loras, expected):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = False)
+    monkeypatch.setattr(dmod, "hosted_int8_takes_loras", lambda _fam: takes_loras)
+    assert _settle(backend, memory_mode = "balanced", loras = LORA) == expected
+
+
+@pytest.mark.parametrize("ram_pins_it, expected", [(False, "int8"), (True, None)])
+def test_balanced_streams_the_hosted_int8_denoiser_where_ram_is_short(
+    monkeypatch, ram_pins_it, expected
+):
+    """Short of RAM for its own int8 build, the full-size denoiser would stream at up to twice the bytes."""
+    backend = _balanced_backend(monkeypatch, ram_pins_it = ram_pins_it)
+    assert _settle(backend, memory_mode = "balanced") == expected
+
+
+def test_auto_memory_seeds_whatever_the_ram(monkeypatch):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = True)
+    assert _settle(backend, memory_mode = "auto") == "int8"
+
+
+@pytest.mark.parametrize("why", ["switch", "precision off", "explicit int8", "speed off", "rocm"])
+def test_balanced_keeps_the_released_weights(monkeypatch, why):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = False)
+    kwargs = {"memory_mode": "balanced"}
+    if why == "switch":
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_BALANCED_HOSTED_INT8", "0")
+    elif why == "precision off":
+        kwargs["transformer_quant"] = "none"
+    elif why == "explicit int8":
+        kwargs["transformer_quant"] = "int8"
+    elif why == "speed off":
+        kwargs["speed_mode"] = "off"
+    else:
+        monkeypatch.setattr(dmod, "dense_transformer_supported", lambda _t: False)
+        monkeypatch.setattr(DiffusionBackend, "_rocm_hosted_int8_seed", lambda *_a, **_k: "int8")
+    assert _settle(backend, **kwargs) is None
+
+
+def test_balanced_leaves_a_scheme_that_cannot_stream(monkeypatch):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = False, scheme = "fp8")
+    assert _settle(backend, memory_mode = "balanced") is None
 
 
 def _forced_offload_backend(
@@ -840,7 +958,7 @@ class _FakeTransformer:
 
 
 @pytest.fixture
-def fake_runtime(monkeypatch):
+def fake_runtime(monkeypatch, safe_torch_swap):
     torch = types.ModuleType("torch")
     torch.bfloat16 = "bfloat16"
     torch.float16 = "float16"
@@ -950,6 +1068,79 @@ def test_a_seeded_denoiser_engages_the_quant_without_a_second_conversion(fake_ru
     assert seed["scheme"] == "fp8"
     assert seed["min_features"] == dmod.DEFAULT_MIN_LINEAR_FEATURES
     assert seed["cache_dir"] == dmod.hub_cache_dir()
+
+
+@pytest.mark.parametrize("policy", ["none", "group"])
+def test_a_seeded_int8_denoiser_takes_its_loras_before_the_compile(
+    fake_runtime, monkeypatch, policy
+):
+    """No second quantize, and the adapters stay layers beside the int8 weights, resident or streamed."""
+    backend, spy = _load_backend(monkeypatch, offload = policy)
+    monkeypatch.setattr(dmod, "torchao_offload_plan", lambda plan, _scheme, **_k: plan)
+    events: list = []
+    baked = (("styleA", "/a.safetensors", 0.8),)
+    monkeypatch.setattr(DiffusionBackend, "_resolve_lora_set", lambda *_a, **_k: baked)
+    monkeypatch.setattr(
+        dmod.lora_files,
+        "load_adapter",
+        lambda pipe, path, name, family: events.append(("attach", path, name, family)),
+    )
+    monkeypatch.setattr(
+        dmod.lora_files, "set_adapter_weights", lambda _p, names, w: events.append((names, w))
+    )
+    monkeypatch.setattr(
+        dmod.lora_quant_merge, "merge", lambda *_a, **_k: events.append("merged") or True
+    )
+    monkeypatch.setattr(
+        dmod, "apply_speed_optims", lambda *_a, **_k: events.append("speed layer") or {}
+    )
+    status = _load(backend, _pipeline_prequant_planned = "int8", loras = [("styleA", 0.8)])
+
+    assert events == [
+        ("attach", "/a.safetensors", "styleA", "z-image"),
+        (["styleA"], [0.8]),
+        "speed layer",
+    ]
+    assert spy.quantised == [] and spy.restored == []
+    assert status["transformer_quant"] == "int8"
+    pipe = backend._state.pipe
+    assert pipe._unsloth_loras == baked and pipe._unsloth_loras_baked is True
+
+
+def test_a_lora_load_quantises_the_released_weights_when_the_hosted_file_does_not_land(
+    fake_runtime, monkeypatch
+):
+    backend, spy = _load_backend(monkeypatch, seeded = False)
+    baked = (("styleA", "/a.safetensors", 0.8),)
+    monkeypatch.setattr(DiffusionBackend, "_resolve_lora_set", lambda *_a, **_k: baked)
+    attached: list = []
+    monkeypatch.setattr(
+        dmod.lora_files,
+        "load_adapter",
+        lambda _pipe, _path, name, _family: attached.append((name, len(spy.quantised))),
+    )
+    monkeypatch.setattr(dmod.lora_files, "set_adapter_weights", lambda *_a: None)
+    _load(backend, _pipeline_prequant_planned = "int8", loras = [("styleA", 0.8)])
+
+    assert spy.restored and set(DENOISER_SHARDS) <= set(spy.restored[0])
+    assert attached == [("styleA", 0)] and len(spy.quantised) == 1
+    assert backend._state.pipe._unsloth_loras == baked
+
+
+def test_a_lora_the_seeded_int8_denoiser_cannot_take_fails_the_load(fake_runtime, monkeypatch):
+    backend, _spy = _load_backend(monkeypatch)
+    monkeypatch.setattr(dmod, "torchao_offload_plan", lambda plan, _scheme, **_k: plan)
+    monkeypatch.setattr(
+        DiffusionBackend, "_resolve_lora_set", lambda *_a, **_k: (("bad", "/b.safetensors", 1.0),)
+    )
+
+    def _refuse(*_a):
+        raise ValueError("bad: none of its LoRA keys name a layer of this model")
+
+    monkeypatch.setattr(dmod.lora_files, "load_adapter", _refuse)
+    with pytest.raises(ValueError, match = "none of its LoRA keys"):
+        _load(backend, _pipeline_prequant_planned = "int8", loras = [("bad", 1.0)])
+    assert backend._state is None
 
 
 def test_the_resolved_record_names_the_hosted_file(fake_runtime, monkeypatch):
@@ -1896,7 +2087,9 @@ def test_the_streamed_seed_credits_host_ram_the_outgoing_pipeline_frees(
     monkeypatch.setattr(diffusion_memory, "_installed_torchao_version", lambda: (0, 18))
     monkeypatch.setattr(diffusion_memory, "_pinned_memory_capped", lambda: False)
     monkeypatch.delenv(diffusion_memory.GROUP_OFFLOAD_PIN_ENV, raising = False)
-    monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda: 4_000)
+    monkeypatch.setattr(
+        diffusion_memory, "_pin_budget_mib", lambda reclaimable_mib = 0: 4_000 + reclaimable_mib
+    )
     monkeypatch.setattr(dmod, "pipeline_host_mib", lambda pipe: outgoing_host_mib)
     backend = _settle_backend(monkeypatch)
     backend._state = types.SimpleNamespace(pipe = object())

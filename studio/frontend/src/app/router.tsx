@@ -23,9 +23,11 @@ import { Route as projectsRoute } from "./routes/projects";
 import { Route as libraryRoute } from "./routes/library";
 import { Route as tasksRoute } from "./routes/tasks";
 import { Route as translateRoute } from "./routes/translate";
+import { Route as assistantsRoute } from "./routes/assistants";
 import { Route as charactersRoute } from "./routes/characters";
 import { Route as characterRoute } from "./routes/characters.$characterId";
 import { Route as characterEditRoute } from "./routes/characters.$characterId.edit";
+import { Route as assistantSettingsRoute } from "./routes/characters.$characterId.settings";
 import { Route as changePasswordRoute } from "./routes/change-password";
 import { Route as settingsRoute } from "./routes/settings";
 import { Route as studioRoute } from "./routes/studio";
@@ -43,8 +45,10 @@ const routeTree = rootRoute.addChildren([
   tasksRoute,
   translateRoute,
   charactersRoute,
+  assistantsRoute,
   characterRoute,
   characterEditRoute,
+  assistantSettingsRoute,
   exportRoute,
   imagesRoute,
   videoRoute,

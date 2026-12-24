@@ -38,7 +38,6 @@ const MIRRORED_BOOLEAN_KEYS = [
   "reasoningEnabled",
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
   "searchImages",

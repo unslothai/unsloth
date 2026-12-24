@@ -10,7 +10,6 @@ import * as audioCppCatalog from "../src/features/audio/audio-cpp-catalog.ts";
 import {
   beginDictationSession,
   dictationProducedClip,
-  markDictationClip,
 } from "../src/features/chat/adapters/dictation-outcome.ts";
 import {
   clipStillAttached,
@@ -25,7 +24,9 @@ import {
 } from "../src/features/chat/utils/mic-target.ts";
 import { AUDIO_ATTACHMENT_ACCEPT, MAX_AUDIO_SIZE } from "../src/lib/audio-utils.ts";
 import * as sttModelCatalog from "../src/features/settings/stores/stt-model-catalog.ts";
+import * as openAIModelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
 import * as sttContext from "../src/features/settings/stores/stt-context.ts";
+import * as sttVocabulary from "../src/features/settings/stores/stt-vocabulary.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -43,7 +44,9 @@ const { useVoiceSettingsStore } = loadWithStubs<
     "zustand/middleware": zustandMiddleware,
     "./stt-model-catalog": sttModelCatalog,
     "./stt-context": sttContext,
+    "./stt-vocabulary": sttVocabulary,
     "../api/stt-device": { syncSttDevicePreference: () => undefined },
+    "../api/openai-model-catalog": openAIModelCatalog,
   },
 );
 
@@ -96,7 +99,7 @@ test("Compare and the adapter route only through the gate", () => {
   assert.match(
     source,
     /if \(clipTarget && micRecordsForModel\(this\.chatId\)\) \{[\s\S]*?listenForAudioClip\(clipTarget\.add, room\);\s*discardClipWhenModelChanges\(session, useChatRuntimeStore\)/,
-  );  assert.match(source, /discardClipOnRelease\(session, clipTarget\.onRelease\)/);
+  );
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const register = thread.slice(thread.indexOf("setMicAudioClipTarget({"));
   assert.match(register.slice(0, 700), /\[aui, composerIdentity\]/);
@@ -110,10 +113,10 @@ test("a recorded clip is a WAV named for the attachment chip", () => {
 });
 
 test("a clip marks the session and resets on the next one", () => {
-  beginDictationSession();
+  const outcome = beginDictationSession();
   assert.equal(dictationProducedClip(), null);
   const clip = new File([new Uint8Array(4)], "recording.wav", { type: "audio/wav" });
-  markDictationClip(clip);
+  outcome.clip = clip;
   assert.equal(dictationProducedClip(), clip);
   beginDictationSession();
   assert.equal(dictationProducedClip(), null);

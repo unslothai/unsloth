@@ -9,13 +9,18 @@ import * as languages from "../src/features/translate/languages.ts";
 import * as models from "../src/features/translate/models.ts";
 import * as history from "../src/features/translate/translate-history.ts";
 import * as text from "../src/features/translate/translate-text.ts";
+import * as settings from "../src/features/translate/translate-settings.ts";
 import * as accountTransition from "../src/lib/account-transition.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { store: storage, storage: storageFake, fireWindowEvent } = installLocalStorageFake();
+const clipboard: string[] = [];
 Object.defineProperty(globalThis, "navigator", {
-  value: { languages: ["en-US"] },
+  value: {
+    languages: ["en-US"],
+    clipboard: { writeText: async (value: string) => void clipboard.push(value) },
+  },
   configurable: true,
 });
 
@@ -23,6 +28,7 @@ class TranslateRunError extends Error {}
 let reply = (input: string) => `FR:${input}`;
 type RunOptions = {
   text: string;
+  sampling?: Record<string, number>;
   signal: AbortSignal;
   onOutput: (text: string) => void;
 };
@@ -97,6 +103,9 @@ const loadStore = () => loadWithStubs<{
   "./translate-history": history,
   "./history-api": historyApi,
   "./translate-text": text,
+  "./translate-settings": settings,
+  "@/lib/api-base": { isTauri: false },
+  "@/lib/copy-to-clipboard": { copyToClipboard: async () => false },
   "./translate-runner": {
     TranslateRunError,
     runTranslation: (options: RunOptions) => runner(options),
@@ -158,6 +167,63 @@ test("picking a Translate model shares it, and the first device with a pick seed
   Object.assign(shared, { translate: null, saves: [] });
   await state().syncModel();
   assert.deepEqual(shared.translate, { modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+});
+
+test("Copy after translating puts the finished result on the clipboard", async () => {
+  clipboard.length = 0;
+  state().setPrefs({ autoCopy: true });
+  state().setSource("Hello");
+  await state().translate();
+  await settle();
+  assert.deepEqual(clipboard, ["FR:Hello"]);
+  assert.equal(state().autoCopies > 0, true);
+  state().setPrefs({ autoCopy: false });
+  state().setSource("Hello again");
+  await state().translate();
+  await settle();
+  assert.deepEqual(clipboard, ["FR:Hello"]);
+});
+
+test("a result from other sampling reads as stale and is not the current attempt", async () => {
+  state().setSource("Hello");
+  await state().translate();
+  assert.equal(translationIsStale(state()), false);
+  state().setPrefs({ temperature: 0.3 });
+  assert.equal(translationIsStale(state()), true);
+  assert.notEqual(state().attempt.sampling, JSON.stringify({ temperature: 0.3 }));
+  state().setPrefs({ temperature: null });
+  assert.equal(translationIsStale(state()), false);
+});
+
+test("history keeps runs with other sampling apart and restores their sampling", async () => {
+  state().setSource("Sampling");
+  state().setPrefs({ temperature: 0.3 });
+  await state().translate();
+  await settle();
+  state().setPrefs({ temperature: null });
+  await state().translate();
+  await settle();
+  const entries = state().history.filter((entry: Entry) => entry.source === "Sampling");
+  assert.equal(entries.length, 2);
+  const tuned = entries.find((entry: Entry) => entry.settings?.includes("0.3"));
+  state().restore(tuned);
+  assert.equal(state().prefs.temperature, 0.3);
+  state().restore(entries.find((entry: Entry) => entry !== tuned));
+  assert.equal(state().prefs.temperature, null);
+});
+
+test("temperature and top-p overrides reach the run only when set", async () => {
+  const seen: (Record<string, number> | undefined)[] = [];
+  runner = async (options) => {
+    seen.push(options.sampling);
+    return answer(options);
+  };
+  state().setSource("Hello");
+  await state().translate();
+  state().setPrefs({ temperature: 0.2, topP: 0.9 });
+  await state().translate();
+  state().setPrefs({ temperature: null, topP: null });
+  assert.deepEqual(seen, [{}, { temperature: 0.2, top_p: 0.9 }]);
 });
 
 test("swap moves a current translation into the text box", async () => {

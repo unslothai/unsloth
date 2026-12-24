@@ -853,3 +853,24 @@ def test_estimate_reads_the_digest_cache_once_and_selects_the_same_copies(tmp_pa
     assert set(hashed_matches) == {n for i, n in enumerate(current) if i % 2 == 0}
     assert len(reads) == 1
     assert estimate[0] == reference()
+
+
+def test_a_cancel_stops_hashing_mid_file_and_places_nothing(tmp_path, monkeypatch):
+    data = _blob(60, 3 * 1024)
+    repo_dir = _copy_layout(tmp_path, {"model.safetensors": data})
+    monkeypatch.setattr(snapshot_reuse, "_HASH_CHUNK", 1024)
+    writes = []
+    monkeypatch.setattr(
+        snapshot_reuse, "_remember_digests", lambda entries: writes.append(dict(entries))
+    )
+    polls = []
+
+    def cancel():
+        polls.append(1)
+        return len(polls) > 2
+
+    expected = [ExpectedFile("model.safetensors", len(data), _sha256(data))]
+    assert _reuse(tmp_path, expected, cancel = cancel).reused == ()
+    assert not (repo_dir / "snapshots" / NEW / "model.safetensors").exists()
+    assert all(not w for w in writes)
+    assert _reuse(tmp_path, expected).reused == ("model.safetensors",)

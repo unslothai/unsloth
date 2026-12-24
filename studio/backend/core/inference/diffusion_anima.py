@@ -12,6 +12,8 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
+from .stop_pacing import StopRequested
+
 logger = get_logger(__name__)
 
 ANIMA_FAMILY_NAME = "anima"
@@ -648,6 +650,8 @@ class _AnimaPipelineMixin:
                             close = getattr(bar, "close", None)
                             if callable(close):
                                 close()
+                        except StopRequested:
+                            raise
                         except Exception:  # noqa: BLE001 -- a phase label must never fail a render
                             pass
 

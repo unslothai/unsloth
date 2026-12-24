@@ -1337,7 +1337,11 @@ def test_requested_language_reaches_the_decoder(
         sidecar.unload()
 
     assert result["text"] == "Hello world"
-    (payload,) = sent
+    *checks, payload = sent
+    assert len(checks) == (1 if expected_language else 0)
+    for check in checks:
+        assert [m["role"] for m in check["messages"]] == ["user"]
+        assert "continue_final_message" not in check and check["max_tokens"] < 10
     assert payload.get("stream", False) is stream
     assert payload["messages"][0]["role"] == "user"
     assistant_messages = [m for m in payload["messages"] if m["role"] == "assistant"]
@@ -1374,3 +1378,46 @@ def test_a_one_sample_recording_never_reaches_llama_server(monkeypatch):
     with pytest.raises(SttAudioDecodeError, match = "too short"):
         sidecar.transcribe(b"RIFF", model = "qwen3-asr-0.6b")
     assert loads == []
+
+
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        ((200, "language None<asr_text>"), ""),
+        ((200, "language English<asr_text>Yes"), "made up"),
+        ((500, None), "made up"),
+        (OSError("connection reset"), "made up"),
+    ],
+)
+def test_only_a_no_speech_answer_skips_the_transcription(spawned, monkeypatch, answer, expected):
+    _shared_setup_2(monkeypatch)
+    monkeypatch.setattr(MtmdSttSidecar, "_wait_for_server", staticmethod(lambda *a, **k: True))
+    asked = []
+
+    def server_json(
+        port,
+        path,
+        payload = None,
+        **_kwargs,
+    ):
+        if path != "/v1/chat/completions":
+            return 404, {}
+        asked.append(payload)
+        if isinstance(answer, Exception):
+            raise answer
+        status, content = answer
+        return status, {"choices": [{"message": {"content": content}}]}
+
+    monkeypatch.setattr(MtmdSttSidecar, "_server_json", staticmethod(server_json))
+    monkeypatch.setattr(MtmdSttSidecar, "_count_prompt_tokens", lambda *a, **k: 10)
+    sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
+    monkeypatch.setattr(sidecar, "_post_transcribe", lambda *a, **k: "made up")
+    try:
+        result = sidecar.transcribe(
+            b"audio", model = "qwen3-asr-0.6b", language = "en", prompt = "Vocabulary: Unsloth."
+        )
+    finally:
+        sidecar.unload()
+    assert result["text"] == expected
+    # Any other turns would miss the prompt cache.
+    assert [m["role"] for m in asked[0]["messages"]] == ["system", "user"]

@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import StopRequested
 
 VAE_FUSED_ENV = "UNSLOTH_VAE_FUSED"
 DEVICE_SCOPE_ENV = "UNSLOTH_DIFFUSION_TRITON_DEVICE_SCOPE"
@@ -1547,9 +1548,14 @@ def _with_storage_cast(module: Any, fast: Any) -> Any:
     found: list = []
 
     def run(*args, **kwargs):
-        if not found:
+        if found:
+            params = found[0]
+        elif _thread_compiling():
+            # Read, never cached, inside a trace: filling ``found`` fails the trace's guard, and the next call recompiles.
+            params = _storage_cast_params(module)
+        else:
             found.append(_storage_cast_params(module))
-        params = found[0]
+            params = found[0]
         if not params or os.environ.get(STORAGE_CAST_ENV, "").strip().lower() in _FALSE:
             return fast(*args, **kwargs)
         stored = [(p, p.data, compute) for p, storage, compute in params if p.dtype == storage]
@@ -1585,7 +1591,7 @@ def _guard(
         try:
             return fast(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001
-            if isinstance(exc, FusedActivationRead):
+            if isinstance(exc, (FusedActivationRead, StopRequested)):
                 raise
             for a, saved in zip(lists, snap):
                 a[:] = saved
@@ -2483,24 +2489,27 @@ def _wan_batched_tiled_decode(
             del tile
         return frames.result()
 
-    for members in groups.values():
-        s = 0
-        while s < len(members):
-            chunk = members[s : s + cap]
-            try:
-                out = decode_tiles(chunk)
-            except Exception as exc:  # noqa: BLE001
-                if len(chunk) == 1 or not _is_oom(exc):
-                    raise
-                self.clear_cache()
-                torch.cuda.empty_cache()
-                cap = 1
-                continue
-            for n, key in enumerate(chunk):
-                tiles[key] = out[n : n + 1]
-            del out
-            s += len(chunk)
-    self.clear_cache()
+    try:
+        for members in groups.values():
+            s = 0
+            while s < len(members):
+                chunk = members[s : s + cap]
+                try:
+                    out = decode_tiles(chunk)
+                except Exception as exc:  # noqa: BLE001
+                    if len(chunk) == 1 or not _is_oom(exc):
+                        raise
+                    self.clear_cache()
+                    torch.cuda.empty_cache()
+                    cap = 1
+                    continue
+                for n, key in enumerate(chunk):
+                    tiles[key] = out[n : n + 1]
+                del out
+                s += len(chunk)
+    finally:
+        # also on an error: the resident VAE would hold the causal cache until the next decode
+        self.clear_cache()
     rows = [[tiles.pop((i, j)) for j in cols_j] for i in rows_i]
     dec = _assemble_tiles(
         rows, blend_h, blend_w, out_sh, out_sw, sample_height, sample_width, patch
@@ -2534,6 +2543,15 @@ def wan_paired_decode(
     return_dict: bool = True,
     frames_per_call: int = 2,
 ) -> Any:
+    """:func:`_wan_paired_decode`; any error drops the causal cache, which the resident VAE would hold (GiBs) otherwise."""
+    try:
+        return _wan_paired_decode(vae, z, return_dict, frames_per_call)
+    except BaseException:
+        _clear_decoder_cache(vae)
+        raise
+
+
+def _wan_paired_decode(vae: Any, z: Any, return_dict: bool, frames_per_call: int) -> Any:
     """Stock ``AutoencoderKLWan._decode`` (untiled) with ``frames_per_call`` latent frames per decoder call after the
     first. The first call stays one frame (the temporal upsamplers mark their first call and skip its time conv); each
     causal conv's cache is the last two frames of its padded input, which is the same tensor whether those frames
@@ -2640,6 +2658,8 @@ def install_wan_tile_batch(vae: Any, logger: Any = None) -> bool:
             return stock(z, return_dict = return_dict)
         try:
             return _wan_batched_tiled_decode(vae, z, return_dict, clamp)
+        except StopRequested:
+            raise
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
@@ -2925,6 +2945,11 @@ def _ltx_conv_frames(
         if kt == 1
         else None
     )
+    if out is None and kt == 3:
+        from .diffusion_vae_winograd import ltx2_conv
+        out = ltx2_conv(inner, y, bias, conv_pad, norm is not None and act)
+        if out is not None:
+            _count("ltx2_winograd")
     if out is None:
         out = F.conv3d(y, inner.weight, bias, inner.stride, conv_pad, inner.dilation)
     return out
@@ -3115,7 +3140,14 @@ def _fast_ltx_upsampler(up: Any) -> Any:
         x = hidden_states
         b, _, t, height, width = (int(v) for v in x.shape)
         step = ltx_chunk_frames(x, up.conv.kernel_size[0])
-        if step >= t:
+        # the chunks read the child conv's weights directly: a hooked child (offload, LoRA, output transforms)
+        # keeps the stock call, which runs its hooks
+        if (
+            step >= t
+            or _global_module_hooks()
+            or _has_user_hooks(up.conv)
+            or _has_user_hooks(up.conv.conv)
+        ):
             return _stock_forward(up)(x, causal = causal)
         s0, s1, s2 = up.stride
         out = None
@@ -3164,6 +3196,78 @@ def _ltx2_convs_fusable(vae: Any) -> bool:
     return decoder is not None and any(
         type(m).__name__ == "LTX2VideoCausalConv3d" and _ltx_conv_ok(m) for m in decoder.modules()
     )
+
+
+def _install_ltx_up_stages(decoder: Any) -> int:
+    """Let each upsample input die before its block's resnets. Keep every child call and its hooks."""
+    import hashlib
+    import inspect
+
+    torch = _torch()
+    if "forward" in decoder.__dict__ or not getattr(decoder, "up_blocks", None):
+        return 0
+    # Only the non-timestep Diffusers decoder and block bodies reviewed here.
+    block_type = type(decoder.up_blocks[0])
+    try:
+        if (
+            hashlib.sha256(inspect.getsource(type(decoder).forward).encode()).hexdigest()
+            != "301b01e3d752c05235eb4ab01cf946a96175ff85947b76a35d0a16929f46813e"
+            or hashlib.sha256(inspect.getsource(block_type.forward).encode()).hexdigest()
+            != "9ff1969ec464aa6b236597a606b0c6e39d8986c4a28dd436fb07708c2129007a"
+        ):
+            return 0
+    except (OSError, TypeError):
+        return 0
+    stock = _stock_forward(decoder)
+
+    def forward(
+        hidden_states,
+        temb = None,
+        causal = None,
+    ):
+        hooks = torch.nn.modules.module
+        if (
+            _thread_compiling()
+            or torch.is_grad_enabled()
+            or decoder.training
+            or decoder.time_embedder is not None
+            or decoder.timestep_scale_multiplier is not None
+            or hooks._global_forward_hooks
+            or hooks._global_forward_pre_hooks
+        ):
+            return stock(hidden_states, temb, causal = causal)
+        causal = causal or decoder.is_causal
+        x = decoder.conv_in(hidden_states, causal = causal)
+        x = decoder.mid_block(x, temb, causal = causal)
+        for block in decoder.up_blocks:
+            if (
+                type(block) is not block_type
+                or "forward" in block.__dict__
+                or block._forward_hooks
+                or block._forward_pre_hooks
+                or block.time_embedder is not None
+                or not block.upsamplers
+            ):
+                x = block(x, temb, causal = causal)
+                continue
+            if block.conv_in is not None:
+                x = block.conv_in(x, temb, None, causal = causal)
+            for up in block.upsamplers:
+                x = up(x, causal = causal)
+            for resnet in block.resnets:
+                x = resnet(x, temb, None, causal = causal)
+            _count("ltx2_up_stages")
+        x = decoder.norm_out(x)
+        x = decoder.conv_act(x)
+        x = decoder.conv_out(x, causal = causal)
+        b, _, t, h, w = x.shape
+        p = decoder.patch_size
+        x = x.reshape(b, -1, decoder.patch_size_t, p, p, t, h, w)
+        return x.permute(0, 1, 5, 2, 6, 4, 7, 3).flatten(6, 7).flatten(4, 5).flatten(2, 3)
+
+    forward._unsloth_vae_fused = True
+    decoder.forward = forward
+    return 1
 
 
 def install_ltx2_vae(vae: Any, logger: Any = None) -> int:
@@ -3217,6 +3321,7 @@ def install_ltx2_vae(vae: Any, logger: Any = None) -> int:
                     module, _fast_ltx_conv(module), _stock_forward(module), "causal conv", logger
                 )
                 n += 1
+        n += _install_ltx_up_stages(part)
     return n
 
 

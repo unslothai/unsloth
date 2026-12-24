@@ -462,6 +462,56 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                 tl.store(qrow + k + offs, p.to(tl.int8), mask = m)
 
     @triton.jit
+    def h3_fp16_store(C, XS, WS, Out, N, left, right, BLOCK: tl.constexpr):
+        # N is a multiple of BLOCK, so the tile never wraps.
+        row = tl.program_id(1).to(tl.int64)
+        cols = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+        offsets = row * N + cols
+        acc = tl.load(C + offsets).to(tl.float32)
+        x = tl.load(XS + row)
+        w = tl.load(WS + cols)
+        # Single rounding: the only fp16 cast comes after every scale.
+        y = (acc * x) * w
+        y = y * tl.where(cols < N // 2, left, right)
+        tl.store(Out + offsets, y.to(tl.float16))
+
+    @triton.jit
+    def h3_fp16_rows(
+        X,
+        Q,
+        S,
+        K,
+        BLOCK: tl.constexpr,  # elements per loop iteration
+        FP32_SCALE: tl.constexpr,  # torchao 0.18+ widens after forming the scale
+    ):
+        row = tl.program_id(0).to(tl.int64)
+        cols = tl.arange(0, BLOCK)
+        start = row * K
+        acc = tl.zeros((BLOCK,), tl.float32)
+        for i in range(0, K, BLOCK):
+            x = tl.load(X + start + i + cols, i + cols < K, other = 0.0).to(tl.float32)
+            acc = tl.maximum(acc, tl.abs(x), propagate_nan = tl.PropagateNan.ALL)
+        # torchao computes max/127.5 in the input dtype, including for a returned fp32 scale.
+        peak = tl.max(acc, axis = 0)
+        s = tl.math.div_rn(peak, 127.5).to(tl.float16).to(tl.float32)
+        s = tl.maximum(s, 1.1920928955078125e-07)
+        s = tl.where(tl.max((acc != acc).to(tl.int32), axis = 0) != 0, float("nan"), s)
+        tl.store(S + row, s)
+        inv = tl.math.div_rn(1.0, s)
+        if not FP32_SCALE:
+            inv = inv.to(tl.float16).to(tl.float32)
+        for i in range(0, K, BLOCK):
+            mask = i + cols < K
+            x = tl.load(X + start + i + cols, mask, other = 0.0).to(tl.float32)
+            p = x * inv
+            if not FP32_SCALE:
+                p = p.to(tl.float16).to(tl.float32)
+            # Tiny scales can give 0 * inf. torchao casts that NaN to int8 zero.
+            p = tl.where(p != p, 0.0, p)
+            p = tl.minimum(tl.maximum(tl.extra.cuda.libdevice.rint(p), -128.0), 127.0)
+            tl.store(Q + start + i + cols, p.to(tl.int8), mask)
+
+    @triton.jit
     def gelu_bf16(x_ptr, o_ptr, n, BLOCK: tl.constexpr):  # block size along the row
         offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
         m = offs < n
@@ -508,6 +558,8 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         dq_gelu_quant = dq_gelu_quant,
         dq_swiglu_quant = dq_swiglu_quant,
         act_quant_rows = act_quant_rows,
+        h3_fp16_rows = h3_fp16_rows,
+        h3_fp16_store = h3_fp16_store,
         gelu_bf16 = gelu_bf16,
         dq_bf16 = dq_bf16,
         triton = triton,
@@ -739,6 +791,223 @@ def _launch_act_quant(x2d: Any) -> tuple:
             enable_fp_fusion = False,
         )
     return q, s
+
+
+def _h3_fp16_store(acc: Any, xs: Any, ws: Any, left: float, right: float) -> Any:
+    import torch
+
+    m, n = acc.shape
+    if (
+        n % 256
+        or acc.dtype != torch.int32
+        or xs.dtype != torch.float32
+        or ws.dtype != torch.float32
+        or xs.numel() != m
+        or ws.numel() != n
+        or xs.device != acc.device
+        or ws.device != acc.device
+        or not (acc.is_contiguous() and xs.is_contiguous() and ws.is_contiguous())
+    ):
+        raise ValueError("unexpected H3 INT8 accumulator or scales")
+    out = acc.new_empty((m, n), dtype = torch.float16)
+    with torch.cuda.device(acc.device):
+        _kernels().h3_fp16_store[(n // 256, m)](
+            acc,
+            xs,
+            ws,
+            out,
+            n,
+            left,
+            right,
+            BLOCK = 256,
+            num_warps = 4,
+            enable_fp_fusion = False,
+        )
+    return out
+
+
+@lru_cache(maxsize = 8)
+def _h3_fp16_store_ok(index: int) -> bool:
+    import torch
+    try:
+        dev = torch.device("cuda", index)
+        acc = torch.arange(-1024, 1024, dtype = torch.int32, device = dev).view(4, 512) * 32769
+        xs = torch.tensor([0.25, 1.0, 0.0, 0.125], device = dev, dtype = torch.float32)
+        ws = torch.linspace(1e-5, 1e-3, 512, device = dev, dtype = torch.float32)
+        ref = (acc * xs[:, None]) * ws
+        ref[:, :256] *= 1.0 / 256
+        return torch.equal(_h3_fp16_store(acc, xs, ws, 1.0 / 256, 1.0), ref.half())
+    except Exception as exc:
+        from .diffusion_batched import is_oom_error
+        if is_oom_error(exc):
+            raise
+        return False
+
+
+def _h3_fp16_project(layer: Any, codes: Any, xs: Any, scaled_matmul: Any) -> Any:
+    """Attached only by our probed sm75 quantizer; its zero points are zero by construction."""
+    import torch
+
+    weight = layer.weight
+    m, k = codes.shape
+    n = weight.qdata.shape[0]
+    if (
+        layer.bias is not None
+        or (k, n) not in ((5376, 7168), (7168, 5376), (5376, 28672), (14336, 5376))
+        or not 1024 <= m <= 65535
+        or not _plain_int8_weight(weight)
+        or not codes.is_cuda
+        or weight.qdata.shape[1] != k
+        or weight.qdata.device != codes.device
+        or weight.scale.device != codes.device
+    ):
+        return None
+    from .diffusion_fp8_row_quant import _modes
+
+    if _modes() or torch.jit.is_tracing() or torch.jit.is_scripting():
+        return None
+    module = ensure_intmm_module()
+    if getattr(module, "int_scaled_matmul", None) is not scaled_matmul or getattr(
+        module, "AUTOTUNER_ENABLE", False
+    ):
+        return None
+    right = getattr(layer, "_unsloth_out_scale", 1.0)
+    value = getattr(layer, "_unsloth_value_half_scale", 1.0)
+    if not isinstance(right, float) or not isinstance(value, float):
+        return None
+    if (right, value) not in ((1.0, 1.0), (1.0 / 4096, 1.0), (1.0 / 16, 1.0), (1.0, 1.0 / 256)):
+        return None
+    if not _h3_fp16_store_ok(codes.device.index):
+        return None
+    # Keep the installed torchao safe_int_mm and Studio's layout selection.
+    acc = _int_mm(codes, weight)
+    try:
+        return _h3_fp16_store(
+            acc, xs, weight.scale.flatten().float().contiguous(), right * value, right
+        )
+    except Exception as exc:
+        from .diffusion_batched import is_oom_error
+        if is_oom_error(exc):
+            raise
+    return None
+
+
+def _h3_fp16_launch(x: Any, dtype: Any, with_zero: bool) -> Any:
+    import torch
+
+    m, k = x.shape
+    q = torch.empty_like(x, dtype = torch.int8)
+    s = x.new_empty((m, 1), dtype = dtype)
+    with torch.cuda.device(x.device):
+        _kernels().h3_fp16_rows[(m,)](
+            x,
+            q,
+            s,
+            k,
+            BLOCK = 2048,
+            FP32_SCALE = dtype == torch.float32,
+            num_warps = 8,
+            enable_fp_fusion = False,
+        )
+    # Keep the optional zero tensor for the stock path and the parity probe.
+    zero = torch.zeros_like(s, dtype = torch.int8) if with_zero else None
+    result = types.SimpleNamespace(qdata = q, scale = s, zero_point = zero)
+    if os.environ.get("UNSLOTH_H3_IMAGE_FP16_STORE", "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        result._h3_fp16_project = _h3_fp16_project
+    return result
+
+
+_H3_WIDTHS = (5376, 7168, 14336)
+
+
+@lru_cache(maxsize = 8)
+def _h3_fp16_plan(index: int) -> Optional[tuple]:
+    """Check this torchao's rounding and scale storage on the card once, outside capture."""
+    import torch
+    try:
+        return _h3_fp16_probe(torch.device("cuda", index))
+    except Exception as exc:  # unavailable compiler or unsupported torchao
+        from .diffusion_batched import is_oom_error
+        if is_oom_error(exc):
+            raise
+        return None
+
+
+def _h3_fp16_probe(device: Any) -> Optional[tuple]:
+    import torch
+    from torchao.quantization.granularity import PerRow
+    from torchao.quantization.quantize_.common import _choose_quant_func_and_quantize_tensor
+    from torchao.quantization.quantize_.workflows.int8.int8_tensor import QuantizeTensorToInt8Kwargs
+
+    if not _triton_version_ok() or not _triton_jit_toolchain_ok() or _kernels() is None:
+        return None
+    kw = QuantizeTensorToInt8Kwargs(granularity = PerRow())
+    g = torch.Generator(device = "cpu").manual_seed(71)
+    for k in _H3_WIDTHS:
+        x = torch.randn(32, k, generator = g, device = "cpu").half()
+        x[0] = 0
+        x[1, 0] = 65504.0
+        x[2] *= 0.0001
+        x[2, :3] = 0
+        x[3, :5] = torch.tensor([127.5, -127.5, 0.5, 1.5, -2.5], device = "cpu")
+        x = x.to(device)
+        ref = _choose_quant_func_and_quantize_tensor(x, kw)
+        zero = getattr(ref, "zero_point", None)
+        dtype = ref.scale.dtype
+        if dtype not in (torch.float16, torch.float32):
+            return None
+        got = _h3_fp16_launch(x, dtype, zero is not None)
+        if not torch.equal(got.qdata, ref.qdata) or not torch.equal(got.scale, ref.scale):
+            return None
+        if zero is not None and not torch.equal(got.zero_point, zero):
+            return None
+    return kw, dtype, zero is not None
+
+
+def h3_fp16_quantizer(x: Any, weight: Any, stock: Any) -> Any:
+    """Only eager, padded Turing block projections. The input may still need its rotation."""
+    import torch
+
+    if (
+        x.dtype != torch.float16
+        or not x.is_cuda
+        or is_rocm_torch(torch)
+        or x.ndim != 2
+        or x.shape[1] not in _H3_WIDTHS
+        or x.shape[0] < 1024
+        or x.shape[0] % 32
+        or not x.is_contiguous()
+        or torch.is_grad_enabled()
+        or int8_fused_disabled()
+        or not _plain_int8_weight(weight)
+    ):
+        return stock
+    with torch.cuda.device(x.device):
+        if torch.cuda.is_current_stream_capturing() or torch.cuda.get_device_capability(
+            x.device
+        ) != (7, 5):
+            return stock
+        plan = _h3_fp16_plan(x.device.index)
+    if plan is None or weight.act_quant_kwargs != plan[0]:
+        return stock
+
+    def quantize(rows, kwargs):
+        if not rows.is_contiguous():
+            return stock(rows, kwargs)
+        try:
+            return _h3_fp16_launch(rows, plan[1], plan[2])
+        except Exception as exc:
+            from .diffusion_batched import is_oom_error
+            if is_oom_error(exc):
+                raise
+        return stock(rows, kwargs)
+
+    return quantize
 
 
 def reference_act_quant(x2d: Any) -> tuple:

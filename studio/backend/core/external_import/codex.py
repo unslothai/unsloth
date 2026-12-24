@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Codex text: message events or completed items, not response_item (injected context)."""
+"""Codex text: message events or completed items, not response_item (injected context),
+except the user's ``!`` shell records, which exist only there."""
 
 from __future__ import annotations
 
@@ -41,6 +42,11 @@ _META: dict[Path, dict] = {}
 _BY_ROLLOUT_ID: dict[Path, dict[str, Path]] = {}
 _NAMES: dict[Path, dict[str, list[str]]] = {}
 _NAMES_TAIL_BYTES = 8 << 20
+_SHELL = re.compile(
+    r"<user_shell_command>\n<command>\n(.*?)\n</command>\n<result>\nExit code: (-?\d+)\n"
+    r"(?:.*?\n)?Output:\n(.*)\n</result>\n</user_shell_command>",
+    re.S,
+)
 
 
 def _meta(path: Path) -> dict:
@@ -229,6 +235,30 @@ def _turn(text: str, images: list[str]) -> list[dict]:
     )
 
 
+def _shell(record: str) -> str | None:
+    match = _SHELL.fullmatch(record.strip())
+    if match is None:
+        return None
+    command, code, output = match.groups()
+    output = output.strip("\n")
+    fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", output)), default = 0))
+    text = f"!{command}" + (f"\n\n{fence}\n{output}\n{fence}" if output.strip() else "")
+    return text + (f"\n\nCommand exited with code {code}" if code != "0" else "")
+
+
+def _prompt_text(line: dict) -> str | None:
+    payload = line.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    if (line.get("type"), payload.get("type")) == ("event_msg", "user_message"):
+        return str(payload.get("message") or "").strip()
+    item = payload.get("item")
+    if isinstance(item, dict) and item.get("type") == "UserMessage":
+        content = [part for part in item.get("content") or [] if isinstance(part, dict)]
+        return "".join(str(part.get("text") or "") for part in content).strip()
+    return None
+
+
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     file_created, file_updated = file_times_ms(path)
     revision = session_id_of(path)
@@ -239,9 +269,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     images: list[str] = []
     pictured: set[str] = set()
     made: set[str] = set()
+    shells: set[str] = set()
     ends = [0]
     drawn = [0]
-    for position, (origin, ordinal, line) in enumerate(_records(path)):
+    records = _records(path)
+    for position, (origin, ordinal, line) in enumerate(records):
         payload = line.get("payload")
         if not isinstance(payload, dict):
             continue
@@ -251,16 +283,27 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         message_id = stable_id("codex", session_id, origin, str(ordinal), length = 16)
         item = payload.get("item") if kind == ("event_msg", "item_completed") else None
         if kind == ("response_item", "message") and payload.get("role") == "user":
-            # The image bytes are only here; the turn's event that follows names just a path.
-            images = [
-                str(part["image_url"])
-                for part in payload.get("content") or []
-                if isinstance(part, dict)
-                and part.get("type") == "input_image"
-                and str(part.get("image_url") or "").startswith("data:image/")
-            ]
-            continue
-        if kind in (("event_msg", "user_message"), ("event_msg", "agent_message")):
+            content = [part for part in payload.get("content") or [] if isinstance(part, dict)]
+            text = "".join(str(part.get("text") or "") for part in content)
+            meta = payload.get("internal_chat_message_metadata_passthrough")
+            kinds = meta.get("content_item_kinds") if isinstance(meta, dict) else None
+            # A pasted record is a prompt: newer rollouts tag its kinds; older ones may repeat it in the next event.
+            typed = isinstance(kinds, list) and "shell.user_command" not in kinds
+            following = records[position + 1][2] if position + 1 < len(records) else {}
+            if not isinstance(kinds, list) and _prompt_text(following) == text.strip():
+                typed = True
+            if typed or (shell := _shell(text)) is None:
+                images = [
+                    str(part["image_url"])
+                    for part in content
+                    if part.get("type") == "input_image"
+                    and str(part.get("image_url") or "").startswith("data:image/")
+                ]
+                continue
+            # Kept verbatim: blank lines in a command or its output are part of it.
+            role, parts = "user", [{"type": "text", "text": shell}]
+            shells.add(message_id)
+        elif kind in (("event_msg", "user_message"), ("event_msg", "agent_message")):
             role = "user" if payload["type"] == "user_message" else "assistant"
             attached = payload.get("images") or payload.get("local_images")
             parts = _turn(str(payload.get("message") or ""), images if attached else [])
@@ -336,20 +379,28 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     base = revision.partition(":")[0]
     # An ":images" mark predates generated images.
     earlier = {revision: ends, f"{base}:images": drawn} if made else {revision: ends}
-    fallback = title_from(first_user_text(messages), "Codex session")
+    prompts = [m for m in messages if m["id"] not in shells]
+    fallback = title_from(first_user_text(prompts) or first_user_text(messages), "Codex session")
     names = [title_from(name, "") for name in _thread_names(_home_of(path)).get(session_id, [])]
+    tag = "shell" if shells else "generated" if made else "images" if pictured else ""
     return Transcript(
         session_id = session_id,
         thread_id = thread_id,
         title = names[-1] if names else fallback,
-        auto_titles = frozenset({fallback, *names}),
+        auto_titles = frozenset({fallback, title_from(first_user_text(messages), ""), *names}),
         created_at_ms = messages[0]["createdAt"] if messages else file_created,
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, file_updated),
         messages = messages,
-        revision = f"{base}:generated" if made else f"{base}:images" if pictured else revision,
+        revision = f"{base}:{tag}" if tag else revision,
         inherited = inherited,
-        reread = frozenset(reread | pictured),
-        earlier = earlier if pictured else {},
+        reread = frozenset(shells or reread | pictured),
+        skipped = {
+            reader: frozenset(shells | ids)
+            for reader, ids in (("", reread | pictured), ("items", pictured), ("images", made))
+        }
+        if shells
+        else {},
+        earlier = earlier if pictured and not shells else {},
     )
 
 

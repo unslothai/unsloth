@@ -100,6 +100,8 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   // Same: appended unpinned, so assistant-only users see no change.
   "characters",
   "monitor",
+  // Appended unpinned like the rows above, so saved layouts keep their order.
+  "assistants",
 ] as const;
 
 export type SidebarNavItemId = (typeof SIDEBAR_NAV_ITEM_IDS)[number];
@@ -148,6 +150,7 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   translate: false,
   characters: false,
   monitor: false,
+  assistants: false,
 };
 
 /** Every previously shipped layout, so a migration can tell an untouched install from an
@@ -553,7 +556,6 @@ interface AppearanceCustomState {
   addImportedFont: (font: ImportedFont) => void;
   removeImportedFont: (name: string) => void;
   replaceAll: (next: AppearanceCustomization) => void;
-  resetAll: () => void;
 }
 
 export const useAppearanceCustomStore = create<AppearanceCustomState>()(
@@ -612,7 +614,6 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
           customization: sanitizeCustomization(next),
           replacedRevision: state.replacedRevision + 1,
         })),
-      resetAll: () => set({ customization: DEFAULT_CUSTOMIZATION }),
     }),
     {
       name: "unsloth_appearance_customization",

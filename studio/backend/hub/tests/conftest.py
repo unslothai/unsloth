@@ -4,6 +4,16 @@
 import itertools
 import sys
 import types
+from pathlib import Path
+
+# A run that hides every GPU never opens one; before anything can import torch or load the driver.
+for _up in Path(__file__).resolve().parents:
+    if (_up / "tests" / "_shared" / "hidden_gpu_guard.py").is_file():
+        sys.path.insert(0, str(_up / "tests" / "_shared"))
+        import hidden_gpu_guard
+
+        hidden_gpu_guard.install()
+        break
 
 
 class _BaseModel:
@@ -105,16 +115,18 @@ _stub_unless_installed(
         UploadFile = object,
     ),
 )
-sys.modules.setdefault(
-    "loggers",
-    types.SimpleNamespace(get_logger = lambda *args, **kwargs: _DummyLogger()),
-)
-sys.modules.setdefault(
+# The real loggers package is importable from studio/backend, and core.training imports loggers.job_errors
+# from it; a flat stub here made that import fail whenever these tests ran before anything loaded loggers.
+_stub_unless_installed(
     "structlog",
     types.SimpleNamespace(
         BoundLogger = _DummyLogger,
         get_logger = lambda *args, **kwargs: _DummyLogger(),
     ),
+)
+_stub_unless_installed(
+    "loggers",
+    types.SimpleNamespace(get_logger = lambda *args, **kwargs: _DummyLogger()),
 )
 
 

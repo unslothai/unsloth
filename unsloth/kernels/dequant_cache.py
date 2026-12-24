@@ -506,6 +506,7 @@ def _on_optimizer_step(optimizer, args, kwargs):
 
 try:
     from torch.optim.optimizer import register_optimizer_step_post_hook
+    _on_optimizer_step._unsloth_step_observer = True
     register_optimizer_step_post_hook(_on_optimizer_step)
 except Exception:
     pass
@@ -994,7 +995,32 @@ def _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows):
     )
 
 
+try:
+    from unsloth_zoo import kept_outputs as _KEPT
+except Exception:
+    _KEPT = None
+
+# Not unsloth_zoo's LINEARS, which stays set after any offloaded load.
+KEEPING = [False]
+
+
+def keeps_linear(inputs):
+    return KEEPING[0] and inputs >= _KEPT.LINEAR_MIN_INPUTS and GGUF_OPS_SYMBOLIC
+
+
 def _gguf_mm_impl(x, packed, ggml_type, shape, inverse, bias, transposed):
+    if transposed or not KEEPING[0]:
+        return _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed)
+    kind = _KEPT.linear_kind(shape[0], shape[1])
+    kept = _KEPT.take(kind, [(x.shape[0], shape[0])], x.dtype)
+    if kept is not None:
+        return kept[0].read()
+    y = _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed)
+    _KEPT.keep(kind, [y])
+    return y
+
+
+def _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed):
     if _gguf_cacheable(packed, x.dtype):
         W = _gguf_lookup(packed, ggml_type, shape, x.dtype, inverse, x.shape[0])
         if W is not None:
