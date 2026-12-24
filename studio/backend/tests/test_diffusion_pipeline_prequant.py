@@ -2175,6 +2175,32 @@ def test_a_family_measured_slow_eager_compiles_bf16_from_render_1(
         assert reason in status["resolved"]["speed_mode"]["reason"]
 
 
+@pytest.mark.parametrize("weight, expect_speed", [(0.8, "off"), (0.0, "default")])
+@pytest.mark.parametrize("why", ["family", "small"])
+def test_a_16_bit_load_with_a_lora_stays_eager(
+    fake_runtime, monkeypatch, why, weight, expect_speed
+):
+    """A compiled 16-bit model takes no LoRA: compiled from render 1, it refused every picture of this load."""
+    backend, spy = _load_backend(monkeypatch)
+    _small_dit_kept_bf16(
+        monkeypatch, dmod.SMALL_DIT_BF16_WHEN_RESIDENT if why == "small" else "measured: no faster"
+    )
+    monkeypatch.setattr(
+        dmod,
+        "compile_from_render_one_reason",
+        lambda _fam: "host-bound" if why == "family" else None,
+    )
+    _load(
+        backend,
+        loras = [("someone/style", weight)],
+        _pipeline_prequant_planned = None,
+        _pipeline_prequant_skipped = (),
+    )
+    assert spy.quantised == [] and spy.seeds == []
+    assert backend._state.speed_mode == expect_speed
+    assert backend._state.speed_deferred is (expect_speed == "off")
+
+
 def test_only_moss_image_carries_the_render_1_compile_reason():
     from core.inference.diffusion_families import _FAMILIES
     from core.inference.family_profile import compile_from_render_one_reason

@@ -15845,6 +15845,7 @@ class DiffusionBackend:
                         and speed_mode is None
                         and effective_speed == SPEED_OFF
                         and not comfy_compile
+                        and not _has_active_lora(loras)
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
                         and not fp16_compile_explicit_only(target)
                     ):
@@ -15853,10 +15854,12 @@ class DiffusionBackend:
                             "place of the INT8 default, which compiled from render 1 too)"
                         )
                         effective_speed = SPEED_DEFAULT
-                    # A family whose eager path is measured far slower than compiled skips the deferred profile.
+                    # A family whose eager path is measured far slower than compiled skips the deferred profile. Not with a
+                    # LoRA in the load: a compiled 16-bit model takes none, so every picture would be refused.
                     compile_first_reason = (
                         compile_from_render_one_reason(fam)
                         if speed_mode is None
+                        and not _has_active_lora(loras)
                         and effective_speed == SPEED_OFF
                         and transformer_quant_engaged is None
                         and not comfy_compile
