@@ -680,7 +680,7 @@ def _runtime_read_paths(
     alias: str | None = None,
 ) -> tuple[str, ...]:
     """Find runtime roots from the interpreter; exclude both workdir spellings BEFORE resolving."""
-    prefixes = runtime_prefixes()
+    prefixes = runtime_prefixes(workdir)
     candidates: list[str] = [
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_site"),
     ]

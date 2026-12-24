@@ -1514,6 +1514,19 @@ def test_a_uv_minor_version_link_is_bound_when_no_prefix_names_it(tmp_path, monk
     assert str(linked / "lib") in paths, paths
 
 
+def test_a_link_to_a_runtime_inside_the_workdir_is_not_bound(tmp_path, monkeypatch):
+    runtime = tmp_path / "python" / "cpython-3.13.18-linux-x86_64-gnu"
+    link, secret = tmp_path / "links" / "py", tmp_path / "secret"
+    link.parent.mkdir()
+    secret.mkdir()
+    link.symlink_to(runtime)
+    _uv_python(tmp_path, monkeypatch, "links/py/bin/python3.13")
+    # A tool can write here.
+    (runtime / "libexec").symlink_to(secret)
+    paths = sandbox_linux._runtime_read_paths(str(tmp_path / "python"), ("/usr/lib",))
+    assert not any(path.startswith((str(link), str(secret))) for path in paths), paths
+
+
 def test_a_base_executable_outside_the_runtime_does_not_bind_its_directory(tmp_path, monkeypatch):
     (tmp_path / "home" / "lib").mkdir(parents = True)
     paths = _uv_python(tmp_path, monkeypatch, "home/bin/python3.13")

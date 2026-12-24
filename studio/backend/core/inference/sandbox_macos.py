@@ -416,7 +416,7 @@ def runtime_read_paths(workdir: str | None = None) -> tuple[str, ...]:
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_site"),
     ]
     # Subdirectories, never the prefix (``python -m venv .`` would expose .env).
-    for prefix in runtime_prefixes():
+    for prefix in runtime_prefixes(workdir):
         candidates.extend(
             posixpath.join(prefix, name)
             for name in ("bin", "include", "lib", "lib64", "libexec", "pyvenv.cfg", "ssl")

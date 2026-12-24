@@ -398,6 +398,8 @@ def test_a_uv_minor_version_link_is_readable_when_no_prefix_names_it(tmp_path, m
         monkeypatch.setattr(sys, name, str(patch))
     monkeypatch.setattr(sys, "_base_executable", str(linked / "bin" / "python3.13"))
     assert str(linked / "bin") in backend.runtime_read_paths()
+    # A runtime the tools can write to stays out by its own path.
+    assert str(linked / "bin") not in backend.runtime_read_paths(str(patch))
 
 
 def test_runtime_read_paths_cover_the_interpreter_and_the_site_shim():
