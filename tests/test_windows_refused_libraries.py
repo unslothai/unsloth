@@ -84,6 +84,7 @@ def windows(monkeypatch):
     monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
     monkeypatch.setitem(sys.modules, "huggingface_hub.utils._runtime", None)
     del sys.modules["huggingface_hub.utils._runtime"]
+    monkeypatch.delitem(sys.modules, "triton.runtime.build", raising = False)
     module = _load()
     with monkeypatch.context() as patch:
         patch.setattr(sys, "platform", "win32")
@@ -568,6 +569,15 @@ def test_triton_loads_the_signed_helper_and_builds_only_what_is_missing(
     assert cuda.signed and amd.signed
     assert amd.libhip == r"C:\venv\torch\lib\amdhip64_7.dll"
     assert newer == ("built here", "cuda_utils") and other == ("built here", "something_else")
+
+
+def test_a_triton_imported_before_unsloth_gets_the_signed_helper_too(windows, monkeypatch):
+    build = SimpleNamespace(_compile_so = lambda src, **kwargs: "built here")
+    monkeypatch.setitem(sys.modules, "triton.runtime.build", build)
+    monkeypatch.setattr(ExtensionFileLoader, "create_module", lambda self, spec: None)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _load().install() is True
+    assert getattr(build._compile_so, windows.module._MARK, False)
 
 
 def test_triton_builds_its_own_helper_when_the_signed_one_does_not_load(

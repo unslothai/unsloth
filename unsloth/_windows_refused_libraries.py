@@ -382,5 +382,7 @@ def install():
     _wrap_ctypes(ctypes)
     if _HUB_RUNTIME in sys.modules:
         _check_hf_xet(sys.modules[_HUB_RUNTIME])
+    if _TRITON_BUILD in sys.modules:
+        _use_signed_triton_helper(sys.modules[_TRITON_BUILD])
     sys.meta_path.insert(0, _Finder())
     return True

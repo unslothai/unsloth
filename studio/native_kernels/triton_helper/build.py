@@ -92,6 +92,8 @@ def sources(cache, work):
     for version, digest in TRITON.items():
         (url,) = [f["url"] for f in index["releases"][version] if f["digests"]["sha256"] == digest]
         wheel = _get(url, digest, cache)
+        (licence,) = [n for n in wheel.namelist() if n.endswith(".dist-info/licenses/LICENSE")]
+        (work / "LICENSE").write_bytes(wheel.read(licence))
         for helper, backend in HELPERS.items():
             folder = f"triton/backends/{backend}/"
             source = wheel.read(folder + "driver.c")
@@ -210,7 +212,7 @@ def compile_all(platform, found, cache, work):
     return built
 
 
-def pack(platform, built, out):
+def pack(platform, built, out, licence):
     info = f"{NAME}-{VERSION}.dist-info"
     files = {
         f"{NAME}/__init__.py": b'"""Triton\'s C helper for Windows, built and signed by Unsloth (studio/native_kernels/triton_helper)."""\n',
@@ -220,6 +222,7 @@ def pack(platform, built, out):
             "Summary: Triton's C helper for Windows, prebuilt and signed for Smart App Control\n"
             "License: MIT\nRequires-Python: >=3.11\n"
         ).encode(),
+        f"{info}/LICENSE": licence,
         f"{info}/WHEEL": f"Wheel-Version: 1.0\nGenerator: unsloth\nRoot-Is-Purelib: false\nTag: py3-none-{platform}\n".encode(),
     }
     record = "".join(
@@ -259,7 +262,7 @@ def main():
             cache,
             args.work,
         )
-        path = pack(platform, built, args.out)
+        path = pack(platform, built, args.out, (args.work / "LICENSE").read_bytes())
         print(path, len(built), "files", path.stat().st_size, "bytes")
 
 
