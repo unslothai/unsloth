@@ -30,38 +30,11 @@ from typing import Callable, Dict, List, Optional
 import torch
 from transformers import TrainerCallback
 
+from .precision.selectors import decoder_layers
+
 __all__ = ["ActivationCaptureCallback"]
 
 _ROWS = 2048
-
-
-_NON_TEXT_PARTS = (
-    "vision",
-    "visual",
-    "image",
-    "audio",
-    "speech",
-    "vit",
-    "siglip",
-    "mm_projector",
-    "multi_modal",
-)
-
-
-def _text_decoder_layers(model):
-    found = []
-    for name, module in model.named_modules():
-        parts = name.split(".")
-        if parts[-1] != "layers" or not isinstance(module, torch.nn.ModuleList) or len(module) == 0:
-            continue
-        if any(tag in part.lower() for part in parts[:-1] for tag in _NON_TEXT_PARTS):
-            continue
-        found.append((name, module))
-    if not found:
-        return None
-    # A multimodal model's text stack sits under language_model; otherwise the outermost list wins.
-    found.sort(key = lambda nm: ("language_model" not in nm[0], nm[0].count("."), -len(nm[1])))
-    return found[0][1]
 
 
 class ActivationCaptureCallback(TrainerCallback):
@@ -74,9 +47,11 @@ class ActivationCaptureCallback(TrainerCallback):
         pinned_channels: int = 8,
         seed: int = 42,
     ):
-        self._layers = _text_decoder_layers(model)
-        if self._layers is None:
-            raise ValueError("ActivationCaptureCallback: no decoder `.layers` found on the model.")
+        # The language decoder of any family, not a vision tower or a text encoder.
+        name, _ = decoder_layers(model)
+        if not name:
+            raise ValueError("ActivationCaptureCallback: no decoder layers found on the model.")
+        self._layers = model.get_submodule(name)
         self._on_capture = on_capture
         self._captures = captures
         self._max_channels = max_channels
@@ -84,7 +59,8 @@ class ActivationCaptureCallback(TrainerCallback):
         self._seed = seed
         self._hooks: List[torch.utils.hooks.RemovableHook] = []
         # One (rows, sum of |x|) per forward. DataParallel replicas append from their own threads and devices.
-        self._sums: Dict[int, list] = {}
+        # An out-of-memory retry (_step_state in models/_utils.py) drops the failed attempt's entries.
+        self._activation_sums: Dict[int, list] = {}
         self._channels: Optional[List[int]] = None
         self._pinned: List[int] = []
 
@@ -94,9 +70,9 @@ class ActivationCaptureCallback(TrainerCallback):
         step = state.global_step
         interval = max(1, state.max_steps // self._captures)
         if step % interval == 0 or step == state.max_steps - 1:
-            self._sums = {i: [] for i in range(len(self._layers))}
+            self._activation_sums = {i: [] for i in range(len(self._layers))}
             self._hooks = [
-                layer.register_forward_hook(self._make_hook(self._sums[i]))
+                layer.register_forward_hook(self._make_hook(self._activation_sums[i]))
                 for i, layer in enumerate(self._layers)
             ]
 
@@ -135,11 +111,11 @@ class ActivationCaptureCallback(TrainerCallback):
 
     def _emit(self, step):
         means = {}
-        for i, parts in self._sums.items():
+        for i, parts in self._activation_sums.items():
             if parts:
                 total = sum(part.cpu() for _, part in parts)
                 means[i] = total / sum(rows for rows, _ in parts)
-        self._sums = {}
+        self._activation_sums = {}
         if not means:
             return
         if self._channels is None:

@@ -3,27 +3,37 @@
 
 """Activation snapshots: which layers, steps and channels are recorded, and that each token counts once."""
 
-import importlib.util
+import importlib
+import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
+import transformers
 from torch.utils.checkpoint import checkpoint
 
-_SRC = Path(__file__).resolve().parents[1] / "unsloth" / "activation_capture.py"
-_spec = importlib.util.spec_from_file_location("activation_capture_under_test", _SRC)
-ac = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(ac)
+
+def _load_capture():
+    """unsloth/activation_capture.py and the selectors it uses, without the unsloth package import."""
+    package = types.ModuleType("_capture_under_test")
+    package.__path__ = [str(Path(__file__).resolve().parents[1] / "unsloth")]
+    sys.modules[package.__name__] = package
+    return importlib.import_module("_capture_under_test.activation_capture")
+
+
+ac = _load_capture()
 
 
 class _Layer(torch.nn.Module):
     def __init__(self, width):
         super().__init__()
-        self.scale = torch.nn.Parameter(torch.ones(width))
+        self.proj = torch.nn.Linear(width, width, bias = False)
+        torch.nn.init.eye_(self.proj.weight)
 
     def forward(self, x):
-        return (x * self.scale,)
+        return (x * self.proj.weight.diagonal(),)
 
 
 class _Model(torch.nn.Module):
@@ -135,46 +145,63 @@ def test_data_parallel_replicas_match_one_gpu():
     assert one == two
 
 
-class _Text(torch.nn.Module):
-    pass
-
-
-class _Vision(torch.nn.Module):
-    pass
-
-
-def _stack(cls, n):
-    return torch.nn.ModuleList([cls() for _ in range(n)])
-
-
-def _node(**children):
-    m = torch.nn.Module()
-    for name, child in children.items():
-        setattr(m, name, child)
-    return m
-
-
-LAYOUTS = {
-    # Idefics3 / SmolVLM keep the text decoder under text_model.
-    "text_model": _node(
-        vision_model = _node(encoder = _node(layers = _stack(_Vision, 4))),
-        text_model = _node(layers = _stack(_Text, 2)),
-    ),
-    "vision_first": _node(
-        vision_tower = _node(layers = _stack(_Vision, 6)),
-        language_model = _node(layers = _stack(_Text, 2)),
-    ),
-    "audio": _node(audio_tower = _node(layers = _stack(_Vision, 3)), layers = _stack(_Text, 2)),
-    "plain": _node(layers = _stack(_Text, 2)),
+TEXT = {
+    "vocab_size": 64,
+    "hidden_size": 32,
+    "intermediate_size": 64,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 2,
+    "num_key_value_heads": 2,
+}
+VISION = {
+    "hidden_size": 32,
+    "intermediate_size": 64,
+    "num_hidden_layers": 4,
+    "num_attention_heads": 2,
+    "image_size": 28,
+    "patch_size": 14,
 }
 
 
-@pytest.mark.parametrize("layout", LAYOUTS)
-def test_the_text_decoder_layers_are_hooked(layout):
-    cb = ac.ActivationCaptureCallback(_node(model = LAYOUTS[layout]), None)
-    assert {type(layer) for layer in cb._layers} == {_Text}
+def _llama():
+    return transformers.LlamaForCausalLM(transformers.LlamaConfig(**TEXT))
 
 
-def test_a_model_without_a_text_stack_is_refused():
+def _llava():
+    return transformers.LlavaForConditionalGeneration(
+        transformers.LlavaConfig(
+            vision_config = transformers.CLIPVisionConfig(**VISION),
+            text_config = transformers.LlamaConfig(**TEXT),
+        )
+    )
+
+
+def _bart():
+    return transformers.BartForConditionalGeneration(
+        transformers.BartConfig(
+            vocab_size = 64,
+            d_model = 32,
+            encoder_layers = 2,
+            decoder_layers = 2,
+            encoder_attention_heads = 2,
+            decoder_attention_heads = 2,
+            encoder_ffn_dim = 64,
+            decoder_ffn_dim = 64,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "build, layer",
+    [(_llama, "LlamaDecoderLayer"), (_llava, "LlamaDecoderLayer"), (_bart, "BartDecoderLayer")],
+)
+def test_the_language_decoder_is_hooked(build, layer):
+    with torch.device("meta"):
+        model = build()
+    cb = ac.ActivationCaptureCallback(model, None)
+    assert [type(m).__name__ for m in cb._layers] == [layer] * 2
+
+
+def test_a_model_without_decoder_layers_is_refused():
     with pytest.raises(ValueError, match = "no decoder"):
-        ac.ActivationCaptureCallback(_node(vision_tower = _node(layers = _stack(_Vision, 2))), None)
+        ac.ActivationCaptureCallback(torch.nn.Linear(2, 2), None)

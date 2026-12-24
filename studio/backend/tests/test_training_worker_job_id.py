@@ -86,7 +86,7 @@ def _attach(
 
     if model is None:
         model = torch.nn.Module()
-        model.layers = torch.nn.ModuleList([torch.nn.Linear(2, 2)])
+        model.layers = torch.nn.ModuleList([torch.nn.Sequential(torch.nn.Linear(2, 2))])
     trainer = SimpleNamespace(
         is_audio = is_audio, is_audio_vlm = False, model = model, extra_hf_callbacks = []
     )

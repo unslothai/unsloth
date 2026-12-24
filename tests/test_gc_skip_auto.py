@@ -1088,6 +1088,39 @@ def test_oom_retry_leaves_no_trace_of_the_failed_attempt(where):
     assert stats["num_batches_tracked"] == 1 and all(torch.equal(stats[k], once[k]) for k in once)
 
 
+@pytest.mark.parametrize("where", ["forward", "backward"])
+def test_activation_capture_forgets_the_attempt_that_ran_out_of_memory(monkeypatch, where):
+    import importlib
+    import sys
+    import types
+
+    package = types.ModuleType("_capture_under_test")
+    package.__path__ = [os.path.dirname(os.path.dirname(UTILS))]
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    capture = importlib.import_module("_capture_under_test.activation_capture")
+    ns, _ = _load()
+    draw = torch.Generator().manual_seed(1)
+    micro = [torch.randint(0, 128, (2, 16), generator = draw) for _ in range(2)]
+
+    def run(fails):
+        model, _, trainer, step = _oom_case(ns, where)
+        seen = {}
+        callback = capture.ActivationCaptureCallback(model, seen.__setitem__)
+        trainer.callback_handler = types.SimpleNamespace(callbacks = [callback])
+        if not fails:
+            trainer._full = lambda *_: None
+        state = types.SimpleNamespace(global_step = 0, max_steps = 1)
+        callback.on_step_begin(None, state, None)
+        for ids in micro:
+            step(ids)
+        state.global_step = 1
+        callback.on_step_end(None, state, None)
+        assert trainer.steps == (3 if fails else 2)
+        return seen
+
+    assert run(True) == run(False)
+
+
 @pytest.mark.parametrize(
     "case, steps", [("none_kept", 1), ("grpo", 1), ("no_planner", 1), ("does_not_help", 2)]
 )

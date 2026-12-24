@@ -15593,12 +15593,19 @@ def _step_state(trainer):
         torch.get_rng_state(),
         torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None,
         [(b, b.detach().clone()) for m in norms for b in m._buffers.values() if b is not None],
+        [
+            (sums, len(sums))
+            for callback in getattr(held.get("callback_handler"), "callbacks", ())
+            for sums in getattr(callback, "_activation_sums", {}).values()
+        ],
     )
 
 
 def _restore_step_state(trainer, state):
-    metrics, cpu, cuda, buffers = state
+    metrics, cpu, cuda, buffers, activation_sums = state
     trainer.__dict__.update(metrics)
+    for sums, before in activation_sums:
+        del sums[before:]
     torch.set_rng_state(cpu)
     if cuda is not None:
         torch.cuda.set_rng_state_all(cuda)
@@ -15657,7 +15664,7 @@ def _checkpoint_calls_start_over(recount):
 
 def _step_draws_random(trainer, state):
     """Dropout: rows alone draw other masks than the batch, so loss and random state would differ."""
-    _, cpu, cuda, _ = state
+    _, cpu, cuda, *_ = state
     if not torch.equal(cpu, torch.get_rng_state()):
         return True
     if cuda is not None and any(

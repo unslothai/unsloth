@@ -6,6 +6,7 @@ block swap): the trained LoRA weights and logged losses are bitwise those of sta
 with an active swap and an eligible trainer, UNSLOTH_OFFLOAD_LAYER_MAJOR = 0 runs none, and auto turns on only after
 measured copy stalls."""
 
+import importlib
 import importlib.util
 import os
 import sys
@@ -271,11 +272,10 @@ def test_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch
 
 def test_only_the_steps_activation_capture_records_run_without_a_window(ga, tmp_path, monkeypatch):
     mod, engine = ga
-    spec = importlib.util.spec_from_file_location(
-        "unsloth.activation_capture", os.path.join(_ROOT, "unsloth", "activation_capture.py")
-    )
-    capture = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(capture)
+    package = types.ModuleType("_capture_under_test")
+    package.__path__ = [os.path.join(_ROOT, "unsloth")]
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    capture = importlib.import_module("_capture_under_test.activation_capture")
     runs = []
     for mode in ("0", "1"):
         seen = {}
