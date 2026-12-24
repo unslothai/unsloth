@@ -252,7 +252,7 @@ def _train(
         text = []
         for log in logs:
             log.seek(0)
-            text.append(log.read()[-3000:])
+            text.append(log.read()[-12000:])
             log.close()
     assert codes == [0] * stages, "\n".join(text)
     return [torch.load(f"{out}.{rank}", weights_only = False) for rank in range(stages)]
@@ -308,8 +308,9 @@ def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
 @pytest.mark.parametrize("case", list(CASES))
 @pytest.mark.parametrize("family", ("qwen3", *FAMILIES))
 def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
-    """A first micro-batch without padding, so without a mask, then padded ones (a stage runs them all forward before
-    the first one's recompute), and router logits recorded inside the compiled block: both ended in a CheckpointError."""
+    """A first micro-batch without padding, so without a mask, then padded ones: a stage runs them all forward before
+    the first one's recompute, which then got a later batch's mask (CheckpointError). And router logits recorded inside
+    the compiled block: the trial call counted as extra routers, and a recompute compiled a graph of its own."""
     pytest.importorskip("torch.distributed.pipelining")
     trl = pytest.importorskip("trl")
     from packaging.version import Version
