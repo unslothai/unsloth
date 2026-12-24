@@ -6,7 +6,13 @@ import types
 
 import pytest
 
-from core.inference import diffusion_small_host, sd_cpp_args, sd_cpp_backend, sd_cpp_multigpu
+from core.inference import (
+    diffusion_small_host,
+    sd_cpp_args,
+    sd_cpp_backend,
+    sd_cpp_engine,
+    sd_cpp_multigpu,
+)
 from core.inference import video as v
 from core.inference import video_minimax_h3 as h3
 from utils import host_memory
@@ -347,8 +353,7 @@ def test_h3_load_on_a_mac_commits_no_cpu_encoder(monkeypatch, tmp_path, mode, ra
         return str(path)
 
     binary = tmp_path / "sd-cli"
-    binary.write_text("#!/bin/sh\n", encoding = "utf-8")
-    binary.chmod(0o755)
+    binary.write_text("", encoding = "utf-8")
     helps = "stable-diffusion.cpp version master\n  --mmap\n  --ref-video\n  --max-vram\n  --stream-layers\n"
     monkeypatch.delenv(h3.H3_NATIVE_FIT_ENV, raising = False)
     monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda *a: helps)
@@ -356,6 +361,7 @@ def test_h3_load_on_a_mac_commits_no_cpu_encoder(monkeypatch, tmp_path, mode, ra
     monkeypatch.setattr(sd_cpp_args, "mac_mmap_flags", lambda *a, **k: ["--mmap"])
     monkeypatch.setattr(sd_cpp_backend, "ensure_h3_sd_cpp_binary", lambda **k: str(binary))
     monkeypatch.setattr(sd_cpp_backend, "usable_or_recorded_failure", lambda b, *a: b)
+    monkeypatch.setattr(sd_cpp_engine.SdCppEngine, "version", lambda self, **k: "master")
     target = types.SimpleNamespace(backend = "mps", device = "mps", dtype = None)
     monkeypatch.setattr(v, "resolve_diffusion_device_target", lambda *a, **k: target)
     monkeypatch.setattr(v, "_h3_resident_free_bytes", lambda *a, **k: ram * GIB)
