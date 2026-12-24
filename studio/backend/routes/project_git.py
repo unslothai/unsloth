@@ -254,6 +254,7 @@ def open_worktree(project_id: str, body: WorktreeRequest):
     from core import chat_memory
     from routes.chat_history import _checked_project_folder, _project_out
     from storage import studio_db
+
     with _writing(project_id, files = False) as repo:
         source = studio_db.get_chat_project(project_id)
         made = project_git.add_worktree(repo, body.branch)
