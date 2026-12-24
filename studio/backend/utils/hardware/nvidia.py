@@ -423,7 +423,7 @@ def _nvidia_smi_executable() -> str:
 
 
 def run_smi(*args: str, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess:
-    """Every nvidia-smi launch: wherever the driver put it, no console window, no native-path secret."""
+    """Run nvidia-smi, found off PATH too, with no console window and no native-path secret."""
     return gpu_query.run_nvidia_smi(
         [_nvidia_smi_executable(), *args],
         capture_output = True,
