@@ -6,7 +6,8 @@
 hipBLASLt, Triton and MIOpen load each kernel onto the card at its first use, outside PyTorch: about 390 MiB at Krea-2's
 first picture on an R9700, 70 MiB at its third, which turns on TF32 and the compiled blocks. PyTorch keeps freed memory
 in its cache and gives nothing back for them, and on a card full to the last MiB hipBLASLt ends the process
-(``Hip error: 'out of memory'``). At its limit PyTorch gives the cache back and allocates again, as on a full card."""
+(``Hip error: 'out of memory'``). At its limit PyTorch gives the cache back and tries once more, then the allocation
+fails, as on a full card."""
 
 from __future__ import annotations
 
@@ -141,8 +142,9 @@ def give_up(device: Any) -> bool:
 
 
 def lift_for_decode(state: Any) -> bool:
-    """A clip's decode may use the whole card: at the limit PyTorch can flush its cache for one allocation after
-    another. A load's first clip keeps the limit, its decode loads kernels; the next clip is limited again."""
+    """A clip's decode may use the whole card. Over the limit an allocation fails, and PyTorch's MIOpen convolution then
+    silently takes a slower solution. A load's first clip keeps the limit, its decode loads kernels; the next clip is
+    limited again."""
     if not _LIMITED or not _done(state)["renders"]:
         return False
     index = _state_card(state)
