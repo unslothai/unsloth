@@ -348,9 +348,11 @@ def test_compiled_gradients_of_transposed_views_match_fp32(backend, head_dim):
     inputs = _qkv(300, 1, torch.bfloat16, "cuda", head_dim)
     q, k, v = (x.detach().transpose(1, 2).contiguous().requires_grad_() for x in inputs)
     lo, hi = ra._dense_intervals(1, 300, None, q.device)
-    out = torch.compile(_attend_views, backend = backend, fullgraph = True)(q, k, v, lo, hi)
-    grad = torch.randn_like(out)
-    got = (out, *torch.autograd.grad(out, (q, k, v), grad))
+    # torch's compile caches do not see an edit of the op's traced layout.
+    with torch._inductor.config.patch(force_disable_caches = True):
+        out = torch.compile(_attend_views, backend = backend, fullgraph = True)(q, k, v, lo, hi)
+        grad = torch.randn_like(out)
+        got = (out, *torch.autograd.grad(out, (q, k, v), grad))
     x = [t.detach().float().requires_grad_() for t in (q, k, v)]
     ref = _reference(*((t * 1.5).transpose(1, 2) for t in x), _keep((300,)).cuda())
     for a, b in zip(got, (ref, *torch.autograd.grad(ref, x, grad.float()))):
