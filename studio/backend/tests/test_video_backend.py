@@ -9234,7 +9234,14 @@ def _resolved_picture_references():
     return MiniMaxH3References(images = (object(),))
 
 
-def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch):
+@pytest.fixture
+def _no_keep_awake(monkeypatch):
+    """On Windows generate() also starts the keep-awake thread, which must not be a test's fake Thread."""
+    from utils import keep_awake
+    monkeypatch.setattr(keep_awake, "_kernel32", lambda: None)
+
+
+def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch, _no_keep_awake):
     import core.inference.video as video_mod
 
     backend = _h3_ref_backend(monkeypatch, [])
@@ -9282,7 +9289,7 @@ def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch):
     assert len(resolve_calls) == 2
 
 
-def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatch):
+def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatch, _no_keep_awake):
     """Keep the /v1/videos job id out of worker kwargs, or replays into generate() raise TypeError."""
     import core.inference.video as video_mod
 
