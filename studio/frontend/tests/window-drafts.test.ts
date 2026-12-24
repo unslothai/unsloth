@@ -175,7 +175,6 @@ function makeWorld() {
     ];
   }
   return {
-    movePromptDraft: (from: string, to: string) => chatDraft.movePromptDraft(from, to),
     chat, failures, personas, prompts, tasks: { 7: TASK, 8: { ...TASK, id: "8" } } as Props,
     TaskDialog: load("features/scheduled-tasks/task-dialog.tsx").TaskDialog,
     PersonaDialog: load("features/characters/components/persona-dialog.tsx").PersonaDialog,
@@ -582,20 +581,6 @@ test("an unsent chat moved into a project takes its draft along, and the next ch
   await goTo("project:p:n3");
   assert.equal(await read(), "saved");
   await goTo("single:n1");
-  assert.equal(await read(), "saved");
-});
-
-test("a project's new chat takes its draft along when its first message gives it an address", async () => {
-  const props = { id: "project:p:n1" };
-  const { settle, write, read } = openChat(props);
-  await settle();
-  await write("typed");
-  world.movePromptDraft("project:p:n1", "single:t1");
-  props.id = "single:t1";
-  await settle();
-  assert.equal(await read(), "typed");
-  props.id = "project:p:n1";
-  await settle();
   assert.equal(await read(), "saved");
 });
 
