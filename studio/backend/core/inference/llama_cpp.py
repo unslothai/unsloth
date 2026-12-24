@@ -67285,9 +67285,11 @@ class LlamaCppBackend:
             holder = (_auto or {}).get("document_holder")
             if holder is None or any(message is holder for message in fitted):
                 return fitted, truncation
-            # The fit took the turn holding the file, so this turn carries it and is fitted again.
+            # The fit took the file: this turn carries it, and older results make room instead.
             carried = carry_document(_auto, messages)
-            refitted = _fit_with_instruction_pins(messages, **fit)
+            anchors = {*(fit.pop("anchor_ids", None) or ()), id(carried)}
+            fit.pop("on_compacting", None)
+            refitted = _fit_with_instruction_pins(messages, anchor_ids = anchors, **fit)
             if (refitted[1] or {"fits": True}).get("fits") and any(
                 message is carried for message in refitted[0]
             ):
@@ -67316,7 +67318,7 @@ class LlamaCppBackend:
             and (
                 not (_auto and _auto.get("whole_document"))
                 or _mcp_auto
-                or _auto.get("document_holder")
+                or _auto["document_holder"] is not _auto["messages"][1]
             )
         )
         if not _retry_whole_document:

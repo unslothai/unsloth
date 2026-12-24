@@ -8459,14 +8459,19 @@ def test_a_long_document_is_sent_once_and_keeps_the_cached_prompt(rag_conn, monk
             backend,
             messages,
             catalog,
-            max_tool_iterations = 4,
+            max_tool_iterations = 7,
             context_overflow = "truncate_oldest",
             context_policy = "rolling",
             rag_scope = {"thread_id": "t1", "context_length": 32_768},
         )
         return [payload["messages"] for payload in payloads]
 
-    (first,) = turn([{"role": "user", "content": "How many orders are there?"}])
+    asked = [{"role": "user", "content": "How many orders are there?"}]
+    if later == "tool_results":
+        # The first question holds on to its file as well.
+        prompts = turn(asked, searches = 5)
+        assert all(any(lines[-1] in str(m["content"]) for m in prompt) for prompt in prompts)
+    first = turn(asked)[0]
     if later == "evicted":
 
         def compacted(messages, *, count_tokens, **_kw):
@@ -8485,19 +8490,15 @@ def test_a_long_document_is_sent_once_and_keeps_the_cached_prompt(rag_conn, monk
         {"role": "assistant", "content": "215"},
         {"role": "user", "content": "And the last one?"},
     ]
-    sent = turn(chat, searches = 2 if later == "tool_results" else 0)
-    assert len(sent) == (3 if later == "tool_results" else 1)
+    sent = turn(chat, searches = 5 if later == "tool_results" else 0)
+    assert len(sent) == (6 if later == "tool_results" else 1)
     for prompt in sent:
         found = [m["content"] for m in prompt if m.get("name") == "search_knowledge_base"]
-        whole = sum(lines[-1] in text for text in found)
+        assert sum(lines[-1] in text for text in found) == 1
         if later == "evicted":
-            assert prompt[0]["content"] == "And the last one?" and len(found) == whole == 1
-        elif whole:
-            assert whole == 1 and prompt[: len(first)] == first
-        else:
-            # Two results took the file's room: the turn says so instead of pointing at nothing.
-            assert prompt is sent[-1] and found == [tools._DOCUMENT_GONE_NOTE]
+            assert prompt[0]["content"] == "And the last one?" and len(found) == 1
     if later != "evicted":
+        assert sent[0][: len(first)] == first
         assert [m["content"] for m in sent[0] if m["role"] == "tool"][1:] == [
             tools._DOCUMENT_ABOVE_NOTE
         ]

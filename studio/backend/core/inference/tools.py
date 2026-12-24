@@ -17294,7 +17294,6 @@ def carry_document(
     note, document = _DOCUMENT_ABOVE_NOTE, exchange["document"]
     if not fits:
         note, document = document, _DOCUMENT_GONE_NOTE
-    exchange["document_holder"] = None
     end = next(event for event in exchange["events"] if event["type"] == "tool_end")
     end["result"] = end["result"].replace(note, document, 1)
     carrier = next(
@@ -17303,6 +17302,7 @@ def carry_document(
     )
     if carrier is not None:
         carrier["content"] = carrier["content"].replace(note, document, 1)
+    exchange["document_holder"] = carrier if fits else None
     return carrier
 
 
@@ -17959,7 +17959,7 @@ def _build_rag_autoinject(
     built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
     built["whole_document"] = whole_document
-    built["document_holder"] = holder if whole_document else None
+    built["document_holder"] = (holder or built["messages"][1]) if whole_document and held else None
     built["document"] = held
     return built
 

@@ -1200,7 +1200,7 @@ def test_later_turns_point_to_the_long_file_already_in_the_chat(rag_conn, monkey
         chat.append({"role": "user", "content": f"question {turn}"})
         built = inf_tools.build_rag_autoinject(chat, scope, prompt_room = room)
         assert built["whole_document"] is True
-        assert (built["document_holder"] is chat[2]) if turn else built["document_holder"] is None
+        assert built["document_holder"] is (chat[2] if turn else built["messages"][1])
         if turn:
             assert _injected_text(built) == inf_tools._DOCUMENT_ABOVE_NOTE
         assert lines[-1] in built["events"][2]["result"]
@@ -1209,7 +1209,8 @@ def test_later_turns_point_to_the_long_file_already_in_the_chat(rag_conn, monkey
 
     _add_doc(rag_conn, store.thread_scope("t1"), "d2", "late.txt", "h2", ["added later"])
     built = inf_tools.build_rag_autoinject([*_convo()], scope, prompt_room = room)
-    assert "added later" in _injected_text(built) and built["document_holder"] is None
+    assert "added later" in _injected_text(built)
+    assert built["document_holder"] is built["messages"][1]
 
 
 def test_an_earlier_copy_is_found_when_a_character_costs_several_tokens(rag_conn, monkeypatch):
