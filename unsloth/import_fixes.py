@@ -16135,6 +16135,30 @@ def _ct_kv_cache_hook_outside_training(hook):
     return _kv_cache_attention_hook
 
 
+def fix_transformers_awq_gptqmodel_meta_import():
+    """gptqmodel 7.15.0 calls Tensor.item() at import, which fails on the meta device (fixed upstream after 7.15.0)."""
+    try:
+        from transformers.quantizers import quantizer_awq
+    except Exception:
+        return
+    if not hasattr(quantizer_awq, "is_gptqmodel_available"):
+        return
+    original = quantizer_awq.AwqQuantizer.validate_environment
+    if getattr(original, "_unsloth_gptqmodel_first", False):
+        return
+
+    @functools.wraps(original)
+    def validate_environment(self, *args, **kwargs):
+        try:
+            import gptqmodel  # noqa: F401
+        except Exception:
+            pass  # not installed: transformers raises its own error
+        return original(self, *args, **kwargs)
+
+    validate_environment._unsloth_gptqmodel_first = True
+    quantizer_awq.AwqQuantizer.validate_environment = validate_environment
+
+
 def fix_compressed_tensors_kv_cache_in_training():
     """Train FP8 / NVFP4 checkpoints with a `kv_cache_scheme` without rounding keys and values; inference still
     rounds. UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT=1 keeps the rounding in training."""

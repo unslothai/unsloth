@@ -29,6 +29,7 @@ searchable history that is gone), and needs `search_conversation` to be offerabl
 from __future__ import annotations
 
 import calendar
+import logging
 import os
 import re
 from collections import Counter
@@ -51,12 +52,20 @@ from core.inference.context_window import (
     prompt_budget,
     truncate_oldest_messages,
 )
-from core.inference.instruction_pin import _FUNCTION_WORDS, _has_non_text_part, is_substantive
+from core.inference.instruction_pin import (
+    _FUNCTION_WORDS,
+    _has_non_text_part,
+    is_substantive,
+    LATIN,
+    UNSPACED,
+)
 from core.inference.instruction_pin import _text_of as _user_text
 from core.inference.mcp_images import is_synthetic_image_turn
 
 if TYPE_CHECKING:
     from core.inference.turn_record import TurnRecord
+
+logger = logging.getLogger(__name__)
 
 # "rolling" is the old window, kept as A/B arm and escape hatch.
 CONTEXT_POLICY = os.environ.get("UNSLOTH_CONTEXT_POLICY", "checkpoint").strip().lower()
@@ -92,9 +101,9 @@ _TASK_UPDATE = re.compile(
     r"|\sinstead[.!?]?$",
     re.IGNORECASE,
 )
-_WORD = re.compile(r"[^\W\d_]+")
+_WORD = re.compile(rf"[{UNSPACED}]+|[{LATIN}]+|[^\W\d_{LATIN}{UNSPACED}]+")
 _ASKS = re.compile("[?？؟]")
-_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+_NO_SPACES = re.compile(rf"[{UNSPACED}]")
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
 # indent for a wrapped instruction's later lines, so it stays one bullet when read back
@@ -120,6 +129,7 @@ _NOT_SEARCHABLE = (
     "Everything else that was dropped is still stored, but you cannot retrieve it on this "
     "turn, so answer from what you have rather than saying you will look it up."
 )
+_NOT_KEPT = "Nothing else that was said there is kept, so answer from what you have."
 # only the delimiters themselves, so a user who writes about the feature is not mangled
 _DELIMITERS = re.compile(r"</?carried_forward>", re.IGNORECASE)
 # How the composer starts each attachment it appends after the typed words.
@@ -412,7 +422,7 @@ def _resolved(value):
 def render_checkpoint(
     items: list[str],
     *,
-    searchable: bool = True,
+    searchable: Optional[bool] = True,
     client_history: bool = False,
 ) -> str:
     if not items:
@@ -421,7 +431,7 @@ def render_checkpoint(
     lines = "\n".join(
         f"- {_SAID}{item}{_SAID_END}".replace("\n", "\n" + _CONTINUATION) for item in items
     )
-    tail = _SEARCHABLE if searchable else _NOT_SEARCHABLE
+    tail = _SEARCHABLE if searchable else _NOT_KEPT if searchable is None else _NOT_SEARCHABLE
     if client_history:
         tail = "The client is responsible for retaining the original transcript."
     return f"{_OPEN}\n{_HEADER}{tail}\n\n{lines}\n{_CLOSE}"
@@ -767,6 +777,71 @@ def _with_turns(
     return out
 
 
+def _with_block(
+    messages: list[dict],
+    kept: list[dict],
+    budget: int,
+    searchable,
+    estimate_message: Callable[[dict], int],
+    restated: set[int] = frozenset(),
+    client_history: bool = False,
+) -> tuple[list[dict], str]:
+    alive = {id(message) for message in kept} | restated
+    evicted = [message for message in messages if id(message) not in alive]
+    items = carried_forward_items(evicted, max_tokens = budget, estimate_message = estimate_message)
+    # Merge into ONE block so the cap bounds the system turn; keep merged, not dropped: the only copy.
+    prior = _block_items(
+        "".join(
+            _text_of(message) for message in kept if message.get("role") in ("system", "developer")
+        )
+    )
+    if prior:
+        # Client resubmissions can span many epochs. Rank their updates alongside fresh ones.
+        items = _recap(
+            prior + items,
+            max_tokens = budget,
+            max_items = MAX_ITEMS,
+            carried = len(prior),
+            client_history = client_history,
+            estimate_message = estimate_message,
+        )
+    if not items:
+        # The old block must still go: `_append_to_system` returns early on an empty block.
+        return _without_block(kept), ""
+    text = render_checkpoint(items, searchable = _resolved(searchable), client_history = client_history)
+    return _append_to_system(kept, text), text
+
+
+def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
+    """``fit`` only drops turns; what the user said in them stays in the system turn."""
+    fitted = fit(messages, **kwargs)
+    kept, truncation = fitted or (messages, None)
+    if not truncation or not truncation["fits"] or not truncation["dropped_messages"]:
+        return fitted
+    count_tokens = kwargs["count_tokens"]
+    estimate_message = kwargs.get("estimate_message", estimate_message_tokens)
+    prompt_target = prompt_budget(kwargs["context_length"], kwargs.get("max_tokens"))
+    budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
+
+    def with_requests(kept: list[dict]) -> list[dict]:
+        projected, block = _with_block(messages, kept, budget, None, estimate_message)
+        return projected if block else kept
+
+    try:
+        projected = with_requests(kept)
+        tokens = count_tokens(projected)
+        if tokens <= prompt_target:
+            return projected, {**truncation, "prompt_tokens_after": tokens}
+        kwargs["count_tokens"] = lambda kept: count_tokens(with_requests(kept))
+        kwargs["sticky_dropped"] = truncation["dropped_messages"]
+        shorter, truncated = fit(messages, **kwargs) or (messages, None)
+        if truncated and truncated["fits"]:
+            return with_requests(shorter), truncated
+    except Exception:  # noqa: BLE001 -- e.g. a template without a system role
+        logger.warning("Keeping the dropped requests failed", exc_info = True)
+    return fitted
+
+
 def fit_checkpoint_context(
     messages: list[dict],
     *,
@@ -849,39 +924,15 @@ def fit_checkpoint_context(
             return kept, ""
         if not with_block:
             return _without_block(kept), ""
-        alive = {id(message) for message in kept}
-        restated = {id(messages[index]) for span in spans for index in span}
-        evicted = [
-            message
-            for message in messages
-            if id(message) not in alive and id(message) not in restated
-        ]
-        items = carried_forward_items(evicted, max_tokens = budget, estimate_message = estimate_message)
-        # Merge into ONE block so the cap bounds the system turn; keep merged, not dropped: the only copy.
-        prior = _block_items(
-            "".join(
-                _text_of(message)
-                for message in kept
-                if message.get("role") in ("system", "developer")
-            )
+        return _with_block(
+            messages,
+            kept,
+            budget,
+            searchable,
+            estimate_message,
+            {id(messages[index]) for span in spans for index in span},
+            client_history,
         )
-        if prior:
-            # Client resubmissions can span many epochs. Rank their updates alongside fresh ones.
-            items = _recap(
-                prior + items,
-                max_tokens = budget,
-                max_items = MAX_ITEMS,
-                carried = len(prior),
-                client_history = client_history,
-                estimate_message = estimate_message,
-            )
-        if not items:
-            # The old block must still go: `_append_to_system` returns early on an empty block.
-            return _without_block(kept), ""
-        text = render_checkpoint(
-            items, searchable = _resolved(searchable), client_history = client_history
-        )
-        return _append_to_system(kept, text), text
 
     def _settle(
         kept: list[dict],
