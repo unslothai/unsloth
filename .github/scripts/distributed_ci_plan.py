@@ -1015,13 +1015,14 @@ def pack_files(
     seconds: dict,
     job_minutes: float,
     prefix = "affected",
+    most = None,
 ) -> list:
     """Matrix entries for tests/_shared/file_processes.py: whole files, the longest first, in jobs of equal length."""
     cost = {path: seconds.get(path, UNKNOWN_SECONDS) + FILE_SECONDS for path in tests}
     if not cost:
         return []
     count = max(1, math.ceil(sum(cost.values()) / 60 / FILE_WORKERS / job_minutes - 0.25))
-    jobs = [[0.0, i, []] for i in range(min(count, len(cost)))]
+    jobs = [[0.0, i, []] for i in range(min(count, len(cost), most or count))]
     for path in sorted(cost, key = lambda path: (-cost[path], path)):
         job = min(jobs)
         job[0] += cost[path]
@@ -1104,8 +1105,15 @@ def plan(
     if len(tests) > 0.85 * len(current):
         return everything
     seconds = {name: value["seconds"] for name, value in data["files"].items()}
-    build = pack_files if suite == "core" else pack
-    jobs = build({t for t in tests if ":" not in t}, legs["main"], seconds, JOB_MINUTES[suite])
+    if (
+        suite == "core"
+    ):  # never more jobs than its shards: longer ones, up to the shards' own length
+        most = len(legs["main"])
+        jobs = pack_files(tests, legs["main"], seconds, JOB_MINUTES[suite], most = most)
+        for path in sorted(tests):
+            print("  " + path, file = sys.stderr)
+        return {"all": "false", "jobs": json.dumps(jobs), "floor": "[]"}
+    jobs = pack({t for t in tests if ":" not in t}, legs["main"], seconds)
     floor = {t.partition(":")[2] for t in tests if ":" in t}
     entry = [{"files": legs["floor"][0]["files"], "workers": 2}] if floor else []
     pinned = pack(floor, entry, {n[6:]: s for n, s in seconds.items() if n.startswith("floor:")})

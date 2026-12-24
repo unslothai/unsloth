@@ -660,6 +660,7 @@ def test_core_jobs_hold_whole_files_the_longest_first():
             (seconds.get(f, 40) for f in part), reverse = True
         )
     assert plan.pack_files(set(), [{}], seconds, 5) == []
+    assert len(plan.pack_files({*seconds}, [{}], seconds, 5, most = 3)) == 3
 
 
 def test_the_nightly_records_every_core_file(tmp_path):
