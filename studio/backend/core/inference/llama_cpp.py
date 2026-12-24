@@ -81,10 +81,10 @@ from core.inference.context_window import (
     local_fit_limits,
     prompt_budget,
     compact_completed_tool_arguments,
-    compact_executed_call_arguments,
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     _last_index_with_call,
+    source_of,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
     estimate_messages_tokens_conservative,
@@ -101,6 +101,7 @@ from core.inference.context_window import (
     tool_result_budget,
     turn_is_servable,
     turn_overflow_tokens,
+    without_own_text,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
 from core.inference.llama_video_input import video_tools
@@ -2145,7 +2146,7 @@ def _live_test(conversation: list[dict], branch: list[dict]) -> Callable[[dict],
     from core.inference.tools import _RECALL_BLOCK
 
     opener, closer = _RECALL_BLOCK.split("{text}")
-    live = {id(message) for message in conversation}
+    live = {id(source_of(message)) for message in conversation}
     recalled = [
         (message, text)
         for message in conversation
@@ -2165,7 +2166,7 @@ def _live_test(conversation: list[dict], branch: list[dict]) -> Callable[[dict],
                 del recalled[index]
                 break
 
-    return lambda message: id(message) in live
+    return lambda message: id(source_of(message)) in live
 
 
 def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> list[dict]:
@@ -2846,7 +2847,10 @@ def _archive_and_recall(
             before, fitted = turn_record.originals(before), turn_record.originals(conversation)
         # A refit can evict a turn still carrying a kept block: archive the client's wording.
         prefixes = _stored_recall_prefixes(thread_id)
-        gone = [_without_recall(message, prefixes) for message in evicted_messages(before, fitted)]
+        gone = [
+            _without_recall(source_of(message), prefixes)
+            for message in evicted_messages(before, fitted)
+        ]
         if background:
             # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
             conversation_archive.note_branch(thread_id, before, cancel_check)
@@ -3715,6 +3719,8 @@ _FINAL_ANSWER_RETRY_NUDGE = (
 )
 # Below this a tool result carries only the cut notice; the floor catches a collapse to zero.
 _MIN_USEFUL_RESULT_TOKENS = 64
+# Below this a short error no longer fits, so the call that ran gives up its own text for the result.
+_SHORT_RESULT_TOKENS = 256
 _LEAD_RAW_THINK_RE = re.compile(r"\A\s*(?:\[THINK\].*?\[/THINK\]|<think>.*?</think>)", re.DOTALL)
 # llama.cpp's default per-image embedding cap plus mtmd's delimiters, when the admission figure is out of reach.
 _FALLBACK_IMAGE_TOKENS = 4096 + 128
@@ -68294,7 +68300,7 @@ class LlamaCppBackend:
         def _new_to_branch(current: list[dict]) -> list[dict]:
             return [
                 message
-                for message in current
+                for message in map(source_of, current)
                 if id(message) not in _live_branch_ids
                 and id(message) not in _projected
                 and not _turn_record.owns(message)
@@ -71149,9 +71155,10 @@ class LlamaCppBackend:
                         )
                         assistant_appended = True
                     else:
-                        assistant_msg.setdefault("tool_calls", []).append(
-                            decision.as_assistant_tool_call()
-                        )
+                        _next_call = decision.as_assistant_tool_call()
+                        assistant_msg.setdefault("tool_calls", []).append(_next_call)
+                        if source_of(assistant_msg) is not assistant_msg:
+                            source_of(assistant_msg)["tool_calls"].append(_next_call)
 
                     # Bypass wins here too, so a direct internal caller with both
                     # flags never prompts. "auto" pauses only high-risk calls; "off"
@@ -71293,7 +71300,9 @@ class LlamaCppBackend:
                     _compacted_turn_tokens: Optional[int] = None
                     # Prompt ceiling the rescue priced this result against; set inside the worker-thread closure.
                     _rescue_ceiling: list = [None]
-                    _reset_price = []
+                    # What the result may cost with this call's own text kept, set when that is too little.
+                    _room_beside_call: list = [None]
+                    _reset_price: dict = {}
 
                     def _next_fit_drops() -> bool:
                         """The next fit cannot reset, so it drops the oldest results and notes them."""
@@ -71319,7 +71328,11 @@ class LlamaCppBackend:
                             force = True,
                         )
 
-                    def _after_next_fit(probe, any_tool = False):
+                    def _after_next_fit(
+                        probe,
+                        any_tool = False,
+                        shorten_call = False,
+                    ):
                         if not (
                             _preflight_succeeded
                             and not batch_mcp_images
@@ -71342,15 +71355,16 @@ class LlamaCppBackend:
                             )
                         ):
                             return None
-                        if not _reset_price:
+                        shorten_call = shorten_call or _compact_after_execution
+                        if shorten_call not in _reset_price:
+                            _reset_price[shorten_call] = None
                             from core.inference.checkpoint import fit_checkpoint_context
                             from core.inference.context_window import truncate_oldest_messages
+
                             try:
                                 pending = [*conversation, probe]
-                                if _compact_after_execution:
-                                    pending = compact_executed_call_arguments(
-                                        pending, decision.tool_call_id
-                                    )
+                                if shorten_call:
+                                    pending = without_own_text(pending, decision.tool_call_id)
                                 if _next_fit_drops():
                                     fitted = _drop_preview(pending, compaction_headroom_ratio)
                                     if fitted is not None:
@@ -71369,8 +71383,8 @@ class LlamaCppBackend:
                                             if dropped
                                             else None
                                         )
-                                    _reset_price.append(price)
-                                    return _reset_price[0]
+                                    _reset_price[shorten_call] = price
+                                    return price
                                 _, preview = fit_checkpoint_context(
                                     pending,
                                     context_length = self._effective_context_length,
@@ -71388,15 +71402,58 @@ class LlamaCppBackend:
                                     headroom_ratio = compaction_headroom_ratio,
                                     force_reset = True,
                                 )
-                                _reset_price.append(
-                                    preview["prompt_tokens_after"]
-                                    if preview and preview.get("checkpoint_started")
-                                    else None
-                                )
+                                if preview and preview.get("checkpoint_started"):
+                                    _reset_price[shorten_call] = preview["prompt_tokens_after"]
                             except Exception:
                                 logger.debug("Tool result checkpoint preview failed", exc_info = True)
-                                _reset_price.append(None)
-                        return _reset_price[0]
+                        return _reset_price[shorten_call]
+
+                    def _after_larger_fit(probe, shorten_call = False):
+                        """Prompt tokens once the next fit drops more, as it does for a larger result, or None."""
+                        if not _preflight_succeeded or not _next_fit_drops():
+                            return None
+                        pending = [*conversation, probe]
+                        if shorten_call or _compact_after_execution:
+                            pending = without_own_text(pending, decision.tool_call_id)
+                        try:
+                            fitted = _drop_preview(pending, 0.5)
+                        except Exception:
+                            logger.debug("page preview failed", exc_info = True)
+                            return None
+                        return (fitted[1] or {}).get("prompt_tokens_after") if fitted else None
+
+                    def _room_without_own_text(probe, max_result_tokens, pending_tokens):
+                        """(tokens for the result, prompt tokens) with this call's text shortened, or None."""
+                        pending = [*conversation, probe]
+                        shortened = without_own_text(pending, decision.tool_call_id)
+                        if all(new is old for new, old in zip(shortened, pending)):
+                            return None
+                        try:
+                            price = _fit_count_tokens(shortened, safe_tools, _reasoning_kw)
+                        except Exception:
+                            logger.debug(
+                                "result budget: shortened call count failed", exc_info = True
+                            )
+                            return None
+                        reset = _after_next_fit(probe, shorten_call = True)
+                        if reset is not None:
+                            price = min(price, reset)
+
+                        def _room_past(tokens):
+                            return tool_result_budget(
+                                self._effective_context_length,
+                                max_result_tokens,
+                                tokens + pending_tokens,
+                            )
+
+                        room = _room_past(price)
+                        page = int(self._effective_context_length * _PAGE_CONTEXT_SHARE)
+                        if room < page:
+                            # As beside a whole call: the next fit drops more for a larger result.
+                            larger = _after_larger_fit(probe, shorten_call = True)
+                            if larger is not None:
+                                room = max(room, min(page, _room_past(larger)))
+                        return room, price
 
                     if self._effective_context_length:
                         # This iteration's cap, like every other sizing decision in it.
@@ -71499,7 +71556,7 @@ class LlamaCppBackend:
                                         continue
                                 # The refusal renders the call arguments, so compact them too or the next generation overflows the window; nothing ran, so nothing on disk reflects them.
                                 if decision.tool_call_id:
-                                    _as_if_run = compact_executed_call_arguments(
+                                    _as_if_run = without_own_text(
                                         [*conversation, _probe_message],
                                         decision.tool_call_id,
                                     )
@@ -71825,28 +71882,18 @@ class LlamaCppBackend:
                                                 if _window_room < _MIN_USEFUL_RESULT_TOKENS
                                                 else min(_window_room, _share)
                                             )
-                                            if _kept < _page and _next_fit_drops():
+                                            if _kept < _page:
                                                 # The next fit drops more for a larger result: half the prompt leaves a page.
-                                                try:
-                                                    _fitted = _drop_preview(
-                                                        [*conversation, _size_probe], 0.5
-                                                    )
-                                                except Exception:
-                                                    logger.debug(
-                                                        "page preview failed", exc_info = True
-                                                    )
-                                                    _fitted = None
-                                                if _fitted and _fitted[1]:
-                                                    _paged = _room(
-                                                        _iteration_max_tokens,
-                                                        _fitted[1]["prompt_tokens_after"],
-                                                    )
+                                                _larger = _after_larger_fit(_size_probe)
+                                                if _larger is not None:
+                                                    _paged = _room(_iteration_max_tokens, _larger)
                                                     _kept = max(_kept, min(_page, _paged))
                                         _fit_frees_room = _kept >= _MIN_USEFUL_RESULT_TOKENS
                                         _crossing = min(_window_room, max(_kept, _window_room // 2))
                                         if _crossing < _MIN_USEFUL_RESULT_TOKENS:
                                             _crossing = min(_kept, _share)
                                         _result_budget = max(_result_budget, _crossing)
+                                _prompt_beside = _exact_prompt_tokens
                                 # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                 if (
                                     not _fit_frees_room
@@ -71911,6 +71958,8 @@ class LlamaCppBackend:
                                             _pending_args,
                                         )
                                         _turn_rescued[0] = _batch_marker
+                                        if _spent_every is not None:
+                                            _prompt_beside = _spent_every
                                 if _result_budget < int(
                                     self._effective_context_length * _PAGE_CONTEXT_SHARE
                                 ):
@@ -71926,6 +71975,37 @@ class LlamaCppBackend:
                                             )
                                             // (len(_pending) + 1),
                                         )
+                                if (
+                                    _result_budget < _SHORT_RESULT_TOKENS
+                                    and decision.tool_call_id
+                                    and _exact_prompt_tokens is not None
+                                ):
+                                    # Room that the next fit makes comes first: then this call keeps its text.
+                                    _price = _after_next_fit(_size_probe, any_tool = True)
+                                    if _price is not None:
+                                        _freed = _room(_iteration_max_tokens, min(_spent, _price))
+                                        _result_budget = max(_result_budget, min(_freed, _share))
+                                    # Without it, the next fit shortens this call anyway once it is over the budget.
+                                    _own = (
+                                        _room_without_own_text(
+                                            _size_probe, _result_max_tokens, _pending_args
+                                        )
+                                        if _result_budget < _SHORT_RESULT_TOKENS
+                                        else None
+                                    )
+                                    if _own is not None:
+                                        _own_budget = _own[0] // (len(_pending) + 1)
+                                        if _own_budget > _result_budget:
+                                            logger.info(
+                                                "Result budget for %s was %d beside its own "
+                                                "text; it is %d with that text shortened",
+                                                decision.tool_name,
+                                                _result_budget,
+                                                _own_budget,
+                                            )
+                                            _room_beside_call[0] = _prompt_beside + _result_budget
+                                            _result_budget = _own_budget
+                                            _spent = min(_spent, _own[1])
                                 kwargs["result_budget_tokens"] = _result_budget
                                 _last_result_budget[0] = kwargs["result_budget_tokens"]
                                 # Known before the tool runs; the repeat guard below would only reach it three calls later.
@@ -72136,11 +72216,18 @@ class LlamaCppBackend:
                     )
                     if _completion_images:
                         batch_mcp_images.append(_completion_images)
-                    if _compact_after_execution and decision.tool_call_id:
+                    _shorten_call = _compact_after_execution
+                    if _room_beside_call[0] is not None and not _shorten_call:
+                        try:
+                            _shorten_call = (
+                                _fit_count_tokens(conversation, safe_tools, _reasoning_kw)
+                                > _room_beside_call[0]
+                            )
+                        except Exception:
+                            _shorten_call = True
+                    if _shorten_call and decision.tool_call_id:
                         _before_len = len(json.dumps(conversation, default = str))
-                        conversation[:] = compact_executed_call_arguments(
-                            conversation, decision.tool_call_id
-                        )
+                        conversation[:] = without_own_text(conversation, decision.tool_call_id)
                         logger.info(
                             "Compacted %s arguments after running it: %d -> %d chars",
                             decision.tool_name,
