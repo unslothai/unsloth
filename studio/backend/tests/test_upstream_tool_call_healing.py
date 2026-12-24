@@ -691,6 +691,7 @@ def test_managed_healing_keeps_empty_parsed_reasoning(engine, stream):
     )
     assert choice["finish_reason"] == "tool_calls"
     assert choice["message"]["tool_calls"][0]["function"]["name"] == "lookup"
+    assert choice["message"]["tool_calls"][0]["id"] != "call_0"
 
 
 @pytest.mark.parametrize("stream", [False, True])

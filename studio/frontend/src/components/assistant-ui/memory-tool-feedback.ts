@@ -2,17 +2,27 @@
 export function memoryToolFeedback({
   phase,
   forgetting,
+  lookup,
   project,
   resultText,
 }: {
   phase: "approval" | "running" | "cancelled" | "settled";
   forgetting: boolean;
+  lookup?: boolean;
   project: boolean;
   resultText: string;
 }) {
   const idle = { detail: "", canManage: false };
   if (phase === "approval")
     return { ...idle, label: "Waiting for your approval" };
+  if (lookup) {
+    if (phase === "running") return { ...idle, label: "Looking up memory…" };
+    if (phase === "cancelled") return { ...idle, label: "Cancelled" };
+    if (resultText.startsWith("Saved fact:")) return { ...idle, label: "Read saved memory" };
+    if (resultText.startsWith("Matching memory keys:")) return { ...idle, label: "Found matching memories" };
+    if (resultText === "No matching memory.") return { ...idle, label: "No matching memory" };
+    return { ...idle, label: "Couldn't read memory" };
+  }
   if (phase === "running") {
     return { ...idle, label: forgetting ? "Forgetting…" : "Remembering…" };
   }

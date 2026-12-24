@@ -97,14 +97,14 @@ def test_every_load_routes_the_model():
     source = (Path(__file__).resolve().parent.parent / "core/rag/embeddings.py").read_text(
         encoding = "utf-8"
     )
-    get = next(
+    load = next(
         node
         for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.FunctionDef) and node.name == "_get"
+        if isinstance(node, ast.FunctionDef) and node.name == "_load"
     )
     called = [
         node.func.id
-        for node in ast.walk(get)
+        for node in ast.walk(load)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     ]
     assert "_route_linears_through_onednn" in called

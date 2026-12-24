@@ -137,11 +137,19 @@ def _dropped(files) -> set[str]:
 _RESOLVER_VERDICT_MARKERS = ("no solution found", "unsatisfiable", "because", "conflict")
 
 
-def _resolve(requirement: str, macos: str, overrides) -> dict[str, str]:
+def _resolve(
+    requirement: str,
+    macos: str,
+    overrides,
+    *,
+    no_deps = False,
+) -> dict[str, str]:
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip(reason = "uv is required for the cross-platform resolver check")
     cmd = [uv, "pip", "compile", "-", "--no-header", "--no-annotate"]
+    if no_deps:
+        cmd.append("--no-deps")
     cmd += ["--python-platform", "aarch64-apple-darwin", "--python-version", "3.13"]
     for path in overrides:
         cmd += ["--override", str(path)]
@@ -185,10 +193,62 @@ def test_installer_resolves_a_studio_release_below_macos_14(tmp_path, macos, des
     assert "mlx" not in resolved and "bitsandbytes" not in resolved
 
 
+# --python-platform target leaves platform_release empty, so evaluate Darwin markers ourselves.
+_DARWIN_MARKERS = {
+    "os_name": "posix",
+    "sys_platform": "darwin",
+    "platform_system": "Darwin",
+    "platform_machine": "arm64",
+    "implementation_name": "cpython",
+    "platform_python_implementation": "CPython",
+    "python_version": "3.13",
+    "python_full_version": "3.13.0",
+    "implementation_version": "3.13.0",
+}
+
+
+def _resolve_on_darwin_release(
+    requirement: str, macos: str, darwin_release: str, overrides
+) -> dict[str, str]:
+    from packaging.requirements import Requirement
+
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip(reason = "uv is required for the cross-platform resolver check")
+    cmd = [uv, "pip", "compile", "-", "--no-header", "--no-annotate", "--universal"]
+    cmd += ["--python-version", "3.13"]
+    for path in overrides:
+        cmd += ["--override", str(path)]
+    try:
+        proc = subprocess.run(
+            cmd, input = requirement + "\n", capture_output = True, text = True, timeout = 240
+        )
+    except subprocess.TimeoutExpired:
+        pytest.skip(reason = "uv pip compile timed out resolving from the package index")
+    if proc.returncode != 0:
+        if not any(marker in proc.stderr.lower() for marker in _RESOLVER_VERDICT_MARKERS):
+            pytest.skip(reason = f"index unreachable: {proc.stderr.strip()[:300]}")
+        pytest.fail(f"{requirement} does not resolve universally:\n{proc.stderr[-2000:]}")
+    environment = {**_DARWIN_MARKERS, "platform_release": darwin_release}
+    pins = {}
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", "-")):
+            continue
+        req = Requirement(line)
+        if req.marker is None or req.marker.evaluate(environment):
+            name = canonicalize_name(req.name)
+            version = str(req.specifier).removeprefix("==")
+            assert pins.setdefault(name, version) == version, (name, pins[name], version)
+    pinned = "\n".join(f"{name}=={version}" for name, version in sorted(pins.items()))
+    assert _resolve(pinned, macos, [], no_deps = True) == pins
+    return pins
+
+
 def test_macos_14_keeps_the_mlx_stack(tmp_path):
     overrides = _installer_override(tmp_path, "15.5")
     assert not _dropped(overrides)
-    resolved = _resolve("unsloth", "14.0", overrides)
+    resolved = _resolve_on_darwin_release("unsloth", "14.0", "23.6.0", overrides)
     assert Version(resolved["unsloth"]) >= Version(_installer_floor())
     assert {"mlx", "mlx-lm", "mlx-vlm", "bitsandbytes"} <= resolved.keys()
 

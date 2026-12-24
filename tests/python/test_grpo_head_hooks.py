@@ -14,6 +14,7 @@ import os
 import textwrap
 
 import pytest
+from real_accelerator import has_real_cuda
 import torch
 
 os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
@@ -373,3 +374,125 @@ def test_helper_is_self_contained_for_the_generated_trainer():
 
     free = {name for name in loaded - stored if not hasattr(builtins, name)}
     assert free == {"torch"}, free
+
+
+class _RoundWeight(torch.nn.Module):
+    def forward(self, w):
+        return (w * 4).round() / 4
+
+
+class _FakeQuantizedHead(torch.nn.Linear):
+    def __init__(self, linear):
+        super().__init__(linear.in_features, linear.out_features, bias = False)
+        self.weight = linear.weight
+        self.activation_fake_quantizer = None
+        self.weight_fake_quantizer = _RoundWeight()
+
+    def forward(self, x):
+        return torch.nn.functional.linear(x, self.weight_fake_quantizer(self.weight))
+
+
+def _fake_quantized_model():
+    model = _TinyLM()
+    model.lm_head = _FakeQuantizedHead(model.lm_head)
+    return model
+
+
+def test_fake_quantized_head_scores_its_own_forward():
+    """QAT fake quant on lm_head runs in forward(): reading lm_head.weight scores logits the model never computes."""
+    function = _patched_gradient_function(_ZOO_SHAPED)
+    model = _fake_quantized_model()
+    assert rl._unsloth_grpo_head_hooked(model) is True
+    trainer = type("Trainer", (), {"model": model})()
+    input_ids = torch.randint(0, VOCAB, (2, 5), generator = torch.Generator().manual_seed(1))
+    with torch.no_grad():
+        hidden = model.embed(input_ids)
+        expected = torch.log_softmax(model.lm_head(hidden).float(), dim = -1)
+        bypassed = torch.log_softmax((hidden @ model.lm_head.weight.t()).float(), dim = -1)
+    assert (expected - bypassed).abs().max() > 1e-2
+    scored = function(trainer, input_ids)
+    torch.testing.assert_close(scored, expected)
+    assert model.hidden_state_calls == 0
+
+
+def test_wrapped_fake_quantized_head_falls_back():
+    model = _TinyLM()
+    wrapper = torch.nn.Module()
+    wrapper.original_module = _FakeQuantizedHead(model.lm_head)
+    wrapper.weight = wrapper.original_module.weight
+    model.lm_head = wrapper
+    assert rl._unsloth_grpo_head_hooked(model) is True
+
+
+def test_torchao_head_classes_and_weights_fall_back(monkeypatch):
+    import sys
+    import types
+
+    class Float8Linear(torch.nn.Linear):
+        pass
+
+    class TorchAOBaseTensor(torch.Tensor):
+        pass
+
+    float8 = types.ModuleType("torchao.float8.float8_linear")
+    float8.Float8Linear = Float8Linear
+    utils = types.ModuleType("torchao.utils")
+    utils.TorchAOBaseTensor = TorchAOBaseTensor
+    monkeypatch.setitem(sys.modules, "torchao.float8.float8_linear", float8)
+    monkeypatch.setitem(sys.modules, "torchao.utils", utils)
+
+    model = _TinyLM()
+    head = Float8Linear(HIDDEN, VOCAB, bias = False)
+    model.lm_head = head
+    assert rl._unsloth_grpo_head_hooked(model) is True
+
+    model = _TinyLM()
+    model.lm_head.weight = torch.nn.Parameter(
+        model.lm_head.weight.detach().as_subclass(TorchAOBaseTensor), requires_grad = False
+    )
+    assert rl._unsloth_grpo_head_hooked(model) is True
+    assert rl._unsloth_grpo_head_hooked(_TinyLM()) is False
+
+
+def test_plain_head_check_does_not_import_torchao():
+    import sys
+
+    before = {name for name in sys.modules if name == "torchao" or name.startswith("torchao.")}
+    assert rl._unsloth_grpo_head_hooked(_TinyLM()) is False
+    after = {name for name in sys.modules if name == "torchao" or name.startswith("torchao.")}
+    assert after == before
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "torchao QAT fake quant on a real CUDA device")
+@pytest.mark.parametrize("scheme", ["int4", "int8-int4"])
+def test_real_torchao_qat_head_scores_its_own_forward(scheme):
+    quant_api = pytest.importorskip("torchao.quantization")
+    qat = pytest.importorskip("torchao.quantization.qat")
+    from torchao.quantization.granularity import PerGroup
+
+    if scheme == "int4":
+        base_config = quant_api.Int4WeightOnlyConfig(group_size = 32)
+    else:
+        base_config = quant_api.Int8DynamicActivationIntxWeightConfig(
+            weight_dtype = torch.int4, weight_granularity = PerGroup(32)
+        )
+    function = _patched_gradient_function(_ZOO_SHAPED)
+    model = _TinyLM(hidden = 64, vocab = 256).to("cuda")
+    try:
+        quant_api.quantize_(
+            model,
+            qat.QATConfig(base_config, step = "prepare"),
+            filter_fn = lambda m, fqn: fqn == "lm_head",
+        )
+    except Exception as error:  # torchao without this scheme's QAT on this device
+        pytest.skip(f"torchao QAT {scheme}: {error!r}")
+    assert rl._unsloth_grpo_head_hooked(model) is True
+    trainer = type("Trainer", (), {"model": model})()
+    input_ids = torch.randint(0, 256, (2, 16), generator = torch.Generator().manual_seed(1)).cuda()
+    with torch.no_grad():
+        hidden = model.embed(input_ids)
+        expected = torch.log_softmax(model.lm_head(hidden).float(), dim = -1)
+        bypassed = torch.log_softmax((hidden @ model.lm_head.weight.t()).float(), dim = -1)
+        scored = function(trainer, input_ids)
+    assert (expected - bypassed).abs().max() > 1e-2, scheme
+    torch.testing.assert_close(scored, expected, msg = lambda m: f"{scheme}: {m}")

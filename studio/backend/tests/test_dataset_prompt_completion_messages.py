@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import pytest
-from datasets import Dataset
+from datasets import Dataset, IterableDataset
 
 from hub.utils.dataset_format import check_dataset_format
 from utils.datasets import format_dataset
@@ -213,3 +213,106 @@ def test_text_part_messages_train_as_their_text(row, conversation, mapping):
     result = format_dataset(Dataset.from_list([parts_row]), custom_format_mapping = mapping)
 
     assert result["dataset"][0]["conversations"] == conversation
+
+
+def test_auto_pair_supplies_two_message_lists_to_trl():
+    for row in (
+        {"prompt": [_user("Sky?")], "completion": "Blue"},
+        {"prompt": "Sky?", "completion": [_assistant("Blue")]},
+        {
+            "prompt": [{"from": "human", "value": "Sky?"}],
+            "completion": [{"from": "gpt", "value": "Blue"}],
+        },
+    ):
+        result = format_dataset(Dataset.from_list([row]))["dataset"][0]
+        assert result["prompt"] == [_user("Sky?")]
+        assert result["completion"] == [_assistant("Blue")]
+        assert result["prompt"] + result["completion"] == result["conversations"]
+
+    history = [_user("Hi"), _assistant(""), _user("Sky?")]
+    chat = {"prompt": history, "completion": [_assistant("Blue")]}
+    result = format_dataset(Dataset.from_list([chat]))["dataset"][0]
+    assert result["prompt"] == history
+    assert result["completion"] == chat["completion"]
+
+    flat = {"prompt": "Sky?", "completion": "Blue"}
+    result = format_dataset(Dataset.from_list([flat]))["dataset"][0]
+    assert all(result[key] == value for key, value in flat.items())
+
+
+@pytest.mark.parametrize("completion", ["Blue", [_assistant("Blue")]], ids = ["text", "messages"])
+def test_auto_pair_prompt_starts_with_the_system_column(completion):
+    row = {"system": _SYSTEM["content"], "prompt": [_user("Sky?")], "completion": completion}
+    result = format_dataset(Dataset.from_list([row]))["dataset"][0]
+
+    assert result["prompt"] == [_SYSTEM, _user("Sky?")]
+    assert result["completion"] == [_assistant("Blue")]
+
+
+def _untyped_stream(*rows):
+    """No schema, like a JSONL dataset streamed by the pinned `datasets`; `to_iterable_dataset()` has one."""
+    stream = IterableDataset.from_generator(lambda: iter(rows))
+    assert stream.features is None
+    return stream
+
+
+@pytest.mark.parametrize(
+    "source, options",
+    [
+        ("memory", {}),
+        ("memory", {"format_type": "chatml"}),
+        ("typed_stream", {}),
+        ("untyped_stream", {}),
+        ("untyped_stream", {"custom_format_mapping": _MAPPING}),
+        ("untyped_stream", {"custom_format_mapping": _MAPPING, "format_type": "alpaca"}),
+    ],
+)
+@pytest.mark.parametrize(
+    "roles, expected",
+    [
+        (["system", "human", "gpt", "human", "gpt"], ["system", *["user", "assistant"] * 2]),
+        (["System", "User", " GPT "], ["system", "user", "assistant"]),
+        (["Narrator", "user", "tool", "assistant"], ["Narrator", "user", "tool", "assistant"]),
+        (["system", "input", "output"], ["system", "user", "assistant"]),
+        # A tool's: the answer is in the other column.
+        (["user", "output", "assistant"], ["user", "output", "assistant"]),
+        (["human", "output", "gpt"], ["user", "output", "assistant"]),
+        (["user", "assistant", "output"], ["user", "assistant", "output"]),
+    ],
+)
+def test_pair_columns_use_the_role_names_of_the_conversation(roles, expected, source, options):
+    turns = [{"role": role, "content": str(i), "name": "n"} for i, role in enumerate(roles)]
+    named = [{**turn, "role": role} for turn, role in zip(turns, expected)]
+    row = {"prompt": turns[:-1], "completion": turns[-1:]}
+    dataset = _untyped_stream(row) if source == "untyped_stream" else Dataset.from_list([row])
+    if source == "typed_stream":
+        dataset = dataset.to_iterable_dataset()
+    (result,) = format_dataset(dataset, **options)["dataset"]
+
+    assert result["prompt"] == named[:-1]
+    assert result["completion"] == named[-1:]
+    assert result.get("conversations", named) == named
+
+
+@pytest.mark.parametrize("mapping", [None, _MAPPING], ids = ["auto_mapping", "user_mapping"])
+def test_untyped_stream_keeps_the_system_column_out_of_the_prompt(mapping):
+    row = {"system": "Be kind.", "prompt": [_user("Sky?")], "completion": [_assistant("Blue")]}
+    (result,) = format_dataset(_untyped_stream(row), custom_format_mapping = mapping)["dataset"]
+
+    assert {column: result[column] for column in row} == row
+
+
+@pytest.mark.parametrize("mapping", [None, _MAPPING], ids = ["auto_mapping", "user_mapping"])
+def test_untyped_stream_keeps_rows_of_a_file_without_the_pair(mapping):
+    pair = {
+        "prompt": [{"role": "human", "content": "Sky?"}],
+        "completion": [{"role": "gpt", "content": "Blue"}],
+    }
+    chat = {"messages": [_user("Sea?"), _assistant("Green")]}
+    first, second = format_dataset(
+        _untyped_stream(pair, chat), custom_format_mapping = mapping, batch_size = 1
+    )["dataset"]
+
+    assert (first["prompt"], first["completion"]) == ([_user("Sky?")], [_assistant("Blue")])
+    assert second["messages"] == chat["messages"]
+    assert not {"prompt", "completion"} & second.keys()

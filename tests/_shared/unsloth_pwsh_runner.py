@@ -33,9 +33,10 @@ def _pwsh_cache_dir() -> str:
 
 
 def pwsh_env(env: dict | None = None) -> dict:
-    """Copy of env (default os.environ) with XDG_CACHE_HOME set to the private pwsh cache."""
+    """Copy of env with the private pwsh cache, minus PYTEST_CURRENT_TEST (a long test id stops pwsh starting on Linux)."""
     env = dict(os.environ if env is None else env)
     env["XDG_CACHE_HOME"] = _pwsh_cache_dir()
+    env.pop("PYTEST_CURRENT_TEST", None)
     return env
 
 

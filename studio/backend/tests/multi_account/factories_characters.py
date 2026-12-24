@@ -58,6 +58,13 @@ def seed_character_chat(account) -> dict[str, str]:
     return {"thread_id": created["threadId"]}
 
 
+@seeder("assistant-template")
+def seed_assistant_template(account) -> dict[str, str]:
+    # A built-in template is shared by every account; nothing is created until the route runs.
+    from core.characters import assistants
+    return {"template_id": assistants.list_templates()[0]["id"]}
+
+
 _IMAGE = "the matrix sends JSON, which is not an image, so the owner's answer is the image check"
 
 _CARD = "the matrix sends JSON, which is not a card file, so the owner's answer is the card check"
@@ -100,6 +107,17 @@ FACTORIES = {
         owner = (204,),
         wrong = (204,),
         reason = "a chat without a scene in this account, its own or another's, answers 204 and reveals nothing",
+    ),
+    "routes.characters:POST:/assistant-templates/{template_id}": Factory(
+        "assistant-template",
+        success = 201,
+        fragment = '"name"',
+        owner = (201,),
+        wrong = (201,),
+        reason = (
+            "template_id names a built-in template every account shares, and the character it "
+            "creates lands in the calling account, so any signed-in account may add it"
+        ),
     ),
     "routes.characters:PUT:/{thread_id}": Factory(
         "character-chat", {"settings": {"replyOrder": "list"}}, fragment = '"replyOrder":"list"'

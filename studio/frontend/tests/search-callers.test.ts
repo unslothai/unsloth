@@ -68,7 +68,7 @@ test("search boxes use the shared word matcher", () => {
   for (const file of [
     "features/settings/tabs/keyboard-shortcuts-tab.tsx",
     "features/settings/components/language-select.tsx",
-    "features/chat/components/chat-skills-dialog.tsx",
+    "features/chat/components/skills-section.tsx",
     "features/scheduled-tasks/tasks-page.tsx",
     "features/settings/components/recent-dictations-view.tsx",
     "features/recipe-studio/components/block-sheet.tsx",

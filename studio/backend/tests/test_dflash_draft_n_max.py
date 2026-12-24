@@ -226,16 +226,26 @@ def test_a_user_depth_wins(monkeypatch, tmp_path, backend_kind, amd_apu):
 
 
 @pytest.mark.parametrize(
-    "kind, amd_apu, expected",
+    "kind, amd_apu, vulkan, expected",
     [
-        ("unified", True, "apu"),
-        ("unified", False, "unified"),
-        ("rocm", True, "rocm"),
-        ("vulkan", True, "vulkan"),
+        ("unified", True, (), "apu"),
+        ("unified", False, (), "unified"),
+        ("rocm", True, (), "rocm"),
+        ("vulkan", True, (), "vulkan"),
+        ("vulkan", False, (("AMD Radeon RX 9070 XT", False),), "amd-vulkan"),
+        ("vulkan", True, (("AMD Radeon(TM) 8060S Graphics", True),), "amd-vulkan"),
+        ("vulkan", False, (("NVIDIA GeForce RTX 5090", False),), "vulkan"),
+        ("vulkan", False, (("Intel(R) Arc(TM) B580", False),), "vulkan"),
+        ("vulkan", False, (("AMD Radeon RX 9070 XT", False), ("Intel(R) Arc", False)), "vulkan"),
     ],
 )
-def test_the_dflash_backend_splits_unified_only(monkeypatch, kind, amd_apu, expected):
+def test_the_dflash_backend_names_the_amd_gpus(monkeypatch, kind, amd_apu, vulkan, expected):
     backend = _flags_backend(monkeypatch)
+    rows = [
+        {"index": i, "name": name, "is_igpu": igpu, "type_known": True}
+        for i, (name, igpu) in enumerate(vulkan)
+    ]
+    monkeypatch.setattr(lc.LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda _b = None: rows))
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: kind)
     monkeypatch.setattr(backend, "_amd_apu_wants_unified_memory", lambda gpu_indices = None: amd_apu)
     assert backend._dflash_draft_gpu_backend("/fake/llama-server") == expected
@@ -280,6 +290,23 @@ def test_mtp_loads_keep_the_mtp_rule(monkeypatch):
     assert "draft-mtp" in flags
     assert _depth(flags) == lc._QWEN4_MTP_DRAFT_N_MAX
     assert not called
+
+
+def test_a_new_spec_plan_clears_the_gemma_cache_drop_marker(monkeypatch):
+    # A stale marker keeps the depth compare on after a switch to Off, relaunching every Apply.
+    backend = _flags_backend(monkeypatch)
+    backend._spec_mtp_dropped_for_cache = True
+    flags = backend._build_speculative_flags(
+        speculative_type = "off",
+        spec_draft_n_max = 3,
+        extra_args = None,
+        model_identifier = "org/gemma-4-test-gguf",
+        model_path = None,
+        gpus = True,
+        binary = "/fake/llama-server",
+    )
+    assert flags == []
+    assert backend._spec_mtp_dropped_for_cache is False
 
 
 def test_cpu_only_keeps_the_mtp_rule(monkeypatch, tmp_path):

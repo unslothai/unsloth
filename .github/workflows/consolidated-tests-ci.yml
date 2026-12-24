@@ -29,7 +29,8 @@ on:
       - '.github/scripts/retry-with-apt-lock.sh'
       # Both Core jobs `uses:` this action, so a change to it must run them.
       - '.github/actions/core-cpu-setup/**'
-      # Both Core jobs `uses:` this action, so a change to it must run them.
+      - '.github/scripts/core_ci_plan.py'
+      - '.github/scripts/pytest_file_shard.py'
   push:
     branches: [main]
     paths:
@@ -54,7 +55,11 @@ on:
       - '.github/scripts/retry-with-apt-lock.sh'
       # Both Core jobs `uses:` this action, so a change to it must run them.
       - '.github/actions/core-cpu-setup/**'
-      # Both Core jobs `uses:` this action, so a change to it must run them.
+      - '.github/scripts/core_ci_plan.py'
+      - '.github/scripts/pytest_file_shard.py'
+  # Nightly full run, in its own concurrency group so merges cannot replace it.
+  schedule:
+    - cron: '11 3 * * *'
   workflow_dispatch:
     inputs:
       unsloth_zoo_ref:
@@ -80,6 +85,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
+      exclude: ${{ steps.legs.outputs.exclude }}
+      zoo_suite: ${{ steps.zoo.outputs.run }}
     steps:
       - name: Resolve
         id: resolve
@@ -137,6 +144,34 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "unsloth_zoo $REF is $sha"
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          # HEAD^1 must exist for the zoo-suite diff.
+          fetch-depth: 2
+          sparse-checkout: |
+            .github/scripts
+            .github/workflows
+
+      # "latest" is left out while its versions match pyproject's; it runs once a release passes pyproject's caps.
+      - name: Legs that would repeat the pyproject leg
+        id: legs
+        run: |
+          set -euo pipefail
+          exclude="$(python3 .github/scripts/core_ci_plan.py --plan)"
+          echo "exclude=$exclude" >> "$GITHUB_OUTPUT"
+          echo "left out: $exclude"
+
+      - name: Can this run change the unsloth_zoo suite's result
+        id: zoo
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          run="$(python3 .github/scripts/core_ci_plan.py --zoo-suite "$EVENT")"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "unsloth_zoo suite: $run"
+
   consolidated:
     needs: resolve-zoo-ref
     # Three (transformers, TRL) combos: 4.57.6 + TRL <1.0, latest 5.x + 1.x, and pyproject pins.
@@ -150,14 +185,16 @@ jobs:
             trl_spec: "trl>=0.18.2,<1.0.0"
           - id: tlatest5-trl1latest
             label: "HF=latest + TRL=latest"
-            # Held below 5.24 until unsloth-zoo's patches are ported: 5.24.0 rewrote the sources they
-            # match (GLM-5-Next, Qwen4-Exp, DSA indexers, Cache.update, masking_utils). pyproject caps <=5.18.
-            transformers_spec: "transformers>=5,<5.24"
+            # Newest release inside the published window (pyproject caps <=5.27.1).
+            transformers_spec: "transformers>=5,<=5.27.1"
             trl_spec: "trl>=1,<2"
           - id: pyproject
             label: "HF=default + TRL=default"
             transformers_spec: "__from_pyproject__"
             trl_spec: "__from_pyproject__"
+            # The newest torch we support; the other legs and suites stay one step behind.
+            torch_spec: "torch>=2.4,<2.17"
+        exclude: ${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}
     name: "Core (${{ matrix.combo.label }})"
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -186,6 +223,7 @@ jobs:
           name: consolidated
           key-files: |
             pyproject.toml
+            .github/actions/core-cpu-setup/action.yml
             studio/backend/requirements/*.txt
 
       # Shared with consolidated-zoo via the core-cpu-setup action.
@@ -194,7 +232,14 @@ jobs:
         with:
           transformers-spec: ${{ matrix.combo.transformers_spec }}
           trl-spec: ${{ matrix.combo.trl_spec }}
+          torch-spec: ${{ matrix.combo.torch_spec }}
           unsloth-zoo-ref: ${{ env.UNSLOTH_ZOO_REF }}
+
+      - name: This leg covers the one left out (HARD GATE)
+        if: matrix.combo.id == 'pyproject'
+        env:
+          EXCLUDE: ${{ needs.resolve-zoo-ref.outputs.exclude }}
+        run: python .github/scripts/core_ci_plan.py --check "$EXCLUDE"
 
       - name: Sanity — collection only (both repos)
         run: |
@@ -261,6 +306,12 @@ jobs:
           python -m pytest -v --tb=short \
             tests/version_compat/test_sft_assistant_mask_fallback_trainer.py \
             tests/version_compat/test_sft_end_of_turn_eos_trainer.py
+
+      - name: every RL trainer forwards vllm_sampling_params to VLLMGeneration (HARD GATE)
+        # Patches the installed TRL's trainers through unsloth on CPU, so it needs the real stack, not the bundle.
+        run: |
+          python -m pytest -v --tb=short \
+            tests/version_compat/test_vllm_generation_sampling_params_all_trainers.py
 
       - name: generation correctness guards (HARD GATE)
         run: |
@@ -2051,6 +2102,8 @@ jobs:
   # The zoo suite in its own job over the same combos, to shorten the critical path.
   consolidated-zoo:
     needs: resolve-zoo-ref
+    # An empty answer (an error) runs it.
+    if: needs.resolve-zoo-ref.outputs.zoo_suite != 'false'
     # Must match consolidated's matrix; test_zoo_suite_parallel_isolation.py enforces it.
     strategy:
       fail-fast: false
@@ -2062,16 +2115,18 @@ jobs:
             trl_spec: "trl>=0.18.2,<1.0.0"
           - id: tlatest5-trl1latest
             label: "HF=latest + TRL=latest"
-            # Held below 5.24 until unsloth-zoo's patches are ported: 5.24.0 rewrote the sources they
-            # match (GLM-5-Next, Qwen4-Exp, DSA indexers, Cache.update, masking_utils). pyproject caps <=5.18.
-            transformers_spec: "transformers>=5,<5.24"
+            # Newest release inside the published window (pyproject caps <=5.27.1).
+            transformers_spec: "transformers>=5,<=5.27.1"
             trl_spec: "trl>=1,<2"
           - id: pyproject
             label: "HF=default + TRL=default"
             transformers_spec: "__from_pyproject__"
             trl_spec: "__from_pyproject__"
+            # The newest torch we support; the other legs and suites stay one step behind.
+            torch_spec: "torch>=2.4,<2.17"
         # Each combo's zoo suite runs as two shards of whole test files (.github/scripts/pytest_file_shard.py).
         shard: [1, 2]
+        exclude: ${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}
     name: "Core zoo (${{ matrix.combo.label }}, ${{ matrix.shard }}/2)"
     runs-on: ubuntu-24.04
     # PYTEST_TIMEOUT names a hung test; this job cap only bounds the cell.
@@ -2114,6 +2169,7 @@ jobs:
           name: consolidated
           key-files: |
             pyproject.toml
+            .github/actions/core-cpu-setup/action.yml
             studio/backend/requirements/*.txt
 
       # Anything added to the install belongs in the shared action.
@@ -2122,6 +2178,7 @@ jobs:
         with:
           transformers-spec: ${{ matrix.combo.transformers_spec }}
           trl-spec: ${{ matrix.combo.trl_spec }}
+          torch-spec: ${{ matrix.combo.torch_spec }}
           unsloth-zoo-ref: ${{ env.UNSLOTH_ZOO_REF }}
 
       # The zoo suite's CPU compile tests rebuild every Inductor kernel with g++ on every run.
@@ -2291,6 +2348,9 @@ jobs:
 
   llama-cpp-smoke:
     # Built once outside the matrix: the result does not depend on the HF stack version.
+    # Probes unsloth_zoo.llama_cpp, so it follows the zoo suite gate.
+    needs: resolve-zoo-ref
+    if: needs.resolve-zoo-ref.outputs.zoo_suite != 'false'
     name: llama.cpp build + smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -2323,7 +2383,7 @@ jobs:
           set -euxo pipefail
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11' 'torchvision<0.26'
+            'torch>=2.4,<2.15' 'torchvision<0.30'
           pip install \
             'numpy<3' protobuf sentencepiece \
             requests tqdm psutil packaging safetensors \

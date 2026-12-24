@@ -572,6 +572,15 @@ def test_plain_training_error_rewrites_only_the_cell_gate():
     assert pp.plain_training_error(olmoe).startswith(
         "Unsloth has not verified expert parallel with context parallel for olmoe with these settings"
     )
+    same_family = (
+        "Unsloth: composition: this cell has no numeric parity / engagement / compile evidence yet: no "
+        "supported cell covers it; nearest: 'MoE qwen3_moe x full x aux off x cp' differs in mode='lora' "
+        "(supported: full). Instead: a supported cell (see unsloth.parallel_capabilities.CELLS), or drop an "
+        "axis. (layout cp 2 x cp_backend ulysses, trainer sft, model qwen3_moe)"
+    )
+    assert pp.plain_training_error(same_family).startswith(
+        "Unsloth has not verified context parallel for qwen3_moe with these settings"
+    )
     assert pp.plain_training_error("CUDA out of memory") == "CUDA out of memory"
 
 

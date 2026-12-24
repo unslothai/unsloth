@@ -3242,6 +3242,8 @@ def test_every_tool_loop_controller_is_classified():
     for path in sorted(backend.rglob("*.py")):
         if "tests" in path.parts:
             continue
+        if "ToolLoopController" not in path.read_text(encoding = "utf-8"):
+            continue
         tree = _ctrl_parse(path)
         relative = path.relative_to(backend).as_posix()
         for call in _ctrl_controller_sites(tree, _ctrl_aliases(tree)):
@@ -3275,6 +3277,9 @@ def test_the_sanitized_by_contract_catalog_is_sanitized_at_every_caller():
     callers = 0
     for path in sorted((_REPO_ROOT / "studio" / "backend").rglob("*.py")):
         if "tests" in path.parts:
+            continue
+        source = path.read_text(encoding = "utf-8")
+        if not any(name in source for name in wanted):
             continue
         tree = _ctrl_parse(path)
         aliases = _ctrl_aliases(tree)
