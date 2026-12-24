@@ -520,6 +520,23 @@ def _forget_hub_gguf_listings():
 
 
 @pytest.fixture(autouse = True)
+def _forget_provider_connections():
+    # Pooled connections from a finished test's event loop fail later requests ("Event loop is closed").
+    # Setup, not teardown: a client built while a test's patches are active would keep them.
+    provider = sys.modules.get("core.inference.external_provider")
+    if provider is None:
+        return
+    for name, create in (
+        ("_http_client", lambda: provider._create_shared_http_client()),
+        ("_loopback_http_client", lambda: provider.httpx.AsyncClient(trust_env = False)),
+    ):
+        transport = getattr(getattr(provider, name, None), "_transport", None)
+        if getattr(getattr(transport, "_pool", None), "connections", None):
+            setattr(provider, name, create())
+    getattr(provider, "_managed_clients", {}).clear()
+
+
+@pytest.fixture(autouse = True)
 def _forget_mcp_discovery_state():
     # Discovery caches key on server id reused as s1 by tests; leftovers make later ones skip.
     def _forget():
