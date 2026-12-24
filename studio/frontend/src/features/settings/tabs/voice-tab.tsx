@@ -31,8 +31,8 @@ import { useUserProfileStore } from "@/features/profile/stores/user-profile-stor
   fetchSttStatus,
   generateCustomTtsAudio,
   generateStudioTtsAudio,
-  isDecisionConnection,
   keepSttModelAlive,
+  servesMediaRequests,
   loadSttModel,
   releaseTtsAudioUrl,
   startSttDownload,
@@ -649,7 +649,8 @@ export function VoiceTab() {
   );
   const connections = useExternalProvidersStore((s) => s.providers);
   const ttsConnections = useMemo(
-    () => connections.filter((connection) => !isDecisionConnection(connection)),
+    () =>
+      connections.filter((connection) => servesMediaRequests(connection)),
     [connections],
   );
   const hasSelectedTtsConnection = ttsConnections.some(

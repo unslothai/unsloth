@@ -86,6 +86,56 @@ PARAMETER min_p 0.1
 
 OLLAMA_TEMPLATES["chatml"] = chatml_ollama
 
+# Ollama's hermes3 library template (blob c7ec478a7939), changed to match Hermes-3's own tool_use template.
+hermes3_ollama = '''
+FROM {__FILE_LOCATION__}
+TEMPLATE """{{- if .Messages }}
+{{- if .Tools }}<|im_start|>system
+You are a function calling AI model. You are provided with function signatures within <tools></tools> XML tags. You may call one or more functions to assist with the user query. Don't make assumptions about what values to plug into functions. Here are the available tools: <tools>
+{{- range .Tools }}
+{"type": "function", "function": {{ .Function }}}
+{{- end }}  </tools> Use the following pydantic model json schema for each tool call you will make: {"properties": {"arguments": {"title": "Arguments", "type": "object"}, "name": {"title": "Name", "type": "string"}}, "required": ["arguments", "name"], "title": "FunctionCall", "type": "object"} For each function call return a json object with function name and arguments within <tool_call></tool_call> XML tags as follows:
+<tool_call>
+{"arguments": <args-dict>, "name": <function-name>}
+</tool_call><|im_end|>
+{{ end }}
+{{- if .System }}<|im_start|>system
+{{ .System }}<|im_end|>
+{{ end }}
+{{- range $i, $_ := .Messages }}
+{{- $last := eq (len (slice $.Messages $i)) 1 -}}
+{{- if eq .Role "user" }}<|im_start|>user
+{{ .Content }}<|im_end|>
+{{ else if eq .Role "assistant" }}<|im_start|>assistant
+{{ .Content }}
+{{- if .ToolCalls }}{{ if .Content }}
+{{ end }}{{ range $j, $call := .ToolCalls }}{{ if $j }}
+{{ end }}<tool_call>
+{"name": "{{ $call.Function.Name }}", "arguments": {{ $call.Function.Arguments }}}
+</tool_call>{{ end }}
+{{- end }}{{ if not $last }}<|im_end|>
+{{ end }}
+{{- else if eq .Role "tool" }}<|im_start|>user
+<tool_response>
+{{ .Content }}
+</tool_response><|im_end|>
+{{ end }}
+{{- if and (ne .Role "assistant") $last }}<|im_start|>assistant
+{{ end }}
+{{- end }}
+{{- else }}
+{{- if .System }}<|im_start|>system
+{{ .System }}<|im_end|>
+{{ end }}{{ if .Prompt }}<|im_start|>user
+{{ .Prompt }}<|im_end|>
+{{ end }}<|im_start|>assistant
+{{ end }}{{ .Response }}{{ if .Response }}<|im_end|>{{ end }}"""
+PARAMETER stop "<|im_start|>"
+PARAMETER stop "<|im_end|>"
+'''
+
+OLLAMA_TEMPLATES["hermes-3"] = hermes3_ollama
+
 # Ollama templates from ollama.com/library/mistral (v0.1 blob 22e1b2e8dc2f, v0.2 blob e6836092461f).
 # =========================================== Mistral-1
 mistral_ollama = '''
@@ -288,8 +338,7 @@ TEMPLATE """
 {{ end }}{{ .Prompt }} [/INST]
 {{- end }} {{ .Response }}
 {{- if .Response }}</s>
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "[INST]"
 PARAMETER stop "[/INST]"
 PARAMETER stop "[PREFIX]"
@@ -772,8 +821,7 @@ TEMPLATE """<|start_header_id|>system<|end_header_id|>
 
 {{ end }}
 {{- end }}
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "<|start_header_id|>"
 PARAMETER stop "<|end_header_id|>"
 PARAMETER stop "<|eot_id|>"
@@ -1107,8 +1155,7 @@ TEMPLATE """{{- $systemPromptAdded := false }}
 {{ .Content }}{{ if not $last }}<end_of_turn>
 {{ end }}
 {{- end }}
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "<end_of_turn>"
 PARAMETER top_k 64
 PARAMETER top_p 0.95
@@ -1419,12 +1466,11 @@ TEMPLATE """
 {{- if eq $msg.Role "user" }}{{ $lastUserIdx = $idx }}{{ end -}}
 {{- end }}
 {{- if or .System .Tools }}<|im_start|>system
-{{ if .System }}
-{{ .System }}
+{{ if .System }}{{ .System }}
 {{- end }}
-{{- if .Tools }}
+{{- if .Tools }}{{ if .System }}
 
-# Tools
+{{ end }}# Tools
 
 You may call one or more functions to assist with the user query.
 
@@ -1463,8 +1509,7 @@ For each function call, return a json object with function name and arguments wi
 {{ end }}
 {{- if and (ne .Role "assistant") $last }}<|im_start|>assistant
 {{ end }}
-{{- end }}
-"""
+{{- end }}"""
 '''
 
 OLLAMA_TEMPLATES["qwen3-instruct"] = qwen3_ollama
@@ -1912,20 +1957,6 @@ OLLAMA_TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/Meta-Llama-3.1-70B-Instruct-bnb-4bit",
         "unsloth/Meta-Llama-3.1-70B-Instruct",
         "meta-llama/Meta-Llama-3.1-70B-Instruct",
-        "unsloth/Hermes-3-Llama-3.1-8B-bnb-4bit",
-        "unsloth/Hermes-3-Llama-3.1-8B",
-        "NousResearch/Hermes-3-Llama-3.1-8B",
-        "unsloth/Hermes-3-Llama-3.1-70B-bnb-4bit",
-        "unsloth/Hermes-3-Llama-3.1-70B",
-        "NousResearch/Hermes-3-Llama-3.1-70B",
-        "unsloth/Hermes-3-Llama-3.1-405B-bnb-4bit",
-        "NousResearch/Hermes-3-Llama-3.1-405B",
-        "unsloth/Llama-3.1-Tulu-3-8B-bnb-4bit",
-        "unsloth/Llama-3.1-Tulu-3-8B",
-        "allenai/Llama-3.1-Tulu-3-8B",
-        "unsloth/Llama-3.1-Tulu-3-70B-bnb-4bit",
-        "unsloth/Llama-3.1-Tulu-3-70B",
-        "allenai/Llama-3.1-Tulu-3-70B",
     ),
     "llama-31-storm": (
         "unsloth/Llama-3.1-Storm-8B-bnb-4bit",
@@ -2236,6 +2267,16 @@ OLLAMA_TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/OpenHermes-2.5-Mistral-7B-bnb-4bit",
         "unsloth/OpenHermes-2.5-Mistral-7B",
         "teknium/OpenHermes-2.5-Mistral-7B",
+    ),
+    "hermes-3": (
+        "unsloth/Hermes-3-Llama-3.1-8B-bnb-4bit",
+        "unsloth/Hermes-3-Llama-3.1-8B",
+        "NousResearch/Hermes-3-Llama-3.1-8B",
+        "unsloth/Hermes-3-Llama-3.1-70B-bnb-4bit",
+        "unsloth/Hermes-3-Llama-3.1-70B",
+        "NousResearch/Hermes-3-Llama-3.1-70B",
+        "unsloth/Hermes-3-Llama-3.1-405B-bnb-4bit",
+        "NousResearch/Hermes-3-Llama-3.1-405B",
     ),
     "gpt-oss": (
         "unsloth/gpt-oss-20b-unsloth-bnb-4bit",

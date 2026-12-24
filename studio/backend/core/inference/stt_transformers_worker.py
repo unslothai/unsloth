@@ -89,6 +89,9 @@ def load_whisper(
 
     # No unsloth here; back-ports load before tokenizer files so they cannot name a host file.
     guard_transformers_parsing()
+    from utils.torch_native_fallback import install as keep_torch_bmm_working
+
+    keep_torch_bmm_working()
     from transformers import WhisperForConditionalGeneration, WhisperProcessor
 
     if device == "cuda":

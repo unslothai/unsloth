@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import threading
 import types
 from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
@@ -1223,6 +1224,27 @@ def _launcher(
         return None
 
 
+# ``BUILD.on`` (per thread): ``_launch`` only compiles, so the launch that follows finds the kernel in Triton's cache
+BUILD = threading.local()
+
+
+def _build(kernel: Any, name: str, tensors: tuple, scalars: tuple, grid: tuple, meta: dict) -> None:
+    """Compile only. Calls of different shapes often share one Triton binary: ``BUILD.seen``, a dict the threads share,
+    keeps them from building it twice."""
+    params = [p for p in getattr(kernel, "params", ()) if not p.is_constexpr][len(tensors) :]
+    free = [getattr(p, "do_not_specialize", False) for p in params] or [False] * len(scalars)
+    ints = tuple(
+        (abs(s) >> 31 != 0, not same and (s == 1, s % 16 == 0))
+        for s, same in zip(scalars, free)
+        if type(s) is int
+    )
+    key = (name, tuple(t.dtype for t in tensors), ints, tuple(sorted(meta.items())))
+    me = object()
+    seen = getattr(BUILD, "seen", None)
+    if seen is None or seen.setdefault(key, me) is me:
+        kernel.warmup(*tensors, *scalars, grid = grid, **meta)
+
+
 def _launch(kernel: Any, plan: dict, name: str, tensors: tuple) -> None:
     """``kernel[grid](*tensors, *scalars, **meta)`` of the plan. The first call per device goes through Triton's
     launch (compile or cache lookup, argument specialisation); later calls on that device hand the same arguments
@@ -1230,6 +1252,9 @@ def _launch(kernel: Any, plan: dict, name: str, tensors: tuple) -> None:
     pay the per-argument specialisation again. Taken only while every tensor is 16-byte aligned, as at the first
     call (the alignment is part of what was compiled); any failure falls back to the regular launch for good."""
     grid, scalars, meta = plan[name + "_grid"], plan[name + "_args"], plan[name + "_meta"]
+    if getattr(BUILD, "on", False):
+        _build(kernel, name, tensors, scalars, grid, meta)
+        return
     # TRITON_INTERPRET or no Triton: no compiled JITFunction to hand arguments to
     if (
         triton is not None

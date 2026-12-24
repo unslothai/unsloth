@@ -60,6 +60,10 @@ def run(name, dst, resume = None):
         if dst == "h":
             kw["min_8bit_size"] = 8192
         cls = getattr(bnb.optim, algorithm + ("32bit" if dst == "s" else "8bit"))
+        if algorithm == "AdEMAMix" and dst == "s":
+            # bitsandbytes 0.50 AdEMAMix32bit is an Optimizer2State without AdEMAMix's (2, *shape) state: as Trainer's
+            # optim="ademamix", build the 32-bit one through AdEMAMix.
+            cls, kw["optim_bits"] = bnb.optim.AdEMAMix, 32
         extra["optimizer_cls_and_kwargs"] = (cls, kw)
     args = SFTConfig(output_dir = os.path.join(work, name), use_cpu = True, per_device_train_batch_size = 2,
                      max_steps = 4 if resume else 2, max_length = 64, learning_rate = 3e-4, optim = "adamw_8bit",

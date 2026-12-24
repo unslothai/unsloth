@@ -47,8 +47,8 @@ _PUBLIC_PROBE_READ_LIMIT = 4096
 # cloudflared prints "quick tunnel provisioning failed with status 429" when Cloudflare refuses new quick tunnels.
 _RATE_LIMITED_RE = re.compile(r"status 429|too many requests|rate.?limit", re.IGNORECASE)
 RATE_LIMITED_ERROR = "Cloudflare rate limited the request"
-# One deadline for DNS propagation + the health probe, bounding the startup stall.
-_PUBLIC_PROBE_TIMEOUT = 45.0
+# The edge can answer 530 for ~35s after registering (#23967); 45s left too little room for the fallback.
+_PUBLIC_PROBE_TIMEOUT = 90.0
 _PUBLIC_PROBE_ATTEMPT_TIMEOUT = 5.0
 _PUBLIC_PROBE_RETRY_DELAY = 1.0
 
@@ -65,10 +65,24 @@ _DNS_WAIT_MAX = 20.0
 # Cloudflare's edge routes by TLS SNI, so it serves the tunnel before the hostname resolves anywhere.
 _EDGE_HOST = "trycloudflare.com"
 _EDGE_PROBE_RETRY_DELAY = 0.5
-# Bound the wait so the hostname fallback keeps most of the shared deadline.
-_EDGE_WAIT_MAX = 15.0
+_EDGE_WAIT_MAX = 60.0
 # A network that blocks the edge blocks every attempt, so stop spending the wait.
 _EDGE_MAX_UNREACHABLE = 2
+
+_probe_detail = threading.local()
+
+
+def _note_probe(detail: str) -> None:
+    _probe_detail.text = detail
+
+
+def _last_probe() -> str:
+    return getattr(_probe_detail, "text", None) or "no probe ran"
+
+
+def _describe_error(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
 def _windows_hidden_kwargs() -> dict:
@@ -351,14 +365,18 @@ def _edge_addresses() -> list:
         resolved = socket.getaddrinfo(_EDGE_HOST, 443, type = socket.SOCK_STREAM)
     except Exception:
         return addresses
+    families = set()
     for info in resolved:
         address = info[4][0]
         # macOS reports the A records as IPv4-mapped under AF_INET6; the mapped and bare forms are one frontend.
         if address.startswith("::ffff:"):
             address = address[len("::ffff:") :]
-        if address not in addresses:
+        # One per family: when the resolver lists IPv6 first, a host without an IPv6 route never tries IPv4.
+        family = ":" in address
+        if family not in families:
+            families.add(family)
             addresses.append(address)
-    return addresses[:2]
+    return addresses
 
 
 def _is_studio_health(body: bytes) -> bool:
@@ -394,15 +412,20 @@ def _probe_edge(
                 response = http.client.HTTPResponse(tls, method = "GET")
                 response.begin()
                 body = response.read(_PUBLIC_PROBE_READ_LIMIT)
-    except Exception:
+    except Exception as exc:
+        _note_probe(f"edge {address} unreachable ({_describe_error(exc)})")
         return None
-    return _is_studio_health(body)
+    if _is_studio_health(body):
+        return True
+    _note_probe(f"edge {address} answered HTTP {response.status} without Studio's health reply")
+    return False
 
 
 def _verify_through_edge(host: str, deadline: float) -> bool:
     """Edge match is by SNI; error 1033 and proxy pages both answer, so only the marker ends the wait."""
     addresses = _edge_addresses()
     if not addresses:
+        _note_probe(f"could not resolve {_EDGE_HOST}")
         return False
     deadline = min(deadline, time.monotonic() + _EDGE_WAIT_MAX)
     unreachable = 0
@@ -430,9 +453,12 @@ def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
 
     deadline = time.monotonic() + timeout
     host = urlsplit(url).hostname
+    edge_detail = "skipped, the URL has no hostname"
     if host:
+        _note_probe("")
         if _verify_through_edge(host, deadline):
             return True
+        edge_detail = _last_probe()
         # Edge never served the tunnel, so use the hostname and wait for DoH so the OS cannot cache a miss
         _wait_for_dns(host, deadline)
 
@@ -445,10 +471,18 @@ def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
                 body = response.read(_PUBLIC_PROBE_READ_LIMIT)
             if _is_studio_health(body):
                 return True
-        except Exception:
-            pass
+            hostname_detail = f"HTTP {response.status} without Studio's health reply"
+        except Exception as exc:
+            hostname_detail = _describe_error(exc)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            logging.getLogger(__name__).warning(
+                "Cloudflare URL %s did not verify within %.0fs: edge probe: %s; hostname probe: %s",
+                url,
+                timeout,
+                edge_detail,
+                hostname_detail,
+            )
             return False
         time.sleep(min(_PUBLIC_PROBE_RETRY_DELAY, remaining))
 

@@ -20,7 +20,7 @@ test("a downloaded MLX copy offers the Update GGUF quants do, written into its o
     // That refetch keeps the card and the picked folder; another repo's listing never shows.
     [folders, /\}, \[repoId, hfToken, version, scope\]\);/],
     [folders, /fetched\?\.scope === scope \? fetched\.listing : null/],
-    [folders, /picked\?\.scope === scope \? picked\.quant : listing\.default_variant/],
+    [folders, /picked\?\.scope === scope \? picked\.quant : listing\?\.default_variant/],
     [folders, /fetched\?\.version === version &&\s*online &&\s*chosen\.downloaded === true &&\s*chosen\.update_available === true &&\s*!jobActive &&\s*!runPending &&\s*!isLoadingThisModel &&/],
     [folders, /activeQuant\?\.toLowerCase\(\) !== chosen\.quant\.toLowerCase\(\)/],
     [folders, /variant=\{chosen\.quant\}[\s\S]{0,120}cachePath=\{cachePath\}/],

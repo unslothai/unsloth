@@ -671,7 +671,7 @@ def test_gemm_probe_does_not_need_the_torchao_route(cr, monkeypatch):
     from core.inference import diffusion_int8_gemm as g8
 
     src = inspect.getsource(cr._gemm_probe)
-    assert "device_config(index)" in src and "arch_config(" in src
+    assert "native_config(index)" in src and "arch_config(" in src
     monkeypatch.setattr(g8, "_kernels", lambda: object())
     monkeypatch.setattr(g8, "_triton_version_ok", lambda: True)
     monkeypatch.setattr(g8, "device_config", lambda index: None)

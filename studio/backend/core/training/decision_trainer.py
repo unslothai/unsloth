@@ -600,6 +600,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         _hf_stdout_progress_disabled,
         normalize_gradient_checkpointing,
     )
+    from core.training.training import _optimizer_overrides
     from core.training.worker import (
         _create_embedding_progress_callback,
         _download_decision_checkpoint,
@@ -782,8 +783,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         arguments["max_steps"] = max_steps
     else:
         arguments["num_train_epochs"] = epochs
-    if config["max_grad_norm"] is not None:
-        arguments["max_grad_norm"] = config["max_grad_norm"]
+    arguments.update(_optimizer_overrides(config))
     if eval_items:
         if evaluation_enabled(config["eval_steps"]):
             arguments.update(eval_strategy = "steps", eval_steps = float(config["eval_steps"]))

@@ -452,3 +452,36 @@ def test_a_compile_below_the_offload_hooks_still_needs_a_warm(monkeypatch):
     with q.warming_mixed_lengths():
         _render(m, _inputs(_texts(4, 9, 13), _latents(3)))
     assert q.mixed_graph_warm(pipe, 3) and q.mixed_lengths_batch(pipe, 3)
+
+
+@pytest.mark.parametrize(
+    "longest, cond", [(8191, None), (8192, None), (9216, None), (8181, (4, 8))]
+)
+def test_long_prompt_signed_rope(longest, cond):
+    m = _model()
+    assert q.install()
+    inp = _inputs(_texts(longest), _latents(1), cond = cond)
+    mask = inp["img_mask"]
+    shapes = inp["img_shapes"]
+    with torch.inference_mode():
+        lay = q._layout_for(m, qmod, mask, shapes, mask.device)
+        # Per-row rebuild called directly: newer Diffusers may not install the mixed-batch wrapper.
+        tables = [lay.rotary_emb]
+        for drop in (1, longest - 5):
+            keep = torch.ones_like(lay.image_pad_mask)
+            keep[lay.text_positions[-drop:]] = False
+            tables.append(q._row_table(m, lay, shapes[0], keep, mask.device))
+        # First target token sits at (frame, -2, -3); a reference adds 3 lead tokens + its longer side.
+        frame = longest + (3 + max(cond) if cond else 0)
+        rope = m.pos_embed
+        for table, index in zip(tables, (frame, frame - 1, frame - longest + 5)):
+            expected = torch.cat(
+                [
+                    rope.rope_params(torch.tensor([pos]), dim, rope.theta)
+                    for pos, dim in zip((index, -2, -3), rope.axes_dim)
+                ],
+                dim = -1,
+            )
+            assert torch.equal(table[lay.prefix_len : lay.prefix_len + 1], expected)
+        assert all(freq.shape[0] == 9216 for freq in rope.freqs)
+        assert q._layout_for(m, qmod, mask, shapes, mask.device) is lay

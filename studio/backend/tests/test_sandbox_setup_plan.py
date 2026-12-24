@@ -408,6 +408,10 @@ def windows(monkeypatch):
         "host_prep_command",
         lambda: ["python", "install_mxc_prebuilt.py", "--prepare-host"],
     )
+    # Default: Studio is not elevated and never opens a UAC prompt itself.
+    monkeypatch.setattr(mxc_runtime, "process_elevated", lambda: state["elevated"])
+    monkeypatch.delenv(mxc_runtime.HOST_PREP_UAC_ENV, raising = False)
+    state["elevated"] = False
     monkeypatch.setattr(
         plan_mod, "windows_runtime_install_command", lambda: ["python", "install_mxc_prebuilt.py"]
     )
@@ -433,24 +437,61 @@ def test_windows_with_the_built_in_container_only_installs_mxc(windows, installe
     ) in plan.reason
 
 
-def test_windows_without_the_runtime_installs_then_prepares(windows):
+def test_windows_without_the_runtime_installs_without_any_prompt(windows):
     windows["installed"] = False
     plan = plan_mod.detect(False)
-    assert plan.action == plan_mod.WINDOWS_SETUP and plan.elevation == "uac"
+    assert plan.action == plan_mod.WINDOWS_SETUP and plan.elevation is None
+    assert plan.steps == (("python", "install_mxc_prebuilt.py"),)
+    assert plan.needs_consent is True
+    assert "MXC runtime is not installed" in plan.reason
+    # The administrator step is offered as a command to run, never as a prompt.
+    assert "--prepare-host" in plan.manual_command
+
+
+def test_windows_after_a_reboot_shows_the_admin_command_instead_of_prompting(windows):
+    windows["opted_in"] = True
+    plan = plan_mod.detect(False)
+    assert plan.action is None and plan.steps == ()
+    assert plan.elevation == plan_mod.ADMIN_MANUAL
+    assert "--prepare-host" in plan.manual_command
+    assert plan.reason.startswith("This PC needs its administrator step again after the restart")
+    assert "administrator PowerShell" in plan.reason
+
+
+def test_windows_needing_both_asks_consent_and_names_the_admin_step(windows):
+    plan = plan_mod.detect(False)
+    assert plan.action == plan_mod.WINDOWS_SETUP and plan.steps == () and plan.needs_consent
+    assert plan.elevation is None
+    assert "--prepare-host" in plan.manual_command
+    assert "administrator PowerShell" in plan.reason
+
+
+@pytest.mark.parametrize("how", ["elevated", "uac_opt_in"])
+def test_windows_runs_the_admin_step_itself_only_without_a_prompt_or_when_opted_back_in(
+    windows, monkeypatch, how
+):
+    from core.inference import mxc_runtime
+
+    if how == "elevated":
+        windows["elevated"] = True
+    else:
+        monkeypatch.setenv(mxc_runtime.HOST_PREP_UAC_ENV, "1")
+    windows["installed"] = False
+    plan = plan_mod.detect(False)
     assert plan.steps == (
         ("python", "install_mxc_prebuilt.py"),
         ("python", "install_mxc_prebuilt.py", "--prepare-host"),
     )
-    assert plan.needs_consent is True
-    assert "MXC runtime is not installed" in plan.reason
+    assert plan.elevation == (None if how == "elevated" else "uac")
 
 
-def test_windows_after_a_reboot_only_prepares(windows):
+def test_an_admin_only_plan_tells_the_owner_to_run_the_command(windows):
     windows["opted_in"] = True
-    plan = plan_mod.detect(False)
-    assert plan.steps == (("python", "install_mxc_prebuilt.py", "--prepare-host"),)
-    assert plan.needs_consent is False
-    assert plan.reason == "This PC needs its administrator step again after the restart."
+    fields = plan_mod.setup_fields_for(None, True, available = False)
+    assert fields["setup_action"] is None
+    assert fields["setup_blocked"] == "no_elevation"
+    assert "--prepare-host" in fields["manual_command"]
+    assert plan_mod.setup_fields_for(None, False, available = False)["manual_command"] == ""
 
 
 def test_windows_prepared_but_not_allowed_only_needs_consent(windows):
@@ -638,3 +679,13 @@ def test_windows_server_gets_no_builtin_container_hint(monkeypatch):
         sys.modules, "winreg", types.SimpleNamespace(HKEY_LOCAL_MACHINE = 0, OpenKey = refuse)
     )
     assert plan_mod.windows_builtin_container_update() is None
+
+
+@pytest.mark.parametrize(("elevation", "remote_ok"), [(None, True), ("uac", False)])
+def test_a_windows_setup_that_prompts_nothing_also_runs_from_a_remote_owner_session(
+    elevation, remote_ok
+):
+    plan = plan_mod.SetupPlan(platform = "win32", action = plan_mod.WINDOWS_SETUP, elevation = elevation)
+    assert plan_mod.can_run_here(plan, owner = True, local = True)
+    assert plan_mod.can_run_here(plan, owner = True, local = False) is remote_ok
+    assert not plan_mod.can_run_here(plan, owner = False, local = True)

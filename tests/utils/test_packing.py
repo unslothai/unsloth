@@ -1400,6 +1400,24 @@ def test_hybrid_varlen_active_enables_packing(monkeypatch):
     assert config.padding_free is True
 
 
+@pytest.mark.parametrize("varlen_active", [True, False])
+@pytest.mark.parametrize("env", ["1", "0"])
+def test_pack_padded_verdict_follows_hybrid_packing(monkeypatch, varlen_active, env):
+    """The block-graph collator packs padded rows only where packing is allowed: a hybrid model
+    without its varlen shim (or the opt-in off) gets no verdict to pack."""
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", env)
+    monkeypatch.setattr(trainer_module, "_chunked_loss_bypasses_forward", lambda config: False)
+    monkeypatch.setattr(
+        trainer_module, "patch_hybrid_linear_attention_varlen", lambda model: varlen_active
+    )
+    fake_trainer = _patch_fake_sft_trainer()
+    config = SimpleNamespace(packing = False, padding_free = False, remove_unused_columns = True)
+    fake_trainer(_hybrid_trainer_model(), config, None, Dataset.from_dict({"text": ["x"]}))
+    assert getattr(config, "_unsloth_pack_padded_ok", None) is (
+        (varlen_active is True) if env == "1" else None
+    )
+
+
 def test_hybrid_chunked_loss_stays_on_padded_path(monkeypatch):
     # TRL's chunked-loss forward bypass skips the varlen shim.
     monkeypatch.setattr(trainer_module, "_chunked_loss_bypasses_forward", lambda config: True)

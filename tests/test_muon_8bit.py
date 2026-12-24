@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import copy
 import importlib.util
 import os
@@ -35,7 +36,12 @@ def _load():
 
 Q8, M = _load()
 _SHAPES = [(48, 24), (24, 48), (16, 300), (300, 16), (3, 40, 70)]
-DEVICES = ["cpu"] + (["cuda"] if has_real_cuda() else [])
+
+GPU_DEVICES = (["cuda"] if has_real_cuda() else []) + (
+    ["xpu"] if hasattr(torch, "xpu") and torch.xpu.is_available() else []
+)
+DEVICES = ["cpu"] + GPU_DEVICES
+KERNEL_DEVICES = GPU_DEVICES if Q8.triton is not None else []
 
 
 def _params(
@@ -174,10 +180,10 @@ def test_switching_between_full_and_8bit_momentum():
         assert "momentum_q" not in st and st["momentum_buffer"].dtype == torch.float32
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
-def test_kernel_matches_torch_route_and_split_stacks(monkeypatch):
+@pytest.mark.parametrize("device", KERNEL_DEVICES)
+def test_kernel_matches_torch_route_and_split_stacks(monkeypatch, device):
     g = torch.Generator().manual_seed(0)
-    grad = torch.randn(5, 40, 70, generator = g).cuda()
+    grad = torch.randn(5, 40, 70, generator = g).to(device)
     for sr in ("0", "1"):
         monkeypatch.setenv("UNSLOTH_MUON_8BIT_SR", sr)
         codes, absmax = Q8.q8_state(grad)
@@ -209,6 +215,132 @@ def test_kernel_matches_torch_route_and_split_stacks(monkeypatch):
             block_offset = 2 * nb,
         )
         assert torch.equal(c3, codes_one) and torch.equal(a3, absmax_one)
+
+
+class _Backend:
+    OutOfMemoryError = torch.cuda.OutOfMemoryError
+
+    def __init__(self):
+        self.entered, self.synced, self.current, self.capturing_on = [], [], None, None
+
+    @contextlib.contextmanager
+    def device(self, device):
+        device = torch.device(device)
+        self.entered.append(device)
+        previous, self.current = self.current, device
+        try:
+            yield
+        finally:
+            self.current = previous
+
+    def synchronize(self, device = None):
+        self.synced.append(torch.device(device))
+
+    def is_current_stream_capturing(self):
+        return self.current is not None and self.current == self.capturing_on
+
+
+class _Launcher:
+    def __init__(self):
+        self.launches = 0
+
+    def __getitem__(self, grid):
+        def launch(g, q, s, x, *args, **kwargs):
+            self.launches += 1
+            q.fill_(127)
+            s.fill_(0.5)
+
+        return launch
+
+
+@pytest.fixture
+def fake_kernel(monkeypatch):
+    backend, launcher = _Backend(), _Launcher()
+    monkeypatch.setattr(Q8, "triton", Q8.triton or object())
+    monkeypatch.setattr(Q8, "_q8_kernel", launcher, raising = False)
+    monkeypatch.setattr(Q8, "_OK", {})
+    monkeypatch.setattr(torch, "cuda", backend)
+    monkeypatch.setattr(torch, "xpu", backend, raising = False)
+    real_ones, real_empty = torch.ones, torch.empty
+
+    def on_cpu(real):
+        def alloc(
+            *a,
+            device = None,
+            **k,
+        ):
+            backend.allocated.append(torch.device(device) if device is not None else None)
+            return real(*a, **k)
+
+        return alloc
+
+    backend.allocated = []
+    monkeypatch.setattr(torch, "ones", on_cpu(real_ones))
+    monkeypatch.setattr(torch, "empty", on_cpu(real_empty))
+    return backend, launcher
+
+
+@pytest.mark.parametrize("kind", ["cuda", "xpu"])
+def test_kernel_devices_probe_through_their_own_backend(fake_kernel, kind):
+    backend, launcher = fake_kernel
+    device = torch.device(kind, 1)
+    assert Q8._kernel_ok(device)
+    assert launcher.launches == 1
+    assert backend.entered == [device] and backend.synced == [device]
+    assert backend.allocated and all(d == device for d in backend.allocated)
+    assert Q8._kernel_ok(device) and launcher.launches == 1
+
+
+@pytest.mark.parametrize("kind", ["cpu", "mps", "meta"])
+def test_other_devices_take_the_torch_route(fake_kernel, kind):
+    _, launcher = fake_kernel
+    assert not Q8._kernel_ok(torch.device(kind))
+    assert launcher.launches == 0
+
+
+def test_no_triton_takes_the_torch_route(fake_kernel, monkeypatch):
+    _, launcher = fake_kernel
+    monkeypatch.setattr(Q8, "triton", None)
+    assert not Q8._kernel_ok(torch.device("xpu", 0))
+    assert launcher.launches == 0
+
+
+def _past_the_guard():
+    raise LookupError
+
+
+@pytest.mark.parametrize("kind", ["cuda", "xpu"])
+def test_graph_capture_is_refused_on_kernel_devices(fake_kernel, kind):
+    backend, launcher = fake_kernel
+    backend.capturing_on = torch.device(kind, 0)
+    grad = types.SimpleNamespace(device = torch.device(kind, 0))
+    with pytest.raises(RuntimeError, match = f"{kind.upper()} graph capture"):
+        Q8.q8_update(grad, None, None, 0.95, True, seed = 0)
+    assert launcher.launches == 0
+
+
+def test_capture_is_queried_on_the_gradient_device(fake_kernel, monkeypatch):
+    backend, _ = fake_kernel
+    backend.capturing_on = torch.device("xpu", 1)
+    monkeypatch.setattr(Q8, "_sr_enabled", _past_the_guard)
+    with backend.device(torch.device("xpu", 0)):
+        with pytest.raises(RuntimeError, match = "XPU graph capture"):
+            Q8.q8_update(
+                types.SimpleNamespace(device = torch.device("xpu", 1)), None, None, 0.95, True, seed = 0
+            )
+    with backend.device(torch.device("xpu", 1)):
+        with pytest.raises(LookupError):
+            Q8.q8_update(
+                types.SimpleNamespace(device = torch.device("xpu", 0)), None, None, 0.95, True, seed = 0
+            )
+
+
+def test_capture_query_missing_on_old_torch(fake_kernel, monkeypatch):
+    monkeypatch.delattr(_Backend, "is_current_stream_capturing")
+    monkeypatch.setattr(Q8, "_sr_enabled", _past_the_guard)
+    grad = types.SimpleNamespace(device = torch.device("xpu", 0))
+    with pytest.raises(LookupError):
+        Q8.q8_update(grad, None, None, 0.95, True, seed = 0)
 
 
 def test_optim_args_turn_on_8bit_momentum():

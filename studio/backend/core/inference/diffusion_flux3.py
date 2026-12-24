@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from . import diffusion_cond_blocks as cond_blocks
+from .stop_pacing import StopRequested
 
 logger = get_logger(__name__)
 
@@ -1136,6 +1137,8 @@ class _Flux3KleinPipelineMixin:
                             close = getattr(bar, "close", None)
                             if callable(close):
                                 close()
+                        except StopRequested:
+                            raise
                         except Exception:  # noqa: BLE001 -- a phase label must never fail a render
                             pass
 

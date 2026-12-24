@@ -2119,6 +2119,7 @@ def _arm_producer(index: int) -> bool:
 # Cold probes compile ~60 Triton kernels serially (48 s of a 97 s L4 load); compiles release the GIL, so warm them
 # on a thread pool first. Probe order and verdicts are unchanged; warm outputs are discarded.
 PROBE_PREWARM_ENV = "UNSLOTH_DIFFUSION_PROBE_PREWARM"
+PROBE_PREWARM_UNLISTED_ENV = "UNSLOTH_DIFFUSION_PROBE_PREWARM_UNLISTED"
 _PREWARM_MAX_WORKERS = 8
 PREWARM_COUNTS: dict = {}
 
@@ -2189,6 +2190,17 @@ def _warm_gelu_exhaustive(dev: Any) -> None:
     k.gelu_bf16[(1,)](x, x.clone(), x.numel(), BLOCK = 1024, num_warps = 4, enable_fp_fusion = False)
 
 
+def _unlisted_warm_wanted(cap: tuple) -> bool:
+    """Unlisted-arch warm-up, minus sm100_arm's archs (sm_100 only; sm_103 takes the unlisted route)."""
+    if _env_mode(PROBE_PREWARM_UNLISTED_ENV) == "off":
+        return False
+    from .diffusion_int8_sm100 import arch_ok as sm100_arch
+
+    if sm100_arch(cap):
+        return False
+    return rotquant_config(cap) is None and unlisted_wanted(cap)
+
+
 def probe_warm_jobs(
     index: int,
     *,
@@ -2214,6 +2226,7 @@ def probe_warm_jobs(
     kinds = ("v1", "v2")
     jobs: list = []
     want = rotquant_config(cap)
+    unlisted = want is None and _unlisted_warm_wanted(cap)
     if rotq and want is not None and _rotq_op() is not None:
         cfgs: list = []
         for cfg in (want, _ROTQ_FALLBACK, *(rule[2] for rule in rotq_k_tiles(cap))):
@@ -2223,15 +2236,20 @@ def probe_warm_jobs(
             for m, k in _ROTQ_PROBE_SHAPES:
                 if _rotq_rows(k, 256, cfg) >= 1:
                     jobs += [partial(_warm_rotq, dev, m, k, kind, cfg) for kind in kinds]
-        if rotquant_h16_enabled():
-            for m, k in _H16_PROBE_SHAPES:
-                jobs += [partial(_warm_h16, dev, m, k, kind, tf32x3, False) for kind in kinds]
-            if rotquant_swiglu_enabled() and _swiglu_op() is not None:
-                for m, k in _SWIGLU_PROBE_SHAPES:
-                    jobs += [partial(_warm_h16, dev, m, k, kind, tf32x3, True) for kind in kinds]
+    if (
+        rotq
+        and (want is not None or unlisted)
+        and _rotq_op() is not None
+        and rotquant_h16_enabled()
+    ):
+        for m, k in _H16_PROBE_SHAPES:
+            jobs += [partial(_warm_h16, dev, m, k, kind, tf32x3, False) for kind in kinds]
+        if rotquant_swiglu_enabled() and _swiglu_op() is not None:
+            for m, k in _SWIGLU_PROBE_SHAPES:
+                jobs += [partial(_warm_h16, dev, m, k, kind, tf32x3, True) for kind in kinds]
     if (
         producer
-        and want is not None
+        and (want is not None or unlisted)
         and rotquant_h16_enabled()
         and rotquant_producer_enabled()
         and _producer_op() is not None

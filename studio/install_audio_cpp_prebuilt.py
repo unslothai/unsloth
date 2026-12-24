@@ -250,7 +250,15 @@ def nvidia_driver_cuda_version() -> Optional[tuple[int, int]]:
     ):
         return memo[3]
     try:
-        out = runner([exe], capture_output = True, text = True, timeout = 15).stdout
+        # The process table cuts paths by bytes, mid-character: only the header is read.
+        out = runner(
+            [exe],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 15,
+        ).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     match = re.search(r"CUDA(?: UMD)? Version:\s*(\d+)\.(\d+)", out or "")
@@ -271,6 +279,8 @@ def _nvidia_has_prebuilt_arch() -> Optional[bool]:
             [exe, "--query-gpu=compute_cap", "--format=csv,noheader"],
             capture_output = True,
             text = True,
+            encoding = "utf-8",
+            errors = "replace",
             timeout = 15,
         )
     except (OSError, subprocess.SubprocessError):
@@ -450,14 +460,21 @@ def _torch_lib_dir() -> Optional[Path]:
     return Path(list(spec.submodule_search_locations)[0]) / "lib"
 
 
-def torch_provides_cuda_runtime(cuda_major: int) -> bool:
+def links_cufft(asset: Optional[dict]) -> bool:
+    """Whether a bundle links cuFFT: the fork stopped at manifest ``"cufft": false``; older ones did."""
+    return not (isinstance(asset, dict) and asset.get("cufft") is False)
+
+
+def torch_provides_cuda_runtime(cuda_major: int, *, cufft: bool = True) -> bool:
     """Whether this Python's torch ships the CUDA runtime DLLs a line-``cuda_major`` bundle loads."""
     if sys.platform != "win32":
         return False
     lib = _torch_lib_dir()
     if lib is None:
         return False
-    needed = (f"cudart64_{cuda_major}*.dll", f"cublas64_{cuda_major}*.dll", "cufft64_*.dll")
+    needed = [f"cudart64_{cuda_major}*.dll", f"cublas64_{cuda_major}*.dll"]
+    if cufft:
+        needed.append("cufft64_*.dll")
     return all(glob.glob(str(lib / pattern)) for pattern in needed)
 
 
@@ -620,6 +637,7 @@ def _release_index(
                     "browser_download_url": _OPS.asset_download_url(bundle, a["asset"]),
                     "manifest_sha256": a.get("sha256"),
                     "min_os": a.get("min_os"),
+                    "cufft": a.get("cufft"),
                 }
                 for a in bundle.manifest.get("artifacts") or []
             ],
@@ -697,9 +715,10 @@ def resolve_for_request(
     repo, release, chosen = resolve(accel, token, tag)
     if requested == "auto" and accel == "cuda" and chosen:
         major = _cuda_major(chosen)
-        if supply_runtime and not _linux_cuda_runtime_available(major):
-            _install_linux_cuda_runtime_wheels(major)
-        if not _linux_cuda_runtime_available(major):
+        cufft = links_cufft(next((a for a in release["assets"] if a["name"] == chosen), None))
+        if supply_runtime and not _linux_cuda_runtime_available(major, cufft = cufft):
+            _install_linux_cuda_runtime_wheels(major, cufft = cufft)
+        if not _linux_cuda_runtime_available(major, cufft = cufft):
             # Linux CUDA bundles load cudart / cuBLAS from torch's nvidia-* wheels.
             print(
                 f"audio.cpp: no CUDA {major} runtime (cudart, cuBLAS) for {chosen}; installing the CPU build",
@@ -952,6 +971,7 @@ def _cuda_runtime_satisfied(record: dict) -> bool:
     if (
         record.get("backend") != "cuda"
         or record.get("cudart_asset")
+        or record.get("cuda_runtime_shared")
         or record.get("os") != "windows"
     ):
         return True
@@ -959,7 +979,10 @@ def _cuda_runtime_satisfied(record: dict) -> bool:
     if not match:
         return False
     major = int(match.group(1))
-    return torch_provides_cuda_runtime(major) or _windows_wheel_runtime_present(major)
+    cufft = record.get("cufft") is not False
+    return torch_provides_cuda_runtime(major, cufft = cufft) or _windows_wheel_runtime_present(
+        major, cufft = cufft
+    )
 
 
 def _intact_install(target: Path, record: dict) -> Optional[Path]:
@@ -1107,11 +1130,13 @@ def _cuda_runtime_wheels_installable() -> bool:
     )
 
 
-def _install_linux_cuda_runtime_wheels(major: Optional[int]) -> None:
+def _install_linux_cuda_runtime_wheels(major: Optional[int], *, cufft: bool = True) -> None:
     """Never raises: the caller falls back to the CPU build."""
     wheels = _LINUX_CUDA_RUNTIME_WHEELS.get(major or 0)
     if not wheels or not _cuda_runtime_wheels_installable():
         return
+    if not cufft:
+        wheels = wheels[:2]
     _pip_install_wheels(wheels, f"CUDA {major} runtime")
 
 
@@ -1195,17 +1220,18 @@ def shared_runtime_asset(asset_names: Sequence[str], bundle: str) -> Optional[st
     return cudart
 
 
-def _windows_runtime_from_wheels(major: Optional[int]) -> bool:
-    """True when NVIDIA's wheels carry this line's cudart, cuBLAS and cuFFT; installs the missing
-    ones (llama.cpp's cudart + cuBLAS, then cuFFT) rather than a second copy from a cudart zip. Never raises."""
+def _windows_runtime_from_wheels(major: Optional[int], *, cufft: bool = True) -> bool:
+    """True when NVIDIA's wheels carry this line's cudart, cuBLAS (and cuFFT if linked); installs the
+    missing ones (llama.cpp's cudart + cuBLAS, then cuFFT) rather than a second copy from a cudart zip.
+    Never raises."""
     if not _windows_wheel_route(major):
         return False
-    if not _windows_wheel_runtime_present(major):
-        wheels: tuple[str, ...] = (_WINDOWS_CUFFT_WHEELS[major],)
+    if not _windows_wheel_runtime_present(major, cufft = cufft):
+        wheels: tuple[str, ...] = (_WINDOWS_CUFFT_WHEELS[major],) if cufft else ()
         if not _windows_wheel_runtime_present(major, cufft = False):
             wheels = (*_llama_windows_runtime_wheels(major), *wheels)
         _pip_install_wheels(wheels, f"CUDA {major} runtime")
-    return _windows_wheel_runtime_present(major)
+    return _windows_wheel_runtime_present(major, cufft = cufft)
 
 
 def _runtime_wheels_marker(requested: str, detected: Optional[str]) -> bool:
@@ -1231,7 +1257,7 @@ def _refresh_kept_record(
         pass
 
 
-def _linux_cuda_runtime_available(major: Optional[int]) -> bool:
+def _linux_cuda_runtime_available(major: Optional[int], *, cufft: bool = True) -> bool:
     """Whether the CUDA libs (cudart, cuBLAS, cuFFT) a major-line Linux bundle links but does not
     ship are in torch's nvidia wheels or on the loader path; always True off Linux."""
     if not sys.platform.startswith("linux"):
@@ -1246,10 +1272,10 @@ def _linux_cuda_runtime_available(major: Optional[int]) -> bool:
             return True
         return any(fnmatch.fnmatch(name, pattern) for name in system)
 
-    return all(
-        present(pattern)
-        for pattern in (f"libcudart.so.{major}", f"libcublas.so.{major}", "libcufft.so.*")
-    )
+    patterns = [f"libcudart.so.{major}", f"libcublas.so.{major}"]
+    if cufft:
+        patterns.append("libcufft.so.*")
+    return all(present(pattern) for pattern in patterns)
 
 
 def _run_staged(server: Path, arg: str, env: dict, timeout: float) -> subprocess.CompletedProcess:
@@ -1487,15 +1513,17 @@ def _install_locked(
     cudart = cudart_asset_for(list(assets), chosen)
     cuda_match = _CUDA_LINE.search(chosen)
     cuda_major = int(cuda_match.group(1)) if cuda_match else None
-    torch_runtime = bool(cuda_major and torch_provides_cuda_runtime(cuda_major))
-    if cuda_major and not torch_runtime and _windows_runtime_from_wheels(cuda_major):
+    cufft = links_cufft(asset)
+    torch_runtime = bool(cuda_major and torch_provides_cuda_runtime(cuda_major, cufft = cufft))
+    if cuda_major and not torch_runtime and _windows_runtime_from_wheels(cuda_major, cufft = cufft):
         skipped = f"; skipping {cudart}" if cudart else ""
         print(f"audio.cpp: CUDA runtime from this env's nvidia wheels{skipped}", flush = True)
         cudart = None
-    # Windows ARM64 has no wheel runtime: share llama.cpp's vendored cudart / cuBLAS, fetch cuFFT alone.
+    # Windows ARM64 has no wheel runtime: share llama.cpp's vendored cudart / cuBLAS, plus the
+    # cuFFT-only zip for bundles that link cuFFT; the full zip stays the fallback.
     full_cudart, shared_dlls = None, []
-    cufft_only = cudart_asset_for(list(assets), chosen, kind = "cufft") if cudart else None
-    if cufft_only and not torch_runtime:
+    cufft_only = cudart_asset_for(list(assets), chosen, kind = "cufft") if cudart and cufft else None
+    if cudart and not torch_runtime and (cufft_only or not cufft):
         llama_major, llama_bin = _llama_cpp_install()
         if llama_major == cuda_major:
             shared_dlls = _llama_runtime_dlls(llama_bin, cuda_major)
@@ -1538,9 +1566,10 @@ def _install_locked(
             rt_archive.unlink()
 
         linked: list[Path] = []
-        if cudart and not torch_runtime:
-            fetch_runtime(cudart)
-            cudart_used = cudart
+        if (cudart or shared_dlls) and not torch_runtime:
+            if cudart:
+                fetch_runtime(cudart)
+                cudart_used = cudart
             if shared_dlls:
                 print(
                     f"audio.cpp: sharing llama.cpp's CUDA runtime in {shared_dlls[0].parent}",
@@ -1589,6 +1618,8 @@ def _install_locked(
             "asset": chosen,
             "asset_sha256": digest,
             "cudart_asset": cudart_used,
+            "cuda_runtime_shared": bool(linked) and cudart_used is None,
+            "cufft": cufft,
             "backend": backend,
             "accelerator": accel,
             "accelerator_request": requested,

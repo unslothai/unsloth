@@ -22,6 +22,7 @@ export {
 export {
   hfModelFitsDevice,
   loadScopedGpu,
+  withMediaLoadRam,
   searchRowFitsDevice,
 } from "./components/model-selector/recommended-fit";
 export {
@@ -31,6 +32,8 @@ export {
   snapToStep,
 } from "./components/numeric-value-input";
 export { ModelConfigPage } from "./components/model-config-page";
+export { ModelDefaultsPanel } from "./components/model-defaults-panel";
+export { fetchTemplateReasoningSupport } from "./api/templates";
 export {
   SidebarFailedLoadConfig,
   SidebarModelConfig,
@@ -138,8 +141,8 @@ export {
   paramsFromId,
 } from "./components/model-selector/recommended-fit";
 export {
+  fitVerdict,
   isOverBudget,
-  VRAM_VERDICT,
 } from "./components/model-selector/fit-verdict";
 export type { PickerFitStatus } from "./components/model-selector/media-picker-fit";
 export { pinDropAnchor } from "./components/model-selector/pinned-models";

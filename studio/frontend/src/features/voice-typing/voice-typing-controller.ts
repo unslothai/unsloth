@@ -531,7 +531,6 @@ export class VoiceTypingController {
     this.lastVoiceAt = 0;
     this.noiseFloorLevel = 0.025;
     this.recordingStartedAt = 0;
-    const { spokenPunctuation } = useVoiceTypingStore.getState();
     const warm = this.takeWarmStream();
     this.sessionStream = warm;
     let session: StudioDictationSession;
@@ -539,15 +538,6 @@ export class VoiceTypingController {
       session = new StudioModelDictationAdapter({
         chatId: null,
         microphone: warm,
-        removeFillerWords: true,
-        spokenPunctuation,
-        // Voice typing is short-form: a 1 s first segment reaches the model
-        // sooner than the composer's 2.8 s window.
-        minSegmentMs: 1_000,
-        silenceCutMs: 320,
-        // Use a single JSON response per cut segment so system/UI resources are not
-        // spent streaming partial tokens and HTTP disconnect aborts the backend immediately.
-        stream: false,
       }).listen();
     } catch (error) {
       console.error("[voice typing] could not start:", error);

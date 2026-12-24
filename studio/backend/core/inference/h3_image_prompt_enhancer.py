@@ -223,12 +223,14 @@ def prepare_reference(image: Any) -> bytes:
     import torch.nn.functional as F
     from PIL import Image, ImageOps
 
+    from .image_color import condition_srgb
+
     orient = ImageOps.exif_transpose
     if isinstance(image, str):
         image = pup.decode_reference(image)
         if h3_upload_orientation_enabled():
             orient = exif_upright
-    image = orient(image).convert("RGB")
+    image = condition_srgb(orient(image).convert("RGB"), in_place = True)
     pixels = torch.from_numpy(np.asarray(image, dtype = np.float32) / 255.0).permute(2, 0, 1)[None]
     (w, h), (cover_w, cover_h), (target_w, target_h) = reference_size(image.width, image.height)
     pixels = F.interpolate(pixels, size = (h, w), mode = "area")

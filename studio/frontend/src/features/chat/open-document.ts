@@ -336,7 +336,9 @@ function isHiddenOpenDocumentElement(element: Element): boolean {
 
   if (element.namespaceURI === OFFICE_NAMESPACE) {
     return (
-      element.localName === "annotation" || element.localName === "change-info"
+      element.localName === "annotation" ||
+      element.localName === "binary-data" ||
+      element.localName === "change-info"
     );
   }
 

@@ -255,6 +255,24 @@ def test_anthropic_monitor_counts_cache_reads_and_creation_in_context(monkeypatc
     assert row["context_usage"] == 4370 / 16_384
 
 
+@pytest.mark.parametrize("prefix", ["prompt", "input"])
+@pytest.mark.parametrize(
+    "cached, expected", [(0, 0), (70, 70), (101, None), (-1, None), (True, None)]
+)
+def test_cache_hits_are_part_of_openai_input(monkeypatch, prefix, cached, expected):
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    entry_id = _start(monitor)
+    inference_route._monitor_usage(
+        entry_id,
+        {f"{prefix}_tokens": 100, f"{prefix}_tokens_details": {"cached_tokens": cached}},
+    )
+    inference_route._monitor_usage(entry_id, {"output_tokens": 5})
+    row = monitor.get(entry_id)
+    assert row["prompt_tokens"] == 100 and row["total_tokens"] == 105
+    assert row["cached_prompt_tokens"] == expected
+
+
 def test_api_monitor_summary_omits_full_prompt_and_reply():
     monitor = ApiMonitor(max_entries = 3)
     entry_id = _start(monitor, model = "local-model", prompt = "p" * 500)

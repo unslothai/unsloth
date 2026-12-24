@@ -173,6 +173,9 @@ def _make_backend(
     backend._reasoning_always_on = False
     backend._reasoning_style = "enable_thinking"
     backend._supports_preserve_thinking = False
+    # As __init__ sets it: no crash reload pending.
+    backend._crash_reload_done = threading.Event()
+    backend._crash_reload_done.set()
 
     @contextlib.contextmanager
     def fake_stream_with_retry(
@@ -2917,6 +2920,11 @@ def test_a_turn_asking_the_user_to_approve_is_not_nudged(monkeypatch):
         "Nothing has been changed yet. Reply yes to apply.",
         "If you approve, I'll apply them.",
         "I'll wait for your go-ahead.",
+        "Let me know and I'll apply them.",
+        "If you'd like, I'll apply them now.",
+        "Shall I go ahead? If so, I'll apply them.",
+        "I'll wait for your reply.",
+        "I'll hold off until you confirm.",
     ],
 )
 def test_a_turn_asking_for_a_go_ahead_without_a_question_mark_is_not_nudged(monkeypatch, ending):
@@ -3232,6 +3240,8 @@ def test_confirm_tool_calls_deny_skips_gguf_tool_and_retry_can_execute(monkeypat
     ends = [event for event in events if event.get("type") == "tool_end"]
     assert len(starts) == 2
     assert [event["result"] for event in ends] == [TOOL_REJECTED_MESSAGE, "OK"]
+    assert ends[0]["provenance"]["approval_outcome"] == "denied"
+    assert "approval_outcome" not in ends[1]["provenance"]
     assert calls == [("python", {"code": "print(1)"})]
     assert [payload.get("tool_choice") for payload in payloads] == ["required", "auto", "auto"]
 
@@ -4755,7 +4765,8 @@ def test_gguf_oversized_disabled_name_json_is_preserved(monkeypatch):
     """An oversized still-open JSON answer with a non-enabled name streams as content, not a phantom drain."""
 
     cap = 16384
-    big = "A" * (cap + 5000)
+    # Varied text: one character repeated this long is what the degenerate-output guard cuts.
+    big = ("oversized argument text " * cap)[: cap + 5000]
     answer = '{"name":"Alice","parameters":{"bio":"' + big
     first_stream = [_sse({"content": answer[i : i + 2000]}) for i in range(0, len(answer), 2000)]
     first_stream.append(_done())
@@ -5418,7 +5429,8 @@ def test_gguf_oversized_bare_json_not_leaked_and_executes(monkeypatch):
     """An oversized bare-JSON call drains rather than streams, and still executes via the safety net."""
 
     cap = 16384
-    big = "A" * (cap + 5000)
+    # Varied text: one character repeated this long is what the degenerate-output guard cuts.
+    big = ("oversized argument text " * cap)[: cap + 5000]
     full = '{"name":"web_search","parameters":{"query":"' + big + '"}}'
     first_stream = [_sse({"content": full[i : i + 2000]}) for i in range(0, len(full), 2000)]
     first_stream.append(_done())
@@ -5971,8 +5983,9 @@ def test_ordinary_json_answer_streams_no_tool_args(monkeypatch):
 def test_provisional_text_card_closed_when_parse_fails(monkeypatch):
     """A text-sniffed provisional card must close with tool_end when its drained text fails to parse."""
 
-    call_text = '<tool_call>{"name": "python", "arguments": {"code": "' + "x" * (
-        _PROVISIONAL_ARGS_MIN_CHARS + 64
+    call_text = (
+        '<tool_call>{"name": "python", "arguments": {"code": "'
+        + ("x = x + 1; " * _PROVISIONAL_ARGS_MIN_CHARS)[: _PROVISIONAL_ARGS_MIN_CHARS + 64]
     )
     chunks = [call_text[i : i + 48] for i in range(0, len(call_text), 48)]
     stream = [_sse({"content": chunk}) for chunk in chunks] + [_done()]
@@ -7455,6 +7468,42 @@ def test_an_mcp_tool_search_leaves_a_budget_of_one_for_the_tool_it_found(monkeyp
     assert payloads[1]["tools"] == payloads[0]["tools"] + [ping]
     assert payloads[1]["chat_template_kwargs"]["tools"] == payloads[0]["tools"]
     assert payloads[2]["tools"] == payloads[0]["tools"]
+
+
+@pytest.mark.parametrize("rounds", [1, 3])
+@pytest.mark.parametrize("remaining", [-14, 0, 1])
+def test_reclaim_tool_catalogue_only_after_a_result_fills_the_window(
+    monkeypatch, rounds, remaining
+):
+    first = [_tool_call_sse("web_search", {"query": "winning recording"}, "call_1"), _done()]
+    backend, payloads = _backend_and_payloads(
+        monkeypatch, [first, [_sse({"content": "Luther."}), _done()]]
+    )
+    backend._effective_context_length = 2048
+    calls = _record_tool_calls(monkeypatch, "The winning recording was Luther.")
+
+    def count(messages, _system, tools, **kwargs):
+        if any(m.get("role") == "tool" and "Luther" in m["content"] for m in messages):
+            return 2048 - remaining if tools else 920
+        return 1500
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Find the winner."}],
+        [_web_search_tool()],
+        context_overflow = "truncate_oldest",
+        max_tool_iterations = rounds,
+    )
+    assert len(calls) == 1
+    assert len(payloads) == 2
+    reply = payloads[-1]
+    assert any(
+        m.get("tool_call_id") == "call_1" and "Luther" in m["content"] for m in reply["messages"]
+    )
+    assert bool(reply.get("tools")) == (remaining > 0)
+    assert count(reply["messages"], None, reply.get("tools")) < 2048
+    assert any(e.get("text") == "Luther." for e in events)
 
 
 def test_budget_exhausted_final_pass_keeps_the_cached_tool_catalogue(monkeypatch):

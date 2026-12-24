@@ -6,16 +6,17 @@ import {
   chatModelLoadedTarget,
   type LoadedChatModelSlot,
 } from "@/features/chat/components/chat-model-notice-switch";
-import { buildExternalModelId, isExternalModelId } from "@/features/chat/external-providers";
-import type { ExternalProviderConfig } from "@/features/chat/external-providers";
+import { isExternalModelId } from "@/features/chat/external-providers";
 import { compareModelDisplayName } from "@/features/chat/lib/external-model-label";
-import { publicModelId, withoutNamedQuant } from "@/features/hub/lib/model-identity";
+import { publicModelId } from "@/features/hub/lib/model-identity";
+import { taskModelSelection } from "@/features/scheduled-tasks/task-model-pick";
 import type { Character, CharacterModel } from "./types";
 
 export type SpeakerModelRoute =
   | { kind: "chat" }
   | { kind: "local"; checkpoint: string; variant: string | null }
   | { kind: "external"; checkpoint: string }
+  | { kind: "load" }
   | { kind: "fallback" };
 
 // A repo id with an optional `:QUANT`, never a connection id or path: a card can carry it from any install.
@@ -37,7 +38,6 @@ export function preferredModelOf(model: CharacterModel | null): string | undefin
   return model.variant ? `${repo}:${model.variant}` : repo;
 }
 
-/** Never loads: an unloaded model or an off connection falls back to the chat's model. */
 export function routeSpeakerModel(
   model: CharacterModel | null | undefined,
   context: {
@@ -57,7 +57,7 @@ export function routeSpeakerModel(
     return { kind: "chat" };
   }
   const loaded = chatModelLoadedTarget(wanted, context.loadedModels);
-  return loaded ? { kind: "local", checkpoint: loaded.modelId, variant: loaded.ggufVariant ?? null } : { kind: "fallback" };
+  return loaded ? { kind: "local", checkpoint: loaded.modelId, variant: loaded.ggufVariant ?? null } : { kind: "load" };
 }
 
 export function speakerModelLabel(model: CharacterModel | null | undefined, names?: ReadonlyMap<string, string>): string {
@@ -66,33 +66,13 @@ export function speakerModelLabel(model: CharacterModel | null | undefined, name
   return model.variant ? `${name} (${model.variant})` : name;
 }
 
-export type SpeakerModelOption = { value: CharacterModel; label: string; group: "loaded" | "connection" };
-
-export function speakerModelOptions(
-  serving: readonly { checkpoint: string; quant: string | null }[],
-  providers: readonly Pick<ExternalProviderConfig, "id" | "name" | "models">[],
-  names?: ReadonlyMap<string, string>,
-): SpeakerModelOption[] {
-  const options: SpeakerModelOption[] = [];
-  const seen = new Set<string>();
-  for (const { checkpoint, quant } of serving) {
-    const value: CharacterModel = quant ? { id: withoutNamedQuant(checkpoint, quant), variant: quant } : { id: checkpoint };
-    const key = speakerModelKey(value);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    options.push({ value, label: speakerModelLabel(value, names), group: "loaded" });
-  }
-  for (const provider of providers) {
-    for (const modelId of provider.models) {
-      const value = { id: buildExternalModelId(provider.id, modelId) };
-      if (seen.has(value.id)) continue;
-      seen.add(value.id);
-      options.push({ value, label: `${speakerModelLabel(value, names)} · ${provider.name}`, group: "connection" });
-    }
-  }
-  return options;
+export function speakerModelValue(model: CharacterModel | null | undefined): string | null {
+  if (!model?.id) return null;
+  return model.variant ? `${model.id}:${model.variant}` : model.id;
 }
 
-export function speakerModelKey(model: CharacterModel): string {
-  return model.variant ? `${model.id}\u0000${model.variant}` : model.id;
+export function speakerModelFromValue(value: string | null): CharacterModel | null {
+  const { id, ggufVariant } = taskModelSelection(value);
+  if (!id) return null;
+  return ggufVariant ? { id, variant: ggufVariant } : { id };
 }

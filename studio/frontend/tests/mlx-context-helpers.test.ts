@@ -426,6 +426,10 @@ test("a background load cannot leave the visible model reading another model's w
     source.indexOf("] as const satisfies"),
   );
   for (const key of [
+    "loadedEngine",
+    "loadedEnginePrecision",
+    "loadedEngineParallelism",
+    "loadedEngineLaunch",
     "loadedContextEnforced",
     "loadedContextUnboundedWhenBatched",
     "loadedParallelSlots",

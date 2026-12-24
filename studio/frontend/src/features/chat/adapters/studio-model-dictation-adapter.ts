@@ -28,67 +28,63 @@ import {
   sttContextBody,
   sttListedQuantDownloaded,
   sttModelVariant,
+  sttVocabularyHeader,
   useVoiceSettingsStore,
   withSttVariant,
 } from "@/features/settings/stores/voice-settings-store";
+import { translate } from "@/i18n";
 import type { DictationAdapter } from "@assistant-ui/react";
 import { toast } from "sonner";
 import { withAbort } from "../../hub/lib/abort-signals";
 import { encryptProviderApiKey } from "../api/providers-api";
 import { getExternalProviderApiKey } from "../external-providers";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
-import {
-  cleanDictationText,
-  joinTranscriptParts,
-} from "./dictation-text";
-import { romanizeToLatin } from "./romanize";
-import type { SpeechSegment } from "./dictation-segmenter";
-import {
-  microphoneErrorMessage,
-  openMicrophone,
-  stopMediaStream,
-} from "./microphone";
-import { PcmCapture } from "./pcm-capture";
-import { encodeWav } from "./pcm-recorder";
+import { startDictationLevelMeter } from "./dictation-level";
+import { createDictationEvents, createDictationProgress } from "./dictation-progress";
+import { type SegmentRecorder, createAudioRecorder } from "./pcm-recorder";
 import { SttModelNotDownloadedError, sttRequestError } from "./stt-errors";
 // re-export preserves the public dictation entry point
 export { SttModelNotDownloadedError } from "./stt-errors";
 import {
   beginDictationSession,
-  markDictationFailed,
-  markDictationTranscript,
+  focusDictationOutcome,
 } from "./dictation-outcome";
 import {
   type StudioDictationSession,
+  describeMediaError,
+  onMicrophoneLost,
+  openDictationMicrophone,
   resolveDictationChatId,
+  stopStream,
 } from "./studio-web-speech-dictation-adapter";
 
-// A sentence is cut at the first pause after 2.8 seconds, so its transcription
-// starts while the next sentence is still being spoken. Fourteen seconds keeps
-// the final clip well inside Whisper's 30-second window even when the speaker
-// never pauses.
-const DEFAULT_MIN_SEGMENT_MS = 2_800;
-const DEFAULT_MAX_SEGMENT_MS = 14_000;
-const DEFAULT_SILENCE_CUT_MS = 360;
-const DEFAULT_PRE_ROLL_MS = 450;
-const MIN_WHISPER_CLIP_MS = 1_000;
+// Fine timeslice so the buffer is ready the moment a segment is cut or stopped.
+const SEGMENT_TIMESLICE_MS = 250;
+// Whisper pads to 30s; long dictation cuts at the first pause after 20s or before 30s.
+const MIN_SEGMENT_MS = 20_000;
+const MAX_SEGMENT_MS = 28_000;
+const SILENCE_CUT_MS = 280;
+// Raw RMS (0..1) above which a frame counts as speech (well above the room floor after noise suppression).
+const VOICE_RMS = 0.015;
 
-/**
- * Whisper decoders can drop or hallucinate on sub-second clips ("Yes", "Okay").
- * Pad clips shorter than 1.0s symmetrically with silence so short commands decode cleanly.
- */
-function padShortSegment(samples: Float32Array, sampleRate: number): Float32Array {
-  const minSamples = Math.round((MIN_WHISPER_CLIP_MS / 1000) * sampleRate);
-  if (samples.length === 0 || samples.length >= minSamples) return samples;
-  const padded = new Float32Array(minSamples);
-  const lead = Math.min(Math.round(0.12 * sampleRate), Math.floor((minSamples - samples.length) / 2));
-  padded.set(samples, lead);
-  return padded;
+// Prefer Opus; the backend decodes any of these with PyAV.
+const PREFERRED_MIME_TYPES = [
+  "audio/webm;codecs=opus",
+  "audio/webm",
+  "audio/ogg;codecs=opus",
+  "audio/mp4",
+];
+
+function pickMimeType(): string | undefined {
+  if (typeof MediaRecorder === "undefined") return undefined;
+  for (const type of PREFERRED_MIME_TYPES) {
+    if (MediaRecorder.isTypeSupported(type)) return type;
+  }
+  return undefined;
 }
 
-/** Backend STT engine, decided by the model: Whisper ids run GGML through whisper.cpp, mtmd
- *  ids run through llama.cpp, the GGUF audio runtime's ids (saved keys, package folders and
- *  other GGUF repos) run through audiocpp, and a custom HF repo is safetensors on Transformers. */
+/** Decided by the model: Whisper ids on whisper.cpp, mtmd on llama.cpp, GGUF audio runtime ids
+ *  on audiocpp, a custom HF repo on Transformers. */
 export type SttEngine = "transformers" | "gguf" | "mtmd" | "audiocpp";
 
 export function sttEngineFor(model: string): SttEngine {
@@ -136,80 +132,6 @@ async function sttErrorDetail(response: Response): Promise<string> {
 
 export type TranscriptSegment = { start: number; end: number; text: string };
 
-/** One NDJSON line from the transcription stream. */
-interface TranscriptStreamEvent {
-  type?: string;
-  text?: string;
-  message?: string;
-}
-
-/** Read the backend's NDJSON transcript stream: progress lines carry the text so
- *  far, the last line carries the result, and an error line replaces the result.
- *  A response that is not NDJSON (an older server) is parsed as JSON instead. */
-async function readTranscriptStream(
-  response: Response,
-  onPartial?: (text: string) => void,
-): Promise<string> {
-  const reader = response.body?.getReader();
-  if (!reader) {
-    const data = (await response.json()) as { text?: string };
-    return (data.text ?? "").trim();
-  }
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let text = "";
-  let failure: string | null = null;
-  let completed = false;
-  const handle = (line: string) => {
-    if (!line.trim()) return;
-    let event: TranscriptStreamEvent;
-    try {
-      event = JSON.parse(line) as TranscriptStreamEvent;
-    } catch {
-      // A truncated line is not worth failing a transcription over.
-      return;
-    }
-    if (event.type === "complete") {
-      completed = true;
-      if (typeof event.text === "string") text = event.text;
-      return;
-    }
-    if (event.type === "error") {
-      failure = event.message?.trim() || "Transcription failed. Try again.";
-      return;
-    }
-    if (
-      event.type === "progress" &&
-      typeof event.text === "string" &&
-      event.text.trim()
-    ) {
-      onPartial?.(event.text.trim());
-    }
-  };
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let newline = buffer.indexOf("\n");
-    while (newline >= 0) {
-      handle(buffer.slice(0, newline));
-      buffer = buffer.slice(newline + 1);
-      newline = buffer.indexOf("\n");
-    }
-  }
-  buffer += decoder.decode();
-  if (buffer.trim()) handle(buffer);
-  if (failure) {
-    // The stream reports a detail where a JSON error would carry a status; a
-    // missing model must still open the download prompt.
-    throw sttRequestError(/not downloaded/i.test(failure) ? 409 : 500, failure);
-  }
-  if (!completed) {
-    throw new Error("The transcription stream ended before a result.");
-  }
-  return text.trim();
-}
-
 export async function transcribeAudioBlob(
   blob: Blob,
   options: {
@@ -221,13 +143,8 @@ export async function transcribeAudioBlob(
     /** package-folder quant; defaults to the saved quant when `model` is also omitted */
     ggufVariant?: string | null;
     providerId?: string;
+    vocabulary?: readonly string[];
     signal?: AbortSignal;
-    /** Ask the local backend for NDJSON progress and live text. */
-    stream?: boolean;
-    /** Called with a segment's text so far; local engines only. */
-    onPartial?: (text: string) => void;
-    /** Keep the clip in the transcript gallery; dictation turns this off. */
-    save?: boolean;
     /** Asks for segment timings; called only when the engine reports them. */
     onSegments?: (segments: TranscriptSegment[]) => void;
   } = {},
@@ -245,12 +162,12 @@ export async function transcribeAudioBlob(
     const providersState = useExternalProvidersStore.getState();
     if (!providersState.connectionsEnabled) {
       throw new Error(
-        "Connections are disabled. Enable connections before using custom transcription.",
+        "Model providers are turned off. Enable them before using custom transcription.",
       );
     }
     if (!providerId || !model) {
       throw new Error(
-        "Custom transcription is not configured. Pick a connection and model in Settings → Voice.",
+        "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",
       );
     }
     const form = new FormData();
@@ -306,9 +223,6 @@ export async function transcribeAudioBlob(
   });
   if (language) params.set("language", language);
   params.set("device", options.device ?? settings.sttDevice);
-  const streaming = options.stream === true;
-  if (streaming) params.set("stream", "true");
-  if (options.save === false) params.set("save", "false");
   const context = sttContextBody(
     model,
     engine,
@@ -322,7 +236,10 @@ export async function transcribeAudioBlob(
     `/api/inference/audio/transcribe/raw?${params.toString()}`,
     {
       method: "POST",
-      headers: { "Content-Type": blob.type || "application/octet-stream" },
+      headers: {
+        "Content-Type": blob.type || "application/octet-stream",
+        ...(engine === "mtmd" ? sttVocabularyHeader(options.vocabulary) : {}),
+      },
       body: blob,
       signal: options.signal,
     },
@@ -335,12 +252,6 @@ export async function transcribeAudioBlob(
       );
     }
     throw sttRequestError(response.status, detail);
-  }
-  if (
-    streaming &&
-    response.headers.get("content-type")?.includes("application/x-ndjson")
-  ) {
-    return readTranscriptStream(response, options.onPartial);
   }
   const data = (await response.json()) as {
     text?: string;
@@ -421,8 +332,7 @@ function queueSttLifecycle<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
-/** Report whether STT is installed and which model, if any, is resident. Passing a model
- *  extends the downloaded check to custom repos. */
+/** Passing a model extends the downloaded check to custom repos. */
 export async function fetchSttStatus(
   refreshKey?: number,
   model?: string,
@@ -441,15 +351,7 @@ export async function fetchSttStatus(
   return (await response.json()) as SttStatus;
 }
 
-/** The engine block that owns `model`. A curated Whisper prefers whisper.cpp, but without
- *  whisper-server the backend serves it through Transformers, so that is the fallback.
- *  mtmd and audiocpp models run nowhere else. */
-/**
- * Pick the engine that can actually serve `model` right now. A curated Whisper
- * model prefers whisper.cpp, but a Transformers snapshot may be the only copy
- * on disk; loading it through the GGUF sidecar would fail with "not
- * downloaded" even though the picker showed it as installed.
- */
+/** Without whisper-server a curated Whisper is served by Transformers, so fall back to it. */
 export function resolveSttEngine(
   status: SttStatus,
   model: string,
@@ -457,18 +359,43 @@ export function resolveSttEngine(
 ): SttEngine {
   const preferred = engineOverride ?? sttEngineFor(model);
   if (preferred !== "gguf") return preferred;
-
   const ggufHas =
     status.gguf?.downloaded_models?.includes(model) ||
     status.gguf?.loaded_model === model;
   const transformersHas =
     status.transformers?.downloaded_models?.includes(model) ||
     status.transformers?.loaded_model === model;
-
   if (status.transformers?.loaded_model === model) return "transformers";
   if (status.gguf?.available && (ggufHas || !transformersHas)) return "gguf";
   if (status.transformers?.available && transformersHas) return "transformers";
   return status.gguf?.available ? "gguf" : "transformers";
+}
+
+/** Voice typing heartbeats this to keep an already loaded model from unloading. */
+export async function keepSttModelAlive(
+  engine?: SttEngine,
+  model?: string,
+  keepAliveSeconds?: number,
+): Promise<boolean> {
+  const params = new URLSearchParams();
+  if (engine) params.set("engine", engine);
+  if (model) params.set("model", model);
+  if (
+    typeof keepAliveSeconds === "number" &&
+    Number.isFinite(keepAliveSeconds)
+  ) {
+    params.set("keep_alive_seconds", String(keepAliveSeconds));
+  }
+  const query = params.size ? `?${params}` : "";
+  const response = await authFetch(
+    `/api/inference/audio/stt/keepalive${query}`,
+    { method: "POST" },
+  );
+  if (!response.ok) return false;
+  const body = (await response.json().catch(() => null)) as {
+    held?: boolean;
+  } | null;
+  return body?.held === true;
 }
 
 export function sttEngineStatusFor(
@@ -479,11 +406,10 @@ export function sttEngineStatusFor(
   const engine = resolveSttEngine(status, model, engineOverride);
   if (engine === "mtmd") return status.mtmd;
   if (engine === "audiocpp") return status.audiocpp;
-  if (engine === "gguf") return status.gguf;
+  if (engine === "gguf" && status.gguf?.available) return status.gguf;
   return status.transformers;
 }
 
-/** Verify a custom Hub repository is a Transformers Whisper checkpoint. */
 export async function validateSttModel(
   model: string,
   hfToken?: string,
@@ -563,7 +489,6 @@ export function loadSttModel(
   );
 }
 
-/** Start a background download of a dictation model. */
 export async function startSttDownload(
   model: string,
   hfToken?: string,
@@ -589,8 +514,7 @@ export async function startSttDownload(
   return (await response.json()) as SttDownloadStatus;
 }
 
-/** Stop an in-flight model download. Partial files stay cached, so starting the same download
- *  again resumes from where it stopped. */
+/** Partial files stay cached, so restarting resumes. */
 export async function cancelSttDownload(
   model: string,
   engine?: SttEngine,
@@ -619,10 +543,8 @@ export async function cancelSttDownload(
   }
 }
 
-/** Release the local STT model and its RAM/VRAM allocations. */
-/** Release the dictation sidecar. `model` scopes the release to the model the caller claims:
- *  another surface can switch the same engine between the ownership check and this request,
- *  so the backend compares under the sidecar's own lock. */
+/** `model` scopes the release: another surface can switch the engine meanwhile, so the backend
+ *  compares under the sidecar's own lock. */
 export function unloadSttModel(
   engine?: SttEngine,
   model?: string,
@@ -632,8 +554,7 @@ export function unloadSttModel(
     const params = new URLSearchParams();
     if (engine) params.set("engine", engine);
     if (model) params.set("model", model);
-    // Opt-out only: the default drains an in-flight transcription, right when the
-    // caller needs the memory back now.
+    // Default drains in-flight transcription; opt out when memory is needed now.
     if (options?.wait === false) params.set("wait", "false");
     const query = params.size ? `?${params}` : "";
     const response = await authFetch(
@@ -656,78 +577,26 @@ export function unloadSttModel(
   });
 }
 
-/** Keep a resident dictation model from being unloaded for another keep-alive window.
- *
- *  Voice typing sends this on a timer while it is enabled, so the first press after a
- *  pause does not pay for a reload. The backend never loads anything on its behalf: if
- *  the model has already gone, `held` is false and the next press loads it as usual. */
-export async function keepSttModelAlive(
-  engine?: SttEngine,
-  model?: string,
-  keepAliveSeconds?: number,
-): Promise<boolean> {
-  const params = new URLSearchParams();
-  if (engine) params.set("engine", engine);
-  if (model) params.set("model", model);
-  if (
-    typeof keepAliveSeconds === "number" &&
-    Number.isFinite(keepAliveSeconds)
-  ) {
-    params.set("keep_alive_seconds", String(keepAliveSeconds));
-  }
-  const query = params.size ? `?${params}` : "";
-  const response = await authFetch(
-    `/api/inference/audio/stt/keepalive${query}`,
-    { method: "POST" },
-  );
-  if (!response.ok) return false;
-  const body = (await response.json().catch(() => null)) as {
-    held?: boolean;
-  } | null;
-  return body?.held === true;
-}
-
-function uint8ToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    const chunk = bytes.subarray(offset, offset + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return typeof btoa === "function" ? btoa(binary) : "";
-}
-
-/** Recorded-audio dictation. Short recordings use one pass; long ones split near whisper's 30s
- *  window. Confirm keeps text, discard removes it, and either releases the microphone. */
-export interface StudioModelDictationOptions {
-  chatId?: string | null;
-  language?: string;
-  detectLanguage?: boolean;
-  /** A microphone the caller keeps open between sessions. The adapter records from
-   *  it but never stops its tracks; a session without one opens and releases its
-   *  own. */
-  microphone?: MediaStream | null;
-  /** Remove filler words from every finished segment. */
-  removeFillerWords?: boolean;
-  /** System-wide voice typing: shorter first segment so a short sentence
-   *  reaches the model sooner. */
-  minSegmentMs?: number;
-  /** Silence that ends a segment; defaults to the composer's 360 ms. */
-  silenceCutMs?: number;
-  /** Turn spoken punctuation into marks. */
-  spokenPunctuation?: boolean;
-  /** Ask the local backend for NDJSON partials. Off for callers that only ever
-   *  read the final transcript (system-wide voice typing): the partials are
-   *  decoded text they would throw away, and skipping them keeps the response a
-   *  single JSON body. Defaults on, so the composer keeps its live text. */
-  stream?: boolean;
-}
-
+/** Long recordings split near whisper's 30s window; confirm or discard releases the mic. */
 export class StudioModelDictationAdapter implements DictationAdapter {
-  private readonly options: StudioModelDictationOptions;
+  private readonly chatId: string | null | undefined;
+  private readonly language: string | undefined;
+  private readonly detectLanguage: boolean;
+  private readonly microphone: MediaStream | null | undefined;
 
-  constructor(options: StudioModelDictationOptions = {}) {
-    this.options = options;
+  constructor(
+    options: {
+      chatId?: string | null;
+      language?: string;
+      detectLanguage?: boolean;
+      /** Pre-opened stream from system-wide voice typing's warm microphone. */
+      microphone?: MediaStream | null;
+    } = {},
+  ) {
+    this.chatId = options.chatId;
+    this.language = options.language;
+    this.detectLanguage = options.detectLanguage === true;
+    this.microphone = options.microphone;
   }
 
   private sessionLanguage(
@@ -736,38 +605,35 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     setting: string,
   ): string {
     // "" omits the language so the model detects it; "auto" means the user's.
-    if (this.options.detectLanguage === true) {
+    if (this.detectLanguage) {
       return "";
     }
     if (external) {
-      return this.options.language ?? setting;
+      return this.language ?? setting;
     }
     return resolveModelDictationLanguage(
       model,
-      this.options.language &&
-        isModelDictationLanguage(model, this.options.language)
-        ? this.options.language
+      this.language && isModelDictationLanguage(model, this.language)
+        ? this.language
         : setting,
     );
   }
 
   static isSupported(): boolean {
-    if (typeof window === "undefined" || !window.isSecureContext) return false;
-    if (navigator.mediaDevices?.getUserMedia === undefined) return false;
-    const audioContext =
-      window.AudioContext ??
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    return typeof audioContext === "function";
+    return (
+      typeof window !== "undefined" &&
+      window.isSecureContext &&
+      typeof MediaRecorder !== "undefined" &&
+      navigator.mediaDevices?.getUserMedia !== undefined
+    );
   }
 
-  listen(): DictationAdapter.Session {
+  listen(): StudioDictationSession {
     if (!StudioModelDictationAdapter.isSupported()) {
       throw new Error("Recording is not supported in this browser.");
     }
 
-    // Pin the model, language and linked chat chosen when recording began, so a mid-session
-    // settings change or thread switch cannot affect later segments or relink the transcript.
+    // Pin model, language and chat at start so mid-session changes cannot affect later segments.
     const settings = useVoiceSettingsStore.getState();
     const usesExternalEndpoint = settings.dictationEngine === "custom";
     const sessionProviderId = usesExternalEndpoint
@@ -778,62 +644,55 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       : settings.sttModel;
     if (usesExternalEndpoint && (!sessionProviderId || !sessionModel)) {
       throw new Error(
-        "Custom transcription is not configured. Pick a connection and model in Settings → Voice.",
+        "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",
       );
     }
-    beginDictationSession();
+    const outcome = beginDictationSession();
     const sessionLanguage = this.sessionLanguage(
       sessionModel,
       usesExternalEndpoint,
       settings.dictationLanguage,
     );
-    // "Romanized" is not a language the backend knows: ask it to detect the
-    // spoken language, then transliterate the transcript locally.
-    const sessionRomanize =
-      !usesExternalEndpoint &&
-      this.options.detectLanguage !== true &&
-      (this.options.language ?? settings.dictationLanguage) === "romanized";
     const sessionEngine = usesExternalEndpoint
       ? undefined
       : sttEngineFor(sessionModel);
     const sessionVariant = usesExternalEndpoint
       ? null
       : sttModelVariant(sessionModel, settings.sttGgufVariant);
-    const sessionChatId = resolveDictationChatId(this.options.chatId);
-    // Pinned with the rest of the session: a caller that only reads finals must
-    // not start receiving partials because the option changed mid-recording.
-    const streamPartials = this.options.stream !== false;
-
-    const speechStartCallbacks = new Set<() => void>();
-    const speechEndCallbacks = new Set<
-      (result: DictationAdapter.Result) => void
-    >();
-    const speechCallbacks = new Set<
-      (result: DictationAdapter.Result) => void
-    >();
-    const endCallbacks = new Set<() => void>();
+    const sessionChatId = resolveDictationChatId(this.chatId);
+    const hasRecordingBar = this.chatId !== null;
+    const sessionVocabulary = settings.dictionary;
+    const progress = createDictationProgress();
+    const events = createDictationEvents();
 
     let stream: MediaStream | null = null;
-    let ownsStream = false;
-    let capture: PcmCapture | null = null;
     let ended = false;
     let cancelled = false;
     let finalizing = false;
+    let opening = 0;
     const abortController = new AbortController();
+    const mimeType = pickMimeType();
+    let stopLevelMeter = () => {};
+    let onAudioFrame: (rawRms: number, now: number) => void = () => {};
 
-    let resolveEnded: (() => void) | null = null;
-    const endedPromise = new Promise<void>((resolve) => {
-      resolveEnded = resolve;
-    });
-
-    // Background transcription pipeline. Each cut segment is a self-contained WAV
-    // transcribed on its own; results are stored by index so the final text keeps
-    // its order, while each finished segment is published at once.
+    type Segment = {
+      index: number;
+      chunks: Blob[];
+      startedAt: number;
+      voiced: boolean;
+      recorder: SegmentRecorder;
+    };
     const results: string[] = [];
-    const recordedSegments: SpeechSegment[] = [];
-    const queue: { index: number; segment: SpeechSegment }[] = [];
+    const queue: { index: number; blob: Blob }[] = [];
+    let failedSegments: { index: number; blob: Blob }[] = [];
+    let retryToast: string | number | undefined;
     let worker = false;
+    let currentSeg: Segment | null = null;
     let segCounter = 0;
+    let pendingRecorders = 0;
+    let silenceMs = 0;
+    let lastFrameAt = 0;
+    let cutting = false;
     let finalCutDone = false;
     let reportedTranscriptionError = false;
 
@@ -850,7 +709,8 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         error instanceof SttModelNotDownloadedError
       ) {
         requestSttDownload(sessionModel, { ggufVariant: sessionVariant });
-        finishSession("cancelled");
+        if (stage === "preload") finishSession("cancelled");
+        else void session.stop();
         return;
       }
       const message =
@@ -863,123 +723,87 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           onClick: () => useSettingsDialogStore.getState().openDialog("voice"),
         },
       });
-      // cache-only preload failures make the session unusable, so stop before more audio is lost
-      if (stage === "preload") finishSession("cancelled");
+      if (stage === "preload") void session.stop();
     };
 
-    const buildTranscript = () => joinTranscriptParts(results.filter(Boolean));
-
-    const buildSessionAudioDataUrl = (): string | undefined => {
-      if (useVoiceSettingsStore.getState().maxRecentDictations <= 0) {
-        return undefined;
-      }
-      if (recordedSegments.length === 0) return undefined;
-      const sampleRate = recordedSegments[0].sampleRate;
-      const maxSamples = sampleRate * 45; // Cap stored audio at 45s per dictation
-      let totalSamples = 0;
-      for (const seg of recordedSegments) {
-        totalSamples += seg.samples.length;
-      }
-      const length = Math.min(totalSamples, maxSamples);
-      if (length <= 0) return undefined;
-      const combined = new Float32Array(length);
-      let offset = 0;
-      for (const seg of recordedSegments) {
-        if (offset >= length) break;
-        const slice =
-          offset + seg.samples.length > length
-            ? seg.samples.subarray(0, length - offset)
-            : seg.samples;
-        combined.set(slice, offset);
-        offset += slice.length;
-      }
-      const wavBuffer = encodeWav(combined, sampleRate);
-      const base64 = uint8ToBase64(new Uint8Array(wavBuffer));
-      return base64 ? `data:audio/wav;base64,${base64}` : undefined;
-    };
-
-    const stopCapture = () => {
-      const active = capture;
-      capture = null;
-      active?.stop();
-    };
-
-    const releaseOwnedStream = () => {
-      if (ownsStream) {
-        stopMediaStream(stream);
-        ownsStream = false;
-      }
-      stream = null;
-    };
+    const buildTranscript = () =>
+      results
+        .filter((part) => part?.trim())
+        .join(" ")
+        .trim();
 
     const finishSession = (
       reason: "stopped" | "cancelled" | "error",
       transcript?: string,
     ) => {
       if (ended) return;
-      // Set first: stopping the capture flushes one last segment, which must not
-      // be queued into a session that is already over.
       ended = true;
-      stopCapture();
-      releaseOwnedStream();
+      stopLevelMeter();
+      if (currentSeg && currentSeg.recorder.state !== "inactive") {
+        try {
+          currentSeg.recorder.stop();
+        } catch {
+          // Already stopping.
+        }
+      }
       session.status = { type: "ended", reason };
-      const corrected =
-        reason === "cancelled" ? "" : (transcript ?? buildTranscript());
-      if (corrected) {
-        recordRecentDictation(
-          corrected,
-          sessionChatId,
-          buildSessionAudioDataUrl(),
-        );
+      progress.setPhase("ended");
+      failedSegments = [];
+      if (retryToast !== undefined) toast.dismiss(retryToast);
+      stopStream(stream);
+      stream = null;
+      const corrected = transcript ? applyDictationDictionary(transcript) : "";
+      if (reason !== "cancelled" && corrected) {
+        outcome.transcript = true;
+        events.spoke(corrected);
+        recordRecentDictation(corrected, sessionChatId);
       }
-      for (const callback of speechEndCallbacks) {
-        callback({ transcript: corrected });
-      }
-      for (const callback of endCallbacks) callback();
-      resolveEnded?.();
+      events.finish(corrected);
     };
 
-    // Finish once the final segment has been cut and the queue has drained.
     const maybeComplete = () => {
       if (ended || cancelled || !finalizing || !finalCutDone) return;
-      if (queue.length === 0 && !worker) {
-        finishSession("stopped", buildTranscript());
+      if (pendingRecorders > 0 || queue.length > 0 || worker) return;
+      if (failedSegments.length > 0) {
+        holdForRetry();
+        return;
       }
+      const transcript = buildTranscript();
+      if (!transcript && progress.get().startedAt !== null) {
+        toast.info(translate("settings.voice.dictation.noSpeech"));
+      }
+      finishSession("stopped", transcript);
     };
 
-    /** Publish one finished segment: cleaned, dictionary-corrected, in order. */
-    const publishFinal = (index: number, text: string) => {
-      results[index] = text;
-      if (!text) return;
-      markDictationTranscript();
-      for (const callback of speechCallbacks) {
-        callback({ transcript: text, isFinal: true });
-      }
-    };
-
-    const cleanSegment = (text: string): string => {
-      const trimmed = text.trim();
-      if (!trimmed) return "";
-      // Not trimmed: a segment can be a spoken "new paragraph", which is
-      // whitespace and must survive to the join.
-      const cleaned = cleanDictationText(applyDictationDictionary(trimmed), {
-        language: sessionLanguage,
-        removeFillers: this.options.removeFillerWords,
-        spokenPunctuation: this.options.spokenPunctuation,
-      });
-      return sessionRomanize ? romanizeToLatin(cleaned) : cleaned;
-    };
-
-    const enqueueSegment = (index: number, segment: SpeechSegment) => {
-      if (cancelled || ended) return;
-      if (useVoiceSettingsStore.getState().maxRecentDictations > 0) {
-        recordedSegments.push(segment);
-      }
-      queue.push({ index, segment });
+    const retryFailedSegments = () => {
+      if (ended || failedSegments.length === 0 || worker) return;
+      queue.push(...failedSegments.sort((a, b) => a.index - b.index));
+      failedSegments = [];
+      reportedTranscriptionError = false;
+      outcome.failed = false;
+      progress.setPhase("transcribing");
       processQueue();
     };
 
-    // serialize segment transcription to avoid flooding the backend
+    const holdForRetry = () => {
+      progress.setPhase("failed");
+      if (hasRecordingBar) return;
+      retryToast = toast.error(
+        translate("settings.voice.dictation.audioUploadFailed"),
+        {
+          duration: Number.POSITIVE_INFINITY,
+          action: {
+            label: translate("settings.voice.dictation.audioUploadRetry"),
+            onClick: retryFailedSegments,
+          },
+          onDismiss: () => {
+            if (progress.get().phase === "failed") session.cancel();
+          },
+        },
+      );
+    };
+
+    // One upload at a time, so the backend is not flooded.
     const processQueue = () => {
       if (worker || cancelled || ended) return;
       const item = queue.shift();
@@ -988,38 +812,22 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         return;
       }
       worker = true;
-      const wav = encodeWav(
-        padShortSegment(item.segment.samples, item.segment.sampleRate),
-        item.segment.sampleRate,
-      );
-      const blob = new Blob([wav], { type: "audio/wav" });
       void (async () => {
         try {
-          const text = await transcribeAudioBlob(blob, {
+          const text = await transcribeAudioBlob(item.blob, {
             model: sessionModel,
             language: sessionLanguage,
             engine: sessionEngine,
             ggufVariant: sessionVariant,
             providerId: sessionProviderId,
+            vocabulary: sessionVocabulary,
             signal: abortController.signal,
-            // The local backend can stream partial text while it decodes; an
-            // external endpoint answers with one JSON body. A caller that only
-            // reads finals turns this off: the partials would be decoded and
-            // thrown away.
-            stream: !usesExternalEndpoint && streamPartials,
-            save: false,
-            onPartial: (partial) => {
-              if (cancelled || ended) return;
-              for (const callback of speechCallbacks) {
-                callback({ transcript: partial, isFinal: false });
-              }
-            },
           });
-          if (!cancelled && !ended) publishFinal(item.index, cleanSegment(text));
+          if (!cancelled) results[item.index] = text;
         } catch (error) {
           if (!cancelled && !abortController.signal.aborted) {
-            // only a lost segment is partial; preload failures cost no recorded audio
-            markDictationFailed();
+            failedSegments.push(item);
+            outcome.failed = true;
             reportTranscriptionError(error);
           }
         } finally {
@@ -1029,97 +837,207 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       })();
     };
 
+    // Never discard audio on RMS: a quiet mic can stay below VOICE_RMS for real speech.
+    const enqueueSegment = (index: number, blob: Blob) => {
+      if (blob.size > 0) {
+        queue.push({ index, blob });
+        processQueue();
+      } else {
+        results[index] = "";
+        maybeComplete();
+      }
+    };
+
+    const startSegment = () => {
+      if (ended || cancelled || !stream) return;
+      const seg: Segment = {
+        index: segCounter++,
+        chunks: [],
+        startedAt: performance.now(),
+        voiced: false,
+        recorder: createAudioRecorder(stream, mimeType),
+      };
+      currentSeg = seg;
+      silenceMs = 0;
+      seg.recorder.addEventListener("dataavailable", (event) => {
+        if (event.data.size > 0) seg.chunks.push(event.data);
+      });
+      seg.recorder.addEventListener("stop", () => {
+        pendingRecorders = Math.max(0, pendingRecorders - 1);
+        if (cancelled || ended) {
+          maybeComplete();
+          return;
+        }
+        const blob = new Blob(seg.chunks, {
+          type: seg.recorder.mimeType || "audio/webm",
+        });
+        enqueueSegment(seg.index, blob);
+      });
+      pendingRecorders += 1;
+      try {
+        seg.recorder.start(SEGMENT_TIMESLICE_MS);
+      } catch (error) {
+        pendingRecorders = Math.max(0, pendingRecorders - 1);
+        if (currentSeg === seg) currentSeg = null;
+        throw error;
+      }
+    };
+
+    const cutSegment = () => {
+      const seg = currentSeg;
+      if (cutting || !seg || finalizing) return;
+      cutting = true;
+      const rec = seg.recorder;
+      if (rec.state !== "inactive") {
+        rec.addEventListener(
+          "stop",
+          () => {
+            cutting = false;
+          },
+          { once: true },
+        );
+        try {
+          rec.stop();
+        } catch {
+          cutting = false;
+        }
+      } else {
+        cutting = false;
+      }
+      startSegment();
+    };
+
+    onAudioFrame = (rawRms, now) => {
+      const seg = currentSeg;
+      if (!seg || finalizing) {
+        lastFrameAt = now;
+        return;
+      }
+      if (rawRms > VOICE_RMS) {
+        seg.voiced = true;
+        silenceMs = 0;
+      } else if (lastFrameAt) {
+        silenceMs += now - lastFrameAt;
+      }
+      lastFrameAt = now;
+      const duration = now - seg.startedAt;
+      const pauseBreak =
+        seg.voiced && duration > MIN_SEGMENT_MS && silenceMs > SILENCE_CUT_MS;
+      if (!cutting && (pauseBreak || duration > MAX_SEGMENT_MS)) {
+        cutSegment();
+      }
+    };
+
     const session: StudioDictationSession = {
       status: { type: "starting" },
+      progress,
+      ...events.subscriptions,
+      retry: retryFailedSegments,
+      pause: () => {
+        if (ended || finalizing || progress.get().phase !== "recording") return;
+        opening += 1;
+        progress.setPhase("paused");
+        stopLevelMeter();
+        const seg = currentSeg;
+        currentSeg = null;
+        lastFrameAt = 0;
+        if (seg && seg.recorder.state !== "inactive") seg.recorder.stop();
+        stopStream(stream);
+        stream = null;
+      },
+      resume: () => {
+        if (ended || finalizing || progress.get().phase !== "paused") return;
+        focusDictationOutcome(outcome);
+        progress.resume();
+        void begin();
+      },
       stop: async () => {
         if (!ended && !finalizing) {
           finalizing = true;
-          // Cut the final segment (its buffer survives) and release the
-          // microphone at once; only transcription is left.
-          stopCapture();
-          releaseOwnedStream();
-          finalCutDone = true;
-          maybeComplete();
+          progress.setPhase("transcribing");
+          stopLevelMeter();
+          const seg = currentSeg;
+          if (seg && seg.recorder.state !== "inactive") {
+            seg.recorder.addEventListener(
+              "stop",
+              () => {
+                finalCutDone = true;
+                maybeComplete();
+              },
+              { once: true },
+            );
+            try {
+              seg.recorder.stop();
+            } catch {
+              finalCutDone = true;
+              maybeComplete();
+            }
+          } else {
+            finalCutDone = true;
+            maybeComplete();
+          }
+          stopStream(stream);
+          stream = null;
         }
-        await endedPromise;
+        await events.ended;
       },
       cancel: () => {
         if (ended) return;
+        if (progress.get().phase === "failed") {
+          finishSession("stopped", buildTranscript());
+          return;
+        }
         cancelled = true;
         finalizing = true;
         abortController.abort();
         finishSession("cancelled");
       },
-      onSpeechStart: (callback) => {
-        speechStartCallbacks.add(callback);
-        return () => {
-          speechStartCallbacks.delete(callback);
-        };
-      },
-      onSpeechEnd: (callback) => {
-        speechEndCallbacks.add(callback);
-        return () => {
-          speechEndCallbacks.delete(callback);
-        };
-      },
-      onSpeech: (callback) => {
-        speechCallbacks.add(callback);
-        return () => {
-          speechCallbacks.delete(callback);
-        };
-      },
-      onEnd: (callback: () => void) => {
-        endCallbacks.add(callback);
-        return () => {
-          endCallbacks.delete(callback);
-        };
-      },
     };
 
-    void (async () => {
+    const begin = async () => {
+      opening += 1;
+      const attempt = opening;
       try {
-        const borrowed = this.options.microphone;
-        const borrowedLive = borrowed?.getAudioTracks().some(
-          (track) => track.readyState === "live",
-        );
-        if (borrowed && borrowedLive) {
-          stream = borrowed;
-        } else {
-          stream = await openMicrophone(settings.micDeviceId);
-          ownsStream = true;
-        }
-        if (ended || cancelled) {
-          releaseOwnedStream();
-          return;
-        }
+        const opened =
+          this.microphone ??
+          (await openDictationMicrophone(
+            () => !ended && !finalizing && attempt === opening,
+          ));
+        if (!opened) return;
+        stream = opened;
+        onMicrophoneLost(stream, () => {
+          if (ended || finalizing) return;
+          toast.warning(translate("settings.voice.dictation.micDisconnected"));
+          void session.stop();
+        });
         if (!usesExternalEndpoint && sessionEngine) {
-          // warm the model only after mic access; the backend never downloads here
+          // The backend never downloads here.
           void loadSttModel(
             sessionModel,
             sessionEngine,
-            abortController.signal,
+            undefined,
             undefined,
             sessionVariant,
           ).catch((error: unknown) =>
             reportTranscriptionError(error, "preload"),
           );
         }
-        capture = new PcmCapture(stream, {
-          preRollMs: DEFAULT_PRE_ROLL_MS,
-          minSegmentMs: this.options.minSegmentMs ?? DEFAULT_MIN_SEGMENT_MS,
-          maxSegmentMs: DEFAULT_MAX_SEGMENT_MS,
-          silenceCutMs: this.options.silenceCutMs ?? DEFAULT_SILENCE_CUT_MS,
-          onSegment: (segment) => enqueueSegment(segCounter++, segment),
+        stopLevelMeter = startDictationLevelMeter(stream, (rawRms, now) => {
+          onAudioFrame(rawRms, now);
         });
-        capture.start();
+        startSegment();
         session.status = { type: "running" };
-        for (const callback of speechStartCallbacks) callback();
+        progress.start();
+        events.speechStarted();
       } catch (error) {
+        if (ended || attempt !== opening) return;
         console.error("STT microphone error:", error);
-        toast.error(microphoneErrorMessage(error));
-        finishSession("error");
+        toast.error(describeMediaError(error));
+        if (segCounter > 0) void session.stop();
+        else finishSession("error");
       }
-    })();
+    };
+    void begin();
 
     return session;
   }

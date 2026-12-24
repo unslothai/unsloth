@@ -568,7 +568,8 @@ def test_the_loader_step_takes_int8_off_when_the_exact_start_cannot_install(monk
     assert _equal(_run(model), _run(off)) and not calls
 
 
-def test_gfx1151_video_install_is_all_or_none(monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_gfx1151_video_install_is_all_or_none(monkeypatch, platform):
     import logging
     import sys
     from types import SimpleNamespace
@@ -581,7 +582,7 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch):
     device = torch.device("cuda:1")
     for attn in saved:
         attn.heads, attn.head_dim = 56, 128
-        attn.processor._attention_backend = "flash"
+        attn.processor._attention_backend = "flash" if platform == "linux" else None
         for proj in (attn.to_q, attn.to_k, attn.to_v):
             proj.weight_q = SimpleNamespace(device = device)
 
@@ -594,8 +595,8 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch):
     check = {"ok": True, "long": {"ok": False}, "impl": "triton"}
     monkeypatch.setattr(I8, "verdict", lambda *a, **kw: check)
     monkeypatch.setattr(I8, "probe_inputs", lambda *_: (None,) * 3)
-    times = {"native": 100.0, "flash": 80.0, "int8": 78.0}
-    monkeypatch.setattr(I8, "_median_ms", lambda arms: {k: times[k] for k in arms})
+    times = {"native": 100.0 if platform == "linux" else 80.0, "flash": 80.0, "int8": 78.0}
+    monkeypatch.setattr(I8, "_median_ms", lambda arms, rounds: {k: times[k] for k in arms})
     policy = I8.Int8Policy()
     monkeypatch.setenv(A.STRIDED_ATTN_ENV, "1")
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
@@ -607,24 +608,46 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch):
 
     installed = []
 
+    real_install = I8.install_int8_attention
+
     def record_install(transformer, *, modules, floor, **kwargs):
         installed.append((modules, floor()))
-        return 49 if len(installed) == 1 else 50
+        if len(installed) == 1:
+            return 49
+        with monkeypatch.context() as gpu:
+            gpu.setattr(torch.cuda, "is_available", lambda: True)
+            gpu.setattr(I8, "implementation", lambda *_: "triton")
+            gpu.setattr(I8, "register_route", lambda *_: None)
+            return real_install(transformer, modules = modules, floor = floor, **kwargs)
 
     monkeypatch.setattr(I8, "install_int8_attention", record_install)
     monkeypatch.setattr(A, "_GFX1151_VIDEO_RACES", {})
     raced = []
-    real_median = I8._median_ms
-    monkeypatch.setattr(I8, "_median_ms", lambda arms: raced.append(1) or real_median(arms))
+    real_race = A._video_race_ms
+    monkeypatch.setattr(A, "_video_race_ms", lambda arms: raced.append(1) or real_race(arms))
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "0")
     assert install() == 0 and not raced  # kill switch
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
+    win_env = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
     monkeypatch.setattr(sys, "platform", "win32")
-    assert install() == 0 and not raced  # Linux only
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert install() == 0  # long check failed
+    monkeypatch.delenv(win_env, raising = False)
     check["long"]["ok"] = True
-    assert install() == 0 and not installed  # lost to flash
+    assert install() == 0 and not raced
+    monkeypatch.setenv(win_env, "1")
+    monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "0")
+    assert install() == 0 and not raced
+    monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
+    monkeypatch.setattr(sys, "platform", platform)
+    if platform == "win32":
+        _windows_probe_runs_at_the_first_render(
+            monkeypatch, model, saved, check, install, installed
+        )
+        assert not raced
+        return
+    check["long"]["ok"] = False
+    assert install() == 0 and not raced
+    check["long"]["ok"] = True
+    assert install() == 0 and not installed
     assert install() == 0 and len(raced) == 1  # the loss is cached per card
     A._GFX1151_VIDEO_RACES.clear()
     times["int8"] = 60.0
@@ -632,6 +655,212 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch):
     assert install() == 50 and installed == [(list(saved), (check, 15000))] * 2
     assert A.strided_attention_count(model) == 50
     assert all(m.processor._unsloth_gfx1151_video for m in saved)
+    assert all(m.processor._attention_backend == old._attention_backend for m, old in saved.items())
+    assert all(m.processor._unsloth_int8_min_tokens == 15000 for m in saved)
+    assert A.install_int8_exact_start(model, _Pipe(), 2) == 50
+    assert A.run_gfx1151_video_probe(model) is None
+
+
+def _windows_probe_runs_at_the_first_render(monkeypatch, model, saved, check, install, installed):
+    import logging
+
+    log = logging.getLogger(__name__)
+    verdicts, probes, outputs = [], [], []
+    monkeypatch.setattr(I8, "verdict", lambda *a, **kw: verdicts.append(1) or check)
+
+    def int8_attention(*_):
+        probes.append(1)
+        return torch.tensor([outputs.pop(0)])
+
+    monkeypatch.setattr(I8, "int8_attention", int8_attention)
+
+    def load():
+        for m, old in saved.items():
+            m.set_processor(old)
+        count = install()
+        if count:
+            assert A.install_int8_exact_start(model, _Pipe(), 2) == count
+        return count
+
+    assert load() == 0 and all(m.processor is old for m, old in saved.items())
+    attempts = [
+        (False, []),
+        (True, [float("nan")]),
+        (True, [1.0, 2.0]),
+    ]
+    for long_ok, values in attempts:
+        check["long"]["ok"] = long_ok
+        outputs[:] = values
+        verdicts.clear(), probes.clear()
+        assert load() == 50 and not verdicts and not probes
+        assert I8.int8_attention_count(model) == 50
+        assert A.run_gfx1151_video_probe(model, log) is False
+        assert len(verdicts) == 1 and len(probes) == len(values)
+        assert I8.int8_attention_count(model) == 0 and A.int8_exact_start_count(model) == 0
+        assert A._EXACT_HOOK_ATTR not in model.__dict__
+        assert all(m.processor is old for m, old in saved.items())
+        assert A._GFX1151_STOCK_ATTR not in model.__dict__
+        assert A.run_gfx1151_video_probe(model, log) is None
+        assert load() == 0 and len(probes) == len(values)
+        A._GFX1151_VIDEO_RACES.clear()
+    check["long"]["ok"] = True
+    outputs[:] = [1.0, 1.0]
+    verdicts.clear(), probes.clear()
+    assert load() == 50 and not verdicts and not probes
+    assert installed[-1][0] == list(saved) and installed[-1][1][1] == 15000
+    assert A._GFX1151_STOCK_ATTR in model.__dict__
+    assert A.run_gfx1151_video_probe(model, log) is True and len(probes) == 2
+    assert A._GFX1151_STOCK_ATTR not in model.__dict__
+    assert I8.int8_attention_count(model) == 50 and A.int8_exact_start_count(model) == 50
+    assert all(m.processor._unsloth_gfx1151_video for m in saved)
+    assert all(m.processor._unsloth_int8_min_tokens == 15000 for m in saved)
+    assert A.run_gfx1151_video_probe(model, log) is None
+    assert load() == 50 and len(probes) == 2 and A.run_gfx1151_video_probe(model, log) is None
+
+
+def _gfx1151_video_load(monkeypatch, times):
+    import logging
+    import sys
+    from types import SimpleNamespace
+    from core.inference import diffusion_int8_gemm as gemm
+
+    model = _tiny_model()
+    blocks = model.transformer_blocks
+    blocks.extend(copy.deepcopy(blocks[0]) for _ in range(48))
+    saved = {b.attn: b.attn.processor for b in blocks}
+    device = torch.device("cuda:1")
+    for attn in saved:
+        attn.heads, attn.head_dim = 56, 128
+        for proj in (attn.to_q, attn.to_k, attn.to_v):
+            proj.weight_q = SimpleNamespace(device = device)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(A, "is_rocm_torch", lambda _: True)
+    monkeypatch.setattr(gemm, "rdna_native_rotated", lambda _: True)
+    monkeypatch.setattr(I8, "_gfx_arch", lambda idx: "gfx1151")
+    monkeypatch.setattr(I8, "_secondary_cards", lambda *_: ())
+    monkeypatch.setattr(torch.cuda, "device", lambda _: contextlib.nullcontext())
+    check = {"ok": True, "long": {"ok": True}, "impl": "triton"}
+    monkeypatch.setattr(I8, "verdict", lambda *a, **kw: check)
+    monkeypatch.setattr(I8, "probe_inputs", lambda *_: (None,) * 3)
+    raced = []
+    monkeypatch.setattr(
+        A, "_video_race_ms", lambda arms: raced.append(1) or ({k: times[k] for k in arms}, True)
+    )
+    monkeypatch.setattr(
+        I8, "install_int8_attention", lambda transformer, *, modules, **kw: len(modules)
+    )
+    monkeypatch.setattr(A, "_GFX1151_VIDEO_RACES", {})
+    monkeypatch.setenv(A.STRIDED_ATTN_ENV, "1")
+    monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
+    policy = I8.Int8Policy()
+
+    def install(**kw):
+        return A.install_gfx1151_video_auto(
+            model, device, torch.bfloat16, policy, logging.getLogger(__name__), **kw
+        )
+
+    return model, install, saved, raced
+
+
+def test_rdna4_video_takes_int8_over_a_streamed_denoiser(monkeypatch):
+    """R9700: the torchao int8 denoiser streams block by block there, so neither residency nor the RDNA
+    W8A8 projections are asked for; the race and its rollback are gfx1151's."""
+    import sys
+
+    from core.inference import diffusion_int8_gemm as gemm
+
+    times = {"native": 100.0, "int8": 60.0}
+    model, install, saved, raced = _gfx1151_video_load(monkeypatch, times)
+    monkeypatch.setattr(I8, "_gfx_arch", lambda idx: "gfx1201")
+    monkeypatch.setattr(gemm, "rdna_native_rotated", lambda _: False)
+    monkeypatch.setenv(A.RDNA4_VIDEO_RACE_ENV, "0")
+    assert install(resident = False) == 0 and not raced  # kill switch
+    monkeypatch.delenv(A.RDNA4_VIDEO_RACE_ENV)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv(A.GFX1151_WIN_RACE_ENV, "1")
+    assert install(resident = False) == 0 and not raced  # Linux only
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert install(resident = False) == 50 and len(raced) == 1
+    assert all(m.processor._unsloth_gfx1151_video for m in saved)
+    for m, proc in saved.items():
+        m.set_processor(proc)
+    A._GFX1151_VIDEO_RACES.clear()
+    times["int8"] = 90.0
+    assert install(resident = False) == 0  # a lost race keeps the stock processors
+    assert all(m.processor is old for m, old in saved.items())
+
+
+def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):
+    """The resident block count is read from free VRAM next: the probe's tensors are gone before the cache is emptied."""
+    import weakref
+
+    race = A._video_race_ms
+    model, install, saved, _ = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
+    monkeypatch.setattr(I8, "_gfx_arch", lambda idx: "gfx1201")
+    refs, alive = [], []
+
+    def probe(*a, **kw):
+        tensors = tuple(torch.zeros(1) for _ in range(3))
+        refs.extend(weakref.ref(t) for t in tensors)
+        return tensors
+
+    def out_of_memory(arms, rounds):
+        raise torch.OutOfMemoryError("probe")
+
+    monkeypatch.setattr(I8, "probe_inputs", probe)
+    monkeypatch.setattr(I8, "_median_ms", out_of_memory)
+    monkeypatch.setattr(A, "_video_race_ms", race)
+    monkeypatch.setattr(
+        torch.cuda, "empty_cache", lambda: alive.append(sum(r() is not None for r in refs))
+    )
+    assert install(resident = False) == 0
+    assert len(refs) == 3 and alive == [0]
+    assert all(m.processor is old for m, old in saved.items())
+
+
+@pytest.mark.parametrize("arch, engaged", [("gfx1201", 50), ("gfx1151", 0)])
+def test_a_card_without_a_long_kernel_takes_its_only_one(monkeypatch, arch, engaged):
+    """The R9700's config has no long variant, so its card check reports none. gfx1151 has one: it must have passed."""
+    model, install, saved, raced = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
+    monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)
+    monkeypatch.setattr(I8, "verdict", lambda *a, **kw: {"ok": True, "impl": "triton"})
+    assert install() == engaged and len(raced) == (1 if engaged else 0)
+
+
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1100", "gfx1200"])
+def test_other_rocm_cards_keep_16_bit_attention_over_a_streamed_denoiser(monkeypatch, arch):
+    model, install, saved, raced = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
+    monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)
+    assert install(resident = False) == 0 and not raced
+    assert install() == (50 if arch == "gfx1151" else 0)
+
+
+def test_gfx1151_video_race_reruns_when_the_kernel_layout_changes(monkeypatch):
+    times = {"native": 100.0, "int8": 80.0}
+    model, install, saved, raced = _gfx1151_video_load(monkeypatch, times)
+    monkeypatch.delenv(I8.VBLK_ENV, raising = False)
+    assert install() == 50 and len(raced) == 1
+    for m, proc in saved.items():
+        m.set_processor(proc)
+    assert install() == 50 and len(raced) == 1
+    for m, proc in saved.items():
+        m.set_processor(proc)
+    monkeypatch.setenv(I8.VBLK_ENV, "0")
+    times["int8"] = 90.0
+    assert install() == 0 and len(raced) == 2
+    assert all(m.processor is old for m, old in saved.items())
+
+
+def test_gfx1151_video_failed_exact_start_restores_the_stock_processors(monkeypatch):
+    model, install, saved, raced = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 80.0})
+    assert install() == 50 and A.strided_attention_count(model) == 50
+    monkeypatch.setattr(A, "install_int8_exact_start", lambda *a, **kw: 0)
+    modules, reason = A.finish_h3_int8_auto(
+        model, _Pipe(), 4, modules = 50, policy = I8.resolve_policy(None), status_pipe = None
+    )
+    assert modules == 0 and reason.startswith("Auto turned it off for this load")
+    assert all(m.processor is old for m, old in saved.items())
+    assert A.strided_attention_count(model) == 0 and A._GFX1151_STOCK_ATTR not in model.__dict__
 
 
 def test_video_race_must_beat_both_routes_on_a_flash_load():
@@ -701,3 +930,20 @@ def test_the_h3_load_uses_the_loader_step():
         and isinstance(n.test, ast.BoolOp)
     )
     assert ast.unparse(guard.test) == "int8_auto and h3_int8_gate.exact_steps > 0"
+
+
+def test_generate_runs_the_deferred_gfx1151_probe_before_the_first_int8_step():
+    tree = ast.parse((BACKEND_DIR / "core" / "inference" / "video.py").read_text(encoding = "utf-8"))
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+
+    def first_call(name):
+        stmt = next(
+            s for s in funcs[name].body if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+        )
+        return stmt.value.func.id
+
+    assert first_call("_on_denoise_entry") == "_gfx1151_video_probe"
+    assert first_call("_tick") == "_gfx1151_video_probe"
+    probe = ast.unparse(funcs["_gfx1151_video_probe"])
+    assert "run_gfx1151_video_probe" in probe and "except Exception" in probe
+    assert "run_gfx1151_video_probe" not in ast.unparse(_load_fn())

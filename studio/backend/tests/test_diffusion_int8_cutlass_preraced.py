@@ -642,12 +642,13 @@ def test_each_shipped_shape_serves_its_first_image_without_a_race(monkeypatch, c
     recs, keys = [], {}
     for skey in doc["race"]:
         n, k, xs_name, ws_name, bias = ast.literal_eval(skey)
-        assert not bias and xs_name == "torch.float32"
+        assert xs_name == "torch.float32"
         ws_dtype = getattr(torch, ws_name.split(".")[1])
+        b = torch.zeros((), dtype = torch.bfloat16).expand(n) if bias else None
         recs.append(
-            (type("M", (), {"bias": None})(), ("v2", None, None, _ShippedW(n, k, ws_dtype), True))
+            (type("M", (), {"bias": b})(), ("v2", None, None, _ShippedW(n, k, ws_dtype), True))
         )
-        keys[skey] = g8._cut_key(n, k, torch.float32, ws_dtype, False)
+        keys[skey] = g8._cut_key(n, k, torch.float32, ws_dtype, bias)
         assert repr(keys[skey]) == skey
     plan = _image_load(0, recs)
     assert raced == [], f"{name}: raced {raced}"

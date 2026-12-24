@@ -8,6 +8,7 @@ import stat
 import os
 import sys
 import tarfile
+import urllib.error
 import zipfile
 from pathlib import Path
 
@@ -1852,6 +1853,28 @@ def test_slim_install_wires_links_and_marker(tmp_path, monkeypatch):
     assert marker["linked_runtime_directories"] == []
 
 
+@pytest.mark.parametrize("custom_root", [True, False])
+def test_an_install_shares_the_owner_marker_of_the_llama_beside_it(
+    tmp_path, monkeypatch, custom_root
+):
+    host = _cuda_host()
+    archive, sha256 = _build_slim_bundle(tmp_path, host)
+    monkeypatch.setattr(M, "detect_host", lambda: host)
+    monkeypatch.setattr(
+        M, "download_file", lambda url, destination: destination.write_bytes(archive.read_bytes())
+    )
+    _slim_install_env(monkeypatch, tmp_path, host, sha256 = sha256)
+    llama_dir = tmp_path / "llama.cpp"
+    llama_dir.mkdir(exist_ok = True)
+    if custom_root:
+        (llama_dir / ".unsloth-studio-owned").touch()
+
+    install_dir = tmp_path / "whisper.cpp"
+    for force in (False, True):
+        assert M.install_prebuilt(install_dir, backend = "cuda", force = force) == M.EXIT_SUCCESS
+        assert (install_dir / ".unsloth-studio-owned").is_file() is custom_root
+
+
 def test_slim_rocm_install_pairs_a_runtime_without_a_hipblaslt_catalog(tmp_path, monkeypatch):
     host = _host("linux", "x64", has_rocm = True, rocm_gfx = "gfx1030")
     archive, sha256 = _build_slim_bundle(tmp_path, host)
@@ -2018,6 +2041,32 @@ def test_whisper_tag_selects_matching_published_upstream(monkeypatch):
     assert payload["prebuilt_available"] is True
     assert payload["release_tag"] == pinned.release_tag
     assert payload["upstream_tag"] == "v1.9.0"
+
+
+@pytest.mark.parametrize("status, fetched", [(None, 3), (404, 20)])
+def test_a_dead_connection_ends_the_release_search_early(monkeypatch, status, fetched):
+    asked = []
+
+    def manifest(url):
+        asked.append(url)
+        if status is None:
+            raise urllib.error.URLError("connection refused")
+        raise urllib.error.HTTPError(url, status, "missing", None, None)
+
+    monkeypatch.setattr(
+        M, "_published_release_tags", lambda repo: [f"v1.9.0-unsloth.{n}" for n in range(20)]
+    )
+    monkeypatch.setattr(M, "_download_host_json", manifest)
+    with pytest.raises(M.PrebuiltFallback) as info:
+        M._release_plan_for_host(
+            _host("linux", "x64"),
+            published_repo = "unslothai/whisper.cpp",
+            published_release_tag = None,
+            whisper_tag = "v1.9.0",
+            requested_backend = "cpu",
+        )
+    assert len(asked) == fetched
+    assert ("internet connection" in str(info.value)) == (status is None)
 
 
 def test_macos_walks_back_to_newest_compatible_release(monkeypatch):

@@ -5,6 +5,7 @@ import { authFetch, getAuthToken } from "@/features/auth";
 // eslint-disable-next-line no-restricted-imports -- the barrel would load the model picker components here.
 import { invalidateLlamaFlagCatalog } from "@/features/model-picker/api/llama-flags";
 import { refreshHardwareInfo } from "@/hooks/use-hardware-info";
+import { getNotificationFrequency } from "@/hooks/use-notification-frequency";
 import {
   signalRunningLlamaJob,
   subscribeToLlamaJobStarted,
@@ -372,6 +373,14 @@ let forcedAt: number | null = null;
 /** "cached" reads the server's cache, "auto" is a scheduled check, "explicit" is a user's Check. */
 type StatusRead = "cached" | "auto" | "explicit";
 
+// Only "Whenever available" needs hourly GitHub checks; a cached read already refreshes the daily server cache.
+function scheduledChecksForce(): boolean {
+  return (
+    getNotificationFrequency("llama") === "always" ||
+    getNotificationFrequency("audio") === "always"
+  );
+}
+
 function lastForcedAt(): number | null {
   try {
     const raw = localStorage.getItem(FORCED_AT_STORAGE_KEY);
@@ -406,6 +415,7 @@ function fetchForcedStatus(): Promise<LlamaUpdateStatus | null> {
 function fetchStatusFor(read: StatusRead): Promise<LlamaUpdateStatus | null> {
   if (read === "cached") return fetchStatus(false);
   if (read === "explicit") return fetchForcedStatus();
+  if (!scheduledChecksForce()) return fetchStatus(false);
   if (forcedInFlight) return forcedInFlight;
   const at = lastForcedAt();
   const age = at === null ? Number.NaN : Date.now() - at;

@@ -1060,8 +1060,7 @@ def _use_studio_uv_tools() -> None:
     """An install with a custom UNSLOTH_STUDIO_HOME keeps its own uv in <studio>/uv, off the user
     PATH, and its uv-managed Python in <studio>/python. Keyed on those directories, which only
     the installer creates, so nothing else opts in; the default root gets <studio>/python only
-    when uv's own Python directory was unwritable (#22156). Its uv goes first: the installer only places
-    one there when PATH had none or one below its minimum; the default root only for a different program named uv (#21474)."""
+    when uv's own Python directory was unwritable (#22156)."""
     root = studio_root()
     uv_dir = root / "uv"
     if (uv_dir / ("uv.exe" if os.name == "nt" else "uv")).is_file():

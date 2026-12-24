@@ -5,7 +5,10 @@ import {
   type SegmentRecorder,
   createAudioRecorder,
 } from "@/features/chat/adapters/pcm-recorder";
-import { isMissingDeviceError } from "@/features/chat/adapters/studio-web-speech-dictation-adapter";
+import {
+  isMissingDeviceError,
+  onMicrophoneLost,
+} from "@/features/chat/adapters/studio-web-speech-dictation-adapter";
 import { ensureMicrophonePermission } from "@/features/microphone";
 import { loadUploadLimitSettings } from "@/features/settings";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
@@ -335,6 +338,9 @@ export function useAudioSource({
     });
     recorderRef.current = recorder;
     discardRecording.current = false;
+    onMicrophoneLost(stream, () => {
+      if (recorder.state !== "inactive") recorder.stop();
+    });
     recorder.start(RECORDING_CHUNK_MS);
     dispatch({ type: "record-start", now: Date.now() });
   }, [pickFile, stopStream, maxRecordSeconds]);
