@@ -28,15 +28,16 @@ _cache: tuple[float, str] | None = None
 # Bumped on every write, so a read that began before a write never caches the old value.
 _generation = 0
 _MAX_REREADS = 3
-# Dedicated inference GPUs, registered by main.py from the /api/system inventory.
-_gpu_count_provider: Optional[Callable[[], int]] = None
+# Dedicated inference GPUs, registered by main.py from the /api/system inventory. provider(False) never probes:
+# None until something else has.
+_gpu_count_provider: Optional[Callable[[bool], Optional[int]]] = None
 
 
 class _DefaultFit(str):
     """ "fit" picked from the hardware, not by the user."""
 
 
-def set_gpu_count_provider(provider: Optional[Callable[[], int]]) -> None:
+def set_gpu_count_provider(provider: Optional[Callable[[bool], Optional[int]]]) -> None:
     global _gpu_count_provider
     _gpu_count_provider = provider
     invalidate_multi_model_cache()
@@ -48,7 +49,7 @@ def default_multi_model_mode() -> str:
     if provider is None:
         return DEFAULT_MULTI_MODEL_MODE
     try:
-        count = int(provider())
+        count = int(provider(True))
     except Exception:
         return DEFAULT_MULTI_MODEL_MODE
     return _DefaultFit("fit") if count > 1 else DEFAULT_MULTI_MODEL_MODE
@@ -67,14 +68,17 @@ def _mode_from_stored(stored: dict[str, Any]) -> str:
     return "always" if stored.get(MULTI_MODEL_MODE_SETTING_KEY) == "always" else "fit"
 
 
-def _read_mode() -> str:
+def _read_stored() -> dict[str, Any]:
     from storage.studio_db import get_app_settings
-    stored = run_as(
+    return run_as(
         OWNER,
         get_app_settings,
         [MULTI_MODEL_SETTING_KEY, MULTI_MODEL_MODE_SETTING_KEY],
     )
-    return _mode_from_stored(stored)
+
+
+def _read_mode() -> str:
+    return _mode_from_stored(_read_stored())
 
 
 def get_multi_model_mode() -> str:
@@ -97,6 +101,31 @@ def get_multi_model_mode() -> str:
                 _cache = (time.monotonic(), mode)
                 return mode
     return mode
+
+
+def peek_multi_model_mode() -> str:
+    """get_multi_model_mode() for idle status reads. Counting GPUs imports torch, so a never-set mode reads as Off
+    until a load, /api/system or the settings page has counted them."""
+    return get_multi_model_mode() if _gpus_counted() or _is_saved() else DEFAULT_MULTI_MODEL_MODE
+
+
+def peek_default_multi_model_mode() -> str:
+    return default_multi_model_mode() if _gpus_counted() else DEFAULT_MULTI_MODEL_MODE
+
+
+def _gpus_counted() -> bool:
+    provider = _gpu_count_provider
+    try:
+        return provider is None or provider(False) is not None
+    except Exception:
+        return False
+
+
+def _is_saved() -> bool:
+    try:
+        return bool(_read_stored())
+    except Exception:
+        return False
 
 
 def get_multi_model_enabled() -> bool:

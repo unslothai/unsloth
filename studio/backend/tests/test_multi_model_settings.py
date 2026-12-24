@@ -177,7 +177,7 @@ def test_an_unreadable_setting_keeps_the_last_mode_read(monkeypatch):
 @pytest.fixture
 def gpus(monkeypatch):
     count = {"n": 1}
-    monkeypatch.setattr(mms, "_gpu_count_provider", lambda: count["n"])
+    monkeypatch.setattr(mms, "_gpu_count_provider", lambda _probe: count["n"])
     mms.invalidate_multi_model_cache()
     return count
 
@@ -194,7 +194,7 @@ def test_no_or_a_failing_gpu_count_keeps_the_off_default(store, monkeypatch):
     mms.invalidate_multi_model_cache()
     assert mms.get_multi_model_mode() == "off"
 
-    def broken():
+    def broken(_probe):
         raise RuntimeError("probe failed")
 
     monkeypatch.setattr(mms, "_gpu_count_provider", broken)
@@ -451,6 +451,32 @@ def test_image_and_video_loads_follow_only_a_saved_mode(store, gpus, monkeypatch
     monkeypatch.setattr(multigpu, "make_selection", lambda *_a, **_k: selection)
     chosen, note = multigpu.one_card_note(0, [0, 1])
     assert (chosen, note is None) == ((selection, True) if media == "off" else (None, False))
+
+
+def test_status_reads_never_count_the_gpus(store, monkeypatch):
+    """Counting them imports torch, which an idle Studio must not do."""
+    import routes.settings as settings_routes
+
+    dbs, _writes = store
+    counted = {"n": None}
+
+    def provider(probe):
+        if counted["n"] is None and probe:
+            counted["n"] = 2
+        return counted["n"]
+
+    monkeypatch.setattr(mms, "_gpu_count_provider", provider)
+    mms.invalidate_multi_model_cache()
+    cold = settings_routes.get_multi_model("s")
+    assert (cold.mode, cold.default_mode, counted["n"]) == ("off", "off", None)
+    dbs[OWNER.account_id] = {"keep_multiple_models_loaded": True, "multi_model_mode": "always"}
+    assert mms.peek_multi_model_mode() == "always" and counted["n"] is None
+    del dbs[OWNER.account_id]
+    mms.invalidate_multi_model_cache()
+    # The settings page asks for the count, and a load reads the mode directly.
+    shown = settings_routes.get_multi_model("s", detect_gpus = True)
+    assert (shown.mode, shown.default_mode) == ("fit", "fit")
+    assert settings_routes.get_multi_model("s").mode == mms.peek_multi_model_mode() == "fit"
 
 
 def test_the_chat_tools_refusal_names_the_unset_mode(store, gpus, monkeypatch):

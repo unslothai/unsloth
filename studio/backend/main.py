@@ -3148,8 +3148,9 @@ def _get_cached_system_gpu_info(
         return combined_info
 
 
-def _dedicated_inference_gpu_count() -> int:
-    """Dedicated cards llama.cpp or torch can load on, APUs and iGPUs not counted: decides the Keep multiple models loaded default."""
+def _dedicated_inference_gpu_count(probe: bool = True) -> Optional[int]:
+    """Dedicated cards llama.cpp or torch can load on, APUs and iGPUs not counted: decides the Keep multiple models loaded default.
+    Without ``probe``, None until the inventory has been read."""
     import logging
     from collections import Counter
 
@@ -3160,6 +3161,8 @@ def _dedicated_inference_gpu_count() -> int:
     cached = _system_gpu_cache
     if cached is not None:
         infos = cached[1]
+    elif not probe:
+        return None
     else:
         infos = _get_cached_system_gpu_info(logging.getLogger(__name__))
 

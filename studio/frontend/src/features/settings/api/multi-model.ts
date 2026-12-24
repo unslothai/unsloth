@@ -57,7 +57,8 @@ export const keepsModelsLoaded = (mode: MultiModelMode): boolean =>
 export async function loadMultiModelMode(
   fallbackMessage: string,
 ): Promise<MultiModelMode> {
-  const res = await authFetch("/api/settings/multi-model");
+  // The default depends on the GPUs, which the server otherwise counts only at the first load.
+  const res = await authFetch("/api/settings/multi-model?detect_gpus=true");
   if (!res.ok) {
     throw new Error(await readFastApiError(res, fallbackMessage));
   }

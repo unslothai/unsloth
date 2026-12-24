@@ -160,6 +160,8 @@ from utils.multi_model_settings import (
     DEFAULT_MULTI_MODEL_MODE,
     default_multi_model_mode,
     get_multi_model_mode,
+    peek_default_multi_model_mode,
+    peek_multi_model_mode,
     set_multi_model_mode,
 )
 from utils.model_memory_settings import (
@@ -732,8 +734,8 @@ class MultiModelResponse(BaseModel):
     default_mode: Literal["off", "fit", "always"] = DEFAULT_MULTI_MODEL_MODE
 
 
-def _multi_model_response(mode: str) -> MultiModelResponse:
-    default = default_multi_model_mode()
+def _multi_model_response(mode: str, *, detect: bool = True) -> MultiModelResponse:
+    default = default_multi_model_mode() if detect else peek_default_multi_model_mode()
     return MultiModelResponse(
         enabled = mode != "off",
         mode = mode,
@@ -1736,8 +1738,14 @@ def update_llama_cpp_path(
 
 
 @_shared_settings_router.get("/multi-model", response_model = MultiModelResponse)
-def get_multi_model(current_subject: str = Depends(get_current_subject)) -> MultiModelResponse:
-    return _multi_model_response(get_multi_model_mode())
+def get_multi_model(
+    current_subject: str = Depends(get_current_subject), detect_gpus: bool = False
+) -> MultiModelResponse:
+    """``detect_gpus`` counts the GPUs a never-set mode depends on, which imports torch; without it that mode reads
+    as Off until something else has counted them."""
+    return _multi_model_response(
+        get_multi_model_mode() if detect_gpus else peek_multi_model_mode(), detect = detect_gpus
+    )
 
 
 @_owner_settings_router.put("/multi-model", response_model = MultiModelResponse)
