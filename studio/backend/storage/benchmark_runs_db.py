@@ -224,8 +224,9 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
         means: dict[str, dict[str, float]] = {}
         ranges: dict[str, dict[str, list[float]]] = {}
         run_ids = [row["id"] for row in rows]
-        # The row's rate is total tokens over total decode time, as the page's aggregate; a run with
-        # streams in flight together counts every stream's tokens over each run's wall time instead.
+        sweeps = {row["id"]: row["sweep"] for row in rows}
+        # The row's rate is total tokens over total decode time, as the page's aggregate; a parallel
+        # slots run counts every stream's tokens over each run's wall time instead.
         # Scoped to the listed runs so the scan does not grow with every run ever stored.
         placeholders = ",".join("?" for _ in run_ids)
         measured = (
@@ -242,7 +243,7 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
             by_run.setdefault(r["run_id"], []).append(r)
         for run_id, results in by_run.items():
             counts[run_id] = len(results)
-            concurrent = any((r["streams"] or 1) > 1 for r in results)
+            concurrent = sweeps[run_id] == "parallel"
             by_variant: dict[str, list[sqlite3.Row]] = {}
             for r in results:
                 by_variant.setdefault(r["variant"], []).append(r)

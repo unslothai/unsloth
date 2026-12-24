@@ -45,6 +45,7 @@ import {
   generationStop,
   lanePromptIndex,
   looksOutOfMemory,
+  looksOutOfVram,
   offloadDemand,
   canonicalSpec,
   completionTokens,
@@ -612,7 +613,7 @@ export async function runBenchmark(
         const oom = looksOutOfMemory(message);
         if (oom && ctx !== undefined && demand === null && contextSweep)
           failedContext = Math.min(failedContext ?? ctx, ctx);
-        if (oom && demand !== null)
+        if (demand !== null && looksOutOfVram(message))
           failedDemand = Math.min(failedDemand ?? demand, demand);
         setOutcome({
           label: variant.label,
@@ -797,7 +798,7 @@ export async function runBenchmark(
         if (rowFailureLimited) {
           if (ctx !== undefined && demand === null && contextSweep)
             failedContext = Math.min(failedContext ?? ctx, ctx);
-          if (demand !== null && !rowFloorStop)
+          if (demand !== null && !rowFloorStop && looksOutOfVram(rowFailure))
             failedDemand = Math.min(failedDemand ?? demand, demand);
         }
         setOutcome({

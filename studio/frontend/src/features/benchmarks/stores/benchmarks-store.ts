@@ -231,7 +231,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         const runController = new AbortController();
         const renewals = new Set<Promise<unknown>>();
         const renew = window.setInterval(() => {
-          const renewal: Promise<unknown> = takeBenchLease(holder)
+          const renewal: Promise<unknown> = takeBenchLease(holder, true)
             .catch((err) => {
               if (!(err instanceof BenchLeaseHeldError) || leaseLost) return;
               if (controller !== runController) return;
@@ -313,7 +313,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           );
           const outside = leaseLost
             ? 0
-            : await takeBenchLease(holder).catch(() => 0);
+            : await takeBenchLease(holder, true).catch(() => 0);
           const run: BenchRun = outside
             ? { ...measured, meta: { ...measured.meta, outsideRequests: outside } }
             : measured;

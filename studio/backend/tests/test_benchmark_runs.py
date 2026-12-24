@@ -572,6 +572,33 @@ def test_an_expired_lease_is_not_renewed_over_a_load_that_started_since(monkeypa
     assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
 
 
+def test_a_heartbeat_fails_once_another_load_ran_after_the_lease_lapsed(monkeypatch):
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+
+    def renew():
+        return client.post("/api/benchmarks/lease", json = {**mine, "renew": True})
+
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    # Lapsed with nothing else on the server: the sweep goes on.
+    benchmarks_routes._lease["expires"] = 0
+    assert renew().status_code == 200
+    # A finished load leaves nothing pending, and still ends the sweep.
+    benchmarks_routes._lease["expires"] = 0
+    assert benchmarks_routes._admit_load(None) is True
+    benchmarks_routes._load_done(None)
+    lost = renew()
+    assert lost.status_code == 409
+    assert lost.json()["detail"]["error"] == "lease_lost"
+    # So does an image model that evicted chat meanwhile.
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    benchmarks_routes._lease["expires"] = 0
+    benchmarks_routes.refuse_chat_eviction()
+    assert renew().status_code == 409
+
+
 def test_an_image_or_video_load_cannot_evict_chat_mid_sweep(monkeypatch):
     import pytest
 
@@ -828,7 +855,7 @@ def test_a_concurrent_run_counts_every_streams_tokens_over_wall_time():
         {**_result("4 parallel slots", 1, 90.0, warmup = True), "streams": 4, "rep": 0},
         {**_result("1 parallel slot", 1, 128.0), "streams": 1, "wallMs": 2000.0},
     ]
-    db.upsert_run(_run(results = streams))
+    db.upsert_run({**_run(results = streams), "sweep": "parallel"})
     [run] = db.list_runs()
     assert run["rowMeans"] == {"4 parallel slots": round(1024 / 2.3, 3), "1 parallel slot": 128.0}
     saved = db.get_run("run-1")["results"]
@@ -855,7 +882,7 @@ def test_a_concurrent_rep_with_an_unknown_token_count_drops_out_of_the_summary()
     ] + [
         {**_result("4 parallel slots", 1, 90.0), "streams": 4, "stream": 0, "genTokens": None},
     ]
-    db.upsert_run(_run(results = results))
+    db.upsert_run({**_run(results = results), "sweep": "parallel"})
     [run] = db.list_runs()
     assert run["rowMeans"] == {"2 parallel slots": 256.0}
     assert run["rowRanges"] == {"2 parallel slots": [256.0, 256.0]}
@@ -874,7 +901,7 @@ def test_a_concurrent_chat_session_times_each_stream_over_all_its_turns():
         for k in range(2)
         for t in range(2)
     ]
-    db.upsert_run(_run(results = turns))
+    db.upsert_run({**_run(results = turns), "sweep": "parallel"})
     [run] = db.list_runs()
     assert run["rowMeans"] == {"2 parallel slots": round(1024 / 2.5, 3)}
 
@@ -891,10 +918,17 @@ def test_streams_that_barely_overlap_are_timed_over_the_whole_rep():
         }
         for k in range(2)
     ]
-    db.upsert_run(_run(results = streams))
+    db.upsert_run({**_run(results = streams), "sweep": "parallel"})
     [run] = db.list_runs()
     assert run["rowMeans"] == {"2 parallel slots": 256.0}
     assert run["rowRanges"]["2 parallel slots"] == [256.0, 256.0]
+
+
+def test_a_slots_sweep_left_with_its_one_slot_row_still_counts_wall_time():
+    row = {**_result("1 parallel slot", 1, 200.0, gen_tokens = 16), "streams": 1, "wallMs": 2000.0}
+    db.upsert_run({**_run(results = [row]), "sweep": "parallel"})
+    [run] = db.list_runs()
+    assert run["rowMeans"] == {"1 parallel slot": 8.0}
 
 
 def test_a_session_turn_and_its_cached_prompt_tokens_round_trip():

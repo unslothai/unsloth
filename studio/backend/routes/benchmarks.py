@@ -162,6 +162,8 @@ def remove_run(run_id: str, current_subject: str = Depends(get_current_subject))
 class BenchmarkLease(BaseModel):
     holder: str = Field(min_length = 8, max_length = 64, pattern = r"^[A-Za-z0-9_-]+$")
     kind: Literal["sweep", "llama-bench", "evals"] = "sweep"
+    # A running sweep's heartbeat, which must not start a lease of its own.
+    renew: bool = False
 
 
 @router.post("/lease")
@@ -179,6 +181,15 @@ def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current
                     "kind": _lease["kind"],
                     "message": "Another benchmark is running in another tab or on another device. "
                     "Stop it or let it finish first.",
+                },
+            )
+        if lease.renew and not (_lease and _lease["holder"] == lease.holder):
+            raise HTTPException(
+                status_code = 409,
+                detail = {
+                    "error": "lease_lost",
+                    "message": "Its hold on the server ran out, so the loaded model may have "
+                    "changed since. Run it again.",
                 },
             )
         renewing = _lease and _lease["holder"] == lease.holder and _lease["expires"] > now
@@ -315,11 +326,20 @@ _request_holder: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
 )
 
 
+def _forget_expired_sweep(holder: Optional[str]) -> None:
+    """Something else is taking the server after a suspended sweep's lease ran out: its next renewal
+    must fail, or its rows would go on under other settings. Call with the lock held."""
+    global _lease
+    if _lease and _lease["holder"] != holder and _lease["expires"] <= time.monotonic():
+        _lease = None
+
+
 def refuse_chat_eviction() -> None:
     """Called before the GPU arbiter unloads chat for an image or video model: mid-sweep that would
     take the server from under the rows. Media routes answer a RuntimeError with 409."""
     with _lease_lock:
         held = _sweep_holds_against(_request_holder.get())
+        _forget_expired_sweep(_request_holder.get())
     if held:
         raise RuntimeError(SWEEP_BUSY_DETAIL)
 
@@ -347,6 +367,7 @@ def _admit_load(holder: Optional[str]) -> Optional[bool]:
             return False
         if holder is not None and _loads_in_flight.get(holder):
             return None
+        _forget_expired_sweep(holder)
         _loads_in_flight[holder] = _loads_in_flight.get(holder, 0) + 1
         return True
 

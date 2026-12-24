@@ -774,6 +774,14 @@ export function looksOutOfMemory(message: string): boolean {
   );
 }
 
+/** Out of memory on the GPU. When system RAM ran out instead, a GPU-heavier row needs less of it. */
+export function looksOutOfVram(message: string): boolean {
+  return (
+    looksOutOfMemory(message) &&
+    !/outside the GPU|ggml_backend_cpu_buffer|allocate CPU/i.test(message)
+  );
+}
+
 /** Over its time limit a generation ran slow, which must not skip the GPU-heavier rows; a memory error does. */
 export function generationStop(
   timedOut: boolean,
@@ -1115,7 +1123,7 @@ export function aggregate(
   }
   const known = new Map(variants.map((v) => [v.label, v]));
   // With streams in flight together, count every stream's tokens over the run's wall time.
-  const concurrent = results.some((r) => !r.warmup && (r.streams ?? 1) > 1);
+  const concurrent = isConcurrent(results, variants);
   const rows: AggRow[] = [];
   for (const [label, list] of byLabel) {
     list.sort((a, b) => a.rep - b.rep);
@@ -1290,6 +1298,14 @@ export function spilled(rate: number, warmup: boolean, fastest: number, decode =
   return (decode > 0 && decode < FLOOR_TPS) || (!warmup && fastest > 0 && rate < fastest * FLOOR_FRACTION);
 }
 
+/** A parallel slots sweep, told by its rows: the ones with several streams may all have failed. */
+function isConcurrent(results: RunResult[], variants: Variant[]): boolean {
+  return (
+    variants.some((v) => v.load.n_parallel !== undefined) ||
+    results.some((r) => !r.warmup && (r.streams ?? 1) > 1)
+  );
+}
+
 /** How long a rep's requests took, first start to last end, so streams that start late or pause
  *  between turns don't count as running together. Never under the slowest stream's own turns. */
 function repSpanMs(list: RunResult[]): number {
@@ -1327,7 +1343,7 @@ export function runSeries(
   variants: Variant[],
 ): RunSeries[] {
   const out: RunSeries[] = [];
-  const concurrent = results.some((r) => !r.warmup && (r.streams ?? 1) > 1);
+  const concurrent = isConcurrent(results, variants);
   for (const v of variants) {
     // A rep can hold several records (a session's turns, a parallel row's streams): one point per rep.
     const reps = new Map<number, RunResult[]>();
