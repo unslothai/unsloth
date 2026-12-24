@@ -4963,6 +4963,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha / RoPE: {e}"
             )
 
+    if trainer_file in ("grpo_trainer", "rloo_trainer", "dpo_trainer"):
+        try:
+            from ._repeated_images import install_repeated_images
+            install_repeated_images(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not reuse {RLTrainer_name}'s processed images: {e}")
+
     if trainer_file in ("rloo_trainer", "online_dpo_trainer"):
         # Both can score vLLM samples with the trainer, as GRPO does.
         try:
