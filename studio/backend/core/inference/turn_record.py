@@ -75,7 +75,8 @@ _CJK_RUN = re.compile(rf"[{_CJK}]+")
 # Next to one of these a word goes on; CJK is written without gaps.
 _WORD_CHAR = rf"[^\W{_CJK}]"
 _HEADING = re.compile(r"\s*#{1,6}\s")
-_BLOCK = re.compile(r"(?:[^\n]*\S[^\n]*(?:\n|\Z))+")
+# From a line's start only: tried at each character, one long run of spaces takes quadratic time.
+_BLOCK = re.compile(r"^(?:[^\n]*\S[^\n]*(?:\n|\Z))+", re.MULTILINE)
 _SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
 _OWN = "You wrote:"
 _SENTENCES = re.compile(r"[;\n；]|[.?!。？！](?=\s|$)")
@@ -99,7 +100,7 @@ _LIST_LIKE = re.compile(
     r"|Exact quotes |Other exact passages |The newest removed )"
 )
 _DIGITS = re.compile(r"\d+")
-_FURTHER = re.compile(r"^\[character (\d+)\] ", re.MULTILINE)
+_FURTHER = re.compile(r"^\[character (\d{1,12})\] ", re.MULTILINE)
 _MORE = 'Also on the page, not shown here. Read each with its "start": '
 _LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5

@@ -55,8 +55,8 @@ from core.inference.context_window import (
     window_groups,
 )
 from core.inference.instruction_pin import _FUNCTION_WORDS, _has_non_text_part, is_substantive
+from core.inference.instruction_pin import _text_of as _user_text
 from core.inference.mcp_images import is_synthetic_image_turn
-from utils.current_date_prompt_settings import strip_current_date_update_note
 
 if TYPE_CHECKING:
     from core.inference.turn_record import TurnRecord
@@ -368,7 +368,7 @@ def _select_items(
         head = group[0]
         if not is_substantive(head, min_chars = min_chars):
             return None
-        text = strip_current_date_update_note(_text_of(head))
+        text = _user_text(head)
         attachment = _ATTACHMENT.search(text)
         text = (text[: attachment.start()] if attachment else text).strip()
         if not text:

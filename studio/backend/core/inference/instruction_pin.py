@@ -14,6 +14,7 @@ from core.inference.context_window import (
     newest_users_group,
     window_groups,
 )
+from core.inference.mcp_images import _is_image_turn_note
 from utils.current_date_prompt_settings import strip_current_date_update_note
 
 # 80 chars: a typed paragraph is an instruction. No keyword heuristics users trip by accident.
@@ -85,7 +86,9 @@ def _text_of(message: dict) -> str:
         parts = []
         for part in content:
             if isinstance(part, dict) and isinstance(part.get("text"), str):
-                parts.append(part["text"])
+                # Studio's lines beside a tool's pictures hold file names, not the user's words.
+                if not _is_image_turn_note(part["text"]):
+                    parts.append(part["text"])
         return strip_current_date_update_note("\n".join(parts))
     return ""
 

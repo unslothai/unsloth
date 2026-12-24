@@ -126,3 +126,37 @@ def test_a_low_percent_never_cuts_an_attachment_the_window_holds():
     )
     assert messages[-1]["content"] == text
     assert fitted[-1]["content"] == text
+
+
+@pytest.mark.parametrize("checkpoint", [True, False])
+@pytest.mark.parametrize("newest", [8_000, 400])
+def test_a_replay_returns_to_the_window_only_when_generation_does(checkpoint, newest):
+    import core.inference.llama_cpp as lc
+
+    def count(messages):
+        return sum(len(message["content"]) // 4 for message in messages)
+
+    def fit(**extra):
+        messages = [
+            message
+            for index in range(8)
+            for message in (
+                {"role": "user", "content": f"Passage {index} " + "x" * 1_600},
+                {"role": "assistant", "content": "Read."},
+            )
+        ]
+        messages.append({"role": "user", "content": "q" * newest})
+        fitted, _ = lc._fit_with_instruction_pins(
+            messages,
+            context_length = 15_360,
+            max_tokens = 512,
+            count_tokens = count,
+            sticky_dropped = 2,
+            sticky_is_checkpoint = checkpoint,
+            keeps_boundary = True,
+            **lc._compaction_fit_kwargs("checkpoint" if checkpoint else "rolling", None, 10),
+            **extra,
+        )
+        return any("Passage 0 " in m["content"] for m in fitted if m["role"] == "user")
+
+    assert fit(replay_only = True) == fit() == (newest == 8_000)
