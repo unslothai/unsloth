@@ -125,6 +125,15 @@ _TRITON_DISTS = (
 )
 
 
+def _triton_off() -> bool:
+    """Studio runs without Triton (Windows refused it, or no C compiler): its races had other candidates."""
+    try:
+        from .._triton_guard import triton_off_reason
+        return triton_off_reason() is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _triton_version() -> Optional[str]:
     for dist in _TRITON_DISTS:
         found = _version(dist)
@@ -403,7 +412,7 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
             "torch_cuda": str(torch.version.cuda),
             "hip": str(hip),
             "torchao": _version("torchao"),
-            "triton": _triton_version(),
+            "triton": "off" if _triton_off() else _triton_version(),
             "driver": driver,
             "gpu_name": str(props.name),
             "gpu_uuid": uuid,
@@ -525,7 +534,8 @@ class Namespace:
         path = self._path()
         if path is None:
             return None
-        found = self._tables.get((str(path), card))
+        table_key = (str(path), card, _triton_off())
+        found = self._tables.get(table_key)
         if found is not None:
             return found
         fp = fingerprint(card)
@@ -547,7 +557,7 @@ class Namespace:
             if isinstance(entry, dict) and entry.get("fingerprint") == fp
             else {}
         )
-        found = self._tables[(str(path), card)] = (key, fp, table)
+        found = self._tables[table_key] = (key, fp, table)
         return found
 
     def get(self, card: str, key: str) -> Any:

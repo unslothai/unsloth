@@ -1898,6 +1898,11 @@ def is_compile_failure(exc: BaseException) -> bool:
     # OOM anywhere in the cause chain goes to the batch backoff, not the eager retry.
     if is_oom_error(exc):
         return False
+    from .._triton_guard import was_refused
+
+    # Windows refused a file of a kernel (Triton before 3.7 compiles a library per kernel): nothing of it ran.
+    if was_refused(exc):
+        return True
     kinds: list = []
     dynamo_exc = getattr(getattr(torch, "_dynamo", None), "exc", None)
     for name in (
