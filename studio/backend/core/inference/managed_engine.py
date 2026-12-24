@@ -187,14 +187,14 @@ def _windows_rows_matching_hip() -> dict[int, bool] | None:
     return {gpu_id: gpu_id in discrete for gpu_id in usable}
 
 
-def _windows_adapter_rows(name: str, gpu_ids: list[int]) -> list[int]:
-    """Discrete GPU ids as Windows adapter rows, where a row names a card Unsloth cannot run on.
-
-    The engine reads its GPU number as a Windows adapter row. With an integrated Radeon in row 0 and
-    one discrete card visible, GPU 0 would name the integrated one: send the card's own row."""
+def _windows_renumbers_only_card(gpu_ids: list[int]) -> bool:
+    """Whether Windows lists the PC's only discrete AMD card under another number than HIP does."""
+    masks = ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+    if any(os.environ.get(name, "").strip() for name in masks):
+        return False
     names = _windows_amd_adapter_names()
     if not names or len(names) < 2:
-        return list(gpu_ids)
+        return False
     from utils.hardware import hardware
 
     try:
@@ -203,42 +203,12 @@ def _windows_adapter_rows(name: str, gpu_ids: list[int]) -> list[int]:
             int(d["index"]): _adapter_key(d.get("name")) for d in devices if _is_discrete(d)
         }
     except Exception:
-        return list(gpu_ids)
+        return False
+    if len(discrete) != 1 or list(discrete) != list(gpu_ids):
+        return False
     rows = [_adapter_key(row) for row in names]
-    taken = set(discrete.values())
-    if all(
-        gpu_id not in discrete or not 0 <= gpu_id < len(rows) or rows[gpu_id] in taken
-        for gpu_id in gpu_ids
-    ):
-        return list(gpu_ids)
-    mapped = []
-    for gpu_id in gpu_ids:
-        card = discrete.get(gpu_id)
-        same = [row for row, other in enumerate(rows) if card and other == card]
-        # Same-named cards keep their order on both sides.
-        rank = (
-            sorted(i for i, other in discrete.items() if card and other == card).index(gpu_id)
-            if same
-            else 0
-        )
-        mapped.append(same[rank] if rank < len(same) else gpu_id)
-    if mapped == list(gpu_ids) or len(set(mapped)) != len(mapped):
-        return list(gpu_ids)
-    mask = next(
-        (
-            m
-            for m in ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
-            if os.environ.get(m, "").strip()
-        ),
-        None,
-    )
-    if mask:
-        # Without its device probe the engine runs the row as a HIP index: a card the mask hid.
-        raise ValueError(
-            f"{name} cannot run on GPU {gpu_ids[0]} on this PC while {mask} hides other GPUs: it "
-            f"would start on another one. Remove {mask} and select the GPU in Unsloth."
-        )
-    return mapped
+    card = discrete[gpu_ids[0]]
+    return rows.count(card) == 1 and rows.index(card) != gpu_ids[0]
 
 
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
@@ -335,9 +305,7 @@ def validate_load(engine: str, request) -> list[int]:
             raise ValueError(f"GPU {gpu_id}: {reason}")
     if server is not None and server.sets_device_mask:
         # Refused here, before the resident model is unloaded.
-        if _card_numbers(server.name, profile(engine)["platform"], gpu_ids) == gpu_ids:
-            if profile(engine)["platform"] == "rocm":
-                _windows_adapter_rows(server.name, gpu_ids)
+        _card_numbers(server.name, profile(engine)["platform"], gpu_ids)
     info = installed(engine)
     if not info:
         raise ValueError(
@@ -1441,10 +1409,10 @@ class ManagedEngine:
         # Studio's mask renumbers the selection from zero.
         picked = list(gpu_ids or [0])
         launch_gpus = list(range(len(picked)))
+        by_hip_index = False
         if own_mask:
             launch_gpus = _card_numbers(self.server.name, info.get("platform"), picked)
-            if info.get("platform") == "rocm" and launch_gpus == picked:
-                launch_gpus = _windows_adapter_rows(self.server.name, picked)
+            by_hip_index = info.get("platform") == "rocm" and _windows_renumbers_only_card(picked)
         command = self.server.command(
             Launch(
                 env_path = Path(info["path"]),
@@ -1460,6 +1428,7 @@ class ManagedEngine:
                 model_data_dir = model_data_dir,
                 cancelled = lambda: self._cancel.is_set()
                 or bool(cancel_event and cancel_event.is_set()),
+                by_hip_index = by_hip_index,
             )
         )
         child_env.update(command.env)

@@ -606,8 +606,13 @@ class Strata(ServerEngine):
                 *(["--context", launch.context] if launch.context else []),
                 "--port",
                 launch.port,
-                "--gpu",
-                ",".join(str(gpu) for gpu in launch.gpu_ids),
+                # Strata checks --gpu against the Windows order until its device probe is installed, then
+                # against HIP's. This setting is always a HIP index, and setup finds the only card itself.
+                *(
+                    ["--set", f"HIP_VISIBLE_DEVICES={launch.gpu_ids[0]}"]
+                    if launch.by_hip_index
+                    else ["--gpu", ",".join(str(gpu) for gpu in launch.gpu_ids)]
+                ),
                 "--access",
                 "local",
                 "--tune",
