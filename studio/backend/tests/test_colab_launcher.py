@@ -355,6 +355,24 @@ def test_cancel_during_install_stops_the_vm(monkeypatch):
     assert colab_sessions_db.list_all() == []
 
 
+@pytest.mark.parametrize("install_fails", [False, True])
+def test_a_launch_whose_vm_could_not_be_stopped_says_so(monkeypatch, install_fails):
+    fake = FakeColab(**({"install": (0, "setup.sh failed")} if install_fails else {}))
+    job = _job()
+    if not install_fails:
+        fake.on_install = lambda cancel: job.cancel.set()
+    monkeypatch.setattr(cl, "run_shell", fake)
+
+    def stop(*args, **kwargs):
+        raise cl.LaunchError("network down")
+
+    monkeypatch.setattr(cl, "_stop_session", stop)
+    cl._run_job(job)
+    # The dialog shows "The VM was stopped." for a cancelled launch.
+    assert job.state == "failed" and "Could not stop" in job.error
+    assert ("Installing" in job.error) is install_fails and len(cl.list_sessions()) == 1
+
+
 def test_stop_removes_the_link_and_the_record(monkeypatch):
     fake = FakeColab()
     monkeypatch.setattr(cl, "run_shell", fake)

@@ -750,9 +750,11 @@ def _run_job(job: LaunchJob) -> None:
                 _stop_session(job.session, drop_link = True)
                 job.add("Stopped.")
             except Exception as exc:
-                job.add(
-                    f"Could not stop {job.session}: {_clean(str(exc))}. Stop it from colab.research.google.com."
-                )
+                problem = f"Could not stop {job.session}: {_clean(str(exc))}. Stop it from colab.research.google.com."
+                job.add(problem)
+                # "cancelled" tells the user the VM was stopped.
+                outcome = "failed"
+                job.error = f"{job.error.rstrip('.')}. {problem}" if job.error else problem
         job.finished_at = _now()
         if outcome:
             job.state = outcome

@@ -1079,7 +1079,7 @@ def test_cached_input_counts_toward_the_prompt(monkeypatch, usage, prompt):
         ({"type": "error", "message": "boom"}, "error"),
         ({"error": {"message": "boom"}}, "error"),
         ({"type": "response.completed", "response": {"error": None}}, "completed"),
-        ({"choices": [{"delta": {"content": "hi"}}], "error": None}, "completed"),
+        ({"choices": [{"delta": {}, "finish_reason": "stop"}], "error": None}, "completed"),
     ],
 )
 def test_an_error_inside_a_200_stream_fails_the_monitor_row(monkeypatch, event, status):
@@ -1216,3 +1216,75 @@ def test_linked_requests_work_after_an_embedded_restart(monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize(
+    "path, sent, whole",
+    [
+        ("chat/completions", {"choices": [{"delta": {"content": "h"}}]}, False),
+        ("chat/completions", {"choices": [{"delta": {}, "finish_reason": "stop"}]}, True),
+        ("messages", {"type": "content_block_delta", "delta": {"text": "h"}}, False),
+        ("messages", {"type": "message_stop"}, True),
+        ("responses", {"type": "response.output_text.delta", "delta": "h"}, False),
+        ("responses", {"type": "response.incomplete", "response": {}}, True),
+    ],
+)
+def test_a_stream_that_ends_early_is_an_error(monkeypatch, path, sent, whole):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monitor = ApiMonitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+    raw = f"data: {json.dumps(sent)}\n\n".encode()
+    _remote(
+        lambda r: httpx.Response(200, content = raw, headers = {"content-type": "text/event-stream"}),
+        monkeypatch,
+    )
+    request = _request({"model": "@wsl/x", "stream": True})
+
+    async def run():
+        target = await linked_instances.resolve(request, "@wsl/x")
+        response = await linked_instances.forward(request, path, target)
+        return b"".join([chunk async for chunk in response.body_iterator])
+
+    out = asyncio.run(run())
+    assert out.startswith(raw) and (out == raw) is whole
+    assert (b"stopped before finishing" in out) is not whole
+    assert [e.status for e in monitor._entries] == ["completed" if whole else "error"]
+
+
+@pytest.mark.parametrize("stream, waits_for", [(True, "headers"), (False, "body")])
+def test_a_caller_who_leaves_while_the_remote_loads_ends_the_request(
+    monkeypatch, stream, waits_for
+):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monitor = ApiMonitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+    stopped = []
+
+    async def hang():
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            stopped.append(True)
+            raise
+
+    async def body():
+        await hang()
+        yield b""
+
+    async def handler(request):
+        if waits_for == "headers":
+            await hang()
+        return httpx.Response(200, content = body())
+
+    _remote(handler, monkeypatch)
+    # Its receive() reports a disconnect once the body was read.
+    request = _request({"model": "@wsl/x", "stream": stream})
+
+    async def run():
+        target = await linked_instances.resolve(request, "@wsl/x")
+        return await asyncio.wait_for(
+            linked_instances.forward(request, "chat/completions", target), 10
+        )
+
+    assert asyncio.run(run()).status_code == 499
+    assert stopped and [e.status for e in monitor._entries] == ["cancelled"]

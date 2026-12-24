@@ -319,6 +319,50 @@ class _RelayResponse(StreamingResponse):
             await self._release()
 
 
+_CUT_SHORT = "The linked instance stopped before finishing its reply."
+_LAST_EVENTS = frozenset(
+    {"message_stop", "error", "response.completed", "response.incomplete", "response.failed"}
+)
+
+
+def _ends_reply(line: str, event: Optional[dict]) -> bool:
+    if event is None:
+        return line.startswith("data:") and line[5:].strip() == "[DONE]"
+    choices = event.get("choices")
+    return (
+        event.get("type") in _LAST_EVENTS
+        or bool(event.get("error"))
+        or (isinstance(choices, list) and any(_dict(c).get("finish_reason") for c in choices))
+    )
+
+
+def _cut_short_frame(path: str) -> bytes:
+    error = {"message": _CUT_SHORT, "type": "upstream_error"}
+    if path == "messages":
+        body = {"type": "error", "error": {**error, "type": "api_error"}}
+        return f"\n\nevent: error\ndata: {json.dumps(body)}\n\n".encode()
+    if path == "responses":
+        body = {"type": "error", "code": "upstream_error", "message": _CUT_SHORT}
+        return f"\n\nevent: error\ndata: {json.dumps(body)}\n\n".encode()
+    return f"\n\ndata: {json.dumps({'error': error})}\n\ndata: [DONE]\n\n".encode()
+
+
+class _CallerGone(Exception):
+    pass
+
+
+async def _while_connected(request: Request, waiting):
+    """The remote may take minutes to load a model, and nothing cancels a handler whose caller left."""
+    task = asyncio.ensure_future(waiting)
+    try:
+        while not (await asyncio.wait({task}, timeout = 0.5))[0]:
+            if await request.is_disconnected():
+                raise _CallerGone
+        return task.result()
+    finally:
+        task.cancel()
+
+
 def _is_usage_only(event: Optional[dict]) -> bool:
     return bool(event) and event.get("choices") == [] and isinstance(event.get("usage"), dict)
 
@@ -382,7 +426,10 @@ async def forward(
         timeout = httpx.Timeout(None if stream else 900.0, connect = 10.0),
     )
     try:
-        upstream = await client.send(upstream_request, stream = True)
+        upstream = await _while_connected(request, client.send(upstream_request, stream = True))
+    except _CallerGone:
+        api_monitor.finish(entry_id, "cancelled")
+        return Response(status_code = 499)
     except httpx.HTTPError as exc:
         message = f"Linked instance '{instance['name']}' is unreachable ({type(exc).__name__})."
         api_monitor.fail(entry_id, message)
@@ -391,7 +438,10 @@ async def forward(
     media_type = upstream.headers.get("content-type", "application/json")
     if not stream or upstream.status_code >= 400:
         try:
-            content = await upstream.aread()
+            content = await _while_connected(request, upstream.aread())
+        except _CallerGone:
+            api_monitor.finish(entry_id, "cancelled")
+            return Response(status_code = 499)
         except httpx.HTTPError as exc:
             message = (
                 f"Linked instance '{instance['name']}' dropped the reply ({type(exc).__name__})."
@@ -433,25 +483,29 @@ async def forward(
     async def relay():
         pending = b""
         error = None
+        ended = path not in ("chat/completions", "completions", "responses", "messages")
         try:
             async for chunk in upstream.aiter_bytes():
                 *lines, pending = (pending + chunk).split(b"\n")
                 out = []
                 for line in lines:
-                    event = _record_sse_line(
-                        entry_id, line.decode("utf-8", errors = "replace").strip()
-                    )
+                    text = line.decode("utf-8", errors = "replace").strip()
+                    event = _record_sse_line(entry_id, text)
+                    ended = ended or _ends_reply(text, event)
                     error = error or _stream_error(event)
                     if not (strip_usage and _is_usage_only(event)):
                         out.append(line + b"\n")
                 if out:
                     yield b"".join(out)
             if pending:
-                event = _record_sse_line(
-                    entry_id, pending.decode("utf-8", errors = "replace").strip()
-                )
+                text = pending.decode("utf-8", errors = "replace").strip()
+                event = _record_sse_line(entry_id, text)
+                ended = ended or _ends_reply(text, event)
                 error = error or _stream_error(event)
                 yield pending
+            if not ended:
+                error = _CUT_SHORT
+                yield _cut_short_frame(path)
             if error:
                 api_monitor.fail(entry_id, error)
             else:
