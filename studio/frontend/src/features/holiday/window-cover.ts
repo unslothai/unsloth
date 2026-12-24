@@ -13,6 +13,7 @@ export function followWindowCover(): () => void {
     return () => undefined;
   }
   let stopped = false;
+  let heard = false;
   let unlisten: (() => void) | undefined;
   const follow = async () => {
     const [{ listen }, { invoke }] = await Promise.all([
@@ -20,6 +21,7 @@ export function followWindowCover(): () => void {
       import("@tauri-apps/api/core"),
     ]);
     const off = await listen<boolean>(COVERED_EVENT, ({ payload }) => {
+      heard = true;
       if (!stopped) {
         holdHoliday(payload);
       }
@@ -29,9 +31,9 @@ export function followWindowCover(): () => void {
       return;
     }
     unlisten = off;
-    // A page that loads while covered missed the event.
+    // A page that loads while covered missed the event; one that comes before the answer is newer than it.
     const covered = await invoke<boolean>("main_window_covered");
-    if (!stopped) {
+    if (!(stopped || heard)) {
       holdHoliday(covered);
     }
   };

@@ -40,7 +40,12 @@ class FakeAnimation {
   }
 }
 let animations: FakeAnimation[] = [];
-g.document = { getAnimations: () => animations };
+const started = new Set<(e: { animationName: string }) => void>();
+g.document = {
+  getAnimations: () => animations,
+  addEventListener: (_: string, fn: () => void) => started.add(fn),
+  removeEventListener: (_: string, fn: () => void) => started.delete(fn),
+};
 
 function run(ms: number): void {
   for (const end = now + ms; now < end; now += 1) {
@@ -151,4 +156,20 @@ test("only the endless decorations are paused, and one cancelled meanwhile stays
     animations.map((a) => a.playState),
     ["running", "idle", "running"],
   );
+});
+
+test("a decoration that starts while held waits for the release too", () => {
+  holdHoliday(true);
+  const late = new FakeAnimation("holiday-twinkle");
+  const spinner = new FakeAnimation("spin");
+  animations = [late, spinner];
+  for (const { animationName } of animations) {
+    for (const fn of [...started]) {
+      fn({ animationName });
+    }
+  }
+  assert.deepEqual([late.playState, spinner.playState], ["paused", "running"]);
+  holdHoliday(false);
+  assert.equal(late.playState, "running");
+  assert.equal(started.size, 0);
 });

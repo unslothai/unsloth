@@ -121,16 +121,21 @@ mod follower {
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
-            Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+            Gdi::{
+                GetMonitorInfoW, GetWindowRgnBox, MonitorFromWindow, MONITORINFO,
+                MONITOR_DEFAULTTONEAREST, RGN_ERROR,
+            },
         },
         UI::{
             Input::KeyboardAndMouse::GetFocus,
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
                 GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongW,
-                IsIconic, IsWindowVisible, IsZoomed, KillTimer, SetTimer, GWL_EXSTYLE, GW_HWNDPREV,
-                LWA_ALPHA, LWA_COLORKEY, WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY, WM_SETFOCUS,
-                WM_TIMER, WM_WINDOWPOSCHANGED, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+                IsIconic, IsWindowVisible, IsZoomed, KillTimer, SetTimer, GWL_EXSTYLE, GWL_STYLE,
+                GW_HWNDPREV, LWA_ALPHA, LWA_COLORKEY, WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY,
+                WM_SETFOCUS, WM_TIMER, WM_WINDOWPOSCHANGED, WS_EX_LAYERED,
+                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+                WS_POPUP,
             },
         },
     };
@@ -215,6 +220,16 @@ mod follower {
         {
             return false;
         }
+        // Overlays, whose see-through parts no style tells (Chromium ignores every popup for that).
+        if GetWindowLongW(window, GWL_STYLE) as u32 & WS_POPUP != 0
+            && style & (WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP) != 0
+        {
+            return false;
+        }
+        // A window cut to a shape is smaller than its frame.
+        if GetWindowRgnBox(window, &mut RECT::default()) != RGN_ERROR {
+            return false;
+        }
         if style & WS_EX_LAYERED == 0 {
             return true;
         }
@@ -278,8 +293,11 @@ mod follower {
     impl Follower {
         unsafe fn activated(&self, window: HWND, active: bool) {
             if active {
-                KillTimer(window, COVER_TIMER);
                 self.tell_covered(false);
+                // Not told: the timer tries again.
+                if !COVERED.load(Ordering::SeqCst) {
+                    KillTimer(window, COVER_TIMER);
+                }
             } else {
                 SetTimer(window, COVER_TIMER, COVER_CHECK_MS, None);
             }
@@ -307,7 +325,9 @@ mod follower {
                 return false;
             }
             if let Err(error) = self.app.emit_to("main", COVERED_EVENT, covered) {
+                COVERED.store(!covered, Ordering::SeqCst);
                 warn!("Could not tell the page it is covered={covered}: {error}");
+                return false;
             }
             true
         }
@@ -346,6 +366,80 @@ mod follower {
                 let _ = self
                     .controller
                     .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::ptr::{null, null_mut};
+
+        use windows_sys::Win32::{
+            Graphics::Gdi::{CreateEllipticRgn, SetWindowRgn},
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, SetLayeredWindowAttributes, WS_OVERLAPPEDWINDOW,
+                WS_VISIBLE,
+            },
+        };
+
+        use super::*;
+
+        unsafe fn open(style: u32, ex_style: u32) -> HWND {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let (at, size) = (200, 300);
+            let window = CreateWindowExW(
+                ex_style,
+                class.as_ptr(),
+                null(),
+                style,
+                at,
+                at,
+                size,
+                size,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!window.is_null());
+            window
+        }
+
+        #[test]
+        fn only_a_window_that_shows_nothing_through_it_hides_what_is_below() {
+            const PLAIN: u32 = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+            const POPUP: u32 = WS_POPUP | WS_VISIBLE;
+            for (style, ex_style, hides) in [
+                (PLAIN, 0, true),
+                (PLAIN, WS_EX_TOPMOST, true),
+                (PLAIN, WS_EX_NOREDIRECTIONBITMAP, true),
+                (POPUP, 0, true),
+                (WS_OVERLAPPEDWINDOW, 0, false),
+                (PLAIN, WS_EX_TOOLWINDOW, false),
+                (PLAIN, WS_EX_LAYERED, false),
+                (POPUP, WS_EX_TOPMOST, false),
+                (POPUP, WS_EX_NOREDIRECTIONBITMAP, false),
+            ] {
+                // SAFETY: the window is this thread's own.
+                unsafe {
+                    let window = open(style, ex_style);
+                    let found = hides_what_is_below(window);
+                    DestroyWindow(window);
+                    assert_eq!(found, hides, "style {style:#x}, extended {ex_style:#x}");
+                }
+            }
+            // SAFETY: as above; the system owns the region once it is set.
+            unsafe {
+                let window = open(PLAIN, WS_EX_LAYERED);
+                for (alpha, hides) in [(u8::MAX, true), (200, false)] {
+                    SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA);
+                    assert_eq!(hides_what_is_below(window), hides, "alpha {alpha}");
+                }
+                DestroyWindow(window);
+                let window = open(PLAIN, 0);
+                SetWindowRgn(window, CreateEllipticRgn(0, 0, 300, 300), 0);
+                assert!(!hides_what_is_below(window), "cut to a shape");
+                DestroyWindow(window);
             }
         }
     }

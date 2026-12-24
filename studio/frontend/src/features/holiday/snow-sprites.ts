@@ -134,7 +134,7 @@ export function createSnowSprites(
     running = [];
   };
   const fly = () => {
-    if (document.hidden || holidayHeld()) {
+    if (document.hidden) {
       return;
     }
     land();
@@ -151,6 +151,9 @@ export function createSnowSprites(
         fill: "both",
       });
       a.startTime = edge;
+      if (holidayHeld()) {
+        a.pause();
+      }
       running.push(a);
     };
     for (const [i, { frame, art }] of els.entries()) {
@@ -163,6 +166,9 @@ export function createSnowSprites(
       );
       run(frame, place);
       run(art, drawing);
+    }
+    if (holidayHeld()) {
+      return;
     }
     timer = setTimeout(fly, (RUN_STEPS - REBUILD_EARLY_STEPS) * STEP_MS);
   };
