@@ -74,6 +74,8 @@ _CUT_LINES = re.compile(r"showing lines 1-(\d+) of (\d+)")
 _CUT_FILE = re.compile(r"[Ff]ull output saved to (\S+?\.txt)")
 _CUT_NOTICE_CHARS = 2000
 _DIGITS = re.compile(r"\d+")
+_FURTHER = re.compile(r"^\[character (\d+)\] ", re.MULTILINE)
+_MORE = 'Also on the page, not shown here. Read each with its "start": '
 _LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5
 _RARE_ENOUGH = 0.25
@@ -202,6 +204,27 @@ def _exchange(call: dict, note: str, body: str) -> _Exchange:
 
 def _key(message: dict) -> tuple[str, str]:
     return message.get("tool_call_id"), _text_of(message)[:200]
+
+
+def _headed(quote: str) -> tuple[str, str]:
+    """The heading or table header a quote opens with, and what stands under it."""
+    lead, _, under = quote.partition("\n")
+    if under.strip() and (_HEADING.match(lead) or lead.lstrip().startswith("|")):
+        return lead, under
+    return "", quote
+
+
+def _further(exchange: _Exchange) -> list[tuple[int, str, str]]:
+    from core.inference.tools import _PAGE_READ_ON_RE
+
+    notice = _PAGE_READ_ON_RE.search(exchange.body)
+    quotes = (notice.group("matches") or "").partition("\n" + _MORE)[0] if notice else ""
+    parts = _FURTHER.split(quotes)[1:]
+    found = []
+    for at, text in zip(parts[::2], parts[1::2]):
+        lead, under = _headed(text.strip())
+        found += [(int(at) + offset, lead, passage) for offset, _, passage in _blocks(under)]
+    return found
 
 
 def _uncut(body: str) -> tuple[str, str]:
@@ -382,6 +405,8 @@ def _units(
             (source, exchange.page[0] + offset if exchange.url else None, lead, text)
             for offset, lead, text in _blocks(exchange.text)
         ]
+        if exchange.url:
+            found += [(source, *passage) for passage in _further(exchange)]
         if exchange.note:
             found += [(source, None, _OWN, text) for _, _, text in _blocks(exchange.note)]
         rows[:0] = found
@@ -793,7 +818,7 @@ class TurnRecord:
         if MAX_FRACTION <= 0 or question is None:
             return None
         exchanges = _exchanges(self.originals(branch[question + 1 :]))
-        items = _items(_URL.sub(" ", _request_text(source or branch, branch[question]))[:8000])
+        items = _items(_URL.sub(" ", request_text(source or branch, branch[question]))[:8000])
         return _Draft(self, messages, source, exchanges, items) if exchanges else None
 
     def _keep(self, made: list[dict]) -> None:
@@ -801,11 +826,16 @@ class TurnRecord:
         self._made.update((id(message), message) for message in made)
 
 
-def _request_text(source: list[dict], question: dict) -> str:
+def request_text(messages: list[dict], question: Optional[dict] = None) -> str:
+    """What the ``question`` (the newest user message) asks, or for one like "continue" the last
+    message before it that asks anything."""
+    users = [message for message in messages if message.get("role") == "user"]
+    question = question or (users[-1] if users else {})
     text = instruction_pin._text_of(question)
-    if instruction_pin.is_thin_query(text):
-        return instruction_pin.last_substantive_instruction(source) or text
-    return text
+    if not instruction_pin.is_thin_query(text):
+        return text
+    earlier = (instruction_pin._text_of(message) for message in reversed(users[:-1]))
+    return next((said for said in earlier if not instruction_pin.is_thin_query(said)), text)
 
 
 @dataclass
@@ -1031,4 +1061,11 @@ def fit_without_reset(
     }
 
 
-__all__ = ["TurnRecord", "fit_without_reset", "recall_budget", "room_for", "token_budget"]
+__all__ = [
+    "TurnRecord",
+    "fit_without_reset",
+    "recall_budget",
+    "request_text",
+    "room_for",
+    "token_budget",
+]
