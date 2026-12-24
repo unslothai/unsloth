@@ -14,16 +14,11 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Leave the contexts of a backward trace that Dynamo gives up.
-
-Dynamo traces an autograd.Function's backward twice when the first try reads something it cannot know yet (a stride).
-Contexts the first try entered stay open and are only left when the whole trace ends. An autocast entered inside
-`with torch.autocast(enabled = False)` then switches autocast off after that region is over, and the finished graph is
-refused: "Global autocast(cuda)_enabled state changed while dynamo tracing"."""
+"""Dynamo traces an autograd.Function's backward again when the first try reads something unknown (a stride), but leaves
+the first try's contexts open: autocast then stays off after the region and the finished graph is refused."""
 
 import functools
 
-# How many backward traces were given up in this process (each one is traced again).
 ABANDONED = {"traces": 0}
 
 

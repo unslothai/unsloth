@@ -5913,7 +5913,7 @@ def _layer_kind(layer):
         getattr(attn, "is_sliding", None),
         getattr(attn, "sliding_window", None),
         getattr(attn, "head_dim", None),
-        # Its parts: a layer with one more block (Qwen4's n-gram layer) compiles another graph, which may fail alone.
+        # A layer with one more part (Qwen4's n-gram layer) compiles another graph, which may fail alone.
         tuple(
             name
             for name, module in layer.__dict__.get("_modules", {}).items()
@@ -5923,7 +5923,7 @@ def _layer_kind(layer):
 
 
 def _flex_can_leave(layer):
-    """Whether a compile with flex_attention outside the block can differ: not without an attention module."""
+    # Linear attention only: no flex_attention to move outside the block.
     return getattr(layer, "linear_attn", None) is None or any(
         getattr(layer, name, None) is not None for name in ("self_attn", "cross_attn", "attention")
     )

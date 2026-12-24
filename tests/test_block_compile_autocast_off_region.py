@@ -134,9 +134,7 @@ def _torch_int8_kernels(monkeypatch):
     def rotate(x):
         return (x.float().reshape(-1, IL.GROUP) @ rotation(x)).view(x.shape)
 
-    exact = torch.autocast(
-        "cpu", enabled = False
-    )  # autocast does not reach the Triton kernels either
+    exact = torch.autocast("cpu", enabled = False)  # as autocast does not reach Triton
 
     @exact
     def forward(xq, xs, wq, ws, XA, Bt, alpha, dtype):
