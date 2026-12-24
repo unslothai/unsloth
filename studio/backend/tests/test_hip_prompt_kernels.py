@@ -6,6 +6,7 @@ installed libraries read each switch, on gfx1200 with the automatic expert cache
 
 from __future__ import annotations
 
+import struct
 import sys
 from pathlib import Path
 
@@ -212,6 +213,101 @@ def test_strix_halo_keeps_its_micro_batch(tmp_path, monkeypatch):
     assert not _raise(
         _build(tmp_path, hip = STRIX_HIP), monkeypatch, gfx = "gfx1151", backend = "unified"
     )
+
+
+def _gguf(path, arch, n_embd, n_expert):
+    def text(s):
+        return struct.pack("<Q", len(s)) + s.encode()
+
+    keys = [text("general.architecture") + struct.pack("<I", 8) + text(arch)]
+    for name, value in (("embedding_length", n_embd), ("expert_count", n_expert)):
+        keys.append(text(f"{arch}.{name}") + struct.pack("<II", 4, value))
+    path.write_bytes(struct.pack("<IIQQ", 0x46554747, 3, 0, len(keys)) + b"".join(keys))
+    return ["-m", str(path)]
+
+
+# arch: (experts, the switches whose kernels ran in the measurement)
+MOE = {
+    "qwen35moe": (
+        256,
+        {
+            **GFX11,
+            "GGML_HIP_MOE_FFN_WMMA": "1",
+            "GGML_HIP_GDN_CHUNK16": "1",
+            "GGML_HIP_MM_F32_WMMA": "1",
+            "GGML_HIP_FA_256_GROUP": "1",
+        },
+    ),
+    "lfm2moe": (64, {**GFX11, "GGML_HIP_MOE_FFN_WMMA": "1", "GGML_HIP_MM_F32_WMMA": "1"}),
+}
+MOE_ARGS = ["--parallel", "4", "--flash-attn", "on", "-c", "131072", "-ngl", "-1", "--fit", "off"]
+
+
+def _moe(
+    tmp_path,
+    arch,
+    extra = (),
+    *,
+    n_embd = 2048,
+    n_expert = None,
+    hip = STRIX_HIP,
+    env = {},
+    **kw,
+):
+    n_expert = MOE[arch][0] if n_expert is None else n_expert
+    model = _gguf(tmp_path / "moe.gguf", arch, n_embd, n_expert)
+    binary_scan.clear()
+    args = [*MOE_ARGS, *model, *extra]
+    return _strix(_build(tmp_path, hip = hip), args, env, arch = arch, **kw)
+
+
+@pytest.mark.parametrize("arch", MOE)
+def test_strix_halo_two_more_moe_models(tmp_path, arch):
+    assert _moe(tmp_path, arch) == MOE[arch][1]
+    assert _moe(tmp_path, arch, backend = "rocm", n_gpus = None) == MOE[arch][1]
+    assert _moe(tmp_path, arch, env = FUSE) == MOE[arch][1]
+
+
+@pytest.mark.parametrize("arch", MOE)
+@pytest.mark.parametrize(
+    "kw",
+    [
+        *({"gfx": g} for g in ("gfx1150", "gfx1100", "gfx1200", "gfx1201", "", None)),
+        *({"backend": b} for b in ("cuda", "vulkan", "cpu", "unknown")),
+        {"n_gpus": 2},
+        {"n_embd": 3072},
+        {"n_expert": 32},
+        {"extra": ["--fit", "on"]},
+        {"extra": ["--moe-cache-mib", "auto"]},
+        {"extra": ["-ngl", "20"]},
+        {"extra": ["-ot", "exps=CPU"]},
+        {"extra": ["--no-kv-offload"]},
+        {"extra": ["--flash-attn", "off"]},
+        {"extra": ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]},
+        {"extra": ["-m", "gone.gguf"]},
+    ],
+    ids = str,
+)
+def test_strix_halo_moe_only_as_measured(tmp_path, arch, kw):
+    assert _moe(tmp_path, arch, **kw) == {}
+
+
+@pytest.mark.parametrize("arch", MOE)
+def test_strix_halo_moe_switches(tmp_path, monkeypatch, arch):
+    want = MOE[arch][1]
+    for name in want:
+        left = {} if name in GFX11 else {k: v for k, v in want.items() if k != name}
+        assert _moe(tmp_path, arch, env = {name: "0"}) == left
+        assert _moe(tmp_path, arch, hip = [k for k in STRIX_HIP if k != name]) == left
+        switch = name.replace("GGML_", "UNSLOTH_")
+        monkeypatch.setenv(switch, "off")
+        assert _moe(tmp_path, arch) == left
+        monkeypatch.delenv(switch)
+    monkeypatch.setenv(GROUP, "0")
+    assert _moe(tmp_path, arch) == {}
+    monkeypatch.delenv(GROUP)
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _moe(tmp_path, arch) == {}
 
 
 def test_the_gfx11_switch_leaves_the_rdna4_cards_as_they_are(tmp_path):

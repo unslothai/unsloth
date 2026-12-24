@@ -1037,6 +1037,10 @@ def cells(full = None):
     for profile in ("gfx1151_hip", "gfx1151_torch_pk_off"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
+    for profile in ("gfx1151_torch", "gfx1151_torch_pk", "gfx1151_torch_pk_off"):
+        add("rocm-linux", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
+    for profile in ("gfx1151_torch", "gfx1151_torch_pk"):
+        add("rocm-win", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
     # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
