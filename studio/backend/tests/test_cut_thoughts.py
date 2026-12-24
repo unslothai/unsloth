@@ -71,10 +71,8 @@ def ask(monkeypatch, tmp_path):
             "sandbox_level": "low",
             **kwargs,
         }
-        offered = [tools.TERMINAL_TOOL] if path == "loop" else []
-        events = list(
-            backend.generate_chat_completion_with_tools(tools = offered, session_id = "cut", **kwargs)
-        )
+        kwargs.setdefault("tools", [tools.TERMINAL_TOOL] if path == "loop" else [])
+        events = list(backend.generate_chat_completion_with_tools(session_id = "cut", **kwargs))
         said = [event["text"] for event in events if event.get("type") == "content"]
         return payloads, events, "".join(said) if path == "loop" else said[-1]
 
