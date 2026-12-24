@@ -1000,20 +1000,19 @@ try:
 except Exception:
     _KEPT = None
 
+# True only inside the Trainer.training_step of a model with offloaded layers. unsloth_zoo's LINEARS stays set after
+# any offloaded load, so inference and later runs without offload cannot go by it.
+KEEPING = [False]
 
-def keeps_linear(shape):
+
+def keeps_linear(inputs):
     """Whether this packed base's forward runs as gguf_cached_mm, whose checkpoint replay can take the first pass's
     output from host RAM (unsloth_zoo.kept_outputs)."""
-    return (
-        _KEPT is not None
-        and _KEPT.LINEARS[0]
-        and shape[1] >= _KEPT.LINEAR_MIN_INPUTS
-        and GGUF_OPS_SYMBOLIC
-    )
+    return KEEPING[0] and inputs >= _KEPT.LINEAR_MIN_INPUTS and GGUF_OPS_SYMBOLIC
 
 
 def _gguf_mm_impl(x, packed, ggml_type, shape, inverse, bias, transposed):
-    if transposed or _KEPT is None or not _KEPT.LINEARS[0]:
+    if transposed or not KEEPING[0]:
         return _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed)
     kind = _KEPT.linear_kind(shape[0], shape[1])
     kept = _KEPT.take(kind, [(x.shape[0], shape[0])], x.dtype)

@@ -13,6 +13,8 @@
 """A tiny packed GGUF MoE model under torch's checkpoint, eager and compiled: replays take the experts' and the packed
 linears' outputs from host RAM, and every gradient is the one of a full replay. CPU: a device seam of CPU copies."""
 
+import types
+
 import pytest
 import torch
 from torch.utils.checkpoint import checkpoint
@@ -21,6 +23,7 @@ pytest.importorskip("unsloth_zoo.kept_outputs")
 from test_gguf_packed_expert_shared_graph import _load, _supported
 
 from unsloth.kernels import dequant_cache
+from unsloth.models import _utils
 from unsloth.models import gguf_packed as gp
 from unsloth_zoo import kept_outputs as KO
 from unsloth_zoo.temporary_patches import moe_frozen_experts as FE
@@ -65,7 +68,6 @@ def model(tmp_path, monkeypatch):
         pytest.skip("needs custom ops and a saved-tensor hook getter")
     monkeypatch.setattr(KO, "_DEVICE", _Host())
     monkeypatch.setattr(KO, "LINEAR_MIN_INPUTS", 1)
-    monkeypatch.setitem(KO.__dict__, "LINEARS", [False])
     monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "1")
     monkeypatch.setenv(
         "UNSLOTH_MOE_FROZEN_EXPERTS_OP", "1"
@@ -119,11 +121,11 @@ def test_a_packed_linear_takes_its_output(monkeypatch):
 
     monkeypatch.setattr(KO, "_DEVICE", _Host())
     monkeypatch.setattr(KO, "LINEAR_MIN_INPUTS", 1)
-    monkeypatch.setattr(KO, "LINEARS", [True])
+    monkeypatch.setattr(dequant_cache, "KEEPING", [True])
     monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "1")
     # The op's kernels are CUDA's; its eager body also runs here.
     monkeypatch.setattr(
-        gp, "_keeps_output", lambda packed, shape: dequant_cache.keeps_linear(shape)
+        gp, "_keeps_output", lambda module, packed: dequant_cache.keeps_linear(module.in_features)
     )
     KO.reset_kept_outputs()
     t = ref.GGML_TYPE_IDS["Q8_0"]
@@ -176,3 +178,83 @@ def test_a_packed_linear_takes_its_output(monkeypatch):
     assert calls.count(False) == 6  # the first pass only
     assert all(torch.equal(p, q) for p, q in zip(got, want))
     KO.reset_kept_outputs()
+
+
+class _Swap:
+    blocks = (0,)
+
+
+@pytest.fixture
+def fresh_state(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "1")
+    monkeypatch.setattr(KO, "LINEARS", [True])  # as any earlier offloaded load leaves it
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
+    KO.reset_kept_outputs()
+    yield
+    KO.reset_kept_outputs()
+
+
+def test_only_training_steps_of_offloaded_models_keep(fresh_state, monkeypatch, tmp_path):
+    from transformers import LlamaConfig, LlamaForCausalLM, Trainer, TrainingArguments
+
+    _utils.patch_gradient_accumulation_fix(Trainer)
+    config = LlamaConfig(
+        vocab_size = 32,
+        hidden_size = 16,
+        intermediate_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+    )
+    seen = []
+
+    def train(swap, fail = False):
+        model = LlamaForCausalLM(config)
+        if swap is not None:
+            model._unsloth_block_swap = swap
+
+        def hook(*_):
+            seen.append(dequant_cache.KEEPING[0])
+            if fail:
+                raise RuntimeError("stop")
+
+        model.register_forward_pre_hook(hook)
+        row = {"input_ids": list(range(8)), "labels": list(range(8))}
+        args = TrainingArguments(
+            output_dir = str(tmp_path),
+            max_steps = 3,
+            per_device_train_batch_size = 1,
+            report_to = "none",
+            save_strategy = "no",
+            use_cpu = True,
+        )
+        seen.clear()
+        trainer = Trainer(model = model, args = args, train_dataset = [row] * 3)
+        if fail:
+            with pytest.raises(RuntimeError, match = "stop"):
+                trainer.train()
+        else:
+            trainer.train()
+        assert dequant_cache.KEEPING == [False]
+        return set(seen)
+
+    assert train(None) == {False} and KO._STATE.steps == 0
+    swap = _Swap()
+    assert train(swap) == {True} and KO._STATE.steps == 3
+    assert train(swap, fail = True) == {True}
+    assert train(None) == {False} and KO._STATE.steps == 0
+    monkeypatch.setattr(dequant_cache, "_KEPT", None)  # an older unsloth_zoo
+    assert train(_Swap()) == {False}
+
+
+def test_other_calls_keep_their_path(monkeypatch):
+    # No `shape`: reading it would guard compiled layers on their ggml type.
+    module = types.SimpleNamespace(training = True, in_features = 4096)
+    packed = types.SimpleNamespace(is_cuda = True)
+    monkeypatch.setattr(dequant_cache, "GGUF_OPS_SYMBOLIC", True)
+    monkeypatch.setattr(KO, "LINEARS", [True])
+    assert not gp._keeps_output(module, packed)
+    monkeypatch.setattr(dequant_cache, "KEEPING", [True])
+    assert gp._keeps_output(module, packed)
+    module.training = False
+    assert not gp._keeps_output(module, packed)

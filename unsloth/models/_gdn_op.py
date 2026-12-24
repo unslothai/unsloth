@@ -14,6 +14,11 @@ import torch
 import torch.nn.functional as F
 from torch.autograd.graph import saved_tensors_hooks
 
+try:
+    from ..kernels import dequant_cache as _dequant_cache
+except ImportError:  # this file loaded on its own
+    _dequant_cache = types.SimpleNamespace(KEEPING = [False])
+
 
 def _causal_depthwise_conv(
     x,
@@ -266,12 +271,6 @@ def _chunk_meta(q, k, v, g):
     )
 
 
-try:
-    from unsloth_zoo import kept_outputs as _KEPT
-except Exception:
-    _KEPT = None
-
-
 # Inductor/AOTAutograd disk caches key on the op name, not its fake: rename on every fake meta change (_v2: A per value head).
 try:
 
@@ -295,8 +294,8 @@ try:
     ]:
         kept = (
             None
-            if _KEPT is None
-            else _KEPT.take(
+            if not _dequant_cache.KEEPING[0]
+            else _dequant_cache._KEPT.take(
                 "linear_attention",
                 [tuple(v.shape)] + [tuple(shape) for shape, _ in _chunk_meta(q, k, v, g)],
                 q.dtype,
@@ -324,8 +323,8 @@ try:
             g_cum, o, A = res[0], res[1], res[2]
         # Fake metas are contiguous; keep the real outputs the same.
         out = tuple(t.contiguous() for t in (o.to(q.dtype), qn, q_rstd, kn, k_rstd, g_cum, A))
-        if _KEPT is not None and _KEPT.LINEARS[0]:
-            _KEPT.keep("linear_attention", out)
+        if _dequant_cache.KEEPING[0]:
+            _dequant_cache._KEPT.keep("linear_attention", out)
         return out
 
     @_gdn_chunk.register_fake
