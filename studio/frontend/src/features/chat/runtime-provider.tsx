@@ -3844,8 +3844,10 @@ function NewThreadIdRegistrar(): null {
 }
 
 function ActiveThreadSync({
-  enabled,
+  enabled: owned,
 }: { enabled: boolean }): ReactElement | null {
+  // Leaving Chat clears activeThreadId, and a temporary chat's address names no thread to restore it from.
+  const enabled = useChatActive() && owned;
   const mainThreadId = useAuiState(({ threads }) => threads.mainThreadId);
   const setActiveThreadId = useChatRuntimeStore(
     (state) => state.setActiveThreadId,
@@ -3862,8 +3864,9 @@ function ActiveThreadSync({
 }
 
 function NonceThreadResumeRestore({
-  enabled,
+  enabled: owned,
 }: { enabled: boolean }): ReactElement | null {
+  const enabled = useChatActive() && owned;
   const aui = useAui();
   const mainThreadId = useAuiState(({ threads }) => threads.mainThreadId);
   const wasEnabledRef = useRef(enabled);

@@ -278,3 +278,46 @@ test("New Chat from a normal unsent chat keeps what was set, since that is now t
   show("n2");
   assert.deepEqual(chat.shown(), OWN);
 });
+
+for (const name of ["ActiveThreadSync", "NonceThreadResumeRestore"]) {
+  test(`${name} gives a temporary chat its settings back after a visit to another page`, async () => {
+    const chat = await open(`temporary-visit-${name}`);
+    chat.send("t10");
+    chat.edit();
+    const from = provider.indexOf(`function ${name}({`);
+    const source = stripTypeScriptTypes(provider.slice(from, provider.indexOf("\n}\n", from) + 2));
+    const runtime = { threads: { getItemById: () => ({ getState: () => ({ remoteId: "t10" }) }) } };
+    const aui = { threads: () => ({ __internal_getAssistantRuntime: () => runtime }) };
+    const ref = { current: true };
+    let last: unknown[] = [];
+    let chatActive = true;
+    const scope = {
+      useAui: () => aui,
+      useAuiState: (select: (state: object) => unknown) => select({ threads: { mainThreadId: "t10" } }),
+      useChatActive: () => chatActive,
+      useChatRuntimeStore: Object.assign((select: (state: unknown) => unknown) => select(chat.state()), {
+        getState: chat.state,
+      }),
+      useRef: () => ref,
+      useEffect: (effect: () => void, deps: unknown[]) => {
+        const changed = deps.some((dep, i) => dep !== last[i]);
+        last = deps;
+        if (changed) effect();
+      },
+      isChatThreadDeleted: () => false,
+    };
+    const Restore = new Function(...Object.keys(scope), `${source}\nreturn ${name};`)(
+      ...Object.values(scope),
+    ) as (props: { enabled: boolean }) => null;
+    Restore({ enabled: true });
+    chatActive = false;
+    Restore({ enabled: true });
+    chat.newChat();
+    assert.notDeepEqual(chat.shown(), OWN);
+    chatActive = true;
+    Restore({ enabled: true });
+    assert.equal(chat.state().activeThreadId, "t10");
+    chat.state().applyThreadScopedSettings("t10", chat.mod.takeTemporaryChatSettings("t10"), { temporary: true });
+    assert.deepEqual(chat.shown(), OWN);
+  });
+}
