@@ -62,7 +62,9 @@ def patch_conv_matmul(
     grid = [size // k for size, k in zip(input.shape[2:], kernel)]
     # One patch per row (Qwen-VL, GLM-V).
     if all(size == k for size, k in zip(input.shape[2:], kernel)):
-        return _linear(input.flatten(1), weight.flatten(1), bias, dtype).view(n, -1, *grid)
+        return _linear(input.flatten(1), weight.flatten(1), bias, dtype).view(
+            n, weight.shape[0], *grid
+        )
     # The convolution drops a remainder that does not fill a patch.
     for dim, (count, k) in enumerate(zip(grid, kernel), 2):
         input = input.narrow(dim, 0, count * k)
@@ -88,13 +90,12 @@ def _output_dtype(input, weight):
 
 def _conv_forward(conv, every_device, input, weight, bias):
     kernel = weight.shape[2:]
-    dtype = _output_dtype(input, weight)
     if (
-        (every_device or input.is_cuda)
-        and dtype is not None
+        (input.is_cuda or (every_device and not input.is_meta))
         and input.dim() == weight.dim()
         and input.shape[1] == weight.shape[1]
         and all(size >= k for size, k in zip(input.shape[2:], kernel))
+        and (dtype := _output_dtype(input, weight)) is not None
     ):
         return patch_conv_matmul(input, weight, bias, dtype)
     return conv(input, weight, bias, tuple(kernel))

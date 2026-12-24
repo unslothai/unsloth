@@ -149,6 +149,28 @@ def test_errors_and_unbatched_input_stay_the_convolutions(forced):
         conv(torch.randn(1, 3, 28, 28).bfloat16())
 
 
+@pytest.mark.parametrize("name", CONVS)
+def test_an_empty_batch_gives_the_convolutions_empty_output(name, forced):
+    make, shape = CONVS[name]
+    conv = make()
+    x = torch.zeros(0, *shape[1:])
+    want = conv(x).shape
+    install_patch_conv_matmul(nn.Sequential(conv))
+    assert conv(x).shape == want
+
+
+@pytest.mark.parametrize("env", ["", "1"])
+def test_a_meta_tensor_keeps_the_convolution_on_rocm(env, monkeypatch):
+    from unsloth.kernels import rocm_patch_conv
+
+    monkeypatch.setenv(ENV, env)
+    monkeypatch.setattr(rocm_patch_conv, "is_rocm_torch", lambda *a: True)
+    make, shape = CONVS["qwen3_vl"]
+    conv = make().to("meta")
+    assert install_patch_conv_matmul(nn.Sequential(conv)) == 1
+    assert conv(torch.zeros(shape, device = "meta")).shape == (40, 24, 1, 1, 1)
+
+
 def test_copy_pickle_state_dict_and_second_install(forced):
     make, shape = CONVS["qwen3_vl"]
     conv = make()
