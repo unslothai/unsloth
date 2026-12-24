@@ -77,7 +77,9 @@ def test_an_attachment_too_big_for_the_window_keeps_its_start_and_names_the_copy
 
 
 def test_the_line_the_question_names_survives_the_cut():
-    named = "\n<attachment_lines name=notes.txt>\nLine 1000:\nline 1000: the quick\n</attachment_lines>"
+    named = (
+        "\n<attachment_lines name=notes.txt>\nLine 1000:\nline 1000: the quick\n</attachment_lines>"
+    )
     text = _fit(_messages(FILE + named))[-1]["content"]
 
     assert "of 2000 lines are above" in text

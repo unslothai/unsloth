@@ -3912,7 +3912,9 @@ _REPORT_NOTE = (
     "[report.pdf: its text is below, so answer from it. For calculations, the python tool has the "
     'file at path = ".unsloth_attachments/0123456789ab/report.pdf"; fitz.open(path)]'
 )
-_REPORT_LINE = "<attachment_lines name=report.txt>\nLine 1:\nThe service listens\n</attachment_lines>"
+_REPORT_LINE = (
+    "<attachment_lines name=report.txt>\nLine 1:\nThe service listens\n</attachment_lines>"
+)
 _BOOK_PLACEHOLDER = "[book.epub: only the python tool can read this file]"
 _BOOK_NOTE = (
     "[book.epub is saved at .unsloth_attachments/0123456789ab/book.epub in the python tool's "

@@ -1142,7 +1142,9 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "runtime, which is the one thing the shared provider must never do"
     )
     # `side` is an object, so each caller has to memoize it on callbacks that never change.
-    assert "const side = useMemo(" in SIDE_CHAT and "[readContext, readMessages, origin]," in SIDE_CHAT
+    assert (
+        "const side = useMemo(" in SIDE_CHAT and "[readContext, readMessages, origin]," in SIDE_CHAT
+    )
     for name in ("readContext", "readMessages", "origin"):
         callback = SIDE_CHAT.split(f"const {name} = useCallback(", 1)[1].split(");\n", 1)[0]
         assert re.search(r"\[\],?\s*$", callback), f"{name} must not change between renders"
