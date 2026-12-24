@@ -243,6 +243,10 @@ def test_the_load_route_ends_there(files, monkeypatch):
     asked = []
     backend = vid.VideoBackend()
     monkeypatch.setattr(vid, "refuse_without_guardrail_access", lambda *a, **k: None)
+    # Refuses this model on a Mac.
+    monkeypatch.setattr(
+        backend, "validate_load_request", lambda *a, **k: vid.detect_video_family(H3)
+    )
     monkeypatch.setattr(
         video_lora, "resolve", lambda specs, **_k: _asked([(files[0], specs[0][1])])[1]
     )
