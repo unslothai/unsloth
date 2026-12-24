@@ -167,6 +167,7 @@ import {
   composerShortcutLabels,
   composerKeyEventForImeSubmit,
   effectiveSendShortcut,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
   followUpSubmitIntent,
   steeringInsertionIndex,
@@ -335,6 +336,7 @@ import {
   carriedThought,
   incompleteNoticeKey,
   incompleteRemedyKey,
+  continueBlocker,
   isContinuableContent,
   isInterruptedGeneration,
   isProviderReportedReason,
@@ -352,8 +354,8 @@ import {
   holdAutoContinueRun,
   watchAutoContinueRun,
 } from "@/features/chat/utils/auto-continue-run-keeper";
-import { AppsSkillsComposerButton, useMcpMenu } from "@/features/chat/mcp-composer-button";
-import { useSkillsSwitch } from "@/features/chat/skills-menu-rows";
+import { McpComposerButton, useMcpMenu } from "@/features/chat/mcp-composer-button";
+import { SkillsComposerButton, useSkillsSwitch } from "@/features/chat/skills-composer-button";
 import { openAppsPage } from "@/features/connectors";
 import { pickerAcceptForTextBasenames } from "@/features/chat/text-attachment-accept";
 import {
@@ -608,7 +610,7 @@ import {
   usePlusCloseOnNoResults,
   usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
-import { PlusAppsSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
+import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -6482,7 +6484,15 @@ const Composer: FC<{
       if (take) {
         const target = await createPromptQueueTarget();
         if (left || !target) return;
-        const prompts = take();
+        const saved = take();
+        const lostFiles = saved.flatMap((item) => item.lostFiles ?? []);
+        if (lostFiles.length > 0) {
+          toast.error(translate("rewind.restoreFailed"), {
+            description: lostFiles.join(", "),
+            duration: Number.POSITIVE_INFINITY,
+          });
+        }
+        const prompts = saved.filter(queuedPromptHasContent);
         if (prompts.length > 0) {
           restorePromptQueue(prompts, target, createPromptQueueTarget);
         }
@@ -6551,7 +6561,8 @@ const Composer: FC<{
         <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <KnowledgeBaseComposerButton side={effectiveMenuSide} />
-        <AppsSkillsComposerButton side={effectiveMenuSide} />
+        <McpComposerButton side={effectiveMenuSide} />
+        <SkillsComposerButton side={effectiveMenuSide} />
       </>
     ),
     [effectiveMenuSide, effectiveDeepResearchEnabled],
@@ -6995,6 +7006,7 @@ function useImeComposerInputHandlers({
   }, [justSentRef, setCompositionState]);
 
   const onCompositionUpdate = useCallback(() => {
+    imeSessionOpenRef.current = true;
     refreshStuckTimer();
   }, [refreshStuckTimer]);
 
@@ -7038,6 +7050,7 @@ function useImeComposerInputHandlers({
           // Not user input: a candidate pick continues a composition the send left open.
           composingRef.current = true;
           refreshStuckTimer();
+          if (enterClosesImeSession(e)) imeSessionOpenRef.current = false;
           return;
         }
         setCompositionState(false);
@@ -7046,15 +7059,16 @@ function useImeComposerInputHandlers({
         justSentRef.current = markSentTextGuardUserInput(justSentRef.current);
       }
       if (composingRef.current) {
-        // Candidate-confirming Enter can arrive as non-composing; keep it gated.
-        if (e.key === "Enter") {
+        // Candidate-confirming Enter can arrive as non-composing; swallow it once per composition.
+        if (e.key === "Enter" && (imeSessionOpenRef.current || e.repeat)) {
           if (!e.shiftKey) {
             e.preventDefault();
           }
           refreshStuckTimer();
+          imeSessionOpenRef.current = false;
           return;
         }
-        // A non-IME key while composingRef is stuck (macOS input-method switch): clear immediately.
+        // No composition is open: WebKit's 229 keydown after compositionend armed the ref (#25364).
         setCompositionState(false);
       }
       if (submitOnEnter && !skipEnterRef?.current) {
@@ -7710,13 +7724,14 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuItem>
     ),
     mcp: (
-      <PlusAppsSkillsSubmenu
+      <PlusMcpSubmenu
         mcp={mcpMenu}
         onClose={() => setPlusMenuOpen(false)}
         disabled={mcpDisabled}
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
+    skills: <PlusSkillsSubmenu onClose={() => setPlusMenuOpen(false)} />,
     memory: <MemoryMenuItem threadId={activeThreadId} />,
     savedPrompts: (
       <DropdownMenuSub>
@@ -8759,16 +8774,19 @@ function useContinuation() {
     { resumesThought: thoughtResumable, managedEngine },
   );
 
-  const canResume =
+  const eligible =
     isLast &&
     !isRunning &&
     !researchRunId &&
     !researchActive &&
-    continuable &&
     modeAllowsContinuation({
       fromAudioInput,
       audioOutputModel,
-    }) &&
+    });
+  const blocker = eligible ? continueBlocker(messageContent) : null;
+  const canResume =
+    eligible &&
+    continuable &&
     Boolean(
       partial.trim() ||
         carriedReasoning.trim() ||
@@ -8824,6 +8842,7 @@ function useContinuation() {
     reason,
     completed: status?.type === "complete",
     canResume,
+    blocker,
     resumedChars: partial.length + carriedReasoning.length,
     reasoningCheckpoint: (metadata as { custom?: { reasoningCheckpoint?: boolean } } | undefined)
       ?.custom?.reasoningCheckpoint,
@@ -9744,14 +9763,37 @@ const ContinueResponseMenuItem: FC = () => {
 
 const ContinueResponseMenuItemForLastMessage: FC = () => {
   const t = useT();
-  const { messageId, reason, completed, canResume, startContinuation } =
+  const { messageId, reason, completed, canResume, blocker, startContinuation } =
     useContinuation();
   const editing = useChatRuntimeStore((s) => s.editingMessageId === messageId);
-  // The sibling carries no citations, and a continuation restarts their [N] numbering.
-  const cited = useAuiState(({ message }) =>
-    message.content.some((part) => part.type === "source"),
-  );
-  if (!completed || reason || !canResume || editing || cited) {
+  if (!completed || reason || editing) {
+    return null;
+  }
+  if (blocker) {
+    return (
+      <ActionBarMorePrimitive.Item
+        disabled={true}
+        className="aui-action-bar-more-item flex select-none items-start gap-2 rounded-md px-3 py-2 text-sm outline-none data-[disabled]:pointer-events-none"
+      >
+        <HugeiconsIcon
+          icon={ContinueArrowIcon}
+          strokeWidth={1.75}
+          className="mt-0.5 size-icon shrink-0 opacity-50"
+        />
+        <span className="flex max-w-56 flex-col">
+          <span className="opacity-50">{t("messageActions.continueResponse")}</span>
+          <span className="text-xs text-muted-foreground">
+            {t(
+              blocker === "tools"
+                ? "messageActions.continueBlockedByTools"
+                : "messageActions.continueBlockedBySources",
+            )}
+          </span>
+        </span>
+      </ActionBarMorePrimitive.Item>
+    );
+  }
+  if (!canResume) {
     return null;
   }
   return (

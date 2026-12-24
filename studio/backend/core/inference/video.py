@@ -411,7 +411,7 @@ from .video_minimax_h3_te import (
 )
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .stop_pacing import record_device_event as _record_device_event
-from .stop_pacing import StopRequested, stop_before_calls
+from .stop_pacing import StopRequested, stop_before_calls, stop_between_blocks, stoppable_export
 from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
 from .video_stream_encode import (
@@ -2401,29 +2401,52 @@ def _video_stop_enabled() -> bool:
     )
 
 
+@contextlib.contextmanager
 def _video_stop(pipe: Any, fam: Any, check_cancel: Any):
     """Checks a Stop before each prompt or picture encode, each part of the VAE decode, and the soundtrack."""
     if not _video_stop_enabled() or fam.modular_workflow:  # MiniMax-H3 has its own checks
-        return contextlib.nullcontext()
+        yield
+        return
+    from .video_vae_multigpu import stop_scope
+
     names = ("text_encoder", "text_encoder_2", "image_encoder", "connectors", "vocoder")
     vae = getattr(pipe, "vae", None)
     parts = [getattr(pipe, name, None) for name in names]
+    from .video_ltx25_lowram import widened_layers
+
+    # read from RAM or disk layer by layer: over 30 s in one call on a T4
+    parts += widened_layers(getattr(pipe, "connectors", None))
     parts += [getattr(vae, "encoder", None)]
     parts += [getattr(getattr(pipe, "audio_vae", None), "decoder", None)]
-    # A two-card split retries on its own worker; a hook would break the graph of a compiled decode.
-    if not (
-        getattr(vae, "_unsloth_vae_multigpu", None)
-        or getattr(vae, "_unsloth_compiled_decode", False)
-    ):
+    # A hook would break the graph of a compiled decode.
+    hookable = not getattr(vae, "_unsloth_compiled_decode", False)
+    if hookable:
         decoder = getattr(vae, "decoder", None)
         parts += [decoder]
         # Wan calls its decoder per latent frame; the others put a whole clip or tile (28 s on a T4) in one call.
         if type(vae).__name__ != "AutoencoderKLWan":
             for block in getattr(decoder, "up_blocks", None) or ():
                 parts += list(getattr(block, "resnets", None) or ())
-    return stop_before_calls(
-        parts, check_cancel, record_event = _record_device_event, long_call_s = 0.5
-    )
+    with (
+        stop_before_calls(parts, check_cancel, record_event = _record_device_event, long_call_s = 0.5),
+        # the hooks do not reach the copy of the VAE that a two-card split decodes with
+        stop_scope(vae if hookable else None, check_cancel),
+    ):
+        yield
+
+
+def _export_stop(cancel: Any):
+    return stoppable_export(cancel) if _video_stop_enabled() else contextlib.nullcontext()
+
+
+def _step_stop(pipe: Any, check_cancel: Any):
+    """Checks a Stop between the blocks of a denoiser step. Not on a pipeline whose steps replay as CUDA graphs: those are
+    short, and an error during a capture costs the graph."""
+    if not _video_stop_enabled() or getattr(pipe, "_unsloth_cuda_graphs", None):
+        return contextlib.nullcontext()
+    names = ("transformer", "transformer_2", "transformer_ref")
+    denoisers = {id(m): m for m in (getattr(pipe, name, None) for name in names) if m is not None}
+    return stop_between_blocks(denoisers.values(), check_cancel, record_event = _record_device_event)
 
 
 class _CompletedStepTicker:
@@ -7556,6 +7579,7 @@ def _video_offload_vram_floor_mib(
         seen: set[int] = set()
         from .diffusion_memory import CARD_BYTES_ATTR
         from .video_ltx2 import ltx2_vae_encoder_parks
+        from .video_ltx25_lowram import connectors_widen_from_host, widened_layers
 
         def _bytes(tensor: Any) -> int:
             return int(getattr(tensor, CARD_BYTES_ATTR, 0) or tensor_payload_bytes(tensor))
@@ -7604,11 +7628,26 @@ def _video_offload_vram_floor_mib(
             )
             if bool(getattr(plan, "stream_text_encoders", False)):
                 streamed |= encoders
-            from .diffusion_memory import run_once_companions
+            from .diffusion_memory import (
+                group_run_once_companions,
+                host_pinning_allowed,
+                run_once_companions,
+            )
 
-            # Run-once companions count resident before placement: _apply_group_offload streams them only when the
-            # host can pin them. ``applied`` reads their hooks, so a streamed placement records the lower floor.
-            encoders |= {n for n in run_once_companions(pipe) if n in sizes}
+            # Run-once companions count resident before placement unless they widen per layer from host RAM:
+            # _apply_group_offload otherwise streams them only when the host can pin them.
+            run_once = {n for n in run_once_companions(pipe) if n in sizes}
+            encoders |= run_once
+            if (
+                getattr(getattr(plan, "device_memory", None), "backend", None) == "cuda"
+                and host_pinning_allowed()
+                and group_run_once_companions(
+                    pipe,
+                    stream_transformer = bool(getattr(plan, "stream_transformer", True)),
+                    use_stream = True,
+                )
+            ):
+                streamed |= {n for n in run_once if connectors_widen_from_host(modules[n])}
         elif policy == OFFLOAD_STREAMING:
             from .diffusion_memory import run_once_companions
             encoders |= {n for n in run_once_companions(pipe) if n in sizes}
@@ -7628,6 +7667,15 @@ def _video_offload_vram_floor_mib(
         def _size(tensor: Any) -> int:
             return 0 if getattr(tensor, "is_meta", False) else _bytes(tensor)
 
+        def _widened(tensor: Any) -> int:
+            return tensor.numel() * 4 if tensor.dtype == torch.bfloat16 else _size(tensor)
+
+        def _widens(name: str) -> bool:
+            module = modules[name]
+            return name not in denoisers and (
+                bool(widened_layers(module)) if applied else connectors_widen_from_host(module)
+            )
+
         # streamed modules run one after another, so only the largest onloaded unit joins the residents
         held += max(
             (
@@ -7635,7 +7683,7 @@ def _video_offload_vram_floor_mib(
                     modules[name],
                     "block_level" if name in denoisers else "leaf_level",
                     prefetch = prefetch,
-                    size = _size,
+                    size = _widened if _widens(name) else _size,
                 )
                 for name in streamed
             ),
@@ -10444,6 +10492,7 @@ class VideoBackend:
             _accelerator_fingerprint,
             _install_allowed,
             _installed_accelerator_of,
+            _server_binary_runnable,
             ACCELERATOR_FALLBACK_CLEAR_HINT,
             accelerator_fallback_reason,
             accelerator_probe_failure_is_decisive,
@@ -10456,6 +10505,7 @@ class VideoBackend:
             windows_rocm_build_skipped,
             note_accelerator_runtime_failure,
             preferred_accelerator,
+            refused_build_reason,
             selected_card_identity,
             sd_cpp_accelerator_device_verdict,
             sd_cpp_device_name_for_ordinal,
@@ -10617,6 +10667,10 @@ class VideoBackend:
             raise RuntimeError(
                 "stable-diffusion.cpp could not be installed or started for MiniMax-H3."
             )
+        # An engine that did not start here fails the load now, not after the multi-GB download.
+        refused = refused_build_reason(_installed_accelerator_of(binary))
+        if refused and not _server_binary_runnable(binary):
+            raise RuntimeError(f"MiniMax-H3 cannot run: {refused}.")
         # The class too: two builds can both enumerate a GPU, so the boolean re-vet cannot tell them apart.
         if decided_accelerator is _UNREAD_ACCELERATOR:
             decided_accelerator = _installed_accelerator_of(binary)
@@ -12653,7 +12707,7 @@ class VideoBackend:
             if lora_refusal:
                 raise ValueError(lora_refusal)
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
-            # Cache only (a plan downloads nothing); an adapter not cached yet plans the released denoiser.
+            # From the adapters' headers on the Hub: a plan downloads nothing.
             transformer_quant = video_lora.planned_side_branch_quant(
                 fam, transformer_quant, loras, hf_token = hf_token
             )
@@ -13768,7 +13822,7 @@ class VideoBackend:
             # The adapters merge into the dense denoiser, so no pre-quantized one may stand in for it.
             _video_auto_denoiser_planned = DENOISER_SEED_DECLINED
             _video_native_hosted_planned = None
-            _h3_auto_denoiser_planned = None
+            # _h3_auto_denoiser_planned stays: planned with these adapters, and read only while the precision is unset.
             # Resolved (and downloaded) before teardown, so a bad pick leaves the resident model alone.
             baked_loras = video_lora.resolve(
                 lora_specs,
@@ -15893,11 +15947,19 @@ class VideoBackend:
             )
 
         connectors_mib = 0
+        lowram_connectors_host = False
         if lowram_target is not None:
-            from .video_ltx25_lowram import eager_target, upcast_compute_
+            from .video_ltx25_lowram import (
+                eager_target,
+                lowram_connectors_host_enabled,
+                upcast_compute_,
+            )
 
             # Before placement, patches and compile: they read the compute dtype off the modules.
             kept = upcast_compute_(pipe, torch.float32)
+            lowram_connectors_host = (
+                bool(kept.get("connectors")) and lowram_connectors_host_enabled()
+            )
             dtype = torch.float32
             target = eager_target(lowram_target)
             logger.info(
@@ -16252,6 +16314,12 @@ class VideoBackend:
             # the streamed modules pin after the load returns, overlapping the first encode and compile
             request_background_pins(pipe)
             request_fast_pins(pipe)
+            if ltx25_client is not None:
+                from .diffusion_memory import request_background_module_pins
+                from .video_ltx25 import encoder_host_copy_mib
+
+                encoder = getattr(ltx25_client, "config", None)
+                request_background_module_pins(pipe, encoder_host_copy_mib(encoder))
             offload_policy, vae_tiling = apply_memory_plan(
                 pipe,
                 plan,
@@ -16260,10 +16328,10 @@ class VideoBackend:
                 placement_device = target.torch_device,
                 logger = logger,
             )
-            if connectors_mib:
+            if connectors_mib or lowram_connectors_host:
                 from .video_ltx25_lowram import widen_from_host_
                 try:
-                    widen_from_host_(pipe)
+                    widen_from_host_(pipe, unpinned_only = not connectors_mib)
                 except Exception as exc:  # noqa: BLE001 - the layers stream as placed, with a higher peak
                     logger.debug("video.ltx2: connector layers not widened from RAM (%s)", exc)
             # a transient OOM during setup may have re-planned to lower residency
@@ -21276,13 +21344,20 @@ class VideoBackend:
                     # Only while a visible page polls this render's progress for its preview.
                     watch = "video",
                 )
-                render_call = (
+                pipe_call = (
                     ltx25_render_call
                     if ltx25_render_call is not None
                     else (
                         lambda: _carried_call(pipe, kwargs, has_step_callback or carry_by_scheduler)
                     )
                 )
+
+                def render_call() -> Any:
+                    if fam.name == "minimax-h3" and not check_h3_boundaries:
+                        return pipe_call()
+                    # On the render's own thread: only its loops over the blocks are checked.
+                    with _step_stop(pipe, _check_cancel):
+                        return pipe_call()
 
                 def _restart_render() -> None:
                     from .diffusion_nvfp4_protect import restart_protect_generation
@@ -21447,14 +21522,20 @@ class VideoBackend:
                         if batch_audio is not None and len(batch_audio) > index
                         else None
                     )
-                    rider_results.append(
-                        {
-                            "mp4_bytes": self._encode_mp4(
+                    try:
+                        with _export_stop(rider.cancel):
+                            rider_mp4 = self._encode_mp4(
                                 output.frames[index],
                                 out_fps,
                                 rider_audio,
                                 pipe if rider_audio is not None else None,
-                            ),
+                            )
+                    except StopRequested:
+                        rider_results.append(None)
+                        continue
+                    rider_results.append(
+                        {
+                            "mp4_bytes": rider_mp4,
                             "seed": int(rider.seed),
                             "negative_prompt": rider.negative_prompt,
                             "num_frames": len(output.frames[index]),
@@ -21485,7 +21566,7 @@ class VideoBackend:
                     )
                 else:
                     # Encoded during the decode when its frames (and soundtrack) are exactly these (_encode_mp4 claims it).
-                    with offer_stream(stream_session):
+                    with offer_stream(stream_session), _export_stop(cancel):
                         if audio_sample_rate is None:
                             mp4_bytes = self._encode_mp4(
                                 video_frames, out_fps, audio_track, pipe if fam.has_audio else None
@@ -21609,7 +21690,8 @@ class VideoBackend:
 
         def finish(owns_slot: bool) -> bytes:
             try:
-                mp4_bytes = self._encode_mp4(*held[0], **encode_kwargs)
+                with _export_stop(cancel):
+                    mp4_bytes = self._encode_mp4(*held[0], **encode_kwargs)
                 if owns_slot:
                     self._gen = {"active": False}
                 # Deregister under cancel_generate's lock, or a late Stop is answered true wrongly.

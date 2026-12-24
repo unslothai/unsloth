@@ -1561,9 +1561,9 @@ export function TaskDialog({
               {t("common.delete")}
             </Button>
           ) : (
-            <span />
+            <span className="max-sm:hidden" />
           )}
-          <span className="flex flex-wrap gap-2">
+          <span className="flex flex-wrap gap-2 max-sm:[&>*]:flex-1">
             <Button type="button" variant="muted" disabled={busy} onClick={onClose}>
               {t("common.cancel")}
             </Button>

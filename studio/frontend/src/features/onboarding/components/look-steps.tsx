@@ -244,7 +244,7 @@ function Swatches() {
   const { palette, setPalette } = usePalette();
   const standard = t("settings.appearance.palette.standard");
   return (
-    <div className="flex flex-wrap items-center justify-end gap-1.5">
+    <div className="flex flex-wrap items-center justify-end gap-1.5 max-sm:gap-0">
       {SWATCHES.map((id) => {
         const colors = COLOR_THEMES[id][resolved];
         return (
@@ -255,7 +255,7 @@ function Swatches() {
             aria-label={paletteName(id, standard)}
             title={paletteName(id, standard)}
             onClick={() => setPalette(id)}
-            className="relative flex size-8 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative flex size-8 max-sm:size-7 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span
               className="size-6 rounded-full"
