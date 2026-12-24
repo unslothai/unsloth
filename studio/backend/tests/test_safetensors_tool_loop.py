@@ -5995,6 +5995,27 @@ def test_a_resumed_turn_keeps_a_call_made_after_a_no_op(split):
     )
     resumed = [m for m in seen[1] if m["role"] == "assistant"][0]
     assert [c["function"]["name"] for c in resumed.get("tool_calls", [])] == ["web_search"]
+    assert resumed["content"].startswith("Paris is sunny.")
+
+
+@pytest.mark.parametrize("held", [" call", " I", "\n\n    call"])
+def test_a_continued_turn_too_short_to_leave_the_tool_buffer_keeps_its_first_space(held):
+    events = _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _messages, **_: iter([held]),
+            messages = [
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": "Paris is"},
+            ],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = FakeExecuteTool(["ok"]),
+            continue_final_message = True,
+        )
+    )
+    text = ""
+    for event in events:
+        text += event["text"][len(text) :] if event["type"] == "content" else ""
+    assert text == held
 
 
 def test_split_reasoning_content_leaves_the_shown_final_turn_alone():
