@@ -16,8 +16,12 @@ import sys
 import time
 import zipfile
 from pathlib import Path
+from typing import Iterator
 
 STARTS, USE = "sac-verdict-", "sac-use-"
+# Test-InstalledStudio.ps1 at its longest: its own limit, then up to three more questions about a refusal.
+USE_SECONDS = 840
+UNREADABLE = (subprocess.SubprocessError, OSError, ValueError, KeyError, zipfile.BadZipFile)
 SUBMIT = "https://www.microsoft.com/en-us/wdsi/filesubmission"
 
 
@@ -27,23 +31,34 @@ def gh(path: str) -> bytes:
     ).stdout
 
 
-def new_reports(seen: set[int]) -> list[tuple[str, dict]]:
-    """The reports uploaded since the last call, as (artifact name, report)."""
+def attempt_began() -> str:
+    """When "Re-run failed jobs" started this attempt; empty in the first one."""
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    if attempt == "1":
+        return ""
+    run = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    return json.loads(gh(f"{run}/attempts/{attempt}"))["run_started_at"]
+
+
+def new_reports(seen: set[int]) -> Iterator[tuple[str, dict, str]]:
+    """The reports uploaded since the last call, oldest first, as (artifact name, report, time). One that cannot be read now is left for the next call."""
     run = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
     listing = json.loads(gh(f"{run}/runs/{os.environ['GITHUB_RUN_ID']}/artifacts?per_page=100"))
-    found = []
-    for artifact in listing["artifacts"]:
+    for artifact in sorted(listing["artifacts"], key = lambda a: a["created_at"]):
         if artifact["id"] in seen or not artifact["name"].startswith((STARTS, USE)):
             continue
-        with zipfile.ZipFile(io.BytesIO(gh(f"{run}/artifacts/{artifact['id']}/zip"))) as z:
-            report = {
-                key: json.loads(z.read(f"{key}.json").decode("utf-8-sig"))
-                for key in ("installers", "verdict", "use")
-                if f"{key}.json" in z.namelist()
-            }
+        try:
+            with zipfile.ZipFile(io.BytesIO(gh(f"{run}/artifacts/{artifact['id']}/zip"))) as z:
+                report = {
+                    key: json.loads(z.read(f"{key}.json").decode("utf-8-sig"))
+                    for key in ("installers", "verdict", "use")
+                    if f"{key}.json" in z.namelist()
+                }
+        except UNREADABLE as e:
+            print(f"could not read {artifact['name']}, trying again: {e}", flush = True)
+            continue
         seen.add(artifact["id"])
-        found.append((artifact["name"], report))
-    return found
+        yield artifact["name"], report, artifact["created_at"]
 
 
 def collect(
@@ -51,21 +66,28 @@ def collect(
 ) -> dict:
     """Wait for every machine, but not for one that hangs: the real use must be over `use` seconds after the last answer about the installers (a runner can start minutes late), and once all but one have used the app, the last one gets `grace` seconds. A refusal ends the wait."""
     reports: dict[str, dict] = {}
+    earlier: dict[str, dict] = {}
     seen: set[int] = set()
     start = time.monotonic()
-    answered = finished = None
+    began = answered = finished = None
     while True:
         try:
-            for name, report in new_reports(seen):
+            if began is None:
+                began = attempt_began()
+            for name, report, created in new_reports(seen):
                 # A run started again signs new files: a report about the old ones says nothing.
                 if set(report.get("installers", [])) != hashes:
                     print(f"{name}: not about these files, ignored", flush = True)
+                    continue
+                # Microsoft may have cleared the same files since an earlier attempt: ask again first.
+                if created < began:
+                    earlier[name] = report
                     continue
                 reports[name] = report
                 if name.startswith(STARTS) and "verdict" in report:
                     answered = time.monotonic()
                 print(f"{name}: {'answered' if proven(report) else 'cannot tell'}", flush = True)
-        except (subprocess.SubprocessError, OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
+        except UNREADABLE as e:
             print(f"could not read the reports, trying again: {e}", flush = True)
         now = time.monotonic()
         done = [report for name, report in reports.items() if name.startswith(USE)]
@@ -78,7 +100,8 @@ def collect(
             or (answered is not None and now - answered >= use)
             or now - start >= timeout
         ):
-            return reports
+            # Without a new answer the earlier ones stand, a refusal included.
+            return reports if any(map(proven, reports.values())) else {**reports, **earlier}
         time.sleep(poll)
 
 
@@ -174,7 +197,7 @@ def main(argv = None) -> int:
     parser.add_argument("installers", type = Path)
     parser.add_argument("--machines", type = int, required = True)
     parser.add_argument("--timeout-seconds", type = float, default = 1200)
-    parser.add_argument("--use-seconds", type = float, default = 660)
+    parser.add_argument("--use-seconds", type = float, default = USE_SECONDS)
     parser.add_argument("--grace-seconds", type = float, default = 240)
     parser.add_argument("--poll-seconds", type = float, default = 15)
     parser.add_argument("--report-only", action = "store_true")

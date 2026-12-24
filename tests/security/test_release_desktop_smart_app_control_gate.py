@@ -95,7 +95,18 @@ def test_a_slow_build_still_leaves_time_for_the_check():
     script = (ROOT / ".github" / "scripts" / "Test-InstalledStudio.ps1").read_text()
     limit = int(re.search(r"\$Minutes = (\d+)", script)[1])
     use = _step(machines, "Set Studio up, load a tiny model and chat")["timeout-minutes"]
-    assert use > limit, "the script must report before the step is stopped"
+    asks = int(re.search(r"\$ask in 1\.\.(\d)", script)[1])
+    longest = limit + asks * (int(re.search(r"\$RecheckSeconds = (\d+)", script)[1]) + 5) / 60
+    assert use > longest, "the script must report before the step is stopped"
+    assert (
+        sac.USE_SECONDS / 60 > longest
+    ), "a refusal in the real use could arrive after the verdict"
+    # An installer that hangs is refused three times, with a minute between; about three minutes go before.
+    launch = (ROOT / ".github" / "scripts" / "Test-InstallerLaunch.ps1").read_text()
+    hang = int(re.search(r"\$setup\.process\.WaitForExit\((\d+)\)", launch)[1]) / 60000
+    assert (
+        start > 3 + 3 * hang + 2
+    ), "the step is stopped before it can say that the installer hangs"
     assert machines["timeout-minutes"] >= gate_wait + check
     assert gate["timeout-minutes"] > gate_wait + check
     assert waits(publish, "Wait for the build matrix") > gate_wait + check
@@ -195,9 +206,12 @@ def _run(
     uploads,
     *options,
     outage = 0,
+    unreadable = (),
+    earlier = 0,
 ):
-    """Run the verdict on a fake clock; `uploads` is (second it appears, artifact name, zip)."""
+    """Run the verdict on a fake clock; `uploads` is (second it appears, artifact name, zip). Those in `unreadable` fail once, the first `earlier` ones are from the attempt before."""
     now = [0.0]
+    failing = set(unreadable)
 
     def sleep(seconds):
         now[0] += seconds
@@ -205,15 +219,26 @@ def _run(
     def gh(path):
         if now[0] < outage:
             raise subprocess.CalledProcessError(1, "gh")
+        if path.endswith("/attempts/2"):
+            return b'{"run_started_at": "2026-12-24T12:00:00Z"}'
         if path.endswith("/zip"):
-            return uploads[int(path.split("/")[-2])][2]
-        listed = [{"id": i, "name": u[1]} for i, u in enumerate(uploads) if u[0] <= now[0]]
+            i = int(path.split("/")[-2])
+            if i in failing:
+                failing.remove(i)
+                raise subprocess.CalledProcessError(1, "gh")
+            return uploads[i][2]
+        listed = [
+            {"id": i, "name": u[1], "created_at": f"2026-12-24T{11 if i < earlier else 13}:00:00Z"}
+            for i, u in enumerate(uploads)
+            if u[0] <= now[0]
+        ]
         return json.dumps({"artifacts": listed}).encode()
 
     monkeypatch.setattr(sac, "gh", gh)
     monkeypatch.setattr(sac, "time", types.SimpleNamespace(monotonic = lambda: now[0], sleep = sleep))
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("GITHUB_RUN_ID", "1")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2" if earlier else "1")
     for name in INSTALLERS:
         (tmp_path / name).write_bytes(name.encode())
     return sac.main([str(tmp_path), "--machines", "3", *options]), now[0]
@@ -286,7 +311,7 @@ def test_a_machine_that_hangs_in_the_real_use_still_answers_for_the_installers(
     tmp_path, monkeypatch, capsys
 ):
     uploads = [_starts(n, 60) for n in (1, 2, 3)]
-    assert _run(tmp_path, monkeypatch, uploads) == (0, 720)
+    assert _run(tmp_path, monkeypatch, uploads) == (0, 60 + sac.USE_SECONDS)
     out = capsys.readouterr().out
     assert f"| {ARM64} | yes |" in out and "NOT checked" not in out
     assert "::warning::Only 0 of 3 machines finished setting the app up" in out
@@ -342,6 +367,29 @@ def test_blind_machines_do_not_hide_the_one_that_sees(tmp_path, monkeypatch, cap
 def test_an_api_outage_does_not_lose_a_refusal(tmp_path, monkeypatch):
     uploads = [(0, "sac-verdict-1", _report([ARM64]))]
     assert _run(tmp_path, monkeypatch, uploads, outage = 300)[0] == 1
+
+
+@pytest.mark.parametrize("unreadable", [(), (3,), (4,), (5,), (3, 4, 5)])
+def test_a_failed_download_loses_no_report(tmp_path, monkeypatch, unreadable):
+    uploads = [_starts(n, 60) for n in (1, 2, 3)]
+    uploads += [(480, f"sac-use-{n}", _report(use = _use(refused = n == 1))) for n in (1, 2, 3)]
+    assert _run(tmp_path, monkeypatch, uploads, unreadable = unreadable)[0] == 1
+
+
+REFUSED_BEFORE = [(0, f"sac-{part}-1", _report([ARM64])) for part in ("verdict", "use")]
+
+
+def test_running_the_failed_jobs_again_asks_again_about_the_same_files(tmp_path, monkeypatch):
+    again = [upload for n in (1, 2, 3) for upload in _machine(n, 200, 600)]
+    assert _run(tmp_path, monkeypatch, REFUSED_BEFORE + again, earlier = 2) == (0, 600)
+    again = [_starts(1, 200, refused = [ARM64])]
+    assert _run(tmp_path, monkeypatch, REFUSED_BEFORE + again, earlier = 2) == (1, 210)
+
+
+@pytest.mark.parametrize("again, seconds", [([], 1200), (BLIND, 30)])
+def test_an_earlier_refusal_stands_until_a_machine_can_tell(tmp_path, monkeypatch, again, seconds):
+    uploads = REFUSED_BEFORE + again
+    assert _run(tmp_path, monkeypatch, uploads, earlier = 2) == (1, seconds)
 
 
 def test_a_missing_download_fails(tmp_path, monkeypatch):

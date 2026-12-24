@@ -129,7 +129,7 @@ function Test-Install([string]$Source) {
     $problem = ''; $app = ''
     $setup = Start-Shell $file '/S'
     if ($setup.process) {
-        if (-not $setup.process.WaitForExit(240000)) { & taskkill.exe /T /F /PID $setup.process.Id 2>&1 | Out-Null; $problem = 'the installer did not finish in 4 minutes' }
+        if (-not $setup.process.WaitForExit(90000)) { & taskkill.exe /T /F /PID $setup.process.Id 2>&1 | Out-Null; $problem = 'the installer did not finish in 90 seconds' }
         elseif ($setup.process.ExitCode) { $problem = "the installer ended with $($setup.process.ExitCode)" }
         else {
             $app = "$((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
