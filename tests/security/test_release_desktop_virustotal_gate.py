@@ -3,11 +3,16 @@
 
 """A Windows installer VirusTotal flags is held back before it is published (#25581)."""
 
+import collections
+import functools
+import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -42,6 +47,17 @@ def test_publishing_waits_for_the_check_of_the_packaged_installers():
     assert download["with"]["pattern"] == "desktop-release-windows-*"
 
 
+def test_virustotal_is_asked_once_per_release_and_the_report_always_shown():
+    jobs = _workflow()["jobs"]
+    asking = [name for name, job in jobs.items() if "virustotal_scan.py" in str(job["steps"])]
+    assert asking == ["virustotal-windows"]
+    summary = _step(jobs["virustotal-windows"], "Publish the summary")
+    assert summary["if"] == "always()" and "$GITHUB_STEP_SUMMARY" in summary["run"]
+    # The packet with what to send to which vendor is part of that report.
+    flagged = vt.FileReport(name = "a.exe", stats = vt.ScanStats(malicious = 1), detections = ["X"])
+    assert "False-positive submission packet" in vt.render_markdown([flagged], 4)
+
+
 def test_a_slow_build_still_leaves_time_for_the_check():
     jobs = _workflow()["jobs"]
 
@@ -55,9 +71,9 @@ def test_a_slow_build_still_leaves_time_for_the_check():
     assert gate["timeout-minutes"] > gate_wait + scan / 60
     assert waits(publish, "Wait for the build matrix") > gate_wait + scan / 60
     assert publish["timeout-minutes"] > waits(publish, "Wait for the build matrix")
-    for name in ("discord-announce", "virustotal-scan"):
-        follow = waits(jobs[name], "Wait for the published release")
-        assert jobs[name]["timeout-minutes"] > follow > publish["timeout-minutes"]
+    announce = jobs["discord-announce"]
+    follow = waits(announce, "Wait for the published release")
+    assert announce["timeout-minutes"] > follow > publish["timeout-minutes"]
 
 
 def test_the_check_holds_no_signing_or_release_credentials():
@@ -134,9 +150,11 @@ def test_one_widely_used_engine_or_four_of_any_kind_fail(tmp_path, monkeypatch, 
 
 
 def test_the_summary_names_the_engines_that_stop_a_release():
-    text = vt.render_markdown([vt.FileReport(name = "a.exe")], 4, ["Microsoft", "BitDefender"])
-    assert "Failure threshold: 4" in text and "Microsoft, BitDefender" in text
+    flagged = vt.FileReport(name = "a.exe", detections = ["Avast (Trojan)"])
+    text = vt.render_markdown([flagged], 4, ["Microsoft", "BitDefender"])
+    assert "Failure threshold: 4" in text and "fails: Microsoft, BitDefender." in text
     assert "Advisory only" not in vt.render_markdown([], 0, ["Microsoft"])
+    assert "Advisory only" in vt.render_markdown([flagged], 0)
 
 
 def test_a_missing_key_is_a_visible_warning(tmp_path, monkeypatch, capsys):
@@ -152,6 +170,80 @@ def test_an_outage_does_not_hold_a_release_back(tmp_path, monkeypatch, capsys):
     bundle = _installer(tmp_path, monkeypatch, outage)
     assert vt.main([bundle, "--fail-threshold", "4", "--fail-engines", "Microsoft"]) == 0
     assert "HTTP 503" in capsys.readouterr().out
+
+
+INSTALLERS = ["Windows-ARM64.exe", "Windows-x64.exe", "Windows.exe"]
+
+
+def _run_gate(tmp_path, monkeypatch, answer):
+    """Run the gate on a fake clock, `answer(method, url)` being VirusTotal and None a request that hangs. Returns the exit code and the seconds it took."""
+    now = [0.0]
+
+    def transport(method, url, headers, body, timeout):
+        if "up.example" in url:
+            name = re.search(rb'filename="([^"]+)"', body)[1].decode()
+            return 200, json.dumps({"data": {"id": name}}).encode()
+        reply = answer(method, url)
+        if reply is None:
+            sleep(timeout)
+            raise TimeoutError("timed out")
+        return reply
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    def clock():
+        return now[0]
+
+    client = functools.partial(vt.VirusTotalClient, transport = transport, sleep = sleep, clock = clock)
+    monkeypatch.setattr(vt, "VirusTotalClient", client)
+    monkeypatch.setattr(vt, "time", types.SimpleNamespace(monotonic = clock))
+    monkeypatch.setenv(vt.API_KEY_ENV, "x")
+    for name in INSTALLERS:
+        (tmp_path / name).write_bytes(name.encode())
+    options = "--timeout-seconds 1200 --fail-threshold 4 --fail-engines Microsoft".split()
+    return vt.main([str(tmp_path), *options]), now[0]
+
+
+@pytest.mark.parametrize("malicious, code", [(0, 0), (4, 1)])
+@pytest.mark.parametrize("fault", ["lookup hangs", "poll hangs", "analysis never ends"])
+@pytest.mark.parametrize("stuck", INSTALLERS)
+def test_one_stuck_installer_does_not_hide_the_verdict_of_the_others(
+    tmp_path, monkeypatch, capsys, stuck, fault, malicious, code
+):
+    sha256 = hashlib.sha256(stuck.encode()).hexdigest()
+    polls = collections.Counter()
+
+    def answer(method, url):
+        if url.endswith("/upload_url"):
+            return 200, b'{"data": "https://up.example/x"}'
+        if "/analyses/" not in url:
+            return None if fault == "lookup hangs" and url.endswith(sha256) else (404, b"{}")
+        polls[url] += 1
+        is_stuck = url.endswith(f"/{stuck}")
+        if is_stuck and fault == "poll hangs":
+            return None
+        if polls[url] == 1:
+            return 503, b""
+        status = "queued" if is_stuck or polls[url] == 2 else "completed"
+        attributes = {"status": status, "stats": {"malicious": malicious, "undetected": 60}}
+        return 200, json.dumps({"data": {"attributes": attributes}}).encode()
+
+    exit_code, seconds = _run_gate(tmp_path, monkeypatch, answer)
+    out = capsys.readouterr().out
+    assert exit_code == code and seconds <= 1200
+    others = [name for name in INSTALLERS if name != stuck]
+    assert re.findall(r"asset=(\S+) .*source='uploaded'", out) == others
+    assert re.findall(r"asset=(\S+) .*not checked", out) == [stuck]
+
+
+def test_a_used_up_quota_ends_in_time_and_does_not_read_as_clean(tmp_path, monkeypatch, capsys):
+    error = b'{"error": {"code": "QuotaExceededError", "message": "Quota exceeded"}}'
+    exit_code, seconds = _run_gate(tmp_path, monkeypatch, lambda *_: (429, error))
+    out = capsys.readouterr().out
+    assert exit_code == 0 and seconds <= 1200
+    assert re.findall(r"asset=(\S+) .*not checked", out) == INSTALLERS
+    assert "malicious=" not in out and out.count("::warning") == len(INSTALLERS)
 
 
 def test_the_flagged_files_are_kept_to_report_them():

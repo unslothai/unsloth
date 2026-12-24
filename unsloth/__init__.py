@@ -23,6 +23,16 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._windows_refused_libraries import install as _survive_refused_libraries
+
+_survive_refused_libraries()
+del _survive_refused_libraries
+
+from ._windows_without_scipy import install as _install_scipy_stand_ins
+
+_install_scipy_stand_ins()
+del _install_scipy_stand_ins
+
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
 # Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers
@@ -46,6 +56,14 @@ from .nccl_env import apply_nccl_default_env as _apply_nccl_default_env
 
 _apply_nccl_default_env()
 del _apply_nccl_default_env
+
+# Before CUDA starts, when NVIDIA's driver reads it.
+from ._cuda_build_threads import (
+    build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
+)
+
+_build_gpu_code_on_several_threads()
+del _build_gpu_code_on_several_threads
 
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.
@@ -333,9 +351,26 @@ if _IS_MLX:
         # MLX can load hub checkpoints through transformers too; a no-op where its quantizers are absent.
         from .import_fixes import (
             fix_transformers_quantizer_unquantized_converters as _fix_unquantized_converters,
+            fix_transformers_awq_gptqmodel_meta_import as _fix_awq_import,
         )
+
         _fix_unquantized_converters()
-        del _fix_unquantized_converters
+        _fix_awq_import()
+        del _fix_unquantized_converters, _fix_awq_import
+    except Exception:
+        pass
+    try:
+        # A torchcodec without FFmpeg breaks every datasets Audio column; few Macs have FFmpeg, so hide that warning.
+        # Not patch_torchcodec_audio_decoder, as elsewhere: it loads trl and peft, 0.8 s.
+        import warnings as _warnings
+        from .import_fixes import disable_torchcodec_if_broken as _disable_torchcodec
+
+        with _warnings.catch_warnings():
+            _warnings.filterwarnings(
+                "ignore", message = ".*cannot load its FFmpeg libraries.*decode through soundfile"
+            )
+            _disable_torchcodec()
+        del _warnings, _disable_torchcodec
     except Exception:
         pass
     try:
@@ -2424,6 +2459,12 @@ else:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()
         del _fix_dsv41
+    except Exception:
+        pass
+    try:
+        from .import_fixes import fix_transformers_nemochonk_native as _fix_nemochonk
+        _fix_nemochonk()
+        del _fix_nemochonk
     except Exception:
         pass
     try:

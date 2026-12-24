@@ -71,7 +71,12 @@ def test_amd_auto_drafts_like_nvidia():
 
 @pytest.mark.parametrize(
     "amd, ok",
-    [("dflash:3+md", True), ("ngram-mod,dflash:7+md", True), ("mtp:2", False), ("none", False)],
+    [
+        ("dflash:3+md", True),
+        ("ngram-mod:24/48/64,dflash:7+md", True),
+        ("mtp:2", False),
+        ("none", False),
+    ],
 )
 def test_the_check_sees_a_lost_drafter(amd, ok):
     text = (

@@ -2,10 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""VirusTotal scan of the desktop release bundles.
-
-Runs twice: on the signed Windows installers before they are published, where it can stop
-the release, and on every bundle after `publish-release`, where it is advisory.
+"""VirusTotal scan of the signed Windows installers, before the desktop release publishes them.
 
 Stdlib only on purpose: this runs on a bare `ubuntu-latest` runner right after the
 artifacts are downloaded, before any Python environment is provisioned, so it cannot
@@ -28,9 +25,11 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Iterable, Iterator, Sequence
 
 
 API_ROOT = "https://www.virustotal.com/api/v3"
@@ -49,6 +48,9 @@ _MAX_ATTEMPTS = 4
 # Small: each retry re-sends 40+ MB and spends two requests of quota.
 _UPLOAD_ATTEMPTS = 2
 _SOCKET_TIMEOUT = 300.0
+# A poll is one short attempt: the other analyses get their turn before it is repeated.
+_POLL_FAILURES = 8
+_POLL_TIMEOUT = 60.0
 
 Transport = Callable[[str, str, "dict[str, str]", "bytes | None", float], "tuple[int, bytes]"]
 
@@ -125,10 +127,9 @@ def parse_detections(raw: object) -> list[str]:
 
 def select_scan_targets(paths: Iterable[Path]) -> list[Path]:
     """Filter a directory listing down to the bundles worth spending quota on."""
-    targets = [
+    return sorted(
         path for path in paths if path.is_file() and not path.name.endswith(SKIPPED_SUFFIXES)
-    ]
-    return sorted(targets, key = lambda path: path.name)
+    )
 
 
 def sha256_of(path: Path) -> str:
@@ -166,8 +167,7 @@ def _md_text(text: str) -> str:
     return escaped.replace("<", "&lt;").replace(">", "&gt;")
 
 
-# Also written by the workflow's placeholder step. Names the assets since the release may be a draft.
-SUMMARY_HEADING = "### VirusTotal release asset scan"
+SUMMARY_HEADING = "### VirusTotal scan of the Windows installers"
 
 
 def submission_packet_lines(detected: Sequence[FileReport]) -> list[str]:
@@ -228,8 +228,8 @@ def render_markdown(
     if detected:
         lines += ["", "#### Flagging engines", ""]
         for report in detected:
-            engines = ", ".join(_md_text(detection) for detection in report.detections)
-            lines.append(f"- `{_md_code(report.name)}`: {engines}")
+            detections = ", ".join(_md_text(detection) for detection in report.detections)
+            lines.append(f"- `{_md_code(report.name)}`: {detections}")
 
     notes = [report for report in reports if report.note]
     if notes:
@@ -327,6 +327,7 @@ class VirusTotalClient:
         allow_status: Sequence[int] = (),
         max_attempts: int = _MAX_ATTEMPTS,
         deadline: float | None = None,
+        timeout: float = _SOCKET_TIMEOUT,
     ) -> tuple[int, object]:
         """Issue one API call, retrying 429s and transient network errors. Returns (status, decoded_json_or_None). Raises RuntimeError once the retry budget is spent so the caller can degrade to a warning row. `max_attempts = 1` disables retrying, which is mandatory for a POST to a single-use signed upload URL: replaying it can only ever be rejected. `deadline` is checked BEFORE each attempt, since one attempt can block for the full socket timeout and a loop that only checks afterwards can overrun the caller's budget by minutes and get the whole step killed before it writes a summary."""
         headers = {"x-apikey": self._api_key, "accept": "application/json"}
@@ -345,7 +346,7 @@ class VirusTotalClient:
                     f"deadline reached while pacing before {method} {_redact_url(url)}"
                 )
             try:
-                socket_timeout = _SOCKET_TIMEOUT
+                socket_timeout = timeout
                 if deadline is not None:
                     socket_timeout = max(1.0, min(socket_timeout, deadline - self._clock()))
                 status, payload = self._transport(method, url, headers, body, socket_timeout)
@@ -356,7 +357,7 @@ class VirusTotalClient:
                 self._last_request_at = self._clock()
 
             if status == 429:
-                last_error = "429 rate limited"
+                last_error = "429 rate limited or out of quota"
                 if attempt < max_attempts:
                     self._backoff(backoff * (2 ** (attempt - 1)), deadline)
                 continue
@@ -447,20 +448,21 @@ class VirusTotalClient:
 
         raise RuntimeError(f"VirusTotal upload failed after {attempts} attempt(s): {last_error}")
 
-    def wait_for_analysis(self, analysis_id: str, deadline: float) -> object:
-        """Poll until the analysis completes or the caller's deadline passes."""
-        while True:
-            if self._clock() >= deadline:
-                raise TimeoutError(f"analysis {analysis_id} did not complete before the deadline")
-            _, payload = self.request(
-                "GET", f"{API_ROOT}/analyses/{analysis_id}", deadline = deadline
-            )
-            attributes = _attributes(payload)
-            if attributes.get("status") == "completed":
-                return payload
-            if self._request_interval <= 0:
-                # With throttling disabled (premium key) the loop would otherwise spin.
-                self._sleep(1.0)
+    def poll_analysis(self, analysis_id: str, deadline: float) -> object | None:
+        """Return the analysis once it has completed, or None while it is still running."""
+        if self._clock() >= deadline:
+            raise TimeoutError(f"analysis {analysis_id} did not complete before the deadline")
+        if self._request_interval <= 0:
+            # With throttling disabled (premium key) the caller's loop would otherwise spin.
+            self._sleep(1.0)
+        _, payload = self.request(
+            "GET",
+            f"{API_ROOT}/analyses/{analysis_id}",
+            max_attempts = 1,
+            deadline = deadline,
+            timeout = _POLL_TIMEOUT,
+        )
+        return payload if _attributes(payload).get("status") == "completed" else None
 
 
 def _build_multipart(path: Path) -> tuple[bytes, str]:
@@ -511,40 +513,80 @@ def _record(
     report.detections = parse_detections(raw_results)
 
 
-def scan_file(client: VirusTotalClient, path: Path, deadline: float) -> FileReport:
-    """Scan one bundle, degrading to an annotated row rather than raising."""
-    report = FileReport(name = path.name, size = path.stat().st_size)
-    report.sha256 = sha256_of(path)
-
+@contextmanager
+def _degrading(report: FileReport) -> Iterator[None]:
+    """Turn a failure into an annotated row rather than an exception."""
     try:
-        existing = client.lookup_hash(report.sha256, deadline = deadline)
-        if existing is not None:
-            attributes = _attributes(existing)
-            _record(
-                report,
-                "known to VirusTotal (no upload)",
-                attributes.get("last_analysis_stats"),
-                attributes.get("last_analysis_results"),
-                completed = False,
-            )
-            return report
-
-        analysis_id = client.upload(path, deadline = deadline)
-        attributes = _attributes(client.wait_for_analysis(analysis_id, deadline))
-        _record(
-            report,
-            "uploaded",
-            attributes.get("stats"),
-            attributes.get("results"),
-            completed = True,
-        )
+        yield
     except TimeoutError as error:
         report.source = "timed out"
         report.note = str(error)
     except Exception as error:
         report.source = "unavailable"
         report.note = f"{type(error).__name__}: {error}"
-    return report
+
+
+def submit_file(
+    client: VirusTotalClient, path: Path, deadline: float
+) -> tuple[FileReport, str | None]:
+    """Look one bundle up and upload it if VirusTotal has never seen it. Returns its row and the analysis still to wait for, if any. Takes at most half of the time left, so one that hangs leaves some for the others and for the verdicts."""
+    report = FileReport(name = path.name, size = path.stat().st_size)
+    now = client._clock()
+    if now >= deadline:
+        report.source = "skipped"
+        report.note = "overall scan timeout reached before this asset was submitted"
+        return report, None
+    deadline = now + (deadline - now) / 2
+    report.sha256 = sha256_of(path)
+
+    with _degrading(report):
+        existing = client.lookup_hash(report.sha256, deadline = deadline)
+        if existing is None:
+            return report, client.upload(path, deadline = deadline)
+        attributes = _attributes(existing)
+        _record(
+            report,
+            "known to VirusTotal (no upload)",
+            attributes.get("last_analysis_stats"),
+            attributes.get("last_analysis_results"),
+            completed = False,
+        )
+    return report, None
+
+
+def scan_files(
+    client: VirusTotalClient, paths: Sequence[Path], deadline: float
+) -> Iterator[FileReport]:
+    """Scan the bundles, yielding each row once it is final. All are submitted before any is waited for, so VirusTotal can work on them side by side: one alone can take half the budget. They are polled in turn, so a stalled or failing one cannot hide the verdict of the others."""
+    pending: deque[tuple[FileReport, str, int]] = deque()
+    for report, analysis_id in [submit_file(client, path, deadline) for path in paths]:
+        if analysis_id is None:
+            yield report
+        else:
+            pending.append((report, analysis_id, 0))
+    while pending:
+        report, analysis_id, failures = pending.popleft()
+        with _degrading(report):
+            try:
+                analysis = client.poll_analysis(analysis_id, deadline)
+                failures = 0
+            except RuntimeError:
+                analysis = None
+                failures += 1
+                if failures >= _POLL_FAILURES:
+                    raise
+            if analysis is None:
+                pending.append((report, analysis_id, failures))
+                continue
+            attributes = _attributes(analysis)
+            _record(
+                report,
+                "uploaded",
+                attributes.get("stats"),
+                attributes.get("results"),
+                completed = True,
+            )
+        yield report
 
 
 def _gha_escape(text: str) -> str:
@@ -557,11 +599,15 @@ def _gha_escape(text: str) -> str:
 def _emit(report: FileReport) -> None:
     """One deterministic, greppable line per asset."""
     stats = report.stats or ScanStats()
+    counts = (
+        f"malicious={stats.malicious} suspicious={stats.suspicious} "
+        f"undetected={stats.undetected} harmless={stats.harmless} timeout={stats.timeout}"
+    )
+    if report.stats is None:
+        counts = "not checked"
     print(
         f"virustotal_scan: asset={report.name} sha256={report.sha256 or 'n/a'} "
-        f"bytes={report.size} source={report.source!r} malicious={stats.malicious} "
-        f"suspicious={stats.suspicious} undetected={stats.undetected} "
-        f"harmless={stats.harmless} timeout={stats.timeout}",
+        f"bytes={report.size} source={report.source!r} {counts}",
         flush = True,
     )
     if report.detections:
@@ -662,15 +708,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     deadline = time.monotonic() + max(0.0, args.timeout_seconds)
 
     reports: list[FileReport] = []
-    for path in targets:
-        if time.monotonic() >= deadline:
-            report = FileReport(name = path.name, size = path.stat().st_size)
-            report.source = "skipped"
-            report.note = "overall scan timeout reached before this asset was submitted"
-            reports.append(report)
-            _emit(report)
-            continue
-        report = scan_file(client, path, deadline)
+    for report in scan_files(client, targets, deadline):
         reports.append(report)
         _emit(report)
 

@@ -35,6 +35,14 @@ from test_mlx_incremental_decode import (  # noqa: E402
     _streams,
 )
 
+from ._stub_unsloth import stubbed_unsloth
+
+try:
+    with stubbed_unsloth():
+        from core.inference import inference
+except ImportError:
+    inference = None
+
 
 class _Recording:
     def __init__(self, *args, **kwargs):
@@ -309,3 +317,45 @@ def test_streamed_text_keeps_indentation(real_tokenizer, mode):
             assert source.decode(ids[:index], skip_special_tokens = True).startswith(printed)
         streamer.end()
         assert "".join(text for text, _ in streamer.chunks) == full
+
+
+@pytest.mark.parametrize("name", sorted(_TOKENIZERS))
+@pytest.mark.parametrize("cut", [1, 2, 5])
+def test_a_continued_reply_decodes_after_the_end_of_the_prompt(name, cut):
+    source = _TOKENIZERS[name]()
+    ids = source.encode("for cell in rows: print(cell)")
+    before, after = ids[:cut], ids[cut:]
+    streamer = _Incremental(source, skip_prompt = True)
+    streamer.continued = True
+    streamer.put(torch.tensor([before]))
+    for token_id in after:
+        streamer.put(torch.tensor([token_id]))
+    streamer.end()
+    assert source.decode(before) + "".join(text for text, _ in streamer.chunks) == source.decode(
+        ids
+    )
+
+
+@pytest.mark.skipif(inference is None, reason = "core.inference.inference needs peft")
+@pytest.mark.parametrize("name", sorted(_TOKENIZERS))
+@pytest.mark.parametrize("stop", [None, ["ZZZ"]])
+@pytest.mark.parametrize(
+    "before, reply", [("for cell", " in rows"), ("done 😀", "😀 yes"), ("a", "b c")]
+)
+def test_a_continued_reply_decodes_as_a_text_that_goes_on(name, stop, before, reply):
+    source = _TOKENIZERS[name]()
+    prompt = source.encode(before, add_special_tokens = False)
+    lead = source.encode("a", add_special_tokens = False)
+    after = source.encode("a" + reply, add_special_tokens = False)
+    if after[: len(lead)] != lead:
+        pytest.skip("the reply's first piece merges with the letter before it")
+    streamer = _Incremental(source, skip_prompt = True)
+    streamer.continued = True
+    wrapped = inference._StopSequenceStreamer(streamer, stop)
+    wrapped.put(torch.tensor([prompt]))
+    for token_id in after[len(lead) :]:
+        wrapped.put(torch.tensor([token_id]))
+    wrapped.end()
+    whole = source.decode(after)[len(source.decode(lead)) :]
+    assert whole == reply or name == "metaspace"
+    assert "".join(text for text, _ in streamer.chunks) == whole

@@ -4,6 +4,7 @@
 export type SandboxFile = {
   name: string;
   size: number | null;
+  modified?: number;
 };
 
 const FILES_MARKER = "\n__FILES__:";
@@ -140,6 +141,24 @@ export function sandboxRoutePrefix(sessionId: string): {
     prefix: "/api/inference/sandbox/_",
     query: `?session=${encodeURIComponent(sessionId)}`,
   };
+}
+
+export function replySandboxSession(message: {
+  metadata?: { custom?: Record<string, unknown> };
+  parts: readonly unknown[];
+}): string | undefined {
+  const details = message.metadata?.custom?.responseDetails as { sessionId?: unknown } | undefined;
+  if (typeof details?.sessionId === "string") return details.sessionId;
+  for (const part of message.parts as readonly { toolName?: unknown; result?: unknown }[]) {
+    if (
+      typeof part.toolName === "string" &&
+      SANDBOX_FILE_TOOLS.has(part.toolName) &&
+      isSandboxToolResult(part.result)
+    ) {
+      return part.result.sessionId;
+    }
+  }
+  return undefined;
 }
 
 /** Threads inside a project share the project's workspace. */

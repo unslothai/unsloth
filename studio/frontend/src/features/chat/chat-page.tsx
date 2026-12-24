@@ -261,6 +261,7 @@ import {
   providerModelSupportsStudioTools,
   toExternalBackendProviderType,
 } from "./external-providers";
+import { checkHardwareOnTyping } from "./hardware-on-typing";
 import { useChatModelRuntime } from "./hooks/use-chat-model-runtime";
 import type { SelectedModelInput } from "./hooks/use-chat-model-runtime";
 import {
@@ -1114,7 +1115,7 @@ const SingleContent = memo(function SingleContent({
             <div
               ref={setSettingsDockSlot}
               data-run-settings-dock=""
-              className="pointer-events-none absolute inset-x-3 top-[calc(var(--studio-chat-header-height,48px)+4px)] bottom-[calc(12px*var(--ui-space-scale,1))] z-40 flex justify-end empty:hidden"
+              className="pointer-events-none absolute inset-x-3 top-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px)+4px)] bottom-[calc(12px*var(--ui-space-scale,1))] z-40 flex justify-end empty:hidden"
             />
           </div>
         </ResizablePanel>
@@ -1184,7 +1185,8 @@ const SingleContent = memo(function SingleContent({
               browserDocked && "border-border/70",
               browserFloating && "chat-browser-floating",
             )}
-            style={showBrowserPanel ? { transform: "none" } : undefined}
+            // Easing off the closed state's scale would bounce the docked bar's buttons.
+            style={showBrowserPanel ? { transform: "none", transitionProperty: browserDocked ? "opacity" : undefined } : undefined}
           >
             {showBrowserPanel ? (
               <Suspense fallback={null}>
@@ -1782,7 +1784,7 @@ function GeneralCompareHeader({
   return (
     <div
       className={cn(
-        "pointer-events-none relative z-40 flex h-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-start gap-2 bg-background pt-[var(--studio-chat-header-padding-top,11px)] compare-pane-header",
+        "pointer-events-none relative z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start gap-2 bg-background pt-[var(--studio-chat-header-padding-top,11px)] compare-pane-header",
         side === "left"
           ? pinned
             ? "pl-12 pr-3 md:pl-2"
@@ -2611,11 +2613,12 @@ function ProjectLanding({
           className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-y-auto px-5"
           style={
             {
-              ["--thread-max-width" as string]: "48rem",
+              ["--thread-max-width" as string]: "var(--custom-chat-max-width, 48rem)",
+              ["--thread-content-max-width" as string]: "var(--custom-chat-max-width, 46rem)",
             } as CSSProperties
           }
         >
-          <div className="mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-col self-start pt-[calc(120px*var(--ui-space-scale,1))] pb-20">
+          <div className="mx-auto flex w-full max-w-[var(--custom-chat-max-width,calc(44rem*var(--ui-space-scale,1)))] flex-col self-start pt-[calc(120px*var(--ui-space-scale,1))] pb-20">
             <div className="mb-12 flex items-center gap-4">
               <span className="flex size-13 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground/80">
                 <HugeiconsIcon
@@ -3759,6 +3762,7 @@ export function ChatPage({
     // Reruns once settings hydrate: this normalization reads the stored pills and clamps them to the
     // model, and hydration refreshes what it reads, so it has to be applied last.
   }, [externalProvidersForChat, inferenceCheckpoint, settingsHydrated]);
+  useEffect(() => checkHardwareOnTyping(), []);
   // Re-read media readiness on activation, load settle, eject, and after an image tool restores chat.
   useEffect(() => {
     let disposed = false;
@@ -3899,21 +3903,32 @@ export function ChatPage({
     return Boolean(inferenceCheckpoint) && !isExternalModel;
   }, [inferenceCheckpoint, isExternalModel]);
 
+  const leftChat = useRef<string | null>(null);
   useEffect(() => {
+    const chat = search.thread ?? search.compare ?? "";
+    if (!active) {
+      leftChat.current = chat;
+      return;
+    }
+    // Another chat opened from another page must not show the project left behind.
+    if (leftChat.current !== null && leftChat.current !== chat && !search.project) {
+      setCurrentProjectId(null);
+    }
+    leftChat.current = null;
     let canceled = false;
 
     async function resolveProjectId(): Promise<void> {
       if (search.project) {
         setCurrentProjectId(search.project);
         useChatRuntimeStore.getState().setActiveProjectId(search.project);
-        return;
       }
 
       if (search.thread) {
         const thread = await getStoredChatThread(search.thread).catch(
           () => null,
         );
-        if (!canceled) {
+        // Back can return to an address from before the chat moved.
+        if (!canceled && (thread || !search.project)) {
           const projectId = thread?.projectId ?? null;
           setCurrentProjectId(projectId);
           useChatRuntimeStore.getState().setActiveProjectId(projectId);
@@ -3926,7 +3941,7 @@ export function ChatPage({
           pairId: search.compare,
           includeArchived: true,
         }).catch(() => []);
-        if (!canceled) {
+        if (!canceled && (threads.length > 0 || !search.project)) {
           const projectId = threads[0]?.projectId ?? null;
           setCurrentProjectId(projectId);
           useChatRuntimeStore.getState().setActiveProjectId(projectId);
@@ -3934,6 +3949,7 @@ export function ChatPage({
         return;
       }
 
+      if (search.project) return;
       setCurrentProjectId(null);
       useChatRuntimeStore.getState().setActiveProjectId(null);
     }
@@ -3942,7 +3958,7 @@ export function ChatPage({
     return () => {
       canceled = true;
     };
-  }, [search.compare, search.project, search.thread]);
+  }, [active, search.compare, search.project, search.thread]);
 
   const chatSearch = useRef(search);
   chatSearch.current = search;
@@ -3951,6 +3967,7 @@ export function ChatPage({
       useChatRuntimeStore.subscribe((now, before) => {
         const { thread, compare, new: draft, project } = chatSearch.current;
         if (
+          !active ||
           now.activeProjectId === before.activeProjectId ||
           now.activeThreadId === null ||
           now.activeThreadId !== before.activeThreadId ||
@@ -3960,7 +3977,7 @@ export function ChatPage({
           return;
         }
         setCurrentProjectId(now.activeProjectId);
-        if (active && project && project !== now.activeProjectId) {
+        if (project && project !== now.activeProjectId) {
           void navigate({
             to: "/chat",
             search: { ...chatSearch.current, project: now.activeProjectId ?? undefined },
@@ -5704,9 +5721,8 @@ export function ChatPage({
     view.mode === "single" || view.mode === "project" ? (
       <BrowserToggleButton
         active={active}
-        hideWhenOpen={hasConversationLayout || showBrowserOverlay}
-        holdWhileOpening={!IMMEDIATE_CONTEXT_PANEL && !showBrowserOverlay}
-        layoutControls={hasConversationLayout}
+        besideChat={hasConversationLayout}
+        overlaid={showBrowserOverlay}
       />
     ) : null;
   const settingsDockTaken = useRunSettingsDock((state) => state.slot !== null);
@@ -5716,7 +5732,63 @@ export function ChatPage({
     (view.mode === "single" ||
       (view.mode === "project" && activeThreadId != null)) &&
     Boolean(contextUsage || contextWindowKnown);
-  const panelToggleInSettings = runSettingsOpen && !isCompactLayout && !settingsDockTaken;
+  const actionsInSettings = runSettingsOpen && !isCompactLayout && !settingsDockTaken;
+  const panelOnRight = useBrowserPrefsStore((state) => state.chatSide !== "right");
+  const panelDocked = useBrowserStore((state) => state.open && !state.floating);
+  const headerActions = (
+    <>
+      {view.mode === "single" && incognito ? (
+        <SaveTemporaryChatMenu
+          className="mr-[calc(6px*var(--ui-space-scale,1))]"
+          onDiscard={toggleIncognito}
+        />
+      ) : null}
+      {view.mode === "single" ||
+      (view.mode === "project" && projectChatShownId != null) ? (
+        <ChatFilesMenu />
+      ) : null}
+      {view.mode === "single" ? <ChatViewMenu threadId={activeThreadId} /> : null}
+      {view.mode === "single" && (
+        <ChatHeaderMenu temporary={incognito} onToggleTemporary={toggleIncognito} />
+      )}
+    </>
+  );
+  const researchToggle =
+    view.mode === "single" &&
+    latestResearchRunId &&
+    latestResearchRunStatus ? (
+      <Tooltip>
+        <TooltipPrimitive.Trigger asChild={true}>
+          <button
+            type="button"
+            onClick={() => {
+              if (researchShown) {
+                if (researchTabId) useBrowserStore.getState().closeTab(researchTabId, true);
+                closeResearchPanel();
+                return;
+              }
+              setSettingsOpen(false);
+              openResearchPanel(latestResearchRunId);
+            }}
+            className="relative flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:text-white"
+            aria-label={t("chatPage.openResearchActivity")}
+            aria-pressed={researchShown}
+          >
+            <HugeiconsIcon
+              icon={Telescope02Icon}
+              className="size-icon"
+              strokeWidth={1.75}
+            />
+            {!['completed', 'failed', 'cancelled'].includes(latestResearchRunStatus) ? (
+              <span className="absolute right-1 top-1 size-1.5 rounded-full bg-primary ring-2 ring-background" />
+            ) : null}
+          </button>
+        </TooltipPrimitive.Trigger>
+        <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+          {t("chatPage.researchActivity")}
+        </TooltipContent>
+      </Tooltip>
+    ) : null;
 
   const modelInfoRepoId =
     view.mode !== "compare" && activeModelConfig && !modelLoading
@@ -5730,7 +5802,7 @@ export function ChatPage({
       value={modelConfigRequest === null && !handoffOwnsPicker}
     >
     <ComposerModelPickerContext.Provider value={composerPickerSource}>
-    <div data-chat-page-root="" className="flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background">
+    <div data-chat-page-root="" className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background">
       {/* Portaled surfaces escape the hidden wrapper, so gate them on `active`. */}
       {active && <GuidedTour {...tour.tourProps} />}
       {/* One app-level mount driven by global state, or Compare's composers each render a copy. */}
@@ -5754,7 +5826,7 @@ export function ChatPage({
         <div
           data-side-panel-inset=""
           className={cn(
-            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(2px*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
             isMobile
               ? "pl-12"
               : pinned
@@ -5764,7 +5836,7 @@ export function ChatPage({
                   : "pl-[calc(0.5rem*var(--ui-space-scale,1)+max(0px,var(--studio-mac-traffic-light-inset,0px)-var(--sidebar-width-icon,3rem)))]",
             activityDocked && "bg-transparent",
             view.mode === "compare" &&
-              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto bg-transparent pl-0 pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto bg-transparent pl-0",
           )}
         >
           <div data-wallpaper-chrome-controls="" data-chat-model-controls="" className={cn("group/chat-model-controls pointer-events-auto flex min-w-0 items-center gap-1", activityDocked && "max-w-[45%]")}>
@@ -5890,20 +5962,7 @@ export function ChatPage({
             {showContextMeter && !activityDocked ? (
               <div ref={setContextMeterHost} className="contents" />
             ) : null}
-            {view.mode === "single" && incognito ? (
-              <SaveTemporaryChatMenu
-                className="mr-[calc(6px*var(--ui-space-scale,1))]"
-                onDiscard={toggleIncognito}
-              />
-            ) : null}
-            {view.mode === "single" ||
-            (view.mode === "project" && projectChatShownId != null) ? (
-              <ChatFilesMenu />
-            ) : null}
-            {view.mode === "single" ? <ChatViewMenu threadId={activeThreadId} /> : null}
-            {view.mode === "single" && (
-              <ChatHeaderMenu temporary={incognito} onToggleTemporary={toggleIncognito} />
-            )}
+            {actionsInSettings ? null : headerActions}
             {settingsOpen && !isCompactLayout && !settingsDockTaken ? null : (
             <Tooltip>
               <TooltipPrimitive.Trigger asChild={true}>
@@ -5938,42 +5997,13 @@ export function ChatPage({
               </TooltipContent>
             </Tooltip>
             )}
-            {view.mode === "single" &&
-            latestResearchRunId &&
-            latestResearchRunStatus ? (
-              <Tooltip>
-                <TooltipPrimitive.Trigger asChild={true}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (researchShown) {
-                        if (researchTabId) useBrowserStore.getState().closeTab(researchTabId, true);
-                        closeResearchPanel();
-                        return;
-                      }
-                      setSettingsOpen(false);
-                      openResearchPanel(latestResearchRunId);
-                    }}
-                    className="relative flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:text-white"
-                    aria-label={t("chatPage.openResearchActivity")}
-                    aria-pressed={researchShown}
-                  >
-                    <HugeiconsIcon
-                      icon={Telescope02Icon}
-                      className="size-icon"
-                      strokeWidth={1.75}
-                    />
-                    {!['completed', 'failed', 'cancelled'].includes(latestResearchRunStatus) ? (
-                      <span className="absolute right-1 top-1 size-1.5 rounded-full bg-primary ring-2 ring-background" />
-                    ) : null}
-                  </button>
-                </TooltipPrimitive.Trigger>
-                <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
-                  {t("chatPage.researchActivity")}
-                </TooltipContent>
-              </Tooltip>
+            {actionsInSettings ? null : researchToggle}
+            {panelToggle && !actionsInSettings ? (
+              <span
+                aria-hidden={true}
+                className="-ms-1 w-[max(0px,calc(34px*var(--ui-space-scale,1)-var(--studio-side-panel-width,0px)))]"
+              />
             ) : null}
-            {panelToggleInSettings ? null : panelToggle}
           </div>
         </div>
 
@@ -6169,7 +6199,16 @@ export function ChatPage({
 
       <ChatSettingsPanel
         open={runSettingsOpen}
-        panelToggle={panelToggleInSettings ? panelToggle : null}
+        chatKey={nativeAttachmentTargetKey}
+        actionsBefore={actionsInSettings ? headerActions : null}
+        actionsAfter={
+          actionsInSettings ? (
+            <>
+              {researchToggle}
+              {panelToggle ? <span aria-hidden={true} className="size-[calc(30px*var(--ui-space-scale,1))]" /> : null}
+            </>
+          ) : null
+        }
         onOpenChange={(open) => {
           setSettingsOpen(open);
         }}
@@ -6214,6 +6253,15 @@ export function ChatPage({
         }}
         externalProviderType={activeExternalProviderType}
       />
+      {panelToggle ? (
+        <div
+          data-wallpaper-chrome-controls=""
+          data-chat-header-actions={actionsInSettings || (panelDocked && panelOnRight) ? undefined : ""}
+          className="pointer-events-none absolute top-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-padding-top,11px))] right-[calc(var(--studio-top-bar-end)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))] z-50 flex *:pointer-events-auto"
+        >
+          {panelToggle}
+        </div>
+      ) : null}
     </div>
     </ComposerModelPickerContext.Provider>
     </ChatComposerFocusableContext.Provider>

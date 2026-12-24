@@ -320,6 +320,8 @@ from .diffusion_memory import (
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
+    OVERSIZED_GENERATE_SETTING_LABEL,
+    offload_after_failed_render,
     refine_memory_plan_for_components,
     stream_two_tower_plan,
     refine_plan_from_loaded_weights,
@@ -424,6 +426,7 @@ from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
 from .diffusion_vae_upcast import pipeline_upcasts_keep_storage
 from .diffusion_vae_tiling import install as install_wide_vae_tiles
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
+from .windows_free_pages import make_room_for_load
 from .diffusion_gguf_exact import install_exact_dequant
 from . import diffusion_gguf_int8 as gguf_int8
 from .diffusion_gguf_lowbit import install_lowbit_iq
@@ -540,6 +543,11 @@ from .diffusion_te_preload import (
     bind_family as te_preload_bind_family,
     scoped_load as te_preload_scoped_load,
 )
+from .diffusion_te_vision import (
+    drop_pipeline_vision_tower,
+    family_drops_vision_tower,
+    vision_tower_skipped,
+)
 from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
@@ -617,6 +625,7 @@ from .diffusion_text_length import (
     ideogram4_comfy_guidance_schedule,
     ideogram4_comfy_mu_std,
     flux_t5_kwarg,
+    zimage_kwarg,
     true_cfg_needs_empty_negative,
 )
 from .diffusion_denoiser_prequant import (
@@ -4072,6 +4081,86 @@ def _controlnet_streams(state: Any) -> bool:
     )
 
 
+def _controlnet_fits_beside(state: Any, target: Any, size_mib: int, request: tuple) -> bool:
+    """Whether ``size_mib`` of ControlNet weights fit beside the model and request. Unknown, unified or U-Net: yes."""
+    from .diffusion_memory import _resident_only_hint, cuda_graph_held_bytes
+    try:
+        if _resident_only_hint(getattr(state, "variant_hint", None)):
+            return True
+        memory = reclaimable_snapshot_device_memory(target)
+        if memory.is_unified or memory.device != "cuda" or memory.free_mib is None:
+            return True
+        width, height, batch = request
+        vae = getattr(state.pipe, "vae", None)
+        # the step graphs' held memory serves this request too, else a second picture finds less room
+        free = memory.free_mib + (cuda_graph_held_bytes(_peak_device_index(state)) >> 20) - size_mib
+        call = dict(
+            device_memory = replace(memory, free_mib = max(0, free)),
+            width = width,
+            height = height,
+            batch_size = batch,
+            family = getattr(state, "variant_hint", None),
+            vae_tile_side = vae_tile_side(vae),
+            vae_sliced = vae_can_slice(vae),
+            controlnet = True,
+        )
+        plan = image_activation_verdict(**call)
+        needs = [n for n in (plan.needed_mib, plan.tiled_needed_mib) if n is not None]
+        if needs and plan.budget_mib is not None and min(needs) > plan.budget_mib:
+            return False
+        quadratic = _quadratic_attention(
+            target, getattr(state, "attention_backend", None), state.pipe
+        )
+        guard = image_activation_verdict(**call, quadratic_attention = quadratic)
+        return guard.action != ACTIVATION_REFUSE
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _controlnet_window_mib(pipe: Any) -> int:
+    """Streamed ControlNet's card memory: its prefetcher's window, else its largest adjacent block pair (one runs, one arrives)."""
+    from .diffusion_offload_prefetch import PREFETCHER_ATTR
+    try:
+        prefetcher = getattr(pipe.controlnet, PREFETCHER_ATTR, None)
+        if prefetcher is not None:
+            return int(prefetcher.window) >> 20
+        sizes = [
+            sum(p.nbytes for p in block.parameters())
+            for name, blocks in pipe.controlnet.named_children()
+            if name.endswith("transformer_blocks")
+            for block in blocks
+        ]
+        return max((sum(sizes[i : i + 2]) for i in range(len(sizes))), default = 0) >> 20
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _controlnet_request_mib(
+    pipe: Any, width: Any, height: Any, batch: int, *, streams: bool, quadratic: bool
+) -> Optional[int]:
+    """What a ControlNet adds to this request, or None where only the guard's flat price is known to hold."""
+    if quadratic:
+        return None
+    from .diffusion_memory import controlnet_denoise_mib
+
+    need = controlnet_denoise_mib(pipe, width, height, batch)
+    if need is None:
+        return None
+    return need + (_controlnet_window_mib(pipe) if streams else 0)
+
+
+def _controlnet_ram_short(size_mib: Optional[int]) -> Optional[int]:
+    from .diffusion_memory import _available_system_memory_mib
+    for retry in (True, False):
+        free = _available_system_memory_mib() if size_mib else None
+        if free is None or size_mib + 1024 <= free:
+            return None
+        if retry:
+            # on unified memory cached card memory is system memory too, so release it and re-read
+            _release_failed_load_memory()
+    return free
+
+
 def _measured_target(target: Any) -> bool:
     """Whether ``target`` is where the activation tables were measured: NVIDIA CUDA with a sub-quadratic SDPA kernel seen
     to run. Math-only attention, ROCm and an unanswered probe are not."""
@@ -4111,6 +4200,39 @@ def _guard_condition_pixels(
     if area and has_source:
         return int((1 + extra) * area * weight)
     return int(extra * EDIT_EXTRA_IMAGE_AREA * weight)
+
+
+def _whole_denoiser_mib(state: Any) -> int:
+    """Size of the denoiser a whole-module offload brings to the card for the steps, 0 for every other placement. The
+    activation guard runs while it is still in RAM and counts its room as free."""
+    if getattr(state, "offload_policy", OFFLOAD_NONE) != OFFLOAD_MODEL:
+        return 0
+    try:
+        from itertools import chain
+
+        from .diffusion_prequant import tensor_payload_bytes
+
+        denoiser = state.pipe.transformer
+        # not _module_storage_bytes: it counts torchao INT8 weights at their logical bf16 size, twice what they hold
+        return (
+            sum(tensor_payload_bytes(t) for t in chain(denoiser.parameters(), denoiser.buffers()))
+            >> 20
+        )
+    except Exception:  # noqa: BLE001 - unknown size: the guard prices the request as for any other placement
+        return 0
+
+
+def _pictures_beside_denoiser_message(
+    pictures: int, denoiser_mib: int, need_mib: int, free_mib: int
+) -> str:
+    return (
+        f"An edit with {pictures} input images needs about {(denoiser_mib + need_mib) / 1024:.1f} GB on this GPU, because "
+        f"the main part of the model ({denoiser_mib / 1024:.1f} GB) stays on it as a whole, but only about "
+        f"{free_mib / 1024:.1f} GB is free. Set Memory to Low VRAM under Advanced and press Reapply to use {pictures} "
+        "input images, or use fewer. To try anyway, turn on "
+        f"'{OVERSIZED_GENERATE_SETTING_LABEL}' under Advanced on the Images page "
+        "(API callers of /api/inference/images/generate can send allow_oversized)."
+    )
 
 
 def _area_reference_extra_mib(pipe: Any, extra_mib: int, verdict: Any, device: Any) -> int:
@@ -5248,6 +5370,7 @@ def _native_build_act_int8(
     *,
     rdna_auto_w8a8: Any,
     rdna_explicit_int8: Any,
+    discrete_auto_int8: Any = None,
 ) -> bool:
     """``act_int8`` of the load's in-place native build (W8A8 vs weight-only int8)."""
     return native_scheme == TQ_INT8 and bool(
@@ -5257,7 +5380,8 @@ def _native_build_act_int8(
             rdna_explicit_int8 is not None
             and (
                 rdna_auto_w8a8_reason(target, family) is not None
-                or rdna_explicit_w8a8_reason(target, family) is not None
+                or rdna_explicit_w8a8_reason(target, family, picked = discrete_auto_int8 is None)
+                is not None
             )
         )
     )
@@ -5272,6 +5396,7 @@ def _native_resident_cache_act(
     kind: str,
     rdna_auto_w8a8: Any,
     rdna_explicit_int8: Any,
+    discrete_auto_int8: Any = None,
     forced_offload: bool,
     lora_active: bool,
 ) -> Optional[bool]:
@@ -5304,6 +5429,7 @@ def _native_resident_cache_act(
             family,
             rdna_auto_w8a8 = rdna_auto_w8a8,
             rdna_explicit_int8 = rdna_explicit_int8,
+            discrete_auto_int8 = discrete_auto_int8,
         )
     except Exception:  # noqa: BLE001 - unanswerable: build at load, as before
         return None
@@ -6220,6 +6346,45 @@ def _qwen21_rows_tp(pipe: Any) -> bool:
         return False
 
 
+def _qwen21_rows_pairable(
+    state: Any,
+    guidance: Any = None,
+    steps: Any = None,
+    width: Any = None,
+    height: Any = None,
+) -> bool:
+    """Whether two Qwen-Image-2.1 images can render at once on this tensor-parallel load, one whole image per card
+    (``diffusion_tp2_rows``). None: the load's default. Unreadable: False, one image after the other."""
+    if getattr(getattr(state, "family", None), "name", None) != "qwen-image-2.1":
+        return False
+    pipe = getattr(state, "pipe", None)
+    if not _qwen21_rows_tp(pipe) or not _zimage_rows_nvidia(pipe):
+        return False
+    try:
+        from .diffusion_multigpu import default_request
+        from .diffusion_qwenimage21 import row_layout_supported
+        from .diffusion_tp2_rows import pair_refusal
+
+        if guidance is not None and _negative_prompt_engaged(state.family, guidance):
+            return False
+        if steps is None:
+            steps = getattr(default_request(pipe), "steps", None)
+        if _step_cache_couples_rows(state, steps) or not row_layout_supported(pipe):
+            return False
+        return pair_refusal(pipe, _qwen21_tokens(width, height)) is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _qwen21_tokens(width: Any, height: Any) -> Optional[int]:
+    """Image tokens of a canvas; None: the load's default request."""
+    if not width or not height:
+        return None
+    from .diffusion_memory import _DIT_PIXELS_PER_TOKEN
+
+    return (int(width) // _DIT_PIXELS_PER_TOKEN) * (int(height) // _DIT_PIXELS_PER_TOKEN)
+
+
 def _zimage_rows_nvidia(pipe: Any) -> bool:
     """Only measured on NVIDIA CUDA; ROCm, MPS and CPU keep the batched call."""
     try:
@@ -6331,6 +6496,30 @@ def _zimage_pair_coalesce(
         )
     except Exception:  # noqa: BLE001
         return False
+
+
+def _qwen21_pair_coalesce(
+    engine: Any,
+    state: Any,
+    guidance: Any = None,
+    *shape: Any,
+) -> bool:
+    """Concurrent requests on this load may share one prompts-list call, two at a time: a Qwen-Image-2.1 load whose
+    multi-image requests render one per card (:func:`_qwen21_rows_pairable`)."""
+    if guidance is None and shape:
+        from .diffusion_multigpu import default_request
+
+        # a request that leaves guidance out renders at the load's default
+        if getattr(default_request(state.pipe), "guided", None) is not False:
+            return False
+    if not _qwen21_rows_pairable(state, guidance, *shape):
+        return False
+    return (os.environ.get(QWEN21_ROWS_SERIAL_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def _flux3_coalesce_key(pipe: Any, prompt: str) -> Optional[tuple]:
@@ -6682,6 +6871,7 @@ class DiffusionBackend:
         # Loaded ControlNets and their from_pipe pipelines, reusing resident modules
         self._cn_models: dict[str, Any] = {}
         self._cn_pipes: dict[tuple[str, str], Any] = {}
+        self._cn_streams = False
 
     @property
     def is_loaded(self) -> bool:
@@ -7511,7 +7701,14 @@ class DiffusionBackend:
         if (
             auto
             and _has_active_lora(kwargs.get("loras"))
-            and gguf_int8.takes(fam, target, kwargs.get("gguf_filename"), kwargs.get("base_repo"))
+            and (
+                gguf_int8.takes(fam, target, kwargs.get("gguf_filename"), kwargs.get("base_repo"))
+                or not _dense_transformer_cached(
+                    kwargs.get("base_repo"),
+                    companion_files = companion_files,
+                    transformer_files = transformer_files,
+                )
+            )
         ):
             return False  # load_pipeline puts the LoRA on the stored GGUF
         # Auto pick with an uncached hosted prequant keeps the GGUF, so skip base transformer/ shards; cached shards and explicit transformer_quant still stage.
@@ -9250,8 +9447,8 @@ class DiffusionBackend:
                 files = base_files or _cached_mirror_manifest(base, _base_manifest_name(fam)),
             )
             kwargs["_fetch_base"] = fetch_base
-            # transformer/config.json is staged for every GGUF, so it proves nothing on Auto. A named precision or a
-            # baked LoRA cannot fall back to the GGUF, so its load may still fetch the weights itself.
+            # transformer/config.json is staged for every GGUF, so it proves nothing on Auto, with or without a LoRA.
+            # A named precision cannot fall back to the GGUF, so its load may still fetch the weights itself.
             weights_staged = any(_is_transformer_weight(f) for f in base_files)
             weights_on_disk = bool(base_files) and self._released_transformer_cached(fetch_base)
             kwargs["_transformer_prefetched"] = (
@@ -9260,11 +9457,8 @@ class DiffusionBackend:
                 or _local_base_transformer_present(base)
                 or (
                     any(f.startswith("transformer/") for f in base_files)
-                    and (
-                        _has_active_lora(kwargs.get("loras"))
-                        or str(kwargs.get("transformer_quant") or "").strip().lower()
-                        not in ("", "auto")
-                    )
+                    and str(kwargs.get("transformer_quant") or "").strip().lower()
+                    not in ("", "auto")
                 )
             )
             # Unsized family, first load: staging the weights must not make the dense-fit check refuse it.
@@ -9998,26 +10192,13 @@ class DiffusionBackend:
             return scheme
         if scheme != "int8":
             return None
-        from .diffusion_lora import lora_plan_files, resolve_specs
+        from .diffusion_lora import lora_sources
         from .diffusion_minimax_h3_image import hosted_dit_takes_loras
 
-        family, sources = getattr(fam, "name", None), []
-        # The download-plan route sends LoraSpec objects, the load (id, weight) pairs.
-        pairs = [(e.id, e.weight) if hasattr(e, "id") else tuple(e) for e in loras]
-        for spec in [(i, w) for (i, w) in pairs if w != 0]:
-            try:
-                files = lora_plan_files([spec], family = family, hf_token = hf_token)
-            except Exception:  # noqa: BLE001 - the Hub did not answer: a cached copy decides
-                files = {}
-            if files:
-                sources += [(repo, name) for repo, names in files.items() for name in names]
-                continue
-            try:
-                sources += [
-                    r.path for r in resolve_specs([spec], family = family, local_files_only = True)
-                ]
-            except Exception:  # noqa: BLE001 - the load names what is wrong with it
-                return None
+        try:
+            sources = lora_sources(loras, family = getattr(fam, "name", None), hf_token = hf_token)
+        except Exception:  # noqa: BLE001 - the load names what is wrong with it
+            return None
         return scheme if hosted_dit_takes_loras(sources, hf_token) else None
 
     def _outgoing_host_mib(self) -> int:
@@ -10218,7 +10399,7 @@ class DiffusionBackend:
             with diffusion_device_scope(gpu_ordinal):
                 target = self._target_for_ordinal(fam, gpu_ordinal)
                 if not dense_transformer_supported(target):
-                    if lora or balanced:
+                    if balanced:
                         return None
                     # ROCm seeds no torchao checkpoint; an explicit int8 RDNA pick still reads the hosted int8 file.
                     return self._rocm_hosted_int8_seed(
@@ -12952,6 +13133,13 @@ class DiffusionBackend:
                     family = getattr(fam, "name", None),
                     logger = logger,
                 )
+                make_room_for_load(
+                    plan,
+                    target,
+                    (repo_id, base, fetch_base),
+                    logger,
+                    check = lambda: self._raise_if_load_cancelled(_load_token),
+                )
 
                 # Raw caller request, saved before the tri-state rewrite so status still shows a declined fp8 ask.
                 transformer_quant_requested = transformer_quant
@@ -12976,7 +13164,12 @@ class DiffusionBackend:
                     and transformer_quant_auto
                     and _has_active_lora(loras)
                     and normalize_transformer_quant(transformer_quant) is not None
-                    and gguf_int8.takes(fam, target, gguf_filename, base)
+                    and (
+                        gguf_int8.takes(fam, target, gguf_filename, base)
+                        # Nothing to bake into: this device builds no INT8 model, or its 16-bit weights are not on disk.
+                        or not dense_transformer_supported(target)
+                        or not _transformer_prefetched
+                    )
                 )
                 if lora_on_stored_gguf:
                     # the render brings the adapters; the stored file takes them, no full-model bake
@@ -13035,6 +13228,7 @@ class DiffusionBackend:
                         turing_auto_int8,
                     )
                     transformer_quant = transformer_quant_pinned = TQ_INT8
+                # With a LoRA too (not ROCM_DISCRETE_LORA_KEEPS_BF16): the 16-bit model would stream in every step.
                 rocm_discrete_auto_int8 = (
                     self._rocm_discrete_auto_int8(
                         plan,
@@ -13049,12 +13243,12 @@ class DiffusionBackend:
                         fetch_base = fetch_base,
                         base_local_dir = _base_local_dir,
                         text_encoder_quant = text_encoder_quant,
+                        lora = _has_active_lora(loras),
                     )
                     if turing_auto_int8 is None
                     and transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and pipeline_seed_scheme is None
-                    and not _has_active_lora(loras)
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
                     else None
                 )
@@ -13225,6 +13419,7 @@ class DiffusionBackend:
                     kind = kind,
                     rdna_auto_w8a8 = rdna_auto_w8a8,
                     rdna_explicit_int8 = rdna_explicit_int8,
+                    discrete_auto_int8 = rocm_discrete_auto_int8,
                     forced_offload = _memory_request_forces_offload(memory_mode, cpu_offload),
                     lora_active = _has_active_lora(loras),
                 )
@@ -13294,8 +13489,8 @@ class DiffusionBackend:
                             f"{base} has a different transformer than this GGUF, so only the GGUF "
                             "itself can run it"
                         )
-                    # Baking adapters needs the dense build; staying on auto lets the load fail loudly below.
-                    if transformer_quant_pinned is None and not _has_active_lora(loras):
+                    if transformer_quant_pinned is None:
+                        loras = None  # the render puts the adapters on the stored file
                         transformer_quant = "off"
                     else:
                         transformer_quant_decline_status = RESOLVED_UNSUPPORTED
@@ -13982,14 +14177,16 @@ class DiffusionBackend:
                         and normalize_transformer_quant(transformer_quant) is not None
                         and _has_active_lora(loras)
                     ):
-                        # Baked adapters cannot ride the GGUF fallback; fail loudly.
-                        raise RuntimeError(
-                            "The requested LoRA adapters could not be applied: baking adapters "
-                            "requires the quantized (int8/fp8) transformer build, which was "
-                            "declined or failed on this device (see the server log), and the "
-                            "GGUF fallback cannot carry them. Retry without transformer_quant "
-                            "adapters, free VRAM, or pick a smaller model."
-                        )
+                        if not transformer_quant_auto:
+                            # A named precision has no GGUF fallback; fail loudly.
+                            raise RuntimeError(
+                                "The requested LoRA adapters could not be applied: baking adapters "
+                                "requires the quantized (int8/fp8) transformer build, which was "
+                                "declined or failed on this device (see the server log). Set Precision "
+                                "to Auto to put them on the GGUF file, free VRAM, or pick a smaller model."
+                            )
+                        # Auto: the render puts the adapters on the stored file, as when one is switched on later.
+                        loras = None
 
                     # GGUF reaches its verdict here; pipeline quantisation is attempted after assembly.
                     def _refuse_pinned_precision() -> None:
@@ -14409,6 +14606,7 @@ class DiffusionBackend:
                                                 kind = kind,
                                                 rdna_auto_w8a8 = rdna_auto_w8a8,
                                                 rdna_explicit_int8 = rdna_explicit_int8,
+                                                discrete_auto_int8 = rocm_discrete_auto_int8,
                                                 forced_offload = _memory_request_forces_offload(
                                                     memory_mode, cpu_offload
                                                 ),
@@ -14856,6 +15054,11 @@ class DiffusionBackend:
                                             host_bnb_load(
                                                 plan, _load_device(target), logger
                                             ) as bnb_host,
+                                            vision_tower_skipped(
+                                                family_drops_vision_tower(
+                                                    getattr(fam, "name", None)
+                                                )
+                                            ),
                                         ):
                                             pipe = pipeline_cls.from_pretrained(
                                                 _base_local_dir or fetch_base,
@@ -14867,6 +15070,7 @@ class DiffusionBackend:
                                                     pipeline_cls = pipeline_cls,
                                                 ),
                                             )
+                                        drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
                                         bnb_host.settle(pipe, logger)
                                     finally:
                                         self._stop_load_prefetch()
@@ -15274,8 +15478,13 @@ class DiffusionBackend:
                                     pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
                                         small_host, dtype
                                     )
-                                with _converted_shards_pread(
-                                    dtype, small_host, _load_device(target)
+                                with (
+                                    _converted_shards_pread(
+                                        dtype, small_host, _load_device(target)
+                                    ),
+                                    vision_tower_skipped(
+                                        family_drops_vision_tower(getattr(fam, "name", None))
+                                    ),
                                 ):
                                     pipe = pipeline_cls.from_pretrained(
                                         _base_local_dir or fetch_base,
@@ -15287,6 +15496,7 @@ class DiffusionBackend:
                                             pipeline_cls = pipeline_cls,
                                         ),
                                     )
+                                drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
                                 if small_host is not None and small_host.engaged:
                                     plan = self._apply_small_host_route(
                                         pipe,
@@ -15539,6 +15749,7 @@ class DiffusionBackend:
                                             getattr(fam, "name", None),
                                             rdna_auto_w8a8 = rdna_auto_w8a8,
                                             rdna_explicit_int8 = rdna_explicit_int8,
+                                            discrete_auto_int8 = rocm_discrete_auto_int8,
                                         ),
                                     }
                                     if native_scheme is not None
@@ -15692,6 +15903,15 @@ class DiffusionBackend:
 
                     # GGUF defaults to `default` (below quant noise floor); dense stays bit-identical `off`.
                     effective_speed = resolve_speed_mode(speed_mode, is_gguf = kind == "gguf")
+                    max_off_for_lora = (
+                        kind == "gguf"
+                        and effective_speed == SPEED_MAX
+                        and transformer_quant_engaged is None
+                        and _has_active_lora(requested_loras)
+                    )
+                    if max_off_for_lora:
+                        # A compiled transformer takes no adapters afterwards; default compiles the dequant only.
+                        effective_speed = SPEED_DEFAULT
                     _note_multigpu_default_request(
                         pipe,
                         fam,
@@ -15780,6 +16000,7 @@ class DiffusionBackend:
                         and speed_mode is None
                         and effective_speed == SPEED_OFF
                         and not comfy_compile
+                        and not _has_active_lora(loras)
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
                         and not fp16_compile_explicit_only(target)
                     ):
@@ -15788,10 +16009,12 @@ class DiffusionBackend:
                             "place of the INT8 default, which compiled from render 1 too)"
                         )
                         effective_speed = SPEED_DEFAULT
-                    # A family whose eager path is measured far slower than compiled skips the deferred profile.
+                    # A family whose eager path is measured far slower than compiled skips the deferred profile. Not with a
+                    # LoRA in the load: a compiled 16-bit model takes none, so every picture would be refused.
                     compile_first_reason = (
                         compile_from_render_one_reason(fam)
                         if speed_mode is None
+                        and not _has_active_lora(loras)
                         and effective_speed == SPEED_OFF
                         and transformer_quant_engaged is None
                         and not comfy_compile
@@ -16218,6 +16441,7 @@ class DiffusionBackend:
                             is_gguf = gguf_transformer,
                             family = family,
                             speed_mode = effective_speed,
+                            deferred = speed_deferred,
                             cache_active = cache_graph_break or cache_may_toggle,
                             cache_engaged = cache_graph_break,
                             offload_active = speed_offload,
@@ -16261,7 +16485,8 @@ class DiffusionBackend:
                             "compiled; eager torchao quant is ~30x slower than GGUF here",
                             transformer_quant_engaged,
                         )
-                    # Before the cast and placement, so the unused head is never cast or moved.
+                    # Before the cast and placement, so the unused tower is never cast or moved.
+                    drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
                     from .diffusion_text_encoder_trim import trim_text_encoder
 
                     te_trim = trim_text_encoder(
@@ -16649,6 +16874,8 @@ class DiffusionBackend:
                                 if auto_eager_reason is not None
                                 else "per-kind default"
                                 if speed_mode is None
+                                else "a LoRA is on, and Max compiles the GGUF model, which then takes no LoRA"
+                                if max_off_for_lora
                                 else "requested",
                             ),
                             "transformer_quant": (
@@ -18186,7 +18413,10 @@ class DiffusionBackend:
         )
         if supply_vae is not None:
             supply_vae(pipe_kwargs)
-        with _converted_shards_pread(dtype, None, _load_device(target, device)):
+        with (
+            _converted_shards_pread(dtype, None, _load_device(target, device)),
+            vision_tower_skipped(family_drops_vision_tower(getattr(fam, "name", None))),
+        ):
             pipe = pipeline_cls.from_pretrained(
                 base_local_dir or base,
                 **pipe_kwargs,
@@ -18197,6 +18427,7 @@ class DiffusionBackend:
                     pipeline_cls = pipeline_cls,
                 ),
             )
+        drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
         check_cancelled()
         pipe.to(device)
         return pipe
@@ -18284,21 +18515,24 @@ class DiffusionBackend:
         fetch_base: Optional[str] = None,
         base_local_dir: Optional[str] = None,
         text_encoder_quant: Optional[str] = None,
+        lora: bool = False,
     ) -> Optional[str]:
         """Reason AUTO picks native int8 for this load (int8 plan priced as an int8 request's replan), else None."""
         try:
             from .diffusion_rocm_discrete import (
-                ROCM_DISCRETE_MEASURED_FAMILIES,
+                ROCM_DISCRETE_LORA_KEEPS_BF16,
                 rocm_discrete_auto_int8_reason,
                 rocm_discrete_enabled,
+                rocm_discrete_int8_family,
             )
 
             if (
                 kind != "pipeline"
                 or plan is None
                 or not rocm_discrete_enabled()
+                or (lora and fam.name in ROCM_DISCRETE_LORA_KEEPS_BF16)
                 or getattr(target, "backend", None) != "rocm"
-                or getattr(fam, "name", None) not in ROCM_DISCRETE_MEASURED_FAMILIES
+                or not rocm_discrete_int8_family(fam, target)
                 or plan_keeps_transformer_resident(plan)
             ):
                 return None
@@ -19725,8 +19959,19 @@ class DiffusionBackend:
                 self._aux_pipes[class_name] = pipe
         return pipe
 
-    def _controlnet_pipe(self, state: _LoadState, resolved_cn: Any, cancel: threading.Event) -> Any:
-        """Built from resident pipe, no recast; ValueError if family lacks ControlNet classes."""
+    def _drop_controlnet(self) -> None:
+        self._cn_models.clear()
+        self._cn_pipes.clear()
+        _release_failed_load_memory()
+
+    def _controlnet_pipe(
+        self,
+        state: _LoadState,
+        resolved_cn: Any,
+        cancel: threading.Event,
+        request: Optional[tuple] = None,
+    ) -> Any:
+        """Built from the resident pipe, no recast; ``request`` (width, height, images) decides whether it streams."""
         fam = state.family
         pipe_cls_name = getattr(fam, "controlnet_pipeline_class", None)
         model_cls_name = getattr(fam, "controlnet_model_class", None)
@@ -19734,7 +19979,40 @@ class DiffusionBackend:
             raise ValueError(f"ControlNet is not supported for the '{fam.name}' model family.")
         import diffusers
 
+        from . import diffusion_controlnet
+
         cn_model = self._cn_models.get(resolved_cn.id)
+        streams = _controlnet_streams(state)
+        resident = cn_model is not None
+        if not resident and (self._cn_models or self._cn_pipes) and not cancel.is_set():
+            self._drop_controlnet()  # gone before the memory is read, or its weights count against this one
+        target = self._state_device_target(state) if request is not None else None
+        if request is not None and not (
+            resident
+            and (self._cn_streams or streams or _controlnet_fits_beside(state, target, 0, request))
+        ):
+            size_mib = diffusion_controlnet.weights_mib(resolved_cn, state.hf_token or None)
+            no_room = not streams and (
+                resident
+                or bool(size_mib and not _controlnet_fits_beside(state, target, size_mib, request))
+            )
+            streams = streams or no_room
+            memory = reclaimable_snapshot_device_memory(target)
+            short = _controlnet_ram_short(size_mib) if streams or memory.is_unified else None
+            if short is not None and no_room and (resident or (memory.free_mib or 0) > size_mib):
+                streams, short = False, None  # nowhere to stream from: on the card, as before
+            if short is not None and diffusion_controlnet.is_quantized_load(
+                getattr(state, "kind", None), getattr(state, "transformer_quant", None)
+            ):
+                raise ValueError(
+                    f"The ControlNet {resolved_cn.id} needs about {(size_mib + 1024) / 1024:.1f} GB of free "
+                    f"system memory beside this model, and {short / 1024:.1f} GB is free. Close other "
+                    "applications, pick a smaller ControlNet, or generate without it."
+                )
+            if resident and streams:
+                logger.info("diffusion.controlnet: no room beside this request, streaming it")
+                cn_model = None
+                self._drop_controlnet()
         if cn_model is None:
             if cancel.is_set():
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
@@ -19745,11 +20023,6 @@ class DiffusionBackend:
                 _cn_fs = evaluate_file_security(resolved_cn.path, hf_token = state.hf_token or None)
                 if _cn_fs.blocked:
                     raise ValueError(_cn_fs.reason)
-            # Keep at most one ControlNet resident, else swapping ControlNets accumulates until OOM.
-            if self._cn_models or self._cn_pipes:
-                self._cn_models.clear()
-                self._cn_pipes.clear()
-                clear_gpu_cache()
             import torch
 
             # state.dtype is the display string ("bfloat16"), so pass the real dtype and avoid a float32 load.
@@ -19771,7 +20044,6 @@ class DiffusionBackend:
             calibrated = bool(getattr(state, "calibrated_placement", False))
             from .diffusion_multigpu import is_split
 
-            streams = _controlnet_streams(state)
             if streams:
                 # the ControlNet's pin limit reads the free RAM: what the denoiser still locks must be gone from it
                 finish_background_pins(state.pipe, cancel)
@@ -19792,6 +20064,7 @@ class DiffusionBackend:
                 del cn_model
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
             self._cn_models[resolved_cn.id] = cn_model
+            self._cn_streams = streams
         key = (pipe_cls_name, resolved_cn.id)
         pipe = self._cn_pipes.get(key)
         if pipe is None:
@@ -20081,6 +20354,12 @@ class DiffusionBackend:
             invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
             if isinstance(exc, LoraSelectionError):
                 raise  # the caller's to fix (400), not a failed load (500)
+            # PEFT's words when none of the file's layers exist here
+            if "not found in the base model" in str(exc):
+                raise LoraSelectionError(
+                    f"The LoRA {name} was made for another model than {state.family.name}. "
+                    "Remove it or pick a LoRA for this model."
+                ) from exc
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
         pipe._unsloth_loras = desired
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)
@@ -20503,6 +20782,8 @@ class DiffusionBackend:
         )
         if getattr(getattr(state.pipe, "vae", None), "_unsloth_fp16_decode", False):
             speed_applied["vae_fp16_decode"] = True
+        if "rocm_weight_pitch" in state.speed_optims:
+            speed_applied["rocm_weight_pitch"] = True  # padded since picture 1
         object.__setattr__(state, "speed_mode", SPEED_DEFAULT)
         object.__setattr__(state, "speed_optims", tuple(k for k, v in speed_applied.items() if v))
         object.__setattr__(state, "speed_auto_compiled", bool(speed_applied.get("compiled")))
@@ -21124,9 +21405,9 @@ class DiffusionBackend:
                             transformer_quant = state.transformer_quant,
                         ):
                             raise ValueError(
-                                "ControlNet is not supported for this model/quantisation on the "
-                                "diffusers engine (needs a bf16 or bnb-4bit load of a family with a "
-                                "ControlNet pipeline; not GGUF-via-diffusers or torchao fp8/int8)."
+                                "ControlNet is not supported for this model on this load. It runs on "
+                                "FLUX.1 and Qwen-Image (16-bit, FP8, INT8, bitsandbytes 4-bit and GGUF on "
+                                "the Diffusers engine) and on SDXL checkpoints that are not a GGUF."
                             )
                         # Decode the control image first so a bad one 400s before any CN download, at the OUTPUT size.
                         src = decode_b64_image(cn_image_b64, mode = "RGB")
@@ -21140,7 +21421,10 @@ class DiffusionBackend:
                         except FileNotFoundError as exc:
                             # An unknown CN id -> 400, not 500 (the route maps ValueError).
                             raise ValueError(str(exc)) from exc
-                        pipe = self._controlnet_pipe(state, resolved_cn, cancel)
+                        cn_batch = _activation_guard_batch(chunk_jobs(jobs, batch_size))
+                        pipe = self._controlnet_pipe(
+                            state, resolved_cn, cancel, (width, height, cn_batch)
+                        )
                         workflow = "controlnet"
                         cn_scale, cn_gstart, cn_gend = cn_strength, cn_gs, cn_ge
                         # Flux Union CN selects its head by an integer control_mode; map the type.
@@ -21394,8 +21678,24 @@ class DiffusionBackend:
                     and _hires_pass is None
                     and self._zimage_rows_pairs(state, guidance, width, height, steps)
                 )
-                # FLUX.2 pads every prompt to one length, so any two rows pair there too.
-                any_pairs = zimage_pairs or (rows_pairs and state.family.name == "flux.2-klein")
+                qwen21 = state.family.name == "qwen-image-2.1"
+                if qwen21:
+                    from . import diffusion_tp2_rows
+
+                    plain = workflow == "txt2img" and _hires_pass is None
+                    rows_pairs = (
+                        rows_alone
+                        and plain
+                        and _qwen21_rows_pairable(state, guidance, steps, width, height)
+                    )
+                    if not rows_pairs:
+                        diffusion_tp2_rows.make_room(
+                            state.pipe, _qwen21_tokens(width, height), plain, logger
+                        )
+                # Any two rows pair there too: FLUX.2 pads every prompt to one length, Qwen-Image-2.1 keeps each row's own.
+                any_pairs = zimage_pairs or (
+                    rows_pairs and state.family.name in ("flux.2-klein", "qwen-image-2.1")
+                )
                 if rows_alone:
                     logger.info(
                         "diffusion.rows_alone: %d images render one per call%s (%s)",
@@ -21424,9 +21724,11 @@ class DiffusionBackend:
                     ),
                 )
                 # Qwen-Image-2.1 lays out a batch from one row: prompts of different text lengths render apart.
+                # Tensor-parallel pairs do not: each row runs with its own length.
                 from .diffusion_qwenimage21 import text_length_runs
 
-                chunks = [run for chunk in chunks for run in text_length_runs(pipe, chunk)]
+                if not (qwen21 and rows_pairs):
+                    chunks = [run for chunk in chunks for run in text_length_runs(pipe, chunk)]
                 # SD / SDXL chunked encode pads a batch to its longest prompt: equal chunk counts only.
                 chunks = [
                     run
@@ -21521,6 +21823,9 @@ class DiffusionBackend:
                     guard_quadratic = _quadratic_attention(
                         guard_target, getattr(state, "attention_backend", None), pipe
                     )
+                    if guard_quadratic and edit_takes_extra_images(fam):
+                        # the measured price of a picture holds only where attention memory grows linearly
+                        guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
                     guard_cfg, extra_mib = split_aware_request_extra(
                         state.pipe,
                         guard_cfg,
@@ -21547,6 +21852,11 @@ class DiffusionBackend:
                         ),
                         step_cache = auto_step_cache_on,
                     )
+                    if workflow == "controlnet" and getattr(
+                        state.pipe, "_unsloth_measured_reserve", None
+                    ):
+                        # the measured reserve never saw the ControlNet blocks that stream beside the denoiser
+                        extra_mib = int(extra_mib) + _controlnet_window_mib(pipe)
                     if guard_kv_mib and getattr(state.pipe, "_unsloth_measured_reserve", None):
                         # the measured reserve never saw the cache: stream that much more of the denoiser
                         extra_mib = int(extra_mib) + guard_kv_mib
@@ -21606,6 +21916,17 @@ class DiffusionBackend:
                         except Exception:  # noqa: BLE001 - unknown keeps the flat estimate
                             guard_measured = None
 
+                    guard_controlnet_mib = None
+                    if workflow == "controlnet":
+                        guard_controlnet_mib = _controlnet_request_mib(
+                            pipe,
+                            guard_width,
+                            guard_height,
+                            guard_batch,
+                            streams = self._cn_streams,
+                            quadratic = guard_quadratic,
+                        )
+
                     def _guard_kwargs() -> dict:
                         return dict(
                             # Not the settled snapshot: its empty_cache() is wrong per generation (re-mallocs activations).
@@ -21629,10 +21950,34 @@ class DiffusionBackend:
                             ),
                             controlnet = workflow == "controlnet" and control_pil is not None,
                             measured_activation = guard_measured,
+                            controlnet_mib = guard_controlnet_mib,
                             persistent_mib = guard_kv_mib,
                             conditioned_denoise_mib = guard_flux3_denoise,
                             logger = logger,
                         )
+
+                    pictures_refusal = None
+                    whole_mib = (
+                        _whole_denoiser_mib(state)
+                        if ref_extra and edit_takes_extra_images(fam)
+                        else 0
+                    )
+                    if whole_mib:
+                        probe = {k: v for k, v in _guard_kwargs().items() if k != "logger"}
+                        fits = image_activation_verdict(**probe)
+                        need_mib = int(fits.tiled_needed_mib or fits.needed_mib or 0)
+                        free_mib = probe["device_memory"].free_mib
+                        if free_mib is not None and whole_mib + need_mib > int(free_mib):
+                            # The measured price does not fit beside the denoiser: the guard below decides by the flat
+                            # one, which lets a second picture through and stops a third (measured at 12 GB).
+                            guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
+                            if (
+                                fits.action != ACTIVATION_REFUSE
+                                and state.memory_mode != MEMORY_MODE_LOW_VRAM
+                            ):
+                                pictures_refusal = _pictures_beside_denoiser_message(
+                                    1 + len(ref_extra), whole_mib, need_mib, int(free_mib)
+                                )
 
                     if extra_mib > 0 and guard_reference_pixels > 0:
                         reference_need = load_covered_reference_need_mib(
@@ -21758,7 +22103,12 @@ class DiffusionBackend:
                     guard_kwargs = _release_graphs_for_guard(
                         state, guard_kwargs, _guard_kwargs, logger
                     )
-                    verdict = raise_on_image_activation_shortfall(**guard_kwargs)
+                    try:
+                        verdict = raise_on_image_activation_shortfall(**guard_kwargs)
+                    except ImageActivationShortfallError:
+                        if pictures_refusal is None:
+                            raise
+                        raise ImageActivationShortfallError(pictures_refusal) from None
                     if _hires_pass is not None and _hires_pass.preflight is not None:
                         _hires_pass.preflight(guard_kwargs)
                     _guard_layer_cards(
@@ -22219,9 +22569,11 @@ class DiffusionBackend:
                             if isinstance(chunk_kwargs.get("negative_prompt"), list):
                                 chunk_kwargs["negative_prompt"] = chunk_kwargs["negative_prompt"][0]
                         # Per chunk, since a prompts list varies in length.
-                        t5_len = flux_t5_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
-                        if t5_len is not None:
-                            chunk_kwargs["max_sequence_length"] = t5_len
+                        text_len = flux_t5_kwarg(
+                            state.family.name, pipe, call_params, chunk_kwargs
+                        ) or zimage_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
+                        if text_len is not None:
+                            chunk_kwargs["max_sequence_length"] = text_len
                         # A step cache keys residuals on cond/uncond context, which a graph key cannot see.
                         if state.cuda_graphs:
                             cuda_graph.set_bypass(
@@ -22366,6 +22718,13 @@ class DiffusionBackend:
                                     pipe, len(chunk), rows_pair = zimage_pairs and len(chunk) == 2
                                 ),
                                 flux3_rows_pair_render(state.pipe, rows_pairs and len(chunk) == 2),
+                                (
+                                    diffusion_tp2_rows.pair_render(
+                                        state.pipe, rows_pairs and len(chunk) == 2, logger
+                                    )
+                                    if qwen21
+                                    else nullcontext()
+                                ),
                                 decode_phase(pipe, _enter_decode_phase),
                                 _completed_step_poller(_pump),
                                 family_render_cudnn_scope(state.family, state.device),
@@ -22384,11 +22743,23 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
+                            # state.pipe owns the hooks: a workflow pipe's own cleanup (a stop's too) moves nothing
+                            if pipe is not state.pipe or not isinstance(exc, StopRequested):
+                                offload_after_failed_render(
+                                    state.pipe, state.offload_policy, logger
+                                )
                             oom = is_oom_error(exc)
                             graphs_held = oom and cuda_graph.holds_any_graph(state.cuda_graphs)
                             if oom:
                                 # Drop graphs on ANY OOM before the split decision: empty_cache() cannot reclaim a graph pool.
                                 cuda_graph.reset_all(state.cuda_graphs)
+                                if qwen21 and diffusion_tp2_rows.release(
+                                    state.pipe,
+                                    "a render ran out of memory",
+                                    for_good = True,
+                                    logger = logger,
+                                ):
+                                    graphs_held = True  # as much given back: a single image gets its retry too
                             from .diffusion_batched import oom_split_blocked
 
                             if oom and not cancel.is_set() and rocm_card_room.give_up(state.device):
@@ -22440,7 +22811,7 @@ class DiffusionBackend:
                                 gen.total_steps += shown
                                 note_rows = 0  # its step time spans two attempts
                                 logger.warning(
-                                    "diffusion.generate: single image hit OOM with CUDA graphs held; dropped them and "
+                                    "diffusion.generate: single image hit OOM with CUDA graphs or whole blocks held; dropped them and "
                                     "retrying once"
                                 )
                                 continue
@@ -22744,6 +23115,9 @@ class DiffusionBackend:
         policy = self.request_batching()
         if policy is None:
             return None
+        if policy["mode"] == "serial" and not has_loras and _qwen21_pair_coalesce(self, state):
+            from .diffusion_tp2_rows import pair_key
+            return pair_key(), False
         flux2_pairs = policy["mode"] == "serial" and _flux2_rows_pairable(state)
         if policy["mode"] == "serial" and not flux2_pairs:
             if _zimage_pair_coalesce(self, state):
@@ -22829,8 +23203,8 @@ class DiffusionBackend:
         """With :meth:`_flux3_rows_alone`: on a two-card load whose batch split can run, rows go to the denoiser two
         at a time and each card renders one at batch 1 with a single render's shapes (the same image as one card),
         instead of each image taking the token split alone. Not with guidance: its branches take the replica.
-        FLUX.3 and FLUX.2 Klein only: Z-Image and Qwen-Image-2.1 have no batch split, so a pair would run both rows
-        on one card."""
+        FLUX.3 and FLUX.2 Klein only: Z-Image has no batch split, so a pair would run both rows on one card;
+        Qwen-Image-2.1 pairs under tensor parallel (:func:`_qwen21_rows_pairable`)."""
         if getattr(getattr(state, "family", None), "name", None) == "flux.2-klein":
             return _flux2_rows_pairable(state, guidance)
         if not is_flux3_family(getattr(state, "family", None)):
@@ -22940,6 +23314,7 @@ class DiffusionBackend:
                 _flux3_pair_coalesce(self, state, guidance)
                 or _flux2_rows_pairable(state, guidance, steps, width, height)
                 or _zimage_pair_coalesce(self, state, guidance, width, height, steps)
+                or _qwen21_pair_coalesce(self, state, guidance, steps, width, height)
             ):
                 from .image_request_batching import batch_max
 
