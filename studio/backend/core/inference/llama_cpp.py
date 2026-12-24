@@ -17306,9 +17306,8 @@ _PIN_OPT_INS = (
         expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
     ),
-    # The window layers read only the cells of the window, not the cache of every slot. One R9700, F16 K/V, time per step after a
-    # 16K prompt: Gemma-3-12B -11%, Gemma-4-26B -8%; short chats and prompts of 1K to 32K level, KLD to off below 0.001.
-    # Other sizes, models and Radeon generations stay as they are.
+    # Window layers read only their own window, not every slot's cells. One R9700, time per step after a 16K prompt:
+    # Gemma-3-12B -11%, Gemma-4-26B -9%; short chats and prompt speed level. Nothing else was measured.
     _PinOptIn(
         "LLAMA_SWA_KV_MAX",
         "UNSLOTH_SWA_KV_MAX",

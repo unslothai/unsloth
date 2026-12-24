@@ -347,7 +347,6 @@ def _sized_gguf(
     width: int,
     mtp_layers: int = 1,
 ) -> str:
-    """A GGUF header with an architecture, an embedding length and MTP layers only."""
     name = arch.encode()
     out = b"GGUF" + struct.pack("<IQQ", 3, 0, 3)
     out += struct.pack("<Q", 20) + b"general.architecture" + struct.pack("<IQ", 8, len(name)) + name
