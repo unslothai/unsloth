@@ -58,7 +58,7 @@ ALL = (
     "GGML_CUDA_POOL_CROSS_FLUSH",
     "GGML_HIP_MMVQ_WIDE",
     "GGML_HIP_MMVQ_MULTI",
-    "GGML_HIP_MMVQ_MULTI",  # Qwen3.8-27B
+    "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_DENSE_UNROLL",
     "GGML_HIP_MMVQ_DENSE_UNROLL",  # gfx1200 row
     "GGML_CUDA_MOE_REDUCE_COL_GRID",
@@ -346,7 +346,6 @@ def _sized_gguf(
     width: int,
     mtp_layers: int = 1,
 ) -> str:
-    """A GGUF header with an architecture, an embedding length and MTP layers only."""
     name = arch.encode()
     out = b"GGUF" + struct.pack("<IQQ", 3, 0, 3)
     out += struct.pack("<Q", 20) + b"general.architecture" + struct.pack("<IQ", 8, len(name)) + name
@@ -1220,7 +1219,6 @@ def test_hip_mmvq_wide_qwen38_27b_mtp_on_one_gfx1201_card_only(tmp_path, monkeyp
         {"n_gpus": 2},
     ):
         assert _run(binary, [*MTP, *model], **{**r9700, **change}) == off
-    # Without WIDE, by the user or by the switch, there is no MULTI either.
     assert _run(binary, [*MTP, *model], env = {HIP_WIDE: "0"}, **r9700) == ([], {HIP_WIDE: "0"})
     monkeypatch.setenv("UNSLOTH_HIP_MMVQ_WIDE", "off")
     assert _run(binary, [*MTP, *model], **r9700) == off

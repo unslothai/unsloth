@@ -16461,7 +16461,6 @@ def _hip_prompt_gfx11_moe(arch: str, cmd: Sequence[str], env: Mapping[str, str])
 def _argv_gguf_ints_match(
     cmd: Sequence[str], env: Mapping[str, str], want: Mapping[str, int]
 ) -> bool:
-    """The launch's GGUF header holds every value of ``want``; False if unreadable."""
     model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
     if not model:
         return False
@@ -16641,7 +16640,7 @@ def _cpu_has_avx512_vnni() -> bool:
 
 
 def _qwen35_27b_with_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Qwen3.8-27B and the same-shaped Qwen3.5 / 3.6-27B MTP files, whole on the card (measured on Linux only)."""
+    """Qwen3.8-27B and same-shaped Qwen3.5/3.6-27B MTP files, fully on the card; measured on Linux only."""
     return (
         sys.platform.startswith("linux")
         and _argv_fully_gpu_resident(cmd, env)
@@ -17024,7 +17023,7 @@ _PIN_OPT_INS = (
         single_gpu = False,
         when = _argv_keeps_projector_on_gpu,
     ),
-    # unslothai/llama.cpp#916, measured with MULTI: Qwen3.8-27B MTP, one R9700, time per step -10%, KLD unchanged.
+    # unslothai/llama.cpp#916, measured with MULTI on Qwen3.8-27B MTP, one R9700.
     _PinOptIn(
         "GGML_HIP_MMVQ_WIDE",
         "UNSLOTH_HIP_MMVQ_WIDE",
@@ -17046,7 +17045,6 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
     ),
-    # Measured only together with WIDE.
     _PinOptIn(
         "GGML_HIP_MMVQ_MULTI",
         "UNSLOTH_HIP_MMVQ_MULTI",
