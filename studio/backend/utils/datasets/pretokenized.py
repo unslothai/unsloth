@@ -164,6 +164,13 @@ def _raise_bad_mask_values(row_index):
     )
 
 
+def _raise_missing_input_ids(row_index):
+    raise ValueError(
+        f"Pre-tokenized dataset: row {row_index} has missing or empty 'input_ids'. "
+        "Every row must contain at least one token."
+    )
+
+
 def _raise_null_values(column, row_index):
     raise ValueError(
         f"Pre-tokenized dataset: row {row_index} has a missing (null) value inside '{column}'. "
@@ -215,6 +222,10 @@ def _check_arrow_rows(table, row_offset, vocab_size, masks, labels) -> bool:
 
     ids = table.column("input_ids")
     lengths = pc.list_value_length(ids)
+    # A whole null list or an empty list contributes no flattened values to later checks.
+    missing = pc.index(pc.equal(lengths.fill_null(0), 0), True).as_py()
+    if missing != -1:
+        _raise_missing_input_ids(row_offset + missing)
     for name in masks:
         # An all-null or scalar column has no list kernel: reject it with the same error.
         kind = table.column(name).type
@@ -354,6 +365,8 @@ def prepare_pretokenized_dataset(
                     if isinstance(out[c][i], (list, tuple)) and None in out[c][i]:
                         _raise_null_values(c, row_index)
                 ids = out["input_ids"][i]
+                if ids is None or not ids:
+                    _raise_missing_input_ids(row_index)
                 if vocab_size and ids:
                     low, high = min(ids), max(ids)
                     if low < 0 or high >= vocab_size:

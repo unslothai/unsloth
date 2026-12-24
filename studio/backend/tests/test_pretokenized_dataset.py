@@ -779,6 +779,41 @@ def test_prepare_refuses_null_values_in_token_columns(rows, column, streaming):
         list(prepare_pretokenized_dataset(ds, max_seq_length = 8))
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("bad_row", [None, []])
+def test_prepare_refuses_missing_or_empty_input_ids_after_detection_sample(
+    bad_row, streaming, monkeypatch
+):
+    import utils.datasets.pretokenized as pretokenized
+
+    # Detection probes 20 rows; preparation must still reject a later invalid training row.
+    # Force small Arrow slices so the error names the original row, not its slice index.
+    monkeypatch.setattr(pretokenized, "_CHECK_BATCH_TOKENS", 6)
+    ds = Dataset.from_dict({"input_ids": [[1, 2, 3] for _ in range(20)] + [bad_row]})
+    if streaming:
+        ds = ds.to_iterable_dataset()
+    assert is_pretokenized_dataset(ds)
+    with pytest.raises(ValueError, match = r"row 20 .*missing or empty 'input_ids'"):
+        list(prepare_pretokenized_dataset(ds, max_seq_length = 8, vocab_size = 100))
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_prepare_keeps_a_valid_single_token_after_detection_sample(streaming):
+    ds = Dataset.from_dict({"input_ids": [[1, 2, 3] for _ in range(20)] + [[0]]})
+    if streaming:
+        ds = ds.to_iterable_dataset()
+    assert is_pretokenized_dataset(ds)
+    assert list(prepare_pretokenized_dataset(ds, max_seq_length = 8, vocab_size = 100))[-1] == {
+        "input_ids": [0]
+    }
+
+
+def test_prepare_keeps_zero_row_typed_dataset():
+    features = Dataset.from_dict({"input_ids": [[1, 2, 3]]}).features
+    ds = Dataset.from_dict({"input_ids": []}, features = features)
+    assert prepare_pretokenized_dataset(ds, max_seq_length = 8, vocab_size = 100) is ds
+
+
 def test_mlx_vocab_size_reads_the_input_embedding_table():
     from types import SimpleNamespace as NS
 
