@@ -130,6 +130,21 @@ test("a stream that finished or was cut is not reopened", () => {
 
 test("every run says whether it continues a reply before it is marked running", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
-  const note = adapter.indexOf("noteContinuedText(readContinuationRequest(runConfig)?.partial");
+  const note = adapter.search(
+    /noteContinuedText\(\s*unstable_threadId \?\? useChatRuntimeStore\.getState\(\)\.activeThreadId,\s*readContinuationRequest\(runConfig\)/,
+  );
   assert.ok(note > 0 && note < adapter.indexOf("setThreadRunning(threadKey, true"));
+});
+
+test("a chat never reads the text another chat's run continues", () => {
+  const bridge = loadWithStubs<typeof import("../src/features/chat/voice/voice-loop-bridge.ts")>(
+    new URL("../src/features/chat/voice/voice-loop-bridge.ts", import.meta.url),
+    { react: { useSyncExternalStore: () => false } },
+  );
+  bridge.noteContinuedText("main", "");
+  bridge.noteContinuedText("side", "One. Two");
+  assert.equal(bridge.getContinuedText("main"), "");
+  assert.equal(bridge.getContinuedText("side"), "One. Two");
+  bridge.noteContinuedText("side", "");
+  assert.equal(bridge.getContinuedText("side"), "");
 });

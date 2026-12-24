@@ -1346,7 +1346,7 @@ export const VoiceEngine: FC = () => {
       const msgs = auiRef.current.thread().getState().messages;
       const tail = lastOf(msgs);
       const spoken = spokenReplyRef.current;
-      const continued = withoutAudioPlayer(getContinuedText()).trimEnd();
+      const continued = withoutAudioPlayer(getContinuedText(useChatRuntimeStore.getState().activeThreadId)).trimEnd();
       if (spoken && spoken.text !== continued && tail?.role === "assistant" && tail.id === spoken.id && latestAssistantText() === spoken.text) {
         voiceTrace("engine.runFlicker", { id: tail.id });
         runFlickerRef.current = true;
