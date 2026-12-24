@@ -3333,6 +3333,13 @@ def splice_resumed_thought(prefix: str, thought: str) -> str:
     return f"{prefix}{_THINK_OPEN}{thought}"
 
 
+def _keep_partial_ending(prompt: str, partial: str) -> str:
+    """A template that trims its turns drops the whitespace a partial ends in, and the reply, which is
+    joined to the partial, would write it a second time."""
+    ending = partial[len(partial.rstrip()) :]
+    return prompt if not ending or prompt[-1:].isspace() else f"{prompt}{ending}"
+
+
 def render_prompt_with_boundary(
     processor,
     messages: list,
@@ -3353,13 +3360,14 @@ def render_prompt_with_boundary(
             messages, add_generation_prompt = True, tokenize = False, **extra
         )
     try:
-        return processor.apply_chat_template(
+        prompt = processor.apply_chat_template(
             messages,
             add_generation_prompt = False,
             continue_final_message = True,
             tokenize = False,
             **extra,
         )
+        return _keep_partial_ending(prompt, partial)
     except TypeError:
         prefix = processor.apply_chat_template(
             messages[:-1], add_generation_prompt = True, tokenize = False, **extra
@@ -3555,7 +3563,8 @@ def apply_chat_template_for_generation(
         if _resumes_thought:
             return _render_thought_continuation(msgs, typeerror_fallback)
         try:
-            return _render(msgs, typeerror_fallback = typeerror_fallback)
+            prompt = _render(msgs, typeerror_fallback = typeerror_fallback)
+            return _keep_partial_ending(prompt, _continue_text) if _continuing else prompt
         except TypeError:
             if not _continuing:
                 raise

@@ -327,3 +327,30 @@ def test_a_continued_reply_decodes_after_the_end_of_the_prompt(name, cut):
     assert source.decode(before) + "".join(text for text, _ in streamer.chunks) == source.decode(
         ids
     )
+
+
+@pytest.mark.parametrize("name", sorted(_TOKENIZERS))
+@pytest.mark.parametrize("stop", [None, ["ZZZ"]])
+@pytest.mark.parametrize(
+    "before, reply", [("for cell", " in rows"), ("done 😀", "😀 yes"), ("a", "b c")]
+)
+def test_a_continued_reply_decodes_as_a_text_that_goes_on(name, stop, before, reply):
+    """A prompt that ends in a byte piece must not swallow the reply's own bytes, nor a stop string the space."""
+    from core.inference.inference import _StopSequenceStreamer
+
+    source = _TOKENIZERS[name]()
+    prompt = source.encode(before, add_special_tokens = False)
+    lead = source.encode("a", add_special_tokens = False)
+    after = source.encode("a" + reply, add_special_tokens = False)
+    if after[: len(lead)] != lead:
+        pytest.skip("the reply's first piece merges with the letter before it")
+    streamer = _Incremental(source, skip_prompt = True)
+    streamer.continued = True
+    wrapped = _StopSequenceStreamer(streamer, stop)
+    wrapped.put(torch.tensor([prompt]))
+    for token_id in after[len(lead) :]:
+        wrapped.put(torch.tensor([token_id]))
+    wrapped.end()
+    whole = source.decode(after)[len(source.decode(lead)) :]
+    assert whole == reply or name == "metaspace"  # its decoder has no byte fallback
+    assert "".join(text for text, _ in streamer.chunks) == whole

@@ -26,7 +26,7 @@ from core.inference.lfm3_speech import (
     split_for_speech,
 )
 from core.inference import context_refusal
-from core.inference.incremental_decode import IncrementalDecode
+from core.inference.incremental_decode import IncrementalDecode, id_before as _id_before
 from core.inference.native_tool_tokens import (
     NativeToolTokenDecoder,
     closes_an_open_envelope,
@@ -2366,6 +2366,11 @@ def _resumes_thought(messages, continue_final_message) -> bool:
     )
 
 
+def _goes_on_in_a_text(messages, continue_final_message) -> bool:
+    """The reply begins inside a text or a thought of the prompt, not as one of its own."""
+    return bool(continue_final_message and trailing_assistant_resume_kind(messages))
+
+
 def _keeps_prefilled_think_close(tokenizer, prompt, reasoning_channel_markers) -> bool:
     """Whether a plain reply must keep a special ``</think>`` to close the ``<think>`` its prompt opened."""
     from core.inference.chat_template_helpers import detect_think_prefill
@@ -2996,15 +3001,6 @@ def _mlx_stream_detokenizer(source):
         logger.debug("MLX streaming detokenizer unavailable (%s)", exc)
         return None
     return independent
-
-
-def _id_before(tokenizer) -> Optional[int]:
-    """An id of a letter, to decode the first piece of a continued reply after."""
-    try:
-        return int(tokenizer.encode("a", add_special_tokens = False)[-1])
-    except Exception as exc:  # noqa: BLE001 -- third-party tokenizers vary; the space is lost as before
-        logger.debug("MLX: no id to decode a continued reply after (%s)", exc)
-        return None
 
 
 def _begin_inside_a_text(detokenizer, tokenizer) -> None:
@@ -9260,6 +9256,7 @@ class MLXInferenceBackend:
                 keeps_think_close = False
         # Not the request flag: a later tool-loop pass keeps it but renders an ordinary post-tool prompt.
         _resumed_partial = bool(continue_final_message and trailing_assistant_text(messages))
+        _goes_on = _goes_on_in_a_text(messages, continue_final_message)
         if seed is None:
             sampler = make_sampler(
                 temp = temperature,
@@ -9315,7 +9312,7 @@ class MLXInferenceBackend:
                 native_token_decoder,
                 self._tokenizer,
                 stop_token_ids,
-                continued = _resumed_partial,
+                continued = _goes_on,
             )
             if preserve_native_channels
             else None
@@ -9325,7 +9322,7 @@ class MLXInferenceBackend:
             reply_text = None
         elif native_token_decoder is not None:
             reply_text = _ReplyText(
-                after = _id_before(self._tokenizer) if _resumed_partial else None,
+                after = _id_before(self._tokenizer) if _goes_on else None,
                 decoder = native_token_decoder,
                 stop_ids = stop_token_ids,
                 prefix = think_prefix,
@@ -9346,7 +9343,7 @@ class MLXInferenceBackend:
                         else {}
                     ),
                 ),
-                after = _id_before(self._tokenizer) if _resumed_partial else None,
+                after = _id_before(self._tokenizer) if _goes_on else None,
             )
         normalizer = (
             make_reasoning_normalizer(
@@ -9597,7 +9594,7 @@ class MLXInferenceBackend:
 
         if prompt_ids is not None:
             prompt, reasoning_channel_markers, think_prefix = list(prompt_ids), None, ""
-            _resumed_partial = False
+            _resumed_partial = _goes_on = False
             preserve_native_channels = False
             keeps_think_close = False
             constraint = _raw_prompt_constraint(grammar, self._tokenizer)
@@ -9613,6 +9610,7 @@ class MLXInferenceBackend:
             prompt = render_result.prompt
             reasoning_channel_markers = render_result.reasoning_channel_markers
             _resumed_partial = bool(continue_final_message and trailing_assistant_text(messages))
+            _goes_on = _goes_on_in_a_text(messages, continue_final_message)
 
             preserve_native_channels = reasoning_channel_markers is not None
             keeps_think_close = _keeps_prefilled_think_close(
@@ -9705,7 +9703,7 @@ class MLXInferenceBackend:
                 native_token_decoder,
                 self._tokenizer,
                 stop_token_ids,
-                continued = _resumed_partial,
+                continued = _goes_on,
             )
             if preserve_native_channels
             else None
@@ -9715,7 +9713,7 @@ class MLXInferenceBackend:
             decode = None
         elif native_token_decoder is not None:
             decode = _ReplyText(
-                after = _id_before(self._tokenizer) if _resumed_partial else None,
+                after = _id_before(self._tokenizer) if _goes_on else None,
                 decoder = native_token_decoder,
                 stop_ids = stop_token_ids,
                 prefix = think_prefix,
@@ -9734,7 +9732,7 @@ class MLXInferenceBackend:
                         else {}
                     ),
                 ),
-                after = _id_before(self._tokenizer) if _resumed_partial else None,
+                after = _id_before(self._tokenizer) if _goes_on else None,
             )
         if max_new_tokens is None:
             max_tokens = self._unset_generation_budget(prompt, prompt_ids)
@@ -10129,6 +10127,7 @@ class MLXInferenceBackend:
                     preserved_tokens = reasoning_control_tokens(markers),
                 )
         _continued = bool(continue_final_message and trailing_assistant_text(messages))
+        _goes_on = _goes_on_in_a_text(messages, continue_final_message)
         normalizer = (
             make_reasoning_normalizer(
                 markers,
@@ -10220,10 +10219,10 @@ class MLXInferenceBackend:
                 token_decoder,
                 self._tokenizer,
                 _mlx_stop_token_ids(self._tokenizer, self._model),
-                continued = _continued,
+                continued = _goes_on,
             )
             _require_row_detokenizer(streamed)
-        elif _continued:
+        elif _goes_on:
             raise RowRefused("the batch drops the space a continued reply begins with")
 
         return _VLMRowPlan(
@@ -10313,6 +10312,7 @@ class MLXInferenceBackend:
                 and decoder_preserves_token(self._tokenizer, "</think>"),
             )
         vlm_continued = bool(continue_final_message and trailing_assistant_text(messages))
+        goes_on = _goes_on_in_a_text(messages, continue_final_message)
         # Matched on the sampled text, for the reason _generate_text gives.
         sequences = _mlx_stop_sequences(stop)
         stopped = False
@@ -10472,7 +10472,7 @@ class MLXInferenceBackend:
                 vlm_token_decoder,
                 self._tokenizer,
                 vlm_stop_ids,
-                continued = vlm_continued,
+                continued = goes_on,
             )
             if vlm_token_decoder is not None
             else None
@@ -10611,15 +10611,19 @@ class MLXInferenceBackend:
                         ) as responses,
                         _vlm_prefill_scope(live, session),
                     ):
-                        decodes = prompt_ids is not None or (
-                            vlm_continued and vlm_streamed_text is None
-                        )
+                        decodes = prompt_ids is not None or (goes_on and vlm_streamed_text is None)
                         raw_ids = [] if decodes else None
+                        # Unlike the runtime's text, a decode shows a stop id the tokenizer calls text.
+                        unshown = (
+                            _mlx_stop_token_ids(self._tokenizer, self._model)
+                            if decodes and goes_on
+                            else ()
+                        )
                         raw_text = (
                             _ReplyText(
                                 self._tokenizer,
                                 dict(skip_special_tokens = True, clean_up_tokenization_spaces = False),
-                                after = _id_before(self._tokenizer) if vlm_continued else None,
+                                after = _id_before(self._tokenizer) if goes_on else None,
                             )
                             if raw_ids is not None
                             else None
@@ -10646,7 +10650,9 @@ class MLXInferenceBackend:
                                             self._tokenizer,
                                         )
                                     )
-                                decoded = raw_text.feed(raw_ids[-1]).rstrip("\ufffd")
+                                if raw_ids[-1] not in unshown:
+                                    raw_text.feed(raw_ids[-1])
+                                decoded = raw_text.text.rstrip("\ufffd")
                                 token_text = (
                                     decoded[len(sampled) :] if decoded.startswith(sampled) else ""
                                 )

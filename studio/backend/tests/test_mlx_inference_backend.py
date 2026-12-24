@@ -8911,6 +8911,58 @@ def _drive_vlm_generation(
     return seen
 
 
+@pytest.mark.parametrize(
+    "partial", [{"content": "for cell"}, {"content": "", "reasoning_content": "for"}]
+)
+@pytest.mark.parametrize("vision", [False, True])
+def test_a_continued_reply_or_thought_keeps_its_first_space(monkeypatch, vision, partial):
+    """SentencePiece drops the space of a decode's first piece, and mlx-vlm's text that of the reply."""
+    from core.inference import mlx_inference
+
+    pieces = {1: "a", 2: " in", 3: " rows", 9: "<end>"}
+
+    class _Pieces:
+        eos_token_id = 9
+        chat_template = "x"
+        bos_token = None
+        all_special_tokens = ()
+
+        def encode(
+            self,
+            text,
+            add_special_tokens = True,
+        ):
+            return [1]
+
+        def decode(self, ids, **_kwargs):
+            return "".join(pieces[int(i)] for i in ids).removeprefix(" ")
+
+    def reply(messages, **request):
+        if vision:
+            backend = mlx_inference.MLXInferenceBackend()
+            _drive_vlm_generation(backend, monkeypatch)
+            backend._tokenizer = _Pieces()
+            stream = [
+                SimpleNamespace(text = text, token = token, generation_tokens = n, prompt_tokens = 3)
+                for n, (token, text) in enumerate([(2, "in"), (3, " rows"), (9, "")], 1)
+            ]
+            monkeypatch.setattr(
+                sys.modules["mlx_vlm"], "stream_generate", lambda *_a, **_k: iter(stream)
+            )
+        else:
+            backend = _install_fake_text_stack(monkeypatch, {"generated": [2, 3], "hi": [1]}, [])
+            backend._tokenizer = _Pieces()
+        monkeypatch.setattr(mlx_inference, "_think_prefix", lambda *_a, **_k: "")
+        return list(backend.generate_chat_response(messages = messages, max_new_tokens = 9, **request))[
+            -1
+        ]
+
+    asked = [{"role": "user", "content": "hi"}]
+    assert reply(asked) == "in rows"
+    resumed = [*asked, {"role": "assistant", **partial}]
+    assert reply(resumed, continue_final_message = True) == " in rows"
+
+
 def test_a_speculative_load_drafts_eligible_single_replies(monkeypatch):
     pytest.importorskip("mlx_lm")
     import sys
@@ -15135,6 +15187,11 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
         {"max_new_tokens": 9, "enable_thinking": False, "continue_final_message": True},
     ):
         row = mlx_inference._row_kwargs({"temperature": 0.7, **request})
+        if "continue_final_message" in request:
+            # Sized, then refused: these rows have no decoder that keeps the first space.
+            with pytest.raises(mlx_inference.RowRefused):
+                vision._plan_vlm_row(resumed, None, **row)
+            continue
         plan = vision._plan_vlm_row(resumed, None, **row)
         assert plan.processors[-1] == "B"
     expected = [
