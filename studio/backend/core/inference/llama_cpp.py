@@ -36,7 +36,6 @@ from core.inference.inference_gate import holds_inference
 from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
-from utils.current_date_prompt_settings import date_as_own_turns
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
@@ -3709,6 +3708,7 @@ _DEFAULT_STREAM_STALL_TIMEOUT_S = 120.0  # 2 min
 _MAX_TOOL_CALLS_PER_TURN = 8
 # The first retry already runs with thinking off; more attempts rarely help.
 _MAX_LENGTH_CONTINUATIONS = 2
+_CALLS_TAKEN_BACK = "calls_taken_back"
 _CONTINUE_AFTER_LENGTH_STATUS = "Continuing after a long thought..."
 _CONTINUE_TRUNCATED_ANSWER_STATUS = "Continuing the answer..."
 _FINAL_ANSWER_TOOL_LIMIT_MESSAGE = (
@@ -20538,14 +20538,13 @@ class LlamaCppBackend:
 
     def _countable_messages(self, messages: list[dict]) -> list[dict]:
         """The counting copy for fitting and size probes, with priced media as text stand-ins."""
-        from core.inference.mcp_images import prepare_image_turn_boundaries
+        from core.inference.chat_template_helpers import turns_the_template_takes
 
         # Before pricing: a stand-in hides an image turn from Ministral's alternation fix-up.
         template = getattr(self, "_chat_template_override", None) or getattr(
             self, "_chat_template", None
         )
-        messages = prepare_image_turn_boundaries(messages, template)
-        messages = date_as_own_turns(messages, template)
+        messages = turns_the_template_takes(messages, template)
         return messages_with_priced_images(messages, self._price_image)
 
     def _estimate_countable_message(self, message: dict) -> int:
@@ -66680,7 +66679,7 @@ class LlamaCppBackend:
     @contextlib.contextmanager
     def _open_stream(self, url: str, payload: dict, cancel_event):
         """Polls cancel_event between short reads (Windows will not wake a blocked recv); re-reads the live read timeout per call; httpcore snapshots it at body start"""
-        from core.inference.mcp_images import prepare_image_turn_boundaries
+        from core.inference.chat_template_helpers import turns_the_template_takes
 
         if "messages" in payload:
             template = getattr(self, "_chat_template_override", None) or getattr(
@@ -66688,9 +66687,7 @@ class LlamaCppBackend:
             )
             payload = {
                 **payload,
-                "messages": date_as_own_turns(
-                    prepare_image_turn_boundaries(payload["messages"], template), template
-                ),
+                "messages": turns_the_template_takes(payload["messages"], template),
             }
         from core.rag.conversation_archive import inference_running
 
@@ -66770,10 +66767,12 @@ class LlamaCppBackend:
         first_token_deadline: Optional[float],
         on_respawn: Optional[Callable[[], None]] = None,
         active_response: Optional[list] = None,
+        calls: Optional[dict] = None,
     ) -> Generator[str, None, None]:
-        """Raw SSE text of one tool round; ``active_response[0]`` tracks the response being read. A tool-call parse rejection before any output (Llama 3.x
-        ``{"type": "function", ...}``, ``;``-joined calls) is retried once with tool_choice "none",
-        which turns llama-server's parser off so Studio's parser reads the raw reply."""
+        """Raw SSE text of one tool round; ``active_response[0]`` tracks the response being read. A tool-call parse rejection (Llama 3.x
+        ``{"type": "function", ...}``, ``;``-joined calls, or just a ``{`` in the answer) is followed once by a request with tool_choice "none",
+        which turns llama-server's parser off so Studio's parser reads the raw reply. It goes on from the text already read. ``calls``: the caller's
+        structured calls so far; complete ones stay and end the round, one cut open is taken back."""
         stream = self._iter_text_cancellable(
             response, cancel_event, first_token_deadline = first_token_deadline
         )
@@ -66781,26 +66780,30 @@ class LlamaCppBackend:
             yield from stream
             return
         pending = ""
+        read = []
         for chunk in stream:
             pending += chunk
             while "\n" in pending:
                 line, pending = pending.split("\n", 1)
-                data = None
-                stripped = line.strip()
-                if stripped.startswith("data:") and stripped[5:].strip() != "[DONE]":
-                    try:
-                        data = json.loads(stripped[5:])
-                    except json.JSONDecodeError:
-                        pass
-                if is_tool_parse_rejection(data):
+                if '"error"' in line and is_tool_parse_rejection(self._sse_event_payload(line)):
+                    while calls and not _structured_calls_complete(calls):
+                        calls.popitem()
+                    if calls:
+                        yield line + "\n"
+                        return
                     logger.info(
                         "llama-server could not parse the reply as tool calls; "
-                        "asking again with its tool-call parser off"
+                        "going on with its tool-call parser off"
                     )
                     response.close()
                     payload["tool_choice"] = "none"
+                    going_on, spent = self._after_what_was_read(payload, read)
+                    yield f'data: {{"type": "{_CALLS_TAKEN_BACK}", "spent": {spent}}}\n'
                     with self._open_chat_stream_with_respawn_retry(
-                        payload, cancel_event, on_respawn = on_respawn
+                        going_on,
+                        cancel_event,
+                        # A refit would drop the text it goes on from.
+                        on_respawn = on_respawn if going_on is payload else None,
                     ) as (retry_response, retry_deadline):
                         if active_response is not None:
                             active_response[0] = retry_response
@@ -66808,13 +66811,42 @@ class LlamaCppBackend:
                             retry_response, cancel_event, first_token_deadline = retry_deadline
                         )
                     return
+                read.append(line)
                 yield line + "\n"
-                # Output already reached the caller: a second request could not be joined to it.
-                if isinstance(data, dict) and _llama_chunk_has_generated_output(data):
-                    yield pending
-                    yield from stream
-                    return
         yield pending
+
+    def _after_what_was_read(self, payload: dict, lines: list) -> tuple[dict, int]:
+        """``payload``, ending in the text and thought ``lines`` streamed (itself when they hold none), and the tokens they took."""
+        from core.inference.chat_template_helpers import (
+            append_assistant_turn,
+            neutralize_control_markup_in_messages,
+        )
+
+        said, thought, spent = "", "", 0
+        for data in filter(None, map(self._sse_event_payload, lines)):
+            delta = ((data.get("choices") or [{}])[0] or {}).get("delta") or {}
+            said += delta.get("content") or ""
+            thought += delta.get("reasoning_content") or ""
+            timings = data.get("timings") or {}
+            spent = timings.get("predicted_n") or spent + _llama_chunk_has_generated_output(data)
+        payload["max_tokens"] = max(1, payload["max_tokens"] - spent)
+        if not said.strip() and not thought.strip():
+            return payload, spent
+        partial = {"role": "assistant", "content": said}
+        if thought:
+            partial["reasoning_content"] = thought
+        messages = list(payload["messages"])
+        append_assistant_turn(
+            messages,
+            *neutralize_control_markup_in_messages([partial], None, self.markup_profile),
+            continue_final_message = bool(payload.get("continue_final_message")),
+        )
+        return {
+            **payload,
+            "messages": messages,
+            "continue_final_message": True,
+            "add_generation_prompt": False,
+        }, spent
 
     @staticmethod
     def _iter_text_cancellable(
@@ -69272,6 +69304,8 @@ class LlamaCppBackend:
                 "stop_sequence": _stop_sequence,
             }
 
+        _going_on_at = None  # Where a round's text goes on without llama-server's parser
+
         def _flush_reasoning_and_buffer():
             """Close a live-streamed <think> block (or emit buffered reasoning as one block if it
             never streamed), then append the held content_buffer to the display."""
@@ -69280,7 +69314,7 @@ class LlamaCppBackend:
                 cumulative_display += "</think>"
                 in_thinking = False
                 _prov_entry = None
-            elif reasoning_accum:
+            elif reasoning_accum and _going_on_at is None:
                 if reasoning_provenance is not None and not cumulative_display:
                     wrap = {"len": len(reasoning_accum)}
                     if _suppress_visible_output:
@@ -70119,6 +70153,7 @@ class LlamaCppBackend:
                 content_buffer = ""  # Raw content held during BUFFERING
                 _buffer_in_display = False
                 content_accum = ""  # All content tokens (for tool parsing)
+                _going_on_at = None
                 reasoning_accum = ""
                 _prov_entry = _lead_wrap = None
                 _withheld_wraps = []
@@ -70252,6 +70287,7 @@ class LlamaCppBackend:
                         first_token_deadline,
                         on_respawn = _refit_iteration_after_respawn,
                         active_response = _active_response,
+                        calls = tool_calls_acc,
                     )
                     if self._repair_marco_reasoning(payload):
                         chunks = repair_marco_reasoning_stream(chunks)
@@ -70310,6 +70346,32 @@ class LlamaCppBackend:
                                     continue
                                 if chunk_data.get("type") == "marco_reasoning_only":
                                     promote_reasoning_only = False
+                                if chunk_data.get("type") == _CALLS_TAKEN_BACK:
+                                    _accumulated_completion_tokens += chunk_data["spent"]
+                                    _it_b = _iter_timings or {}
+                                    _accumulated_predicted_ms += _it_b.get("predicted_ms", 0)
+                                    _accumulated_predicted_n += _it_b.get("predicted_n", 0)
+                                    _iter_timings = _iter_usage = None
+                                    if has_structured_tc or detect_state != _S_DRAINING:
+                                        # What follows may be a call, told as at the start of a reply.
+                                        if content_buffer and not _buffer_in_display:
+                                            _flush_reasoning_and_buffer()
+                                        detect_state = _S_BUFFERING
+                                        content_buffer, _buffer_in_display = "", False
+                                        _going_on_at = len(content_accum)
+                                        has_structured_tc = False
+                                        tool_calls_open_key.clear()
+                                        tool_calls_synthetic_ids.clear()
+                                        for _pid, _pname in provisional_started_tool_calls.items():
+                                            yield {
+                                                "type": "tool_end",
+                                                "tool_name": _pname,
+                                                "tool_call_id": _pid,
+                                                "result": "",
+                                                "provenance": provisional_tool_provenance(_pname),
+                                            }
+                                        provisional_started_tool_calls.clear()
+                                        arg_streamed_tool_call_ids.clear()
                                 if on_decode_slot is not None:
                                     slot = self.decode_slot_from_chunk(chunk_data)
                                     if slot is not None:
@@ -71328,6 +71390,14 @@ class LlamaCppBackend:
                             allow_incomplete = auto_heal_tool_calls,
                             enabled_tool_names = _enabled_tool_names,
                         )
+                        if not tool_calls and _going_on_at:
+                            tool_calls = self._parse_tool_calls_from_text(
+                                content_accum[_going_on_at:],
+                                allow_incomplete = auto_heal_tool_calls,
+                                enabled_tool_names = _enabled_tool_names,
+                            )
+                            if tool_calls:
+                                content_text = content_accum[:_going_on_at]
                     if tool_calls and not has_structured_tc:
                         content_text = _strip_tool_markup(
                             content_text,
@@ -74029,6 +74099,7 @@ class LlamaCppBackend:
             neutralize_control_markup,
             neutralize_control_markup_in_messages,
             neutralize_tool_descriptions,
+            turns_the_template_takes,
         )
 
         _profile = self.markup_profile
@@ -74042,17 +74113,13 @@ class LlamaCppBackend:
         tools = neutralize_tool_descriptions(tools, None, _profile)
 
         try:
-            from core.inference.mcp_images import prepare_image_turn_boundaries
-
             template = getattr(self, "_chat_template_override", None) or getattr(
                 self, "_chat_template", None
             )
-            template_messages = prepare_image_turn_boundaries(
-                list(messages) if messages else [], template
-            )
+            template_messages = list(messages or [])
             if system_text:
                 template_messages = [{"role": "system", "content": system_text}] + template_messages
-            template_messages = date_as_own_turns(template_messages, template)
+            template_messages = turns_the_template_takes(template_messages, template)
             # Memo skipped with prefer_native or on_prompt; a hit has no text for on_prompt.
             memo_key = (
                 None
