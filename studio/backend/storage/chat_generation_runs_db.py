@@ -15,15 +15,21 @@ import time
 import weakref
 from functools import partial
 from pathlib import Path
-from typing import Any, Iterable, Optional, Union
+from typing import Any, Callable, Iterable, Optional, Union
 
-from storage.studio_db import get_connection, insert_server_chat_message, on_wal_keeper_closed
+from storage.studio_db import (
+    get_connection,
+    insert_server_chat_message,
+    on_wal_keeper_closed,
+    reclaim_free_space,
+)
 from utils.account_context import current_account_id
 from utils.paths import studio_db_path
 
 ACTIVE_STATUSES = frozenset({"queued", "running", "cancelling"})
 TERMINAL_STATUSES = frozenset({"cancelled", "completed", "failed"})
 ALL_STATUSES = ACTIVE_STATUSES | TERMINAL_STATUSES
+_TERMINAL_EVENTS = frozenset(f"run.{status}" for status in TERMINAL_STATUSES)
 _EVENTS_LOCK = threading.RLock()
 
 
@@ -40,6 +46,14 @@ class _RunWaiters:
 _RUN_WAITERS: dict[str, _RunWaiters] = {}
 _RUN_TOMBSTONE_PREFIX = "chat-generation-run-tombstone:"
 ChatGenerationEventInput = Union[tuple[str, dict[str, Any]], tuple[str, dict[str, Any], int]]
+
+# Long enough for every connected tab to finish its replay. A later one shows the saved reply.
+_PRUNE_AFTER_MS = 60 * 60 * 1000
+_PRUNE_BATCH_EVENTS = 2000
+# Between batches, so a reply being streamed or saved gets the write lock.
+_PRUNE_PAUSE_SECONDS = 0.01
+# A full rewrite holds the write lock throughout: about ten seconds for this much.
+_PRUNE_MAX_REWRITE_BYTES = 1024 * 1024 * 1024
 
 # Progress lease columns live here rather than in _ensure_schema so the base table stays owned by
 _schema_ready: set[Path] = set()
@@ -1230,3 +1244,87 @@ def reconcile_runs(
 
 def reconcile_orphaned_runs(error: str = "Unsloth restarted during generation") -> int:
     return len(reconcile_runs(error = error))
+
+
+def _saved_in_full(conn: sqlite3.Connection, run_id: str, message_id: str) -> bool:
+    """The server lets a client write generationSettled only with the run's last event applied."""
+    row = conn.execute(
+        "SELECT metadata_json FROM chat_messages WHERE id=?", (message_id,)
+    ).fetchone()
+    metadata = _loads(row["metadata_json"], {}) if row is not None else {}
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("generationRunId") == run_id
+        and metadata.get("generationSettled") is True
+    )
+
+
+def _prune_run(
+    conn: sqlite3.Connection, run_id: str, last_seq: int, should_stop: Callable[[], bool]
+) -> bool:
+    """Newest first, so a run left half done still replays as the start of its reply."""
+    for after in range(last_seq - _PRUNE_BATCH_EVENTS, -_PRUNE_BATCH_EVENTS, -_PRUNE_BATCH_EVENTS):
+        if should_stop():
+            return False
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """DELETE FROM chat_generation_events
+               WHERE run_id=? AND seq>? AND event_type='chunk'""",
+            (run_id, after),
+        )
+        if after <= 0:
+            conn.execute("DELETE FROM chat_generation_requests WHERE run_id=?", (run_id,))
+            row = conn.execute(
+                "SELECT request_json FROM chat_generation_runs WHERE id=?", (run_id,)
+            ).fetchone()
+            request = _loads(row["request_json"], {}) if row is not None else {}
+            if isinstance(request, dict) and "messages" in request:
+                conn.execute(
+                    "UPDATE chat_generation_runs SET request_json=? WHERE id=?",
+                    (_request_without_messages(request), run_id),
+                )
+        conn.commit()
+        time.sleep(_PRUNE_PAUSE_SECONDS)
+    return True
+
+
+def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[], bool]) -> None:
+    """Drop the chunks, and the messages sent to the model, of finished runs whose reply is saved.
+    A reply that finished with no client open exists only in its chunks, so those stay until a
+    client has replayed and saved it. The other events and last_event_seq stay for late clients."""
+    cutoff = now_ms() - _PRUNE_AFTER_MS
+    pruned = False
+    conn = _connect()
+    try:
+        runs = conn.execute(
+            """SELECT r.id, r.assistant_message_id FROM chat_generation_runs r
+               WHERE EXISTS (SELECT 1 FROM chat_generation_events e
+                             WHERE e.run_id=r.id AND e.event_type='chunk')
+                  OR EXISTS (SELECT 1 FROM chat_generation_requests q WHERE q.run_id=r.id)"""
+        ).fetchall()
+        for run_id, message_id in runs:
+            last = conn.execute(
+                """SELECT seq, event_type, created_at FROM chat_generation_events
+                   WHERE run_id=? ORDER BY seq DESC LIMIT 1""",
+                (run_id,),
+            ).fetchone()
+            if (
+                last is None
+                or last["event_type"] not in _TERMINAL_EVENTS
+                or last["created_at"] > cutoff
+                or is_followed(run_id)
+                or not _saved_in_full(conn, run_id, message_id)
+            ):
+                continue
+            if not _prune_run(conn, run_id, int(last["seq"]), should_stop):
+                return
+            pruned = True
+            # As it goes: giving back a long list of free pages at once blocks writers for seconds.
+            reclaim_free_space(max_rewrite_bytes = 0)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    if pruned:
+        reclaim_free_space(_PRUNE_MAX_REWRITE_BYTES)

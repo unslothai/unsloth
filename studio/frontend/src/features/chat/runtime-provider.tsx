@@ -209,6 +209,7 @@ import {
 import {
   generationChunkCountsTowardTiming,
   generationChunkHasSubstantiveDelta,
+  generationChunksWereDropped,
   generationIsCorroboratedLive,
   generationIsSettled,
   generationReplayMetadata,
@@ -1573,9 +1574,9 @@ function scheduleGenerationRecovery(
       nextMetadata: Record<string, unknown>,
       running: boolean,
       save = true,
+      content = rebuild(),
     ) => {
       currentMetadata = nextMetadata;
-      const content = rebuild();
       if (save) {
         await saveStoredChatMessage({
           id: storedMessage.id,
@@ -1745,6 +1746,16 @@ function scheduleGenerationRecovery(
             identityValidated = true;
           }
           lastRun = update.run;
+          if (update.event && generationChunksWereDropped(cursor, update.event.seq)) {
+            const saved = await getStoredChatMessage(threadId, storedMessage.id).catch(
+              () => undefined,
+            );
+            if (saved?.metadata?.generationSettled === true) {
+              forgetServerActiveGenerationRun(runId);
+              await commit(saved.metadata, false, false, saved.content);
+              return;
+            }
+          }
           let advanced = false;
           let recoveredProviderCompaction: ReturnType<
             typeof toolRecovery.apply

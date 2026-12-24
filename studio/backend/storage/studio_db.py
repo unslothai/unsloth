@@ -3943,7 +3943,7 @@ _RECLAIM_ACTIVE_WORK_SQL = """
 """
 
 
-def reclaim_free_space() -> None:
+def reclaim_free_space(max_rewrite_bytes: Optional[int] = None) -> None:
     try:
         conn = get_connection(_RECLAIM_BUSY_TIMEOUT_SECONDS)
         try:
@@ -3962,6 +3962,7 @@ def reclaim_free_space() -> None:
                 # A full rewrite holds the writer lock past a live run's busy timeout.
                 if (
                     free * 4 < pages
+                    or (max_rewrite_bytes is not None and live_bytes > max_rewrite_bytes)
                     or shutil.disk_usage(studio_db_path().parent).free < 2 * live_bytes
                     or conn.execute(_RECLAIM_ACTIVE_WORK_SQL).fetchone()
                 ):
