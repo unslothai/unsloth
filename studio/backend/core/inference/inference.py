@@ -526,6 +526,7 @@ class ReasoningTextIteratorStreamer(IncrementalTextIteratorStreamer):
         self._normalizer = make_reasoning_normalizer(
             markers, in_reasoning = in_reasoning, continued = continued
         )
+        self.continued = continued
         # The raw decode keeps the markers, so a stop filter over it can skip the thought.
         self.reply_thought = _mlx_reply_thought(markers = markers, opened = in_reasoning)
         self._cancel_event = cancel_event
@@ -615,6 +616,7 @@ class _StopSequenceStreamer:
         self.sequences = _mlx_stop_sequences(stop, thought)
         self.matched = threading.Event()
         self.token_ids = []
+        self.ids_before = getattr(streamer, "ids_before", [])
         self.text = ""
         self.settled = ""
         self.prefix_offset = 0
@@ -690,7 +692,7 @@ class _StopSequenceStreamer:
         if token_matched and not matched:
             if self.read_offset < len(self.token_ids):
                 # As end() does on a natural EOS: unresolved bytes still belong to the reply.
-                self.text = self._decode(self.token_ids)
+                self.text = self._decode_reply()
             cut = len(self.text) - start
         matched = matched or token_matched
         self.cut = start + cut
@@ -718,10 +720,20 @@ class _StopSequenceStreamer:
         )
         return self.streamer.tokenizer.decode(token_ids, **decode_kwargs)
 
+    def _decode_reply(
+        self,
+        start = 0,
+        end = None,
+    ):
+        token_ids = self.token_ids[start:end]
+        if start or not self.ids_before:
+            return self._decode(token_ids)
+        return self._decode([*self.ids_before, *token_ids])[len(self._decode(self.ids_before)) :]
+
     def _decode_new_tokens(self):
         # Re-decoding the whole reply each token is quadratic; decode a short window.
-        prefix = self._decode(self.token_ids[self.prefix_offset : self.read_offset])
-        window = self._decode(self.token_ids[self.prefix_offset :])
+        prefix = self._decode_reply(self.prefix_offset, self.read_offset)
+        window = self._decode_reply(self.prefix_offset)
         if (
             self.cleans_up
             and window.startswith(prefix)
@@ -731,11 +743,11 @@ class _StopSequenceStreamer:
             # permanently, so re-read a few tokens behind the join.
             wider = max(0, self.read_offset - _CLEANUP_SPAN_TOKENS)
             if wider < self.prefix_offset:
-                wide_prefix = self._decode(self.token_ids[wider : self.read_offset])
+                wide_prefix = self._decode_reply(wider, self.read_offset)
                 # Splicing onto text the prefix does not end is worse than the divergence; use the short window.
                 if self.settled.endswith(wide_prefix):
                     prefix = wide_prefix
-                    window = self._decode(self.token_ids[wider:])
+                    window = self._decode_reply(wider)
         if window.endswith("\ufffd"):
             # Bytes still arriving can rewrite the window (unfinished emoji shows as U+FFFD), so wait for them.
             tail = window[len(prefix) :] if window.startswith(prefix) else ""
@@ -743,7 +755,7 @@ class _StopSequenceStreamer:
             return
         if not window.startswith(prefix):
             # New tokens can rewrite settled text, e.g. space cleanup; rebuild it from every token and rescan.
-            self.settled = self._decode(self.token_ids)
+            self.settled = self._decode_reply()
             self.prefix_offset = max(0, len(self.token_ids) - 4)
             self.read_offset = len(self.token_ids)
             self.scan_from = 0
@@ -772,7 +784,7 @@ class _StopSequenceStreamer:
         self.finished = True
         if not self.matched.is_set() and self.read_offset < len(self.token_ids):
             # Bytes that never resolved still belong to the reply, as a full decode shows.
-            self.text = self._decode(self.token_ids)
+            self.text = self._decode_reply()
         # A natural end releases a partial unmatched stop and unresolved bytes.
         self._publish(self.cut if self.matched.is_set() else len(self.text))
         # Caches are empty as put() feeds raw text, so end() only closes reasoning and sends the sentinel.
@@ -2798,7 +2810,7 @@ class InferenceBackend:
                         if not thread.is_alive():
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, bool(continue_partial)
                             )
                             break
                         if cancel_deadline is not None:
@@ -2810,13 +2822,13 @@ class InferenceBackend:
                                 break
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, bool(continue_partial)
                             )
                             break
                         continue
                     if new_token:
                         output, cleaned = self._append_stream_delta(
-                            output, new_token, active_stop_token_ids
+                            output, new_token, active_stop_token_ids, bool(continue_partial)
                         )
                         yield cleaned
             finally:
@@ -3274,28 +3286,36 @@ class InferenceBackend:
                 continued = continued,
             )
         stream_tokenizer = NativeToolTokenDecoder(tokenizer) if preserve_tool_tokens else tokenizer
-        return IncrementalTextIteratorStreamer(
+        streamer = IncrementalTextIteratorStreamer(
             stream_tokenizer,
             skip_prompt = skip_prompt,
             skip_special_tokens = not preserve_tool_tokens,
             timeout = timeout,
         )
+        streamer.continued = continued
+        return streamer
 
     def _append_stream_delta(
         self,
         output: str,
         new_token: str,
         stop_token_ids = None,
+        continued: bool = False,
     ):
         """Append a streamer delta and apply response-boundary cleanup."""
         output += new_token
-        return output, self._clean_generated_text(output, stop_token_ids = stop_token_ids)
+        cleaned = self._clean_generated_text(output, stop_token_ids = stop_token_ids)
+        if continued and cleaned:
+            # "for" goes on with " word": stripped, the joined reply reads "forword".
+            cleaned = output[: len(output) - len(output.lstrip())] + cleaned
+        return output, cleaned
 
     def _drain_streamer_tail(
         self,
         streamer,
         output: str,
         stop_token_ids = None,
+        continued: bool = False,
     ):
         """Drain queued streamer text after the producer exits."""
         while True:
@@ -3307,7 +3327,7 @@ class InferenceBackend:
                 return output
             if new_token:
                 output, cleaned = self._append_stream_delta(
-                    output, new_token, stop_token_ids = stop_token_ids
+                    output, new_token, stop_token_ids = stop_token_ids, continued = continued
                 )
                 yield cleaned
 
@@ -3555,7 +3575,7 @@ class InferenceBackend:
                         if not thread.is_alive():
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, continued
                             )
                             break
                         if cancel_deadline is not None:
@@ -3567,13 +3587,13 @@ class InferenceBackend:
                                 break
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, continued
                             )
                             break
                         continue
                     if new_token:
                         output, cleaned = self._append_stream_delta(
-                            output, new_token, active_stop_token_ids
+                            output, new_token, active_stop_token_ids, continued
                         )
                         yield cleaned
             finally:

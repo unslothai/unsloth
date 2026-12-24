@@ -739,9 +739,7 @@ export function recordToConversation(
   const createdAt = typeof obj.created_at === "number" ? obj.created_at : NaN;
   const baseTs = Number.isNaN(createdAt)
     ? Date.now()
-    : createdAt < 1e12
-      ? createdAt * 1000
-      : createdAt;
+    : Math.round(createdAt < 1e12 ? createdAt * 1000 : createdAt);
 
   let messages: MessageRecord[] = [];
   if (Array.isArray(obj.messages) && obj.messages.length > 0) {
@@ -768,6 +766,12 @@ export function recordToConversation(
     messages,
     ...(!Number.isNaN(createdAt) && { thread: { createdAt: baseTs } }),
   };
+}
+
+// Qwen Chat's account export wraps its chats: `{success, data: [chats]}`.
+function wrappedChats(record: unknown): unknown[] {
+  const chats = (record as { data?: unknown } | null)?.data;
+  return Array.isArray(chats) && chats.some(isOpenWebUIRecord) ? chats : [record];
 }
 
 export function parseImportText(
@@ -809,8 +813,10 @@ export function parseImportText(
       messageRecords.push(record);
       continue;
     }
-    const parsed = recordToConversation(record, `${basename} ${index}`);
-    if (parsed) results.push(parsed);
+    for (const chat of wrappedChats(record)) {
+      const parsed = recordToConversation(chat, `${basename} ${index}`);
+      if (parsed) results.push(parsed);
+    }
   }
   const messageConversation = messageJsonlConversationRecord(messageRecords);
   if (messageConversation) {
@@ -976,7 +982,9 @@ export async function importConversationsFromSource(
               ? await restoreBackupProjects(record).catch(() => new Set<string>())
               : undefined,
           )
-        : [recordToConversation(record, `${basename} ${index}`)];
+        : wrappedChats(record).map((chat) =>
+            recordToConversation(chat, `${basename} ${index}`),
+          );
 
       for (const conversation of conversations) {
         if (!conversation) continue;

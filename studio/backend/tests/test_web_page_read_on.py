@@ -84,8 +84,42 @@ def test_the_first_read_keeps_the_whole_first_window(monkeypatch):
     body = "".join(f"line {i}\n" for i in range(6000))
     monkeypatch.setattr(tools, "_download_page", lambda *_a, **_kw: ("text", URL, body))
     first = _read({"url": URL})
-    assert first.startswith(body[: tools._MAX_PAGE_CHARS] + "\n\n... (truncated, ")
-    assert _next_start(first) == tools._MAX_PAGE_CHARS
+    end = body.rindex("\n", 0, tools._MAX_PAGE_CHARS) + 1
+    assert first.startswith(body[:end] + "\n\n... (truncated, ")
+    assert _next_start(first) == end
+    assert _read_all(body) == body
+
+
+@pytest.mark.parametrize("window", [4096, 131072])
+@pytest.mark.parametrize(
+    "unit",
+    ["Gate {} opens at nine.\n", "Gate {} opens at nine. ", "{}号门九点开放。"],
+    ids = ["lines", "sentences", "no spaces"],
+)
+def test_a_page_is_cut_between_lines_or_sentences(monkeypatch, window, unit):
+    facts = [unit.format(i) for i in range(4000)]
+    monkeypatch.setattr(tools, "_download_page", lambda *_a, **_kw: ("text", URL, "".join(facts)))
+    reads, start = [], 0
+    while start is not None:
+        out = _read(
+            {"url": URL, "start": start}, context_tokens = window, result_budget_tokens = window // 3
+        )
+        page, cut, _ = out.partition("\n\n... (truncated, ")
+        reads.append(page)
+        start = _next_start(out) if cut else None
+    assert len(reads) > 1 and "".join(reads) == "".join(facts)
+    assert sum(read.count(fact.strip()) for read in reads for fact in facts[1000:]) == 3000
+
+
+def test_a_sentence_that_ends_at_the_cut_stays_whole():
+    text = "word " * 100 + "ends here."
+    assert tools._between_lines(text + " Next one", len(text)) == len(text)
+
+
+def test_text_without_a_break_near_the_cut_is_cut_where_the_room_ends(monkeypatch):
+    body = "x" * 50_000
+    monkeypatch.setattr(tools, "_download_page", lambda *_a, **_kw: ("text", URL, body))
+    assert _next_start(_read({"url": URL})) == tools._MAX_PAGE_CHARS
     assert _read_all(body) == body
 
 

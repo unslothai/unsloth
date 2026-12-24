@@ -667,6 +667,7 @@ from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS as _MAX_REPROMPTS,
     NUDGE_TOOL_CALLS_STATUS as _NUDGE_TOOL_CALLS_STATUS,
     REPROMPT_MAX_CHARS as _REPROMPT_MAX_CHARS,
+    answered_before_tools as _answered_before_tools,
     is_reprompt_repeat as _is_reprompt_repeat,
     is_reprompt_restatement as _is_reprompt_restatement,
     is_short_intent_without_action as _is_short_intent_without_action,
@@ -3348,8 +3349,23 @@ def _dflash_cache_fit_target_mib() -> int:
         return int(_LLAMA_FIT_TARGET_DEFAULT_MIB)
 
 
-def _dflash_cache_fit_target_argv(cmd: Sequence[str], env: Mapping[str, str]) -> list[str]:
-    """``cmd`` with ``--fit-target`` raised to the floor for a DFlash draft beside the expert cache."""
+# Windows hides memory other programs hold: a 16 GB card reads ~15,000 MiB free; the plan peaks ~750 MiB below (Qwen4 on RTX 5090).
+_WIN_CARD_SYSTEM_MIB = 1303
+_WIN_DFLASH_PLAN_SLACK_MIB = 512
+
+
+def _win_dflash_fit_extra_mib(total_mib: int, free_mib: int) -> int:
+    if sys.platform != "win32" or not 0 < total_mib < _BLOCK_DRAFT_PRICE_MIN_MIB or free_mib <= 0:
+        return 0
+    seen = total_mib - _WIN_CARD_SYSTEM_MIB
+    return max(0, seen - _WIN_DFLASH_PLAN_SLACK_MIB - int(free_mib))
+
+
+def _dflash_cache_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    extra_mib: int = 0,
+) -> list[str]:
     out = [str(a) for a in cmd]
     flags = frozenset({"--fit-target", "-fitt"})
     floor = _dflash_cache_fit_target_mib()
@@ -3358,14 +3374,18 @@ def _dflash_cache_fit_target_argv(cmd: Sequence[str], env: Mapping[str, str]) ->
     except ValueError:
         return list(cmd)
     if (
-        not 0 < have < floor
+        have <= 0
+        or floor <= 0
+        or max(have, floor) + extra_mib == have
         or not any(t.startswith("draft-dflash") for t in _accumulated_spec_types(out, env))
         or not _extra_args_mtp_draft_path(out, env = env)
         or not _moe_cache_on(out, env)
         or not fit_is_effectively_on(out, env)
     ):
         return list(cmd)
-    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(floor)
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(
+        max(have, floor) + extra_mib
+    )
     return out
 
 
@@ -5887,6 +5907,54 @@ def _plan_again_for_moe_edge(load: Callable):
                         _MOE_EDGE_PLAN.plan = again
             finally:
                 _MOE_EDGE_PLAN.plan = None
+
+    return wrapped
+
+
+class _UnusedHeadPlan(Exception):
+    """Plan again without an embedded MTP head that will not draft: llama.cpp leaves it unloaded. ``today`` stays unless
+    the new plan is on the card too and keeps all it has."""
+
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        off: bool = True,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.off = off
+
+    def settle(self, plan: _one_card.Plan, spilled: bool) -> None:
+        if self.off and (spilled or not plan.keeps(self.today)):
+            raise _UnusedHeadPlan(self.today, off = False)
+
+
+_UNUSED_HEAD_PLAN = threading.local()
+
+
+def _plan_again_without_unused_head(load: Callable):
+    """Whether the head drafts is known only once the placement is, and by then the context was chosen beside it."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _UnusedHeadPlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto planned without the MTP head")
+                            return False
+                        _UNUSED_HEAD_PLAN.plan = again
+            finally:
+                _UNUSED_HEAD_PLAN.plan = None
 
     return wrapped
 
@@ -8532,6 +8600,36 @@ def _moe_cache_borrows_compute(binary: Optional[str]) -> bool:
         return False
 
 
+# On ROCm a micro-batch of this many tokens takes the dense attention, which reads a 4 B index beside the 2 B mask for every
+# cell and token, and with a quantized cache an f16 copy of one layer's K/V. Compute buffers of 74 logged loads (8060S, R9700,
+# 7900 XTX, 9060 XT, W6800; Linux and Windows) follow that; the mask alone was under the ROCm buffer in 71 of them.
+_INKLING2_ROCM_DENSE_ENV = "LLAMA_INKLING_ROCM_DENSE_NMIN"
+_INKLING2_ROCM_DENSE_MIN = 33
+_INKLING2_ROCM_DENSE_PRICE_ENV = "UNSLOTH_INKLING_ROCM_DENSE_PRICE"
+
+
+def _hip_pool_holds_pinned() -> bool:
+    """Whether pinned host memory comes out of the free memory that ROCm reports on a chip that shares the RAM. 8060S: on
+    Windows 1,584 MiB of buffers and 469 of weights took 2,258 from it; on Linux 6,192 and 469 took 156 to 204."""
+    return sys.platform == "win32"
+
+
+def _inkling2_rocm_dense_min(
+    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> Optional[int]:
+    """Smallest micro-batch that takes the dense attention on ROCm; None if the build has no such rule or it is off."""
+    env = os.environ if env is None else env
+    if _moe_switch(_INKLING2_ROCM_DENSE_PRICE_ENV, env) == "off" or not _lib_reads_env(
+        _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _INKLING2_ROCM_DENSE_ENV
+    ):
+        return None
+    if _INKLING2_ROCM_DENSE_ENV not in env:
+        return _INKLING2_ROCM_DENSE_MIN
+    # llama.cpp reads it with atoll; 0 and below keep the banded attention.
+    match = re.match(r"\s*[+-]?\d+", str(env.get(_INKLING2_ROCM_DENSE_ENV) or ""))
+    return max(0, int(match.group(0))) or None if match else None
+
+
 def _inkling2_causal_seqs(binary: Optional[str], env: Optional[Mapping[str, str]] = None) -> bool:
     env = os.environ if env is None else env
     if _INKLING2_CAUSAL_SEQS_ENV in env:
@@ -8636,7 +8734,8 @@ class _Inkling2BandedSupport(NamedTuple):
     tile_kv: every visible CUDA card dequantizes q8_0 / q4_0 in the tile (Turing MMA);
     multi_seq_dense: the reserve holds the worst case (_inkling2_reserve_bytes); build_known: the
     build number was read, so that reserve is identified, not assumed; banded_pos: the fix to that
-    reserve, which holds only the KQ masks (_inkling2_banded_pos_reserve_bytes)."""
+    reserve, which holds only the KQ masks (_inkling2_banded_pos_reserve_bytes); rocm_dense_min: micro-batches from
+    here on are dense on this ROCm build (_inkling2_rocm_dense_bytes), None: never; shares_ram: every GPU is an AMD APU."""
 
     backend: Optional[str] = None
     quant_kv: bool = False
@@ -8644,6 +8743,8 @@ class _Inkling2BandedSupport(NamedTuple):
     multi_seq_dense: bool = False
     build_known: bool = False
     banded_pos: bool = False
+    rocm_dense_min: Optional[int] = None
+    shares_ram: bool = False
 
 
 # Unknown build prices as pre-#399.
@@ -11713,6 +11814,8 @@ def _layer_input_batch(args, env, ctx, *batch_defaults) -> int:
 _DFLASH_DRAFT_UBATCH_ENV = "UNSLOTH_DFLASH_DRAFT_UBATCH"
 # Smallest selected card that prices a block drafter at its own ubatch; below, the target's.
 _BLOCK_DRAFT_PRICE_MIN_MIB = 22 * 1024
+# Below 22 GB: longest context whose -ub 1024 raise is judged with the draft at its own ubatch (16 GB, 8K: 6,876 vs 5,202 tokens/s).
+_DFLASH_STEP_MAX_CTX = 65536
 
 
 # Gemma 4 26B spilled on a 10-12 GB card at long context: two 896-token target passes and a
@@ -15662,6 +15765,48 @@ def _cache_fit_target_argv(
     return out
 
 
+# Reading a prompt that fills the context takes up to 900 MiB that fit does not count. RTX 3090 at 153K, lowest free:
+# 1024 left 123 MiB, 1280 left 241, 1344 left 303. Only that launch was measured, so only it changes.
+_CARD24_DFLASH_FIT_TARGET_MIB = 1344
+_CARD24_DFLASH_UBATCH = "2048"
+_CARD24_DFLASH_MIN_CTX = 65536
+
+
+def _card24_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    """``cmd`` with the --fit-target Qwen4 UD-Q4_K_XL with DFlash needs on a 24 GB card, or None."""
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+        ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+    except ValueError:
+        return None
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if (
+        arch not in _QWEN4_ARCHS
+        or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or not 0 < have < _CARD24_DFLASH_FIT_TARGET_MIB
+        or ctx <= _CARD24_DFLASH_MIN_CTX
+        or free_mib is None
+        or len(free_mib) != 1
+        or not _KV_LEND_FREE_MIB_24[0] < free_mib[0] <= _KV_LEND_FREE_MIB_24[1]
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != _CARD24_DFLASH_UBATCH
+        or "draft-dflash" not in _accumulated_spec_types(cmd, env)
+        or os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    out[at] = str(_CARD24_DFLASH_FIT_TARGET_MIB)
+    return out
+
+
 # RX 9060 XT 16 GB, Qwen4-35B-A3B UD-Q4_K_XL with KV lending: 1120 leaves 329 to 348 MiB free at the lowest point, 512 left 10 and
 # 992 left 215. Not higher: at 1248 the draft context keeps its idle 626 MiB compute buffer and 14 MiB were left.
 _QWEN4_ROCM_LEND_FIT_TARGET = 1120
@@ -15692,6 +15837,8 @@ def _rocm_lend_fit_target_argv(
 
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
 _NEMOCHONK_ARCHS = frozenset({"nemochonk"})
+# Planned free MiB of a 32 GB card, the only class the grouped prompts were timed on.
+_NEMOCHONK_PROMPT_GROUPS_FREE_MIB = (28672, 33280)
 
 # GGMLQuantizationType.NVFP4 (gguf-py); MXFP4 is 39.
 _GGML_TYPE_NVFP4 = 40
@@ -16130,6 +16277,30 @@ def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _moe_cache_on(cmd, env) and _extra_args_requests_mtp(cmd, env)
 
 
+def _uneven_prompt_batch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Auto expert cache with a micro-batch that does not divide the batch: llama.cpp then reads prompts ungrouped."""
+    if (
+        not _argv_moe_cache_auto(cmd)
+        or _moe_switch(_MOE_GROUPS_ENV) == "off"
+        or any(
+            k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG" for k in env
+        )
+    ):
+        return False
+    batch = _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or env.get("LLAMA_ARG_BATCH") or 2048
+    ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or env.get("LLAMA_ARG_UBATCH") or 512
+    batch, ubatch = int(str(batch)), int(str(ubatch))  # ValueError: _pin_opt_in_env skips the row
+    return batch > ubatch > 0 and batch % ubatch != 0
+
+
+def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """MTP with the Auto expert cache, the experts mapped (64 GB of RAM) or loaded into RAM (128 GB)."""
+    return _moe_cache_on_mtp(cmd, env) and (
+        env.get("LLAMA_MOE_CACHE_INGRAPH_MAPPED") == "1"
+        or (_argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env))
+    )
+
+
 def _x86_64_linux() -> bool:
     return sys.platform.startswith("linux") and _x86_64_linux_or_windows()
 
@@ -16189,6 +16360,10 @@ _HIP_QWEN4_CACHED_PROMPT_KERNELS = (
 _QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
 _QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
 _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
+# Not in _HIP_PROMPT_KERNELS_ARCHS: gfx1151's 8K 1,495 -> 1,754 tok/s ran without the R9700's mask and 2048 ubatch.
+_HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
+_HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
+_HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
 
 
 def _hip_prompt_kernels_on() -> bool:
@@ -16205,8 +16380,34 @@ def _hip_prompt_kernels_cached(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _hip_prompt_kernels_on() and _argv_moe_cache_auto(cmd)
 
 
-def _hip_prompt_fa_512_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _hip_prompt_kernels_f16_kv(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _hip_prompt_kernels_resident(cmd, env) and _cpu_fa_f16_kv_on(cmd, env)
+
+
+# Measured on gfx1151 (UD-Q4_K_XL, 4 slots); GLM-4.7-Flash gained nothing, so it is not listed.
+_HIP_PROMPT_GFX11_MOE = {
+    "qwen35moe": (
+        (2048, 256),
+        (
+            "GGML_HIP_MOE_FFN_WMMA",
+            "GGML_HIP_GDN_CHUNK16",
+            "GGML_HIP_MM_F32_WMMA",
+            _HIP_FA_256_GROUP_ENV,
+        ),
+    ),
+    "lfm2moe": ((2048, 64), ("GGML_HIP_MOE_FFN_WMMA", "GGML_HIP_MM_F32_WMMA")),
+}
+
+
+def _hip_prompt_gfx11_moe(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    if not model or not _hip_prompt_kernels_f16_kv(cmd, env):
+        return False
+    from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
+
+    keys = (f"{arch}.embedding_length", f"{arch}.expert_count")
+    dims = read_gguf_ints(str(model), keys)
+    return tuple(dims.get(key) for key in keys) == _HIP_PROMPT_GFX11_MOE[arch][0]
 
 
 def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
@@ -16513,6 +16714,31 @@ _PIN_OPT_INS = (
         requires = ("GGML_ALLOC_NEMO_PAIR",),
         when = _moe_cache_on,
     ),
+    # unslothai/llama.cpp#780. Measured on the Windows 32 GB plans for 64 GB (experts mapped) and 128 GB of RAM; Linux stays off.
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        requires = (_SHARE_COMPUTE_BUFFERS_ENV,),
+        when = _nemochonk_draft_head_plan,
+        host = lambda: sys.platform == "win32",
+        sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+        markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
+        free_mib = (28 * 1024, 33 * 1024),
+    ),
+    # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch; this uploads them once
+    # per 8192 tokens at the same micro-batches. Windows only: the Linux plan keeps 978 MiB free, not 2048, and is unmeasured.
+    _PinOptIn(
+        "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+        "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _uneven_prompt_batch,
+        host = lambda: sys.platform == "win32",
+        free_mib = _NEMOCHONK_PROMPT_GROUPS_FREE_MIB,
+        sets = ((_LM_BATCH_ENV, "8192"),),
+    ),
     _PinOptIn(
         "LLAMA_Q35_ORDER",
         "UNSLOTH_Q35_ORDER",
@@ -16743,6 +16969,16 @@ _PIN_OPT_INS = (
         when = lambda cmd, env: not _args_keep_target_on_cpu(cmd, env),
         hip_archs = frozenset({"gfx1151"}),
     ),
+    _PinOptIn(
+        _HIP_PROMPT_GFX11_ENV,
+        "UNSLOTH_HIP_PROMPT_GFX11",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = _HIP_PROMPT_GFX11_BACKENDS,
+        when = _hip_prompt_kernels_f16_kv,
+        gpu_only = True,
+        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+    ),
     *(
         _PinOptIn(
             name,
@@ -16788,6 +17024,39 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
     ),
+    # After the gfx1200 / gfx1201 rows: rows apply in the order a switch first appears, and those need the mask first.
+    *(
+        _PinOptIn(
+            name,
+            name.replace("GGML_", "UNSLOTH_"),
+            _GGML_GPU_LIB_GLOBS["hip"],
+            _QWEN4_ARCHS,
+            backends = _HIP_PROMPT_GFX11_BACKENDS,
+            requires = (
+                _HIP_PROMPT_GFX11_ENV,
+                *((_HIP_HC_PROMPT_FUSE_ENV,) if name == "GGML_HIP_HC_UPMIX" else ()),
+            ),
+            when = _hip_prompt_kernels_f16_kv,
+            gpu_only = True,
+            hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+        )
+        for name in (*_HIP_QWEN4_PROMPT_KERNELS, _HIP_FA_256_GROUP_ENV)
+    ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("GGML_", "UNSLOTH_"),
+            _GGML_GPU_LIB_GLOBS["hip"],
+            frozenset({arch}),
+            backends = _HIP_PROMPT_GFX11_BACKENDS,
+            requires = () if name == _HIP_PROMPT_GFX11_ENV else (_HIP_PROMPT_GFX11_ENV,),
+            when = functools.partial(_hip_prompt_gfx11_moe, arch),
+            gpu_only = True,
+            hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+        )
+        for arch, (_, names) in _HIP_PROMPT_GFX11_MOE.items()
+        for name in (_HIP_PROMPT_GFX11_ENV, *names)
+    ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
     _PinOptIn(
@@ -16796,7 +17065,7 @@ _PIN_OPT_INS = (
         _GGML_GPU_LIB_GLOBS["hip"],
         _GEMMA4_ARCHS,
         backends = frozenset({"rocm"}),
-        when = _hip_prompt_fa_512_ok,
+        when = _hip_prompt_kernels_f16_kv,
         gpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
@@ -17234,6 +17503,9 @@ _MOE_CACHE_ALL_FOLLOW_MAIN_RAM_ENV = "UNSLOTH_MOE_CACHE_ALL_FOLLOW_MAIN_RAM"
 _MOE_CACHE_ALL_MAX_RESIDENT_SHARE = 0.80
 # A cache holding about one token's routed experts reloads most of them every token.
 _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
+# 0 keeps an unused embedded MTP head's memory in the plan. Only for plans with the whole model on the card: beside
+# experts in RAM the expert cache already uses that memory.
+_UNUSED_MTP_HEAD_ENV = "UNSLOTH_UNUSED_MTP_HEAD"
 # Smaller caches lost prefill (Qwen3.6-35B-A3B, 2.9 GB cache: 0.89-0.93x).
 _MOE_CACHE_ALL_MIN_MIB = 3072
 # gpt-oss-20b decoded 0.88x with the cache on an 8 GB card.
@@ -17626,6 +17898,25 @@ _WIN_MOE_PIN_MIN_TOTAL_MIB = 16 * 1024
 _ROCM_MOE_PIN_ENV = "UNSLOTH_ROCM_MOE_PIN"
 # A cushion, not a measured term: a load right after an mmap load of the same file pushed other memory to swap.
 _ROCM_MOE_PIN_LOAD_MARGIN_MIB = 4 * 1024
+# CUDA pins the experts where they fit beside the prompt cache the plan gives, not only beside llama-server's 8 GB
+# default. "on": every MoE and Windows, "0": the 8 GB are set aside again.
+_MOE_PIN_SIZED_CACHE_ENV = "UNSLOTH_MOE_PIN_SIZED_CACHE"
+# Smallest prompt cache such a pin keeps (a 60K-token Inkling 2 chat); with less the experts stay memory-mapped.
+_MOE_PIN_SIZED_CACHE_MIN_MIB = 1024
+
+
+def _moe_pin_sized_cache_on(
+    architecture: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Inkling 2 on Linux unless asked for more: a long Gemma 4 chat keeps up to 3 GB of checkpoints beside the prompt
+    cache, not measured yet; Qwen4's mapped experts are page-locked already; on Windows no check compares pinned
+    experts with the commit limit."""
+    switch = _moe_switch(_MOE_PIN_SIZED_CACHE_ENV, env = env)
+    if switch != "auto":
+        return switch == "on"
+    return architecture in _INKLING2_ARCHS and sys.platform != "win32"
+
+
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
 # Below this a prompt cache cannot hold a useful saved state; 0 turns it off instead.
@@ -19425,6 +19716,10 @@ class LlamaCppBackend:
         self._inkling2_one_slot: bool = False
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
+        # Free memory that the plan leaves unused, for _inkling2_rocm_dense_bytes: (GPU, RAM behind a GPU that shares it), zeros
+        # outside a load. None: a plan that spills experts, where llama.cpp measures the graph itself (--fit).
+        self._inkling2_dense_margins: Optional[tuple[int, int]] = (0, 0)
+        self._inkling2_dspark_priced: bool = False
         self._inkling2_metal_indexed: Optional[bool] = None
         self._resumes_thoughts: bool = True
         # Architecture-aware KV fields for 5-path estimation
@@ -21904,8 +22199,20 @@ class LlamaCppBackend:
                 build_number is None or build_number >= _INKLING2_MULTI_SEQ_DENSE_BUILD
             ) and _llama_lib_has_multi_seq_dense(_llama_lib_dir(binary))
             banded_pos = multi_seq_dense and _llama_lib_has_banded_pos(_llama_lib_dir(binary))
+            rocm_dense_min = (
+                _inkling2_rocm_dense_min(binary) if backend == "hip" and banded_pos else None
+            )
             return _Inkling2BandedSupport(
-                backend, quant_kv, tile_kv, multi_seq_dense, build_number is not None, banded_pos
+                backend,
+                quant_kv,
+                tile_kv,
+                multi_seq_dense,
+                build_number is not None,
+                banded_pos,
+                rocm_dense_min,
+                rocm_dense_min is not None
+                and cls._amd_apu_wants_unified_memory()
+                and cls._rocm_plans_as_apu(binary),
             )
         except Exception as exc:  # noqa: BLE001 -- an unreadable build prices as legacy
             logger.debug("Inkling 2 banded probe failed: %s", exc)
@@ -23172,6 +23479,7 @@ class LlamaCppBackend:
         ctx_checkpoints: Optional[int],
         n_batch: Optional[int],
         n_ubatch: Optional[int],
+        slots_from_default: bool,
     ) -> bool:
         """Whether the plan of this launch would keep the DFlash sidecar, asked before Auto downloads it. The plan drops
         the drafter where it costs too much context: any on a shared NVIDIA pool, elsewhere below
@@ -23229,8 +23537,11 @@ class LlamaCppBackend:
                 )
             ) / (1024 * 1024) + (drafter_mib + slot_mib * slots if drafter else 0)
 
-        # On a card of its own the plan gives up slots and moves the projector to the CPU before the drafter.
-        slots = max(1, int(n_parallel or 1)) if shared else 1
+        # On a card of its own the plan moves the projector to the CPU before the drafter, and gives up slots nobody set.
+        # The target alone is always tried with all of them first.
+        target_slots = max(1, int(n_parallel or 1))
+        reducible = slots_from_default and _extra_args_n_parallel(extra_args, {}) is None
+        slots = 1 if reducible and not shared else target_slots
         mmproj = mmproj_bytes if shared else 0
         if _resolved_mmproj_offload(extra_args, os.environ) is False:
             mmproj = 0
@@ -23242,7 +23553,7 @@ class LlamaCppBackend:
         keeps = beside <= budget + slack
         if not keeps and typed > 0:
             # A typed context the target alone overflows goes to --fit, which keeps the drafter.
-            keeps = need_mib(slots, False, mmproj) > budget - alone_slack
+            keeps = need_mib(target_slots, False, mmproj) > budget - alone_slack
         if not keeps:
             logger.info(
                 "Auto DFlash: not fetching the sidecar, the plan would drop it: %.1f GB needed at context %d, "
@@ -23628,6 +23939,28 @@ class LlamaCppBackend:
             return 0
         architecture, named, _experts = scan
         return _lazy_read_bytes(architecture, named, mode)
+
+    def _table_bytes_on_fast_disk(
+        self,
+        model_path: Optional[str],
+        caps: Optional[Mapping[str, object]],
+        extra_args: Optional[Iterable[str]],
+    ) -> int:
+        """Lookup table bytes read from disk as needed, which need no RAM; 0 where that is slow (hard disk, network drive)."""
+        try:
+            lazy = self._lazy_read_host_bytes(
+                model_path, caps = caps, extra_args = extra_args, env = os.environ
+            )
+            if lazy <= 0:
+                return 0
+            from core.inference import page_read_ahead
+
+            table = self._ple_path_for(model_path)
+            files = [table] if table else self._gguf_files_read(model_path)
+            fast = all(page_read_ahead._drive_is_fast(os.path.realpath(f)) for f in files)
+            return lazy if fast else 0
+        except Exception:  # noqa: BLE001 -- unknown: the whole file counts
+            return 0
 
     def _lazy_auto_resolves_off(
         self,
@@ -31092,12 +31425,12 @@ class LlamaCppBackend:
         return largest if model_size > free_bytes else None
 
     @staticmethod
-    def _cpu_load_overflows_ram(model_size: Optional[int]) -> bool:
+    def _cpu_load_overflows_ram(model_size: Optional[int], on_disk_bytes: int = 0) -> bool:
         avail = LlamaCppBackend._available_system_memory_mib()
         if avail is None or not model_size:
             return False
         budget = avail - _HOST_RAM_HEADROOM_MIB - _LLAMA_SERVER_HOST_MIB
-        return model_size > budget * 1024 * 1024
+        return model_size - on_disk_bytes > budget * 1024 * 1024
 
     # The last launch's projected llama-server host RSS at peak; None when unpriced.
     _host_peak_estimate_bytes: Optional[int] = None
@@ -34667,6 +35000,10 @@ class LlamaCppBackend:
     _INKLING2_DENSE_BLOCK_BYTES = 8
     _INKLING2_DENSE_CHUNK_ELEMS = 1 << 29
     _INKLING2_RESERVED_RUNTIME_BYTES_PER_UB = 256 * 1024
+    # The plan charges the DSpark drafter 573 MiB of buffers; ROCm logs 99 at 142,336 and 335,104 cells, the target gets 72 for
+    # its layer inputs and a 7900 XTX took 68 more. Its mask is pinned for micro-batches of 64.
+    _INKLING2_DSPARK_SPARE_BYTES = 320 * 1024 * 1024
+    _INKLING2_DSPARK_HOST_CELL_BYTES = 128
     _INKLING2_DENSE_CHUNK_MAX = 64
     _INKLING2_DENSE_TILE_ROWS = 64
     _INKLING2_SHARED_RUNTIME_BYTES_PER_UB = 1200 * 1024
@@ -35206,6 +35543,35 @@ class LlamaCppBackend:
             mask_cell -= self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra
         return int(mask_cell * n_kv + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub)
 
+    def _at_inkling2_mask_price(self, price: Callable[..., int], *args) -> int:
+        saved, self._inkling2_dense_margins = self._inkling2_dense_margins, None
+        try:
+            return price(*args)
+        finally:
+            self._inkling2_dense_margins = saved
+
+    def _inkling2_rocm_dense_bytes(
+        self,
+        n_ctx: int,
+        ub: int,
+        cache_type_kv: Optional[str],
+        *,
+        split_extra: int = 0,
+        swa_full: bool = False,
+        host: bool = False,
+    ) -> int:
+        """Context scratch of the dense attention on ROCm: index and mask over the padded cache, the f16 copy of a quantized
+        one, and the remainder that the flat estimate omits. ``host``: with the pinned host copy of the inputs."""
+        caches = 2 if swa_full and self._effective_sliding_window() > 0 else 1
+        mask, index = self._INKLING2_BANDED_POS_MASK_BYTES, self._INKLING2_REL_INDEX_BYTES
+        # A layer split copies every input, not only the mask that split_extra stands for.
+        cell = ((mask + index) * ub + split_extra * (mask + index) / mask) * caches
+        if host:
+            cell *= 2
+        if _kv_bytes_per_elem(cache_type_kv) < 2.0:
+            cell += self._attention_dequant_width() * 2
+        return int(cell * _pad_kv_cells(n_ctx) + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub)
+
     def _inkling2_fit_regrowth_mib(
         self,
         n_ctx: int,
@@ -35398,14 +35764,39 @@ class LlamaCppBackend:
                 n_ctx, ub, cache_type_kv, flash_attn = flash_attn, split_extra = split_extra
             )
             if banded is not None:
+                dense_min = self._inkling2_banded().rocm_dense_min
                 if self._inkling2_banded().banded_pos:
-                    return self._inkling2_banded_pos_reserve_bytes(
+                    reserve = self._inkling2_banded_pos_reserve_bytes(
                         n_ctx,
                         ub,
                         split_extra = split_extra,
                         swa_full = swa_full,
                         n_parallel = n_parallel,
                     )
+                    margins = getattr(self, "_inkling2_dense_margins", (0, 0))
+                    if dense_min is None or ub < dense_min or margins is None:
+                        return reserve
+                    # The plan keeps its margins free over the mask price. The rest of the dense graph may use them, so a
+                    # context shrinks only where the load itself would not fit, runtime growth included.
+                    growth = self._INKLING2_RESERVED_RUNTIME_BYTES_PER_UB * ub
+                    draft = getattr(self, "_inkling2_dspark_priced", False)
+                    spare = self._INKLING2_DSPARK_SPARE_BYTES if draft else 0
+                    shares = self._inkling2_banded().shares_ram
+                    # The pool holds the GPU part, on Windows also the pinned host part; the RAM behind it holds both.
+                    tests = ((margins[0], shares and _hip_pool_holds_pinned()), (margins[1], True))
+                    for margin, host in tests[: 2 if shares else 1]:
+                        dense = self._inkling2_rocm_dense_bytes(
+                            n_ctx,
+                            ub,
+                            cache_type_kv,
+                            split_extra = split_extra,
+                            swa_full = swa_full,
+                            host = host,
+                        )
+                        if host and draft:
+                            dense += self._INKLING2_DSPARK_HOST_CELL_BYTES * n_ctx
+                        reserve = max(reserve, dense - max(0, margin + spare - growth))
+                    return reserve
                 if self._inkling2_banded().multi_seq_dense:
                     return self._inkling2_reserve_bytes(
                         n_ctx,
@@ -41834,8 +42225,11 @@ class LlamaCppBackend:
         backend = self._mtp_draft_gpu_backend(cmd[0])
         raised = None
         if backend == "cuda":
-            raised = _cache_fit_target_argv(cmd, env, arch) or _gemma_lend_fit_target_argv(
-                cmd, env, arch, getattr(self, "_detected_gpu_free_mib", None)
+            free_mib = getattr(self, "_detected_gpu_free_mib", None)
+            raised = (
+                _card24_fit_target_argv(cmd, env, arch, free_mib)
+                or _cache_fit_target_argv(cmd, env, arch)
+                or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
             )
         elif backend == "rocm":
             raised = _rocm_lend_fit_target_argv(cmd, env, arch)
@@ -41985,6 +42379,7 @@ class LlamaCppBackend:
     @holds_inference
     @_retry_failed_auto_tensor_split
     @_plan_again_with_inkling_mask
+    @_plan_again_without_unused_head
     @_plan_again_on_one_card
     @_plan_again_for_moe_edge
     @_plan_again_at_spill_edge
@@ -42252,11 +42647,13 @@ class LlamaCppBackend:
             )
             _spill_edge_asked = None if _spill_edge_plan is None else _spill_edge_plan.asked
             _moe_edge_plan = getattr(_MOE_EDGE_PLAN, "plan", None)
+            _unused_head_plan = getattr(_UNUSED_HEAD_PLAN, "plan", None)
             # First pass only: a second pass must not undo a cancel.
             if (
                 _one_card_plan is None
                 and _spill_edge_plan is None
                 and _moe_edge_plan is None
+                and _unused_head_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
             ):
                 self._cancel_event.clear()
@@ -42567,6 +42964,7 @@ class LlamaCppBackend:
                                 plan = dict(
                                     n_ctx = n_ctx,
                                     n_parallel = n_parallel,
+                                    slots_from_default = intent.n_parallel_from_default,
                                     cache_type_kv = cache_type_kv,
                                     ctx_checkpoints = ctx_checkpoints,
                                     n_batch = n_batch,
@@ -43198,6 +43596,8 @@ class LlamaCppBackend:
             self._inkling2_seqs = False
             self._qwen4_wide_prompt = False
             self._inkling2_one_slot = False
+            self._inkling2_dense_margins = (0, 0)
+            self._inkling2_dspark_priced = False
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
                 _ink = self._inkling2_banded_support
@@ -43638,6 +44038,7 @@ class LlamaCppBackend:
                 _windows_commit_gap_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
+                self._win_dflash_fit_extra = {}
                 _metal_alongside_shortfall: Optional[tuple[int, int]] = None
                 # A path that never prices the launch must not commit the previous one's plan.
                 self._pending_plan_mib = {}
@@ -43727,6 +44128,7 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 # Drafter dropped when only the target fit; bound before try, launch reads it.
                 _spec_dropped_no_vram = False
+                _unused_head_bytes = 0
                 _dsv41_expert_first = False
                 _spec_dropped_moe_spill = False
                 _inkling_spill_extras_priced = False
@@ -43982,7 +44384,10 @@ class LlamaCppBackend:
                         and n_parallel > 1
                         and intent.n_parallel_from_default
                         and _extra_args_n_parallel(extra_args, env = {}) is None
-                        and self._cpu_load_overflows_ram(model_size)
+                        and self._cpu_load_overflows_ram(
+                            model_size,
+                            self._table_bytes_on_fast_disk(model_path, server_caps, extra_args),
+                        )
                     ):
                         logger.info(
                             "Auto: serving slots reduced %d -> 1; the model runs on the CPU and "
@@ -44387,15 +44792,20 @@ class LlamaCppBackend:
                         else None
                     )
 
-                    def _gpu_usable(g, frac = _vram_frac):
-                        # Rank by ACTIVE fraction the fit tests, else mixed totals mis-order.
+                    def _gpu_free_usable(
+                        g,
+                        frac,
+                        sysmem_fallback = _sysmem_fallback,
+                    ):
+                        # (free MiB of the device, RAM MiB behind it or None, the part that a plan may use)
                         idx, free = g
+                        _ram_cap = None
                         # --fit off never passes --fit-target, so the headroom must shrink our plan.
                         usable = _vram_usable_mib(
                             free,
                             total_by_idx.get(idx, 0),
                             frac,
-                            sysmem_fallback = _sysmem_fallback,
+                            sysmem_fallback = sysmem_fallback,
                         )
                         if idx in _unified_margin_ids:
                             _pool = total_by_idx.get(idx, 0) or free
@@ -44412,7 +44822,42 @@ class LlamaCppBackend:
                             usable = min(
                                 usable, _free - _unified_fit_margin_mib(_pool), _free * frac
                             )
-                        return usable - _oom_headroom_mib
+                        return free, _ram_cap, usable
+
+                    def _gpu_usable(g, frac = _vram_frac):
+                        # Rank by ACTIVE fraction the fit tests, else mixed totals mis-order.
+                        return _gpu_free_usable(g, frac)[-1] - _oom_headroom_mib
+
+                    if (
+                        gpus
+                        and self._architecture in _INKLING2_ARCHS
+                        and self._inkling2_banded().rocm_dense_min is not None
+                    ):
+                        # Not the part that a smaller VRAM budget, Windows paging or an earlier out-of-memory keeps free.
+                        _rows = [
+                            _gpu_free_usable(g, max(_vram_frac, _CTX_FIT_VRAM_FRACTION), False)
+                            for g in gpus
+                        ]
+                        _pool_margin, _ram_margin = (
+                            int(max(0.0, min(m)) * 1024 * 1024)
+                            for m in (
+                                [_free - _usable for _free, _ram, _usable in _rows],
+                                [
+                                    (_free if _ram is None else _ram) - _usable
+                                    for _free, _ram, _usable in _rows
+                                ],
+                            )
+                        )
+                        if self._inkling2_banded().shares_ram and not _hip_pool_holds_pinned():
+                            # The plan charges the input tables to the shared pool, but llama.cpp pins them in host memory.
+                            _pool_margin += _host_pinned_input_bytes(
+                                self._gguf_tensor_scan(model_path),
+                                extra_args,
+                                os.environ,
+                                host_forced = self._host_forced_table_archs(binary),
+                            )
+                        self._inkling2_dense_margins = _pool_margin, _ram_margin
+                    _inkling2_dense_margins = self._inkling2_dense_margins
 
                     def _gpu_rank(
                         g,
@@ -44731,6 +45176,15 @@ class LlamaCppBackend:
                         _studio_draft_for_budget if _mtp_effective in ("dspark", "dflash") else None
                     )
 
+                    _draft_at_default_ub = {"on": False}
+                    # --fit-target already carries a commit gap, so it is not free memory missing here.
+                    self._win_dflash_fit_extra = {
+                        int(_idx): _win_dflash_fit_extra_mib(
+                            total_by_idx.get(_idx, 0), _free + _commit_fit_by_idx.get(int(_idx), 0)
+                        )
+                        for _idx, _free in _detected_gpus
+                    }
+
                     def _block_draft_priced() -> bool:
                         # Read at call time (cards get picked later). On a 16 GB card the freed draft
                         # memory let the raise reach -ub 2048, which OOMed on decode at the 512 MiB fit
@@ -44946,6 +45400,14 @@ class LlamaCppBackend:
                                     extra_args,
                                     os.environ,
                                 )
+                                if (
+                                    _draft_at_default_ub["on"]
+                                    and not _block_ub
+                                    and _block_draft_n_ubatch(
+                                        _bp, _np, server_caps, extra_args, os.environ
+                                    )
+                                ):
+                                    _block_ub = _DEFAULT_LLAMA_N_UBATCH
                                 if _block_ub and _n_ubatch:
                                     _block_ub = min(_block_ub, _n_ubatch)
                                 _n_ubatch = (
@@ -45160,6 +45622,12 @@ class LlamaCppBackend:
                                 and self._dflash_draft_gpu_backend(binary)
                                 in ("cuda", "rocm", "amd-vulkan"),
                             )
+                        self._inkling2_dspark_priced = (
+                            _mtp_effective == "dspark"
+                            and _block_draft_path is not None
+                            and not _draft_on_cpu
+                            and mtp_overhead_fn is not None
+                        )
                         return max(1, n_gpus) * self._compute_buffer_ctx_bytes(
                             ctx,
                             _ub,
@@ -46812,6 +47280,17 @@ class LlamaCppBackend:
                             # Clearing the flag alone leaves the reserve (the fit calls any non-None mtp_overhead_fn): clear that and _mtp_kv_unsized too, or the flat fraction returns.
                             mtp_overhead_fn = None
                             _mtp_kv_unsized = False
+                            if (
+                                _engaged_is_mtp
+                                and not _nextn_unloaded
+                                and not _draft_file_may_infer_mtp(extra_args)
+                                and _env_switch(os.environ, _UNUSED_MTP_HEAD_ENV, True)
+                            ):
+                                _unused_head_bytes = self._unloaded_nextn_bytes(model_path)
+                                if _unused_head_plan is not None and _unused_head_plan.off:
+                                    _nextn_unloaded = _unused_head_bytes
+                                    gguf_size -= _unused_head_bytes
+                                    model_size -= _unused_head_bytes
                             logger.warning(
                                 "Speculative decoding disabled for this load: the model "
                                 "fits in VRAM at context %d but its drafter does not "
@@ -47611,6 +48090,7 @@ class LlamaCppBackend:
                             _spilled_moe_ctx_at = None
                             _walk_floor_spill_mib = None
                             pin_fraction = _pin_fraction
+                            self._inkling2_dense_margins = _inkling2_dense_margins
                             ranked, _auto_min_gpus = _auto_ranked()
                             _ctx_before_fit = effective_ctx
                             if _shared_gpus and _auto_min_gpus == 1 and effective_ctx > 0:
@@ -47787,6 +48267,7 @@ class LlamaCppBackend:
                                         use_fit = False
                                         break
                                     else:
+                                        self._inkling2_dense_margins = None
                                         _spill_scratch_mib = (
                                             self._spilled_mtp_scratch_mib(
                                                 model_path, _spec_canon, mtp_draft_path, extra_args
@@ -50755,6 +51236,19 @@ class LlamaCppBackend:
                                     per_device_tensor = True,
                                 ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                 _partial_after = _moe_resident_share_now()
+                                if (
+                                    cached
+                                    and _cache_room_rule
+                                    and _ub == min(_MOE_SPILL_PARTIAL_N_UBATCHES)
+                                    and _block_draft_path
+                                    and effective_ctx <= _DFLASH_STEP_MAX_CTX
+                                    and not _room_keeps(_partial_after, _ub)
+                                ):
+                                    _draft_at_default_ub["on"] = True
+                                    try:
+                                        _partial_after = _moe_resident_share_now()
+                                    finally:
+                                        _draft_at_default_ub["on"] = False
                                 if cached and _partial_after is not None:
                                     _raise_borrows = _borrowed_share()
                                     _partial_after += _raise_borrows
@@ -52502,7 +52996,10 @@ class LlamaCppBackend:
                             if _tp_planned
                             else _compute_buffer_pipeline
                         ),
-                        compute_buffer_ctx = _cc_bytes(effective_ctx, _fit_devices),
+                        # The prompt cache keeps its size: only the context follows the dense graph.
+                        compute_buffer_ctx = self._at_inkling2_mask_price(
+                            _cc_bytes, effective_ctx, _fit_devices
+                        ),
                         # Ungated like _subset_model_size: per-device CUDA context and scratch exist
                         # regardless of the pipeline; _cc_bytes gates on it.
                         pipeline_overhead_bytes = (
@@ -52971,8 +53468,20 @@ class LlamaCppBackend:
                         _cache_mmap_left = _moe_cache_dropped_by_mmap(
                             _fit_load_mode, load_mode, _fit_extras, _fit_env
                         )
+                        # Refused for a prompt cache this plan would not give: price the pin at the real one.
+                        _pin_sized_cache = bool(
+                            not _moe_cache_ram_ok
+                            and _moe_pin_for_cache
+                            and _moe_expert_bytes > 0
+                            and _moe_prompt_cache_bytes is not None
+                            and not _named_prompt_cache
+                            and _fit_load_mode_kwargs["model_size"]
+                            and _moe_pin_sized_cache_on(
+                                getattr(self, "_architecture", None), _fit_env
+                            )
+                        )
                         if (
-                            _moe_cache_ram_ok
+                            (_moe_cache_ram_ok or _pin_sized_cache)
                             and _cache_mmap_left
                             and _pin_refused
                             and (
@@ -53001,17 +53510,21 @@ class LlamaCppBackend:
                                     + _moe_host_expert_bytes,
                                     "_avail_host_expert_extra": _moe_avail_expert_extra,
                                 },
-                                # Mapped experts leave room for saved chats that this pin's RAM share does not.
+                                # The prompt cache gets _CACHE_RAM_LOWERED_SHARE of this; on 8 GB cards the mapped
+                                # experts would leave room for saved chats too.
                                 _cache_growth_floor
-                                + (
-                                    _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB * 1024**2
-                                    if _lent_share
-                                    else 0
-                                ),
+                                + max(
+                                    _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB if _lent_share else 0,
+                                    int(_MOE_PIN_SIZED_CACHE_MIN_MIB / _CACHE_RAM_LOWERED_SHARE)
+                                    if _pin_sized_cache
+                                    else 0,
+                                )
+                                * 1024**2,
                                 announce = False,
                             )
                         ):
                             # Pinned only together with the cache: the cache is what pays for the pin.
+                            _moe_cache_ram_ok = True
                             _fit_load_mode = self._FIT_LOAD_MODE
                             _pin_cache_ram_cap = True
                             _moe_cache_lazy_table = _moe_table_bytes > 0
@@ -54922,6 +55435,10 @@ class LlamaCppBackend:
                         )
                         if _lone is not None:
                             raise _OneCardPlan(_lone, _chosen, _this_plan)
+                    if _unused_head_plan is not None:
+                        _unused_head_plan.settle(_this_plan, spilled = use_fit)
+                    elif _unused_head_bytes and not use_fit:
+                        raise _UnusedHeadPlan(_this_plan._replace(drafter = False))
                     if (
                         self._inkling2_one_slot
                         and n_parallel == 1
@@ -66276,7 +66793,9 @@ class LlamaCppBackend:
             )
             n_cards = len(child_ids) if child_ids else getattr(self, "_detected_gpu_count", None)
             if not user_fit and n_cards == 1 and self._mtp_draft_gpu_backend(binary) == "cuda":
-                raised = _dflash_cache_fit_target_argv(cmd, env)
+                extra = getattr(self, "_win_dflash_fit_extra", None) or {}
+                card = int(child_ids[0]) if child_ids else next(iter(extra), None)
+                raised = _dflash_cache_fit_target_argv(cmd, env, extra.get(card, 0))
                 if raised != list(cmd):
                     logger.info(
                         "--fit-target %s: DFlash beside the expert cache needs more free memory than the planned "
@@ -69940,6 +70459,7 @@ class LlamaCppBackend:
                             and _is_short_intent_without_action(
                                 _intent_text, shown = bool(_visible_answer)
                             )
+                            and (_visible_answer or not _answered_before_tools(conversation))
                             and not (_artifact_text and _has_answer_artifact(_artifact_text))
                         ):
                             _reprompt_count += 1
@@ -73212,6 +73732,7 @@ _binary_scan.register(
         for name in (
             _INKLING2_CAUSAL_ENV,
             _INKLING2_CAUSAL_SEQS_ENV,
+            _INKLING2_ROCM_DENSE_ENV,
             _RS_KEEP_OPEN_CELLS_ENV,
             _QSA_COMPACT_ALLFIT_ENV,
             _QSA_POOL_RESERVE_UNSHARED_ENV,

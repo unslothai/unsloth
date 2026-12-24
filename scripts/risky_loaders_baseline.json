@@ -619,6 +619,14 @@
       "reason": "Probes fixed SSM kernel package names."
     },
     {
+      "file": "studio/backend/utils/subprocess_compat.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "fb9590ed72886a91",
+      "count": 1,
+      "reason": "Loads the installed unsloth/_windows_refused_libraries.py (a constant file name of our own package, located via find_spec), without importing unsloth."
+    },
+    {
       "file": "studio/backend/utils/third_party_source.py",
       "rule": "dynamic-import",
       "sink": "import_module",

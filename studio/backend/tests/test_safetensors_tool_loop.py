@@ -3401,6 +3401,46 @@ class TestGGUFSafetensorsHealingParity:
             assert not shared_re.search(plain), f"wrongly fired on {plain!r}"
             assert not shared_fn(plain), f"helper wrongly fired on {plain!r}"
 
+    def test_a_promise_about_later_replies_is_not_a_plan(self):
+        from core.inference.tool_call_parser import is_short_intent_without_action as shared_fn
+        for promise in (
+            "Got it. I'll remember that.",
+            "Noted, I will always remember this preference.",
+            "Done. I'll keep that in mind for the next session.",
+            "You're right, sorry. From now on I'll put tool calls before the reply.",
+            "Saved. Going forward I'll use British spelling and short sentences.",
+            "The file is written. Next time I'll run the tools first.",
+            "Understood. I'll keep the answers short in future replies.",
+            "Fixed. Now I have both files in sync.",
+            "Now I have the search results. The capital of Japan is Tokyo.",
+        ):
+            assert not shared_fn(promise), f"nudged a finished reply: {promise!r}"
+
+        for plan in (
+            "I'll remember to check the logs, so let me look now.",
+            "I'll remember that. Let me save it to memory.",
+            "I'll remember that and save it to memory.",
+            "I'll remember that by updating the notes file.",
+            "From now on I'll use tabs, let me update the file.",
+            "From now on I'll use tabs, and I'll update the file now.",
+            "Next time I'll ask first. For now I'll search the docs.",
+            'I\'ll search for "Next Time I Fall" lyrics.',
+            "Now I have to call web_search",
+            "Now I have the results, so I'll check the second page.",
+            "Now I have enough information to write the report.",
+            "Now I have all the details.",
+            "Now I have the search results.",
+            "Now I have everything I need to answer.",
+            "I'll save that to memory so I can use it in future chats.",
+            "I'll save this preference so it applies from now on.",
+            "From now on I'll use tabs, saving that to memory.",
+            "From now on I'll use tabs, and I'll update the file.",
+            "Next time I'll ask first, but I'm going to search the docs.",
+            "I'll update the config to use tabs going forward.",
+            "I'll look up the next time the ISS passes over London.",
+        ):
+            assert shared_fn(plan), f"missed the plan in {plan!r}"
+
     def test_a_turn_closing_on_a_question_to_the_user_is_not_a_plan(self):
         from core.inference.tool_call_parser import (
             INTENT_SIGNAL as shared_re,
@@ -5648,6 +5688,38 @@ def test_browser_turns_get_a_post_tool_nudge():
     assert captured[2][-1]["role"] == "user"
 
 
+@pytest.mark.parametrize(
+    "reply, turns", [("Fixed the loop, all tests pass.", 2), ("Fixing the loop now.", 3)]
+)
+def test_a_thought_after_reply_and_record_is_not_nudged(reply, turns):
+    captured: list[list] = []
+    script = [
+        reply + '<tool_call>{"name":"edit_file","arguments":{"path":"a.md"}}</tool_call>',
+        "<think>I'll wait for the next message.</think>",
+        "ANSWER",
+    ]
+
+    def single_turn(messages, active_tools = None):
+        captured.append(list(messages))
+        yield script[len(captured) - 1]
+
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "go"}],
+            tools = [
+                {"type": "function", "function": {"name": name}}
+                for name in ("edit_file", "browser_click")
+            ],
+            execute_tool = FakeExecuteTool([]),
+            auto_heal_tool_calls = True,
+            nudge_tool_calls = True,
+            max_tool_iterations = 5,
+        )
+    )
+    assert len(captured) == turns
+
+
 def test_other_tools_still_never_nudge_after_a_tool():
     captured, exec_fn = _post_tool_stall("web_search", '{"query":"x"}', ["I'll search again."])
     assert [name for name, _ in exec_fn.calls] == ["web_search"]
@@ -5923,6 +5995,27 @@ def test_a_resumed_turn_keeps_a_call_made_after_a_no_op(split):
     )
     resumed = [m for m in seen[1] if m["role"] == "assistant"][0]
     assert [c["function"]["name"] for c in resumed.get("tool_calls", [])] == ["web_search"]
+    assert resumed["content"].startswith("Paris is sunny.")
+
+
+@pytest.mark.parametrize("held", [" call", " I", "\n\n    call"])
+def test_a_continued_turn_too_short_to_leave_the_tool_buffer_keeps_its_first_space(held):
+    events = _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _messages, **_: iter([held]),
+            messages = [
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": "Paris is"},
+            ],
+            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            execute_tool = FakeExecuteTool(["ok"]),
+            continue_final_message = True,
+        )
+    )
+    text = ""
+    for event in events:
+        text += event["text"][len(text) :] if event["type"] == "content" else ""
+    assert text == held
 
 
 def test_split_reasoning_content_leaves_the_shown_final_turn_alone():
