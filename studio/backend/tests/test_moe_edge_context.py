@@ -29,7 +29,7 @@ _SWEEP = {
     _IQ3: (17500, 17600, 17700, 17760, 17900, 18000, 18200, 18600),
     _Q36: (22276, 22300, 22400, 22600, 22800, 23200, 23900),
     _GEMMA: (18600, 18800, 19000, 19600),
-    _INK: (18200, 18600, 19200),
+    _INK: (18200, 18600, 18800, 19200),
 }
 _CELLS = [
     (g, m, f)
@@ -37,13 +37,21 @@ _CELLS = [
     for m, x in _SWEEP.items()
     for f in x
 ]
+_LOW_RAM = [
+    ("cuda-linux", _Q36, 22400, 16),
+    ("cuda-linux", _INK, 18800, 16),
+    ("cuda-win", _Q36, 22600, 16),
+]
 
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     if not hasattr(os, "fork"):
-        pytest.skip("the launch-plan harness forks")
-    ids = {k: f"{k[0]}|{k[1]}|v24|g4|r64|free_{k[2]}" for k in _CELLS}
+        pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
+    ids = {
+        k: f"{k[0]}|{k[1]}|v24|g4|r{k[3] if len(k) > 3 else 64}|free_{k[2]}"
+        for k in _CELLS + _LOW_RAM
+    }
     got = H.plan_variants(
         tmp_path_factory.mktemp("moe_edge"),
         [(list(ids.values()), {"UNSLOTH_MOE_EDGE_CTX": level}) for level in ("0", "")],
@@ -97,6 +105,14 @@ def test_cutting_a_slot_does_not_undo_a_cached_spill(plans):
     assert (one[key].ctx > 200000, one[key].slots, one[key].cache) == (True, 2, "auto")
 
 
+def test_too_little_ram_to_pin_the_experts_keeps_the_card(plans):
+    # The experts would run without the expert cache, or be read from a memory-mapped file.
+    off, one = plans
+    for key in _LOW_RAM:
+        assert off[key].cache is None and one[key].argv == off[key].argv, key
+        assert one[key[:3]].cache == "auto", key
+
+
 def test_only_the_timed_models_change(plans):
     off, one = plans
     assert {k[1] for k in off if off[k].argv != one[k].argv} == {_Q36, _INK}
@@ -141,6 +157,15 @@ def test_the_edge_rule_never_costs_slots_context_or_a_drafter(today, with_its_sl
     assert lc._MOE_EDGE_PLAN.plan is None
     backend._cancel_event.set()
     assert load(backend, None) is False
+
+
+def test_a_spill_without_the_pinned_cache_starts_todays_plan():
+    today, spilled = (auto_one_card.Plan(c, 2, False, True, False) for c in (12800, 115712))
+    lc._MoeEdgePlan(today, off = False).settle(spilled)
+    with pytest.raises(lc._MoeEdgePlan) as again:
+        lc._MoeEdgePlan(today, off = False).settle(spilled, uncached_spill = True)
+    assert again.value.off and again.value.today == today
+    again.value.settle(today)
 
 
 def test_a_plan_above_32k_stays_on_the_card(plans):

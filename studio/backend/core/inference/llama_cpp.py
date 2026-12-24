@@ -5762,8 +5762,8 @@ def _plan_again_at_spill_edge(load: Callable):
 
 class _MoeEdgePlan(Exception):
     """Plan again: the edge rule (_MOE_EDGE_CTX_ENV) applied, so the plan without it (``today``) is made for comparison.
-    The rule then keeps at least its chat slots (``slots``). Where that costs context or the drafter, or ``today`` has
-    more than 32K tokens, ``today`` starts (``off``)."""
+    The rule then keeps at least its chat slots (``slots``). Where that costs context or the drafter, the experts spill
+    without a pinned expert cache, or ``today`` has more than 32K tokens, ``today`` starts (``off``)."""
 
     def __init__(
         self,
@@ -5778,12 +5778,17 @@ class _MoeEdgePlan(Exception):
     def slots(self) -> int:
         return 0 if self.off or self.today is None else self.today.slots
 
-    def settle(self, plan: _one_card.Plan) -> None:
+    def settle(
+        self,
+        plan: _one_card.Plan,
+        uncached_spill: bool = False,
+    ) -> None:
         if self.today is None:
             # The rule looked before the KV step, which can lift today's plan over the limit.
             raise _MoeEdgePlan(plan, off = plan.ctx > _QWEN4_SPILL_CTX_CAP / _QWEN4_SPILL_CTX_GAIN)
         if not self.off and not (
-            plan.ctx >= self.today.ctx
+            not uncached_spill
+            and plan.ctx >= self.today.ctx
             and plan.slots >= self.today.slots
             and plan.drafter >= self.today.drafter
         ):
@@ -54303,7 +54308,17 @@ class LlamaCppBackend:
                             _this_plan, ubatch = n_ubatch or 0, kv_type = _kv_step_chosen
                         )
                     if _moe_edge_plan is not None:
-                        _moe_edge_plan.settle(_this_plan)
+                        # With too little RAM to pin the experts there is no cache, or one over a memory-mapped file.
+                        _moe_edge_plan.settle(
+                            _this_plan,
+                            uncached_spill = bool(use_fit)
+                            and not (
+                                _moe_cache_candidate
+                                and _moe_cache_ram_ok
+                                and _placed_by_fitter
+                                and not _moe_cache_on_mmap
+                            ),
+                        )
                     elif _moe_edge_spilled or _moe_edge_early:
                         raise _MoeEdgePlan()
                     if _one_card_plan is not None:
