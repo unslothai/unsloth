@@ -667,7 +667,6 @@ function useTabDrag(listRef: RefObject<HTMLDivElement | null>, tabCount: number)
   };
 }
 
-// The chat header's buttons, so the two rows match.
 const STRIP_BUTTON =
   "size-[calc(30px*var(--ui-space-scale,1))] text-nav-fg hover:bg-nav-surface-hover hover:text-black dark:hover:text-white";
 
@@ -732,9 +731,8 @@ function TabStrip({
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTabId, tabs.length]);
   return (
-    // Above the desktop titlebar's drag strip (z-40), which would swallow tab clicks. The bottom line is
-    // extra height, so the row centres on the chat header's. A panel still sliding open is narrower than its
-    // buttons: that spills to the left, so they start where they end up.
+    // Above the desktop titlebar's drag strip (z-40), which would swallow tab clicks. The min width and
+    // self-end spill a panel still sliding open to the left, so its buttons start where they end up.
     <div
       data-tauri-drag-region={true}
       className="browser-chrome relative z-40 flex h-[calc(var(--studio-chat-header-height,48px)+1px)] w-full min-w-[calc(132px*var(--ui-space-scale,1))] shrink-0 items-center self-end gap-1 border-b border-border/70 pl-1.5 pr-[calc(var(--studio-top-bar-end)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"

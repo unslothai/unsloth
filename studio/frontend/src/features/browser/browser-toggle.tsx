@@ -52,7 +52,6 @@ export function BrowserToggleButton({
   overlaid = false,
 }: {
   active?: boolean;
-  /** The panel opens beside this chat, so the button also closes it. */
   besideChat?: boolean;
   /** The panel covers the chat and has its own close button. */
   overlaid?: boolean;

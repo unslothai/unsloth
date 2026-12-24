@@ -5963,7 +5963,7 @@ export function ChatPage({
             )}
             {actionsInSettings ? null : researchToggle}
             {panelToggle && !actionsInSettings ? (
-              // Room for the toggle in the window's corner, given up as a panel on the right slides under it.
+              // Room for the toggle, given up as a panel on the right slides under it.
               <span
                 aria-hidden={true}
                 className="-ms-1 w-[max(0px,calc(34px*var(--ui-space-scale,1)-var(--studio-side-panel-width,0px)))]"
@@ -6218,7 +6218,6 @@ export function ChatPage({
         externalProviderType={activeExternalProviderType}
       />
       {panelToggle ? (
-        // Over the chat header, the panel's tabs and Run settings alike: each only leaves room for it.
         <div
           data-wallpaper-chrome-controls=""
           data-chat-header-actions={actionsInSettings || (panelDocked && panelOnRight) ? undefined : ""}
