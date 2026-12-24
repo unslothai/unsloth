@@ -2002,7 +2002,9 @@ def test_the_streamed_seed_credits_host_ram_the_outgoing_pipeline_frees(
     monkeypatch.setattr(diffusion_memory, "_installed_torchao_version", lambda: (0, 18))
     monkeypatch.setattr(diffusion_memory, "_pinned_memory_capped", lambda: False)
     monkeypatch.delenv(diffusion_memory.GROUP_OFFLOAD_PIN_ENV, raising = False)
-    monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda: 4_000)
+    monkeypatch.setattr(
+        diffusion_memory, "_pin_budget_mib", lambda reclaimable_mib = 0: 4_000 + reclaimable_mib
+    )
     monkeypatch.setattr(dmod, "pipeline_host_mib", lambda pipe: outgoing_host_mib)
     backend = _settle_backend(monkeypatch)
     backend._state = types.SimpleNamespace(pipe = object())

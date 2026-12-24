@@ -388,7 +388,7 @@ except ImportError:  # its non_reentrant_offload_hooks takes no owner
 import torch.utils.checkpoint as torch_checkpoint
 import transformers.modeling_utils as hf_modeling_utils
 from peft import LoraConfig, TaskType, get_peft_model as _get_peft_model
-from peft import PeftModel, PeftModelForCausalLM, PeftModelForSeq2SeqLM
+from peft import PeftModel
 from transformers import set_seed as transformers_set_seed
 from unsloth_zoo.peft_utils import (
     get_peft_regex,
@@ -4856,6 +4856,18 @@ def apply_vision_tower_checkpoint_policy(model):
     return switched
 
 
+def _patch_large_head_attention(model):
+    """head_dim 512 layers (Gemma-4 globals) otherwise fall to SDPA's efficient / math kernels."""
+    # Lazy: the kernel module defines Triton autotuners, which need a driver at import.
+    try:
+        from ..kernels.large_head_attention import patch_large_head_attention
+    except ModuleNotFoundError as error:
+        if (error.name or "").split(".")[0] != "triton":
+            raise
+        return False  # no Triton here: SDPA stays
+    return patch_large_head_attention(model)
+
+
 class FastBaseModel:
     @staticmethod
     @_offline_aware_load
@@ -6993,12 +7005,6 @@ class FastBaseModel:
                     f"({type(_exc).__name__}: {_exc})."
                 )
         _install_bnb_nf4_override()
-        # head_dim 512 layers (Gemma-4 globals) otherwise fall to SDPA's efficient / math kernels.
-        # Lazy: the kernel module defines Triton autotuners, which need a driver at import.
-        from ..kernels.large_head_attention import (
-            patch_large_head_attention as _patch_large_head_attention,
-        )
-
         _patch_large_head_attention(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
@@ -7135,10 +7141,7 @@ class FastBaseModel:
         if r <= 0:
             raise TypeError(f"Unsloth: Rank of {str(r)} must be larger than 0.")
 
-        if (
-            isinstance(model, (PeftModelForCausalLM, PeftModelForSeq2SeqLM))
-            or type(model) is PeftModel
-        ):
+        if isinstance(model, PeftModel):
             raise RuntimeError("Unsloth: You already added LoRA adapters to your model!")
         if task_type == TaskType.CAUSAL_LM and _is_seq2seq_lm_config(
             getattr(model, "config", None)
@@ -7342,6 +7345,15 @@ class FastBaseModel:
                     target_modules = expert_regex
                 _target_modules_auto_regex = True
                 _target_modules_from_explicit_list = True
+            else:
+                try:
+                    from unsloth_zoo.peft_utils import exclude_token_selectors
+                except ImportError:  # older unsloth_zoo
+                    pass
+                else:
+                    kwargs["exclude_modules"] = exclude_token_selectors(
+                        model, target_modules, target_modules, kwargs.get("exclude_modules")
+                    )
 
         if hasattr(model, "vllm_engine"):
             if (

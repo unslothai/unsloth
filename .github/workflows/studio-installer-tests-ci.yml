@@ -1,0 +1,252 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+# Installer, Docker and shell suites. The tests/python files that import unsloth run in core-repo-tests-ci.yml's saving shard.
+
+name: Studio installer tests CI
+
+on:
+  pull_request:
+    paths:
+      - 'install.sh'
+      - 'install.ps1'
+      - 'studio/*'
+      - 'studio/native_kernels/**'
+      - 'tests/studio/install/**'
+      - 'tests/python/**'
+      - 'tests/sh/**'
+      - 'tests/studio_setup_ps1/**'
+      - 'tests/studio/*.ps1'
+      - 'tests/_shared/**'
+      - 'tests/conftest.py'
+      - 'tests/__init__.py'
+      - 'tests/test_cli_chat_compare_precision.py'
+      - 'tests/test_datasets_audio_fallback.py'
+      - 'tests/test_installer_elevation_report.py'
+      - 'tests/test_installer_interactive_prompts.py'
+      - 'tests/test_installer_profile_hardening.py'
+      - 'tests/test_installer_shortcut_icons.py'
+      - 'tests/test_installer_system32_guard.py'
+      - 'tests/test_profile_startup_gate.py'
+      - 'tests/test_setup_master_root.py'
+      - 'tests/validate_studio_features.py'
+      - 'studio/launchd/**'
+      - 'studio/systemd/**'
+      - '.gitattributes'
+      - '.pre-commit-config.yaml'
+      - 'build.sh'
+      - 'README.md'
+      - 'MANIFEST.in'
+      - '.gitignore'
+      - 'pyproject.toml'
+      - '.github/**'
+      - 'docker/**'
+      - 'scripts/**'
+      - 'studio/src-tauri/icons/icon.png'
+      - 'studio/src-tauri/src/diagnostics/report.rs'
+      - 'studio/backend/utils/hardware/npu.py'
+      - 'studio/backend/__init__.py'
+      - 'studio/backend/core/data_recipe/oxc-validator/**'
+      - 'studio/backend/core/__init__.py'
+      - 'studio/backend/core/inference/__init__.py'
+      - 'studio/backend/core/inference/engine_*.py'
+      - 'studio/backend/core/inference/mlx_diffusion_convert.py'
+      - 'studio/backend/core/inference/wsl_host.py'
+      - 'studio/backend/loggers/**'
+      - 'studio/backend/plugins/**'
+      - 'studio/backend/requirements/**'
+      - 'studio/backend/utils/__init__.py'
+      - 'studio/backend/utils/account_context.py'
+      - 'studio/backend/utils/auth_safe.py'
+      - 'studio/backend/utils/cache_cleanup.py'
+      - 'studio/backend/utils/child_stdio.py'
+      - 'studio/backend/utils/claude_desktop.py'
+      - 'studio/backend/utils/code_integrity.py'
+      - 'studio/backend/utils/coding_agents.py'
+      - 'studio/backend/utils/pid_records.py'
+      - 'studio/backend/utils/hardware/hardware.py'
+      - 'studio/backend/utils/hf_cache_settings.py'
+      - 'studio/backend/utils/kernel_install.py'
+      - 'studio/backend/utils/llama_cpp_changelog.py'
+      - 'studio/backend/utils/llama_cpp_path_settings.py'
+      - 'studio/backend/utils/mlx_repair.py'
+      - 'studio/backend/utils/native_path_leases.py'
+      - 'studio/backend/utils/node_runtime.py'
+      - 'studio/backend/utils/npu_runtime_config.py'
+      - 'studio/backend/utils/paths/**'
+      - 'studio/backend/utils/prebuilt/**'
+      - 'studio/backend/utils/rocm_flash_attn.py'
+      - 'studio/backend/utils/rocm_pal_env.py'
+      - 'studio/backend/utils/scan_memo.py'
+      - 'studio/backend/utils/subprocess_compat.py'
+      - 'studio/backend/utils/tegra.py'
+      - 'studio/backend/utils/transformers_version.py'
+      - 'studio/backend/utils/update_status.py'
+      - 'studio/backend/utils/uv_path_safety.py'
+      - 'studio/backend/utils/wheel_utils.py'
+      - 'studio/src-tauri/src/desktop_backend_owner.rs'
+      - 'studio/src-tauri/src/desktop_port.rs'
+      - 'studio/src-tauri/src/install.rs'
+      - 'studio/src-tauri/src/install_watchdog.rs'
+      - 'studio/src-tauri/src/process.rs'
+      - 'studio/src-tauri/src/studio_home.rs'
+      - 'studio/src-tauri/src/update.rs'
+      - 'studio/src-tauri/windows/**'
+      - 'unsloth_cli/**'
+      - '!unsloth_cli/tests/**'
+  push:
+    branches: [main]
+    paths:
+      - 'studio/**'
+      - 'unsloth/**'
+      - 'unsloth_cli/**'
+      - 'tests/**'
+      - 'docker/**'
+      - 'scripts/**'
+      - '.github/**'
+      - '.github/scripts/retry-with-apt-lock.sh'
+      - 'install.sh'
+      - 'install.ps1'
+      - 'build.sh'
+      - 'cli.py'
+      - 'unsloth-cli.py'
+      - 'pyproject.toml'
+      - 'README.md'
+      - 'LICENSE*'
+      - 'COPYING'
+      - 'MANIFEST.in'
+      - '.gitignore'
+      - '.gitattributes'
+      - '.pre-commit-config.yaml'
+  schedule:
+    - cron: '47 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  studio-installer-tests:
+    name: Studio installer tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Install uv (for tests/python/* sandboxed venvs)
+        run: pip install uv
+
+      - name: Install deps (shared shape with backend pytest job)
+        env:
+          UV_INDEX_STRATEGY: unsafe-best-match
+          UV_COMPILE_BYTECODE: '1'
+          UV_LINK_MODE: copy
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+          UV_NO_CONFIG: '1'
+        run: |
+          python -m pip install --upgrade pip
+          uv pip install --system -r studio/backend/requirements/studio.txt
+          uv pip install --system \
+            python-multipart aiofiles sqlalchemy cryptography psutil \
+            pyyaml jinja2 mammoth unpdf requests typer \
+            'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx
+          # pytest 9.2.0 breaks later torch config reads after a monkeypatch undo.
+          # torchvision: unsloth_zoo.vision_utils imports it at module scope.
+          uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+            'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
+          # sentence-transformers rides the transformers pin so it cannot raise the ceiling; without it a trust-gate test skips.
+          uv pip install --system 'transformers>=4.51,<=5.27.1' sentence-transformers
+          # bitsandbytes: hard import in unsloth/models/_utils.py; recent versions import on CPU.
+          uv pip install --system 'bitsandbytes>=0.45'
+          # zoo from git main (needed by the conftest preload), with deps so triton is installed.
+          for attempt in 1 2 3; do
+            if uv pip install --system "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo"; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && { echo "::error::unsloth_zoo install failed after 3 attempts"; exit 1; }
+            sleep $((5 * attempt))
+          done
+          uv pip install --system -e . --no-deps
+
+      - name: Take read permission from every file whose change does not start this workflow
+        if: github.event_name == 'pull_request'
+        # Permission denied in a test below: list the file above, or name the test in studio-cross-tests-ci.yml.
+        run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-installer-tests-ci.yml
+
+      - name: Studio installer tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/studio
+          UNSLOTH_COMPILE_DISABLE: '1'
+        run: |
+          elsewhere=$(python scripts/ci_run_elsewhere.py)
+          timeout --signal=INT --kill-after=60 2100 \
+          python -m pytest -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            tests/studio/install tests/python tests/test_cli_chat_compare_precision.py tests/test_datasets_audio_fallback.py tests/test_installer_elevation_report.py tests/test_installer_interactive_prompts.py tests/test_installer_profile_hardening.py tests/test_installer_shortcut_icons.py tests/test_installer_system32_guard.py tests/test_profile_startup_gate.py tests/test_setup_master_root.py $elsewhere \
+            -m 'not server and not e2e'
+
+      - name: Docker JupyterLab/notebook feature validation
+        # Not test_*.py so pytest skips it; run explicitly.
+        if: '!cancelled()'
+        run: python tests/validate_studio_features.py
+
+      - name: Shell installer tests
+        if: '!cancelled()'
+        # Auto-discovered; tests/studio/test_ci_shell_suite_coverage.py guards that.
+        # Skipped: test_install_rollback_lifecycle.sh (covered by cross-platform-parity-ci.yml).
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          skip="test_install_rollback_lifecycle.sh"
+          suites=()
+          for s in tests/sh/test_*.sh; do
+              case " $skip " in
+                  *" $(basename "$s") "*) echo "skipping $s (see workflow comment)"; continue ;;
+              esac
+              suites+=("$s")
+          done
+          found=${#suites[@]}
+          [ "$found" -gt 0 ] || { echo "::error::no shell tests discovered under tests/sh"; exit 1; }
+          export suite_logs
+          suite_logs=$(mktemp -d "$RUNNER_TEMP/shell-suites.XXXXXX")
+          # Output and status go to separate files; all suites run even on failure.
+          failed=0
+          printf '%s\0' "${suites[@]}" | xargs -0 -P 4 -n 1 bash -c '
+              s=$1
+              name=${s##*/}
+              echo "Starting $s"
+              rc=0
+              timeout --signal=TERM --kill-after=10s 480s bash "$s" > "$suite_logs/$name.log" 2>&1 || rc=$?
+              printf "%s\n" "$rc" > "$suite_logs/$name.status"
+              echo "Finished $s (exit $rc)"
+          ' _ || failed=1
+          for s in "${suites[@]}"; do
+              name=${s##*/}
+              echo "::group::$s"
+              cat "$suite_logs/$name.log" || failed=1
+              rc=$(cat "$suite_logs/$name.status" 2>/dev/null) || rc=1
+              if [ "$rc" != 0 ]; then
+                  echo "::error::$s exited $rc (124 means the suite timed out)"
+                  failed=1
+              fi
+              echo "::endgroup::"
+          done
+          echo "ran $found shell installer test files"
+          exit "$failed"
+
+      - name: Why a failure here might already be fixed on the base branch
+        if: failure() && github.event_name == 'pull_request'
+        uses: ./.github/actions/merge-ref-age

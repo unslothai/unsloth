@@ -45,7 +45,7 @@ window.fetch = (input, init) => {
       apiWrites.push({ url, body: typeof init.body === "string" ? init.body : null });
     }
     return Promise.resolve(
-      new Response("{}", {
+      new Response(url.includes("/api/mcp/servers") ? "[]" : "{}", {
         status: 200,
         headers: { "content-type": "application/json" },
       }),

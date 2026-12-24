@@ -2014,6 +2014,344 @@ def test_gemma4_long_band_routes_to_the_interval_kernel(monkeypatch):
     assert len(kernel) == 1 and len(calls["plain"]) == 3
 
 
+def _window_mask(
+    length,
+    window,
+    *real,
+    own_key = True,
+):
+    i = torch.arange(length)
+    band = (i <= i[:, None]) & (i > i[:, None] - window)
+    mask = torch.stack([band & (i >= start) & (i < end) for start, end in real])[:, None]
+    if not own_key:
+        return mask
+    from unsloth.import_fixes import _unmask_rows_attending_to_nothing
+
+    return _unmask_rows_attending_to_nothing(mask, q_offset = 0, kv_offset = 0)
+
+
+@pytest.mark.parametrize("own_key", [True, False])
+def test_padded_segments_of_every_padding_side(own_key):
+    M = _load()
+    for length in (6, 8, 20, 40):
+        full, right, left = (0, length), (0, length - 2), (3, length)
+        for rows, cuts in (
+            ((full, right), []),
+            ((right, right), []),
+            ((full, (0, 1)), []),
+            (((0, 2), (0, 3)), []),
+            ((left, full), [3]),
+            ((left, (1, length)), [3, length + 1]),
+            (((length - 1, length), (length - 2, length)), [length - 1, 2 * length - 2]),
+            (((2, length - 1), right), [2]),
+        ):
+            mask = _window_mask(length, 8, *rows, own_key = own_key)
+            got = M._padded_segments(mask, 8, _rows = 5)
+            assert got is not None, (length, rows)
+            assert got.dtype == torch.int32
+            assert got.tolist() == sorted([0, length, 2 * length, *cuts])
+
+
+def test_padded_segments_read_the_masks_a_gpu_import_leaves(monkeypatch):
+    import inspect
+    from transformers import Gemma3TextConfig, masking_utils
+    from unsloth import import_fixes
+
+    M = _load()
+    flag, registry = import_fixes._SDPA_MASK_PATCH_FLAG, masking_utils.ALL_MASK_ATTENTION_FUNCTIONS
+    stock = getattr(masking_utils.sdpa_mask, "__wrapped__", masking_utils.sdpa_mask)
+    monkeypatch.setattr(masking_utils, "sdpa_mask", stock)
+    monkeypatch.setattr(masking_utils, flag, False, raising = False)
+    before = registry["sdpa"]
+    try:
+        import_fixes.fix_transformers_fully_masked_rows()
+        assert getattr(masking_utils.sdpa_mask, flag, False) is True
+        config = Gemma3TextConfig(sliding_window = 8, num_hidden_layers = 1)
+        config._attn_implementation = "sdpa"
+        build = masking_utils.create_sliding_window_causal_mask
+        names = inspect.signature(build).parameters
+        own_keys = 0
+        for length, rows, cuts in (
+            (40, ((0, 40), (0, 2)), []),
+            (40, ((0, 40), (0, 33)), []),
+            (12, ((0, 1), (0, 12)), []),
+            (40, ((37, 40), (0, 40)), [37]),
+            (6, ((3, 6), (1, 6)), [3, 7]),
+        ):
+            i = torch.arange(length)
+            seen = torch.stack([((i >= start) & (i < end)).long() for start, end in rows])
+            kwargs = {"config": config, "attention_mask": seen, "past_key_values": None}
+            kwargs["inputs_embeds" if "inputs_embeds" in names else "input_embeds"] = torch.zeros(
+                2, length, 8
+            )
+            if "cache_position" in names:
+                kwargs["cache_position"] = i
+            if "position_ids" in names:
+                kwargs["position_ids"] = None
+            mask = build(**kwargs)
+            own_keys += int((mask.diagonal(dim1 = -2, dim2 = -1)[:, 0] & (seen == 0)).sum())
+            got = M._padded_segments(mask, 8)
+            assert got is not None, (length, rows)
+            assert got.tolist() == sorted([0, length, 2 * length, *cuts])
+        assert own_keys
+    finally:
+        registry.register("sdpa", before)
+
+
+def test_padded_segments_refuse_other_masks():
+    M = _load()
+    mask = _window_mask(20, 8, (0, 20), (0, 15))
+    assert M._padded_segments(mask, 9) is None
+    assert M._padded_segments(mask.float(), 8) is None
+    holes = mask.clone()
+    holes[1, 0, 10, 9] = False
+    assert M._padded_segments(holes, 8) is None
+    i = torch.arange(20)
+    gap = _window_mask(20, 8, (0, 20), (0, 20)) & (i != 5)
+    assert M._padded_segments(gap, 8) is None
+    lone = _window_mask(20, 8, (0, 20), (0, 16))
+    lone[1, 0, -1, -1] = True  # real tokens, a short gap and one real token at the end
+    assert M._padded_segments(lone, 8) is None
+    assert M._padded_segments(mask.expand(2, 3, 20, 20), 8) is None
+
+
+def _segment_layer(
+    M,
+    monkeypatch,
+    window = 8,
+):
+    layer, attn = _sliding_layer(window = window, head_dim = 16)
+    monkeypatch.setattr(M, "_segments_supported", lambda *args: True)
+    return layer, attn
+
+
+def _tagged(
+    M,
+    mask,
+    band = False,
+    long = False,
+    rebuilt = False,
+):
+    mask._unsloth_block_band, mask._unsloth_block_long_band = band, long
+    if rebuilt:
+        setattr(mask, M._MATERIALISED_ATTR, True)
+    return {"attention_mask": mask}
+
+
+def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
+    M = _load()
+    layer, attn = _segment_layer(M, monkeypatch)
+    hidden = torch.zeros(2, 20, 4, dtype = torch.bfloat16)
+    rebuilt = lambda n: _tagged(M, _window_mask(n, n, (0, n), (0, n)), rebuilt = True)
+    kwargs = rebuilt(6)
+    assert M._segment_mask(layer, hidden, kwargs) is kwargs
+    scans, scan = [], M._padded_segments
+    monkeypatch.setattr(M, "_padded_segments", lambda *a: scans.append(1) or scan(*a))
+    for length in (5, 8, 20):
+        kwargs = _tagged(M, _window_mask(length, 8, (0, length), (0, length - 2)))
+        for _ in range(3):
+            view = M._segment_mask(layer, hidden, kwargs)["attention_mask"]
+        assert view._unsloth_block_segments.tolist() == [0, length, 2 * length]
+        assert view.data_ptr() == kwargs["attention_mask"].data_ptr()
+        assert not hasattr(kwargs["attention_mask"], "_unsloth_block_segments")
+    assert len(scans) == 3
+    view = M._segment_mask(layer, hidden, rebuilt(6))["attention_mask"]
+    assert view._unsloth_block_segments.tolist() == [0, 6, 12]
+    kept = (
+        rebuilt(20),
+        _tagged(M, _window_mask(5, 8, (0, 5), (0, 5)), band = True),
+        _tagged(M, _window_mask(20, 8, (0, 20), (0, 20)), long = True),
+        {**_tagged(M, _window_mask(20, 8, (0, 20), (0, 9))), "packed_seq_lengths": torch.ones(2)},
+        _tagged(M, _window_mask(20, 8, (0, 9))),
+    )
+    for kwargs in kept:
+        assert M._segment_mask(layer, hidden, kwargs) is kwargs
+    padded = _tagged(M, _window_mask(20, 8, (0, 20), (0, 9)))
+    assert M._segment_mask(layer, hidden.float(), padded) is padded
+    for used in (padded, rebuilt(6)):
+        for allowed in (True, False, True):
+            monkeypatch.setattr(M, "_segments_supported", lambda *args: allowed)
+            torch.backends.cuda.enable_flash_sdp(allowed)
+            layer.__dict__[M._SEGMENTS_SEEN] = True
+            assert (M._segment_mask(layer, hidden, used) is not used) is allowed
+    attn.is_sliding = False
+    assert M._segment_mask(layer, hidden, padded) is padded
+
+
+def test_gemma4_segments_are_checked_again_after_every_sdpa_setting(monkeypatch):
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    M = _load()
+    layer, _ = _sliding_layer(window = 8, head_dim = 16)
+    checks = []
+    monkeypatch.setattr(M, "_segments_supported", lambda *args: checks.append(1) or True)
+    monkeypatch.delenv("UNSLOTH_BLOCK_SLIDING_KERNEL", raising = False)
+    hidden = torch.zeros(2, 20, 4, dtype = torch.bfloat16)
+    kwargs = _tagged(M, _window_mask(20, 8, (0, 20), (0, 9)))
+
+    def new_checks():
+        checks.clear()
+        for _ in range(3):
+            M._segment_mask(layer, hidden, kwargs)
+        return len(checks)
+
+    assert new_checks() == 1 and new_checks() == 0
+    for backend in (
+        SDPBackend.MATH,
+        SDPBackend.EFFICIENT_ATTENTION,
+        SDPBackend.FLASH_ATTENTION,
+        SDPBackend.CUDNN_ATTENTION,
+    ):
+        with sdpa_kernel(backend):
+            assert new_checks() == 1
+        new_checks()
+        assert new_checks() == 0
+    deterministic = torch.are_deterministic_algorithms_enabled()
+    torch.use_deterministic_algorithms(not deterministic)
+    try:
+        assert new_checks() == 1
+    finally:
+        torch.use_deterministic_algorithms(deterministic)
+    new_checks()
+    monkeypatch.setenv("UNSLOTH_BLOCK_SLIDING_KERNEL", "0")
+    assert new_checks() == 1
+
+
+def test_gemma4_segments_only_on_measured_cards(monkeypatch):
+    M = _load()
+    from unsloth.utils import hf_packed_attention as packed
+
+    layer, attn = _sliding_layer(window = 8, head_dim = 16)
+    attn.config = types.SimpleNamespace(num_attention_heads = 4)
+    mask = types.SimpleNamespace(is_cuda = True, device = torch.device("cuda", 0), shape = (2, 1, 20, 20))
+    monkeypatch.setattr(M, "is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(packed, "_head_counts", lambda *args: (4, 2))
+    monkeypatch.setattr(packed, "_sdpa_policy_requested", lambda *args: False)
+    monkeypatch.setattr(packed, "_varlen_in_graph", lambda *args: True)
+    monkeypatch.delenv("UNSLOTH_BLOCK_SLIDING_KERNEL", raising = False)
+    supported = lambda: M._segments_supported(attn, mask, 8, torch.bfloat16)
+    for capability, expected in (((7, 5), False), ((8, 9), True), ((9, 0), False), ((12, 0), True)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: capability)
+        assert supported() is expected
+    monkeypatch.setenv("UNSLOTH_BLOCK_SLIDING_KERNEL", "0")
+    assert supported() is False
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (10, 0))
+    monkeypatch.setenv("UNSLOTH_BLOCK_SLIDING_KERNEL", "1")
+    assert supported() is True
+    monkeypatch.setattr(packed, "_varlen_in_graph", lambda *args: False)
+    assert supported() is False
+
+
+def test_gemma4_padded_batches_short_and_long_share_one_graph(monkeypatch):
+    M = _load()
+    from torch._dynamo.testing import CompileCounter
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    from unsloth.utils import hf_packed_attention as packed
+
+    calls, _ = _fake_gemma4_router_stack(M, monkeypatch, [])
+    M._gemma4_router_hook()
+    wrapped = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    window = 8
+    layer, attn = _segment_layer(M, monkeypatch, window)
+
+    def varlen(query, key, value, cu_seqlens, max_seqlen, scale, window):
+        total = query.shape[2]
+        i = torch.arange(total)
+        row = torch.searchsorted(cu_seqlens.long(), i, right = True)
+        mask = (row == row[:, None]) & (i <= i[:, None]) & (i > i[:, None] - window)
+        key, value = (x.repeat_interleave(2, 1) for x in (key, value))
+        scores = (query @ key.transpose(-1, -2) * scale).masked_fill(~mask, float("-inf"))
+        return (scores.float().softmax(-1).to(value.dtype) @ value).transpose(1, 2)
+
+    monkeypatch.setattr(packed, "_flash_varlen", varlen)
+    counter = CompileCounter()
+    compiled = torch.compile(
+        lambda q, k, v, mask: wrapped(attn, q, k, v, mask, scaling = 0.25)[0],
+        backend = counter,
+        fullgraph = True,
+    )
+    M._IN_BLOCK[0] = M._FULL
+    try:
+        for length, rows in (
+            (12, ((0, 12), (0, 9))),
+            (5, ((0, 5), (0, 3))),
+            (20, ((0, 20), (0, 4))),
+            (30, ((0, 30), (0, 2))),
+            (30, ((21, 30), (0, 30))),
+            (7, ((2, 7), (0, 7))),
+            (19, ((6, 19), (3, 19))),
+        ):
+            q = torch.randn(2, 4, length, 16, dtype = torch.bfloat16)
+            k, v = (torch.randn(2, 2, length, 16, dtype = torch.bfloat16) for _ in range(2))
+            mask = _window_mask(length, window, *rows)
+            kwargs = M._segment_mask(
+                layer, torch.zeros(2, length, 4, dtype = torch.bfloat16), _tagged(M, mask)
+            )
+            view = kwargs["attention_mask"]
+            M._mark_seq_dynamic(length, (q, k, v, view))
+            got = compiled(q, k, v, view)
+            keys, values = (x.repeat_interleave(2, 1).float() for x in (k, v))
+            want = torch.nn.functional.scaled_dot_product_attention(
+                q.float(), keys, values, attn_mask = mask, scale = 0.25
+            ).transpose(1, 2)
+            real = torch.zeros(2, length, dtype = torch.bool)
+            for row, (start, end) in enumerate(rows):
+                real[row, start:end] = True
+            torch.testing.assert_close(got[real].float(), want[real], rtol = 0.02, atol = 0.02)
+    finally:
+        M._IN_BLOCK[0] = M._OFF
+        torch._dynamo.reset()
+        globals().pop(f"__import_{M.__name__}", None)
+    assert counter.frame_count == 1 and not calls["plain"]
+
+
+def test_gemma4_padded_segments_match_sdpa_gradients_on_gpu():
+    from real_accelerator import has_real_cuda
+
+    if not has_real_cuda() or getattr(torch.version, "hip", None):
+        pytest.skip("needs a real CUDA GPU")
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("torch's flash kernel needs sm80")
+    M = _load()
+    from unsloth.utils import hf_packed_attention as packed
+
+    device, dtype, window, width = torch.device("cuda", 0), torch.bfloat16, 16, 256
+    if not packed._varlen_in_graph(0, dtype, width, 8, 2, window, packed.active_flash_impl()):
+        pytest.skip("this torch build has no flash kernel")
+    compiled = torch.compile(
+        lambda q, k, v, cuts: M._segment_attention(q, k, v, cuts, window, 1 / 16), fullgraph = True
+    )
+    for length, rows in (
+        (60, ((0, 60), (0, 21))),
+        (12, ((0, 12), (0, 9))),
+        (47, ((9, 47), (0, 40))),
+    ):
+        mask = _window_mask(length, window, *rows).to(device)
+        cuts = M._padded_segments(mask, window)
+        torch._dynamo.maybe_mark_dynamic(cuts, 0)
+        inputs = [
+            torch.randn(2, heads, length, width, device = device, dtype = dtype).requires_grad_()
+            for heads in (8, 2, 2)
+        ]
+        real = torch.zeros(2, length, 1, 1, dtype = torch.bool, device = device)
+        for row, (start, end) in enumerate(rows):
+            real[row, start:end] = True
+        got = compiled(*inputs, cuts) * real
+        refs = [x.detach().double().requires_grad_() for x in inputs]
+        q, k, v = refs[0], *(x.repeat_interleave(4, 1) for x in refs[1:])
+        seen = mask | torch.eye(length, dtype = torch.bool, device = device)
+        want = torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, attn_mask = seen, scale = 1 / 16
+        )
+        want = want.transpose(1, 2) * real
+        grad = torch.randn_like(got)
+        for a, b in zip(
+            (got, *torch.autograd.grad(got, inputs, grad)),
+            (want, *torch.autograd.grad(want, refs, grad.double())),
+        ):
+            assert (a.double() - b).norm() <= 0.01 * b.norm()
+
+
 def test_gemma4_long_band_past_int32_keeps_the_plain_route(monkeypatch):
     M = _load()
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS

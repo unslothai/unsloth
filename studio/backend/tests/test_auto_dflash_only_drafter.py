@@ -192,6 +192,107 @@ def test_auto_fetches_and_uses_dflash_only_where_it_is_resident(
     assert seen["dflash_promoted"] is expected
 
 
+IGPU = ("AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", True, 15_824)
+BIG_IGPU = ("AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", True, 60_000)
+UHD = ("Intel(R) UHD Graphics 770 (ADL-S GT1)", True, 30_000)
+R9700 = ("AMD Radeon AI PRO R9700 (RADV GFX1201)", False, 32_566)
+RX9060 = ("AMD Radeon RX 9060 XT (RADV GFX1200)", False, 16_200)
+RX7900 = ("AMD Radeon RX 7900 XT (RADV NAVI31)", False, 16_500)  # full with the model alone
+RTX5090 = ("NVIDIA GeForce RTX 5090", False, 32_000)
+
+
+def _desktop(
+    monkeypatch,
+    devices,
+    kind = "vulkan",
+):
+    """A PC that lists ``devices`` (name, is the CPU's graphics, free MiB) in this order."""
+    for name in (
+        "LLAMA_ARG_DEVICE",
+        "GGML_VK_VISIBLE_DEVICES",
+        "HIP_VISIBLE_DEVICES",
+        "ROCR_VISIBLE_DEVICES",
+        "CUDA_VISIBLE_DEVICES",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    probe = [
+        {"index": i, "name": name, "is_igpu": igpu, "type_known": True}
+        for i, (name, igpu, _free) in enumerate(devices)
+    ]
+    memory = [(i, free, 0 if igpu else free) for i, (_n, igpu, free) in enumerate(devices)]
+    backend = LlamaCppBackend()
+    for name, value in (
+        ("_is_vulkan_backend", kind == "vulkan"),
+        ("_run_vulkan_probe", probe if kind == "vulkan" else []),
+        ("_mtp_draft_gpu_backend", kind),
+        ("_get_gpu_memory", memory),
+        ("_get_gguf_size_bytes", GLIMMER_BYTES),
+    ):
+        monkeypatch.setattr(LlamaCppBackend, name, staticmethod(lambda *_a, _v = value, **_k: _v))
+    monkeypatch.setattr(lc, "_host_pinned_input_bytes", lambda *_a, **_k: 0)
+    return backend
+
+
+@pytest.mark.parametrize(
+    "kind, devices, options, expected",
+    [
+        ("vulkan", (R9700,), {}, True),
+        ("vulkan", (IGPU, R9700), {}, True),
+        ("vulkan", (R9700, IGPU), {}, True),
+        ("vulkan", (UHD, R9700), {}, True),
+        ("vulkan", (IGPU, R9700), {"gpu_ids": [1]}, True),
+        ("vulkan", (IGPU, R9700), {"extra_args": ["--device", "Vulkan1"]}, True),
+        ("vulkan", (IGPU, R9700), {"gpu_ids": [0]}, False),
+        ("vulkan", (IGPU, R9700), {"extra_args": ["--device", "Vulkan0"]}, False),
+        ("vulkan", (IGPU, R9700), {"extra_args": ["--device", "none"]}, False),
+        ("vulkan", (IGPU, RX9060), {}, False),
+        ("vulkan", (RX9060, IGPU), {}, False),
+        ("vulkan", (RX9060, RX9060), {}, True),
+        ("vulkan", (RX9060, IGPU, RX9060), {}, True),
+        ("vulkan", (RTX5090,), {}, False),
+        ("vulkan", (RTX5090, IGPU), {}, False),
+        ("vulkan", (R9700, RTX5090), {}, False),
+        ("rocm", (R9700, IGPU), {}, True),
+        ("rocm", (RX9060, IGPU), {}, False),
+        ("rocm", (IGPU, RX9060), {}, False),
+        ("rocm", (RX9060, RX9060), {}, True),
+        ("rocm", (R9700, BIG_IGPU), {"gpu_ids": [0]}, True),
+        ("rocm", (R9700, BIG_IGPU), {"extra_args": ["--device", "ROCm0"]}, True),
+        ("rocm", (R9700, BIG_IGPU), {"gpu_ids": [1]}, False),
+        ("rocm", (R9700, BIG_IGPU), {"extra_args": ["--device", "ROCm1"]}, False),
+        ("rocm", (R9700, BIG_IGPU), {"extra_args": ["--device", "none"]}, False),
+    ],
+)
+def test_the_cpu_graphics_neither_blocks_nor_pays_for_the_drafter(
+    monkeypatch, tmp_path, kind, devices, options, expected
+):
+    backend = _desktop(monkeypatch, devices, kind)
+    model = _glimmer_files(tmp_path)["model"]
+    assert backend._auto_dflash_only_drafter_resident(model, **options) is expected
+
+
+@pytest.mark.parametrize("kind", ["vulkan", "rocm"])
+@pytest.mark.parametrize(
+    "devices, options, expected",
+    [
+        ((RX7900,), {}, True),
+        ((RX7900, IGPU), {}, True),
+        ((IGPU, RX7900), {}, True),
+        ((RX7900, BIG_IGPU), {"gpu_ids": [1]}, False),
+        ((RX7900, BIG_IGPU), {"extra_args": ["--device", "GPU1"]}, False),
+        ((RX7900, BIG_IGPU), {"extra_args": ["--device", "GPU0"]}, True),
+    ],
+)
+def test_the_cpu_graphics_does_not_pay_for_the_vision_projector(
+    monkeypatch, tmp_path, kind, devices, options, expected
+):
+    backend = _desktop(monkeypatch, devices, kind)
+    projector = tmp_path / "mmproj.gguf"
+    projector.write_bytes(b"x")
+    model = _glimmer_files(tmp_path)["model"]
+    assert backend._mmproj_vram_tight(model, mmproj_path = str(projector), **options) is expected
+
+
 @pytest.mark.parametrize(
     "arch, ram, carve_out, live, expected",
     [
