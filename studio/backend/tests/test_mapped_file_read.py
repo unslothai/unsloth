@@ -15,6 +15,8 @@ torch = pytest.importorskip("torch")
 from core.inference import diffusion_fast_load as fl  # noqa: E402
 from core.inference import mapped_file_read as mf  # noqa: E402
 
+from ._sparse_file import extend_sparse  # noqa: E402
+
 MIB = 1 << 20
 SIZE = 6 * MIB + 1234  # ends inside a page and inside a chunk
 WINDOWS = sys.platform == "win32"
@@ -195,7 +197,7 @@ def test_windows_untouched_pages_stay_out_of_the_process(tmp_path):
     size = 256 * MIB
     path = tmp_path / "big.bin"
     with open(path, "wb") as handle:
-        handle.truncate(size)
+        extend_sparse(handle, size)
         handle.write(b"x" * 100)
     tensors = _open(path, size)
     address = tensors[0].data_ptr()
