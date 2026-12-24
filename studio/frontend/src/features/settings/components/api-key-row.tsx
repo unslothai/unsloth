@@ -172,7 +172,7 @@ export function ApiKeyRow({
           <Button
             variant="ghost"
             size="sm"
-            className="size-7 p-0 opacity-0 transition-opacity group-hover:opacity-100 data-[state=open]:opacity-100 max-sm:opacity-100! max-sm:size-9"
+            className="size-7 p-0 opacity-0 transition-opacity group-hover:opacity-100 data-[state=open]:opacity-100 max-sm:opacity-100! pointer-coarse:opacity-100 max-sm:size-9"
             aria-label={t("settings.apiKeys.actionsFor", { name: apiKey.name })}
           >
             <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />

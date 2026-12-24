@@ -1212,7 +1212,7 @@ function GpuRow({
             onHandleKey(e.key === "ArrowUp" ? -1 : 1);
           }}
           className={cn(
-            "flex h-7 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 active:cursor-grabbing group-hover/gpu:opacity-100 group-focus-within/gpu:opacity-100",
+            "flex h-7 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 active:cursor-grabbing group-hover/gpu:opacity-100 pointer-coarse:opacity-100 group-focus-within/gpu:opacity-100",
             dragging && "opacity-100",
           )}
         >

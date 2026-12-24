@@ -192,6 +192,31 @@ test("an imported ChatGPT chat keeps the time of each message", () => {
   ]);
 });
 
+test("a chat created at a fraction of a second imports with whole times, which the server requires", () => {
+  const text = (value: string) => ({ content_type: "text", parts: [value] });
+  const chatGPT = {
+    title: "Cheapest shop",
+    create_time: 1_746_575_281.395516,
+    current_node: "a1",
+    mapping: {
+      u1: node("u1", null, { author: { role: "user" }, create_time: null, content: text("Which shop?") }),
+      a1: node("a1", "u1", { author: { role: "assistant" }, create_time: 1_746_575_284.612516, content: text("Corner Books") }),
+    },
+  };
+  const messages = [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }];
+  const conversations = [{ from: "human", value: "hi" }, { from: "gpt", value: "hello" }];
+  for (const [record, createdAt, lastAt] of [
+    [chatGPT, 1_746_575_281_396, 1_746_575_284_613],
+    [{ created_at: 1_746_575_281.120934, messages }, 1_746_575_281_121, 1_746_575_281_122],
+    [{ created_at: 1_746_575_281_120.934, messages }, 1_746_575_281_121, 1_746_575_281_122],
+    [{ created_at: 1_746_575_281.120934, conversations }, 1_746_575_281_121, 1_746_575_281_122],
+  ] as const) {
+    const [conversation] = parseImportText(JSON.stringify(record), "chats.jsonl");
+    assert.equal(conversation.thread?.createdAt, createdAt);
+    assert.deepEqual(conversation.messages.map((message) => message.createdAt), [createdAt, lastAt]);
+  }
+});
+
 test("an imported chat keeps its creation date when its first message is later", () => {
   const text = (value: string) => ({ content_type: "text", parts: [value] });
   const march = Date.UTC(2025, 2, 10, 9) / 1000;

@@ -2817,7 +2817,7 @@ export function ChatProvidersSettings({
 
     return (
       <div ref={pageTopRef} className="@container -mt-3 flex shrink-0 flex-col gap-2">
-        <header className="flex items-center gap-2 pr-8">
+        <header className="flex items-center gap-2 pr-8 group-data-stacked/settings:pr-0">
           <Button
             type="button"
             variant="ghost"
@@ -3697,7 +3697,7 @@ export function ChatProvidersSettings({
 
   return (
     <div ref={pageTopRef} className="settings-page min-h-0">
-      <header className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-wrap items-start justify-between gap-3 pe-10">
+      <header className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-wrap items-start justify-between gap-3 pe-10 group-data-stacked/settings:pe-0">
         <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-xl font-semibold font-heading">Model providers</h1>
           <p className="text-xs text-muted-foreground">

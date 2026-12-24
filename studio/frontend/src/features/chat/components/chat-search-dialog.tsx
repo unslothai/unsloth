@@ -666,7 +666,7 @@ export function ChatSearchDialog() {
             </CommandGroup>
           )}
         </CommandList>
-        <div className="flex items-center gap-5 border-t border-border/40 px-7 py-3 text-ui-12 text-muted-foreground max-sm:hidden">
+        <div className="flex items-center gap-5 border-t border-border/40 px-7 py-3 text-ui-12 text-muted-foreground max-sm:hidden pointer-coarse:hidden">
           <FooterHint label={t("shell.search.footer.close")}>
             <Key>Esc</Key>
           </FooterHint>
@@ -854,7 +854,7 @@ function ActionItem({
 const GLYPH_CLASS = "size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground";
 
 const SHORTCUT_PILL =
-  "inline-flex h-6 min-w-6 shrink-0 items-center justify-center gap-0.5 rounded-full bg-muted px-2 font-sans text-ui-12 text-muted-foreground group-data-selected/row:bg-background group-data-highlighted/dropdown-menu-item:bg-background";
+  "inline-flex pointer-coarse:hidden h-6 min-w-6 shrink-0 items-center justify-center gap-0.5 rounded-full bg-muted px-2 font-sans text-ui-12 text-muted-foreground group-data-selected/row:bg-background group-data-highlighted/dropdown-menu-item:bg-background";
 
 const ALT_KEY =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌥" : "Alt";

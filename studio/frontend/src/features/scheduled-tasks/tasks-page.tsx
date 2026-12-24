@@ -439,13 +439,13 @@ export function TasksPage() {
   const loading = status === "idle" || status === "loading";
 
   return (
-    <main className="mx-auto w-full max-w-5xl 4xl:max-w-6xl px-6 pb-10 pt-8 max-sm:px-4 font-heading sm:px-10">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+    <main className="mx-auto w-full max-w-5xl 4xl:max-w-6xl page-top px-6 pb-10 max-sm:px-4 font-heading sm:px-10">
+      <div className="flex flex-wrap items-center justify-between gap-4 max-sm:gap-x-2 max-sm:gap-y-3">
+        <h1 className="page-title min-w-0 max-sm:flex-1 max-sm:truncate">
           {t("scheduledTasks.title")}
         </h1>
-        <div className="flex w-full min-w-0 items-center justify-end gap-3 sm:w-auto sm:flex-1">
-          <div className="relative min-w-0 flex-1 sm:max-w-sm">
+        <div className="flex min-w-0 items-center justify-end gap-3 max-sm:contents sm:flex-1">
+          <div className="relative min-w-0 flex-1 max-sm:order-last max-sm:basis-full sm:max-w-sm">
             <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">
               <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} className="size-4" />
             </span>
@@ -457,7 +457,7 @@ export function TasksPage() {
               className="h-control w-full rounded-full border-none bg-muted pl-10 pr-4 shadow-none dark:bg-card"
             />
           </div>
-          <Button variant="dark" onClick={() => setEditing(null)}>
+          <Button variant="dark" className="phone-icon-action" onClick={() => setEditing(null)}>
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
             {t("scheduledTasks.newTask")}
           </Button>

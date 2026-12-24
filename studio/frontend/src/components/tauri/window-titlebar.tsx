@@ -226,8 +226,7 @@ export function DesktopTitlebarNavigation({
   return (
     <div
       className={cn(
-        "flex mt-(--studio-titlebar-navigation-margin-top,0px) translate-y-(--studio-titlebar-navigation-offset-y,0px) items-center",
-        customTitlebar ? "gap-[4px]" : "gap-0.5",
+        "flex mt-(--studio-titlebar-navigation-margin-top,0px) translate-y-(--studio-titlebar-navigation-offset-y,0px) items-center gap-[4px]",
         className,
       )}
       role="toolbar"

@@ -19,6 +19,7 @@ import {
   modelPhase,
   modelRows,
   niceCeiling,
+  partialRateCoverage,
   requestStatus,
   requestTotals,
   throughputAt,
@@ -209,13 +210,82 @@ test("phase prefers generation, then prompt reading, then a model load", () => {
   assert.deepEqual(modelPhase(response([reading, streaming])), {
     kind: "generating",
     streams: 1,
+    reporting: 1,
+    inFlight: 2,
     rate: 20,
     tokens: 140,
   });
   assert.deepEqual(modelPhase(response([entry({ status: "running" })])), {
-    kind: "queued",
-    count: 1,
+    kind: "busy",
   });
+});
+
+test("unreported phases need no queue and live rates can be partial", () => {
+  const running = Array.from({ length: 8 }, (_, i) =>
+    entry({
+      id: String(i),
+      status: "running",
+      running_phase: i < 2 ? "token_generation" : null,
+      live_tok_per_sec: i < 2 ? 29 : null,
+    }),
+  );
+  const api = response(running, {
+    queue: { capacity: 8, active: 8, queued: 0, free: 0 },
+  });
+  const [row] = modelRows(api);
+  assert.equal(row.running, 8);
+  assert.equal(row.unknownPhase, 6);
+  assert.deepEqual(modelPhase(api), {
+    kind: "generating",
+    streams: 2,
+    reporting: 2,
+    inFlight: 8,
+    rate: 58,
+    tokens: null,
+  });
+  const partial = modelPhase(
+    response([
+      ...running,
+      entry({ status: "running", running_phase: "token_generation" }),
+    ]),
+  );
+  assert.equal(partial.kind, "generating");
+  if (partial.kind === "generating") {
+    assert.equal(partial.reporting, 2);
+    assert.equal(partial.inFlight, 9);
+  }
+});
+
+test("coverage is named only for a partial live rate", () => {
+  const stream = (rate: number | null) =>
+    entry({
+      status: "running",
+      running_phase: "token_generation",
+      live_tok_per_sec: rate,
+    });
+  const unknown = entry({ status: "running" });
+  const coverage = (entries: ApiMonitorEntry[]) =>
+    partialRateCoverage(modelPhase(response(entries)));
+  assert.equal(coverage([stream(29), stream(29), unknown]), "2/3");
+  assert.equal(coverage([stream(29), stream(29)]), null);
+  assert.equal(coverage([stream(null)]), null);
+  assert.equal(coverage([unknown]), null);
+});
+
+test("unknown phases are independent of aggregate queue depth", () => {
+  const unknown = Array.from({ length: 10 }, (_, i) =>
+    entry({ id: String(i), status: "running" }),
+  );
+  for (const queued of [0, 2]) {
+    const api = response(unknown.slice(0, 8 + queued), {
+      queue: { capacity: 8, active: 8, queued, free: 0 },
+    });
+    const [row] = modelRows(api);
+    assert.equal(row.unknownPhase, 8 + queued);
+    assert.equal(row.running, 8 + queued);
+    assert.equal(api.queue?.queued, queued);
+    assert.deepEqual(modelPhase(api), { kind: "busy" });
+  }
 });
 
 test("context fill reads the live request first, then the latest finished one", () => {
@@ -318,7 +388,7 @@ test("chart ceilings and rates read cleanly", () => {
 });
 
 test("request status names the phase and a reply cut short by max tokens", () => {
-  assert.equal(requestStatus(entry({ status: "running" })), "Queued");
+  assert.equal(requestStatus(entry({ status: "running" })), "In flight");
   assert.equal(
     requestStatus(
       entry({ status: "running", running_phase: "prompt_processing" }),
@@ -385,12 +455,12 @@ test("model rows group requests per model, busiest first", () => {
     rows.map((row) => [
       row.model,
       row.running,
-      row.queued,
+      row.unknownPhase,
       row.requests,
       row.lastRate,
     ]),
     [
-      ["big", 1, 1, 3, 25],
+      ["big", 2, 1, 3, 25],
       ["small", 0, 0, 1, 80],
     ],
   );

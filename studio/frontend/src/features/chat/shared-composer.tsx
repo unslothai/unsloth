@@ -32,6 +32,7 @@ import {
   composerSubmitIntent,
   composerShortcutLabels,
   composerKeyEventForImeSubmit,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
 } from "./utils/composer-preferences";
 import { Button } from "@/components/ui/button";
@@ -59,7 +60,7 @@ import {
   usePlusCloseOnNoResults,
   usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
-import { PlusAppsSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
+import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 import { HolidayComposerFrost } from "@/features/holiday";
 
 const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
@@ -200,8 +201,8 @@ import {
 import { PromptCountBadge } from "./prompt-storage/prompt-count-badge";
 import { insertSavedPrompt } from "./prompt-storage/insert-prompt";
 import { openAppsPage } from "@/features/connectors";
-import { AppsSkillsComposerButton, useMcpMenu } from "./mcp-composer-button";
-import { useSkillsSwitch } from "./skills-menu-rows";
+import { McpComposerButton, useMcpMenu } from "./mcp-composer-button";
+import { SkillsComposerButton, useSkillsSwitch } from "./skills-composer-button";
 import { PermissionModeComposerPill } from "./permission-mode-select";
 import {
   committedReasoningBudget,
@@ -2379,18 +2380,19 @@ export function SharedComposer({
       ) {
         composingRef.current = true;
         refreshStuckImeTimer();
+        if (enterClosesImeSession(e)) imeSessionOpenRef.current = false;
         return;
       }
       setCompositionState(false);
     }
-    // Non-IME key while composingRef is stuck; mirrors the fix in thread.tsx.
+    // Mirrors thread.tsx: Enter is swallowed once per composition, any other key releases the ref.
     if (composingRef.current) {
-      // Candidate-confirming Enter can arrive as non-composing; keep it gated.
-      if (e.key === "Enter") {
+      if (e.key === "Enter" && (imeSessionOpenRef.current || e.repeat)) {
         if (!e.shiftKey) {
           e.preventDefault();
         }
         refreshStuckImeTimer();
+        imeSessionOpenRef.current = false;
         return;
       }
       setCompositionState(false);
@@ -2611,13 +2613,14 @@ export function SharedComposer({
       </DropdownMenuItem>
     ),
     mcp: (
-      <PlusAppsSkillsSubmenu
+      <PlusMcpSubmenu
         mcp={mcpMenu}
         onClose={() => setPlusMenuOpen(false)}
         disabled={!supportsTools}
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
+    skills: <PlusSkillsSubmenu onClose={() => setPlusMenuOpen(false)} />,
     // Two chats at once, so this is the account-wide switch only.
     memory: <MemoryMenuItem />,
     savedPrompts: (
@@ -3154,7 +3157,8 @@ export function SharedComposer({
                 <span>{t("chatComposer.fetchPill")}</span>
               </button>
             )}
-            <AppsSkillsComposerButton side="top" />
+            <McpComposerButton side="top" />
+            <SkillsComposerButton side="top" />
           </div>
           <div
             ref={editorRef}
@@ -3188,6 +3192,7 @@ export function SharedComposer({
                   setCompositionState(true);
                 }}
                 onCompositionUpdate={() => {
+                  imeSessionOpenRef.current = true;
                   refreshStuckImeTimer();
                 }}
                 onCompositionEnd={(e: CompositionEvent<HTMLTextAreaElement>) => {
