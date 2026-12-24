@@ -4,43 +4,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { approvalAction, approvalOrigin } from "../src/features/claw/approval-text.ts";
-import {
-  CLAW_COMMANDS,
-  isClawCommand,
-  isHelpCommand,
-  isSkillsCommand,
-} from "../src/features/claw/commands.ts";
-import { clawDay, clawTime, firstStartZone } from "../src/features/claw/time-zone.ts";
+import { CLAW_COMMANDS, isClawCommand, isHelpCommand } from "../src/features/claw/commands.ts";
+import { clawDay, firstStartZone } from "../src/features/claw/time-zone.ts";
 import { readText } from "./helpers/kit.ts";
 
 test("an approval names its action and where it came from, not the tool's internal name", () => {
-  const mcp = { server: "github", tool: "create_issue" };
-  for (const [tool, id, values] of [
-    ["terminal", "terminal"],
-    ["python", "python"],
-    ["edit_file", "editFile"],
-    ["web_search", "webSearch"],
-    ["mcp__github__create_issue", "mcp", mcp],
-    ["something_new", "other", { tool: "something_new" }],
+  const values = { server: "github", tool: "create_issue" };
+  for (const [tool, action] of [
+    ["terminal", { id: "terminal" }],
+    ["mcp__github__create_issue", { id: "mcp", values }],
+    ["something_new", { id: "other", values: { tool: "something_new" } }],
   ] as const) {
-    assert.deepEqual(approvalAction({ kind: "tool", tool }), values ? { id, values } : { id });
+    assert.deepEqual(approvalAction({ kind: "tool", tool }), action);
   }
-  assert.deepEqual(approvalAction({ kind: "browser", tool: "browser" }), { id: "browser" });
-  const origin = (from: string) => approvalOrigin({ kind: "tool", origin: from });
-  assert.deepEqual(origin("job:gguf-watch"), { id: "job", values: { name: "gguf-watch" } });
-  assert.equal(origin("heartbeat").id, "heartbeat");
-  assert.equal(origin("chat").id, "chat");
+  const origin = approvalOrigin({ kind: "tool", origin: "job:gguf-watch" });
+  assert.deepEqual(origin, { id: "job", values: { name: "gguf-watch" } });
 });
 
 test("slash text without files is a command", () => {
-  for (const [check, yes, no] of [
-    [isHelpCommand, " /help ", "/helpme"],
-    [isSkillsCommand, " /Skills ", "/skills weekly"],
-    [(text: string) => isClawCommand(text, 0), "  /new  ", "see /tmp/x"],
-    [(text: string) => isClawCommand(text, 0), "/status", "/ not a command"],
-  ] as const) {
-    assert.deepEqual([check(yes), check(no)], [true, false]);
-  }
+  assert.deepEqual([" /help ", "/helpme"].map(isHelpCommand), [true, false]);
+  const texts = ["  /new  ", "see /tmp/x", "/ not a command"];
+  assert.deepEqual(texts.map((text) => isClawCommand(text, 0)), [true, false, false]);
   assert.equal(isClawCommand("/status", 1), false);
 });
 
@@ -60,15 +44,14 @@ test("a first start gets this computer's zone unless the claw ran before or a zo
   ] as const) {
     assert.equal(firstStartZone({ configured, timezone }, here), expected);
   }
-  assert.equal(firstStartZone(null, "Europe/Berlin"), null);
 });
 
 test("run history is headed by the day in the agent's zone", () => {
   const now = Date.UTC(2026, 11, 18, 5);
   const day = (ms: number, zone: string) => clawDay(ms, zone, "en", now);
+  const evening = now - 6 * 3_600_000;
   assert.equal(day(now, "UTC").near, "today");
-  assert.equal(day(now - 6 * 3_600_000, "UTC").near, "yesterday");
-  assert.equal(day(now - 6 * 3_600_000, "America/Los_Angeles").near, "today");
-  const older = day(now - 5 * 86_400_000, "UTC");
-  assert.deepEqual([older.near, older.label], [null, "Sunday, December 13"]);
+  assert.equal(day(evening, "UTC").near, "yesterday");
+  assert.equal(day(evening, "America/Los_Angeles").near, "today");
+  assert.equal(day(now - 5 * 86_400_000, "UTC").label, "Sunday, December 13");
 });

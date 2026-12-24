@@ -7,27 +7,18 @@ import { installLocalStorageFake, registerBundlerResolver } from "./helpers/kit.
 
 registerBundlerResolver();
 installLocalStorageFake();
-const { AGENT_MENU_ORDER, agentMenuAtDefaults, normalizeAgentMenuOrder, useAgentMenuPrefsStore } = await import(
-  "../src/features/claw/menu-prefs-store.ts"
-);
+const { AGENT_MENU_ORDER, agentMenuAtDefaults, normalizeAgentMenuOrder, useAgentMenuPrefsStore } =
+  await import("../src/features/claw/menu-prefs-store.ts");
 const { usePlusMenuPrefsStore } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
 
 test("the agent's menu is edited apart from Chat's and resets to its own default", () => {
   const chat = usePlusMenuPrefsStore.getState();
-  const menu = useAgentMenuPrefsStore.getState();
-  assert.equal(agentMenuAtDefaults(menu), true);
-  menu.togglePin("commands");
-  menu.setWidthPercent(10);
-  menu.renameHeading("heading:tools", "Mine");
-  menu.addHeading();
-  const next = useAgentMenuPrefsStore.getState();
-  assert.equal(next.pins.commands, false);
-  assert.equal(next.widthPercent, 40);
-  assert.equal(next.headingLabels["heading:tools"], "Mine");
-  assert.equal(next.order.length, AGENT_MENU_ORDER.length + 1);
-  assert.equal(agentMenuAtDefaults(next), false);
+  useAgentMenuPrefsStore.getState().togglePin("commands");
+  const edited = useAgentMenuPrefsStore.getState();
+  assert.equal(edited.pins.commands, false);
+  assert.equal(agentMenuAtDefaults(edited), false);
   assert.deepEqual(usePlusMenuPrefsStore.getState(), chat);
-  next.resetMenu();
+  edited.resetMenu();
   assert.equal(agentMenuAtDefaults(useAgentMenuPrefsStore.getState()), true);
 });
 

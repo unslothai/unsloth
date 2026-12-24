@@ -19,88 +19,94 @@ const box = ({ children }: { children?: React.ReactNode }) =>
   React.createElement("div", null, children);
 const none = () => null;
 
-const stubs = {
-  react: React,
-  "react/jsx-runtime": jsxRuntime,
-  "@/lib/time-format": { useTimeFormat: () => "24h" },
-  "@hugeicons/core-free-icons": {},
-  "@/lib/folder-icons": {},
-  "@hugeicons/react": { HugeiconsIcon: none },
-  "@/components/ui/button": { Button: box },
-  "@/components/ui/checkbox": { Checkbox: none },
-  "@/components/ui/dialog": {
-    Dialog: box,
-    DialogContent: box,
-    DialogDescription: box,
-    DialogFooter: box,
-    DialogHeader: box,
-    DialogTitle: box,
+const loadDialog = (url: URL, stubs: Record<string, unknown>) =>
+  loadWithStubs<typeof TaskDialogModule>(url, {
+    ...stubs,
+    "./schedule-fields": loadWithStubs(new URL("./schedule-fields.tsx", url), stubs),
+    "./effort-row": {
+      EffortRow: none,
+      useTaskConnection: () => undefined,
+      useTaskEffort: (_model: unknown, effort: unknown) => effort,
+    },
+  });
+const { TaskDialog } = loadDialog(
+  new URL("../src/features/scheduled-tasks/task-dialog.tsx", import.meta.url),
+  {
+    react: React,
+    "react/jsx-runtime": jsxRuntime,
+    "@/lib/time-format": { useTimeFormat: () => "24h" },
+    "@hugeicons/core-free-icons": {},
+    "@/lib/folder-icons": {},
+    "@hugeicons/react": { HugeiconsIcon: none },
+    "@/components/ui/button": { Button: box },
+    "@/components/ui/checkbox": { Checkbox: none },
+    "@/components/ui/dialog": {
+      Dialog: box,
+      DialogContent: box,
+      DialogDescription: box,
+      DialogFooter: box,
+      DialogHeader: box,
+      DialogTitle: box,
+    },
+    "@/components/ui/calendar": { Calendar: none },
+    "@/components/ui/input": { Input: none },
+    "@/components/ui/popover": { Popover: box, PopoverContent: box, PopoverTrigger: box },
+    "@/hooks/use-scroll-fades": { useScrollFades: () => ({ scrolled: false, moreBelow: false, attach: none, onScroll: none, className: "" }) },
+    "@/components/ui/select": {
+      Select: box,
+      SelectContent: box,
+      SelectGroup: box,
+      SelectItem: box,
+      SelectLabel: box,
+      SelectTrigger: box,
+      SelectValue: none,
+    },
+    "@/components/ui/switch": {
+      Switch: ({ id, disabled }: { id: string; disabled?: boolean }) => React.createElement("input", { type: "checkbox", id, disabled }),
+    },
+    "@/components/ui/textarea": { Textarea: none },
+    "./zone-picker": { ZonePicker: none },
+    "./time-field": { TimeField: none },
+    "@/components/assistant-ui/skill-mentions": {
+      useTextareaSkillMentions: () => ({ update: none, onKeyDown: () => false, popover: null, close: none, inputProps: {} }),
+    },
+    "@/components/ui/tooltip": { Tooltip: box, TooltipContent: none, TooltipTrigger: box },
+    "@/features/chat": {
+      buildExternalModelId: (provider: string, model: string) => `${provider}::${model}`,
+      externalReasoningTakesEffort: () => false,
+      getExternalReasoningCapabilities: () => ({}),
+      listMcpServers: async () => [],
+      listSkills: async () => [],
+      useSkillsCatalog: () => ({ skills: NOTES, initialized: true, error: null, loading: false, ...fake }),
+      providerModelDisplayName: (model: string) => model,
+      useChatProjects: () => ({ projects: [{ id: "proj-1", name: "Reports", archived: false }] }),
+      useModelDisplayNamesVersion: () => 0,
+      useChatRuntimeStore: (select: (state: unknown) => unknown) =>
+        select({ params: { checkpoint: null }, supportsReasoning: false, reasoningStyle: "", reasoningAlwaysOn: false }),
+      useExternalProvidersStore: (select: (state: unknown) => unknown) =>
+        select({ providers: [], connectionsEnabled: false }),
+    },
+    "@/features/chat/components/thinking-note": { ThinkingNote: none },
+    "@/features/chat/hooks/use-loaded-thinking": { useLoadedThinking: () => null },
+    "@/features/chat/thinking-levels": thinkingLevels,
+    "@/features/hub": {
+      useDeviceInventorySources: () => ({ localModels: { rows: [] }, cachedGguf: { rows: [] } }),
+    },
+    "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en-US" },
+    "@/lib/api-base": { isTauri: false },
+    "@/lib/chevron-icons": {},
+    "@/lib/native-notifications": { primeNativeNotificationPermission: async () => {} },
+    "@/lib/toast": { toast: { error: () => {} } },
+    "@/lib/utils": { cn: (...names: unknown[]) => names.filter(Boolean).join(" ") },
+    "./schedule": schedule,
+    "./store": {
+      useScheduledTasksStore: (select: (state: unknown) => unknown) =>
+        select({ create: async () => {}, update: async () => {}, ...fake }),
+    },
+    "./task-model-pick": { taskModelSelection: () => ({ id: "", ggufVariant: null }) },
+    "./task-model-picker": { TaskModelPicker: none, useTaskModelMissing: () => false },
   },
-  "@/components/ui/calendar": { Calendar: none },
-  "@/components/ui/input": { Input: none },
-  "@/components/ui/popover": { Popover: box, PopoverContent: box, PopoverTrigger: box },
-  "@/hooks/use-scroll-fades": { useScrollFades: () => ({ scrolled: false, moreBelow: false, attach: none, onScroll: none, className: "" }) },
-  "@/components/ui/select": {
-    Select: box,
-    SelectContent: box,
-    SelectGroup: box,
-    SelectItem: box,
-    SelectLabel: box,
-    SelectTrigger: box,
-    SelectValue: none,
-  },
-  "@/components/ui/switch": {
-    Switch: ({ id, disabled }: { id: string; disabled?: boolean }) => React.createElement("input", { type: "checkbox", id, disabled }),
-  },
-  "@/components/ui/textarea": { Textarea: none },
-  "./zone-picker": { ZonePicker: none },
-  "./time-field": { TimeField: none },
-  "@/components/assistant-ui/skill-mentions": {
-    useTextareaSkillMentions: () => ({ update: none, onKeyDown: () => false, popover: null, close: none, inputProps: {} }),
-  },
-  "@/components/ui/tooltip": { Tooltip: box, TooltipContent: none, TooltipTrigger: box },
-  "@/features/chat": {
-    buildExternalModelId: (provider: string, model: string) => `${provider}::${model}`,
-    externalReasoningTakesEffort: () => false,
-    getExternalReasoningCapabilities: () => ({}),
-    listMcpServers: async () => [],
-    listSkills: async () => [],
-    useSkillsCatalog: () => ({ skills: NOTES, initialized: true, error: null, loading: false, ...fake }),
-    providerModelDisplayName: (model: string) => model,
-    useChatProjects: () => ({ projects: [{ id: "proj-1", name: "Reports", archived: false }] }),
-    useModelDisplayNamesVersion: () => 0,
-    useChatRuntimeStore: (select: (state: unknown) => unknown) =>
-      select({ params: { checkpoint: null }, supportsReasoning: false, reasoningStyle: "", reasoningAlwaysOn: false }),
-    useExternalProvidersStore: (select: (state: unknown) => unknown) =>
-      select({ providers: [], connectionsEnabled: false }),
-  },
-  "@/features/chat/components/thinking-note": { ThinkingNote: none },
-  "@/features/chat/hooks/use-loaded-thinking": { useLoadedThinking: () => null },
-  "@/features/chat/thinking-levels": thinkingLevels,
-  "@/features/hub": {
-    useDeviceInventorySources: () => ({ localModels: { rows: [] }, cachedGguf: { rows: [] } }),
-  },
-  "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en-US" },
-  "@/lib/api-base": { isTauri: false },
-  "@/lib/chevron-icons": {},
-  "@/lib/native-notifications": { primeNativeNotificationPermission: async () => {} },
-  "@/lib/toast": { toast: { error: () => {} } },
-  "@/lib/utils": { cn: (...names: unknown[]) => names.filter(Boolean).join(" ") },
-  "./schedule": schedule,
-  "./store": {
-    useScheduledTasksStore: (select: (state: unknown) => unknown) =>
-      select({ create: async () => {}, update: async () => {}, ...fake }),
-  },
-  "./task-model-pick": { taskModelSelection: () => ({ id: "", ggufVariant: null }) },
-  "./task-model-picker": { TaskModelPicker: none, useTaskModelMissing: () => false },
-};
-
-const load = <T>(file: string, extra = {}) =>
-  loadWithStubs<T>(new URL(`../src/features/scheduled-tasks/${file}`, import.meta.url), { ...stubs, ...extra });
-const { TaskDialog } = load<typeof TaskDialogModule>("task-dialog.tsx", {
-  "./schedule-fields": load<object>("schedule-fields.tsx"),
-  "./effort-row": { EffortRow: none, useTaskConnection: () => undefined, useTaskEffort: (_model: unknown, effort: unknown) => effort },
-});
+);
 
 const ARCHIVE = "scheduledTasks.form.archiveSuccessful";
 

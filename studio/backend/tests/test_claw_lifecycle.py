@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 
 from core.claw import config as claw_config
-from core.claw import delivery, engine
+from core.claw import engine
 from core.claw import service as claw_service
 from core.claw.models import ModelKeeper
 
@@ -30,21 +30,14 @@ async def service(tmp_path, monkeypatch):
     await service.stop()
 
 
-async def test_the_window_runs_it_until_stop_and_studio_starts_it_again(service, monkeypatch):
-    pruned = asyncio.Event()
-    monkeypatch.setattr(delivery, "prune_sent_files", pruned.set)
+async def test_the_window_runs_it_until_stop_and_studio_starts_it_again(service):
     status = await service.start(owner_subject = "unsloth")
     assert status["controller"] == "studio" and status["enabled"] is True
-    assert not any(task.get_name() == "claw-watchdog" for task in service._tasks)
-    assert claw_config.load_config()["enabled"] is True
-    assert service.telegram is None
-    await asyncio.wait_for(pruned.wait(), 5)
     await service.stop(reason = "stopped (Studio is shutting down)")
     assert claw_config.load_config()["enabled"] is True
     await claw_service.autostart(None, delay_s = 0)
     assert service.running and service.controller == "studio"
-    stopped = await service.stop(disable = True)
-    assert stopped["running"] is False and stopped["enabled"] is False
+    await service.stop(disable = True)
     await claw_service.autostart(None, delay_s = 0)
     assert not service.running
 

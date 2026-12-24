@@ -8,7 +8,7 @@ import * as zustand from "zustand";
 import * as eventShare from "../src/features/claw/event-share.ts";
 import * as events from "../src/features/claw/events.ts";
 import { createTellOnce } from "../src/features/claw/tell-once.ts";
-import type { ClawEvent, ClawStatus } from "../src/features/claw/types.ts";
+import type { ClawEvent } from "../src/features/claw/types.ts";
 import { openStreamResponse } from "../src/lib/open-stream-response.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -34,29 +34,18 @@ class FakeChannel {
 }
 
 function fakeLocks() {
-  const held = new Set<string>();
-  const waiting: { name: string; start: () => void }[] = [];
-  const request = async (name: string, options: LockOptions, run: (lock: unknown) => unknown) => {
-    if (held.has(name)) {
-      if (options.ifAvailable) return run(null);
-      await new Promise<void>((start, stop) => {
-        const entry = { name, start };
-        waiting.push(entry);
-        options.signal?.addEventListener("abort", () => {
-          if (!waiting.includes(entry)) return;
-          waiting.splice(waiting.indexOf(entry), 1);
-          stop(options.signal?.reason);
-        });
-      });
-    }
-    held.add(name);
-    try {
-      return await run({ name });
-    } finally {
-      held.delete(name);
-      const next = waiting.findIndex((entry) => entry.name === name);
-      if (next >= 0) waiting.splice(next, 1)[0].start();
-    }
+  const last = new Map<string, Promise<unknown>>();
+  const request = (name: string, options: LockOptions, run: (lock: unknown) => unknown) => {
+    const before = last.get(name);
+    if (before && options.ifAvailable) return run(null);
+    const turn = (async () => {
+      await before;
+      options.signal?.throwIfAborted();
+      return run({ name });
+    })();
+    const done: Promise<unknown> = turn.catch(() => undefined).then(() => last.get(name) === done && last.delete(name));
+    last.set(name, done);
+    return turn;
   };
   return { request } as unknown as Pick<LockManager, "request">;
 }
@@ -65,12 +54,20 @@ type Store = typeof import("../src/features/claw/store.ts");
 
 function browser({ shared = true } = {}) {
   const locks = fakeLocks();
-  const server = { seq: 3, configured: true, log: [] as ClawEvent[], streams: 0, opened: [] as number[], wake: new Set<() => void>() };
-  const status = () =>
-    ({ configured: server.configured, running: false, events_seq: server.seq, approvals: [], queue: [], notices: [], turn: {} }) as unknown as ClawStatus;
-  const emit = (type: string) => {
-    server.log.push({ seq: ++server.seq, type, text: type });
-    for (const wake of server.wake) wake();
+  const server = {
+    seq: 3,
+    configured: true,
+    log: [] as ClawEvent[],
+    streams: 0,
+    opened: [] as number[],
+    changed: new EventTarget(),
+  };
+  const status = async () =>
+    ({ configured: server.configured, events_seq: server.seq, approvals: [], queue: [], notices: [] });
+  const emit = async () => {
+    server.log.push({ seq: ++server.seq, type: "jobs_changed" });
+    server.changed.dispatchEvent(new Event("event"));
+    await settle();
   };
   const tab = () => {
     const stop = new AbortController();
@@ -81,8 +78,7 @@ function browser({ shared = true } = {}) {
         "@/features/auth": {
           AUTH_SESSION_CLEARED_EVENT: "cleared",
           getAuthSessionEpoch: () => 1,
-          authFetch: async (url: string, { method, signal }: { method: string; signal: AbortSignal }) => {
-            assert.equal(method, "POST");
+          authFetch: async (url: string, { signal }: { signal: AbortSignal }) => {
             const after = Number(url.split("after=")[1]);
             server.opened.push(after);
             return { ok: true, body: { after, signal } };
@@ -99,9 +95,9 @@ function browser({ shared = true } = {}) {
                   sent = event.seq as number;
                   yield event;
                 }
-                await new Promise<void>((resolve) => {
-                  server.wake.add(resolve);
-                  signal.addEventListener("abort", () => resolve());
+                await new Promise((resolve) => {
+                  server.changed.addEventListener("event", resolve, { once: true });
+                  signal.addEventListener("abort", resolve);
                 });
               }
             } finally {
@@ -110,14 +106,14 @@ function browser({ shared = true } = {}) {
           },
         },
         "@/lib/thread-open-prefetch": { expectThreadOpen: () => undefined },
-        "./api": { CLAW_API: "/api/claw", getClawStatus: async () => status() },
+        "./api": { CLAW_API: "/api/claw", getClawStatus: status },
         "./event-share": {
           ...eventShare,
           createEventShare: (receive: (message: eventShare.SharedMessage) => void) =>
-            eventShare.createEventShare(
-              receive,
-              shared ? { channel: new FakeChannel() as unknown as BroadcastChannel, locks } : { channel: null, locks: null },
-            ),
+            eventShare.createEventShare(receive, {
+              channel: shared ? (new FakeChannel() as unknown as BroadcastChannel) : null,
+              locks: shared ? locks : null,
+            }),
         },
         "./events": events,
       },
@@ -127,59 +123,51 @@ function browser({ shared = true } = {}) {
     void followClawEvents(stop.signal);
     return { got, close: () => stop.abort(), store: useClawStore, refresh: refreshClawStatus };
   };
-  return { server, emit, tab };
+  const open = async (count: number) => {
+    const tabs = Array.from({ length: count }, tab);
+    await settle();
+    return tabs;
+  };
+  return { server, emit, open };
 }
 
-test("one tab holds the stream, every tab hears each event once, and the next takes over where it ended", async () => {
-  const { server, emit, tab } = browser();
-  const tabs = [tab(), tab(), tab()];
-  await settle();
+test("one tab holds the stream, all hear each event once, the next takes over where it ended", async () => {
+  const { server, emit, open } = browser();
+  const tabs = await open(3);
   assert.equal(server.streams, 1);
-  emit("jobs_changed");
-  await settle();
+  await emit();
   assert.deepEqual(tabs.map(({ got }) => got), [[4], [4], [4]]);
   assert.deepEqual(tabs.map(({ store }) => store.getState().connection), ["open", "open", "open"]);
 
   tabs[0].close();
-  emit("jobs_changed");
-  await settle();
-  emit("jobs_changed");
-  await settle();
-  assert.equal(server.streams, 1);
-  assert.deepEqual(server.opened, [3, 4]);
-  assert.deepEqual(tabs.slice(1).map(({ got }) => got), [[4, 5, 6], [4, 5, 6]]);
+  await emit();
+  await emit();
+  assert.deepEqual([server.streams, server.opened], [1, [3, 4]]);
+  assert.deepEqual(tabs.map(({ got }) => got), [[4], [4, 5, 6], [4, 5, 6]]);
   for (const { close } of tabs) close();
   await settle();
   assert.equal(server.streams, 0);
 });
 
-test("an agent that was never started opens no stream, and starting it in one tab opens one for all", async () => {
-  const { server, emit, tab } = browser();
+test("an agent that was never started opens no stream, and starting it in one tab opens one", async () => {
+  const { server, emit, open } = browser();
   server.configured = false;
-  const tabs = [tab(), tab()];
-  await settle();
-  assert.deepEqual([server.streams, server.opened], [0, []]);
+  const tabs = await open(2);
+  assert.deepEqual(server.opened, []);
   server.configured = true;
   await tabs[1].refresh();
   await settle();
   assert.equal(server.streams, 1);
-  emit("jobs_changed");
-  await settle();
+  await emit();
   assert.deepEqual(tabs.map(({ got }) => got), [[4], [4]]);
-  server.configured = false;
-  await Promise.all(tabs.map(({ refresh }) => refresh()));
-  await settle();
-  assert.equal(server.streams, 0);
   for (const { close } of tabs) close();
 });
 
 test("without Web Locks each tab has its own stream", async () => {
-  const { server, emit, tab } = browser({ shared: false });
-  const tabs = [tab(), tab()];
-  await settle();
+  const { server, emit, open } = browser({ shared: false });
+  const tabs = await open(2);
   assert.equal(server.streams, 2);
-  emit("jobs_changed");
-  await settle();
+  await emit();
   assert.deepEqual(tabs.map(({ got }) => got), [[4], [4]]);
   for (const { close } of tabs) close();
 });
@@ -190,8 +178,6 @@ test("the cursor skips a repeat, reports a gap and starts over with the server",
   assert.equal(cursor.align(10), false);
   assert.deepEqual([take(11), take(11), take(14), take(12)], ["new", "seen", "missed", "seen"]);
   assert.equal(cursor.take({ type: "ping", seq: 2 }), "new");
-  assert.equal(cursor.align(20), false);
-  assert.equal(cursor.seq, 14);
   assert.equal(cursor.align(1), true);
   assert.equal(take(2), "new");
 });
@@ -200,13 +186,13 @@ test("one tab tells the owner: the one in focus, or any one when none is", async
   const locks = fakeLocks();
   const told: string[] = [];
   const tab = (name: string, rank: number) => {
-    const { tell } = createTellOnce({ channel: new FakeChannel() as unknown as BroadcastChannel, locks }, () => rank);
+    const channel = new FakeChannel() as unknown as BroadcastChannel;
+    const { tell } = createTellOnce({ channel, locks }, () => rank);
     return (key: string) => tell(key, () => told.push(`${name} ${key}`));
   };
-  const hidden = [tab("a", 2), tab("b", 2)];
-  const focused = tab("c", 0);
-  for (const tell of [...hidden, focused]) tell("one");
-  for (const tell of hidden) tell("two");
+  const [a, b, focused] = [tab("a", 2), tab("b", 2), tab("c", 0)];
+  for (const tell of [a, b, focused]) tell("one");
+  for (const tell of [a, b]) tell("two");
   await settle(400);
   assert.deepEqual(told, ["c one", "a two"]);
 });

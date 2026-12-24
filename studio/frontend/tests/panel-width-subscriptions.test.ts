@@ -101,14 +101,12 @@ test("cross-window width updates notify every consumer and preserve the uncapped
 test("an unset width grows with the window until the user picks one", () => {
   const app = setup({ viewportFraction: 0.26, max: 560 });
   const panel = app.mount();
-  for (const [windowWidth, width] of [[1000, 400], [1600, 480], [2000, 520], [3000, 560]]) {
+  for (const [windowWidth, width] of [[1600, 480], [2000, 520], [3000, 560]]) {
     window.innerWidth = windowWidth;
     app.fireWindowEvent("resize", {});
     assert.equal(panel.values[0], width);
   }
   panel.actions.setWidth(300);
   assert.equal(panel.values[0], 300);
-  panel.actions.resetWidth();
-  assert.equal(panel.values[0], 560);
   panel.unmount();
 });

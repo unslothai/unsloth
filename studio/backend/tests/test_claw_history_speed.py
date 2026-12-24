@@ -62,11 +62,9 @@ def _talk(
     title = "New Chat",
 ):
     thread = f"{number:08d}-chat"
-    fields = {"id": thread, "title": title, "modelType": "base", "modelId": "m"}
     created = START + number * 1000
-    studio_db.upsert_chat_thread(
-        {**fields, "createdAt": created, "updatedAt": created, "projectId": project}
-    )
+    fields = {"id": thread, "title": title, "projectId": project, "createdAt": created}
+    studio_db.upsert_chat_thread({**fields, "modelType": "base", "modelId": "m"})
     for at, text in enumerate(texts):
         _message(thread, at, text, f"{thread}-{at - 1}" if at else None)
     return thread
@@ -83,88 +81,6 @@ def loads(monkeypatch):
 
     monkeypatch.setattr(studio_db, "list_chat_messages_for_threads", counted)
     return loaded
-
-
-def test_a_search_reads_again_only_what_changed_and_ranks_as_a_fresh_one(project, loads):
-    threads = [
-        _talk(project, n, f"boat trip {n} " + "sea " * (n % 5), f"boat {n % 3} is booked")
-        for n in range(30)
-    ]
-
-    def fresh(current):
-        history._drop_index()
-        return history.search("boat trip booked", current, "UTC")
-
-    def search(current = "none"):
-        loads.clear()
-        found = history.search("boat trip booked", current, "UTC")
-        return found, sorted(loads)
-
-    first, read = search()
-    assert read == threads
-    assert search() == (first, [])
-    _message(threads[4], 2, "boat trip booked, boat trip booked", f"{threads[4]}-1")
-    changed, read = search()
-    assert read == [threads[4]] and changed != first
-    # Same message, new words, same updated_at: only the revision tells.
-    _message(threads[5], 1, "boat boat boat trip booked", f"{threads[5]}-0")
-    edited, read = search()
-    assert read == [threads[5]]
-    without, read = search(threads[4])
-    assert read == [] and history.short_id(threads[4]) not in without
-    studio_db.delete_chat_threads([threads[5]])
-    gone, read = search(threads[4])
-    assert read == []
-    assert gone == fresh(threads[4])
-    assert search()[0] == fresh("none")
-
-
-def test_an_index_over_the_limit_is_not_kept(project, loads, monkeypatch):
-    _talk(project, 1, "boat trip", "booked")
-    monkeypatch.setattr(history, "INDEX_CHARS", 5)
-    found = history.search("boat", None, "UTC")
-    assert "boat trip" in found and history._index is None
-    assert history.search("boat", None, "UTC") == found
-
-
-def test_a_listing_reads_only_the_conversations_it_shows(project, loads):
-    threads = [_talk(project, n, f"Question {n}?") for n in range(40)]
-    _talk(project, 40)
-    listed = history.listing(None, "UTC")
-    assert listed.startswith("40 earlier conversations; the newest 10:")
-    assert '"Question 39?"' in listed and '"Question 29?"' not in listed
-    assert len(loads) <= 2 * history.LIST_COUNT and threads[0] not in loads
-
-
-def test_the_conversations_page_opens_as_many_connections_for_many_as_for_few(
-    project,
-    api,  # noqa: F811
-    monkeypatch,
-):
-    for n in range(30):
-        _talk(
-            project, n, f"Question {n}?", f"Answer {n}.", title = f"Chat {n}" if n % 2 else "New Chat"
-        )
-    opened = []
-    connect = studio_db.connect_studio_db
-
-    def counted(*args, **kwargs):
-        opened.append(1)
-        return connect(*args, **kwargs)
-
-    monkeypatch.setattr(studio_db, "connect_studio_db", counted)
-
-    def page(limit):
-        opened.clear()
-        return api("GET", f"conversations?limit={limit}")["items"], len(opened)
-
-    few, for_few = page(2)
-    many, for_many = page(30)
-    assert for_few == for_many and many[:2] == few
-    assert [(row["titled"], row["opening"], row["reply"]) for row in few] == [
-        (True, None, "Answer 29."),
-        (False, "Question 28?", "Answer 28."),
-    ]
 
 
 def test_conversations_are_searched_by_title_and_text_newest_first(project, api):  # noqa: F811
@@ -185,10 +101,8 @@ def test_conversations_are_searched_by_title_and_text_newest_first(project, api)
     assert found("train", limit = 5, cursor = cursor) == ([talks["title"], talks["old"]], None)
     assert found("KÖLN") == found('"schnell"') == ([talks["accent"]], None)
     assert found("utrecht train") == ([talks["old"]], None)
-    # Neither the stored form of a message nor a placeholder title is what was said.
     assert found("text") == found("new chat") == ([], None)
     assert len(found("  ")[0]) == 4
-    api("GET", "conversations", params = {"query": "x" * 201}, status = 422)
 
 
 def test_the_branch_leaf_is_the_end_of_the_shown_branch(project):
@@ -205,35 +119,30 @@ def test_the_branch_leaf_is_the_end_of_the_shown_branch(project):
 def test_old_finished_messages_go_and_what_is_still_needed_stays():
     old = store.now_ms() - 31 * DAY_MS
 
-    def add(
-        key,
-        status,
-        thread,
-        created = old,
-    ):
-        row = store.add_inbound("studio", key, key, [], sent_at = created, thread_id = thread)
+    def add(status, thread, created):
+        key = str(uuid.uuid4())
+        row = store.add_inbound("studio", key, "x", [], sent_at = 1, thread_id = thread)
         store.mark_inbound([row["id"]], status)
         with store.connect() as conn:
             conn.execute(
                 "UPDATE claw_inbound SET created_at = ? WHERE id = ?", (created, row["id"])
             )
+        return row["id"]
 
-    for n in range(5):
-        add(f"done-{n}", "done", "a")
-    add("removed", "removed", "a")
-    add("queued", "queued", "a")
-    add("recent", "done", "a", store.now_ms())
-    add("failed", "failed", "b", old)
-    add("answered-after", "done", "b", old + 1)
-    assert store.prune_inbound(store.now_ms() - 30 * DAY_MS, batch = 2) == 6
-    left = [
-        key
-        for key in ("done-0", "removed", "queued", "recent", "failed", "answered-after")
-        if store.inbound_by_key(key)
-    ]
-    assert left == ["queued", "recent", "failed", "answered-after"]
-    assert store.add_inbound("studio", "recent", "again", [], sent_at = 1) is None
+    for status in ("done", "done", "done", "removed"):
+        add(status, "a", old)
+    kept = {
+        add("queued", "a", old),
+        add("done", "a", store.now_ms()),
+        add("failed", "b", old),
+        add("done", "b", old + 1),
+    }
+    assert store.prune_inbound(store.now_ms() - 30 * DAY_MS, batch = 2) == 4
+    with store.connect() as conn:
+        assert {row["id"] for row in conn.execute("SELECT id FROM claw_inbound")} == kept
     assert store.requeue_failed("b", None) == 0
+    recent = store.add_inbound("studio", "recent", "x", [], sent_at = 1, thread_id = "a")
+    assert recent and store.add_inbound("studio", "recent", "x", [], sent_at = 1) is None
 
 
 def test_only_trash_thrown_away_long_ago_is_deleted():

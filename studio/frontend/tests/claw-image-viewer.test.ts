@@ -34,53 +34,40 @@ function mount(component: Component, props: Record<string, unknown>) {
 
 test("an agent's image opens in the viewer with the message's other readable images", async () => {
   const file = (id: string, caption?: string) => ({ id, name: `${id}.png`, mime: "image/png", caption });
-  const message = {
-    metadata: { custom: { claw: { files: [file("a"), file("gone"), file("b", "Route map"), file("slow")] } } },
-  };
+  const files = [file("a"), file("gone"), file("b", "Route map"), file("slow")];
+  const message = { metadata: { custom: { claw: { files } } } };
   const requests: string[] = [];
   let opened: { images: Opened; index: number } | undefined;
+  const stubs: Record<string, unknown> = {
+    react: hooks,
+    "react/jsx-runtime": stubJsxRuntime(),
+    "@assistant-ui/react": { useAuiState: (select: (s: unknown) => unknown) => select({ message }) },
+    "@/components/image-viewer": {
+      openImageViewer: (images: Opened, index: number) => (opened = { images, index }),
+      useImageViewerStore: { subscribe: () => () => {} },
+    },
+    "@/features/auth": {
+      authFetch: async (url: string) => {
+        requests.push(url);
+        return { ok: url !== "gone", status: 404, blob: async () => new Blob([url], { type: "image/png" }) };
+      },
+    },
+    "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
+    "@/lib/utils": { cn: () => "" },
+    "../api": { clawSentFileUrl: (id: string) => id },
+    "../claw-thread-context": { useInClawThread: () => true },
+    "../file-download": { sizeLabel: () => "" },
+  };
   const { ClawSentFiles } = loadWithStubs<{ ClawSentFiles: Component }>(
     new URL("../src/features/claw/chat/message-parts.tsx", import.meta.url),
-    {
-      react: hooks,
-      "react/jsx-runtime": stubJsxRuntime(),
-      "@assistant-ui/react": { useAuiState: (select: (s: unknown) => unknown) => select({ message }) },
-      "@hugeicons/core-free-icons": {},
-      "@hugeicons/react": {},
-      "@/lib/chevron-icons": {},
-      "@/lib/hugeicons-derived": {},
-      "@/components/assistant-ui/audio-player": {},
-      "@/components/image-viewer": {
-        openImageViewer: (images: Opened, index: number) => (opened = { images, index }),
-        useImageViewerStore: { subscribe: () => () => {} },
-      },
-      "@/features/auth": {
-        authFetch: async (url: string) => {
-          requests.push(url);
-          return { ok: url !== "gone", status: 404, blob: async () => new Blob([url], { type: "image/png" }) };
-        },
-      },
-      "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
-      "@/lib/time-format": {},
-      "@/lib/utils": { cn: () => "" },
-      "../telegram-logo": {},
-      "../api": { clawSentFileUrl: (id: string) => id },
-      "../claw-thread-context": { useInClawThread: () => true },
-      "../jobs/job-name": {},
-      "./job-notice": {},
-      "../file-download": { sizeLabel: () => "" },
-      "../store": {},
-      "../time-zone": {},
-    },
+    new Proxy(stubs, { has: () => true, get: (known, name: string) => known[name] ?? {} }),
   );
-
   const tiles = (mount(ClawSentFiles, {}).render().props.children as StubElement[]).map(({ type, props }) =>
     mount(type as Component, props),
   );
   for (const tile of tiles.slice(0, 3)) tile.render();
   await new Promise((resolve) => setTimeout(resolve));
-  const figure = tiles[2].render();
-  const [button] = figure.props.children as StubElement[];
+  const [button] = tiles[2].render().props.children as StubElement[];
   (button.props.onClick as (event: unknown) => void)({ currentTarget: null });
 
   assert.deepEqual(

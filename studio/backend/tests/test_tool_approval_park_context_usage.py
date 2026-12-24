@@ -115,53 +115,33 @@ def test_context_meter_before_the_wait_does_not_take_the_slot_back(monkeypatch, 
 
 
 def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, lease_log):
-    class _Backend(FakeLlamaCppBackend):
-        supports_tools = True
-        context_length = 8192
-        base_url = "http://tool-run-park"
-        effective_parallel_slots = 2
+    def event(kind, call, **fields):
+        return {"type": kind, "tool_name": "web_search", "tool_call_id": call, **fields}
 
-        def count_chat_tokens(self, *args, **kwargs):
-            return 20
+    def generate(self, **kwargs):
+        lease_log.append("tracks-slot" if kwargs.get("on_decode_slot") else "no-slot-tracking")
+        provisional = {"provenance": {"provisional": True}}
+        calls = ("call_1", "call_2")
+        for call in calls:
+            yield event("tool_start", call, arguments = {}, argument_preview = True, **provisional)
+        lease_log.append("writing-arguments")
+        for call in calls:
+            yield event("tool_start", call, arguments = {"query": "x"}, **provisional)
+        lease_log.append("tools-running")
+        yield {"type": "heartbeat"}
+        yield {"type": "tool_output", "tool_call_id": "call_1", "text": "partial"}
+        yield {"type": "status", "text": "Searching"}
+        yield event("tool_end", "call_1", result = "a")
+        lease_log.append("one-tool-left")
+        yield event("tool_end", "call_2", result = "b")
+        lease_log.append("model-writes")
+        yield {"type": "content", "text": "done"}
+        yield {"type": "metadata", "finish_reason": "stop"}
 
-        def _request_reasoning_kwargs(self, *args, **kwargs):
-            return {}
-
-        def generate_chat_completion_with_tools(self, **kwargs):
-            lease_log.append("tracks-slot" if kwargs.get("on_decode_slot") else "no-slot-tracking")
-
-            def event(kind, call, **fields):
-                return {"type": kind, "tool_name": "terminal", "tool_call_id": call, **fields}
-
-            provisional = {"provenance": {"provisional": True}}
-            calls = ("call_1", "call_2")
-            for call in calls:
-                yield event("tool_start", call, arguments = {}, argument_preview = True, **provisional)
-            lease_log.append("writing-arguments")
-            for call in calls:
-                yield event("tool_start", call, arguments = {"command": "sleep 60"}, **provisional)
-            lease_log.append("tools-running")
-            yield {"type": "heartbeat"}
-            yield {"type": "tool_output", "tool_call_id": "call_1", "text": "partial"}
-            yield {"type": "status", "text": "Running terminal"}
-            yield event("tool_end", "call_1", result = "a")
-            lease_log.append("one-tool-left")
-            yield event("tool_end", "call_2", result = "b")
-            lease_log.append("model-writes")
-            yield {"type": "content", "text": "done"}
-            yield {"type": "metadata", "finish_reason": "stop"}
-
-    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: _Backend())
-    monkeypatch.setattr(inference_route, "_effective_enable_tools", lambda payload: True)
-
-    async def _select(payload, **_kwargs):
-        return [{"type": "function", "function": {"name": "terminal"}}]
-
-    monkeypatch.setattr(inference_route, "_select_request_tools", _select)
-    app = FastAPI()
-    app.include_router(inference_route.router)
-    app.dependency_overrides[get_current_subject] = lambda: "test-user"
-    response = TestClient(app).post(
+    client = _client(monkeypatch, lease_log)
+    backend = type(inference_route.get_llama_cpp_backend())
+    monkeypatch.setattr(backend, "generate_chat_completion_with_tools", generate)
+    response = client.post(
         "/chat/completions",
         json = {
             "messages": [{"role": "user", "content": "run it"}],
@@ -172,13 +152,11 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
         headers = {"X-Unsloth-Events": "1"},
     )
     assert response.status_code == 200, response.text
-    writing, running, left, writes = (
-        lease_log.index(mark)
-        for mark in ("writing-arguments", "tools-running", "one-tool-left", "model-writes")
-    )
-    assert lease_log[: writing + 1] == ["tracks-slot", "writing-arguments"], lease_log
-    assert lease_log[writing + 1 : running] == ["park"], lease_log
-    assert "unpark" not in lease_log[running:left], "taken back while a tool ran: " + repr(
-        lease_log
-    )
-    assert lease_log[left:writes] == ["one-tool-left", "unpark"], lease_log
+    assert lease_log[: lease_log.index("model-writes")] == [
+        "tracks-slot",
+        "writing-arguments",
+        "park",
+        "tools-running",
+        "one-tool-left",
+        "unpark",
+    ]

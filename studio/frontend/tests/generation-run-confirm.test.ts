@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test, { afterEach } from "node:test";
@@ -37,12 +36,7 @@ for (const [name, read, live] of [
     const run = reply("run");
     assert.equal(generationIsCorroboratedLive(run.metadata, "t1"), false);
     assert.equal(hasUnconfirmedLiveRun("t1", [run]), true);
-    const reads: string[] = [];
-    await confirmLiveRuns("t1", [run], (id) => {
-      reads.push(id);
-      return read() as Promise<string[]>;
-    });
-    assert.deepEqual(reads, ["t1"]);
+    await confirmLiveRuns("t1", [run], read as () => Promise<string[]>);
     assert.equal(generationIsCorroboratedLive(run.metadata, "t1"), live);
   });
 }

@@ -14,25 +14,15 @@ let epoch = 1;
 let answer: (status: unknown) => void;
 
 type Store = typeof import("../src/features/claw/store.ts");
+const stubs: Record<string, unknown> = {
+  zustand,
+  "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT, getAuthSessionEpoch: () => epoch },
+  "./api": { getClawStatus: () => new Promise((resolve) => (answer = resolve)) },
+  "./event-share": { createEventCursor: () => null },
+};
 const { useClawStore, refreshClawStatus } = loadWithStubs<Store>(
   new URL("../src/features/claw/store.ts", import.meta.url),
-  {
-    zustand,
-    "@/features/auth": {
-      AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT,
-      authFetch: () => Promise.reject(new Error("offline")),
-      getAuthSessionEpoch: () => epoch,
-    },
-    "@/lib/open-stream-response": { openStreamResponse: () => undefined },
-    "@/lib/sse-json-events": { readSseJsonEvents: () => undefined },
-    "@/lib/thread-open-prefetch": { expectThreadOpen: () => undefined },
-    "./api": {
-      CLAW_API: "/api/claw",
-      getClawStatus: () => new Promise((resolve) => (answer = resolve)),
-    },
-    "./event-share": { createEventCursor: () => null, createEventShare: () => null },
-    "./events": { MAX_CARDS: 20, applyClawEvent: () => ({}), resolvePendingSend: () => [] },
-  },
+  new Proxy(stubs, { has: () => true, get: (known, name: string) => known[name] ?? {} }),
 );
 
 test("a sign-out drops the owner's claw state, and a status answered after it is not shown", async () => {

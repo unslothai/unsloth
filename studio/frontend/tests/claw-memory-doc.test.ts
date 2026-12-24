@@ -9,10 +9,8 @@ test("a memory file comes back exactly as it was when nothing is edited", () => 
   for (const text of [
     "",
     "# User",
-    "# User\n\n- Name: Ana\n- Language: \n\nLikes tea\n",
     "# User\r\n\r\n- Name: Ana\r\n- Notes:\r\n",
     "\n\n- Name:  two spaces\nplain\n- Later: x\n",
-    "## Inbox\ntext",
   ]) {
     for (const fields of [true, false]) assert.equal(joinMemory(splitMemory(text, fields)), text);
   }

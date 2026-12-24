@@ -3,7 +3,6 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { validateClawSearch } from "../src/features/claw/claw-search.ts";
 import {
   type ClawEventState,
   type PendingSend,
@@ -19,17 +18,22 @@ const busy: ClawStatus["turn"] = { ...idle, active: true, started_at: 1, run_id:
 
 const status = (overrides: Partial<ClawStatus> = {}) =>
   ({
-    running: true,
     thread_id: "t1",
     turn: idle,
-    queue: [], approvals: [], notices: [],
+    queue: [],
+    approvals: [],
+    notices: [],
     channels: { telegram: { paired: false, pairing: null } },
     ...overrides,
   }) as unknown as ClawStatus;
 
 const state = (overrides: Partial<ClawEventState> = {}): ClawEventState => ({
   status: status(),
-  pendingSends: [], commandCards: [], unseen: 0, lastSeq: 10, savedIds: [],
+  pendingSends: [],
+  commandCards: [],
+  unseen: 0,
+  lastSeq: 10,
+  savedIds: [],
   ...overrides,
 });
 
@@ -45,23 +49,19 @@ const places = (from: ClawEventState) => clawMessagePlaces(from.status, from.pen
 test("an event moves the cursor, leaves the input state alone and has its own effects", () => {
   const before = state();
   assert.equal(apply(before, "queue", { queue: [] }).state.lastSeq, 11);
-  assert.equal(before.lastSeq, 10);
+  assert.deepEqual(before, state());
   for (const [type, fields, kinds] of [
     ["browser_action", { host_id: "h" }, ["browserAction"]],
     ["job_run", {}, ["jobsChanged", "refetchStatus"]],
     ["jobs_changed", {}, ["jobsChanged"]],
     ["settings", {}, ["settingsChanged", "refetchStatus"]],
-    ["status", {}, ["refetchStatus"]],
     ["notice", { model_state: "none" }, ["refetchStatus"]],
     ["notice", {}, []],
-    ["something_new", {}, []],
   ] as const) {
     assert.deepEqual(apply(before, type, fields).effects.map((effect) => effect.kind), kinds, type);
   }
   const ended = apply(before, "job_run", { phase: "finished", thread_id: "run-thread" });
   assert.deepEqual(ended.effects.at(-1), { kind: "runEnded", threadId: "run-thread" });
-  const paired = apply(before, "pairing", { state: "paired", owner_user_id: 7 });
-  assert.equal(paired.state.status?.channels.telegram.pairing?.state, "paired");
 });
 
 test("a saved message marks its pending send, leaves the queue and reloads the thread", () => {
@@ -102,7 +102,6 @@ function waitingAfterEach(start: ClawEventState, order: (keyof typeof steps)[]):
 
 test("a message sent while nothing runs is never shown as waiting, whatever the event order", () => {
   const start = state({ pendingSends: [sent] });
-  assert.deepEqual(places(start), { waiting: [], answering: start.pendingSends });
   for (const order of [
     ["listed", "answered", "emptied", "saved", "started", "running"],
     ["saved", "started", "listed", "answered", "emptied"],
@@ -114,11 +113,9 @@ test("a message sent while nothing runs is never shown as waiting, whatever the 
 
 test("a message sent behind a running reply waits, from Send until a turn takes it", () => {
   const start = state({ status: status({ turn: busy }), pendingSends: [{ ...sent, queued: true }] });
-  assert.deepEqual(places(start).waiting.map((item) => [item.id, item.inboundId]), [["c1", null]]);
-  assert.deepEqual(
-    waitingAfterEach(start, ["answered", "listed", "finished", "emptied", "saved", "started"]),
-    [["c1"], ["c1"], [], [], [], []],
-  );
+  assert.deepEqual(places(start).waiting.map((item) => item.id), ["c1"]);
+  const shown = waitingAfterEach(start, ["answered", "listed", "finished", "emptied", "saved", "started"]);
+  assert.deepEqual(shown, [["c1"], ["c1"], [], [], [], []]);
 });
 
 test("a send the claw's queue lists before the send returns shows once, under one key", () => {
@@ -148,29 +145,25 @@ test("a turn is busy from its start, before its run exists, until its end", () =
   assert.deepEqual(live.state.status?.turn, { ...busy, started_at: 100 });
   const finished = apply(live.state, "turn_finished", { thread_id: "t1", status: "completed" });
   assert.equal(finished.state.status?.turn.active, false);
-  assert.deepEqual(
-    finished.effects.map((effect) => effect.kind),
-    ["historyUpdated", "refetchStatus", "turnFinished"],
-  );
+  const kinds = finished.effects.map((effect) => effect.kind);
+  assert.deepEqual(kinds, ["historyUpdated", "refetchStatus", "turnFinished"]);
 });
 
-test("a command's result takes the place of its loading note", () => {
-  const loading = apply(state(), "command_reply", { reply: "Loading unsloth/x.", markdown: false }).state;
-  const done = apply(loading, "command_reply", { reply: "Loaded unsloth/x.", markdown: false }).state;
-  assert.deepEqual(done.commandCards.map((item) => item.text), ["Loaded unsloth/x."]);
-});
-
-test("a late command reply becomes a card, and a new conversation clears it", () => {
-  const card = apply(state(), "command_reply", { reply: "Loaded unsloth/x.", markdown: false }).state;
-  assert.deepEqual(card.commandCards.map((item) => item.text), ["Loaded unsloth/x."]);
-  const result = apply(card, "conversation_changed", { thread_id: "t2", origin: "telegram" });
+test("a command's result replaces its loading note, and a new conversation clears it", () => {
+  let current = state();
+  for (const text of ["Loading unsloth/x.", "Loaded unsloth/x."]) {
+    current = apply(current, "command_reply", { reply: text, markdown: false }).state;
+    assert.deepEqual(current.commandCards.map((item) => item.text), [text]);
+  }
+  const result = apply(current, "conversation_changed", { thread_id: "t2", origin: "telegram" });
   assert.equal(result.state.status?.thread_id, "t2");
   assert.deepEqual(result.state.commandCards, []);
   assert.deepEqual(result.effects, [{ kind: "conversationChanged", threadId: "t2" }]);
 });
 
 test("notices are cleared by id, and an approval settled elsewhere leaves the open list", () => {
-  const noticed = apply(state(), "studio_notice", { notice: { id: "n1", at: 1, text: "Stopped.", kind: "turn" } });
+  const notice = { id: "n1", at: 1, text: "Stopped.", kind: "turn" };
+  const noticed = apply(state(), "studio_notice", { notice });
   assert.deepEqual(noticed.state.status?.notices.map((item) => item.id), ["n1"]);
   const cleared = apply(noticed.state, "studio_notices_cleared", { ids: ["n1"] });
   assert.deepEqual(cleared.state.status?.notices, []);

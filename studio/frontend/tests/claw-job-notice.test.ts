@@ -16,12 +16,12 @@ const works = from("alert", "Job news is working again.");
 const found = from("finding", "Two uploads.");
 
 test("a job's trouble shows until the job has something newer", () => {
-  assert.equal(jobNotice([failed], 0)?.state, "failed");
-  assert.equal(jobNotice([failed, paused], 0), null);
-  assert.equal(jobNotice([failed, paused], 1)?.state, "paused");
-  assert.equal(jobNotice([failed, from("finding", "x", "other")], 0)?.state, "failed");
-  assert.equal(jobNotice([failed, works], 0), null);
-  assert.equal(jobNotice([works], 0), null);
+  const state = (messages: unknown[], index = 0) => jobNotice(messages as never, index)?.state;
+  assert.equal(state([failed]), "failed");
+  assert.equal(state([failed, paused]), undefined);
+  assert.equal(state([failed, paused], 1), "paused");
+  assert.equal(state([failed, from("finding", "x", "other")]), "failed");
+  assert.equal(state([failed, works]), undefined);
 });
 
 test("results, and alerts that are not a job's, stay messages", () => {

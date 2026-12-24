@@ -25,22 +25,18 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 test("a delta answer merged with the kept rows is the full list, for one auth session", () => {
   forgetDelta(null);
   const [a, b, c] = ["a", "b", "c"].map((id) => ({ id, text: id }));
-  const digests = { a: "da", b: "db", c: "dc" };
-  const first = mergeDelta<Row>(new Map(), { ids: ["a", "b", "c"], messages: [a, b, c], digests }, 300);
-  assert.ok(first);
-  assert.ok(rememberDelta("t", "display", 1, first.kept, first.chars));
+  const all = { ids: ["a", "b", "c"], messages: [a, b, c], digests: { a: "da", b: "db", c: "dc" } };
+  const first = mergeDelta<Row>(new Map(), all, 300);
+  assert.ok(first && rememberDelta("t", "display", 1, first.kept, first.chars));
   const snapshot = deltaSnapshot<Row>("t", "display", 1);
-  assert.deepEqual(knownDigests(snapshot), digests);
+  assert.deepEqual(knownDigests(snapshot), all.digests);
   assert.equal(deltaSnapshot("t", "display", 2).size, 0);
   assert.equal(deltaSnapshot("t", "other", 1).size, 0);
 
   const edited = { id: "b", text: "edited" };
   const added = { id: "d", text: "d" };
-  const next = mergeDelta<Row>(
-    snapshot,
-    { ids: ["a", "b", "d"], messages: [edited, added], digests: { b: "db2", d: "dd" } },
-    200,
-  );
+  const changes = { ids: ["a", "b", "d"], messages: [edited, added], digests: { b: "db2", d: "dd" } };
+  const next = mergeDelta<Row>(snapshot, changes, 200);
   assert.deepEqual(next?.rows, [a, edited, added]);
   assert.deepEqual(knownDigests(next.kept), { a: "da", b: "db2", d: "dd" });
 

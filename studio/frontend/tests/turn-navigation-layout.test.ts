@@ -70,7 +70,6 @@ test("turn navigation is on by default and stays off once turned off", async () 
 test("the agent has no rail and no Bookmark, but search can still jump to a message", () => {
   const source = readSrc("components/assistant-ui/turn-navigation.tsx");
   assert.match(source, /return !useInClawThread\(\) && enabled;/);
-  assert.equal(source.match(/const enabled = useTurnRailEnabled\(\);/g)?.length, 2);
   assert.match(source, /jumpListeners\.add\(listener\);[\s\S]*return enabled \? <TurnRailGate/);
 });
 

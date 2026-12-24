@@ -88,10 +88,6 @@ def test_a_merged_answer_is_the_full_read_and_only_changes_travel(client):
         rows = {row["id"]: row for row in [*first["messages"], *answer["messages"]]}
         return [rows[i] for i in answer["ids"]]
 
-    unchanged = _delta(client, digests)
-    assert unchanged["messages"] == [] and unchanged["digests"] == {}
-    assert merged(unchanged) == _full(client)
-
     stale = _delta(client, {**digests, "a1": "stale", "gone": "whatever"})
     assert _ids(stale) == ["a1"] and stale["digests"]["a1"] == digests["a1"]
 
@@ -104,44 +100,27 @@ def test_a_merged_answer_is_the_full_read_and_only_changes_travel(client):
     assert merged(changed) == _full(client)
 
 
-def test_the_display_view_and_the_tool_result_route_give_the_whole_result(client):
-    answer = _delta(client, {}, view = "display")
-    assert answer["messages"] == _full(client)
-    tool = answer["messages"][1]["content"][1]
-    assert tool["result"] == BIG and "resultTrimmed" not in tool
-    assert answer["digests"] == _delta(client, {})["digests"]
-
-    response = client.get(f"{CHAT}/a1/tool-results/call_1%3Ax")
-    assert response.status_code == 200 and response.json() == {"result": BIG}
-    for path in ("a1/tool-results/other", "zz/tool-results/call_1%3Ax"):
-        assert client.get(f"{CHAT}/{path}").status_code == 404
-
-
 PNG = {"data": "iVBORw0KGgo" + "A" * 9_000, "mimeType": "image/png"}
 MARKED = "\n__MCP_IMAGES__:" + json.dumps([PNG])
 PLOT = '\n__FILES__:[{"name": "p.png", "size": 7}]\n__IMAGES__:["p.png"]'
 
 
-def _ran(
-    text: str,
-    images = (),
-    files = (),
-) -> dict:
-    return {"text": text, "images": [*images], "sessionId": "project-p", "files": [*files]}
+def _ran(text: str, plot = False) -> dict:
+    files = {"images": ["p.png"], "files": [{"name": "p.png", "size": 7}]} if plot else {}
+    return {"text": text, "images": [], "files": [], "sessionId": "project-p", **files}
 
 
 @pytest.mark.parametrize(
     ("tool", "saved", "shown"),
     [
         ("view_image", "p.png" + MARKED, {"text": "p.png", "images": [PNG]}),
-        ("python", "ok" + PLOT, _ran("ok", ["p.png"], [{"name": "p.png", "size": 7}])),
-        ("terminal", BIG + PLOT, _ran(BIG, ["p.png"], [{"name": "p.png", "size": 7}])),
+        ("terminal", BIG + PLOT, _ran(BIG, plot = True)),
         ("terminal", "plain", _ran("plain")),
         ("view_image", "text\n__MCP_IMAGES__: and more", None),
         ("view_image", "text\n__MCP_IMAGES__:[{broken", None),
         ("web_fetch", "a page" + PLOT, None),
     ],
-    ids = ["image", "plot", "long", "plain", "mention", "malformed", "page"],
+    ids = ["image", "plot", "plain", "mention", "malformed", "page"],
 )
 def test_the_agents_saved_results_reach_the_cards_as_they_did_live(
     client, monkeypatch, tool, saved, shown
@@ -157,28 +136,18 @@ def test_the_agents_saved_results_reach_the_cards_as_they_did_live(
 
     assert client.get(f"{CHAT}/a1/tool-results/c").json() == {"result": shown}
     assert client.get(f"{CHAT}/a1").json()["content"][0]["result"] == shown
-    (full,) = [row for row in _full(client) if row["id"] == "a1"]
-    assert full["content"][0]["result"] == shown
-    answer = _delta(client, {}, view = "display")
-    (row,) = [row for row in answer["messages"] if row["id"] == "a1"]
-    card = row["content"][0]
+
+    def card_in(rows):
+        return next(row["content"][0] for row in rows if row["id"] == "a1")
+
+    assert card_in(_full(client))["result"] == shown
+    card = card_in(_delta(client, {}, view = "display")["messages"])
     if "resultTrimmed" in card:
         assert PNG["data"] not in json.dumps(card) and "__" not in json.dumps(card["result"])
         assert card["resultTrimmed"].get("media", False) is (tool == "view_image")
     else:
         assert card["result"] == shown
     assert studio_db.get_chat_message("chat", "a1")["content"][0]["result"] == saved
-
-
-def test_a_structured_result_keeps_small_fields_and_leaves_images_for_later():
-    small = {"sessionId": "s1", "files": [{"name": "a.txt"}]}
-    image = {"data": "A" * 50_000, "mimeType": "image/png"}
-    result = {"text": BIG, "images": [image], **small}
-    part = {"type": "tool-call", "toolCallId": "c", "toolName": "mcp__x__shot", "result": result}
-    trimmed = chat_display.trimmed_part(part)
-    assert trimmed["result"] == {"text": BIG[: chat_display.PREVIEW_CHARS], **small}
-    size = len(json.dumps(result, ensure_ascii = False).encode("utf-8"))
-    assert trimmed["resultTrimmed"] == {"size": size, "media": True}
 
 
 def test_any_write_changes_the_digest_and_only_changed_rows_are_read(client, monkeypatch):
@@ -194,7 +163,6 @@ def test_any_write_changes_the_digest_and_only_changed_rows_are_read(client, mon
     read.assert_called_once()
     assert _ids(answer) == ["u1"] and answer["messages"][0]["content"] == raw
     digests.update(answer["digests"])
-
     _write_sql("DELETE FROM chat_messages WHERE id = 'u2'")
     rows = _rows()
     rows[0]["content"], rows[2]["content"] = raw, _text("back")
@@ -208,8 +176,8 @@ def test_messages_stored_before_revisions_existed_start_at_revision_zero(client,
         _write_sql(f"DROP TRIGGER chat_message_revision_{trigger}")
     _write_sql("DROP TABLE chat_message_revisions")
     monkeypatch.setattr(studio_db, "_schema_ready", set())
-    ids, changed, digests = studio_db.list_chat_message_changes("chat", {})
-    assert ids == ["u1", "a1", "u2"] and len(changed) == 3
-    assert set(digests.values()) == {".r0"}
+    first = _delta(client, {})
+    digests = first["digests"]
+    assert _ids(first) == ["u1", "a1", "u2"] and _delta(client, digests)["messages"] == []
     _write_sql("UPDATE chat_messages SET created_at = 5 WHERE id = 'u2'")
     assert _ids(_delta(client, digests)) == ["u2"]

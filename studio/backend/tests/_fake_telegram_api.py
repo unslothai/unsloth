@@ -89,7 +89,13 @@ class FakeTelegram:
             self._lock.notify_all()
         return update
 
-    def _message(self, from_id: int, chat_id: Optional[int], message_id: int, **fields) -> dict:
+    def _message(
+        self,
+        message_id: int,
+        from_id = OWNER_ID,
+        chat_id = None,
+        **fields,
+    ) -> dict:
         chat = chat_id or from_id
         user = {"id": from_id, "is_bot": False, "first_name": "Tester", "username": f"u{from_id}"}
         return {
@@ -100,9 +106,8 @@ class FakeTelegram:
             **fields,
         }
 
-    def _inject(self, from_id: int, chat_id: Optional[int], **fields) -> dict:
-        mid = next(self._message_id)
-        return self._push("message", self._message(from_id, chat_id, mid, **fields))
+    def _inject(self, *sender, **fields) -> dict:
+        return self._push("message", self._message(next(self._message_id), *sender, **fields))
 
     def _file(self, path: str, **fields) -> dict:
         fid = f"file{next(self._file_id)}"
@@ -110,33 +115,18 @@ class FakeTelegram:
         size = Path(path).stat().st_size
         return {"file_id": fid, "file_unique_id": fid, "file_size": size, **fields}
 
-    def inject_text(
-        self,
-        text: str,
-        from_id: int = OWNER_ID,
-        chat_id: Optional[int] = None,
-    ) -> dict:
-        return self._inject(from_id, chat_id, text = text)
+    def inject_text(self, text: str, **sender) -> dict:
+        return self._inject(**sender, text = text)
 
-    def inject_document(
-        self,
-        path: str,
-        file_name: Optional[str] = None,
-    ) -> dict:
-        name = file_name or Path(path).name
-        return self._inject(OWNER_ID, None, document = self._file(path, file_name = name))
+    def inject_document(self, path: str) -> dict:
+        document = self._file(path, file_name = Path(path).name)
+        return self._inject(document = document)
 
     def inject_voice(self, path: str) -> dict:
-        return self._inject(OWNER_ID, None, voice = self._file(path, duration = 3))
+        return self._inject(voice = self._file(path, duration = 3))
 
-    def press(
-        self,
-        message_id: int,
-        data: str,
-        from_id: int = OWNER_ID,
-        chat_id: Optional[int] = None,
-    ) -> dict:
-        message = self._message(from_id, chat_id, int(message_id))
+    def press(self, message_id: int, data: str, **sender) -> dict:
+        message = self._message(int(message_id), **sender)
         query = {
             "id": f"cb{next(self._file_id)}",
             "from": message.pop("from"),
@@ -199,9 +189,9 @@ class FakeTelegram:
             result = self._get_updates(params)
         elif method == "getFile":
             fid = params["file_id"]
-            size = self._files[fid].stat().st_size
-            name = self._files[fid].name
-            result = {"file_id": fid, "file_size": size, "file_path": f"docs/{fid}/{name}"}
+            file = self._files[fid]
+            path = f"docs/{fid}/{file.name}"
+            result = {"file_id": fid, "file_size": file.stat().st_size, "file_path": path}
         elif method == "sendMessage" or method in _UPLOADS:
             result = self._record(method, params, files)
         elif method in ("sendChatAction", "answerCallbackQuery", "editMessageText"):
@@ -217,7 +207,7 @@ class FakeTelegram:
         for field, limit in (("text", 4096), ("caption", 1024)):
             text = params.get(field) or ""
             if len(text) > limit:
-                return f"Bad Request: message {'caption ' if field == 'caption' else ''}is too long"
+                return f"Bad Request: message {field} is too long"
             if params.get("parse_mode") == "HTML" and _html_error(text):
                 return f"Bad Request: can't parse entities: {_html_error(text)}"
         return None
@@ -242,7 +232,7 @@ class FakeTelegram:
                 continue
             dest = self.upload_dir / f"{time.time_ns()}-{os.path.basename(filename)}"
             dest.write_bytes(payload)
-            files[key] = {"filename": filename, "path": str(dest), "size": len(payload)}
+            files[key] = {"filename": filename, "path": str(dest)}
         return self.handle(parts[1], params, files)
 
     def start(self) -> str:

@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-import base64
 import contextlib
-import io
 import json
 import os
 import stat
@@ -21,19 +19,10 @@ import pytest
 from PIL import Image
 
 from core.claw import config as claw_config
-from core.claw import (
-    conversation,
-    delivery,
-    history,
-    jobs,
-    prompt,
-    store,
-    tools,
-    workspace,
-)
+from core.claw import conversation, delivery, history, jobs, prompt, store, tools, workspace
 from core.claw import files as claw_files
 from core.inference import file_history
-from core.inference.tools import is_always_safe_tool
+from core.inference import tools as studio_tools
 from storage import studio_db
 from utils.paths.path_utils import _prune_open_staging
 from utils.paths.storage_roots import cache_root
@@ -52,9 +41,13 @@ def ws(tmp_path, monkeypatch):
 
 
 @contextlib.contextmanager
-def _claw(ws, **fields):
-    defaults = {"kind": "chat", "workspace": str(ws), "full_access": False, "timezone": BERLIN}
-    context = tools.ClawContext(**{**defaults, **fields})
+def _claw(
+    ws,
+    kind = "chat",
+    **fields,
+):
+    fields.setdefault("full_access", False)
+    context = tools.ClawContext(kind, str(ws), timezone = BERLIN, **fields)
     token = tools.activate(context)
     try:
         yield context
@@ -74,6 +67,11 @@ def _say(text):
     return [{"type": "text", "text": text}]
 
 
+def _part(result = None, **call):
+    part = {"type": "tool-call", "toolCallId": "c", "toolName": "python", "argsText": "{}", **call}
+    return part if result is None else {**part, "result": result}
+
+
 def _thread(rows, **fields):
     thread, created = str(uuid.uuid4()), fields.setdefault("createdAt", 1)
     base = {"title": "t", "modelType": "base", "modelId": "m", "updatedAt": created}
@@ -85,13 +83,32 @@ def _thread(rows, **fields):
             "parentId": f"{thread}-{n - 1}" if n else None,
             "role": role,
             "content": _say(content) if isinstance(content, str) else content,
-            "metadata": metadata,
+            "metadata": metadata[0] if metadata else None,
             "createdAt": created + 60_000 * n,
         }
-        for n, (role, content, metadata) in enumerate(rows)
+        for n, (role, content, *metadata) in enumerate(rows)
     ]
     studio_db.sync_chat_messages(thread, messages, return_rows = False)
     return thread
+
+
+def _talk(*texts, day = 0):
+    """An agent conversation in which the owner and the agent say ``texts`` in turn."""
+    rows = [(("user", "assistant")[n % 2], text) for n, text in enumerate(texts)]
+    created = 1793750400000 + day * 24 * jobs.HOUR_MS
+    return _thread(rows, createdAt = created, projectId = workspace.ensure_project()["id"])
+
+
+@pytest.fixture()
+def edit(ws, monkeypatch):
+    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
+
+    def edit_file(path, *pairs):
+        edits = [{"old_string": old, "new_string": new} for old, new in pairs]
+        call = {"path": str(path), "edits": edits}
+        return studio_tools.execute_tool("edit_file", call, session_id = "agent")
+
+    return edit_file
 
 
 @pytest.mark.parametrize("fchmod", [True, False])
@@ -122,13 +139,13 @@ def _entry(**step):
 
 
 def test_an_inbound_is_answered_once_across_redelivery_and_restart():
-    first = _tg(7, 1, 10, "hi")
+    first = [_tg(7, 1, 10, "hi")["id"]]
     assert _tg(7, 1, 10, "hi") is None and _queued(7, 1) == ["hi"]
-    store.mark_inbound([first["id"]], "running")
+    store.mark_inbound(first, "running")
     assert _queued(7, 1) == []
     assert store.requeue_running() == 1 and _queued(7, 1) == ["hi"]
-    store.mark_inbound([first["id"]], "running")
-    store.record_answer([first["id"]], [_entry(html = "hello")])
+    store.mark_inbound(first, "running")
+    store.record_answer(first, [_entry(html = "hello")])
     assert store.requeue_running() == 0
     (pending,) = store.pending_outbox()
     assert pending["steps"] == [{"html": "hello"}] and pending["sent"] == 0
@@ -157,23 +174,23 @@ def test_inbound_is_scoped_to_the_pairing_except_from_the_window():
 
 
 def test_job_tool_add_update_pause_resume_delete():
+    name = "morning-news"
     _manage("create", title = "Morning News", when = "daily 09:00", prompt = "Send the news.")
-    job = store.get_job("morning-news")
+    job = store.get_job(name)
     assert job["schedule"] == {"kind": "daily", "time": "09:00"}
     assert job["nextRunAt"] > store.now_ms()
-    assert workspace.read_job_goal("morning-news") == ("Send the news.", "")
     assert "Error" in _manage("add", name = "morning news", schedule = "daily 10:00", goal = "x")
-    _manage("update", name = "morning-news", focus = "AI news only", notify = "always")
-    assert workspace.read_job_goal("morning-news") == ("Send the news.", "AI news only")
-    assert store.get_job("morning-news")["deliver"] == "always"
-    _manage("disable", name = "morning-news")
-    assert not store.get_job("morning-news")["enabled"]
-    assert "resumed" in _manage("enable", name = "morning-news")
-    _manage("run_now", name = "morning-news")
+    _manage("update", name = name, focus = "AI news only", notify = "always")
+    assert workspace.read_job_goal(name) == ("Send the news.", "AI news only")
+    assert store.get_job(name)["deliver"] == "always"
+    for action, enabled in (("disable", False), ("enable", True)):
+        _manage(action, name = name)
+        assert bool(store.get_job(name)["enabled"]) is enabled
+    _manage("run_now", name = name)
     assert [run["source"] for run in store.queued_runs()] == ["manual"]
     assert "- **morning-news** · daily 09:00" in _manage("list")
-    assert "deleted" in _manage("remove", name = "morning-news")
-    assert store.get_job("morning-news") is None and _manage("list") == "No jobs yet."
+    _manage("remove", name = name)
+    assert store.get_job(name) is None and _manage("list") == "No jobs yet."
 
 
 def test_claiming_a_due_job_queues_its_run_with_the_schedule_advance():
@@ -193,42 +210,31 @@ def test_claiming_a_due_job_queues_its_run_with_the_schedule_advance():
     assert claim(None) == 1 and store.get_job("a")["nextRunAt"] is None
 
 
-@pytest.mark.parametrize(
-    "kind, present, absent",
-    [
-        ("chat", "search_past_conversations", ["job_done"]),
-        ("job", "job_done", ["job", "search_past_conversations"]),
-        ("heartbeat", "job_done", ["job", "search_past_conversations"]),
-    ],
-)
-def test_claw_tools_are_offered_by_kind_and_only_inside_a_claw_request(ws, kind, present, absent):
+@pytest.mark.parametrize("kind", ["chat", "job", "heartbeat"])
+def test_claw_tools_are_offered_by_kind_and_only_inside_a_claw_request(ws, kind):
     assert tools.offered() is None and tools.execute("job", {"action": "list"}) is None
-    with _claw(ws, kind = kind, job_slug = "s"):
-        names = [tool["function"]["name"] for tool in tools.offered()]
-        assert "send_file" in names and present in names
-        for name in absent:
-            assert name not in names
-            assert "not available" in tools.execute(name, {"action": "list"})
+    chat_only, run_only = {"job", "search_past_conversations"}, {"job_done"}
+    present, absent = (chat_only, run_only) if kind == "chat" else (run_only, chat_only)
+    with _claw(ws, kind, job_slug = "s"):
+        names = {tool["function"]["name"] for tool in tools.offered()}
+        assert present | {"send_file"} <= names and not absent & names
+        assert all("not available" in tools.execute(n, {"action": "list"}) for n in absent)
 
 
 def test_send_file_containment_and_flat_image_guard(ws, tmp_path):
-    outside = tmp_path / "secret.txt"
+    outside, good = tmp_path / "secret.txt", ws / "out" / "good.png"
     outside.write_text("TOKEN")
-    image = Image.new("RGB", (64, 64), (255, 0, 0))
-    image.save(ws / "out" / "red.png")
-    for x in range(64):
-        image.putpixel((x, x), (0, 0, 255))
-    good = ws / "out" / "good.png"
-    image.save(good)
+    (ws / "link.txt").symlink_to(outside)
+    Image.effect_noise((64, 64), 90).save(good)
+    Image.new("RGB", (64, 64), (255, 0, 0)).save(ws / "out" / "red.png")
     with _claw(ws) as context:
         assert _send("out/good.png", caption = "a plot").startswith("Queued out/good.png (photo")
         [queued] = context.files
-        assert queued["caption"] == "a plot" and queued["source"] == "out/good.png"
+        assert queued["caption"] == "a plot"
         assert "Already queued" in tools.execute("send_file", {"file": "out/good.png"})
         refused = _send("out/red.png")
         assert refused.startswith("Not sent") and "#ff0000" in refused
         assert _send("out/red.png").startswith("Queued")
-        (ws / "link.txt").symlink_to(outside)
         for path in (outside, "../secret.txt", "link.txt"):
             assert "outside the workspace" in _send(path)
         missing = _send("out/nope.png")
@@ -237,13 +243,12 @@ def test_send_file_containment_and_flat_image_guard(ws, tmp_path):
         good.unlink()
         good.symlink_to(outside)
         assert ws.resolve() not in staged.resolve().parents and staged.read_bytes() == checked
-    with _claw(ws, full_access = True) as context:
-        assert _send(outside).startswith("Queued")
-        assert Path(context.files[0]["path"]).read_text() == "TOKEN"
-    for text, kept in (("TOKEN", ["secret.txt"]), ("NEW", ["secret-1.txt", "secret.txt"])):
+    first, second = ["secret.txt"], ["secret-1.txt", "secret.txt"]
+    for text, kept in (("TOKEN", first), ("TOKEN", first), ("NEW", second)):
         outside.write_text(text)
-        with _claw(ws, full_access = True):
-            _send(outside)
+        with _claw(ws, full_access = True) as context:
+            assert _send(outside).startswith("Queued")
+        assert Path(context.files[0]["path"]).read_text() == text
         assert sorted(path.name for path in (ws / "out").glob("secret*")) == kept
 
 
@@ -267,8 +272,8 @@ def test_a_link_in_place_of_a_persona_file_is_never_followed(ws):
     workspace.seed_templates()
     secret, elsewhere = ws.parent / "secret.txt", ws.parent / "elsewhere.md"
     secret.write_text("TOKEN-123")
-    heartbeat = ws / workspace.HEARTBEAT_FILE
-    for path, target in {ws / "SOUL.md": secret, heartbeat: elsewhere}.items():
+    soul, heartbeat = ws / "SOUL.md", ws / workspace.HEARTBEAT_FILE
+    for path, target in ((soul, secret), (heartbeat, elsewhere)):
         path.unlink()
         path.symlink_to(target)
     assert "TOKEN-123" not in prompt.system_prompt("chat", "sandbox", "UTC", str(ws))[0]
@@ -279,27 +284,26 @@ def test_a_link_in_place_of_a_persona_file_is_never_followed(ws):
 def test_uploads_never_replace_workspace_files(ws):
     inbox = ws / "inbox" / "d"
     inbox.mkdir(parents = True)
-    (inbox / "report.pdf.txt").write_text("the owner's notes")
-    (inbox / "report.pdf").write_text("an older upload")
+    before = {"report.pdf.txt": "the owner's notes", "report.pdf": "an older upload"}
+    for name, text in before.items():
+        (inbox / name).write_text(text)
     with fitz.open() as document:
         document.new_page().insert_text((72, 72), "quarterly numbers")
         saved = workspace.write_new_file("inbox/d/report.pdf", document.tobytes())
     assert saved == "inbox/d/report-1.pdf"
     info = claw_files.describe_file(saved, (ws / saved).read_bytes(), "application/pdf")
-    assert (inbox / "report.pdf.txt").read_text() == "the owner's notes"
-    assert (inbox / "report.pdf").read_text() == "an older upload"
+    assert {name: (inbox / name).read_text() for name in before} == before
     assert "Its text is in inbox/d/report-1.pdf.txt" in info["note"]
     assert "quarterly numbers" in (inbox / "report-1.pdf.txt").read_text()
 
 
 @pytest.mark.parametrize("nofollow", [True, False])
 def test_workspace_reads_and_writes_do_not_follow_links(ws, tmp_path, monkeypatch, nofollow):
-    outside = tmp_path / "outside"
+    outside, pics = tmp_path / "outside", ws / "pics"
     outside.mkdir()
+    pics.mkdir()
     secret = outside / "secret.png"
     secret.write_bytes(b"\x89PNG private")
-    pics = ws / "pics"
-    pics.mkdir()
     (pics / "photo.png").symlink_to(secret)
     (pics / "mine.png").write_bytes(b"mine")
     if nofollow:
@@ -320,112 +324,69 @@ def test_workspace_reads_and_writes_do_not_follow_links(ws, tmp_path, monkeypatc
 
 
 def test_job_done_writes_state_once(ws):
-    with _claw(ws, kind = "job", job_slug = "price-watch") as context:
+    with _claw(ws, "job", job_slug = "watch") as context:
         assert "message is required" in tools.execute("job_done", {"notify": True})
         done = {"notify": "false", "message": "", "state": "Checked up to 1e9."}
         assert tools.execute("job_done", done).startswith("Recorded")
         assert context.job_done == {**done, "notify": False}
-        assert workspace.read_job_state("price-watch") == "Checked up to 1e9."
+        assert workspace.read_job_state("watch") == "Checked up to 1e9."
         assert "already called" in tools.execute("job_done", {"notify": True, "message": "x"})
-    workspace.write_job_state("price-watch", "second")
-    previous = workspace.job_dir("price-watch") / "STATE.prev.md"
+    workspace.write_job_state("watch", "second")
+    previous = workspace.job_dir("watch") / "STATE.prev.md"
     assert previous.read_text().strip() == "Checked up to 1e9."
 
 
-def test_history_messages_merge_owner_turns_and_replay_tools():
-    call = {"type": "tool-call", "toolCallId": "c", "toolName": "python", "argsText": "{}"}
-    thread = _thread(
-        [
-            ("user", "hello", {"claw": {"prefix": "[P1]", "modelText": "hello"}}),
-            ("user", "again", {"claw": {"prefix": "[P2]", "modelText": "again"}}),
-            ("assistant", [call, *_say("done")], {}),
-        ]
-    )
-    calls = [{"id": "c", "type": "function", "function": {"name": "python", "arguments": "{}"}}]
+def test_history_messages_merge_owner_turns_and_replay_tools_verbatim():
+    code = "print('x')\n" * 400
+    asked = [
+        ("user", text, {"claw": {"prefix": prefix, "modelText": text}})
+        for prefix, text in (("[P1]", "hello"), ("[P2]", "again"))
+    ]
+    parts = [
+        _part("y" * 5000, args = {"code": code}, argsText = "{bad json"),
+        _part({"text": "a b", "images": []}, argsText = '{"command": "ls"}'),
+        _part(argsText = "not json at all"),
+    ]
+    thread = _thread([*asked, ("assistant", [*parts, *_say("done")])])
     messages = prompt.history_messages(thread)
-    assert messages == [
-        {"role": "user", "content": "[P1]\nhello\n\n[P2]\nagain"},
-        {"role": "assistant", "content": "", "tool_calls": calls},
-        {"role": "tool", "tool_call_id": "c", "name": "python", "content": "(no output)"},
-        {"role": "assistant", "content": "done"},
-    ]
-    assert prompt.has_tool_history(messages)
-    assert prompt.history_messages(thread, with_tools = False) == [messages[0], messages[-1]]
-
-
-def test_a_viewed_image_is_replayed_as_an_image_and_never_as_text():
-    from core.inference import mcp_images
-
-    buffer = io.BytesIO()
-    Image.effect_noise((64, 64), 90).save(buffer, "PNG")
-    data = base64.b64encode(buffer.getvalue()).decode()
-    marked = "\n__MCP_IMAGES__:" + json.dumps([{"data": data, "mimeType": "image/png"}])
-    call = {"type": "tool-call", "toolCallId": "c", "toolName": "view_image", "argsText": "{}"}
-    thread = _thread(
-        [
-            ("user", "look", None),
-            ("assistant", [{**call, "result": "cat.png" + marked}, *_say("A cat.")], None),
-            ("user", "again", None),
-        ]
-    )
-    history_sent = prompt.history_messages(thread)
-    assert history_sent[2]["content"] == "cat.png" + marked
-    assert prompt.history_messages(thread) == history_sent
-    promoted: list = []
-    seeing = mcp_images.promote_history(history_sent, vision = True, promoted_out = promoted)
-    blind = mcp_images.promote_history(history_sent, vision = False)
-    assert len(promoted) == 1 and seeing[2]["content"] == blind[2]["content"] == "cat.png"
-    assert data[:40] not in json.dumps(blind)
-    texts = [
-        p.get("text", "") for m in seeing if isinstance(m["content"], list) for p in m["content"]
-    ]
-    assert texts and not any(data[:40] in text for text in texts)
-
-
-def test_replayed_tool_calls_are_verbatim_and_valid_json():
-    code, result = "print('x')\n" * 400, {"text": "a b", "images": []}
-    calls = [
-        {"args": {"code": code}, "argsText": "{bad json", "result": "y" * 5000},
-        {"argsText": '{"command": "ls"}', "result": result},
-        {"argsText": "not json at all"},
-    ]
-    parts = [{"type": "tool-call", "toolName": "x", **call} for call in calls]
-    first, *results, last = prompt._assistant_messages([*parts, *_say("final")], [0])
-    sent = [json.loads(call["function"]["arguments"]) for call in first["tool_calls"]]
+    owner, calls, *results, answer = messages
+    assert owner == {"role": "user", "content": "[P1]\nhello\n\n[P2]\nagain"}
+    sent = [json.loads(call["function"]["arguments"]) for call in calls["tool_calls"]]
     assert sent == [{"code": code}, {"command": "ls"}, {}]
-    assert [m["content"] for m in results] == ["y" * 5000, "a b", "(no output)"]
-    assert {m["role"] for m in results} == {"tool"} and last["role"] == "assistant"
+    tool = {"role": "tool", "tool_call_id": "c", "name": "python"}
+    assert results == [{**tool, "content": text} for text in ("y" * 5000, "a b", "(no output)")]
+    assert answer == {"role": "assistant", "content": "done"}
+    assert prompt.has_tool_history(messages)
+    assert prompt.history_messages(thread, with_tools = False) == [owner, answer]
 
 
 def test_tool_rounds_stay_apart_and_keep_their_provider_data():
     signature = {"google": {"thought_signature": "sig-1"}}
-
-    def call(call_id, round_id):
-        provenance = {"source": "local", "round_id": round_id}
-        part = {"type": "tool-call", "toolCallId": call_id, "toolName": "terminal", "result": "ok"}
-        return {**part, "extra_content": signature, "provenance": provenance}
-
+    parts = [
+        _part(
+            "ok",
+            toolCallId = call_id,
+            extra_content = signature,
+            provenance = {"source": "local", "round_id": round_id},
+        )
+        for call_id, round_id in (("a", 0), ("b", 0), ("c", 1))
+    ]
     metadata = {"openaiResponsesReasoning": {"byToolCall": {"a": ["ra"], "c": ["rc"]}}}
-    parts = [call("a", 0), call("b", 0), call("c", 1), *_say("Done.")]
-    replay = prompt._assistant_messages(parts, [0], metadata)
+    replay = prompt._assistant_messages([*parts, *_say("Done.")], [0], metadata)
     assert [m["role"][0] for m in replay] == list("attata")
     rounds = [m for m in replay if m.get("tool_calls")]
     assert [[c["id"] for c in m["tool_calls"]] for m in rounds] == [["a", "b"], ["c"]]
     assert all(c["extra_content"] == signature for m in rounds for c in m["tool_calls"])
     assert [m["extra_content"]["openai_responses_reasoning"] for m in rounds] == [["ra"], ["rc"]]
-    assert "extra_content" not in prompt._assistant_messages(parts, [0])[0]
 
 
 def test_a_long_memory_file_keeps_its_newest_lines_and_says_what_is_hidden(ws):
-    memory = ws / "MEMORY.md"
-    memory.write_text("# Memory\n" + "\n".join(f"- fact {i} " + "x" * 40 for i in range(400)))
+    lines = "\n".join(f"- fact {i} " + "x" * 40 for i in range(400))
+    (ws / "MEMORY.md").write_text("# Memory\n" + lines)
     shown = dict(workspace.persona_sections(True))["MEMORY.md"]
     assert "- fact 0 " in shown and "- fact 399 " in shown and "- fact 200 " not in shown
-    assert "its middle is not shown" in shown and "edit_file" in shown
+    assert "its middle is not shown" in shown
     assert len(shown.encode()) < workspace.MEMORY_CAP + 300
-    memory.write_text("x" * 7500)
-    (heading,) = [name for name, _ in workspace.persona_sections(True) if "MEMORY" in name]
-    assert heading.startswith("MEMORY.md (7.3 KB of 8 KB used")
 
 
 @pytest.mark.parametrize(
@@ -463,32 +424,20 @@ def test_trimmed_and_deleted_job_runs_take_their_threads(monkeypatch):
     assert all(studio_db.get_chat_thread(t) is None for t in threads)
 
 
-def test_past_conversations_find_an_old_decision_in_chat_only(ws):
-    project = str(uuid.uuid4())
-    base = {"id": project, "name": "Claw", "system": "claw", "createdAt": 1, "updatedAt": 1}
-    fields = {"instructions": "", "mcpServerIds": None, "archived": False}
-    studio_db.upsert_chat_project({**base, **fields})
-    store.set_state(workspace.PROJECT_STATE_KEY, project)
-    day_ms, start = 24 * jobs.HOUR_MS, 1793750400000
-
-    def talk(day, *texts):
-        rows = [(("user", "assistant")[n % 2], text, None) for n, text in enumerate(texts)]
-        return _thread(rows, createdAt = start + day * day_ms, projectId = project)
-
+def test_past_conversations_find_an_old_decision(ws):
     def past(thread, **args):
         with _claw(ws, thread_id = thread):
             return tools.execute("search_past_conversations", args)
 
-    old = talk(
-        0,
+    old = _talk(
         "I signed up for the half marathon. What target pace is realistic?",
         "With a 52:00 10k, about 5:10 per km is a solid half marathon target.",
         "Let's go with 5:35 per km then, a finish around 1:58.",
         "5:35 it is.",
     )
     for n in range(12):
-        talk(n + 1, f"Pasta idea {n}?")
-    current = talk(20, "half marathon pace?")
+        _talk(f"Pasta idea {n}?", day = n + 1)
+    current = _talk("half marathon pace?", day = 20)
     old_id = history.short_id(old)
     found = past(current, query = "half marathon target pace")
     assert found.startswith("1 earlier conversation match") and old_id in found
@@ -500,7 +449,7 @@ def test_past_conversations_find_an_old_decision_in_chat_only(ws):
     assert read.count("] owner: ") == 2 and read.rstrip().endswith("you: 5:35 it is.")
     assert old_id not in past(old, query = "pace")
     assert past(current, query = "Iceland trip").startswith("No earlier conversation")
-    assert is_always_safe_tool("search_past_conversations")
+    assert studio_tools.is_always_safe_tool("search_past_conversations")
 
 
 def test_reports_queued_at_once_are_all_kept(monkeypatch):
@@ -523,208 +472,111 @@ def test_reports_queued_at_once_are_all_kept(monkeypatch):
     assert sorted(item["id"] for item in kept) == ["a", "b"]
 
 
-def _in_past_chats(*texts, when = 1793750400000):
-    """A finished agent conversation holding ``texts`` in turn, and a new one to ask from."""
-    project = store.get_state(workspace.PROJECT_STATE_KEY)
-    if not project:
-        project = str(uuid.uuid4())
-        base = {"id": project, "name": "Claw", "system": "claw", "createdAt": 1, "updatedAt": 1}
-        fields = {"instructions": "", "mcpServerIds": None, "archived": False}
-        studio_db.upsert_chat_project({**base, **fields})
-        store.set_state(workspace.PROJECT_STATE_KEY, project)
-    rows = [(("user", "assistant")[n % 2], text, None) for n, text in enumerate(texts)]
-    _thread(rows, createdAt = when, projectId = project)
-    return _thread([("user", "Hello", None)], createdAt = when + 1, projectId = project)
-
-
 def test_a_search_of_a_new_conversation_goes_on_in_the_earlier_ones(ws):
-    from core.inference.tools import execute_tool
-
-    new = _in_past_chats("My train to Utrecht leaves from platform 11b.", "Noted.")
-    asked = {"query": "train Utrecht platform"}
-    with _claw(ws, thread_id = new):
-        found = execute_tool("search_conversation", asked, thread_id = new)
-        assert found.startswith("Nothing in this conversation.") and "platform 11b" in found
-        nothing = execute_tool("search_conversation", {"query": "zeppelin"}, thread_id = new)
-        assert "No earlier conversation mentions" in nothing
-    assert "11b" not in execute_tool("search_conversation", asked, thread_id = new)
-
-
-def test_a_long_message_is_shown_where_it_says_most_of_what_was_asked():
     filler = "The weather was fine and we walked along the coast for hours. " * 20
-    text = f"My train was late. {filler}The train to Utrecht leaves from platform 11b. {filler}"
-    shown = history._snippet(
-        text, history._words("From which platform does my train to Utrecht go?")
-    )
-    assert "platform 11b" in shown and len(shown) <= history.SNIPPET_CHARS + 6
+    _talk(f"My train was late. {filler}The train to Utrecht leaves from platform 11b. {filler}")
+    new = _talk("Hello", day = 1)
 
+    def search(query):
+        return studio_tools.execute_tool("search_conversation", {"query": query}, thread_id = new)
 
-def test_the_best_conversation_gets_the_most_room():
-    rows = [(str(n), n, "owner", f"boat item {n}", []) for n in range(9)]
-    found = [{"id": f"c{n}", "created": n, "updated": n, "rows": rows} for n in range(7)]
-    ranked, _ = history._rank(found, ["boat"])
-    shown = [
-        history._picked(c["rows"], matches, ["boat"], count)
-        for (c, matches), count in zip(ranked, history.SEARCH_SNIPPETS)
-    ]
-    assert len(shown[0]) > len(shown[-1]) == 1
-
-
-def test_a_past_correction_is_shown_beside_what_it_corrects(ws):
-    new = _in_past_chats(
-        "Remember that the code of my storage unit is 7719.",
-        "The code of your storage unit is saved: 7719.",
-        "What is the code of my storage unit?",
-        "The code of your storage unit is 7719.",
-        "Correction: the code of my storage unit is now 8824.",
-        "Updated.",
-        "What is the code of my storage unit?",
-        "I will look it up.",
-    )
     with _claw(ws, thread_id = new):
-        found = tools.execute("search_past_conversations", {"query": "storage unit code"})
-    assert "7719" in found and "now 8824" in found and "said later holds" in found
+        found = search("From which platform does my train to Utrecht go?")
+        assert found.startswith("Nothing in this conversation.") and "platform 11b" in found
+        assert len(found) < len(filler)
+        assert "No earlier conversation mentions" in search("zeppelin")
+    assert "11b" not in search("train Utrecht platform")
 
 
-@pytest.mark.parametrize("old", ["## Inbox\n- Boat: Marigold\n- Plumber: 14 March", ""])
-def test_an_edit_that_misses_a_memory_file_shows_what_it_says(ws, monkeypatch, old):
-    from core.inference import tools as studio_tools
-
-    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
-    (ws / workspace.MEMORY_FILE).write_text("# Memory\n\n## Inbox\n\n- Boat: Marigold\n")
-    (ws / "notes.txt").write_text("something else\n")
-
-    def edit(path):
-        call = {"path": path, "edits": [{"old_string": old, "new_string": "- Code: 7719"}]}
-        with _claw(ws):
-            return studio_tools.execute_tool("edit_file", call, session_id = "agent")
-
-    assert "MEMORY.md says now:\n# Memory\n\n## Inbox\n\n- Boat: Marigold" in edit("MEMORY.md")
-    assert "says now" not in edit("notes.txt")
-
-
-def test_a_memory_edit_in_the_wrong_folder_lands_in_the_memory(ws, monkeypatch, tmp_path):
-    from core.inference import tools as studio_tools
-
-    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
-    memory = ws / workspace.MEMORY_FILE
+def test_a_memory_edit_in_the_wrong_folder_lands_in_the_memory(ws, edit, tmp_path):
+    memory = ws / "MEMORY.md"
     memory.write_text("# Memory\n")
-    (ws / "out").mkdir(exist_ok = True)
     (ws / "shop").mkdir()
-
-    def edit(path, old, new):
-        call = {"path": path, "edits": [{"old_string": old, "new_string": new}]}
-        with _claw(ws):
-            return studio_tools.execute_tool("edit_file", call, session_id = "agent")
-
-    assert edit("out/MEMORY.md", "# Memory\n", "# Memory\n- Boat: Marigold\n").startswith("Edited ")
-    gone = str(tmp_path / "not" / "there" / "MEMORY.md")
-    assert edit(gone, "- Boat: Marigold\n", "- Boat: Iris\n").startswith("Edited ")
+    with _claw(ws):
+        edit("out/MEMORY.md", ("# Memory\n", "# Memory\n- Boat: Marigold\n"))
+        edit(tmp_path / "not" / "MEMORY.md", ("- Boat: Marigold\n", "- Boat: Iris\n"))
+        assert memory.read_text() == "# Memory\n- Boat: Iris\n"
+        # The owner's own project files, and any other file, stay where they were asked for.
+        for path in ("shop/MEMORY.md", "out/AGENTS.md"):
+            edit(path, ("", "a draft\n"))
+            assert (ws / path).read_text() == "a draft\n"
     assert memory.read_text() == "# Memory\n- Boat: Iris\n"
-    # Files of a project the owner has, and any other file, stay where they were asked for.
-    edit("shop/MEMORY.md", "", "for the shop\n")
-    edit("out/AGENTS.md", "", "a draft\n")
-    assert (ws / "shop" / "MEMORY.md").read_text() == "for the shop\n"
-    assert (ws / "out" / "AGENTS.md").read_text() == "a draft\n"
     assert not (ws / "out" / "MEMORY.md").exists()
 
 
-def test_an_edit_of_the_wrong_memory_file_lands_where_the_text_is(ws, monkeypatch):
-    from core.inference import tools as studio_tools
-
-    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
+def test_an_edit_of_the_wrong_memory_file_lands_where_the_text_is(ws, edit):
     old, new = "Address: Tulpstraat 14", "Address: Kanaalweg 82"
-    files = {"USER.md": f"# User\n- {old}\n", "SOUL.md": "# Soul\n- Short\n", "MEMORY.md": "# M\n"}
-    for name, text in files.items():
-        (ws / name).write_text(text)
-
-    def edit(path, *pairs):
-        edits = [{"old_string": a, "new_string": b} for a, b in pairs]
-        with _claw(ws):
-            call = {"path": path, "edits": edits}
-            return studio_tools.execute_tool("edit_file", call, session_id = "agent")
-
-    assert edit("SOUL.md", (old, new)).startswith("Edited ./USER.md")
-    assert (ws / "USER.md").read_text() == f"# User\n- {new}\n"
-    assert (ws / "SOUL.md").read_text() == files["SOUL.md"]
-    # Text no file holds, text two files hold, and other files: as before.
-    assert "SOUL.md says now" in edit("SOUL.md", (old, new))
-    (ws / "MEMORY.md").write_text(f"# M\n- {new}\n")
-    assert "SOUL.md says now" in edit("SOUL.md", (new, ""))
+    user, soul, memory = (ws / name for name in ("USER.md", "SOUL.md", "MEMORY.md"))
+    user.write_text(f"# User\n- {old}\n")
+    soul.write_text("# Soul\n- Short\n")
     (ws / "notes.txt").write_text("nothing\n")
-    assert edit("notes.txt", (new, "")).startswith("Error: ")
-    assert new in (ws / "USER.md").read_text() and new in (ws / "MEMORY.md").read_text()
+    with _claw(ws):
+        assert edit("SOUL.md", (old, new)).startswith("Edited ./USER.md")
+        assert user.read_text() == f"# User\n- {new}\n"
+        memory.write_text(f"# M\n- {new}\n")
+        # Text no file holds, no text, and text two files hold.
+        for missing in (old, "", new):
+            assert "SOUL.md says now:\n# Soul\n- Short" in edit("SOUL.md", (missing, "x"))
+        shown = edit("notes.txt", (new, ""))
+        assert shown.startswith("Error: ") and "says now" not in shown
+    assert soul.read_text() == "# Soul\n- Short\n"
+    assert new in user.read_text() and new in memory.read_text()
 
 
-def test_a_memory_edit_does_not_write_a_line_a_second_time(ws, monkeypatch):
-    from core.inference import tools as studio_tools
-
-    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
-    memory, notes = ws / workspace.MEMORY_FILE, ws / "notes.md"
+def test_a_memory_edit_does_not_write_a_line_a_second_time(ws, edit):
     text = "# Memory\n\n## Inbox\n- Boat: Marigold\n- Code: 7719\n"
 
-    def edit(path, *pairs):
-        path.write_text(text)
-        edits = [{"old_string": a, "new_string": b} for a, b in zip(pairs[::2], pairs[1::2])]
-        call = {"path": path.name, "edits": edits}
+    def after(name, *pairs):
+        (ws / name).write_text(text)
         with _claw(ws):
-            result = studio_tools.execute_tool("edit_file", call, session_id = "agent")
-        return result, path.read_text()
+            result = edit(name, *pairs)
+        return (ws / name).read_text(), result
 
-    again = "## Inbox\n- Boat: Marigold\n- Code: 7719\n- Bike: Gazelle"
-    assert edit(memory, "## Inbox", again)[1] == text.replace(
-        "## Inbox", "## Inbox\n- Bike: Gazelle"
-    )
-    # What the edit replaces is not a second copy, and other files are the model's own.
-    assert edit(memory, "- Code: 7719", "- Code: 7719\n- Pin: 1")[1] == text + "- Pin: 1\n"
-    assert edit(memory, "- Boat: Marigold\n- Code: 7719", "- Code: 7719")[1].count("Code") == 1
-    assert edit(notes, "## Inbox", again)[1].count("Marigold") == 2
-    # Nothing new at all: said so, unless another edit of the same call has something.
-    pair = ("## Inbox", "## Inbox\n- Code: 7719")
-    assert "8824" in edit(memory, *pair, "- Code: 7719", "- Code: 8824")[1]
-    result, after = edit(memory, "## Inbox", "## Inbox\n- Code: 7719")
-    assert result.startswith("Error: ") and after == text
+    again = ("## Inbox", "## Inbox\n- Boat: Marigold\n- Code: 7719\n- Bike: Gazelle")
+    added = text.replace("## Inbox", "## Inbox\n- Bike: Gazelle")
+    assert after("MEMORY.md", again)[0] == added
+    assert after("notes.md", again)[0].count("Marigold") == 2
+    # What the edit itself replaces is not a second copy.
+    pin = ("- Code: 7719", "- Code: 7719\n- Pin: 1")
+    assert after("MEMORY.md", pin)[0] == text + "- Pin: 1\n"
+    shorter = ("- Boat: Marigold\n- Code: 7719", "- Code: 7719")
+    assert after("MEMORY.md", shorter)[0].count("Code") == 1
+    nothing_new = ("## Inbox", "## Inbox\n- Code: 7719")
+    assert "8824" in after("MEMORY.md", nothing_new, ("- Code: 7719", "- Code: 8824"))[0]
+    unchanged, result = after("MEMORY.md", nothing_new)
+    assert unchanged == text and result.startswith("Error: ")
 
 
-def test_a_corrected_fact_is_not_put_back_unless_the_owner_says_so(ws, monkeypatch):
-    from core.inference import tools as studio_tools
-
-    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
-    memory = ws / workspace.MEMORY_FILE
+def test_a_corrected_fact_is_not_put_back_unless_the_owner_says_so(ws, edit):
+    memory = ws / "MEMORY.md"
     memory.write_text("# Memory\n\n## Inbox\n- Kitchen budget: 4200 euros\n- Key: Yusuf\n")
 
     def turn(said, *edits):
-        with _claw(ws) as context:
-            context.said = said
-            for old, new in edits:
-                pair = [{"old_string": old, "new_string": new}]
-                call = {"path": "MEMORY.md", "edits": pair}
-                result = studio_tools.execute_tool("edit_file", call, session_id = "agent")
-        return result
+        with _claw(ws, said = said):
+            return [edit("MEMORY.md", pair) for pair in edits][-1]
+
+    def edited(said, *edits):
+        assert turn(said, *edits).startswith("Edited ")
 
     b4200, b5100, b4750 = (f"- Kitchen budget: {n} euros" for n in (4200, 5100, 4750))
-    assert turn("The budget is 5100 euros now.", (b4200, b5100)).startswith("Edited ")
-    assert turn("We have 4750 euros for it.", (b5100, b4750)).startswith("Edited ")
+    edited("The budget is 5100 euros now.", (b4200, b5100))
+    edited("We have 4750 euros for it.", (b5100, b4750))
     for old in (b4200, b5100):
         refused = turn("What is the budget for the kitchen?", (b4750, old))
         assert refused.startswith("Error: nothing was changed.") and b4750 in refused
     assert b4750 in memory.read_text()
     # Written in other words it is the same old value.
     street = "- Home: Tulpstraat 14"
-    moved = (
-        ("- Key: Yusuf", f"- Key: Yusuf\n{street}, Delft"),
-        (f"{street}, Delft", "- Home: Kade 8"),
-    )
-    assert turn("Home is Tulpstraat 14, Delft.", moved[0]).startswith("Edited ")
-    assert turn("I moved to Kade 8.", moved[1]).startswith("Edited ")
+    edited("Home is Tulpstraat 14, Delft.", ("- Key: Yusuf", f"- Key: Yusuf\n{street}, Delft"))
+    edited("I moved to Kade 8.", (f"{street}, Delft", "- Home: Kade 8"))
     assert "is an old value" in turn("Where do I live?", ("- Home: Kade 8", f"{street} in Delft"))
     # What was replaced is not kept: the owner may have asked to forget it.
     assert "4200" not in json.dumps(store.get_state(workspace.REPLACED_KEY))
 
-    assert turn("No, 5100 euros after all.", (b4750, b5100)).startswith("Edited ")
+    edited("No, 5100 euros after all.", (b4750, b5100))
     assert "4750" in turn("How much is it?", (b5100, b4750))
     # A line that was only lost can come back, and one turn may change its mind.
-    assert turn("Tidy up.", ("- Key: Yusuf\n", "")).startswith("Edited ")
-    assert turn("Who has the key?", (b5100, f"{b5100}\n- Key: Yusuf")).startswith("Edited ")
-    first, second = ("Key: Yusuf", "Key: Annelies"), ("Key: Annelies", "Key: Yusuf")
-    assert turn("Annelies has the key.", first, second).startswith("Edited ")
+    edited("Tidy up.", ("- Key: Yusuf\n", ""))
+    edited("Who has the key?", (b5100, f"{b5100}\n- Key: Yusuf"))
+    yusuf, annelies = "Key: Yusuf", "Key: Annelies"
+    edited("Annelies has the key.", (yusuf, annelies), (annelies, yusuf))

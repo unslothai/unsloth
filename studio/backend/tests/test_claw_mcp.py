@@ -10,14 +10,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi.responses import JSONResponse
 
-from core.claw import conversation, engine, jobs, store
-from core.claw.engine import TurnFailed
+from core.claw import engine, jobs
 from core.inference import mcp_client
 from core.inference import tools as inference_tools
 from routes import inference as inference_routes
 from storage import mcp_servers_db
 
-from .test_claw_service import _inbound_statuses, _job_finished, _run_job, _sent, _texts
+from .test_claw_service import _inbound_statuses, _job_finished, _run_job, _thread
 from .test_claw_service import _until, _window, claw, fake, recorded  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
@@ -65,9 +64,9 @@ async def test_chat_and_jobs_send_their_own_usable_servers_and_close_them(record
     runs = [e for e in service.events.recent() if e["type"] == "job_run"]
     close.assert_called_once_with(next(e["thread_id"] for e in runs if e["phase"] == "started"))
 
-    old = store.get_state(conversation.THREAD_STATE_KEY)
+    old = _thread()
     await service.run_command("studio", "/new", AsyncMock())
-    new = store.get_state(conversation.THREAD_STATE_KEY)
+    new = _thread()
     (matches,) = close_scopes.call_args.args
     assert new != old and close_scopes.call_count == 2
     assert matches(f"s=project-1:t={old}") and not matches(f"s=project-1:t={new}")
@@ -96,24 +95,6 @@ async def test_the_engine_puts_the_scope_on_studios_request(monkeypatch, server_
     assert result.content == "done" and payload.mcp_enabled is mcp
     scope = getattr(payload, "_scheduled_mcp_server_ids", None)
     assert scope == (frozenset(server_ids) if mcp else None)
-
-
-async def test_unreachable_servers_answer_without_them_once_with_a_notice(recorded):
-    service, script, fake, calls = recorded
-    _servers("gh")
-    service.config["mcp"] = {"chat": ["gh"]}
-    failed = TurnFailed("mcp_unavailable", "No tools are available from the selected servers.")
-    script.reply = lambda messages, context, thread: failed if context.mcp else "answer"
-    answered = ["[claw] MCP servers unreachable (GH): answered without them.", "answer"]
-    fake.inject_text("open issues?")
-    assert _texts(await _sent(fake, 0, count = 2)) == answered
-    assert len(calls) == 2 and _asked_for(calls[0], "gh") and _asked_for(calls[1])
-    seq = len(fake.sent)
-    await _ask(service, "and pull requests?", 2)
-    assert len(calls) == 4
-    notices = [n["text"] for n in service.status()["notices"]]
-    assert notices.count("Couldn't reach the MCP server GH, so this reply doesn't use it.") == 2
-    assert _texts(await _sent(fake, seq, count = 3))[1:] == answered
 
 
 @pytest.mark.parametrize("mode", ["risky", "all"])

@@ -33,14 +33,15 @@ _CALL = {
 }
 
 
-def _frames(messages) -> list[str]:
-    results = [m["content"] for m in messages if m["role"] == "tool"]
-    delta = {"content": results[-1]} if results else {"tool_calls": [_CALL]}
-    choices = [
-        {"index": 0, "delta": delta},
-        {"index": 0, "delta": {}, "finish_reason": "stop" if results else "tool_calls"},
-    ]
-    return [f"data: {json.dumps({'choices': [choice]})}" for choice in choices] + ["data: [DONE]"]
+def _answer(body) -> dict:
+    results = [m["content"] for m in body["messages"] if m["role"] == "tool"]
+    return {"content": results[-1]} if results else {"tool_calls": [_CALL]}
+
+
+def _frames(delta) -> list[str]:
+    finish = "tool_calls" if "tool_calls" in delta else "stop"
+    choice = {"index": 0, "delta": delta, "finish_reason": finish}
+    return [f"data: {json.dumps({'choices': [choice]})}", "data: [DONE]"]
 
 
 class _Provider(BaseHTTPRequestHandler):
@@ -61,12 +62,19 @@ class _Provider(BaseHTTPRequestHandler):
         if server.mode == "retry":
             self.send_error(503)
             return
+        if server.mode == "text_only" and "image_url" in json.dumps(body):
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(b'{"error": {"message": "image input is not supported"}}')
+            return
         if server.mode != "first_byte":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
         if server.mode == "tool":
-            self.wfile.write("".join(f"{line}\n\n" for line in _frames(body["messages"])).encode())
+            self.wfile.write(
+                "".join(f"{line}\n\n" for line in _frames(server.answer(body))).encode()
+            )
             return
         if server.mode == "streaming":
             chunk = {"choices": [{"index": 0, "delta": {"content": "half"}}]}
@@ -79,6 +87,7 @@ def provider():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Provider)
     server.daemon_threads = True
     server.requests, server.lookups, server.mode, server.hung_up = [], 0, "tool", False
+    server.answer = _answer
     threading.Thread(target = server.serve_forever, daemon = True).start()
     providers_db.create_provider(
         id = "conn-1", provider_type = "custom", display_name = "Connection",
@@ -93,7 +102,7 @@ def _codex(monkeypatch) -> str:
     model = _codex_provider(monkeypatch)
 
     async def stream(self, *, messages, **_kwargs):
-        for line in _frames(messages):
+        for line in _frames(_answer({"messages": messages})):
             yield line
 
     monkeypatch.setattr(openai_codex_client.OpenAICodexClient, "stream", stream)
@@ -105,20 +114,22 @@ def _turn(
     events,
     model = f"external::conn-1::{MODEL}",
     tools = True,
+    messages = ({"role": "user", "content": "hi"},),
+    **extra,
 ):
     return engine.run_turn(
         SimpleNamespace(state = SimpleNamespace()), run_id = "run-1", owner_subject = "unsloth",
-        messages = [{"role": "user", "content": "hi"}], model = model, timezone = "UTC",
+        messages = list(messages), model = model, timezone = "UTC",
         tool_fields = {
             "enable_tools": tools, "enabled_tools": ["terminal"], "permission_mode": "off",
             "confirm_tool_calls": True, "run_tools_locally": True,
         },
-        cancel_event = cancel, timeout_s = None, extra_fields = {"session_id": "s1"},
+        cancel_event = cancel, timeout_s = None, extra_fields = {"session_id": "s1", **extra},
         on_event = events.append, confirmation_rule = lambda name, arguments: cancel.asks,
     )  # fmt: skip
 
 
-def _event(asks = True, **settings) -> threading.Event:
+def _cancel(asks = True, **settings) -> threading.Event:
     cancel = threading.Event()
     vars(cancel).update({"approval_timeout_s": 30, "asks": asks, **settings})
     return cancel
@@ -144,7 +155,7 @@ async def test_a_connection_asks_as_the_settings_say(
     monkeypatch.setattr(engine, "_PROGRESS_TIMEOUT_S", 1.2)
     monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *_a, **_kw: "3 files")
     model = _codex(monkeypatch) if connection == "codex" else MODEL
-    cancel, events = _event(**settings), []
+    cancel, events = _cancel(**settings), []
     turn = asyncio.ensure_future(_turn(cancel, events, f"external::conn-1::{model}"))
     if answer:
         assert await _until(lambda: _asked(events) or turn.done())
@@ -161,19 +172,14 @@ async def test_stop_ends_a_connection_turn_and_its_request(provider, monkeypatch
     provider.mode = {"approval": "tool", "no_tools": "first_byte"}.get(phase, phase)
     running, ended = threading.Event(), threading.Event()
 
-    def execute(
-        *_args,
-        cancel_event = None,
-        **_kwargs,
-    ):
+    def execute(*_args, **kwargs):
         running.set()
-        while not cancel_event.is_set():
-            time.sleep(0.02)
-        ended.set()
+        if kwargs["cancel_event"].wait(10):
+            ended.set()
         return "stopped"
 
     monkeypatch.setattr(studio_tool_loop, "execute_tool", execute)
-    cancel, events = _event(asks = phase == "approval"), []
+    cancel, events = _cancel(asks = phase == "approval"), []
     turn = asyncio.ensure_future(_turn(cancel, events, tools = phase != "no_tools"))
     ready = {
         "lookup": lambda: provider.lookups,
@@ -191,10 +197,7 @@ async def test_stop_ends_a_connection_turn_and_its_request(provider, monkeypatch
         assert await _until(lambda: provider.hung_up, 2)
     if phase == "streaming":
         assert failure.value.partial == [{"type": "text", "text": "half"}]
-    if phase == "tool":
-        assert await _until(ended.is_set, 2)
-    else:
-        assert not ended.is_set()
+    assert await _until(ended.is_set, 2 if phase == "tool" else 0) is (phase == "tool")
     assert not tool_approvals.tool_decision_is_pending(_asked(events))
     assert len(provider.requests) == (phase != "lookup")
 
@@ -203,5 +206,5 @@ async def test_a_silent_provider_still_counts_as_stalled(provider, monkeypatch):
     monkeypatch.setattr(engine, "_PROGRESS_TIMEOUT_S", 1.0)
     provider.mode = "first_byte"
     with pytest.raises(TurnFailed, match = "stopped making progress"):
-        await _turn(_event(), [])
+        await _turn(_cancel(), [])
     assert await _until(lambda: provider.hung_up, 2)
