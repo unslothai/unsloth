@@ -1028,7 +1028,9 @@ def retry_document(
         conn.close()
     if document.get("linked_folder_id"):
         raise HTTPException(status_code = 409, detail = "This file is kept in sync by its folder")
-    if document["status"] != "failed" and not ingestion.can_reread(document, payload.ocr):
+    if document["status"] != "failed" and not ingestion.can_reread(
+        document, payload.ocr, payload.caption
+    ):
         raise HTTPException(
             status_code = 409,
             detail = "Nothing more can be read. Reading scanned pages needs a vision model loaded in "

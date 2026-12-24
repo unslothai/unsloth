@@ -380,15 +380,27 @@ def _mostly_unread(unread: int, pages: list) -> bool:
     return unread > 0 and 2 * unread > len(pages)
 
 
-def _scans_readable(ocr_on: bool) -> bool:
+def _ocr_readable(ocr_on: bool) -> bool:
     return ocr_on and (captioner.vision_endpoint() is not None or pdf_ocr.local_ocr_configured())
 
 
-def can_reread(doc: dict, ocr: bool | None) -> bool:
-    unread = doc.get("unread_pages")
-    if not unread or json.loads(unread)["ocr_tried"]:
+def can_reread(
+    doc: dict,
+    ocr: bool | None = None,
+    caption: bool | None = None,
+) -> bool:
+    if not doc.get("unread_pages"):
         return False
-    return _scans_readable(config.OCR_SCANNED if ocr is None else ocr)
+    unread = json.loads(doc["unread_pages"])
+    if unread["ocr_tried"]:
+        return False
+    if _ocr_readable(config.OCR_SCANNED if ocr is None else ocr):
+        return True
+    # Captioning a scanned page also reads its text.
+    caption_on = config.CAPTION_IMAGES if caption is None else caption
+    return (
+        caption_on and not unread.get("caption_tried") and captioner.vision_endpoint() is not None
+    )
 
 
 def _ocr_scanned_pages(
@@ -762,7 +774,11 @@ def _run(
                 raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
             raise pdf_ocr.unreadable_pages_error(unread)
         store.set_document_unread_pages(
-            conn, document_id, unread, ocr_tried = _scans_readable(ocr_on)
+            conn,
+            document_id,
+            unread,
+            ocr_tried = _ocr_readable(ocr_on),
+            caption_tried = caption_on and captioner.vision_endpoint() is not None,
         )
 
         _progress(conn, job_id, "chunking", 0.6)
@@ -929,7 +945,7 @@ def start_ingestion(
                     doc.get("embedding_model"), effective_identity
                 )
             )
-            unread_scans = doc is not None and can_reread(doc, ocr)
+            unread_scans = doc is not None and can_reread(doc, ocr, caption)
             if empty_completed or stale_model or in_progress or unread_scans:
                 # Retry empty, stale, orphaned or partly read documents; keep the old copy until success.
                 replaces = (existing, doc.get("stored_path"))
@@ -956,7 +972,7 @@ def start_ingestion(
 
         if reuse_identical and not dedupe:
             donor = store.reusable_document_by_hash(conn, scope, sha, ext, effective_identity)
-            if donor is not None and not can_reread(donor, ocr):
+            if donor is not None and not can_reread(donor, ocr, caption):
                 conn.execute("SAVEPOINT reuse_identical")
                 reused_id = store.create_document(
                     conn,

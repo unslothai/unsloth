@@ -353,13 +353,10 @@ def set_document_status(
 
 
 def set_document_unread_pages(
-    conn: sqlite3.Connection,
-    document_id: str,
-    pages,
-    *,
-    ocr_tried: bool = False,
+    conn: sqlite3.Connection, document_id: str, pages, *, ocr_tried: bool, caption_tried: bool
 ) -> None:
-    value = json.dumps({"pages": sorted(pages), "ocr_tried": ocr_tried}) if pages else None
+    saved = {"pages": sorted(pages), "ocr_tried": ocr_tried, "caption_tried": caption_tried}
+    value = json.dumps(saved) if pages else None
     conn.execute(
         "UPDATE documents SET unread_pages=? WHERE id=? AND unread_pages IS NOT ?",
         (value, document_id, value),
@@ -372,14 +369,14 @@ def unread_pages(document: dict | sqlite3.Row | None) -> list[int]:
     return json.loads(saved)["pages"] if saved else []
 
 
-def paths_waiting_for_ocr(conn: sqlite3.Connection, folder_id: str) -> set[str]:
+def partly_read_files(conn: sqlite3.Connection, folder_id: str) -> list[dict]:
     rows = conn.execute(
         "SELECT ff.relative_path, d.unread_pages FROM linked_folder_files ff "
         "JOIN documents d ON d.id=ff.document_id "
         "WHERE ff.folder_id=? AND d.unread_pages IS NOT NULL",
         (folder_id,),
     ).fetchall()
-    return {r["relative_path"] for r in rows if not json.loads(r["unread_pages"])["ocr_tried"]}
+    return [dict(row) for row in rows]
 
 
 def set_document_embedding_model(

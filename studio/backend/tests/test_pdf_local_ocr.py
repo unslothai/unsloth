@@ -129,7 +129,8 @@ def test_unread_scans_fail_a_pure_scan_and_are_listed_beside_readable_pages(
     doc = store.get_document(rag_conn, doc_id)
     if typed_page:
         assert doc["status"] == "completed", doc["error"]
-        assert json.loads(doc["unread_pages"]) == {"pages": [2], "ocr_tried": vision_failure}
+        unread = json.loads(doc["unread_pages"])
+        assert (unread["pages"], unread["ocr_tried"]) == ([2], vision_failure)
         assert store.search_lexical(rag_conn, store.thread_scope("t1"), "quokka", 5)
         return
     assert doc["status"] == "failed"
@@ -190,6 +191,37 @@ def test_a_partly_read_file_is_read_again_once_something_can_read_scans(
     monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
     monkeypatch.setattr(captioner, "_ocr_one", lambda *a: "Cover wombat")
     assert upload()["unread_pages"] is None
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_captioning_alone_rereads_a_partly_read_file_once(
+    rag_conn, stub_embeddings, monkeypatch, tmp_path, readable
+):
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: None)
+    path = tmp_path / "manual.pdf"
+    scanned_pdf(path, mixed = True)
+
+    def upload():
+        doc_id, job_id = ingestion.start_ingestion(
+            "kb_K", "K", None, path.name, str(path), ocr = False, caption = True
+        )
+        list(ingestion.job_events(job_id))
+        return store.get_document(rag_conn, doc_id)
+
+    def caption(tiles, on_caption, **_):
+        for tile in tiles if readable else []:
+            on_caption(tile)
+        return {2: ["Cover wombat"]} if readable else {}
+
+    assert not ingestion.can_reread(upload(), False, True)
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
+    monkeypatch.setattr(captioner, "caption_images", caption)
+    doc = upload()
+    assert doc["status"] == "completed", doc["error"]
+    assert store.unread_pages(doc) == ([] if readable else [2])
+    assert not ingestion.can_reread(doc, False, True)
+    # Turning OCR on afterwards still gets its own try.
+    assert ingestion.can_reread(doc, True, True) is not readable
 
 
 def test_blank_separator_needs_no_ocr(tmp_path):
