@@ -311,7 +311,7 @@ import {
 import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
 import { NewProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import {
-  sidebarNavRowPinned,
+  sidebarNavRowPlace,
   useAppearanceCustomStore,
   prefersReducedMotion,
 } from "@/features/settings/stores/appearance-custom-store";
@@ -328,6 +328,7 @@ import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
 import { FullInstallDialog } from "@/features/settings/components/full-install-dialog";
 import type {
   SidebarNavItemId,
+  SidebarNavContext,
   SidebarNavItemPref,
 } from "@/features/settings";
 import { useEffectiveProfile, UserAvatar } from "@/features/profile";
@@ -1829,6 +1830,10 @@ export function AppSidebar() {
   // section in CSS, so the row is the only way to reach projects.
   const projectsSectionShowing =
     projectsSectionConfigured && (isMobile || sidebarState !== "collapsed");
+  const projectsSectionPlace = projectsSectionRendered ? "shown" : "away";
+  const projectsSection: SidebarNavContext["projectsSection"] = projectsSectionShowing
+    ? projectsSectionPlace
+    : "off";
   const chatSort = useSidebarOrganizationStore((s) => s.chatSort);
   const pinnedSort = useSidebarOrganizationStore((s) => s.pinnedSort);
   const manualOrder = useSidebarOrganizationStore((s) => s.manualOrder);
@@ -3547,6 +3552,15 @@ export function AppSidebar() {
     ? "sidebar-sticky-label-desktop"
     : null;
 
+  const navRowPlace = (item: SidebarNavItemPref) =>
+    sidebarNavRowPlace(item, sidebarNavAuto, {
+      projectsSection,
+      trainAvailable: !trainBlocked,
+    });
+  // A page without its own row lights up the one it is reached from.
+  const navRowHidden = (id: SidebarNavItemId) =>
+    sidebarNav.some((item) => item.id === id && navRowPlace(item) === "hidden");
+
   const navRows: Record<SidebarNavItemId, NavRowDef> = {
     projects: {
       icon: ProjectIcon,
@@ -3630,7 +3644,10 @@ export function AppSidebar() {
     train: {
       icon: TestTubeOutlineIcon,
       label: t("shell.navigation.train"),
-      active: pathname === "/studio" || pathname.startsWith("/studio/"),
+      active:
+        pathname === "/studio" ||
+        pathname.startsWith("/studio/") ||
+        (isRecipesRoute && navRowHidden("recipes")),
       disabled: trainBlocked && !fullInstall,
       dimmed: trainBlocked && fullInstall !== null,
       tooltip: fullInstall
@@ -3801,7 +3818,10 @@ export function AppSidebar() {
     characters: {
       icon: MaskTheater02Icon,
       label: t("shell.navigation.characters"),
-      active: pathname === "/characters" || pathname.startsWith("/characters/"),
+      active:
+        pathname === "/characters" ||
+        pathname.startsWith("/characters/") ||
+        (pathname === "/assistants" && navRowHidden("assistants")),
       onClick: () => {
         navigateFromRow({ to: "/characters" });
         closeMobileIfOpen();
@@ -3873,11 +3893,9 @@ export function AppSidebar() {
       ),
     },
   };
-  const navRowPinned = (item: SidebarNavItemPref) =>
-    sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
   // audio and images are temporarily pinned while active without saving the preference.
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
-    sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),
+    sidebarNav.map((item) => ({ id: item.id, place: navRowPlace(item) })),
     navRows.audio.active ? "audio" : navRows.images.active ? "images" : null,
   );
   const sidebarRowsLabelled = isMobile || sidebarState !== "collapsed";

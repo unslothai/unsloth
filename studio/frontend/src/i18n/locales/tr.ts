@@ -3710,9 +3710,11 @@ export const tr = {
       sidebarNav: {
         title: "Kenar çubuğu gezinmesi",
         description:
-          "Kenar çubuğu sekmelerini sabitleyin ve yeniden sıralayın. Sabitlenmemiş sekmeler Diğer menüsüne taşınır.",
+          "Yeniden sıralamak için sürükleyin ve her sayfanın nerede görüneceğini seçin. Gizli sayfalar şuradan açılmaya devam eder: {palette}.",
         dragToReorder: "Yeniden sıralamak için sürükleyin",
-        pinToSidebar: "{name} öğesini kenar çubuğuna sabitle",
+        placeFor: "{name} nerede gösterilsin",
+        placeSidebar: "Kenar çubuğu",
+        placeHidden: "Gizli",
         moreHolds: "Diğer ({count})",
       },
       sidebarMenu: {
@@ -5258,6 +5260,7 @@ export const tr = {
       datasetLabel: "Veri kümesi",
       datasetTooltip:
         "Modele ince ayar yapmak için kullanılan eğitim verileri.",
+      createDataset: "Veri kümesi oluştur",
       hfTokenDescription:
         "Erişimi kısıtlı veya özel modeller ve veri kümeleri için gereklidir.",
       uploadLocalLabel: "Yerel dosya yükle",

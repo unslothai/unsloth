@@ -3518,9 +3518,11 @@ export const ar = {
       sidebarNav: {
         title: "التنقّل في الشريط الجانبي",
         description:
-          "ثبّت علامات تبويب الشريط الجانبي وأعد ترتيبها. تنتقل غير المثبّتة إلى قائمة «المزيد».",
+          "اسحب لإعادة الترتيب، واختر مكان ظهور كل صفحة. تظل الصفحات المخفية متاحة من {palette}.",
         dragToReorder: "اسحب لإعادة الترتيب",
-        pinToSidebar: "تثبيت {name} في الشريط الجانبي",
+        placeFor: "مكان ظهور {name}",
+        placeSidebar: "الشريط الجانبي",
+        placeHidden: "مخفي",
         moreHolds: "المزيد ({count})",
       },
       sidebarMenu: {
@@ -4963,6 +4965,7 @@ export const ar = {
       checkpointTooltip:
         "نقطة تحقق Laya التي سيتم ضبطها. يناسب الإصدار متعدد اللغات معظم مجموعات البيانات.",
       datasetTooltip: "بيانات التدريب المستخدمة لضبط النموذج.",
+      createDataset: "إنشاء مجموعة بيانات",
       hfTokenDescription:
         "مطلوب للنماذج ومجموعات البيانات المقيّدة أو الخاصة.",
       uploadLocalLabel: "حمّل ملفًا محليًا",

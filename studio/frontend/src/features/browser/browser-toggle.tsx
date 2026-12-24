@@ -13,7 +13,7 @@ import {
   useShortcutLabel,
 } from "@/features/settings/hooks/use-shortcut";
 import { useT } from "@/i18n";
-import { InternetIcon, LayoutAlignLeftIcon, LayoutAlignRightIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { InternetIcon, LayoutAlignLeftIcon, LayoutAlignRightIcon, UndoIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 import { toggleEditorPreviewTab } from "./editor-preview-tab";
@@ -80,7 +80,8 @@ export function BrowserToggleButton({
   }, [open]);
   const holding = holdWhileOpening && !settled;
   const panelOnLeft = useBrowserPrefsStore((state) => state.chatSide === "right");
-  const newTabShortcut = useShortcutLabel("newBrowserTab");
+  const reopenShortcut = useShortcutLabel("reopenBrowserTab");
+  const canReopen = useBrowserStore((state) => state.closed.some((item) => item.tab.chat === state.chat));
   const [menuOpen, setMenuOpen] = useState(false);
   const timer = useRef<number | null>(null);
   // Focus given back when the hover menu closes without opening a tab.
@@ -173,7 +174,6 @@ export function BrowserToggleButton({
   }, [open]);
   const running = usePanelRunning((state) => state.running);
   if (hideWhenOpen && open && !holding) return null;
-  const label = t("browser.newTab");
   const panelLabel = t("browser.surfaces.openPanel");
   const onMouse = (handler: () => void) => (event: { pointerType: string }) => {
     if (event.pointerType === "mouse") handler();
@@ -218,16 +218,18 @@ export function BrowserToggleButton({
         }}
         className="browser-menu library-actions-menu w-56"
       >
-        <DropdownMenuItem onSelect={() => openTab()}>
-          <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
-          {label}
-          {newTabShortcut ? <DropdownMenuShortcut className="text-ui-11">{newTabShortcut}</DropdownMenuShortcut> : null}
-        </DropdownMenuItem>
-        <SurfaceMenuItems />
         <DropdownMenuItem onSelect={showBrowser}>
           <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-icon" />
           {t("browser.title")}
         </DropdownMenuItem>
+        <SurfaceMenuItems />
+        {canReopen ? (
+          <DropdownMenuItem onSelect={reopenClosedTab}>
+            <HugeiconsIcon icon={UndoIcon} strokeWidth={1.75} className="size-icon" />
+            {t("settings.keyboardShortcuts.actions.reopenBrowserTab.label")}
+            {reopenShortcut ? <DropdownMenuShortcut className="text-ui-11">{reopenShortcut}</DropdownMenuShortcut> : null}
+          </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

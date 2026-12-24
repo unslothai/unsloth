@@ -5545,6 +5545,9 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "assistants": False,
 }
 
+# Must match SIDEBAR_NAV_DEFAULT_HIDDEN in appearance-custom-store.ts.
+SIDEBAR_NAV_HIDDEN_DEFAULTS = frozenset({"monitor", "assistants"})
+
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
 
 # The sidebarMenu validator below dedupes ids and re-fills any missing ones
@@ -5598,13 +5601,19 @@ class PersonalizationSidebarNavItem(BaseModel):
 
     id: SidebarNavItemId
     pinned: bool = True
+    hidden: bool = False
+
+
+def _default_sidebar_nav_item(item_id: str) -> PersonalizationSidebarNavItem:
+    return PersonalizationSidebarNavItem(
+        id = item_id,
+        pinned = SIDEBAR_NAV_ITEM_DEFAULTS[item_id],
+        hidden = item_id in SIDEBAR_NAV_HIDDEN_DEFAULTS,
+    )
 
 
 def _default_sidebar_nav() -> "list[PersonalizationSidebarNavItem]":
-    return [
-        PersonalizationSidebarNavItem(id = item_id, pinned = pinned)
-        for item_id, pinned in SIDEBAR_NAV_ITEM_DEFAULTS.items()
-    ]
+    return [_default_sidebar_nav_item(item_id) for item_id in SIDEBAR_NAV_ITEM_DEFAULTS]
 
 
 class PersonalizationCustomization(BaseModel):
@@ -5690,9 +5699,9 @@ class PersonalizationCustomization(BaseModel):
         # Like sidebarMenu, but order is preserved: dedupe, then append missing.
         seen: set[str] = set()
         items = [item for item in value if not (item.id in seen or seen.add(item.id))]
-        for item_id, pinned in SIDEBAR_NAV_ITEM_DEFAULTS.items():
+        for item_id in SIDEBAR_NAV_ITEM_DEFAULTS:
             if item_id not in seen:
-                items.append(PersonalizationSidebarNavItem(id = item_id, pinned = pinned))
+                items.append(_default_sidebar_nav_item(item_id))
         return items
 
 

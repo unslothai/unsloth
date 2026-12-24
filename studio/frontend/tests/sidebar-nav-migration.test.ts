@@ -189,3 +189,33 @@ test("Appearance joins the account menu once, then a hidden one stays hidden", a
   assert.equal(visible(migrateAppearanceMenuDefault(hidden, version - 1, version)), true);
   assert.equal(visible(migrateAppearanceMenuDefault(hidden, version, version)), false);
 });
+
+const V9_LAYOUT: SidebarNavItemPref[] = DEFAULT_CUSTOMIZATION.sidebarNav.map(({ id, pinned }) => ({ id, pinned }));
+
+test("an untouched sidebar takes the shorter More menu, and keeps a choice made for Projects", () => {
+  for (const [auto, expected] of [
+    [["projects"], ["projects", "recipes"]],
+    [[], ["recipes"]],
+  ]) {
+    const stored = sanitizeCustomization({ sidebarNav: V9_LAYOUT, sidebarNavAuto: auto });
+    const migrated = migrateShippedSidebarNavDefault(stored, 9, 10);
+    assert.deepEqual(migrated.sidebarNav, DEFAULT_CUSTOMIZATION.sidebarNav);
+    assert.deepEqual(migrated.sidebarNavAuto, expected);
+  }
+});
+
+test("an arranged sidebar keeps every row it had", () => {
+  const arranged = V9_LAYOUT.map((item) => (item.id === "video" ? { ...item, pinned: true } : item));
+  const stored = sanitizeCustomization({ sidebarNav: arranged, sidebarNavAuto: ["projects"] });
+  const migrated = migrateShippedSidebarNavDefault(stored, 9, 10);
+  assert.deepEqual(migrated.sidebarNav, arranged);
+  assert.deepEqual(migrated.sidebarNavAuto, ["projects"]);
+});
+
+test("a hidden row survives a round trip, and the server's hidden: false reads as unset", () => {
+  const nav = V9_LAYOUT.map((item) => (item.id === "video" ? { ...item, hidden: true as const } : item));
+  const { sidebarNav } = sanitizeCustomization({ sidebarNav: nav });
+  assert.deepEqual(sidebarNav, nav);
+  const echoed = nav.map((item) => ({ ...item, hidden: Boolean(item.hidden) }));
+  assert.deepEqual(sanitizeCustomization({ sidebarNav: echoed }).sidebarNav, nav);
+});

@@ -3733,9 +3733,11 @@ export const cs = {
       sidebarNav: {
         title: "Navigace postranního panelu",
         description:
-          "Připněte karty postranního panelu a změňte jejich pořadí. Nepřipnuté karty se přesunou do nabídky Další.",
+          "Přetažením změňte pořadí a zvolte, kde se každá stránka zobrazí. Skryté stránky lze dál otevřít přes {palette}.",
         dragToReorder: "Přetažením změníte pořadí",
-        pinToSidebar: "Připnout do postranního panelu: {name}",
+        placeFor: "Kde zobrazit {name}",
+        placeSidebar: "Postranní panel",
+        placeHidden: "Skryté",
         moreHolds: "Další ({count})",
       },
       sidebarMenu: {
@@ -5277,6 +5279,7 @@ export const cs = {
         "Kontrolní bod Laya, který chcete doladit. Vícejazyčný vyhovuje většině datových sad.",
       datasetLabel: "Datová sada",
       datasetTooltip: "Trénovací data použitá k doladění modelu.",
+      createDataset: "Vytvořit datovou sadu",
       hfTokenDescription:
         "Vyžadováno pro chráněné nebo soukromé modely a datové sady.",
       uploadLocalLabel: "Nahrát místní soubor",

@@ -3757,9 +3757,11 @@ export const es419 = {
       sidebarNav: {
         title: "Navegación de la barra lateral",
         description:
-          "Fija y reordena las pestañas de la barra lateral. Las pestañas que no fijes pasan al menú “Más”.",
+          "Arrastra para reordenar y elige dónde aparece cada página. Las páginas ocultas se siguen abriendo desde {palette}.",
         dragToReorder: "Arrastra para reordenar",
-        pinToSidebar: "Fijar {name} en la barra lateral",
+        placeFor: "Dónde mostrar {name}",
+        placeSidebar: "Barra lateral",
+        placeHidden: "Oculto",
         moreHolds: "Más ({count})",
       },
       sidebarMenu: {
@@ -5325,6 +5327,7 @@ export const es419 = {
       datasetLabel: "Conjunto de datos",
       datasetTooltip:
         "Los datos de entrenamiento que se usan para ajustar el modelo.",
+      createDataset: "Crear un dataset",
       hfTokenDescription:
         "Necesario para modelos y conjuntos de datos restringidos o privados.",
       uploadLocalLabel: "Subir un archivo local",

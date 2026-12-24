@@ -3646,9 +3646,11 @@ export const sv = {
       sidebarNav: {
         title: "Navigering i sidofältet",
         description:
-          "Fäst och ordna om sidofältets flikar. Flikar som inte är fästa hamnar i menyn Mer.",
+          "Dra för att ändra ordning och välj var varje sida visas. Dolda sidor går fortfarande att öppna via {palette}.",
         dragToReorder: "Dra för att ändra ordning",
-        pinToSidebar: "Fäst {name} i sidofältet",
+        placeFor: "Var {name} visas",
+        placeSidebar: "Sidofält",
+        placeHidden: "Dold",
         moreHolds: "Mer ({count})",
       },
       sidebarMenu: {
@@ -5150,6 +5152,7 @@ export const sv = {
       trainAsDecision: "Beslutsmodell",
       datasetLabel: "Datauppsättning",
       datasetTooltip: "Träningsdata som används för att finjustera modellen.",
+      createDataset: "Skapa ett dataset",
       hfTokenDescription:
         "Krävs för begränsade eller privata modeller och datauppsättningar.",
       uploadLocalLabel: "Ladda upp en lokal fil",

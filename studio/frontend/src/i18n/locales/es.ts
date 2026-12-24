@@ -3548,9 +3548,11 @@ export const es = {
       sidebarNav: {
         title: "Navegación de la barra lateral",
         description:
-          "Fija y reordena las pestañas de la barra lateral. Las que no fijes pasan al menú «Más».",
+          "Arrastra para reordenar y elige dónde aparece cada página. Las páginas ocultas se siguen abriendo desde {palette}.",
         dragToReorder: "Arrastra para reordenar",
-        pinToSidebar: "Fijar {name} en la barra lateral",
+        placeFor: "Dónde mostrar {name}",
+        placeSidebar: "Barra lateral",
+        placeHidden: "Oculto",
         moreHolds: "Más ({count})",
       },
       sidebarMenu: {
@@ -5013,6 +5015,7 @@ export const es = {
       checkpointTooltip:
         "El checkpoint de Laya que se ajustará. Multilingüe sirve para la mayoría de los conjuntos de datos.",
       datasetTooltip: "Los datos de entrenamiento usados para ajustar el modelo.",
+      createDataset: "Crear un dataset",
       hfTokenDescription:
         "Necesario para modelos y conjuntos de datos restringidos o privados.",
       uploadLocalLabel: "Sube un archivo local",

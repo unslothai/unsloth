@@ -3499,9 +3499,11 @@ export const ko = {
       sidebarNav: {
         title: "사이드바 탐색",
         description:
-          "사이드바 탭을 고정하고 순서를 바꿉니다. 고정하지 않은 탭은 ‘더 보기’ 메뉴로 들어갑니다.",
+          "드래그하여 순서를 바꾸고 각 페이지를 표시할 위치를 선택하세요. 숨긴 페이지도 {palette}에서 열 수 있습니다.",
         dragToReorder: "끌어서 순서 변경",
-        pinToSidebar: "{name}을(를) 사이드바에 고정",
+        placeFor: "{name} 표시 위치",
+        placeSidebar: "사이드바",
+        placeHidden: "숨김",
         moreHolds: "더 보기({count})",
       },
       sidebarMenu: {
@@ -4936,6 +4938,7 @@ export const ko = {
       checkpointTooltip:
         "파인튜닝할 Laya 체크포인트입니다. 대부분의 데이터셋에는 다국어가 적합합니다.",
       datasetTooltip: "모델을 파인튜닝하는 데 사용하는 학습 데이터입니다.",
+      createDataset: "데이터셋 만들기",
       hfTokenDescription:
         "액세스가 제한되거나 비공개인 모델 및 데이터 세트에 필요합니다.",
       uploadLocalLabel: "로컬 파일 업로드",

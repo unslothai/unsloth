@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
+import { readSrc } from "./helpers/kit.ts";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { chatTabs, currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
@@ -42,4 +43,13 @@ test("a reload keeps Unsloth view tabs, a research tab with its run id; unknown 
   // biome-ignore lint/suspicious/noExplicitAny: saved data is untrusted by design
   const raw = serializeTabSession({ ...state(), tabs: tabs as any, activeTabId: "0" });
   assert.deepEqual(parseTabSession(raw).tabs.map(({ openKey }) => openKey), ["surface:plan", "surface:monitor", "surface:research:r1"]);
+});
+
+test("the panel button's menu has one way to the browser, and offers research and closed tabs", () => {
+  const toggle = readSrc("features/browser/browser-toggle.tsx");
+  const menu = toggle.slice(toggle.indexOf("<DropdownMenuContent"));
+  assert.match(menu, /onSelect=\{showBrowser\}/);
+  assert.doesNotMatch(menu, /openTab\(/, "New tab does what Browser does");
+  assert.match(menu, /canReopen \? \(\s*<DropdownMenuItem onSelect=\{reopenClosedTab\}>/);
+  assert.match(readSrc("features/browser/surface-tab.tsx"), /MENU_ORDER[^=]*= \[\.\.\.SURFACE_ORDER, "research"\]/);
 });

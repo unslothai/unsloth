@@ -12,9 +12,12 @@ test("the backend sidebar nav defaults match the frontend", async () => {
   const source = readText("../../backend/routes/settings.py");
   const block = /SIDEBAR_NAV_ITEM_DEFAULTS = \{([\s\S]*?)^\}/m.exec(source);
   assert.ok(block, "could not find SIDEBAR_NAV_ITEM_DEFAULTS in settings.py");
+  const hiddenIds = /SIDEBAR_NAV_HIDDEN_DEFAULTS = frozenset\(\{([^}]*)\}\)/.exec(source);
+  assert.ok(hiddenIds, "could not find SIDEBAR_NAV_HIDDEN_DEFAULTS in settings.py");
   const backend = [...block[1].matchAll(/"([a-z]+)":\s*(True|False)/g)].map((m) => ({
     id: m[1],
     pinned: m[2] === "True",
+    ...(hiddenIds[1].includes(`"${m[1]}"`) ? { hidden: true } : {}),
   }));
   // Order matters: the backend appends missing ids in this order.
   assert.deepEqual(backend, DEFAULT_CUSTOMIZATION.sidebarNav);

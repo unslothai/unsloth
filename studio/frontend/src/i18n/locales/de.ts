@@ -3555,9 +3555,11 @@ export const de = {
       sidebarNav: {
         title: "Seitenleisten-Navigation",
         description:
-          "Tabs der Seitenleiste anheften und neu anordnen. Nicht angeheftete Tabs landen im Menü „Mehr“.",
+          "Ziehe zum Umordnen und wähle, wo jede Seite erscheint. Ausgeblendete Seiten öffnest du weiterhin über {palette}.",
         dragToReorder: "Zum Neuanordnen ziehen",
-        pinToSidebar: "{name} an die Seitenleiste anheften",
+        placeFor: "Wo {name} angezeigt wird",
+        placeSidebar: "Seitenleiste",
+        placeHidden: "Ausgeblendet",
         moreHolds: "Mehr ({count})",
       },
       sidebarMenu: {
@@ -5021,6 +5023,7 @@ export const de = {
       checkpointTooltip:
         "Der Laya-Checkpoint, der feinabgestimmt wird. Multilingual passt zu den meisten Datensätzen.",
       datasetTooltip: "Die Trainingsdaten für die Feinabstimmung des Modells.",
+      createDataset: "Datensatz erstellen",
       hfTokenDescription:
         "Erforderlich für zugriffsbeschränkte oder private Modelle und Datensätze.",
       uploadLocalLabel: "Lokale Datei hochladen",

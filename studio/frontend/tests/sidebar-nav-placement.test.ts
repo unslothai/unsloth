@@ -6,21 +6,26 @@ import test from "node:test";
 
 const { placeNavRows } = await import("../src/components/nav-row-state.ts");
 
-const SHIPPED = [
-  { id: "hub", pinned: true },
-  { id: "projects", pinned: true },
-  { id: "library", pinned: true },
-  { id: "images", pinned: true },
-  { id: "video", pinned: false },
-  { id: "audio", pinned: false },
-  { id: "train", pinned: true },
-  { id: "recipes", pinned: false },
-  { id: "export", pinned: false },
-  { id: "api", pinned: false },
+type Row = { id: string; place: "sidebar" | "more" | "hidden" };
+
+const SHIPPED: Row[] = [
+  { id: "hub", place: "sidebar" },
+  { id: "projects", place: "sidebar" },
+  { id: "library", place: "sidebar" },
+  { id: "images", place: "sidebar" },
+  { id: "video", place: "more" },
+  { id: "audio", place: "more" },
+  { id: "train", place: "sidebar" },
+  { id: "recipes", place: "more" },
+  { id: "export", place: "more" },
+  { id: "api", place: "more" },
 ];
 
-function onlyUnpinned(...ids: string[]) {
-  return SHIPPED.map((row) => ({ id: row.id, pinned: !ids.includes(row.id) }));
+function onlyUnpinned(...ids: string[]): Row[] {
+  return SHIPPED.map((row) => ({
+    id: row.id,
+    place: ids.includes(row.id) ? "more" : "sidebar",
+  }));
 }
 
 test("with nothing surfaced, pinned rows stay inline and the rest go to More", () => {
@@ -38,10 +43,9 @@ test("a surfaced row takes its own slot and leaves More", () => {
 });
 
 test("surfacing a pinned row changes nothing", () => {
-  const pinned = SHIPPED.map((row) => ({
-    ...row,
-    pinned: row.pinned || row.id === "audio",
-  }));
+  const pinned = SHIPPED.map(
+    (row): Row => (row.id === "audio" ? { ...row, place: "sidebar" } : row),
+  );
   assert.deepEqual(placeNavRows(pinned, "audio"), placeNavRows(pinned, null));
 });
 
@@ -71,4 +75,17 @@ test("a lone unpinned row of another page stays dropped on Audio", () => {
     assert.deepEqual(placed.overflow, []);
     assert.ok(!placed.inline.includes("video"));
   }
+});
+
+test("a hidden row is in neither place, and does not keep a lone row in More", () => {
+  const rows = onlyUnpinned("video", "audio").map(
+    (row): Row => (row.id === "audio" ? { ...row, place: "hidden" } : row),
+  );
+  const placed = placeNavRows(rows, null);
+  assert.ok(!placed.inline.includes("audio"));
+  assert.deepEqual(placed.overflow, []);
+  assert.ok(
+    placeNavRows(rows, "audio").inline.includes("audio"),
+    "its own page still shows its list",
+  );
 });

@@ -3477,9 +3477,11 @@ export const zhCN = {
       sidebarNav: {
         title: "侧边栏导航",
         description:
-          "固定并重新排序侧边栏标签。未固定的标签会进入“更多”菜单。",
+          "拖动可重新排序，并选择每个页面的显示位置。隐藏的页面仍可从{palette}中打开。",
         dragToReorder: "拖动以重新排序",
-        pinToSidebar: "将{name}固定到侧边栏",
+        placeFor: "{name} 的显示位置",
+        placeSidebar: "侧边栏",
+        placeHidden: "隐藏",
         moreHolds: "更多（{count}）",
       },
       sidebarMenu: {
@@ -4885,6 +4887,7 @@ export const zhCN = {
       checkpointLabel: "检查点",
       checkpointTooltip: "要微调的 Laya 检查点。多语言版本适合大多数数据集。",
       datasetTooltip: "用于微调模型的训练数据。",
+      createDataset: "创建数据集",
       hfTokenDescription: "访问受限或私有模型和数据集时需要。",
       uploadLocalLabel: "上传本地文件",
       sourceBrowse: "浏览",

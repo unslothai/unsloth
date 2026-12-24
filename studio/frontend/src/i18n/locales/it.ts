@@ -3300,9 +3300,11 @@ export const it = {
       sidebarNav: {
         title: "Navigazione della barra laterale",
         description:
-          "Fissa e riordina le schede della barra laterale. Quelle non fissate vanno nel menu «Altro».",
+          "Trascina per riordinare e scegli dove mostrare ogni pagina. Le pagine nascoste si aprono comunque da {palette}.",
         dragToReorder: "Trascina per riordinare",
-        pinToSidebar: "Fissa {name} nella barra laterale",
+        placeFor: "Dove mostrare {name}",
+        placeSidebar: "Barra laterale",
+        placeHidden: "Nascosto",
         moreHolds: "Altro ({count})",
       },
       sidebarMenu: {
@@ -5016,6 +5018,7 @@ export const it = {
       datasetLabel: "Dataset",
       datasetTooltip:
         "I dati di addestramento usati per il fine-tuning del modello.",
+      createDataset: "Crea un dataset",
       hfTokenDescription:
         "Necessario per modelli e dataset privati o con accesso limitato.",
       uploadLocalLabel: "Carica un file locale",

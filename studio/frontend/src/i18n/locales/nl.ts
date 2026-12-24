@@ -3754,9 +3754,11 @@ export const nl = {
       sidebarNav: {
         title: "Navigatie in zijbalk",
         description:
-          "De tabbladen in de zijbalk vastzetten en herschikken. Losgemaakte tabbladen gaan naar het menu Meer.",
+          "Sleep om de volgorde te wijzigen en kies waar elke pagina staat. Verborgen pagina's open je nog steeds via {palette}.",
         dragToReorder: "Sleep om te herschikken",
-        pinToSidebar: "{name} vastzetten in de zijbalk",
+        placeFor: "Waar {name} wordt getoond",
+        placeSidebar: "Zijbalk",
+        placeHidden: "Verborgen",
         moreHolds: "Meer ({count})",
       },
       sidebarMenu: {
@@ -5307,6 +5309,7 @@ export const nl = {
       datasetLabel: "Dataset",
       datasetTooltip:
         "De trainingsgegevens waarmee het model wordt gefinetuned.",
+      createDataset: "Dataset maken",
       hfTokenDescription:
         "Vereist voor afgeschermde of privémodellen en -datasets.",
       uploadLocalLabel: "Een lokaal bestand uploaden",

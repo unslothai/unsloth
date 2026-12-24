@@ -3717,9 +3717,11 @@ export const id = {
       sidebarNav: {
         title: "Navigasi bilah sisi",
         description:
-          "Sematkan dan ubah urutan tab bilah sisi. Tab yang tidak disematkan masuk ke menu Lainnya.",
+          "Seret untuk mengubah urutan, lalu pilih tempat setiap halaman ditampilkan. Halaman tersembunyi tetap bisa dibuka dari {palette}.",
         dragToReorder: "Seret untuk mengubah urutan",
-        pinToSidebar: "Sematkan {name} ke bilah sisi",
+        placeFor: "Tempat menampilkan {name}",
+        placeSidebar: "Bilah sisi",
+        placeHidden: "Tersembunyi",
         moreHolds: "Lainnya ({count})",
       },
       sidebarMenu: {
@@ -5257,6 +5259,7 @@ export const id = {
         "Checkpoint Laya yang akan di-fine-tune. Multibahasa cocok untuk sebagian besar dataset.",
       datasetLabel: "Dataset",
       datasetTooltip: "Data pelatihan yang digunakan untuk fine-tune model.",
+      createDataset: "Buat dataset",
       hfTokenDescription:
         "Diperlukan untuk model dan dataset yang dibatasi (gated) atau pribadi.",
       uploadLocalLabel: "Unggah file lokal",

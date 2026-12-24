@@ -3484,9 +3484,11 @@ export const ja = {
       sidebarNav: {
         title: "サイドバーナビゲーション",
         description:
-          "サイドバーのタブを固定して並べ替えます。固定していないタブは「その他」メニューに入ります。",
+          "ドラッグで並べ替え、各ページの表示場所を選びます。非表示のページも{palette}から開けます。",
         dragToReorder: "ドラッグして並べ替え",
-        pinToSidebar: "{name} をサイドバーに固定",
+        placeFor: "{name} の表示場所",
+        placeSidebar: "サイドバー",
+        placeHidden: "非表示",
         moreHolds: "その他 ({count})",
       },
       sidebarMenu: {
@@ -4916,6 +4918,7 @@ export const ja = {
       checkpointTooltip:
         "ファインチューニングする Laya のチェックポイントです。多くのデータセットには多言語が適しています。",
       datasetTooltip: "モデルのファインチューニングに使う学習データです。",
+      createDataset: "データセットを作成",
       hfTokenDescription:
         "アクセス制限付きまたは非公開のモデルとデータセットに必要です。",
       uploadLocalLabel: "ローカルファイルをアップロード",

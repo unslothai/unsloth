@@ -225,6 +225,17 @@ def test_customization_sidebar_nav_defaults_match_shipped_layout():
     assert [(i.id, i.pinned) for i in c.sidebarNav] == FRONTEND_SHIPPED_SIDEBAR_NAV
 
 
+def test_customization_sidebar_nav_keeps_hidden_rows():
+    p = PersonalizationPayload.model_validate(
+        _sidebar_nav(
+            [{"id": "video", "pinned": False, "hidden": True}, {"id": "monitor", "pinned": False}]
+        )
+    )
+    hidden = {i.id for i in p.appearance.customization.sidebarNav if i.hidden}
+    # Monitor was sent as shown, so only the row the client left out takes its hidden default.
+    assert hidden == {"video", "assistants"}
+
+
 def test_customization_sidebar_nav_preserves_order_and_normalizes():
     p = PersonalizationPayload.model_validate(
         _sidebar_nav(
@@ -541,21 +552,21 @@ def test_personalization_route_roundtrip_real_shape(monkeypatch):
                     {"id": "connections", "visible": False},
                 ],
                 "sidebarNav": [
-                    {"id": "images", "pinned": True},
-                    {"id": "video", "pinned": True},
-                    {"id": "audio", "pinned": False},
-                    {"id": "hub", "pinned": True},
-                    {"id": "train", "pinned": True},
-                    {"id": "projects", "pinned": False},
-                    {"id": "library", "pinned": True},
-                    {"id": "recipes", "pinned": False},
-                    {"id": "export", "pinned": False},
-                    {"id": "api", "pinned": False},
-                    {"id": "tasks", "pinned": False},
-                    {"id": "translate", "pinned": False},
-                    {"id": "characters", "pinned": False},
-                    {"id": "monitor", "pinned": False},
-                    {"id": "assistants", "pinned": False},
+                    {"id": "images", "pinned": True, "hidden": False},
+                    {"id": "video", "pinned": True, "hidden": False},
+                    {"id": "audio", "pinned": False, "hidden": False},
+                    {"id": "hub", "pinned": True, "hidden": False},
+                    {"id": "train", "pinned": True, "hidden": False},
+                    {"id": "projects", "pinned": False, "hidden": False},
+                    {"id": "library", "pinned": True, "hidden": False},
+                    {"id": "recipes", "pinned": False, "hidden": False},
+                    {"id": "export", "pinned": False, "hidden": False},
+                    {"id": "api", "pinned": False, "hidden": False},
+                    {"id": "tasks", "pinned": False, "hidden": False},
+                    {"id": "translate", "pinned": False, "hidden": False},
+                    {"id": "characters", "pinned": False, "hidden": False},
+                    {"id": "monitor", "pinned": False, "hidden": False},
+                    {"id": "assistants", "pinned": False, "hidden": False},
                 ],
                 "sidebarNavAuto": [],
             },

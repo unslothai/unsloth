@@ -3536,9 +3536,11 @@ export const ptBR = {
       sidebarNav: {
         title: "Navegação da barra lateral",
         description:
-          "Fixe e reordene as abas da barra lateral. As não fixadas vão para o menu Mais.",
+          "Arraste para reordenar e escolha onde cada página aparece. As páginas ocultas ainda podem ser abertas em {palette}.",
         dragToReorder: "Arraste para reordenar",
-        pinToSidebar: "Fixar {name} na barra lateral",
+        placeFor: "Onde mostrar {name}",
+        placeSidebar: "Barra lateral",
+        placeHidden: "Oculto",
         moreHolds: "Mais ({count})",
       },
       sidebarMenu: {
@@ -4987,6 +4989,7 @@ export const ptBR = {
       checkpointTooltip:
         "O checkpoint do Laya que será ajustado. Multilíngue serve para a maioria dos conjuntos de dados.",
       datasetTooltip: "Os dados de treinamento usados para ajustar o modelo.",
+      createDataset: "Criar um dataset",
       hfTokenDescription:
         "Necessário para modelos e conjuntos de dados restritos ou privados.",
       uploadLocalLabel: "Envie um arquivo local",

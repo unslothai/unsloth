@@ -3579,9 +3579,11 @@ export const zhTW = {
       sidebarNav: {
         title: "側邊欄導覽",
         description:
-          "釘選並重新排列側邊欄分頁。未釘選的分頁會移到「更多」選單。",
+          "拖曳即可重新排列，並選擇每個頁面的顯示位置。隱藏的頁面仍可從{palette}開啟。",
         dragToReorder: "拖曳以重新排序",
-        pinToSidebar: "將 {name} 釘選到側邊欄",
+        placeFor: "{name} 的顯示位置",
+        placeSidebar: "側邊欄",
+        placeHidden: "隱藏",
         moreHolds: "更多（{count}）",
       },
       sidebarMenu: {
@@ -5044,6 +5046,7 @@ export const zhTW = {
       checkpointTooltip: "要微調的 Laya 檢查點。「多語言」適合大多數資料集。",
       datasetLabel: "資料集",
       datasetTooltip: "用來微調模型的訓練資料。",
+      createDataset: "建立資料集",
       hfTokenDescription: "存取受限或私人的模型與資料集時需要。",
       uploadLocalLabel: "上傳本機檔案",
       sourceBrowse: "瀏覽",

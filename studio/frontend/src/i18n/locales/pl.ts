@@ -3752,9 +3752,11 @@ export const pl = {
       sidebarNav: {
         title: "Nawigacja paska bocznego",
         description:
-          "Przypinaj karty paska bocznego i zmieniaj ich kolejność. Nieprzypięte karty trafiają do menu Więcej.",
+          "Przeciągnij, aby zmienić kolejność, i wybierz, gdzie widać każdą stronę. Ukryte strony nadal otworzysz przez: {palette}.",
         dragToReorder: "Przeciągnij, aby zmienić kolejność",
-        pinToSidebar: "Przypnij {name} do paska bocznego",
+        placeFor: "Gdzie pokazywać: {name}",
+        placeSidebar: "Pasek boczny",
+        placeHidden: "Ukryte",
         moreHolds: "Więcej ({count})",
       },
       sidebarMenu: {
@@ -5309,6 +5311,7 @@ export const pl = {
         "Punkt kontrolny Laya do dostrojenia. Wersja wielojęzyczna pasuje do większości zbiorów danych.",
       datasetLabel: "Zbiór danych",
       datasetTooltip: "Dane treningowe używane do dostrojenia modelu.",
+      createDataset: "Utwórz zbiór danych",
       hfTokenDescription:
         "Wymagany dla chronionych lub prywatnych modeli i zbiorów danych.",
       uploadLocalLabel: "Prześlij plik lokalny",

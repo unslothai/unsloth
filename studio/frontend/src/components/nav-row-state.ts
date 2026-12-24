@@ -36,13 +36,15 @@ export function resolveNavRowState(row: NavRowState): {
 
 /** More needs two or more rows; `shown` leaves More but is counted first. */
 export function placeNavRows<Id extends string>(
-  rows: readonly { id: Id; pinned: boolean }[],
+  rows: readonly { id: Id; place: "sidebar" | "more" | "hidden" }[],
   shown: Id | null,
 ): { inline: Id[]; overflow: Id[] } {
-  const unpinned = rows.filter((row) => !row.pinned).map((row) => row.id);
+  const unpinned = rows
+    .filter((row) => row.place === "more")
+    .map((row) => row.id);
   return {
     inline: rows
-      .filter((row) => row.pinned || row.id === shown)
+      .filter((row) => row.place === "sidebar" || row.id === shown)
       .map((row) => row.id),
     overflow: unpinned.length > 1 ? unpinned.filter((id) => id !== shown) : [],
   };

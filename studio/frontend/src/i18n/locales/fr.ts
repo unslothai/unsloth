@@ -3555,9 +3555,11 @@ export const fr = {
       sidebarNav: {
         title: "Navigation de la barre latérale",
         description:
-          "Épinglez et réorganisez les onglets de la barre latérale. Les onglets non épinglés vont dans le menu « Plus ».",
+          "Faites glisser pour réorganiser et choisissez où chaque page s'affiche. Les pages masquées restent accessibles depuis {palette}.",
         dragToReorder: "Faites glisser pour réorganiser",
-        pinToSidebar: "Épingler {name} dans la barre latérale",
+        placeFor: "Où afficher {name}",
+        placeSidebar: "Barre latérale",
+        placeHidden: "Masqué",
         moreHolds: "Plus ({count})",
       },
       sidebarMenu: {
@@ -5026,6 +5028,7 @@ export const fr = {
       checkpointTooltip:
         "Le checkpoint Laya à affiner. Multilingue convient à la plupart des jeux de données.",
       datasetTooltip: "Les données d'entraînement utilisées pour affiner le modèle.",
+      createDataset: "Créer un jeu de données",
       hfTokenDescription:
         "Nécessaire pour les modèles et jeux de données restreints ou privés.",
       uploadLocalLabel: "Téléverser un fichier local",

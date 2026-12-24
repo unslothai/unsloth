@@ -3566,9 +3566,11 @@ export const he = {
       sidebarNav: {
         title: "ניווט סרגל צד",
         description:
-          "הצמד ושנה את סדר הלשוניות בסרגל הצד. לשוניות שלא הוצמדו עוברות לתפריט 'עוד'.",
+          "גררו כדי לשנות את הסדר ובחרו היכן כל דף יופיע. דפים מוסתרים עדיין נפתחים דרך {palette}.",
         dragToReorder: "גרור כדי לשנות סדר",
-        pinToSidebar: "הצמד את {name} לסרגל הצד",
+        placeFor: "היכן להציג את {name}",
+        placeSidebar: "סרגל הצד",
+        placeHidden: "מוסתר",
         moreHolds: "עוד ({count})",
       },
       sidebarMenu: {
@@ -5037,6 +5039,7 @@ export const he = {
       trainAsDecision: "מודל החלטות",
       datasetLabel: "מערך נתונים",
       datasetTooltip: "נתוני האימון המשמשים לכוונון עדין של המודל.",
+      createDataset: "יצירת מערך נתונים",
       hfTokenDescription: "נדרש עבור מודלים ומערכי נתונים פרטיים או מוגבלים.",
       uploadLocalLabel: "העלה קובץ מקומי",
       sourceBrowse: "עיון",

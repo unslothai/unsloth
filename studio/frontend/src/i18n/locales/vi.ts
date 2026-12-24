@@ -3719,9 +3719,11 @@ export const vi = {
       sidebarNav: {
         title: "Điều hướng thanh bên",
         description:
-          "Ghim và sắp xếp lại các thẻ trên thanh bên. Thẻ chưa ghim sẽ nằm trong menu Thêm.",
+          "Kéo để sắp xếp lại và chọn nơi hiển thị từng trang. Trang đã ẩn vẫn mở được từ {palette}.",
         dragToReorder: "Kéo để sắp xếp lại",
-        pinToSidebar: "Ghim {name} vào thanh bên",
+        placeFor: "Nơi hiển thị {name}",
+        placeSidebar: "Thanh bên",
+        placeHidden: "Ẩn",
         moreHolds: "Thêm ({count})",
       },
       sidebarMenu: {
@@ -5258,6 +5260,7 @@ export const vi = {
         "Checkpoint Laya để tinh chỉnh. Bản đa ngôn ngữ phù hợp với hầu hết các tập dữ liệu.",
       datasetLabel: "Tập dữ liệu",
       datasetTooltip: "Dữ liệu huấn luyện dùng để tinh chỉnh mô hình.",
+      createDataset: "Tạo tập dữ liệu",
       hfTokenDescription:
         "Bắt buộc đối với mô hình và tập dữ liệu bị giới hạn truy cập hoặc riêng tư.",
       uploadLocalLabel: "Tải lên tệp cục bộ",

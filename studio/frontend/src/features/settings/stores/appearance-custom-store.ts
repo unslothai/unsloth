@@ -109,22 +109,44 @@ export type SidebarNavItemId = (typeof SIDEBAR_NAV_ITEM_IDS)[number];
 export type SidebarNavItemPref = {
   id: SidebarNavItemId;
   pinned: boolean;
+  hidden?: true;
 };
 
-export const SIDEBAR_NAV_AUTO_ITEM_IDS = ["projects"] as const satisfies
+export type SidebarNavPlace = "sidebar" | "more" | "hidden";
+
+export const SIDEBAR_NAV_AUTO_ITEM_IDS = ["projects", "recipes"] as const satisfies
   readonly SidebarNavItemId[];
 
-/** Projects steps into "More" while the Projects section lists folders, until a toggle in
- * Customize sidebar drops it from `auto`. */
-export function sidebarNavRowPinned(
+export type SidebarNavContext = {
+  /** "away": the section is on, but this page shows its own list in its place. */
+  projectsSection: "shown" | "away" | "off";
+  trainAvailable: boolean;
+};
+
+/** Where a row goes. Projects and Recipes follow a rule until a choice in Customize sidebar drops
+ * them from `auto`: Projects gives way to its section, Recipes to its link on the Train page. */
+export function sidebarNavRowPlace(
   item: SidebarNavItemPref,
   auto: readonly SidebarNavItemId[],
-  context: { projectsSectionShowing: boolean },
-): boolean {
+  context: SidebarNavContext,
+): SidebarNavPlace {
   if (item.id === "projects" && auto.includes("projects")) {
-    return !context.projectsSectionShowing;
+    if (context.projectsSection === "off") return "sidebar";
+    return context.projectsSection === "shown" ? "hidden" : "more";
   }
-  return item.pinned;
+  if (item.id === "recipes" && auto.includes("recipes")) {
+    return context.trainAvailable ? "hidden" : "more";
+  }
+  if (item.hidden) return "hidden";
+  return item.pinned ? "sidebar" : "more";
+}
+
+export function sidebarNavItemAt(
+  id: SidebarNavItemId,
+  place: SidebarNavPlace,
+): SidebarNavItemPref {
+  const item = { id, pinned: place === "sidebar" };
+  return place === "hidden" ? { ...item, hidden: true } : item;
 }
 
 export function sidebarNavAutoAfterChoice(
@@ -152,6 +174,17 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   monitor: false,
   assistants: false,
 };
+
+/** Monitor opens from the side panel and Settings, Assistants is a tab of Characters. */
+const SIDEBAR_NAV_DEFAULT_HIDDEN: ReadonlySet<SidebarNavItemId> = new Set([
+  "monitor",
+  "assistants",
+]);
+
+function defaultSidebarNavItem(id: SidebarNavItemId): SidebarNavItemPref {
+  if (SIDEBAR_NAV_DEFAULT_HIDDEN.has(id)) return sidebarNavItemAt(id, "hidden");
+  return sidebarNavItemAt(id, SIDEBAR_NAV_DEFAULT_PINNED[id] ? "sidebar" : "more");
+}
 
 /** Every previously shipped layout, so a migration can tell an untouched install from an
  * arranged one. */
@@ -253,7 +286,7 @@ export type AppearanceCustomization = {
   codeLigatures: boolean;
   sidebarMenu: SidebarMenuItemPref[];
   sidebarNav: SidebarNavItemPref[];
-  /** Rows still following their automatic rule; only Projects has one. */
+  /** Rows still following their automatic rule, see `sidebarNavRowPlace`. */
   sidebarNavAuto: SidebarNavItemId[];
 };
 
@@ -287,10 +320,7 @@ export const DEFAULT_CUSTOMIZATION: AppearanceCustomization = {
     id,
     visible: SIDEBAR_MENU_DEFAULT_VISIBLE[id],
   })),
-  sidebarNav: SIDEBAR_NAV_ITEM_IDS.map((id) => ({
-    id,
-    pinned: SIDEBAR_NAV_DEFAULT_PINNED[id],
-  })),
+  sidebarNav: SIDEBAR_NAV_ITEM_IDS.map(defaultSidebarNavItem),
   sidebarNavAuto: [...SIDEBAR_NAV_AUTO_ITEM_IDS],
 };
 
@@ -407,16 +437,20 @@ function sanitizeSidebarNav(value: unknown): SidebarNavItemPref[] {
     const source = (entry ?? {}) as Partial<SidebarNavItemPref>;
     if (!isSidebarNavItemId(source.id) || seen.has(source.id)) continue;
     seen.add(source.id);
-    items.push({ id: source.id, pinned: source.pinned !== false });
+    items.push(
+      source.hidden === true
+        ? sidebarNavItemAt(source.id, "hidden")
+        : { id: source.id, pinned: source.pinned !== false },
+    );
   }
   // Ids added after the payload was written land at the end with their default.
   for (const id of SIDEBAR_NAV_ITEM_IDS) {
-    if (!seen.has(id)) items.push({ id, pinned: SIDEBAR_NAV_DEFAULT_PINNED[id] });
+    if (!seen.has(id)) items.push(defaultSidebarNavItem(id));
   }
   return items;
 }
 
-/** `undefined` predates this field; only an untouched layout gets the Projects rule. */
+/** `undefined` predates this field; only an untouched layout gets the rules. */
 function sanitizeSidebarNavAuto(
   value: unknown,
   nav: SidebarNavItemPref[],
@@ -502,11 +536,15 @@ export function sanitizeCustomization(value: unknown): AppearanceCustomization {
 }
 
 function isUntouchedSidebarNav(nav: SidebarNavItemPref[]): boolean {
-  const stored = JSON.stringify(nav);
-  if (stored === JSON.stringify(DEFAULT_CUSTOMIZATION.sidebarNav)) return true;
+  const order = (items: SidebarNavItemPref[]) =>
+    JSON.stringify(items.map(({ id, pinned }) => [id, pinned]));
+  // Rows hidden by default also reach layouts that predate hiding, so they are no sign of a choice.
+  if (nav.some((item) => item.hidden && !SIDEBAR_NAV_DEFAULT_HIDDEN.has(item.id))) return false;
+  const stored = order(nav);
+  if (stored === order(DEFAULT_CUSTOMIZATION.sidebarNav)) return true;
   // Sanitize each layout too, since the stored one has gained later ids.
   return SHIPPED_SIDEBAR_NAV_DEFAULTS.some(
-    (layout) => JSON.stringify(sanitizeSidebarNav(layout)) === stored,
+    (layout) => order(sanitizeSidebarNav(layout)) === stored,
   );
 }
 
@@ -521,6 +559,10 @@ export function migrateShippedSidebarNavDefault(
     ? {
         ...customization,
         sidebarNav: [...DEFAULT_CUSTOMIZATION.sidebarNav],
+        // The Recipes rule is new to this layout; a choice made for Projects stands.
+        sidebarNavAuto: SIDEBAR_NAV_AUTO_ITEM_IDS.filter(
+          (id) => id === "recipes" || customization.sidebarNavAuto.includes(id),
+        ),
       }
     : customization;
 }
@@ -617,7 +659,7 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
     }),
     {
       name: "unsloth_appearance_customization",
-      version: 9,
+      version: 10,
       storage: createJSONStorage(() => guardedLocalStorage),
       partialize: (state) => ({ customization: state.customization }),
       migrate: (persisted, version) => {
@@ -626,7 +668,7 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
           migrateShippedSidebarNavDefault(
             sanitizeCustomization(state.customization),
             version,
-            8,
+            10,
           ),
           version,
           9,
