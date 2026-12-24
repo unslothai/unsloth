@@ -233,10 +233,8 @@ def test_a_load_warms_up_before_it_reads_its_files_unless_speed_is_off_by_hand()
     src = (Path(fl.__file__).resolve().parent / "diffusion.py").read_text(encoding = "utf-8")
     at = src.index("warm_ahead(getattr(target")
     assert at < src.index("self._load_prefetch = start_load_prefetch(")
-    assert (
-        "if speed_mode is None or normalize_speed_mode(speed_mode) != SPEED_OFF:"
-        in src[at - 300 : at]
-    )
+    before = " ".join(src[at - 500 : at].split())
+    assert "speed_mode is None or normalize_speed_mode(speed_mode) != SPEED_OFF" in before
 
 
 def test_a_timed_race_waits_for_the_side_threads(monkeypatch):
