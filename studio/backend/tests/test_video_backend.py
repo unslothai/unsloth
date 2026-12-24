@@ -6,6 +6,7 @@
 import builtins
 import contextlib
 import json
+import re
 import dataclasses
 import functools
 import inspect
@@ -156,16 +157,22 @@ def _pin_video_fetch_to_the_named_repo(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
 
 
-@pytest.fixture(autouse = True)
-def _roomy_host_ram(monkeypatch):
+def roomy_host_ram(monkeypatch):
     """Native H3 loads fit against the host's available RAM, which a CI runner may not have (macos-15: about 3 GiB).
     Tests that need a tight host stub usable_host_ram_mib themselves, after this. CPU-only loads (no GPU here) are
-    also sized against host RAM before downloading (video_cpu_host), so a 16 GB runner refused cosmos3-nano / Wan."""
-    from core.inference import diffusion_small_host
+    also sized against host RAM before downloading (video_cpu_host), so a 16 GB runner refused cosmos3-nano / Wan.
+    A Mac sizes the whole load against that RAM too (diffusion_memory)."""
+    from core.inference import diffusion_memory, diffusion_small_host
     from utils import host_memory
 
     monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda *a, **k: 1 << 30)
     monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (1 << 30, 1 << 30))
+    monkeypatch.setattr(diffusion_memory, "_system_memory_mib", lambda: (1 << 30, 1 << 30))
+
+
+@pytest.fixture(autouse = True)
+def _roomy_host_ram(monkeypatch):
+    roomy_host_ram(monkeypatch)
 
 
 @pytest.fixture(autouse = True)
@@ -644,7 +651,12 @@ class _FakeHookedEncoder:
     def __init__(self, calls, tag):
         self.calls, self.tag, self.hooks = calls, tag, {}
 
-    def register_forward_pre_hook(self, hook):
+    def register_forward_pre_hook(
+        self,
+        hook,
+        *,
+        prepend = False,
+    ):
         key, hooks = object(), self.hooks
         hooks[key] = hook
         return types.SimpleNamespace(remove = lambda: hooks.pop(key, None))
@@ -689,7 +701,7 @@ class _FakeLtx25Encoder:
 
 
 @pytest.fixture
-def fake_runtime(monkeypatch):
+def fake_runtime(monkeypatch, safe_torch_swap):
     torch = types.ModuleType("torch")
     torch.bfloat16 = _FakeDtype("bfloat16")
     torch.float16 = _FakeDtype("float16")
@@ -713,6 +725,7 @@ def fake_runtime(monkeypatch):
     # A CLASS named as diffusers names it: the cache layer matches on type(...).__name__.
     diffusers.FirstBlockCacheConfig = FirstBlockCacheConfig
 
+    monkeypatch.setattr("core.inference.diffusion_sdpa_pin.install", lambda: None)
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.video.clear_gpu_cache", lambda: None)
@@ -2122,6 +2135,27 @@ def test_video_dense_speed_defaults_to_compile_profile(fake_runtime):
     )
     assert status_off["speed_mode"] == "off"
     assert status_off["resolved"]["speed_mode"]["source"] == "explicit"
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_video_int8_that_auto_picked_keeps_the_auto_badge(fake_runtime, monkeypatch, auto):
+    import core.inference.video as video_mod
+
+    monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
+    monkeypatch.setattr(video_mod, "quantize_transformer", lambda view, target, **kw: "int8")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+        model_kind = "pipeline",
+        transformer_quant = "int8",
+        _int8_auto = auto,
+    )
+    resolved = status["resolved"]["transformer_quant"]
+    assert resolved["value"] == "int8"
+    assert (resolved["source"], resolved["requested"]) == (
+        ("auto", None) if auto else ("explicit", "int8")
+    )
+    backend.unload()
 
 
 def test_video_speed_off_suppresses_auto_dtype_quant(fake_runtime, monkeypatch):
@@ -5257,6 +5291,125 @@ def test_h3_native_sage_attention_needs_the_flag_and_honours_the_veto(monkeypatc
     assert "--sage-attn" not in offload
 
 
+_SAGE_HELP_ALL = _GRAPH_CUT_HELP + (
+    "  --sage-attn                              alias of --attn-type diffusion=sage: CUDA, HIP or Vulkan\n"
+    "                                           SageAttention in the diffusion model\n"
+    "  --next-option                            Metal\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("devices", "installed", "now", "later"),
+    [
+        ("Vulkan0\tAMD Radeon RX 7800 XT\n", "vulkan", False, True),
+        ("ROCm0\tAMD Radeon RX 7900 XTX\n", "rocm", False, True),
+        ("cuda 7.5", "cuda", False, False),
+        ("cuda 8.0", "cuda", True, True),
+        ("cuda 12.0", "cuda", True, True),
+    ],
+)
+def test_h3_native_sage_attention_only_where_the_build_has_it(
+    monkeypatch, tmp_path, devices, installed, now, later
+):
+    """The engine refuses the model when the device has no SageAttention kernel, so the option goes only to a class its
+    own help names; a later build that names Vulkan is taken without a list."""
+    monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
+    if devices.startswith("cuda"):
+        devices = _cuda_devices(devices.split()[1])
+    for help_text, wanted in ((_SAGE_HELP, now), (_SAGE_HELP_ALL, later)):
+        state, offload = _load_h3_native_offload(
+            monkeypatch,
+            tmp_path,
+            help_text = help_text,
+            speed_mode = "max",
+            devices = devices,
+            installed_accelerator = installed,
+        )
+        assert ("--sage-attn" in offload) is wanted
+        assert state.attention_backend == ("sage" if wanted else "flash")
+        assert state.speed_mode == ("max" if wanted else "off")
+        assert ("not available" in state.resolved["attention_backend"]["reason"]) is not wanted
+        assert state.resolved["speed_mode"]["status"] == ("applied" if wanted else "fell_back")
+
+
+def test_sage_attention_help_entry_reads_only_its_own_lines(monkeypatch):
+    from core.inference import sd_cpp_backend as sd
+
+    monkeypatch.setattr(sd, "_sd_cpp_probe_output", lambda *_a, **_k: _SAGE_HELP_ALL)
+    assert sd.sd_cpp_supports_sage_attn("/x/sd-cli", "vulkan")
+    assert not sd.sd_cpp_supports_sage_attn("/x/sd-cli", "metal")
+    monkeypatch.setattr(sd, "_sd_cpp_probe_output", lambda *_a, **_k: None)
+    assert not sd.sd_cpp_supports_sage_attn("/x/sd-cli", "cuda")
+
+
+@pytest.mark.parametrize(
+    ("caps", "split", "wanted"),
+    [
+        (("8.9", "7.5"), None, True),
+        (("7.5", "8.9"), None, False),
+        (("8.9", "7.5"), (0, 1), True),
+        (("7.5", "8.9"), (1, 0), True),
+        (("8.9", "7.5"), (1, 0), False),
+    ],
+)
+def test_h3_native_sage_attention_follows_the_denoiser_card(
+    monkeypatch, tmp_path, caps, split, wanted
+):
+    """Unpinned renders on CUDA0 and a split keeps only the text encoder on the second card, so the other card's age
+    must not take SageAttention away."""
+    from core.inference import sd_cpp_multigpu as smg
+
+    monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
+    card = split and smg.H3EncoderCard(*split, *(f"CUDA{i}" for i in split), "r")
+    monkeypatch.setattr(smg, "h3_split_for_load", lambda *_a, **_k: (card, None))
+    state, offload = _load_h3_native_offload(
+        monkeypatch,
+        tmp_path,
+        help_text = _SAGE_HELP,
+        speed_mode = "max",
+        devices = _cuda_devices(*caps),
+    )
+    assert ("--sage-attn" in offload) is wanted
+    assert state.attention_backend == ("sage" if wanted else "flash")
+
+
+_SAGE_REFUSAL = (
+    "sd-server exited with code 1 [ERROR] diffusion_engine.cpp:874 - SageAttention is unavailable on Vulkan0; it "
+    "requires patched GGML, CUDA Toolkit 12.0 or newer, and SM80 or newer kernels"
+)
+
+
+def test_h3_native_sage_refusal_reruns_without_it_and_corrects_the_status(monkeypatch, tmp_path):
+    from core.inference import video as video_mod
+
+    monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
+    state, _offload = _load_h3_native_offload(
+        monkeypatch, tmp_path, help_text = _SAGE_HELP, speed_mode = "max", devices = _cuda_devices("8.6")
+    )
+    runtime, launches = state.pipe, []
+
+    def run(flags):
+        launches.append("--sage-attn" in flags)
+        if launches[-1]:
+            raise RuntimeError(_SAGE_REFUSAL)
+        return "/out.avi"
+
+    for _ in range(2):  # the second render does not try it again
+        out = video_mod._h3_one_shot_with_vram_retry(
+            runtime, run, runtime.offload_flags, threading.Event()
+        )
+        assert out == "/out.avi"
+    assert launches == [True, False, False]
+    video_mod._h3_settle_refused_sage(state)
+    assert (state.attention_backend, state.speed_mode) == ("flash", "off")
+    assert state.resolved["attention_backend"]["value"] == "flash"
+    speed = state.resolved["speed_mode"]
+    assert "not available" in speed["reason"]
+    # An honoured status would keep showing Max in the Speed control without a badge.
+    assert (speed["requested"], speed["value"], speed["status"]) == ("max", "off", "fell_back")
+    assert state.resolved["attention_backend"]["status"] == "applied"
+
+
 def _cuda_devices(*caps):
     """sd-cli --list-devices on a CUDA build: ggml_cuda_init's stderr lines, then the device table."""
     lines = [f"ggml_cuda_init: found {len(caps)} CUDA devices (Total VRAM: 1 MiB):"]
@@ -5410,7 +5563,8 @@ def test_h3_native_status_names_the_matmul_route(monkeypatch, tmp_path):
         == "sd.cpp SageAttention + BF16 cuBLAS"
     )
     assert reason(devices = _cuda_devices("7.5")) == "sd.cpp exact kernels"
-    assert reason(devices = _cuda_devices("7.5"), speed_mode = "max") == "sd.cpp SageAttention"
+    declined = reason(devices = _cuda_devices("7.5"), speed_mode = "max")
+    assert declined.startswith("SageAttention") and declined.endswith("sd.cpp exact kernels")
     assert reason(accelerator = False) == "sd.cpp exact kernels"
     monkeypatch.setenv("GGML_CUDA_QUANT_CUBLAS_MIN_BATCH", "0")
     assert reason(devices = _cuda_devices("10.0"), speed_mode = "max") == "sd.cpp SageAttention"
@@ -5982,6 +6136,13 @@ def _bin_404_only() -> BaseException:
     return error
 
 
+@pytest.fixture
+def _processor_classes():
+    """Transformers imports these on first use, which fails once the fake torch is in."""
+    transformers = pytest.importorskip("transformers")
+    return transformers.PreTrainedTokenizerBase, transformers.ProcessorMixin
+
+
 @pytest.mark.parametrize(
     "error, kind, text",
     [
@@ -5991,7 +6152,7 @@ def _bin_404_only() -> BaseException:
     ],
 )
 def test_h3_modular_load_fails_when_the_vae_cannot_be_fetched(
-    fake_runtime, monkeypatch, error, kind, text
+    _processor_classes, fake_runtime, monkeypatch, error, kind, text
 ):
     from core.inference.diffusion_component_fetch import ComponentFetchError
 
@@ -9195,7 +9356,14 @@ def _resolved_picture_references():
     return MiniMaxH3References(images = (object(),))
 
 
-def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch):
+@pytest.fixture
+def _no_keep_awake(monkeypatch):
+    """On Windows generate() also starts the keep-awake thread, which must not be a test's fake Thread."""
+    from utils import keep_awake
+    monkeypatch.setattr(keep_awake, "_kernel32", lambda: None)
+
+
+def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch, _no_keep_awake):
     import core.inference.video as video_mod
 
     backend = _h3_ref_backend(monkeypatch, [])
@@ -9243,7 +9411,7 @@ def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch):
     assert len(resolve_calls) == 2
 
 
-def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatch):
+def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatch, _no_keep_awake):
     """Keep the /v1/videos job id out of worker kwargs, or replays into generate() raise TypeError."""
     import core.inference.video as video_mod
 
@@ -11791,6 +11959,45 @@ def test_a_seed_declined_by_the_loads_own_offload_plan_reads_the_hosted_native_b
             "Wan-AI/Wan2.2-T2V-A14B-Diffusers", model_kind = "pipeline", transformer_quant = "int8"
         )
     assert len(hosted_reads) == (0 if switch == "0" else 1)
+
+
+def test_a_failed_hosted_read_builds_and_caches_as_a_dense_load(fake_runtime, monkeypatch):
+    import core.inference.video as video_mod
+
+    monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
+    monkeypatch.setattr(video_mod, "quantize_transformer", lambda *a, **k: "int8")
+    _stub_denoiser_seed(monkeypatch, scheme = "int8", plan_scheme = "int8")
+    real_plan = video_mod.plan_diffusion_memory
+    monkeypatch.setattr(
+        video_mod,
+        "plan_diffusion_memory",
+        lambda **kwargs: dataclasses.replace(real_plan(**kwargs), offload_policy = "model"),
+    )
+    _stub_apply_memory_plan(monkeypatch, video_mod)
+    monkeypatch.setattr(video_mod, "_video_native_hosted_scheme", lambda *a: "int8")
+    monkeypatch.setattr(
+        video_mod,
+        "_video_native_cache_spec",
+        lambda fam, hosted_read = False, **kw: {"scheme": "int8", "act_int8": hosted_read},
+    )
+    monkeypatch.setattr(video_mod, "_read_native_quant_from_hosted", lambda *a, **k: {})
+    read, built = [], []
+    monkeypatch.setattr(
+        video_mod,
+        "_read_native_quant_from_cache",
+        lambda fam, spec, **k: read.append(spec["act_int8"]) or {},
+    )
+    monkeypatch.setattr(
+        video_mod,
+        "_video_native_stream_build",
+        lambda fam, spec, **k: built.append(spec["act_int8"]) or {},
+    )
+    # The fake target lacks a native int8 kernel, so the load refuses after the read.
+    with contextlib.suppress(RuntimeError):
+        VideoBackend().load_pipeline(
+            "Wan-AI/Wan2.2-T2V-A14B-Diffusers", model_kind = "pipeline", transformer_quant = "int8"
+        )
+    assert (read, built) == ([True, False], [False])
 
 
 def _plans_for(monkeypatch, video_mod):
@@ -15100,35 +15307,249 @@ def test_h3_unified_preflight_uses_the_seeded_encoder_provenance(
     assert seen["model_dense_mib"] == int((20.3 + encoder_gb + 11.1) * 1000**3 / 1024**2)
 
 
-def test_h3_unified_quantized_components_still_refuse_a_spark_sized_pool(fake_runtime, monkeypatch):
+def _h3_unified_guard(
+    monkeypatch,
+    memory,
+    *,
+    te_scheme = "int8",
+    device = "cuda",
+):
     import core.inference.video as video_mod
-    from core.inference.diffusion_memory import DeviceMemory
 
     fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
-    memory = DeviceMemory("cuda", "cuda", "unified_memory", 45 * 1024, 54 * 1024)
     monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", lambda _target: memory)
-    with pytest.raises(RuntimeError, match = "unified memory") as exc:
-        VideoBackend._raise_on_modular_unified_shortfall(
-            fam,
-            target = types.SimpleNamespace(device = "cuda", supports_model_cpu_offload = True),
-            dtype = sys.modules["torch"].bfloat16,
-            device = "cuda",
-            memory_mode = None,
-            scheme = "fp8",
-            te_scheme = "int8",
-        )
-    assert "57 GB" in str(exc.value)
-    # A larger unified pool can load the quantized pair even though the old 93 GiB estimate refused it.
-    monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", _unified_snapshot(128))
-    VideoBackend._raise_on_modular_unified_shortfall(
+    return VideoBackend._raise_on_modular_unified_shortfall(
         fam,
-        target = types.SimpleNamespace(device = "mps", supports_model_cpu_offload = True),
+        target = types.SimpleNamespace(device = device, supports_model_cpu_offload = True),
         dtype = sys.modules["torch"].bfloat16,
-        device = "mps",
+        device = device,
         memory_mode = None,
         scheme = "fp8",
-        te_scheme = "int8",
+        te_scheme = te_scheme,
     )
+
+
+@pytest.mark.parametrize(
+    "kind, free_gib, total_gib, from_file",
+    [
+        # RTX Spark 64 GB with Windows running: 52 GB free of 62.5.
+        ("unified_memory", 52, 62.5, True),
+        ("unified_memory", 45, 54, True),
+        # The whole set fits: placement as before.
+        ("unified_memory", 100, 128, False),
+        ("unified_memory", 85, 96, False),
+        # Not one pool: never read from the file, whatever the size.
+        ("discrete_vram", 11, 12, False),
+        ("discrete_vram", 31, 32, False),
+        ("discrete_vram", 170, 180, False),
+    ],
+)
+def test_h3_reads_the_conditioner_from_its_file_only_where_unified_memory_needs_it(
+    fake_runtime, monkeypatch, kind, free_gib, total_gib, from_file
+):
+    from core.inference.diffusion_memory import DeviceMemory
+    memory = DeviceMemory("cuda", "cuda", kind, int(free_gib * 1024), int(total_gib * 1024))
+    assert _h3_unified_guard(monkeypatch, memory) is from_file
+
+
+def test_h3_unified_refusal_names_what_the_smallest_placement_needs(fake_runtime, monkeypatch):
+    from core.inference.diffusion_memory import DeviceMemory
+
+    small = DeviceMemory("cuda", "cuda", "unified_memory", 30 * 1024, 62 * 1024)
+    with pytest.raises(RuntimeError, match = "unified memory") as exc:
+        _h3_unified_guard(monkeypatch, small)
+    # Denoiser 20.3, both VAEs 6.2 and the conditioner's read buffers 3.0, not the 57 GB of the whole set.
+    needed = int(re.search(r"needs about (\d+) GB", str(exc.value)).group(1))
+    assert 28 <= needed <= 31
+    # A conditioner that cannot be read by layer still needs the whole set.
+    with pytest.raises(RuntimeError) as exc:
+        _h3_unified_guard(
+            monkeypatch,
+            DeviceMemory("cuda", "cuda", "unified_memory", 45 * 1024, 62 * 1024),
+            te_scheme = "q4_k_m",
+        )
+    assert int(re.search(r"needs about (\d+) GB", str(exc.value)).group(1)) > 40
+
+
+@pytest.mark.parametrize("te_in_memory", [False, True])
+def test_h3_unified_guard_does_not_plan_around_an_encoder_already_in_memory(
+    fake_runtime, monkeypatch, te_in_memory
+):
+    """A hosted denoiser that fell back to bf16 is priced beside the encoder that was already loaded."""
+    import core.inference.video as video_mod
+
+    fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
+    monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", _unified_snapshot(128))
+
+    def guard():
+        return VideoBackend._raise_on_modular_unified_shortfall(
+            fam,
+            target = types.SimpleNamespace(device = "mps", supports_model_cpu_offload = True),
+            dtype = sys.modules["torch"].bfloat16,
+            device = "mps",
+            memory_mode = None,
+            scheme = None,
+            te_scheme = "int8",
+            te_in_memory = te_in_memory,
+        )
+
+    if te_in_memory:
+        with pytest.raises(RuntimeError, match = "unified memory"):
+            guard()
+    else:
+        assert guard() is True
+
+
+def test_h3_load_refuses_a_dense_denoiser_beside_a_resident_encoder(fake_runtime, monkeypatch):
+    import core.inference.diffusion_prequant as prequant_mod
+    import core.inference.video as video_mod
+    import core.inference.video_minimax_h3_te as te_mod
+
+    class Pipe:
+        def get_component_spec(self, _name):
+            return types.SimpleNamespace(pretrained_model_name_or_path = "MiniMaxAI/MiniMax-H3")
+
+        def update_components(self, **_kwargs):
+            pass
+
+        def load_components(self, **_kwargs):
+            pytest.fail("the dense denoiser must not be opened")
+
+    from_file = []
+
+    def load_encoder(*_a, **kwargs):
+        from_file.append(bool(kwargs.get("from_file")))
+        return object()
+
+    diffusers = types.SimpleNamespace(
+        ComponentsManager = lambda: object(),
+        ModularPipeline = types.SimpleNamespace(from_pretrained = lambda *_a, **_kw: Pipe()),
+        MiniMaxH3Transformer3DModel = object,
+    )
+    monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", _unified_snapshot(128))
+    monkeypatch.setattr(video_mod, "precision_fallback_allowed", lambda: True)
+    monkeypatch.setattr(
+        prequant_mod,
+        "resolve_prequant_source",
+        lambda *_a, **_kw: types.SimpleNamespace(location = "unsloth/MiniMax-H3-FP8"),
+    )
+    monkeypatch.setattr(prequant_mod, "load_prequantized_transformer", lambda *_a, **_kw: None)
+    monkeypatch.setattr(te_mod, "load_h3_quantized_text_encoder", load_encoder)
+    fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
+    with pytest.raises(RuntimeError, match = "unified memory"):
+        VideoBackend()._load_h3_modular_pipeline(
+            diffusers = diffusers,
+            torch = sys.modules["torch"],
+            fam = fam,
+            repo_id = fam.base_repo,
+            base = fam.base_repo,
+            kind = "pipeline",
+            dtype = sys.modules["torch"].bfloat16,
+            device = "mps",
+            hf_token = None,
+            memory_mode = None,
+            transformer_quant = "fp8",
+            text_encoder_quant = "int8",
+            target = types.SimpleNamespace(device = "mps", supports_model_cpu_offload = True),
+        )
+    assert from_file == [False]
+
+
+@pytest.mark.parametrize("total_gib, from_file", [(64, True), (128, False)])
+@pytest.mark.parametrize("device", ["cuda", "mps"])
+def test_h3_unified_load_places_everything_but_the_conditioner(
+    fake_runtime, monkeypatch, total_gib, from_file, device
+):
+    import core.inference.diffusion_prequant as prequant_mod
+    import core.inference.video as video_mod
+    import core.inference.video_minimax_h3_te as te_mod
+    from core.inference.diffusion_device import DiffusionDeviceTarget
+    from core.inference.diffusion_memory import DeviceMemory
+
+    torch = sys.modules["torch"]
+    torch.device = lambda name: types.SimpleNamespace(type = str(name).split(":")[0], index = None)
+    memory = DeviceMemory(
+        device, device, "unified_memory", int(total_gib * 0.8 * 1024), total_gib * 1024
+    )
+    order: list = []
+    stream = types.SimpleNamespace(place = lambda where: order.append(("place", where)))
+    encoder = types.SimpleNamespace()
+
+    def load_encoder(*_a, **kwargs):
+        order.append(("encoder", bool(kwargs.get("from_file"))))
+        if kwargs.get("from_file"):
+            encoder._unsloth_h3_te_file = stream
+        return encoder
+
+    class Pipe(_FakeModularPipe):
+        def get_component_spec(self, _name):
+            return types.SimpleNamespace(pretrained_model_name_or_path = "MiniMaxAI/MiniMax-H3")
+
+        def update_components(self, **kwargs):
+            for name, value in kwargs.items():
+                setattr(self, name, value)
+
+        def to(self, where):
+            order.append(("to", where))
+            return self
+
+    manager = _FakeComponentsManager()
+    diffusers = sys.modules["diffusers"]
+    diffusers.ComponentsManager = lambda: manager
+    diffusers.ModularPipeline = types.SimpleNamespace(from_pretrained = lambda *_a, **_kw: Pipe())
+    diffusers.MiniMaxH3Transformer3DModel = object
+    monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", lambda _target: memory)
+    monkeypatch.setattr(
+        prequant_mod,
+        "resolve_prequant_source",
+        lambda *_a, **_kw: types.SimpleNamespace(location = "unsloth/MiniMax-H3-FP8"),
+    )
+    monkeypatch.setattr(
+        prequant_mod, "load_prequantized_transformer", lambda *_a, **_kw: _FakeTransformer()
+    )
+    monkeypatch.setattr(te_mod, "load_h3_quantized_text_encoder", load_encoder)
+    monkeypatch.setattr(prequant_mod, "pin_prequantized_module", lambda *_a, **_kw: True)
+    fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
+    backend = VideoBackend()
+    backend._load_h3_modular_pipeline(
+        diffusers = diffusers,
+        torch = torch,
+        fam = fam,
+        repo_id = fam.base_repo,
+        base = fam.base_repo,
+        kind = "pipeline",
+        dtype = torch.bfloat16,
+        device = device,
+        hf_token = None,
+        memory_mode = None,
+        transformer_quant = "fp8",
+        text_encoder_quant = "int8",
+        target = DiffusionDeviceTarget(
+            device = device,
+            dtype = torch.bfloat16,
+            backend = device,
+            vendor = "nvidia" if device == "cuda" else "apple",
+            supports_model_cpu_offload = True,
+            supports_default_torch_compile = False,
+            supports_pinned_transfer = False,
+        ),
+    )
+    state = backend._state
+    assert state.te_from_file is from_file
+    assert order[0] == ("encoder", from_file)
+    if from_file:
+        assert order[1:] == [("place", device), ("to", device)]
+        assert manager.offload is None
+        assert (state.offload_policy, state.denoiser_pinned, state.te_streamed) == (
+            "none",
+            True,
+            True,
+        )
+        assert "read from its file" in json.dumps(state.resolved, default = str)
+    else:
+        # Free memory is unreadable here, so this is the rotation an unreadable card has always taken.
+        assert ("place", device) not in order
+        assert manager.offload is not None
 
 
 @pytest.mark.parametrize("total_gib, fallback_fits", [(128, False), (160, True)])
@@ -15517,3 +15938,64 @@ def test_h3_replacement_audio_full_selection_agrees_with_no_trim(monkeypatch):
     full = resolve(trim_start_seconds = 0.0, trim_end_seconds = 3.0)
     assert full.shape == (96000, 2)
     assert np.array_equal(resolve(), full)
+
+
+@pytest.mark.parametrize(
+    "filename, speed, offered, prebuilt",
+    [
+        ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", None, True, True),
+        # max compiles the blocks: its load builds no INT8 checks
+        ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", "max", True, False),
+        (
+            "ltx-2.5-22b-dev-UD-Q4_K_XL.gguf",
+            None,
+            False,
+            False,
+        ),  # the INT8 build was measured on the distilled DiT only
+    ],
+)
+def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
+    fake_runtime, tmp_path, monkeypatch, filename, speed, offered, prebuilt
+):
+    from core.inference import diffusion_autoopt as autoopt
+    from core.inference import diffusion_gguf_w8a8, video_ltx25
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
+    seen: list = []
+
+    def _install(
+        transformer,
+        family,
+        target,
+        *,
+        requested = None,
+        logger = None,
+    ):
+        seen.append((family.name, requested))
+        return 288
+
+    monkeypatch.setattr(diffusion_gguf_w8a8, "install", _install)
+    monkeypatch.setattr(
+        video_ltx25, "load_ltx25_transformer", lambda *_a, **_kw: _FakeTransformer()
+    )
+    monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
+    (tmp_path / filename).write_bytes(b"weights")
+    early: list = []
+    monkeypatch.setattr(
+        diffusion_gguf_w8a8,
+        "early_build_spec",
+        lambda fam, target, requested: early.append(requested),
+    )
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = filename,
+        base_repo = "Lightricks/LTX-2.5-Diffusers",
+        family_override = "ltx-2.5",
+        speed_mode = speed,
+        _load_token = backend._load_token,
+    )
+    assert status["loaded"] is True
+    assert seen == ([("ltx-2.5", None)] if offered else [])
+    assert early == ([None] if prebuilt else [])
+    assert ("gguf_int8_matmul" in status["speed_optims"]) is offered

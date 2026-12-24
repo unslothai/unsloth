@@ -218,12 +218,12 @@ def _backend_tests():
 
 
 @pytest.fixture
-def zimage(monkeypatch, tmp_path):
+def zimage(monkeypatch, tmp_path, safe_torch_swap):
     """A loaded fake Z-Image backend whose pipe OOMs above two images in one forward."""
     from contextlib import contextmanager
 
     tests = _backend_tests()
-    with contextmanager(tests.fake_runtime.__wrapped__)(monkeypatch):
+    with contextmanager(tests.fake_runtime.__wrapped__)(monkeypatch, safe_torch_swap):
         backend = tests._load_zimage_backend(tmp_path)
         pipe = tests._CountingPipe(max_images = 2)
         object.__setattr__(backend._state, "pipe", pipe)

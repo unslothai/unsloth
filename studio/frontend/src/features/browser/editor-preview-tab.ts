@@ -7,7 +7,7 @@ export function toggleEditorPreviewTab(): void {
   const state = useBrowserStore.getState();
   const front = state.tabs.find((tab) => tab.id === state.activeTabId);
   if (state.open && front && isEditorPreviewTab(front)) {
-    state.closeTab(front.id);
+    state.closeTab(front.id, true);
     return;
   }
   state.openInternal("editor");

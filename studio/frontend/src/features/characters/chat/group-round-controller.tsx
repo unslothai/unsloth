@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { markAutomaticRunStart } from "@/components/assistant-ui/automatic-run-start";
 import { threadAutoReads } from "@/features/chat/voice/speech-routing";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -66,7 +67,10 @@ export function GroupRoundController() {
         }
       }
       advancing.delete(threadId);
-      if (aui.threads().getState().mainThreadId === threadId && !aui.thread().getState().isRunning) ask(next, name);
+      if (aui.threads().getState().mainThreadId === threadId && !aui.thread().getState().isRunning) {
+        markAutomaticRunStart(aui.threadListItem().getState().id);
+        ask(next, name);
+      }
     };
     timer = window.setTimeout(advance, SETTLE_MS);
     // Leaving the chat ends the round here, so it must not hold the queue either.

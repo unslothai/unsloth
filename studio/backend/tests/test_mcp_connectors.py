@@ -659,6 +659,40 @@ def test_servers_from_other_apps_are_listed_without_secrets_and_imported(
     assert routes.list_local_mcp_servers(current_subject = "u") == []
 
 
+def test_a_scanned_server_with_its_token_in_its_own_env_is_offered(studio, monkeypatch, tmp_path):
+    from core.inference import mcp_local_configs
+
+    header = "Authorization: Bearer ${AUTH_TOKEN}"
+    url = "https://remote.example/mcp"
+    server = {"command": "npx", "args": ["mcp-remote", url, "--header", header]}
+    (tmp_path / ".cursor").mkdir()
+    (tmp_path / ".cursor" / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"cursor": {**server, "env": {"AUTH_TOKEN": "own"}}}})
+    )
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text(
+        f"[mcp_servers.codex]\ncommand = 'npx'\nargs = {json.dumps(server['args'])}\n"
+        "env = { AUTH_TOKEN = 'own', OTHER = '1' }\n"
+    )
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("CODEX_HOME", raising = False)
+    monkeypatch.setenv("AUTH_TOKEN", "studio")
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+
+    scan = routes.scan_local_servers(current_subject = "u")
+    assert scan["warnings"] == []
+    assert sorted(item["name"] for item in scan["servers"]) == ["codex", "cursor"]
+    for item in scan["servers"]:
+        request = routes.McpLocalImportRequest(
+            source = item["source"], names = [item["name"]], revision = item["revision"]
+        )
+        result = asyncio.run(routes.import_local_mcp_servers(request, current_subject = "u"))
+        row = mcp_servers_db.get_server(result.created[0].id)
+        assert mcp_client.parse_stdio_command(row["url"])[-1] == header
+        assert json.loads(row["headers_json"])["AUTH_TOKEN"] == "own"
+    assert routes.scan_local_servers(current_subject = "u")["servers"] == []
+
+
 def test_pasted_configs_fill_environment_references_only_for_a_local_owner(studio, monkeypatch):
     from core.inference.mcp_config_import import parse_mcp_config
 
@@ -2087,6 +2121,257 @@ def test_discord_bot_chat_and_access(provider_api):
     assert "turned off" in _chat(row.id, "read_messages", channel_id = "456")
 
 
+def test_discord_files_embeds_and_stickers_reach_the_model(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import http
+
+    server = _add(
+        display_name = "Discord",
+        url = mcp_connectors.DISCORD_URL,
+        connector_id = "discord",
+        headers = {"Authorization": "Bot test-bot"},
+    ).id
+    cdn = "https://cdn.discordapp.com/attachments/456/9/q3-report.pdf?ex=6a&is=6b&hm=" + "c" * 64
+
+    def message(
+        i,
+        content = "",
+        **extra,
+    ):
+        return {
+            "id": str(i),
+            "timestamp": f"2026-12-21T10:0{i}:00+00:00",
+            "content": content,
+            "author": {"username": "bob"},
+            "attachments": [],
+            "embeds": [],
+            **extra,
+        }
+
+    report = {
+        "id": "9",
+        "filename": "q3-report.pdf",
+        "size": 182044,
+        "content_type": "application/pdf",
+        "url": cdn,
+        "proxy_url": cdn.replace("cdn.discordapp.com", "media.discordapp.net"),
+    }
+    files = message(6, attachments = [report, {**report, "id": "10", "filename": "chart.png"}])
+    build = "https://ci.example/1?sig=" + "a" * 400
+    embed = message(
+        5,
+        embeds = [
+            {
+                "type": "rich",
+                "title": "Build failed",
+                "description": "x" * 4000,
+                "url": build,
+                "color": 1,
+            }
+        ],
+    )
+    sticker = message(4, sticker_items = [{"id": "7", "name": "Wave", "format_type": 1}])
+    link = message(
+        3,
+        "see https://example.com",
+        embeds = [{"type": "link", "title": "Example", "url": "https://example.com"}],
+    )
+    text = message(2, "here is the report")
+    blank = message(1)
+    pages = {"page": [files, embed, sticker, link, text, blank]}
+    original = provider_api.handle
+
+    def handle(request):
+        if request.url.path == "/api/v10/channels/456/messages":
+            provider_api.requests.append(request)
+            return http.Response(200, json = pages["page"])
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+
+    def plain(row):
+        return {**{k: row[k] for k in ("id", "timestamp", "content")}, "author": "bob"}
+
+    shown_files = [
+        {"filename": name, "content_type": "application/pdf", "size": 182044}
+        for name in ("q3-report.pdf", "chart.png")
+    ]
+    shown_embed = {
+        "title": "Build failed",
+        "description": "x" * 300,
+        "url": build,
+    }
+    raw = _chat(server, "read_messages", channel_id = "456")
+    assert "hm=" not in raw and "discordapp" not in raw
+    assert json.loads(raw) == [
+        {**plain(files), "attachments": shown_files},
+        {**plain(embed), "embeds": [shown_embed]},
+        {**plain(sticker), "stickers": ["Wave"]},
+        plain(link),
+        plain(text),
+        plain(blank),
+    ]
+
+    pages["page"] = [files, embed, sticker, blank]
+    raw = _chat(server, "read_messages", channel_id = "456")
+    assert "hm=" not in raw and "discordapp" not in raw
+    assert json.loads(raw) == {
+        "notice": "No text available.",
+        "message_count": 4,
+        "visible_attachments": 2,
+        "messages": [
+            {**plain(files), "attachments": shown_files},
+            {**plain(embed), "embeds": [shown_embed]},
+            {**plain(sticker), "stickers": ["Wave"]},
+        ],
+    }
+
+    pages["page"] = [sticker, blank]
+    assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
+        "notice": "No text available. Check Message Content Intent and Read Message History.",
+        "message_count": 2,
+        "visible_attachments": 0,
+        "messages": [{**plain(sticker), "stickers": ["Wave"]}],
+    }
+
+    alert = message(9, embeds = [{"type": "rich", "fields": [{"name": "Status", "value": "firing"}]}])
+    poll = message(8, poll = {"question": {"text": "Lunch?"}, "answers": []})
+    chart = {"type": "rich", "image": {"url": cdn}}
+    picture = message(7, embeds = [chart, {"type": "rich", "footer": {"text": "v1"}}])
+    pages["page"] = [alert, poll, picture, blank]
+    assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
+        "notice": "No text available.",
+        "message_count": 4,
+        "visible_attachments": 0,
+        "messages": [
+            {**plain(alert), "embeds": [{"fields": "Status: firing"}]},
+            {**plain(poll), "poll": "Lunch?"},
+            {**plain(picture), "embeds": [{"type": "image"}, {"type": "rich"}]},
+        ],
+    }
+
+    sent = {"timestamp": "2026-12-20T10:00:00+00:00", "content": "see attached"}
+    forward = message(7, message_snapshots = [{"message": {**sent, "attachments": [report]}}])
+    hidden = message(6, message_snapshots = [{"message": {**sent, "content": ""}}])
+    pages["page"] = [forward, hidden]
+    raw = _chat(server, "read_messages", channel_id = "456")
+    assert "hm=" not in raw and "discordapp" not in raw
+    assert json.loads(raw) == [
+        {**plain(forward), "forwarded": [{**sent, "attachments": shown_files[:1]}]},
+        plain(hidden),
+    ]
+
+    pages["page"] = [blank]
+    assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
+        "notice": "No text available. Check Message Content Intent and Read Message History.",
+        "message_count": 1,
+        "visible_attachments": 0,
+        "before": "1",
+    }
+
+
+def test_telegram_files_and_media_reach_the_model(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN, http
+
+    server = _add(
+        display_name = "Telegram",
+        url = mcp_connectors.TELEGRAM_URL,
+        connector_id = "telegram",
+        headers = {"Authorization": "Bot " + TELEGRAM_TOKEN},
+    ).id
+    file = {"file_id": "BQACAgQAAxkBAAIBB2", "file_unique_id": "AgADdQ", "file_size": 48213}
+    pdf = {**file, "file_name": "invoice_march.pdf", "mime_type": "application/pdf"}
+    gif = {**file, "file_name": "cat.mp4", "mime_type": "video/mp4", "duration": 3}
+    song = {"duration": 201, "performer": "Nina", "title": "Song", "file_name": "s.mp3"}
+    sizes = [{**file, "width": 90, "height": 67}, {**file, "width": 1280, "height": 960}]
+    place = {"latitude": 52.52, "longitude": 13.4}
+    shown_pdf = {"type": "document", "file_name": "invoice_march.pdf"}
+    kinds = [
+        ({"text": "hi, sending the invoice now"}, None),
+        ({"document": pdf}, shown_pdf),
+        ({"document": pdf, "caption": "March"}, shown_pdf),
+        ({"photo": sizes}, {"type": "photo"}),
+        ({"photo": sizes, "caption": "the receipt"}, {"type": "photo"}),
+        ({"voice": {**file, "duration": 7}}, {"type": "voice", "duration": 7}),
+        (
+            {"video": {**file, "duration": 12, "width": 640, "file_name": "demo.mp4"}},
+            {"type": "video", "file_name": "demo.mp4", "duration": 12},
+        ),
+        (
+            {"video_note": {**file, "length": 240, "duration": 5}},
+            {"type": "video_note", "duration": 5},
+        ),
+        ({"audio": {**file, **song}}, {"type": "audio", **song}),
+        (
+            {"animation": {**gif, "width": 320}, "document": gif},
+            {"type": "animation", "file_name": "cat.mp4", "duration": 3},
+        ),
+        (
+            {"sticker": {**file, "type": "regular", "emoji": "👍"}},
+            {"type": "sticker", "emoji": "👍"},
+        ),
+        (
+            {"contact": {"phone_number": "+15550100", "first_name": "Cy", "user_id": 5}},
+            {"type": "contact", "first_name": "Cy", "phone_number": "+15550100"},
+        ),
+        ({"location": {**place, "horizontal_accuracy": 9.5}}, {"type": "location", **place}),
+        (
+            {
+                "venue": {"location": place, "title": "HQ", "address": "1 Main St"},
+                "location": place,
+            },
+            {"type": "venue", "title": "HQ", "address": "1 Main St"},
+        ),
+        (
+            {"poll": {"id": "9", "question": "Lunch?", "options": [{"text": "Yes"}]}},
+            {"type": "poll", "question": "Lunch?"},
+        ),
+        (
+            {"checklist": {"title": "Launch", "tasks": [{"id": 1, "text": "Ship"}]}},
+            {"type": "checklist", "title": "Launch"},
+        ),
+        (
+            {"game": {"title": "Chess", "description": "d", "photo": sizes}},
+            {"type": "game", "title": "Chess"},
+        ),
+        ({"paid_media": {"star_count": 5, "paid_media": []}}, {"type": "paid_media"}),
+        ({"story": {"chat": {"id": 1, "type": "private"}, "id": 3}}, {"type": "story"}),
+    ]
+    chat = {"id": 4242, "type": "private", "first_name": "Ann", "username": "ann_l"}
+    updates = [
+        {
+            "update_id": i,
+            "message": {"message_id": i, "date": i, "chat": chat, "from": chat, **body},
+        }
+        for i, (body, _) in enumerate(kinds, 1)
+    ]
+    original = provider_api.handle
+
+    def handle(request):
+        if request.url.path.endswith("/getUpdates"):
+            return http.Response(200, json = {"ok": True, "result": updates})
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+    raw = _chat(server, "read_messages", limit = 50)
+    assert "file_id" not in raw and "BQACAgQAAxkBAAIBB2" not in raw and TELEGRAM_TOKEN not in raw
+    rows = json.loads(raw)[::-1]
+    shown_chat = {k: chat[k] for k in ("id", "type", "username", "first_name")}
+    for i, (row, (body, attachment)) in enumerate(zip(rows, kinds, strict = True), 1):
+        expected = {
+            "message_id": i,
+            "date": i,
+            "chat": shown_chat,
+            "from": "ann_l",
+            "text": body.get("text") or body.get("caption") or "",
+        }
+        if attachment:
+            expected["attachments"] = [attachment]
+        assert row == expected
+    assert list(rows[0]) == ["message_id", "date", "chat", "from", "text"]
+
+
 @pytest.mark.parametrize("cancel_first", [False, True])
 def test_telegram_cancelling_one_reader_keeps_the_other_polling(monkeypatch, cancel_first):
     from core.inference.mcp_providers import _Telegram
@@ -2307,6 +2592,87 @@ def test_provider_file_previews():
     assert asyncio.run(extract(b"hello", 2)) == {"text": "llo", "next_offset": None}
     with pytest.raises(ValueError):
         asyncio.run(extract(b"\x00", 0))
+
+
+def test_provider_pdf_reads_pages_past_the_web_fetch_cap(monkeypatch):
+    import fitz
+    from core.inference.mcp_provider_files import extract
+    from core.rag import parsers
+
+    parses = []
+    real = parsers.parse_pdf_bytes
+    monkeypatch.setattr(
+        parsers,
+        "parse_pdf_bytes",
+        lambda *a, **k: parses.append(k["first_page"]) or real(*a, **k),
+    )
+
+    doc = fitz.open()
+    for n in range(1, 61):
+        doc.new_page().insert_text((72, 72), [f"Key fact #{n}."] * 30)
+    data = doc.tobytes()
+    doc.close()
+
+    text, offset, reads = "", 0, 0
+    while offset is not None:
+        part = asyncio.run(extract(data, offset))
+        if not reads:
+            assert parses == [0]
+        text += part["text"]
+        offset = part["next_offset"]
+        reads += 1
+    assert reads > 1 and parses == [0, 50]
+    assert all(f"## Page {n}\n" in text and f"Key fact #{n}." in text for n in (1, 50, 51, 60))
+    assert "capped" not in text
+
+    doc = fitz.open()
+    for _ in range(51):
+        doc.new_page()
+    scanned = doc.tobytes()
+    doc.close()
+    assert asyncio.run(extract(scanned, 0)) == {
+        "text": "(PDF contains no extractable text)",
+        "next_offset": None,
+    }
+
+
+def test_provider_pdf_without_text_parses_few_batches_and_stops(monkeypatch):
+    import threading
+    from core.inference.mcp_provider_files import extract
+    from core.rag import parsers
+
+    batches = []
+
+    def blank(data, *, first_page, max_pages):
+        batches.append((first_page, max_pages))
+        return [], 5000
+
+    monkeypatch.setattr(parsers, "parse_pdf_bytes", blank)
+    asyncio.run(extract(b"%PDF-blank", 0))
+    assert len(batches) < 10
+    assert all(a + n == b for (a, n), (b, _) in zip(batches, batches[1:]))
+    assert sum(batches[-1]) >= 5000
+
+    started, release, parses = threading.Event(), threading.Event(), []
+
+    def slow(data, *, first_page, max_pages):
+        parses.append(first_page)
+        started.set()
+        release.wait(10)
+        return [], 5000
+
+    monkeypatch.setattr(parsers, "parse_pdf_bytes", slow)
+
+    async def stop():
+        task = asyncio.create_task(extract(b"%PDF-stopped", 0))
+        await asyncio.to_thread(started.wait, 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+
+    asyncio.run(stop())
+    assert parses == [0]
 
 
 @pytest.mark.parametrize("managed", [False, True])
@@ -2709,6 +3075,54 @@ def test_claude_projects_can_share_a_name_and_oauth_endpoint(studio, tmp_path, m
     assert not scan()
 
 
+@pytest.mark.parametrize(
+    "present, found",
+    [
+        (["data"], "data"),
+        (["package"], "package"),
+        (["store-data"], "store-data"),
+        (["store-package"], "store-package"),
+        (["roaming"], "roaming"),
+        (["package", "roaming"], "package"),
+        (["data", "package", "roaming"], "data"),
+        (["store-data", "store-package", "roaming"], "store-data"),
+        (["store-data", "package"], "store-data"),
+        (["empty data", "package", "roaming"], None),
+        (["empty data", "store-data"], "store-data"),
+        (["empty package", "roaming"], "roaming"),
+        ([], None),
+    ],
+)
+def test_claude_desktop_servers_are_found_in_every_windows_install(
+    tmp_path, monkeypatch, present, found
+):
+    from core.inference import mcp_local_configs
+
+    folders = {
+        "data": tmp_path / "Local/Claude-Data/Claude_pzs8sxrjxfjjc",
+        "package": tmp_path / "Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude",
+        "store-data": tmp_path / "Local/Claude-Data/AnthropicPBC.Claude_fnn82j28hfe8t",
+        "store-package": tmp_path
+        / "Local/Packages/AnthropicPBC.Claude_fnn82j28hfe8t/LocalCache/Roaming/Claude",
+        "roaming": tmp_path / "Roaming/Claude",
+    }
+    monkeypatch.setattr(mcp_local_configs.sys, "platform", "win32")
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    for name in present:
+        folders[name.removeprefix("empty ")].mkdir(parents = True)
+        if name.startswith("empty "):
+            continue
+        (folders[name] / "claude_desktop_config.json").write_text(
+            json.dumps({"mcpServers": {name: {"url": f"https://{name}.example/mcp"}}})
+        )
+    warnings = []
+    text = mcp_local_configs.read_sources(warnings).get("claude-desktop")
+    assert (list(json.loads(text)["mcpServers"]) if text else []) == ([found] if found else [])
+    assert not warnings
+
+
 def test_local_profiles_auth_and_mid_probe_change(studio, tmp_path, monkeypatch):
     from core.inference import mcp_local_configs
 
@@ -2969,6 +3383,32 @@ def test_local_provider_matches_previously_saved_endpoint(studio, tmp_path, monk
     path.write_text(json.dumps({"mcpServers": entries}))
     cards = routes.list_local_mcp_servers(current_subject = "u")
     assert next(item for item in cards if item["name"] == "work")["replacement"]
+
+
+def test_local_one_string_command_saved_whole_is_not_offered_again(studio, tmp_path, monkeypatch):
+    from core.inference import mcp_local_configs
+
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+    command = "npx @playwright/mcp@latest"
+    path = tmp_path / ".cursor/mcp.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"mcpServers": {"playwright": {"command": command}}}))
+
+    def scan():
+        cards = routes.list_local_mcp_servers(current_subject = "u")
+        return [card for card in cards if card["source"] == "cursor"]
+
+    [card] = scan()
+    url = mcp_client.join_stdio_command([command])
+    mcp_servers_db.create_server(id = "p", display_name = "playwright", url = url)
+    assert not scan()
+    payload = routes.McpLocalImportRequest(
+        source = "cursor", names = ["playwright"], revision = card["revision"]
+    )
+    result = asyncio.run(routes.import_local_mcp_servers(payload, current_subject = "u"))
+    assert result.skipped == ["playwright"] and not result.created
+    assert len(mcp_servers_db.list_servers()) == 1
 
 
 def test_resource_only_server_counts_its_reader_as_a_chat_tool(studio):

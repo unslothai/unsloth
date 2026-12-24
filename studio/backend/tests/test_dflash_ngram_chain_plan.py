@@ -23,6 +23,7 @@ import _launch_plan_harness as H  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("dflash_ngram_chain_plan")
 
+GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win")
 CHAIN = "ngram-mod,dflash:7+md"
 ALONE = "dflash:7+md"
 _TIGHT_CUT = 0.01  # below the 2.5% the chain costs on the cuda-linux 24 GB plan
@@ -70,7 +71,7 @@ def plans(tmp_path_factory):
     }
     out = {}
     for arm, (env_extra, script) in arms.items():
-        for group in ("cuda-linux", "cuda-win"):
+        for group in GROUPS:
             cdir = root / f"{arm}-{group}"
             cdir.mkdir()
             cells = _cells(group, ["auto", "mmfloor", "mmfloor_off", "mmfloor_q8", "mmfloor_user"])
@@ -121,7 +122,7 @@ def test_projector_change_stands_the_chain_down(plans, profile):
     assert argv == off_argv and summ == off_summ
 
 
-@pytest.mark.parametrize("group", ["cuda-linux", "cuda-win"])
+@pytest.mark.parametrize("group", GROUPS)
 @pytest.mark.parametrize("profile", ["auto", "mmfloor_q8"])
 def test_chain_keeps_the_projector_and_prices_its_rows(plans, group, profile):
     argv, summ = _plan(plans, "default", group, profile)
@@ -133,6 +134,18 @@ def test_chain_keeps_the_projector_and_prices_its_rows(plans, group, profile):
     assert c_off * (1 - 0.08) <= c < c_off
 
 
+@pytest.mark.parametrize(
+    "profile", ["auto", "mmfloor", "mmfloor_off", "mmfloor_q8", "mmfloor_user"]
+)
+def test_rocm_plans_muse_like_cuda(plans, profile):
+    for arm in ("default", "off", "tight"):
+        (_a, cuda), (_b, rocm) = (
+            _plan(plans, arm, g, profile) for g in ("cuda-linux", "rocm-linux")
+        )
+        for key in ("spec", "mmproj", "np", "c", "kv", "fit"):
+            assert rocm[key] == cuda[key], (arm, key)
+
+
 def _measured_cost_tokens(ctx):
     """RTX 5090, native Windows: what the chain takes over DFlash2 alone, in context tokens."""
     if 568_576 <= ctx <= 587_776:
@@ -140,7 +153,7 @@ def _measured_cost_tokens(ctx):
     return 5_632 if 200_192 <= ctx <= 232_192 else 21_400
 
 
-@pytest.mark.parametrize("group", ["cuda-linux", "cuda-win"])
+@pytest.mark.parametrize("group", GROUPS)
 @pytest.mark.parametrize("profile", ["auto", "mmfloor_user"])
 def test_chain_is_never_priced_below_its_measured_cost(plans, group, profile):
     _argv, summ = _plan(plans, "default", group, profile)

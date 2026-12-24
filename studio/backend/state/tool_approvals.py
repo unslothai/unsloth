@@ -3,6 +3,8 @@
 
 """Per-call approval gate keyed by approval_id; begin_tool_decision registers before tool_start"""
 
+import hashlib
+import hmac
 import os
 import secrets
 import sqlite3
@@ -193,6 +195,14 @@ def bind_mcp_approval(slot, tool_name: str) -> Optional[bytes]:
     identity = _current_connection(key)
     slot["mcp_connection"] = (key, identity)
     return identity
+
+
+def connection_token(identity: bytes) -> str:
+    """Keyed because it leaves the server (chat exports carry it): a bare hash would let a weak app credential be guessed offline."""
+    from auth.storage import get_or_create_identity_secret
+
+    message = b"mcp-connection:" + identity
+    return hmac.new(get_or_create_identity_secret(), message, hashlib.sha256).hexdigest()
 
 
 def _connection_changed(slot) -> bool:

@@ -1314,6 +1314,39 @@ def test_swiglu_mlp_fuses_the_product_into_the_down_quant_eager_and_compiled(
 
 
 @needs_cuda
+def test_krea2_mlp_shares_one_rotation_and_fuses_the_product(h16_rotq, monkeypatch):
+    krea2 = pytest.importorskip("diffusers.models.transformers.transformer_krea2")
+    if not cq._SWIGLU_DEVICE.get(torch.cuda.current_device()):
+        pytest.skip(reason = "the SwiGLU prologue probe refused this device, so nothing is fused")
+    monkeypatch.delenv(g8.INT8_GEMM_CONVROT_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_KREA2_SHARED_ROTQ", raising = False)
+
+    def mlp():
+        ff = krea2.Krea2SwiGLU(1024, 3072)
+        ff.gate, ff.up, ff.down = (
+            _convrot(_int8_linear(k, n, False, 2))
+            for k, n in ((1024, 3072), (1024, 3072), (3072, 1024))
+        )
+        return ff
+
+    ff, unfused = mlp(), _swapped_unfused(mlp())
+    holder = torch.nn.Sequential(ff)
+    assert g8.install(holder) == 3 and ff.__dict__.get(g8._FF_MARK)
+    x = torch.randn(1, 300, 1024, device = "cuda", dtype = torch.bfloat16)
+    x[..., 7] *= 60
+    with torch.inference_mode():
+        before, sw = cq.rotquant_call_count(), cq.swiglu_call_count()
+        out = ff(x)
+        assert cq.rotquant_call_count() == before + 2 and cq.swiglu_call_count() == sw + 1
+        ref = unfused(x)
+        assert (out.float() - ref.float()).norm() <= 0.01 * ref.float().norm()
+        gate, up = g8.shared_rotq_linears(x, (ff.gate, ff.up))
+        assert torch.equal(gate, ff.gate(x)) and torch.equal(up, ff.up(x))
+    g8.uninstall(holder)
+    assert "forward" not in ff.__dict__
+
+
+@needs_cuda
 def test_swiglu_mlp_without_the_prologue_still_shares_the_gate_value_quant(h16_rotq, monkeypatch):
     monkeypatch.delenv(g8.INT8_GEMM_CONVROT_ENV, raising = False)
     cq._SWIGLU_DEVICE[torch.cuda.current_device()] = False

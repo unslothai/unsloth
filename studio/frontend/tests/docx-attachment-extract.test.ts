@@ -330,3 +330,20 @@ test("extractDocxAttachmentText skips explicitly hidden runs", async () => {
     );
   });
 });
+
+test("reviewers' comments follow the text, each with its author and the words it is on", async () => {
+  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const comment = (id: number, author: string, text: string) => `<w:comment w:id="${id}" w:author="${author}"><w:p>${run(text)}</w:p></w:comment>`;
+  const body = `${run("Up ")}<w:commentRangeStart w:id="0"/>${run("12% &amp; more")}<w:commentRangeEnd w:id="0"/>`;
+  const file = zipSync({
+    "[Content_Types].xml": strToU8("<Types/>"),
+    "_rels/.rels": rels([["officeDocument", "word/document.xml"]]),
+    "word/document.xml": strToU8(`<w:document ${W}><w:body><w:p>${body}</w:p></w:body></w:document>`),
+    "word/_rels/document.xml.rels": rels([["comments", "comments.xml"]]),
+    "word/comments.xml": strToU8(`<w:comments ${W}>${comment(0, "Sam", "Check this")}${comment(1, "", "Fine")}${comment(2, "Kim", "")}</w:comments>`),
+  });
+  await withDocxGlobals(async () => {
+    const text = await extractDocxAttachmentText(new File([file as BlobPart], "a.docx"));
+    assert.equal(text, 'Up 12% & more\n\nComments\n[Comment by Sam on "12% & more": Check this]\n[Comment: Fine]');
+  });
+});

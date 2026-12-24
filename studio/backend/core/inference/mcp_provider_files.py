@@ -4,11 +4,21 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import math
 import posixpath
 import re
+import threading
 import zipfile
+from collections import OrderedDict
+
+_MAX_CHARS = 1_000_000
+_PDF_BATCH = 50
+# Per PDF: text so far, next page, whether pages remain. Only as much as an offset needs is parsed.
+_PDFS: OrderedDict[bytes, tuple[str, int, bool]] = OrderedDict()
+_PDFS_LOCK = threading.Lock()
+_PDFS_MAX = 8
 
 
 def _office_text(archive):
@@ -102,15 +112,50 @@ def _office_text(archive):
                 yield f"{cell.get('r')} {value}"
 
 
-def _text(data):
+def _pdf_text(
+    data,
+    end,
+    stopped = None,
+):
+    """Text up to at least one character past `end`, or all of it if shorter."""
+    from core.rag.parsers import parse_pdf_bytes
+
+    key = hashlib.sha256(data).digest()
+    batch = _PDF_BATCH
+    while not (stopped and stopped.is_set()):
+        with _PDFS_LOCK:
+            text, start, more = _PDFS.pop(key, ("", 0, True))
+            if more and len(text) <= end:
+                pages, total = parse_pdf_bytes(data, first_page = start, max_pages = batch)
+                parts = [text] if text else []
+                parts += [f"## Page {p.page_number}\n\n{t}" for p in pages if (t := p.text.strip())]
+                text, start = "\n\n".join(parts), start + batch
+                more = start < total
+                # Every parse scans the whole PDF for headings, so fixed batches would be quadratic.
+                batch *= 2
+                if len(text) > _MAX_CHARS:
+                    marker = f"\n\n... (PDF extraction text limited to {_MAX_CHARS:,} characters)"
+                    text, more = text[: _MAX_CHARS - len(marker)].rstrip() + marker, False
+            _PDFS[key] = text, start, more
+            while len(_PDFS) > _PDFS_MAX:
+                _PDFS.popitem(last = False)
+        if not more or len(text) > end:
+            return text or "(PDF contains no extractable text)"
+    return ""
+
+
+def _text(
+    data,
+    end = _MAX_CHARS,
+    stopped = None,
+):
     if data.startswith(b"%PDF-"):
-        from core.inference.tools import _extract_pdf_text
-        return _extract_pdf_text(data, max_chars = 1_000_000)
+        return _pdf_text(data, end, stopped)
     if data.startswith(b"PK\x03\x04"):
         result = io.StringIO()
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             for line in _office_text(archive):
-                if result.tell() + len(line) > 1_000_000:
+                if result.tell() + len(line) > _MAX_CHARS:
                     result.write("[Document preview truncated]")
                     break
                 result.write(line + "\n")
@@ -123,11 +168,15 @@ def _text(data):
 async def extract(data: bytes, offset: int):
     if offset < 0:
         raise ValueError("Offset must be non-negative.")
+    end = offset + 16000
+    stopped = threading.Event()
     try:
-        text = await asyncio.to_thread(_text, data)
+        text = await asyncio.to_thread(_text, data, end, stopped)
     except Exception:
         raise ValueError(
             "Could not read the file. Use UTF-8 text, PDF, DOCX or a small XLSX workbook."
         ) from None
-    end = offset + 16000
+    finally:
+        # Cancelling the await does not stop the thread.
+        stopped.set()
     return {"text": text[offset:end], "next_offset": end if end < len(text) else None}

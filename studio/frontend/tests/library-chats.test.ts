@@ -697,10 +697,10 @@ test("a chat's menu has no Open chat, and its folder sits under Export", () => {
   assert.ok(projects.indexOf("<OpenChatFolderItem item={chat} />") > projects.indexOf("Export all chats…"));
 });
 
-test("the Library's New chat is a saved chat, like the sidebar's", () => {
+test("the Library's New chat never inherits an open temporary chat, like the sidebar's", () => {
   const library = readSrc("features/library/chats/chats-library.tsx");
   const newChatIn = library.slice(library.indexOf("const newChatIn = "), library.indexOf("async function run("));
-  assert.match(newChatIn, /runtime\.setIncognito\(false\);/);
+  assert.match(newChatIn, /runtime\.setIncognito\(!id && newChatsStartTemporary\(\)\);/);
 });
 
 test("a chat among Favorites files dates from its last edit, as the Chats view does", () => {

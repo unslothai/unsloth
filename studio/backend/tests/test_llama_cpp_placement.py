@@ -4497,7 +4497,8 @@ def test_the_launch_reports_a_cpu_only_build_to_the_guard(tmp_path, monkeypatch)
         monkeypatch = monkeypatch,
     )
     cpu_build._binary_ships_no_gpu_backend = lambda _binary = None, _env = None: True
-    _launch_warns(cpu_build, gguf2)
+    _launch(cpu_build, gguf2)
+    assert "About 20 GB of this model runs from system RAM" in (cpu_build.last_load_warning or "")
 
 
 def test_an_empty_gpu_pool_abstains(tmp_path, monkeypatch):
@@ -4956,6 +4957,16 @@ def test_the_text_only_fallback_reprices_the_projector_it_dropped(tmp_path, monk
         assert backend.last_load_warning is None, warning
 
 
+def _ram_falls_once_a_server_starts(backend, monkeypatch, before_mib, after_mib):
+    started = []
+    backend._record_server_pid = started.append
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_available_system_memory_mib",
+        staticmethod(lambda: after_mib if started else before_mib),
+    )
+
+
 def test_the_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_in(
     tmp_path, monkeypatch
 ):
@@ -4963,13 +4974,7 @@ def test_the_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_i
     backend, gguf = _apu_pinned_projector_backend(
         tmp_path, monkeypatch, gguf_gb = 40.0, mmproj_gb = 8.0, avail_mib = 46 * 1024
     )
-    # Only the preflight's 46 GB reading is repriced; resident weights leave 6 GB later.
-    readings = iter([46 * 1024])
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "_available_system_memory_mib",
-        staticmethod(lambda: next(readings, 6 * 1024)),
-    )
+    _ram_falls_once_a_server_starts(backend, monkeypatch, 46 * 1024, 6 * 1024)
 
     _launch_with_text_only_fallback(backend, gguf, extra_args = ["--no-mmproj-offload"])
 
@@ -5133,7 +5138,7 @@ def test_a_model_that_fits_vram_but_not_ram_is_warned_once_it_lands_on_cpu(tmp_p
 
     warning = backend.last_load_warning or ""
     assert (
-        "does not fit in GPU memory" in warning
+        "runs from system RAM" in warning
     ), f"the CPU-only child pages the whole model from disk and says nothing about it: {warning!r}"
     assert "About 20 GB" in warning, warning
 
@@ -5288,13 +5293,7 @@ def test_the_cpu_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 24 * 1024
     )
-    # 24 GB free at the preflight, 4 GB once the 20 GB of weights are resident.
-    readings = iter([24 * 1024])
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "_available_system_memory_mib",
-        staticmethod(lambda: next(readings, 4 * 1024)),
-    )
+    _ram_falls_once_a_server_starts(backend, monkeypatch, 24 * 1024, 4 * 1024)
 
     _launch_with_vulkan_cpu_replay(backend, gguf)
 

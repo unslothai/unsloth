@@ -319,16 +319,12 @@ jobs:
           BASE_URL: http://127.0.0.1:18895
         run: python tests/studio/studio_api_smoke.py
 
-      # The update phase reuses this install, and uninstall.ps1 must delete every file, so leftover
-      # llama-server.exe or studio processes after a bash kill are stopped here or fail.
       - name: Stop API-phase Unsloth
         id: api_stop
         if: always()
         shell: pwsh
         run: |
-          # The PID goes to bash as an argument, never into its source.
-          if ($env:STUDIO_PID -match '^[0-9]+$') { & bash -c 'kill "$1" 2>/dev/null || true' _ $env:STUDIO_PID }
-          Start-Sleep -Seconds 2
+          # Never `bash -c kill $STUDIO_PID` here: that has killed this very shell (exit 143).
           # Matches anything run from ~/.unsloth on a path boundary, not ~/.unsloth-backup.
           $root = (Join-Path $env:USERPROFILE '.unsloth').TrimEnd('\', '/')
           function Get-UnslothProcess {
@@ -336,7 +332,7 @@ jobs:
               Where-Object { $_.Path -and ($_.Path -ieq $root -or $_.Path -ilike "$root\*") }
           }
           Get-UnslothProcess | ForEach-Object {
-            Write-Host "stopping leftover $($_.ProcessName) (pid $($_.Id)): $($_.Path)"
+            Write-Host "stopping $($_.ProcessName) (pid $($_.Id)): $($_.Path)"
             Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
           }
           Start-Sleep -Seconds 2

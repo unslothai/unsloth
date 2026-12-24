@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Cards and free RAM on which an image or video model was run, where the picker's own rule says it does not fit.
+
+Torch-free: ``/api/system`` polls it."""
+
+from __future__ import annotations
+
+import os
+import sys
+
+_H3_IMAGE = "minimaxai/minimax-h3-image"
+_QWEN_TURBO = "qwen/qwen-image-2.1-turbo"
+_LTX25 = "lightricks/ltx-2.5-diffusers"
+
+# repo id (lower case) -> (card GiB, free system RAM GiB). All with an int8 DiT.
+_NVIDIA = {
+    # Measured draw on system RAM: 20 GiB on an RTX 4060 Ti 16 GB (29 GiB free, 3 pictures edited), 4 GiB more on a
+    # 12 GB card, which streams 47 of 50 blocks instead of 36. The rows leave about 3.5 GiB.
+    _H3_IMAGE: ((11.5, 28.0), (15.5, 24.0)),
+    # RTX 5070 and RTX 3060 12 GB with 9.8 GiB free: at least 2.8 GiB stayed free (#25001).
+    _QWEN_TURBO: ((11.5, 10.0),),
+    # L4 (22.5 GiB) in a 53 GB machine: 22.0 GiB of the card.
+    _LTX25: ((22.0, 50.0),),
+}
+# By chip, since other Radeon generations were not run.
+_RADEON = {
+    # RX 9060 XT 16 GB in a PC with 31 GB, 26.5 GiB of it free (#25151).
+    "gfx1200": {_H3_IMAGE: ((15.5, 27.0),), _QWEN_TURBO: ((15.5, 27.0),)},
+    # R9700 32 GB: H3-Image in a PC with 30 GB (#25309), LTX-2.5 only in one with 121 GB (#25273).
+    "gfx1201": {_H3_IMAGE: ((31.0, 29.0),), _LTX25: ((31.0, 110.0),)},
+}
+# Integrated GPUs that sit beside a card; the picker never offers these rows on shared memory.
+_INTEGRATED = frozenset("gfx90c gfx1035 gfx1036 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153".split())
+
+
+def _radeon_rows() -> dict:
+    """None on a PC with different cards: the one a load lands on may not be the one that was run."""
+    from utils.hardware import hardware
+    from utils.hardware.amd import amd_kfd_gpu_gfx_targets
+
+    if not hardware.IS_ROCM:
+        return {}
+    chips = set(amd_kfd_gpu_gfx_targets() or ()) - _INTEGRATED
+    return _RADEON.get(chips.pop(), {}) if len(chips) == 1 else {}
+
+
+def measured_fit_tiers(nvidia: bool = False) -> dict[str, list[dict]]:
+    """Extra picker tiers per repo. Only where they were measured: Linux, not WSL2 and not Windows, which counts a
+    mapped file as used memory."""
+    if not sys.platform.startswith("linux"):
+        return {}
+    from utils.paths.path_utils import _is_wsl
+
+    from .video_minimax_h3 import H3_DIFFUSERS_FIT_TIERS_ENV
+
+    flag = os.environ.get(H3_DIFFUSERS_FIT_TIERS_ENV, "1").strip().lower()
+    if flag in ("0", "false", "no", "off") or _is_wsl():
+        return {}
+    return {
+        repo: [
+            {
+                "gpu_gb": card,
+                "system_ram_gb": ram,
+                "requires_quantised_streaming": nvidia and repo == _LTX25,
+                # Radeon runs int8 through its own kernels; its scheme list is always empty.
+                "requires_dense_quant": nvidia,
+            }
+            for card, ram in rows
+        ]
+        for repo, rows in (_NVIDIA if nvidia else _radeon_rows()).items()
+    }

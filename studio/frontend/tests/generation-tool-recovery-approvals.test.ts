@@ -123,6 +123,24 @@ test("a call that parked BEFORE the tab closed is re-raised from the seed", asyn
   ]);
 });
 
+test("a re-raised approval keeps the app connection it was asked on", async () => {
+  const connections: (string | undefined)[] = [];
+  const hooks = {
+    register: (_part: string, _approval: string, _session: string, _tool?: string, connection?: string) =>
+      void connections.push(connection),
+    resolve: () => {},
+  };
+  const carried: { at: number; part: unknown }[] = [];
+  const start = parkedStart("appr-1");
+  Object.assign(start._toolEvent, { tool_name: "mcp__srv__whoami", mcp_connection: "conn-a" });
+  createGenerationToolRecovery(carried, "run-1", 0, hooks).apply(start, 0, 1, "sess-1");
+
+  const saved = JSON.parse(JSON.stringify(carried));
+  await createGenerationToolRecovery(saved, "run-1", 1, hooks).armSeededApprovals("sess-1");
+
+  assert.deepEqual(connections, ["conn-a", "conn-a"]);
+});
+
 test("a finished card is never re-armed from the seed", async () => {
   const spy = spyConfirmations();
   const carried = [
