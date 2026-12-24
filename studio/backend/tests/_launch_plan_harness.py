@@ -761,6 +761,9 @@ def cells(full = None):
         (64, "pin_oi_lib_off"),
     ):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 8, 4, ram, profile)
+    for profile in ("pin_oi_lib", "pin_oi_lib_no_keep", "pin_oi_lib_off"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 32, profile)
+    add("cuda-win", "gemma4_26b_a4b_q4kxl", 10, 4, 32, "pin_oi_lib")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     add("rocm-linux", "qwen38_27b_q4kxl", 24, 4, 64, "pin_oi_lib")
     for group in ("rocm-linux", "cuda-linux"):
@@ -2529,16 +2532,38 @@ def flag(a, *names):
     return hit
 
 
+# match / min / max tokens of the ngram-mod that a bare --spec-default turns on (llama.cpp common/arg.cpp).
+SPEC_DEFAULT_NGRAM_MOD = {"match": "24", "min": "48", "max": "64"}
+
+
+def spec_summary(a):
+    st = flag(a, "--spec-type")
+    kinds = [] if st in (None, "none") else st.replace("draft-", "").split(",")
+    default = "--spec-default" in a
+    ngram = default or "ngram-mod" in kinds
+    kinds = [k for k in kinds if k != "ngram-mod"]
+    out = []
+    if ngram:
+        absent = SPEC_DEFAULT_NGRAM_MOD if default else {}
+        knobs = (
+            str(flag(a, f"--spec-ngram-mod-n-{k}") or absent.get(k, "-"))
+            for k in ("match", "min", "max")
+        )
+        out.append("ngram-mod:" + "/".join(knobs) + ("+default" if default else ""))
+    if kinds:
+        out.append(
+            ",".join(kinds)
+            + ":%s" % (flag(a, "--spec-draft-n-max") or "dflt")
+            + ("+md" if flag(a, "-md", "--model-draft") else "")
+        )
+    return ",".join(out) or "none"
+
+
 def summary(row, models_dir = None):
     if not row.get("argv"):
         return "NO LAUNCH " + (row.get("error") or "")[:120].replace("\n", " ")
     a = normalize(row["argv"], models_dir)
-    st = flag(a, "--spec-type")
-    spec = "none" if st in (None, "none") else st.replace("draft-", "")
-    if spec != "none":
-        spec += ":" + str(flag(a, "--spec-draft-n-max") or "dflt")
-        if flag(a, "-md", "--model-draft"):
-            spec += "+md"
+    spec = spec_summary(a)
     mmproj = flag(a, "--mmproj")
     parts = [
         "c=%s" % flag(a, "-c", "--ctx-size"),

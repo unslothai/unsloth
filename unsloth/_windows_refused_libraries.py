@@ -4,7 +4,9 @@
 """Windows: keeps `import unsloth` alive when Smart App Control refuses a library. Stdlib only; Studio loads it by path."""
 
 import copy
-import importlib
+import hashlib
+import importlib.machinery
+import importlib.util
 import os
 import re
 import sys
@@ -222,6 +224,47 @@ def _check_hf_xet(runtime):
     runtime.is_package_available = is_package_available
 
 
+def _signed_helper(name, source):
+    suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
+    place = importlib.util.find_spec("unsloth_triton_helper")
+    if place is None or not place.origin:
+        return None
+    source = source.encode() if isinstance(source, str) else source
+    source = source.replace(b"\r\n", b"\n")
+    libhip = _LIBHIP.search(source)
+    if libhip:  # Triton writes the path of AMD's library into the source; the signed file asks for it instead
+        os.environ["UNSLOTH_TRITON_LIBHIP"] = libhip[1].decode().replace("\\\\", "\\")
+        source = source.replace(libhip[1], b"/*py_libhip_search_path*/", 1)
+    folder = hashlib.sha256(source).hexdigest()[:16]
+    file = os.path.join(os.path.dirname(place.origin), folder, name + suffix)
+    return file if os.path.isfile(file) else None
+
+
+def _use_signed_triton_helper(build):
+    # Triton 3.8 and later compile through _compile_so; 3.7 through compile_module_from_src.
+    entry = "_compile_so" if hasattr(build, "_compile_so") else "compile_module_from_src"
+    original = getattr(build, entry, None)
+    if original is None or getattr(original, _MARK, False):
+        return
+
+    def compile_module(src, *args, **kwargs):
+        name = kwargs.get("name", args[0] if args else None)
+        if name in COMPILED_HERE and kwargs.get("load_module", True):
+            try:
+                file = _signed_helper(name, src)
+                if file is not None:
+                    spec = importlib.util.spec_from_file_location(name, file)
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    return module
+            except Exception as error:
+                _say(f"Triton builds its helper here, the signed one does not load: {error}")
+        return original(src, *args, **kwargs)
+
+    setattr(compile_module, _MARK, True)
+    setattr(build, entry, compile_module)
+
+
 def _execute(name, run, module):
     # Python drops a module from sys.modules when its import fails, so the absent ones go back in.
     sys.modules.update(_absent)
@@ -234,6 +277,8 @@ def _execute(name, run, module):
     else:
         if name == _HUB_RUNTIME:
             _check_hf_xet(module)
+        elif name == _TRITON_BUILD:
+            _use_signed_triton_helper(module)
         return
     if name == "torch":
         if not isinstance(refused, OSError) or not is_refusal(refused):
@@ -253,6 +298,8 @@ def _execute(name, run, module):
 
 
 _HUB_RUNTIME = "huggingface_hub.utils._runtime"
+_TRITON_BUILD = "triton.runtime.build"
+_LIBHIP = re.compile(rb'hipLibSearchPaths\[\] = \{"([^"]*)"\}')
 
 
 class _Loader:
@@ -287,7 +334,8 @@ class _Finder:
         target = None,
     ):
         if not (
-            name == "torch" or name == _HUB_RUNTIME or name.startswith(("transformers.", "trl."))
+            name in ("torch", _HUB_RUNTIME, _TRITON_BUILD)
+            or name.startswith(("transformers.", "trl."))
         ):
             return None
         if getattr(self.busy, "name", None) == name:  # asked by another finder that asks them all
@@ -332,5 +380,7 @@ def install():
     _wrap_ctypes(ctypes)
     if _HUB_RUNTIME in sys.modules:
         _check_hf_xet(sys.modules[_HUB_RUNTIME])
+    if _TRITON_BUILD in sys.modules:
+        _use_signed_triton_helper(sys.modules[_TRITON_BUILD])
     sys.meta_path.insert(0, _Finder())
     return True

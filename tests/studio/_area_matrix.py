@@ -107,6 +107,10 @@ _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(f"{m}:api_monitor=2.5" for m in _GLASS_MODES)
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
 
+# Without this wait, a recheck's fresh-page warm-up is billed to the failing area.
+QUIET_SAMPLE_MS, QUIET_SAMPLES, QUIET_SCRIPT_MS = 250, 6, 40.0
+QUIET_LIMIT_MS = 20_000
+
 # After an open or close is visible: room for its animation, so its frames are in the window.
 SETTLE_MS = 60
 
@@ -1182,6 +1186,19 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
   return Object.keys(out); }"""
 
 
+def wait_quiet(script_ms, wait) -> bool:
+    """Wait for the page's own work to end; False if it is still busy at QUIET_LIMIT_MS."""
+    last, calm = script_ms(), 0
+    for _ in range(QUIET_LIMIT_MS // QUIET_SAMPLE_MS):
+        wait(QUIET_SAMPLE_MS)
+        now = script_ms()
+        calm = calm + 1 if now - last < QUIET_SCRIPT_MS else 0
+        last = now
+        if calm == QUIET_SAMPLES:
+            return True
+    return False
+
+
 class Page:
     """One app page at one chat length and one appearance mode."""
 
@@ -1292,6 +1309,17 @@ class Page:
         self.hovered = False
         page.mouse.move(1435, 450)
         self.cdp = browser.new_browser_cdp_session()
+        metrics = self.ctx.new_cdp_session(page)
+        metrics.send("Performance.enable")
+        self.quiet = wait_quiet(
+            lambda: next(
+                1000 * m["value"]
+                for m in metrics.send("Performance.getMetrics")["metrics"]
+                if m["name"] == "ScriptDuration"
+            ),
+            page.wait_for_timeout,
+        )
+        metrics.detach()
 
     def close(self) -> None:
         self.ctx.close()
@@ -1760,7 +1788,15 @@ def _run_jobs(
                 page.close()
             except Exception:  # noqa: BLE001 - the error above is the one to report
                 pass
-        log(f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s)", flush = True)
+        busy = (
+            ""
+            if getattr(page, "quiet", True)
+            else f", still busy {QUIET_LIMIT_MS // 1000} s after loading"
+        )
+        log(
+            f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s{busy})",
+            flush = True,
+        )
 
 
 def _worker(
