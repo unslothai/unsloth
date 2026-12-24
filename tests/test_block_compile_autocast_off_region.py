@@ -23,7 +23,9 @@ def compiled(monkeypatch):
     torch._dynamo.reset()
     monkeypatch.setitem(contexts.ABANDONED, "traces", 0)
     real = torch.compile
-    return lambda fn: real(fn, backend = "aot_eager")
+    # Unsloth lets a refused compile fall back to eager; here it has to show.
+    with torch._dynamo.config.patch(suppress_errors = False):
+        yield lambda fn: real(fn, backend = "aot_eager")
 
 
 def _grads(function, leaves):
