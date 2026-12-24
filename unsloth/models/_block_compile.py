@@ -5471,11 +5471,14 @@ def _precheck_band(
 # each flip recompiles. Once a layer has seen a mask, rebuild None in that layout (same SDPA result).
 _MASK_KWARG = "attention_mask"
 _MASK_SPEC = "_unsloth_block_mask_spec"
+# Qwen4 / Qwen3.8-Flash-Next: the 2D padding mask of linear attention and n-gram layers has its own name.
+_PADDING_KWARG = "conv_mask"
+_PADDING_SPEC = "_unsloth_block_padding_spec"
 _MASK_FLAGS = "_unsloth_block_mask_flags"
 _MATERIALISED_ATTR = "_unsloth_block_materialised"
 _MASK_FLAG_ATTRS = ("_unsloth_block_band", _PLAIN_CAUSAL_ATTR, _LONG_BAND_ATTR)
-# Shared rebuilt mask; held strongly only up to this size.
-_MATERIALISED = [None]
+# Shared rebuilt masks (4D, 2D: one layer may take both); held strongly only up to this size.
+_MATERIALISED = [None, None]
 _MATERIALISED_KEEP_BYTES = 1 << 28
 
 
@@ -5521,7 +5524,8 @@ def _layer_is_causal(layer):
 def _materialise_mask(layout, causal, batch, seq_len, device):
     dim, dtype, heads, broadcast, view = layout
     key = (layout, causal, batch, seq_len, device)
-    cached = _MATERIALISED[0]
+    slot = 1 if dim == 2 else 0
+    cached = _MATERIALISED[slot]
     if cached is not None and cached[0] == key:
         mask = cached[1] if cached[2] else cached[1]()
         if mask is not None:
@@ -5543,8 +5547,27 @@ def _materialise_mask(layout, causal, batch, seq_len, device):
             mask = mask.expand(full)
     setattr(mask, _MATERIALISED_ATTR, True)
     keep = mask.untyped_storage().nbytes() <= _MATERIALISED_KEEP_BYTES
-    _MATERIALISED[0] = (key, mask if keep else weakref.ref(mask), keep)
+    _MATERIALISED[slot] = (key, mask if keep else weakref.ref(mask), keep)
     return mask
+
+
+def _normalise_padding(layer, hidden_states, kwargs):
+    """_normalise_mask for a layer's second, 2D padding mask: once a batch had one, all ones stand in for None."""
+    if _PADDING_KWARG not in kwargs or hidden_states.dim() != 3:
+        return kwargs
+    mask = kwargs[_PADDING_KWARG]
+    if mask is not None:
+        if not getattr(mask, _MATERIALISED_ATTR, False):
+            layer.__dict__[_PADDING_SPEC] = _mask_layout(mask, hidden_states.shape[1])
+        return kwargs
+    layout = layer.__dict__.get(_PADDING_SPEC)
+    # Packed rows never have one: their kernels read the document lengths instead.
+    if layout is None or layout[0] != 2 or _packed_kwargs(kwargs):
+        return kwargs
+    mask = _materialise_mask(
+        layout, None, hidden_states.shape[0], hidden_states.shape[1], hidden_states.device
+    )
+    return {**kwargs, _PADDING_KWARG: mask}
 
 
 def _normalise_mask(layer, hidden_states, kwargs):
@@ -6624,6 +6647,10 @@ def _wrap(
             elif _GDN_OP[0]:
                 _check_gdn_dense_at_trace(self, hidden_states, kwargs)
             return _inline(self, hidden_states, args, kwargs, mode)
+        if hidden_states.requires_grad and not torch.is_grad_enabled():
+            # Nothing is recorded here, but dynamo guards on the flag: only the first layer's input has it
+            # (embedding hook), so the reference pass of DPO / KTO built the same graph twice.
+            hidden_states = hidden_states.detach()
         if _experts_decision_stale(self):
             _experts_outside(self, hidden_states)
         if not self.__dict__.get("_unsloth_block_moe_warm", False):
@@ -6639,6 +6666,7 @@ def _wrap(
         trial_kwargs = kwargs
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
             kwargs = _normalise_mask(self, hidden_states, kwargs)
+            kwargs = _normalise_padding(self, hidden_states, kwargs)
             hidden_states, args, kwargs = _relax_strict_dynamic((hidden_states, args, kwargs))
             _precheck_band(self, hidden_states.shape[1], args, kwargs, hidden_states)
             _settle_mask_flags(self, kwargs)
