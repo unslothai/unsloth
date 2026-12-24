@@ -81,7 +81,14 @@ from .diffusion_flow_shift import (
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard
 from .diffusion_component_sizes import video_family_has_no_text_encoder
-from . import diffusion_memory, hub_reachability, hub_replay, numpy_huge_pages, page_read_ahead
+from . import (
+    diffusion_gc_settle,
+    diffusion_memory,
+    hub_reachability,
+    hub_replay,
+    numpy_huge_pages,
+    page_read_ahead,
+)
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
     comfy_int8_backend,
@@ -9049,6 +9056,7 @@ class VideoBackend:
         self._last_request_shape: Optional[dict[str, Any]] = None
         # True from begin_generate() to the worker's terminal state; a second generate is refused meanwhile.
         self._generate_job_active = False
+        diffusion_gc_settle.register_busy(self._gc_settle_busy)
         # Identifies the job owning the flag; compared by identity.
         self._generate_job_token: Optional[object] = None
         self._generate_job_account: Optional[str] = None
@@ -9070,6 +9078,15 @@ class VideoBackend:
         self._encode_tail_free = threading.Semaphore(1)
         # Bumped by every begin_generate, so a tail that ends after a successor started never takes its record.
         self._slot_epoch = 0
+
+    def _gc_settle_busy(self) -> bool:
+        """A load or a clip runs; a failed load stays in ``_loading`` with its error."""
+        loading = self._loading
+        return (
+            self._generate_job_active
+            or self._generate_lock.locked()
+            or (loading is not None and loading.error is None)
+        )
 
     def _device_target(self, ordinal: Optional[int] = None) -> DiffusionDeviceTarget:
         """Pins the device per thread: torch.cuda.set_device is thread-local, not set at load."""
@@ -9408,6 +9425,7 @@ class VideoBackend:
 
     @pauses_background_embedding
     @vram_budget_scope("video", load = True)
+    @diffusion_gc_settle.quiet_load_request
     def begin_load(
         self,
         repo_id: str,
@@ -9703,6 +9721,7 @@ class VideoBackend:
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
     @preraced_video_load_scope
+    @diffusion_gc_settle.quiet_load
     def _run_load(self, **kwargs: Any) -> None:
         diffusion_memory.wsl2_pins_for(video = True)
         token = kwargs.get("_load_token")
@@ -13875,6 +13894,7 @@ class VideoBackend:
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         refuse_without_guardrail_access(fam, kind, repo_id, hf_token, local_files_only)
         diffusion_memory.wsl2_pins_for(video = True)
+        diffusion_gc_settle.freeze_imports()
         lora_specs = video_lora.active_specs(loras)
         baked_loras: tuple = ()
         if lora_specs:
@@ -20201,6 +20221,7 @@ class VideoBackend:
     @vram_budget_scope("video")
     @_encode_after_return
     @_release_render_on_unload
+    @diffusion_gc_settle.quiet_first_render
     def generate(
         self,
         *,
