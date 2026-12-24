@@ -197,6 +197,7 @@ from .diffusion_memory import (
     _unified_oversize_override,
     reclaim_host_memory,
     reclaim_offload_host_memory,
+    offload_after_failed_render,
     refine_memory_plan_for_components,
     applied_plan,
     defer_late_expert_pins,
@@ -21360,6 +21361,7 @@ class VideoBackend:
                         return pipe_call()
 
                 def _restart_render() -> None:
+                    offload_after_failed_render(pipe, state.offload_policy, logger)
                     from .diffusion_nvfp4_protect import restart_protect_generation
 
                     restart_protect_generation(pipe)
@@ -21460,6 +21462,9 @@ class VideoBackend:
                         except Exception:  # noqa: BLE001 -- cleanup is best-effort
                             pass
                     raise RuntimeError(VIDEO_CANCELLED_MSG) from None
+                except Exception:
+                    offload_after_failed_render(pipe, state.offload_policy, logger)
+                    raise
                 finally:
                     # A guarded block that failed to compile runs eager; status must stop reporting it compiled.
                     if previewer is not None:
