@@ -25,16 +25,43 @@ def repo(tmp_path):
     for path in (RUNNER, SHARE):
         (root / "tests/_shared" / path.name).write_bytes(path.read_bytes())
     (root / "heavy.py").write_text("open('loads', 'a').write('x')\nseen = []\n", encoding = "utf-8")
-    (root / "tests/conftest.py").write_text("import sys\nsys.path.insert(0, '.')\nimport heavy\n", encoding = "utf-8")
+    (root / "tests/conftest.py").write_text(
+        "import sys\nsys.path.insert(0, '.')\nimport heavy\n", encoding = "utf-8"
+    )
     return root
 
 
-def _run(root, files: dict, *args, workers = 2, **kwargs):
+def _run(
+    root,
+    files: dict,
+    *args,
+    workers = 2,
+    **kwargs,
+):
     for name, text in files.items():
         (root / "tests" / name).write_text(text, encoding = "utf-8")
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST", "OMP_", "MKL_", "OPENBLAS_", "UNSLOTH_TEST"))}
-    cmd = [sys.executable, "tests/_shared/file_processes.py", "-n", str(workers), *(f"tests/{n}" for n in files), "--"]
-    return subprocess.run([*cmd, "-q", "-p", "no:cacheprovider", *args], cwd = root, env = env, capture_output = True, text = True, timeout = 240, **kwargs)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("PYTEST", "OMP_", "MKL_", "OPENBLAS_", "UNSLOTH_TEST"))
+    }
+    cmd = [
+        sys.executable,
+        "tests/_shared/file_processes.py",
+        "-n",
+        str(workers),
+        *(f"tests/{n}" for n in files),
+        "--",
+    ]
+    return subprocess.run(
+        [*cmd, "-q", "-p", "no:cacheprovider", *args],
+        cwd = root,
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 240,
+        **kwargs,
+    )
 
 
 def test_files_share_the_imports_but_nothing_a_test_did(repo):
@@ -76,7 +103,9 @@ def test_what_a_file_leaves_running_ends_with_it(repo):
     pid = int((repo / "pid").read_text(encoding = "utf-8"))
     for _ in range(50):
         try:
-            state = Path(f"/proc/{pid}/stat").read_text(encoding = "utf-8").rpartition(")")[2].split()[0]
+            state = (
+                Path(f"/proc/{pid}/stat").read_text(encoding = "utf-8").rpartition(")")[2].split()[0]
+            )
         except OSError:
             return
         if state == "Z":
@@ -86,14 +115,36 @@ def test_what_a_file_leaves_running_ends_with_it(repo):
 
 
 def test_the_time_limit_names_the_file_that_was_running(repo):
-    (repo / "tests/test_slow.py").write_text("import time\ndef test_slow(): time.sleep(600)\n", encoding = "utf-8")
-    cmd = ["timeout", "--signal=INT", "--kill-after=30", "8", sys.executable, "tests/_shared/file_processes.py", "-n", "1", "tests/test_slow.py", "tests/test_after.py", "--", "-q"]
+    (repo / "tests/test_slow.py").write_text(
+        "import time\ndef test_slow(): time.sleep(600)\n", encoding = "utf-8"
+    )
+    cmd = [
+        "timeout",
+        "--signal=INT",
+        "--kill-after=30",
+        "8",
+        sys.executable,
+        "tests/_shared/file_processes.py",
+        "-n",
+        "1",
+        "tests/test_slow.py",
+        "tests/test_after.py",
+        "--",
+        "-q",
+    ]
     run = subprocess.run(cmd, cwd = repo, capture_output = True, text = True, timeout = 120)
     assert run.returncode == 124
-    assert re.search(r"stopped after \d+ s: tests/test_slow.py", run.stdout) and "never started: ['tests/test_after.py']" in run.stdout
+    assert (
+        re.search(r"stopped after \d+ s: tests/test_slow.py", run.stdout)
+        and "never started: ['tests/test_after.py']" in run.stdout
+    )
 
 
 def test_a_broken_conftest_fails_the_run(repo):
     (repo / "tests/conftest.py").write_text("raise RuntimeError('no torch')\n", encoding = "utf-8")
     run = _run(repo, {"test_a.py": "def test_a(): pass\n"})
-    assert run.returncode == 1 and "no torch" in run.stdout and "tests/test_a.py - it never ran to its end" in run.stdout
+    assert (
+        run.returncode == 1
+        and "no torch" in run.stdout
+        and "tests/test_a.py - it never ran to its end" in run.stdout
+    )

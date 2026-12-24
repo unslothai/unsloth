@@ -55,7 +55,6 @@ def _test_file(path: str, args: list) -> None:
     code = 1
     try:
         import pytest
-
         code = int(pytest.main([path, *args]))
     except BaseException:  # noqa: BLE001 - the parent prints it
         traceback.print_exc()
@@ -121,7 +120,12 @@ def _read(log: str) -> str:
         return f.read()
 
 
-def run(files: list, args: list, workers: int = 4, junit: str | None = None) -> int:
+def run(
+    files: list,
+    args: list,
+    workers: int = 4,
+    junit: str | None = None,
+) -> int:
     """0 when every file passed. The output of a file that failed is printed, of any other its last line."""
     started, logs = time.time(), tempfile.mkdtemp(prefix = "unsloth_files_")
     if junit:
@@ -156,7 +160,9 @@ def run(files: list, args: list, workers: int = 4, junit: str | None = None) -> 
         with os.fdopen(results, encoding = "utf-8") as lines:
             for row in map(json.loads, lines):
                 if "warm" in row:
-                    print(f"slot {row['slot']} ready after {time.time() - started:.0f} s", flush = True)
+                    print(
+                        f"slot {row['slot']} ready after {time.time() - started:.0f} s", flush = True
+                    )
                 elif "broken" in row:
                     print(f"slot {row['slot']} did not start:\n{_read(row['broken'])}", flush = True)
                     failed.append((f"slot {row['slot']}", []))
@@ -168,7 +174,11 @@ def run(files: list, args: list, workers: int = 4, junit: str | None = None) -> 
                     del running[path], left[path]
                     last = (text.strip().splitlines() or [""])[-1].strip("= ")
                     ok = code in (0, NOTHING_COLLECTED)
-                    word = "passed" if ok else f"FAILED ({'signal' if code < 0 else 'exit'} {abs(code)})"
+                    word = (
+                        "passed"
+                        if ok
+                        else f"FAILED ({'signal' if code < 0 else 'exit'} {abs(code)})"
+                    )
                     print(f"{word} {row['seconds']:6.1f} s  {path}  {last}", flush = True)
                     if not ok:
                         names = [x for x in text.splitlines() if re.match(r"(FAILED|ERROR) ", x)]
@@ -179,7 +189,10 @@ def run(files: list, args: list, workers: int = 4, junit: str | None = None) -> 
     except KeyboardInterrupt:
         for path, (pid, log, since) in running.items():
             _end_group(pid)
-            print(f"stopped after {time.time() - since:.0f} s: {path}\n{_read(log)[-4000:]}", flush = True)
+            print(
+                f"stopped after {time.time() - since:.0f} s: {path}\n{_read(log)[-4000:]}",
+                flush = True,
+            )
         print(f"never started: {[path for path in left if path not in running]}", flush = True)
         return 2
     finally:
@@ -189,7 +202,9 @@ def run(files: list, args: list, workers: int = 4, junit: str | None = None) -> 
             except ProcessLookupError:
                 pass
         shutil.rmtree(logs, ignore_errors = True)
-    print(f"{len(files) - len(failed)} of {len(files)} files passed in {time.time() - started:.0f} s")
+    print(
+        f"{len(files) - len(failed)} of {len(files)} files passed in {time.time() - started:.0f} s"
+    )
     for path, names in failed:
         print("\n".join(names or [f"FAILED {path}"]))
     return 1 if failed else 0
