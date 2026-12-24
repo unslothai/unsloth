@@ -7,6 +7,7 @@ torch.distributed does now and then; its results, atexit handlers, errors and ex
 import atexit
 import multiprocessing
 import os
+import subprocess
 import sys
 
 import pytest
@@ -35,6 +36,18 @@ def test_a_finished_rank_does_not_fail_at_shutdown(tmp_path):
     mp.start_processes(_rank, args = (out, str(tmp_path), False), nprocs = 2, start_method = "spawn")
     assert sorted(out.get(timeout = 30) for _ in range(2)) == [0, 1]
     assert sorted(os.listdir(tmp_path)) == ["0", "1"]
+
+
+def test_a_rank_the_zygote_spawns_does_not_fail_at_shutdown():
+    test = f"{__file__}::test_a_finished_rank_does_not_fail_at_shutdown"
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", test],
+        env = {**os.environ, "UNSLOTH_TEST_RANK_ZYGOTE": "1"},
+        capture_output = True,
+        text = True,
+        timeout = 300,
+    )
+    assert done.returncode == 0, done.stdout[-3000:]
 
 
 def test_a_failing_rank_still_reports_its_error(tmp_path):

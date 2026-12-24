@@ -5,12 +5,11 @@
 
 A process that used torch.distributed can still own a joinable gloo thread when Python shuts down. The C++ runtime
 then aborts it ("terminate called without an active exception", SIGABRT), so a test whose ranks all finished fails now
-and then. Ranks forked by rank_zygote.py leave the same way.
+and then. Ranks started by rank_zygote.py leave the same way.
 """
 
 from __future__ import annotations
 
-import os
 import pickle
 import sys
 
@@ -18,8 +17,6 @@ __all__ = ["install"]
 
 
 class _Ending:
-    """Pickles as the process object, which then leaves through _leave in the child."""
-
     def __init__(self, process_obj):
         self.process_obj, self._name = process_obj, process_obj._name
 
@@ -35,9 +32,8 @@ def _rebuild(data):
     def run(parent_sentinel = None):
         code = bootstrap(parent_sentinel)
         if "torch" in sys.modules:
-            from rank_zygote import _exit_like_a_spawned_rank
-            _exit_like_a_spawned_rank()
-            os._exit(code & 0xFF)
+            from rank_zygote import _leave
+            _leave(code)
         return code
 
     process_obj._bootstrap = run
