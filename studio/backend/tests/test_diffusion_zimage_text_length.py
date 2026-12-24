@@ -70,21 +70,46 @@ def test_longest_active_prompt_decides(monkeypatch):
     assert zimage_kwarg("z-image", pipe, PARAMS, {"prompt": long}) is None
 
 
-def test_each_picture_of_a_two_card_pair_keeps_its_own_window():
-    from core.inference.diffusion_zimage_cfg_split import _encode_one_by_one
-
+def _recording_pipe():
+    ZImageTransformer2DModel = type("ZImageTransformer2DModel", (), {})
     pipe, seen = _pipe(), []
+    config, pipe.transformer = pipe.transformer.config, ZImageTransformer2DModel()
+    pipe.transformer.config = config
 
     def encode(**kwargs):
-        seen.append(kwargs["max_sequence_length"])
-        return ["embedding"], []
+        seen.append((len(kwargs["prompt"]), kwargs["max_sequence_length"]))
+        guided = kwargs["do_classifier_free_guidance"]
+        return list(kwargs["prompt"]), list(kwargs["negative_prompt"]) if guided else []
 
     pipe.encode_prompt = encode
-    call = {"prompt": ["blue", "red " * 600], "do_classifier_free_guidance": False}
-    with _encode_one_by_one(pipe):
-        pipe.encode_prompt(**call, max_sequence_length = 608)
+    return pipe, seen
+
+
+@pytest.mark.parametrize("armed", [False, True])
+@pytest.mark.parametrize("rows_pair", [False, True])
+def test_each_picture_of_a_shared_call_keeps_its_own_window(armed, rows_pair):
+    from core.inference import diffusion_zimage_cfg_split as split
+
+    pipe, seen = _recording_pipe()
+    setattr(pipe.transformer, split._ARMED_ATTR, armed)
+    long = "red " * 600
+    call = {"prompt": ["blue", long], "do_classifier_free_guidance": False}
+    with split.render(pipe, 2, rows_pair = rows_pair):
+        assert pipe.encode_prompt(**call, max_sequence_length = 608) == (["blue", long], [])
         pipe.encode_prompt(**call, max_sequence_length = 512)
-    assert seen == [512, 608, 512, 512]
+    alone = armed and rows_pair
+    assert seen == [(1, 512), (1, 608)] + ([(1, 512)] * 2 if alone else [(2, 512)])
+
+
+def test_a_long_negative_prompt_widens_every_guided_row():
+    from core.inference.diffusion_zimage_cfg_split import render
+
+    pipe, seen = _recording_pipe()
+    call = {"prompt": ["blue", "red " * 700], "negative_prompt": ["red " * 600] * 2}
+    with render(pipe, 2):
+        got = pipe.encode_prompt(**call, do_classifier_free_guidance = True, max_sequence_length = 704)
+    assert got == (call["prompt"], call["negative_prompt"])
+    assert seen == [(1, 608), (1, 704)]
 
 
 def test_mac_engine_widens_its_window_per_prompt(monkeypatch):
@@ -120,7 +145,7 @@ def test_backend_encodes_the_end_of_a_long_prompt(tmp_path):
     torch = pytest.importorskip("torch")
     diffusers = pytest.importorskip("diffusers")
     if torch.cuda.is_available() or torch.backends.mps.is_available():
-        pytest.skip("a CPU pipeline")
+        pytest.skip(reason = "the tiny pipeline compares token ids on the CPU path only")
     from transformers import Qwen3Config, Qwen3Model
 
     from core.inference.diffusion import DiffusionBackend
@@ -176,11 +201,12 @@ def test_backend_encodes_the_end_of_a_long_prompt(tmp_path):
 
     try:
         with backend._state.pipe.text_encoder.register_forward_pre_hook(observe, with_kwargs = True):
+            size = {"width": 256, "height": 256, "steps": 2, "guidance": 0.0}
             for prompt in ("blue " * 520 + "red", "blue " * 520 + "blue", "blue"):
-                backend.generate(
-                    prompt = prompt, width = 256, height = 256, steps = 2, guidance = 0.0, seed = 98
-                )
+                backend.generate(prompt = prompt, seed = 98, **size)
+            several = ["red", "red " * 600]
+            backend.generate(prompt = several[0], prompts = several, seeds = [98, 98], **size)
     finally:
         backend.unload()
-    assert [len(row) for row in seen] == [544, 544, 512]
+    assert [len(row) for row in seen] == [544, 544, 512, 512, 608]
     assert [row[521] for row in seen[:2]] == [3, 2]

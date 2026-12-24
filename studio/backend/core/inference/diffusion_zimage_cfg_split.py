@@ -505,18 +505,20 @@ def rows_pair_refusal(pipe: Any) -> Optional[str]:
     return _declined_now(denoiser)
 
 
-def _own_text_window(pipe: Any, prompt: str, kwargs: dict) -> dict:
-    """A long prompt widens the text window of the whole call; each row takes the one its single render would."""
+def _own_text_window(pipe: Any, row: dict, kwargs: dict) -> int:
+    """The text window this row's single render would take."""
     from .diffusion_text_length import ZIMAGE_DEFAULT_TOKENS, zimage_kwarg
 
-    if kwargs.get("max_sequence_length", 0) <= ZIMAGE_DEFAULT_TOKENS:
-        return {}
-    own = zimage_kwarg("z-image", pipe, kwargs, {"prompt": prompt})
-    return {"max_sequence_length": own or ZIMAGE_DEFAULT_TOKENS}
+    guided = {"guidance_scale": float(bool(kwargs.get("do_classifier_free_guidance", True)))}
+    return zimage_kwarg("z-image", pipe, kwargs, {**row, **guided}) or ZIMAGE_DEFAULT_TOKENS
 
 
 @contextlib.contextmanager
-def _encode_one_by_one(pipe: Any):
+def _encode_one_by_one(pipe: Any, rows_pair: bool = True):
+    """Rows of a call whose text window a long prompt widened encode alone, each in its own window; unguided rows of a
+    pair always do."""
+    from .diffusion_text_length import ZIMAGE_DEFAULT_TOKENS
+
     encode = getattr(pipe, "encode_prompt", None)
     if not callable(encode):
         yield
@@ -525,20 +527,28 @@ def _encode_one_by_one(pipe: Any):
     @functools.wraps(encode)
     def encode_prompt(*args: Any, **kwargs: Any) -> Any:
         prompts = kwargs.get("prompt")
+        widened = kwargs.get("max_sequence_length", 0) > ZIMAGE_DEFAULT_TOKENS
+        guided = kwargs.get("do_classifier_free_guidance", True)
         if (
             type(prompts) is not list
             or len(prompts) < 2
             or kwargs.get("prompt_embeds") is not None
-            or kwargs.get("do_classifier_free_guidance", True)
+            or kwargs.get("negative_prompt_embeds") is not None
+            or not (widened or (rows_pair and not guided))
         ):
             return encode(*args, **kwargs)
-        rows = [
-            encode(
-                *args, **{**kwargs, "prompt": [prompt], **_own_text_window(pipe, prompt, kwargs)}
-            )
-            for prompt in prompts
-        ]
-        return [e for embeds, _ in rows for e in embeds], []
+        negatives = kwargs.get("negative_prompt")
+        embeds, negative_embeds = [], []
+        for i, prompt in enumerate(prompts):
+            row = {"prompt": [prompt]}
+            if type(negatives) is list:
+                row["negative_prompt"] = [negatives[i]]
+            if widened:
+                row["max_sequence_length"] = _own_text_window(pipe, row, kwargs)
+            positive, negative = encode(*args, **{**kwargs, **row})
+            embeds += positive
+            negative_embeds += negative
+        return embeds, negative_embeds
 
     had_own = "encode_prompt" in getattr(pipe, "__dict__", {})
     pipe.encode_prompt = encode_prompt
@@ -572,9 +582,12 @@ def render(
     """``rows_pair``: the two images are two single renders, so every phase runs them at batch 1, one per card."""
     denoiser = getattr(pipe, "transformer", None)
     slots = getattr(denoiser, "__dict__", {}) if denoiser is not None else {}
+    several = int(samples) > 1 and _is_zimage(denoiser)
+    own_windows = _encode_one_by_one(pipe, False) if several else contextlib.nullcontext()
     armed = bool(slots.get(_ARMED_ATTR))
     if not armed:
-        yield
+        with own_windows:
+            yield
         return
     if rows_pair and int(samples) == 2:
         denoiser.__dict__[_SAMPLES_ATTR] = 1
@@ -592,7 +605,8 @@ def render(
     if eager:
         denoiser.__dict__[_EAGER_ATTR] = True
     try:
-        yield
+        with own_windows:
+            yield
     finally:
         for name in (_SAMPLES_ATTR, _EAGER_ATTR, _OOM_ATTR):
             denoiser.__dict__.pop(name, None)
