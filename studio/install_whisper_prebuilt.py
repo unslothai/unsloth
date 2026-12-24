@@ -1598,6 +1598,7 @@ def _release_plan_for_host(
         assert first_error is not None
         raise first_error
 
+    # Our releases track llama.cpp builds in order; a custom repo's need not, on either side.
     releases_follow_llama = (
         not requested_specific_tag
         and pairing_gap
