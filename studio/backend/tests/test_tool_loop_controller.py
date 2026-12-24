@@ -39,8 +39,14 @@ from core.inference.tool_loop_controller import (
     tool_event_provenance,
 )
 from core.inference import tool_facts
-from core.inference.tool_call_parser import TOOL_ERROR_NUDGE, parse_tool_calls_from_text
+from core.inference.tool_call_parser import (
+    TOOL_ERROR_NUDGE,
+    parse_tool_calls_from_text,
+    repeated_result_message,
+)
 from core.inference.tools import (
+    _timed_out_result,
+    _truncate,
     ALL_TOOLS,
     MAX_TOOL_TEXT_CHARS,
     _mcp_specs_for_server,
@@ -323,6 +329,13 @@ def test_duplicate_note_is_reworded_only_where_its_result_was_dropped():
     assert sent[2] is folded
     assert compacted[-1] is notes[0]
 
+    controller.begin_batch()
+    again = controller.record_result(controller.prepare_call({**search, "id": "call_1"}), "ok")
+    longer = [*compacted, again.model_message()]
+    assert controller.messages_to_send(longer) == [*sent, longer[-1]]
+    note = controller.record_noop(controller.prepare_call({**search, "id": "call_2"}))
+    assert controller.messages_to_send([*longer, note.model_message()])[-1] == note.model_message()
+
 
 @pytest.mark.parametrize("final", [False, True])
 def test_dropped_wording_never_outgrows_the_fitted_note(final):
@@ -437,6 +450,28 @@ def test_a_clipped_result_still_counts_as_shown():
         assert controller.prepare_call(call).action == "duplicate"
     controller.messages_to_send([{**shown.tool_message(), "content": text[:300]}])
     assert controller.prepare_call(call).action == "execute"
+
+
+def test_a_dropped_result_can_be_fetched_again_each_time_the_run_got_further():
+    controller = ToolLoopController(tools = [_tool("web_search"), _tool("terminal")])
+    page = _call("web_search", {"url": "https://example.com/spec"}, "call_page")
+
+    def run(call):
+        decision = controller.prepare_call(call)
+        if decision.action == "execute":
+            controller.record_result(decision, "ok")
+        controller.messages_to_send([{"role": "user", "content": "go"}])
+        return decision.action
+
+    assert run(page) == "execute"
+    for step in range(5):
+        assert run(_call("web_search", {"query": f"part {step}"}, f"call_{step}")) == "execute"
+        assert run(page) == "execute"
+        assert run(page) == "duplicate"
+    for epoch in range(3):
+        _run_command(controller, f"epoch {epoch}")
+        controller.messages_to_send([{"role": "user", "content": "go"}])
+        assert run(page) == "execute"
 
 
 def test_a_failed_rerun_uses_up_the_one_rerun():
@@ -1494,3 +1529,126 @@ def test_unapproved_card_keeps_its_identity_and_reason(reason, expected):
     assert event["tool_call_id"] == "visible-id"
     assert event["provenance"] == {"mcp_server": "Server", "approval_outcome": expected}
     assert decision.provenance == {"mcp_server": "Server"}
+
+
+def _run_command(
+    controller,
+    output,
+    command = "tail -1 train.log",
+    clock = None,
+    note = False,
+):
+    """``output`` is text, or what makes it. With ``clock`` the command takes a minute."""
+    controller.begin_batch()
+    call_id = f"c{len(controller._history)}"
+    decision = controller.prepare_call(_call("terminal", {"command": command}, call_id))
+    if not decision.should_execute:
+        controller.record_noop(decision)
+        return decision.action
+
+    def execute(*_args):
+        if clock:
+            clock[0] += 60
+        return output() if callable(output) else output
+
+    result = decision.run(execute)
+    controller.record_result(
+        decision, repeated_result_message("terminal", 3, result) if note else result
+    )
+    return "execute"
+
+
+_ROWS = "".join(f"order {i} costs {i * 7}\n" for i in range(120))
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        lambda i: "Building\n" + "[INFO] module done\n" * i,
+        lambda i: _truncate(_ROWS * i, 900),
+        lambda i: _truncate(f"{_ROWS}status {i}", 900),
+        lambda i: _truncate(_ROWS, 900, omitted = (i, 0)),
+    ],
+    ids = ["log", "cut-log", "cut-tail", "part-of-a-log"],
+)
+def test_polling_with_the_same_command_keeps_running(output):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    assert {_run_command(controller, lambda: output(i)) for i in range(1, 12)} == {"execute"}
+
+
+def test_a_poll_that_waits_may_see_the_same_state_many_times(tool_clock):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for _ in range(200):
+        assert not controller.force_final_answer
+        assert _run_command(controller, "still running", clock = tool_clock) == "execute"
+    _run_command(controller, "still running", clock = tool_clock)
+    assert controller.force_final_answer
+
+
+def test_a_wait_lets_the_next_command_look_again(tool_clock):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for _ in range(6):
+        assert _run_command(controller, "(no output)", "sleep 30", clock = tool_clock) == "execute"
+        assert _run_command(controller, "still building", "cat log") == "execute"
+
+
+@pytest.mark.parametrize("saved", [False, True], ids = ["unsaved", "saved"])
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        ["same"] * 3,
+        [f'ok\n__FILES__:[{{"name": "a.png", "size": {i}}}]\n__IMAGES__:["a.png"]' for i in "123"],
+        [900, 1200, 700],
+        [9999, 0, 900],
+    ],
+    ids = ["plain", "card-data", "cut-elsewhere", "cut-or-whole"],
+)
+def test_a_command_stuck_on_one_output_still_ends(tmp_path, outputs, saved):
+    def output(shown):
+        workdir = str(tmp_path) if saved else None
+        return _truncate(_ROWS, shown, workdir) if isinstance(shown, int) else shown
+
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for i, shown in enumerate(outputs):
+        assert _run_command(controller, lambda: output(shown), note = i == 2) == "execute"
+    assert _run_command(controller, "never run") == "duplicate"
+    assert _run_command(controller, "never run") == "duplicate"
+    assert controller.force_final_answer
+
+
+def test_a_command_that_runs_into_its_time_limit_did_not_wait(tool_clock):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    ended = lambda: _truncate("ready")
+    assert [_run_command(controller, ended) for _ in range(2)] == ["execute"] * 2
+    stuck = lambda: _timed_out_result("ready", 300, None, None)
+    actions = [_run_command(controller, stuck, clock = tool_clock) for _ in range(4)]
+    assert actions == ["execute"] * 3 + ["duplicate"]
+
+
+def test_what_a_repeated_command_wrote_can_be_read_again_but_not_written_again():
+    controller = ToolLoopController(
+        tools = [_tool("terminal"), _tool("view_image"), _tool("edit_file")]
+    )
+
+    def run(name, arguments):
+        controller.begin_batch()
+        decision = controller.prepare_call(_call(name, arguments))
+        if decision.should_execute:
+            controller.record_result(decision, "ok")
+        return decision.action
+
+    view, edit = ("view_image", {"path": "plot.png"}), ("edit_file", {"path": "a.py"})
+    assert _run_command(controller, "loss 0.9") == run(*view) == run(*edit) == "execute"
+    for i in range(3):
+        assert _run_command(controller, f"loss 0.{i}") == run(*view) == "execute"
+        assert run(*view) == run(*edit) == "duplicate"
+
+
+def test_the_same_command_twice_in_one_batch_runs_once():
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for i in range(4):
+        assert _run_command(controller, f"step {i}") == "execute"
+        again = controller.prepare_call(_call("terminal", {"command": "tail -1 train.log"}, "b"))
+        assert again.action == "duplicate"
+        controller.record_noop(again)
+    assert not controller.force_final_answer

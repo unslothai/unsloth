@@ -326,6 +326,12 @@ def test_a_name_joined_to_another_script_is_a_word(text):
     assert "arlow" in checkpoint._subjects(text)
 
 
+@pytest.mark.parametrize("word", ["nguyễn", "đường", "oʻzbek", "ọláyínká", "əlaqə", "ƙarfe"])
+def test_latin_letters_of_every_language_stay_in_one_word(word):
+    assert [found for found, *_ in turn_record._words(word)] == [word]
+    assert checkpoint._subjects(word) == [word]
+
+
 def test_requests_in_a_script_without_spaces_find_each_line():
     line = "{}登记的自行车数量：{}"
     towns = {"Arlow": 412, "Benwick": 87, "Corrin": 1903}
