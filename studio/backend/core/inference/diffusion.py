@@ -616,6 +616,7 @@ from .diffusion_text_length import (
     ideogram4_comfy_guidance_schedule,
     ideogram4_comfy_mu_std,
     flux_t5_kwarg,
+    zimage_kwarg,
     true_cfg_needs_empty_negative,
 )
 from .diffusion_denoiser_prequant import (
@@ -22289,9 +22290,11 @@ class DiffusionBackend:
                             if isinstance(chunk_kwargs.get("negative_prompt"), list):
                                 chunk_kwargs["negative_prompt"] = chunk_kwargs["negative_prompt"][0]
                         # Per chunk, since a prompts list varies in length.
-                        t5_len = flux_t5_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
-                        if t5_len is not None:
-                            chunk_kwargs["max_sequence_length"] = t5_len
+                        text_len = flux_t5_kwarg(
+                            state.family.name, pipe, call_params, chunk_kwargs
+                        ) or zimage_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
+                        if text_len is not None:
+                            chunk_kwargs["max_sequence_length"] = text_len
                         # A step cache keys residuals on cond/uncond context, which a graph key cannot see.
                         if state.cuda_graphs:
                             cuda_graph.set_bypass(
