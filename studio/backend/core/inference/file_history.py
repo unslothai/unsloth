@@ -612,7 +612,6 @@ class FileHistory:
             # The old spelling goes before the new one comes: they can be one file.
             respelled = goal[rel][0] == "absent" and spelled[rel.casefold()] > 1
             if swapped:
-                # A folder's files go before the file that takes its place.
                 in_the_way = goal[rel][0] == "absent" and any(
                     str(up).casefold() in written for up in PurePosixPath(rel).parents
                 )
@@ -663,8 +662,6 @@ class FileHistory:
             )
 
     def _folder_stays(self, workdir, rel, version, leaving) -> bool:
-        """Whether a folder is where the file ``rel`` goes and has to stay."""
-
         def unreadable(error):
             raise error
 
@@ -1019,7 +1016,6 @@ def _safe_write(workdir: str, rel: str, data: bytes, mode: Optional[int]) -> Non
 
 
 def _remove_empty_folder(name: str, dir_fd: Optional[int]) -> None:
-    """Fails at the first file or link inside."""
     if dir_fd is None:
         _require_plain_dir(name, f"'{os.path.basename(name)}'")
         for child in os.listdir(name):
