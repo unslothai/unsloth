@@ -1441,6 +1441,8 @@ def _import_config(
         provider = mcp_local_configs.connector(entry) if asks_sign_in else None
         if provider:
             url = provider.url
+        # A server that turns out to need a sign-in later still asks for these.
+        keeps_options = mcp_local_configs.uses_oauth(entry) and not provider
         credential = _credential(url, headers, use_oauth)
         name = _import_name(entry.display_name, project)
         if _already_saved(seen, name, url, credential, local = web_sign_in, provider = provider):
@@ -1485,10 +1487,8 @@ def _import_config(
             connector_id = connector_id,
             oauth_client_id = client_id,
             oauth_client_secret = secret,
-            oauth_resource = entry.oauth_resource if use_oauth and not provider else None,
-            oauth_scopes_json = json.dumps(entry.scopes)
-            if use_oauth and entry.scopes and not provider
-            else None,
+            oauth_resource = entry.oauth_resource if keeps_options else None,
+            oauth_scopes_json = json.dumps(entry.scopes) if keeps_options and entry.scopes else None,
             disabled_tools_json = _disabled_tools_json(entry.disabled_tools),
             allowed_tools_json = json.dumps(entry.allowed_tools)
             if entry.allowed_tools is not None

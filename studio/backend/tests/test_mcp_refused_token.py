@@ -393,6 +393,16 @@ def test_a_server_not_contacted_on_import_offers_sign_in_on_refresh(vault, login
     assert (_listed(row.id).use_oauth, _listed(row.id).oauth_flow) == (True, "web")
 
 
+def test_a_server_not_contacted_on_import_keeps_what_its_sign_in_asks_for(vault, monkeypatch):
+    vault.accept("good-token", login = "advertised")
+    monkeypatch.setattr(routes_mcp, "probe_timeout", lambda *_: 3.0)
+    auth = {"scopes": ["read"], "oauth_resource": "https://api.example.com"}
+    row = _import({"Off": {"url": vault.url, "disabled": True, "auth": auth}})["Off"]
+    asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
+    oauth = mcp_client.oauth_client_kwargs(db.get_server(row.id))
+    assert (oauth["oauth_scopes"], oauth["oauth_resource"]) == (["read"], auth["oauth_resource"])
+
+
 @pytest.mark.parametrize("headers, login", [(None, ""), (WRONG, "advertised")])
 def test_refresh_keeps_token_auth_where_import_does(vault, headers, login):
     vault.accept("good-token", login = login)
