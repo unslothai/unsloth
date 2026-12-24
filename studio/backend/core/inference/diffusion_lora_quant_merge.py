@@ -377,6 +377,46 @@ def merge(
     return True
 
 
+def merge_deltas_(root: Any, deltas: dict, device: Any) -> int:
+    """Merge ``{module: [(A, B, scale), ...]}`` into the quantized ``root`` before placement; nothing is backed up."""
+    layers = []
+    for name, terms in deltas.items():
+        try:
+            module = root.get_submodule(name)
+        except AttributeError:
+            module = None
+        if (
+            module is None
+            or not _mergeable_module(module)
+            or _weight_kind(module.weight) in (None, "dense")
+        ):
+            raise ValueError(f"LoRA layer {name} names no quantized Linear of this model")
+        for a, b, _scale in terms:
+            if a.dim() != 2 or b.dim() != 2 or a.shape[0] != b.shape[1]:
+                raise ValueError(
+                    f"LoRA for {name} has factors {tuple(a.shape)} and {tuple(b.shape)} that do not multiply"
+                )
+            if (b.shape[0], a.shape[1]) != (module.out_features, module.in_features):
+                raise ValueError(
+                    f"LoRA for {name} is {(b.shape[0], a.shape[1])}, the layer is "
+                    f"{(module.out_features, module.in_features)}"
+                )
+        layers.append(
+            _Layer(
+                module,
+                _group(module),
+                name,
+                terms = [_Term("", "lora", a, b, s) for a, b, s in terms],
+            )
+        )
+    for entry in layers:
+        weight = entry.module.weight
+        if weight.device.type == "cpu":  # may be a read-only mapping of the file
+            weight.qdata, weight.scale = weight.qdata.clone(), weight.scale.clone()
+    _apply(layers, {"": 1.0}, device)
+    return len(layers)
+
+
 def set_weights(pipe: Any, weights: dict) -> bool:
     """Re-merges at new weights (an omitted name is 0) in place; False when nothing was merged."""
     state = getattr(pipe, _MERGED_ATTR, None)
