@@ -2630,6 +2630,8 @@ def decode_step(
     from ._decode_promote import cached_experts
 
     experts = state.experts = cached_experts(model)
+    if experts is not None and not hasattr(experts, "cut"):
+        return _refusal(state, "this unsloth_zoo cannot cut a graph where it copies experts")
     if experts is not None and (state.others or experts.many(int(ids.shape[0]))):
         return _refusal(state, "offload_layers streams whole expert stacks in this step")
 

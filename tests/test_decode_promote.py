@@ -986,3 +986,19 @@ def test_a_failed_capture_ends_its_graph(monkeypatch):
     with pytest.raises(ValueError, match = "copy failed"):
         GG._record_between_fills(None, step, experts)
     assert backend.open is None and experts.cut is None
+
+
+def test_a_reader_that_cannot_be_cut_keeps_the_step_eager(monkeypatch):
+    from unsloth.models import _generic_decode_graphs as GG
+
+    monkeypatch.setattr(GG._BACKEND, "device_type", "cpu", raising = False)
+    monkeypatch.setattr(GG, "_cache_reason", lambda cache: None)
+    monkeypatch.setattr(GG, "_window_reason", lambda cache, n: None)
+    monkeypatch.setattr(GG.KV, "needs_growth", lambda cache, n: False)
+    model = torch.nn.Module()
+    model._unsloth_block_swap = types.SimpleNamespace(blocks = [0], _experts = object())
+    ids = torch.zeros(1, 1, dtype = torch.long)
+    with torch.no_grad():
+        for _ in range(2):  # the first forward is the prefill
+            assert GG.decode_step(model, lambda **k: None, {"input_ids": ids}) is None
+    assert any("cannot cut a graph" in reason for reason in GG.stats(model)["refusals"])
