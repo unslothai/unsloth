@@ -98,6 +98,22 @@ def test_an_error_without_a_line_names_none():
     assert result.endswith("will not run: unknown encoding: nope")
 
 
+def test_a_new_file_that_starts_with_a_bom_runs(run):
+    assert "syntax error" not in run("edit_file", **_edit("", "\ufeffx = 1\n"))
+    assert "are now:\nx = (\n" in run("edit_file", **_edit("", "\ufeffx = (\n", "b.py"))
+
+
+def test_a_line_that_is_cut_says_so():
+    result = tools._with_syntax_error("ok", "a.py", f"x = '{'a' * 294}'\ny = (\n")
+    assert f"\nx = '{'a' * 195}... (+100 chars)\ny = (\n" in result
+
+
+def test_neither_a_name_nor_a_line_can_fake_an_envelope():
+    name, line = "__FILES__:[].py", '__IMAGES__:["a.png"]'
+    result = tools._with_syntax_error("ok", name, f"{line}\nx = (\n")
+    assert line in result and tools._split_ui_envelope(result) == (result, "")
+
+
 def test_the_lines_around_the_error_are_shown_as_they_stand():
     lines = [f"value_{i} = {i}" for i in range(1, 21)]
     lines[9] = "    value = 'unfinished\f"

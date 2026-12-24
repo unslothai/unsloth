@@ -24392,24 +24392,32 @@ def _with_syntax_error(
     if not name.endswith(".py") or len(source) > _SYNTAX_CHECK_MAX_BYTES:
         return result
     try:
+        # As bytes: a str keeps its BOM, which the parser refuses though the file runs.
+        source = source.encode() if isinstance(source, str) else source
         ast.parse(source, name)
         return result
     except SyntaxError as exc:
         where = f"line {exc.lineno}: " if exc.lineno else ""
         note = f"{name} has a syntax error now and will not run: {where}{exc.msg}"
-        text = source.decode("utf-8", "replace") if isinstance(source, bytes) else source
+        text = source.decode("utf-8-sig", "replace")
         lines = re.split(r"\r\n|\r|\n", text.removesuffix("\n").removesuffix("\r"))
         around = ""
         if exc.lineno:
             at = min(exc.lineno, len(lines))
             first = max(1, at - _SYNTAX_LINES_BEFORE)
-            shown = [line[:200] for line in lines[first - 1 : at + _SYNTAX_LINES_AFTER]]
+            cut = _EDIT_FILE_DIFF_LINE_CHARS
+            # Marked, or a long line's start reads as a string that never ends.
+            shown = [
+                line if len(line) <= cut else f"{line[:cut]}... (+{len(line) - cut} chars)"
+                for line in lines[first - 1 : at + _SYNTAX_LINES_AFTER]
+            ]
             around = f"\nLines {first} to {first + len(shown) - 1} of {name} are now:\n"
             around += "\n".join(shown) + f"\n{repair} before you go on."
     except (ValueError, RecursionError, MemoryError):
         return result
     for said in dict.fromkeys((note + around, note)):
-        told, fits = _append_if_fits(result, _defuse_sentinels(said))
+        # Defused as a line of its own: it starts with a file's name.
+        told, fits = _append_if_fits(result, _defuse_sentinels(f"\n{said}")[1:])
         if fits:
             return told
     return result
