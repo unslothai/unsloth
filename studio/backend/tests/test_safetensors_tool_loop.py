@@ -3840,6 +3840,51 @@ class TestGuardrails:
         ]
         assert len(disabled_nudges) == 1
 
+    def test_a_wrong_tool_name_does_not_end_the_run(self):
+        call = '<tool_call>{"name":"%s","arguments":{"command":"ls"}}</tool_call>'
+        turns = iter([call % "bash", call % "terminal", "There is one file."])
+
+        def fake_single_turn(_messages):
+            yield next(turns)
+
+        exec_fn = FakeExecuteTool(["a.py"])
+        _collect_events(
+            run_safetensors_tool_loop(
+                single_turn = fake_single_turn,
+                messages = [{"role": "user", "content": "which files are here?"}],
+                tools = [{"type": "function", "function": {"name": "terminal"}}],
+                execute_tool = exec_fn,
+                max_tool_iterations = 5,
+            )
+        )
+        assert [call[0] for call in exec_fn.calls] == ["terminal"]
+
+    @pytest.mark.parametrize("cap", [1, 2, 5, 25])
+    def test_wrong_tool_names_never_use_up_the_answer(self, cap):
+        passes = []
+
+        def fake_single_turn(_messages, active_tools = None):
+            passes.append(active_tools)
+            if not active_tools:
+                yield "There is one file."
+                return
+            name = "bash" if len(passes) % 3 else "terminal"
+            yield (
+                f'<tool_call>{{"name":"{name}","arguments":'
+                f'{{"command":"ls {len(passes)}"}}}}</tool_call>'
+            )
+
+        events = _collect_events(
+            run_safetensors_tool_loop(
+                single_turn = fake_single_turn,
+                messages = [{"role": "user", "content": "which files are here?"}],
+                tools = [{"type": "function", "function": {"name": "terminal"}}],
+                execute_tool = FakeExecuteTool(["a.py"] * cap),
+                max_tool_iterations = cap,
+            )
+        )
+        assert any("There is one file." in event.get("text", "") for event in events)
+
     def test_empty_tools_list_means_allow_all_in_core_loop(self):
         turns = iter(
             [
@@ -5072,6 +5117,61 @@ def test_mcp_images_reach_a_vision_model_through_the_sink(monkeypatch):
     assert "__MCP_IMAGES__" not in json.dumps(second_turn)
     assert second_turn[-1]["role"] == "user"
     assert second_turn[-1]["content"][0] == {"type": "image"}
+
+
+def test_pictures_a_one_picture_model_does_not_see_are_named_and_can_be_opened_again(tmp_path):
+    import json
+
+    from PIL import Image
+
+    from core.inference.view_image import view_image
+
+    for name, colour in (("b.png", "red"), ("a.png", "green"), ("c.png", "blue")):
+        Image.new("RGB", (16, 16), colour).save(tmp_path / name)
+    call = '<tool_call>{"name": "view_image", "arguments": {"path": "%s"}}</tool_call>'
+    turns = [
+        call % "b.png" + call % "a.png" + call % "c.png",
+        call % "b.png" + call % "a.png",
+        call % "b.png",
+        "b.png is red.",
+    ]
+    seen: list[list] = []
+
+    def single_turn(conversation, *, active_tools = None):
+        seen.append([dict(message) for message in conversation])
+        yield turns[len(seen) - 1]
+
+    sink: list = []
+    opened: list = []
+
+    def execute(name, args, **kwargs):
+        opened.append(args["path"])
+        return view_image(args["path"], str(tmp_path))
+
+    list(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "compare the three"}],
+            tools = [{"type": "function", "function": {"name": "view_image"}}],
+            execute_tool = execute,
+            max_tool_iterations = 5,
+            images_sink = sink,
+        )
+    )
+
+    results = [message["content"] for message in seen[1] if message["role"] == "tool"]
+    assert results[0].startswith("b.png is not shown") and results[1].startswith(
+        "a.png is not shown"
+    )
+    assert results[2] == "Opened c.png."
+    assert seen[1][-1]["content"][0]["text"] == "\nImage file c.png:\n"
+    assert "(1 of 3)" in seen[1][-1]["content"][-1]["text"]
+    assert opened == ["b.png", "a.png", "c.png", "b.png", "a.png", "b.png"] and len(sink) == 3
+    assert [turn[-1]["content"][0]["text"] for turn in seen[2:]] == [
+        "\nImage file a.png:\n",
+        "\nImage file b.png:\n",
+    ]
+    assert "__MCP_IMAGES__" not in json.dumps(seen[3])
 
 
 def test_mcp_images_are_left_out_without_a_sink(monkeypatch):

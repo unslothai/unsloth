@@ -12,6 +12,7 @@ import logging
 import os
 import queue
 import re
+import sys
 import threading
 import weakref
 from concurrent.futures import Future
@@ -578,18 +579,21 @@ def _gate_st_custom_modules() -> None:
 
 
 def _route_linears_through_onednn(model) -> int:
-    """Run a CPU model's fp32 Linear layers in oneDNN when torch's BLAS is Windows ROCm's OpenBLAS.
+    """Run a CPU model's fp32 Linear layers in oneDNN when torch's BLAS is the OpenBLAS of AMD's ROCm wheels.
 
-    That DLL does ~4 GFLOPS per core against MKL's ~130, so bge-small indexed ~7x slower on all cores
-    (#14313). oneDNN ships in the same wheel; the vectors match to ~2e-7, so the index stays valid.
-    Probed on the model's own first layer; any doubt keeps the stock path. Returns layers rerouted.
+    The Windows DLL does ~4 GFLOPS per core against MKL's ~130, so bge-small indexed ~7x slower on all
+    cores (#14313); the Linux library is slow too. oneDNN ships in the same wheel; the vectors match to
+    ~3e-7, so the index stays valid. Probed on the model's own first layer; any doubt keeps the stock
+    path. Returns layers rerouted.
     """
-    if not runtime_capped_openblas_loaded():
-        return 0
     try:
         import torch
 
         if not getattr(torch.version, "hip", None) or not torch.backends.mkldnn.is_available():
+            return 0
+        # On Linux only repo.amd.com's ROCm wheels lack MKL; PyTorch's and repo.radeon.com's bring it.
+        on_linux = sys.platform.startswith("linux") and not torch.backends.mkl.is_available()
+        if not on_linux and not runtime_capped_openblas_loaded():
             return 0
         linears = [
             m

@@ -19,7 +19,6 @@ export function useDesktopUpdate(update: TauriUpdateController): DesktopUpdate {
   const failed = lastFailure !== null && !dismissed;
   const offered =
     status === "available" && !dismissed && !failed && info !== null;
-  // Failures always show; only the offer follows the notification frequency.
   const due = useNotificationGate("unsloth", offered);
   const cardOpen = failed || due || (offered && reopened);
   return {
