@@ -13263,36 +13263,6 @@ def patch_hf_quantizer():
 
 patch_hf_quantizer()
 
-
-def patch_awq_loads_gptqmodel_first():
-    """gptqmodel imports its kernels on first use, which transformers triggers on the meta device. One of them calls
-    Tensor.item() at import in 7.15.0, which fails there, so no AWQ model loaded (fixed upstream after 7.15.0)."""
-    try:
-        from transformers.quantizers import quantizer_awq
-    except ImportError:
-        return
-    if not hasattr(quantizer_awq, "is_gptqmodel_available"):
-        return  # transformers 4 loads AWQ with autoawq
-    original = quantizer_awq.AwqQuantizer.validate_environment
-    if getattr(original, "_unsloth_gptqmodel_first", False):
-        return
-
-    @functools.wraps(original)
-    def validate_environment(self, *args, **kwargs):
-        try:
-            from gptqmodel.utils import importer
-            if hasattr(importer, "get_kernel_inventory"):
-                importer.get_kernel_inventory()  # `import gptqmodel` alone leaves the kernels unimported
-        except Exception:
-            pass  # not installed, or broken: transformers says so itself
-        return original(self, *args, **kwargs)
-
-    validate_environment._unsloth_gptqmodel_first = True
-    quantizer_awq.AwqQuantizer.validate_environment = validate_environment
-
-
-patch_awq_loads_gptqmodel_first()
-
 # DoRA: PEFT rebuilds the dense B @ A update per forward for the row norm; use the rank-r factored identity instead.
 from ..kernels.dora import patch_peft_dora_factored_norm
 from ..kernels import dequant_cache as _dequant_cache
