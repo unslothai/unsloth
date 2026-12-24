@@ -324,6 +324,25 @@ def test_a_picture_leaves_ram_to_the_system(
     assert seen == limits and not rocm_card_room.ram_is_limited()
 
 
+def test_the_limit_is_set_on_the_models_own_gpu(monkeypatch):
+    import torch
+
+    from core.inference import host_pinning, rocm_card_room
+
+    _pc(monkeypatch, ram_free_gib = 14)  # the thread is on card 0, the model on the integrated GPU
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: device == "cuda:1")
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda index: (2 << 30) * index)
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda index: 1.0, raising = False
+    )
+    seen = []
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda *a: seen.append(a))
+    state = types.SimpleNamespace(offload_policy = "group", device = "cuda", placed_ordinal = 1)
+    with rocm_card_room.render_room(state):
+        monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    assert seen == [(0.75, 1), (1.0, 1)]
+
+
 def test_a_stopped_picture_gives_the_limit_back(monkeypatch):
     import torch
 
