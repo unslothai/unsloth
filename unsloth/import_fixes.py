@@ -1950,10 +1950,21 @@ def fix_transformers_chat_template_path_traversal():
 _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG = "_unsloth_patched_gemma4_tool_arguments"
 
 
-def _object_arguments(conversations):
-    """JSON-object string arguments -> dicts; returns the input itself when nothing parses."""
-    import json
+def _object_arguments(function):
+    """A call's JSON-object string arguments as a dict; any others as they are."""
+    arguments = function.get("arguments")
+    if not isinstance(arguments, str):
+        return arguments
+    try:
+        parsed = json.loads(arguments)
+    # RecursionError: deeply nested input; keep the string as before.
+    except (ValueError, RecursionError):
+        return arguments
+    return parsed if isinstance(parsed, dict) else arguments
 
+
+def _with_arguments(conversations, convert):
+    """Every call with convert(function) as its arguments; returns the input itself when none changes."""
     changed = False
     result = []
     for conversation in conversations:
@@ -1971,19 +1982,12 @@ def _object_arguments(conversations):
                 nested = isinstance(function, dict)
                 if not nested:
                     function = call if isinstance(call, dict) else {}
-                arguments = function.get("arguments")
-                if not isinstance(arguments, str):
-                    continue
-                try:
-                    parsed = json.loads(arguments)
-                # RecursionError: deeply nested input; keep the string as before.
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(parsed, dict):
+                arguments = convert(function)
+                if arguments is function.get("arguments"):
                     continue
                 if new_calls is None:
                     new_calls = list(calls)
-                function = {**function, "arguments": parsed}
+                function = {**function, "arguments": arguments}
                 new_calls[j] = {**call, "function": function} if nested else function
             if new_calls is not None:
                 if new_conversation is conversation:
@@ -2041,6 +2045,81 @@ def _template_misreads_string_arguments(chat_template, render):
     return rendered(json.dumps(arguments)) != from_object
 
 
+def _without_null_keys(schema, names = False):
+    """A JSON schema without the keys that hold None, except a null default or const, which its author may have
+    written. names: the keys are parameter names, not schema keywords."""
+    if isinstance(schema, dict):
+        return {
+            key: _without_null_keys(value, not names and key == "properties")
+            for key, value in schema.items()
+            if value is not None or not names and key in ("default", "const")
+        }
+    return [_without_null_keys(item) for item in schema] if isinstance(schema, list) else schema
+
+
+def _with_clean_parameters(tool):
+    """A definition without the parameters that are None. Its other fields stay: a template may need them."""
+    if not isinstance(tool, dict):
+        return tool
+    if isinstance(tool.get("function"), dict):
+        return {**tool, "function": _with_clean_parameters(tool["function"])}
+    return {**tool, "parameters": _without_null_keys(tool.get("parameters"))}
+
+
+def _without_left_out(value, schema):
+    """A call's value without the Nones that its JSON schema does not require."""
+    schema = schema if isinstance(schema, dict) else {}
+    if any(schema.get(key) for key in ("$ref", "anyOf", "oneOf", "allOf")):
+        return value  # what it requires is written elsewhere
+
+    def part(name, kind):
+        found = schema.get(name)
+        return found if isinstance(found, kind) else kind()
+
+    if isinstance(value, dict):
+        return {
+            key: _without_left_out(item, part("properties", dict).get(key))
+            for key, item in value.items()
+            if item is not None or key in part("required", list)
+        }
+    if isinstance(value, list):
+        return [_without_left_out(item, part("items", dict)) for item in value]
+    return value
+
+
+def _without_dataset_nulls(conversations, tools):
+    """datasets gives each row the keys of every row, so definitions and calls come back with the parameters of all
+    the tools in the dataset, None where the author wrote nothing. This cleans the definitions when a parameter in
+    them is None, and a call that has None for a parameter its tool lacks. Other Nones stay: the author may mean them."""
+    schemas, declared, filled = {}, {}, False
+    for tool in tools:
+        function = tool.get("function", tool) if isinstance(tool, dict) else None
+        if not isinstance(function, dict):
+            continue
+        name, schema = function.get("name"), function.get("parameters")
+        schemas[name] = schema
+        properties = schema.get("properties") if isinstance(schema, dict) else None
+        if isinstance(properties, dict):
+            declared[name] = {key for key, value in properties.items() if value is not None}
+            filled = filled or len(declared[name]) < len(properties)
+    every = set().union(*declared.values())
+
+    def convert(function):
+        name, arguments = function.get("name"), function.get("arguments")
+        if name not in schemas or not isinstance(arguments, dict):
+            return arguments
+        nulls = {key for key, value in arguments.items() if value is None}
+        if name not in declared:
+            foreign = nulls & every
+        else:
+            foreign = not schemas[name].get("additionalProperties") and nulls - declared[name]
+        return _without_left_out(arguments, schemas[name]) if foreign else arguments
+
+    if filled:
+        tools = [_with_clean_parameters(tool) for tool in tools]
+    return _with_arguments(conversations, convert), tools
+
+
 # Reasoning field names datasets use, in the order transformers >= 5.22 prefers them.
 _REASONING_FIELDS = ("reasoning_content", "thinking", "reasoning")
 
@@ -2092,8 +2171,9 @@ def _reasoning_under_template_names(conversations, fields):
 
 
 def fix_gemma4_string_tool_arguments():
-    # Before any chat template renders: decode JSON-string tool arguments for templates that need
-    # a mapping, and copy reasoning to the field names the template reads.
+    # Before any chat template renders: drop the nulls a dataset adds to tools and calls, decode
+    # JSON-string tool arguments for templates that need a mapping, and copy reasoning to the field
+    # names the template reads.
     try:
         from transformers.utils import chat_template_utils
     except Exception as e:
@@ -2107,8 +2187,21 @@ def fix_gemma4_string_tool_arguments():
     def render_jinja_template(*args, **kwargs):
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
         conversations = args[0] if args else kwargs.get("conversations")
+        tools = args[1] if len(args) > 1 else kwargs.get("tools")
+        if isinstance(tools, list) and conversations is not None:
+            tools = [
+                chat_template_utils.get_json_schema(tool)
+                if inspect.isfunction(tool) or inspect.ismethod(tool)
+                else tool
+                for tool in tools
+            ]
+            conversations, tools = _without_dataset_nulls(conversations, tools)
+            args = (conversations, tools)[: len(args)] + args[2:]
+            for name, value in (("conversations", conversations), ("tools", tools)):
+                if name in kwargs:
+                    kwargs[name] = value
         if isinstance(chat_template, str) and conversations is not None:
-            decoded = _object_arguments(conversations)
+            decoded = _with_arguments(conversations, _object_arguments)
             if decoded is not conversations and _template_misreads_string_arguments(
                 chat_template, original
             ):

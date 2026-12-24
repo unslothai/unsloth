@@ -4,6 +4,7 @@
 
 import ast
 import copy
+import functools
 import importlib
 import importlib.util
 import json
@@ -222,6 +223,122 @@ def test_only_string_arguments_are_looked_at(fixed, monkeypatch):
     assert _render(template, "not-json") == "<get_weather>"
     plain = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
     assert _tokenizer(template).apply_chat_template(plain, tokenize = False) == ""
+
+
+def _tool(name, required, **properties):
+    parameters = {"type": "object", "properties": properties, "required": required}
+    return {"type": "function", "function": {"name": name, "parameters": parameters}}
+
+
+def _calling(name, arguments):
+    messages = _messages(arguments)
+    messages[1]["tool_calls"][0]["function"]["name"] = name
+    return messages
+
+
+_TEXT, _NULLABLE = {"type": "string"}, {"type": ["string", "null"]}
+_NOTE = {"type": "object", "properties": {"note": _NULLABLE}, "required": ["note"]}
+_TOOLS = [
+    _tool("weather", ["city"], city = _TEXT, days = {"type": "integer", "default": None}),
+    _tool(
+        "setting",
+        ["key"],
+        key = _TEXT,
+        default = _TEXT,
+        filter = {"type": "object", "properties": {"note": _TEXT}},
+    ),
+    _tool("order", ["note"], items = {"type": "array", "items": {"type": "object"}}, note = _NULLABLE),
+    _tool("search", ["filter"], filter = {"anyOf": [_NOTE, {"type": "null"}]}),
+]
+_WRITTEN_CALLS = [
+    ("weather", {"city": "Paris"}),
+    ("setting", {"key": "theme", "filter": {}}),
+    ("order", {"items": [{"sku": "a1"}, {"count": 2}], "note": None}),
+    ("search", {"filter": {"note": None}}),
+    ("lights_off", {}),
+]
+
+
+@pytest.mark.parametrize("name", ["gemma4_template", "qwen25_template", "qwen3_template"])
+@pytest.mark.parametrize("tools_in_dataset", [True, False])
+def test_dataset_rows_render_as_they_were_written(fixed, name, tools_in_dataset):
+    # datasets gives every definition and call the parameters of all the tools, None where it had none.
+    lights_off = _tool("lights_off", [])
+    if not tools_in_dataset:
+        del lights_off["function"]["parameters"]
+    tools = [*_TOOLS, lights_off]
+    rows = [{"messages": _calling(*call), "tools": tools} for call in _WRITTEN_CALLS]
+    render = functools.partial(_tokenizer(_template(name)).apply_chat_template, tokenize = False)
+    for row, written in zip(pytest.importorskip("datasets").Dataset.from_list(rows), rows):
+        row_tools = row["tools"] if tools_in_dataset else tools
+        before = copy.deepcopy((row["messages"], row_tools))
+        assert render(row["messages"], tools = row_tools) == render(
+            written["messages"], tools = written["tools"]
+        )
+        assert (row["messages"], row_tools) == before
+
+
+_ROWS = _tool("rows", ["table"], table = _TEXT, limit = _NULLABLE)
+_OPEN = _tool("rows", ["table"], table = _TEXT)
+_OPEN["function"]["parameters"]["additionalProperties"] = True
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [
+        [_ROWS],
+        [
+            _tool("rows", ["table"], table = _TEXT, limit = _NULLABLE, city = None),
+            _tool("weather", ["city"], table = None, limit = None, city = _TEXT),
+        ],
+        [_OPEN],
+        [_tool("weather", [], limit = _NULLABLE)],
+    ],
+    ids = ["its own parameter", "arguments not from the dataset", "open schema", "unknown tool"],
+)
+def test_nulls_the_author_wrote_stay(fixed, tools):
+    # An SDK export has None in its definitions, and some templates print those fields unchecked.
+    tools = [{**t, "function": {"description": None, **t["function"]}} for t in tools]
+    render = importlib.import_module(_MODULES[0]).render_jinja_template
+    template = MISREADS["encodes twice"] + (
+        "{% for tool in tools %}{{ tool.function.description | tojson }}{% endfor %}"
+    )
+    messages = _calling("rows", {"table": "orders", "limit": None})
+    expected = render.__wrapped__([messages], tools, None, template)
+    assert '"limit": null' in str(expected)
+    assert render([messages], tools, None, template) == expected
+    assert render([messages], tools = tools, chat_template = template) == expected
+
+
+def test_tools_given_as_functions(fixed):
+    def weather(city: str):
+        """Weather of a city.
+
+        Args:
+            city: Its name.
+        """
+
+    def joke(topic: str):
+        """A joke.
+
+        Args:
+            topic: What it is about.
+        """
+
+    render = functools.partial(
+        _tokenizer(_template("qwen3_template")).apply_chat_template,
+        tools = [weather, joke],
+        tokenize = False,
+    )
+    filled, written = (
+        _calling("weather", {"city": "Paris", **null}) for null in ({"topic": None}, {})
+    )
+    assert render(filled) == render(written)
+    positional = importlib.import_module(_MODULES[0]).render_jinja_template
+    template = MISREADS["encodes twice"] + "{{ tools | tojson }}"
+    assert positional([filled], [weather, joke], None, template) == positional(
+        [written], [weather, joke], None, template
+    )
 
 
 def test_every_import_site_patched_once(fixed):
