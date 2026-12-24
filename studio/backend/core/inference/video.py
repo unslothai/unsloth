@@ -2401,29 +2401,34 @@ def _video_stop_enabled() -> bool:
     )
 
 
+@contextlib.contextmanager
 def _video_stop(pipe: Any, fam: Any, check_cancel: Any):
     """Checks a Stop before each prompt or picture encode, each part of the VAE decode, and the soundtrack."""
     if not _video_stop_enabled() or fam.modular_workflow:  # MiniMax-H3 has its own checks
-        return contextlib.nullcontext()
+        yield
+        return
+    from .video_vae_multigpu import stop_scope
+
     names = ("text_encoder", "text_encoder_2", "image_encoder", "connectors", "vocoder")
     vae = getattr(pipe, "vae", None)
     parts = [getattr(pipe, name, None) for name in names]
     parts += [getattr(vae, "encoder", None)]
     parts += [getattr(getattr(pipe, "audio_vae", None), "decoder", None)]
-    # A two-card split retries on its own worker; a hook would break the graph of a compiled decode.
-    if not (
-        getattr(vae, "_unsloth_vae_multigpu", None)
-        or getattr(vae, "_unsloth_compiled_decode", False)
-    ):
+    # A hook would break the graph of a compiled decode.
+    hookable = not getattr(vae, "_unsloth_compiled_decode", False)
+    if hookable:
         decoder = getattr(vae, "decoder", None)
         parts += [decoder]
         # Wan calls its decoder per latent frame; the others put a whole clip or tile (28 s on a T4) in one call.
         if type(vae).__name__ != "AutoencoderKLWan":
             for block in getattr(decoder, "up_blocks", None) or ():
                 parts += list(getattr(block, "resnets", None) or ())
-    return stop_before_calls(
-        parts, check_cancel, record_event = _record_device_event, long_call_s = 0.5
-    )
+    with (
+        stop_before_calls(parts, check_cancel, record_event = _record_device_event, long_call_s = 0.5),
+        # the hooks do not reach the copy of the VAE that a two-card split decodes with
+        stop_scope(vae if hookable else None, check_cancel),
+    ):
+        yield
 
 
 class _CompletedStepTicker:
@@ -8897,11 +8902,42 @@ def _leaves_load_assembly(run_load: Callable[..., None]) -> Callable[..., None]:
     return wrapper
 
 
+def _release_render_on_unload(method):
+    """A stopped render's traceback can outlive the teardown's collection: drop its frames, then collect again."""
+
+    @functools.wraps(method)
+    def wrapped(self, *args, **kwargs):
+        teardowns = self._teardown_epoch
+        try:
+            return method(self, *args, **kwargs)
+        except BaseException as exc:
+            from .diffusion_failed_load_cleanup import (
+                clear_exception_frames,
+                forget_exception_frames,
+            )
+            if str(exc) == VIDEO_CANCELLED_MSG:
+                forget_exception_frames(exc)
+            else:  # a real failure keeps its traceback for the log
+                clear_exception_frames(exc)
+            raise
+        finally:
+            if self._teardown_epoch != teardowns:
+                try:
+                    clear_gpu_cache()
+                    from .diffusion_cuda_graph import release_when_capture_idle
+                    release_when_capture_idle(release_pinned_host_memory)
+                except Exception as exc:  # noqa: BLE001 - never masks the render's own outcome
+                    logger.debug("video.generate: cache release after unload failed: %s", exc)
+
+    return wrapped
+
+
 class VideoBackend:
     """One loaded video pipeline; loads swap it atomically (same model as images)."""
 
     # (token, thread) of the load reading weights; the next load and Stop wait for it.
     _assembly_owner: Optional[tuple[Optional[int], int]] = None
+    _teardown_epoch = 0
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -19949,6 +19985,7 @@ class VideoBackend:
     @holds_inference
     @vram_budget_scope("video")
     @_encode_after_return
+    @_release_render_on_unload
     def generate(
         self,
         *,
@@ -22553,6 +22590,7 @@ class VideoBackend:
         in flight) AND _lock, so the whole teardown is one atomic step: a generation
         cannot observe a half-torn-down backend."""
         release_load_budget_fraction("video")
+        self._teardown_epoch += 1
         state, self._state = self._state, None
         self._float_seeds = None
         # No MiniMax-H3 condition latent outlives the VAE that encoded it.
@@ -22642,7 +22680,8 @@ class VideoBackend:
                 if model is not None:
                     diffusion_gguf_dense_cache.uninstall(model)
             release_pipe_references(getattr(state, "pipe", None))
-            del state
+            # The loop's last model too (Wan 2.2 A14B's second expert): kept bound, clear_gpu_cache() cannot free it.
+            del state, model
             from .gpu_residency import wait_for_sizing
 
             wait_for_sizing()

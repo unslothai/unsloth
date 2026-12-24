@@ -223,6 +223,9 @@ def tensor_parallel_env_load(fn):
         if layout is None or _DEPTH["load"]:
             return fn(*args, **kwargs)
         values = _bound(fn, args, kwargs)
+        if layout.tp > 1:
+            from .tp_native import tp_refuse_offload_layers
+            tp_refuse_offload_layers(values)
         what = (
             "tensor parallel"
             if layout.pp == 1
@@ -455,6 +458,9 @@ def tensor_parallel_env_peft(fn):
                 if model is not None:
                     ep_env_apply(model)
                 return out
+        if layout is not None and layout.tp > 1 and not _DEPTH["peft"]:
+            from .tp_native import tp_refuse_offload_layers
+            tp_refuse_offload_layers(_bound(fn, args, kwargs))
         if layout is None or _DEPTH["peft"] or layout.tp == 1 or layout.pp > 1:
             # Under UNSLOTH_PP_SIZE tensor parallel comes after the split, at the Trainer.
             return fn(*args, **kwargs)
