@@ -675,21 +675,21 @@ test("chat preferences survive account switches without being shared", async () 
     const a = await load("alice");
     a.getState().setSendShortcut("mod-enter");
     a.getState().setAutoScrollWhileGenerating(false);
-    a.getState().setThinkingVisibility("collapsed");
-    assert.deepEqual(choices(await load("alice-reload")), ["mod-enter", false, "collapsed"]);
+    a.getState().setThinkingVisibility("auto");
+    assert.deepEqual(choices(await load("alice-reload")), ["mod-enter", false, "auto"]);
     await transitionBrowserAccount(bob, "/chat", () => {}, b.browser);
     const other = await load("bob");
-    assert.deepEqual(choices(other), ["enter", true, "auto"]);
+    assert.deepEqual(choices(other), ["enter", true, "collapsed"]);
     other.getState().setThinkingVisibility("expanded");
     await transitionBrowserAccount(alice, "/chat", () => {}, b.browser);
-    assert.deepEqual(choices(await load("alice-return")), ["mod-enter", false, "collapsed"]);
+    assert.deepEqual(choices(await load("alice-return")), ["mod-enter", false, "auto"]);
     await transitionBrowserAccount(bob, "/chat", () => {}, b.browser);
     assert.deepEqual(choices(await load("bob-return")), ["enter", true, "expanded"]);
     // Reset preferences removes the active entry; the old snapshot must not resurrect it.
     b.data.delete("unsloth_chat_preferences");
     await transitionBrowserAccount(alice, "/chat", () => {}, b.browser);
     await transitionBrowserAccount(bob, "/chat", () => {}, b.browser);
-    assert.deepEqual(choices(await load("bob-reset")), ["enter", true, "auto"]);
+    assert.deepEqual(choices(await load("bob-reset")), ["enter", true, "collapsed"]);
   } finally {
     if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
     else Reflect.deleteProperty(globalThis, "window");

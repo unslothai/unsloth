@@ -53,10 +53,26 @@ async function rehydrateFrom(state: unknown): Promise<void> {
   await useChatPreferencesStore.persist.rehydrate();
 }
 
-test("tool calls are collapsed by default and thinking follows its stream", () => {
+test("tool calls and thinking are collapsed by default", () => {
   const initial = useChatPreferencesStore.getInitialState();
   assert.equal(initial.toolVisibility, "collapsed");
-  assert.equal(initial.thinkingVisibility, "auto");
+  assert.equal(initial.thinkingVisibility, "collapsed");
+});
+
+test("a saved copy of the old thinking default moves to collapsed once", async () => {
+  const load = async (thinkingVisibility: string, version: number) => {
+    store.set(
+      PREFERENCES_KEY,
+      JSON.stringify({ state: { ...LEGACY_STATE, thinkingVisibility }, version }),
+    );
+    await useChatPreferencesStore.persist.rehydrate();
+    return useChatPreferencesStore.getState().thinkingVisibility;
+  };
+  assert.equal(await load("auto", 1), "collapsed");
+  assert.equal(await load("expanded", 1), "expanded");
+  // Picked after the change, so it is a choice.
+  assert.equal(await load("auto", 2), "auto");
+  await rehydrateFrom(LEGACY_STATE);
 });
 
 test("a record written before the setting existed inherits the collapsed default", () => {
@@ -70,7 +86,7 @@ test("the old pair of switches carries over to the three-state settings", () => 
   assert.equal(state.toolVisibility, "collapsed");
 });
 
-test("a legacy `off` becomes auto rather than always expanded", async () => {
+test("a legacy `off` is never read as always expanded", async () => {
   // The old `false` meant auto; reading it as expanded would leave tool cards permanently open.
   await rehydrateFrom({
     ...LEGACY_STATE,
@@ -78,7 +94,8 @@ test("a legacy `off` becomes auto rather than always expanded", async () => {
     collapseToolActivityByDefault: false,
   });
   const state = useChatPreferencesStore.getState();
-  assert.equal(state.thinkingVisibility, "auto");
+  // `false` was thinking's default, so it takes the new one.
+  assert.equal(state.thinkingVisibility, "collapsed");
   assert.equal(state.toolVisibility, "auto");
   await rehydrateFrom(LEGACY_STATE);
 });
