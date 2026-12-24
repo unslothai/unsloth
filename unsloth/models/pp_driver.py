@@ -276,6 +276,8 @@ def _pipeline_cache_class():
         class PipelineCache(DynamicCache):
             """What generate passes around: every stage holds the keys and values of its own layers."""
 
+            _unsloth_pp = True  # llama.py's fast generate passes it on as it is
+
             def __init__(self, driver, number):
                 try:
                     super().__init__(config = driver.parts.decoder.config)

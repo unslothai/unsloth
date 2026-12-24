@@ -238,3 +238,33 @@ def test_an_error_on_the_last_stage_ends_the_run_and_is_shown(trainer, where, tm
         train(str(tmp_path), "two", str(tmp_path / "model"), "pp=2", 2, **kw)
     shown = str(failure.value)
     assert "CUDA out of memory (test)" in shown and "Timeout (" not in shown, shown[-3000:]
+
+
+FAST_GENERATE = r"""
+import types, torch, unsloth
+from transformers import Qwen3Config
+from unsloth.models import llama, pp_driver
+config = Qwen3Config(num_hidden_layers = 4)
+driver = types.SimpleNamespace(parts = types.SimpleNamespace(decoder = types.SimpleNamespace(config = config)), dropped_caches = [])
+cache = pp_driver._pipeline_cache_class()(driver, 0)
+cache.length = 7  # prefilled: this rank holds no keys of the other stages' layers
+model = types.SimpleNamespace(config = config, dtype = torch.float32)
+ids, mask = torch.arange(16).view(2, 8), torch.ones(2, 8, dtype = torch.long)
+out = llama._fast_prepare_inputs_for_generation(model, ids, attention_mask = mask, past_key_values = cache)
+assert out["past_key_values"] is cache
+assert out["input_ids"].tolist() == [[7], [15]] and out["position_ids"].tolist() == [[7], [7]]
+"""
+
+
+def test_fast_generate_passes_the_pipelines_cache_on():
+    # Dense models on a GPU generate through Unsloth's own path, which unpacks a transformers cache.
+    import os
+    import subprocess
+    import sys
+
+    env = dict(os.environ, UNSLOTH_ALLOW_CPU = "1", CUDA_VISIBLE_DEVICES = "")
+    env.pop("UNSLOTH_FORCE_CPU", None)
+    done = subprocess.run(
+        [sys.executable, "-c", FAST_GENERATE], env = env, capture_output = True, text = True
+    )
+    assert done.returncode == 0, done.stderr[-3000:]

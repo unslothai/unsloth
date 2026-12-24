@@ -568,7 +568,8 @@ def _ensure_cache_is_dynamic(past_key_values):
 
 def _cache_as_legacy_tuple(past_key_values):
     # Unsloth's forwards index past_key_values[layer][0|1]; transformers 5 caches are not subscriptable.
-    if not isinstance(past_key_values, Cache):
+    # A pipeline's cache holds no keys here: every stage keeps those of its own layers (pp_driver.py).
+    if not isinstance(past_key_values, Cache) or getattr(past_key_values, "_unsloth_pp", False):
         return past_key_values
     past_len = past_key_values.get_seq_length()
     if past_len == 0:
