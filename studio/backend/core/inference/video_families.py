@@ -1731,7 +1731,7 @@ def video_family_uses_i2v_pipeline(fam: VideoFamily) -> bool:
 
 
 def _identifier_blob(identifiers: tuple[Optional[str], ...]) -> list[str]:
-    return [str(i).strip().lower() for i in identifiers if i and str(i).strip()]
+    return [model_identity(str(i).strip()).lower() for i in identifiers if i and str(i).strip()]
 
 
 def video_checkpoint_refusal(fam: VideoFamily, *identifiers: Optional[str]) -> Optional[str]:

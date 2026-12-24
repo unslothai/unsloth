@@ -7,6 +7,8 @@ and a folder that is named after the model keep their answers."""
 from __future__ import annotations
 
 import dataclasses
+import json
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +16,7 @@ from core.inference import diffusion as diff
 from core.inference import diffusion_families as df
 from core.inference import video as vid
 from core.inference import video_families as vf
+from core.inference import sd_cpp_args
 from core.inference.diffusion_memory import estimate_image_runtime_mib
 from core.inference.family_name_match import model_identity
 
@@ -45,6 +48,11 @@ def test_every_hub_id_of_the_catalog_is_read_whole():
     ids = _catalog_ids()
     assert len(ids) > 50
     assert [i for i in ids if model_identity(i) != i] == []
+
+
+def test_a_path_names_its_model_as_the_page_reads_it():
+    cases = json.loads((Path(__file__).parent / "fixtures/model_path_identity.json").read_text())
+    assert [(p, model_identity(p)) for p, _ in cases] == [tuple(c) for c in cases]
 
 
 def _price(
@@ -114,8 +122,13 @@ def test_a_refusal_needs_the_model_itself():
     assert df.excluded_model_reason("/data/HunyuanImage-3/FLUX.1-dev") is None
     assert df.excluded_model_reason("/data/HunyuanImage-3.0")
     assert vf.unsupported_video_checkpoint_reason("/data/Wan2.1-VACE-14B/LTX-2.3") is None
-    assert vf.detect_video_family("/data/Wan2.1-VACE-14B/LTX-2").name == "ltx-2"
     assert vf.unsupported_video_checkpoint_reason("/data/Wan2.1-VACE-14B")
+    assert vf.unsupported_video_checkpoint_reason(
+        "/hub/models--Wan-AI--Wan2.1-VACE-14B-diffusers/snapshots/abc123"
+    )
+    ltx = next(f for f in vf._FAMILIES if f.name == "ltx-2")
+    assert vf.video_checkpoint_refusal(ltx, "/data/ltx-video/renamed") is None
+    assert vf.video_checkpoint_refusal(ltx, "/data/ltx-video")
 
 
 def test_an_ltx2_file_is_not_taken_for_the_next_version():
@@ -123,3 +136,20 @@ def test_an_ltx2_file_is_not_taken_for_the_next_version():
     looks = vid.VideoBackend._pick_looks_like_ltx23
     assert not looks(fam, "/backup 2.3/ltx-2", "ltx-2-Q4_K_M.gguf", "gguf")
     assert looks(fam, "/backup/ltx-2.3", "ltx-Q4_K_M.gguf", "gguf")
+    kwargs = vf.video_i2v_call_kwargs
+    assert kwargs(fam, "/backup ltx-2.3/LTX-2") == kwargs(fam, "Lightricks/LTX-2")
+    assert kwargs(fam, "/backup/LTX-2.3") == kwargs(fam, "Lightricks/LTX-2.3")
+
+
+def test_a_moss_sft_model_below_a_base_folder_stays_sft():
+    from core.inference.diffusion_moss_image import is_base_checkpoint
+    for is_base in (is_base_checkpoint, sd_cpp_args.moss_is_base_checkpoint):
+        assert not is_base("/data/MOSS-Image-Base and SFT/MOSS-Image-SFT")
+        assert is_base("/data/MOSS-Image-Base/transformer/model.safetensors")
+        assert is_base("OpenMOSS-Team/MOSS-Image-Base")
+
+
+def test_a_klein_of_unknown_size_takes_none_from_the_folder_above():
+    from hub.services.models.gguf_variants import _variant_dependency_key
+    assert ":unknown:" in _variant_dependency_key("/data/9b models/FLUX.2-klein", "q4.gguf")
+    assert ":unknown:" not in _variant_dependency_key("/data/FLUX.2-klein-9B", "q4.gguf")

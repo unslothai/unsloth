@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Optional
 
+from core.inference.family_name_match import model_identity
 from core.inference.diffusion_memory import (
     OFFLOAD_GROUP,
     OFFLOAD_MODEL,
@@ -694,7 +695,7 @@ MOSS_BASE_UNCOND_SKIP_END = 0.5
 def moss_is_base_checkpoint(*identities: Optional[str]) -> bool:
     """True when any repo id / folder / filename spells MOSS-Image-Base (separators folded); else the SFT default."""
     for identity in identities:
-        folded = "".join(c for c in str(identity or "").lower() if c.isalnum())
+        folded = "".join(c for c in model_identity(str(identity or "")).lower() if c.isalnum())
         if "mossimagebase" in folded:
             return True
     return False

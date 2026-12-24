@@ -22,6 +22,7 @@ from loggers import get_logger
 # MOSS feeds its Qwen3.5 encoder text only; re-exported for callers of this module.
 from .diffusion_te_vision import drop_vision_tower  # noqa: F401
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .family_name_match import model_identity
 
 logger = get_logger(__name__)
 
@@ -810,7 +811,7 @@ from diffusers import DiffusionPipeline  # noqa: E402
 
 
 def is_base_checkpoint(identity: Optional[str]) -> bool:
-    folded = "".join(c for c in str(identity or "").lower() if c.isalnum())
+    folded = "".join(c for c in model_identity(str(identity or "")).lower() if c.isalnum())
     return "mossimagebase" in folded
 
 
