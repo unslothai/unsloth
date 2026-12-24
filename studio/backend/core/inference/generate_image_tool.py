@@ -401,8 +401,9 @@ async def _generate(
     from core.inference.diffusion_lora import cache_only_loras
     from core.inference.generation_ticket import generation_ticket
     from core.inference.gpu_arbiter import DIFFUSION
-    from routes.inference import _generate_diffusion_image_core
+    from routes.inference import _generate_diffusion_image_core, _note_image_account
 
+    _note_image_account()
     # The HTTP route is counted by the keep-warm middleware; this path never goes through it.
     if not swap_holds_admission:
         await media_keepwarm.begin_request(DIFFUSION)
