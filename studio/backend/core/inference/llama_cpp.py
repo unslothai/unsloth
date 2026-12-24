@@ -16859,6 +16859,11 @@ def _qwen35_27b_with_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _several_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """llama-server starts with two or more slots, counting a user's own flag or LLAMA_ARG_N_PARALLEL."""
+    return (_extra_args_n_parallel(cmd, env) or 1) > 1
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks. Studio Auto argv, one RTX 5090,
     # greedy JSON-schema decode: Gemma-4-26B-A4B +4.3%, Qwen4-35B-A3B +1.5% (sampled +4.1% / +6.8%), tool calls flat,
@@ -17516,6 +17521,31 @@ _PIN_OPT_INS = (
         when = _spec_verifies_three_rows,
         host = _x86_64_linux,
         cpu_only = True,
+    ),
+    # Several chats: while the server reads one chat's long prompt, a short prompt of another chat goes ahead and a longer one
+    # gets every fourth step. Gemma-4-26B-A4B on a 16 GB T4: a question behind 48K tokens starts after 8.4 s instead of 49 s,
+    # the long prompt takes 0.1% longer (4.6% at 16K). One chat alone runs as before.
+    _PinOptIn(
+        "LLAMA_SERVER_PROMPT_SHARE",
+        "UNSLOTH_SERVER_PROMPT_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        single_gpu = False,
+        when = _several_slots,
+        host = _x86_64_linux,  # measured on NVIDIA and on the CPU, both under Linux; other systems follow their own run
+        value = "25",
+    ),
+    _PinOptIn(
+        "LLAMA_SERVER_PROMPT_SHARE",
+        "UNSLOTH_SERVER_PROMPT_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        backends = frozenset(),
+        single_gpu = False,
+        when = _several_slots,
+        host = _x86_64_linux,
+        cpu_only = True,
+        value = "25",
     ),
 )
 
