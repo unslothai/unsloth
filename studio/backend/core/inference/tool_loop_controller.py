@@ -1888,9 +1888,7 @@ class ToolLoopController:
             error = (decision.tool_name, output)
             self._same_errors += error in self._errors and not decision.waited
             self._errors.add(error)
-            self._force_final_answer = (
-                self._force_final_answer or self._same_errors >= _SAME_ERRORS
-            )
+            self._force_final_answer = self._force_final_answer or self._same_errors >= _SAME_ERRORS
         elif not self._failed_again:
             self._same_errors = 0
         self._history.append(
