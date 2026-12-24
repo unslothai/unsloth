@@ -257,8 +257,6 @@ export function RewardEditorDialog({
           weight: 1,
         },
       ],
-      // With a row the backend reads the raw cell (as training does) unless it was edited;
-      // with none, this reference is what the draft compares against. Empty is missing.
       reference: row ? referenceEdit : reference || null,
       row: row && rowWithReference(row, referenceEdit, [column]),
       mapping,

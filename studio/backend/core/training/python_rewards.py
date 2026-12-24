@@ -115,9 +115,8 @@ def _jsonable(value: Any) -> Any:
 
 
 def _final_answers(kwargs: dict[str, Any]) -> dict[str, Any]:
-    # GSM8K answers end in "#### 72". The notebooks map them to the bare answer before TRL sees
-    # them and the bundled rules extract it, so Python rewards get it too; the full text stays
-    # under answer_raw.
+    # GSM8K answers end in "#### 72": rewards get the bare answer, as in the notebooks, and the
+    # full text under answer_raw.
     answers = kwargs.get("answer")
     if not isinstance(answers, (list, tuple)):
         return kwargs
@@ -191,9 +190,8 @@ _limit_job_memory = _worker_io._limit_job_memory
 
 
 def _windows_job(proc):
-    # Windows has no process groups and taskkill /T cannot reach the children of an exited
-    # worker, so the worker goes in a job object that keeps a handle on every descendant. The
-    # job also carries the memory cap POSIX gets from RLIMIT_AS.
+    # taskkill /T cannot reach the children of an exited worker; a job object can, and it carries
+    # the memory cap POSIX gets from RLIMIT_AS.
     if os.name != "nt" or proc is None:
         return None
     try:
@@ -224,8 +222,7 @@ def _windows_job(proc):
 
 
 def _kill_group(proc, job = None) -> None:
-    # The worker leads its own group (setsid in the preexec), so a reward's children stay in it
-    # after the worker exits cleanly; _kill_tree skips an exited worker.
+    # A reward's children stay in the worker's group after it exits; _kill_tree skips an exited worker.
     if job is not None:
         try:
             job.terminate()
@@ -241,8 +238,7 @@ def _kill_group(proc, job = None) -> None:
         pass
 
 
-# Reward code is user code: one worker must not fill the disk or memory. No CPU cap, since one
-# worker scores a whole run; the batch timeout bounds a stuck call.
+# No CPU cap: one worker scores a whole run, and the batch timeout bounds a stuck call.
 REWARD_FSIZE_BYTES = 100 * 1024 * 1024
 # RLIMIT_FSIZE caps one file (and Windows has none), so the host also caps the folder as a whole.
 REWARD_WORKDIR_BYTES = 1024 * 1024 * 1024
@@ -251,8 +247,7 @@ _QUOTA_CHECK_SECONDS = 1.0
 _REPLY_LIMIT_BYTES = 16 * 1024 * 1024
 # Memory is polled faster during a batch: on macOS this is the only memory cap there is.
 _MEMORY_CHECK_SECONDS = 0.25
-# CPU the worker tree may use per heartbeat with no batch running: a reward's leftover thread or
-# child would otherwise spin for the rest of the run.
+# With no batch running: a reward's leftover thread would otherwise spin for the whole run.
 IDLE_CPU_SECONDS = HEARTBEAT_SECONDS / 2
 REWARD_NOFILE = 4096
 REWARD_NPROC = 10000
@@ -452,8 +447,7 @@ WORKDIR_PREFIX = "unsloth-rewards-"
 
 
 def _sweep_orphan_workdirs() -> None:
-    # A host killed hard (OOM, SIGTERM) never runs close(), and a sandbox may not let its worker
-    # remove the folder itself. A live host rewrites "alive" every few seconds.
+    # A host killed hard never runs close(), and a sandboxed worker may not remove its folder.
     stale = time.time() - 2 * _worker_io.ALIVE_TIMEOUT_SECONDS
     try:
         entries = list(os.scandir(tempfile.gettempdir()))
@@ -536,15 +530,12 @@ class RewardWorker:
         self._over_quota = False
         self._ready = False
         self._batches = 0
-        # Every process seen in the worker tree, by pid and start time, so one that later
-        # leaves the tree (setsid, then fork) is still counted and killed.
+        # pid -> start time of every process seen in the tree: one that later leaves it is still killed.
         self._seen: dict[int, float] = {}
 
     def _heartbeat(self) -> None:
-        # Without this a crashed trainer would leave the worker polling forever.
         last = None
         while not self._closed.wait(HEARTBEAT_SECONDS):
-            # A reward's background thread or child can keep writing between batches.
             if self._check_quota():
                 return
             last = self._check_idle_cpu(last)
@@ -870,8 +861,7 @@ class RewardWorker:
 
 
 def _as_turns(values: Any, role: str) -> Any:
-    # With thinking rendered into the prompt text, TRL hands rewards plain strings; notebook
-    # rewards read completion[0]["content"], so give them the conversational shape either way.
+    # TRL hands rewards plain strings for rendered prompts; notebooks read completion[0]["content"].
     if not isinstance(values, list):
         return values
     return [[{"role": role, "content": v}] if isinstance(v, str) else v for v in values]
@@ -896,8 +886,6 @@ def reward_call_inputs(prompts: Any, completions: Any, kwargs: dict[str, Any]) -
     """(prompts, completions, kwargs) the worker gets for one TRL reward call; Try it sends its
     row through here too."""
     kwargs = dict(kwargs)
-    # A prompt rendered to text (render_grpo_prompts) comes back as its turns, with the
-    # assistant prefill TRL would have put in front of the completion.
     turns = kwargs.pop(PROMPT_TURNS_COLUMN, None)
     tools = kwargs.pop(TOOLS_COLUMN, None)
     if isinstance(tools, list) and "tools" not in kwargs:
@@ -915,8 +903,7 @@ def reward_call_inputs(prompts: Any, completions: Any, kwargs: dict[str, Any]) -
 
 
 def _with_prefill(prefill, completion):
-    # Training renders the prompt to text, so its completion is a string; Try it sends the
-    # same reply as one assistant turn. Either way the reward sees prefill + generated text.
+    # A string in training, one assistant turn in Try it.
     if not isinstance(prefill, str) or not prefill:
         return completion
     if isinstance(completion, str):
@@ -1007,14 +994,12 @@ def preview_python_scores(
     with _preview_lock:
         entry = _previews.get(key)
         if entry is None:
-            # A slow reward and quick edits would otherwise start a worker per edit.
             if sum(o["owner"] == owner and o["busy"] > 0 for o in _previews.values()) >= (
                 PREVIEWS_IN_FLIGHT
             ):
                 raise PythonRewardError(
                     "An earlier Try it is still scoring; try again when it finishes."
                 )
-            # The account's other idle workers hold older code.
             for other_key, other in list(_previews.items()):
                 if other["owner"] == owner and not other["busy"]:
                     del _previews[other_key]
@@ -1053,7 +1038,6 @@ def preview_python_scores(
                 o["owner"] == owner and o["seq"] > entry["seq"] for o in _previews.values()
             )
             if (failed or (superseded and not entry["busy"])) and _previews.get(key) is entry:
-                # A failed or superseded worker is not reused; whoever finishes last closes it.
                 del _previews[key]
             idle = not entry["busy"]
             mapped = _previews.get(key) is entry

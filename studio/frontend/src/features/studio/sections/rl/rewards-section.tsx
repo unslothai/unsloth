@@ -486,11 +486,7 @@ export function RewardsSection(): ReactElement {
     const source = column === "answer" ? answerColumn : column;
     return source ? previewCell(previewRow[source]) : "";
   };
-  // The raw row, the run's role mapping and system prompt: the backend builds each reward's
-  // inputs with training's own row conversion. An edited reference replaces the answer cell
-  // and every compare_to column the selected rewards read; with no row it stands in for all
-  // of them. An edit or overwrite keeps the selection but changes the rule or code, so the
-  // scores rerun.
+  // An overwrite keeps the selection but changes the rule or code, so the scores must rerun.
   const preview = useRewardPreview(
     {
       rewards,
@@ -588,9 +584,7 @@ export function RewardsSection(): ReactElement {
 
   const loadError = actionError ?? libraryError;
   const usesPython = rewards.some((r) => byName.get(r.name)?.kind === "python");
-  // The sandbox refusal is the same for every Python reward: say it once.
   const isolation = preview.result?.isolation ?? null;
-  // A Python reward that could not score; the others keep theirs.
   const previewErrors: Record<string, string> = Object.fromEntries(
     (preview.result?.scores ?? []).flatMap((s) =>
       s.error ? [[s.name, s.error]] : [],
