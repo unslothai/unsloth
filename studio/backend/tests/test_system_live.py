@@ -161,9 +161,10 @@ def test_route_retakes_the_baseline_after_a_long_gap(client, monkeypatch):
 @pytest.fixture
 def grandchild():
     """This process with a child and a grandchild; yields both pids."""
+    # The grandchild prints its own pid: macOS renames a Python process moments after it starts.
     code = (
-        "import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'input()'], stdin = sys.stdin); "
-        "print(p.pid, flush = True); p.wait()"
+        "import subprocess, sys; "
+        "subprocess.call([sys.executable, '-c', 'import os; print(os.getpid(), flush = True); input()'])"
     )
     child = subprocess.Popen(
         [sys.executable, "-c", code], stdin = subprocess.PIPE, stdout = subprocess.PIPE, text = True
