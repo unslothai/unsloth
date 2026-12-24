@@ -68084,7 +68084,7 @@ class LlamaCppBackend:
                     messages,
                     continue_final_message = continues,
                     trims_reply = continues,
-                    keeps_boundary = _keeps_compaction_boundary(thread_id),
+                    keeps_boundary = continues and _keeps_compaction_boundary(thread_id),
                     context_length = window,
                     # Room to write on for a while, not for the few lines that would just fit.
                     max_tokens = window // 4,
