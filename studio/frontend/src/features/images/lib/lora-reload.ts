@@ -26,12 +26,18 @@ export function isLoraReloadRefusal(
   return status === 400 && (refusalHeader ?? "").trim().toLowerCase() === LORA_RELOAD_REFUSAL;
 }
 
+export function isLoraEngineRefusal(message: string): boolean {
+  return /\bengine cannot apply LoRAs to\b/.test(message);
+}
+
 export interface LoraBakeStatus {
   loaded?: boolean;
   family?: string | null;
   transformer_quant?: string | null;
   supports_lora?: boolean;
   baked_lora_specs?: Array<{ id: string; weight: number }> | null;
+  /** Tensor-parallel shards run adapters per request: nothing is baked at load. */
+  tp_lora?: boolean;
 }
 
 export interface LoraPick {
@@ -46,7 +52,7 @@ function bakeScheme(status: LoraBakeStatus): string | null {
 }
 
 export function bakesLorasAtLoad(status: LoraBakeStatus | null | undefined): boolean {
-  if (!status?.loaded) return false;
+  if (!status?.loaded || status.tp_lora) return false;
   return bakeScheme(status) !== null || (status.family ?? "").trim().toLowerCase() === H3_IMAGE_FAMILY;
 }
 
@@ -54,6 +60,13 @@ function activePicks(loras: readonly LoraPick[]): LoraPick[] {
   return loras
     .map((l) => ({ id: l.id.trim(), weight: l.weight }))
     .filter((l) => l.id && l.weight !== 0);
+}
+
+/** Names the kept selection for a page without a loaded model; null when nothing is selected. */
+export function waitingLorasNote(loras: readonly LoraPick[]): string | null {
+  const names = activePicks(loras).map((l) => l.id.split(/[\\/]/).pop());
+  if (names.length === 0) return null;
+  return `${names.length === 1 ? "LoRA" : "LoRAs"} still selected: ${names.join(", ")}`;
 }
 
 /** Why Generate must reload first, or null for no adapters or a subset of the baked set (backend re-scales). */

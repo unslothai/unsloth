@@ -3,6 +3,7 @@
 
 import importlib.util
 import os
+import sys
 import types
 
 import pytest
@@ -16,6 +17,7 @@ _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
 def _load(name, filename):
     spec = importlib.util.spec_from_file_location(name, os.path.join(_OPT, filename))
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -65,6 +67,7 @@ def _index(t, axis, s):
 SPECS = {
     "qkv_gqa": ((96, 32), (0, [slice(0, 32), slice(32, 64), slice(64, 96)])),
     "qkv_rows": ((64, 48), (0, [slice(0, 32), slice(32, 48), slice(48, 64)])),
+    "qkv_negative": ((96, 32), (0, [slice(None, -64), slice(-64, -32), slice(-32, None)])),
     "gate_up": ((80, 24), (0, [slice(0, 40), slice(40, 80)])),
     "mla_kv_a": ((40, 32), (0, [slice(0, 32), slice(32, 40)])),
     "experts_rows": ((3, 32, 16), (1, [slice(0, 16), slice(16, 32)])),
@@ -124,11 +127,12 @@ def test_kill_switch_orthogonalizes_the_whole_matrix(monkeypatch, off):
     torch.testing.assert_close(fused.detach(), plain.detach(), rtol = 0, atol = 0)
 
 
-@pytest.mark.parametrize("name", ["qkv_gqa", "experts_interleaved"])
-def test_compiled_step_splits_without_graph_breaks(name):
+@pytest.mark.parametrize("name", sorted(SPECS))
+def test_compiled_step_splits_without_graph_breaks(name, monkeypatch):
     """torch.compile of opt.step: no data_ptr / storage_offset graph break, same per-block result as eager."""
     from torch._dynamo.utils import counters
 
+    monkeypatch.setattr(torch._dynamo.config, "suppress_errors", False)
     shape, spec = SPECS[name]
     start = torch.randn(shape, dtype = torch.float32)
     steps = _grads(shape, 3, seed = 2)
@@ -155,6 +159,7 @@ def test_compiled_step_splits_without_graph_breaks(name):
         out.append(fused.detach().clone())
         if compiled:
             assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])
+            assert counters["stats"]["unique_graphs"] > 0
     whole = torch.nn.Parameter(start.clone())
     _run([whole], [[g.float()] for g in steps], ns_dtype = torch.float32)
     torch.testing.assert_close(out[1], out[0], rtol = 1e-5, atol = 1e-6)

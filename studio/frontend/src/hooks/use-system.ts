@@ -30,6 +30,8 @@ export interface GpuDevice {
   unified_memory?: boolean;
   /** Host-backed part of the shared pool; the rest is reserved GPU memory. */
   shared_memory_host_backed_gb?: number | null;
+  no_torch_kernels?: boolean;
+  no_llama_kernels?: boolean;
   /** Apple only (MLX, or the "metal" GGUF inventory): Metal's recommendedMaxWorkingSetSize. Absent elsewhere and on older backends. */
   metal_working_set_gb?: number | null;
   /** Live readings from the same probe as vram_used_gb; absent where the backend has none. */
@@ -104,6 +106,8 @@ export interface SystemInfoResponse {
   memory: {
     total_gb: number;
     available_gb: number;
+    /** RAM Studio gives back itself before an image or video load. Absent on older backends. */
+    media_load_frees_gb?: number;
     percent_used: number;
     process_used_mb: number;
     process_tree_used_mb?: number;

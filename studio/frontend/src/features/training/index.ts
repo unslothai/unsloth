@@ -22,11 +22,24 @@ export {
 } from "./lib/run-display";
 export {
   getTrainingMethodLabel,
+  isGrpoSupported,
   isRawTextDatasetFormat,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
+  trainingTakesContextLength,
 } from "./lib/training-methods";
+export { readsOwnColumns } from "./lib/fresh-dataset-check";
+export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
+export {
+  parseRlHistory,
+  parseRlLogHistory,
+} from "./lib/training-sse-stream";
+export {
+  preferenceLossTypes,
+  preferenceRequestFrom,
+  preferenceValidationError,
+} from "./lib/preference-config";
 export { useTrainingHistorySidebarItems } from "./hooks/use-training-history-sidebar";
 export { useTrainingRuntimeLifecycle } from "./hooks/use-training-runtime-lifecycle";
 export { useTrainingCompletionWatch } from "./hooks/use-training-completion-watch";
@@ -63,13 +76,16 @@ export type {
 } from "./types/config";
 export { getModelConfig, listLocalModels } from "./api/models-api";
 export { trainerHooksSupported, trainsOnGguf } from "./api/mappers";
+export { useAutoOffload } from "./hooks/use-auto-offload";
 export type {
   DecisionCheckpoint,
   LocalModelInfo,
   ModelConfigResponse,
 } from "./api/models-api";
 export type {
+  RlLogPoint,
   RlMetricPoint,
+  RlMetrics,
   TrainingPhase,
   TrainingViewData,
   TrainingSeriesPoint,
@@ -100,6 +116,7 @@ export {
   RL_ROLE_ALIASES,
   effectiveTrainingObjective,
   isRlRole,
+  isRlTrainingMethod,
   missingRlRoles,
   rlObjectiveSupported,
   rlStartMissing,

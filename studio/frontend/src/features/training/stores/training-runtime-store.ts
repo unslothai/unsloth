@@ -6,10 +6,14 @@ import { create } from "zustand";
 // `node --experimental-strip-types`, which cannot resolve `@/`.
 import { AUTH_SESSION_CLEARED_EVENT } from "../../auth/session-events.ts";
 import { normalizeRunParallel } from "../lib/parallel-plan.ts";
+import { isRlLogRecord } from "../lib/rl-log-record.ts";
 import { isTrainingProgressForJob } from "../lib/training-stream-scope.ts";
 import type { RunParallelInfo } from "../types/parallel";
 import type {
+  RlLogPoint,
+  RlLogValues,
   RlMetricPoint,
+  RlMetrics,
   TrainingMetricsResponse,
   TrainingPhase,
   TrainingProgressPayload,
@@ -104,6 +108,7 @@ const initialState: TrainingRuntimeState = {
   lrHistory: [],
   gradNormHistory: [],
   evalLossHistory: [],
+  rlHistory: [],
   rlMetricHistory: [],
   resetGeneration: 0,
   stopRequested: false,
@@ -156,6 +161,60 @@ function preserveEqualStrings(current: string[], incoming: string[]): string[] {
     return current;
   }
   return incoming;
+}
+
+export function upsertRlPoint(
+  points: RlMetricPoint[],
+  point: RlMetricPoint,
+): RlMetricPoint[] {
+  // An evaluation record at a trained step adds eval_* numbers to that step's point.
+  const existing = points.find((candidate) => candidate.step === point.step);
+  const next = points.filter((candidate) => candidate.step !== point.step);
+  next.push(existing ? { ...existing, ...point } : point);
+  next.sort((a, b) => a.step - b.step);
+  return next;
+}
+
+function sameRlValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(right);
+  return (
+    keys.length === Object.keys(left).length &&
+    keys.every((key) => key in left && sameRlValue(left[key], right[key]))
+  );
+}
+
+function hasRlPoint(existing: RlMetricPoint, point: RlMetricPoint): boolean {
+  for (const key in point) {
+    const name = key as keyof RlMetricPoint;
+    if (!(key in existing && sameRlValue(existing[name], point[name]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function mergeRlHistory(
+  current: RlMetricPoint[],
+  incoming: RlMetricPoint[] | undefined,
+): RlMetricPoint[] {
+  if (!incoming?.length) return current;
+  const byStep = new Map<number, RlMetricPoint>();
+  for (const point of current) byStep.set(point.step, point);
+  let changed = false;
+  for (const point of incoming) {
+    if (typeof point?.step === "number" && Number.isFinite(point.step)) {
+      const existing = byStep.get(point.step);
+      if (existing && hasRlPoint(existing, point)) continue;
+      byStep.set(point.step, existing ? { ...existing, ...point } : point);
+      changed = true;
+    }
+  }
+  if (!changed) return current;
+  return Array.from(byStep.values()).sort((a, b) => a.step - b.step);
 }
 
 function upsertPoint(
@@ -220,24 +279,24 @@ function mergeSeries(
   return added ? merged : current;
 }
 
-function rlMetricHistoryFromStatus(
+function rlLogHistoryFromStatus(
   payload: TrainingStatusResponse,
-): RlMetricPoint[] | null {
+): RlLogPoint[] | null {
   const rows = payload.metric_history?.rl;
-  if (!rows?.length) return null;
-  const points: RlMetricPoint[] = [];
+  if (!rows?.some(isRlLogRecord)) return null;
+  const points: RlLogPoint[] = [];
   for (const row of rows) {
-    const { step, ...values } = row;
+    const { step, ...values } = row as { step: number } & RlLogValues;
     if (Number.isFinite(step) && step > 0) points.push({ step, values });
   }
   return points;
 }
 
 /** Status polls can trail SSE: add the steps a poll has, keep the ones already shown. */
-function mergeRlHistory(
-  current: RlMetricPoint[],
-  incoming: RlMetricPoint[] | null,
-): RlMetricPoint[] {
+function mergeRlLogHistory(
+  current: RlLogPoint[],
+  incoming: RlLogPoint[] | null,
+): RlLogPoint[] {
   if (!incoming?.length) return current;
   const byStep = new Map(current.map((p) => [p.step, p]));
   let added = false;
@@ -250,11 +309,11 @@ function mergeRlHistory(
   return added ? [...byStep.values()].sort((a, b) => a.step - b.step) : current;
 }
 
-function upsertRlPoint(
-  history: RlMetricPoint[],
+function upsertRlLogPoint(
+  history: RlLogPoint[],
   step: number,
-  values: Record<string, number | null>,
-): RlMetricPoint[] {
+  values: RlLogValues,
+): RlLogPoint[] {
   const last = history[history.length - 1];
   if (last && last.step === step) {
     return [
@@ -355,6 +414,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
         lrHistory: [],
         gradNormHistory: [],
         evalLossHistory: [],
+        rlHistory: [],
         rlMetricHistory: [],
         resetGeneration: state.resetGeneration + 1,
       })),
@@ -400,6 +460,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
           lrHistory: [],
           gradNormHistory: [],
           evalLossHistory: [],
+          rlHistory: [],
           rlMetricHistory: [],
           resetGeneration: state.resetGeneration + 1,
         };
@@ -448,6 +509,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
         const nextStartRequestId = state.isStarting
           ? state.startRequestId
           : pendingStartRequestId;
+        const rlLogHistory = rlLogHistoryFromStatus(payload);
         const runtimeState = changedJob
           ? {
               ...state,
@@ -482,6 +544,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
               lrHistory: [],
               gradNormHistory: [],
               evalLossHistory: [],
+              rlHistory: [],
               rlMetricHistory: [],
               resetGeneration: state.resetGeneration + 1,
               stopRequested: false,
@@ -559,9 +622,13 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
                 metricHistory.evalLossHistory,
               )
             : runtimeState.evalLossHistory,
-          rlMetricHistory: mergeRlHistory(
+          rlHistory: mergeRlHistory(
+            runtimeState.rlHistory,
+            rlLogHistory ? undefined : (payload.metric_history?.rl as RlMetricPoint[] | undefined),
+          ),
+          rlMetricHistory: mergeRlLogHistory(
             runtimeState.rlMetricHistory,
-            rlMetricHistoryFromStatus(payload),
+            rlLogHistory,
           ),
         };
       }),
@@ -636,6 +703,9 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
         const totalSteps = toFiniteNumber(payload.total_steps);
         const progressPercent = toFiniteNumber(payload.progress_percent);
         const currentEpoch = toFiniteNumber(payload.epoch);
+        const rlLogValues = isRlLogRecord(payload.rl_metrics)
+          ? (payload.rl_metrics as RlLogValues)
+          : null;
 
         return {
           ...state,
@@ -690,9 +760,16 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
             step > 0 && evalLoss !== null
               ? upsertPoint(state.evalLossHistory, step, evalLoss)
               : state.evalLossHistory,
+          rlHistory:
+            step > 0 && payload.rl_metrics && !rlLogValues
+              ? upsertRlPoint(state.rlHistory, {
+                  step,
+                  ...(payload.rl_metrics as RlMetrics),
+                })
+              : state.rlHistory,
           rlMetricHistory:
-            step > 0 && payload.rl_metrics
-              ? upsertRlPoint(state.rlMetricHistory, step, payload.rl_metrics)
+            step > 0 && rlLogValues
+              ? upsertRlLogPoint(state.rlMetricHistory, step, rlLogValues)
               : state.rlMetricHistory,
         };
       }),

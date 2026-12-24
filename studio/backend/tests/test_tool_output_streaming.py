@@ -52,11 +52,17 @@ from test_llama_cpp_tool_loop import _done, _make_backend, _sse
 _GATE_POLL_S = 0.02
 # Leak window is two orders of magnitude over the gate poll; a leak shows up in ~20ms.
 _LEAK_WINDOW_S = 1.0
+# A leaked grandchild whose gate never opens (failed test, pruned tmp_path) exits after this; far past timeout + leak window.
+_GATE_MAX_S = 60
+_GATE_MAX_POLLS = int(_GATE_MAX_S / _GATE_POLL_S)
 
 
 def _gated_grandchild_sh(gate: Path, sentinel: Path) -> str:
     """Shell for a grandchild that holds stdout and writes *sentinel* once *gate* exists."""
-    return f"while [ ! -f '{gate}' ]; do sleep {_GATE_POLL_S}; done; touch '{sentinel}'"
+    return (
+        f"n=0; while [ ! -f '{gate}' ]; do [ $n -ge {_GATE_MAX_POLLS} ] && exit 0; "
+        f"n=$((n+1)); sleep {_GATE_POLL_S}; done; touch '{sentinel}'"
+    )
 
 
 def _os_isolated_tools() -> bool:
@@ -474,6 +480,26 @@ def test_python_exec_error_exit_identical_with_streaming():
     assert streamed.startswith("Exit code 3:")
 
 
+@pytest.mark.parametrize(
+    "run, command",
+    [
+        (_python_exec, "print('setup' * 500)\nprint('missing SKU')\nraise SystemExit(3)"),
+        (_bash_exec, "echo " + "setup" * 500 + " && echo missing-SKU && exit 3"),
+    ],
+    ids = ["python", "terminal"],
+)
+def test_long_failure_shows_the_diagnostic(monkeypatch, run, command):
+    from core.inference import tools
+
+    monkeypatch.setattr(tools, "_tool_result_char_budget", lambda: 768)
+    chunks = []
+    result = run(command, output_callback = chunks.append)
+    assert result.startswith("Exit code 3:\n")
+    assert "missing" in result and "SKU" in result
+    assert len(result) < 1000
+    assert "setup" * 500 in "".join(chunks)
+
+
 def test_python_exec_timeout_message_identical_with_streaming():
     code = "import time\ntime.sleep(30)\n"
     baseline = _python_exec(code, timeout = 1)
@@ -718,7 +744,8 @@ def test_finite_drain_honors_cancel_after_leader_exit(tmp_path):
         [
             "bash",
             "-c",
-            f"( while [ ! -f '{gate}' ]; do echo tick; sleep 0.2; done; "
+            f"( n=0; while [ ! -f '{gate}' ]; do [ $n -ge {int(_GATE_MAX_S / 0.2)} ] && exit 0; "
+            f"n=$((n+1)); echo tick; sleep 0.2; done; "
             f"touch '{sentinel}' ) & echo parent-done",
         ],
         stdout = _sp.PIPE,
@@ -893,14 +920,17 @@ from core.inference.tools import (
 )
 
 
-def test_truncate_notice_is_neutral_and_mentions_workdir():
-    out = _truncate("y" * 50, limit = 10)
-    assert out.startswith("y" * 10)
-    assert "truncated" in out and "50 chars total" in out
-    assert "persist in the working directory" in out
-    # Must not claim the user saw the output: non-streaming callers use this too.
-    assert "the user was shown the full output" not in out
-    assert "shown" not in out
+def test_truncate_notice_is_neutral_and_mentions_workdir(tmp_path):
+    without = _truncate("y" * 50, limit = 10)
+    within = _truncate("y" * 50, limit = 10, workdir = str(tmp_path), scope = None)
+    for out in (without, within):
+        assert out.startswith("y" * 10)
+        assert "truncated" in out and "50 chars total" in out
+        # Must not claim the user saw the output: non-streaming callers use this too.
+        assert "the user was shown the full output" not in out
+        assert "shown" not in out
+    assert "persist in the working directory" in within
+    assert "persist" not in without and "Ask for less at a time" in without
     assert _truncate("short", limit = 10) == "short"
 
 
@@ -912,7 +942,7 @@ def test_truncated_result_identical_and_notice_neutral_with_streaming():
     assert streamed == baseline
     assert "truncated" in baseline
     assert "the user was shown the full output" not in baseline
-    assert "persist in the working directory" in baseline
+    assert "Ask for less at a time" in baseline
 
 
 def test_drain_retains_bounded_head_and_tail_of_runaway_output(monkeypatch):
@@ -1067,6 +1097,42 @@ def test_missing_path_hint_generalizes_beyond_convention_prefixes():
     assert "'report.csv', not '/var/data/report.csv'" in _missing_path_hint(bash_err)
 
 
+def test_missing_path_hint_under_full_access_never_claims_a_sandbox():
+    err = "FileNotFoundError: [Errno 2] No such file or directory: '/home/user/notes.txt'"
+    hint = _missing_path_hint(err, full_access = True)
+    assert "sandbox" not in hint.replace("not a sandbox", "")
+    assert "Full access is on" in hint
+    assert "relative path" not in hint
+    bash_err = "cat: /var/data/report.csv: No such file or directory"
+    bash_hint = _missing_path_hint(bash_err, full_access = True)
+    assert "'/var/data/report.csv' does not exist on this machine" in bash_hint
+    assert "listing '/var/data'" in bash_hint
+    workdir = "/srv/projroot/session_area"
+    inside = f"FileNotFoundError: [Errno 2] No such file or directory: '{workdir}/a.csv'"
+    assert _missing_path_hint(inside, workdir, full_access = True) == ""
+    assert _missing_path_hint("FileNotFoundError: 'local.txt'", full_access = True) == ""
+    assert _missing_path_hint("", full_access = True) == ""
+
+
+def test_full_access_hint_names_a_windows_path_bash_unquoted(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    err = (
+        "Exit code 2:\n"
+        "dir: cannot access '/s': No such file or directory\n"
+        "dir: cannot access 'E:GamesHarryPotterOrderOfPhoenix': No such file or directory\n"
+    )
+    hint = _missing_path_hint(err, full_access = True)
+    assert "'E:GamesHarryPotterOrderOfPhoenix'" in hint
+    assert "'E:/folder'" in hint
+    assert 'cmd //c "dir /s ..."' in hint
+    assert "does not exist in this sandbox" not in hint
+    quoted = "FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\me\\x.txt'"
+    assert "drops unquoted backslashes" not in _missing_path_hint(quoted, full_access = True)
+    plain = "ls: cannot access 'missing.txt': No such file or directory"
+    assert _missing_path_hint(plain, full_access = True) == ""
+    assert "does not exist in this sandbox" in _missing_path_hint(err)
+
+
 def test_missing_path_hint_respects_project_workdir():
     # Project sessions run outside ~/studio_sandbox; a miss inside the project is local.
     workdir = "/srv/projroot/session_area"
@@ -1214,6 +1280,29 @@ def test_bash_exec_missing_path_hint():
         "cat /mnt/data/definitely_missing.txt", timeout = 60, output_callback = lambda _t: None
     )
     assert streamed == baseline
+
+
+def test_bash_exec_missing_path_hint_under_full_access():
+    result = _bash_exec("cat /mnt/data/definitely_missing.txt", timeout = 60, disable_sandbox = True)
+    assert "No such file or directory" in result
+    assert "Full access is on" in result
+    assert "in this sandbox" not in result
+
+
+def test_mangled_drive_hint_is_windows_only(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    err = "cat: a:b: No such file or directory"
+    assert "backslashes" not in _missing_path_hint(err, full_access = True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "Git Bash on a Windows host (#23910)")
+def test_bash_exec_full_access_unquoted_windows_path_hint():
+    result = _bash_exec(
+        "dir /s E:\\Games\\HarryPotterOrderOfPhoenix", timeout = 60, disable_sandbox = True
+    )
+    assert "E:GamesHarryPotterOrderOfPhoenix" in result
+    assert "drops unquoted backslashes" in result
+    assert "in this sandbox" not in result
 
 
 def test_bash_exec_local_failure_gets_no_hint():

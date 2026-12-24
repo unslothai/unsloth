@@ -27,9 +27,11 @@ import type { ProviderApiType } from "@/features/chat/api/providers-api";
 import type { CustomReasoningConfig } from "@/features/chat/custom-reasoning";
 import {
   modelCatalogVersion,
+  parseExternalModelId,
   reconcilePinnedReasoningEffort,
   subscribeModelCatalog,
   useChatRuntimeStore,
+  useExternalProvidersStore,
 } from "@/features/chat";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import {
@@ -38,7 +40,12 @@ import {
   getExternalMinOutputTokens,
   getExternalReasoningCapabilities,
 } from "@/features/chat/provider-capabilities";
-import { useState, useSyncExternalStore } from "react";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { ensureServedWindow } from "@/features/chat/served-window-refresh";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { servedWindowsVersion, subscribeServedWindows } from "@/features/chat/served-windows";
+import { useWindowForm } from "@/stores/window-drafts";
+import { useEffect, useSyncExternalStore } from "react";
 import { useModelReasoningEffortStore } from "./model-reasoning-effort";
 
 /** A Select cannot carry an empty value, so absence needs a name. */
@@ -92,7 +99,9 @@ export function ConnectedModelSettingsDialog({
     (state) => state.setModelReasoningEffort,
   );
 
+  const connectionId = parseExternalModelId(checkpointId)?.providerId;
   const reasoning = getExternalReasoningCapabilities(providerType, modelId, {
+    id: connectionId,
     isReasoningProvider,
     reasoningConfig,
     baseUrl,
@@ -105,21 +114,43 @@ export function ConnectedModelSettingsDialog({
 
   // The OpenRouter cap comes from the live catalogue, which can land after this renders.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
+  useSyncExternalStore(subscribeServedWindows, servedWindowsVersion);
+  const connection = useExternalProvidersStore((state) =>
+    state.providers.find((provider) => provider.id === connectionId),
+  );
+  useEffect(() => {
+    if (open) ensureServedWindow(connection);
+  }, [connection, open]);
   // Same bounds the adapter clamps every request to.
   const minCap = getExternalMinOutputTokens(providerType);
   const maxCap = getExternalMaxOutputTokens(
     providerType,
     modelId,
     connectionMaxOutputTokens,
+    connection,
   );
   const clampCap = (value: number) =>
     Math.min(Math.max(value, minCap), maxCap);
 
   // null means untouched: keeps reading the store and Save writes nothing, so a pre-hydration
   // open or another tab's change is not overwritten.
-  const [promptDraft, setPromptDraft] = useState<string | null>(null);
-  const [capDraft, setCapDraft] = useState<string | null>(null);
-  const [effortDraft, setEffortDraft] = useState<string | null>(null);
+  const { field, forget } = useWindowForm(
+    `connected-model:${checkpointId}`,
+    (): Record<"prompt" | "cap" | "effort", string | null> => ({
+      prompt: null,
+      cap: null,
+      effort: null,
+    }),
+    [],
+    () => ({
+      prompt: remembered?.systemPrompt ?? "",
+      cap: String(remembered?.maxTokens ?? ""),
+      effort: pinnedEffort ?? null,
+    }),
+  );
+  const [promptDraft, setPromptDraft] = field("prompt");
+  const [capDraft, setCapDraft] = field("cap");
+  const [effortDraft, setEffortDraft] = field("effort");
   const systemPrompt = promptDraft ?? remembered?.systemPrompt ?? "";
   // A level the ladder dropped reverts to stored / reads as Follow chat, so Save never writes it.
   const offered = (level: string): boolean =>
@@ -158,6 +189,11 @@ export function ConnectedModelSettingsDialog({
         });
       }
     }
+    close();
+  }
+
+  function close() {
+    forget();
     onOpenChange(false);
   }
 
@@ -185,7 +221,10 @@ export function ConnectedModelSettingsDialog({
             <Textarea
               id="connected-model-system-prompt"
               value={systemPrompt}
-              onChange={(event) => setPromptDraft(event.target.value)}
+              onChange={(event) => {
+                const { value } = event.target;
+                setPromptDraft(value === (remembered?.systemPrompt ?? "") ? null : value);
+              }}
               rows={5}
             />
           </div>
@@ -230,7 +269,7 @@ export function ConnectedModelSettingsDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={close}>
             Cancel
           </Button>
           <Button onClick={save}>Save</Button>

@@ -25,6 +25,8 @@ inputs:
     description: >-
       The matrix cell's `trl` requirement, or `__from_pyproject__` as above.
     required: true
+  torch-spec:
+    description: The matrix cell's CPU `torch` requirement; empty takes the one the other suites use.
   unsloth-zoo-ref:
     description: unsloth_zoo git ref to clone and install editable.
     required: true
@@ -40,7 +42,7 @@ runs:
     # Installed for the zoo job too, which has no node test of its own. A few
     # seconds against a preamble measured in minutes, and it is what makes
     # "the two jobs run the same environment" true without qualification.
-    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
       with:
         node-version: '22'
 
@@ -88,13 +90,15 @@ runs:
     - name: Install runtime deps (mirrors studio-backend-ci.yml + mlx-ci.yml)
       # protobuf + sentencepiece: needed by tests/saving. triton: imported at module scope by unsloth.
       shell: bash
+      env:
+        TORCH_SPEC: ${{ inputs.torch-spec }}
       run: |
         set -euxo pipefail
         python -m pip install --upgrade pip
         pip install -r studio/backend/requirements/studio.txt
         # CPU torch first, or peft/accelerate/datasets pull the ~2.3 GB CUDA build from PyPI.
         pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-          'torch>=2.4,<2.11' 'torchvision<0.26'
+          "${TORCH_SPEC:-torch>=2.4,<2.15}" 'torchvision<0.30'
         pip install \
           python-multipart aiofiles sqlalchemy cryptography \
           pyyaml jinja2 mammoth unpdf requests typer \
@@ -104,7 +108,8 @@ runs:
           'peft>=0.18,<0.20' 'accelerate>=0.34,<2' \
           ipython hf_transfer
         # hf_transfer: declared by unsloth and unsloth_zoo, both installed --no-deps.
-        pip install "$RESOLVED_TRANSFORMERS_SPEC"
+        # -U: peft above already pulled in an older one, as studio.txt holds huggingface-hub below 2.0.
+        pip install -U "$RESOLVED_TRANSFORMERS_SPEC"
         pip install "$RESOLVED_TRL_SPEC"
         # bitsandbytes: hard import in unsloth/models/_utils.py.
         pip install 'bitsandbytes>=0.45'

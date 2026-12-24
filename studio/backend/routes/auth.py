@@ -67,6 +67,28 @@ def _account_id_of(username: str) -> "str | None":
     return account.account_id if account is not None else None
 
 
+def _issue_tokens(
+    subject: str,
+    *,
+    secret: str,
+    desktop: bool = False,
+    must_change_password: bool = False,
+) -> Token:
+    """Sync: the refresh token and the account lookup write and read auth.db, so async routes run this in a worker thread."""
+    return Token(
+        access_token = create_access_token(subject = subject, desktop = desktop, secret = secret),
+        refresh_token = create_refresh_token(subject = subject, desktop = desktop, secret = secret),
+        token_type = "bearer",
+        must_change_password = must_change_password,
+        account_id = _account_id_of(subject),
+    )
+
+
+async def _issue_tokens_off_loop(subject: str, **kwargs) -> Token:
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_issue_tokens, subject, **kwargs)
+
+
 def _require_a_credential_of_its_own(what: str):
     """Refuse keyless-API-only callers: keys and sign-outs they cause outlive the keyless setting."""
 
@@ -514,14 +536,8 @@ async def login(payload: AuthLoginRequest, request: Request) -> Token:
     _clear_login_bucket(key)
     _clear_login_bucket(unknown_key)
     # Issue against the credential version just verified.
-    access_token = create_access_token(subject = username, secret = jwt_secret)
-    refresh_token = create_refresh_token(subject = username, secret = jwt_secret)
-    return Token(
-        access_token = access_token,
-        refresh_token = refresh_token,
-        token_type = "bearer",
-        must_change_password = must_change_password,
-        account_id = _account_id_of(username),
+    return await _issue_tokens_off_loop(
+        username, secret = jwt_secret, must_change_password = must_change_password
     )
 
 
@@ -536,6 +552,10 @@ async def logout(
         storage.revoke_user_refresh_tokens(current_subject, account_id = _key_account_scope())
     except Exception:
         pass
+    from state import resumable_streams
+    from utils.account_context import current_account_id
+
+    resumable_streams.cancel_owner((current_account_id(), current_subject))
     if current_subject == storage.DEFAULT_ADMIN_USERNAME:
         try:
             request.app.state.bootstrap_password = None
@@ -691,15 +711,7 @@ async def set_desktop_initial_password(
         request.app.state.bootstrap_password = None
     except AttributeError:
         pass
-    access_token = create_access_token(subject = current_subject, desktop = True, secret = new_secret)
-    refresh_token = create_refresh_token(subject = current_subject, desktop = True, secret = new_secret)
-    return Token(
-        access_token = access_token,
-        refresh_token = refresh_token,
-        token_type = "bearer",
-        must_change_password = False,
-        account_id = _account_id_of(current_subject),
-    )
+    return await _issue_tokens_off_loop(current_subject, secret = new_secret, desktop = True)
 
 
 # PBKDF2 off-loop in its own pool so checks cannot hold the default executor or sign-in pool.
@@ -771,22 +783,11 @@ async def change_password(
             request.app.state.bootstrap_password = None
         except AttributeError:
             pass
-    access_token = create_access_token(
-        subject = current_subject, desktop = is_desktop, secret = new_secret
-    )
-    refresh_token = create_refresh_token(
-        subject = current_subject, desktop = is_desktop, secret = new_secret
-    )
-    return Token(
-        access_token = access_token,
-        refresh_token = refresh_token,
-        token_type = "bearer",
-        must_change_password = False,
-        account_id = _account_id_of(current_subject),
-    )
+    return await _issue_tokens_off_loop(current_subject, secret = new_secret, desktop = is_desktop)
 
 
 def _row_to_api_key_response(row: dict) -> ApiKeyResponse:
+    access = row.get("access") or storage.API_KEY_ACCESS_FULL
     return ApiKeyResponse(
         id = row["id"],
         name = row["name"],
@@ -796,9 +797,9 @@ def _row_to_api_key_response(row: dict) -> ApiKeyResponse:
         expires_at = row.get("expires_at"),
         is_active = bool(row["is_active"]),
         purpose = row.get("purpose"),
-        access = storage.API_KEY_ACCESS_INFERENCE
-        if row.get("access") not in (None, storage.API_KEY_ACCESS_FULL)
-        else storage.API_KEY_ACCESS_FULL,
+        access = access
+        if access in storage.API_KEY_ACCESS_LEVELS
+        else storage.API_KEY_ACCESS_INFERENCE,
     )
 
 
@@ -807,6 +808,15 @@ def _key_account_scope() -> "str | None":
     if is_owner_context():
         return None
     return current_account().account_id
+
+
+def _reserved_purpose(name: str) -> Optional[str]:
+    """For a key minted with the local desktop token (CLI, desktop app). The name alone gets none."""
+    from utils.claude_desktop import KEY_NAME
+    return {
+        storage.UNSLOTH_START_API_KEY_NAME: storage.UNSLOTH_START_API_KEY_PURPOSE,
+        KEY_NAME: storage.CLAUDE_DESKTOP_API_KEY_PURPOSE,
+    }.get(name)
 
 
 @router.post("/api-keys", response_model = CreateApiKeyResponse)
@@ -844,9 +854,7 @@ async def create_api_key(
             expires_at = expires_at,
             expect_gen = generation,
             account_id = _key_account_scope(),
-            purpose = storage.UNSLOTH_START_API_KEY_PURPOSE
-            if payload.name == storage.UNSLOTH_START_API_KEY_NAME
-            else None,
+            purpose = _reserved_purpose(payload.name) if is_desktop else None,
             access = payload.access,
         )
     except storage.CredentialRotated:

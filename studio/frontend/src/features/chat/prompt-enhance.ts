@@ -10,8 +10,9 @@ import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../lib/sync-across-windows.ts";
 import { getInferenceStatus, streamChatCompletions } from "./api/chat-api";
 import { isExternalModelId } from "./external-providers";
+import { enhanceMaxTokens } from "./utils/enhance-max-tokens";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { buildTitleRequest } from "./utils/chat-title";
+import { buildShortRequest } from "./utils/chat-title";
 
 export type PromptEnhanceOption = {
   id: string;
@@ -27,14 +28,21 @@ export const BUILT_IN_ENHANCE_OPTIONS: readonly PromptEnhanceOption[] = [
     name: "Improve",
     hint: "Spelling, punctuation and broken phrasing",
     instruction:
-      "Fix spelling, grammar, punctuation and broken phrasing. Keep the meaning, tone, language and roughly the same length. Do not add new requests.",
+      "Fix spelling, grammar, punctuation, and broken phrasing. Preserve the tone and approximate length. Don’t add requests or details.",
   },
   {
     id: "rephrase",
     name: "Rephrase",
     hint: "Clarify your goal, intent and key details",
     instruction:
-      "Rewrite it as a clear, well-structured prompt: state the goal and intent up front, then spell out the key details, constraints and expected output the draft implies. Keep every requirement the user gave and do not invent facts about them.",
+      "Rewrite for clarity and structure. Put the goal first, then organize the details, constraints, and expected output stated or implied in the draft. Preserve every requirement. Don’t invent facts or add requirements.",
+  },
+  {
+    id: "shorten",
+    name: "Shorten",
+    hint: "Slightly shorter, same meaning",
+    instruction:
+      "Make the prompt slightly shorter by cutting filler, repetition, and needless qualifiers. Preserve its meaning, tone, language, every request and constraint, and all meaningful details.",
   },
 ];
 
@@ -123,19 +131,25 @@ export const usePromptEnhanceRun = create<{ running: boolean }>(() => ({
 export class PromptEnhanceError extends Error {}
 
 /** External ids as is; a local one only while it is served. */
-async function enhanceModel(signal: AbortSignal): Promise<string> {
+async function enhanceModel(
+  signal: AbortSignal,
+): Promise<{ model: string; windowSized: boolean }> {
   const { params, loadedModels, activeGgufVariant } =
     useChatRuntimeStore.getState();
   const picked = params.checkpoint;
   if (!picked) throw new PromptEnhanceError("Load a model first.");
-  if (isExternalModelId(picked)) return picked;
+  if (isExternalModelId(picked)) return { model: picked, windowSized: false };
   const served = servedCheckpoint(loadedModels, picked, activeGgufVariant);
   const status = await getInferenceStatus(signal, served || undefined);
   if (!status.active_model || status.is_audio || status.is_diffusion) {
     throw new PromptEnhanceError("Load a chat model first.");
   }
   const pinned = pinnedCheckpoint(served, activeGgufVariant);
-  return pinned !== picked ? pinned : status.active_model;
+  return {
+    model: pinned !== picked ? pinned : status.active_model,
+    // llama-server sizes an unset max_tokens to the window; text-diffusion falls back to 256.
+    windowSized: Boolean(status.is_gguf),
+  };
 }
 
 const SYSTEM_PROMPT = [
@@ -144,8 +158,6 @@ const SYSTEM_PROMPT = [
   "Write in the draft's language unless the instruction says otherwise.",
   "Reply with the rewritten draft only, with no preamble, explanation or surrounding quotes.",
 ].join(" ");
-
-const MAX_TOKENS = 2048;
 
 function deltaText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -171,14 +183,15 @@ export function visibleRewrite(raw: string): string {
   return close < 0 ? "" : text.slice(close + "</think>".length).trimStart();
 }
 
-export async function enhancePrompt(
-  draft: string,
-  instruction: string,
+export async function askChatModel(
+  system: string,
+  prompt: string,
+  length: number,
   signal: AbortSignal,
   onText: (text: string) => void,
 ): Promise<string> {
-  const model = await enhanceModel(signal);
-  const base = await buildTitleRequest(model, "", SYSTEM_PROMPT);
+  const { model, windowSized } = await enhanceModel(signal);
+  const base = await buildShortRequest(model, "", system);
   if (!base)
     throw new PromptEnhanceError("This model is not available right now.");
   let raw = "";
@@ -186,14 +199,10 @@ export async function enhancePrompt(
   const stream = streamChatCompletions(
     {
       ...base,
-      // A provider's own minimum can sit above this cap.
-      max_tokens: Math.max(base.max_tokens ?? 0, MAX_TOKENS),
+      max_tokens: enhanceMaxTokens(windowSized, base.max_tokens, length),
       messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        {
-          role: "user",
-          content: `Instruction: ${instruction}\n\n<draft>\n${draft}\n</draft>`,
-        },
+        { role: "system", content: system },
+        { role: "user", content: prompt },
       ],
     },
     signal,
@@ -213,6 +222,21 @@ export async function enhancePrompt(
     throw new PromptEnhanceError("The rewrite was cut off before it finished.");
   }
   return result;
+}
+
+export function enhancePrompt(
+  draft: string,
+  instruction: string,
+  signal: AbortSignal,
+  onText: (text: string) => void,
+): Promise<string> {
+  return askChatModel(
+    SYSTEM_PROMPT,
+    `Instruction: ${instruction}\n\n<draft>\n${draft}\n</draft>`,
+    draft.length,
+    signal,
+    onText,
+  );
 }
 
 /** Small models sometimes echo the <draft> wrapper back. */

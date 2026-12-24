@@ -23,14 +23,14 @@ _COMPACTION_HEADROOM_RATIO = max(
 )
 
 
-def _message_without_unpriced_media(message: dict) -> dict:
+def _message_without_unpriced_media(message: dict, priced: frozenset = frozenset()) -> dict:
     content = message.get("content")
     if not isinstance(content, list):
         return message
     countable = [
         part
         for part in content
-        if not (isinstance(part, dict) and part.get("type") in _UNPRICED_MEDIA_TYPES)
+        if not (isinstance(part, dict) and part.get("type") in _UNPRICED_MEDIA_TYPES - priced)
     ]
     if len(countable) == len(content):
         return message
@@ -230,10 +230,26 @@ def group_turns(messages: list[dict]) -> list[list[dict]]:
     return groups
 
 
+class Shortened(dict):
+    """A message shown shorter than the model wrote it. ``source`` is that message: what tracks
+    messages by identity must not take it for dropped."""
+
+    def __init__(self, message: dict, **shown):
+        super().__init__(message, **shown)
+        self.source = source_of(message)
+
+    def __reduce__(self):
+        return dict, (dict(self),)
+
+
+def source_of(message: dict) -> dict:
+    return message.source if isinstance(message, Shortened) else message
+
+
 def evicted_messages(before: list[dict], after: list[dict]) -> list[dict]:
     """Messages in ``before`` but not ``after``, by identity: two turns can be byte-identical."""
-    kept = {id(message) for message in after}
-    return [message for message in before if id(message) not in kept]
+    kept = {id(source_of(message)) for message in after}
+    return [message for message in before if id(source_of(message)) not in kept]
 
 
 def truncate_oldest_messages(
@@ -319,10 +335,12 @@ def truncate_oldest_messages(
     return kept, dropped
 
 
-def messages_without_unpriced_media(messages: list[dict]) -> list[dict]:
+def messages_without_unpriced_media(
+    messages: list[dict], priced: frozenset = frozenset()
+) -> list[dict]:
     """Text-only lower bound: ``/apply-template`` misses tokens the multimodal processor adds later.
-    The request still sends every media part."""
-    stripped = [_message_without_unpriced_media(message) for message in messages]
+    The request still sends every media part. ``priced`` part types are kept: the caller counts them."""
+    stripped = [_message_without_unpriced_media(message, priced) for message in messages]
     return (
         messages if all(before is after for before, after in zip(messages, stripped)) else stripped
     )
@@ -344,6 +362,40 @@ def prompt_budget(context_length: int, max_tokens: Optional[int]) -> int:
         return context_length
     requested = max_tokens if max_tokens is not None and max_tokens > 0 else context_length
     return context_length - min(requested, max(1, context_length // 4))
+
+
+# "Auto-compact at" never lets the prompt past this share: the reply needs room in the window too.
+MAX_PROMPT_SHARE_PERCENT = 90
+
+
+def prompt_trigger(window: int, percent: int) -> int:
+    return max(1, window * min(int(percent), MAX_PROMPT_SHARE_PERCENT) // 100)
+
+
+def context_length_for_prompt_budget(target: int, max_tokens: Optional[int]) -> int:
+    target = max(1, int(target))
+    if max_tokens is not None and 0 < max_tokens and 3 * max_tokens <= target:
+        length = target + max_tokens
+    else:
+        length = target * 4 // 3
+    while prompt_budget(length + 1, max_tokens) <= target:
+        length += 1
+    while length > 1 and prompt_budget(length, max_tokens) > target:
+        length -= 1
+    return length
+
+
+def local_fit_limits(
+    window: int, max_tokens: Optional[int], percent: Optional[int]
+) -> tuple[int, Optional[int]]:
+    """Keeps the real window as context_length when the reply reserve alone moves the trigger (refusal wording reads it)."""
+    if not percent or window <= 1:
+        return window, max_tokens
+    target = prompt_trigger(window, percent)
+    reserve = window - target
+    if reserve <= max(1, window // 4):
+        return window, reserve
+    return context_length_for_prompt_budget(target, None), None
 
 
 _RETRIEVAL_BUDGET_SHARE = 0.5
@@ -564,7 +616,12 @@ def compaction_receipt_field(
 _FAILED_REPLY_MARKERS = ("error", "failed", "not found", "no such file", "traceback")
 
 # `_fit_result_to_room` swaps even an `Error: ...` for a stub without the markers above.
-_INCONCLUSIVE_REPLY_MARKERS = ("no context room left", "chars for the model;")
+_INCONCLUSIVE_REPLY_MARKERS = (
+    "no context room left",
+    "chars for the model;",
+    # A creation whose other edits were left out.
+    "edit(s) of this call were not made",
+)
 
 
 def _reply_proves_a_write(name: str, content: object) -> bool:
@@ -587,6 +644,24 @@ def _completed_phrase_for(name: str, reply: object = None) -> str:
 def compact_executed_call_arguments(messages: list[dict], call_id: str) -> list[dict]:
     """Compacts arguments of one just-run call even if protected; None, not the receipt: it is per tool."""
     return _compact_one_call(messages, call_id, None)
+
+
+_THOUGHT_END_CHARS = 600
+
+
+def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
+    """One just-run call with its arguments compacted, and of a long thought before it only the end:
+    both give way to its result, which is what the model asked for."""
+    shortened = compact_executed_call_arguments(messages, call_id)
+    at = _last_index_with_call(shortened, call_id) if call_id else -1
+    thought = shortened[at].get("reasoning_content") if at >= 0 else None
+    if not isinstance(thought, str) or len(thought) <= 2 * _THOUGHT_END_CHARS:
+        return shortened
+    end = thought[-_THOUGHT_END_CHARS:]
+    end = end.partition(" ")[2] or end
+    # Its own list of calls: later calls of the batch join the copy and its source.
+    cut = Shortened(shortened[at], reasoning_content = end, tool_calls = [*shortened[at]["tool_calls"]])
+    return [*shortened[:at], cut, *shortened[at + 1 :]]
 
 
 def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[dict]:
@@ -652,7 +727,7 @@ def _compact_one_call(
                 continue
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
             changed = True
-        out.append({**message, "tool_calls": new_calls} if changed else message)
+        out.append(Shortened(message, tool_calls = new_calls) if changed else message)
     return out
 
 
@@ -699,21 +774,13 @@ def _executed_call_sites(messages: list[dict]) -> "dict[tuple[int, str], object]
     return executed
 
 
-def compact_completed_tool_arguments(
-    messages: list[dict],
-    *,
-    protect_last: int = 0,
-    free_chars: Optional[int] = None,
-) -> tuple[list[dict], int]:
-    """Rewrites only the replayed copy, leaving the stored thread and tool arguments byte-identical;
-    `free_chars` compacts newest first, so the cached prefix survives longest (#21522)."""
+def _compactable_calls(messages: list[dict], protect_last: int) -> list[tuple[int, int, str, int]]:
+    """(message index, call position, receipt, chars saved) per answered call, oldest first."""
     answered = _executed_call_sites(messages)
     if not answered:
-        return messages, 0
-
+        return []
     limit = max(0, len(messages) - int(protect_last or 0))
-    replacements: dict[tuple[int, int], str] = {}
-    savings: list[tuple[int, int, int]] = []
+    found: list[tuple[int, int, str, int]] = []
     for index, message in enumerate(messages[:limit]):
         calls = message.get("tool_calls")
         if message.get("role") != "assistant" or not isinstance(calls, list):
@@ -727,40 +794,58 @@ def compact_completed_tool_arguments(
                 function.get("arguments"),
                 reply = answered[(index, str(call.get("id") or ""))],
             )
-            if replacement is None:
-                continue
-            replacements[(index, position)] = replacement
-            savings.append(
-                (index, position, len(str(function.get("arguments") or "")) - len(replacement))
-            )
-    if free_chars is not None:
-        chosen: dict[tuple[int, int], str] = {}
-        freed = 0
-        for index, position, saved in reversed(savings):
-            if freed >= free_chars:
-                break
-            chosen[(index, position)] = replacements[(index, position)]
-            freed += saved
-        replacements = chosen
-    if not replacements:
-        return messages, 0
+            if replacement is not None:
+                saved = len(str(function.get("arguments") or "")) - len(replacement)
+                found.append((index, position, replacement, saved))
+    return found
 
+
+def _newest_freeing(calls: list[tuple[int, int, str, int]], free_chars: int) -> int:
+    """How many of the newest calls it takes to save `free_chars` characters."""
+    freed = taken = 0
+    for *_, saved in reversed(calls):
+        if freed >= free_chars:
+            break
+        freed += saved
+        taken += 1
+    return taken
+
+
+def _with_receipts(
+    messages: list[dict], calls: list[tuple[int, int, str, int]]
+) -> tuple[list[dict], int]:
+    if not calls:
+        return messages, 0
+    replacements = {(index, position): receipt for index, position, receipt, _ in calls}
     out: list[dict] = []
     for index, message in enumerate(messages):
-        calls = message.get("tool_calls")
         if not any(key[0] == index for key in replacements):
             out.append(message)
             continue
         new_calls: list[dict] = []
-        for position, call in enumerate(calls):
+        for position, call in enumerate(message["tool_calls"]):
             replacement = replacements.get((index, position))
             if replacement is None:
                 new_calls.append(call)
                 continue
             function = call["function"]
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
-        out.append({**message, "tool_calls": new_calls})
+        out.append(Shortened(message, tool_calls = new_calls))
     return out, len(replacements)
+
+
+def compact_completed_tool_arguments(
+    messages: list[dict],
+    *,
+    protect_last: int = 0,
+    free_chars: Optional[int] = None,
+) -> tuple[list[dict], int]:
+    """Rewrites only the replayed copy, leaving the stored thread and tool arguments byte-identical;
+    `free_chars` compacts newest first, so the cached prefix survives longest (#21522)."""
+    calls = _compactable_calls(messages, protect_last)
+    if free_chars is not None:
+        calls = calls[len(calls) - _newest_freeing(calls, free_chars) :]
+    return _with_receipts(messages, calls)
 
 
 # Chars per token, roughly 3-4 for code and prose; the exact recount catches any shortfall.
@@ -774,23 +859,37 @@ def compact_newest_tool_arguments(
     fits: Callable[[list[dict]], bool],
     protect_last: int = 0,
 ) -> tuple[list[dict], int]:
-    """Newest calls covering only the shortfall, else every call when `fits` rejects or raises; no
-    headroom: it moved the change back past the checkpoints a hybrid model resumes from."""
-    every, every_count = compact_completed_tool_arguments(messages, protect_last = protect_last)
-    if not every_count:
+    """Fewest newest calls that `fits` accepts, from the character estimate up; every call when none
+    does or no larger count was verified before a recount raised. No headroom: it moved the change
+    back past the checkpoints a hybrid model resumes from."""
+    calls = _compactable_calls(messages, protect_last)
+    if not calls:
         return messages, 0
-    fewest, fewest_count = compact_completed_tool_arguments(
-        messages,
-        protect_last = protect_last,
-        free_chars = max(1, int(tokens_to_free)) * _ARG_CHARS_PER_TOKEN,
-    )
-    if fewest_count >= every_count:
-        return every, every_count
-    try:
-        enough = bool(fits(fewest))
-    except Exception:
-        enough = False
-    return (fewest, fewest_count) if enough else (every, every_count)
+
+    def newest(count: int) -> tuple[list[dict], int]:
+        return _with_receipts(messages, calls[len(calls) - count :])
+
+    def accepted(count: int) -> Optional[bool]:
+        """None when the recount raised: a failing tokenizer would fail every probe after it, slowly."""
+        try:
+            return bool(fits(newest(count)[0]))
+        except Exception:
+            return None
+
+    estimate = _newest_freeing(calls, max(1, int(tokens_to_free)) * _ARG_CHARS_PER_TOKEN)
+    verdict = accepted(estimate) if estimate < len(calls) else False
+    if verdict:
+        return newest(estimate)
+    # Bisect above a short estimate; `enough` stays verified or every call, so a raising recount stops there.
+    short, enough = estimate, len(calls)
+    while verdict is not None and enough - short > 1:
+        middle = (short + enough) // 2
+        verdict = accepted(middle)
+        if verdict:
+            enough = middle
+        elif verdict is not None:
+            short = middle
+    return newest(enough)
 
 
 def first_changed_message(before: list[dict], after: list[dict]) -> Optional[int]:

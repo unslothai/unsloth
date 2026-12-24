@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import os
+
+import pytest
+import torch
+
+import core.inference.diffusion_minimax_h3_image as h3i
+
+INT8 = {"dit_gb": 21.9, "te_gb": 27.2, "inflight": 2}
+RTX4080_30GIB = {"vram_gb": 16.3, "host_gb": 28.5}
+
+
+@pytest.fixture(autouse = True)
+def _clean_env(monkeypatch):
+    for name in (
+        "UNSLOTH_H3_IMAGE_TE_MAPPED",
+        "UNSLOTH_H3_IMAGE_PLACEMENT",
+        "UNSLOTH_H3_IMAGE_PARK",
+    ):
+        monkeypatch.delenv(name, raising = False)
+
+
+def _dit_host(plan) -> float:
+    return (
+        plan.block_gb * (50 - plan.dit_resident_blocks)
+        + (h3i.DIT_REFINER_GB if plan.parked else 0.0)
+        + (plan.vae_gb if plan.vae_parked else 0.0)
+    )
+
+
+def test_a_30gib_host_was_refused_with_the_whole_encoder_counted():
+    with pytest.raises(RuntimeError, match = r"text encoder while it loads"):
+        h3i.plan_placement(**RTX4080_30GIB, **INT8)
+
+
+def test_a_30gib_host_loads_with_the_mapped_int8_encoder():
+    plan = h3i.plan_placement(**RTX4080_30GIB, **INT8, te_mapped = True)
+    assert plan.placement == h3i.PLACE_STREAM
+    assert plan.te_mapped and not plan.te_kept_on_host
+    dit_host = _dit_host(plan)
+    assert 14.0 < dit_host < 15.5
+    assert plan.host_need_gb == pytest.approx(dit_host + h3i.TE_MAPPED_HOST_GB + 4.0)
+    assert dit_host + h3i.TE_MAPPED_HOST_GB + 1.0 <= RTX4080_30GIB["host_gb"]
+    assert h3i.pins_replace_counted(plan)
+    assert any("streams from its file mapping" in r for r in plan.reasons)
+    assert plan.as_dict()["te_mapped"] is True
+
+
+def test_a_12gb_card_on_the_rented_3060_box_loads_too():
+    # section 6 of the C8 report: 26.9 GB available
+    with pytest.raises(RuntimeError, match = "free system memory"):
+        h3i.plan_placement(vram_gb = 12.4, host_gb = 26.9, **INT8)
+    plan = h3i.plan_placement(vram_gb = 12.4, host_gb = 26.9, **INT8, te_mapped = True)
+    assert plan.te_mapped and plan.placement == h3i.PLACE_STREAM
+
+
+def test_below_the_mapped_peak_it_still_refuses_with_the_mapped_numbers():
+    probe = h3i.plan_placement(vram_gb = 16.3, host_gb = 200.0, **INT8)
+    dit_host = _dit_host(probe)
+    host = dit_host + h3i.TE_MAPPED_HOST_GB + 0.9
+    with pytest.raises(
+        RuntimeError, match = r"dense pieces \(its int8 layers stream from the file\)"
+    ):
+        h3i.plan_placement(vram_gb = 16.3, host_gb = host, **INT8, te_mapped = True)
+    assert h3i.plan_placement(vram_gb = 16.3, host_gb = host + 0.2, **INT8, te_mapped = True).te_mapped
+
+
+@pytest.mark.parametrize("vram", [8.0, 12.4, 16.3, 23.46, 41.96, 80.0])
+@pytest.mark.parametrize("host", [46.0, 50.7, 60.0, 86.0, 128.0, 342.0])
+@pytest.mark.parametrize("park", [None, True, False])
+def test_hosts_that_keep_the_encoder_plan_exactly_as_before(vram, host, park):
+    args = dict(vram_gb = vram, host_gb = host, park = park, **INT8)
+    try:
+        before = h3i.plan_placement(**args)
+    except RuntimeError:
+        # refused before (a whole encoder beside the DiT blocks): now the mapped tier or the same refusal
+        try:
+            assert h3i.plan_placement(**args, te_mapped = True).te_mapped
+        except RuntimeError as exc:
+            assert "free" in str(exc)
+        return
+    after = h3i.plan_placement(**args, te_mapped = True)
+    if not before.te_kept_on_host:
+        assert after.te_mapped and not after.te_kept_on_host
+        assert after.placement == before.placement
+        assert after.host_need_gb < before.host_need_gb
+        assert h3i.pins_replace_counted(after)
+        return
+    assert after.as_dict() == before.as_dict()
+    assert not after.te_mapped
+    assert h3i.pin_room_bytes(after) == h3i.pin_room_bytes(before)
+    assert h3i.pins_replace_counted(after) == h3i.pins_replace_counted(before)
+
+
+def test_the_kept_threshold_is_unchanged():
+    probe = h3i.plan_placement(vram_gb = 16.3, host_gb = 200.0, **INT8)
+    kept_at = _dit_host(probe) + 27.2 + 4.0
+    assert h3i.plan_placement(vram_gb = 16.3, host_gb = kept_at, **INT8, te_mapped = True).te_kept_on_host
+    below = h3i.plan_placement(vram_gb = 16.3, host_gb = kept_at - 0.1, **INT8, te_mapped = True)
+    assert below.te_mapped and not below.te_kept_on_host
+
+
+def test_te_mapped_only_for_the_hosted_int8_file(monkeypatch):
+    assert h3i.te_mapped_for("int8", supplied = False, local_encoder = False)
+    assert not h3i.te_mapped_for(None, supplied = False, local_encoder = False)
+    assert not h3i.te_mapped_for("int8", supplied = True, local_encoder = False)
+    assert not h3i.te_mapped_for("int8", supplied = False, local_encoder = True)
+    monkeypatch.setenv(h3i.TE_MAPPED_ENV, "0")
+    assert not h3i.te_mapped_for("int8", supplied = False, local_encoder = False)
+
+
+def test_a_bf16_replan_never_keeps_the_mapped_accounting():
+    args = dict(RTX4080_30GIB, width = 2048, height = 2048, inflight = 2, dit_gb = 21.9, te_mapped = True)
+    plan = h3i.plan_placement(te_gb = 27.2, **args)
+    assert plan.te_mapped
+    with pytest.raises(RuntimeError, match = "free system memory"):
+        h3i.replan_for_encoder(plan, h3i.H3_IMAGE_TE_BF16_READ_GB, args)
+
+
+def test_demotion_counts_the_mapped_share(monkeypatch):
+    monkeypatch.setattr(h3i, "_host_available_gb", lambda: None)
+    plan = h3i.plan_placement(**RTX4080_30GIB, **INT8, te_mapped = True)
+    assert h3i.demotion_host_refusal(plan, 2, encoder_loaded = False) is None
+    refusal = h3i.demotion_host_refusal(plan, 30, encoder_loaded = False)
+    assert refusal is not None and f"{h3i.TE_MAPPED_HOST_GB:.1f} GB text encoder" in refusal
+    monkeypatch.setattr(h3i, "_host_available_gb", lambda: 4.0)
+    refusal = h3i.demotion_host_refusal(plan, 2, encoder_loaded = False)
+    assert refusal is not None and f"plus the {h3i.TE_MAPPED_HOST_GB:.1f} GB" in refusal
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/maps"), reason = "needs /proc/self/maps")
+def test_file_mapped_bytes_sees_safetensors_views(tmp_path):
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    path = tmp_path / "w.safetensors"
+    save_file({"a": torch.randn(256, 256, dtype = torch.bfloat16), "b": torch.randn(64)}, str(path))
+    mapped_module = torch.nn.Module()
+    with safe_open(str(path), framework = "pt", device = "cpu") as fh:
+        for key in fh.keys():
+            mapped_module.register_buffer(key, fh.get_tensor(key))
+    mapped, total = h3i.file_mapped_bytes(mapped_module)
+    assert total == 256 * 256 * 2 + 64 * 4 and mapped == total
+    copied = torch.nn.Linear(64, 64)
+    assert h3i.file_mapped_bytes(copied) == (0, (64 * 64 + 64) * 4)

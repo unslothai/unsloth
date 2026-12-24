@@ -9,6 +9,8 @@ import {
   getTrainingRun,
   onTrainingRunUpdated,
   parseBackendTrainingMethod,
+  parseRlHistory,
+  parseRlLogHistory,
   useTrainingActions,
 } from "@/features/training";
 import { normalizeRunParallel } from "@/features/training/lib/parallel-plan";
@@ -18,7 +20,7 @@ import { type ReactElement, Suspense, lazy, useEffect, useState } from "react";
 import { ChartsSection } from "./sections/charts-section";
 import { ProgressSection } from "./sections/progress-section";
 import { mapRunConfigToOverride } from "./sections/run-config-override";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 type StudioT = ReturnType<typeof useT>;
 
@@ -108,6 +110,7 @@ function mapToViewData(
     trainingMethod: parseBackendTrainingMethod(
       detail.config?.training_type,
       detail.config?.load_in_4bit,
+      detail.config?.rl_method,
     ),
     isDecision: detail.config?.is_decision === true,
     lossHistory,
@@ -207,9 +210,9 @@ export function HistoricalTrainingView({
   }
 
   const viewData = mapToViewData(detail, t);
-  const rlHistory = (detail.metrics.rl_history ?? []).map(
-    ({ step, ...values }) => ({ step, values }),
-  );
+  // An `objective` run stores TRL's log keys, an `rl_method` run Studio's names: one of these is empty.
+  const rlLogHistory = parseRlLogHistory(detail.metrics.rl_history);
+  const rlHistory = parseRlHistory(detail.metrics.rl_history);
   const configOverride = mapRunConfigToOverride(detail.config);
 
   return (
@@ -252,10 +255,11 @@ export function HistoricalTrainingView({
         lrHistory={viewData.lrHistory}
         gradNormHistory={viewData.gradNormHistory}
         evalLossHistory={viewData.evalLossHistory}
+        rlHistory={rlHistory}
       />
-      {rlHistory.length > 0 ? (
+      {rlLogHistory.length > 0 ? (
         <Suspense fallback={null}>
-          <RlChartsGrid history={rlHistory} />
+          <RlChartsGrid history={rlLogHistory} />
         </Suspense>
       ) : null}
     </div>

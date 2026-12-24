@@ -6,6 +6,11 @@ import type { TrainingObjective } from "@/types/training";
 
 export type RlObjective = Exclude<TrainingObjective, "sft">;
 
+/** Training methods that are RL runs themselves (`rl_method`), so no RL objective applies on top. */
+export function isRlTrainingMethod(method: string | undefined): boolean {
+  return method === "grpo" || method === "preference";
+}
+
 /** RL needs a text dataset and a text or vision-language model; the backend refuses the rest. */
 export function rlObjectiveSupported(s: {
   modelType: string | null;
@@ -32,9 +37,12 @@ export function effectiveTrainingObjective(s: {
   isDatasetImage?: boolean | null;
   isDatasetAudio?: boolean;
   isVisionModel?: boolean;
+  trainingMethod?: string;
   trainingObjective: TrainingObjective;
 }): TrainingObjective {
-  if (!rlObjectiveSupported(s)) return "sft";
+  if (isRlTrainingMethod(s.trainingMethod) || !rlObjectiveSupported(s)) {
+    return "sft";
+  }
   // The backend refuses DPO/ORPO for vision-language models (no token_type_ids in TRL's batches).
   return s.isVisionModel && isPreferenceObjective(s.trainingObjective)
     ? "sft"

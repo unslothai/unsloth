@@ -6,8 +6,8 @@ import {
   buildLocalTokenCountExtras,
   buildLocalTokenCountHistory,
   buildLocalTokenCountReasoning,
-  findLatestUserVideoBase64,
   hasUncountableChatAudio,
+  hasUncountableChatVideo,
   messagesContainImage,
 } from "../api/chat-adapter";
 import { countChatInputTokens } from "../api/chat-api";
@@ -177,6 +177,7 @@ export function currentContextUsageSettingsKey(
   state: ReturnType<typeof useChatRuntimeStore.getState>,
   browserTools: string,
   globalSystemPromptKey: string,
+  createImageEnabled: boolean,
 ): string {
   return JSON.stringify([
     state.params.systemPrompt,
@@ -185,11 +186,13 @@ export function currentContextUsageSettingsKey(
     state.params.maxTokens,
     state.loadedChatTemplateOverride,
     state.autoCompactEnabled,
+    state.autoCompactPercent,
     state.supportsTools,
     state.toolsEnabled,
     state.codeToolsEnabled,
     state.codeToolsDeclinedUnderFullAccess,
     state.mcpEnabledForChat,
+    state.mcpChatServerIds,
     state.ragEnabled,
     state.ragSource,
     state.ragMode,
@@ -203,7 +206,7 @@ export function currentContextUsageSettingsKey(
     state.sandboxLevel,
     state.maxToolCallsPerMessage,
     browserTools,
-    localMediaToolsForTurn(state),
+    localMediaToolsForTurn({ ...state, createImageEnabled }),
   ]);
 }
 
@@ -318,7 +321,7 @@ export async function refreshContextUsage(
     if (hasUncountableChatAudio(runMessages)) return;
 
     // video counting misses server-side frames; declining also avoids hashing up to 85 MB.
-    if (findLatestUserVideoBase64(runMessages)) return;
+    if (hasUncountableChatVideo(runMessages)) return;
 
     if (
       !store.loadedIsGguf &&
@@ -351,7 +354,7 @@ export async function refreshContextUsage(
     };
 
     const payloadThreadId = threadId ?? undefined;
-    const countHistory = await buildLocalTokenCountHistory(
+    const { rolling, ...countHistory } = await buildLocalTokenCountHistory(
       runMessages,
       payloadThreadId,
     );
@@ -359,6 +362,8 @@ export async function refreshContextUsage(
     const countExtras = await buildLocalTokenCountExtras(
       payloadThreadId,
       countHistory.messages,
+      rolling,
+      runMessages,
     );
     if (!canPublish()) return;
 
@@ -403,6 +408,15 @@ export async function refreshContextUsage(
     // The endpoint counts with whatever is resident, never the model asked for: a load from
     // another tab returns another tokenizer's total, which the checkpoint guards cannot see.
     if (countedModel != null && countedModel !== capturedCheckpoint) {
+      replayQueued = false;
+      return;
+    }
+    if (
+      inputTokens > store.loadedContextLength &&
+      usageBeforeCount?.contextTokens != null && !usageBeforeCount.estimated &&
+      (!usageBeforeCount.modelId || usageBeforeCount.modelId === checkpoint) &&
+      runMessages.at(-1)?.metadata?.custom?.contextTruncation
+    ) {
       replayQueued = false;
       return;
     }

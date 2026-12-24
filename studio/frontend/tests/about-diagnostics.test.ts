@@ -9,7 +9,7 @@ test("formats the full About diagnostics snapshot", () => {
   const text = formatAboutDiagnostics({
     studioVersion: "2026.1.0",
     packageVersion: "1.4.0",
-    desktopAppVersion: "2.0.1",
+    desktopAppVersion: { status: "ready", version: "2.0.1" },
     hardware: {
       gpus: [
         { name: "RTX 4090", vramTotalGb: 24 },
@@ -45,10 +45,10 @@ test("formats the full About diagnostics snapshot", () => {
   assert.equal(
     text,
     [
-      "Unsloth: 2026.1.0",
+      "Unsloth: 2.0.1",
       "Package: 1.4.0",
-      "Desktop App: 2.0.1",
-      "llama.cpp: b7000",
+      "Backend Version: 2026.1.0",
+      "Unsloth optimized llama.cpp: b7000",
       "whisper.cpp: w1.2",
       "audio.cpp: a2",
       "MLX: 0.25.0",
@@ -66,11 +66,23 @@ test("formats the full About diagnostics snapshot", () => {
   );
 });
 
+test("keeps the desktop Unsloth line when copying before a version is available", () => {
+  const backend = { studioVersion: "v0.1.926-beta", packageVersion: "2026.11.13" };
+  for (const [status, label] of [
+    ["loading", "Loading"],
+    ["unavailable", "Unavailable"],
+  ] as const) {
+    assert.equal(
+      formatAboutDiagnostics({ ...backend, desktopAppVersion: { status } }),
+      `Unsloth: ${label}\nPackage: 2026.11.13\nBackend Version: v0.1.926-beta`,
+    );
+  }
+});
+
 test("omits missing and empty fields", () => {
   const text = formatAboutDiagnostics({
     studioVersion: "dev",
     packageVersion: null,
-    desktopAppVersion: null,
     hardware: {
       gpus: [],
       torch: null,
@@ -97,7 +109,7 @@ test("omits missing and empty fields", () => {
 
   assert.equal(
     text,
-    ["Unsloth: dev", "llama.cpp: b7000", "Backend: CPU", "Python: 3.13.1"].join(
+    ["Unsloth: dev", "Unsloth optimized llama.cpp: b7000", "Backend: CPU", "Python: 3.13.1"].join(
       "\n",
     ),
   );
@@ -124,7 +136,7 @@ test("uses engine status fallbacks and environment package versions", () => {
   assert.equal(
     text,
     [
-      "llama.cpp: b7000",
+      "Unsloth optimized llama.cpp: b7000",
       "whisper.cpp: w1.2",
       "audio.cpp: a9",
       "OS: Linux",

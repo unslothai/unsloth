@@ -11,7 +11,7 @@ import {
   ChartTooltipContent,
 } from "@/components/ui/chart";
 import type { ChartConfig } from "@/components/ui/chart";
-import { type RlMetricPoint, rlChartKeys } from "@/features/training";
+import { type RlLogPoint, rlChartKeys } from "@/features/training";
 import { REWARD_ISOLATION_KEY } from "@/features/training/lib/rl-chart-keys";
 import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -304,7 +304,7 @@ function RlChartCard({
 
 export function RlChartsGrid({
   history,
-}: { history: RlMetricPoint[] }): ReactElement | null {
+}: { history: RlLogPoint[] }): ReactElement | null {
   const t = useT();
   const data = useMemo(
     () => history.map((point) => ({ step: point.step, ...point.values })),

@@ -2379,3 +2379,42 @@ def test_an_empty_mapped_prompt_is_refused_by_name(objective, cell):
             objective,
             mapping = {"question": "prompt"},
         )
+
+
+@pytest.mark.parametrize(
+    "rl",
+    [
+        {
+            "rl_method": "grpo",
+            "grpo": {"rewards": [{"type": "exact_match"}]},
+        },
+        {"training_type": "DPO"},
+    ],
+)
+def test_objective_and_rl_method_cannot_both_be_set(rl):
+    TrainingStartRequest(**{**BASE, **rl})
+    with pytest.raises(ValidationError, match = "set only one"):
+        TrainingStartRequest(
+            **{**BASE, **rl, "objective": "grpo", "grpo_rewards": [{"name": "exact-answer"}]}
+        )
+
+
+@pytest.mark.parametrize("variant", ["use_pissa", "use_loftq"])
+def test_dpo_objective_refuses_variants_that_rewrite_the_base(variant):
+    TrainingStartRequest(**BASE, objective = "orpo", **{variant: True})
+    with pytest.raises(ValidationError, match = "PiSSA / LoftQ"):
+        TrainingStartRequest(**BASE, objective = "dpo", **{variant: True})
+
+
+def test_objective_runs_refuse_supervised_only_regularizers(monkeypatch):
+    from fastapi import HTTPException
+
+    import core.training.training as training
+    from routes.training import _validate_regularizers
+
+    monkeypatch.setattr(training, "should_use_mlx_training_backend", lambda: False)
+    _validate_regularizers(TrainingStartRequest(**BASE, neftune_noise_alpha = 5))
+    with pytest.raises(HTTPException, match = "ORPO training"):
+        _validate_regularizers(
+            TrainingStartRequest(**BASE, objective = "orpo", neftune_noise_alpha = 5)
+        )

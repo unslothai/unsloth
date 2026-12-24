@@ -157,6 +157,8 @@ def test_cpu_wheel_on_blackwell_names_the_exact_cuda_reinstall(helper, monkeypat
 @pytest.mark.parametrize(
     "torch_version, banner_cuda, cap, expected",
     [
+        ("2.16.0+cpu", "13.5", "8.6", "cu134"),
+        ("2.16.0+cpu", "13.2", "12.0", "cu132"),
         ("2.15.0+cpu", "13.3", "8.6", "cu132"),
         ("2.15.0+cpu", "13.0", "12.0", "cu134"),
         ("2.14.1+cpu", "12.9", "8.6", "cu126"),
@@ -189,7 +191,7 @@ def _assert_link_only(message):
     assert "pip install" not in message
 
 
-@pytest.mark.parametrize("torch_version", ["2.16.0+cpu", "2.16.0.dev20261126+cpu", "2.5.1+cpu"])
+@pytest.mark.parametrize("torch_version", ["2.17.0+cpu", "2.16.0.dev20261126+cpu", "2.5.1+cpu"])
 def test_unlisted_or_nightly_release_gets_no_guessed_command(helper, monkeypatch, torch_version):
     message = _message(helper, monkeypatch, torch_version)
     _assert_link_only(message)
