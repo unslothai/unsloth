@@ -88,36 +88,8 @@ def came_from_refusal(error):
     return False
 
 
-def _explain(file, error):
-    return (
-        f"Windows Smart App Control blocked {file} (or a library it loads). This is not a broken install: Windows "
-        f"does not trust this file yet. It may allow it later, so try again in a while. Windows said: {error}"
-    )
-
-
-def _import_error(file, error):
-    return ImportError(
-        _explain(file, error),
-        name = getattr(error, "name", None),
-        path = getattr(error, "path", None),
-    )
-
-
-def _os_error(file, error):
-    clear = OSError(error.errno, _explain(file, error), None, _REFUSED)
-    if getattr(clear, "winerror", None) != _REFUSED:  # not on Windows (tests)
-        clear.winerror = _REFUSED
-    return clear
-
-
-def _try_again(
-    load,
-    error,
-    package,
-    file,
-    clear_error = None,
-):
-    """load() until Windows allows it or the time is used up; then raise the refusal."""
+def _try_again(load, error, package, file):
+    """load() until Windows allows it or the time is used up; then raise the refusal, explained."""
     global _spent, _told_to_wait
     try:
         changed = os.path.getmtime(file)
@@ -161,9 +133,14 @@ def _try_again(
     if refused not in _still_refused:
         _say(f"Windows Smart App Control keeps blocking {file} ({tries} more tries).")
     _still_refused.append(refused)
-    if clear_error is None:
-        raise error
-    raise clear_error(file, error) from error
+    text = "msg" if isinstance(error, ImportError) else "strerror"
+    explained = (
+        f"Windows Smart App Control blocked {file} (or a library it loads). This is not a broken install: Windows "
+        f"does not trust this file yet. It may allow it later, so try again in a while. Windows said: "
+        f"{getattr(error, text)}"
+    )
+    setattr(error, text, explained)
+    raise error
 
 
 def _wrap_extension_modules(loader):
@@ -179,11 +156,7 @@ def _wrap_extension_modules(loader):
         package = spec.name.partition(".")[0]
         try:
             return _try_again(
-                lambda: original(self, spec),
-                refused,
-                package,
-                spec.origin or spec.name,
-                _import_error,
+                lambda: original(self, spec), refused, package, spec.origin or spec.name
             )
         except ImportError:
             # Before datasets sees a half imported PIL and imports the rest of it for every text row.
@@ -281,9 +254,7 @@ def _execute(name, run, module):
             raise refused  # an extension module, already tried again
         # torch loads its DLLs through kernel32 before anything else, so its body can simply start over.
         named = re.search(r'"([^"]+\.(?:dll|pyd))"', str(refused))
-        _try_again(
-            lambda: run(module), refused, "torch", named.group(1) if named else "torch", _os_error
-        )
+        _try_again(lambda: run(module), refused, "torch", named.group(1) if named else "torch")
         return
     package = _still_refused[-1][0] if _still_refused else None
     if package not in _GO_ON_WITHOUT:
@@ -340,20 +311,10 @@ class _Finder:
 
 
 def _keep_error_boxes_closed(ctypes):
-    """Windows also opens a modal "Bad Image" box for each refused file, unless the process asks it not to.
-
-    Stays set: libraries load at any time, and an error mode belongs to the whole process, so taking it back could
-    undo what another thread set. The state object is the one of studio/backend/utils/subprocess_compat.py."""
-    import types
-
-    fresh = types.ModuleType("_unsloth_windows_error_mode")
-    fresh.lock, fresh.held, fresh.before = threading.Lock(), {}, 0
-    state = sys.modules.setdefault(fresh.__name__, fresh)
+    """Windows also opens a modal "Bad Image" box for each refused file, unless the process asks it not to."""
     try:
         kernel32 = ctypes.WinDLL("kernel32")
-        with state.lock:
-            state.before |= _SEM_FAILCRITICALERRORS
-            kernel32.SetErrorMode(kernel32.GetErrorMode() | _SEM_FAILCRITICALERRORS)
+        kernel32.SetErrorMode(kernel32.GetErrorMode() | _SEM_FAILCRITICALERRORS)
     except Exception:
         pass
 

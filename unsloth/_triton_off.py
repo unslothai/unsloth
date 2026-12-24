@@ -65,9 +65,8 @@ def switch_off():
         import triton  # noqa: F401
     except Exception as error:
         if not came_from_refusal(error):
-            return (
-                False  # not installed or broken: handled, and said, by the rest of `import unsloth`
-            )
+            # Not installed or broken: handled, and said, by the rest of `import unsloth`.
+            return False
         logger.warning(
             "Unsloth: Triton cannot load, so PyTorch's standard kernels are used instead (same maths, slower, also "
             "for 4-bit): %s",

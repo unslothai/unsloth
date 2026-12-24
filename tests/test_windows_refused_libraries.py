@@ -77,7 +77,6 @@ def windows(monkeypatch):
         ctypes, "FormatError", lambda code: GERMAN if code == 4551 else "?", raising = False
     )
     monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
-    monkeypatch.delitem(sys.modules, "_unsloth_windows_error_mode", raising = False)
     monkeypatch.setitem(sys.modules, "huggingface_hub.utils._runtime", None)
     del sys.modules["huggingface_hub.utils._runtime"]
     module = _load()
@@ -86,7 +85,6 @@ def windows(monkeypatch):
         assert module.install() is True
         assert _load().install() is False  # a second copy, as Studio and unsloth have
     yield SimpleNamespace(module = module, plan = plan, calls = calls, mode = mode, load = loader)
-    sys.modules.pop("_unsloth_windows_error_mode", None)
 
 
 def _refusal(name, text = GERMAN):
@@ -126,14 +124,13 @@ def test_refused_once_then_allowed(windows, capsys, text):
 
 
 def test_refused_for_good_is_explained_and_waited_for_once(windows, capsys):
-    first = _refusal("regex._regex")
-    windows.plan["regex._regex"] = [first] + [_refusal("regex._regex") for _ in range(99)]
+    windows.plan["regex._regex"] = [_refusal("regex._regex") for _ in range(99)]
     with pytest.raises(ImportError) as caught:
         _open("regex._regex")
     text = str(caught.value)
     assert "Smart App Control" in text and "regex._regex.pyd" in text
     assert "not a broken install" in text and "try again" in text and GERMAN in text
-    assert caught.value.__cause__ is first and caught.value.name == "regex._regex"
+    assert caught.value.name == "regex._regex" and windows.module.came_from_refusal(caught.value)
     waited = windows.module.time.now
     assert waited == sum(windows.module.WAITS) == 27 and len(windows.calls) == 5
     assert len(capsys.readouterr().err.splitlines()) == 2
@@ -192,7 +189,8 @@ def test_ctypes_refusal(windows):
     windows.plan[file] = list(errors)
     with pytest.raises(OSError) as caught:
         ctypes.CDLL(file)
-    assert caught.value is errors[0]
+    assert caught.value is errors[0] and caught.value.winerror == 4551
+    assert "not a broken install" in str(caught.value) and GERMAN in str(caught.value)
     assert windows.module._still_refused == [("scipy", file, None)]
 
 
@@ -249,14 +247,8 @@ def test_hf_xet_is_switched_off_only_when_it_cannot_load(windows, monkeypatch, r
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
 
 
-def test_error_boxes_stay_closed_together_with_studio(windows):
+def test_error_boxes_stay_closed(windows):
     assert windows.mode.value == 0x8001
-    path = ROOT / "studio" / "backend" / "utils" / "subprocess_compat.py"
-    spec = importlib.util.spec_from_file_location("_subprocess_compat_under_test", path)
-    studio = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(studio)
-    assert studio._ERROR_MODE is sys.modules["_unsloth_windows_error_mode"]
-    assert studio._ERROR_MODE.before == 1
 
 
 @pytest.mark.parametrize("name", ["hip_utils", "cuda_utils"])
