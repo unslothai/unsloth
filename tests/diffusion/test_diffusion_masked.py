@@ -793,3 +793,49 @@ def test_sharded_wrappers_keep_the_dense_route():
         outer = type(wrapper, (torch.nn.Module,), {})()
         outer.module = model
         assert fusable_head(outer, model) is None
+
+
+def test_every_evaluation_scores_the_same_noise(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
+    from unsloth.models.diffusion_trainer import DiffusionConfig, DiffusionTrainer
+
+    config = Qwen3Config(
+        vocab_size = VOCAB,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        eos_token_id = EOS_ID,
+    )
+    config.architectures, config.mask_token_id = ["LLaDAModelLM"], MASK_ID
+    vocab = {f"w{i}": i for i in range(VOCAB)}
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = Tokenizer(models.WordLevel(vocab, unk_token = "w0")),
+        pad_token = f"w{PAD_ID}",
+        eos_token = f"w{EOS_ID}",
+    )
+    row = list(range(10, 26))
+    rows = datasets.Dataset.from_list([{"input_ids": row, "labels": row}] * 4)
+    trainer = DiffusionTrainer(
+        model = Qwen3ForCausalLM(config),
+        processing_class = tokenizer,
+        train_dataset = rows,
+        eval_dataset = rows,
+        args = DiffusionConfig(
+            output_dir = str(tmp_path),
+            use_cpu = True,
+            bf16 = False,
+            fp16 = False,
+            report_to = "none",
+            remove_unused_columns = False,
+            dataset_kwargs = {"skip_prepare_dataset": True},
+        ),
+    )
+    training_noise = torch.get_rng_state()
+    losses = {trainer.evaluate()["eval_loss"] for _ in range(3)}
+    assert len(losses) == 1  # nothing was trained in between
+    assert torch.equal(torch.get_rng_state(), training_noise)

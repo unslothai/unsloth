@@ -175,6 +175,16 @@ class DiffusionTrainer(UnslothTrainer):
             self._diffusion_metrics[f"{mode}/{key}"].append(value)
         return (loss, outputs) if return_outputs else loss
 
+    def evaluation_loop(self, *args, **kwargs):
+        # The loss is an estimate from random noise levels and masks: a new draw moves it more than training does between
+        # two evaluations. So every evaluation scores the same draw, and training's own noise goes on where it was.
+        # manual_seed reseeds every card, so keep the stream of each one the model uses.
+        devices = {self.args.device, *(p.device for p in self.model.parameters())}
+        devices = [d for d in devices if d.type in ("cuda", "xpu")]
+        with torch.random.fork_rng(devices, device_type = devices[0].type if devices else "cpu"):
+            torch.manual_seed(self.args.seed)
+            return super().evaluation_loop(*args, **kwargs)
+
     def prediction_step(
         self,
         model,
