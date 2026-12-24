@@ -103,7 +103,6 @@ def test_a_missing_luid_is_looked_up_once_a_minute(host):
 
 
 def test_the_first_sample_looks_up_the_luid_even_right_after_boot(host):
-    # Windows' monotonic clock counts from boot, so a Studio started in the first minute reads < 60.
     host["clock"].now = 5.0
     assert hw.npu_load_percent() == 42.5
     assert sum("Get-PnpDeviceProperty" in ps for ps in host["calls"]) == 1
