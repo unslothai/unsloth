@@ -12796,8 +12796,8 @@ def _qsa_compact_indexer(binary: Optional[str], env: Optional[Mapping[str, str]]
         return False
 
 
-# unslothai/llama.cpp#545 scores the pooled indexer keys of a Qwen4 KV cache in place. Vulkan refuses that view of a
-# quantized cache, so the scoring of every step ran on the CPU (#25596, #25647: 22 to 3 tok/s on an Intel GPU). A build
+# unslothai/llama.cpp#545 scores the pooled indexer keys of a Qwen4 KV cache in place. Vulkan is only known to take that
+# view of an f16 cache and refuses it for a quantized one, so the scoring of every step ran on the CPU (#25596, #25647: 22 to 3 tok/s on an Intel GPU). A build
 # that reads LLAMA_QSA_VIEW_CHECK asks the device first and needs no help.
 _QSA_VIEW_ENV = "LLAMA_QSA_VIEW"
 _QSA_VIEW_CHECK_ENV = "LLAMA_QSA_VIEW_CHECK"
@@ -12808,7 +12808,7 @@ def _vulkan_qsa_view_off(cmd: Sequence[str], env: Mapping[str, str], arch: Optio
     if arch != "qwen4exp" or _QSA_VIEW_ENV in env:
         return False
     types = (_effective_main_cache_types(cmd, env)[0], _extra_args_draft_cache_types(cmd, env)[0])
-    if all((t or "f16").strip().lower() in ("f16", "bf16", "f32") for t in types):
+    if all((t or "f16").strip().lower() == "f16" for t in types):
         return False
     try:
         lib_dir = _llama_lib_dir(cmd[0])

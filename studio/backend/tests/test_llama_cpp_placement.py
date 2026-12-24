@@ -3330,16 +3330,17 @@ def test_windows_rocm_apu_managed_memory_gets_no_carve_out_credit(tmp_path, monk
         "cmd"
     ]
 
-    assert not _unmapped_tokens(cmd), cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 @pytest.mark.parametrize(
-    "gpu_layers, n_cpu_moe, keeps_none",
+    "gpu_layers, n_cpu_moe, fits",
     [(99, 0, True), (-1, 0, False), (99, 48, False)],
     ids = ["manual_all", "manual_auto_is_fitter", "manual_cpu_moe"],
 )
 def test_windows_rocm_apu_manual_placement_matches_the_launch(
-    tmp_path, monkeypatch, gpu_layers, n_cpu_moe, keeps_none
+    tmp_path, monkeypatch, gpu_layers, n_cpu_moe, fits
 ):
     """Manual -1 is the fitter's call and CPU experts stay in RAM, so neither earns the credit."""
     backend, gguf = _windows_apu_backend(tmp_path, monkeypatch, **_W96, model_gb = 62, ple_gb = 0)
@@ -3357,7 +3358,8 @@ def test_windows_rocm_apu_manual_placement_matches_the_launch(
         n_cpu_moe = n_cpu_moe,
     )["cmd"]
 
-    assert (_unmapped_tokens(cmd) == ["--load-mode", "none"]) is keeps_none, cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
+    assert ("kept the load mode you chose" in (backend.last_load_warning or "")) is not fits
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
@@ -4869,7 +4871,7 @@ def test_the_note_is_appended_once_when_only_the_launch_guard_warned(tmp_path, m
 
     warning = backend.last_load_warning or ""
     assert "does not fit in GPU memory" in warning
-    assert warning.count("memory mapping instead") == 1, warning
+    assert warning.count("kept the load mode you chose") == 1, warning
 
 
 # The APU preflight charges the CPU-pinned projector; the text-only retry must drop that charge.
@@ -7611,7 +7613,7 @@ def test_the_apu_guard_reads_the_childs_device_list(tmp_path, monkeypatch):
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "none", "--device", "ROCm0"])["cmd"]
 
     assert "unified-memory APU" in (backend.last_load_warning or ""), backend.last_load_warning
-    assert not _unmapped_tokens(cmd), cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
 
 
 def test_the_arch_crash_retry_prices_ram_against_its_own_mask():

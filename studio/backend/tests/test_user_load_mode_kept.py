@@ -7,6 +7,7 @@ Also #25596: Qwen4 with a quantized KV cache on Vulkan launches with LLAMA_QSA_V
 
 from __future__ import annotations
 
+import os
 import shutil
 
 import pytest
@@ -83,7 +84,16 @@ def _modes(cmd, flag):
     return [cmd[i + 1] for i, tok in enumerate(cmd) if tok == flag and i + 1 < len(cmd)]
 
 
-@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize(
+    "platform",
+    [
+        "win32",
+        # The Linux launch path calls os.uname, which Windows does not have.
+        pytest.param(
+            "linux", marks = pytest.mark.skipif(not hasattr(os, "uname"), reason = "needs os.uname")
+        ),
+    ],
+)
 @pytest.mark.parametrize("igpu", [True, False], ids = ["igpu", "card"])
 @pytest.mark.parametrize(
     "asked",
@@ -167,7 +177,8 @@ def test_the_cpu_replay_keeps_it_too(tmp_path, monkeypatch, free_gb):
         ("qwen4exp", ["--cache-type-k-draft", "q8_0"], {}, b"LLAMA_QSA_VIEW\0", True),
         ("qwen4exp", [], {"LLAMA_ARG_CACHE_TYPE_K": "q8_0"}, b"LLAMA_QSA_VIEW\0", True),
         ("qwen4exp", [], {}, b"LLAMA_QSA_VIEW\0", False),
-        ("qwen4exp", ["--cache-type-k", "bf16"], {}, b"LLAMA_QSA_VIEW\0", False),
+        ("qwen4exp", ["--cache-type-k", "f16"], {}, b"LLAMA_QSA_VIEW\0", False),
+        ("qwen4exp", ["--cache-type-k", "bf16"], {}, b"LLAMA_QSA_VIEW\0", True),
         ("qwen4exp", ["-ctk", "q8_0"], {"LLAMA_QSA_VIEW": "1"}, b"LLAMA_QSA_VIEW\0", False),
         ("qwen4exp", ["-ctk", "q8_0"], {}, b"LLAMA_QSA_VIEW\0LLAMA_QSA_VIEW_CHECK\0", False),
         ("qwen4exp", ["-ctk", "q8_0"], {}, b"an older build", False),
