@@ -461,7 +461,8 @@ def _starved_run(
             messages = thread,
             tools = [_WEB_SEARCH_TOOL],
             max_tool_iterations = 4,
-            context_overflow = "truncate_oldest",
+            # Auto-compaction off: with it on, the next fit makes the room (#25533).
+            context_overflow = "error",
         )
     )
     sent = {

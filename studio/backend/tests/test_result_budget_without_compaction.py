@@ -129,11 +129,11 @@ def test_compaction_off_still_honours_a_smaller_output_cap(monkeypatch):
     assert budget == int((_CTX - 4096) * 0.99) - _SPENT
 
 
-def test_compaction_on_prices_to_the_reply_floor_too(monkeypatch):
+def test_compaction_on_lets_a_result_cross_the_threshold(monkeypatch):
     budget, _ = _run_one_call(monkeypatch, context_overflow = "truncate_oldest")
 
     # The next fit compacts past the threshold, so the result may cross it (#25533).
-    assert budget == int((_CTX - _reply_floor(_CTX)) * 0.99) - _SPENT
+    assert budget == (int((_CTX - _reply_floor(_CTX)) * 0.99) - _SPENT) // 2
 
 
 def test_compaction_off_keeps_the_reserve_while_media_is_unpriced(monkeypatch):
