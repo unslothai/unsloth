@@ -120,6 +120,19 @@ def test_the_only_drafter_switch(monkeypatch, raw, default, arch, expected):
     assert lc._auto_dflash_only_drafter_enabled(arch) is expected
 
 
+@pytest.mark.parametrize("kind, asked", [("metal", False), ("cuda", True), ("unified", True)])
+def test_the_plan_is_asked_before_the_fetch_except_on_a_mac(monkeypatch, tmp_path, kind, asked):
+    calls = []
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_dflash_fits_beside_ctx",
+        lambda self, *_a, **_k: calls.append(1) or False,
+    )
+    seen = _glimmer_load(monkeypatch, tmp_path, free_mib = 40_000, backend_kind = kind)
+    assert bool(calls) is asked
+    assert seen["dflash_fetched"] is not asked
+
+
 def test_the_default_ships_on_for_muse_glimmer_only():
     assert lc._AUTO_DFLASH_ONLY_DRAFTER_DEFAULT is True
     assert lc._AUTO_DFLASH_ONLY_DRAFTER_ARCHS == frozenset({"muse-glimmer"})
