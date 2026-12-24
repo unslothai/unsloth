@@ -1087,3 +1087,48 @@ def test_a_row_of_a_long_table_of_numbers_is_still_found():
     text = left(record, prompts[-1])
     assert f"Year 1951: revenue {1951 * 37 % 1000} million" in text
     assert f"Year 1987: revenue {1987 * 37 % 1000} million" in text
+
+
+_TO_READ = (
+    "\n\n{0} is a file in your working folder, and this search did not read it. To read it, "
+    """call python with {{"code": "print(open('{0}').read())"}}."""
+)
+_FOOTER = "\n\n---\n\nIMPORTANT: These are only short snippets. To get the full page content, call it again."
+
+
+def test_what_studio_says_in_a_search_result_takes_no_room_from_the_totals():
+    shops = "ember saffron cobalt indigo delta pepper onyx umber marble garnet".split()
+    files = [f"inbox/{shop}-{index}.txt" for index, shop in enumerate(shops, 1)]
+    rows = "\n".join(f"{i} jam {i * 7 % 50} pieces" for i in range(70))
+    read = "with open('{}') as f:\n    content = f.read()\n    print(content)"
+    steps = []
+    for name, key, form in (("terminal", "command", "cat {}"), ("python", "code", read)):
+        for index, file in enumerate(files):
+            body = f"Order list of {index}\n{rows}\nTOTAL {4000 + index}"
+            steps += [call(len(steps), name, body, **{key: form.format(file)})]
+    for file in files:
+        body = "No results found." + _TO_READ.format(file)
+        steps += [call(len(steps), body = body, query = f"{file} TOTAL")]
+    question = (
+        "Read these 10 order lists one after the other, each with its own terminal call, and read "
+        f"each output before the next call: {', '.join(files)}. Then list the TOTAL of each file."
+    )
+    _, prompts, _ = loop(question, steps, system = "Use the tools well. " * 400)
+
+    text = json.dumps(prompts[-1])
+    assert [i for i in range(10) if f"TOTAL {4000 + i}" not in text] == []
+
+
+def test_a_search_is_quoted_by_what_it_found():
+    hit = "Title: Prices\nURL: https://shop.example/a\nSnippet: The blue lamp costs 41 crowns."
+    other = "Title: More\nURL: https://shop.example/b\nSnippet: Nothing on lamps."
+    bodies = {
+        f"{hit}\n\n---\n\n{other}{_FOOTER}{_TO_READ.format('a.txt')}": f"{hit}\n\n---\n\n{other}",
+        f"General web search was unavailable.\n\n{hit}{_FOOTER}": hit,
+        "No results found." + _TO_READ.format("a.txt"): "",
+        "Another provider's own form": "Another provider's own form",
+    }
+    for body, text in bodies.items():
+        [exchange] = turn_record._exchanges(call(0, body = body, query = "blue lamp"))
+        assert exchange.text == text
+        assert (turn_record._status(exchange) == "found nothing") == (not text)

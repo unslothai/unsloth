@@ -82,6 +82,7 @@ _CUT_NOTICE = re.compile(
 _CUT_LINES = re.compile(r"showing lines 1-(\d+) of (\d+)")
 _CUT_FILE = re.compile(r"[Ff]ull output saved to (\S+?\.txt)")
 _CUT_NOTICE_CHARS = 2000
+_HIT = re.compile(r"^Title: [^\n]*\nURL: \S", re.MULTILINE)
 _DIGITS = re.compile(r"\d+")
 _LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5
@@ -232,12 +233,22 @@ def _exchange(call: dict, note: str, body: str) -> _Exchange:
     name, arguments = str((call.get("function") or {}).get("name") or ""), _arguments(call)
     read = name == "web_search" and arguments.get("url")
     if not read or is_tool_error(body) or not _reply_shows_execution(body):
-        return _Exchange(call, name, arguments, body, note, *_uncut(body))
+        text, cut = _uncut(body)
+        if name == "web_search" and not read:
+            text = _hits(text)
+        return _Exchange(call, name, arguments, body, note, text, cut)
     *_, notice = [None, *_STALE_READ_ON_RE.finditer(body)]
     end, total = (int(notice[2]), int(notice[1])) if notice else (math.inf, None)
     text = body[: notice.start()] if notice else body
     page = _web_search_start(arguments), end, total
     return _Exchange(call, name, arguments, body, note, text, url = str(read), page = page)
+
+
+def _hits(text: str) -> str:
+    """What a search found, without what Studio says around it: how to open a page or a file."""
+    found = [(part, _HIT.search(part)) for part in text.split("\n\n---\n\n")]
+    hits = [part[hit.start() :] for part, hit in found if hit]
+    return "" if text.startswith("No results found") else "\n\n---\n\n".join(hits) or text
 
 
 def _key(message: dict) -> tuple[str, str]:
@@ -260,6 +271,8 @@ def _saved_in(notice: str) -> str:
 
 def _status(exchange: _Exchange) -> str:
     body, cut = exchange.text.strip(), exchange.cut
+    if exchange.name == "web_search" and not body:
+        return "found nothing"
     if not _reply_shows_execution(body):
         return "did not run"
     if "no context room left" in body[:400].lower():
