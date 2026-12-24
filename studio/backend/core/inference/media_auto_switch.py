@@ -245,8 +245,7 @@ async def _start_load(
     from core.inference.diffusion_families import retired_copy_loads_from_disk
     from core.inference.media_locality import seeded_cache_repo, seeded_family_override
 
-    # A seeded snapshot loads by its repo id (an API load is cache only), so the load plans the
-    # cached seed the locality check approved instead of opening dense shards the snapshot never held.
+    # By path the load would open dense shards a seeded snapshot never held; by repo id it plans the cached seed.
     seeded_repo = None if pick.gguf_filename else seeded_cache_repo(pick.model_path)
     # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
     if seeded_repo and retired_copy_loads_from_disk(pick.model_path):

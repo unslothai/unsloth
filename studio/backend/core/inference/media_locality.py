@@ -340,9 +340,6 @@ def seeded_cache_repo(path: Any) -> Optional[str]:
             ):
                 return None
         else:
-            # FLUX.2-klein, Z-Image (seeded transformer), Wan (seeded text encoder): the seed comes from a separate
-            # prequant repo, so the snapshot keeps that component's config and no shards. A complete snapshot keeps
-            # loading from its path.
             index = json.loads((snapshot / "model_index.json").read_text(encoding = "utf-8-sig"))
             # The snapshot folder is a commit hash, so the repo id tells an LTX-2.5 dev pack from a distilled one.
             if not isinstance(index, dict) or _pipeline_components_present(
@@ -350,7 +347,7 @@ def seeded_cache_repo(path: Any) -> Optional[str]:
             ):
                 return None
             seeded = tuple(c for c in _SEEDED_COMPONENTS if isinstance(index.get(c), list))
-            # Weights of the rest, then every config (the seeded ones included) as the FLUX.3 path checks them.
+            # Weights of the rest, then every config, the seeded ones included.
             if (
                 not seeded
                 or not local_pipeline_components_are_complete(

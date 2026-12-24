@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A FLUX.2-klein / Z-Image mirror snapshot staged around a hosted pre-quantized transformer holds
-transformer/config.json and no shards; the media auto-switch must plan it by repo id, not refuse it."""
+"""A snapshot staged for a pre-quantized seed lacks that component's shards: plan it by repo id, not refuse it."""
 
 import json
 import struct
@@ -80,11 +79,10 @@ def _plan_with(monkeypatch, entries):
 def test_a_prequant_seeded_flux2_snapshot_is_planned_against_its_repo(tmp_path, monkeypatch):
     snapshot = _snapshot(tmp_path)
     pick = MediaModelPick(REPO, str(snapshot))
-    # the prequant transformer is cached, so the planner (asked about the repo the switch loads) finds nothing
     seen = _plan_with(monkeypatch, [])
     assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 0
     assert seen == [REPO]
-    # neither the prequant nor the dense shards are cached: still refused, sized like any hub pick
+    # neither the prequant nor the dense shards are cached
     _plan_with(monkeypatch, [{"repo_id": "unsloth/FLUX.2-klein-4B-FP8"}])
     assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 5
 
@@ -102,7 +100,6 @@ def test_a_seeded_snapshot_also_staged_for_the_encoder_seed_is_planned(tmp_path,
     [
         lambda s: (s / "transformer" / "config.json").unlink(),
         lambda s: (s / "text_encoder" / "config.json").unlink(),
-        # the seeded component's config is still read from the snapshot, so it has to parse
         lambda s: (s / "transformer" / "config.json").write_text("{"),
         lambda s: (s / "transformer" / "config.json").write_text("[]"),
         lambda s: (s / "vae" / "diffusion_pytorch_model.safetensors").unlink(),
@@ -135,7 +132,6 @@ def test_a_mirrored_base_id_resolves_to_its_downloaded_mirror(tmp_path, monkeypa
         is pick
     )
     assert mmi.resolve_local_media_model(REPO, task = mmi.IMAGE_TASK) is pick
-    # an id with no mirror still answers only for itself
     assert mmi.resolve_local_media_model("someone/other-model", task = mmi.IMAGE_TASK) is None
 
 
@@ -180,7 +176,6 @@ _WAN_INDEX = {
 
 
 def _wan_snapshot(tmp_path):
-    """The text encoder came from a prequant seed: its folder keeps config.json and the shard index, no shards."""
     snapshot = _snapshot(tmp_path, WAN, transformer_weights = True)
     (snapshot / "model_index.json").write_text(json.dumps(_WAN_INDEX))
     encoder = snapshot / "text_encoder"
