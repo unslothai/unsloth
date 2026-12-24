@@ -201,6 +201,7 @@ def test_unload_evicts(encode, monkeypatch):
     class _Backend:
         _state = None
         _float_seeds = None
+        _teardown_epoch = 0
 
     video.VideoBackend._teardown_state_locked(_Backend())
     assert ref_cache.stats()["entries"] == 0

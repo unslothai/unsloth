@@ -216,6 +216,7 @@ from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
 from . import video_lora
 from . import diffusion_render_thread as render_thread
+from .rocm_card_room import give_up as give_up_card_room, render_room
 from .diffusion_fp16_guard import fp16_promotes_to_fp32
 from .diffusion_speed import (
     SPEED_DEFAULT,
@@ -8896,11 +8897,42 @@ def _leaves_load_assembly(run_load: Callable[..., None]) -> Callable[..., None]:
     return wrapper
 
 
+def _release_render_on_unload(method):
+    """A stopped render's traceback can outlive the teardown's collection: drop its frames, then collect again."""
+
+    @functools.wraps(method)
+    def wrapped(self, *args, **kwargs):
+        teardowns = self._teardown_epoch
+        try:
+            return method(self, *args, **kwargs)
+        except BaseException as exc:
+            from .diffusion_failed_load_cleanup import (
+                clear_exception_frames,
+                forget_exception_frames,
+            )
+            if str(exc) == VIDEO_CANCELLED_MSG:
+                forget_exception_frames(exc)
+            else:  # a real failure keeps its traceback for the log
+                clear_exception_frames(exc)
+            raise
+        finally:
+            if self._teardown_epoch != teardowns:
+                try:
+                    clear_gpu_cache()
+                    from .diffusion_cuda_graph import release_when_capture_idle
+                    release_when_capture_idle(release_pinned_host_memory)
+                except Exception as exc:  # noqa: BLE001 - never masks the render's own outcome
+                    logger.debug("video.generate: cache release after unload failed: %s", exc)
+
+    return wrapped
+
+
 class VideoBackend:
     """One loaded video pipeline; loads swap it atomically (same model as images)."""
 
     # (token, thread) of the load reading weights; the next load and Stop wait for it.
     _assembly_owner: Optional[tuple[Optional[int], int]] = None
+    _teardown_epoch = 0
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -19948,6 +19980,7 @@ class VideoBackend:
     @holds_inference
     @vram_budget_scope("video")
     @_encode_after_return
+    @_release_render_on_unload
     def generate(
         self,
         *,
@@ -19988,7 +20021,7 @@ class VideoBackend:
         # Riders sealed into this clip's denoise; empty renders exactly the single-clip path.
         riders: list = []
         row_seeds: list = []
-        with self._generate_lock:
+        with self._generate_lock, render_room(self._state, logger = logger):
             # Never render beside a background compile; wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
             if pending_bg is not None and pending_bg.compiling():
@@ -21195,13 +21228,17 @@ class VideoBackend:
                     conditioned = bool(first_pil is not None or last_pil is not None or references)
                     auto_unmeasured = conditioned and static_skip_is_auto(_skip_pipe(state, pipe))
                     # Without a step callback (HunyuanVideo-1.5) steps count per CFG branch from cache_context names.
-                    reset_static_step_skip(
-                        _skip_pipe(state, pipe),
-                        steps,
-                        step_signal = has_step_callback,
-                        owner = current_account_id(),
-                        compute_all = auto_unmeasured,
-                    )
+
+                    def _arm_static_skip() -> None:
+                        reset_static_step_skip(
+                            _skip_pipe(state, pipe),
+                            steps,
+                            step_signal = has_step_callback,
+                            owner = current_account_id(),
+                            compute_all = auto_unmeasured,
+                        )
+
+                    _arm_static_skip()
                 elif state.transformer_cache:
                     self._reset_step_cache(pipe)
                 # torchao weights fail a hooked weight move under inference_mode (see _render_under_no_grad).
@@ -21247,9 +21284,50 @@ class VideoBackend:
                     )
                 )
 
-                def _render_streamed_after_oom() -> Any:
+                def _restart_render() -> None:
+                    from .diffusion_nvfp4_protect import restart_protect_generation
+
+                    restart_protect_generation(pipe)
+                    if static_skip:
+                        _arm_static_skip()
+                    elif state.transformer_cache:
+                        self._reset_step_cache(pipe)
+                    seeded = kwargs.get("generator")
+                    if isinstance(seeded, torch.Generator):
+                        seeded.manual_seed(int(seed))
+                    elif isinstance(seeded, list):
+                        # A batch: each row's generator back to its own clip's seed, so the retry draws its solo noise.
+                        for row_generator, row_seed in zip(seeded, row_seeds):
+                            row_generator.manual_seed(int(row_seed))
+
+                def _render_on_whole_card_after_oom() -> Any:
                     try:
                         return render_call()
+                    except Exception as exc:  # noqa: BLE001
+                        if (
+                            cancel.is_set()
+                            or not is_oom_error(exc)
+                            or not give_up_card_room(state.device)
+                        ):
+                            raise
+                    # outside the handler so the failed attempt's tensors are freed
+                    import gc
+
+                    from . import diffusion_cuda_graph, video_stream_residency
+
+                    logger.warning("video.rocm_room: out of memory; once more on the whole card")
+                    diffusion_cuda_graph.reset_all(
+                        getattr(state.pipe, "_unsloth_cuda_graphs", ()) or ()
+                    )
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                    video_stream_residency.restart_pending_peak(state.pipe)
+                    _restart_render()
+                    return render_call()
+
+                def _render_streamed_after_oom() -> Any:
+                    try:
+                        return _render_on_whole_card_after_oom()
                     except Exception as exc:  # noqa: BLE001
                         if static_skip or cancel.is_set() or not is_oom_error(exc):
                             raise
@@ -21287,18 +21365,7 @@ class VideoBackend:
                         gc.collect()
                         torch.cuda.empty_cache()
                         video_stream_residency.restart_pending_peak(state.pipe)
-                    from .diffusion_nvfp4_protect import restart_protect_generation
-
-                    restart_protect_generation(pipe)
-                    if state.transformer_cache:
-                        self._reset_step_cache(pipe)
-                    seeded = kwargs.get("generator")
-                    if isinstance(seeded, torch.Generator):
-                        seeded.manual_seed(int(seed))
-                    elif isinstance(seeded, list):
-                        # A batch: each row's generator back to its own clip's seed, so the retry draws its solo noise.
-                        for row_generator, row_seed in zip(seeded, row_seeds):
-                            row_generator.manual_seed(int(row_seed))
+                    _restart_render()
                     return render_call()
 
                 try:
@@ -22518,6 +22585,7 @@ class VideoBackend:
         in flight) AND _lock, so the whole teardown is one atomic step: a generation
         cannot observe a half-torn-down backend."""
         release_load_budget_fraction("video")
+        self._teardown_epoch += 1
         state, self._state = self._state, None
         self._float_seeds = None
         # No MiniMax-H3 condition latent outlives the VAE that encoded it.
@@ -22607,7 +22675,8 @@ class VideoBackend:
                 if model is not None:
                     diffusion_gguf_dense_cache.uninstall(model)
             release_pipe_references(getattr(state, "pipe", None))
-            del state
+            # The loop's last model too (Wan 2.2 A14B's second expert): kept bound, clear_gpu_cache() cannot free it.
+            del state, model
             from .gpu_residency import wait_for_sizing
 
             wait_for_sizing()
