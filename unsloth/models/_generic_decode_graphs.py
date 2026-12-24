@@ -2069,8 +2069,7 @@ def _param_devices(model):
     host = _offloaded_input_embedding(model)
     exempt = {id(p) for p in host.parameters()} if host is not None else set()
     exempt.update(_int8_host_masters(model))
-    # So are host n-gram tables (Qwen4 PLE) and per-layer tables (Gemma 3n / 4): their rows are looked up
-    # before the replay (_host_ngram_rows, _host_embeds).
+    # So are host n-gram (Qwen4 PLE) and per-layer (Gemma 3n / 4) tables: their rows are looked up before the replay.
     exempt.update(id(m.ngram_embedding.weight) for m in _host_ngram_modules(model))
     exempt.update(id(p) for table in _host_tables(model) for p in table.parameters())
     return {p.device for p in model.parameters() if id(p) not in exempt}
@@ -2311,8 +2310,6 @@ _TABLE_OWNERS = "_unsloth_per_layer_table_owners"
 
 
 def _host_tables(model):
-    """Gemma 3n / 4 per-layer embedding tables that `offload_embedding` keeps in host RAM behind its hooks. The
-    module scan runs once per model; the table and its placement are read per call."""
     if os.environ.get("UNSLOTH_DECODE_HOST_EMBEDDING_GRAPHS", "1") == "0":
         return []
     owners = model.__dict__.get(_TABLE_OWNERS)
@@ -2333,8 +2330,7 @@ def _host_tables(model):
 
 
 def _table_ids(model, ids):
-    """The ids Gemma's forward looks up in its per-layer table: pad for an image / video / audio placeholder
-    (Gemma 4), 0 for an id past the table (Gemma 3n)."""
+    """Ids Gemma's per-layer lookup reads: pad for a media placeholder (Gemma 4), 0 when out of range (Gemma 3n)."""
     config = getattr(model, "config", None)
     text = getattr(config, "text_config", None) or config
     if str(getattr(config, "model_type", "")).startswith("gemma3n"):
@@ -2455,7 +2451,7 @@ def _host_embeds(model, kwargs):
     if embeds.device != ids.device:
         embeds = embeds.to(ids.device)
     if _reads_input_ids(model):
-        # Qwen4 PLE and Gemma's per-layer table read input_ids: without them, inputs_embeds is reversed.
+        # Qwen4 PLE and Gemma's per-layer table read input_ids: keep them and pass the rows as _EMBED_ROWS.
         return {**kwargs, _EMBED_ROWS: embeds}
     return {**kwargs, "input_ids": None, "inputs_embeds": embeds}
 
@@ -2477,8 +2473,6 @@ def _embed_forward(
     module,
     name = _EMBED_ROWS,
 ):
-    """Forward fed the host embedding rows (keyword `name`) as its lookup result, skipping the offload hooks while
-    recording."""
     inner_eager = _eager(forward)
 
     def eager(**kwargs):

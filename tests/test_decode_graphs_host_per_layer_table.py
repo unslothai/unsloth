@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 4 decodes through CUDA graphs with its per-layer embedding table in host RAM: the rows are looked up before
-the replay. On the host, through the stand-in backend of test_generic_decode_graphs."""
-
 import os
 import sys
 import types
@@ -68,8 +65,6 @@ def gemma3n():
 
 
 class _Force(transformers.LogitsProcessor):
-    """Makes the third new token of every row `token`."""
-
     def __init__(self, token, at):
         self.token, self.at = token, at
 
@@ -133,8 +128,6 @@ def _track(host, monkeypatch):
 
 
 class _HostTable(_HostEmbedding):
-    """The table's lookup, scaled as Gemma's: its weight is off the card."""
-
     def __init__(self, real, inside):
         super().__init__(real, inside)
         self.scale = real.embed_scale.detach().clone()
@@ -161,7 +154,7 @@ def test_host_table_replays_like_eager(host, gemma4, monkeypatch, bsz):
     s = GG.stats(gemma4)
     assert s["captures"] == 1 and s["replays"] >= 9, s
     assert torch.equal(tokens, got) and torch.equal(logits, got_logits)
-    assert table.calls and not any(table.calls)  # no lookup inside a capture or replay
+    assert table.calls and not any(table.calls)
 
 
 def test_placeholder_token_reads_the_pad_row(host, gemma4, monkeypatch):
