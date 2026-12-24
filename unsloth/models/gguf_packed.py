@@ -5556,7 +5556,11 @@ def gguf_layer_bytes(
     scaled = {
         name
         for name, info in _weight_scale_tensors(header).items()
-        if len(shapes[name]) == 2 and not _native_nvfp4_scale(types_of[name], math.prod(info.shape))
+        if len(shapes[name]) == 2
+        and not (
+            int(types_of[name]) == _GGML_NVFP4
+            and _native_nvfp4_scale(_GGML_NVFP4, math.prod(info.shape))
+        )
     }
     dense = _dequantized_tensor_names(header, config) | scaled
     padded = _padded_half_bytes(header, config)
