@@ -4,8 +4,10 @@
 import Dexie, { type EntityTable } from "dexie";
 import { create } from "zustand";
 import {
+  BROWSER_ACCOUNT_KEY,
   SIDE_CHATS_DATABASE,
   accountTransitionPending,
+  sameBrowserAccount,
 } from "../../../lib/account-transition.ts";
 import { sideChatFileSessions } from "../lib/side-chat.ts";
 
@@ -105,22 +107,27 @@ let leaving = false;
 let received: SideChatSession[] | undefined;
 let keptLocally: string | null = null;
 
-function readLocal(): string | null {
+type Backup = { sessions: SideChatSession[]; gone: string[] };
+// Read from localStorage, but not yet something this page can show or save.
+let waiting: Backup = { sessions: [], gone: [] };
+
+function readLocal(key = HISTORY_KEY): string | null {
   try {
-    return localStorage.getItem(HISTORY_KEY);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-function parseLocal(raw: string | null): {
-  sessions: SideChatSession[];
-  gone?: string[];
-} {
+const account = readLocal(BROWSER_ACCOUNT_KEY);
+const accountSwitched = () =>
+  accountTransitionPending() || !sameBrowserAccount(account);
+
+function parseLocal(raw: string | null): Backup {
   try {
-    return { sessions: [], ...JSON.parse(raw ?? "null")?.state };
+    return { sessions: [], gone: [], ...JSON.parse(raw ?? "null")?.state };
   } catch {
-    return { sessions: [] };
+    return { sessions: [], gone: [] };
   }
 }
 
@@ -163,11 +170,11 @@ function withoutSaved(session: SideChatSession): SideChatSession {
   return { ...session, repo: { ...repo, messages } };
 }
 
-async function withSaved(session: SideChatSession): Promise<SideChatSession> {
-  if (isWhole(session)) return session;
+function withSaved(session: SideChatSession, saved: unknown): SideChatSession {
+  if (!saved || isWhole(session))
+    return { ...session, repo: session.repo ?? saved };
   const repo = session.repo as Repo;
-  const found = await database.repos.get(session.id);
-  const there: Repo = JSON.parse(found?.repo ?? '{"messages":[]}');
+  const there = saved as Repo;
   const known = new Map(
     there.messages.map(({ message }) => [(message as Message).id, message]),
   );
@@ -180,11 +187,17 @@ async function withSaved(session: SideChatSession): Promise<SideChatSession> {
 
 // What the database could not take, or not in time, goes where the next page load picks it up.
 function keepLocally(): void {
+  const unsaved = unsavedSideChats();
+  const ids = new Set(unsaved.map(({ id }) => id));
   const { sessions } = storedSideChats({
-    sessions: unsavedSideChats().map(withoutSaved),
+    sessions: [
+      ...unsaved.map(withoutSaved),
+      ...waiting.sessions.filter(({ id }) => !ids.has(id)),
+    ],
   });
-  const gone = deletedSideChats();
+  const gone = [...new Set([...deletedSideChats(), ...waiting.gone])];
   try {
+    if (accountSwitched()) return;
     if (sessions.length + gone.length > 0) {
       const value = JSON.stringify({ state: { sessions, gone }, version: 0 });
       localStorage.setItem(HISTORY_KEY, value);
@@ -222,11 +235,32 @@ function receiveSaved(rows: SideChatSession[], ids: string[]): void {
   receive(newestFirst([...rows, ...others]));
 }
 
-function receiveLocal(): void {
+async function fromBackup(session: SideChatSession): Promise<SideChatSession> {
+  const row = inDatabase.get(session.id);
+  if (!row || row.updatedAt > session.updatedAt) return session;
+  const repo = isWhole(session) ? row.repo : await readRepo(session.id);
+  // The same messages in both, so that `withoutSaved` knows them again.
+  if (repo) inDatabase.set(session.id, { ...row, repo });
+  return withSaved(session, repo);
+}
+
+async function receiveLocal(): Promise<void> {
   keptLocally = readLocal();
-  const here = parseLocal(keptLocally).sessions.filter(isWhole);
-  const { sessions } = useSideChatHistory.getState();
-  receive(newestFirst([...sessions, ...here]));
+  waiting = parseLocal(keptLocally);
+  const { gone } = waiting;
+  const here = connected
+    ? await Promise.all(waiting.sessions.map(fromBackup))
+    : waiting.sessions;
+  waiting = {
+    sessions: here.filter((session) => !isWhole(session)),
+    gone: connected ? [] : gone,
+  };
+  const sessions = useSideChatHistory
+    .getState()
+    .sessions.filter(
+      (session) => !gone.includes(session.id) || inDatabase.get(session.id) !== session,
+    );
+  receive(newestFirst([...here.filter(isWhole), ...sessions]));
 }
 
 async function readSaved(ids?: string[]): Promise<SideChatSession[]> {
@@ -250,7 +284,11 @@ async function readSaved(ids?: string[]): Promise<SideChatSession[]> {
 }
 
 const change = (run: () => Promise<void>) =>
-  database.transaction("rw", database.sessions, database.repos, run);
+  database.transaction("rw", database.sessions, database.repos, () => {
+    // Checked in here: a write that waited for the switch would recreate the database.
+    if (accountSwitched()) throw new Error("Another account signed in.");
+    return run();
+  });
 
 const put = (session: SideChatSession) =>
   change(async () => {
@@ -274,14 +312,17 @@ const remove = (ids: string[]) =>
 
 async function moveIn(): Promise<string[]> {
   const raw = readLocal();
-  const { sessions, gone = [] } = parseLocal(raw);
+  const { sessions, gone } = parseLocal(raw);
   if (sessions.length + gone.length > 0)
     await change(async () => {
       await remove(gone);
       for (const session of sessions) {
         const there = await database.sessions.get(session.id);
         if (there && there.updatedAt > session.updatedAt) continue;
-        const whole = await withSaved(session);
+        const found = isWhole(session)
+          ? undefined
+          : await database.repos.get(session.id);
+        const whole = withSaved(session, found && JSON.parse(found.repo));
         if (isWhole(whole)) await put(whole);
       }
     });
@@ -316,7 +357,7 @@ async function load(): Promise<void> {
   // In turns, not one timeout: a busy page is late to hear the database's answer.
   let turns = OPEN_DATABASE_TURNS;
   const late = setInterval(() => {
-    if (--turns === 0) receiveLocal();
+    if (--turns === 0) void receiveLocal();
   }, 500);
   try {
     await moveIn().catch(() => []);
@@ -330,7 +371,7 @@ async function load(): Promise<void> {
     // No database here: side chats stay in localStorage.
   } finally {
     clearInterval(late);
-    receiveLocal();
+    await receiveLocal();
   }
 }
 
@@ -364,11 +405,14 @@ globalThis.addEventListener?.("storage", (event) => {
   if (event.key !== HISTORY_KEY || !ready) return;
   if (!connected) {
     keptLocally = readLocal();
-    receive(mergeSideChats(parseLocal(keptLocally).sessions, sessions));
+    const { sessions: here, gone } = parseLocal(keptLocally);
+    waiting = { sessions: here.filter((session) => !isWhole(session)), gone };
+    receive(mergeSideChats(here.filter(isWhole), sessions));
     return;
   }
   afterWrites(async () => {
-    const ids = await moveIn();
+    const ids = await moveIn().catch(() => null);
+    if (!ids) return receiveLocal();
     if (ids.length === 0) return;
     channel?.postMessage(ids);
     receiveSaved(await readSaved(ids), ids);

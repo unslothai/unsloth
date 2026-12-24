@@ -8,7 +8,7 @@ import * as middleware from "zustand/middleware";
 
 import * as sideChat from "../src/features/chat/lib/side-chat.ts";
 import * as history from "../src/features/chat/stores/side-chat-history.ts";
-import { ACCOUNT_DATABASES } from "../src/lib/account-transition.ts";
+import { ACCOUNT_DATABASES, BROWSER_ACCOUNT_KEY, sameBrowserAccount } from "../src/lib/account-transition.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { bindSideChatTab: bind, releaseSideChatTab: release, restoreSideChatTab: restore, useSideChatHistory: store } = history;
@@ -88,7 +88,7 @@ function browser() {
     get: (id: string) => answer(() => rows.get(id)),
     bulkGet: (ids: string[]) => answer(() => ids.map((id) => rows.get(id))),
     put: (row: Row) => answer(() => void rows.set(row.id, row), true),
-    bulkDelete: (ids: string[]) => answer(() => ids.forEach((id) => rows.delete(id))),
+    bulkDelete: (ids: string[]) => answer(() => ids.forEach((id) => rows.delete(id)), true),
   });
   class Dexie {
     sessions = table(disk.sessions);
@@ -122,7 +122,12 @@ function browser() {
       dexie: { default: Dexie },
       zustand,
       "zustand/middleware": middleware,
-      "../../../lib/account-transition.ts": { SIDE_CHATS_DATABASE, accountTransitionPending: () => state.switching },
+      "../../../lib/account-transition.ts": {
+        BROWSER_ACCOUNT_KEY,
+        SIDE_CHATS_DATABASE,
+        accountTransitionPending: () => state.switching,
+        sameBrowserAccount: (since: string | null) => sameBrowserAccount(since, localStorage),
+      },
       "../lib/side-chat.ts": sideChat,
     });
     return {
@@ -295,4 +300,58 @@ test("a full database keeps the version it had, and the next account gets no sid
   await settle();
   assert.deepEqual([...disk.sessions.keys()], ["photo"]);
   assert.ok((ACCOUNT_DATABASES as readonly string[]).includes(SIDE_CHATS_DATABASE));
+});
+
+test("a window left open across an account switch writes nothing for the next account", async () => {
+  const { disk, local, state, start } = browser();
+  local.set(BROWSER_ACCOUNT_KEY, "account:a1:alice");
+  const page = await start();
+  state.database = "full";
+  page.add("secret");
+  await settle();
+  local.clear();
+  local.set(BROWSER_ACCOUNT_KEY, "account:b1:bob");
+  state.database = "works";
+  page.add("late", { updatedAt: 2 });
+  await settle();
+  page.fire("pagehide");
+  page.add("leaving", { updatedAt: 3 });
+  await settle();
+  assert.deepEqual([[...disk.sessions.keys()], local.has(KEY)], [[], false]);
+  page.close();
+  assert.deepEqual((await start()).ids(), []);
+});
+
+test("an answer and a delete the database could not take outlast reloads until it can", async () => {
+  const { local, state, start } = browser();
+  const [asked] = photo("what is this").messages;
+  const question = { ...asked, message: { ...asked.message, id: "q" } };
+  const answer = { message: { id: "a", content: [{ type: "text", text: "A cat" }] } };
+  const page = await start();
+  page.add("photo", { repo: { messages: [question] } });
+  page.add("deleted");
+  await settle();
+  state.database = "full";
+  page.add("photo", { repo: { messages: [question, answer] }, updatedAt: 2 });
+  page.deleteSideChat("deleted");
+  await settle();
+  const [reloaded, beside] = [await start(), await start()];
+  for (const window of [reloaded, beside]) {
+    assert.deepEqual(window.ids(), ["photo"]);
+    assert.deepEqual((await window.loadSideChat("photo"))?.repo, { messages: [question, answer] });
+  }
+  reloaded.add("next", { updatedAt: 3 });
+  await settle();
+  beside.fire("storage", { key: KEY });
+  await settle();
+  beside.add("other", { updatedAt: 4 });
+  await settle();
+  state.database = "missing";
+  const without = await start();
+  assert.deepEqual(without.ids(), ["other", "next"], "its photo cannot be read now");
+  without.add("last", { updatedAt: 5 });
+  state.database = "works";
+  const next = await start();
+  assert.deepEqual([next.ids(), local.has(KEY)], [["last", "other", "next", "photo"], false]);
+  assert.deepEqual((await next.loadSideChat("photo"))?.repo, { messages: [question, answer] });
 });
