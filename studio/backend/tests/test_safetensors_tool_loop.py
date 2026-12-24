@@ -5940,7 +5940,6 @@ def test_a_continued_turn_too_short_to_leave_the_tool_buffer_keeps_its_first_spa
             continue_final_message = True,
         )
     )
-    # As the route reads the snapshots: each adds what is longer than the one before.
     text = ""
     for event in events:
         text += event["text"][len(text) :] if event["type"] == "content" else ""

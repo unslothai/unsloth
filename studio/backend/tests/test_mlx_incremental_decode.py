@@ -425,9 +425,6 @@ def test_a_cached_profile_does_not_keep_its_tokenizer_alive():
 
 
 class _RuntimeDetokenizer:
-    """As mlx-lm's for byte-level tokenizers: the space its text begins with is dropped. ``holds`` keeps
-    each piece back until the next word starts, as mlx-vlm's for SentencePiece does."""
-
     def __init__(
         self,
         tokenizer,
@@ -477,7 +474,6 @@ def test_a_continued_mlx_reply_keeps_its_first_space(holds):
         return "".join(map(text.feed_token, after)) + text.finish("")
 
     assert reply(False) == "in rows"
-    # One that holds its pieces back cannot be put inside a text: the reply is as before, no more.
     assert reply(True) == ("in rows" if holds else " in rows")
 
 
