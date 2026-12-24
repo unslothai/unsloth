@@ -54,22 +54,18 @@ def test_publishing_waits_for_the_verdict_and_not_for_a_machine_that_can_hang():
         assert download["with"]["pattern"] == "desktop-release-windows-*"
 
 
-def test_three_machines_start_all_and_install_one_and_the_first_uses_it():
+def test_three_machines_start_all_and_install_and_use_one():
     jobs = _jobs()
     machines, gate = jobs["smart-app-control-windows"], jobs["smart-app-control"]
     names = [step["name"] for step in machines["steps"]]
     start = _step(machines, "Start and install them like a user would")
     use = _step(machines, "Set Studio up, load a tiny model and chat")
     assert "-Path $files -Install $native -SmartAppControl -Recheck 3" in start["run"]
-    legs = machines["strategy"]["matrix"]["include"]
-    assert [(leg["machine"], leg["use"]) for leg in legs] == [(1, True), (2, False), (3, False)]
+    assert machines["strategy"]["matrix"] == {"machine": [1, 2, 3]}
     assert machines["strategy"]["fail-fast"] is False
-    assert "--machines 3 --uses 1 " in _step(gate, "Check the answers")["run"]
+    assert "--machines 3 " in _step(gate, "Check the answers")["run"]
     # Not on a machine that could not enforce both guards, and with the backend this release names.
-    assert (
-        start["id"] == "start"
-        and use["if"] == "matrix.use && steps.start.outputs.defender == 'true'"
-    )
+    assert start["id"] == "start" and use["if"] == "steps.start.outputs.defender == 'true'"
     assert re.findall(r"exit \S+", start["run"]) == ["exit 0", "exit $code"]
     assert "-eq 2) { exit 0 }" in start["run"]
     version = "${{ needs.prepare-version.outputs.pypi_version }}"
@@ -78,7 +74,7 @@ def test_three_machines_start_all_and_install_one_and_the_first_uses_it():
     first = _step(machines, "Hand the answer over")
     second = _step(machines, "Hand the result of the real use over")
     assert names.index(first["name"]) < names.index(use["name"]) < names.index(second["name"])
-    assert (first["if"], second["if"]) == ("always()", "always() && matrix.use")
+    assert first["if"] == second["if"] == "always()"
     assert first["with"]["name"].startswith(sac.STARTS)
     assert second["with"]["name"].startswith(sac.USE)
 
@@ -220,7 +216,7 @@ def _run(
     monkeypatch.setenv("GITHUB_RUN_ID", "1")
     for name in INSTALLERS:
         (tmp_path / name).write_bytes(name.encode())
-    return sac.main([str(tmp_path), "--machines", "3", "--uses", "1", *options]), now[0]
+    return sac.main([str(tmp_path), "--machines", "3", *options]), now[0]
 
 
 def _starts(number, at, **report):
@@ -228,13 +224,12 @@ def _starts(number, at, **report):
 
 
 def test_the_verdict_waits_for_all_three_machines(tmp_path, monkeypatch, capsys):
-    uploads = [*_machine(1, 60, 540), _starts(2, 60), _starts(3, 90)]
-    assert _run(tmp_path, monkeypatch, uploads) == (0, 540)
+    uploads = [*_machine(1, 60, 480), *_machine(2, 60, 540), *_machine(3, 90, 600)]
+    assert _run(tmp_path, monkeypatch, uploads) == (0, 600)
     out = capsys.readouterr().out
     assert "::warning" not in out and "3 of 3 Windows 11 machines" in out
-    assert out.count("| chat | ok | 9 | Sloths are slow. |") == 1
-    late = [*_machine(1, 60, 300), _starts(2, 60), _starts(3, 420)]
-    assert _run(tmp_path, monkeypatch, late) == (0, 420)
+    assert out.count("| chat | ok | 9 | Sloths are slow. |") == 3
+    assert "set up and used on 3 of 3 machines" in out
 
 
 def test_one_refusal_is_enough_and_ends_the_wait(tmp_path, monkeypatch):
@@ -248,7 +243,7 @@ def test_one_refusal_is_enough_and_ends_the_wait(tmp_path, monkeypatch):
 
 
 def test_a_detection_during_the_real_use_stops_the_release_too(tmp_path, monkeypatch, capsys):
-    uploads = [_starts(2, 60), *_machine(1, 60, 330, refused = True)]
+    uploads = [*_machine(2, 60, 300), *_machine(1, 60, 330, refused = True)]
     assert _run(tmp_path, monkeypatch, uploads) == (1, 330)
     assert (
         f"| {ARM64}, set up and used | **refused** | x.exe: event 1116 Trojan |"
@@ -264,7 +259,8 @@ def test_trouble_without_a_refusal_of_ours_is_a_warning(tmp_path, monkeypatch, c
         "times": 2,
         "ours": False,
     }
-    uploads = [*_machine(1, 60, 300, ok = False, events = [event]), _starts(2, 60), _starts(3, 60)]
+    uploads = _machine(1, 60, 300, ok = False, events = [event])
+    uploads += _machine(2, 60, 300) + _machine(3, 60, 300)
     assert _run(tmp_path, monkeypatch, uploads) == (0, 300)
     out = capsys.readouterr().out
     assert "::warning::sac-use-1: chat failed: HTTP 503" in out
@@ -273,14 +269,16 @@ def test_trouble_without_a_refusal_of_ours_is_a_warning(tmp_path, monkeypatch, c
 
 
 def test_a_hung_machine_costs_only_the_grace_time(tmp_path, monkeypatch, capsys):
-    uploads = [*_machine(1, 60, 300), _starts(3, 60)]
+    uploads = [*_machine(1, 60, 270), *_machine(3, 60, 300)]
     assert _run(tmp_path, monkeypatch, uploads) == (0, 540)
-    assert "::warning::Only 2 of 3 machines could check" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "::warning::Only 2 of 3 machines could check" in out
+    assert "::warning::Only 2 of 3 machines finished setting the app up" in out
 
 
 def test_a_runner_that_starts_late_still_gets_its_time(tmp_path, monkeypatch):
-    # Seen on staging: the machine that uses the app answered four minutes after the first one.
-    uploads = [_starts(2, 200), _starts(3, 430), *_machine(1, 450, 945)]
+    # Seen on staging: one machine answered four minutes after the first one.
+    uploads = [*_machine(2, 200, 690), *_machine(3, 430, 810), *_machine(1, 450, 945)]
     assert _run(tmp_path, monkeypatch, uploads) == (0, 945)
 
 
@@ -291,11 +289,13 @@ def test_a_machine_that_hangs_in_the_real_use_still_answers_for_the_installers(
     assert _run(tmp_path, monkeypatch, uploads) == (0, 720)
     out = capsys.readouterr().out
     assert f"| {ARM64} | yes |" in out and "NOT checked" not in out
-    assert "::warning::The machine that sets the app up and uses it did not finish" in out
+    assert "::warning::Only 0 of 3 machines finished setting the app up" in out
 
 
-BLIND = [_starts(n, 30, verdict = False) for n in (1, 2, 3)] + [
-    (30, "sac-use-1", _report(verdict = False))
+BLIND = [
+    (30, f"sac-{part}-{n}", _report(verdict = False))
+    for n in (1, 2, 3)
+    for part in ("verdict", "use")
 ]
 
 
@@ -318,8 +318,12 @@ def test_no_machine_can_tell_is_loud_but_no_stop(tmp_path, monkeypatch, capsys, 
 
 def test_a_lenient_smart_app_control_keeps_what_defender_says(tmp_path, monkeypatch, capsys):
     def uploads(refused):
-        starts = [_starts(n, 60, refused = refused, proven = False) for n in (1, 2, 3)]
-        return [*starts, (60, "sac-use-1", _report(refused, use = _use(), proven = False))]
+        parts = {"verdict": None, "use": _use()}
+        return [
+            (60, f"sac-{part}-{n}", _report(refused, use = use, proven = False))
+            for n in (1, 2, 3)
+            for part, use in parts.items()
+        ]
 
     assert _run(tmp_path, monkeypatch, uploads(())) == (0, 60)
     out = capsys.readouterr().out
@@ -329,9 +333,10 @@ def test_a_lenient_smart_app_control_keeps_what_defender_says(tmp_path, monkeypa
 
 
 def test_blind_machines_do_not_hide_the_one_that_sees(tmp_path, monkeypatch, capsys):
-    uploads = [*BLIND[:2], _starts(3, 200), BLIND[3]]
-    assert _run(tmp_path, monkeypatch, uploads) == (0, 210)
-    assert "Only 1 of 3 machines" in capsys.readouterr().out
+    # The two that cannot tell are done at once, which must not cut the third one short.
+    uploads = [*BLIND[:4], *_machine(3, 200, 750)]
+    assert _run(tmp_path, monkeypatch, uploads) == (0, 750)
+    assert "Only 1 of 3 machines could check" in capsys.readouterr().out
 
 
 def test_an_api_outage_does_not_lose_a_refusal(tmp_path, monkeypatch):
@@ -340,7 +345,7 @@ def test_an_api_outage_does_not_lose_a_refusal(tmp_path, monkeypatch):
 
 
 def test_a_missing_download_fails(tmp_path, monkeypatch):
-    assert sac.main([str(tmp_path), "--machines", "3", "--uses", "1"]) == 1
+    assert sac.main([str(tmp_path), "--machines", "3"]) == 1
 
 
 def test_the_refused_files_are_kept_to_report_them():

@@ -47,15 +47,9 @@ def new_reports(seen: set[int]) -> list[tuple[str, dict]]:
 
 
 def collect(
-    hashes: set[str],
-    machines: int,
-    uses: int,
-    timeout: float,
-    use: float,
-    grace: float,
-    poll: float,
+    hashes: set[str], machines: int, timeout: float, use: float, grace: float, poll: float
 ) -> dict:
-    """Wait for every machine, but not for one that hangs: the real use must be over `use` seconds after the last answer about the installers (a runner can start minutes late), and then `grace` seconds are enough for the others. A refusal ends the wait."""
+    """Wait for every machine, but not for one that hangs: the real use must be over `use` seconds after the last answer about the installers (a runner can start minutes late), and once all but one have used the app, the last one gets `grace` seconds. A refusal ends the wait."""
     reports: dict[str, dict] = {}
     seen: set[int] = set()
     start = time.monotonic()
@@ -75,11 +69,11 @@ def collect(
             print(f"could not read the reports, trying again: {e}", flush = True)
         now = time.monotonic()
         done = [report for name, report in reports.items() if name.startswith(USE)]
-        if finished is None and len(done) >= uses:
+        if finished is None and sum("use" in report for report in done) >= machines - 1:
             finished = now
         if (
             any(row["refused"] for row in rows_of(reports))
-            or (len(done) >= uses and sum(n.startswith(STARTS) for n in reports) >= machines)
+            or len(done) >= machines
             or (finished is not None and now - finished >= grace)
             or (answered is not None and now - answered >= use)
             or now - start >= timeout
@@ -111,9 +105,7 @@ def cell(text) -> str:
     return " ".join(str(text).split()).replace("|", "\\|").replace("<", "&lt;").replace("`", "'")
 
 
-def render(
-    reports: dict, installers: dict[str, str], machines: int, uses_wanted: int
-) -> tuple[str, bool, int]:
+def render(reports: dict, installers: dict[str, str], machines: int) -> tuple[str, bool, int]:
     """The summary, whether an installer is refused, and how many machines could tell."""
     rows: dict[str, dict] = {}
     for row in rows_of(reports):
@@ -154,7 +146,7 @@ def render(
         if "use" in report
     }
     if reports:
-        out += ["", f"The app was set up and used on {len(uses)} of {uses_wanted} machine(s)."]
+        out += ["", f"The app was set up and used on {len(uses)} of {machines} machines."]
     if uses:
         out += ["", "### Real use: set Studio up, load a tiny model, chat", "",
                 "| Machine | Step | Result | Seconds | Detail |", "| --- | --- | --- | ---: | --- |"]  # fmt: skip
@@ -181,7 +173,6 @@ def main(argv = None) -> int:
     parser = argparse.ArgumentParser(description = __doc__)
     parser.add_argument("installers", type = Path)
     parser.add_argument("--machines", type = int, required = True)
-    parser.add_argument("--uses", type = int, required = True, help = "how many of them use the app")
     parser.add_argument("--timeout-seconds", type = float, default = 1200)
     parser.add_argument("--use-seconds", type = float, default = 660)
     parser.add_argument("--grace-seconds", type = float, default = 240)
@@ -199,13 +190,12 @@ def main(argv = None) -> int:
     reports = collect(
         set(installers),
         args.machines,
-        args.uses,
         args.timeout_seconds,
         args.use_seconds,
         args.grace_seconds,
         args.poll_seconds,
     )
-    text, refused, told = render(reports, installers, args.machines, args.uses)
+    text, refused, told = render(reports, installers, args.machines)
     print(text)
     if args.output_markdown:
         args.output_markdown.write_text(text, encoding = "utf-8")
@@ -219,9 +209,9 @@ def main(argv = None) -> int:
             f"::warning::Only {told} of {args.machines} machines could check the Windows installers."
         )
     used = sum("use" in report for report in reports.values())
-    if reports and used < args.uses and not refused:
+    if reports and used < args.machines and not refused:
         print(
-            "::warning::The machine that sets the app up and uses it did not finish, so that is not checked."
+            f"::warning::Only {used} of {args.machines} machines finished setting the app up and using it."
         )
     for name, report in reports.items():
         use = report.get("use", {"steps": [], "events": []})

@@ -1844,19 +1844,15 @@ jobs:
           retention-days: 90
 
   # The signed installers on Windows 11 with Smart App Control enforced and Defender on. v0.1.941-beta
-  # was refused by both, and nothing here tried it (#25581). Three machines, because the answers vary; one of
-  # them also uses the app, which takes three times as long. "smart-app-control" below decides, so that a
-  # machine that hangs holds nothing back.
+  # was refused by both, and nothing here tried it (#25581). Three equal machines, because the answers vary and
+  # one in a few hangs for good when Smart App Control is switched on: "smart-app-control" below decides.
   smart-app-control-windows:
     name: Start Windows installers with Smart App Control (${{ matrix.machine }})
     needs: [prepare-version]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { machine: 1, use: true }
-          - { machine: 2, use: false }
-          - { machine: 3, use: false }
+        machine: [1, 2, 3]
     # Smart App Control only exists on Windows 11, which GitHub hosts on Arm64 only; x64 installers run there too.
     runs-on: windows-11-arm
     continue-on-error: true
@@ -1921,7 +1917,7 @@ jobs:
 
       # Real use of the app just installed. Only a refusal, a detection or an app that does not start is red.
       - name: Set Studio up, load a tiny model and chat
-        if: matrix.use && steps.start.outputs.defender == 'true'
+        if: steps.start.outputs.defender == 'true'
         timeout-minutes: 15
         shell: pwsh
         env:
@@ -1929,7 +1925,7 @@ jobs:
         run: .github/scripts/Test-InstalledStudio.ps1 -Report report/use.json
 
       - name: Hand the result of the real use over
-        if: always() && matrix.use
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: sac-use-${{ matrix.machine }}
@@ -1986,7 +1982,7 @@ jobs:
             gate=(--report-only)
           fi
           if ! python3 .github/scripts/smart_app_control_verdict.py "$RUNNER_TEMP/windows-installers" \
-              --machines 3 --uses 1 --timeout-seconds 1200 ${gate[@]+"${gate[@]}"} \
+              --machines 3 --timeout-seconds 1200 ${gate[@]+"${gate[@]}"} \
               --output-markdown "$RUNNER_TEMP/smart-app-control.md"; then
             echo "::error::Windows refuses to start an installer, so nothing was published. The job summary names the file and the reason; the files are attached to this run. Fix the cause or report the false positive, then run this workflow again (publish_flagged ships it anyway)."
             exit 1
