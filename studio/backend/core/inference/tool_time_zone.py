@@ -53,8 +53,9 @@ def time_zone_env() -> dict[str, str]:
         zone = os.environ.get("TZ")
     if not zone:
         return {}
-    # libc reads a name it has no data for as UTC.
-    if zone in _iana_zones() and not os.path.isfile(os.path.join(_SYSTEM_ZONES, zone)):
-        packaged = _packaged_zones()
-        return {"TZ": zone, "TZDIR": packaged} if packaged else {}
-    return {"TZ": zone}
+    if zone not in _iana_zones():
+        return {"TZ": zone}
+    # libc reads a name it has no data for as UTC, and an inherited TZDIR may lack this one.
+    known = os.path.isfile(os.path.join(_SYSTEM_ZONES, zone))
+    data = _SYSTEM_ZONES if known else _packaged_zones()
+    return {"TZ": zone, "TZDIR": data} if data else {}

@@ -214,6 +214,11 @@ def test_no_zone_name_is_set_on_windows(monkeypatch):
     assert _env(HONOLULU) == {}
 
 
+def test_a_tzdir_of_the_server_that_lacks_the_zone_is_not_used(chat, monkeypatch, tmp_path):
+    monkeypatch.setenv("TZDIR", str(tmp_path))
+    assert chat(HONOLULU, "full") == ["-1000", "-1000"]
+
+
 def test_a_host_without_zone_data_uses_the_packaged_copy(monkeypatch):
     tzdata = pytest.importorskip("tzdata")
     monkeypatch.setattr(tool_time_zone, "_SYSTEM_ZONES", "/nonexistent")
