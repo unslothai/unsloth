@@ -1157,6 +1157,7 @@
       "_MENTION_CALL": "'call(?<!\\\\wcall)\\\\s*(?=:|\\\\Z)' flags=32",
       "_MINIMAX_INVOKE_OPEN_RE": "'<invoke\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\">' flags=32",
       "_MISTRAL_V11_NAME_RE": "'\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*' flags=32",
+      "_NARRATION": "'(?i)(?:^|[.!?\\\\n])\\\\s*(?:now\\\\s+)?[a-z]+ing\\\\b(?:[^.!?\\\\n]|[.!?](?=\\\\w))*[.!?…]*\\\\Z|(?:[:…]|\\\\.\\\\.\\\\.)\\\\Z' flags=34",
       "_ONE_STRING_ARG_CALL_RE": "'\\\\A\\\\s*\\\\{\\\\s*\"name\"\\\\s*:\\\\s*\"([\\\\w.\\\\-]+)\"\\\\s*,\\\\s*\"(?:arguments|parameters)\"\\\\s*:\\\\s*\\\\{\\\\s*\"([A-Za-z_][\\\\w\\\\-]*)\"\\\\s*:\\\\s*\"(.*)\"\\\\s*\\\\}\\\\s*\\\\}\\\\s*\\\\Z' flags=48",
       "_OPEN_CALL_WS_RE": "'\\\\s*' flags=32",
       "_OPEN_FUNCTION_OPENER_RE": "'<function(?:=[\\\\w\\\\.\\\\-]+|\\\\s+name=\"[\\\\w\\\\.\\\\-]+\")>' flags=32",
@@ -1212,6 +1213,7 @@
       "re.compile('(?:^|[{,\\\\[])\\\\s*[A-Za-z_][\\\\w.\\\\-]*\\\\s*:\\\\s*<\\\\|\"\\\\|>')": 1,
       "re.compile('(?<=[\\\\w-])\\\\[ARGS\\\\]')": 1,
       "re.compile('(?<=[\\\\w-])\\\\[ARGS\\\\]|call(?<!\\\\wcall)')": 1,
+      "re.compile('(?i)(?:^|[.!?\\\\n])\\\\s*(?:now\\\\s+)?[a-z]+ing\\\\b(?:[^.!?\\\\n]|[.!?](?=\\\\w))*[.!?…]*\\\\Z|(?:[:…]|\\\\.\\\\.\\\\.)\\\\Z')": 1,
       "re.compile('(?i)\\\\W*if\\\\s+(?:so|yes)\\\\b')": 1,
       "re.compile('(?i)\\\\b(?:i[\\'’]ll|i\\\\s+will)\\\\s+(?:(?:also|always|definitely)\\\\s+)?(?:remember\\\\b(?!\\\\s+to\\\\b)|(?:keep|bear)\\\\s+(?:that|this|it|them|these|those)\\\\s+in\\\\s+mind\\\\b)(?![^.!?\\\\n]*\\\\b(?:and|then|by|let me|now)\\\\b(?!\\\\s+on\\\\b))|(?<![^.!?\\\\n])(?![^.!?\\\\n]*\\\\blet me\\\\b)[^.!?\\\\n\\\\\"`“]*\\\\b(?:from\\\\s+now\\\\s+on|going\\\\s+forward|next\\\\s+time|in\\\\s+(?:all\\\\s+|any\\\\s+)?future\\\\s+(?:repl(?:y|ies)|answers?|messages?|sessions?|chats?|turns?))\\\\b[^.!?\\\\n]*')": 1,
       "re.compile('(?i)\\\\b(?:search|look(?:ing)?\\\\s+up|google|query|browse|check)\\\\b')": 1,
@@ -1286,7 +1288,8 @@
       "re.compile(_DEEPSEEK_OPEN_RE_SRC + '|' + re.escape(_KIMI_SECTION_BEGIN) + '|' + re.escape(_KIMI_CALL_BEGIN) + '|' + re.escape(_MINIMAX_BLOCK_OPEN) + '|' + re.escape(_LFM_CALL_START))": 1,
       "re.compile(_DEEPSEEK_OPEN_RE_SRC)": 1,
       "re.compile(_GEMMA_SLOT + '(\\\\d+)' + _GEMMA_SLOT)": 1,
-      "re.match(\"[\\\\w'’-]*\", quoted[1:-1])": 1
+      "re.match(\"[\\\\w'’-]*\", quoted[1:-1])": 1,
+      "re.sub('(?s)<think>.*?(?:</think>|\\\\Z)', '', text)": 1
     },
     "symbols": {
       "BUDGET_EXHAUSTED_NUDGE": {
@@ -1737,6 +1740,9 @@
           }
         }
       },
+      "_NARRATION": {
+        "kind": "assign"
+      },
       "_NONCALL_ARGS_OTHER": {
         "kind": "assign"
       },
@@ -1789,6 +1795,9 @@
         "kind": "assign"
       },
       "_QUOTED": {
+        "kind": "assign"
+      },
+      "_RECORD_ONLY_TOOLS": {
         "kind": "assign"
       },
       "_REPEAT_LEAD_PUNCT": {
@@ -2445,6 +2454,11 @@
         "decorators": [],
         "kind": "def",
         "signature": "content: str"
+      },
+      "answered_before_tools": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "conversation, reply: str | None=None"
       },
       "blocked_bare_json_chain_may_continue": {
         "decorators": [],

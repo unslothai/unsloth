@@ -5675,6 +5675,38 @@ def test_browser_turns_get_a_post_tool_nudge():
     assert captured[2][-1]["role"] == "user"
 
 
+@pytest.mark.parametrize(
+    "reply, turns", [("Fixed the loop, all tests pass.", 2), ("Fixing the loop now.", 3)]
+)
+def test_a_thought_after_reply_and_record_is_not_nudged(reply, turns):
+    captured: list[list] = []
+    script = [
+        reply + '<tool_call>{"name":"edit_file","arguments":{"path":"a.md"}}</tool_call>',
+        "<think>I'll wait for the next message.</think>",
+        "ANSWER",
+    ]
+
+    def single_turn(messages, active_tools = None):
+        captured.append(list(messages))
+        yield script[len(captured) - 1]
+
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "go"}],
+            tools = [
+                {"type": "function", "function": {"name": name}}
+                for name in ("edit_file", "browser_click")
+            ],
+            execute_tool = FakeExecuteTool([]),
+            auto_heal_tool_calls = True,
+            nudge_tool_calls = True,
+            max_tool_iterations = 5,
+        )
+    )
+    assert len(captured) == turns
+
+
 def test_other_tools_still_never_nudge_after_a_tool():
     captured, exec_fn = _post_tool_stall("web_search", '{"query":"x"}', ["I'll search again."])
     assert [name for name, _ in exec_fn.calls] == ["web_search"]

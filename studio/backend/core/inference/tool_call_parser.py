@@ -290,6 +290,34 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     return True
 
 
+# Their results tell the user nothing, so a reply written before them can stand as the answer.
+_RECORD_ONLY_TOOLS = frozenset({"edit_file", "update_memory", "update_todos", "create_skill"})
+_NARRATION = re.compile(
+    r"(?i)(?:^|[.!?\n])\s*(?:now\s+)?[a-z]+ing\b(?:[^.!?\n]|[.!?](?=\w))*[.!?…]*\Z|(?:[:…]|\.\.\.)\Z"
+)
+
+
+def answered_before_tools(conversation, reply: str | None = None) -> bool:
+    """The last tool round came with a finished reply and only recorded something, so a turn that
+    then only thinks has nothing left to say. ``reply`` overrides the replayed text."""
+    index = len(conversation)
+    while index and conversation[index - 1].get("role") == "tool":
+        index -= 1
+        if str(conversation[index].get("content") or "").startswith(TOOL_ERROR_PREFIXES):
+            return False
+    if index in (0, len(conversation)):
+        return False
+    message = conversation[index - 1]
+    names = {(call.get("function") or {}).get("name") for call in message.get("tool_calls") or []}
+    if not names or not names <= _RECORD_ONLY_TOOLS:
+        return False
+    text = message.get("content") if reply is None else reply
+    if not isinstance(text, str):
+        return False
+    text = re.sub(r"(?s)<think>.*?(?:</think>|\Z)", "", text).strip()
+    return bool(text) and not is_short_intent_without_action(text) and not _NARRATION.search(text)
+
+
 # Leading marks are kept unless quotes/brackets, so ".NET", "C++" and "C#" stay distinct.
 _REPEAT_TRAIL_PUNCT = ".,;:!?\"'`()[]{}<>‘’“”"
 _REPEAT_LEAD_PUNCT = "\"'`([{‘“"

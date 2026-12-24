@@ -1656,6 +1656,44 @@ def test_a_finished_reply_with_a_promise_is_not_answered_again(executed, reply):
     assert len(transport.requests) == 1
 
 
+@pytest.mark.parametrize(
+    "reply, tool, result, requests",
+    [
+        ("Fixed the loop in app.py, all tests pass.", "edit_file", "Edited notes.md", 2),
+        ("The job is done.", "update_todos", "Task list updated: 1 of 1 done.", 2),
+        # Still unfinished, so the thought-only turn is asked for its answer.
+        ("", "edit_file", "Edited notes.md", 3),
+        ("I'll fix the loop now.", "edit_file", "Edited app.py", 3),
+        ("Fixing the loop in app.py now.", "edit_file", "Edited app.py", 3),
+        ("Two changes are needed:", "edit_file", "Edited app.py", 3),
+        ("Fixed the loop in app.py.", "edit_file", "Error: no match", 3),
+        ("The page lists three results.", "browser_click", "Clicked", 3),
+        ("The parser fails on empty input.", "web_search", "Results", 3),
+    ],
+)
+def test_a_thought_after_reply_and_record_is_not_nudged(
+    executed, monkeypatch, reply, tool, result, requests
+):
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda *a, **k: result)
+    call = {"index": 0, "id": "c1", "function": {"name": tool, "arguments": "{}"}}
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": reply}),
+                _sse({"tool_calls": [call]}),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [_sse({"reasoning_content": "Nothing to add."}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "ANSWER"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport, tools = [_tool(tool)], nudge_tool_calls = True)
+
+    assert len(transport.requests) == requests
+    assert ("ANSWER" in _visible_text(lines)) is (requests == 3)
+
+
 def test_a_stalled_model_is_not_nudged_by_default(executed, monkeypatch):
     """The external loop must not invent a retry for an omitted opt-in flag."""
     # Pin it: _NUDGE_DEFAULT is import-time, so otherwise this passes only where

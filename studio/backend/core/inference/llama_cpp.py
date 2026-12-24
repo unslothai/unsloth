@@ -635,6 +635,7 @@ from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS as _MAX_REPROMPTS,
     NUDGE_TOOL_CALLS_STATUS as _NUDGE_TOOL_CALLS_STATUS,
     REPROMPT_MAX_CHARS as _REPROMPT_MAX_CHARS,
+    answered_before_tools as _answered_before_tools,
     is_reprompt_repeat as _is_reprompt_repeat,
     is_reprompt_restatement as _is_reprompt_restatement,
     is_short_intent_without_action as _is_short_intent_without_action,
@@ -69848,6 +69849,7 @@ class LlamaCppBackend:
                             and _is_short_intent_without_action(
                                 _intent_text, shown = bool(_visible_answer)
                             )
+                            and (_visible_answer or not _answered_before_tools(conversation))
                             and not (_artifact_text and _has_answer_artifact(_artifact_text))
                         ):
                             _reprompt_count += 1
