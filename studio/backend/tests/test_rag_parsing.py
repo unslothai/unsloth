@@ -608,6 +608,120 @@ def test_keeping_lines_beside_tables_leaves_pymupdf4llm_as_it_was(tmp_path, monk
     assert (pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines) == before
 
 
+_NAILS = ["Manicure", "Luxury Manicure", "Pedicure", "Luxury Pedicure"]
+_NAIL_PRICES = ["$9", "$14", "$10", "$12"]
+_FACE = ["Facial", "Hot stone massage", "Waxing", "Eyebrow tint"]
+_FACE_PRICES = ["$35", "$60", "$22", "$8"]
+
+
+def _page_of_lists(tmp_path, monkeypatch, *columns):
+    pymupdf4llm = pytest.importorskip("pymupdf4llm")
+    if pymupdf4llm.to_markdown.__module__ != "pymupdf4llm.helpers.pymupdf_rag":
+        pytest.skip("the layout analyzer reads the page")
+    import pymupdf
+
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for x, texts, *place in columns:
+        top, step = place or (100, 15)
+        for i, text in enumerate(texts):
+            page.insert_text((x, top + step * i), text, fontsize = 10)
+    doc.save(str(tmp_path / "prices.pdf"))
+    doc.close()
+    text = parsers.parse(str(tmp_path / "prices.pdf"))[0].text
+    return [line for line in text.splitlines() if line]
+
+
+@pytest.mark.parametrize(
+    "columns, expected",
+    [
+        (
+            [(40, _NAILS), (400, _NAIL_PRICES)],
+            ["Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"],
+        ),
+        (
+            [(400, _NAIL_PRICES), (40, _NAILS)],
+            ["Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"],
+        ),
+        (
+            [(40, _NAILS), (330, _FACE), (240, _NAIL_PRICES), (500, _FACE_PRICES, 102, 15)],
+            [
+                *["Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"],
+                *["Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8"],
+            ],
+        ),
+        (
+            [(40, _NAILS), (300, _NAIL_PRICES), (500, _FACE_PRICES)],
+            [
+                "Manicure $9 $35",
+                "Luxury Manicure $14 $60",
+                "Pedicure $10 $22",
+                "Luxury Pedicure $12 $8",
+            ],
+        ),
+        (
+            [(40, _NAILS), (330, ["31", "33", "34", "38"]), (355, _FACE), (500, _FACE_PRICES)],
+            [
+                *[*_NAILS, "31", "33", "34", "38"],
+                *["Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8"],
+            ],
+        ),
+    ],
+)
+def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, columns, expected):
+    assert _page_of_lists(tmp_path, monkeypatch, *columns) == expected
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        [(40, _NAILS), (400, ["10", "5", "0", "\u20135"])],
+        [(40, _NAIL_PRICES), (70, _NAILS), (330, _FACE_PRICES), (400, _FACE)],
+        [(40, _NAILS), (330, ["501", "503", "519", "526"]), (355, _FACE)],
+        [
+            (40, ["The rate rose", "again, while wages", "did not", "follow"]),
+            (400, ["31", "8", "55", "12"]),
+        ],
+        [(40, _NAILS), (400, _NAIL_PRICES, 92, 15)],
+        [(40, _NAILS), (400, ["$20", *_NAIL_PRICES], 85, 15)],
+        [(40, _NAILS, 100, 30), (40, _FACE, 107, 30), (400, _NAIL_PRICES, 104, 30)],
+        [(40, _NAILS), (330, _NAIL_PRICES), (450, ["$8 - $11"], 130, 15)],
+        [(40, _NAILS), (330, ["$9", "$14", "$10", "N/A"]), (450, _FACE_PRICES)],
+        [(40, _NAILS), (400, ["$9", "$14"])],
+    ],
+    ids = [
+        "scale of a chart",
+        "prices before names",
+        "form numbers",
+        "running text",
+        "prices between the lines",
+        "a price above the first name",
+        "between two lines",
+        "a price range in one row",
+        "a price not given",
+        "two prices alone",
+    ],
+)
+def test_pdf_markdown_leaves_doubtful_numbers_where_they_are(tmp_path, monkeypatch, columns):
+    from core.rag import parsers
+
+    lines = _page_of_lists(tmp_path, monkeypatch, *columns)
+    monkeypatch.setattr(parsers, "_amounts_beside_names", lambda blocks, is_read: {}, raising = False)
+    assert lines == _page_of_lists(tmp_path, monkeypatch, *columns)
+
+
+def test_pdf_markdown_keeps_prices_behind_their_names_beside_a_table(tmp_path, monkeypatch):
+    def draw(page):
+        page.insert_text((60, 300), _NAILS, fontsize = 10, lineheight = 1.5)
+        page.insert_text((240, 300), _NAIL_PRICES, fontsize = 10, lineheight = 1.5)
+
+    text = _text_of_a_page_with_a_table(tmp_path, monkeypatch, draw)
+    assert "Luxury Manicure $14\n" in text and _ROWS[0] in text.replace("<br>", "")
+
+
 def _docx_with_table(path):
     import docx
 

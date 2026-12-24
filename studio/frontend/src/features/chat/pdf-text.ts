@@ -315,7 +315,7 @@ function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
 function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
   const all = page.map(({ str }) => str).join("");
   const letters = all.match(RTL_TEXT)?.length ?? 0;
-  if (!letters) return page;
+  if (!letters) return amountsBesideNames(page);
   const rtlPage = letters * 2 > (all.match(LETTER)?.length ?? 0);
   // Justified words can stand as far apart as the columns of a table, which a line without right-to-left words gives away.
   // Words further apart than that are no row: a page number and a date in two corners.
@@ -400,6 +400,146 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
       .match(/(?<![\p{L}\p{N}])[([{<«‹]\S|\S[)\]}>»›](?![\p{L}\p{N}])/gu)?.length ?? 0;
   const [plain, turned] = [read(false), read(true)];
   return facing(plain) > facing(turned) ? plain : turned;
+}
+
+const CURRENCY = String.raw`(?:\p{Sc}|EUR|USD|GBP|CHF|SEK|NOK|DKK|PLN|R\$|kr\.?|Fr\.?|zł)`;
+const AMOUNT = new RegExp(
+  String.raw`^\(?[-+\u2212]?\s*(?:${CURRENCY}\s*)?[-+\u2212]?\d{1,3}(?:[ ,.\u00a0]?\d{3})*` +
+    String.raw`(?:[.,](?:\d{1,2}|[-\u2013]{1,2}))?(?:\s*${CURRENCY})?\)?[-*+]?$`,
+  "u",
+);
+const NOT_GIVEN = /^\s*n\/?a\s*$/i;
+const VALUE = new RegExp(`[\\p{N}\\p{Pd}]|${NOT_GIVEN.source}`, "iu");
+
+type PdfLine = { items: PdfTextItem[]; text: string; left: number; right: number; y: number; em: number; kind?: "amount" | "name" };
+
+/** Canva and others draw the names of a list as one block of text and its prices as another, so the prices follow as
+ *  a bare list. Each goes behind the name on its printed line; a list that leaves any doubt stays as it is drawn. */
+function amountsBesideNames(page: PdfTextItem[]): PdfTextItem[] {
+  const lines: PdfLine[] = [];
+  let line: PdfLine | undefined;
+  for (const item of page) {
+    const isBlank = !item.str.trim();
+    if (!isBlank && line?.em && Math.abs(item.y - line.y) > Math.max(item.height, line.em) * 0.5) line = undefined;
+    if (!line) lines.push((line = { items: [], text: "", left: 0, right: -Infinity, y: 0, em: 0 }));
+    line.items.push(item);
+    line.text += (!isBlank && item.x - line.right > item.height * 0.3 ? " " : "") + item.str;
+    if (!isBlank) {
+      if (!line.em) Object.assign(line, { left: item.x, y: item.y, em: item.height });
+      line.right = Math.max(line.right, item.x + item.width);
+    }
+    if (item.hasEOL) line = undefined;
+  }
+  const words = lines.filter((l) => l.em);
+  const runs: PdfLine[][] = [[]];
+  for (const l of words) {
+    if (l.items.every((item) => !item.str.trim() || (item.dir === "ltr" && item.forward))) {
+      l.kind = AMOUNT.test(l.text.trim()) ? "amount" : /\p{L}.*\p{L}/su.test(l.text) && !NOT_GIVEN.test(l.text) ? "name" : undefined;
+    }
+    const above = runs.at(-1)!.at(-1);
+    const [left, right] = above ? [l.left - above.left, l.right - above.right] : [0, 0];
+    const isUnder = above && l.y < above.y && Math.min(Math.abs(left), Math.abs(right), Math.abs(left + right) / 2) < l.em * 0.3;
+    if (l.kind !== "amount" || !isUnder) runs.push([]);
+    if (l.kind === "amount") runs.at(-1)!.push(l);
+  }
+  const lists = runs.filter((run) => run.length > 2);
+  if (!lists.length) return page;
+
+  const byHeight = [...words].sort((a, b) => a.y - b.y);
+  const firstFrom = (y: number) => {
+    let [low, high] = [0, byHeight.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (byHeight[middle]!.y < y) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  // More pieces than that are no row of a list.
+  const rowOf = (l: PdfLine, reach: number) => {
+    const [from, to] = [firstFrom(l.y - l.em * reach), firstFrom(l.y + l.em * reach)];
+    return to - from > 200 ? [] : byHeight.slice(from, to).sort((a, b) => a.left - b.left);
+  };
+  const isBefore = (a: PdfLine, b: PdfLine) => a.right <= b.left + b.em * 0.3;
+  const namesBefore = (l: PdfLine, row: PdfLine[]) => {
+    const names = row.filter((other) => other.kind === "name" && isBefore(other, l));
+    const nearest = Math.max(...names.map(({ right }) => right));
+    const column = names.find(({ right }) => right === nearest);
+    return names.filter(({ right }) => right > column!.left).sort((a, b) => Math.abs(a.y - l.y) - Math.abs(b.y - l.y));
+  };
+  const place = (l: PdfLine) => {
+    const row = rowOf(l, 0.4);
+    const name = namesBefore(l, row)[0];
+    // A price between a dish and the smaller line under it could stand behind either.
+    const isBetween = rowOf(l, 0.8).some(
+      (other) =>
+        name && other.y !== name.y && other.kind === "name" && other.left < name.right && other.right > name.left &&
+        Math.abs(other.y - l.y) - Math.abs(name.y - l.y) < l.em * 0.3,
+    );
+    return { name: isBetween ? undefined : name, next: row.find((other) => other !== l && isBefore(l, other)), last: row.slice(-2) };
+  };
+  const places = new Map(words.flatMap((l) => (l.kind === "amount" ? [[l, place(l)] as const] : [])));
+  const nameOf = (l: PdfLine) => places.get(l)!.name!;
+  // Whether this page prints its amounts before their names, like "£5 Manicure".
+  let first = 0;
+  for (const { name, next } of places.values()) {
+    if (!name && next?.kind === "name") first++;
+    else if (name && !next) first--;
+  }
+  const isListOfNames = (list: PdfLine[]) => {
+    const names = list.flatMap((l) => places.get(l)!.name ?? []);
+    if (names.length < list.length) return false;
+    const rise = list.map((l, i) => (l.y - names[i]!.y) / l.em);
+    const isEven = rise.every((r, i) => !i || Math.abs(r - rise[i - 1]!) < 0.2) && Math.max(...rise) - Math.min(...rise) < 0.4;
+    if (!isEven && rise.some((r) => Math.abs(r) > 0.3)) return false;
+    const share = (test: (l: PdfLine, index: number) => boolean) => list.filter(test).length / list.length;
+    // The scale of a chart and the line numbers of a page count on in even steps.
+    const value = list.map((l) => Number(l.text.replace(",", ".").replace(/[\u2212\u2013]/g, "-").replace(/[^\d.-]/g, "")));
+    const step = value[1]! - value[0]!;
+    if (step && !/\p{Sc}/u.test(list[0]!.text) && value.every((v, i) => !i || Math.abs(v - value[i - 1]! - step) < 1e-6)) return false;
+    // A number close to the words on its right can be theirs: a form number and its title.
+    const leads = (l: PdfLine) => {
+      const { next } = places.get(l)!;
+      return /^\d+$/.test(l.text.trim()) && next?.kind === "name" && next.left - l.right < l.em * 4;
+    };
+    const endsInName = (l: PdfLine) => {
+      const [before, end] = places.get(l)!.last;
+      return before?.kind === "amount" && end?.kind === "name";
+    };
+    // Lines of running text beside a column of numbers start in lower case.
+    const isProse = (_: PdfLine, i: number) => /^[^\p{L}\p{N}]*\p{Ll}/u.test(names[i]!.text);
+    return share(leads) < 0.5 && (first < 0 || share(endsInName) < 0.5) && share(isProse) < 1 / 3;
+  };
+  const kept = new Set(lists.filter(isListOfNames));
+  const listed = new Set([...kept].flat());
+  // A list moves whole or not at all: part of a row's amounts would pass for all of them.
+  const listsOf = new Map<PdfLine, PdfLine[][]>();
+  for (const list of kept) for (const l of list) listsOf.set(nameOf(l), [...(listsOf.get(nameOf(l)) ?? []), list]);
+  const unsure: PdfLine[] = [];
+  for (const l of kept.size ? words : []) {
+    if (l.kind === "name" || listed.has(l) || !VALUE.test(l.text)) continue;
+    unsure.push(...namesBefore(l, rowOf(l, 0.8)).filter((name) => Math.abs(name.y - l.y) < name.em * 0.8));
+  }
+  for (let name = unsure.pop(); name; name = unsure.pop()) {
+    for (const list of listsOf.get(name) ?? []) if (kept.delete(list)) unsure.push(...list.map(nameOf));
+  }
+  if (!kept.size) return page;
+  const gone = new Set([...kept].flat());
+  const moved = new Map<PdfLine, PdfLine[]>();
+  for (const l of gone) moved.set(nameOf(l), [...(moved.get(nameOf(l)) ?? []), l]);
+  let isOpen = false;
+  return lines.flatMap((l) => {
+    const last = l.items.at(-1)!;
+    const end = { ...last, str: "", hasEOL: true };
+    const wasOpen = isOpen;
+    isOpen = !gone.has(l) && !last.hasEOL;
+    if (gone.has(l)) return wasOpen ? [end] : [];
+    const amounts = moved.get(l)?.sort((a, b) => a.left - b.left);
+    if (!amounts) return l.items;
+    isOpen = false;
+    const kept = [l, ...amounts].flatMap(({ items }) => [...items.map((item) => ({ ...item, hasEOL: false })), { ...last, str: " ", hasEOL: false }]);
+    return [...kept.slice(0, -1), end];
+  });
 }
 
 /** A printed line as a row of a ruled table: each piece of its text in the cell whose four rules enclose it.

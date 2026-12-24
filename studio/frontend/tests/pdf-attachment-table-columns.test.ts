@@ -617,3 +617,71 @@ test("sticky notes follow the text, with their page; links and hidden notes do n
     .join(" ");
   assert.equal(await read(pdf([TITLE], "", { annotations })), "Quarterly sales\n\n[Note on page 1 by Sam: Check this]\n[Note on page 1: Aside]");
 });
+
+const column = (x: number, texts: string[], top = 300, step = 15): Placed[] =>
+  texts.map((text, i) => [x, top - step * i, text]);
+const NAILS = ["Manicure", "Luxury Manicure", "Pedicure", "Luxury Pedicure"];
+const NAIL_PRICES = ["$9", "$14", "$10", "$12"];
+const FACE = ["Facial", "Hot stone massage", "Waxing", "Eyebrow tint"];
+const FACE_PRICES = ["$35", "$60", "$22", "$8"];
+const PRICE_LISTS: [what: string, placed: Placed[], expected: string[]][] = [
+  [
+    "after the names",
+    [...column(40, NAILS), ...column(200, NAIL_PRICES)],
+    ["Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"],
+  ],
+  [
+    "before the names",
+    [...column(200, NAIL_PRICES), ...column(40, NAILS)],
+    ["Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"],
+  ],
+  [
+    "after two columns of names",
+    [...column(40, NAILS), ...column(260, FACE), ...column(200, NAIL_PRICES), ...column(420, FACE_PRICES, 298)],
+    [
+      "Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12",
+      "Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8",
+    ],
+  ],
+  [
+    "in two columns, with lines about the dishes between the names",
+    [
+      ...column(40, ["Soup", "of the day", "Burger", "beef and cheese", "Salad"]),
+      ...column(200, ["6", "12", "9.50"], 300, 30),
+      ...column(260, ["8", "15.50", "11"], 300, 30),
+    ],
+    ["Soup 6 8", "of the day", "Burger 12 15.50", "beef and cheese", "Salad 9.50 11"],
+  ],
+];
+for (const [what, placed, expected] of PRICE_LISTS) {
+  test(`prices drawn ${what} stand behind the names on their printed lines`, async () => {
+    assert.equal(await read(pdf(placed)), expected.join("\n"));
+  });
+}
+
+test("the numbers of the dishes in the next column stay before their dishes", async () => {
+  const placed = [...column(40, NAILS), ...column(200, ["31", "33", "34", "38"]), ...column(225, FACE), ...column(420, FACE_PRICES)];
+  assert.equal(
+    await read(pdf(placed)),
+    [...NAILS, "31", "33", "34", "38", "Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8"].join("\n"),
+  );
+});
+
+const LEFT_ALONE: [what: string, placed: Placed[]][] = [
+  ["the scale of a chart", [...column(40, NAILS), ...column(200, ["10", "5", "0", "-5"])]],
+  ["prices printed before their names", [...column(40, NAIL_PRICES), ...column(70, NAILS), ...column(300, FACE_PRICES), ...column(370, FACE)]],
+  ["form numbers before their titles", [...column(40, NAILS), ...column(200, ["501", "503", "519", "526"]), ...column(225, FACE)]],
+  ["running text beside a column of numbers", [...column(40, ["The rate rose again in", "the last quarter, while", "wages did not follow", "as the bank expected"]), ...column(200, ["31", "8", "55", "12"])]],
+  ["prices between the lines of the names", [...column(40, NAILS), ...column(200, NAIL_PRICES, 308)]],
+  ["a price above the first name", [...column(40, NAILS), ...column(200, ["$20", ...NAIL_PRICES], 315)]],
+  ["prices between two lines that could both be theirs", [...column(40, NAILS, 300, 30), ...column(40, FACE, 293, 30), ...column(200, NAIL_PRICES, 296, 30)]],
+  ["a list in which one row has a price range as well", [...column(40, NAILS), ...column(200, NAIL_PRICES), [260, 270, "$8 - $11"]]],
+  ["a list in which one price is not given", [...column(40, NAILS), ...column(200, ["$9", "$14", "$10", "N/A"]), ...column(260, FACE_PRICES)]],
+  ["two prices alone", [...column(40, NAILS), ...column(200, ["$9", "$14"])]],
+  ["two prices on a page with a longer list of numbers", [...column(40, NAILS), ...column(200, ["$9", "$14"]), ...column(40, ["7", "2", "5"], 200)]],
+];
+for (const [what, placed] of LEFT_ALONE) {
+  test(`${what}: the pdf text keeps the order it is drawn in`, async () => {
+    assert.equal(await read(pdf(placed)), placed.map(([, , text]) => text).join("\n"));
+  });
+}
