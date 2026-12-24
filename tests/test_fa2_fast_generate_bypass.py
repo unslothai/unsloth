@@ -355,7 +355,6 @@ def test_flash_attention_fallback_pins_a_dynamic_cache():
     assert generation_config.cache_implementation == "static"
     assert "cache_implementation" not in captured
 
-    # Pad and cache land on one per-call copy; the caller's config is untouched.
     generation_config = SimpleNamespace(cache_implementation = "static", pad_token_id = None)
     fast_generate(Model(), input_ids = input_ids, generation_config = generation_config)
     assert captured["generation_config"] is not generation_config

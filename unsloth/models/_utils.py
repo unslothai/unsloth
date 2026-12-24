@@ -286,9 +286,8 @@ def _set_generate_param(
     keep_config_value = False,
     override_caller = False,
 ):
-    # transformers 5 warns on a GenerationConfig field passed beside generation_config (TRL rollouts), so ours
-    # goes on the config, which _copy_generation_config already made a per-call copy. A caller's own kwarg stays a
-    # kwarg unless override_caller: the model-default merge would refill a default-valued one (None, False).
+    # transformers 5 warns on a GenerationConfig field passed beside generation_config, so ours goes on the per-call copy.
+    # A caller's kwarg stays one unless override_caller: the model-default merge would refill a None or False on the config.
     config = kwargs.get("generation_config")
     if config is None:
         kwargs[name] = value
