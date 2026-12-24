@@ -11,7 +11,7 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pp_gloo_train import checkpoint, same_training, train  # noqa: E402
+from pp_gloo_train import MOE, checkpoint, same_training, train  # noqa: E402
 
 needs_two_gpus = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
@@ -42,7 +42,8 @@ def test_pp2_default_run_matches_one_gpu(case, family, tmp_path):
     trainer, args = CASES[case]
     checkpoint(family, str(tmp_path / "model"))
     path = str(tmp_path / "model")
-    args = dict(args, router_aux_loss_coef = 0.0 if trainer == "grpo" else 0.001)
+    # TRL refuses a router loss for a model without routers.
+    args = dict(args, router_aux_loss_coef = 0.001 if family in MOE and trainer != "grpo" else 0.0)
     kw = dict(trainer = trainer, args = args, rows = 80, gc = "default", max_seq_length = 1024)
     [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
     two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = "0,1", **kw)
