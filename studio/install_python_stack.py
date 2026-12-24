@@ -3656,6 +3656,13 @@ def _first_set_visible_mask() -> "str | None":
 _rocm_windows_torch_installed: bool = False
 
 
+def _windows_uses_own_bnb_kernels() -> bool:
+    """Unsloth's own 4-bit and 8-bit kernels answer for bitsandbytes on Windows (unsloth/bnb_shim), so nothing is
+    installed; one that is there stays and is not used. UNSLOTH_BNB_SHIM=0 turns them off: then it is installed."""
+    value = os.environ.get("UNSLOTH_BNB_SHIM", "auto").strip().lower()
+    return value not in ("0", "false", "no", "off", "never")
+
+
 def _install_bnb_windows_rocm() -> bool:
     """Install AMD Windows BNB, pre-release wheel first. Returns True on success.
 
@@ -5864,7 +5871,8 @@ def _ensure_rocm_torch() -> "bool | None":
         if _torch_ok:
             _rocm_windows_torch_installed = True
             # bnb still needs the ROCm build (pre-release wheel, else PyPI >=0.50.0).
-            _install_bnb_windows_rocm()
+            if not _windows_uses_own_bnb_kernels():
+                _install_bnb_windows_rocm()
             return
     if IS_MACOS:
         return
@@ -5962,7 +5970,7 @@ def _ensure_rocm_torch() -> "bool | None":
         # Flag ROCm torch installed so later phases keep it; a BNB failure must not roll it back.
         _rocm_windows_torch_installed = True
         # Always reinstall AMD Windows bnb so `studio update` repairs a broken one.
-        if not _install_bnb_windows_rocm():
+        if not _windows_uses_own_bnb_kernels() and not _install_bnb_windows_rocm():
             _safe_print(
                 "   Warning: AMD Windows bitsandbytes install failed "
                 "(pre-release and PyPI); "

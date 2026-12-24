@@ -25,6 +25,8 @@ __all__ = [
     "gemv_4bit",
     "get_4bit_type",
     "get_ptr",
+    "int8_vectorwise_dequant",
+    "int8_vectorwise_quant",
     "quantize_4bit",
     "quantize_blockwise",
     "quantize_fp4",
@@ -425,10 +427,13 @@ def _triton_dequant(A, absmax, quant_state, out):
         or not _Q.triton_quantize_available(A.device)
     ):
         return None
-    try:
-        from unsloth.kernels.nf4 import dequantize_nf4
-    except Exception:
-        return None
+    if _Q.LIGHT_NF4 is not None:
+        dequantize_nf4 = _Q.LIGHT_NF4.dequantize_nf4
+    else:
+        try:
+            from unsloth.kernels.nf4 import dequantize_nf4
+        except Exception:
+            return None
     if quant_state.nested:
         state2 = quant_state.state2
         code2, absmax2, offset, blocksize2 = (
@@ -570,3 +575,38 @@ def gemv_4bit(
     if out is not None:
         return out.copy_(result)
     return result
+
+
+def int8_vectorwise_quant(A: torch.Tensor, threshold = 0.0):
+    """Row-wise int8 codes and absmax of a 2-D weight, the LLM.int8 storage: (codes, SCB, None). The stand-in keeps
+    activations in 16 bit, so there is no outlier threshold."""
+    if threshold:
+        raise NotImplementedError(
+            "Unsloth: the bitsandbytes stand-in quantizes weights only, so it has no outlier threshold."
+        )
+    stats = A.abs().amax(dim = 1).float()
+    # Row by row as float32 would cost four bytes per weight at once.
+    codes = torch.empty(A.shape, dtype = torch.int8, device = A.device)
+    step = max(1, (1 << 24) // max(1, A.shape[1]))
+    for start in range(0, A.shape[0], step):
+        rows = A[start : start + step].float()
+        scale = 127.0 / stats[start : start + step, None]
+        # An all-zero row: 0 * inf = nan, stored as 0.
+        rows = rows.mul_(scale).round_().nan_to_num_(nan = 0.0)
+        codes[start : start + step] = rows.clamp_(-128, 127).to(torch.int8)
+    return codes, stats, None
+
+
+def int8_vectorwise_dequant(A: torch.Tensor, stats: torch.Tensor):
+    """codes * SCB / 127 in float32, as bitsandbytes."""
+    return A * stats.view(-1, 1) * 7.874015718698502e-3
+
+
+def int8_dequant_as(codes, stats, dtype):
+    """int8_vectorwise_dequant rounded once to `dtype`, without a float32 copy of the weight."""
+    scale = stats.view(-1, 1).float() * (1.0 / 127.0)
+    if codes.device.type == "cuda" and not torch.compiler.is_compiling():
+        return torch.mul(
+            codes, scale, out = torch.empty(codes.shape, dtype = dtype, device = codes.device)
+        )
+    return (codes * scale).to(dtype)

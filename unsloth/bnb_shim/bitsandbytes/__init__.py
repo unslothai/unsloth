@@ -7,12 +7,13 @@ installed or cannot load its native library (see unsloth/bnb_shim/__init__.py).
 It implements the 4-bit subset transformers, PEFT, accelerate and Unsloth use (Params4bit,
 Linear4bit, QuantState, quantize_4bit / dequantize_4bit, blockwise 8-bit quantization of the
 double-quant absmax) on Unsloth's Triton kernels, byte compatible with bitsandbytes checkpoints.
-LAMB, LARS and LLM.int8 refuse."""
+LLM.int8 layers (nn.Linear8bitLt) keep bitsandbytes' weight format and multiply in 16 bit; they are on for Windows
+only (UNSLOTH_BNB_SHIM_INT8 = 1 / 0 decides anywhere). LAMB and LARS refuse."""
 
 import torch
 
 from . import functional, nn, optim, utils
-from .autograd._functions import MatMul4Bit, matmul_4bit
+from .autograd._functions import MatMul4Bit, MatMul8bitLt, MatmulLtState, matmul, matmul_4bit
 from .nn import modules
 
 __version__ = "0.49.2"
@@ -23,4 +24,15 @@ supported_torch_devices = {"cpu", "cuda"}
 if hasattr(torch, "xpu"):
     supported_torch_devices.add("xpu")
 
-__all__ = ["MatMul4Bit", "functional", "matmul_4bit", "modules", "nn", "optim", "utils"]
+__all__ = [
+    "MatMul4Bit",
+    "MatMul8bitLt",
+    "MatmulLtState",
+    "functional",
+    "matmul",
+    "matmul_4bit",
+    "modules",
+    "nn",
+    "optim",
+    "utils",
+]

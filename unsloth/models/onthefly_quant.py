@@ -18,7 +18,8 @@
   today), which runs `"int8"` instead and says so once.
   `UNSLOTH_LOAD_IN_8BIT_AUTO=0` keeps bitsandbytes. Without a usable bitsandbytes (the same probe as
   unsloth/bnb_shim) it loads fp8 instead (load_in_fp8 = True) where this GPU can, else the loader's LLM.int8
-  refusal stands.
+  refusal stands. On Windows the stand-in has 8-bit layers of its own (UNSLOTH_BNB_SHIM_INT8), which take
+  every load the int8 base does not.
 
 `load_in_4bit = True` is untouched.
 
@@ -397,6 +398,15 @@ def _bnb8_unavailable_reason():
     return None
 
 
+def _stand_in_runs_int8():
+    """The stand-in's own LLM.int8 layers (the Windows default) load any model on any GPU: no fp8 in their place."""
+    try:
+        from .. import bnb_shim
+        return bnb_shim.is_shim() and bnb_shim.int8_layers_enabled()
+    except Exception:
+        return False
+
+
 def _auto_8bit_common_reason(arguments, extra):
     """Why load_in_8bit = True must stay bitsandbytes whatever the GPU: not LoRA on a 16-bit load."""
     if not _truthy_env(AUTO_8BIT_ENV):
@@ -557,7 +567,11 @@ def resolve_int8_8bit(
         why = _int8_auto_reason(arguments, extra)
         if why is not None:
             missing = _bnb8_unavailable_reason()
-            if missing is None or _auto_8bit_common_reason(arguments, extra) is not None:
+            if (
+                missing is None
+                or _stand_in_runs_int8()
+                or _auto_8bit_common_reason(arguments, extra) is not None
+            ):
                 return "bnb"
             return _bnb8_missing_fallback(arguments, extra, missing, why)
     arguments["load_in_8bit"] = False

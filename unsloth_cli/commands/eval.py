@@ -1081,6 +1081,10 @@ def evaluate(
             model_args["max_length"] = max_seq_length
             model_args.update(thinking_off)
             if load_in_4bit and device.startswith("cuda"):
+                if backend == "hf":
+                    # Windows: Unsloth's own 4-bit kernels, without `import unsloth`.
+                    from studio.backend.utils.bnb_stand_in import install_bnb_stand_in
+                    install_bnb_stand_in()
                 if find_spec("bitsandbytes") is not None:
                     model_args["load_in_4bit"] = True
                 else:

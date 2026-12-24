@@ -180,9 +180,7 @@ def _triton_kernels(device):
         try:
             if not _triton_version_ok():
                 raise RuntimeError(f"needs Triton >= {_MIN_TRITON[0]}.{_MIN_TRITON[1]}")
-            from unsloth.kernels import adam8bit_blockwise
-
-            _KERNELS["module"] = adam8bit_blockwise
+            _KERNELS["module"] = F._Q.kernel_module("adam8bit_blockwise")
             _KERNELS["ok"] = True
         except Exception as error:
             _KERNELS["ok"] = False
@@ -201,8 +199,7 @@ def _lion_ademamix_kernels(device):
         if torch.compiler.is_compiling():
             return None
         try:
-            from unsloth.kernels import lion_ademamix_8bit
-            _KERNELS["lion_ademamix"] = lion_ademamix_8bit
+            _KERNELS["lion_ademamix"] = F._Q.kernel_module("lion_ademamix_8bit")
         except Exception as error:
             _KERNELS["ok"] = False
             print(

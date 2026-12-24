@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""4-bit QLoRA without bitsandbytes: registers Unsloth's stand-in package (./bitsandbytes) under the
+"""4-bit and 8-bit LoRA without bitsandbytes: registers Unsloth's stand-in package (./bitsandbytes) under the
 name `bitsandbytes` when the real one is not installed, or is installed but cannot load its native
-library on a CUDA / ROCm GPU. A working bitsandbytes is never shadowed.
+library on a CUDA / ROCm GPU. A working bitsandbytes is never shadowed, except on Windows: there the stand-in
+always serves (no GPU included) and an installed bitsandbytes is left alone and never imported, since Windows can
+refuse its unsigned libraries and shows an error box for each try. Intel GPUs keep bitsandbytes on Windows too.
 
 The stand-in is found by a meta path finder that also serves its distribution metadata, so
 transformers', accelerate's and PEFT's availability and version checks pass and pre-quantized
 bnb-4bit checkpoints load through their usual code paths. NF4 runs on Unsloth's Triton kernels.
 
 UNSLOTH_BNB_SHIM: unset / "auto" as above, "0" never, "1" always (even over a working install).
+UNSLOTH_BNB_SHIM_INT8: load_in_8bit on the stand-in; unset / "auto" on Windows, "0" never, "1" always.
+UNSLOTH_BNB_SHIM_LIGHT=1: its kernels load without `import unsloth` (Studio's image processes).
 UNSLOTH_BNB_SHIM_CACHE=0: probe an installed bitsandbytes every run instead of reusing an earlier run's
 "cannot load" verdict for the same install, torch, driver and GPUs (UNSLOTH_BNB_SHIM_CACHE_DIR, default
 ~/.cache/unsloth/bnb_shim).
@@ -23,7 +27,15 @@ import importlib.metadata
 import os
 import sys
 
-__all__ = ["SHIM_VERSION", "install", "is_active", "is_shim", "refuse_int8", "vllm_blocked"]
+__all__ = [
+    "SHIM_VERSION",
+    "install",
+    "int8_layers_enabled",
+    "is_active",
+    "is_shim",
+    "refuse_int8",
+    "vllm_blocked",
+]
 
 SHIM_VERSION = "0.49.2"
 _ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +51,24 @@ def _mode():
     if value in ("1", "true", "yes", "on", "force", "always"):
         return "force"
     return "auto"
+
+
+def int8_layers_enabled():
+    """The same rule as bitsandbytes/nn/modules.py, which cannot import this file."""
+    value = os.environ.get("UNSLOTH_BNB_SHIM_INT8", "auto").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return False
+    return value in ("1", "true", "yes", "on") or sys.platform == "win32"
+
+
+def _windows_default():
+    """Windows with a torch that is not Intel's. Reads metadata only: Studio asks before it may import torch."""
+    if sys.platform != "win32":
+        return False
+    try:
+        return "xpu" not in importlib.metadata.version("torch").lower()
+    except Exception:
+        return False
 
 
 class _ShimDistribution(importlib.metadata.Distribution):
@@ -444,6 +474,14 @@ def install():
     if loaded is not None and mode == "auto":
         # Imported before Unsloth: whatever it is, the process already uses it.
         return False
+    if any(getattr(finder, "_unsloth_bnb_shim", False) for finder in sys.meta_path):
+        # Registered by another copy of this module (Studio's start-up) and not imported yet.
+        _STATE["active"] = True
+        return True
+    if mode == "auto" and _windows_default():
+        return _register(
+            "Unsloth's own kernels serve 4-bit and 8-bit on Windows", first = True, quiet = True
+        )
     real = loaded is not None or _real_installed()
     if mode == "auto" and not _has_gpu():
         # Its kernels need a CUDA / ROCm GPU; elsewhere nothing would use 4-bit anyway.
@@ -458,21 +496,29 @@ def install():
         reason = "UNSLOTH_BNB_SHIM=1"
     else:
         reason = "it is not installed"
+    return _register(reason, first = real or mode == "force")
+
+
+def _register(
+    reason,
+    first,
+    quiet = False,
+):
     _purge()
     finder = _ShimFinder()
-    if real or mode == "force":
+    if first:
         sys.meta_path.insert(0, finder)
     else:
         sys.meta_path.append(finder)
     _STATE["active"] = True
     _STATE["reason"] = reason
     _refresh_availability_caches()
-    if os.environ.get("UNSLOTH_BNB_SHIM_QUIET", "0") != "1":
+    if not quiet and os.environ.get("UNSLOTH_BNB_SHIM_QUIET", "0") != "1":
         print(
             f"Unsloth: bitsandbytes is unavailable ({reason}) - 4bit QLoRA uses Unsloth's own NF4 "
             "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). 8-bit Adam / AdamW, Lion and "
-            "AdEMAMix keep blockwise 8-bit state on Unsloth's Triton kernels, LLM.int8 is "
-            "unsupported."
+            "AdEMAMix keep blockwise 8-bit state on Unsloth's Triton kernels, LLM.int8 "
+            + ("multiplies in 16-bit." if int8_layers_enabled() else "is unsupported.")
         )
     return True
 
@@ -493,8 +539,8 @@ INT8_MESSAGE = (
 
 
 def refuse_int8(load_in_8bit):
-    """Loaders call this before weights load: LLM.int8 needs the native library."""
-    if load_in_8bit and is_shim():
+    """Loaders call this before weights load: without the stand-in's own 8-bit layers LLM.int8 needs the native library."""
+    if load_in_8bit and is_shim() and not int8_layers_enabled():
         raise RuntimeError(INT8_MESSAGE)
 
 

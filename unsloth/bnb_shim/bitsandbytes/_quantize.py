@@ -14,9 +14,12 @@ IEEE reciprocal, which can differ from the approximate one in the last bit, so a
 a threshold can code to the neighbouring level there; dequantization is exact on both paths.
 """
 
+import importlib
 import math
 import os
 import struct
+import sys
+import types
 
 import torch
 
@@ -282,6 +285,27 @@ def dequantize_8bit_blockwise(
     return (values * scale).to(dtype).view(A.shape)
 
 
+def _dequantize_4bit_cpu(packed, absmax, code, blocksize, n, dtype):
+    """Two values per table lookup, in pieces that stay in the CPU caches: the same bits as below at 3 to 5x the speed."""
+    pairs = torch.stack([code.repeat_interleave(16), code.repeat(16)], dim = -1)
+    out = torch.empty(packed.numel() * 2, dtype = dtype)
+    half = blocksize // 2
+    whole = packed.numel() // half
+    step = max(1, (1 << 18) // half)
+    for start in range(0, whole, step):
+        stop = min(whole, start + step)
+        values = torch.nn.functional.embedding(packed[start * half : stop * half].int(), pairs)
+        torch.mul(
+            values.view(-1, blocksize),
+            absmax[start:stop, None],
+            out = out[start * blocksize : stop * blocksize].view(-1, blocksize),
+        )
+    if whole * half < packed.numel():
+        values = torch.nn.functional.embedding(packed[whole * half :].int(), pairs).view(-1)
+        out[whole * blocksize :] = values * absmax[whole]
+    return out[:n]
+
+
 def dequantize_4bit_blockwise(
     A,
     absmax,
@@ -299,6 +323,8 @@ def dequantize_4bit_blockwise(
     else:
         code = code.to(device = A.device, dtype = torch.float32)
     packed = A.reshape(-1).view(torch.uint8)
+    if packed.device.type == "cpu" and blocksize % 2 == 0 and not torch.compiler.is_compiling():
+        return _dequantize_4bit_cpu(packed, absmax.float(), code, blocksize, n, dtype).view(shape)
     q = torch.stack([packed >> 4, packed & 0x0F], dim = -1).reshape(-1)[:n]
     scale = _dequant_absmax(absmax, blocksize)[:n]
     return (code[q.long()] * scale).to(dtype).view(shape)
@@ -316,10 +342,36 @@ _KERNELS = None
 _TRITON = None
 
 
+# unsloth/kernels/nf4.py loaded without Unsloth, else None (functional.py imports it by name, which dynamo can trace).
+LIGHT_NF4 = None
+
+
+def light():
+    return os.environ.get("UNSLOTH_BNB_SHIM_LIGHT", "0") == "1" and "unsloth" not in sys.modules
+
+
+def kernel_module(name):
+    """unsloth/kernels/<name>.py. With UNSLOTH_BNB_SHIM_LIGHT=1 and no Unsloth in the process, the file loads under
+    a package of its own: `import unsloth` patches transformers, which Studio's image pipelines must not get."""
+    if not light():
+        return importlib.import_module(f"unsloth.kernels.{name}")
+    os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for package, path in ((_LIGHT, root), (f"{_LIGHT}.kernels", os.path.join(root, "kernels"))):
+        if package not in sys.modules:
+            module = types.ModuleType(package)
+            module.__path__ = [path]
+            sys.modules[package] = module
+    return importlib.import_module(f"{_LIGHT}.kernels.{name}")
+
+
+_LIGHT = "_unsloth_bnb_shim_light"
+
+
 def triton_quantize_available(device = None):
     """Unsloth's Triton quantize kernels (unsloth/kernels/nf4_quantize.py) are usable here. Decided
     once, eagerly: under tracing an undecided process takes the torch path rather than probing."""
-    global _TRITON, _KERNELS
+    global _TRITON, _KERNELS, LIGHT_NF4
     if not _SHIM_TRITON:
         return False
     if device is not None and torch.device(device).type != "cuda":
@@ -330,8 +382,9 @@ def triton_quantize_available(device = None):
         try:
             # Real Triton (an importable stub without a backend fails here) and Volta or newer
             # on every visible card (the PTX needs sm70); ROCm runs the IEEE variant.
-            from unsloth.kernels import nf4_quantize
-            _KERNELS = nf4_quantize
+            _KERNELS = kernel_module("nf4_quantize")
+            if light():
+                LIGHT_NF4 = kernel_module("nf4")
             _TRITON = torch.cuda.is_available() and (
                 _is_rocm_torch(torch)
                 or all(

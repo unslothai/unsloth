@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""4-bit matmul for Unsloth's bitsandbytes stand-in. The weight stays packed: forward and backward
-each dequantize it (Triton on GPUs), so only the packed bytes are kept for the backward pass."""
+"""4-bit and 8-bit matmul for Unsloth's bitsandbytes stand-in. The weight stays packed: forward and backward
+each dequantize it (4-bit: Triton on GPUs), so only the packed bytes are kept for the backward pass."""
 
 import threading
 from typing import Optional
@@ -120,7 +120,7 @@ _KERNELS = []
 def _unsloth_kernels():
     # unsloth.kernels.utils binds itself here at import; a stand-in loaded without it imports on an eager call.
     if not _KERNELS:
-        if torch.compiler.is_compiling():
+        if torch.compiler.is_compiling() or F._Q.light():
             return None
         try:
             from unsloth.kernels import utils
@@ -200,3 +200,95 @@ def matmul_4bit(
         out.copy_(result)
         return out
     return result
+
+
+class MatmulLtState:
+    """What PEFT, accelerate and transformers read off a Linear8bitLt: the int8 codes (CB) and row absmax (SCB)."""
+
+    CB = None
+    SCB = None
+    SB = None
+    SBt = None
+    CBt = None
+    subB = None
+    idx = None
+    CxB = None
+    CxBt = None
+    formatB = None
+    force_no_igemmlt = False
+    has_accumulated_gradients = False
+    has_fp16_weights = True
+    is_training = True
+    memory_efficient_backward = False
+    outlier_pool = None
+    threshold = 0.0
+    use_pool = False
+
+    def reset_grads(self):
+        self.CB = self.SCB = self.SB = self.SBt = self.CBt = None
+
+
+def _compute_dtype(A):
+    if torch.is_autocast_enabled(A.device.type):
+        return torch.get_autocast_dtype(A.device.type)
+    return A.dtype
+
+
+class MatMul8bitLt(torch.autograd.Function):
+    """An LLM.int8 weight times a 16-bit activation. bitsandbytes also rounds the activation to int8 (except above
+    the outlier threshold) on CUDA, and multiplies like this when it trains on a CPU or an Intel GPU."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        A,
+        B,
+        out = None,
+        bias = None,
+        state = None,
+    ):
+        if state.has_fp16_weights or state.CB is None or state.SCB is None:
+            state.CB, state.SCB, _ = F.int8_vectorwise_quant(B.detach().to(torch.float16))
+        ctx.CB, ctx.SCB = state.CB, state.SCB
+        ctx.dtype_A, ctx.dtype_B = A.dtype, B.dtype
+        ctx.dtype_bias = None if bias is None else bias.dtype
+        if ctx.needs_input_grad[1]:
+            ctx.save_for_backward(A)
+        dtype = ctx.dtype = _compute_dtype(A)
+        W = F.int8_dequant_as(ctx.CB, ctx.SCB, dtype)
+        output = F_nn.linear(A.to(dtype), W, None if bias is None else bias.to(dtype)).to(A.dtype)
+        if out is not None:
+            out.copy_(output)
+            output = out
+        return output
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        req_A, req_B, _, req_bias, _ = ctx.needs_input_grad
+        grad_A = grad_B = grad_bias = None
+        rows = grad_output.reshape(-1, grad_output.shape[-1])
+        if req_bias:
+            grad_bias = rows.sum(0, dtype = ctx.dtype_bias)
+        if req_B:
+            (A,) = ctx.saved_tensors
+            grad_B = (rows.t() @ A.reshape(-1, A.shape[-1]).to(rows.dtype)).to(ctx.dtype_B)
+        if req_A:
+            W = F.int8_dequant_as(ctx.CB, ctx.SCB, ctx.dtype)
+            grad_A = torch.matmul(grad_output.to(ctx.dtype), W).to(ctx.dtype_A)
+        return grad_A, grad_B, None, grad_bias, None
+
+
+def matmul(
+    A,
+    B,
+    out = None,
+    state = None,
+    threshold = 0.0,
+    bias = None,
+):
+    """bitsandbytes.matmul; `threshold` has nothing to do here, activations stay in 16 bit."""
+    state = state or MatmulLtState()
+    if A.numel() == 0:
+        N, K = B.shape
+        return F_nn.linear(A, A.new_zeros(N, K), bias)
+    return MatMul8bitLt.apply(A, B, out, bias, state)

@@ -5555,13 +5555,20 @@ class TestRocmTorchInstalledEnvVar:
     @patch.object(stack_mod, "_install_bnb_windows_rocm")
     @patch.object(stack_mod, "pip_install")
     def test_env_var_calls_bnb_install(self, mock_pip, mock_bnb):
-        """UNSLOTH_ROCM_TORCH_INSTALLED=1 should still call _install_bnb_windows_rocm."""
-        with (
-            patch.dict(os.environ, {"UNSLOTH_ROCM_TORCH_INSTALLED": "1"}),
-            patch.object(stack_mod.subprocess, "run", side_effect = self._ok_torch_probe),
-        ):
-            stack_mod._ensure_rocm_torch()
-        mock_bnb.assert_called_once()
+        """bitsandbytes is installed only when Unsloth's own kernels are turned off (UNSLOTH_BNB_SHIM=0)."""
+        for switch, calls in ((None, 0), ("auto", 0), ("1", 0), ("0", 1)):
+            env = {"UNSLOTH_ROCM_TORCH_INSTALLED": "1"}
+            if switch is not None:
+                env["UNSLOTH_BNB_SHIM"] = switch
+            mock_bnb.reset_mock()
+            with (
+                patch.dict(os.environ, env),
+                patch.object(stack_mod.subprocess, "run", side_effect = self._ok_torch_probe),
+            ):
+                if switch is None:
+                    os.environ.pop("UNSLOTH_BNB_SHIM", None)
+                stack_mod._ensure_rocm_torch()
+            assert mock_bnb.call_count == calls, switch
 
     @patch.object(stack_mod, "_install_bnb_windows_rocm")
     @patch.object(stack_mod, "pip_install")
