@@ -85,6 +85,7 @@ CHECKS = [
     "find_in_page",
     "keyboard_shortcuts",
     "strip_ansi_smoke",
+    "slide_text",
     "composer_icons",
     "research_review",
 ]
