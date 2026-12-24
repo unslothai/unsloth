@@ -464,6 +464,7 @@ from . import diffusion_batch_idle_race as batch_idle_race
 from .diffusion_bnb_host_load import host_bnb_load, match_prompt_dtype
 from .diffusion_block_graph import compile_below_hooks_enabled, compile_pipe_below_offload_hooks
 from . import diffusion_render_thread as render_thread
+from . import rocm_card_room
 from .diffusion_postprocess import install as install_device_postprocess
 from .diffusion_reference_cache import install as install_reference_vae_cache
 from .diffusion_batched import (
@@ -3291,6 +3292,10 @@ def _local_base_transformer_present(base_repo: Optional[str]) -> bool:
 _UNSHARDED_PIPELINE_WEIGHT_RE = re.compile(
     r"^(?:diffusion_pytorch_model|pytorch_model|model)\.(?:bin|safetensors)$"
 )
+
+
+def _is_transformer_weight(rfilename: str) -> bool:
+    return rfilename.startswith("transformer/") and rfilename.endswith(_BASE_WEIGHT_EXTS)
 
 
 def _transformer_folder_complete(folder: Path) -> bool:
@@ -7438,6 +7443,7 @@ class DiffusionBackend:
         *,
         companion_files: Optional[Sequence[str]] = None,
         transformer_files: Optional[Sequence[str]] = None,
+        transformer_sizes: Optional[dict[str, int]] = None,
     ) -> bool:
         """True when dense transformer shards would download under the load lock, so prefetch them; keep in step with the load_pipeline gates."""
         raw = kwargs.get("transformer_quant")
@@ -7478,6 +7484,7 @@ class DiffusionBackend:
                     mode = mode,
                     companion_files = companion_files,
                     transformer_files = transformer_files,
+                    transformer_sizes = transformer_sizes,
                 )
         except Exception:  # noqa: BLE001 -- an unanswerable probe keeps the GGUF
             return False
@@ -7491,8 +7498,14 @@ class DiffusionBackend:
         mode: str,
         companion_files: Optional[Sequence[str]] = None,
         transformer_files: Optional[Sequence[str]] = None,
+        transformer_sizes: Optional[dict[str, int]] = None,
     ) -> bool:
         """``_dense_quant_prefetch_needed``'s body, run with the selected card current."""
+        from .diffusion_memory import (
+            snapshot_device_memory,
+            total_capacity_budget_mib,
+        )
+
         target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
         if (
             auto
@@ -7536,7 +7549,31 @@ class DiffusionBackend:
             logger = None,
         )
         if candidate is None:
-            return False
+            if auto and not _has_active_lora(kwargs.get("loras")):
+                return False
+            # No size entry (Chroma): the listing's sizes stand in for the table.
+            base, prequant_path = kwargs.get("base_repo"), kwargs.get("transformer_prequant_path")
+            scheme = _planned_quant_scheme(
+                fam, target, mode, base_repo = base, prequant_path = prequant_path
+            )
+            if (
+                scheme is None
+                or not dense_transformer_supported(target)
+                or family_bf16_components_gb(fam, base) is not None
+                or (
+                    not _has_active_lora(kwargs.get("loras"))
+                    and usable_prequant_source(
+                        fam, scheme, path_override = prequant_path, base_repo = base
+                    )
+                    is not None
+                )
+            ):
+                return False
+            budget = total_capacity_budget_mib(snapshot_device_memory(target))
+            weights = sum(
+                n for f, n in (transformer_sizes or {}).items() if _is_transformer_weight(f)
+            )
+            return budget is None or weights // (1024 * 1024) <= budget
         if candidate.prequant:
             scheme = getattr(candidate, "scheme", None)
             if self._hosted_prequant_reachable(fam, scheme, kwargs):
@@ -7545,11 +7582,6 @@ class DiffusionBackend:
                 dict.fromkeys((*kwargs.get("_prequant_unreachable", ()), scheme))
             )
         # Mirror plan_fits_total_capacity, else load_pipeline declines the dense path anyway.
-        from .diffusion_memory import (
-            snapshot_device_memory,
-            total_capacity_budget_mib,
-        )
-
         budget = total_capacity_budget_mib(snapshot_device_memory(target))
         steady = getattr(candidate, "steady_total_mib", None)
         if budget is not None and steady is not None and int(steady) > budget:
@@ -9098,6 +9130,7 @@ class DiffusionBackend:
             planned_revisions: dict[str, str] = {}
             # The pipeline listing's gated answer per repo, so the base access check below skips a repeat model_info.
             listed_gated: dict[str, Any] = {}
+            transformer_sizes: dict[str, int] = {}
             expected, base_files = self._estimate_download_bytes(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
@@ -9115,6 +9148,7 @@ class DiffusionBackend:
                             kwargs,
                             companion_files = companions,
                             transformer_files = transformer_files,
+                            transformer_sizes = transformer_sizes,
                         )
                     )
                     if kind == "gguf"
@@ -9135,6 +9169,7 @@ class DiffusionBackend:
                 file_keys_out = planned_keys,
                 revisions_out = planned_revisions,
                 gated_out = listed_gated,
+                transformer_sizes_out = transformer_sizes,
             )
             if (
                 kind == "pipeline"
@@ -9207,10 +9242,6 @@ class DiffusionBackend:
                         fetch_te_list.append((repo, name, int(size or 0)))
             fetch_te_files = tuple(fetch_te_list)
             expected += sum(size for _repo, _name, size in te_hub_files)
-            # Dense fallback uses only shards this prefetch staged, or a local base on disk.
-            kwargs["_transformer_prefetched"] = any(
-                f.startswith("transformer/") for f in base_files
-            ) or _local_base_transformer_present(base)
             # One mirror decision per load, so staging and assembly use the same repo.
             fetch_base = fetch_repos.get(base) or prefer_ungated_mirror(
                 base,
@@ -9218,6 +9249,29 @@ class DiffusionBackend:
                 files = base_files or _cached_mirror_manifest(base, _base_manifest_name(fam)),
             )
             kwargs["_fetch_base"] = fetch_base
+            # transformer/config.json is staged for every GGUF, so it proves nothing on Auto. A named precision or a
+            # baked LoRA cannot fall back to the GGUF, so its load may still fetch the weights itself.
+            weights_staged = any(_is_transformer_weight(f) for f in base_files)
+            weights_on_disk = bool(base_files) and self._released_transformer_cached(fetch_base)
+            kwargs["_transformer_prefetched"] = (
+                weights_staged
+                or weights_on_disk
+                or _local_base_transformer_present(base)
+                or (
+                    any(f.startswith("transformer/") for f in base_files)
+                    and (
+                        _has_active_lora(kwargs.get("loras"))
+                        or str(kwargs.get("transformer_quant") or "").strip().lower()
+                        not in ("", "auto")
+                    )
+                )
+            )
+            # Unsized family, first load: staging the weights must not make the dense-fit check refuse it.
+            kwargs["_dense_fit_unknown"] = (
+                weights_staged
+                and not weights_on_disk
+                and family_bf16_components_gb(fam, base) is None
+            )
             # Catch a gated base before the prefetch moves any bytes; probes fetch_base.
             base_snapshot = _assert_base_repo_accessible(
                 fetch_base,
@@ -10812,6 +10866,7 @@ class DiffusionBackend:
         local_files_only: bool = False,
         fp16_twins: bool = False,
         gated_out: Optional[dict[str, Any]] = None,
+        transformer_sizes_out: Optional[dict[str, int]] = None,
     ) -> tuple[int, list[str]]:
         """Total download size for the progress bar, plus the base-repo files to fetch (the prefetch
         reuses this list, so the base is listed only once).
@@ -11039,6 +11094,12 @@ class DiffusionBackend:
                     # A scoped assembler's dense loader opens only transformer/, not BFL's variants/ packages.
                     and (companion_components is None or f.split("/", 1)[0] == "transformer")
                 )
+                if transformer_sizes_out is not None:
+                    transformer_sizes_out.update(
+                        (s.rfilename, int(s.size or 0))
+                        for s in base_siblings
+                        if s.rfilename in transformer_files
+                    )
                 # Rebinding before base_filter is ever CALLED, so the loop below reads the answer.
                 include_transformer = bool(include_transformer(companions, transformer_files))
             # Once the verdict may widen the set to dense transformer shards, re-decide the fetch
@@ -11308,6 +11369,7 @@ class DiffusionBackend:
         revisions: dict[str, str] = {}
         fetch_repos: dict[str, str] = {}
         file_keys: dict[str, dict[str, str]] = {}
+        transformer_sizes: dict[str, int] = {}
         required_total, base_files = self._estimate_download_bytes(
             repo_id,
             gguf_filename,
@@ -11335,6 +11397,7 @@ class DiffusionBackend:
                         },
                         companion_files = companions,
                         transformer_files = transformer_files,
+                        transformer_sizes = transformer_sizes,
                     )
                 )
                 if kind == "gguf" and allow_device_probe
@@ -11346,6 +11409,7 @@ class DiffusionBackend:
             resident_file_sizes_out = resident_file_sizes,
             revisions_out = revisions,
             fetch_repos_out = fetch_repos,
+            transformer_sizes_out = transformer_sizes,
             skip_te_components = tuple(te_files)
             + replaced
             + tuple(vae_hosted_files)
@@ -12489,6 +12553,7 @@ class DiffusionBackend:
         _krea_staged_dir: Optional[str] = None,
         # Only when True may the dense-quant fallback materialise transformer/ shards; default for direct calls.
         _transformer_prefetched: bool = True,
+        _dense_fit_unknown: bool = False,
         # Repo the background prefetch staged companions from; direct calls re-derive it below.
         _fetch_base: Optional[str] = None,
         # The checkpoint's own base when the queued load swapped base_repo for its companion base (klein 9B KV).
@@ -13515,7 +13580,7 @@ class DiffusionBackend:
                         dense_possible = True
                         # Why dense bf16 is out, in caller terms; the load's decline reason only if no auto rung fits.
                         dense_decline_reason: Optional[str] = None
-                        if dense_mib > 0:
+                        if dense_mib > 0 and not _dense_fit_unknown:
                             dense_plan = self._plan_memory(
                                 target,
                                 single_file_path,
@@ -17503,7 +17568,7 @@ class DiffusionBackend:
             raise RuntimeError(
                 "prequant checkpoint unavailable"
                 + (f" ({note})" if note else "")
-                + " and the dense transformer does not fit resident"
+                + " and the dense transformer is not downloaded or does not fit resident"
             )
         # Hub id, not base_local_dir: diffusers treats a local dir as terminal and would not refetch shards.
         check_cancelled()
@@ -20625,6 +20690,12 @@ class DiffusionBackend:
                     stance_rows, width, height, guidance, steps
                 ),
             ),
+            rocm_card_room.render_room(
+                self._state,
+                loras,
+                logger,
+                counts = _hires_pass is None and not bg_compile.auxiliary(),
+            ),
             self._int8_defer_render(
                 cancel,
                 # every input that changes a render's work; a render conditioned on an image is not compared (its
@@ -22258,6 +22329,26 @@ class DiffusionBackend:
                                 cuda_graph.reset_all(state.cuda_graphs)
                             from .diffusion_batched import oom_split_blocked
 
+                            if oom and not cancel.is_set() and rocm_card_room.give_up(state.device):
+                                # Once more at the same size, on the whole card; then as before.
+                                from .image_request_batching import _drop_tracebacks
+
+                                _drop_tracebacks(exc)
+                                # after the failed attempt's tensors are gone, before the next one fills the gaps
+                                empty_cache = getattr(
+                                    getattr(torch, "cuda", None), "empty_cache", None
+                                )
+                                if callable(empty_cache):
+                                    empty_cache()
+                                pending[:0] = [chunk]
+                                peak_probe = None
+                                gen.total_steps += max(0, gen.step - steps_done[0])
+                                steps_done[0] = max(steps_done[0], gen.step)
+                                note_rows = 0
+                                logger.warning(
+                                    "diffusion.rocm_room: out of memory; once more on the whole card"
+                                )
+                                continue
                             if not cancel.is_set() and _retry_single_after_graph_oom(
                                 oom,
                                 len(chunk),
