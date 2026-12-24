@@ -300,3 +300,35 @@ def test_a_picture_leaves_ram_to_the_system(
     ):
         pass
     assert seen == limits
+
+
+@pytest.mark.parametrize("integrated", [True, False])
+def test_offloaded_weights_keep_the_ram_they_came_from(monkeypatch, integrated):
+    import torch
+
+    go = pytest.importorskip("diffusers.hooks.group_offloading")
+    from core.inference import host_pinning
+
+    for name in ("_onload_from_memory", "_offload_to_memory", "_pinned_memory_tensors", "_to_cpu"):
+        if name in go.ModuleGroup.__dict__:
+            monkeypatch.setattr(go.ModuleGroup, name, go.ModuleGroup.__dict__[name])
+    dm.install_group_offload_buffer_restore()
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: integrated)
+    layer = torch.nn.Linear(4, 4)
+    layer.register_buffer("scale", torch.ones(2))
+    before = [t.data_ptr() for t in (layer.weight, layer.bias, layer.scale)]
+    # "meta" stands in for the GPU: data copied back from there would be an error
+    cpu = torch.device("cpu")
+    group = go.ModuleGroup(
+        modules = [layer], onload_device = cpu, offload_device = cpu, offload_leader = layer
+    )
+    group.onload_device = torch.device("meta")
+    for _ in range(2):
+        group.onload_()
+        assert layer.weight.device.type == "meta"
+        if not integrated:
+            with pytest.raises(NotImplementedError):
+                group.offload_()
+            return
+        group.offload_()
+        assert [t.data_ptr() for t in (layer.weight, layer.bias, layer.scale)] == before

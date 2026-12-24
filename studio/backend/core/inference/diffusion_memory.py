@@ -12669,6 +12669,21 @@ def _keep_quant_states_onloaded(group: Any) -> None:
             state.to(group.onload_device)
 
 
+def _host_copies_to_keep(group: Any) -> list:
+    """(tensor, host data) of a group about to go to an integrated ROCm GPU, which has no copy stream. diffusers copies
+    such weights back from the GPU after every use, into new memory: slower, and a weight read from its file then takes
+    RAM of its own. They do not change while a picture renders, so the host copy they came from can stay."""
+    if getattr(group, "stream", None) is not None or getattr(group, "offload_to_disk_path", None):
+        return []
+    from .host_pinning import rocm_is_integrated
+
+    if not rocm_is_integrated(group.onload_device):
+        return []
+    tensors = [t for m in group.modules for t in (*m.parameters(), *m.buffers())]
+    tensors += [*group.parameters, *group.buffers]
+    return [(t, t.data) for t in tensors if t.device.type == "cpu" and _top_group_tensor_ok(t)]
+
+
 def install_group_offload_buffer_restore() -> bool:
     """Fix buffer restoration, torchao host-copy aliasing and bitsandbytes 4-bit scales in diffusers group offload."""
     try:
@@ -12683,8 +12698,23 @@ def install_group_offload_buffer_restore() -> bool:
     if original is None or getattr(original, "_unsloth_buffer_restore", False):
         return False
 
+    onload = getattr(group_cls, "_onload_from_memory", None)
+    if onload is not None:
+
+        @functools.wraps(onload)
+        def _onload_from_memory(self, *args: Any, **kwargs: Any) -> Any:
+            # already on the GPU (a second onload): the copies of the first one stay
+            self._unsloth_kept = _host_copies_to_keep(self) or getattr(self, "_unsloth_kept", [])
+            return onload(self, *args, **kwargs)
+
+        group_cls._onload_from_memory = _onload_from_memory
+
     @functools.wraps(original)
     def _offload_to_memory(self, *args: Any, **kwargs: Any) -> Any:
+        kept, self._unsloth_kept = getattr(self, "_unsloth_kept", []), []
+        for tensor, host in kept:
+            if tensor.dtype == host.dtype and tensor.shape == host.shape:
+                tensor.data = host
         out = original(self, *args, **kwargs)
         _keep_quant_states_onloaded(self)
         cpu_copies = getattr(self, "cpu_param_dict", None)
