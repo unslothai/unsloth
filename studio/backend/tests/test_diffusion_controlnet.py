@@ -634,6 +634,25 @@ def test_a_larger_picture_the_guard_would_refuse_streams_the_controlnet(monkeypa
             assert d._controlnet_fits_beside(st, object(), size, (width, width, 1)) is (spare == 0)
 
 
+def test_quadratic_attention_streams_what_the_guard_would_not_tile(monkeypatch):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_memory as dm
+
+    _, st, _, _ = _cn_backend(monkeypatch, free_mib = 16000, ram_mib = 32000)
+    monkeypatch.setattr(
+        dm,
+        "estimate_image_runtime_mib",
+        lambda *, width = None, **k: 20000 if (width or 1024) > 1024 else 9000,
+    )
+    monkeypatch.setattr(dm, "estimate_tiled_image_runtime_mib", lambda **k: 3000)
+    monkeypatch.setattr(d, "vae_tile_side", lambda vae: 512)
+    fits = lambda width: d._controlnet_fits_beside(st, object(), 6000, (width, width, 1))  # noqa: E731
+    for quadratic in (False, True):
+        monkeypatch.setattr(d, "_quadratic_attention", lambda *a, q = quadratic: q)
+        assert fits(1024) is True
+        assert fits(2048) is not quadratic
+
+
 def test_memory_held_by_step_graphs_counts_as_room(monkeypatch):
     import threading
 

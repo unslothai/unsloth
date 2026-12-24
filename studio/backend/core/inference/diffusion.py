@@ -4087,7 +4087,7 @@ def _controlnet_fits_beside(state: Any, target: Any, size_mib: int, request: tup
         vae = getattr(state.pipe, "vae", None)
         # what the step graphs hold serves this request too, or a second picture would find less room than the first
         free = memory.free_mib + (cuda_graph_held_bytes(_peak_device_index(state)) >> 20) - size_mib
-        plan = image_activation_verdict(
+        call = dict(
             device_memory = replace(memory, free_mib = max(0, free)),
             width = width,
             height = height,
@@ -4097,11 +4097,16 @@ def _controlnet_fits_beside(state: Any, target: Any, size_mib: int, request: tup
             vae_sliced = vae_can_slice(vae),
             controlnet = True,
         )
+        plan = image_activation_verdict(**call)
         needs = [n for n in (plan.needed_mib, plan.tiled_needed_mib) if n is not None]
-        if not needs or plan.budget_mib is None:
-            return True
-        # a refusal here is one the generate guard would give with the ControlNet resident
-        return min(needs) <= plan.budget_mib and plan.action != ACTIVATION_REFUSE
+        if needs and plan.budget_mib is not None and min(needs) > plan.budget_mib:
+            return False
+        # what the generate guard would refuse with the ControlNet resident
+        quadratic = _quadratic_attention(
+            target, getattr(state, "attention_backend", None), state.pipe
+        )
+        guard = image_activation_verdict(**call, quadratic_attention = quadratic)
+        return guard.action != ACTIVATION_REFUSE
     except Exception:  # noqa: BLE001 - a failed reading keeps the placement of the base model
         return True
 
