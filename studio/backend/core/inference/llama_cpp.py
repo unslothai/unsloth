@@ -9392,8 +9392,7 @@ _DFLASH_SPILL_CHAIN_MIN_CORES = 8
 _DFLASH_SPILL_CHAIN_MAX_TOTAL_MIB = 15 * 1024
 # The buffer between target and drafter holds one batch: 65 MiB instead of 260, one more layer on the card.
 _DFLASH_SPILL_CHAIN_BATCH = 512
-# llama.cpp uploads the CPU layers of a prompt ahead of time only while 512 MiB stay free (its default). This plan leaves
-# about 470 to 510, so it lost that. RTX 5070 at 256: 32K prompt and two 14K prompts at once 1.18x, 498 MiB free at least.
+# llama.cpp uploads a prompt's CPU layers ahead of time only while 512 MiB stay free; this plan leaves about 470 to 510.
 _SCHED_PREFETCH_HEADROOM_ENV = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
 _DFLASH_SPILL_CHAIN_PREFETCH_HEADROOM_MIB = 256
 
