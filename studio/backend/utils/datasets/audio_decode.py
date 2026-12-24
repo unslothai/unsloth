@@ -158,7 +158,7 @@ def _resample_filter(rate, target):
 
 def _resample(array, rate: int, target: int):
     """As librosa.resample calls soxr; needs no Numba, SciPy or scikit-learn.
-    Kept identical to unsloth/import_fixes.py; a test holds the two together."""
+    Kept identical to unsloth/import_fixes.py (a test checks it)."""
     import numpy as np
 
     if not np.isfinite(array).all():
@@ -334,8 +334,7 @@ def ensure_audio_decoding() -> bool:
     if _installed:
         return True
     try:
-        # Resampling too: trainers cast to a target rate, and a decoder that cannot resample
-        # would otherwise raise inside `datasets`.
+        # Resampling too: trainers cast to a target rate, and `datasets` would raise otherwise.
         import numpy as np
         import soundfile  # noqa: F401
         _resample(np.zeros(16, dtype = np.float32), 8000, 16000)

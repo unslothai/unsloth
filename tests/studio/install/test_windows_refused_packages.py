@@ -88,7 +88,7 @@ def test_windows_gets_no_scipy_scikit_learn_or_numba():
     with_dependencies = _names("extras.txt", "win32") | _names(
         "single-env/data-designer-deps.txt", "win32"
     )
-    # Each of these would bring one of the three, so Windows takes the last four without dependencies.
+    # Each would pull in scipy, scikit-learn, numba or librosa, so these four install without dependencies.
     alone = {"pyloudnorm", "openai-whisper", "pystoi", "torch-stoi"}
     assert not with_dependencies & (alone | {"scipy", "scikit-learn", "numba", "librosa"})
     assert alone <= _names("extras-no-deps.txt", "win32")

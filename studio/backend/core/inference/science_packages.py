@@ -23,7 +23,6 @@ logger = get_logger(__name__)
 
 _PACKAGES = {"scipy": "scipy", "sklearn": "scikit-learn", "numba": "numba", "librosa": "librosa"}
 _IMPORT = re.compile(r"""(?:^|[\n;"'])[ \t]*(?:from[ \t]+([\w.]+)|import[ \t]+([^\n;#"']+))""")
-# A word, or all of a quoted text: "my script.py" is one path, "python fit.py" is not.
 _SCRIPT = re.compile(r"""(?<![^\s"'|<>&;])[^\s"'|<>&;]+\.py\b""")
 _QUOTED_SCRIPT = re.compile(r""""([^"\n]+\.py)"|'([^'\n]+\.py)'""")
 _CD = re.compile(
@@ -80,7 +79,7 @@ def _install(names: list[str]) -> None:
         uv = _uv()
         command = [
             *_installer_prefix(uv),
-            # A file linked from uv's cache keeps the cache's permissions, so the chat's sandbox could not read it.
+            # Copy, not link: a linked file keeps uv's cache permissions, unreadable to the chat's sandbox.
             *(("--link-mode", "copy") if uv else ()),
             "--only-binary",
             ":all:",
@@ -110,7 +109,6 @@ def _install(names: list[str]) -> None:
                 os.unlink(constraints)
             except OSError:
                 pass
-    # What is on disk decides, not the exit code: _add asks again until a name is there or has failed.
     absent = [name for name in names if not _installed(name)]
     if absent:
         _failed.update(dict.fromkeys(absent, time.monotonic()))
@@ -189,8 +187,7 @@ def _add(names: set[str], cancel_event = None) -> None:
 
 
 def _loads(source: str) -> tuple[set[str], set[str]]:
-    """(packages, modules beside it) a file cannot load without, as transformers' get_imports reads it: not what a try
-    or is_*_available() guards."""
+    """(packages, sibling modules) a file needs, as transformers' get_imports reads it; try and is_*_available() guards do not count."""
     packages, beside = set(), set()
     try:
         todo: list[ast.AST] = [ast.parse(source)]
@@ -216,7 +213,7 @@ def _loads(source: str) -> tuple[set[str], set[str]]:
                 for call in ast.walk(node.test)
             )
         ):
-            # Not the packages, but transformers does follow the files beside it from here.
+            # Guarded, but transformers still follows the files beside it from here.
             beside.update(
                 sub.module.replace(".", "/")
                 for sub in ast.walk(node)
@@ -248,8 +245,7 @@ def _model_cannot_load_without(files) -> set[str]:
 
 
 def add_what_model_code_imports(decision) -> str | None:
-    """Runs once the user approved the model's code, before transformers imports it.
-    Returns why it cannot load, or None."""
+    """Runs once the user approved the model's code, before transformers imports it; returns why it cannot load, or None."""
     if sys.platform != "win32" or decision.blocked or not decision.code_files:
         return None
     if smart_app_control_is_on():

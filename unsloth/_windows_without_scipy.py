@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows stand-ins for SciPy, scikit-learn and Numba, which Smart App Control can refuse. Only the packages in
-_USERS see them. Stdlib only: Studio loads this file by path."""
+"""Stand-ins for SciPy, scikit-learn and Numba, which Smart App Control can refuse. Stdlib only: Studio loads this file by path."""
 
 import builtins
 import copy
@@ -335,8 +334,7 @@ class _Finder:
 
 
 def leave_installed_ones_out():
-    """Studio's processes with Smart App Control on: an older install's refused packages count as absent.
-    Not for a user's own script."""
+    """Studio's processes with Smart App Control on: an older install's refused packages count as absent. Not for user scripts."""
     for name in ("scipy", "sklearn", "numba", "librosa"):
         sys.modules.setdefault(name, None)
 

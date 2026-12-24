@@ -260,7 +260,6 @@ def test_the_code_a_model_brings_gets_its_packages(windows, monkeypatch, tmp_pat
 def test_with_smart_app_control_on_such_a_model_says_why(windows, monkeypatch, tmp_path):
     monkeypatch.setattr(science, "smart_app_control_is_on", lambda: True)
     said = science.add_what_model_code_imports(_decision(tmp_path, monkeypatch, _MODEL))
-    # Neither what a `try` guards nor an example that never runs stops the model.
     assert "needs scipy, which" in said and "Smart App Control" in said and "pip" not in said
     assert windows == []
 
