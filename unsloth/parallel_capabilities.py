@@ -252,13 +252,6 @@ RULES = (
         "drop pp (tp, cp or FSDP2 run the RL trainers' whole model per rank)",
     ),
     Rule(
-        "pp x packing",
-        "pipeline parallel with packed / padding-free rows",
-        lambda q: q.pp > 1 and q.packing,
-        "packed rows are not carried between pipeline stages yet",
-        "packing = False, or drop pp",
-    ),
-    Rule(
         "pp x mode",
         "pipeline parallel full finetuning",
         lambda q: q.pp > 1 and q.mode == "full",
@@ -1525,6 +1518,7 @@ def _moe_cells():
                             "pp": (2,),
                             "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
                             "block_swap": (False,),
+                            "packing": (False, True),
                         }
                         proof = f"{_MOE_PP2}[{family}-{_MOE_PP2_CASES[precision]}]"
                         cells.append(

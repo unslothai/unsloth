@@ -554,13 +554,6 @@ def _responses_only_masks_packed_rows() -> bool:
     return ok
 
 
-def _pipeline_parallel_env_requested() -> bool:
-    try:
-        return int(os.environ.get("UNSLOTH_PP_SIZE", "1").strip() or 1) > 1
-    except ValueError:
-        return False
-
-
 def _env_size_above_one(name) -> bool:
     try:
         return int(os.environ.get(name, "1").strip() or 1) > 1
@@ -2315,8 +2308,6 @@ def _patch_sft_trainer_auto_packing(trl_module):
         eval_logits_wanted = os.environ.get(
             "UNSLOTH_RETURN_LOGITS", "0"
         ) == "1" or _wants_eval_logits(original_init, args, kwargs)
-        # UNSLOTH_PP_SIZE: packed rows are not carried between pipeline stages yet (models/pp_env.py).
-        is_pipeline_parallel_env = _pipeline_parallel_env_requested()
         # Auto-off only: an explicit packing / padding_free = True is left for the capability check to refuse.
         auto_off_cp_tp = (
             _tp_cp_env_requested(cp_size)
@@ -2327,7 +2318,6 @@ def _patch_sft_trainer_auto_packing(trl_module):
             (data_collator is not None)
             or is_ring_context_parallel
             or ulysses_packing_blocker is not None
-            or is_pipeline_parallel_env
             or auto_off_cp_tp
             or (is_processor and not processor_text_only)
             or is_auto_processor_vlm
@@ -2422,7 +2412,6 @@ def _patch_sft_trainer_auto_packing(trl_module):
         if (
             is_ring_context_parallel
             or ulysses_packing_blocker is not None
-            or is_pipeline_parallel_env
             or boundary_blocker is not None
         ) and getattr(config_arg, "eval_packing", None):
             setattr(config_arg, "eval_packing", False)
@@ -2452,8 +2441,6 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 reason = (
                     f"Ulysses context parallelism: {ulysses_packing_blocker} refuses packed batches"
                 )
-            elif is_pipeline_parallel_env:
-                reason = "pipeline parallel (UNSLOTH_PP_SIZE)"
             elif boundary_blocker is not None:
                 reason = f"{boundary_blocker} mixes tokens across packed documents"
             elif forward_rejects_packing:

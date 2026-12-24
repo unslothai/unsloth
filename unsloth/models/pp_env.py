@@ -63,8 +63,13 @@ _ALLOWED_TRAINERS = {
     "_UnslothSFTTrainer",
 }
 # Batch keys the pipeline carries (or that only shaped `labels`, already applied by the collator).
-_BATCH_KEYS = ("input_ids", "labels", "attention_mask", "position_ids")
+_BATCH_KEYS = ("input_ids", "labels", "attention_mask", "position_ids", "packed_seq_lengths")
 _DROPPED_KEYS = ("completion_mask", "assistant_masks", "return_loss", "num_items_in_batch")
+# Restate the documents of a packed row (packed_seq_lengths / position_ids); each stage derives its own.
+_PACKED_KEYS = ("cu_seq_lens_q", "cu_seq_lens_k", "max_length_q", "max_length_k", "seq_idx")
+# Which tokens of a packed batch are real (moe_router_aux): a mask [rows, seq], or a count on a one-row batch.
+_ROUTER_KEYS = ("_unsloth_router_mask", "_unsloth_router_real_tokens")
+_REAL_TOKENS = "_unsloth_pp_real_tokens"  # pp_native._REAL_TOKENS
 _TEXT_ONLY = "_unsloth_pp_text_only"
 _MEDIA_COLUMNS = ("image", "images", "video", "videos", "audio", "audios") + (
     "pixel_values",
@@ -868,8 +873,6 @@ def pp_trainer_refusals(
     config = getattr(args, "accelerator_config", None)
     if getattr(config, "dispatch_batches", None):
         problems.append("accelerator_config.dispatch_batches")
-    if getattr(args, "packing", False) or getattr(args, "padding_free", False):
-        problems.append("packing / padding_free (packed rows are not carried between stages yet)")
     if problems:
         raise NotImplementedError(
             f"Unsloth: the Trainer under {layout.env_vars} (pipeline parallel) does not support "
@@ -1051,7 +1054,10 @@ def _batch(stage, inputs):
             f"Unsloth: {_env_vars(stage)} (pipeline parallel) needs dict batches from the Trainer's collator, "
             f"got {type(inputs).__name__}.{_hint()}"
         )
-    other = sorted(k for k in inputs if k not in _BATCH_KEYS and k not in _DROPPED_KEYS)
+    known = _BATCH_KEYS + _DROPPED_KEYS + _ROUTER_KEYS
+    if inputs.get("packed_seq_lengths") is not None or inputs.get("position_ids") is not None:
+        known += _PACKED_KEYS
+    other = sorted(k for k in inputs if k not in known)
     from .pp_native import _MEDIA_INPUT_KEYS
 
     media = [k for k in other if k in _MEDIA_INPUT_KEYS and inputs[k] is not None]
@@ -1064,8 +1070,7 @@ def _batch(stage, inputs):
     if other:
         raise NotImplementedError(
             f"Unsloth: {_env_vars(stage)} (pipeline parallel): the Trainer batch has {other}, which the pipeline "
-            "does not carry between stages yet (packed / padding-free rows, multimodal inputs). Use text rows "
-            f"with packing = False.{_hint()}"
+            f"does not carry between stages yet. Use text rows.{_hint()}"
         )
     input_ids, labels = inputs.get("input_ids"), inputs.get("labels")
     if input_ids is None or labels is None:
@@ -1073,8 +1078,97 @@ def _batch(stage, inputs):
             f"Unsloth: {_env_vars(stage)} (pipeline parallel) needs input_ids and labels in every batch (the last "
             f"stage computes the causal LM loss).{_hint()}"
         )
-    extra = {k: inputs[k] for k in ("attention_mask", "position_ids") if inputs.get(k) is not None}
+    extra = {
+        k: inputs[k]
+        for k in ("attention_mask", "position_ids", "packed_seq_lengths")
+        if inputs.get(k) is not None
+    }
+    mask, count = (inputs.get(k) for k in _ROUTER_KEYS)
+    if mask is None and count is not None:
+        mask = (torch.arange(input_ids.shape[1]) < int(count))[None]
+    if mask is not None and mask.shape[-1] == input_ids.shape[1]:
+        extra[_REAL_TOKENS] = mask.to(device = input_ids.device, dtype = torch.int64).expand_as(
+            input_ids
+        )
     return input_ids, labels, extra
+
+
+def _document_starts(positions):
+    """Per row, [(start, length)] when `positions` [rows, seq] count 0, 1, 2, ... inside every document, else None."""
+    if not torch.is_tensor(positions) or positions.dim() != 2 or not positions.shape[1]:
+        return None
+    first = positions == 0
+    steps = positions[:, 1:] - positions[:, :-1]
+    if not bool(first[:, 0].all()) or not bool(((steps == 1) | first[:, 1:]).all()):
+        return None
+    seq, out = positions.shape[1], []
+    for row in first.cpu():
+        starts = row.nonzero().flatten().tolist() + [seq]
+        out.append([(a, b - a) for a, b in zip(starts, starts[1:])])
+    return out
+
+
+def _packed_documents(input_ids, extra):
+    """Per row of a packed / padding-free batch, its documents [(start, length)]; None for ordinary rows. The
+    collator's packed_seq_lengths name them on a one-row batch, else position_ids that restart at 0 without a mask
+    that hides anything (left padding does not count as a document)."""
+    rows, seq = input_ids.shape
+    lengths = extra.get("packed_seq_lengths")
+    if lengths is not None and rows == 1:
+        out, start = [], 0
+        for length in torch.as_tensor(lengths).reshape(-1).tolist():
+            if length > 0:
+                out.append((start, int(length)))
+                start += int(length)
+        if start > seq:
+            raise ValueError(
+                f"Unsloth: packed_seq_lengths sum to {start} but the packed row has {seq} tokens."
+            )
+        return [out]
+    mask = extra.get("attention_mask")
+    found = None
+    if mask is None or (torch.is_tensor(mask) and mask.dim() == 2 and bool((mask != 0).all())):
+        found = _document_starts(extra.get("position_ids"))
+        if found is not None and lengths is None and all(len(row) == 1 for row in found):
+            found = None
+    if found is None and lengths is not None:
+        raise ValueError(
+            f"Unsloth: pipeline parallel got packed_seq_lengths for a batch of {rows} rows without position_ids "
+            "that restart at every document: it cannot tell the documents apart."
+        )
+    return found
+
+
+def _document_rows(
+    input_ids,
+    labels,
+    documents,
+    keep_unlabelled = False,
+    real = None,
+):
+    """Each document of a packed batch as a row of its own, as _window_rows lists them: (length, input_ids [1, n],
+    labels [1, n], {"attention_mask"}). Its first token is never a target (the token before it is another
+    document's). Documents without any target add nothing to the loss and are left out, unless the router auxiliary
+    loss counts their tokens. `real` [rows, seq] marks the tokens that belong to documents at all: the padding a
+    collator appended as a document of its own is dropped."""
+    if real is not None:
+        used = real.sum(dim = 1).tolist()  # padding is a tail
+        documents = [
+            [(a, min(n, end - a)) for a, n in row if a < end] for row, end in zip(documents, used)
+        ]
+    rows, spare = [], []
+    for i, row in enumerate(documents):
+        for start, length in row:
+            part = slice(start, start + length)
+            doc_labels = labels[i : i + 1, part].clone()
+            doc_labels[:, 0] = -100
+            ids = input_ids[i : i + 1, part]
+            entry = (length, ids, doc_labels, {"attention_mask": torch.ones_like(ids)})
+            (rows if keep_unlabelled else spare).append(entry)
+    if not keep_unlabelled:
+        used = torch.stack([(entry[2] != -100).any() for entry in spare]).tolist() if spare else []
+        rows = [entry for entry, keep in zip(spare, used) if keep] or spare[:1]
+    return rows
 
 
 def _refuse_split_router_aux(stage, n_microbatches):
@@ -1432,13 +1526,27 @@ def _next_positions(t, width):
 _FILL = {"attention_mask": 0, "position_ids": _next_positions}
 
 
-def _window_rows(stage, window):
+def _window_rows(
+    stage,
+    window,
+    train = True,
+    one_step = False,
+    pack = True,
+):
     """The window's rows by descending length (each cut to its own length), the rows per micro-batch the
-    unfolded steps used, and the plan (shared by every dp replica, which must run the same schedule steps)."""
+    unfolded steps used, and the plan (shared by every dp replica, which must run the same schedule steps). A
+    packed batch comes as the list of its documents (_document_rows). `one_step`: the whole window in one
+    schedule step (what the router auxiliary loss over a batch and length dependent RoPE need)."""
     import torch.distributed as dist
 
     rows = []
-    for input_ids, labels, extra in window:
+    documents = 0
+    for entry in window:
+        if isinstance(entry, list):
+            documents = documents or len(entry)
+            rows.extend(entry)
+            continue
+        input_ids, labels, extra = entry
         count = input_ids.shape[0]
         extra = {k: v.expand(count, -1) if v.shape[0] != count else v for k, v in extra.items()}
         for i, length in enumerate(_row_lengths(labels, extra)):
@@ -1452,16 +1560,33 @@ def _window_rows(stage, window):
             )
     rows.sort(key = lambda r: -r[0])  # stable: equal lengths keep the window's order
     lengths = [r[0] for r in rows]
-    first = window[0][0].shape[0]
-    m0, pad0 = resolve_microbatches(stage, first)
-    per_mb = (first + pad0) // m0
+    dp, _, mesh = _dp_info(stage)
+    if documents:
+        # Replicas pack different numbers of documents: all plan with the largest.
+        if dp > 1:
+            most = torch.tensor([documents], dtype = torch.int64, device = _comm_device(stage))
+            dist.all_reduce(most, op = dist.ReduceOp.MAX, group = mesh.get_group())
+            documents = int(most[0])
+        layout = getattr(stage, "env_layout", None)
+        m0 = int((layout.microbatches if layout is not None else None) or stage.n_microbatches)
+        per_mb = -(-documents // m0)
+    else:
+        first = window[0][0].shape[0]
+        m0, pad0 = resolve_microbatches(stage, first)
+        per_mb = (first + pad0) // m0
     p = stage.num_stages
     auto = getattr(stage, "schedule_auto", False)
-    floor = p if (stage.schedule == "1f1b" and not auto) or _gpipe_needs_stage_count() else 1
+    floor = (
+        p if (stage.schedule == "1f1b" and train and not auto) or _gpipe_needs_stage_count() else 1
+    )
     # An explicit GPipe holds every micro-batch's activations until its backward: at most as many as
     # the unfolded step (or 1F1B's first stage) held.
     cap = max(m0, p) if stage.schedule == "gpipe" else None
-    dp, _, mesh = _dp_info(stage)
+    if getattr(getattr(stage, "spec", None), "multi", False):
+        floor = cap = (
+            stage.n_microbatches
+        )  # a multi-stage schedule was validated for this count only
+        per_mb = max(per_mb, -(-_dp_most(stage, len(lengths)) // cap)) if one_step else per_mb
     if dp > 1:
         device = _comm_device(stage)
         count = torch.tensor([len(lengths)], dtype = torch.int64, device = device)
@@ -1472,9 +1597,21 @@ def _window_rows(stage, window):
         plan_lengths = [max(int(x), 1) for x in shared.tolist()]
     else:
         plan_lengths = lengths
-    plan = _fold_plan(plan_lengths, per_mb, p, floor, cap)
+    if one_step:
+        units = -(-len(plan_lengths) // per_mb)
+        if cap is not None and units > max(cap, floor):
+            per_mb = -(-len(plan_lengths) // max(cap, floor))
+            units = -(-len(plan_lengths) // per_mb)
+        plan = [(0, len(plan_lengths), max(units, floor))]
+    else:
+        plan = _fold_plan(plan_lengths, per_mb, p, floor, cap)
     packed = None
-    if _pack_requested() and _packs_documents(stage) and _dp_agree(stage, _plain_rows(rows), 0):
+    if (
+        pack
+        and _pack_requested()
+        and _packs_documents(stage)
+        and _dp_agree(stage, _plain_rows(rows), 0)
+    ):
         # The documents packed back to back into equal-length rows when that is cheaper than the length
         # groups. Planned from the dp-shared lengths: every replica's i-th longest row is at most the shared
         # i-th, so its rows fit the same bins.
@@ -1482,6 +1619,18 @@ def _window_rows(stage, window):
         if best is not None and best[0] < _fold_cost(plan, plan_lengths, per_mb, p):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
+
+
+def _dp_most(stage, value):
+    """The largest `value` over the dp replicas."""
+    dp, _, mesh = _dp_info(stage)
+    if dp == 1:
+        return int(value)
+    import torch.distributed as dist
+
+    most = torch.tensor([int(value)], dtype = torch.int64, device = _comm_device(stage))
+    dist.all_reduce(most, op = dist.ReduceOp.MAX, group = mesh.get_group())
+    return int(most[0])
 
 
 def _pack_requested():
@@ -1675,16 +1824,25 @@ def _fold_cost(plan, lengths, per_mb, num_stages):
     return per_mb * sum((m + num_stages - 1) * lengths[start] for start, _, m in plan)
 
 
-def _stack_packed(rows, m, width, where, floor):
+def _stack_packed(
+    rows,
+    m,
+    width,
+    where,
+    floor,
+    real_tokens = False,
+):
     """m rows of `width` tokens: each the documents of its bin back to back, positions restarting at 0 per
     document and for the padding tail (a segment of its own), the first label of every document ignored
-    (the previous document's last token must not predict it; one process never targets it either)."""
+    (the previous document's last token must not predict it; one process never targets it either).
+    `real_tokens` adds the mask of the documents' tokens for the router auxiliary loss, which leaves the
+    padding tail out; the attention never sees it."""
     device = rows[0][1].device if rows else None
     ids_dtype, label_dtype = rows[0][1].dtype, rows[0][2].dtype
     bins = [[] for _ in range(m)]
     for row, b in zip(rows, where):
         bins[b].append(row)
-    ids, labels, positions = [], [], []
+    ids, labels, positions, real = [], [], [], []
     for docs in bins:
         pieces_i, pieces_l, pieces_p = [], [], []
         for length, input_ids, row_labels, _ in docs:
@@ -1702,8 +1860,11 @@ def _stack_packed(rows, m, width, where, floor):
         ids.append(torch.cat(pieces_i))
         labels.append(torch.cat(pieces_l))
         positions.append(torch.cat(pieces_p))
+        real.append(torch.arange(width, device = device) < used)
     input_ids, labels = torch.stack(ids), torch.stack(labels)
     extra = {"position_ids": torch.stack(positions)}
+    if real_tokens:
+        extra[_REAL_TOKENS] = torch.stack(real).to(torch.int64)
     pad = max(m, floor) - m
     return _pad_rows(input_ids, labels, extra, pad) if pad > 0 else (input_ids, labels, extra)
 
@@ -1734,9 +1895,20 @@ def _stack_group(rows, start, end, m, per_mb):
     return _pad_rows(input_ids, labels, extra, pad) if pad > 0 else (input_ids, labels, extra)
 
 
-def _pp_window_step(self, model, stage, window, n, scaler):
-    """One accumulation window as few schedule steps (usually one) over all of its micro-batches."""
-    rows, per_mb, plan, packed = _window_rows(stage, window)
+def _pp_window_step(
+    self,
+    model,
+    stage,
+    window,
+    n,
+    scaler,
+    scale = 1.0,
+):
+    """One accumulation window as few schedule steps (usually one) over all of its micro-batches. A single packed
+    batch runs here too (its documents are the rows), then with the router auxiliary loss over the whole batch."""
+    aux = _router_aux_on(self, stage)
+    rows, per_mb, plan, packed = _window_rows(stage, window, **_document_plan(self, stage, aux))
+    moe = getattr(getattr(stage, "ctx", None), "moe", None) is not None
     stats = stage.__dict__.setdefault(
         "_unsloth_fold_stats",
         {"windows": 0, "schedule_steps": 0, "batches": 0, "plans": [], "packed": 0},
@@ -1755,12 +1927,17 @@ def _pp_window_step(self, model, stage, window, n, scaler):
                 f"schedule step of {max(m, floor)} micro-batch(es), its documents packed into rows of {width} "
                 "tokens with positions restarting per document (UNSLOTH_PP_PACK=0 groups rows by length)."
             )
-        with _pp_step_context(self, model, stage, n) as run:
-            input_ids, labels, extra = _stack_packed(rows, m, width, where, floor)
-            return run(input_ids, labels, extra, max(m, floor), scaler, 1.0)
+        with (
+            _pp_step_context(self, model, stage, n) as run,
+            _whole_batch_router_aux(stage, m if aux else None),
+        ):
+            if aux:
+                _refuse_split_router_aux(stage, max(m, floor))
+            input_ids, labels, extra = _stack_packed(rows, m, width, where, floor, moe)
+            return run(input_ids, labels, extra, max(m, floor), scaler, scale)
     stats["schedule_steps"] += len(plan)
     stats["plans"] = (stats["plans"] + [[m for _, _, m in plan]])[-8:]
-    if not stage.__dict__.get("_unsloth_fold_note"):
+    if len(window) > 1 and not stage.__dict__.get("_unsloth_fold_note"):
         stage.__dict__["_unsloth_fold_note"] = True
         _print_rank0(
             f"Unsloth: pipeline parallel: each gradient accumulation window of {len(window)} batch(es) runs as "
@@ -1768,12 +1945,26 @@ def _pp_window_step(self, model, stage, window, n, scaler):
             "rows grouped by length (UNSLOTH_PP_FOLD_GA=0 runs one schedule step per batch)."
         )
     total = None
-    with _pp_step_context(self, model, stage, n) as run:
+    with (
+        _pp_step_context(self, model, stage, n) as run,
+        _whole_batch_router_aux(stage, len(rows) if aux else None),
+    ):
         for start, end, m in plan:
+            if aux:
+                _refuse_split_router_aux(stage, m)
             input_ids, labels, extra = _stack_group(rows, start, end, m, per_mb)
-            loss = run(input_ids, labels, extra, m, scaler, 1.0)
+            loss = run(input_ids, labels, extra, m, scaler, scale)
             total = loss if total is None else total + loss
     return total
+
+
+def _document_plan(trainer, stage, aux):
+    """How a window's rows may be regrouped (_window_rows): the router auxiliary loss is formed over all rows of
+    one schedule step, and length dependent RoPE takes its frequencies from the longest document, so those run as
+    one step; that RoPE and NEFTune's length-scaled noise also keep every document a row of its own."""
+    rope = _length_dependent_rope(stage)
+    noise = bool(getattr(trainer.args, "neftune_noise_alpha", None))
+    return {"one_step": bool(aux or rope), "pack": not (rope or noise)}
 
 
 class _pp_step_context:
@@ -1863,6 +2054,7 @@ def _pp_training_step(
     input_ids, labels, extra = _batch(stage, inputs)
     n = _global_items(self, stage, num_items_in_batch)
     input_ids, labels, extra, n = _first_stage_batch(stage, input_ids, labels, extra, n)
+    documents = _batch_documents(self, stage, input_ids, labels, extra)
     del inputs
     scaler = getattr(self.accelerator, "scaler", None)
     scaler = scaler if scaler is not None and scaler.is_enabled() else None
@@ -1871,13 +2063,14 @@ def _pp_training_step(
     # window's last batch. (The run's settings alone rule it out without a collective.)
     ga = int(getattr(self.args, "gradient_accumulation_steps", 1) or 1)
     start = window is None and ga > 1 and _fold_requested()
+    side = {} if documents is not None else extra
     if window is not None or (
-        start and _dp_agree(stage, _foldable(self, stage, input_ids, extra, n), 0)
+        start and _dp_agree(stage, _foldable(self, stage, input_ids, side, n), 0)
     ):
         # The Trainer runs no backward of its own here, so the window's batches wait (loss 0) and the
         # last one runs them all as micro-batches: the pipeline fills and drains once per window.
         window = self.__dict__.setdefault(_FOLD, [])
-        window.append((input_ids, labels, extra, n))
+        window.append((input_ids, labels, side, n, documents))
         if not self.accelerator.sync_gradients:
             return torch.zeros((), device = self.args.device)
         self.__dict__.pop(_FOLD, None)
@@ -1885,19 +2078,48 @@ def _pp_training_step(
         # Rows of different batches are stacked, so every batch must carry the same side inputs.
         fold = fold and len({tuple(sorted(entry[2])) for entry in window}) == 1
         fold = fold and all(_foldable(self, stage, e[0], e[2], e[3]) for e in window)
-        if _dp_agree(stage, fold, window[0][0].shape[0]):
-            loss = _pp_window_step(self, model, stage, [e[:3] for e in window], n, scaler)
+        fold = fold and len({entry[4] is None for entry in window}) == 1
+        packed = window[0][4] is not None
+        if _dp_agree(stage, fold, 0 if packed else window[0][0].shape[0]):
+            loss = _pp_window_step(
+                self, model, stage, [e[4] if packed else e[:3] for e in window], n, scaler
+            )
         else:  # mixed batches: one schedule step per batch, as without folding
             loss = sum(_pp_batch_step(self, model, stage, *entry, scaler) for entry in window)
         return loss.detach().to(self.args.device)
     return (
-        _pp_batch_step(self, model, stage, input_ids, labels, extra, n, scaler)
+        _pp_batch_step(self, model, stage, input_ids, labels, side, n, documents, scaler)
         .detach()
         .to(self.args.device)
     )
 
 
-def _pp_batch_step(self, model, stage, input_ids, labels, extra, n, scaler):
+def _batch_documents(trainer, stage, input_ids, labels, extra):
+    """The documents of a packed / padding-free batch as rows (_document_rows), else None. Every dp replica treats
+    its batch alike: when one replica's rows hold several documents, the others' rows count as documents too."""
+    found = _packed_documents(input_ids, extra)
+    positions = extra.get("position_ids")
+    if "packed_seq_lengths" not in extra and _dp_info(stage)[0] > 1 and positions is not None:
+        if _dp_most(stage, found is not None) and found is None:
+            mask = extra.get("attention_mask")
+            found = _document_starts(positions)
+            if found is None or (mask is not None and not bool((mask != 0).all())):
+                raise RuntimeError(
+                    f"Unsloth: {_env_vars(stage)} (pipeline parallel): one data parallel replica has packed rows "
+                    f"and another has padded ones in the same step.{_hint()}"
+                )
+    if found is None:
+        return None
+    return _document_rows(
+        input_ids,
+        labels,
+        found,
+        keep_unlabelled = _router_aux_on(trainer, stage),
+        real = extra.get(_REAL_TOKENS),
+    )
+
+
+def _pp_batch_step(self, model, stage, input_ids, labels, extra, n, documents, scaler):
     scale = 1.0
     if n is None:
         # No window token count: each step averages its own tokens, the window averages the steps.
@@ -1908,6 +2130,18 @@ def _pp_batch_step(self, model, stage, input_ids, labels, extra, n, scaler):
             ),
             1,
         )
+    if documents is not None:
+        if n is None:
+            # This batch's own targets over every dp replica: it may run as several schedule steps.
+            n = sum(int((row[2][:, 1:] != -100).sum()) for row in documents)
+            dp, _, mesh = _dp_info(stage)
+            if dp > 1:
+                import torch.distributed as dist
+
+                count = torch.tensor([n], dtype = torch.int64, device = _comm_device(stage))
+                dist.all_reduce(count, group = mesh.get_group())
+                n = int(count[0])
+        return _pp_window_step(self, model, stage, [documents], n, scaler, scale)
     m, pad = resolve_microbatches(stage, input_ids.shape[0])
     with (
         _pp_step_context(self, model, stage, n) as run,
@@ -1923,7 +2157,8 @@ class _whole_batch_router_aux:
     whole batch (pp_native._CarriedRouterAux), not one per micro-batch."""
 
     def __init__(self, stage, rows):
-        self.ctx, self.rows = getattr(stage, "ctx", None), int(rows)
+        self.ctx = getattr(stage, "ctx", None)
+        self.rows = None if rows is None else int(rows)
 
     def __enter__(self):
         if self.ctx is not None:
@@ -1964,6 +2199,30 @@ def _eval_items(trainer, inputs, labels):
     return int((labels[:, 1:] != -100).sum())
 
 
+def _pp_eval_documents(trainer, stage, documents, count):
+    """The evaluation loss of one packed batch, its documents regrouped as in training."""
+    aux = _router_aux_on(trainer, stage)
+    rows, per_mb, plan, packed = _window_rows(
+        stage, [documents], train = False, **_document_plan(trainer, stage, aux)
+    )
+    moe = getattr(getattr(stage, "ctx", None), "moe", None) is not None
+    _set_trainer_aux(stage, _trainer_router_aux(trainer, stage, None, None, train = False))
+    if packed is not None:
+        m, width, where, floor = packed
+        batches = [(_stack_packed(rows, m, width, where, floor, moe), max(m, floor), m)]
+    else:
+        batches = [
+            (_stack_group(rows, start, end, m, per_mb), m, end - start) for start, end, m in plan
+        ]
+    total = 0
+    for (input_ids, labels, extra), m, real in batches:
+        with _whole_batch_router_aux(stage, real if aux else None):
+            total = total + stage.eval_loss(
+                input_ids, labels, num_items_in_batch = count, n_microbatches = m, **extra
+            )
+    return total
+
+
 def _pp_prediction_step(
     self,
     model,
@@ -1982,11 +2241,15 @@ def _pp_prediction_step(
     input_ids, labels, extra = _batch(stage, inputs)
     count = _eval_items(self, inputs, labels)
     input_ids, labels, extra, count = _first_stage_batch(stage, input_ids, labels, extra, count)
-    m, pad = resolve_microbatches(stage, input_ids.shape[0], train = False)
     _set_router_aux_request(stage, _router_aux_request(self))
     applied_coef = _apply_trainer_aux_coef(self, stage)
     try:
+        documents = _batch_documents(self, stage, input_ids, labels, extra)
+        if documents is not None:
+            loss = _pp_eval_documents(self, stage, documents, count)
+            return (loss.detach().to(self.args.device), None, None)
         # Forward only: a split batch's router aux loss is formed over the whole batch on any schedule.
+        m, pad = resolve_microbatches(stage, input_ids.shape[0], train = False)
         rows = input_ids.shape[0]
         input_ids, labels, extra = _pad_rows(input_ids, labels, extra, pad)
         # TRL's prediction step passes no num_items_in_batch: the aux term is added once per batch.
