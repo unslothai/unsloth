@@ -109,6 +109,7 @@ def launch(
     if robust is not None:
         try:
             robust.install_view_transition_killer(context)
+            robust.delete_messages_without_asking(context)
         except Exception:  # noqa: BLE001
             pass
     for script in init_scripts or []:

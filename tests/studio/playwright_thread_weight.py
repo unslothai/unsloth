@@ -16,6 +16,7 @@ from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _playwright_robust import (  # noqa: E402
     chromium_launch_args,
+    delete_messages_without_asking,
     start_vite,
     stop_process,
     wait_for_smoke_page,
@@ -457,6 +458,7 @@ def run() -> dict:
         )
         context = browser.new_context(viewport = {"width": 1440, "height": 900})
         context.add_init_script(OBSERVER_INIT)
+        delete_messages_without_asking(context)
         # Anchored at the origin so it cannot swallow vite module URLs under src/features/**/api/.
         context.route(
             re.compile(rf"^{re.escape(BASE)}/api/"),
