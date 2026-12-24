@@ -224,6 +224,7 @@ def _plan(
             "unset UNSLOTH_ROCM_GFX_ARCH UNSLOTH_PYTORCH_MIRROR UNSLOTH_AMD_ROCM_MIRROR",
             host,
             _LEAF_DEFS,
+            _fn("_trim_index_path_slashes"),
             *([_fn(name) for name in _ROUTE_HELPERS] if routing else []),
             f"_second_vendor_torch_index_url() {{ echo {generic[vendor]}; }}",
             f"_cu130_torch213_route() {{ echo {cu130}; }}",
@@ -249,6 +250,23 @@ def test_an_rdna4_second_venv_gets_the_per_arch_index_main_would_pick():
 def test_a_gfx906_second_venv_gets_rocm63_and_its_window():
     plan = _plan("rocm", _rocminfo_gfx("gfx906"))
     assert plan and plan[0].endswith("/rocm6.3") and plan[1] == "torch>=2.4,<2.11.0", plan
+
+
+def test_every_arch_without_generic_kernels_gets_its_amd_index():
+    """install_python_stack.py moves the main venv for these; nothing runs it for the second one."""
+    spec = importlib.util.spec_from_file_location(
+        "_unsloth_stack_second_venv", _INSTALL_SH.parent / "studio" / "install_python_stack.py"
+    )
+    stack = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stack)
+    # gfx1033 computes wrong results under ROCm, so get_torch_index_url never offers it an index.
+    missing = set(stack._GFX_TO_AMD_INDEX_ARCH) - stack._GENERIC_ROCM_WHEEL_GFX - {"gfx1033"}
+    assert "gfx1103" in missing
+    for gfx in sorted(missing):
+        plan = _plan("rocm", _rocminfo_gfx(gfx))
+        family = stack._GFX_TO_AMD_INDEX_ARCH[gfx]
+        assert plan and plan[0].endswith(f"/{family}/"), (gfx, plan)
+        assert plan[1] == "torch>=2.11.0,<2.12.0", (gfx, plan)
 
 
 def test_a_card_with_no_reroute_keeps_the_generic_index():

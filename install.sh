@@ -8820,14 +8820,23 @@ _second_vendor_torch_plan() {  # vendor
             TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"
             TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
             _amd_gpu_radeon=false
-            case "$(_torch_index_url_leaf "$_svp_url")" in
-                gfx*)
+            _runtime_gfx=""
+            _amd_route_rocm_torch_index >&2
+            # No generic wheel has kernels for these. The main venv is moved by install_python_stack.py
+            # (_GENERIC_ROCM_WHEEL_GFX), which never runs on this one.
+            case "$(_torch_index_url_leaf "$TORCH_INDEX_URL"):$_runtime_gfx" in
+                rocm*:gfx1031|rocm*:gfx1032|rocm*:gfx1034|rocm*:gfx1035|rocm*:gfx1036|rocm*:gfx1103|rocm*:gfx1152)
+                    _svp_mirror="${UNSLOTH_AMD_ROCM_MIRROR:-https://repo.amd.com/rocm/whl}"
+                    TORCH_INDEX_URL="$(_trim_index_path_slashes "$_svp_mirror")/$(_amd_arch_index_family_for_gfx "$_runtime_gfx")/"
+                    ;;
+            esac
+            case "$(_torch_index_url_leaf "$TORCH_INDEX_URL")" in
+                gfx120x-all|gfx1151|gfx1150|gfx1152|gfx103x-all|gfx110x-all)
                     TORCH_CONSTRAINT="torch>=2.11.0,<2.12.0"
                     TORCHVISION_CONSTRAINT="torchvision>=0.26.0,<0.27.0"
                     TORCHAUDIO_CONSTRAINT="torchaudio>=2.11.0,<2.12.0"
                     ;;
             esac
-            _amd_route_rocm_torch_index >&2
             printf '%s\n' "$TORCH_INDEX_URL" "$TORCH_CONSTRAINT" "$TORCHVISION_CONSTRAINT" "$TORCHAUDIO_CONSTRAINT"
         )
         return
