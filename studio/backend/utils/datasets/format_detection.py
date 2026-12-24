@@ -995,14 +995,17 @@ def video_parts(messages) -> list:
 
 
 def _is_prose_cell(col_name, value) -> bool:
-    """Text such as "Save it as movie.mp4": spaced words with no folder or URL first, in a column not named for files."""
+    """A sentence in a text column that only ends in a file name, such as output = "Save it as movie.mp4"."""
     if (
         not isinstance(value, str)
         or len(value.split()) < 2
         or re.search(r"[\\/]", value.split()[0])
     ):
         return False
-    return not re.search(r"video|clip|movie|media|file|path|url", str(col_name), re.IGNORECASE)
+    return any(
+        _keyword_in_column(keyword, col_name)
+        for keyword in (*_VIDEO_TEXT_KEYWORDS, *_VIDEO_QUESTION_KEYWORDS)
+    )
 
 
 def detect_video_columns(sample: dict) -> list:

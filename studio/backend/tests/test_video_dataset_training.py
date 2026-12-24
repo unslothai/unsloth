@@ -579,19 +579,14 @@ def test_a_ui_video_mapping_keeps_the_detected_question():
         assert row["messages"][0]["content"][-1] == {"type": "text", "text": QUESTION}
 
 
-def test_a_mapped_clip_column_may_hold_spaced_file_names():
-    clips = ["my holiday.mp4", "my garden.mp4"]
-    info = format_and_template_dataset(
-        Dataset.from_dict({"sample": clips, "target": ANSWERS}),
-        model_name = "unsloth/Qwen2.5-VL-3B-Instruct",
-        tokenizer = None,
-        is_vlm = True,
-        dataset_name = "local",
-        custom_format_mapping = {"sample": "image", "target": "text"},
-    )
-    assert info["success"], info["errors"]
-    parts = [row["messages"][0]["content"][0] for row in info["dataset"]]
-    assert parts == [{"type": "video", "video": clip} for clip in clips]
+def test_a_clip_with_a_spaced_name_keeps_its_question():
+    clips = ["my holiday.mp4", "training clips/a.mp4"]
+    ds = Dataset.from_dict({"sample": clips, "question": [QUESTION] * 2, "answer": ANSWERS})
+    for row, clip in zip(_format(ds), clips):
+        assert row["messages"][0]["content"] == [
+            {"type": "video", "video": clip},
+            {"type": "text", "text": QUESTION},
+        ]
 
 
 class AudioDecoder:

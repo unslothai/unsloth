@@ -63,7 +63,8 @@ def test_cli_media_check_takes_video_datasets_down_the_vision_path(column, value
         ({"instruction": "Name it", "output": "Save the result as movie.mp4"}, []),
         ({"video": "clips/a.mp4", "text": "He opens movie.mp4"}, ["video"]),
         ({"clip": "my holiday.mp4", "text": "hi"}, ["clip"]),
-        ({"sample": "/data/my holiday.mp4", "text": "hi"}, ["sample"]),
+        ({"sample": "training clips/a.mp4", "text": "hi"}, ["sample"]),
+        ({"input": "/data/my holiday.mp4", "text": "hi"}, ["input"]),
     ],
 )
 def test_text_that_ends_in_a_video_file_name_is_not_a_clip(row, video_columns):
