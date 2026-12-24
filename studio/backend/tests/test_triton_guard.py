@@ -443,12 +443,10 @@ out(verdict = verdict, builds = len(builds), warnings = records, said = said, hi
 
 @pytest.mark.parametrize("first", ["parent", "unsloth"])
 def test_a_refusal_found_elsewhere_is_not_asked_again(first):
-    """The process that started this one, or `import unsloth` in it (a training start before the first picture)."""
     found = """
 os.environ["UNSLOTH_TRITON_REFUSED"] = "1"
 """
     if first == "unsloth":
-        # As unsloth._triton_off.switch_off leaves the process: Triton hidden, Studio's modules still holding it.
         found = """
 sys.modules["unsloth._triton_off"] = types.SimpleNamespace(IS_OFF = True)
 sys.modules["triton"] = sys.modules["triton.runtime"] = None
@@ -474,7 +472,6 @@ out(verdicts = verdicts, builds = len(builds), held = [held.triton is None, held
 
 @pytest.mark.parametrize("text", ["cuda_utils", "libtriton"])
 def test_a_refusal_in_windows_own_words_is_one(text):
-    """Without the retry hook the error is the loader's; Triton's import can be refused as well as its helper."""
     raise_it = f"""raise ImportError("DLL load failed while importing {text}: "
         "An Application Control policy has blocked this file.")"""
     refuse = f"def build():\n    {raise_it}\n"
@@ -502,7 +499,6 @@ out(verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()], war
 
 
 def test_image_training_asks_before_its_first_step():
-    """The trainer runs in a process of its own that never imports unsloth."""
     got = _run(
         _REFUSED_TRITON
         + """

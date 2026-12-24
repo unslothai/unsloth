@@ -21,7 +21,6 @@ _LOCK = threading.Lock()
 _DRIVER = {"ready": None, "log": logger}
 _MARK = "_unsloth_driver_checked"
 _BLOCKED = "Windows Smart App Control blocked"  # must match _windows_refused_libraries.py
-# Set once Windows refused Triton: the processes started from here inherit it and do not ask Windows again.
 REFUSED_ENV = "UNSLOTH_TRITON_REFUSED"
 
 

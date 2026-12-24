@@ -132,12 +132,11 @@ def _say_refused(error):
     _DRIVER["ready"] = False  # torch 2.13 / 2.14's overrides ask later: said already
     if isinstance(
         error, Exception
-    ):  # too old a Triton: each process sees that by itself, a restart changes nothing
+    ):  # a too-old Triton is found again by each process, so it is not remembered
         os.environ[REFUSED_ENV] = "1"
 
 
 def _refused_before():
-    """Windows refused Triton in the process that started this one: asking again costs up to 30 s of waiting."""
     if os.environ.get(REFUSED_ENV) != "1":
         return False
     logger.warning(
@@ -153,7 +152,7 @@ def _does_not_work():
         import triton  # noqa: F401
     except Exception as error:
         if not came_from_refusal(error):
-            # Not installed or broken: the rest of `import unsloth` handles and reports it.
+            # Not a refusal: the rest of `import unsloth` reports a broken install.
             return False
         _say_refused(error)
         return True

@@ -378,7 +378,7 @@ def torch_compile_runtime_available() -> bool:
         return True
     try:
         import triton  # noqa: F401, PLC0415
-    except Exception as exc:  # noqa: BLE001 -- absent or broken Triton means eager, never a failed load
+    except Exception as exc:  # noqa: BLE001
         note_refusal(exc)
         return False
     try:

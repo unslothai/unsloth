@@ -72,7 +72,7 @@ def _local_violation_text() -> str:
     try:
         import ctypes
         text = ctypes.FormatError(4551).strip().rstrip(".").lower()
-    except Exception:  # noqa: BLE001 - the English text still counts
+    except Exception:  # noqa: BLE001
         return ""
     return "" if "<" in text else text
 

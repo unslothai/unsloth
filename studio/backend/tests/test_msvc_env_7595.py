@@ -575,9 +575,7 @@ def test_gate_does_not_call_a_refused_triton_missing(monkeypatch):
     )
     records = _gate(monkeypatch, triton_importable = refused, headers_ok = True)
     assert os.environ["TORCHDYNAMO_DISABLE"] == "1" and os.environ["UNSLOTH_TRITON_REFUSED"] == "1"
-    assert (
-        sys.modules["triton"] is None
-    )  # `import unsloth` comes next and does not ask Windows again
+    assert sys.modules["triton"] is None
     assert (
         len(records) == 1
         and "Smart App Control" in records[0][1]

@@ -22,7 +22,7 @@ import types
 logger = logging.getLogger(__name__)
 
 GUARD_ENV = "UNSLOTH_TRITON_GUARD"
-# Set by the first process Windows refused Triton in (here or unsloth/torch_native_fallback.py); its workers inherit it.
+# Set where Windows refused Triton (here or in unsloth/torch_native_fallback.py); child processes inherit it.
 REFUSED_ENV = "UNSLOTH_TRITON_REFUSED"
 _BLOCKED = "Windows Smart App Control blocked"  # must match unsloth/_windows_refused_libraries.py
 
@@ -61,7 +61,6 @@ def is_refusal(exc: BaseException | None) -> bool:
 
 
 def note_refusal(exc: BaseException) -> bool:
-    """True for a refusal, which this process and the ones it starts then remember."""
     if not is_refusal(exc):
         return False
     os.environ[REFUSED_ENV] = "1"
@@ -71,7 +70,7 @@ def note_refusal(exc: BaseException) -> bool:
 def _off_already() -> str | None:
     if refused_before():
         return "Windows Smart App Control refused it earlier in this session"
-    # `import unsloth` came first (a training start) and hid Triton; modules loaded before that still hold it.
+    # `import unsloth` may have hidden Triton already; only its IS_OFF flag says so.
     if getattr(sys.modules.get("unsloth._triton_off"), "IS_OFF", False):
         return "Unsloth found that it cannot start here"
     return None

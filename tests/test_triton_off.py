@@ -159,13 +159,12 @@ def test_import_with_a_refused_triton(tmp_path, refused):
         "zoo": False,
         "large_heads": False,
         "torch": False,
-        "told": "1",  # for the processes this one starts
+        "told": "1",
     }
     assert warnings == 1
 
 
 def test_a_refusal_of_the_starting_process_is_not_asked_again(tmp_path):
-    """A Studio training process: Windows refused Triton in the process that started it, and each try waits."""
     pytest.importorskip("triton")
     state, said = _import(tmp_path, works = True, before = True)
     assert state["off"] and state["hidden"] and not state["zoo"] and not state["torch"]
