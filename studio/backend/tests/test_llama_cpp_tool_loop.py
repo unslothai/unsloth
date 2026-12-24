@@ -8351,7 +8351,7 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
         scope,
         *,
         whole_document_only = False,
-        tools = None,
+        **_kwargs,
     ):
         if not scope["whole_doc"]:
             return None
@@ -8446,7 +8446,7 @@ def test_a_newer_copy_of_a_document_replaces_the_earlier_one(monkeypatch):
         )
 
     def inject(messages, _scope, **_kwargs):
-        copies = [m for m in messages if m.get("content") == "full text"]
+        copies = [(m, "note") for m in messages if m.get("content") == "full text"]
         return {**exchange("second"), "whole_document": True, "earlier_copies": copies}
 
     monkeypatch.setattr(tools, "build_rag_autoinject", inject)
@@ -8463,8 +8463,179 @@ def test_a_newer_copy_of_a_document_replaces_the_earlier_one(monkeypatch):
         rag_scope = {"thread_id": "t1"},
     )
     sent = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
-    assert sent == [tools._DOCUMENT_MOVED_NOTE, "full text"]
+    assert sent == ["note", "full text"]
     assert messages[2]["content"] == "full text"
+
+
+@pytest.mark.parametrize("policy", ["checkpoint", "rolling"])
+@pytest.mark.parametrize("taken_by", [None, "mcp", "tools", "thoughts", "auto_compact"])
+def test_a_long_document_that_does_not_fit_the_request_leaves_its_passages(
+    rag_conn, monkeypatch, policy, taken_by
+):
+    from core.inference import tools
+
+    from .test_rag_whole_document import _add_orders, _passages
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, _system = None, tools = None, **_kw: int(
+            len(json.dumps([messages, tools])) / 1.86
+        ),
+    )
+    monkeypatch.setattr("routes.inference.get_llama_cpp_backend", lambda: backend)
+    lines = _add_orders(rag_conn, 500)
+    _passages(monkeypatch)
+    mcp = tools.build_synthetic_search_exchange(
+        tool_name = tools.MCP_TOOL_SEARCH_NAME,
+        call_prefix = "mcp",
+        status_label = "Finding MCP tools",
+        query = "orders",
+        text = "schema " * 1000,
+        sources = None,
+    )
+    catalog = [
+        {"type": "function", "function": {"name": "search_knowledge_base", "description": ""}}
+    ]
+    if taken_by == "tools":
+        catalog[0]["function"]["description"] = "d" * 7000
+    earlier = {"role": "assistant", "content": "Hello"}
+    if taken_by == "thoughts":
+        earlier["reasoning_content"] = "t" * 7000
+    _run_tool_loop(
+        backend,
+        [
+            {"role": "user", "content": "Hi"},
+            earlier,
+            {"role": "user", "content": "How many orders are there?"},
+        ],
+        catalog,
+        mcp_match_exchange = {**mcp, "names": []} if taken_by == "mcp" else None,
+        context_overflow = "truncate_oldest",
+        context_policy = policy,
+        compaction_percent = 50 if taken_by == "auto_compact" else None,
+        thread_id = "t1",
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    sent = payloads[0]["messages"]
+    document = next(m["content"] for m in sent if m.get("name") == "search_knowledge_base")
+    assert sent[0]["content"] == "Hi"
+    if taken_by:
+        assert document == "PASSAGES"
+    else:
+        assert lines[0] in document and lines[-1] in document
+
+
+@pytest.mark.parametrize(
+    "rows, searches_web, whole", [(540, False, True), (540, True, False), (270, True, True)]
+)
+def test_a_long_document_leaves_room_for_a_tool_result(
+    rag_conn, monkeypatch, rows, searches_web, whole
+):
+    from core.inference import tools
+
+    from .test_rag_whole_document import _add_orders, _passages
+
+    call = {"index": 0, "id": "c1", "type": "function"}
+    call["function"] = {"name": "web_search", "arguments": '{"query": "x"}'}
+    streams = [[_sse({"content": "OK"}), _done()]]
+    if searches_web:
+        streams.insert(0, [_sse({"tool_calls": [call]}), _finish("tool_calls"), _done()])
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, _system = None, tools = None, **_kw: int(
+            len(json.dumps([messages, tools])) / 1.86
+        ),
+    )
+    monkeypatch.setattr("routes.inference.get_llama_cpp_backend", lambda: backend)
+    budgets = []
+
+    def search(
+        _name,
+        _arguments,
+        *,
+        result_budget_tokens = None,
+        **_kwargs,
+    ):
+        budgets.append(result_budget_tokens)
+        return "result"
+
+    monkeypatch.setattr(tools, "execute_tool", search)
+    lines = _add_orders(rag_conn, rows)
+    _passages(monkeypatch)
+    names = ["search_knowledge_base", *(["web_search"] if searches_web else [])]
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "How many orders are there?"}],
+        [{"type": "function", "function": {"name": name}} for name in names],
+        max_tool_iterations = 2,
+        context_overflow = "truncate_oldest",
+        thread_id = "t1",
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    for payload in payloads:
+        document = next(
+            m["content"] for m in payload["messages"] if m.get("name") == "search_knowledge_base"
+        )
+        assert (lines[-1] in document) is whole
+        assert whole or document == "PASSAGES"
+    assert len(budgets) == searches_web
+    assert all(budget >= 32_768 * tools._PAGE_CONTEXT_SHARE for budget in budgets)
+
+
+def test_a_document_the_fit_takes_out_leaves_its_passages(monkeypatch):
+    from core.inference import tools
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 1000
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(len(str(m.get("content", ""))) for m in messages),
+    )
+
+    def inject(
+        _messages,
+        _scope,
+        *,
+        whole_document_only = False,
+        passages_only = False,
+        **_kw,
+    ):
+        if whole_document_only:
+            return None
+        text = "Passages" if passages_only else "document " * 80
+        exchange = tools.build_synthetic_search_exchange(
+            tool_name = "search_knowledge_base",
+            call_prefix = "rag_auto_",
+            status_label = "Searching documents",
+            query = "q",
+            text = text,
+            sources = None,
+        )
+        return {**exchange, "whole_document": not passages_only}
+
+    monkeypatch.setattr(tools, "build_rag_autoinject", inject)
+    exchange = _mcp_match_exchange()
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Summarize the document"}],
+        [
+            {"type": "function", "function": {"name": name}}
+            for name in ("search_knowledge_base", tools.MCP_TOOL_SEARCH_NAME)
+        ],
+        mcp_match_exchange = exchange,
+        context_overflow = "truncate_oldest",
+        rag_scope = {"thread_id": "t1", "context_length": 1000},
+    )
+    sent = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
+    assert sent == ["Passages", exchange["messages"][1]["content"]]
+    assert [e["result"] for e in events if e["type"] == "tool_end"] == sent
 
 
 @pytest.mark.parametrize(

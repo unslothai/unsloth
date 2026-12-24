@@ -66815,7 +66815,6 @@ class LlamaCppBackend:
         )
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
         from core.inference.tools import (
-            _DOCUMENT_MOVED_NOTE,
             _PAGE_CONTEXT_SHARE,
             StartedUrlRead,
             build_rag_autoinject,
@@ -66950,26 +66949,67 @@ class LlamaCppBackend:
         ) or bool(
             continue_final_message and trailing_assistant_resume_kind(conversation) is not None
         )
-        _auto = (
-            None if _skip_autoinject else build_rag_autoinject(conversation, rag_scope, tools = tools)
-        )
-        if _auto:
-            for message in _auto.get("earlier_copies", ()):
-                message["content"] = _DOCUMENT_MOVED_NOTE
-            conversation.extend(_auto["messages"])
-        _auto_satisfies_forced_choice = bool(_auto) and (
-            tool_choice == "required" or forced_tool_name(tool_choice) == "search_knowledge_base"
-        )
         # After the message, so the tool block heading the cached prompt stays put; a forced tool keeps its first call.
-        _mcp_auto = None
-        if (
+        _mcp_pending = (
             mcp_match_exchange
+            if mcp_match_exchange
             and mcp_match_exchange.get("messages")
             and tool_choice != "none"
             and not initial_forced_name
             and not (
                 continue_final_message and trailing_assistant_resume_kind(conversation) is not None
             )
+            else None
+        )
+
+        def _document_room(messages, count_tokens) -> int:
+            """Prompt tokens left for an attachment beside the reply, one tool result and the user's auto-compact point."""
+            window = self._effective_context_length or 0
+            limit = min(
+                prompt_budget(window, None),
+                window - int((rag_scope or {}).get("response_headroom") or 0),
+            )
+            if context_overflow == "truncate_oldest":
+                limit = min(
+                    limit, prompt_budget(*local_fit_limits(window, max_tokens, compaction_percent))
+                )
+            if set(_gguf_active_tool_names(tools)) - {"search_knowledge_base"}:
+                limit -= int(window * _PAGE_CONTEXT_SHARE)
+            return limit - count_tokens(messages)
+
+        def _first_prompt_tokens(messages) -> int:
+            return self.count_chat_tokens(
+                self._countable_messages(messages),
+                None,
+                tools,
+                strict = True,
+                chat_template_kwargs = _with_template_extras(
+                    self._request_reasoning_kwargs(
+                        enable_thinking, reasoning_effort, preserve_thinking
+                    ),
+                    chat_template_kwargs,
+                ),
+            )
+
+        _auto = None
+        if not _skip_autoinject:
+            _auto = build_rag_autoinject(
+                [*conversation, *(_mcp_pending or {}).get("messages", ())],
+                rag_scope,
+                prompt_room = None
+                if has_unpriced_media(conversation)
+                else lambda messages: _document_room(messages, _first_prompt_tokens),
+            )
+        if _auto:
+            for message, content in _auto.get("earlier_copies", ()):
+                message["content"] = content
+            conversation.extend(_auto["messages"])
+        _auto_satisfies_forced_choice = bool(_auto) and (
+            tool_choice == "required" or forced_tool_name(tool_choice) == "search_knowledge_base"
+        )
+        _mcp_auto = None
+        if (
+            _mcp_pending
             # Without a thought opener after tool results, the search would cost the reply its reasoning;
             # a knowledge-base search already ends the prompt in a tool result.
             and (
@@ -66979,7 +67019,7 @@ class LlamaCppBackend:
                 )
             )
         ):
-            _mcp_auto = mcp_match_exchange
+            _mcp_auto = _mcp_pending
             conversation.extend(_mcp_auto["messages"])
 
         _initial_searches_sent = False
@@ -67676,10 +67716,23 @@ class LlamaCppBackend:
                                     for message in conversation
                                     if id(message) not in old_ids
                                 ]
-                                refreshed = build_rag_autoinject(
-                                    base, rag_scope, whole_document_only = True, tools = safe_tools
-                                )
-                                if refreshed:
+                                # A document the fit took out leaves its passages when it cannot go back whole.
+                                lost_document = bool(_auto and _auto.get("whole_document"))
+                                for passages_only in (False, True)[: 1 + lost_document]:
+                                    refreshed = build_rag_autoinject(
+                                        base,
+                                        rag_scope,
+                                        whole_document_only = not passages_only,
+                                        passages_only = passages_only,
+                                        prompt_room = lambda messages: _document_room(
+                                            messages,
+                                            lambda fitted: _fit_count_tokens(
+                                                fitted, safe_tools, _reasoning_kw
+                                            ),
+                                        ),
+                                    )
+                                    if not refreshed:
+                                        continue
                                     # Keep the document search before the MCP search in the prompt and stream.
                                     mcp_ids = {
                                         id(message)
@@ -67740,6 +67793,7 @@ class LlamaCppBackend:
                                         if tool_choice == "required":
                                             _forced_choice_resolved = True
                                             requested_choice = "auto"
+                                        break
                         except Exception:
                             logger.debug(
                                 "Whole-document retry after compaction failed", exc_info = True

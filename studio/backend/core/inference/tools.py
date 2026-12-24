@@ -9,7 +9,7 @@ import codecs
 import copy
 import dataclasses
 from collections import OrderedDict, deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 import fnmatch
 import functools
 import hashlib
@@ -17275,48 +17275,14 @@ def _whole_doc_budget(scope: dict | None = None, conversation: list[dict] | None
     return min(budget, max(0, available))
 
 
-def _whole_doc_room(
-    scope: dict,
-    conversation: list[dict],
-    tools: list[dict] | None = None,
-) -> int | None:
-    """Prompt tokens the loaded model counts as free; None when it cannot count or a limit was set by hand."""
-    from core.rag import config as _rag_config
-
-    context = _opt_int(scope.get("context_length") or scope.get("max_context_tokens")) or 0
-    counter = _loaded_token_counter(context) if context > 0 else None
-    if counter is None or not _rag_config.WHOLE_DOC_FILLS_CONTEXT:
-        return None
-    texts, images = [json.dumps(tools)] if tools else [], 0
-    for msg in conversation:
-        content = msg.get("content")
-        for part in content if isinstance(content, list) else [{"text": content}]:
-            if not isinstance(part, dict):
-                continue
-            if part.get("type") in ("image_url", "input_image"):
-                images += 1
-            else:
-                texts.append(str(part.get("text") or ""))
-        if msg.get("tool_calls"):
-            texts.append(json.dumps(msg["tool_calls"], ensure_ascii = False))
-    used = counter("\n".join(texts))
-    if used is None:
-        return None
-    used += images * _IMAGE_PART_TOKEN_ESTIMATE + 4 * len(conversation)
-    headroom = _opt_int(scope.get("response_headroom"))
-    if headroom is None:
-        headroom = max(1024, context // 4)
-    return max(0, int(context - headroom - used - 512))
-
-
 # Stands in for a copy of the attachments once a newer result carries them.
 _DOCUMENT_MOVED_NOTE = (
     "The full text of the attached files is in the newest search_knowledge_base result."
 )
 
 
-def _document_copies(conversation: list[dict], thread_id: str) -> list[dict]:
-    """Earlier results that still hold all of the thread's attachments as they are now."""
+def _document_copies(conversation: list[dict], thread_id: str) -> list[tuple[dict, str]]:
+    """Earlier results that hold all of the thread's attachments as they are now, each with its text once those are taken out."""
     from core.rag.tool import whole_document_context
 
     results = [
@@ -17329,7 +17295,14 @@ def _document_copies(conversation: list[dict], thread_id: str) -> list[dict]:
     # No token is shorter than a character, so files longer than every result have no copy here.
     longest = max((len(msg["content"]) for msg in results), default = 0)
     whole = whole_document_context(scope_thread_id = thread_id, max_tokens = longest)
-    return [msg for msg in results if msg["content"].startswith(whole[0])] if whole else []
+    if not whole:
+        return []
+    # What follows the attachments is project passages that nothing newer repeats.
+    return [
+        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(whole[0]) :])
+        for msg in results
+        if msg["content"].startswith(whole[0])
+    ]
 
 
 def _last_searchable_text(messages):
@@ -17578,19 +17551,28 @@ def build_rag_autoinject(
     rag_scope: dict | None,
     *,
     whole_document_only: bool = False,
-    tools: list[dict] | None = None,
+    passages_only: bool = False,
+    prompt_room: Callable[[list[dict]], int] | None = None,
 ) -> dict | None:
     """Pre-retrieves the latest turn for models that skip search_knowledge_base. Toggle rag_scope.autoinject or RAG_AUTOINJECT; floor RAG_AUTOINJECT_MIN_SCORE."""
     try:
         from core.rag.retrieval import query_vector_memo
     except Exception:  # noqa: BLE001 - the build reports an unavailable RAG stack itself
         return _build_rag_autoinject(
-            conversation, rag_scope, whole_document_only = whole_document_only, tools = tools
+            conversation,
+            rag_scope,
+            whole_document_only = whole_document_only,
+            passages_only = passages_only,
+            prompt_room = prompt_room,
         )
     # The thread retry, the hybrid retry and the dense probe re-ask the same query: encode it once.
     with query_vector_memo():
         return _build_rag_autoinject(
-            conversation, rag_scope, whole_document_only = whole_document_only, tools = tools
+            conversation,
+            rag_scope,
+            whole_document_only = whole_document_only,
+            passages_only = passages_only,
+            prompt_room = prompt_room,
         )
 
 
@@ -17641,12 +17623,24 @@ def _cover_thread_attachments(
     return [dict(hit) for hit in required + extra[:remaining]], len(required)
 
 
+def _document_exchange(query: str, text: str, sources: list[dict] | None) -> dict:
+    return build_synthetic_search_exchange(
+        tool_name = "search_knowledge_base",
+        call_prefix = "rag_auto_",
+        status_label = "Searching documents",
+        query = query,
+        text = text,
+        sources = sources,
+    )
+
+
 def _build_rag_autoinject(
     conversation: list[dict],
     rag_scope: dict | None,
     *,
     whole_document_only: bool = False,
-    tools: list[dict] | None = None,
+    passages_only: bool = False,
+    prompt_room: Callable[[list[dict]], int] | None = None,
 ) -> dict | None:
     enabled, whole_doc_requested = rag_autoinject_reaches_retrieval(conversation, rag_scope)
     if whole_document_only and not whole_doc_requested:
@@ -17683,14 +17677,17 @@ def _build_rag_autoinject(
         _opt_int(rag_scope.get("context_length") or rag_scope.get("max_context_tokens")) or 0
     )
 
+    # Priced by the GGUF when possible, doubled otherwise, so dense ASCII is not undercharged.
+    def price(text) -> float:
+        return _text_token_cost(text, ctx_tokens)
+
     def _fits(candidate_text, max_tokens) -> bool:
         # None means the estimate itself failed; zero is a measured no room left.
         if max_tokens is None:
             return True
         if max_tokens <= 0:
             return False
-        # Priced by the GGUF when possible, doubled otherwise, so dense ASCII is not undercharged.
-        return _text_token_cost(candidate_text, ctx_tokens) <= max_tokens
+        return price(candidate_text) <= max_tokens
 
     def _trim(
         hit_text,
@@ -17707,24 +17704,43 @@ def _build_rag_autoinject(
         return (rendered, kept) if _fits(rendered, max_tokens) else None
 
     # Under budget: thread docs whole, else top-K. KB exclusive; project sources stay top-K.
-    copies: list[dict] = []
+    copies: list[tuple[dict, str]] = []
     if whole_doc_requested:
         try:
+            from core.rag import config as _rag_config
+
             budget = _whole_doc_budget(rag_scope, conversation)
-            whole = whole_document_context(scope_thread_id = thread_id, max_tokens = budget)
-            if whole is None and _whole_doc_room(rag_scope, []) is not None:
+            whole = None
+            if not passages_only:
+                whole = whole_document_context(scope_thread_id = thread_id, max_tokens = budget)
+            if (
+                whole is None
+                and not passages_only
+                and prompt_room is not None
+                and _rag_config.WHOLE_DOC_FILLS_CONTEXT
+            ):
                 # Only the newest copy is kept, so the earlier ones do not use up the room.
                 copies = _document_copies(conversation, thread_id)
-                held = {id(msg) for msg in copies}
-                rest = [msg for msg in conversation if id(msg) not in held]
-                room = _whole_doc_room(rag_scope, rest, tools) or 0
+                shorter = {id(msg): content for msg, content in copies}
+                rest = [
+                    {**msg, "content": shorter[id(msg)]} if id(msg) in shorter else msg
+                    for msg in conversation
+                ]
+                free = prompt_room(rest)
+
+                def price_in_prompt(text) -> float:
+                    exchange = _document_exchange(query, text, None)["messages"]
+                    try:
+                        return free - prompt_room([*rest, *exchange])
+                    except Exception:  # noqa: BLE001 - a prompt that cannot be counted is not known to fit
+                        return float("inf")
+
+                room = max(0, free - 512)
                 whole = whole_document_context(
-                    scope_thread_id = thread_id,
-                    max_tokens = room,
-                    count_tokens = lambda text: _text_token_cost(text, ctx_tokens),
+                    scope_thread_id = thread_id, max_tokens = room, count_tokens = price_in_prompt
                 )
                 if whole is not None:
-                    budget = room
+                    budget, price = room, price_in_prompt
         except Exception as exc:  # noqa: BLE001
             logger.warning("RAG whole-document context failed: %s", exc)
             whole = None
@@ -17917,14 +17933,7 @@ def _build_rag_autoinject(
     if text is None:
         return None
 
-    built = build_synthetic_search_exchange(
-        tool_name = "search_knowledge_base",
-        call_prefix = "rag_auto_",
-        status_label = "Searching documents",
-        query = query,
-        text = text,
-        sources = sources,
-    )
+    built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
     built["whole_document"] = whole_document
     built["earlier_copies"] = copies if whole_document else []

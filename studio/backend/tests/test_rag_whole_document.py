@@ -1135,11 +1135,13 @@ def test_build_rag_autoinject_context_budget_falls_back(rag_conn, monkeypatch):
     assert _injected_text(result) == "TOPK_CONTEXT_FALLBACK"
 
 
-def _count_with_the_model(monkeypatch):
-    # Real tokenizers charge a CSV about one token per 1.86 characters.
-    monkeypatch.setattr(
-        inf_tools, "_loaded_token_counter", lambda ctx: lambda text, budget = 0.0: len(text) / 1.86
-    )
+def _prompt_room(context = 32_768):
+    def room(messages):
+        # Real tokenizers charge a CSV about one token per 1.86 characters.
+        spent = sum(len(m["content"]) + len(str(m.get("tool_calls", ""))) for m in messages)
+        return context - context // 4 - int(spent / 1.86)
+
+    return room
 
 
 def _add_orders(
@@ -1164,53 +1166,69 @@ def _passages(monkeypatch):
 
 
 def test_long_file_that_fits_the_loaded_context_is_sent_whole(rag_conn, monkeypatch):
-    _count_with_the_model(monkeypatch)
     _passages(monkeypatch)
     lines = _add_orders(rag_conn, 200)
-    result = inf_tools.build_rag_autoinject(_convo(), {"thread_id": "t1", "context_length": 32_768})
+    scope = {"thread_id": "t1", "context_length": 32_768}
+    result = inf_tools.build_rag_autoinject(_convo(), scope, prompt_room = _prompt_room())
     assert result["whole_document"] is True
     assert all(line in _injected_text(result) for line in lines)
 
 
-@pytest.mark.parametrize("reason", ["too_long", "tools", "no_counter", "limit_set"])
+@pytest.mark.parametrize("reason", ["too_long", "passages_only", "no_counter", "limit_set"])
 def test_long_file_still_gets_passages(rag_conn, monkeypatch, reason):
     from core.rag import config
 
-    rows, context, catalog = 200, 32_768, None
-    if reason != "no_counter":
-        _count_with_the_model(monkeypatch)
-    if reason == "too_long":
-        rows, context = 350, 16_384
-    elif reason == "tools":
-        catalog = [{"type": "function", "function": {"name": "x", "description": "y" * 40_000}}]
-    elif reason == "limit_set":
+    rows, context = (350, 16_384) if reason == "too_long" else (200, 32_768)
+    if reason == "limit_set":
         monkeypatch.setattr(config, "WHOLE_DOC_FILLS_CONTEXT", False)
     _passages(monkeypatch)
     _add_orders(rag_conn, rows)
     result = inf_tools.build_rag_autoinject(
-        _convo(), {"thread_id": "t1", "context_length": context}, tools = catalog
+        _convo(),
+        {"thread_id": "t1", "context_length": context},
+        passages_only = reason == "passages_only",
+        prompt_room = None if reason == "no_counter" else _prompt_room(context),
     )
     assert result["whole_document"] is False and _injected_text(result) == "PASSAGES"
 
 
 def test_only_the_newest_copy_of_a_long_file_uses_room(rag_conn, monkeypatch):
-    _count_with_the_model(monkeypatch)
     _passages(monkeypatch)
     lines = _add_orders(rag_conn, 200)
+    room = _prompt_room()
     scope = {"thread_id": "t1", "context_length": 32_768}
     chat = []
     for turn in range(6):
         chat.append({"role": "user", "content": f"question {turn}"})
-        built = inf_tools.build_rag_autoinject(chat, scope)
+        built = inf_tools.build_rag_autoinject(chat, scope, prompt_room = room)
         assert built["whole_document"] is True
         assert [m["content"] for m in chat if lines[-1] in str(m["content"])] == [
-            m["content"] for m in built["earlier_copies"]
+            m["content"] for m, _ in built["earlier_copies"]
         ]
         chat += [*built["messages"], {"role": "assistant", "content": "word " * 120}]
 
     _add_doc(rag_conn, store.thread_scope("t1"), "d2", "late.txt", "h2", ["added later"])
-    built = inf_tools.build_rag_autoinject([*_convo()], scope)
+    built = inf_tools.build_rag_autoinject([*_convo()], scope, prompt_room = room)
     assert "added later" in _injected_text(built) and built["earlier_copies"] == []
+
+
+def test_project_passages_outlive_the_earlier_copy_they_came_with(rag_conn, monkeypatch):
+    lines = _add_orders(rag_conn, 200)
+    scope = {"thread_id": "t1", "project_id": "p1", "context_length": 32_768}
+
+    def project(text):
+        hit = {"chunkId": "p", "documentId": "p", "filename": "policy.txt", "text": text}
+        monkeypatch.setattr(tool, "search_for_autoinject", lambda **kw: ("P", [hit]))
+
+    project("Refunds close after 45 days")
+    chat = _convo("What is the refund rule?")
+    first = inf_tools.build_rag_autoinject(chat, scope, prompt_room = _prompt_room())
+    project("Unrelated passage")
+    chat += [*first["messages"], {"role": "assistant", "content": "45 days"}, *_convo("Thanks")]
+    second = inf_tools.build_rag_autoinject(chat, scope, prompt_room = _prompt_room())
+    ((message, kept),) = second["earlier_copies"]
+    assert message is first["messages"][1]
+    assert "Refunds close after 45 days" in kept and lines[0] not in kept
 
 
 def test_real_count_overrules_a_high_embedder_count(rag_conn):
