@@ -176,8 +176,9 @@ def test_a_refused_call_runs_as_before(monkeypatch):
     "setting, arch, want",
     [
         (None, "gfx1151", True),
-        (None, "gfx1201", False),
-        ("all", "gfx1201", True),
+        (None, "gfx1201", True),
+        (None, "gfx1200", False),
+        ("all", "gfx1200", True),
         ("all", "gfx90a", False),
         ("0", "gfx1151", False),
     ],
