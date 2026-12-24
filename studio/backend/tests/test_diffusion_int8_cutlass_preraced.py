@@ -13,7 +13,6 @@ import ast
 import json
 import logging
 import pathlib
-import re
 import sys
 
 import pytest
@@ -382,12 +381,8 @@ def test_export_ships_raced_points_only(monkeypatch):
     assert pre._valid(doc) and pre.stale_reasons(doc) == []
 
 
-def _shipped_from(path):
-    return [(p, json.loads(p.read_text(encoding = "utf-8"))) for p in sorted(path.glob("*.json"))]
-
-
 def _shipped():
-    return _shipped_from(pre._DIR)
+    return [(p, json.loads(p.read_text(encoding = "utf-8"))) for p in sorted(pre._DIR.glob("*.json"))]
 
 
 def test_shipped_tables_load_and_are_packaged():
@@ -680,51 +675,14 @@ def test_each_shipped_shape_serves_its_first_image_without_a_race(monkeypatch, c
         assert entry[min(cut._RACE_M)] == hit[str(min(cut._RACE_M))]
 
 
-ROOT = pathlib.Path(pre.__file__).resolve().parents[4]
-_INSTALLER_SPECS = {
-    "install.sh": r'^_CU130_NEW_INSTALL_TORCH="torch>=(\d+\.\d+)\.(\d+),<(\d+\.\d+)\.0"$',
-    "install.ps1": r'^\s*\$script:Cu130NewInstallTorchSpec = "torch>=(\d+\.\d+)\.(\d+),<(\d+\.\d+)\.0"$',
-}
+_2_13 = ("2.13.0+cu130", "13.0", "3.7.1", False)
+_2_14 = ("2.14.1+cu130", "13.0", "3.8.0", True)
 
 
-def _locked_triton():
-    """torch minor -> the Triton it installs, read from Studio's cu130 engine locks."""
-    out = {}
-    for lock in (ROOT / "studio/backend/requirements/engines").glob("*-linux-cu130*.txt"):
-        text = lock.read_text(encoding = "utf-8")
-        got = [
-            re.search(rf"^{p}==(\d+\.\d+)(\S*)", text, re.MULTILINE) for p in ("torch", "triton")
-        ]
-        if all(got):
-            out[got[0].group(1)] = got[1].group(1) + got[1].group(2)
-    return out
-
-
-def _new_install_builds(installer):
-    """(torch, Triton) of every release the installer's CUDA 13.0 route can give a new home: its floor, and a later
-    patch release of each minor in its window (the installer takes the newest)."""
-    text = (ROOT / installer).read_text(encoding = "utf-8")
-    found = re.findall(_INSTALLER_SPECS[installer], text, re.MULTILINE)
-    assert (
-        len(found) == 1
-    ), f"{installer}: the new-install torch spec moved or changed shape: {found}"
-    floor, patch, ceiling = found[0]
-    major, lo = map(int, floor.split("."))
-    top, hi = map(int, ceiling.split("."))
-    assert top == major and hi > lo, f"{installer}: {found[0]}"
-    triton = _locked_triton()
-    out = []
-    for torch_mm in [f"{major}.{m}" for m in range(lo, hi)]:
-        assert torch_mm in triton, f"{installer} installs torch {torch_mm}, no engine lock names it"
-        out += [(f"{torch_mm}.99+cu130", triton[torch_mm])]
-    return [(f"{floor}.{patch}+cu130", triton[floor])] + out
-
-
-def _card_key(doc, torch_version, triton_version, fix):
-    """The race cache key of ``doc``'s card on another torch / Triton build."""
-    c = doc["card"]
-    f = doc["key"].split("|")
-    f[3:6] = [torch_version, "13.0", triton_version]
+def _key_on(doc, torch_version, cuda, triton_version, fix):
+    """The race cache key of ``doc``'s card on another build."""
+    c, f = doc["card"], doc["key"].split("|")
+    f[3:6] = [torch_version, cuda, triton_version]
     f = [x.rsplit("+fix=", 1)[0] + f"+fix={fix}" if x.startswith("today=") else x for x in f]
     return "|".join(f[:2] + [f"power_w={c['power_w']}", f"driver={c['driver']}"] + f[3:])
 
@@ -737,100 +695,82 @@ def _seed_shipped(monkeypatch, doc, ckey):
     table: dict = {}
     _env(monkeypatch, table)
     monkeypatch.setattr(g8, "_cut_cache_key", lambda index: ckey)
-    return pre.seed(0, image_load = True), table
-
-
-@pytest.mark.parametrize("installer", sorted(_INSTALLER_SPECS))
-def test_every_shipped_card_has_a_table_for_the_torch_new_installs_get(
-    monkeypatch, card, installer
-):
-    """A new default torch orphans every table without an error: the first session races again. Race the cards on the
-    new build and ship those tables, or list the build in ``_SAME_KERNELS`` once a card showed the ranking holds."""
-    docs = {tuple(d["key"].split("|")[:3]): d for _, d in _shipped_from(SHIPPED_DIR)}
-    assert docs
-    for torch_version, triton_version in _new_install_builds(installer):
-        # the sm_8x prefetch fix installs from Triton 3.8 on
-        fix = tuple(map(int, triton_version.split(".")[:2])) >= (3, 8)
-        for who, doc in docs.items():
-            ckey = _card_key(doc, torch_version, triton_version, fix)
-            n, _ = _seed_shipped(monkeypatch, doc, ckey)
-            assert n, (
-                f"{installer} gives new homes torch {torch_version} with Triton {triton_version}: "
-                f"no pre-raced table matches {who} there"
-            )
-
-
-@pytest.mark.parametrize("torch_version", ["2.14.0+cu130", "2.14.1+cu130"])
-@pytest.mark.parametrize("name", [p.name for p in sorted(SHIPPED_DIR.glob("*.json"))])
-def test_a_table_seeds_a_build_that_races_the_same_kernels(monkeypatch, card, name, torch_version):
-    doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
-    ckey = _card_key(doc, torch_version, "3.8.0", True)
-    # the card's own table for this build when one ships, else the one raced on 2.13.0
-    keys = [ckey, _card_key(doc, "2.13.0+cu130", "3.7.1", False)]
-    docs = {d["key"]: d for _, d in _shipped_from(SHIPPED_DIR)}
-    doc = next(
-        docs[k] for k in (pre.seed_key(c, doc["card"]["mem_gib"]) for c in keys) if k in docs
-    )
-    n, table = _seed_shipped(monkeypatch, doc, ckey)
-    # stored under this build's own key: the card's step check, its vetoes and the kill switch work as on any seed
-    assert n == len(doc["race"]) and table[ckey] == doc["race"]
-    assert set(table) == {ckey, g8._rows_cache_key(ckey), pre.provenance_key(ckey)}
-    monkeypatch.setenv(pre.PRERACED_ENV, "0")
-    assert pre.seed(0, image_load = True) == 0 and not table.get(ckey)
+    pre.seed(0, image_load = True)
+    return table
 
 
 @pytest.mark.parametrize(
-    "torch_version, triton_version, fix, edit",
+    "build, cards",
     [
-        ("2.15.0+cu130", "3.8.0", True, None),
-        ("2.14.1+cu130", "3.9.0", True, None),
-        ("2.14.1+cu130", "3.8.0", False, None),
-        ("2.14.1+cu132", "3.8.0", True, None),
-        ("2.14.1", "3.8.0", True, None),
-        ("2.14.0.dev20260801+cu130", "3.8.0", True, None),
-        ("2.14.1+cu130", "3.8.0", True, ("|9c9621df2de3f0f72149", "|another_library_or_race_code")),
-        ("2.14.1+cu130", "3.8.0", True, ("|13.0|", "|13.2|")),
-        ("2.14.1+cu130", "3.8.0", True, ("quick=True", "quick=False")),
-        ("2.14.1+cu130", "3.8.0", True, ("(256, 128, 128, 8, 8, 3)", "(256, 64, 128, 8, 8, 3)")),
-        ("2.14.1+cu130", "3.8.0", True, ("RTX 4090", "RTX 4080")),
+        (_2_13, {"RTX 3090", "RTX 4090", "L4", "RTX 6000 Ada Generation"}),
+        (_2_14, {"RTX 4090"}),
+        (("2.14.0+cu130", "13.0", "3.8.0", True), set()),
+        (("2.14.2+cu130", "13.0", "3.8.0", True), set()),
+        (("2.14.1+cu132", "13.2", "3.8.0", True), set()),
+        (("2.14.1+cu130", "13.0", "3.7.1", False), set()),
+        (("2.14.1+cu130", "13.0", "3.8.0", False), set()),
+        (("2.15.0+cu130", "13.0", "3.9.0", True), set()),
+        (("3.0.0.dev20270101+cu140", "14.0", "4.0.0", True), set()),
     ],
 )
-def test_any_other_difference_still_races(
-    monkeypatch, card, torch_version, triton_version, fix, edit
-):
-    doc = json.loads(
-        (SHIPPED_DIR / "geforce_rtx_4090_24g_0a8ba44476.json").read_text(encoding = "utf-8")
+def test_a_shipped_table_serves_only_the_build_it_was_raced_on(monkeypatch, card, build, cards):
+    docs = [json.loads(p.read_text(encoding = "utf-8")) for p in sorted(SHIPPED_DIR.glob("*.json"))]
+    raced_on = {d["key"]: d for d in docs}
+    served = set()
+    for doc in docs:
+        ckey = _key_on(doc, *build)
+        table = _seed_shipped(monkeypatch, doc, ckey)
+        if table:
+            served.add(doc["card"]["name"].replace("NVIDIA ", "").replace("GeForce ", ""))
+            assert table[ckey] == raced_on[pre.seed_key(ckey, doc["card"]["mem_gib"])]["race"]
+    assert served == cards
+
+
+@pytest.mark.parametrize(
+    "was, now",
+    [
+        ("|9c9621df2de3f0f72149", "|another_library_or_race_code"),
+        ("(256, 128, 128, 8, 8, 3)", "(256, 64, 128, 8, 8, 3)"),
+        ("RTX 4090", "RTX 4080"),
+        ("|8.9|", "|9.0|"),
+    ],
+)
+def test_the_torch_2_14_table_serves_no_other_card_or_library(monkeypatch, card, was, now):
+    name = "geforce_rtx_4090_24g_6a5dbf61bf.json"
+    doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
+    ckey = _key_on(doc, *_2_14)
+    assert was in ckey and _seed_shipped(monkeypatch, doc, ckey)
+    assert _seed_shipped(monkeypatch, doc, ckey.replace(was, now)) == {}
+
+
+@pytest.mark.parametrize("damage", ["no_folder", "empty", "cut_short", "not_text", "unknown_tile"])
+def test_a_missing_or_damaged_table_runs_the_triton_kernel(monkeypatch, card, damage):
+    doc = _doc(pre.seed_key(CKEY, 24))
+    if damage == "unknown_tile":
+        doc["race"][SKEY]["4224"] = 99
+    _ship(card, doc)
+    path = card / "t0.json"
+    raw = path.read_bytes()
+    if damage == "no_folder":
+        monkeypatch.setattr(pre, "_DIR", card / "gone")
+    elif damage != "unknown_tile":
+        path.write_bytes(
+            {"empty": b"", "cut_short": raw[:-20], "not_text": b"\xff\xfe" + raw}[damage]
+        )
+    pre.tables.cache_clear()
+    raced = _load(monkeypatch, {})
+    assert _image_load(0, [_rec()]) == {} and g8._cutlass_tile(0, *_call(4176)) is None
+    assert raced == [] and defer.status()["state"] == "pending"
+
+
+@pytest.mark.parametrize("tile", [99, -1, "8", 8.5])
+def test_the_race_cache_in_the_users_folder_serves_only_probed_tiles(monkeypatch, card, tile):
+    _load(
+        monkeypatch,
+        {CKEY: {SKEY: dict(SEED_HIT, **{"4224": tile})}, CKEY + "|rows": {SKEY: [4224]}},
     )
-    ckey = _card_key(doc, torch_version, triton_version, fix)
-    if edit:
-        assert edit[0] in ckey
-        ckey = ckey.replace(*edit)
-    n, table = _seed_shipped(monkeypatch, doc, ckey)
-    assert n == 0 and table == {}
-
-
-def test_a_table_raced_on_the_build_itself_wins(monkeypatch, card):
-    doc = json.loads(
-        (SHIPPED_DIR / "geforce_rtx_4090_24g_0a8ba44476.json").read_text(encoding = "utf-8")
-    )
-    ckey = _card_key(doc, "2.14.1+cu130", "3.8.0", True)
-    skey = next(iter(doc["race"]))
-    own = dict(
-        doc,
-        key = pre.seed_key(ckey, 24),
-        race = {skey: {"512": 1, "4096": 2, "16384": 4}},
-        rows = {},
-    )
-    _ship(card, doc, own)
-    assert pre.find(own["key"])[1]["race"] == own["race"]
-    assert pre.find(doc["key"])[1]["race"] == doc["race"]
-
-
-def test_every_listed_build_has_a_table():
-    """An entry whose raced build ships no table does nothing."""
-    built = {tuple(d["key"].split("|")[3:6]) for _, d in _shipped_from(SHIPPED_DIR)}
-    for _, raced in pre._SAME_KERNELS:
-        assert raced[:3] in built, raced
+    _image_load(0, [_rec()])
+    assert g8._cutlass_tile(0, *_call(4176)) is None and defer.status()["state"] == "pending"
 
 
 _FLUX2_KLEIN_4B = ((27648, 3072), (3072, 12288), (3072, 7680))
