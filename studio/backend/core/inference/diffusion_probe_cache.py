@@ -126,7 +126,6 @@ _TRITON_DISTS = (
 
 
 def _triton_off() -> bool:
-    """Studio runs without Triton (Windows refused it, or no C compiler): its races had other candidates."""
     try:
         from .._triton_guard import triton_off_reason
         return triton_off_reason() is not None

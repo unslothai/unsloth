@@ -456,7 +456,6 @@ out(verdict = guard.ensure_triton_builds(), builds = len(builds), kept = sys.mod
     assert got == {"verdict": True, "builds": 0, "kept": True}
 
 
-# Smart App Control refuses a new, unsigned library now and then; {refuse} says which loads fail here.
 _REFUSED = (
     _STUB_TRITON
     + """
@@ -632,7 +631,6 @@ def test_results_measured_without_triton_are_kept_apart():
     reason = "compiles Triton's helper with the host's compiler",
 )
 def test_studio_itself_goes_on_without_a_refused_helper(tmp_path):
-    """From Studio's own startup call to the kernel launch: only the refusal is made up."""
     pytest.importorskip("triton")
     got = _run(
         """

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/_triton_ctypes_helper.py against a driver that only writes down what it was given. No GPU."""
-
 import ctypes
 import importlib.util
 import math
@@ -119,7 +117,7 @@ def test_every_argument_type_arrives_as_the_compiled_helper_passes_it(helper):
     got = _launch(helper, names, values)
     read = [struct.unpack_from(f, raw)[0] for f, raw in zip(formats, got)]
     assert read == list(expected)
-    assert [struct.unpack("<Q", raw)[0] for raw in got[-2:]] == [0, 5]  # the two scratch buffers
+    assert [struct.unpack("<Q", raw)[0] for raw in got[-2:]] == [0, 5]
     bf16 = _launch(helper, ["bf16"], [1.5])[0]
     assert struct.unpack("<f", b"\0\0" + bf16[:2])[0] == 1.5
 
@@ -177,7 +175,7 @@ def test_threads_do_not_share_their_arguments(helper):
     inside, wrong = threading.Barrier(4, timeout = 30), []
 
     def slow(config, function, parameters, extra):
-        inside.wait()  # every thread has filled its arguments
+        inside.wait()
         address = ctypes.c_uint64.from_address(parameters).value
         if ctypes.c_uint64.from_address(address).value != function:
             wrong.append(function)

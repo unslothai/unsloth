@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Triton's ``cuda_utils`` and ``hip_utils`` (backends/*/driver.c, Triton 3.7 to 3.9) in Python, on ctypes.
-
-Triton compiles that helper on this PC, so it is a new unsigned library that Smart App Control may refuse, and without
-it no kernel starts. Nothing is built here: the card's own driver library, which torch has loaded already, is called.
-Standard library only: Studio loads this file by path."""
+"""Triton's cuda_utils and hip_utils on ctypes. Standard library only: Studio loads this file by path."""
 
 import contextlib
 import ctypes
@@ -50,7 +46,7 @@ _MASKS = {
     9: 0xFFFFFFFFFFFFFFFF,
 }
 _u64 = ctypes.c_uint64
-_CONFIG = struct.Struct("=7I4xQQI4x")  # CUlaunchConfig
+_CONFIG = struct.Struct("=7I4xQQI4x")
 _ATTRIBUTE = struct.Struct("=I4x3I52x")  # CUlaunchAttribute: id, then a 64-byte union
 
 _cuda = None
@@ -232,7 +228,7 @@ def _tensor_map(encode, address, swizzle, elem_size, elem_type, shape, strides, 
         (_u64 * rank)(*sizes),
         (_u64 * rank)(*steps),
         *boxes,
-        ctypes.c_int(0),  # not interleaved
+        ctypes.c_int(0),
         ctypes.c_int(swizzle),
         ctypes.c_int(2),  # CU_TENSOR_MAP_L2_PROMOTION_L2_128B
         ctypes.c_int(1 if padding == 1 else 0),
@@ -365,8 +361,6 @@ def _float_bits(value, kind):
 
 
 class _Plan:
-    """What a launch of one kernel needs every time: its argument kinds and, per thread, the memory for them."""
-
     def __init__(self, annotations, kinds):
         self.annotations, self.kinds = annotations, kinds  # keeps the id used as key taken
         self.nested = any(a.type == ARG_TUPLE for a in annotations)
@@ -469,13 +463,12 @@ def launch(
     if enter_hook is not None:
         enter_hook(launch_metadata)
     config, config_address, attributes, attributes_address = _launch_memory()
-    # kept: the tensor maps, which the driver reads during the launch
     parameters, kept = _parameters(annotations, signature, args, global_scratch, profile_scratch)
     if grid_x * grid_y * grid_z > 0:
         warps, ctas, shared = kernel_metadata
         chosen = []
         if shared > 228 * 1024:
-            chosen.append((18, 3, 0, 0))  # oversized shared memory
+            chosen.append((18, 3, 0, 0))
         if pdl:
             chosen.append((6, 1, 0, 0))
         if cooperative_grid:
@@ -508,8 +501,6 @@ def launch(
 
 
 class _Hip:
-    """``hip_utils``, on the HIP library Triton names."""
-
     def __init__(self, path):
         lib = ctypes.CDLL(path)
         lib.hipGetErrorString.argtypes, lib.hipGetErrorString.restype = (
@@ -561,7 +552,7 @@ class _Hip:
         )
         self.check(self.lib.hipModuleGetFunction(ctypes.byref(function), module, name.encode()))
         found = []
-        for attribute in (4, 3, 0):  # registers, local bytes, threads per block
+        for attribute in (4, 3, 0):
             value = ctypes.c_int()
             self.lib.hipFuncGetAttribute(ctypes.byref(value), attribute, function)
             found.append(value.value)
@@ -664,7 +655,6 @@ _BACKENDS = {
 
 
 def install(name):
-    """``name`` (cuda_utils or hip_utils) comes from here instead of the C compiler. False: not for this Triton."""
     try:
         backend, launch_format, known, build = _BACKENDS[name]
         version = tuple(map(int, importlib.import_module("triton").__version__.split(".")[:2]))
@@ -702,7 +692,6 @@ def install(name):
 
 @contextlib.contextmanager
 def without_waiting(refusals):
-    """``refusals`` (_windows_refused_libraries.py) asks for a refused file once more, but not for up to 30 seconds."""
     before, refusals.WAITS = refusals.WAITS, (0.0,)
     try:
         yield
@@ -716,7 +705,7 @@ def _active_driver():
 
 
 def start_driver(refusals, build = _active_driver):
-    """Create Triton's driver. True: Windows refused the library Triton compiled, and this file does its work.
+    """Create Triton's driver. True only if Windows refused the library Triton compiled and this file replaced it.
 
     Raises what Triton raises. A Triton this file does not know gets the usual waiting time for its library."""
     try:

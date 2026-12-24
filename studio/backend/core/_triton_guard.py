@@ -4,8 +4,7 @@
 """One check per process that Triton can build its C helper here; if it cannot, every Triton path takes its plain code.
 
 No kernel starts without that helper (``cuda_utils`` / ``hip_utils``, built with the C compiler and Python.h, then
-cached on disk), so the check is work the first kernel does anyway. On Windows, Smart App Control may refuse to load
-that new, unsigned library: unsloth/_triton_ctypes_helper.py then does its work, and Triton stays on."""
+cached on disk), so the check is work the first kernel does anyway."""
 
 from __future__ import annotations
 
@@ -126,7 +125,6 @@ def _compiler_error() -> str | None:
 
 
 def _refusals():
-    """unsloth/_windows_refused_libraries.py as this process loaded it, or None (not Windows)."""
     for name in ("_unsloth_windows_refused_libraries", "unsloth._windows_refused_libraries"):
         if sys.modules.get(name) is not None:
             return sys.modules[name]
@@ -164,7 +162,6 @@ def _start_driver() -> None:
 
 
 def _load_kernel_compiler() -> None:
-    """The unsigned file beside libtriton that the first kernel needs: ptxas on NVIDIA, a DLL on AMD (Triton 3.9)."""
     import torch  # noqa: PLC0415
 
     if getattr(torch.version, "hip", None):
@@ -205,7 +202,7 @@ def _kernel_compiler_refused() -> BaseException | None:
     try:
         from utils.paths.storage_roots import cache_root  # noqa: PLC0415
         mark = os.path.join(str(cache_root()), "triton_compiler_refused")
-    except Exception:  # noqa: BLE001 - then it waits again
+    except Exception:  # noqa: BLE001
         mark = os.devnull
     import triton  # noqa: PLC0415
 
@@ -229,7 +226,7 @@ def _kernel_compiler_refused() -> BaseException | None:
         helper = _helper() if known else None
         with contextlib.nullcontext() if helper is None else helper.without_waiting(refusals):
             load()
-    except Exception as exc:  # noqa: BLE001 - any other error is left to the first kernel
+    except Exception as exc:  # noqa: BLE001
         if not refusals.came_from_refusal(exc):
             return None
         with contextlib.suppress(OSError):
