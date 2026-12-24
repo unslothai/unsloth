@@ -43,8 +43,6 @@ def test_a_gigabyte_fake_file_allocates_almost_nothing(tmp_path):
 
 
 def _growing_truncates(source: str) -> list[int]:
-    """Lines with a ``truncate`` that may extend a file to 64 MiB or more. A size computed with ``-`` or ``//``
-    cuts a file short."""
     lines = []
     for node in ast.walk(ast.parse(source)):
         if not (isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "truncate"):
@@ -61,8 +59,6 @@ def _growing_truncates(source: str) -> list[int]:
 
 
 def test_no_test_extends_a_big_file_with_truncate():
-    """On Windows it writes every byte: 14 cases with a 31 GB fake model each filled the runner's disk, and every
-    test after them failed. ``extend_sparse`` costs nothing."""
     found = []
     for path in sorted(Path(__file__).parent.rglob("*.py")):
         source = path.read_text(encoding = "utf-8")

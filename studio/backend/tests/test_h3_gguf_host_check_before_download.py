@@ -193,7 +193,7 @@ def test_the_hub_is_asked_once_and_never_for_cached_or_offline_files(host, monke
     def cached(repo, name):
         path = tmp_path / name.replace("/", "_")
         with open(path, "wb") as f:
-            extend_sparse(f, FILES[name])  # sparse
+            extend_sparse(f, FILES[name])
         return str(path)
 
     monkeypatch.setattr(gpu_residency, "_cached_pick", cached)

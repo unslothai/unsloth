@@ -3322,7 +3322,7 @@ def test_incident_r6_upsampler_never_starts_split_on_small_cards(family, monkeyp
 
     model = tmp_path / "Qwen3.5-9B-UD-Q4_K_XL.gguf"
     with open(model, "wb") as fh:
-        extend_sparse(fh, 6 * 1024**3)  # sparse: only its size is read
+        extend_sparse(fh, 6 * 1024**3)
     state = {"free": 0, "argv": []}
 
     class _Started(Exception):
