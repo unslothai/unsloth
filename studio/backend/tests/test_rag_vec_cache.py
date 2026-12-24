@@ -110,6 +110,22 @@ def test_cache_matches_vec0_on_unnormalised_nan_zero_and_tied_rows(
     assert "d:5" not in {c for c, _ in got} and "d:9" not in {c for c, _ in got}
 
 
+@pytest.mark.parametrize("block", [None, 32], ids = ["one-block", "many-blocks"])
+def test_exact_cache_keeps_tied_hits_stable_across_result_counts(rag_conn, monkeypatch, block):
+    if block is not None:
+        monkeypatch.setattr(vec_cache, "_BLOCK", block)
+    query, tied = np.eye(DIM, dtype = np.float32)[:2]
+    rows = np.tile(tied, (256, 1))
+    rows[0] = -query
+    rows[100] = query
+    _add(rag_conn, "kb_a", "d", rows)
+
+    _warm(rag_conn, "kb_a", query, monkeypatch)
+    full = _hit(rag_conn, "kb_a", query, len(rows), monkeypatch)
+    assert full[:5] == [("d:100", 1.0), ("d:1", 0.0), ("d:2", 0.0), ("d:3", 0.0), ("d:4", 0.0)]
+    assert _hit(rag_conn, "kb_a", query, 5, monkeypatch) == full[:5]
+
+
 def test_zero_query_returns_nothing_on_both_paths(rag_conn, monkeypatch):
     _add(rag_conn, "kb_a", "d", _vectors(20))
     _warm(rag_conn, "kb_a", _vectors(1)[0], monkeypatch)
