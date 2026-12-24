@@ -24,8 +24,10 @@ def _set(
     cpus,
     env,
     platform = "linux",
+    quota = None,
 ):
     module = _module()
+    monkeypatch.setattr(module, "_cpu_quota", lambda: quota)
     monkeypatch.setattr(module, "_usable_cpus", lambda: cpus)
     monkeypatch.setattr(module.sys, "platform", platform)
     module.build_gpu_code_on_several_threads(env)
@@ -49,6 +51,59 @@ def test_a_users_value_wins(monkeypatch, value):
 )
 def test_the_processes_of_one_launch_share_the_cpus(monkeypatch, ranks, expected):
     assert _set(monkeypatch, 24, {"LOCAL_WORLD_SIZE": ranks}) == expected
+
+
+@pytest.mark.parametrize(
+    ("quota", "env", "expected"),
+    [
+        (6.5, {}, "2"),
+        (0.5, {}, None),
+        (128.0, {}, "8"),
+        (24.0, {"LOCAL_WORLD_SIZE": "4"}, "2"),
+        (None, {"UNSLOTH_CPU_THREADS": "3"}, "3"),
+        (None, {"UNSLOTH_CPU_THREADS": "1"}, None),
+        (None, {"UNSLOTH_CPU_THREADS": "junk"}, "8"),
+    ],
+)
+def test_a_container_limit_and_unsloth_cpu_threads_lower_it(monkeypatch, quota, env, expected):
+    assert _set(monkeypatch, 64, env, quota = quota) == expected
+
+
+@pytest.mark.parametrize(
+    ("own", "files", "expected"),
+    [
+        ("0::/pod/box", {"pod/cpu.max": "150000 100000", "pod/box/cpu.max": "max 100000"}, 1.5),
+        ("0::/../other", {"cpu.max": "400000 100000"}, 4.0),
+        ("0::/", {"cpu.max": "max 100000"}, None),
+        (
+            "4:cpu,cpuacct:/docker/id\n0::/",
+            {"cpu/cpu.cfs_quota_us": "200000", "cpu/cpu.cfs_period_us": "100000"},
+            2.0,
+        ),
+        ("4:cpu:/", {"cpu/cpu.cfs_quota_us": "-1", "cpu/cpu.cfs_period_us": "100000"}, None),
+        ("junk", {}, None),
+    ],
+)
+def test_reads_the_container_limit(tmp_path, own, files, expected):
+    (tmp_path / "self").write_text(own + "\n", encoding = "utf-8")
+    for name, text in files.items():
+        path = tmp_path / "cgroup" / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(text + "\n", encoding = "utf-8")
+    assert _module()._cpu_quota(str(tmp_path / "cgroup"), str(tmp_path / "self")) == expected
+
+
+def test_an_unreadable_cpu_count_does_not_stop_the_import(monkeypatch):
+    module = _module()
+
+    def refused(*_):
+        raise OSError("refused")
+
+    monkeypatch.setattr(module.os, "process_cpu_count", refused, raising = False)
+    monkeypatch.setattr(module.os, "sched_getaffinity", refused, raising = False)
+    monkeypatch.setattr(module.os, "cpu_count", lambda: None)
+    monkeypatch.setattr(module, "_cpu_quota", lambda: None)
+    assert module.build_gpu_code_on_several_threads({}) is None
 
 
 def test_not_on_a_mac(monkeypatch):
