@@ -29,7 +29,7 @@ def _llama():
             num_attention_heads = 4,
             num_key_value_heads = 2,
             max_position_embeddings = 64,
-            attn_implementation = "eager",
+            attn_implementation = "sdpa",  # eager in float64: NaN where a left padded row sees nothing
         )
     )
 
