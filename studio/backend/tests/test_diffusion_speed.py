@@ -633,21 +633,37 @@ def test_speed_default_respects_family_cudnn_benchmark_opt_out(monkeypatch):
     assert applied["cudnn_benchmark"] is True and torch.backends.cudnn.benchmark is True
 
 
-def test_cudnn_benchmark_opt_out_image_families():
-    from core.inference.diffusion_families import _FAMILIES
-    off = {fam.name for fam in _FAMILIES if not fam.cudnn_benchmark}
-    assert off == {
-        "qwen-image",
-        "qwen-image-edit",
-        "qwen-image-layered",
-        "flux.1",
-        "flux.1-kontext",
-        "flux.2-dev",
-        "flux.2-klein",
-        "z-image",
-        "sdxl",
-        "moss-image",
-    }
+def test_minimax_h3_video_holds_cudnn_benchmark_off(monkeypatch):
+    # The Qwen3-VL conditioner's Conv3d patch embed reads the reference clip: a per-process cudnn.benchmark pick there
+    # rendered two clip families for one seed across fresh processes (G4), so the family keeps the flag off.
+    from core.inference.video_families import _FAMILIES
+
+    fam = next(f for f in _FAMILIES if f.name == "minimax-h3")
+    assert fam.cudnn_benchmark is False
+    torch = _stub_torch(monkeypatch)
+    applied = apply_speed_optims(
+        _Pipe(with_compile = True), _target(), is_gguf = False, family = fam, speed_mode = SPEED_DEFAULT
+    )
+    assert applied["cudnn_benchmark"] is False
+    assert torch.backends.cudnn.benchmark is False
+
+
+def test_only_hunyuanimage_turns_cudnn_benchmark_on(monkeypatch):
+    # Anima on an RTX Spark: 4 fresh servers with it on decoded one seed's latent several ways, 4 with it off one way.
+    from core.inference.diffusion_families import _FAMILIES, DiffusionFamily
+    assert DiffusionFamily.cudnn_benchmark is False
+    for fam in _FAMILIES:
+        torch = _stub_torch(monkeypatch)
+        applied = apply_speed_optims(
+            _Pipe(with_compile = True),
+            _target(),
+            is_gguf = False,
+            family = fam,
+            speed_mode = SPEED_DEFAULT,
+        )
+        on = fam.name == "hunyuanimage-2.1"  # its VAE decodes slower with it off
+        assert applied["cudnn_benchmark"] is on, fam.name
+        assert torch.backends.cudnn.benchmark is on, fam.name
 
 
 # Repos whose VAE decode of one latent split across fresh B200 processes with cudnn.benchmark on.
@@ -2426,6 +2442,28 @@ def test_compile_dynamic_is_the_value_the_cache_fingerprint_keys_on():
     assert ds_mod.compile_dynamic(None, True) is True
 
 
+def test_dense_qwen_image_21_compiles_with_automatic_dynamic(monkeypatch):
+    from core.inference import diffusion_dynamic_text as dt
+
+    monkeypatch.setattr(dt, "supported", lambda: True)
+    monkeypatch.delenv(ds_mod.AUTO_DYNAMIC_DENSE_ENV, raising = False)
+    QwenImage21Transformer2DModel = type(
+        "QwenImage21Transformer2DModel", (), {"parameters": lambda self: iter([object()])}
+    )
+    Flux3Transformer2DModel = type(
+        "Flux3Transformer2DModel", (), {"parameters": lambda self: iter([object()])}
+    )
+    q21 = QwenImage21Transformer2DModel()
+    assert ds_mod.compile_dynamic(q21, True) is None
+    assert ds_mod.compile_dynamic(q21, False) is False
+    assert ds_mod.compile_dynamic(Flux3Transformer2DModel(), True) is True
+    monkeypatch.setenv(ds_mod.AUTO_DYNAMIC_DENSE_ENV, "0")
+    assert ds_mod.compile_dynamic(q21, True) is True
+    monkeypatch.delenv(ds_mod.AUTO_DYNAMIC_DENSE_ENV)
+    monkeypatch.setattr(dt, "supported", lambda: False)
+    assert ds_mod.compile_dynamic(q21, True) is True
+
+
 def test_max_tier_compiles_torchao_dit_with_automatic_dynamic(monkeypatch):
     _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)
@@ -3393,4 +3431,30 @@ def test_the_load_races_int8_attention_by_the_unset_speed_rule():
     ]
     assert loads == ["int8_attention_speed_active(speed_mode, effective_speed, speed_deferred)"]
     unset = [ast.unparse(k.value) for c in calls for k in c.keywords if k.arg == "speed_unset_only"]
-    assert unset == ["effective_speed == SPEED_OFF"]
+    # taken before an int8 load on a T4 may turn the unset speed into `eager` (test_diffusion_fp16_card_auto_eager)
+    assert unset == ["unset_speed_only"]
+
+
+class WanRMS_norm:
+    channel_first, scale, gamma, bias = True, 4.0, None, 0.0
+
+    def forward(self, x):
+        return x
+
+
+@pytest.mark.parametrize("speed_mode", [SPEED_OFF, SPEED_DEFAULT])
+@pytest.mark.parametrize("backend, device", [("mps", "mps"), ("cuda", "cuda"), ("rocm", "cuda")])
+def test_mps_vae_rms_norm_installs_on_mps_in_every_mode(monkeypatch, speed_mode, backend, device):
+    # bit-identical, so `off` installs it as well; never off MPS
+    _stub_torch(monkeypatch)
+    monkeypatch.setattr("core.inference.diffusion_vae_rms_mps._stock_upcasts", lambda m: True)
+    pipe = _Pipe(with_compile = True)
+    norm = WanRMS_norm()
+    pipe.vae.modules = lambda: iter([pipe.vae, norm])
+    target = _target(device = device)
+    target.backend = backend
+    applied = apply_speed_optims(
+        pipe, target, is_gguf = False, family = _family(), speed_mode = speed_mode
+    )
+    assert applied.get("vae_rms_mps", False) is (backend == "mps")
+    assert ("forward" in vars(norm)) is (backend == "mps")

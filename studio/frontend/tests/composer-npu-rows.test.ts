@@ -9,7 +9,9 @@ import type * as NpuApi from "../src/features/npu/api.ts";
 import * as displayName from "../src/features/npu/display-name.ts";
 import * as runtimeVersions from "../src/features/npu/runtime-versions.ts";
 import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
+import * as searchMatch from "../src/lib/search-match.ts";
 import * as sseJsonEvents from "../src/lib/sse-json-events.ts";
+import { enText } from "./helpers/en-text.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const api = loadWithStubs<typeof NpuApi>(
@@ -18,11 +20,15 @@ const api = loadWithStubs<typeof NpuApi>(
     "@/features/auth/api": { authFetch: async () => new Response(null) },
     "@/lib/format-fastapi-error": formatFastApiError,
     "./display-name": displayName,
+    "@/lib/search-match": searchMatch,
     "@/lib/sse-json-events": sseJsonEvents,
+    "@/i18n": { translate: enText },
     "./runtime-versions": runtimeVersions,
   },
 );
-const { npuPickerRows } = loadWithStubs<typeof NpuRows>(
+const { npuMarkOwner, npuNoticeShown, npuPickerRows } = loadWithStubs<
+  typeof NpuRows
+>(
   new URL(
     "../src/components/assistant-ui/composer-model-picker/npu-rows.ts",
     import.meta.url,
@@ -129,5 +135,46 @@ test("On Device's Recent sort keeps never-loaded NPU rows in the Hub's order", (
       row.id === loaded ? 1 : 0,
     )[0].id,
     loaded,
+  );
+});
+
+test("an NPU row is marked by its repo's Hugging Face org, not a letter", () => {
+  const rows = npuPickerRows(backend, true);
+  const named = rows.find((row) => row.npu.hf_repo);
+  assert.equal(npuMarkOwner(named), "FastFlowLM");
+  assert.equal(npuMarkOwner({ kind: "npu", npu: { hf_repo: null } }), "FastFlowLM");
+  assert.equal(
+    npuMarkOwner({ kind: "npu", npu: { hf_repo: "amd/Some-Model-NPU2" } }),
+    "amd",
+  );
+  // The chip's loaded model has only its `lemonade:` path.
+  assert.equal(
+    npuMarkOwner({ kind: "loaded", id: "lemonade:qwen3.6-moe-35b-a3b-FLM" }),
+    "FastFlowLM",
+  );
+  assert.equal(npuMarkOwner({ kind: "hub", id: "unsloth/Qwen3-4B-GGUF" }), null);
+});
+
+test("Discover keeps the NPU notice while a ready runtime lists its models or when listing fails", () => {
+  assert.equal(npuNoticeShown(null), false);
+  assert.equal(
+    npuNoticeShown({ ready: false, listError: null, models: null }),
+    true,
+  );
+  assert.equal(
+    npuNoticeShown({ ready: true, listError: null, models: null }),
+    true,
+  );
+  assert.equal(
+    npuNoticeShown({ ready: true, listError: null, models: [] }),
+    false,
+  );
+  assert.equal(
+    npuNoticeShown({
+      ready: true,
+      listError: "Listing NPU models failed",
+      models: null,
+    }),
+    true,
   );
 });

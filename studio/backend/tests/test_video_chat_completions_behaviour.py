@@ -7,7 +7,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import json
 import re
+
+import httpx
 import pytest
 
 pytest.importorskip("torch")
@@ -158,8 +161,7 @@ def test_a_clip_reaches_llama_server_as_input_video(monkeypatch, url, expected):
 
 
 def test_the_translated_part_is_the_only_video_key_left(monkeypatch):
-    """A part left spelled video_url would be refused by llama-server as an unsupported type:
-    it accepts image_url, input_audio and input_video, and nothing else."""
+    """llama-server refuses video_url; it accepts only image_url, input_audio and input_video."""
     backend = _VideoGguf()
     with _client(monkeypatch, backend) as client:
         client.post("/v1/chat/completions", json = _part_body(_DATA_URI))
@@ -191,8 +193,7 @@ def test_every_clip_in_a_turn_is_translated(monkeypatch):
 
 
 def test_a_clip_in_an_older_turn_is_translated_too(monkeypatch):
-    """_inject_video_part only ever touches the newest user turn, so a parts-carried clip on an
-    earlier turn would otherwise reach llama-server still spelled video_url."""
+    """_inject_video_part only touches the newest user turn; older clips would stay video_url."""
     backend = _VideoGguf()
     body = {
         "model": "test/model.gguf",
@@ -332,8 +333,7 @@ def test_every_clip_is_served_in_request_order_on_a_non_gguf_backend():
 
 
 def test_an_unsupported_scheme_is_refused_on_the_non_gguf_path_too():
-    """_request_video_rejection runs only when a pre-switch validation happens, so with
-    auto-switch off a file:// clip reached the backend and was decoded as base64."""
+    """Auto-switch off skips the pre-switch check, so file-scheme clips were decoded as base64."""
     from fastapi import HTTPException
     from models.inference import ChatCompletionRequest
 
@@ -345,8 +345,7 @@ def test_an_unsupported_scheme_is_refused_on_the_non_gguf_path_too():
 
 
 def test_admission_compacts_a_clip_after_translation_too():
-    """The server-side tool loop recosts the conversation after _translate_video_parts has
-    renamed the part, so matching video_url alone priced the payload as dense prompt text."""
+    """Recosting runs after translation; matching video_url alone priced clips as dense text."""
     import copy
 
     big = "data:video/mp4;base64," + "A" * 40_000
@@ -370,8 +369,7 @@ def test_admission_compacts_a_clip_after_translation_too():
 
 
 def test_a_remote_clip_is_refused_on_a_non_gguf_backend():
-    """Only llama-server fetches a clip for itself. A transformers or MLX model is handed bytes,
-    so forwarding the URL would feed it the text of the URL instead of the video."""
+    """Only llama-server fetches URLs; transformers and MLX need bytes, not the URL text."""
     from fastapi import HTTPException
     from models.inference import ChatCompletionRequest
 
@@ -406,8 +404,7 @@ def test_a_bare_path_is_refused_without_naming_a_scheme(monkeypatch):
 
 
 def test_bare_base64_is_not_mistaken_for_a_scheme(monkeypatch):
-    """':' is not in the base64 alphabet, which is what separates a URL from payload. A scheme
-    check that scanned the whole string would refuse legitimate clips."""
+    """Only ':' marks a scheme (not in base64); scanning the whole string refuses real clips."""
     backend = _VideoGguf()
     with _client(monkeypatch, backend) as client:
         response = client.post("/v1/chat/completions", json = _part_body("QUJDREVGR0hJSktM"))
@@ -524,26 +521,189 @@ def test_the_speech_route_still_speaks_a_plain_text_turn(monkeypatch):
     assert "Video input is not supported here" not in _detail(response)
 
 
+_CLIENT_TOOL = {
+    "type": "function",
+    "function": {"name": "cut_scene", "parameters": {"type": "object", "properties": {}}},
+}
+
+
+class _ToolGguf(_VideoGguf):
+    supports_tools = True
+    base_url = "http://llama.test"
+    context_length = 8192
+
+    def _request_reasoning_kwargs(self, *_args, **_kwargs):
+        return None
+
+
+def _capture_upstream(monkeypatch):
+    sent = []
+
+    async def _post(_self, body, **_kwargs):
+        sent.append(json.loads(json.dumps(body)))
+        reply = {"role": "assistant", "content": "ok"}
+        return httpx.Response(
+            200, json = {"choices": [{"index": 0, "message": reply, "finish_reason": "stop"}]}
+        )
+
+    monkeypatch.setattr(inference_route._LlamaUpstream, "post", _post)
+    return sent
+
+
+_GUIDED = {"response_format": {"type": "json_object"}}
+
+
+@pytest.mark.parametrize("extra", [{"tools": [_CLIENT_TOOL]}, _GUIDED])
 @pytest.mark.parametrize("body", [_part_body(_DATA_URI), _field_body()])
-def test_the_tool_passthrough_path_refuses_either_spelling(monkeypatch, body):
-    """That branch forwards an explicit field list, so the clip would be dropped silently."""
+def test_a_clip_reaches_llama_server_beside_client_tools(monkeypatch, body, extra):
+    """Regression for #24921."""
+    sent = _capture_upstream(monkeypatch)
+    with _client(monkeypatch, _ToolGguf()) as client:
+        response = client.post("/v1/chat/completions", json = {**body, **extra})
+    assert response.status_code == 200, response.text
+    (request,) = sent
+    parts = [m for m in request["messages"] if m["role"] == "user"][-1]["content"]
+    videos = [p for p in parts if p["type"] != "text"]
+    assert videos == [{"type": "input_video", "input_video": {"data": _CLIP_B64}}]
+    assert "what happens here?" in [p.get("text") for p in parts]
+    assert "video_base64" not in request
+    if "tools" in extra:
+        assert request["tools"][0]["function"]["name"] == "cut_scene"
+
+
+def test_an_earlier_clip_stays_on_its_turn_after_a_tool_call(monkeypatch):
+    sent = _capture_upstream(monkeypatch)
+    call = {"id": "c1", "type": "function", "function": {"name": "cut_scene", "arguments": "{}"}}
     body = {
-        **body,
-        "tools": [
-            {
-                "type": "function",
-                "function": {"name": "f", "parameters": {"type": "object", "properties": {}}},
-            }
-        ],
+        **_part_body(_DATA_URI),
+        "tools": [_CLIENT_TOOL],
     }
-
-    class _ToolGguf(_VideoGguf):
-        supports_tools = True
-
+    body["messages"] = [
+        *body["messages"],
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "cut at 3s"},
+    ]
     with _client(monkeypatch, _ToolGguf()) as client:
         response = client.post("/v1/chat/completions", json = body)
-    assert response.status_code == 400
-    assert "guided decoding" in _detail(response)
+    assert response.status_code == 200, response.text
+    turns = [m for m in sent[0]["messages"] if m["role"] != "system"]
+    assert [m["role"] for m in turns] == ["user", "assistant", "tool"]
+    assert turns[0]["content"][0]["type"] == "input_video"
+
+
+def test_the_tool_path_shrinks_a_clip_once(monkeypatch):
+    sent = _capture_upstream(monkeypatch)
+    shrunk = []
+
+    async def _shrink(clip, _backend):
+        shrunk.append(clip)
+        return "U01BTEw="
+
+    monkeypatch.setattr(inference_route, "_shrink_clip_for_llama", _shrink)
+    with _client(monkeypatch, _ToolGguf()) as client:
+        response = client.post(
+            "/v1/chat/completions", json = _part_body(_DATA_URI, tools = [_CLIENT_TOOL])
+        )
+    assert response.status_code == 200, response.text
+    assert shrunk == [_CLIP_B64]
+    assert sent[0]["messages"][-1]["content"][0]["input_video"] == {"data": "U01BTEw="}
+
+
+@pytest.mark.parametrize(
+    "extra, budget, priced",
+    [({}, 510, 1), ({"enable_thinking": False}, None, 0), ({"grammar": 'root ::= "a"'}, None, 0)],
+)
+def test_the_thinking_budget_counts_a_clip_by_its_tokens(monkeypatch, extra, budget, priced):
+    """By its base64 length, a 1 MB clip would fill the window and leave no room to think."""
+    counted = []
+
+    class _ThinkingGguf(_ToolGguf):
+        supports_reasoning = True
+
+        def _request_reasoning_kwargs(self, enable_thinking, *_args, **_kwargs):
+            return {"enable_thinking": enable_thinking is not False}
+
+        def count_chat_tokens(self, *_args, **_kwargs):
+            return 10
+
+        def video_tokens(self, clip):
+            counted.append(clip)
+            return 500
+
+        def _window_thinking_budget(
+            self,
+            *_args,
+            prompt_tokens = None,
+            **_kwargs,
+        ):
+            return prompt_tokens
+
+    sent = _capture_upstream(monkeypatch)
+    # A server that parks slots admits without the KV budget.
+    monkeypatch.setenv("UNSLOTH_LLAMA_ADMISSION_KV_BUDGET", "0")
+    body = _part_body("data:video/mp4;base64," + "A" * 40_000, **extra)
+    if "grammar" not in extra:
+        body["tools"] = [_CLIENT_TOOL]
+    with _client(monkeypatch, _ThinkingGguf()) as client:
+        response = client.post("/v1/chat/completions", json = body)
+    assert response.status_code == 200, response.text
+    assert sent[0].get("thinking_budget_tokens") == budget
+    assert len(counted) == priced
+
+
+@pytest.mark.parametrize("policy", ["truncate_oldest", "truncate_middle"])
+@pytest.mark.parametrize("price", [{"studio_video_tokens": 500}, {}])
+def test_overflow_trimming_does_not_charge_a_clip_by_its_length(policy, price):
+    def _trim(clip):
+        part = {"type": "input_video", "input_video": {"data": clip}, **price}
+        messages = []
+        for i in range(6):
+            messages += [
+                {"role": "user", "content": f"question {i} " + "word " * 500},
+                {"role": "assistant", "content": f"answer {i} " + "word " * 500},
+            ]
+        body = {"messages": [*messages, {"role": "user", "content": [part]}]}
+        error = "request (9000 tokens) exceeds the available context size (8192 tokens)"
+        assert inference_route._apply_overflow_truncation(body, error, policy)
+        assert body["messages"][-1]["content"] == [part]
+        return [m["content"] for m in body["messages"][:-1]]
+
+    kept = _trim("A" * 1_000_000)
+    assert kept == _trim("A" * 8)
+    assert any("question" in text for text in kept[1:])
+
+
+@pytest.mark.parametrize(
+    "backend, clip, status, words",
+    [
+        (lambda: _ToolGguf(has_video = False), _DATA_URI, 400, "cannot take video input"),
+        (lambda: _ToolGguf(has_video = False, needs_ffmpeg = True), _DATA_URI, 400, "ffmpeg"),
+        (_ToolGguf, _REMOTE, 400, ""),
+        (_ToolGguf, "file:///etc/passwd", 400, "Unsupported video URL scheme"),
+    ],
+)
+def test_the_tool_path_refuses_a_clip_as_the_plain_path_does(
+    monkeypatch, backend, clip, status, words
+):
+    sent = _capture_upstream(monkeypatch)
+    with _client(monkeypatch, backend()) as client:
+        plain = client.post("/v1/chat/completions", json = _part_body(clip))
+        tools = client.post("/v1/chat/completions", json = _part_body(clip, tools = [_CLIENT_TOOL]))
+    assert tools.status_code == plain.status_code == status
+    assert _detail(tools) == _detail(plain)
+    assert words in _detail(tools)
+    assert sent == []
+
+
+def test_the_tool_path_refuses_clips_over_the_forward_budget(monkeypatch):
+    sent = _capture_upstream(monkeypatch)
+    monkeypatch.setattr(inference_route, "_LLAMA_VIDEO_FORWARD_B64_CHARS", 8)
+    with _client(monkeypatch, _ToolGguf()) as client:
+        response = client.post(
+            "/v1/chat/completions", json = _part_body(_DATA_URI, tools = [_CLIENT_TOOL])
+        )
+    assert response.status_code == 413
+    assert sent == []
 
 
 def test_a_durable_chat_run_refuses_a_clip_in_either_spelling():
@@ -582,8 +742,7 @@ def test_a_durable_chat_run_still_takes_a_plain_text_turn():
 
 @pytest.mark.parametrize("role", ["system", "assistant"])
 def test_a_clip_on_a_non_user_turn_is_refused(monkeypatch, role):
-    """OpenAI places media on user turns only, and llama-server renders the marker into whichever
-    turn carried it, so anywhere else the result is template-dependent."""
+    """Media belongs on user turns only, else llama-server output is template-dependent."""
     body = {
         "model": "test/model.gguf",
         "stream": False,
@@ -639,8 +798,7 @@ def test_the_rolling_context_does_not_price_a_clip_as_text():
 
 
 def test_an_unknown_part_type_is_still_refused_by_name(monkeypatch):
-    """video_url used to land here. Registering it must not have widened the catch-all: an
-    unregistered type still has to be refused rather than silently dropped."""
+    """Registering video_url must not widen the catch-all; unknown types must still be refused."""
     body = {
         "model": "test/model.gguf",
         "stream": False,
@@ -667,8 +825,7 @@ def test_an_unknown_part_type_is_still_refused_by_name(monkeypatch):
     ],
 )
 def test_a_remote_video_url_is_refused(monkeypatch, url):
-    """llama-server fetches the clip and follows redirects (common/http.h set_follow_location), so a
-    public URL redirecting to a private address defeats host checks; the shape is refused."""
+    """Remote URLs are refused: llama-server follows redirects, which defeats host checks."""
     with _client(monkeypatch, _VideoGguf()) as client:
         response = client.post("/v1/chat/completions", json = _part_body(url))
     assert response.status_code == 400
@@ -722,8 +879,7 @@ def _older_turn_body(clip = _DATA_URI):
 
 
 def test_a_clip_on_an_older_turn_is_refused_on_a_non_gguf_backend():
-    """GGUF keeps a clip on the turn that carried it, while non-GGUF flattens parts and MLX attaches
-    the clips to the newest turn; refusing stops the backends diverging."""
+    """GGUF keeps a clip on its turn; non-GGUF and MLX do not, so refuse it to stop divergence."""
     from fastapi import HTTPException
     from models.inference import ChatCompletionRequest
 
@@ -769,8 +925,7 @@ def test_gguf_still_keeps_a_clip_on_the_turn_that_carried_it(monkeypatch):
 
 
 def test_validation_does_not_copy_the_clip():
-    """Validation runs twice per request and only wants the verdict, so slicing the header off
-    to get it copied the whole payload each time: 89 MB for a clip at the limit."""
+    """Validation runs twice per request; header slicing copied the whole 89 MB clip each time."""
     import tracemalloc
 
     from models.inference import ChatCompletionRequest
@@ -813,8 +968,7 @@ def test_the_measured_verdict_agrees_on_the_cap_boundary():
 
 
 def test_a_part_carried_clip_is_transcoded_like_the_legacy_field(monkeypatch):
-    """main shrinks the clip before llama-server samples it, but only on the legacy field path; the
-    same pass must cover parts, or resolution depends on the spelling."""
+    """Only the legacy field is shrunk; parts need it too, else resolution depends on spelling."""
     seen = []
 
     def _shrink(
@@ -868,8 +1022,7 @@ def test_the_aggregate_cap_counts_the_legacy_field_too():
 
 
 def test_recosting_drops_a_clip_the_conversation_has_evicted():
-    """truncate_oldest can evict the turn that carried the clip. Charging it from the opening
-    payload kept every later round reserved at the full budget for media no longer sent."""
+    """truncate_oldest may evict clips; recosting must drop them or later rounds over-reserve."""
     from models.inference import ChatCompletionRequest
 
     clip = "data:video/mp4;base64," + "A" * 40_000
@@ -898,9 +1051,44 @@ def test_recosting_still_charges_a_clip_the_conversation_kept():
     assert kept == len(clip) // 4
 
 
+@pytest.mark.parametrize("body", [_part_body, _field_body])
+@pytest.mark.parametrize(("server_count", "charged"), [(1481, 1481), (None, 10_000)])
+def test_a_clip_reserves_the_tokens_the_server_counts_for_it(
+    monkeypatch, body, server_count, charged
+):
+    from models.inference import ChatCompletionRequest
+
+    clip = "A" * 40_000
+    request = body(f"data:video/mp4;base64,{clip}")
+    backend = _VideoGguf()
+    monkeypatch.setattr(
+        backend, "video_tokens", lambda data: server_count if data == clip else 0, raising = False
+    )
+    assert _client(monkeypatch, backend).post("/v1/chat/completions", json = request).is_success
+
+    sent = backend.dispatched[0]["messages"]
+    reserved = inference_route._openai_llama_admission_media_tokens(
+        ChatCompletionRequest.model_validate(request),
+        message_video_clips = inference_route._conversation_video_clips(sent),
+        fitted_messages = sent,
+    )
+    assert reserved == charged
+
+
+def test_a_clip_is_not_counted_when_admission_goes_by_slots(monkeypatch):
+    backend = _VideoGguf()
+    counted = []
+    monkeypatch.setattr(backend, "video_tokens", counted.append, raising = False)
+    monkeypatch.setattr(
+        inference_route, "_openai_llama_admission_server_parks", lambda _backend: True
+    )
+    request = _part_body("data:video/mp4;base64," + "A" * 40)
+    assert _client(monkeypatch, backend).post("/v1/chat/completions", json = request).is_success
+    assert len(backend.dispatched) == 1 and not counted
+
+
 def test_the_legacy_field_is_not_charged_twice_during_recosting():
-    """_inject_video_part splices the legacy clip in as input_video before the loop, so charging the
-    field too priced it at 2x and clamped the lease toward the whole KV budget."""
+    """_inject_video_part splices in the legacy clip; the field too would charge it twice."""
     from models.inference import ChatCompletionRequest
 
     clip = "A" * 40_000

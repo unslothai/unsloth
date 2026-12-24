@@ -14,7 +14,7 @@ import {
 import { PauseIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -46,6 +46,7 @@ import {
   useLocale,
   useT,
 } from "@/i18n";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { ScheduledTask } from "./api";
@@ -55,6 +56,7 @@ import {
   formatClock,
   formatRunDay,
   relativeTimeParts,
+  scheduleExtras,
   summarizeRepeats,
   summarizeSchedule,
 } from "./schedule";
@@ -110,7 +112,12 @@ function scheduleText(
   t: (key: TranslationKey, values?: InterpolationValues) => string,
 ): string {
   const summary = summarizeSchedule(schedule, locale);
-  return t(`scheduledTasks.schedule.${summary.key}`, summary.values);
+  const extras = scheduleExtras(schedule, locale);
+  let text = t(`scheduledTasks.schedule.${summary.key}`, summary.values);
+  if (extras.window) text = t("scheduledTasks.schedule.window", { schedule: text, ...extras.window });
+  if (extras.days) text = t("scheduledTasks.schedule.onDays", { schedule: text, days: extras.days });
+  if (extras.until) text = t("scheduledTasks.schedule.until", { schedule: text, date: extras.until });
+  return text;
 }
 
 function repeatsText(
@@ -122,6 +129,7 @@ function repeatsText(
   if (summary.key === "everyHours") {
     return t("scheduledTasks.schedule.everyHours", { hours: summary.hours });
   }
+  if ("interval" in summary) return t(`scheduledTasks.${summary.key}`, { interval: summary.interval });
   if (summary.key === "weekly") return summary.days;
   if (summary.key === "monthly") return t("scheduledTasks.monthlyDay", { day: summary.day });
   return t(`scheduledTasks.form.${summary.key}`);
@@ -348,14 +356,12 @@ export function TasksPage() {
   const [query, setQuery] = useState("");
   const [listed, setListed] = useState(false);
   const visibleTasks = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
+    const terms = searchTerms(query);
     return tasks
       .filter(
         (task) =>
           shown.includes(task.status) &&
-          (needle === "" ||
-            task.title.toLocaleLowerCase().includes(needle) ||
-            task.prompt.toLocaleLowerCase().includes(needle)),
+          matchesSearch(terms, task.title, task.prompt),
       )
       .sort(compareTasks);
   }, [tasks, shown, query]);
@@ -433,13 +439,13 @@ export function TasksPage() {
   const loading = status === "idle" || status === "loading";
 
   return (
-    <main className="mx-auto w-full max-w-5xl 4xl:max-w-6xl px-6 pb-10 pt-8 max-sm:px-4 font-heading sm:px-10">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+    <main className="mx-auto w-full max-w-5xl 4xl:max-w-6xl page-top px-6 pb-10 max-sm:px-4 font-heading sm:px-10">
+      <div className="flex flex-wrap items-center justify-between gap-4 max-sm:gap-x-2 max-sm:gap-y-3">
+        <h1 className="page-title min-w-0 max-sm:flex-1 max-sm:truncate">
           {t("scheduledTasks.title")}
         </h1>
-        <div className="flex w-full min-w-0 items-center justify-end gap-3 sm:w-auto sm:flex-1">
-          <div className="relative min-w-0 flex-1 sm:max-w-sm">
+        <div className="flex min-w-0 items-center justify-end gap-3 max-sm:contents sm:flex-1">
+          <div className="relative min-w-0 flex-1 max-sm:order-last max-sm:basis-full sm:max-w-sm">
             <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">
               <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} className="size-4" />
             </span>
@@ -451,7 +457,7 @@ export function TasksPage() {
               className="h-control w-full rounded-full border-none bg-muted pl-10 pr-4 shadow-none dark:bg-card"
             />
           </div>
-          <Button variant="dark" onClick={() => setEditing(null)}>
+          <Button variant="dark" className="phone-icon-action" onClick={() => setEditing(null)}>
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
             {t("scheduledTasks.newTask")}
           </Button>

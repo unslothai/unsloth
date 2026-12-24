@@ -46,9 +46,9 @@ const VIDEO_GEN_TAGS = new Set([
   "image-text-to-video",
 ]);
 // MiniMax-H3-Image is the image partition of the H3 release (the Images page), not a video model.
-// Cosmos3 counts only as its Nano and Edge generators, not the Reasoner / Policy / Sim / Transfer / FP8 repos.
+// Cosmos3: only Nano / Edge (and -FP8) generate video; not Reasoner / Policy / Sim / Transfer.
 const VIDEO_GEN_ID_RE =
-  /(?:^|[-_.])wan2|hunyuan[-_]?video|\bltx(?:[-_]?video|v|[-_]?\d)|minimax[-_]?h\d(?![-_.]?image)|cogvideo|mochi|skyreels|[-_]t2v\b|[-_]i2v\b|(?:^|[-_.])cosmos3[-_.](?:nano|edge)(?![a-z0-9]|[-_.](?:reasoner|policy|sim|transfer|fp8)(?![a-z0-9]))/;
+  /(?:^|[-_.])wan2|hunyuan[-_]?video|\bltx(?:[-_]?video|v|[-_]?\d)|minimax[-_]?h\d(?![-_.]?image)|cogvideo|mochi|skyreels|[-_]t2v\b|[-_]i2v\b|(?:^|[-_.])cosmos3[-_.](?:nano|edge)(?:[-_.]fp8)?(?![a-z0-9]|[-_.](?:reasoner|policy|sim|transfer|fp8)(?![a-z0-9]))/;
 
 const NEITHER_GEN_TASKS = new Set([
   "video-to-video",
@@ -167,6 +167,13 @@ const TEXT_DIFFUSION_LM_TAGS = new Set([
 ]);
 const TEXT_DIFFUSION_LM_ID_RE =
   /(?:^|[-_/])(?:llada|dream[-_]v\d|diffucoder|sdar[-_]\d|diffusiongemma|nemotron[-_]labs[-_]diffusion)/;
+
+export function isTextDiffusionLm(modelId: string, tags: readonly string[] = []): boolean {
+  return (
+    tags.some((tag) => TEXT_DIFFUSION_LM_TAGS.has(tag.toLowerCase())) ||
+    TEXT_DIFFUSION_LM_ID_RE.test(modelId.toLowerCase())
+  );
+}
 
 const CODE_TAGS = new Set([
   "code",
@@ -307,9 +314,7 @@ export function detectCapabilities(
     /stable[-_]?diffusion|\bsdxl\b|\bflux\b|qwen[-_]?image|hunyuan[-_]?(?:video|image)|(?:^|[-_/.])wan2|latent[-_]?consistency|[-_]lcm\b|dreamshaper/.test(
       lowerId,
     );
-  const textDiffusionLm =
-    !imageGenName &&
-    (hasAny(TEXT_DIFFUSION_LM_TAGS) || TEXT_DIFFUSION_LM_ID_RE.test(lowerId));
+  const textDiffusionLm = !imageGenName && isTextDiffusionLm(lowerId, tags);
   const imageGenTagged = textDiffusionLm
     ? [...DIFFUSION_TAGS].some(
         (tag) => tag !== "diffusion" && (tagSet.has(tag) || pipeline === tag),

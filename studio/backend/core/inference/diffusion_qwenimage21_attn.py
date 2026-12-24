@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 cuDNN attention on the processor's strided [B, S, H, D] views, skipping diffusers' contiguous
-Q / K / V copies and the output copy into ``to_out``. Only where Studio pins cuDNN (sm86 / sm90 Auto, a cudnn
-request), on cards where a probe finds it bitwise equal to the contiguous call; masked, causal, scaled, dropout, GQA
-and context-parallel calls keep diffusers' path. UNSLOTH_DIFFUSION_Q21_STRIDED_ATTN=0 disables."""
+"""Strided cuDNN attention for Qwen-Image-2.1 where cuDNN is pinned (sm86/sm90 Auto or cudnn
+request) and a probe finds it bitwise equal to the contiguous call; masked, causal, scaled,
+dropout, GQA, context-parallel calls use diffusers; UNSLOTH_DIFFUSION_Q21_STRIDED_ATTN=0 disables"""
 
 from __future__ import annotations
 
@@ -12,6 +11,7 @@ import os
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 STRIDED_ATTN_ENV = "UNSLOTH_DIFFUSION_Q21_STRIDED_ATTN"
 _CUDNN = "_native_cudnn"
@@ -125,23 +125,10 @@ def plain_qkv(backend: StridedCudnn, args: tuple, kwargs: dict) -> Optional[tupl
 
 
 def strided_cudnn_attention(q: Any, k: Any, v: Any) -> Any:
-    """diffusers' ``_native_cudnn_attention`` (no mask, default scale) without its ``.contiguous()`` copies: cuDNN
-    reads the [B, S, H, D] strides itself and writes its output in the query's layout, so the processor's
-    ``flatten(2, 3)`` is a view."""
-    import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    """cuDNN reads the [B, S, H, D] strides and writes the query's layout, so flatten(2, 3) is a view."""
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
-    with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
-        out = F.scaled_dot_product_attention(
-            q.permute(0, 2, 1, 3),
-            k.permute(0, 2, 1, 3),
-            v.permute(0, 2, 1, 3),
-            attn_mask = None,
-            dropout_p = 0.0,
-            is_causal = False,
-            scale = None,
-            enable_gqa = False,
-        )
+    out = pinned_sdpa(CUDNN, *(x.permute(0, 2, 1, 3) for x in (q, k, v)))
     return out.permute(0, 2, 1, 3)
 
 
@@ -150,9 +137,8 @@ def maybe_strided(backend: Any, args: tuple, kwargs: dict) -> Optional[Any]:
     if not isinstance(backend, StridedCudnn):
         return None
     qkv = plain_qkv(backend, args, kwargs)
-    import torch
 
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         STATS["strided" if qkv is not None else "stock"] = (
             STATS.get("strided" if qkv is not None else "stock", 0) + 1
         )
@@ -165,8 +151,8 @@ def strided_matches(device: Any, dtype: Any, heads: int, head_dim: int) -> bool:
     """Cached per (card, dtype, heads, head_dim); False on any error. Two sequence lengths, one of them with a
     longer key (the cached-prefix decode), both at the processor's layouts."""
     import torch
-    import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
     key = (device.index, str(dtype), int(heads), int(head_dim))
     if key in _PROBED:
@@ -184,10 +170,9 @@ def strided_matches(device: Any, dtype: Any, heads: int, head_dim: int) -> bool:
                 for _ in range(2)
             )
             with torch.no_grad():
-                with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
-                    ref = F.scaled_dot_product_attention(
-                        *(x.permute(0, 2, 1, 3).contiguous() for x in (q, k, v))
-                    ).permute(0, 2, 1, 3)
+                ref = pinned_sdpa(
+                    CUDNN, *(x.permute(0, 2, 1, 3).contiguous() for x in (q, k, v))
+                ).permute(0, 2, 1, 3)
                 got = strided_cudnn_attention(q, k, v)
             ok = ok and bool(torch.equal(ref, got)) and bool(torch.isfinite(ref.float()).all())
             ok = ok and bool(torch.equal(ref.flatten(2, 3), got.flatten(2, 3)))

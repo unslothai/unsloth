@@ -10,7 +10,8 @@
 #   UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT Studio's own change-it-or-shut-down window, seconds
 #   UNSLOTH_STUDIO_PASSWORD_WAIT     how long to wait for the file, seconds (default 600)
 #   UNSLOTH_STUDIO_READY_WAIT        how long to wait for both services, seconds (default 900)
-#   JUPYTER_PORT, UNSLOTH_JUPYTER_NOTE  from the launcher, for the summary
+#   JUPYTER_PORT                     from the launcher, for the summary
+#   UNSLOTH_JUPYTER_NOTE_FILE        the launcher's JupyterLab password note (default /run/unsloth/jupyter-note)
 set -euo pipefail
 
 AUTH_DIR="${UNSLOTH_STUDIO_HOME:-/opt/unsloth-studio}/auth"
@@ -18,11 +19,13 @@ FILE="${AUTH_DIR}/.bootstrap_password"
 WAIT="${UNSLOTH_STUDIO_PASSWORD_WAIT:-600}"
 READY_WAIT="${UNSLOTH_STUDIO_READY_WAIT:-900}"
 JUPYTER_PORT="${JUPYTER_PORT:-8888}"
+JUPYTER_NOTE_FILE="${UNSLOTH_JUPYTER_NOTE_FILE:-/run/unsloth/jupyter-note}"
+JUPYTER_NOTE="$(cat "$JUPYTER_NOTE_FILE" 2>/dev/null || true)"
+rm -f "$JUPYTER_NOTE_FILE"
 STATE="${UNSLOTH_STUDIO_PASSWORD_STATE:-}"
 [[ -z "$STATE" && -n "${UNSLOTH_STUDIO_PASSWORD:-}" ]] && STATE=initial
 
-# Same rules as studio/backend/auth/bootstrap_timeout.py: unset/blank/malformed = 3600,
-# <= 0 disables; whitespace stripped and single underscores allowed, as int() does.
+# Same as bootstrap_timeout.py (int() syntax): unset/blank/malformed = 3600; <= 0 disables.
 raw="${UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT:-}"
 raw="${raw#"${raw%%[![:space:]]*}"}"
 raw="${raw%"${raw##*[![:space:]]}"}"
@@ -97,7 +100,7 @@ fi
 studio_text="not answering"
 [[ -n "$studio_ok" ]] && studio_text="$STUDIO_LINE"
 jupyter_text="not answering"
-[[ -n "$jupyter_ok" ]] && jupyter_text="${UNSLOTH_JUPYTER_NOTE:-password from JUPYTER_PASSWORD env}"
+[[ -n "$jupyter_ok" ]] && jupyter_text="${JUPYTER_NOTE:-password set or printed on the first start}"
 # Colour the summary so it stands out from the startup noise; NO_COLOR turns it off.
 if [[ -n "${NO_COLOR:-}" ]]; then
     _b=""; _g=""; _y=""; _r=""

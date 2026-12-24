@@ -4,7 +4,7 @@
 import json
 import warnings as python_warnings
 
-from .cells import cell_text, content_text
+from .cells import cell_text, content_text, join_question_options, only_text_parts, system_cells
 from .format_detection import detect_dataset_format, detect_multimodal_dataset, detect_custom_format_heuristic
 from .iterable import is_streaming_dataset
 from .model_mappings import MODEL_TO_TEMPLATE_MAPPER
@@ -173,6 +173,15 @@ def _set_chat_template(tokenizer, chat_template):
         inner.chat_template = chat_template
 
 
+def allow_null_thinking(tokenizer):
+    """OpenAI's gpt-oss template fails on the null `thinking` Arrow gives turns without reasoning."""
+    template = getattr(tokenizer, "chat_template", None)
+    if isinstance(template, str) and '"thinking" in message' in template:
+        _set_chat_template(
+            tokenizer, template.replace('"thinking" in message', "message.thinking is string")
+        )
+
+
 def _drop_none_values(value):
     # loaded dicts cannot distinguish nulls from keys added by another row, unlike JSON strings.
     if isinstance(value, dict):
@@ -320,11 +329,7 @@ def _one_call_per_message(turns):
 
 def _flatten_text_parts(message):
     content = message.get("content") if isinstance(message, dict) else None
-    if (
-        isinstance(content, list)
-        and content
-        and all(isinstance(part, dict) and part.get("type") == "text" for part in content)
-    ):
+    if only_text_parts(content):
         return {**message, "content": content_text(content)}
     return message
 
@@ -610,6 +615,7 @@ def apply_chat_template_to_dataset(
     batch_size = 1000,
     num_proc = None,
     progress_callback = None,
+    native_alpaca = False,
 ):
     """Rejects a non-None custom_prompt_template: Studio cannot persist a matching inference template."""
     dataset = dataset_info["dataset"]
@@ -671,6 +677,7 @@ def apply_chat_template_to_dataset(
             is_user_provided = dataset_info.get("custom_format_mapping") is not None
 
             def _apply_custom_mapping(examples):
+                examples = join_question_options(examples, custom_format_mapping)
                 conversations = []
                 num_examples = len(examples[list(examples.keys())[0]])
 
@@ -731,7 +738,75 @@ def apply_chat_template_to_dataset(
     # ALPACA FORMAT
     if final_format == "alpaca":
 
+        dataset_template = None if native_alpaca else "alpaca"
         tokenizer = get_training_chat_template(tokenizer, model_name, final_format)
+        uses_content_parts = hasattr(tokenizer, "image_processor") or hasattr(tokenizer, "tokenizer")
+        if native_alpaca:
+            # Later splits (a ChatML eval file) must not swap the template the masker reads.
+            remembered = getattr(tokenizer, _CHOSEN_TEMPLATE_ATTR, None)
+            if remembered is not None and remembered[0] == model_name:
+                _set_chat_template(tokenizer, remembered[1])
+            else:
+                try:
+                    setattr(tokenizer, _CHOSEN_TEMPLATE_ATTR, (model_name, tokenizer.chat_template))
+                except Exception:
+                    pass
+
+        def _alpaca_message(role, text, parts):
+            return {"role": role, "content": [{"type": "text", "text": text}] if parts else text}
+
+        def _render_alpaca(prompt, answer, system, parts, system_turn = True):
+            def message(role, text):
+                return _alpaca_message(role, text, parts)
+
+            turns = [message("user", prompt), message("assistant", answer)]
+            if not (isinstance(system, str) and system.strip()):
+                return _render_messages(tokenizer, turns)
+            if system_turn:
+                try:
+                    return _render_messages(tokenizer, [message("system", system), *turns])
+                except Exception:
+                    pass
+            turns[0] = message("user", system + "\n\n" + prompt)
+            return _render_messages(tokenizer, turns)
+
+        def _probe_content_parts():
+            # A list-only template given strings renders empty turns.
+            # Strings first: a string template on a processor prints a parts list as its repr.
+            probe = "unsloth-studio-alpaca-probe"
+            for parts in (False, True):
+                try:
+                    text = _render_alpaca(probe, probe, None, parts)
+                except Exception:
+                    continue
+                if probe in text and "'type': 'text'" not in text:
+                    return parts
+            return uses_content_parts
+
+        alpaca_parts = _probe_content_parts() if native_alpaca else uses_content_parts
+
+        def _probe_system_turn():
+            # Mistral v0.3 and Nemo render the system turn only before a final user turn.
+            probe = "unsloth-studio-alpaca-probe"
+            system_probe = "unsloth-studio-alpaca-system-sentinel"
+            # Render the system turn directly: the user-turn fallback would also contain the sentinel.
+            messages = [
+                _alpaca_message(role, text, alpaca_parts)
+                for role, text in (("system", system_probe), ("user", probe), ("assistant", probe))
+            ]
+            try:
+                text = _render_messages(tokenizer, messages)
+            except Exception:
+                return False
+            return isinstance(text, str) and system_probe in text
+
+        alpaca_system_turn = _probe_system_turn() if native_alpaca else True
+
+        def _native_alpaca(prompt, answer, system):
+            text = _render_alpaca(prompt, answer, system, alpaca_parts, alpaca_system_turn)
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("The model's chat template did not render the Alpaca example")
+            return text
 
         preamble, alpaca_body = DEFAULT_ALPACA_TEMPLATE.split("\n\n", 1)
 
@@ -740,12 +815,28 @@ def apply_chat_template_to_dataset(
             instructions = examples["instruction"]
             n = len(instructions)
             inputs = examples["input"] if "input" in examples else [""] * n
-            systems = examples.get("system")
-            if systems is None:
-                systems = [None] * n
+            systems = system_cells(examples, n)
             for instruction, input_, output, system in zip(
                 instructions, inputs, examples["output"], systems
             ):
+                if native_alpaca:
+                    prompt = cell_text(instruction)
+                    context = cell_text(input_)
+                    if context:
+                        prompt += "\n\n" + context
+                    trimmed_answer = cell_text(output).removesuffix(eos_token)
+                    text = _native_alpaca(prompt, trimmed_answer, system)
+                    if (
+                        eos_token
+                        and trimmed_answer.strip()
+                        and text.rstrip().endswith(trimmed_answer.rstrip())
+                    ):
+                        # The template closes no turn after the answer, so the row needs EOS.
+                        text = _native_alpaca(prompt, trimmed_answer + eos_token, system)
+                    if remove_bos_prefix and (bos := getattr(tokenizer, "bos_token", None)):
+                        text = text.removeprefix(bos)
+                    texts.append(text)
+                    continue
                 if not (isinstance(system, str) and system.strip()):
                     system = preamble
 
@@ -775,6 +866,7 @@ def apply_chat_template_to_dataset(
 
             return {
                 "dataset": formatted_dataset,
+                "dataset_template": dataset_template,
                 "success": True,
                 "warnings": warnings,
                 "errors": errors
@@ -811,10 +903,42 @@ def apply_chat_template_to_dataset(
         while error_column in existing_columns:
             error_column += "_"
 
+        batch_chat = False
+        if getattr(tokenizer, "is_fast", False):
+            from transformers import PreTrainedTokenizerBase
+
+            batch_chat = (
+                getattr(tokenizer.apply_chat_template, "__func__", None)
+                is PreTrainedTokenizerBase.apply_chat_template
+            )
+
         def _format_chatml(examples):
             convos = examples[chat_column]
-            systems = examples.get("system") or [None] * len(convos)
+            systems = system_cells(examples, len(convos))
             row_tools = examples.get("tools") or [None] * len(convos)
+            if batch_chat and not any(row_tools) and all(
+                isinstance(convo, list) and convo and all(
+                    isinstance(turn, dict) and len(turn) == 2
+                    and turn.get("role") in ("system", "user", "assistant")
+                    and isinstance(turn.get("content"), str)
+                    for turn in convo
+                )
+                for convo in convos
+            ):
+                try:
+                    texts = tokenizer.apply_chat_template(
+                        [_with_system_turn(c, s) for c, s in zip(convos, systems)],
+                        tokenize = False, add_generation_prompt = False,
+                    )
+                except Exception:
+                    pass
+                else:
+                    if remove_bos_prefix:
+                        texts = [text.removeprefix('<bos>') for text in texts]
+                    if add_eos_token:
+                        texts = [text + eos_token for text in texts]
+                    return {"text": texts, error_column: [""] * len(texts)}
+
             texts = []
             row_errors = []
 

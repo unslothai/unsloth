@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type NpuModel, npuDisplayName, npuRowsFor } from "@/features/npu";
+import {
+  isNpuModelId,
+  type NpuModel,
+  npuDisplayName,
+  npuRowsFor,
+} from "@/features/npu";
 import { DEVICE_TAB, type PickerRow, RECOMMENDED_TAB } from "./picker-model";
 
 export type NpuPickerRow = PickerRow & { npu: NpuModel };
@@ -19,10 +24,35 @@ export function npuPickerRows(
       label: npuDisplayName(model),
       tab: onDevice ? DEVICE_TAB : RECOMMENDED_TAB,
       kind: "npu",
-      section: "npu",
+      // A Q4NX folder from the Export page sits with the other exports.
+      section: model.local ? "exported" : "npu",
       npu: model,
       rank,
       sizeBytes:
         onDevice && model.size_gb != null ? model.size_gb * 1e9 : undefined,
     }));
+}
+
+/** NPU notice: setup pending, listing loading (else it vanishes after Enable), or it failed. */
+export function npuNoticeShown(
+  catalog: {
+    ready: boolean;
+    listError: string | null;
+    models: readonly unknown[] | null;
+  } | null,
+): boolean {
+  return (
+    catalog !== null &&
+    (!catalog.ready || catalog.listError !== null || catalog.models === null)
+  );
+}
+
+/** Org whose Hugging Face avatar marks an NPU row: its repo's owner, else FastFlowLM. */
+export function npuMarkOwner(row?: {
+  kind?: string;
+  id?: string;
+  npu?: Pick<NpuModel, "hf_repo">;
+}): string | null {
+  if (row?.kind !== "npu" && !isNpuModelId(row?.id)) return null;
+  return row?.npu?.hf_repo?.split("/")[0]?.trim() || "FastFlowLM";
 }

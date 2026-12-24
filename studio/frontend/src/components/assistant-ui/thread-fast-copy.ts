@@ -148,8 +148,7 @@ function restoreStyleAttribute(element: Element, had: string | null): void {
     element.setAttribute("style", had);
     return;
   }
-  // `removeAttribute("style")` leaves `style=""` once the declaration was touched (Chromium);
-  // removing the attribute NODE works.
+  // removeAttribute("style") leaves style="" once touched (Chromium); drop the attribute node.
   try {
     element.attributes.removeNamedItem("style");
   } catch {
@@ -175,8 +174,7 @@ function patchClipboardDeltas(root: Element): Array<() => void> {
     undo.push(() => restoreStyleAttribute(element, had));
   }
 
-  // The alt holder must not have a box: next to a block image it gets an anonymous block and a
-  // stray newline. Hiding the image removes it, and the image has no text of its own.
+  // Keep the alt holder boxless: beside a block image it gets an anonymous block and newline.
   for (const image of Array.from(
     root.querySelectorAll<HTMLImageElement>("img[alt]"),
   )) {
@@ -198,10 +196,7 @@ function patchClipboardDeltas(root: Element): Array<() => void> {
   return undo;
 }
 
-/**
- * Only the direction: holders are inserted before images, so element-offset endpoints would
- * shift, while cloned live Ranges already track the DOM.
- */
+/** Captures only direction: holder insertions shift element offsets; live Ranges track the DOM. */
 type SelectionDirection = { readonly backward: boolean };
 
 function captureDirection(selection: Selection): SelectionDirection {
@@ -334,13 +329,13 @@ export function attachThreadFastCopy(viewport: HTMLElement): () => void {
     const view = viewport.ownerDocument.defaultView;
     if (!view) return;
     const selection = view.getSelection();
-    const decision = decideThreadCopy(
-      event,
-      selection,
-      viewport,
-      engineClipboardIsMapped(view as Window & typeof globalThis),
-    );
+    // Gate first, probe second: the probe rewrites window.getSelection(), and Chromium mirrors a
+    // focused form control's own selection through it, so probing an editable-origin copy would
+    // erase that highlight before the browser serialises it. Only a fast-path candidate may touch
+    // the document; `true` keeps decideThreadCopy's ordering and is re-checked by the probe.
+    const decision = decideThreadCopy(event, selection, viewport, true);
     if (decision.kind !== "fast") return;
+    if (!engineClipboardIsMapped(view as Window & typeof globalThis)) return;
 
     let text: string;
     try {

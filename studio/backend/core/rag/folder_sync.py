@@ -22,16 +22,18 @@ import threading
 import time
 import uuid
 import weakref
+from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path, PurePosixPath
 
 from core.rag import account_db as rag_db
 from utils.paths import ensure_dir, rag_uploads_root
 
-from . import config, embeddings, gitignore, ingestion, job_leases, store
+from . import captioner, config, embeddings, gitignore, ingestion, job_leases, pdf_ocr, store
 from utils.paths.path_utils import is_appledouble_metadata
 
 logger = logging.getLogger(__name__)
@@ -54,7 +56,7 @@ _folder_cancels: set = set()
 _folder_cancels_lock = threading.Lock()
 _UNLINK_BUSY_TIMEOUT_MS = 30_000
 _retirement_schema_lock = threading.Lock()
-_TERMINAL = {"completed", "failed"}
+_TERMINAL = {"completed", "failed", "cancelled"}
 _MAX_FOLDER_DEPTH = 64
 _MAX_NAMED_FAILURES = 3
 _MAX_WITHHELD_PATHS = 500
@@ -213,6 +215,95 @@ def wait_while_chat_busy() -> None:
     while _local_chat_busy():
         if account_is_retired() or is_cancel_requested(folder_id) or stop_event.wait(0.5):
             return
+
+
+_PSI_IO_PATH = "/proc/pressure/io"
+_VMSTAT_PATH = "/proc/vmstat"
+_DEFER_RECHECK_S = 10.0
+_PAGE_MIB = (os.sysconf("SC_PAGESIZE") if hasattr(os, "sysconf") else 4096) / 2**20
+# (monotonic time, pages written back since boot) at the last check; read by the worker only.
+_write_baseline: tuple[float, int] | None = None
+
+
+def _io_pressure_avg10() -> float | None:
+    """Linux PSI: percent of the last 10 s some task waited on I/O; None where PSI is absent."""
+    try:
+        with open(_PSI_IO_PATH, encoding = "ascii") as f:
+            for line in f:
+                if line.startswith("some "):
+                    for field in line.split():
+                        if field.startswith("avg10="):
+                            return float(field[6:])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _pages_written() -> int | None:
+    try:
+        with open(_VMSTAT_PATH, encoding = "ascii") as f:
+            for line in f:
+                if line.startswith("nr_written "):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _write_rate_mib_s() -> float | None:
+    """Average writeback rate since the previous call; None on the first call or off Linux."""
+    global _write_baseline
+    pages = _pages_written()
+    now = time.monotonic()
+    previous, _write_baseline = _write_baseline, (None if pages is None else (now, pages))
+    if pages is None or previous is None or now <= previous[0] or pages < previous[1]:
+        return None
+    return (pages - previous[1]) * _PAGE_MIB / (now - previous[0])
+
+
+def _disk_saturated() -> bool:
+    """Reads only procfs, so the check itself never waits on the disk; False off Linux."""
+    rate = _write_rate_mib_s()
+    if rate is not None and rate >= config.FOLDER_SYNC_DEFER_WRITE_MIB_S:
+        return True
+    pressure = _io_pressure_avg10()
+    return pressure is not None and pressure >= config.FOLDER_SYNC_DEFER_IO_PSI
+
+
+def _wait_for_periodic_tick(stop_event: threading.Event) -> None:
+    """Sleep until the next rescan; a timer tick waits out a saturated disk, for at most the cap.
+
+    Each rescan loads sqlite-vec, and CPython's load_extension (dlopen) keeps the GIL: a page fault
+    behind a download's writeback there froze every thread for tens of seconds. Explicit wakes are
+    never held; a held tick only runs later.
+    """
+    cap = config.FOLDER_SYNC_MAX_DEFER_S
+    if cap > 0:
+        _write_rate_mib_s()  # baseline: the tick then sees the writeback rate over the whole interval
+    woke = _wake.wait(max(1.0, config.FOLDER_SYNC_INTERVAL_S))
+    _wake.clear()
+    if woke or cap <= 0 or stop_event.is_set() or not _disk_saturated():
+        return
+    started = time.monotonic()
+    while True:
+        left = cap - (time.monotonic() - started)
+        if left <= 0:
+            reason = "the hold reached its cap"
+            break
+        woke = _wake.wait(min(_DEFER_RECHECK_S, left))
+        _wake.clear()
+        if woke or stop_event.is_set():
+            reason = "woken"
+            break
+        if not _disk_saturated():
+            reason = "the disk is no longer saturated"
+            break
+    # Logged at the end only: a log write while the disk is saturated could itself wait on it.
+    logger.info(
+        "linked-folder rescan held %.0f s on a saturated disk; runs now: %s",
+        time.monotonic() - started,
+        reason,
+    )
 
 
 def _folder_lock(folder_id: str) -> threading.RLock:
@@ -684,8 +775,8 @@ def delete_folder(folder_id: str, *, remove_index: bool = True) -> bool:
                 (int(remove_index), _now(), folder_id),
             )
             conn.execute(
-                "UPDATE linked_folder_sync_jobs SET status='failed', stage='error', "
-                "error='Linked folder was removed', completed_at=? "
+                "UPDATE linked_folder_sync_jobs SET status='cancelled', stage='cancelled', "
+                "error=NULL, successor_kind=NULL, completed_at=? "
                 "WHERE folder_id=? AND status IN ('pending','running')",
                 (_now(), folder_id),
             )
@@ -1053,7 +1144,7 @@ def _prune_terminal_jobs(conn) -> None:
     limit = max(0, config.FOLDER_JOB_HISTORY_LIMIT)
     conn.execute(
         "DELETE FROM linked_folder_sync_jobs WHERE id IN ("
-        "SELECT id FROM linked_folder_sync_jobs WHERE status IN ('completed','failed') "
+        "SELECT id FROM linked_folder_sync_jobs WHERE status IN ('completed','failed','cancelled') "
         "AND successor_kind IS NULL "
         "ORDER BY completed_at DESC, created_at DESC LIMIT -1 OFFSET ?)",
         (limit,),
@@ -1105,6 +1196,8 @@ def _scan(
     excluded = set() if excluded is None else excluded
     found: dict[str, dict] = {}
     mount_points = _mount_points()
+    # Linked before its location was denied: keep scanning it, or its indexed sub-folders fail every sync.
+    root_denied = is_denied_system_path(root)
     root_identities = frozenset({identity}) if identity[1] not in (None, 0) else frozenset()
     pending = [(root, frozenset({_path_key(root)}), root_identities, 0, (), None)]
     # Collect past the cap so the kept set is the sorted first FOLDER_MAX_FILES, stable across scans.
@@ -1136,11 +1229,12 @@ def _scan(
                         excluded.add(rel)
                         continue
                     resolved = os.path.realpath(full)
-                    if (
-                        not _is_within(root, resolved)
-                        or contains_sensitive_path_component(os.path.relpath(resolved, root))
-                        or is_denied_system_path(resolved)
+                    if not _is_within(root, resolved) or contains_sensitive_path_component(
+                        os.path.relpath(resolved, root)
                     ):
+                        continue
+                    if not root_denied and is_denied_system_path(resolved):
+                        excluded.add(rel)
                         continue
                     resolved_key = _path_key(resolved)
                     if resolved_key in ancestor_paths:
@@ -1529,8 +1623,8 @@ def _failure_signature(metadata: dict) -> list:
     return [metadata["size_bytes"], metadata["mtime_ns"], *_file_identity(metadata)]
 
 
-def _load_failed(folder: dict) -> dict[str, dict]:
-    """Files whose ingestion failed recently, as {relative path: {"sig": [...], "at": epoch}}."""
+def _load_failed(folder: dict, ocr_available: Callable[[], bool]) -> dict[str, dict]:
+    """Return cached failures that should still be skipped for an unchanged file."""
     try:
         stored = json.loads(folder.get("failed_files") or "{}")
     except ValueError:
@@ -1538,15 +1632,19 @@ def _load_failed(folder: dict) -> dict[str, dict]:
     if not isinstance(stored, dict):
         return {}
     cutoff = time.time() - _FAILED_RETRY_S
-    return {
-        rel: entry
-        for rel, entry in stored.items()
-        if isinstance(entry, dict)
-        and isinstance(entry.get("at"), (int, float))
-        and entry["at"] > cutoff
-        # A pending embedder download is not the file's fault; also frees entries saved before this check.
-        and not embeddings.is_download_required_error(entry.get("error"))
-    }
+    failed = {}
+    for rel, entry in stored.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("at"), (int, float)):
+            continue
+        error = entry.get("error")
+        # A pending embedder download can recover at the next sync.
+        if embeddings.is_download_required_error(error):
+            continue
+        if not entry.get("waiting_for_ocr") and entry["at"] > cutoff:
+            failed[rel] = entry
+        elif pdf_ocr.is_unreadable_pages_error(error) and not ocr_available():
+            failed[rel] = {**entry, "waiting_for_ocr": True}
+    return failed
 
 
 def _failure_summary(failures: list[str]) -> str | None:
@@ -1707,9 +1805,16 @@ def _reconcile_folder(job_id: str) -> None:
                 key = (content_hash, os.path.splitext(rel)[1].lower())
                 missing_by_content.setdefault(key, []).append(rel)
     already_withheld = _load_withheld(folder)
-    # An unchanged file whose ingestion failed fails again: retrying it every periodic sync kept a
-    # folder of scanned PDFs indexing forever (#13095). Sync changes and Rebuild retry at once.
-    known_failed = {} if rebuild else _load_failed(folder)
+
+    @cache
+    def ocr_available() -> bool:
+        if (
+            config.OCR_SCANNED or config.CAPTION_IMAGES
+        ) and captioner.vision_endpoint() is not None:
+            return True
+        return config.OCR_SCANNED and pdf_ocr.local_ocr_configured()
+
+    known_failed = {} if rebuild else _load_failed(folder, ocr_available)
     if any(
         known_failed.get(rel, {}).get("sig") != _failure_signature(current[rel]) for rel in work
     ) and embeddings.download_required(embedding_model):
@@ -1731,7 +1836,15 @@ def _reconcile_folder(job_id: str) -> None:
     ingest_failed: dict[str, dict] = {}
     cached_grace = False
     total = len(work) + len(missing)
-    _set_job(job_id, stage = "ingesting", discovered = len(current), renamed = renamed)
+    # Files outside work are already indexed and unchanged, so they count as synced.
+    _set_job(
+        job_id,
+        stage = "ingesting",
+        discovered = len(current),
+        up_to_date = len(current) - len(work),
+        checked = 0,
+        renamed = renamed,
+    )
     added = changed_count = 0
     failures: list[str] = []
     failure_errors: dict[str, str] = {}
@@ -1755,6 +1868,7 @@ def _reconcile_folder(job_id: str) -> None:
             changed = changed_count,
             failed = len(failures),
             renamed = renamed,
+            checked = processed,
             progress = processed / max(total, 1),
         )
 
@@ -1791,11 +1905,14 @@ def _reconcile_folder(job_id: str) -> None:
                     failure_errors[pending.relative_path] = reason
                     if not embeddings.is_download_required_error(reason):
                         # A transfer that went pending mid-sync is retried by the next sync.
-                        ingest_failed[pending.relative_path] = {
+                        entry = {
                             "sig": _failure_signature(pending.metadata),
                             "at": time.time(),
                             "error": reason,
                         }
+                        if pdf_ocr.is_unreadable_pages_error(reason) and not ocr_available():
+                            entry["waiting_for_ocr"] = True
+                        ingest_failed[pending.relative_path] = entry
                     # A failed file may be a rename or copy of a vanished path, so grant one pass.
                     withheld.update(missing - already_withheld)
                     logger.warning(
@@ -2093,9 +2210,10 @@ def _stop_job(job_id: str) -> None:
         return
     _set_job(
         job_id,
-        status = "failed",
-        stage = "error",
-        error = "Indexing was stopped",
+        status = "cancelled",
+        stage = "cancelled",
+        error = None,
+        successor_kind = None,
         completed_at = _now(),
     )
     with closing(rag_db.get_connection()) as conn:
@@ -2118,7 +2236,7 @@ def _queue_successor(job_id: str) -> None:
             "SELECT folder_id, successor_kind, status FROM linked_folder_sync_jobs WHERE id=?",
             (job_id,),
         ).fetchone()
-        if job and job["successor_kind"] and job["status"] not in ("pending", "running"):
+        if job and job["successor_kind"] and job["status"] in ("completed", "failed"):
             active = conn.execute(
                 "SELECT id, kind, status FROM linked_folder_sync_jobs WHERE folder_id=? "
                 "AND status IN ('pending','running') ORDER BY created_at LIMIT 1",
@@ -2308,8 +2426,7 @@ def _worker(stop_event: threading.Event | None = None, project_exists = None) ->
                                 exc_info = True,
                             )
                     continue
-                _wake.wait(max(1.0, config.FOLDER_SYNC_INTERVAL_S))
-                _wake.clear()
+                _wait_for_periodic_tick(stop_event)
                 if not stop_event.is_set():
                     try:
                         accounts = job_accounts()

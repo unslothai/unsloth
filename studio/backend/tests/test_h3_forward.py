@@ -163,6 +163,33 @@ def test_cache_only_inside_a_render_and_keyed_on_the_conditioning(monkeypatch):
 
 
 @needs_mirror
+def test_text_rows_recorded_by_a_cuda_graph_never_come_from_the_cache(monkeypatch):
+    # capture computes rows itself and leaves the cache untouched
+    monkeypatch.delenv(h3f.REFINER_CACHE_ENV, raising = False)
+    m = _model()
+    h3f.install_h3_forward(m)
+    stats = m.__dict__[h3f.STATS_ATTR]
+    calls = {"refiner": 0}
+    m.token_refiner.register_forward_hook(
+        lambda *a: calls.__setitem__("refiner", calls["refiner"] + 1)
+    )
+    layout, enc = _layout(), _enc()
+    stock = _run(_model(), enc, steps = 1, layout = layout)
+    with h3f.h3_render_scope(_Pipe(m)):
+        _run(m, enc, steps = 1, layout = layout)  # warm-up: fills the cache
+        cached = m.__dict__[h3f._SCOPE_ATTR].value
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+        got = _run(m, enc, steps = 1, layout = layout)  # the recording
+        assert calls["refiner"] == 2 and stats["text_hits"] == 0
+        assert m.__dict__[h3f._SCOPE_ATTR].value is cached
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+        _run(m, enc, steps = 1, layout = layout)  # eager again: the cache serves
+        assert calls["refiner"] == 2 and stats["text_hits"] == 1
+    _assert_same(stock, got)
+
+
+@needs_mirror
 def test_inference_mode_render(monkeypatch):
     monkeypatch.delenv(h3f.REFINER_CACHE_ENV, raising = False)
     m, stock = _model(), _model()
@@ -370,3 +397,30 @@ def test_lora_scale_is_part_of_the_key(monkeypatch):
         m(**_step_inputs(2, enc), **layout, attention_kwargs = {"scale": 0.5})
     stats = m.__dict__[h3f.STATS_ATTR]
     assert stats["text_misses"] == 2 and stats["text_hits"] == 1
+
+
+@needs_mirror
+def test_a_stop_ends_an_h3_step_before_its_next_block(monkeypatch):
+    from core.inference.stop_pacing import StopRequested, stop_between_blocks
+
+    monkeypatch.delenv(h3f.INPLACE_PACK_ENV, raising = False)
+    m = _model()
+    enc = _enc()
+    expected = _run(m, enc, steps = 1)
+    assert h3f.install_h3_forward(m)
+    ran = []
+
+    def check():
+        if ran:
+            raise StopRequested()
+
+    handle = m.transformer_blocks[0].register_forward_hook(lambda *_: ran.append(1))
+    try:
+        with pytest.raises(StopRequested), h3f.h3_render_scope(_Pipe(m)):
+            with stop_between_blocks([m], check):
+                _run(m, enc, steps = 1)
+    finally:
+        handle.remove()
+    assert len(ran) == 1 and h3f._SCOPE_ATTR not in vars(m)
+    with h3f.h3_render_scope(_Pipe(m)), stop_between_blocks([m], lambda: None):
+        _assert_same(expected, _run(m, enc, steps = 1))

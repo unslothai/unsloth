@@ -13,10 +13,10 @@ import { readText } from "./helpers/kit.ts";
 const OFFER = { quantization: "compressed-tensors", engines: ["vllm" as const] };
 const store = () => useManagedEngineOfferStore.getState();
 
-test("no offer, or an offer naming no engine this build knows, never opens the dialog", async () => {
+test("no offer, or an offer naming no engine, never opens the dialog", async () => {
   assert.equal(await confirmManagedEngineIfNeeded("m", null), null);
   assert.equal(await confirmManagedEngineIfNeeded("m", { quantization: "awq", engines: [] }), null);
-  const unknown = { quantization: "awq", engines: ["tgi"] } as unknown as typeof OFFER;
+  const unknown = { quantization: "awq", engines: ["", "auto", null] } as unknown as typeof OFFER;
   assert.equal(await confirmManagedEngineIfNeeded("m", unknown), null);
   assert.equal(store().open, false);
   assert.deepEqual(offeredEngines({ quantization: "gptq", engines: ["sglang", "vllm"] }), ["sglang", "vllm"]);
@@ -68,7 +68,10 @@ test("the chat load asks before unloading anything and loads with the chosen eng
   const unloadAt = source.indexOf("await unloadModel({ model_path: currentCheckpoint })");
   assert.ok(offerAt > 0 && unloadAt > offerAt, "the offer must come before the preliminary unload");
   // The request reads loadEngineFields when built, so both the re-validate and the load see the pick.
-  assert.match(source, /loadRequest = \(\): LoadModelRequest => \(\{\s*model_path: loadPath,\s*\.\.\.loadEngineFields,/);
+  assert.match(
+    source,
+    /loadRequest = \(\): LoadModelRequest => \(\{\s*model_path: loadPathForEngine\([^)]*\)[^)]*\),\s*\.\.\.loadEngineFields,/,
+  );
   assert.match(source, /loadModel\(\{\s*\.\.\.loadRequest\(\),/);
   const revalidateAt = source.indexOf("validateModel(loadRequest(), { signal: abortCtrl.signal })", offerAt);
   assert.ok(revalidateAt > offerAt && revalidateAt < unloadAt, "the chosen engine must be validated before the unload");

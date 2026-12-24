@@ -1,23 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NVFP4 weight quantisers (``max6`` and ``4over6``); output is the standard NVFP4 layout, so kernels are unchanged.
-
-``4over6`` maps each 16-block max to 6 or 4 (lower squared error); its per-tensor scale is ``amax / (6 * 256)`` so
-the largest block's /4 scale (384) still fits E4M3 (448).
-"""
+"""NVFP4 quantisers max6 and 4over6 (standard NVFP4 layout, kernels unchanged); 4over6 scale
+amax/(6*256) keeps the largest /4 block scale (384) within E4M3 (448)"""
 
 from __future__ import annotations
 
 import os
 import threading
 from typing import Any, NamedTuple, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 WEIGHT_QUANT_ENV = "UNSLOTH_NVFP4_WEIGHT_QUANT"
 METHOD_MAX6 = "max6"
 METHOD_4OVER6 = "4over6"
 METHODS = (METHOD_MAX6, METHOD_4OVER6)
 DEFAULT_METHOD = METHOD_4OVER6
+# Bump whenever either method writes different bytes for the same weight: the local prequant cache keys on it.
+QUANTIZER_VERSION = 1
 _ALIASES = {
     "max6": METHOD_MAX6,
     "max/6": METHOD_MAX6,
@@ -318,7 +318,7 @@ def make_weight_to_nvfp4(inner: Any) -> Any:
         act_quant_kwargs = None,
     ):
         import torch
-        if act_quant_kwargs is not None and not torch.compiler.is_compiling():
+        if act_quant_kwargs is not None and not _thread_compiling():
             method = resolve_method()
             why = "" if method != METHOD_MAX6 else "max6"
             if not why:

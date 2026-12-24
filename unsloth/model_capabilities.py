@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Stdlib only: Studio loads this file by path without importing unsloth."""
+
+from __future__ import annotations
+
+__all__ = [
+    "EXPERT_4BIT_MODEL_TYPES",
+    "model_types",
+    "num_experts",
+    "is_prequantized_bnb",
+    "four_bit_load",
+]
+
+# MoE types whose experts Core loads in 4-bit itself; a new expert path adds its types here.
+EXPERT_4BIT_MODEL_TYPES = frozenset(
+    {
+        "inkling2",
+        "inkling2_text",
+        "inkling2_loop",
+        "inkling2_loop_text",
+    }
+)
+
+_EXPERT_COUNT_KEYS = (
+    "num_experts",
+    "num_local_experts",
+    "n_routed_experts",
+    "moe_num_experts",
+    "num_routed_experts",
+)
+
+
+def _sub_configs(config: dict):
+    seen = set()
+    stack = [config]
+    while stack:
+        cfg = stack.pop()
+        if not isinstance(cfg, dict) or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        yield cfg
+        stack.extend(v for v in cfg.values() if isinstance(v, dict))
+
+
+def model_types(config: dict) -> list[str]:
+    out: list[str] = []
+    for cfg in _sub_configs(config):
+        value = cfg.get("model_type")
+        if isinstance(value, str) and value and value not in out:
+            out.append(value)
+    return out
+
+
+def num_experts(config: dict) -> int | None:
+    for cfg in _sub_configs(config):
+        for key in _EXPERT_COUNT_KEYS:
+            value = cfg.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 1:
+                return value
+    return None
+
+
+def is_prequantized_bnb(config: dict) -> bool:
+    quant = config.get("quantization_config") if isinstance(config, dict) else None
+    return isinstance(quant, dict) and str(quant.get("quant_method", "")).lower() == "bitsandbytes"
+
+
+def four_bit_load(config) -> tuple[bool, str]:
+    if not isinstance(config, dict):
+        return False, "the model config could not be read"
+    if is_prequantized_bnb(config):
+        return True, "pre-quantized bitsandbytes checkpoint"
+    types = model_types(config)
+    if not types:
+        return False, "the model config names no model_type"
+    validated = [t for t in types if t in EXPERT_4BIT_MODEL_TYPES]
+    if validated:
+        return True, f"Unsloth loads {validated[0]} experts in 4-bit itself"
+    if num_experts(config) is None:
+        return True, "dense model: bitsandbytes 4-bit on its Linear layers"
+    return False, (
+        "Mixture-of-Experts model without an Unsloth 4-bit expert path: "
+        "its experts would reach transformers' grouped kernels packed to uint8"
+    )

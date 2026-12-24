@@ -34,8 +34,9 @@ import {
   ModelSelector,
   PillTabs,
 } from "@/features/model-picker";
-import { useNpuStatus } from "@/features/npu";
+import { NPU_TAG_TEXT, useNpuCompat, useNpuStatus } from "@/features/npu";
 import { useDebouncedValue } from "@/hooks";
+import { translate } from "@/i18n";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { getHfEndpoint } from "@/lib/hf-endpoint";
 import { hubFetch } from "@/lib/hub-fetch";
@@ -61,6 +62,7 @@ import {
   q4nxArchFit,
   q4nxBaseModel,
   q4nxIsExpanded,
+  q4nxIsFirstChoice,
   q4nxConvertibleFiles,
   q4nxHasSplitFiles,
   q4nxIsSplitFile,
@@ -219,10 +221,13 @@ export function Q4nxConvertCard({
   const accessToken = hfApiToken(hfToken);
   const expandQuantizations = useChatRuntimeStore((s) => s.expandQuantizations);
   const [npuStatus] = useNpuStatus();
+  const npuCompat = useNpuCompat();
   // Reported by the backend from #17531 on; without it rows show the need alone.
   const windowGb = npuStatus?.memory_window_gb ?? null;
   const [open, setOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Models whose re-quantized and refused files are shown too.
+  const [allFilesOf, setAllFilesOf] = useState<readonly string[]>([]);
   const [source, setSource] = useState<Source>("hub");
   const [hubQuery, setHubQuery] = useState("");
   const [repoId, setRepoId] = useState("");
@@ -293,15 +298,15 @@ export function Q4nxConvertCard({
 
   const hubRows = useMemo(() => {
     const rows: SourceRow[] = hubResults
-      .map((r) => ({ r, fit: q4nxArchFit(r.ggufArchitecture, r.id) }))
-      // An unsupported architecture is left out; an unsupported size of a supported one stays, marked.
-      .filter(({ fit }) => fit.status !== "unsupported" || fit.sized)
+      .map((r) => ({ r, fit: q4nxArchFit(r.ggufArchitecture, r.id, npuCompat) }))
+      // "Not supported" is left out; a model that runs or only converts stays, tagged.
+      .filter(({ fit }) => fit.tag !== "unsupported")
       .map(({ r, fit }) => ({
         id: r.id,
         label: r.id,
         listingKey: q4nxVariantLookup("hub", r.id, null).key,
         folder: null,
-        hint: fit.status === "unsupported" ? "Not convertible" : undefined,
+        hint: fit.tag ? translate(NPU_TAG_TEXT[fit.tag]) : undefined,
         architecture: r.ggufArchitecture,
         totalParams: r.totalParams ?? q4nxParamsFromName(r.id),
       }));
@@ -324,7 +329,7 @@ export function Q4nxConvertCard({
       });
     }
     return rows;
-  }, [hubResults, hubQuery, repoId, hubResult, lookedArchitecture]);
+  }, [hubResults, hubQuery, repoId, hubResult, lookedArchitecture, npuCompat]);
 
   const localById = useMemo(
     () => new Map(localModels.map((row) => [row.id, row])),
@@ -528,9 +533,10 @@ export function Q4nxConvertCard({
       ? q4nxArchFit(
           selectedArchitecture,
           `${repoId} ${selectedVariant?.filename ?? ""}`,
+          npuCompat,
         )
       : localRow
-        ? q4nxArchFit(null, `${localRow.id} ${ggufPath ?? localPath}`)
+        ? q4nxArchFit(null, `${localRow.id} ${ggufPath ?? localPath}`, npuCompat)
         : null;
   const sourceReady =
     source === "hub" ? !!(repoId && selectedVariant) : !!ggufPath;
@@ -682,53 +688,79 @@ export function Q4nxConvertCard({
         </p>
       );
     }
-    return files.map((v) => {
-      const picked = row.id === selectedId && v.filename === filename;
-      const memory = q4nxNpuMemory(weightsOf(row, v), windowGb);
-      return (
-        <div key={v.filename}>
-          <button
-            type="button"
-            data-testid="q4nx-source-file"
-            aria-pressed={picked}
-            onClick={() => {
-              pick(row.id, v.filename);
-              setSettingsOpen(true);
-            }}
-            className={cn(
-              "flex w-full min-w-0 items-center justify-between gap-2 rounded-full py-1 pl-2 pr-1.5 text-left text-sm transition-colors hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-              picked && "bg-sidebar-accent",
-            )}
-          >
-            <span className="min-w-0 flex-1 truncate font-mono text-xs">
-              {fileName(v.filename)}
-              {packingTag(v.quant, row.architecture, row.id)}
-            </span>
-            <span className="flex shrink-0 items-center gap-1.5 font-mono text-ui-10 text-muted-foreground tabular-nums">
-              {memory && (
-                <span
-                  data-testid="q4nx-source-memory"
-                  className={cn(
-                    memory.fits === false &&
-                      "text-amber-600 dark:text-amber-500",
-                  )}
-                >
-                  {memory.label}
-                </span>
-              )}
-              <span>{formatFootprintBytes(v.size_bytes)}</span>
-            </span>
-          </button>
-          {picked && (
-            <NpuMemoryBar
-              memory={memory}
-              windowGb={windowGb}
-              className="mb-1 px-2"
-            />
+    const short = files.filter((v) =>
+      q4nxIsFirstChoice(q4nxPacking(v.quant, row.architecture, row.id)),
+    );
+    const showAll =
+      short.length === 0 ||
+      allFilesOf.includes(row.id) ||
+      // A picked file outside the short list stays visible.
+      (row.id === selectedId &&
+        !!filename &&
+        !short.some((v) => v.filename === filename));
+    const more = files.length - short.length;
+    return [
+      ...(showAll ? files : short).map((v) => renderFile(row, v)),
+      showAll || more === 0 ? null : (
+        <button
+          key="q4nx-more-files"
+          type="button"
+          data-testid="q4nx-more-files"
+          onClick={() => setAllFilesOf((ids) => [...ids, row.id])}
+          className="w-full rounded-full py-1 pl-2 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          {more} more {more === 1 ? "file" : "files"}, re-quantized or not readable by this model
+        </button>
+      ),
+    ];
+  };
+
+  const renderFile = (row: SourceRow, v: GgufVariantDetail) => {
+    const picked = row.id === selectedId && v.filename === filename;
+    const memory = q4nxNpuMemory(weightsOf(row, v), windowGb);
+    return (
+      <div key={v.filename}>
+        <button
+          type="button"
+          data-testid="q4nx-source-file"
+          aria-pressed={picked}
+          onClick={() => {
+            pick(row.id, v.filename);
+            setSettingsOpen(true);
+          }}
+          className={cn(
+            "flex w-full min-w-0 items-center justify-between gap-2 rounded-full py-1 pl-2 pr-1.5 text-left text-sm transition-colors hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            picked && "bg-sidebar-accent",
           )}
-        </div>
-      );
-    });
+        >
+          <span className="min-w-0 flex-1 truncate font-mono text-xs">
+            {fileName(v.filename)}
+            {packingTag(v.quant, row.architecture, row.id)}
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5 font-mono text-ui-10 text-muted-foreground tabular-nums">
+            {memory && (
+              <span
+                data-testid="q4nx-source-memory"
+                className={cn(
+                  memory.fits === false &&
+                    "text-amber-600 dark:text-amber-500",
+                )}
+              >
+                {memory.label}
+              </span>
+            )}
+            <span>{formatFootprintBytes(v.size_bytes)}</span>
+          </span>
+        </button>
+        {picked && (
+          <NpuMemoryBar
+            memory={memory}
+            windowGb={windowGb}
+            className="mb-1 px-2"
+          />
+        )}
+      </div>
+    );
   };
 
   const listPage = (
@@ -774,7 +806,7 @@ export function Q4nxConvertCard({
       <div
         data-q4nx-list=""
         data-testid="q4nx-source-list"
-        className="model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto scroll-py-1.5 pl-0.5"
+        className="model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto overflow-x-hidden scroll-py-1.5 pl-0.5"
       >
         <div className="model-list-gutter pb-4">
           <ListLabel>{source === "hub" ? "Hugging Face" : "On device"}</ListLabel>

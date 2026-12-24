@@ -40,5 +40,5 @@ test("look-alikes and other schemes still get the warning", () => {
 
 test("the trusted path opens through openLink, the rest through the dialog", () => {
   const store = readSrc("features/hub/stores/external-link-confirm.ts");
-  assert.match(store, /if \(isUnslothSiteUrl\(trimmed\)\) \{\s*return openLink\(trimmed\);\s*\}\s*useExternalLinkConfirm\.getState\(\)\.request\(trimmed\);/);
+  assert.match(store, /if \(isUnslothSiteUrl\(trimmed\) \|\| isTrustedLinkHost\(trimmed\)\) \{\s*return openLink\(trimmed\);\s*\}\s*useExternalLinkConfirm\.getState\(\)\.request\(trimmed\);/);
 });

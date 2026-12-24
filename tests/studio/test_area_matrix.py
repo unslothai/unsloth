@@ -3,6 +3,9 @@
 
 """The long-chat gate's area matrix covers every appearance mode and every keyboard-opened surface."""
 
+import http.server
+import re
+import socket
 import sys
 from pathlib import Path
 
@@ -135,17 +138,16 @@ def test_appearance_check(base, mode, fails, monkeypatch):
     assert [v["fail"] for v in rows] == [fails]
 
 
-# Highest readings on the GitHub runners the gate runs on (identical code spans about 1.35x
-# between runs; 25 runs, 2026-11-07).
-# Scrolls pause the Glass blur (glass-motion.ts), so their worst readings dropped from 8.3x (thread)
-# and 14.0x (Settings) to at most 4.9x (local and runner runs of that change).
+# Highest readings on the GitHub runners the gate uses: identical code spans about 1.35x across 25
+# runs; scrolls pause the Glass blur (glass-motion.ts), so worst readings fell from 8.3x (thread)
+# and 14.0x (Settings) to at most 4.9x in local and runner runs.
 RUNNER_READINGS = [
-    ("blurred", "thread_scroll", 4.9),
-    (am.GLASS, "reasoning_toggle", 7.8),
-    ("blurred", "settings_scroll", 4.9),
-    ("frosted", "settings_scroll", 4.9),
-    # Before keys and presses paused the blur (main runner, Frontend CI 42610880257).
-    ("liquid", "type", 4.9),
+    ("liquid", "thread_scroll", 2.8),
+    ("blurred", "settings_scroll", 2.9),
+    ("liquid", "type", 3.3),
+    (am.GLASS, "message_click", 4.0),
+    ("liquid", "message_click", 3.5),
+    (am.GLASS, "api_monitor", 1.8),
 ]
 
 
@@ -174,6 +176,30 @@ def test_shipped_ceilings_clear_runner_noise_but_not_a_real_regression(
     assert verdict(
         ratio * 1.5
     ), f"{mode}:{area} at 1.5x main's worst reading still passes; the ceiling catches nothing"
+
+
+def test_glass_ceilings_are_named_per_area_and_hold_the_api_monitor_fix(monkeypatch):
+    monkeypatch.setattr(am, "MAX_RATIO", 4.0)
+    limits = am.known_limits(am.KNOWN_DEFAULT)
+    assert not [
+        k for k in limits if k[1] == "*"
+    ], "a wildcard ceiling hides every area's glass cost"
+    assert not [
+        k for k in limits if k[1] == "message_click"
+    ], "message_click needs no ceiling once reset() presses no Escape for an expanded section"
+    for mode in ("frosted", "blurred", "liquid", am.GLASS):
+        pages = {
+            (am.SHORT, "default"): _page({"api_monitor": {"elements": 10, "cpu_ms": 80}}),
+            # The fade coming back: 240 ms, 3x the default's 80 ms.
+            (am.SHORT, mode): _page({"api_monitor": {"elements": 10, "cpu_ms": 240}}),
+        }
+        result = {**_result(pages), "areas": ["api_monitor"]}
+        [row] = [
+            v
+            for v in am.judge(result, known = am.KNOWN_DEFAULT)
+            if v["kind"] == "appearance" and v["metric"] == "cpu_ms"
+        ]
+        assert row["fail"], f"{mode}: the API monitor's fade coming back passes the gate"
 
 
 def test_an_area_that_stops_running_fails():
@@ -256,7 +282,14 @@ def test_owner_token_shows_every_settings_tab():
         and claims["role"] == "owner"
         and claims["exp"] > 4_000_000_000
     )
-    assert len(am.settings_tabs()) == 19
+    # Every tab the dialog declares, so a parse that drops tabs fails here and a new tab needs no edit.
+    dialog = (am.SRC / "features" / "settings" / "settings-dialog.tsx").read_text(encoding = "utf-8")
+    block = re.search(r"SETTINGS_TABS[^=]*=\s*\[(.*?)^\]", dialog, re.S | re.M)
+    declared = re.findall(r'\bid:\s*"([a-z0-9-]+)"', block.group(1) if block else dialog)
+    assert len(declared) > 10 and sorted(am.settings_tabs()) == sorted(declared)
+
+
+_TABS = len(am.settings_tabs())
 
 
 class _FakePage:
@@ -274,10 +307,10 @@ class _FakePage:
 @pytest.mark.parametrize(
     "got, ok, words",
     [
-        ({"count": 19, "missing": [], "failed": []}, True, ""),
-        ({"count": 13, "missing": [], "failed": []}, False, "only 13 of 19"),
-        ({"count": 19, "missing": ["agents"], "failed": []}, False, "never committed"),
-        ({"count": 19, "missing": [], "failed": ["data"]}, False, "error boundary"),
+        ({"count": _TABS, "missing": [], "failed": []}, True, ""),
+        ({"count": 13, "missing": [], "failed": []}, False, f"only 13 of {_TABS}"),
+        ({"count": _TABS, "missing": ["agents"], "failed": []}, False, "never committed"),
+        ({"count": _TABS, "missing": [], "failed": ["data"]}, False, "error boundary"),
     ],
 )
 def test_settings_tabs_area_fails_when_a_panel_is_not_measured(got, ok, words):
@@ -285,6 +318,30 @@ def test_settings_tabs_area_fails_when_a_panel_is_not_measured(got, ok, words):
     page.page, page.last_error = _FakePage(got), ""
     assert page.act(("tabs", None)) is ok
     assert words in page.last_error
+
+
+@pytest.mark.parametrize(
+    "where, moved, ok",
+    [
+        ("thread", am.SCROLL_PX, True),
+        ("thread", 343, False),  # a 1-turn chat: idle frames, not a scroll
+        ("thread", None, False),
+        ("dialog", 300, True),  # Settings scrolls what it has
+    ],
+)
+def test_a_thread_scroll_that_cannot_scroll_the_whole_distance_is_not_a_reading(where, moved, ok):
+    page = object.__new__(am.Page)
+    page.page, page.last_error = _FakePage(moved), ""
+    assert page.act(("scroll", where)) is ok
+    assert page.scrolled == moved
+
+
+def test_the_webkit_leg_judges_scroll_distance_itself():
+    import _webkit_leg as wk
+
+    page = object.__new__(wk.WebKitPage)
+    page.page, page.last_error = _FakePage(343), ""
+    assert page.act(("scroll", "thread")) is True and page.scrolled == 343
 
 
 class _Closed(Exception):
@@ -345,9 +402,8 @@ def test_missing_default_page_fails_coverage(monkeypatch):
 def test_a_length_failure_that_appears_after_a_recheck_is_measured_again(
     monkeypatch, length_blocking
 ):
-    # CI (message_menu, Liquid 3D): a 506 ms first short reading failed the appearance check, so only
-    # the short page was measured again (99, 90 ms). That made the length check fail for the first
-    # time, on a long reading (354 ms) nobody had measured again.
+    # CI (message_menu, Liquid 3D): a failed appearance check rechecked only the short page, which
+    # then exposed a length failure on a long reading nobody had measured again.
     cell = lambda cpu, main: {
         "elements": 10,
         "layout_objects": 0,
@@ -391,10 +447,9 @@ def test_a_length_failure_that_appears_after_a_recheck_is_measured_again(
 
 
 def test_an_appearance_failure_that_appears_after_a_recheck_is_measured_again(monkeypatch):
-    # CI, main, Liquid 3D typing at 200 turns: one sweep of the 200-turn pages caught a background-
-    # thread burst in every look (default 1,266 ms CPU, Liquid 3D 1,005). Another mode's failure got
-    # the default page measured again (154 ms); Liquid 3D was then judged 1,005 / 154 = 6.5x against
-    # 6x on its never-rechecked first reading. Its own recheck reads 1.6x.
+    # CI, main, Liquid 3D at 200 turns: a background-thread burst hit every look of the sweep;
+    # another mode's failure rechecked only the default page, so Liquid 3D was judged 6.5x against
+    # 6x, though its own recheck reads 1.6x.
     cell = (
         lambda cpu: {
             "elements": 70,
@@ -441,7 +496,7 @@ def test_an_appearance_failure_that_appears_after_a_recheck_is_measured_again(mo
 def test_every_area_opened_by_a_shortcut_or_toggle_proves_it_happened():
     # A key press always "succeeds"; only a visible change shows the app acted on it.
     for name, spec in am.AREAS.items():
-        if spec["open"][0] == "key":
+        if spec["open"] and spec["open"][0] == "key":
             assert (
                 spec["ready"][0] != "settle"
             ), f"{name}: shortcut area must wait for what it opens"
@@ -460,6 +515,49 @@ def test_every_area_opened_by_a_shortcut_or_toggle_proves_it_happened():
 def test_message_click_is_a_trusted_click_that_must_move_focus():
     spec = am.AREAS["message_click"]
     assert spec["open"][0] == "pclick" and spec["ready"][0] == "focusin"
+
+
+def _matches(selector: str, attrs: dict) -> bool:
+    term = r'(:not\()?\[([\w-]+)(?:(\$?=)"?([^"\]]*)"?)?\]\)?'
+
+    def simple(op, name, value):
+        have = attrs.get(name)
+        if op is None:
+            return have is not None
+        return have is not None and (have.endswith(value) if op == "$=" else have == value)
+
+    for alt in selector.split(","):
+        alt = alt.strip()
+        if alt == "[cmdk-root]" or re.fullmatch(f"(?:{term})+", alt):
+            parts = re.findall(term, alt)
+            if all(simple(op or None, n, v) != bool(neg) for neg, n, op, v in parts):
+                return True
+        else:
+            raise AssertionError(f"_matches cannot read {alt!r}; extend it")
+    return False
+
+
+@pytest.mark.parametrize(
+    "attrs, overlay",
+    [
+        ({"data-slot": "collapsible-content", "data-state": "open"}, False),
+        ({"data-slot": "accordion-content", "data-state": "open"}, False),
+        ({"data-slot": "reasoning-content", "data-state": "open"}, False),
+        ({"data-slot": "tool-fallback-content", "data-state": "open"}, False),
+        ({"data-slot": "tool-group-content", "data-state": "open"}, False),
+        ({"data-slot": "dropdown-menu-content", "data-state": "open"}, True),
+        ({"data-slot": "popover-content", "data-state": "open"}, True),
+        ({"data-slot": "select-content", "data-state": "open"}, True),
+        ({"data-slot": "dialog-content", "data-state": "open"}, True),
+        ({"role": "dialog"}, True),
+        ({"role": "menu"}, True),
+        ({"cmdk-root": ""}, True),
+        ({"data-slot": "popover-content", "data-state": "closed"}, False),
+    ],
+)
+def test_an_expanded_section_is_not_an_overlay(attrs, overlay):
+    assert _matches(am.OVER, attrs) == overlay, attrs
+    assert f"const OVER = '{am.OVER}'" in am.PROBE
 
 
 def test_area_status_needs_open_and_close():
@@ -723,8 +821,7 @@ def test_length_time_checks_can_report_only(monkeypatch):
         ("paint_ms", True, False),
         ("main_ms", True, False),
     ]
-    # Even report-only, the reading is measured again at both lengths: a single first reading at LONG
-    # turns carries work spilled over from the areas before it.
+    # Even report-only, rechecked at both lengths: a first LONG reading carries spilled work.
     assert am.recheck_keys(verdicts) == [(am.SHORT, "default", "a"), (am.LONG, "default", "a")]
     text = "\n".join(am.table(result, verdicts))
     assert "would fail (report-only, not failing the gate): default/a paint 15->104 ms" in text
@@ -773,7 +870,10 @@ def test_stream_is_judged_on_cpu_growth_with_the_chat(short, long_, fails):
 
 
 def test_stream_area_is_last_sends_a_fixed_reply_and_waits_for_its_end():
-    assert list(am.AREAS)[-1] == "stream", "it adds a turn, so it runs after every other area"
+    assert list(am.AREAS)[-2:] == [
+        "stream",
+        "wait",
+    ], "each adds a turn, so they run after every other area"
     spec = am.AREAS["stream"]
     assert spec["setup"] == ("compose", am.STREAM_PROMPT)
     assert spec["open"] == ("key", "Enter") and spec["ready"] == ("streamed", am.STREAM_END)
@@ -883,3 +983,92 @@ def test_length_growth_that_survives_rechecks_fails(monkeypatch, length_blocking
 def test_an_area_under_the_limit_costs_no_recheck(monkeypatch, length_blocking):
     calls, failures = _length_run(monkeypatch, first_long_main = 250, again_long_main = 250)
     assert calls == [] and failures == []
+
+
+@pytest.mark.parametrize(
+    "ambient, fails",
+    [
+        ([], False),
+        ([{"name": "spin", "easing": "linear", "where": "svg.animate-spin"}], True),
+    ],
+)
+def test_ambient_animation_check(ambient, fails, monkeypatch):
+    monkeypatch.setattr(am, "AMBIENT_ALLOWED", {})
+    pages = {
+        (am.SHORT, "default"): _page({"a": {"elements": 10, "cpu_ms": 10, "ambient": ambient}})
+    }
+    rows = [v for v in am.judge(_result(pages), known = "") if v["kind"] == "ambient"]
+    assert [v["fail"] for v in rows] == ([True] if fails else [])
+    if fails:
+        monkeypatch.setattr(am, "AMBIENT_ALLOWED", {"spin": "measured, harmless"})
+        assert not [v for v in am.judge(_result(pages), known = "") if v["kind"] == "ambient"]
+
+
+def test_an_allowed_ambient_animation_still_fails_in_a_blend_mode():
+    glint = {"name": "generating-glint", "easing": "ease-in-out", "where": "span.generating-glint"}
+    assert glint["name"] in am.AMBIENT_ALLOWED
+    for blend, fails in (("normal", False), ("lighten", True)):
+        cell = {"elements": 10, "cpu_ms": 10, "ambient": [{**glint, "blend": blend}]}
+        pages = {(am.SHORT, "default"): _page({"a": cell})}
+        rows = [v for v in am.judge(_result(pages), known = "") if v["kind"] == "ambient"]
+        assert [v["fail"] for v in rows] == ([True] if fails else [])
+        assert not fails or "mix-blend-mode: lighten" in rows[0]["why"]
+
+
+def test_the_waiting_label_glint_has_no_blend_mode():
+    # A blend mode on the display-rate glint made `wait` with motion on read 4-4.7x the default look on CI.
+    css = (Path(__file__).resolve().parents[2] / "studio/frontend/src/index.css").read_text(
+        encoding = "utf-8"
+    )
+    rules = re.findall(r"([^{}]*\.generating-glint[^{}]*)\{([^{}]*)\}", css)
+    assert any("animation: generating-glint" in body for _, body in rules)
+    assert not [sel.strip() for sel, body in rules if "mix-blend-mode" in body]
+
+
+def test_the_desktop_frame_is_measured_against_plain_glass():
+    frame = [m for m in am.app_modes() if m["set"].get("frame")]
+    assert [(m["name"], m["base"]) for m in frame] == [(f"{am.GLASS}+desktop-frame", am.GLASS)]
+    assert "idle" in am.VARIANT_AREAS and "wait" in am.VARIANT_AREAS
+
+
+def test_every_allowed_ambient_animation_still_exists():
+    css = (Path(__file__).resolve().parents[2] / "studio/frontend/src/index.css").read_text(
+        encoding = "utf-8"
+    )
+    for name, why in am.AMBIENT_ALLOWED.items():
+        assert why and f"@keyframes {name} " in css, name
+
+
+# Staging reading at head 894c6c3 on main fd27497: idle read 35 ms in the default look (123 ms the run before), the
+# holiday palettes 257-288 ms (their snow and embers run by design), solid+dark 214 ms.
+@pytest.mark.parametrize(
+    "mode_ms, fails", [(214, False), (288, False), (35 + 150, False), (450, True), (900, True)]
+)
+def test_idle_ratio_starts_at_its_base_floor(mode_ms, fails, monkeypatch):
+    monkeypatch.setattr(am, "MAX_RATIO", 4.0)
+    monkeypatch.setattr(am, "CPU_FLOOR_MS", 150.0)
+    pages = {
+        (am.SHORT, "default"): _page({"idle": {"elements": 10, "cpu_ms": 35}}),
+        (am.SHORT, "frosted"): _page({"idle": {"elements": 10, "cpu_ms": mode_ms}}),
+    }
+    result = {**_result(pages), "areas": ["idle"]}
+    [row] = [
+        v
+        for v in am.judge(result, known = "")
+        if v["kind"] == "appearance" and v["metric"] == "cpu_ms"
+    ]
+    assert row["fail"] is fails
+
+
+def test_the_page_server_holds_every_request_a_page_opens_at_once():
+    # Nothing accepts here, so only the listen queue answers: past it a connection is refused or times out.
+    server = am.AppServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    waiting = []
+    try:
+        for _ in range(40):
+            waiting.append(socket.create_connection(server.server_address, timeout = 3))
+    finally:
+        for connection in waiting:
+            connection.close()
+        server.server_close()
+    assert len(waiting) == 40

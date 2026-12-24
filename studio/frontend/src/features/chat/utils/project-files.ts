@@ -7,25 +7,6 @@ import type {
   ProjectFileListing,
 } from "../api/chat-api";
 
-export function formatFileSize(bytes: number | null | undefined): string {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
-    return "";
-  }
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  const shown =
-    value < 10
-      ? value.toFixed(1).replace(/\.0$/, "")
-      : String(Math.round(value));
-  return `${shown} ${units[unit]}`;
-}
-
 export function joinProjectPath(parent: string, name: string): string {
   return parent ? `${parent}/${name}` : name;
 }
@@ -42,13 +23,13 @@ export function addToChatText(path: string): string {
   return `File: ${path}`;
 }
 
-export const CHANGE_STATUS_LABELS: Record<ProjectChangeStatus, string> = {
-  modified: "Modified",
-  added: "Added",
-  deleted: "Deleted",
-  renamed: "Renamed",
-  untracked: "Untracked",
-  conflicted: "Conflicted",
+export const CHANGE_STATUS_LETTERS: Record<ProjectChangeStatus, string> = {
+  modified: "M",
+  added: "A",
+  deleted: "D",
+  renamed: "R",
+  untracked: "U",
+  conflicted: "C",
 };
 
 export type ChangeTone = "amber" | "green" | "red" | "neutral";

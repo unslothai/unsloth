@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One-token flex decode (zoo flex_decoding) for FastModel generate() over a StaticCache.
-
-Per layer type, builds zoo's graph-refillable decode BlockMask when every layer's shape is supported, else
-transformers' SDPA mask, so a model can mix both. Prefill, dynamic caches and custom masks are untouched.
-UNSLOTH_FLEX_DECODE: auto (sm80+, MODEL_TYPES, CUDA-graphed decode only: eager flex decode is slower than SDPA),
-1 (always), 0 (off)."""
+"""Flex decode over StaticCache; UNSLOTH_FLEX_DECODE auto (sm80+, MODEL_TYPES, graphed decode only;
+eager flex is slower than SDPA), 1 on, 0 off"""
 
 import inspect
 import os
@@ -66,10 +62,8 @@ except Exception:
 def _unwrap(config):
     """The config behind a forwarding proxy (zoo's Gemma 4 _Gemma4KVSharedSafeProxy keeps it in `_real`)."""
     for _ in range(4):
-        try:
-            real = object.__getattribute__(config, "_real")
-        except Exception:
-            return config
+        # Not object.__getattribute__: torch.compile cannot trace it on the proxy, and the masks are built in a compiled call.
+        real = getattr(config, "_real", None)
         if real is None or real is config:
             return config
         config = real

@@ -30,7 +30,6 @@ from core.inference.video_families import detect_video_family  # noqa: E402
 
 
 def _ref_save_bytes(frames):
-    # the reference video save: (frame * 255).clamp(0, 255).byte()
     return (frames * 255).clamp(0, 255).byte()
 
 
@@ -239,14 +238,12 @@ def test_keyframes_without_a_size_keep_the_reference_canvas(size):
     assert np.array_equal(
         np.asarray(last), np.asarray(fit_h3_keyframe(img, 1344, 768, anchor = H3_ANCHOR_LAST))
     )
-    # an explicit size still wins
     *_, w2, h2, _ = VideoBackend._resolve_keyframes(h3, None, data, None, 960, 544)
     assert (w2, h2) == (960, 544)
 
 
 def test_the_int8_decoder_stays_the_default_like_the_reference_template(monkeypatch):
-    # The reference templates decode with an int8 ConvRot VAE; Studio's int8 decoder lands as close to that decode
-    # as its float16 one and is faster and smaller, so it stays the default.
+    # Int8 stays the default: as close to the reference ConvRot decode as float16, and faster.
     from core.inference import video_minimax_h3_vae as H
 
     monkeypatch.delenv(H.H3_VAE_INT8_ENV, raising = False)
@@ -280,3 +277,18 @@ def test_status_reports_the_page_default_only_when_it_is_a_preset(monkeypatch):
         ui_default_resolution = (864, 480), resolution_presets = ((1344, 768),)
     )
     assert V._ui_default_resolution(no_480p) is None
+
+
+@pytest.mark.parametrize(
+    "source, canvas, box",
+    [((1, 256), (None, None), (0, 127, 1, 129)), ((256, 1), (480, 864), (127, 0, 129, 1))],
+)
+def test_h3_last_frame_keeps_the_central_pair_for_a_subpixel_crop(monkeypatch, source, canvas, box):
+    from core.inference.video import VideoBackend
+
+    monkeypatch.delenv("UNSLOTH_H3_NONEMPTY_CROP", raising = False)
+    h3 = detect_video_family("", override = "minimax-h3")
+    data, image = _b64(source)
+    _, last, width, height, _ = VideoBackend._resolve_keyframes(h3, "fl2va", None, data, *canvas)
+    expected = image.crop(box).resize((width, height), Image.LANCZOS)
+    assert np.array_equal(np.asarray(last), np.asarray(expected))

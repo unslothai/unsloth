@@ -4,10 +4,14 @@
 import pytest
 from datasets import Dataset
 from tokenizers import Tokenizer, models
-from transformers import CLIPImageProcessor, LlavaProcessor, PreTrainedTokenizerFast
+from transformers import AutoTokenizer, CLIPImageProcessor, LlavaProcessor, PreTrainedTokenizerFast
 
 from unsloth.chat_templates import apply_chat_template, get_chat_template
-from unsloth.ollama_template_mappers import OLLAMA_TEMPLATES
+from unsloth.ollama_template_mappers import (
+    OLLAMA_TEMPLATE_TO_MODEL_MAPPER,
+    OLLAMA_TEMPLATES,
+    _ollama_turn_format,
+)
 from unsloth.save import create_ollama_modelfile
 
 ALPACA = """Below are some instructions that describe some tasks. Write responses that appropriately complete each request.
@@ -57,15 +61,75 @@ def test_instruct_model_trained_on_a_custom_template_keeps_it():
     assert "<|start_header_id|>" not in modelfile
 
 
-def test_stock_template_picked_after_training_leaves_the_mapped_template():
+def test_stock_template_picked_after_training_replaces_the_custom_one():
     tokenizer = _tokenizer("unsloth/llama-3-8b-Instruct")
     apply_chat_template(CONVERSATIONS, tokenizer = tokenizer, chat_template = ALPACA)
-    tokenizer = get_chat_template(tokenizer, chat_template = "alpaca")
+    tokenizer = get_chat_template(tokenizer, chat_template = "vicuna")
 
     modelfile = create_ollama_modelfile(tokenizer, "unsloth/llama-3-8b-Instruct", "x.gguf")
 
-    assert "<|start_header_id|>" in modelfile
+    assert "USER: {{ .Prompt }}" in modelfile
     assert "### Instruction:" not in modelfile
+    assert "<|start_header_id|>" not in modelfile
+
+
+SHAREGPT = {"role": "from", "content": "value", "user": "human", "assistant": "gpt"}
+
+
+@pytest.mark.parametrize("reload", [False, True])
+@pytest.mark.parametrize(
+    "name, picked, kwargs, turn",
+    [
+        ("unsloth/mistral-7b-instruct-v0.3", "chatml", {}, "<|im_start|>user"),
+        ("unsloth/mistral-7b-instruct-v0.3", "chatml", {"mapping": SHAREGPT}, "<|im_start|>user"),
+        ("unsloth/Llama-3.2-3B-Instruct", "chatml", {}, "<|im_start|>user"),
+        ("unsloth/Llama-3.2-3B-Instruct", "alpaca", {"system_message": "Hi."}, "### Instruction:"),
+        ("unsloth/phi-4", "chatml", {}, "<|im_start|>user\n"),
+        ("unsloth/Qwen3.5-2B", "llama-3.1", {}, "<|start_header_id|>"),
+    ],
+)
+def test_picked_template_with_other_turns_beats_the_mapped_one(
+    tmp_path, name, picked, kwargs, turn, reload
+):
+    tokenizer = get_chat_template(_tokenizer(name), chat_template = picked, **kwargs)
+    if reload:
+        tokenizer.save_pretrained(tmp_path)
+        tokenizer = AutoTokenizer.from_pretrained(tmp_path)
+
+    modelfile = create_ollama_modelfile(tokenizer, name, "x.gguf")
+
+    assert turn in modelfile
+    assert _ollama_turn_format(modelfile) == _ollama_turn_format(OLLAMA_TEMPLATES[picked])
+
+
+@pytest.mark.parametrize(
+    "name, picked, kept",
+    [
+        ("unsloth/mistral-7b-instruct-v0.3", "mistral", "[AVAILABLE_TOOLS]"),
+        ("unsloth/Llama-3.2-11B-Vision-Instruct", "llama-3.1", "<|start_header_id|>"),
+        ("unsloth/Qwen3.5-2B", "chatml", "RENDERER qwen3.5"),
+        ("unsloth/Qwen2.5-Coder-7B-Instruct", "qwen-2.5", "<|fim_prefix|>"),
+    ],
+)
+def test_picked_template_with_the_same_turns_keeps_the_mapped_one(name, picked, kept):
+    unpicked = create_ollama_modelfile(_tokenizer(name), name, "x.gguf")
+    tokenizer = get_chat_template(_tokenizer(name), chat_template = picked, map_eos_token = False)
+
+    assert kept in unpicked
+    assert create_ollama_modelfile(tokenizer, name, "x.gguf") == unpicked
+
+
+def test_chat_template_replaced_after_a_pick_keeps_the_mapped_one():
+    name = "unsloth/mistral-7b-instruct-v0.3"
+    tokenizer = get_chat_template(_tokenizer(name), chat_template = "chatml", map_eos_token = False)
+    tokenizer.chat_template = "{{ messages[0]['content'] }}"
+
+    assert "[INST]" in create_ollama_modelfile(tokenizer, name, "x.gguf")
+
+
+@pytest.mark.parametrize("key", sorted(OLLAMA_TEMPLATE_TO_MODEL_MAPPER))
+def test_every_mapped_modelfile_has_a_known_turn_format(key):
+    assert _ollama_turn_format(OLLAMA_TEMPLATES[key])
 
 
 def test_instruct_model_without_a_custom_template_uses_its_own():

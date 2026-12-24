@@ -60,14 +60,18 @@ def _lib():
     global _CUDA
     if _CUDA is None:
         _CUDA = False
-        if sys.platform.startswith("linux") and torch.version.hip is None:
+        # The driver API is the same on Windows (nvcuda.dll, WDDM included): no shareable handle is requested, so
+        # win32HandleMetaData stays NULL. cuDeviceGetAttribute still gates each device in available().
+        name = {"linux": "libcuda.so.1", "win32": "nvcuda.dll"}.get(sys.platform)
+        if name is not None and torch.version.hip is None:
             try:
-                lib = ctypes.CDLL("libcuda.so.1")
+                lib = ctypes.CDLL(name)
                 u64, size = ctypes.c_ulonglong, ctypes.c_size_t
                 for name, args in (
                     ("cuDeviceGet", [ctypes.POINTER(ctypes.c_int), ctypes.c_int]),
                     ("cuDeviceGetAttribute", [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int]),
                     ("cuDevicePrimaryCtxRetain", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]),
+                    ("cuDevicePrimaryCtxRelease_v2", [ctypes.c_int]),
                     ("cuCtxPushCurrent_v2", [ctypes.c_void_p]),
                     ("cuCtxPopCurrent_v2", [ctypes.POINTER(ctypes.c_void_p)]),
                     ("cuMemGetAllocationGranularity", [ctypes.POINTER(size), ctypes.POINTER(_Prop), ctypes.c_int]),
@@ -110,11 +114,17 @@ class _Context:
         _check(
             lib.cuDevicePrimaryCtxRetain(ctypes.byref(ctx), self.index), "cuDevicePrimaryCtxRetain"
         )
-        _check(lib.cuCtxPushCurrent_v2(ctx), "cuCtxPushCurrent")
+        try:
+            _check(lib.cuCtxPushCurrent_v2(ctx), "cuCtxPushCurrent")
+        except BaseException:
+            lib.cuDevicePrimaryCtxRelease_v2(self.index)
+            raise
         return self
 
     def __exit__(self, *exc):
-        _lib().cuCtxPopCurrent_v2(ctypes.byref(ctypes.c_void_p()))
+        lib = _lib()
+        lib.cuCtxPopCurrent_v2(ctypes.byref(ctypes.c_void_p()))
+        lib.cuDevicePrimaryCtxRelease_v2(self.index)
         return False
 
 
@@ -125,7 +135,7 @@ def _prop(index):
 
 
 def available(device):
-    """VMM decode buffers on this CUDA device (Linux NVIDIA, driver support, not turned off)."""
+    """VMM decode buffers on this CUDA device (Linux or Windows NVIDIA, driver support, not turned off)."""
     if os.environ.get("UNSLOTH_DECODE_GRAPHS_VMM", "1") == "0":
         return False
     if getattr(device, "type", None) != "cuda" or not _lib():
@@ -295,8 +305,7 @@ def in_use(tensor):
 
 
 def sleep(tensor):
-    """Frees the tensor's pages (its addresses stay reserved). Never touch it before wake(). The caller checks
-    in_use() first."""
+    """Frees the pages (addresses stay); do not touch before wake(). Check in_use() first."""
     global SLEEPS
     buffer = buffer_of(tensor)
     if buffer is None or not buffer.awake:
