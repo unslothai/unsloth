@@ -246,13 +246,12 @@ RULES = (
     ),
     Rule(
         "pp x trainer",
-        "pipeline parallel for DPO / GRPO / other RL trainers with tensor parallel stages, FSDP2 replicas or "
-        "several stages per rank",
+        "pipeline parallel for DPO / GRPO / other RL trainers with FSDP2 replicas or several stages per rank",
         lambda q: q.pp > 1
         and (_rl(q) or q.trainer == "other")
-        and (q.tp > 1 or (q.dp > 1 and q.fsdp2) or q.pp_schedule == "interleaved1f1b"),
-        "the last stage runs the trainer's own step and the other stages serve it, one rank per stage",
-        "pp alone or with DDP replicas (UNSLOTH_FSDP2=0), pp_schedule=1f1b or gpipe",
+        and ((q.dp > 1 and q.fsdp2) or q.pp_schedule == "interleaved1f1b"),
+        "the last stage runs the trainer's own step and the other stages serve it, one stage per rank",
+        "pp alone, with tp or with DDP replicas (UNSLOTH_FSDP2=0), pp_schedule=1f1b or gpipe",
     ),
     Rule(
         "pp x mode",

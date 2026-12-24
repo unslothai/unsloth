@@ -15,7 +15,16 @@ import torch
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOE = ("qwen3_moe", "mixtral", "olmoe", "qwen2_moe", "ernie4_5_moe")
 # Checkpoints with vision / audio towers, trained on text (tests/_tiny_mm.py).
-MULTIMODAL = ("qwen3_5", "gemma4", "gemma4_e2b", "gemma4_moe", "gemma4_unified", "muse_glimmer")
+MULTIMODAL = (
+    "gemma3",
+    "qwen3_vl",
+    "qwen3_5",
+    "gemma4",
+    "gemma4_e2b",
+    "gemma4_moe",
+    "gemma4_unified",
+    "muse_glimmer",
+)
 DENSE = {
     "llama": ("Llama", {}),
     "qwen3": ("Qwen3", {"head_dim": 16}),
@@ -55,8 +64,13 @@ if cfg.get("words"):  # some model types pick a tokenizer class that does not re
     from transformers import PreTrainedTokenizerFast
     tok = PreTrainedTokenizerFast.from_pretrained(path)
 grads, times = {}, []
+def whole(tensor):
+    return (tensor.full_tensor() if hasattr(tensor, "full_tensor") else tensor).cpu().clone()
 def named():
-    return {n: p for n, p in model.named_parameters() if p.requires_grad}
+    towers = ("tower", "visual", "embed_vision", "embed_audio")  # text only: a pipeline leaves them out
+    return {
+        n: p for n, p in model.named_parameters() if p.requires_grad and not any(t in n for t in towers)
+    }
 class Record(TrainerCallback):
     def on_step_begin(self, args, state, control, **kwargs):
         torch.manual_seed(1000 + state.global_step)  # rollouts: the rank that samples has a rank's own seed
@@ -64,7 +78,7 @@ class Record(TrainerCallback):
         if gpu:
             torch.cuda.synchronize()
         times.append(time.perf_counter())
-        grads[state.global_step] = {n: None if p.grad is None else p.grad.cpu().clone() for n, p in named().items()}
+        grads[state.global_step] = {n: None if p.grad is None else whole(p.grad) for n, p in named().items()}
 evaluated = []
 def words(start, n):
     return " ".join(f"t{5 + (start * 37 + j * (start % 7 + 3)) % 100}" for j in range(n))
@@ -143,7 +157,7 @@ torch.save(
     dict(
         times = times, compiled = {k: dict(v) for k, v in get_block_compile_stats().items()},
         loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen, evaluated = evaluated,
-        weights = {n: p.detach().cpu().clone() for n, p in named().items()},
+        weights = {n: whole(p.detach()) for n, p in named().items()},
         stage = str(stage), fold = dict(getattr(stage, "__dict__", {}).get("_unsloth_fold_stats") or {}),
         driver = dict(getattr(stage, "__dict__", {}).get("_unsloth_driver_stats") or {}),
         packing = bool(getattr(trainer.args, "packing", False)), padding_free = bool(getattr(trainer.args, "padding_free", False)),
@@ -310,11 +324,14 @@ def merged(
     key,
     step = None,
 ):
-    """The stages' disjoint parameters as one dict."""
+    """The stages' parameters as one dict."""
     out = {}
     for res in ranks:
         part = res[key] if step is None else res[key][step]
-        assert not set(out) & set(part), sorted(set(out) & set(part))[:4]
+        for name in set(out) & set(part):  # peers of one stage hold the same numbers
+            mine, theirs = out[name], part[name]
+            assert (mine is None) == (theirs is None), name
+            assert mine is None or torch.allclose(mine, theirs, rtol = 1e-6, atol = 1e-9), name
         out.update(part)
     return out
 

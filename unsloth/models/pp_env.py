@@ -832,8 +832,6 @@ def _driver_blocker(layout, model):
     """What a trainer step on the last stage (models/pp_driver.py) does not run with, or None."""
     from .pp_schedules import schedule_spec
 
-    if getattr(layout, "tp", 1) > 1:
-        return "tensor parallel stages"
     if getattr(layout, "fsdp2", False) and getattr(layout, "dp", 1) > 1:
         return "native FSDP2 over the replicas (DDP replicas run)"
     try:

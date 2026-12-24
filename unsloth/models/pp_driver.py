@@ -277,12 +277,29 @@ def _pipeline_cache_class():
             """What generate passes around: every stage holds the keys and values of its own layers."""
 
             def __init__(self, driver, number):
-                super().__init__()
+                try:
+                    super().__init__(config = driver.parts.decoder.config)
+                except TypeError:
+                    super().__init__()
                 self.number, self.length = number, 0
                 weakref.finalize(self, driver.dropped_caches.append, number)
 
             def get_seq_length(self, *args, **kwargs):
                 return self.length
+
+            def get_mask_sizes(
+                self,
+                query,
+                layer_idx = 0,
+            ):
+                """(keys, offset) of an attention mask that a wrapper builds before it calls the decoder."""
+                layer = self.layers[layer_idx] if layer_idx < len(self.layers) else None
+                if hasattr(
+                    layer, "cumulative_length"
+                ):  # a sliding window layer keeps its last keys only
+                    layer.cumulative_length = self.length
+                    return layer.get_mask_sizes(query)
+                return self.length + (query if isinstance(query, int) else query.shape[0]), 0
 
             def __len__(self):
                 return 1
@@ -374,10 +391,19 @@ class PipelineDriver:
             group = dist.new_group(list(ranks), backend = "gloo", timeout = forever)
             if dist.get_rank() in ranks:
                 self.control = group
-        self.drivers = dist.new_group([ranks[-1] for ranks in pipelines])
-        self.replicas = len(pipelines)
-        self.replica = pipelines.index(tuple(stage._global_ranks))
         self.driver_rank = stage._global_ranks[-1]
+        # Tensor parallel peers run one pipeline each over their shards of the same rows, and each of their drivers
+        # runs the trainer's step: a driver's world is the replicas with its own shard.
+        self.tp_group = None if stage.tp_mesh is None else stage.tp_mesh.get_group()
+        shard = 0 if self.tp_group is None else dist.get_rank(self.tp_group)
+        placed = [None] * dist.get_world_size()
+        dist.all_gather_object(placed, (self.driver_rank, shard))
+        for index in range(max(at for _, at in placed) + 1):
+            drivers = sorted({rank for rank, at in placed if at == index})
+            group = dist.new_group(drivers)
+            if index == shard:
+                self.drivers, self.replicas = group, len(drivers)
+                self.replica = drivers.index(self.driver_rank)
         self.previous = stage._global_ranks[stage.stage_index - 1] if not stage.is_first else None
         self.next = stage._global_ranks[stage.stage_index + 1] if not stage.is_last else None
 
@@ -395,15 +421,33 @@ class PipelineDriver:
     @contextlib.contextmanager
     def _real_world(self):
         """torch.distributed as launched (the trainer's code runs with the drivers as the default group)."""
-        world = _dist().distributed_c10d._world
-        if not self.active or world.default_pg is not self.drivers:
+        if not self.active or _dist().distributed_c10d._world.default_pg is not self.drivers:
             yield
             return
-        world.default_pg = self._launched
+        self._enter_world(self._launched, 0)
         try:
             yield
         finally:
-            world.default_pg = self.drivers
+            self._enter_world(self.drivers, 1)
+
+    def _number_ranks(self):
+        """Every group's ranks as launched, and with the drivers counted from 0 and all others far above."""
+        dist = _dist()
+        place = {rank: i for i, rank in enumerate(dist.get_process_group_ranks(self.drivers))}
+        world = dist.distributed_c10d._world
+        return [
+            (group, (ranks, {place.get(rank, (1 << 20) + rank): i for rank, i in ranks.items()}))
+            for group, ranks in world.pg_group_ranks.items()
+            if ranks and group is not self._launched and group is not self.drivers
+        ]
+
+    def _enter_world(self, default, numbering):
+        """The default process group, and every group's ranks counted in it, so that get_rank(group),
+        get_global_rank and a broadcast's source agree (the tensor parallel group of the last stage)."""
+        world = _dist().distributed_c10d._world
+        world.default_pg = default
+        for group, ranks in self._numbered:
+            world.pg_group_ranks[group] = ranks[numbering]
 
     @contextlib.contextmanager
     def _as_one_process(self):
@@ -424,7 +468,8 @@ class PipelineDriver:
             state.update({k: v for k, v in values.items() if k in old})
         world = _dist().distributed_c10d._world
         self._launched = world.default_pg
-        world.default_pg = self.drivers
+        self._numbered = self._number_ranks()
+        self._enter_world(self.drivers, 1)
         self.active = True
         decoder = self.parts.decoder
         before = decoder.__dict__.get("forward")
@@ -438,7 +483,7 @@ class PipelineDriver:
             else:
                 decoder.__dict__["forward"] = before
             self.active = False
-            world.default_pg = self._launched
+            self._enter_world(self._launched, 0)
             for state, old in zip(states, saved):
                 state.update(old)
 
@@ -921,6 +966,9 @@ class PipelineDriver:
         fast = self.fast_decoder
         self._tell({"op": "kv", "on": fast})
         self._watch_kv(fast)
+        if self.tp_group is not None:
+            from .tp_replica import sync_generation_rng
+            sync_generation_rng(model)  # the shards sample the same tokens
         training = [(m, m.training) for m in model.modules()] if model.training else None
         flagged = [m for m in model.modules() if "_flag_for_generation" in m.__dict__]
         flags = [m.__dict__.pop("_flag_for_generation") for m in flagged]
@@ -1100,7 +1148,7 @@ def install(trainer, stage):
     from .pp_native import _model_chain
 
     driver = PipelineDriver(stage, trainer)
-    stage.__dict__[_DRIVER] = driver
+    stage.__dict__[_DRIVER] = stage.parts.decoder.__dict__[_DRIVER] = driver
     for level in _model_chain(stage.model):
         level.__dict__[_DRIVER] = driver
         prior = level.__dict__.get("generate")

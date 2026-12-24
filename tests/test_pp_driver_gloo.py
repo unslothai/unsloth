@@ -175,7 +175,6 @@ def test_pp4_grpo_matches_one_process(tmp_path):
     pytest.importorskip("trl")
     checkpoint("llama", str(tmp_path / "model"))
     path = str(tmp_path / "model")
-    args = dict(num_generations = 4, max_completion_length = 12, beta = 0.1, learning_rate = 1e-2)
     [one] = train(str(tmp_path), "one", path, trainer = "grpo", args = GRPO)
     four = train(str(tmp_path), "four", path, "pp=4", 4, trainer = "grpo", args = GRPO)
     same_training(four, one, limit = 2e-4, loss = 1e-4)
