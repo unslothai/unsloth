@@ -231,29 +231,30 @@ def group_turns(messages: list[dict]) -> list[list[dict]]:
 
 
 def goes_on_from_notes(message: dict) -> bool:
+    """The user turn Studio writes behind the notes of a cut thought."""
     from core.inference.tool_call_parser import continue_after_length_message
     return (
         message.get("role") == "user" and message.get("content") == continue_after_length_message()
     )
 
 
-def is_users_turn(group: list[dict]) -> bool:
-    return any(
-        message.get("role") == "user" and not goes_on_from_notes(message) for message in group
-    )
+def newest_users_group(groups: list[list[dict]]) -> Optional[int]:
+    for at in range(len(groups) - 1, -1, -1):
+        if any(m.get("role") == "user" and not goes_on_from_notes(m) for m in groups[at]):
+            return at
+    return None
 
 
 def window_groups(messages: list[dict]) -> list[list[dict]]:
+    """``group_turns``, with the notes of a cut thought beside the turn that goes on from them."""
     groups: list[list[dict]] = []
     for group in group_turns(messages):
-        notes = groups[-1][-1] if groups else {}
-        if (
-            goes_on_from_notes(group[0])
-            and notes.get("role") == "assistant"
-            and not notes.get("tool_calls")
-        ):
-            groups[-1:] = [groups[-1][:-1]] if len(groups[-1]) > 1 else []
-            group = [notes, *group]
+        if goes_on_from_notes(group[0]) and groups:
+            notes = groups[-1][-1]
+            if notes.get("role") == "assistant" and not notes.get("tool_calls"):
+                group.insert(0, groups[-1].pop())
+                if not groups[-1]:
+                    groups.pop()
         groups.append(group)
     return groups
 
@@ -303,10 +304,7 @@ def truncate_oldest_messages(
     target_estimate = int(current_estimate * max(0.0, keep_ratio))
     dropped = 0
     protected_ids = protected_message_ids or set()
-    latest_user_group = next(
-        (index for index in range(len(groups) - 1, -1, -1) if is_users_turn(groups[index])),
-        None,
-    )
+    latest_user_group = newest_users_group(groups)
     # The newest notes are the only copy of a cut thought: each set is made from the ones before.
     newest_notes = max(
         (

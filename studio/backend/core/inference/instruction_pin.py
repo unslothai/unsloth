@@ -11,7 +11,7 @@ import re
 from core.inference.context_window import (
     estimate_messages_tokens_dense,
     goes_on_from_notes,
-    is_users_turn,
+    newest_users_group,
     window_groups,
 )
 from utils.current_date_prompt_settings import strip_current_date_update_note
@@ -172,10 +172,7 @@ def pinned_instruction_ids(
 
     turns = window_groups(messages)
     # The window already protects the newest user group, and recall replaces that dict anyway.
-    newest_user = next(
-        (index for index in range(len(turns) - 1, -1, -1) if is_users_turn(turns[index])),
-        None,
-    )
+    newest_user = newest_users_group(turns)
 
     pinned: set[int] = set()
     spent = 0
