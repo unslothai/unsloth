@@ -243,6 +243,8 @@ def search_files(
     query: str,
     limit: int = 50,
     *,
+    show_hidden: bool = False,
+    skip_names: frozenset = frozenset(),
     clock = time.monotonic,
 ) -> dict:
     terms = fold_search_text((query or "").replace("\\", "/")).split()
@@ -275,7 +277,9 @@ def search_files(
                     truncated = True
                     break
                 name = entry.name
-                if name.startswith(".") or _hidden_name(name):
+                if name == ".git" or _hidden_name(name) or (name[0] == "." and not show_hidden):
+                    continue
+                if not rel_dir and name in skip_names:
                     continue
                 rel = f"{rel_dir}/{name}" if rel_dir else name
                 try:

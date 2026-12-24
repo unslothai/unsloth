@@ -101,6 +101,7 @@ export async function withModelLoadNotice<T>(
  */
 export type LoadPhase =
   | "downloading"
+  | "waiting_for_previous_load"
   | "finalizing"
   | "saving_chat_context"
   | "ready"
@@ -166,6 +167,7 @@ async function settleWhenLoadEnds(
       }
       if (
         phase !== "downloading" &&
+        phase !== "waiting_for_previous_load" &&
         phase !== "finalizing" &&
         phase !== "saving_chat_context"
       )

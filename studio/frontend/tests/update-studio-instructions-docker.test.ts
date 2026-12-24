@@ -31,7 +31,7 @@ const { UpdateStudioInstructions } = loadWithStubs<
     "react/jsx-runtime": jsxRuntime,
     "motion/react": motion,
     "@/components/segmented-control": { SegmentedPill: () => null },
-    "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
+    "@/hooks/use-copy-feedback": { useCopyFeedback: () => ({ copied: false }) },
     "@/i18n": { useT: () => translate },
     "@/lib/tick-icon": { Tick02Icon: {} },
     "@/lib/utils": {

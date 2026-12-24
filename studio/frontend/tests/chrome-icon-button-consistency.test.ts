@@ -65,7 +65,7 @@ test("run settings shows one toggle at a time: the header's while shut, the pane
   assert.ok(headerClasses.has("pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1))]"));
 });
 
-test("settings chrome hover shapes: round dialog close, rounded-square cog", async () => {
+test("settings chrome hover shapes: round dialog close and cog", async () => {
   const [dialog, sidebar] = await Promise.all([
     atDefaultUiScale(readSrc("features/settings/settings-dialog.tsx")),
     atDefaultUiScale(readSrc("components/app-sidebar.tsx")),
@@ -87,8 +87,8 @@ test("settings chrome hover shapes: round dialog close, rounded-square cog", asy
     buttonAtMarker(settingsCog, 'aria-label={t("shell.navigation.settings")}'),
   );
   assert.ok(settingsCogClasses.has("size-[32px]"));
-  assert.ok(settingsCogClasses.has("rounded-[10px]"));
-  assert.ok(!settingsCogClasses.has("rounded-full"));
+  assert.ok(settingsCogClasses.has("rounded-full"));
+  assert.ok(!settingsCogClasses.has("rounded-[10px]"));
 });
 
 test("a settings section that fails to load offers Reload with the refresh icon before its label", () => {

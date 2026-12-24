@@ -9,6 +9,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
 // Skip the legacy import path: it would look for settings this test never wrote.
@@ -63,9 +64,8 @@ function applyStatus(
   );
 }
 
-async function settled(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 600));
-}
+const elapse = mockElapsedTime();
+const settled = () => elapse(600);
 
 test("a status response that beats hydration keeps the model's settings", async () => {
   settingsHttp.settings = {

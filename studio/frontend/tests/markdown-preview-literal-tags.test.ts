@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
 import * as streamdown from "streamdown";
 import * as streamdownMath from "@streamdown/math";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import type * as ComposerDraftPreviewModule from "../src/components/assistant-ui/composer-draft-preview.tsx";
 import { createCodePlugin } from "../src/components/assistant-ui/code-plugin.ts";

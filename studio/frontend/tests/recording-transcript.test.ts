@@ -25,6 +25,7 @@ function loadAdapter(model: { hasAudioInput: boolean; name?: string }) {
   }>(
     new URL("../src/features/chat/audio-attachment-adapter.ts", import.meta.url),
     {
+      "@/features/characters/answering-model": { characterModelAnswers: () => false },
       "@/lib/audio-utils": audioUtils,
       "@/i18n": { translate: (key: string) => key },
       sonner: {

@@ -209,7 +209,12 @@ def test_windows_partial_offload_is_sized(launch):
     assert cache_ram_flags(cmd) == [str(SINGLE_SLOT_MIB)]
 
 
-def test_windows_full_offload_keeps_only_its_own_zero(launch):
+def test_windows_full_offload_is_sized(launch, monkeypatch):
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *a, **k: True)
+    )
+    assert cache_ram_flags(launch(platform = "win32")) == [str(SINGLE_SLOT_MIB)]
+    monkeypatch.setenv("UNSLOTH_WINDOWS_PROMPT_CACHE", "0")
     assert cache_ram_flags(launch(platform = "win32")) == ["0"]
 
 

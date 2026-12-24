@@ -190,22 +190,6 @@ export async function createChatProject(
   return createStoredChatProject(name, nativePathLease, id, options);
 }
 
-export async function renameChatProject(
-  projectId: string,
-  name: string,
-): Promise<void> {
-  const trimmed = name.trim();
-  if (!trimmed) throw new Error("Project name is required.");
-  await updateStoredChatProject(projectId, { name: trimmed });
-}
-
-export async function updateChatProjectInstructions(
-  projectId: string,
-  instructions: string,
-): Promise<void> {
-  await updateStoredChatProject(projectId, { instructions: instructions.trim() });
-}
-
 export async function deleteChatProject(
   projectId: string,
   args: { deleteFiles?: boolean } = {},
