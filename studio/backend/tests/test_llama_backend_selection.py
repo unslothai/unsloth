@@ -488,7 +488,12 @@ def test_forced_rocm_on_a_lone_igpu_follows_the_torch_refusal(
     for name, value in {"UNSLOTH_FORCE_ROCM_TORCH": "1", **env}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: torch_is_rocm)
-    igpu = ilp.dataclasses_replace(_NVIDIA_ONLY_PROFILE, has_rocm = True, rocm_gfx_target = "gfx1036")
+    igpu = ilp.dataclasses_replace(
+        _NVIDIA_ONLY_PROFILE,
+        has_rocm = True,
+        rocm_gfx_target = "gfx1036",
+        physical_compute_caps = ["86"],
+    )
     monkeypatch.setattr(ilp, "detect_host", lambda **_: igpu)
 
     assert _route("auto").host.has_usable_nvidia is not follows
@@ -513,8 +518,36 @@ def test_forced_rocm_reads_kfd_when_the_probe_names_no_arch(monkeypatch, kfd, ke
     monkeypatch.setenv("UNSLOTH_FORCE_ROCM_TORCH", "1")
     monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: False)
     monkeypatch.setattr(ilp, "_kfd_rocm_gfx_targets", lambda: kfd)
-    seen = ilp.dataclasses_replace(_NVIDIA_ONLY_PROFILE, has_rocm = True, rocm_gfx_target = None)
+    seen = ilp.dataclasses_replace(
+        _NVIDIA_ONLY_PROFILE, has_rocm = True, rocm_gfx_target = None, physical_compute_caps = ["86"]
+    )
     monkeypatch.setattr(ilp, "detect_host", lambda **_: seen)
+
+    assert _route("auto").host.has_usable_nvidia is keeps_cuda
+
+
+@pytest.mark.parametrize(
+    "node, caps, keeps_cuda", [(False, [], False), (True, [], True), (False, ["86"], True)]
+)
+def test_forced_rocm_takes_the_igpu_when_nvidia_is_only_in_proc(
+    monkeypatch, node, caps, keeps_cuda
+):
+    """A container given only the AMD devices still reads the host's /proc/driver/nvidia/gpus."""
+    for name in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "UNSLOTH_ROCM_GFX_ARCH"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("UNSLOTH_FORCE_ROCM_TORCH", "1")
+    monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: False)
+    real_exists = ilp.os.path.exists
+    monkeypatch.setattr(
+        ilp.os.path, "exists", lambda p: node if p == "/dev/nvidiactl" else real_exists(p)
+    )
+    igpu = ilp.dataclasses_replace(
+        _NVIDIA_ONLY_PROFILE,
+        has_rocm = True,
+        rocm_gfx_target = "gfx1036",
+        physical_compute_caps = caps,
+    )
+    monkeypatch.setattr(ilp, "detect_host", lambda **_: igpu)
 
     assert _route("auto").host.has_usable_nvidia is keeps_cuda
 
