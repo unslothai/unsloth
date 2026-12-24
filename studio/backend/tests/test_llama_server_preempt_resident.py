@@ -29,6 +29,7 @@ import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 from core.inference import llama_server_preempt as preempt  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
+from core.inference.llama_server_args import _flag_name  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("llama_server_preempt_resident")
 
@@ -184,7 +185,7 @@ def test_parking_without_the_pins_is_dormant_unless_forced():
 def test_recompute_stripped_in_every_spelling(args, removed):
     out, did = preempt.strip_preempt_recompute(["-np", "4", *args])
     assert did == removed
-    assert not any(preempt.flag_name(a) == "--preempt-recompute" for a in out)
+    assert not any(_flag_name(a) == "--preempt-recompute" for a in out)
 
 
 def test_props_report_the_applied_resident_count_and_recompute():
@@ -595,7 +596,7 @@ def test_swap_only_after_every_argument_is_merged(argv, env):
     probe = _swa_probe(0)
     env = dict(env)
     out = probe._reconcile_kv_parking(["llama-server", "--parallel", "4", *argv], env)
-    assert not any(preempt.flag_name(a) == "--preempt-recompute" for a in out)
+    assert not any(_flag_name(a) == "--preempt-recompute" for a in out)
     assert "LLAMA_ARG_PREEMPT_RECOMPUTE" not in env
 
 
@@ -787,7 +788,7 @@ def test_swap_only_whoever_named_the_budget(plans, model):
             # One slot, no budget anywhere: the server never parks, so its opt-in is inert.
             assert profile == "kvpre_r15_recompute"
             continue
-        assert not any(preempt.flag_name(a) == "--preempt-recompute" for a in plan["argv"])
+        assert not any(_flag_name(a) == "--preempt-recompute" for a in plan["argv"])
         assert "LLAMA_ARG_PREEMPT_RECOMPUTE" not in plan["env"]
     assert _p(plans, model, "kvpre_r15_recompute")["argv"] == _p(plans, model, "kvpre_r15")["argv"]
 

@@ -423,16 +423,14 @@ def test_zero_offload_mask_honors_device_pin_spellings():
     # llama-server aborts on a device pin it cannot see, in any of its spellings.
     load_src = _load_model_source()
     assert "self._zero_offload_keeps_gpu_visible(cmd, env)" in load_src
-    block = inspect.getsource(LlamaCppBackend._cmd_has_gpu_device_pin)
-    for flag in (
-        '"--device"',
-        '"-dev"',
-        '"--spec-draft-device"',
-        '"-devd"',
-        '"--device-draft"',
-    ):
-        assert flag in block
-    assert '"LLAMA_ARG_DEVICE"' in block
+    pins = LlamaCppBackend._cmd_has_gpu_device_pin
+    for flag in ("--device", "-dev", "--spec-draft-device", "-devd", "--device-draft"):
+        assert pins(["llama-server", flag, "CUDA0"], {}) is True
+        assert pins(["llama-server", flag, "none"], {}) is False
+        assert pins(["llama-server", flag, "CUDA0", flag, "cpu"], {}) is False
+    assert pins(["llama-server"], {"LLAMA_ARG_DEVICE": "CUDA0"}) is True
+    assert pins(["llama-server", "--device", "none"], {"LLAMA_ARG_DEVICE": "CUDA0"}) is False
+    assert pins(["llama-server"], {}) is False
 
 
 def test_resolve_cpu_moe_flag():

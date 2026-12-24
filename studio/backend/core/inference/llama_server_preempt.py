@@ -28,6 +28,8 @@ import weakref
 from dataclasses import dataclass
 from typing import Callable, Mapping, Optional, Union
 
+from core.inference.llama_server_args import _flag_name, iter_flag_values, last_toggle
+
 PREEMPT_ENV = "UNSLOTH_LLAMA_SERVER_PREEMPT"
 _OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
@@ -278,27 +280,10 @@ def server_confirms_parking(backend, env: Optional[Mapping[str, str]] = None) ->
 # ---- argv / env resolution: llama.cpp reads long options with "_" as "-" and argv over LLAMA_ARG_*.
 
 
-def flag_name(token) -> str:
-    """The option a token names as llama.cpp's parser sees it: ``--kv_resident_seqs=2`` -> ``--kv-resident-seqs``."""
-    text = str(token)
-    if not text.startswith("--"):
-        return text
-    return text.split("=", 1)[0].replace("_", "-")
-
-
 def _last_int_arg(args, flag: str) -> Optional[int]:
     """The last integer the argv gives ``flag`` (``--flag N`` or ``--flag=N``, any ``_`` spelling)."""
     value: Optional[int] = None
-    args = [str(a) for a in (args or ())]
-    for i, raw in enumerate(args):
-        if flag_name(raw) != flag:
-            continue
-        if "=" in raw and raw.startswith("--"):
-            text = raw.split("=", 1)[1]
-        elif i + 1 < len(args):
-            text = args[i + 1]
-        else:
-            continue
+    for _flag, text in iter_flag_values(args, {flag}):
         try:
             value = int(text)
         except ValueError:
@@ -318,13 +303,7 @@ def _env_int(env: Mapping[str, str], name: str) -> Optional[int]:
 
 def args_kv_unified(args, env: Optional[Mapping[str, str]] = None) -> Optional[bool]:
     """The last ``-kvu`` / ``-no-kvu`` (any spelling) in argv, else ``LLAMA_ARG_KV_UNIFIED``; None = unset."""
-    value: Optional[bool] = None
-    for raw in args or ():
-        name = flag_name(raw)
-        if name in ("-kvu", "--kv-unified"):
-            value = True
-        elif name in ("-no-kvu", "--no-kv-unified"):
-            value = False
+    value = last_toggle(args, ("-kvu", "--kv-unified"), ("-no-kvu", "--no-kv-unified"))
     if value is None:
         raw = (os.environ if env is None else env).get("LLAMA_ARG_KV_UNIFIED")
         if raw is not None and raw.strip():
@@ -472,7 +451,7 @@ def strip_preempt_recompute(args) -> tuple[list, bool]:
     """``args`` without any positive recompute opt-in (``--preempt-recompute`` / ``--preempt_recompute``)."""
     out, removed = [], False
     for raw in args or ():
-        if flag_name(raw) == "--preempt-recompute":
+        if _flag_name(str(raw)) == "--preempt-recompute":
             removed = True
             continue
         out.append(raw)

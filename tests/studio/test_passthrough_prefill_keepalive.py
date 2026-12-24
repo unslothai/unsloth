@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import math
 import asyncio
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,7 +29,10 @@ _WANTED = {"_LlamaStreamKeepalive", "_LLAMA_STREAM_KEEPALIVE", "_aiter_llama_str
 def _load_pump():
     """The real pump, cut from disk and exec'd against stubs: importing
     `routes.inference` would pull in the whole backend package."""
-    from studio.backend.core.inference import llama_server_preempt
+    backend_dir = str(SOURCE_PATH.parents[1])
+    if backend_dir not in sys.path:
+        sys.path.append(backend_dir)
+    from core.inference import llama_server_preempt
 
     chunks = []
     for node in _TREE.body:

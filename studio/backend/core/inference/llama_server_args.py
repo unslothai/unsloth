@@ -12,7 +12,7 @@ import os
 import re
 import struct
 import sys
-from typing import Any, Callable, Iterable, Mapping, Optional
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional
 
 from utils.reasoning_budget import validate_reasoning_budget_message
 
@@ -324,6 +324,36 @@ def _flag_name(token: str) -> Optional[str]:
         ):
             return "-np"
     return name
+
+
+def iter_flag_values(
+    args: Optional[Iterable[str]], flags: Collection[str]
+) -> Iterator[tuple[str, str]]:
+    """``(flag, value)`` for each of ``flags`` in argv order, in any spelling llama.cpp accepts; a missing value is ""."""
+    tokens = [str(a) for a in args or ()]
+    for i, raw in enumerate(tokens):
+        flag = _flag_name(raw)
+        if flag in flags:
+            _, eq, inline = raw.partition("=")
+            yield flag, inline if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
+
+
+def last_flag_text(args: Optional[Iterable[str]], flags: Collection[str]) -> Optional[str]:
+    """The last value argv gives any of ``flags``, unvalidated ("" if missing); None when none is named."""
+    value: Optional[str] = None
+    for _flag, value in iter_flag_values(args, flags):
+        pass
+    return value
+
+
+def last_toggle(
+    args: Optional[Iterable[str]], on: Collection[str], off: Collection[str]
+) -> Optional[bool]:
+    """The last on/off spelling in argv, as llama.cpp reads one switch; None when neither is there."""
+    state: Optional[bool] = None
+    for flag, _value in iter_flag_values(args, {*on, *off}):
+        state = flag in on
+    return state
 
 
 def _value_is_attached(token: str, flag: str) -> bool:
@@ -1185,16 +1215,7 @@ def extra_args_disable_mmproj(args: Optional[Iterable[str]]) -> bool:
     """True when pass-through args opt out of vision mmproj loading. llama-server parses
     --mmproj-auto / --no-mmproj / --no-mmproj-auto as one boolean with last-wins semantics;
     mirror that here."""
-    if not args:
-        return False
-    disabled = False
-    for raw in args:
-        flag = _flag_name(str(raw))
-        if flag in _MMPROJ_DISABLE_FLAGS:
-            disabled = True
-        elif flag in _MMPROJ_ENABLE_FLAGS:
-            disabled = False
-    return disabled
+    return last_toggle(args, _MMPROJ_ENABLE_FLAGS, _MMPROJ_DISABLE_FLAGS) is False
 
 
 def _extra_args_positive_int(
@@ -1250,15 +1271,8 @@ def extra_args_mmproj_auto(
         raw = source_env.get("LLAMA_ARG_MMPROJ_AUTO")
         if raw is not None:
             enabled = str(raw).strip().lower() in _ENV_TRUE_VALUES
-    if not args:
-        return enabled
-    for raw in args:
-        flag = _flag_name(str(raw))
-        if flag in _MMPROJ_ENABLE_FLAGS:
-            enabled = True
-        elif flag in _MMPROJ_DISABLE_FLAGS:
-            enabled = False
-    return enabled
+    asked = last_toggle(args, _MMPROJ_ENABLE_FLAGS, _MMPROJ_DISABLE_FLAGS)
+    return enabled if asked is None else asked
 
 
 def strip_shadowing_flags(
