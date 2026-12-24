@@ -3736,6 +3736,11 @@ function ThreadNewChatSwitch({
           const switchStateNow = newThreadSwitchStateRef.current;
           if (switchStateNow.attempt === attempt) {
             switchStateNow.landedAttempt = attempt;
+            const store = useChatRuntimeStore.getState();
+            // A temporary chat's settings are found by its thread.
+            if (returningToOwnChat && store.activeThreadId === null) {
+              store.setActiveThreadId(recorded);
+            }
             void openTemporaryCharacterChat(
               aui,
               nonce,

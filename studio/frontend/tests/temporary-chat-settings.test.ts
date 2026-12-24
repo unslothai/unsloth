@@ -217,12 +217,22 @@ test("a temporary chat is created with its settings, and stays temporary to retr
 const switchFrom = provider.indexOf("function ThreadNewChatSwitch({");
 const switchSource = stripTypeScriptTypes(provider.slice(switchFrom, provider.indexOf("\n}\n", switchFrom) + 2));
 
-function newChatSwitch(store: unknown, activeNonce: string | null) {
+function newChatSwitch(
+  store: unknown,
+  activeNonce: string | null,
+  nonceThread: { nonce: string; threadId: string } | null = null,
+) {
   const threads = { isLoading: false, mainThreadId: "local" };
   const scope = {
     useAui: () => ({
       composer: () => ({ clearAttachments: async () => undefined }),
-      threads: () => ({ switchToNewThread: async () => undefined }),
+      threads: () => ({
+        switchToNewThread: async () => undefined,
+        switchToThread: async () => undefined,
+        __internal_getAssistantRuntime: () => ({
+          threads: { getItemById: (remoteId: string) => ({ getState: () => ({ remoteId }) }) },
+        }),
+      }),
     }),
     useAuiState: (select: (state: object) => unknown) => select({ threads }),
     useChatRuntimeStore: store,
@@ -232,6 +242,7 @@ function newChatSwitch(store: unknown, activeNonce: string | null) {
     takeCarriedDraft: () => false,
     openTemporaryCharacterChat: async () => {},
     refreshContextUsage: async () => {},
+    MAX_PENDING_SAVED_THREAD_SWITCHES: 8,
   };
   const Switch = new Function(...Object.keys(scope), `${switchSource}\nreturn ThreadNewChatSwitch;`)(
     ...Object.values(scope),
@@ -239,7 +250,7 @@ function newChatSwitch(store: unknown, activeNonce: string | null) {
   const newThreadSwitchStateRef = {
     current: {
       activeNonce, hasSwitched: true, attempt: 1, draftAttempt: 1,
-      pendingSavedThreadIds: [], nonceThread: null, landedAttempt: 1,
+      pendingSavedThreadIds: [], nonceThread, landedAttempt: 1,
     },
   };
   return (nonce: string) => Switch({ nonce, paused: false, newThreadSwitchStateRef });
@@ -321,3 +332,16 @@ for (const name of ["ActiveThreadSync", "NonceThreadResumeRestore"]) {
     assert.deepEqual(chat.shown(), OWN);
   });
 }
+
+test("Back from another chat gives a temporary chat its settings back", async () => {
+  const chat = await open("temporary-back-from-another-chat");
+  const store = Object.assign(() => undefined, { getState: chat.state });
+  chat.send("t11");
+  chat.edit();
+  chat.newChat();
+  newChatSwitch(store, null, { nonce: "n1", threadId: "t11" })("n1");
+  await settle();
+  assert.equal(chat.state().activeThreadId, "t11");
+  chat.state().applyThreadScopedSettings("t11", chat.mod.takeTemporaryChatSettings("t11"), { temporary: true });
+  assert.deepEqual(chat.shown(), OWN);
+});
