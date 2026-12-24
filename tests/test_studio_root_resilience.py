@@ -224,3 +224,16 @@ def test_search_roots_default_mode_uses_legacy_only(tmp_path):
     legacy.mkdir(parents = True)
     roots = _exec_search_roots_block(home = home, studio_root_value = legacy, resolve_raises = False)
     assert roots == [home / ".unsloth" / "llama.cpp"]
+
+
+def test_the_windows_shim_may_be_the_cmd_alone(tmp_path, monkeypatch):
+    sys.modules.pop("sr_cmd_shim", None)
+    mod = _load("sr_cmd_shim", STORAGE_ROOTS, monkeypatch)
+    home = tmp_path / "home"
+    (home / "unsloth_studio").mkdir(parents = True)
+    (home / "bin").mkdir()
+    monkeypatch.setattr(sys, "prefix", str(home / "unsloth_studio"))
+    monkeypatch.setattr(mod, "os", types.SimpleNamespace(name = "nt", environ = {}))
+    assert mod._infer_studio_home_from_venv_uncached() is None
+    (home / "bin" / "unsloth.cmd").write_text("@echo off", encoding = "utf-8")
+    assert mod._infer_studio_home_from_venv_uncached() == home

@@ -4918,9 +4918,14 @@ function Install-UnslothStudio {
         }
     }
 
+    function Test-SmartAppControlOn {
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
+        return ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1)
+    }
+
     # Does Application Control deny this launcher here? Windows cannot be asked without
-    # trying: AppLocker's cmdlets need the policy and an admin token, WDAC and Smart App
-    # Control expose nothing. A denial is free (CreateProcess fails synchronously, no
+    # trying: AppLocker's cmdlets need the policy and an admin token, WDAC exposes nothing.
+    # A denial is free (CreateProcess fails synchronously, no
     # child, the policy code straight back); an unaffected machine pays one `--version`,
     # measured at a quarter second. A process that started is not blocked whatever it does next,
     # so the timeout path still answers "not blocked" and just stops waiting.
@@ -4928,6 +4933,8 @@ function Install-UnslothStudio {
         param([Parameter(Mandatory = $true)][string]$Path)
 
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+        # Not tried: each refused start shows a Windows notification.
+        if (Test-SmartAppControlOn) { return $true }
         # Both the PATH-shadow warning and the launch instructions ask, and the answer
         # cannot change between them.
         if ($null -ne $script:ShimLaunchBlockedCache -and
@@ -5047,8 +5054,7 @@ function Install-UnslothStudio {
     }
 
     # Write bin\unsloth.cmd, but only when the bytes would change, so a re-run is a
-    # no-op. Never fatal: the .exe shim is still the primary launcher and nothing
-    # requires this file to exist.
+    # no-op. Never fatal: without it, `python -I -m unsloth_cli` still starts Unsloth.
     function Write-UnslothCmdShim {
         param(
             [Parameter(Mandatory = $true)][string]$ShimDir,
@@ -5682,6 +5688,13 @@ exit 0
         }
         if (Test-Path -LiteralPath $ShortcutShimDir -PathType Container) {
             Write-UnslothCmdShim -ShimDir $ShortcutShimDir -PythonPath $ShortcutPython
+            # As in a full install: an .exe from before would win over the .cmd and be refused.
+            $ShortcutShimExe = Join-Path $ShortcutShimDir "unsloth.exe"
+            if ((Test-SmartAppControlOn) -and
+                (Test-Path -LiteralPath $ShortcutShimExe -PathType Leaf) -and
+                (Test-UnslothCmdShimFile -Path (Join-Path $ShortcutShimDir "unsloth.cmd"))) {
+                Remove-Item -LiteralPath $ShortcutShimExe -Force -ErrorAction SilentlyContinue
+            }
             # Older installers put Scripts on PATH instead; add the shim dir (idempotent). Env mode
             # never writes the registry.
             if ($StudioRedirectMode -ne 'env') {
@@ -7010,11 +7023,6 @@ exit 0
             return $false
         }
         return $true
-    }
-
-    function Test-SmartAppControlOn {
-        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
-        return ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1)
     }
 
     function Resolve-SignedManagedPython {
@@ -11690,11 +11698,14 @@ sys.exit(2 if conflict else (0 if installed else 1))
     $shimUpdated = $false
     try {
         if (Test-Path -LiteralPath $ShimExe) { Remove-Item -LiteralPath $ShimExe -Force -ErrorAction Stop }
-        try {
-            # New-Item -ItemType HardLink takes no -LiteralPath, so brackets in $ShimExe glob-expand.
-            New-Item -ItemType HardLink -Path $ShimExe -Target $UnslothExe -ErrorAction Stop | Out-Null
-        } catch {
-            Copy-Item -LiteralPath $UnslothExe -Destination $ShimExe -Force -ErrorAction Stop # fallback: copy
+        # With Smart App Control on only unsloth.cmd: beside an .exe, typing "unsloth" would start the .exe.
+        if (-not (Test-SmartAppControlOn)) {
+            try {
+                # New-Item -ItemType HardLink takes no -LiteralPath, so brackets in $ShimExe glob-expand.
+                New-Item -ItemType HardLink -Path $ShimExe -Target $UnslothExe -ErrorAction Stop | Out-Null
+            } catch {
+                Copy-Item -LiteralPath $UnslothExe -Destination $ShimExe -Force -ErrorAction Stop
+            }
         }
         $shimUpdated = $true
     } catch {
@@ -11773,7 +11784,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
                 substep "to use this install, call the absolute path above,"
                 substep "or put its dir earlier on PATH."
                 # That path is the console script a policy denies; name the launcher that works.
-                if (Test-ShimLaunchBlocked -Path $ShimExe) {
+                if ((Test-SmartAppControlOn) -or (Test-ShimLaunchBlocked -Path $ShimExe)) {
                     substep "(Windows blocks that file here; use $_ourCmdShim instead)"
                 }
                 Write-StudioLine ""

@@ -109,6 +109,7 @@ from core.inference.sd_cpp_engine import (
     NATIVE_GENERATION_TIMEOUT_S,
     SdCppCancelled,
     SdCppEngine,
+    binary_accelerator,
     find_sd_cpp_binary,
     find_sd_server_binary,
     help_text_identifies_sd_cpp,
@@ -3652,6 +3653,16 @@ def _offload_host_spare_mib(files: Any) -> Optional[int]:
         return None
 
 
+def _cpu_vae_conv_direct(binary: Optional[str]) -> bool:
+    """False when ``binary`` is too old to pick direct conv, or a speed profile turns it off for a VAE on the CPU."""
+    if not binary or not sd_cpp_args_mod.sd_cpp_supports_conv_direct_mode(binary):
+        return False
+    speed = sd_cpp_args_mod.native_speed_flags(
+        sd_cpp_args_mod.NATIVE_SPEED_DEFAULT, ("--vae-on-cpu",), binary_accelerator(binary), binary
+    )
+    return "off" not in speed
+
+
 _RAM_SETTLE_S = 2.0
 
 
@@ -3699,8 +3710,11 @@ def _cpu_vae_tile_size(
     if not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
         return None
     spare = _offload_host_spare_mib(files)
+    # The "cpu" rows hold for a direct-conv decode: 1024 px takes 2818 MiB, and 6658 MiB with im2col (ROCm builds).
+    # Without it, and on a Mac, the "metal" rows.
+    where = "cpu" if sys.platform != "darwin" and _cpu_vae_conv_direct(binary) else "metal"
     size = sd_cpp_args_mod.cpu_vae_tile_size(
-        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "cpu", binary)
+        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, where, binary)
     )
     logger.info("sd_cpp.vae_tile: CPU VAE tile %s px (spare host RAM %s MiB)", size or 256, spare)
     return size
@@ -3938,6 +3952,27 @@ def _request_extra_sample_args(state: Any) -> Optional[str]:
         getattr(state, "display_repo_id", None),
         getattr(state, "base_repo", None),
         getattr(state, "gguf_filename", None),
+    )
+
+
+def _vae_tile(
+    state: Any,
+    engine: Any,
+    width: int,
+    height: int,
+    has_refs: bool = False,
+) -> Optional[tuple[int, int]]:
+    """``vae_tile_for_picture`` for the engine that renders this picture. None after a move to the CPU backend, whose
+    server got a tile of its own, on a Mac, and with references: the engine encodes them in the same tile, and one of
+    another shape than the picture would be cut."""
+    if has_refs or sys.platform == "darwin" or getattr(state, "device", None) == "cpu":
+        return None
+    return sd_cpp_args_mod.vae_tile_for_picture(
+        getattr(state, "offload_flags", ()),
+        getattr(state.family, "name", None),
+        getattr(engine, "binary", None),
+        width,
+        height,
     )
 
 
@@ -6266,7 +6301,10 @@ class SdCppDiffusionBackend:
                     hires = hires_payload,
                     extra_sample_args = _request_extra_sample_args(state),
                     ref_image_args = _request_ref_image_args(state, bool(ref_pngs)),
+                    vae_tile = _vae_tile(state, state.server, out_w, out_h, bool(ref_pngs)),
                 )
+                if "vae_tiling_params" in payload and self._cpu_backend_forced:
+                    del payload["vae_tiling_params"]
                 try:
                     rendered = _render(state.server, payload, max(deadline - time.monotonic(), 1.0))
                 except RuntimeError as first_exc:
@@ -6318,6 +6356,8 @@ class SdCppDiffusionBackend:
                                 multi_gpu = None,
                                 split_physical_gpu_id = None,
                             )
+                        if self._cpu_backend_forced:
+                            payload.pop("vae_tiling_params", None)
                         self._hand_over_replacement(state, server, old_server)
                         # The old server's stop removed its scratch dir, and the staged adapters with it.
                         if lora_payload is not None:
@@ -6793,7 +6833,11 @@ class SdCppDiffusionBackend:
                         state.files,
                         params,
                         output_path = out_path,
-                        offload = list(state.offload_flags) or None,
+                        offload = sd_cpp_args_mod.with_vae_tile(
+                            state.offload_flags,
+                            _vae_tile(state, engine, int(width), int(height), bool(ref_pngs)),
+                        )
+                        or None,
                         native_speed = state.native_speed,
                         threads = state.threads,
                         extra_args = extra_args or None,
