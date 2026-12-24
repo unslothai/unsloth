@@ -1836,9 +1836,9 @@ EXTRA_GGUF_IGNORE_MERGES = frozenset(
         "tekken-num3",
     }
 )
-# Names whose tokenizer.json composes accents first (NFC); newer GGUFs also set `tokenizer.ggml.normalizer.nfc`.
 # `tokenizer.ggml.pre` -> the BOS its tokenizer puts before every text.
 EXTRA_GGUF_PREPENDED_BOS = {"tekken-num3": "<s>"}
+# Names whose tokenizer.json composes accents first (NFC); newer GGUFs also set `tokenizer.ggml.normalizer.nfc`.
 EXTRA_GGUF_NFC = frozenset({"deepseek-r1-qwen", "minimax-m2", "qwen2", "qwen35", "seed-coder"})
 GGUF_PRE_TOKENIZER_CORRECTIONS = {
     "falcon3": (
@@ -1902,7 +1902,6 @@ def gguf_stripped_specials(architecture, tokens):
     return set(), False
 
 
-# gguf `general.architecture` -> builder taking the model config
 class _InverseSigmoid(ConversionOps):
     """GGUF weights that llama.cpp's converter already passed through a sigmoid -> our logits.
     mode "read": sigmoid(x); "write": 2 sigmoid(x); "keep": diag(1 - max_forget * sigmoid(-x))."""
@@ -2084,6 +2083,7 @@ def _nemochonk_config(metadata, tensor_names):
     }
 
 
+# gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {
     "llama": _llama,
     "mistral": _plain_decoder,
