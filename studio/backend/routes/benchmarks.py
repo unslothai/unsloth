@@ -335,8 +335,8 @@ def _forget_expired_sweep(holder: Optional[str]) -> None:
 
 
 def refuse_chat_eviction() -> None:
-    """Called before the GPU arbiter unloads chat for an image or video model: mid-sweep that would
-    take the server from under the rows. Media routes answer a RuntimeError with 409."""
+    """Called before an image or video model, a training run or a llama.cpp install unloads chat:
+    mid-sweep that would take the server from under the rows. Its callers turn the error into a refusal."""
     with _lease_lock:
         held = _sweep_holds_against(_request_holder.get())
         _forget_expired_sweep(_request_holder.get())

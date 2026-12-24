@@ -428,9 +428,19 @@ class ManagedEngineStillRunning(RuntimeError):
     blocks_training = True
 
 
+def _refuse_during_benchmark() -> None:
+    """A sweep is measuring the chat model, so the start is refused rather than unloading it."""
+    from routes.benchmarks import refuse_chat_eviction
+    try:
+        refuse_chat_eviction()
+    except RuntimeError as exc:
+        raise ManagedEngineStillRunning(str(exc)) from exc
+
+
 def free_chat_models_for_training(reason: str) -> List[str]:
     """Unload every resident chat model (HF/MLX orchestrator + GGUF server) to free
     VRAM for training. Each backend isolated. Returns labels of what was freed."""
+    _refuse_during_benchmark()
     freed: List[str] = []
     managed_stop_failed = False
 
@@ -496,6 +506,7 @@ def free_kept_models_for_training(reason: str) -> List[str]:
         for slot in [*model_slots.slots, *model_slots.stuck]
     ]
     if kept:
+        _refuse_during_benchmark()
         logger.info("Unloading %d model(s) kept alongside for training (%s)", len(kept), reason)
         try:
             model_slots.unload_extra_models(strict = True)

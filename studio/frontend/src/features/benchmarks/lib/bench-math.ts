@@ -127,6 +127,8 @@ export function canonicalSpec(raw: string | null | undefined): string {
     .trim();
   if (!s || s === "default") return "auto";
   if (s === "none" || s === "disable" || s === "disabled") return "off";
+  // Before the list below: EAGLE-3 can run ahead of ngram-mod too.
+  if (s.includes("eagle3")) return "eagle3";
   if (s.includes(",")) {
     const mtp = s.includes("mtp");
     const ngram = s.includes("ngram");
@@ -722,7 +724,10 @@ export function heldMismatch(
     ran != null && held != null && ran !== held
       ? `The server ran ${what} ${ran} instead of the ${held} the other rows ran`
       : null;
-  const spec = (s: ServedStatus) => RAN_LABEL[canonicalSpec(s.speculative_type_served ?? s.speculative_type)];
+  const spec = (s: ServedStatus) => {
+    const mode = canonicalSpec(s.speculative_type_served ?? s.speculative_type);
+    return RAN_LABEL[mode] ?? mode;
+  };
   const kv = (s: ServedStatus) => servedKv(s as Record<string, unknown>);
   const varies = {
     spec: own.speculative_type !== undefined,
@@ -879,6 +884,7 @@ const RAN_LABEL: Record<string, string> = {
   "mtp+ngram": "MTP + ngram",
   dspark: "DSpark",
   dflash: "DFlash",
+  eagle3: "EAGLE-3",
   ngram: "ngram",
   off: "no drafting",
   auto: "llama.cpp default",
