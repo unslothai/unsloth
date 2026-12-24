@@ -72,8 +72,13 @@ export function preserveSwitchTokens(
     const parts = message.content as readonly { type?: unknown }[];
     const calledTool = parts.some((part) => part.type === "tool-call");
     if (!(calledTool ? withTools : always)) continue;
+    // Gemma 4 never replays the thought after the last tool call. The last reply still has it cached.
+    const replayed =
+      always || message === messages.at(-1)
+        ? parts
+        : parts.slice(0, parts.map((part) => part.type).lastIndexOf("tool-call"));
     const thought = estimatePartsTokens(
-      parts.filter((part) => part.type === "reasoning"),
+      replayed.filter((part) => part.type === "reasoning"),
     );
     if (thought === 0) continue;
     thoughts += thought;

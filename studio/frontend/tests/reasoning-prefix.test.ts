@@ -338,4 +338,23 @@ test("Gemma 4 rewrites only the turns that called a tool", () => {
     preserveSwitchTokens(gemma4, [question, toolReply, ...later], 13140, false),
     13140 - 200 - 1,
   );
+  // An earlier reply's thought after its last tool call was already gone.
+  const thinksTwice = {
+    ...toolReply,
+    content: [
+      ...toolReply.content.slice(0, 2),
+      { type: "reasoning", text: "t".repeat(4000) },
+      { type: "text", text: "done" },
+    ],
+    metadata: { custom: { contextUsage: { promptTokens: 5200, totalTokens: 6202 } } },
+  };
+  assert.equal(
+    preserveSwitchTokens(gemma4, [question, thinksTwice, ...later], 13140, false),
+    13140 - 200 - 1,
+  );
+  // As the last reply, it is cached and the next prompt drops it.
+  assert.equal(
+    preserveSwitchTokens(gemma4, [question, thinksTwice], 13140, false),
+    13140 - 200 - 1001,
+  );
 });

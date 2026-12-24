@@ -68235,6 +68235,7 @@ class LlamaCppBackend:
 
         # Re-prompts don't use the caller's tool budget; only when tool iterations are allowed.
         _extra = _MAX_REPROMPTS + 1 if max_tool_iterations > 0 else 0
+        _cache_metadata = _cache_process = None
         # Request-owned; sweeps re-read every turn and rewrites depend only on text (#7066).
         from core.inference.chat_template_helpers import sweep_cache as _sweep_cache
 
@@ -72036,6 +72037,9 @@ class LlamaCppBackend:
 
         # Progress events feed the first-token deadline; timings stay opt-in.
         stream_payload["return_progress"] = True
+        if reasoning_cache_subject:
+            stream_payload["verbose"] = True
+            stream_payload["response_fields"] = ["id_slot", "tokens_cached"]
         if _perf_callback_wants_timings(perf_callback):
             stream_payload["timings_per_token"] = True
 
@@ -72269,6 +72273,8 @@ class LlamaCppBackend:
         _attempt_started_at = ""
         while True:
             _thought_start = len(reasoning_text)
+            _cache_metadata = None
+            _cache_process = getattr(self, "_process", None)
             try:
                 with self._open_chat_stream_with_respawn_retry(
                     stream_payload,
@@ -72343,6 +72349,8 @@ class LlamaCppBackend:
                                     continue
                                 if chunk_data.get("type") == "marco_reasoning_only":
                                     promote_reasoning_only = False
+                                if reasoning_cache_subject and "__verbose" in chunk_data:
+                                    _cache_metadata = chunk_data["__verbose"]
 
                                 _report_live_llama_timings(perf_callback, chunk_data)
                                 _chunk_timings = chunk_data.get("timings")
