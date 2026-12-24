@@ -49102,13 +49102,17 @@ class LlamaCppBackend:
                         if _host_avail_mib is not None:
                             _host_budget_mib = _host_avail_mib - _HOST_RAM_HEADROOM_MIB
 
-                            def _fit_host(ctx, budget_mib):
+                            def _fit_host(
+                                ctx,
+                                budget_mib,
+                                min_ctx = _FIT_MIN_CTX,
+                            ):
                                 return self._fit_context_to_vram(
                                     ctx,
                                     budget_mib,
                                     model_size_fit,
                                     cache_type_kv,
-                                    min_ctx = _FIT_MIN_CTX,
+                                    min_ctx = min_ctx,
                                     swa_full = swa_full,
                                     n_parallel = n_parallel,
                                     kv_unified = planned_kv_unified,
@@ -49785,31 +49789,37 @@ class LlamaCppBackend:
                                 _fit_ctx_checkpoints = min(
                                     _fit_ctx_checkpoints, CTX_CHECKPOINTS_MIN_USEFUL
                                 )
-                            return min(effective_ctx, _fit_host(effective_ctx, _cpu_fit_budget_mib))
+                            # Below _FIT_MIN_CTX means that _FIT_MIN_CTX does not fit.
+                            return _fit_host(effective_ctx, _cpu_fit_budget_mib, min_ctx = 256)
 
                         _cpu_ctx = _cpu_ctx_with_checkpoints()
                         if (
                             intent.n_parallel_from_default
                             and _extra_args_n_parallel(extra_args, env = {}) is None
                         ):
+                            _cpu_slots_before = _cpu_slots = n_parallel
                             for _s in _reasoning_floor_slot_steps(n_parallel):
                                 if _cpu_ctx >= min(effective_ctx, _CPU_AUTO_MIN_CTX):
                                     break
-                                if _host_ram_slots_asked is None:
-                                    _host_ram_slots_asked = n_parallel
                                 _set_floor_slots(_s)
-                                _cpu_ctx = _cpu_ctx_with_checkpoints()
+                                _cpu_ctx_cut = _cpu_ctx_with_checkpoints()
+                                # Without checkpoints a slot of a unified KV cache costs no RAM.
+                                if _cpu_ctx_cut > _cpu_ctx:
+                                    _cpu_slots, _cpu_ctx = _s, _cpu_ctx_cut
+                            _set_floor_slots(_cpu_slots)
+                            if _cpu_slots < _cpu_slots_before:
+                                if _host_ram_slots_asked is None:
+                                    _host_ram_slots_asked = _cpu_slots_before
                                 logger.info(
                                     "Auto: %d serving slot(s) for a context of %d in the free RAM. "
                                     "Set Parallel Slots to keep %d.",
-                                    _s,
-                                    _cpu_ctx,
+                                    _cpu_slots,
+                                    max(_cpu_ctx, min(effective_ctx, _FIT_MIN_CTX)),
                                     _host_ram_slots_asked,
                                 )
-                        if not _auto_ckpt_count():
-                            # A chosen count may never fill: it costs no context below the floor.
-                            _cpu_ctx = max(_cpu_ctx, min(effective_ctx, _CPU_AUTO_MIN_CTX))
-                        effective_ctx = _cpu_ctx
+                        # A chosen count may never fill: it costs no context below the floor.
+                        _cpu_ctx_floor = _FIT_MIN_CTX if _auto_ckpt_count() else _CPU_AUTO_MIN_CTX
+                        effective_ctx = max(_cpu_ctx, min(effective_ctx, _cpu_ctx_floor))
 
                     # Spilled experts take the larger micro-batch before micro-batch terms are priced; manual --fit off and GPU-only -ot stay put (unpriced OOM risk).
                     _moe_experts_on_host = bool(

@@ -761,6 +761,7 @@ def test_a_cpu_plan_counts_the_checkpoints_of_every_slot(
         (12 * 1024, True, "4", True),  # over 32768 with every slot: only the context gives way
         (10_000, True, "2", True),
         (9_800, True, "1", True),
+        (6_000, True, "1", False),  # not even the smallest context fits beside four slots
         (10_000, False, "4", False),  # four slots set in the UI stay
     ],
 )
@@ -803,3 +804,31 @@ def test_another_models_prompt_cache_is_counted_at_a_fair_share(
     spare = 20 * 1024 - backend._host_peak_estimate_bytes / MIB
     assert 32768 < ctx < alone
     assert spare >= min(limit, left * 0.4)
+
+
+@pytest.mark.parametrize(
+    ("checkpoint_mib", "available_mib", "slots"),
+    [
+        (0, 9000, "4"),  # slots without checkpoints cost no RAM
+        (160, 6000, "1"),  # neither four nor two slots fit, one does
+    ],
+)
+def test_slots_beside_another_models_prompt_cache(
+    tmp_path, monkeypatch, cache_ram_build, checkpoint_build, checkpoint_mib, available_mib, slots
+):
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rollback_state_bytes", lambda self, n = 1: n * checkpoint_mib * MIB
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: 16 * 1024)
+    backend, ctx = _cpu_load(
+        tmp_path,
+        monkeypatch,
+        available_mib = available_mib,
+        total_mib = 64 * 1024,
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+        kv_unified = True,
+    )
+    assert ctx < 32768
+    assert _flag(backend._blind_test_last_cmd, "--parallel") == slots
