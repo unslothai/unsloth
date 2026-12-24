@@ -282,7 +282,7 @@ _ANNOUNCED_ANSWER = re.compile(
     # Listing files is what `ls` does.
     r"|list(?![^.:!?\n]*\b(?:files|director(?:y|ies)|folders?|contents?|processes|what)\b))\b"
     r"(?!(?:[^.!?\n]|[.!?](?=\S))*?(?:\b(?:after|before|once|when|until|then|so\s+far|progress|plan|approach|steps"
-    r"|by\s+\w+ing|let me|i['’]ll|i\s+will|first(?=\W*(?:\n|[.!?]\s))"
+    r"|by\s+\w+ing|(?:let|allow)\s+me|i['’](?:ll|m)|i\s+(?:will|shall|am)|first(?=\W*(?:\n|[.!?]\s))"
     r"|and\s+(?:\w+ly\s+)?(?:"
     + _ACTION_VERB
     + r"|save|write|create|update|edit|fix|open|execute|test|continue|move|start))\b"

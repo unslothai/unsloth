@@ -446,6 +446,7 @@ CODES = "\n\n1. 39bee1\n2. 80cdf5\n3. f06b27\n4. b0c0c6\n5. 462fba\n6. b66b03"
         ),
         ("I will report back once I have read the files." + CODES, True),
         ("I'll compile the list by reading each file." + CODES, True),
+        ("I'll provide the totals, and I'm going to read each input file." + CODES, True),
         (
             "I'll provide the totals:\nI need to read the six input files and calculate their sums.",
             True,
