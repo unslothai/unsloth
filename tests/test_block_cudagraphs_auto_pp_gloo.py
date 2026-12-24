@@ -7,7 +7,6 @@ losses equal the run without graphs. Inductor (aot_eager stands in), launch timi
 
 import json
 import os
-import socket
 import subprocess
 import sys
 
@@ -98,9 +97,8 @@ json.dump(
 
 
 def _run(tmp, name, path, case, **extra):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    from tests._rendezvous_port import free_port
+
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
     env.update(
         CUDA_VISIBLE_DEVICES = "",
@@ -115,7 +113,7 @@ def _run(tmp, name, path, case, **extra):
         UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK = "0",  # six steps never win the recording back
         UNSLOTH_PARALLEL = "pp=2",
         MASTER_ADDR = "127.0.0.1",
-        MASTER_PORT = str(port),
+        MASTER_PORT = str(free_port()),
         WORLD_SIZE = "2",
         LOCAL_WORLD_SIZE = "2",
         **extra,
