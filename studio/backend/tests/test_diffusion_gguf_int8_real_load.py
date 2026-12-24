@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import gc as gc_module
 import json
+import shutil
 import sys
 import threading
 import types
@@ -244,26 +245,140 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
         gc.uninstall_all()
 
 
-def test_a_lora_picked_before_the_load_stages_no_full_transformer(monkeypatch):
+def test_base_z_image_on_a_new_install_downloads_no_16_bit_weights_and_runs_in_int8(
+    tmp_path, monkeypatch
+):
+    hub, cache, repo = tmp_path / "hub", tmp_path / "cache", "unsloth/Z-Image-GGUF"
+    entry = cache / "models--unsloth--Z-Image-GGUF"
+    staged = entry / "snapshots" / ("a" * 40)
+    (entry / "refs").mkdir(parents = True)
+    (entry / "refs" / "main").write_text("a" * 40)
+    monkeypatch.setattr(d, "hub_cache_dir", lambda: str(cache))
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(cache))
+    name = "z-image-Q4_0.gguf"
+    model = _transformer()
+    _write_base(hub, model)
+    _write_gguf(hub / name, model)
+    model.save_pretrained(str(hub / "transformer"))
+    weights = "transformer/diffusion_pytorch_model.safetensors"
+    files = {str(f.relative_to(hub)): f for f in hub.rglob("*") if f.is_file()}
+    assert weights in files
+
+    class _Hub:
+        def model_info(self, repo_id, **k):
+            siblings = [
+                types.SimpleNamespace(rfilename = n, size = f.stat().st_size) for n, f in files.items()
+            ]
+            return types.SimpleNamespace(siblings = siblings, sha = "abc", gated = False)
+
+    monkeypatch.setattr("huggingface_hub.HfApi", _Hub)
+    _stand_in_for_the_card(monkeypatch, tmp_path)
+    _stand_in_for_the_kernels(monkeypatch)
+    # Auto wants INT8 here, and nobody hosts an INT8 file of base Z-Image
+    monkeypatch.setattr(d, "_uncached_prequant_repo", lambda *a, **k: None)
+    monkeypatch.setattr(d, "dense_transformer_supported", lambda target: True)
+    monkeypatch.setattr(d, "usable_prequant_source", lambda *a, **k: None)
+    monkeypatch.setattr(d, "resolve_prequant_source", lambda *a, **k: None)
+    monkeypatch.setattr(d, "_resolve_base_repo", lambda *a, **k: "Tongyi-MAI/Z-Image")
+    monkeypatch.setattr(d, "prefer_ungated_mirror", lambda *a, **k: repo)
+    monkeypatch.setattr(d, "cache_holds_files", lambda *a: False)
+    monkeypatch.setattr(d, "_assert_base_repo_accessible", lambda *a, **k: None)
+    monkeypatch.setattr(d, "assert_pick_is_not_speech", lambda *a, **k: None)
+    monkeypatch.setattr(
+        d.DiffusionBackend, "_te_prequant_plan_files", staticmethod(lambda *a, **k: {})
+    )
+    monkeypatch.setattr(
+        d.DiffusionBackend, "_resolve_gguf_path", lambda self, *a, **k: str(staged / name)
+    )
+    downloads, asked = [], []
+
+    def prefetch(self, repo_id, gguf_filename, base, base_files, *a, **k):
+        downloads.extend([gguf_filename, *base_files])
+        for n in downloads:
+            (staged / n).parent.mkdir(parents = True, exist_ok = True)
+            shutil.copy(files[n], staged / n)
+        return str(staged)
+
+    def full_model(cls, *a, **k):
+        asked.append(a)
+        raise RuntimeError("the 16-bit weights were asked for")
+
+    monkeypatch.setattr(d.DiffusionBackend, "_prefetch_files", prefetch)
+    monkeypatch.setattr(
+        diffusers.ZImageTransformer2DModel, "from_pretrained", classmethod(full_model)
+    )
+    backend = d.DiffusionBackend()
+    backend._loading = d._LoadingState(repo_id = repo, base_repo = None)
+    backend._load_token = 7
+    try:
+        backend._run_load(_load_token = 7, repo_id = repo, gguf_filename = name, model_kind = "gguf")
+        assert backend.load_progress()["phase"] != "error", backend.load_progress()
+        assert sorted(downloads) == sorted(set(files) - {weights})
+        assert asked == []
+        assert "turned into INT8" in backend.status()["resolved"]["transformer_quant"]["reason"]
+        before = w8.call_count()
+        backend.generate(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0)
+        assert w8.call_count() > before
+    finally:
+        gc.uninstall_all()
+
+
+@pytest.mark.parametrize(
+    "repo, base, stem, stored",
+    [
+        ("unsloth/Z-Image-Turbo-GGUF", "Tongyi-MAI/Z-Image-Turbo", "z-image-turbo", True),
+        (
+            "unsloth/FLUX.2-klein-4B-GGUF",
+            "black-forest-labs/FLUX.2-klein-4B",
+            "flux-2-klein-4b",
+            True,
+        ),
+        (
+            "unsloth/FLUX.2-klein-9B-GGUF",
+            "black-forest-labs/FLUX.2-klein-9B",
+            "flux-2-klein-9b",
+            False,
+        ),
+        (
+            "unsloth/flux-3-image-klein-base-GGUF",
+            "black-forest-labs/flux-3-image-klein-base",
+            "flux-3-image-klein-base",
+            True,
+        ),
+        ("unsloth/Z-Image-GGUF", "Tongyi-MAI/Z-Image", "z-image", True),
+        ("unsloth/Qwen-Image-2.1-GGUF", "Qwen/Qwen-Image-2.1", "qwen-image-2.1", True),
+        (
+            "unsloth/Qwen-Image-2.1-Turbo-GGUF",
+            "Qwen/Qwen-Image-2.1-Turbo",
+            "qwen-image-2.1-turbo",
+            True,
+        ),
+    ],
+)
+def test_a_lora_picked_before_the_load_stages_no_full_transformer(
+    monkeypatch, repo, base, stem, stored
+):
     class _Card:
         device = backend = "cuda"
         dtype = torch.bfloat16
 
     from core.inference.diffusion_families import detect_family
 
-    fam = detect_family("unsloth/Z-Image-Turbo-GGUF")
+    fam = detect_family(repo)
     monkeypatch.setattr(d.DiffusionBackend, "_target_for_ordinal", lambda *a, **k: _Card)
     asked = []
     monkeypatch.setattr(d, "resolve_dense_quant_candidate", lambda **k: asked.append(k))
     decide = lambda name, auto: d.DiffusionBackend()._dense_quant_prefetch_decision(  # noqa: E731
         fam,
-        dict(gguf_filename = name, loras = [("style", 1.0)], base_repo = "Tongyi-MAI/Z-Image-Turbo"),
+        dict(gguf_filename = name, loras = [("style", 1.0)], base_repo = base),
         auto = auto,
         mode = "auto" if auto else "int8",
     )
-    assert decide("z-image-turbo-Q4_K_M.gguf", True) is False and not asked
-    decide("z-image-turbo-Q4_K_M.gguf", False)
-    decide("z-image-turbo-Q8_0.gguf", True)
+    assert decide(f"{stem}-Q4_K_M.gguf", True) is False
+    assert len(asked) == (0 if stored else 1)
+    asked.clear()
+    decide(f"{stem}-Q4_K_M.gguf", False)
+    decide(f"{stem}-Q8_0.gguf", True)
     assert len(asked) == 2
 
 
