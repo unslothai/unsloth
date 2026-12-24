@@ -6,8 +6,9 @@ each dequantize it (4-bit: Triton on GPUs), so only the packed bytes are kept fo
 
 import functools
 import threading
+import time
 import weakref
-from typing import Optional
+from typing import Optional, Tuple
 
 import torch
 import torch.nn.functional as F_nn
@@ -120,6 +121,20 @@ class _State:
         self.absmax, self.code, self.blocksize = absmax, code, blocksize
 
 
+def _packed_state(dtype, absmax, code, code2, absmax2, offset, N, K, blocksize, blocksize2):
+    state = _State(absmax, code, blocksize)
+    state.shape, state.dtype = (N, K), dtype
+    if code2 is not None:
+        state.nested, state.offset, state.state2 = True, offset, _State(absmax2, code2, blocksize2)
+    return state
+
+
+def _without_memory(W):
+    """Compiled graphs check the shape and strides of what an op returns."""
+    W.untyped_storage().resize_(0)
+    return W
+
+
 @torch.library.custom_op("unsloth_bnb_shim::nf4_matmul", mutates_args = ())
 def _nf4_matmul(
     A: torch.Tensor,
@@ -134,36 +149,80 @@ def _nf4_matmul(
     K: int,
     blocksize: int,
     blocksize2: int,
-    backward: bool,
-) -> torch.Tensor:
-    """A @ W.T (+ bias), or A @ W for the backward, as one step of a compiled graph: there is no decoded weight that
-    torch.compile could keep. Up to 512 rows the forward runs in one pass over the packed weight."""
-    state = _State(absmax, code, blocksize)
-    state.shape, state.dtype = (N, K), A.dtype
-    if code2 is not None:
-        state.nested, state.offset, state.state2 = True, offset, _State(absmax2, code2, blocksize2)
-    if not backward:
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """A @ W.T (+ bias) as one step of a compiled graph, and what the backward needs of W: the decoded weight while the
+    GPU has room for it, else the same tensor with its memory given back, and the backward decodes again."""
+    state = _packed_state(
+        A.dtype, absmax, code, code2, absmax2, offset, N, K, blocksize, blocksize2
+    )
+    if A.numel() <= K * _ONE_PASS_ROWS:
         kernels = _radeon_kernels()
         if kernels is not None and kernels.applies(A, state):
             out = kernels.nf4_linear(A.reshape(-1, K), B, state, bias)
             if out is not None:
-                return out.reshape(*A.shape[:-1], N)
+                return out.reshape(*A.shape[:-1], N), _without_memory(A.new_empty((N, K)))
     W = F._dequantize_4bit_impl(B.reshape(-1, 1), state)
-    return torch.matmul(A, W) if backward else F_nn.linear(A, W, bias)
+    out = F_nn.linear(A, W, bias)
+    return out, W if _room_to_keep(W) else _without_memory(W)
 
 
 @_nf4_matmul.register_fake
-def _nf4_matmul_fake(
-    A, B, absmax, code, code2, absmax2, offset, bias, N, K, blocksize, blocksize2, backward
+def _nf4_matmul_fake(A, B, absmax, code, code2, absmax2, offset, bias, N, K, blocksize, blocksize2):
+    return A.new_empty((*A.shape[:-1], N)), A.new_empty((N, K))
+
+
+@torch.library.custom_op("unsloth_bnb_shim::nf4_matmul_backward", mutates_args = ())
+def _nf4_matmul_backward(
+    G: torch.Tensor,
+    W: torch.Tensor,
+    B: torch.Tensor,
+    absmax: torch.Tensor,
+    code: torch.Tensor,
+    code2: Optional[torch.Tensor],
+    absmax2: Optional[torch.Tensor],
+    offset: Optional[torch.Tensor],
+    N: int,
+    K: int,
+    blocksize: int,
+    blocksize2: int,
+) -> torch.Tensor:
+    if W.untyped_storage().nbytes() == 0:
+        state = _packed_state(
+            G.dtype, absmax, code, code2, absmax2, offset, N, K, blocksize, blocksize2
+        )
+        W = F._dequantize_4bit_impl(B.reshape(-1, 1), state)
+    return torch.matmul(G, W)
+
+
+@_nf4_matmul_backward.register_fake
+def _nf4_matmul_backward_fake(
+    G, W, B, absmax, code, code2, absmax2, offset, N, K, blocksize, blocksize2
 ):
-    return A.new_empty((*A.shape[:-1], K if backward else N))
+    return G.new_empty((*G.shape[:-1], K))
+
+
+# Rows up to which reading the packed weight in one pass beats keeping the decoded one for the backward.
+_ONE_PASS_ROWS = 256
+_ROOM = {}
+
+
+def _room_to_keep(W):
+    """Whether this decoded weight may stay until the backward: only while more than half of the GPU is free, asked
+    every half second and counted down in between."""
+    now, (until, left) = time.monotonic(), _ROOM.get(W.device, (0.0, 0))
+    if now >= until:
+        free, total = torch.cuda.mem_get_info(W.device)
+        free += torch.cuda.memory_reserved(W.device) - torch.cuda.memory_allocated(W.device)
+        until, left = now + 0.5, free - total // 2
+    size = W.numel() * W.element_size()
+    _ROOM[W.device] = (until, left - size if left >= size else left)
+    return left >= size
 
 
 def _one_step(A, quant_state):
-    """Traced on a Radeon: _nf4_matmul takes this layer."""
+    """Traced on a GPU: _nf4_matmul takes this layer."""
     return (
-        torch.version.hip is not None
-        and torch.compiler.is_compiling()
+        torch.compiler.is_compiling()
         and A.device.type == "cuda"
         and A.dtype in (torch.bfloat16, torch.float16)
         and quant_state.quant_type == "nf4"
@@ -172,30 +231,18 @@ def _one_step(A, quant_state):
     )
 
 
-def _traced_matmul(
-    A,
-    B,
-    quant_state,
-    bias = None,
-    backward = False,
-):
+def _operands(quant_state):
     nested = quant_state.nested
     state2 = quant_state.state2 if nested else None
-    return _nf4_matmul(
-        A,
-        B,
+    tensors = (
         quant_state.absmax,
         quant_state.code,
         state2.code if nested else None,
         state2.absmax if nested else None,
         quant_state.offset if nested else None,
-        None if bias is None else bias.to(A.dtype),
-        int(quant_state.shape[0]),
-        int(quant_state.shape[1]),
-        quant_state.blocksize,
-        state2.blocksize if nested else 0,
-        backward,
     )
+    N, K = (int(x) for x in quant_state.shape)
+    return tensors, (N, K, quant_state.blocksize, state2.blocksize if nested else 0)
 
 
 class MatMul4Bit(torch.autograd.Function):
@@ -218,7 +265,10 @@ class MatMul4Bit(torch.autograd.Function):
         ctx.has_bias = bias is not None
         ctx.dtype_bias = None if bias is None else bias.dtype
         if out is None and _one_step(A, quant_state):
-            return _traced_matmul(A, B, quant_state, bias)
+            tensors, sizes = _operands(quant_state)
+            bias = None if bias is None else bias.to(A.dtype)
+            output, ctx.W = _nf4_matmul(A, B, *tensors, bias, *sizes)
+            return output
         output = _radeon_rows(A, B, quant_state, bias)
         if output is None:
             output = F_nn.linear(A, _dense_weight(B, quant_state, A.dtype), bias)
@@ -241,7 +291,8 @@ class MatMul4Bit(torch.autograd.Function):
         if req_A:
             B = ctx.saved_tensors[0] if ctx.B is None else ctx.B
             if _one_step(grad_output, ctx.state):
-                grad_A = _traced_matmul(grad_output, B, ctx.state, backward = True)
+                tensors, sizes = _operands(ctx.state)
+                grad_A = _nf4_matmul_backward(grad_output, ctx.W, B, *tensors, *sizes)
             else:
                 grad_A = torch.matmul(grad_output, _dense_weight(B, ctx.state, grad_output.dtype))
         return grad_A, None, None, grad_bias, None
