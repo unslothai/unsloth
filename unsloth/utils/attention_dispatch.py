@@ -121,9 +121,7 @@ _XFORMERS_FP32_UNSUPPORTED = (
 )
 
 
-# ROCm with both AOTriton kernels refused (gfx1200) leaves the math backend, whose (..., Lq, Lk) scores
-# ran out of memory at step 1 on a 16 GB card at 8k context. Big calls run in row chunks instead,
-# each recomputed in backward, so only one chunk's scores are live.
+# Math-only ROCm calls (gfx1200) whose (..., Lq, Lk) scores exceed this many bytes run in row chunks.
 _ROCM_MATH_SCORES_BUDGET = 256 << 20
 _SDPA_ARG_NAMES = (
     "query",
@@ -140,7 +138,6 @@ _SDPA_ARG_NAMES = (
 def _sdpa_rows(sdpa, query, key, value, attn_mask, is_causal, start, stop, kwargs):
     query = query[..., start:stop, :]
     if is_causal:
-        # Top-left causal, as SDPA's is_causal: row i sees keys 0..i.
         keys = min(stop, key.shape[-2])
         key, value = key[..., :keys, :], value[..., :keys, :]
         rows = torch.arange(start, stop, device = query.device)
@@ -1202,8 +1199,7 @@ def _rocm_sdpa_index_now(device_index) -> int:
         | (4 if cuda.math_sdp_enabled() else 0)
     )
     allowed = enabled & ~((0 if verdict["flash"] else 1) | (0 if verdict["efficient"] else 2))
-    # A caller that enabled only refused kernels (sdpa_kernel([FLASH])) keeps its own policy; one that
-    # left math alone (fix_rocm_windows_fused_sdpa) gets 4, so its calls run in row chunks.
+    # Only refused kernels enabled (sdpa_kernel([FLASH])): 0. Math alone: 4, so its calls are chunked.
     return 0 if allowed == 0 or allowed == enabled != 4 else allowed
 
 

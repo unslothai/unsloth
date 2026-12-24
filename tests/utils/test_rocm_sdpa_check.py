@@ -577,7 +577,6 @@ def test_child_out_of_memory_is_inconclusive(monkeypatch):
     [(37, 37, "causal"), (19, 37, "causal"), (37, 37, "bool"), (37, 37, "float"), (37, 37, "gqa")],
 )
 def test_chunked_math_sdpa_matches_one_call(monkeypatch, q_len, k_len, case):
-    # Gradients flow through the per-chunk recompute and match a single SDPA call.
     monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * k_len * 4 * 5)  # 5 rows a chunk
     gen = torch.Generator().manual_seed(0)
     kv_heads = 2 if case == "gqa" else 4
@@ -617,7 +616,6 @@ def test_chunked_math_sdpa_leaves_small_calls_alone():
 
 @pytest.mark.parametrize("entry", ["unsloth", "hugging_face"])
 def test_refused_rocm_sdpa_runs_math_in_row_chunks(rocm, monkeypatch, entry):
-    # Both AOTriton kernels refused (gfx1200): one math call over all rows materializes every score.
     verdict, seen = rocm
     verdict.update(flash = False, efficient = False, source = "arch")
     monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)  # 3 of 12 rows a chunk
@@ -682,7 +680,6 @@ def test_math_only_policy_on_refused_arch_is_chunked(rocm, monkeypatch, entry):
 
 
 def test_chunk_recompute_bypasses_replaced_checkpoint(rocm, monkeypatch):
-    # Unsloth's replacements offload to the CPU, which would copy the whole Q / K / V once per chunk.
     import torch.utils.checkpoint as torch_checkpoint
 
     verdict, seen = rocm
