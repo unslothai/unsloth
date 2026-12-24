@@ -133,7 +133,8 @@ def admit(
 ) -> tuple[Any, Optional[Callable[[], None]]]:
     """``(verdict, undo)`` for an edit that the card can only run with the store in system memory: the request check
     refuses it, or lets it in although the measured need is higher (it counts a guided edit's store once, and nothing
-    beyond a plain picture's plan on 8 GB). ``(None, None)`` leaves the check's own answer. Too little free system memory: the refusal says how much would do."""
+    beyond a plain picture's plan on 8 GB). ``(None, None)`` leaves the check's own answer. With too little free system
+    memory the refusal says how much would do."""
     from . import diffusion_memory as dm
 
     # the slow fallback attention needs memory with the square of the tokens: not priced here
