@@ -1260,3 +1260,29 @@ def test_a_word_in_the_title_of_one_page_still_asks_for_the_others():
         "Here are the hotels. Read every page to the end. Give the price of each.", pages
     )
     assert [price for price in prices.values() if f"costs {price} crowns" not in text] == []
+
+
+def test_a_second_read_from_further_on_does_not_cost_a_passage_its_heading():
+    work = "\n".join(f"Entry {k}: lamp {k * 37} was looked at." for k in range(12))
+    text = f"# Report\n{work}\n\n## Totals for 2024\n\nNorth sold 512 boxes.\n\n{work}\n"
+    start = text.index("North")
+    reads = [page(0, 0, text), page(1, start, text[start:])]
+    exchanges = turn_record._exchanges([message for read in reads for message in read])
+    units = turn_record._units(exchanges, [0, 0], turn_record._features("the totals for 2024"))
+    assert "## Totals for 2024\nNorth sold 512 boxes." in [unit.text for unit in units]
+
+
+@pytest.mark.parametrize(
+    "title, line, word",
+    [
+        ("Go", "Google paid 77 crowns.", "google"),
+        ("Port", "Portuguese crews loaded 512 crates.", "portuguese"),
+        ("Port", "The port was closed.", "port"),
+    ],
+)
+def test_a_title_is_not_taken_out_of_a_longer_word(title, line, word):
+    notes = "\n".join(f"Note {k}: lamp {k * 37} was looked at." for k in range(12))
+    body = f"# {title}\n\n{notes}\n\n{line}\n"
+    exchanges = turn_record._exchanges(call(0, body = body, url = "https://example.org/a"))
+    units = turn_record._units(exchanges, [0], frozenset({word}))
+    assert [unit.features for unit in units if line in unit.text] == [{word}]

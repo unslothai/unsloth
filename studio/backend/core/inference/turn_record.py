@@ -66,6 +66,8 @@ _CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
 # A number with a point in it is one word: "1.16" has nothing to do with a 1 in the request.
 _TOKEN = re.compile(rf"[{_CJK}]+|\d+(?:[.,:]\d+)+|[^\W_]+(?:['’][^\W_]+)?")
 _CJK_RUN = re.compile(rf"[{_CJK}]+")
+# Next to one of these a word goes on; CJK is written without gaps.
+_WORD_CHAR = rf"[^\W{_CJK}]"
 _HEADING = re.compile(r"\s*#{1,6}\s")
 _BLOCK = re.compile(r"(?:[^\n]*\S[^\n]*(?:\n|\Z))+")
 _SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
@@ -479,8 +481,9 @@ def _units(
         call = exchange.url or (exchange.name, str(exchange.arguments))
         found = []
         for offset, lead, text in _blocks(exchange.text):
-            if (call, start + offset, text) not in told:
-                told.add((call, start + offset, text))
+            # A read from further on lacks the heading above it.
+            if (call, start + offset, lead, text) not in told:
+                told.add((call, start + offset, lead, text))
                 found.append((source, start + offset if placed else None, lead, text))
         if exchange.note:
             found += [(source, None, _OWN, text) for _, _, text in _blocks(exchange.note)]
@@ -522,7 +525,7 @@ def _units(
         seen.update((text, (text, source)))
         # A number alone is in every log and says nothing about what it counts.
         said = (
-            said.replace(titles[source], " ")
+            re.sub(rf"(?<!{_WORD_CHAR}){re.escape(titles[source])}(?!{_WORD_CHAR})", " ", said)
             if lead and titles.get(source) == _name(lead)
             else text
         )
