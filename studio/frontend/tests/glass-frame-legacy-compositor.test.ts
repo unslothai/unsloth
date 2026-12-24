@@ -87,9 +87,12 @@ test("under it the sidebar and Run settings blur past the caption's edge and mas
   assert.equal(own.get("mask"), "linear-gradient(black 0 0) left top / calc(100% - var(--studio-legacy-glass-bleed)) 100% no-repeat");
   // The masked bleed lies over the conversation, so it passes clicks through; the lens stays inert.
   assert.equal(own.get("pointer-events"), "none");
-  assert.equal(decls(`${SIDEBAR} > :not(.glass-lens)`).get("pointer-events"), "auto");
+  // Fireside's glow covers the lower sidebar and opts out itself.
+  assert.equal(decls(`${SIDEBAR} > :not(.glass-lens, .pointer-events-none)`).get("pointer-events"), "auto");
+  const fireside = readSrc("features/holiday/holiday-fireside.tsx");
+  assert.match(fireside, /className="holiday-fireside pointer-events-none /);
   // The holiday trim is anchored to the box's right edge, which the bleed moved.
-  for (const side of ["::before", "::after"])
+  for (const side of ["::before", "::after", " > .holiday-fireside"])
     assert.equal(decls(`${SIDEBAR}${side}`).get("margin-right"), "var(--studio-legacy-glass-bleed)", side);
   const top = 'html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"]';
   assert.equal(decls(top).get("--chat-settings-top"), "0px", "Run settings runs to the window top on every engine");

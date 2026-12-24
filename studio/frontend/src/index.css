@@ -8548,12 +8548,13 @@ html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
-html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame] > [data-slot="sidebar-inner"] > :not(.glass-lens) {
+html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame] > [data-slot="sidebar-inner"] > :not(.glass-lens, .pointer-events-none) {
   pointer-events: auto;
 }
 /* The holiday trim sits on the column's right edge, not in the masked bleed. */
 html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame] > [data-slot="sidebar-inner"]::before,
-html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame] > [data-slot="sidebar-inner"]::after {
+html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame] > [data-slot="sidebar-inner"]::after,
+html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame] > [data-slot="sidebar-inner"] > .holiday-fireside {
   margin-right: var(--studio-legacy-glass-bleed);
 }
 /* WebKitGTK 2.54+ holds GPU surfaces for a glass box's full size, masked or not, so the sheet is cut in two: ::before
