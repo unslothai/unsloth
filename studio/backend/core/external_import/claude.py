@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from core.external_import import (
     clean_text,
     dashed,
     display_name,
+    file_stamp,
     file_times_ms,
     first_user_text,
     folder_name,
@@ -47,26 +49,37 @@ _REVISION = "notes"
 NO_FOLDER_SLUG = "no-folder"
 
 
-def _session_cwd(path: Path) -> str:
+def _read_cwd(path: Path) -> str:
     """The folder a session ran in; a ``relocated`` record moves it. Byte checks spare parsing every line."""
     cwd = relocated = ""
+    with path.open("rb") as handle:
+        for line in handle:
+            if (not cwd and b'"cwd"' in line) or b'"relocatedCwd"' in line:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                if record.get("type") == "relocated" and record.get("relocatedCwd"):
+                    relocated = str(record["relocatedCwd"])
+                elif not cwd and isinstance(record.get("cwd"), str):
+                    cwd = record["cwd"]
+    return relocated or cwd
+
+
+@lru_cache(maxsize = 16384)
+def _known_cwd(path: Path, stamp: tuple) -> str:
+    return _read_cwd(path)
+
+
+def _session_cwd(path: Path) -> str:
+    # The project list, the import after it and every sync ask for it; it takes the whole file to answer.
+    stamp = file_stamp(path)
     try:
-        with path.open("rb") as handle:
-            for line in handle:
-                if (not cwd and b'"cwd"' in line) or b'"relocatedCwd"' in line:
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(record, dict):
-                        continue
-                    if record.get("type") == "relocated" and record.get("relocatedCwd"):
-                        relocated = str(record["relocatedCwd"])
-                    elif not cwd and isinstance(record.get("cwd"), str):
-                        cwd = record["cwd"]
+        return _known_cwd(path, stamp) if stamp else _read_cwd(path)
     except OSError:
         return ""
-    return relocated or cwd
 
 
 def list_projects(home: Path) -> list[SourceProject]:
@@ -345,4 +358,5 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
+    stamp = file_stamp,
 )

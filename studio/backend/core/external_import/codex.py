@@ -20,6 +20,7 @@ from core.external_import import (
     Transcript,
     clean_text,
     display_name,
+    file_stamp,
     file_times_ms,
     first_user_text,
     folder_name,
@@ -404,6 +405,27 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     )
 
 
+def _stamp(path: Path) -> tuple | None:
+    """The rollout, the bases its prefix comes from and its names, as this listing has them cached."""
+    home = _home_of(path)
+    stamps: list = [_thread_names(home).get(_thread_id(path), [])]
+    seen: set[Path] = set()
+    current: Path | None = path
+    while current is not None and current not in seen:
+        seen.add(current)
+        if (stamp := file_stamp(current)) is None:
+            return None
+        meta = _meta(current)
+        stamps.append((current, stamp, meta))
+        base, home = meta.get("history_base"), _home_of(current)
+        current = (
+            _rollout_path(home, str(base.get("thread_id")))
+            if home and isinstance(base, dict)
+            else None
+        )
+    return tuple(stamps)
+
+
 SOURCE = Source(
     key = "codex",
     label = "Codex",
@@ -412,6 +434,7 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     session_key = _thread_id,
+    stamp = _stamp,
     # Counts subagent rollouts too: the probe only decides whether to show the row.
     count_sessions = lambda home: len(_rollouts(home)),
     managed_homes = lambda: [auth_root() / "agents" / "codex"],

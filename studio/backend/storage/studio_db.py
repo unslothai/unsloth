@@ -7587,6 +7587,24 @@ def get_external_import_mark(source: str, session_id: str) -> Optional[tuple[int
         conn.close()
 
 
+def get_external_import_state(source: str, session_id: str, thread_id: str) -> tuple:
+    """(chat exists, its revision, turns brought over, their source revision); any write to the chat moves it."""
+    conn = get_connection()
+    try:
+        return tuple(
+            conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM chat_threads WHERE id = :thread),"
+                " (SELECT revision FROM chat_history_revisions WHERE scope = :thread),"
+                " mark.turns_imported, mark.revision"
+                " FROM (SELECT 1) LEFT JOIN external_import_sessions AS mark"
+                " ON mark.source = :source AND mark.session_id = :session",
+                {"thread": thread_id, "source": source, "session": session_id},
+            ).fetchone()
+        )
+    finally:
+        conn.close()
+
+
 def _record_external_import_mark(conn: sqlite3.Connection, mark: ExternalImportMark) -> None:
     conn.execute(
         """

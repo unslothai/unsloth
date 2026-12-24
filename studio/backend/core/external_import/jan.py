@@ -9,11 +9,13 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Optional
 
 from core.external_import import (
     Source,
     SourceProject,
     Transcript,
+    file_stamp,
     file_times_ms,
     linear_transcript,
     read_jsonl,
@@ -129,6 +131,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     )
 
 
+def _stamp(path: Path) -> Optional[tuple]:
+    stamps = (file_stamp(path), file_stamp(path.parent / "thread.json"))
+    return None if None in stamps else stamps
+
+
 SOURCE = Source(
     key = "jan",
     label = "Jan",
@@ -137,6 +144,7 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
+    stamp = _stamp,
     session_key = lambda path: path.parent.name,
     locate = _locate,
 )
