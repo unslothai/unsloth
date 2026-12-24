@@ -112,12 +112,12 @@ def worker_enabled() -> bool:
 def _request_context() -> dict[tuple[str, str], Any]:
     """The set ``_CONTEXT_VARS``. A module not imported here cannot have set one."""
     found = {}
+    context = contextvars.copy_context()
     for module_name, name in _CONTEXT_VARS:
         var = getattr(sys.modules.get(module_name), name, None)
-        value = var.get() if var is not None else None
-        # A bare object() is a "not set" default.
-        if value is not None and value is not False and type(value) is not object:
-            found[(module_name, name)] = value
+        # Membership, not truth: a pinned None (keep the current card) is a choice too.
+        if var is not None and var in context:
+            found[(module_name, name)] = context[var]
     return found
 
 
@@ -357,9 +357,7 @@ class DiffusionWorkerClient:
     @staticmethod
     def _run_callback(session: _Session, call_id: int, name: str, body: bytes) -> None:
         with session.lock:
-            callback = session.callbacks.get(call_id, {}).get(name)
-            # Older calls' callbacks belong to loads this one replaced.
-            session.callbacks = {k: v for k, v in session.callbacks.items() if k > call_id}
+            callback = session.callbacks.pop(call_id, {}).get(name)
         if callback is None:
             return
 
@@ -387,6 +385,11 @@ class DiffusionWorkerClient:
                 fn = lambda *slot: self._enter_slot(session, *slot)
             elif name == "slot_exit":
                 fn = lambda token: self._exit_slot(session, token)
+            elif name == "finished_images":
+                from core.inference import finished_images
+                fn = lambda result: finished_images.current().offer(
+                    result["images"], lambda: result
+                )
             elif guard is not None:
                 fn = guard
             else:
@@ -519,10 +522,17 @@ class DiffusionWorkerClient:
         try:
             return self.result(pending)
         finally:
-            # A load's callback outlives the call that started it; nothing else does.
-            if callbacks and not (pending.ok and callbacks.keys() & set(_CALLBACK_ARGS)):
+            # A load's callback outlives the call that started it, until another load is accepted.
+            if callbacks:
+                kept = pending.session.callbacks
+                loads = pending.ok and callbacks.keys() & set(_CALLBACK_ARGS)
                 with pending.session.lock:
-                    pending.session.callbacks.pop(call_id, None)
+                    for old in [
+                        k for k in kept if k < call_id and loads and loads & kept[k].keys()
+                    ]:
+                        del kept[old]
+                    if not loads:
+                        kept.pop(call_id, None)
 
     def getattr(self, name: str) -> Any:
         _, pending = self.submit("getattr", name)
@@ -626,6 +636,9 @@ class DiffusionWorkerBackend:
             forward.__name__ = name
             # The routes probe the engine's signature to decide which options it takes.
             forward.__signature__ = _rebuild_signature(value[2])
+            if name == "begin_load":
+                from core.inference.inference_gate import pauses_background_embedding
+                return pauses_background_embedding(forward)
             return forward
         if isinstance(value, tuple) and len(value) == 2 and value[0] == _LOCK:
             return self._locks.setdefault(value[1], _RemoteLock(self._client, value[1]))
@@ -704,6 +717,9 @@ class DiffusionWorkerBackend:
             remote = self._client.getattr("generate")
             signature = self._signatures["generate"] = _rebuild_signature(remote[2])
 
+        from core.inference.inference_gate import holds_inference
+
+        @holds_inference
         def generate(**kwargs: Any) -> dict[str, Any]:
             return self._generate(**kwargs)
 
@@ -711,6 +727,7 @@ class DiffusionWorkerBackend:
         return generate
 
     def _generate(self, **kwargs: Any) -> dict[str, Any]:
+        from core.inference import finished_images
         from core.inference.generation_ticket import bind_generation_cancel
 
         cancel = threading.Event()
@@ -720,7 +737,10 @@ class DiffusionWorkerBackend:
             self._holders.append(cancel)
         try:
             call_id, pending = self._client.submit(
-                "call", "generate", (), kwargs, (), account = self._account()
+                "generate",
+                kwargs,
+                finished_images.current() is not None,
+                account = self._account(),
             )
             sent = False
             # The parent's ticket (Stop, a superseding load) sets ``cancel``; the child stops only this call.
@@ -797,6 +817,22 @@ class _Server:
         pending = self._asked.pop(ask_id)
         pending.value = answer
         pending.event.set()
+
+
+class _FinishedImages:
+    """The child's end of ``finished_images``: each image crosses once, for the server to save."""
+
+    def __init__(self) -> None:
+        self._offered = 0
+
+    def offer(self, images: list, describe: Callable[[], dict]) -> None:
+        try:
+            new = [None] * self._offered + images[self._offered :]
+            _server.ask("finished_images", {**describe(), "images": new})
+        except Exception as exc:  # noqa: BLE001 - the request saves them at its end
+            sys.stderr.write(f"image worker: finished images not saved early: {exc}\n")
+            return
+        self._offered = len(images)
 
 
 def child_backend() -> Any:
@@ -922,12 +958,15 @@ def _encode_attr(name: str, value: Any) -> Any:
         # Its callbacks cannot cross; the server reads whether the load is running or failed.
         hooks = [f.name for f in dataclasses.fields(value) if callable(getattr(value, f.name))]
         value = dataclasses.replace(value, **dict.fromkeys(hooks))
-    try:
-        pickle.dumps(value, protocol = _PICKLE_PROTOCOL)
-        return value
-    except Exception:  # noqa: BLE001 - live objects (a pipeline, an Event) go back as a ref
-        fields = {f: getattr(value, f) for f in _REF_FIELDS if hasattr(value, f)}
-        return (_RemoteRef.__name__, name, _ref_ident(name, value), fields)
+    # Not even tried for the pipeline: pickling copies its tensors before it can fail.
+    if name != "_state":
+        try:
+            pickle.dumps(value, protocol = _PICKLE_PROTOCOL)
+            return value
+        except Exception:  # noqa: BLE001 - live objects (an Event) go back as a ref
+            pass
+    fields = {f: getattr(value, f) for f in _REF_FIELDS if hasattr(value, f)}
+    return (_RemoteRef.__name__, name, _ref_ident(name, value), fields)
 
 
 def _restore_error(cls: type, args: tuple, state: dict) -> BaseException:
@@ -1024,7 +1063,14 @@ def serve(target: Any, stdin, stdout) -> None:
             elif op == "memory_reserved":
                 value = _memory_reserved()
             else:
-                method, args, kwargs, callbacks = payload
+                if op == "generate":
+                    from core.inference import finished_images
+
+                    kwargs, collects = payload
+                    method, args, callbacks = op, (), ()
+                    finished_images._CURRENT.set(_FinishedImages() if collects else None)
+                else:
+                    method, args, kwargs, callbacks = payload
                 _enter_context(context)
                 _enter_hub_env(hub_env)
                 kwargs.update({name: callback(call_id, name) for name in callbacks})

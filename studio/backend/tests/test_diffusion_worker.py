@@ -46,8 +46,11 @@ _FAKE = textwrap.dedent(
 
     class State:
         def __init__(self):
-            self.pipe = threading.Lock()
             self.placed_ordinal = 1
+
+        def __reduce__(self):
+            sys.stderr.write("pickled the pipeline\\n")
+            return State, ()
 
 
     class Fake:
@@ -97,11 +100,17 @@ _FAKE = textwrap.dedent(
             self._state = State()
 
         def generate(self, *, steps=200, sampler=None, shift=None, **_):
+            from core.inference import finished_images
+
             cancel = threading.Event()
             bind_generation_cancel(cancel)
             self._gen_cancel = cancel
             self._active_generate_account = current_account_id()
             try:
+                finished = finished_images.current()
+                if finished is not None:
+                    for done in (["a"], ["a", "b"]):
+                        finished.offer(done, lambda: {"images": list(done), "seeds": [1, 2, 3]})
                 for step in range(steps):
                     if cancel.wait(0.01):
                         raise RuntimeError("Generation cancelled.")
@@ -162,6 +171,12 @@ _FAKE = textwrap.dedent(
             from core.inference.diffusion_families import _pinned_checkpoint
 
             return _pinned_checkpoint.get(), oom_split_blocked(), current_batch_rows()
+
+        def planned_ordinal(self):
+            from core.inference.diffusion_device import _PLANNED_ORDINAL, _UNPLANNED
+
+            planned = _PLANNED_ORDINAL.get()
+            return "unplanned" if planned is _UNPLANNED else planned
 
         def reserve_slot_turn(self):
             return object()
@@ -291,6 +306,7 @@ def test_live_state_comes_back_as_a_stable_reference(backend):
         backend.swap_state()
         assert all(backend._state is not old for old in seen)
         seen.append(backend._state)
+    assert "pickled the pipeline" not in backend._client._stderr_tail
 
 
 def test_forwarded_methods_keep_the_backend_signature(backend):
@@ -410,6 +426,8 @@ def test_a_failed_load_with_a_callback_still_reports_its_error(backend, fake_dir
     monkeypatch.syspath_prepend(str(fake_dir))
     backend.begin_load("bad", on_load_ready = lambda family: None)
     assert backend._loading.error == "no such repo"
+    backend.begin_load("bad", on_load_ready = lambda family: None)
+    assert len(backend._client._session.callbacks) == 1
 
 
 def test_request_scopes_reach_the_worker(backend):
@@ -420,6 +438,47 @@ def test_request_scopes_reach_the_worker(backend):
     with pin_checkpoint("model-Q4.gguf"), no_oom_split(), batch_rows(2):
         assert backend.scopes() == (("model-Q4.gguf",), True, (2, False))
     assert backend.scopes() == (None, False, None)
+
+
+def test_a_card_pinned_to_none_is_not_unplanned(backend):
+    from core.inference.diffusion_device import _PLANNED_ORDINAL
+
+    assert backend.planned_ordinal() == "unplanned"
+    token = _PLANNED_ORDINAL.set(None)
+    try:
+        assert backend.planned_ordinal() is None
+    finally:
+        _PLANNED_ORDINAL.reset(token)
+
+
+def test_images_finished_before_a_stop_are_saved_by_the_server(backend):
+    from core.inference import finished_images
+
+    saved = []
+
+    def save(result, indices, seconds):
+        for index in indices:
+            saved.append((index, result["images"][index], result["seeds"][index]))
+            yield {"id": str(index)}
+
+    finished, ticket = finished_images.FinishedImages(save, None), GenerationTicket()
+    with finished_images.collecting(finished), generation_ticket(ticket):
+        threading.Timer(0.3, ticket.stop).start()
+        with pytest.raises(RuntimeError, match = "cancelled"):
+            backend.generate(steps = 2000)
+    finished.wait()
+    assert saved == [(0, "a", 1), (1, "b", 2)]
+
+
+def test_loads_and_renders_pause_the_servers_embedding(backend, monkeypatch):
+    from core.rag import conversation_archive
+
+    paused = []
+    monkeypatch.setattr(conversation_archive, "_pause_prewarm", lambda: paused.append(True))
+    backend.generate(steps = 1)
+    assert len(paused) == 1
+    backend.begin_load("repo")
+    assert len(paused) == 2
 
 
 def test_account_check_reads_the_worker_queues(backend):
