@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { latestReplySettled, latestReplyText } from "../src/features/chat/voice/latest-reply.ts";
+import { audioPlayerTag } from "../src/features/chat/utils/audio-player-tag.ts";
 
 const user = { role: "user", content: [{ type: "text", text: "hi" }] };
 const reply = (text: string, status: string) => ({
@@ -25,6 +26,17 @@ test("a turn whose reply is not in yet never speaks the one before it", () => {
   assert.equal(latestReplyText([user, reply("Old.", "complete"), user]), "");
   assert.equal(latestReplyText([user, reply("New.", "running")]), "New.");
   assert.equal(latestReplyText([]), "");
+});
+
+test("a clip the model spoke itself is never read out as text", () => {
+  const spoken = {
+    role: "assistant",
+    content: [
+      { type: "text", text: "Eight legs." },
+      { type: "text", text: audioPlayerTag("UklGRg==") },
+    ],
+  };
+  assert.equal(latestReplyText([user, spoken]), "Eight legs.");
 });
 
 test("the engine closes the stream only once the reply settled", () => {

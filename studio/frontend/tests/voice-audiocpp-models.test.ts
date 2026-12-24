@@ -43,14 +43,10 @@ test("an Orpheus pick from the old voice slot falls back to Kokoro", () => {
   assert.equal(migrateVoiceTtsModel(POCKET), POCKET);
 });
 
-test("the serving list matches the voice by load path or repo id", () => {
+test("the serving list matches the voice by its whole id", () => {
   assert.ok(voiceIdServes(VOICE_DEFAULT_TTS_MODEL, VOICE_DEFAULT_TTS_MODEL));
-  assert.ok(
-    voiceIdServes(
-      String.raw`C:\Users\me\.cache\huggingface\hub\snap\Kokoro-82M-GGUF`,
-      VOICE_DEFAULT_TTS_MODEL,
-    ),
-  );
+  assert.ok(voiceIdServes(VOICE_DEFAULT_TTS_MODEL.toLowerCase(), VOICE_DEFAULT_TTS_MODEL));
+  assert.ok(!voiceIdServes("other/Kokoro-82M-GGUF", VOICE_DEFAULT_TTS_MODEL));
   assert.ok(!voiceIdServes("unsloth/Qwen3-1.7B-GGUF", VOICE_DEFAULT_TTS_MODEL));
   assert.ok(!voiceIdServes("", VOICE_DEFAULT_TTS_MODEL));
 });
