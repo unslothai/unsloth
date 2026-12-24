@@ -20,7 +20,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-MAX_WAITING = 10
+MAX_WAITING = 16
 _KEPT_OUTCOMES = 20
 _FIRST_POLL_S, _LAST_POLL_S = 4.0, 15.0
 _OUT_OF_REACH_S = 10 * 60

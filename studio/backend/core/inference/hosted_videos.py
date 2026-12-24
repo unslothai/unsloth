@@ -496,11 +496,14 @@ def checked_order(
         raise ValueError(
             f"{spec.label} makes at most {spec.last_frame_max_s} seconds with an end frame."
         )
+    chosen = checked_choices(spec, choices)
+    if spec.api == "zai" and shape == "1:1" and chosen["resolution"] != "720p":
+        raise ValueError(f"{spec.label} makes square clips at 720p only.")
     return Order(
         prompt = prompt,
         duration = int(wanted),
         ratio = shape,
-        choices = checked_choices(spec, choices),
+        choices = chosen,
         negative_prompt = negative or None,
         seed = seed,
         first_frame = _frame_jpeg(first_frame) if first_frame else None,

@@ -3551,6 +3551,8 @@ function VideoGenerator({
             if (signal.aborted) return;
             if (clip.video_id !== followed) addMoreClip(clip.video_id, clip.prompt);
           }
+          const local = await getProgress();
+          if (local.active && local.video_id && local.video_id !== followed) addMoreClip(local.video_id, null);
         } catch {
           // Older backends have no queue route.
         }
@@ -4747,7 +4749,8 @@ function VideoGenerator({
       }
       resolvedSeed = n;
     } else {
-      resolvedSeed = Math.floor(Math.random() * 2 ** 32);
+      // Providers take 31 bits; the room is for the runs that count up from it.
+      resolvedSeed = Math.floor(Math.random() * (hosted ? 2 ** 31 - RUNS_MAX : 2 ** 32));
     }
 
     // Omitting both dimensions delegates "match source" to the backend.

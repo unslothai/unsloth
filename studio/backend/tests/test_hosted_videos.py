@@ -304,6 +304,7 @@ VEO, KLING, OMNI = ("openrouter", "google/veo-3.1"), ("vercel",), ("gemini",)
         (KLING, {"seed": 1}, "does not take a seed"),
         (KLING, {"prompt": "x" * 2501}, "at most 2500 characters"),
         (OMNI, {"negative_prompt": "blur"}, "negative prompt"),
+        (("zai",), {"ratio": "1:1", "choices": {"resolution": "1080p"}}, "at 720p only"),
         (OMNI, {"first_frame": True, "last_frame": True, "duration": 12}, "at most 10 seconds"),
     ],
 )
