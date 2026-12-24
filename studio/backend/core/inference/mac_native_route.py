@@ -16,7 +16,9 @@ from typing import Any, Optional
 
 from core.inference.diffusion_device import resolve_diffusion_device_target
 from core.inference.diffusion_families import (
+    _MIRROR_UPSTREAM,
     DiffusionFamily,
+    canonical_base,
     family_sd_cpp_supported,
     named_variant_base,
     resolve_base_repo,
@@ -117,6 +119,13 @@ def _native_holds(gguf_bytes: int) -> bool:
     return gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB <= room
 
 
+def _published_base(fam: DiffusionFamily, base_repo: str) -> bool:
+    """The native engine loads the family's own encoder and VAE, so a custom base stays on PyTorch."""
+    base = canonical_base(base_repo).lower()
+    known = (fam.base_repo, *(fam.named_variant_bases or ()), *_MIRROR_UPSTREAM.values())
+    return base in {k.lower() for k in known}
+
+
 def gguf_outgrows_mac(
     fam: Optional[DiffusionFamily],
     repo_id: str,
@@ -150,6 +159,8 @@ def gguf_outgrows_mac(
         if target.backend != "mps" or not family_sd_cpp_supported(fam):
             return False
         if getattr(fam, "single_file_is_pipeline", False):
+            return False
+        if (base_repo or "").strip() and not _published_base(fam, base_repo):
             return False
         if with_loras:
             from core.inference.diffusion_lora import supports_lora

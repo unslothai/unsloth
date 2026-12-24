@@ -272,6 +272,10 @@ def test_pytorch_keeps_what_only_it_can_do_and_what_the_user_picked(mac, monkeyp
     fam = detect_family(KLEIN[0])
     assert _outgrows(KLEIN, load_blocker = "a picked precision") is False
     assert _outgrows(KLEIN, model_kind = "pipeline") is False
+    for custom in ("someone/my-klein", "/models/my-klein"):
+        assert _outgrows(KLEIN, base_repo = custom) is False
+    for published in (fam.base_repo, "unsloth/flux-3-image-klein-FP8"):
+        assert _outgrows(KLEIN, base_repo = published) is True
     assert (
         r.predict_engine(fam, model_kind = "gguf", engine = "diffusers", outgrows_mac = True)
         == "diffusers"
