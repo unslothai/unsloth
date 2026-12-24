@@ -4771,46 +4771,6 @@ _amd_mask_survivors() {
         }'
 }
 
-# Physical NVIDIA GPUs (nvidia-smi ignores CUDA_VISIBLE_DEVICES), or empty when nothing lists them.
-_nvidia_gpu_count() {
-    _ngc=""
-    if [ -n "${_nvsmi:-}" ]; then
-        _ngc=$(_run_bounded "$_nvsmi" -L 2>/dev/null \
-            | awk '/^GPU[[:space:]]+[0-9]+:/ { n++ } END { if (n) print n }' || true)
-    fi
-    [ -n "$_ngc" ] || _ngc=$(ls -A /proc/driver/nvidia/gpus 2>/dev/null | awk 'NF { n++ } END { if (n) print n }')
-    [ -n "$_ngc" ] || _ngc=$(_nvidia_library_inventory 2>/dev/null \
-        | awk 'NF >= 2 { print split($2, c, ","); exit }')
-    printf '%s' "$_ngc"
-}
-
-# /proc lists the host's NVIDIA cards even in a container given only the AMD devices.
-_nvidia_device_reachable() {
-    [ -e /dev/nvidiactl ] && return 0
-    [ -n "${_nvsmi:-}" ] && _run_bounded "$_nvsmi" -L 2>/dev/null \
-        | awk '/^GPU[[:space:]]+[0-9]+:/ { f = 1 } END { exit !f }' && return 0
-    _nvidia_library_inventory >/dev/null 2>&1
-}
-
-# Only the leading CUDA_VISIBLE_DEVICES token counts; a UUID prefix must match exactly one device.
-_nvidia_gpu_visible() {
-    _has_usable_nvidia_gpu && _nvidia_device_reachable || return 1
-    [ -n "${CUDA_VISIBLE_DEVICES+x}" ] || return 0
-    _ngv_first=$(printf '%s' "${CUDA_VISIBLE_DEVICES%%,*}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-    case "$_ngv_first" in
-        gpu-*|mig-*)
-            [ -n "${_nvsmi:-}" ] || return 1
-            _run_bounded "$_nvsmi" -L 2>/dev/null | tr '[:upper:]' '[:lower:]' \
-                | grep -o 'uuid: *[^ )]*' | sed 's/^uuid: *//' \
-                | awk -v t="$_ngv_first" 'index($0, t) == 1 && !s[$0]++ { f++ } END { exit f != 1 }'
-            return
-            ;;
-        ''|*[!0-9]*) return 1 ;;
-    esac
-    _ngv_count=$(_nvidia_gpu_count)
-    [ -z "$_ngv_count" ] || awk -v i="$_ngv_first" -v n="$_ngv_count" 'BEGIN { exit !(i + 0 < n + 0) }'
-}
-
 # ROCr filters and renumbers beneath HIP; the first survivor wins.
 _amd_runtime_gfx_target() {
     _argt_list="$1"
@@ -4891,6 +4851,15 @@ _amd_prefer_discrete_gfx() {
     printf '%s' "$_apdg_pick"
 }
 
+# No forced swap off CUDA onto an integrated GPU nobody named (#12248); torch that is already ROCm stays.
+# Mirrors _forced_rocm_target_is_refused in install_python_stack.py.
+_amd_forced_igpu_refused() {
+    _amd_gfx_is_shadowing_integrated "$1" && _rocm_torch_explicitly_requested || return 1
+    [ -z "${HIP_VISIBLE_DEVICES:-}${ROCR_VISIBLE_DEVICES:-}" ] || return 1
+    case "${_PREV_TORCH_VER:-}" in *rocm*) return 1 ;; esac
+    _has_usable_nvidia_gpu
+}
+
 _amd_request_has_a_wheel_route() {
     _AMD_REQUEST_TARGET_GFX=""
     _AMD_REFUSED_IGPU=""
@@ -4955,11 +4924,7 @@ _amd_request_has_a_wheel_route() {
     _arwr_sel=$(_amd_prefer_discrete_gfx "$_arwr_pref" "$_arwr_sel")
     [ "$_arwr_sel" = gfx906 ] && [ "$_arwr_count" -gt 1 ] && return 1
     _amd_gfx_has_wheel_route "$_arwr_sel" || return 1
-    # No forced swap off CUDA onto an iGPU nobody named (#12248); gfx1033 computes wrong results.
-    _arwr_keep="${HIP_VISIBLE_DEVICES:-}${ROCR_VISIBLE_DEVICES:-}"
-    case "${_PREV_TORCH_VER:-}" in *rocm*) _arwr_keep=1 ;; esac
-    if _amd_gfx_is_shadowing_integrated "$_arwr_sel" && _rocm_torch_explicitly_requested && \
-       { [ "$_arwr_sel" = gfx1033 ] || [ -z "$_arwr_keep" ]; } && _nvidia_gpu_visible; then
+    if _amd_forced_igpu_refused "$_arwr_sel"; then
         _AMD_REFUSED_IGPU="$_arwr_sel"
         return 1
     fi
@@ -5895,7 +5860,7 @@ get_torch_index_url() {
         echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
         echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0." >&2
         _nvidia_detected=0
-    elif [ "$_nvidia_detected" -eq 1 ] && [ -n "${_AMD_REFUSED_IGPU:-}" ]; then
+    elif [ -n "${_AMD_REFUSED_IGPU:-}" ]; then
         echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU $_AMD_REFUSED_IGPU, so CUDA PyTorch stays for the NVIDIA GPU." >&2
         echo "[INFO] Set HIP_VISIBLE_DEVICES to the AMD GPU to use (it also has to be set at launch), or UNSLOTH_ROCM_GFX_ARCH=$_AMD_REFUSED_IGPU for the integrated one." >&2
     fi

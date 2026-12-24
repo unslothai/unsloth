@@ -11431,38 +11431,16 @@ def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
 
 
 def _rocm_torch_preferred() -> bool:
-    if (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
+    """The installed torch is the vendor decision: the flag can be refused, so it only speaks without one."""
+    installed = _installed_torch_is_rocm()
+    if installed is not None:
+        return installed
+    return (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
         "1",
         "true",
         "yes",
         "on",
-    ):
-        return True
-    return _installed_torch_is_rocm() is True
-
-
-def _nvidia_device_reachable(probed: HostInfo) -> bool:
-    """/proc lists the host's cards even in an AMD-only container; caps need a driver that answered."""
-    return os.path.exists("/dev/nvidiactl") or bool(probed.physical_compute_caps)
-
-
-def _rocm_request_refused_for_igpu(probed: HostInfo) -> bool:
-    """Mirrors the integrated GPU refusal in install_python_stack._forced_rocm_route_is_viable."""
-    if (
-        not probed.is_linux
-        or any(
-            (os.environ.get(_name) or "").strip()
-            for _name in ("UNSLOTH_ROCM_GFX_ARCH", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
-        )
-        or _installed_torch_is_rocm() is not False
-        or not _nvidia_device_reachable(probed)
-    ):
-        return False
-    # KFD first: rocminfo repeats an HSA_OVERRIDE_GFX_VERSION spoof and amd-smi may name no arch.
-    # The headers keep same-arch cards apart, so a mask ordinal names the right one.
-    kfd = "\n".join(f"device# {i} {gfx}" for i, gfx in enumerate(_kfd_rocm_gfx_targets()))
-    target = _pick_rocm_gfx_target(kfd) or probed.rocm_gfx_target
-    return target in SHADOWING_INTEGRATED_GFX
+    )
 
 
 def _auto_host_following_rocm_torch(host: HostInfo) -> HostInfo:
@@ -11470,8 +11448,6 @@ def _auto_host_following_rocm_torch(host: HostInfo) -> HostInfo:
     if not host.has_usable_nvidia:
         return host
     probed = host if host.has_rocm else detect_host(probe_rocm_with_nvidia = True)
-    if _rocm_request_refused_for_igpu(probed):
-        return host
     if not (probed.has_rocm or _normalize_forwarded_gfx(os.environ.get("UNSLOTH_ROCM_GFX_ARCH"))):
         return host
     log(
@@ -12171,8 +12147,8 @@ def parse_args() -> argparse.Namespace:
         action = "store_true",
         help = (
             "Exit 0 when Automatic selection follows ROCm torch on a mixed NVIDIA+AMD "
-            "host (UNSLOTH_FORCE_ROCM_TORCH set or the installed torch is a ROCm build, "
-            "and no backend named), else 1. Lets setup.sh build llama.cpp by the same rule."
+            "host (the installed torch is a ROCm build, or none is installed and "
+            "UNSLOTH_FORCE_ROCM_TORCH is set, and no backend named), else 1. Lets setup.sh build llama.cpp by the same rule."
         ),
     )
     resolve_group.add_argument(
@@ -12496,12 +12472,7 @@ def main() -> int:
         backend = normalize_backend_request(args.llama_backend) or environment_backend_override(
             os.environ.get("UNSLOTH_LLAMA_CPP_BACKEND"), os.environ.get("UNSLOTH_FORCE_VULKAN")
         )
-        follows = (
-            backend in (None, "auto")
-            and _rocm_torch_preferred()
-            and not _rocm_request_refused_for_igpu(detect_host(probe_rocm_with_nvidia = True))
-        )
-        return EXIT_SUCCESS if follows else 1
+        return EXIT_SUCCESS if backend in (None, "auto") and _rocm_torch_preferred() else 1
 
     if args.check_existing_install is not None:
         install_dir = Path(args.check_existing_install)

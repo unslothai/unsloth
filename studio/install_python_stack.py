@@ -3023,12 +3023,26 @@ def _amd_hardware_is_corroborated() -> bool:
 _FORCE_IGPU_NOTED = False
 
 
-def _installed_torch_is_rocm() -> bool:
-    _ran, _importable, _version, _hip, _ = _probe_torch_runtime()
-    if not (_ran and _importable):
-        # A ROCm torch that cannot import still needs the ROCm repair.
-        _version, _hip = _installed_torch_version_label(), _torch_hip_version_on_disk()
-    return bool(_hip) or "rocm" in (_version or "").lower()
+def _forced_rocm_target_is_refused(target: str) -> bool:
+    """No forced swap off CUDA onto an integrated GPU nobody named (#12248); torch that is already ROCm stays."""
+    global _FORCE_IGPU_NOTED
+    if target not in _SHADOWING_INTEGRATED_GFX or not _has_usable_nvidia_gpu():
+        return False
+    _names = ("UNSLOTH_ROCM_GFX_ARCH", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+    if any((os.environ.get(_name) or "").strip() for _name in _names):
+        return False
+    # Off disk: a ROCm torch that cannot import still needs the ROCm repair.
+    if _torch_hip_version_on_disk() or "rocm" in _installed_torch_version_label().lower():
+        return False
+    if not _FORCE_IGPU_NOTED:
+        _FORCE_IGPU_NOTED = True
+        _safe_print(
+            f"   UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU {target}, "
+            f"so CUDA PyTorch stays for the NVIDIA GPU. Set HIP_VISIBLE_DEVICES to the AMD GPU to "
+            f"use (it also has to be set at launch), or UNSLOTH_ROCM_GFX_ARCH={target} for the "
+            f"integrated one."
+        )
+    return True
 
 
 def _forced_rocm_route_is_viable() -> bool:
@@ -3056,31 +3070,7 @@ def _forced_rocm_route_is_viable() -> bool:
         return False
     if _target is not None:
         # Keyed on the SELECTED target: _miscomputing_arch_host needs every arch bad, a mask can pick one.
-        if _target in _ROCM_MISCOMPUTING_GFX:
-            return False
-        # No forced swap off CUDA onto an iGPU nobody named (#12248).
-        if (
-            _target in _SHADOWING_INTEGRATED_GFX
-            and not any(
-                (os.environ.get(_name) or "").strip()
-                for _name in (
-                    "UNSLOTH_ROCM_GFX_ARCH",
-                    "HIP_VISIBLE_DEVICES",
-                    "ROCR_VISIBLE_DEVICES",
-                )
-            )
-            and _nvidia_gpu_visible()
-            and not _installed_torch_is_rocm()
-        ):
-            global _FORCE_IGPU_NOTED
-            if not _FORCE_IGPU_NOTED:
-                _FORCE_IGPU_NOTED = True
-                _safe_print(
-                    f"   UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU "
-                    f"{_target}, so CUDA PyTorch stays for the NVIDIA GPU. Set HIP_VISIBLE_DEVICES "
-                    f"to the AMD GPU to use (it also has to be set at launch), or "
-                    f"UNSLOTH_ROCM_GFX_ARCH={_target} for the integrated one."
-                )
+        if _target in _ROCM_MISCOMPUTING_GFX or _forced_rocm_target_is_refused(_target):
             return False
         # Below ROCm 6.0 no generic tag resolves; ask _ensure_rocm_torch's version-independent arms.
         _raw_ver = _detect_rocm_version()
@@ -3211,71 +3201,6 @@ def _generic_only_target_below_floor(gfx: "str | None", ver: "tuple[int, int] | 
     if not gfx or gfx in _GFX_TO_AMD_INDEX_ARCH or gfx not in _GENERIC_WHEEL_GFX_MIN_ROCM:
         return False
     return ver is None or _generic_tag_lacks_kernels(gfx, ver)
-
-
-def _nvidia_smi_listing() -> str:
-    for _exe in _nvidia_smi_usable_candidates():
-        try:
-            _out = subprocess.run(
-                [_exe, "-L"],
-                stdout = subprocess.PIPE,
-                stderr = subprocess.DEVNULL,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 10,
-            ).stdout
-        except Exception:
-            continue
-        if re.search(r"(?m)^GPU \d+:", _out):
-            return _out
-    return ""
-
-
-def _nvidia_gpu_count() -> "int | None":
-    """Physical NVIDIA GPUs (nvidia-smi ignores CUDA_VISIBLE_DEVICES); None when nothing lists them."""
-    _n = len(re.findall(r"(?m)^GPU \d+:", _nvidia_smi_listing()))
-    if _n:
-        return _n
-    try:
-        _n = len(os.listdir("/proc/driver/nvidia/gpus"))
-    except OSError:
-        _n = 0
-    if _n:
-        return _n
-    # NVML rows are physical; CUDA driver rows already honour the mask, so they can't count.
-    _inv = _nvidia_library_inventory()
-    if _inv is not None and _inv.source == "nvml" and _inv.devices:
-        return len(_inv.devices)
-    return None
-
-
-def _nvidia_device_reachable() -> bool:
-    """/proc lists the host's NVIDIA cards even in a container given only the AMD devices."""
-    if os.path.exists("/dev/nvidiactl") or _nvidia_smi_listing():
-        return True
-    _inv = _nvidia_library_inventory()
-    return _inv is not None and bool(_inv.devices)
-
-
-def _nvidia_gpu_visible() -> bool:
-    """Only the leading CUDA_VISIBLE_DEVICES token counts: CUDA stops at the first invalid one."""
-    if not _has_usable_nvidia_gpu() or not _nvidia_device_reachable():
-        return False
-    if "CUDA_VISIBLE_DEVICES" not in os.environ:
-        return True
-    _first = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").split(",", 1)[0].strip().lower()
-    if _first.isdigit():
-        _count = _nvidia_gpu_count()
-        return _count is None or int(_first) < _count
-    if not _first.startswith(("gpu-", "mig-")):
-        return False
-    _uuids = [u.lower() for u in re.findall(r"UUID:\s*([^\s)]+)", _nvidia_smi_listing())]
-    _inv = _nvidia_library_inventory()
-    if _inv is not None and _inv.source == "nvml":
-        _uuids += [str(_row.get("uuid", "")).lower() for _row in _inv.devices]
-    # CUDA reads an abbreviation that matches several devices as selecting none.
-    return len({_u for _u in _uuids if _u and _u.startswith(_first)}) == 1
 
 
 def _runtime_gfx_target(
