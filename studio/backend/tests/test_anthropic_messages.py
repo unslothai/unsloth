@@ -4774,9 +4774,14 @@ class TestAnthropicMessagesToolRouting:
     def test_claude_desktops_key_may_only_search_the_web(
         self, monkeypatch, kept, policy, tool, extra, runs
     ):
+        import routes.inference as inf_mod
         from state.tool_policy import force_disable_tools_for_request
 
-        backend = _mock_backend(monkeypatch)
+        counted = []
+        backend = _mock_backend(
+            monkeypatch,
+            count_chat_tokens = lambda _messages, _system, tools, **_: counted.append(tools) or 2,
+        )
         set_tool_policy(policy)
         type_ = {"web_search": "web_search_20250305", "python": "python"}[tool]
         payload = _basic_payload(tools = [{"type": type_, "name": tool}], **extra)
@@ -4785,12 +4790,22 @@ class TestAnthropicMessagesToolRouting:
             force_disable_tools_for_request(keep_web_search = kept)
             _drive(anthropic_messages(payload, request = None, current_subject = "t"))
 
+        def count():
+            force_disable_tools_for_request(keep_web_search = kept)
+            _drive(
+                inf_mod.anthropic_count_tokens(
+                    payload, request = self._Request(), current_subject = "t"
+                )
+            )
+
         context = contextvars.copy_context()
         if runs:
             context.run(call)
             assert backend.calls[0][0] == "tools"
             offered = {t["function"]["name"] for t in backend.calls[0][1]["tools"]}
             assert offered == {"web_search"}
+            contextvars.copy_context().run(count)
+            assert [t["function"]["name"] for t in counted[-1]] == ["web_search"]
         else:
             with pytest.raises(HTTPException) as exc:
                 context.run(call)

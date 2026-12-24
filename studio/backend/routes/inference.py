@@ -50715,6 +50715,19 @@ def _anthropic_client_tools_for_turn(openai_client_tools, openai_tool_choice, op
     return openai_client_tools
 
 
+def _allow_anthropic_web_search(
+    payload, requested_studio_tools: set[str], has_client_tool: bool
+) -> None:
+    from state.tool_policy import allow_web_search_for_request
+    if (
+        requested_studio_tools == {"web_search"}
+        and not has_client_tool
+        and payload.enable_tools is None
+        and payload.enabled_tools is None
+    ):
+        allow_web_search_for_request()
+
+
 def _anthropic_requested_studio_tools(tools: Optional[list]) -> set[str]:
     requested: set[str] = set()
     for tool in tools or []:
@@ -53055,6 +53068,7 @@ async def anthropic_count_tokens(
         or anthropic_schema_client_tool_kind(t) is not None
         for t in payload.tools or []
     )
+    _allow_anthropic_web_search(payload, _count_studio_tools, _count_has_client_tool)
     _count_openai_tool_choice = anthropic_tool_choice_to_openai(payload.tool_choice) or "auto"
     _count_schema_disables_server_tools = (
         _count_openai_tool_choice == "none" and _count_response_format is not None
@@ -53851,19 +53865,9 @@ async def anthropic_messages(
                 "supported. Send them in separate requests."
             ),
         )
-    from state.tool_policy import (
-        allow_web_search_for_request,
-        get_tool_policy,
-        tools_off_message,
-    )
+    from state.tool_policy import get_tool_policy, tools_off_message
 
-    if (
-        requested_studio_tools == {"web_search"}
-        and not _has_client_tool
-        and payload.enable_tools is None
-        and payload.enabled_tools is None
-    ):
-        allow_web_search_for_request()
+    _allow_anthropic_web_search(payload, requested_studio_tools, _has_client_tool)
     # A plain reply would pose as the tool output.
     if (
         requested_studio_tools
