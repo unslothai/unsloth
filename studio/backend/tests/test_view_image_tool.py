@@ -506,3 +506,13 @@ def test_the_name_of_a_picture_is_not_carried_as_the_users_words():
     asked = "Now write the summary for my colleagues in Berlin."
     assert carried_forward_items([sent[-1]], max_tokens = 4096) == [asked]
     assert request_text(sent) == asked
+
+
+def test_the_name_of_a_picture_is_not_searched_for():
+    history = _named_history("view_image")
+    sent = promote_history(history, vision = True)
+    assert tools._last_user_text(sent) == "Now write the summary for my colleagues in Berlin."
+    # A turn of a tool's pictures alone is not the user's: their question stays the query.
+    opened = promote_history(history[:-1], vision = True)
+    assert is_synthetic_image_turn(opened[-1])
+    assert tools._last_user_text(opened) == "Open the picture on that page please."
