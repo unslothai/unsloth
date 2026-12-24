@@ -231,7 +231,11 @@ def _private_host_mib(server: Any) -> int:
                 rss = {
                     ln.split(":")[0]: int(ln.split()[1]) for ln in status if ln.startswith("Rss")
                 }
-            shared = rss["RssShmem"] - (_ram_disk_kib(pid) if rss["RssShmem"] else 0)
+            shared = rss.get("RssShmem", 0)
+            try:
+                shared -= _ram_disk_kib(pid) if shared else 0
+            except Exception:  # noqa: BLE001 - the maps are unreadable: count only what is surely its own
+                shared = 0
             return (rss["RssAnon"] + max(0, shared)) >> 10
         import psutil
 

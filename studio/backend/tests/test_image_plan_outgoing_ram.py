@@ -252,7 +252,7 @@ def test_the_encoder_pick_of_a_card_without_bf16_counts_it_too(pc, monkeypatch):
 def test_a_child_process_counts_its_own_memory_not_the_file_it_maps(tmp_path, monkeypatch, own):
     """Shared anonymous pages (the second kind) are where Linux counts page-locked memory."""
     if "mmap" in own and not sys.platform.startswith("linux"):
-        pytest.skip("Linux counter")
+        pytest.skip(reason = "RssShmem is a counter only Linux has")
     big = tmp_path / "weights"
     big.write_bytes(b"\1" * (96 << 20))
     code = (
@@ -273,6 +273,13 @@ def test_a_child_process_counts_its_own_memory_not_the_file_it_maps(tmp_path, mo
             small_host = "core.inference.diffusion_small_host._fs_type"
             monkeypatch.setattr(small_host, lambda path: "tmpfs" if path == str(big) else "ext4")
             assert residency._private_host_mib(types.SimpleNamespace(_process = child)) < 32
+
+            def unreadable(_pid):
+                raise PermissionError
+
+            monkeypatch.setattr(residency, "_ram_disk_kib", unreadable)
+            anon = residency._private_host_mib(types.SimpleNamespace(_process = child))
+            assert 0 < anon < 32
     finally:
         child.communicate(timeout = 20)
     assert residency._private_host_mib(types.SimpleNamespace(_process = child)) == 0
