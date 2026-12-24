@@ -16,6 +16,7 @@ import torch
 from core.inference import host_pinning
 from core.inference import rocm_bf16
 from core.inference import rocm_card_room as R
+from core.inference import video_stream_residency
 from utils import hardware
 
 from .test_diffusion_backend import (  # noqa: F401 - fixture
@@ -47,7 +48,8 @@ class _Card:
         clock = SimpleNamespace(monotonic = lambda: self.now, sleep = self._sleep)
         monkeypatch.setattr(R, "time", clock)
         monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: True)
-        monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda _device = None: False)
+        monkeypatch.setattr(host_pinning, "device_integrated_status", lambda _device = None: False)
+        monkeypatch.setattr(video_stream_residency, "oversubscribing_host", lambda: False)
         monkeypatch.setattr(
             hardware, "trusted_mem_get_info", lambda index: (self.free * MIB, self.total * MIB)
         )
@@ -186,12 +188,17 @@ def test_an_error_here_never_reaches_the_render(card, monkeypatch):
     assert card.fraction == 1.0
 
 
-@pytest.mark.parametrize("case", ["nvidia", "integrated", "cpu", "off", "none"])
+@pytest.mark.parametrize(
+    "case", ["nvidia", "integrated", "unknown", "windows", "cpu", "off", "none"]
+)
 def test_other_devices_render_as_before(card, monkeypatch, case):
     if case == "nvidia":
         monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: False)
-    if case == "integrated":
-        monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda _device = None: True)
+    if case in ("integrated", "unknown"):
+        status = True if case == "integrated" else None
+        monkeypatch.setattr(host_pinning, "device_integrated_status", lambda _device = None: status)
+    if case == "windows":
+        monkeypatch.setattr(video_stream_residency, "oversubscribing_host", lambda: True)
     if case == "off":
         monkeypatch.setenv(R.ROOM_ENV, "0")
     with R.card_room({"cpu": "cpu", "none": None}.get(case, "cuda")):
@@ -219,6 +226,31 @@ def test_only_a_loads_first_renders_leave_room(card):
     assert [_limited(card, state) for _ in range(6)] == [True] * R._FIRST_RENDERS + [False] * 2
     assert _limited(card, SimpleNamespace(device = "cuda", pipe = SimpleNamespace()))  # the next load
     assert _limited(card, SimpleNamespace(device = "cuda"))  # nowhere to count: as if first
+
+
+def test_a_load_that_needed_the_whole_card_is_not_limited_again(card):
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    with pytest.raises(ValueError), R.render_room(state):
+        assert R.give_up("cuda")
+        raise ValueError
+    assert not _limited(card, state) and not _limited(card, state, [("a.safetensors", 1.0)])
+
+
+def test_a_pass_inside_a_picture_does_not_use_up_the_first_renders(card):
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    for _ in range(R._FIRST_RENDERS + 1):
+        with R.render_room(state, counts = False):
+            assert card.fraction < 1.0
+    assert _limited(card, state)
+
+
+@pytest.mark.parametrize("ordinals", [{"placed_ordinal": 1}, {"gpu_ordinal": 1}])
+def test_the_models_card_is_limited_not_the_threads(card, ordinals):
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace(), **ordinals)
+    with R.render_room(state):
+        assert list(R._LIMITED) == [1]
+    with R.card_room(1):  # the background compile's samples carry a bare index
+        assert list(R._LIMITED) == [1]
 
 
 def test_the_first_render_with_other_loras_leaves_room(card):
@@ -302,6 +334,66 @@ def test_a_decode_tries_the_whole_card_before_a_slower_route(monkeypatch, limite
         SimpleNamespace(), session, V._ladder_steps(False, True), attempt, stats, None, None
     )
     assert ok and out == "image" and rung == rungs[-1] and len(tried) == len(rungs)
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+def test_a_decode_on_the_whole_card_comes_before_one_by_one_and_tiles(monkeypatch, batch):
+    from core.inference import diffusion_vae_oom as V
+
+    class _Vae(torch.nn.Module):
+        use_tiling = False
+
+        def __init__(self):
+            super().__init__()
+            self.seen = []
+
+        def enable_tiling(self):
+            self.use_tiling = True
+
+        def _decode(self, z):
+            self.seen.append((len(z), self.use_tiling))
+            if len(self.seen) == 1:
+                raise _FakeOutOfMemoryError("CUDA out of memory")
+            return z
+
+        def decode(self, z):
+            return self._decode(z)
+
+    asked = []
+    monkeypatch.setattr(R, "give_up", lambda device: asked.append(device) or len(asked) == 1)
+    vae = _Vae()
+    assert V.install(vae)
+    vae.decode(torch.zeros(batch, 4, 2, 2))
+    assert vae.seen == [(batch, False)] * 2
+
+
+@pytest.mark.parametrize("failures", [1, 9])
+def test_a_clip_that_ran_out_is_rendered_once_more(video_runtime, tmp_path, monkeypatch, failures):
+    from core.inference import video
+
+    asked, calls = [], []
+    monkeypatch.setattr(
+        video, "give_up_card_room", lambda device: asked.append(device) or len(asked) == 1
+    )
+    real = video._carried_call
+
+    def call(pipe, kwargs, *rest):
+        calls.append(kwargs["generator"])
+        if len(calls) <= failures:
+            raise _FakeOutOfMemoryError("CUDA out of memory")
+        return real(pipe, kwargs, *rest)
+
+    monkeypatch.setattr(video, "_carried_call", call)
+    monkeypatch.setattr(sys.modules["torch"].cuda, "empty_cache", lambda: None, raising = False)
+    backend = video.VideoBackend()
+    _load_gguf(backend, tmp_path)
+    clip = dict(prompt = "p", width = 256, height = 256, num_frames = 9, fps = 8)
+    if failures == 1:
+        backend.generate(**clip)
+    else:
+        with pytest.raises(RuntimeError, match = "out of memory"):
+            backend.generate(**clip)
+    assert len(calls) == 2
 
 
 def _order(

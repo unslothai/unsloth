@@ -34,17 +34,24 @@ _SETTLE_S = 0.2
 
 
 def _card(device: Any) -> Optional[int]:
-    """The index of a discrete ROCm card, else None."""
+    """The index of a card known to be a discrete ROCm one, else None. Not on Windows and WSL2: a full card spills to
+    system memory there, and a limit older PyTorch cannot take off again would end that."""
     if os.environ.get(ROOM_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return None
     try:
         import torch
 
-        from .host_pinning import rocm_is_integrated
         from .rocm_bf16 import is_rocm_torch
 
-        dev = torch.device(device)
-        if dev.type != "cuda" or not is_rocm_torch(torch) or rocm_is_integrated(dev):
+        if not is_rocm_torch(torch):
+            return None
+        from .host_pinning import device_integrated_status
+        from .video_stream_residency import oversubscribing_host
+
+        dev = torch.device(f"cuda:{device}" if isinstance(device, int) else device)
+        if dev.type != "cuda" or oversubscribing_host():
+            return None
+        if device_integrated_status(dev) is not False:
             return None
         return torch.cuda.current_device() if dev.index is None else int(dev.index)
     except Exception:  # noqa: BLE001 - unreadable: render as before
@@ -146,11 +153,23 @@ def card_room(
 
 
 def _done(state: Any) -> dict:
-    """This load's finished renders and the LoRAs of the last one, kept on its pipeline."""
+    """This load's finished renders, the LoRAs of the last one, and whether one needed the whole card."""
+    new = {"renders": 0, "loras": (), "whole": False}
     try:
-        return state.pipe.__dict__.setdefault(_DONE_ATTR, {"renders": 0, "loras": ()})
+        return state.pipe.__dict__.setdefault(_DONE_ATTR, new)
     except Exception:  # noqa: BLE001 - not kept: as if first
-        return {"renders": 0, "loras": ()}
+        return new
+
+
+def _state_card(state: Any) -> Optional[int]:
+    """The model's card: ``state.device`` has no index, and a pooled thread may still be on another card."""
+    device = getattr(state, "device", None)
+    if device is None:
+        return None
+    placed = getattr(state, "placed_ordinal", None)
+    if placed is None:
+        placed = getattr(state, "gpu_ordinal", None)
+    return _card(f"cuda:{placed}" if placed is not None and str(device) == "cuda" else device)
 
 
 @contextlib.contextmanager
@@ -158,13 +177,22 @@ def render_room(
     state: Any,
     loras: Any = None,
     logger: Any = None,
+    counts: bool = True,
 ) -> Iterator[None]:
     """Around one picture request or clip: room while a load still brings new kernels (its first renders, and the first
-    one with other LoRAs), after that PyTorch may fill the card, as without this module."""
+    one with other LoRAs), after that, or once a render needed the whole card, PyTorch may fill it. ``counts`` False:
+    a pass inside a picture (Hires fix, Detailer)."""
     done = _done(state)
     names = tuple(str(entry[0]) for entry in loras or ())
-    new = done["renders"] < _FIRST_RENDERS or names != done["loras"]
-    with card_room(getattr(state, "device", None) if new else None, logger = logger):
-        yield
-    done["renders"] += 1  # not after an error or a stop: its kernels may still be missing
-    done["loras"] = names
+    new = not done["whole"] and (done["renders"] < _FIRST_RENDERS or names != done["loras"])
+    index = _state_card(state) if new else None
+    with card_room(index, logger = logger):
+        try:
+            yield
+        finally:
+            entry = _LIMITED.get(index)
+            if entry is not None and not entry[1]:
+                done["whole"] = True
+    if counts:  # not after an error or a stop: its kernels may still be missing
+        done["renders"] += 1
+        done["loras"] = names

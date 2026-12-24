@@ -1086,15 +1086,22 @@ def install(
                     if out is not None:
                         return out
                     _release_cache(z, vae)
-                try:
-                    return inner(z, *args, **kwargs)
-                except Exception as exc:  # noqa: BLE001
-                    if not is_oom(exc):
-                        raise
-                    gate_owned = not tiled_now and _outer_gate_owns_untiled(vae)
-                    drop_tracebacks(exc)
-                    holder.setdefault("first_oom", exc)
-                    stats["oom"] += 1
+                from .rocm_card_room import give_up
+
+                while True:
+                    try:
+                        return inner(z, *args, **kwargs)
+                    except Exception as exc:  # noqa: BLE001
+                        if not is_oom(exc):
+                            raise
+                        gate_owned = not tiled_now and _outer_gate_owns_untiled(vae)
+                        drop_tracebacks(exc)
+                        holder.setdefault("first_oom", exc)
+                        stats["oom"] += 1
+                    if not give_up(getattr(z, "device", None)):
+                        break
+                    _release_cache(z, vae)
+                    stats["room_retry"] = stats.get("room_retry", 0) + 1
                 out = split.decode(inner, z, args, kwargs)
                 if out is not None:
                     return out

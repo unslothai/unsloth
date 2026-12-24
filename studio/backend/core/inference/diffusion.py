@@ -20351,7 +20351,12 @@ class DiffusionBackend:
                     stance_rows, width, height, guidance, steps
                 ),
             ),
-            rocm_card_room.render_room(self._state, loras, logger),
+            rocm_card_room.render_room(
+                self._state,
+                loras,
+                logger,
+                counts = _hires_pass is None and not bg_compile.auxiliary(),
+            ),
             self._int8_defer_render(
                 cancel,
                 # every input that changes a render's work; a render conditioned on an image is not compared (its
