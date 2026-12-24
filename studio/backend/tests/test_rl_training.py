@@ -2383,3 +2383,70 @@ def test_an_empty_mapped_prompt_is_refused_by_name(objective, cell):
             objective,
             mapping = {"question": "prompt"},
         )
+
+
+@pytest.mark.parametrize(
+    "row, prompt, answer",
+    [
+        (
+            {
+                "article": "Tom has a cat.",
+                "question": "Who?",
+                "options": ["Tom", "Al"],
+                "answer": "A",
+            },
+            "Tom has a cat.\n\nWho?\n\nA. Tom\nB. Al",
+            "A",
+        ),
+        (
+            {"passage": "Cats purr.", "question": "do cats purr", "answer": True},
+            "Cats purr.\n\ndo cats purr",
+            "True",
+        ),
+        (
+            {
+                "context": "Tom has a cat.",
+                "question": "Who?",
+                "answers": {"text": ["Tom"], "answer_start": [0]},
+            },
+            "Tom has a cat.\n\nWho?",
+            "Tom",
+        ),
+        ({"question": "1+1?", "expected_answer": "2"}, "1+1?", "2"),
+    ],
+)
+def test_grpo_questions_keep_their_passage_options_and_answer(row, prompt, answer):
+    out, _ = format_rl_dataset(Dataset.from_list([row, row]), "grpo", keep_columns = ("answer",))
+    assert out[0]["prompt"] == [{"role": "user", "content": prompt}]
+    assert out[0]["answer"] == answer
+
+
+@pytest.mark.parametrize("keep, mapping", [((), {"context": "ignore"}), (("context",), {})])
+def test_an_ignored_or_reward_column_stays_out_of_the_prompt(keep, mapping):
+    row = {"context": "secret", "question": "Who?", "answer": "Tom"}
+    out, _ = format_rl_dataset(Dataset.from_list([row]), "grpo", mapping, keep)
+    assert out[0]["prompt"] == [{"role": "user", "content": "Who?"}]
+
+
+def test_a_nested_answer_cell_is_read_as_its_answer():
+    row = {"prompt": "1+1?", "reward_model": {"style": "rule", "ground_truth": "2"}}
+    out, _ = format_rl_dataset(Dataset.from_list([row]), "grpo", {"reward_model": "answer"})
+    assert out[0]["answer"] == "2"
+
+
+@pytest.mark.parametrize("objective", ["dpo", "orpo"])
+def test_human_assistant_transcripts_become_turns(objective):
+    history = "\n\nHuman: Hi\n\nAssistant: Hello!\n\nHuman: 1+1?\n\nAssistant:"
+    rows = [
+        {"chosen": f"{history} It is 2.", "rejected": f"{history} No."},
+        {"chosen": f"{history} It is 2.", "rejected": history.removesuffix("\n\nAssistant:")},
+    ]
+    out, _ = format_rl_dataset(Dataset.from_list(rows), objective)
+    assert len(out) == 1
+    assert [(m["role"], m["content"]) for m in out[0]["prompt"]] == [
+        ("user", "Hi"),
+        ("assistant", "Hello!"),
+        ("user", "1+1?"),
+    ]
+    assert out[0]["chosen"] == [{"role": "assistant", "content": "It is 2."}]
+    assert out[0]["rejected"] == [{"role": "assistant", "content": "No."}]

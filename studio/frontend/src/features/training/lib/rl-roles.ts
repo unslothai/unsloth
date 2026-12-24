@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's unrelated React exports.
 import { isTextDiffusionModelId } from "@/features/hub/lib/model-capabilities";
 import type { TrainingMethod, TrainingObjective } from "@/types/training";
 import { methodSetsObjective } from "./training-methods";
@@ -81,9 +82,23 @@ export const RL_ROLE_ALIASES: Record<RlRole, readonly string[]> = {
     "output",
     "response",
     "completion",
+    "expected_answer",
+    "answerkey",
+    "answers",
   ],
-  chosen: ["chosen", "accepted", "preferred"],
-  rejected: ["rejected", "dispreferred"],
+  chosen: [
+    "chosen",
+    "accepted",
+    "preferred",
+    "chosen_response",
+    "response_chosen",
+  ],
+  rejected: [
+    "rejected",
+    "dispreferred",
+    "rejected_response",
+    "response_rejected",
+  ],
   system: ["system", "system_prompt"],
 };
 
@@ -127,6 +142,49 @@ export function resolveRlMapping(
     }
   }
   return out;
+}
+
+/** Columns training adds to a text prompt: the passage it asks about, its answer options, or an
+ * Alpaca input. Mirrors _prompt_sources in studio/backend/core/training/rl.py. */
+export function joinedPromptColumns(
+  objective: RlObjective,
+  columns: readonly string[],
+  mapping: Record<string, string>,
+  compareTo: readonly string[],
+  row: Record<string, unknown> | null,
+): { before: string[]; after: string[] } {
+  const none = { before: [], after: [] };
+  const roles = resolveRlMapping(objective, columns, mapping);
+  const columnOf = (role: RlRole) =>
+    Object.keys(roles).find((column) => roles[column] === role);
+  const prompt = columnOf("prompt");
+  const answer = columnOf("answer");
+  if (!prompt || typeof row?.[prompt] !== "string") return none;
+  const free = (column: string) =>
+    columns.includes(column) &&
+    !(column in roles) &&
+    mapping[column] !== RL_IGNORE;
+  if (prompt === "instruction") {
+    return free("input") && typeof row.input === "string"
+      ? { before: [], after: ["input"] }
+      : none;
+  }
+  if (objective !== "grpo" || !answer) return none;
+  const unread = (column: string) => free(column) && !compareTo.includes(column);
+  const passages = unread("context")
+    ? ["context"]
+    : ["passage", "article"].filter(unread);
+  const before =
+    prompt === "question" &&
+    answer !== "context" &&
+    passages.length === 1 &&
+    typeof (row[passages[0]] ?? "") === "string"
+      ? passages
+      : [];
+  const options = ["choices", "options"].find(
+    (column) => unread(column) && typeof row[column] === "object",
+  );
+  return { before, after: options ? [options] : [] };
 }
 
 export function missingRlRoles(

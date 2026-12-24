@@ -117,6 +117,7 @@ export {
   RL_ROLE_ALIASES,
   effectiveTrainingObjective,
   isRlRole,
+  joinedPromptColumns,
   missingRlRoles,
   rlObjectiveSupported,
   rlStartMissing,

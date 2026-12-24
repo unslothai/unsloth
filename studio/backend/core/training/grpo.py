@@ -939,6 +939,48 @@ def _with_choices(prompt: str, value: Any, kind: str) -> str:
     return "\n".join([f"{prompt.strip()}\n", *lines])
 
 
+def reading_pair(columns, prompt_col: str, answer_col: Optional[str]) -> Optional[tuple]:
+    """The (text, question) columns a `question` prompt is asked about, or None."""
+    if prompt_col != "question" or answer_col in (None, "context"):
+        return None
+    if "context" in columns:
+        return _CONTEXT_QA
+    # BoolQ and RACE keep the reading material separate from the question.
+    sources = [p for p in _READING_PAIRS if p[0] in columns and p[0] != answer_col]
+    return sources[0] if len(sources) == 1 else None
+
+
+def choice_source(dataset, columns, prompt_col: str, answer_col: str) -> Optional[tuple[str, str]]:
+    """(column, label kind) of the answer options the answers name, or None."""
+    for name in _CHOICE_COLUMNS:
+        if name in columns and name not in (prompt_col, answer_col):
+            kind = _choice_labels(dataset, name, answer_col)
+            if kind:
+                return name, kind
+    return None
+
+
+def full_prompt(
+    example, prompt_col: str, pair: Optional[tuple], choice: Optional[tuple[str, str]]
+) -> Any:
+    """The prompt cell with the text it is about and its answer options."""
+    prompt = example[prompt_col]
+    reading = pair in _READING_PAIRS
+    if pair and not reading:
+        prefix = _content_text(example[pair[0]]).strip()
+        body = _content_text(prompt).strip()
+        if body or pair == _ALPACA_PROMPT:
+            prompt = f"{prefix}\n\n{body}".strip()
+    if choice and isinstance(prompt, str) and prompt.strip():
+        prompt = _with_choices(prompt, example[choice[0]], choice[1])
+    # An article can mention every option without listing their labels. Check the question alone.
+    if reading and isinstance(prompt, str) and prompt.strip():
+        prefix = _content_text(example[pair[0]]).strip()
+        if prefix and prefix not in example[prompt_col]:
+            prompt = f"{prefix}\n\n{prompt.strip()}"
+    return prompt
+
+
 def build_prompt_dataset(
     dataset,
     prompt_column: Optional[str | tuple[str, str]] = None,
@@ -966,12 +1008,8 @@ def build_prompt_dataset(
     if not prompt_column:
         if prompt_col == "input" and answer_col == "output":
             pair = _ALPACA_PROMPT
-        elif prompt_col == "question" and answer_col not in (None, "context"):
-            pair = _CONTEXT_QA
-            if "context" not in columns:
-                # BoolQ and RACE keep the reading material separate from the question.
-                sources = [p for p in _READING_PAIRS if p[0] in columns and p[0] != answer_col]
-                pair = sources[0] if len(sources) == 1 else None
+        else:
+            pair = reading_pair(columns, prompt_col, answer_col)
     if pair and not all(
         key in columns and isinstance((first_row or {}).get(key), (str, type(None))) for key in pair
     ):
@@ -981,13 +1019,10 @@ def build_prompt_dataset(
             )
         pair = None
     if not prompt_column and answer_col and isinstance((first_row or {}).get(prompt_col), str):
-        for name in _CHOICE_COLUMNS:
-            if name in columns and name not in (prompt_col, answer_col):
-                kind = _choice_labels(dataset, name, answer_col)
-                if kind:
-                    choice = _ChoicePrompt((*(pair or (prompt_col,)), name))
-                    choice.labels = kind
-                    break
+        source = choice_source(dataset, columns, prompt_col, answer_col)
+        if source:
+            choice = _ChoicePrompt((*(pair or (prompt_col,)), source[0]))
+            choice.labels = source[1]
     system_prompt = (system_prompt or "").strip() or None
     # A conversation column carries its own reference answer in the last assistant turn.
     answer_from_messages = (
@@ -997,20 +1032,7 @@ def build_prompt_dataset(
     )
 
     def _row(example):
-        prompt = example[prompt_col]
-        reading = pair in _READING_PAIRS
-        if pair and not reading:
-            prefix = _content_text(example[pair[0]]).strip()
-            body = _content_text(prompt).strip()
-            if body or pair == _ALPACA_PROMPT:
-                prompt = f"{prefix}\n\n{body}".strip()
-        if choice and isinstance(prompt, str) and prompt.strip():
-            prompt = _with_choices(prompt, example[choice[-1]], choice.labels)
-        # An article can mention every option without listing their labels. Check the question alone.
-        if reading and isinstance(prompt, str) and prompt.strip():
-            prefix = _content_text(example[pair[0]]).strip()
-            if prefix and prefix not in example[prompt_col]:
-                prompt = f"{prefix}\n\n{prompt.strip()}"
+        prompt = full_prompt(example, prompt_col, pair, choice and (choice[-1], choice.labels))
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:

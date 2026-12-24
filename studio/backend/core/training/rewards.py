@@ -733,11 +733,13 @@ def _normalize(value: str, norms: list[str]) -> str:
     return value.strip() if "strip" in norms else value
 
 
-def _to_float(value: Any) -> Optional[float]:
+def _to_float(value: str) -> Optional[float]:
+    from core.training.grpo import extract_answer, parse_number
     try:
-        number = float(_CURRENCY_RE.sub("", str(value).replace(",", "")).strip())
-    except (TypeError, ValueError):
-        return None
+        number = float(_CURRENCY_RE.sub("", value.replace(",", "")).strip())
+    except ValueError:
+        # "1/2", "72 clips", "\\boxed{72}", a Unicode minus: read as rl_method GRPO reads them.
+        return parse_number(extract_answer(value))
     return number if math.isfinite(number) else None
 
 
@@ -790,6 +792,10 @@ def _explain(explanation: Optional[dict], **values: Any) -> None:
 def reference_text(value: Any) -> Optional[str]:
     """A dataset cell as reward reference text. A float column (any decimal in it, or a blank
     read as NaN) stores 72 as 72.0, so whole floats print as ints and NaN is missing."""
+    if isinstance(value, (dict, list)):
+        # {"ground_truth": "4"}, SQuAD's {"text": [...]}, a list of accepted answers.
+        from core.training.grpo import _answer_text
+        value = _answer_text(value) or None
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return None
     if isinstance(value, float) and value.is_integer():

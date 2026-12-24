@@ -24,6 +24,7 @@ import {
   type RlObjective,
   type RlRole,
   isRlRole,
+  joinedPromptColumns,
   resolveRlMapping,
   rlStartMissing,
   syncRlMapping,
@@ -254,6 +255,15 @@ export function RlDatasetRoles({
   const missing = columns
     ? rlStartMissing(objective, columns, config.mapping, compareTo)
     : [];
+  // Training joins these to the prompt, so they read as Prompt until set to Ignore.
+  const joined = joinedPromptColumns(
+    objective,
+    columns ?? [],
+    config.mapping,
+    compareTo,
+    previewRow,
+  );
+  const joinedColumns = [...joined.before, ...joined.after];
   const missingKey = columns ? JSON.stringify(missing) : null;
   useEffect(() => {
     setStartMissing(missingKey === null ? null : JSON.parse(missingKey));
@@ -358,7 +368,9 @@ export function RlDatasetRoles({
                   {sample || "—"}
                 </span>
                 <Select
-                  value={role ?? IGNORE}
+                  value={
+                    role ?? (joinedColumns.includes(column) ? "prompt" : IGNORE)
+                  }
                   onValueChange={(next) => setRole(column, next)}
                 >
                   <SelectTrigger size="sm" className="w-full">

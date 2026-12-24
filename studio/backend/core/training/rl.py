@@ -40,9 +40,12 @@ _AUTO_ROLE_NAMES = {
         "output",
         "response",
         "completion",
+        "expected_answer",
+        "answerkey",
+        "answers",
     ),
-    "chosen": ("chosen", "accepted", "preferred"),
-    "rejected": ("rejected", "dispreferred"),
+    "chosen": ("chosen", "accepted", "preferred", "chosen_response", "response_chosen"),
+    "rejected": ("rejected", "dispreferred", "rejected_response", "response_rejected"),
     "system": ("system", "system_prompt"),
 }
 _RL_ROW_KEYS = ("prompt", "answer", "chosen", "rejected")
@@ -323,6 +326,41 @@ def grpo_reward_inputs(
     return [out.pop("prompt")], {k: [v] for k, v in out.items()}
 
 
+def _prompt_sources(
+    dataset, columns: list[str], roles: dict[str, str], mapping: dict, keep_columns: tuple
+) -> tuple[Optional[tuple], Optional[tuple]]:
+    """(reading pair, answer options) a text question comes with, as rl_method GRPO finds them.
+    A column with a role, set to Ignore, or read by a reward stays out of the prompt."""
+    from core.training.grpo import choice_source, reading_pair
+
+    prompt, answer = roles["prompt"], roles.get("answer")
+    first = dataset[0] if len(dataset) else {}
+    if answer is None or not isinstance(first.get(prompt), str):
+        return None, None
+    free = [
+        c
+        for c in columns
+        if c not in roles.values() and c not in keep_columns and mapping.get(c) != _IGNORE_ROLE
+    ]
+    pair = reading_pair(free, prompt, answer)
+    if pair and not isinstance(first.get(pair[0]), (str, type(None))):
+        pair = None
+    return pair, choice_source(dataset, free, prompt, answer)
+
+
+def _transcript_pair(chosen: Any, rejected: Any) -> Optional[tuple[list, list]]:
+    """Both cells as turns when they are "Human: ... Assistant: ..." transcripts (HH-RLHF)."""
+    from core.training.preference import EmptyRowError, _conversation
+
+    if not (isinstance(chosen, str) and isinstance(rejected, str)):
+        return None
+    try:
+        turns = _conversation(chosen), _conversation(rejected)
+    except EmptyRowError as exc:
+        raise _EmptyPreference("chosen or rejected") from exc
+    return turns if all(turns) else None
+
+
 class _EmptyPreference(ValueError):
     """A preference row whose chosen or rejected reply has nothing in it."""
 
@@ -380,10 +418,15 @@ def format_rl_dataset(
                 "Column roles."
             )
 
+    from core.training.grpo import full_prompt
     from core.training.rewards import reference_text
 
+    pair = choice = None
+    if objective == "grpo":
+        pair, choice = _prompt_sources(dataset, columns, roles, mapping or {}, keep_columns)
+
     def convert(row: dict) -> dict:
-        value = row[roles["prompt"]] if "prompt" in roles else []
+        value = full_prompt(row, roles["prompt"], pair, choice) if "prompt" in roles else []
         extra_input = row.get("input")
         if (
             roles.get("prompt") == "instruction"
@@ -405,7 +448,9 @@ def format_rl_dataset(
         else:
             chosen_cell, rejected_cell = row[roles["chosen"]], row[roles["rejected"]]
             if "prompt" not in roles:
-                chosen_cell, rejected_cell = _implicit_text_prompt(chosen_cell, rejected_cell)
+                chosen_cell, rejected_cell = _transcript_pair(
+                    chosen_cell, rejected_cell
+                ) or _implicit_text_prompt(chosen_cell, rejected_cell)
             chosen = _as_messages(chosen_cell, "assistant")
             rejected = _as_messages(rejected_cell, "assistant")
             for name, branch, cell in (

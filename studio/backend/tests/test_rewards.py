@@ -849,3 +849,21 @@ def test_one_score_shares_one_regex_time_budget(monkeypatch):
     start = time.monotonic()
     assert rewards.score_rule(rule, " " + "a" * 60 + "b ") == 0.0
     assert time.monotonic() - start < 0.85  # two separate 0.5 s timeouts took ~1.1 s
+
+
+@pytest.mark.parametrize(
+    "answer, reference",
+    [
+        ("1/2", "0.5"),
+        ("\\frac{3}{4}", "0.75"),
+        ("0.5", "1/2"),
+        ("72 clips", "72"),
+        ("\\boxed{72}", "#### 72"),
+        ("\u22125", "-5"),
+        ("72", "72 apples"),
+    ],
+)
+def test_numeric_reads_fractions_units_and_minus_signs(user_root, answer, reference):
+    rule = rewards.get_reward("numeric-close")["rule"]
+    assert rewards.score_rule(rule, f"<answer>{answer}</answer>", reference) == 3.0
+    assert rewards.score_rule(rule, "<answer>unknown</answer>", reference) == rule["missing"]
