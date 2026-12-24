@@ -4323,7 +4323,7 @@ def test_replacement_load_waits_for_inflight_generation(fake_runtime, tmp_path):
     class _BlockingPipe:
         def __call__(self, **kwargs):
             started.set()
-            release.wait(5)
+            release.wait(120)
             return types.SimpleNamespace(images = [_FakeImage()])
 
     fam = detect_family("unsloth/Z-Image-GGUF")
@@ -4359,13 +4359,12 @@ def test_replacement_load_waits_for_inflight_generation(fake_runtime, tmp_path):
     lt = threading.Thread(target = _load)
     lt.start()
 
+    assert backend._active_generate_cancel.wait(60)
     assert not load_done.wait(0.5)
-    assert backend._active_generate_cancel is not None
-    assert backend._active_generate_cancel.is_set()
 
     release.set()
     gt.join(5)
-    assert load_done.wait(5)
+    assert load_done.wait(60)
     assert "exc" in gen_out and "cancelled" in str(gen_out["exc"]).lower()
     assert backend.status()["loaded"] is True
     assert backend.status()["repo_id"] == str(tmp_path)

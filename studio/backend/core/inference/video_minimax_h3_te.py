@@ -708,8 +708,11 @@ def _h3_gguf_state(encoder: Any, path: str, dtype: Any) -> tuple[dict, set, set]
     import gguf
     import torch
 
+    from utils.gguf_dims import read_padded_ggufs
+
     from .diffusion_weight_only_quant import gguf_tensor, gguf_weight_only_linear
 
+    read_padded_ggufs()
     reader = gguf.GGUFReader(path)
     state: dict = {}
     quantized: set = set()
