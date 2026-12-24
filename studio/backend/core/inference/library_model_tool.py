@@ -1245,6 +1245,7 @@ async def _transcribe(name: str, arguments: dict, workdir: str) -> str:
     from core.inference import stt_registry
     from core.scheduled_tasks.scheduler import _producer_request
     from routes.inference import (
+        _MAX_AUDIO_RAW_BYTES,
         _resolve_serving_stt_engine,
         _stt_engine_for_model,
         _transcribe_audio_result,
@@ -1257,10 +1258,15 @@ async def _transcribe(name: str, arguments: dict, workdir: str) -> str:
     path = os.path.realpath(os.path.join(root, audio))
     if not path.startswith(root + os.sep) or not os.path.isfile(path):
         return f"Error: no audio file named '{audio}' in this chat."
-    raw = await asyncio.to_thread(lambda: open(path, "rb").read())
+
+    def read() -> bytes:
+        # One byte past the limit is enough for the route to refuse a larger file.
+        with open(path, "rb") as file:
+            return file.read(_MAX_AUDIO_RAW_BYTES + 1)
+
+    raw = await asyncio.to_thread(read)
     engine = await asyncio.to_thread(_stt_engine_for_model, name)
     serving = _resolve_serving_stt_engine(engine)
-    before = await asyncio.to_thread(_resident_stt, serving)
     request = _producer_request(
         None, "library-model-transcribe", _abort_event(), "UTC", loaded_only = False
     )
@@ -1272,12 +1278,10 @@ async def _transcribe(name: str, arguments: dict, workdir: str) -> str:
         return "Error: " + _detail(exc)
     finally:
         stt_registry.resident_before_load.reset(token)
-        if found:
-            # Another request can have loaded this model after the read above.
-            before = found[0]
-        after = await asyncio.to_thread(_resident_stt, serving)
+        # Empty when it was refused before a load, so whatever is resident is another request's.
+        after = await asyncio.to_thread(_resident_stt, serving) if found else None
         # Only the model this call named: another transcription may have loaded a different one since.
-        if after and after != before and _same_stt(after, name):
+        if after and after != found[0] and _same_stt(after, name):
             # No wait: that would end another request's transcription once the drain times out.
             await asyncio.to_thread(
                 stt_registry.unload, [serving], wait = False, expected_model = after

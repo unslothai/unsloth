@@ -904,6 +904,12 @@ def test_a_tts_model_speaks_beside_the_chat_model_and_keeps_the_file_envelope_la
     assert "a.wav" in files
 
 
+def _note_stt_load():
+    """What the registry records before a load that found no model there."""
+    from core.inference import stt_registry
+    stt_registry.resident_before_load.get().append(None)
+
+
 def test_an_stt_model_transcribes_an_audio_file_from_the_chat_and_is_unloaded(
     world, monkeypatch, tmp_path
 ):
@@ -918,6 +924,7 @@ def test_an_stt_model_transcribes_an_audio_file_from_the_chat_and_is_unloaded(
         request = None,
         **kwargs,
     ):
+        _note_stt_load()
         loaded["model"] = model
         return {"text": f"heard {len(raw)} bytes"}
 
@@ -1292,6 +1299,7 @@ def test_stt_cleanup_leaves_a_model_another_transcription_loaded(world, monkeypa
         request = None,
         **kwargs,
     ):
+        _note_stt_load()
         resident["model"] = "base"  # a concurrent request swapped the sidecar to another model
         return {"text": "ok"}
 
@@ -1317,6 +1325,7 @@ def test_stt_cleanup_leaves_a_model_another_transcription_loaded(world, monkeypa
         request = None,
         **kwargs,
     ):
+        _note_stt_load()
         resident["model"] = "tiny"
         return {"text": "ok"}
 
@@ -1678,6 +1687,38 @@ def test_a_failed_put_back_after_speech_keeps_the_file_envelope_readable(world, 
     assert tool.ERR_RESTORE.format(detail = "it did not come back up") in text
 
 
+@pytest.mark.parametrize(
+    "size, read, error", [(0, 0, "Audio is empty."), (100, 9, "Audio is too large.")]
+)
+def test_a_refused_audio_file_is_not_read_whole_and_unloads_nothing(
+    world, monkeypatch, size, read, error
+):
+    import os
+
+    from core.inference import stt_registry
+
+    sidecar, unloaded, sizes = SimpleNamespace(loaded_model = None), [], []
+    real = inference._transcribe_audio_result
+
+    async def transcribe(raw, *args, **kwargs):
+        sizes.append(len(raw))
+        sidecar.loaded_model = "tiny"  # picked in Voice settings meanwhile
+        return await real(raw, *args, **kwargs)
+
+    monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["unsloth/whisper-tiny"]))
+    monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
+    monkeypatch.setattr(inference, "_MAX_AUDIO_RAW_BYTES", 8)
+    monkeypatch.setattr(stt_registry, "sidecar_for", lambda engine: sidecar)
+    monkeypatch.setattr(stt_registry, "unload", lambda engines, **kw: unloaded.append(kw))
+    os.makedirs(world.workdir, exist_ok = True)
+    with open(os.path.join(world.workdir, "clip.wav"), "wb") as f:
+        f.write(b"1" * size)
+    result = _call(world, {"model": "unsloth/whisper-tiny", "audio": "clip.wav"})
+    assert result == "Error: " + error
+    assert sizes == [read]
+    assert unloaded == []
+
+
 def test_a_native_stt_model_runs_and_unloads_on_its_own_engine(world, monkeypatch):
     import os
 
@@ -1694,6 +1735,7 @@ def test_a_native_stt_model_runs_and_unloads_on_its_own_engine(world, monkeypatc
         **kwargs,
     ):
         used.append(engine)
+        _note_stt_load()
         resident[engine] = model
         return {"text": "ok"}
 
@@ -1730,6 +1772,7 @@ def test_two_transcriptions_take_turns_through_cleanup(world, monkeypatch):
         **kwargs,
     ):
         events.append("start")
+        _note_stt_load()
         resident["model"] = "tiny"
         await asyncio.sleep(0.3)
         events.append("end")
