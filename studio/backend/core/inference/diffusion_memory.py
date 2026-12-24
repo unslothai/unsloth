@@ -2143,6 +2143,45 @@ def reference_kv_cache_mib(
         return 0
 
 
+# A transformer ControlNet's forward peaks at two copies of every block's output, at the output's own sequence length.
+# RTX 4060 Ti, FLUX.1 dev (Q4 GGUF and bnb 4-bit) with the 15-block union ControlNet streaming, 1024x1024: the steps
+# peak at 2718 MiB against 486 without it, 1944 of them its prefetch window. Two copies are 810 MiB.
+_CONTROLNET_COPIES = 2
+_CONTROLNET_MARGIN = 1.2
+_CONTROLNET_TEXT_TOKENS = 512
+
+
+def controlnet_denoise_mib(
+    pipe: Any,
+    width: Optional[int],
+    height: Optional[int],
+    batch_size: int = 1,
+) -> Optional[int]:
+    """MiB a transformer ControlNet adds to the denoise, its streamed weights excluded: it joins no second picture to
+    the sequence and decodes nothing. None for a U-Net's ControlNet or an unreadable config."""
+    try:
+        model = pipe.controlnet
+        config = model.config
+        blocks = int(getattr(config, "num_layers", 0) or 0) + int(
+            getattr(config, "num_single_layers", 0) or 0
+        )
+        inner = int(getattr(config, "num_attention_heads", 0) or 0) * int(
+            getattr(config, "attention_head_dim", 0) or 0
+        )
+        if blocks <= 0 or inner <= 0:
+            return None
+        w = max(64, int(width or DEFAULT_IMAGE_WIDTH))
+        h = max(64, int(height or DEFAULT_IMAGE_HEIGHT))
+        tokens = -(-w // 16) * -(-h // 16) + _CONTROLNET_TEXT_TOKENS
+        itemsize = max(2, int(getattr(getattr(model, "dtype", None), "itemsize", 0) or 0))
+        held = (
+            _CONTROLNET_COPIES * blocks * tokens * inner * itemsize * max(1, int(batch_size or 1))
+        )
+        return int(held * _CONTROLNET_MARGIN / float(1 << 20) + 0.5)
+    except Exception:  # noqa: BLE001 - unknown: the guard charges a whole picture, as before
+        return None
+
+
 FLUX3_TOKEN_PRICED_ENV = "UNSLOTH_DIFFUSION_FLUX3_TOKEN_PRICED"
 # FLUX.3 Klein conditioned denoise on CUDA 8.x: MiB of allocated peak above baseline per 1024 sequence tokens, worst
 # over speed off/default, L4 + A100-40, 2048x2048 with 0/4/6/10 refs. dense (bf16/fp16): 105.6-115.7; quantized (int8
@@ -13586,6 +13625,7 @@ def estimate_tiled_image_runtime_mib(
     vae_sliced: bool = False,
     measured: Optional["CalibratedImageActivation"] = None,
     denoise_mib: Optional[int] = None,
+    controlnet_mib: int = 0,
 ) -> int:
     """Per-call MiB with the VAE tiled: max(one-tile decode, denoiser); unsliced tiles carry the whole batch.
     ``denoise_mib``: a token-priced denoise for this request (``flux3_conditioned_denoise_mib``), which may only lower
@@ -13617,6 +13657,7 @@ def estimate_tiled_image_runtime_mib(
     )
     if denoise_mib is not None and int(denoise_mib) > 0:
         denoise = min(denoise, int(denoise_mib))
+    denoise += max(0, int(controlnet_mib or 0))  # already for the whole batch
     return max(1024, vae, int(denoise))
 
 
@@ -13683,6 +13724,7 @@ def image_activation_verdict(
     allow_oversized: bool = False,
     calibrated_placement: bool = False,
     controlnet: bool = False,
+    controlnet_mib: Optional[int] = None,
     measured_activation: Optional["CalibratedImageActivation"] = None,
     persistent_mib: int = 0,
     conditioned_denoise_mib: Optional[int] = None,
@@ -13690,6 +13732,7 @@ def image_activation_verdict(
 ) -> ImageActivationVerdict:
     """Activations cannot be offloaded, so tile the VAE decode or refuse; refuse here, not in torch, since Windows WDDM spills silently; fail open when unknown.
     ``measured_activation``: the measured row a calibrated placement was sized from; it prices the tiled VAE decode.
+    ``controlnet_mib``: what the ControlNet adds to the denoise, streamed weights included; None = a whole picture.
     ``persistent_mib``: memory the denoise holds on top of its activations for the whole loop, whatever the decode
     does (``reference_kv_cache_mib``); added to the untiled and the tiled need alike, since tiling cannot shrink it.
     ``conditioned_denoise_mib``: the token-priced denoise of a request with input images (``flux3_conditioned_denoise_mib``);
@@ -13715,7 +13758,10 @@ def image_activation_verdict(
             controlnet = False
         input_pixels = max(0, int(condition_pixels or 0))
         conditioned = bool(calibrated_placement) and (input_pixels > 0 or bool(controlnet))
-        if calibrated_placement and controlnet:
+        controlnet_need = 0
+        if calibrated_placement and controlnet and controlnet_mib is not None:
+            controlnet_need = max(0, int(controlnet_mib))
+        elif calibrated_placement and controlnet:
             condition_pixels = input_pixels + max(64, int(width or DEFAULT_IMAGE_WIDTH)) * max(
                 64, int(height or DEFAULT_IMAGE_HEIGHT)
             )
@@ -13745,7 +13791,10 @@ def image_activation_verdict(
                 vae_sliced = vae_sliced,
                 measured = measured_activation if calibrated_placement else None,
                 denoise_mib = conditioned_denoise_mib if input_pixels > 0 else None,
+                controlnet_mib = controlnet_need,
             )
+        if controlnet_need:
+            needed = max(int(needed), int(tiled or 0), DENOISE_MIB_PER_MEGAPIXEL + controlnet_need)
         held = max(0, int(persistent_mib or 0))
         if held:
             needed = int(needed) + held
@@ -13824,6 +13873,7 @@ def image_activation_shortfall_message(
     allow_oversized: bool = False,
     calibrated_placement: bool = False,
     controlnet: bool = False,
+    controlnet_mib: Optional[int] = None,
     measured_activation: Optional["CalibratedImageActivation"] = None,
     persistent_mib: int = 0,
     conditioned_denoise_mib: Optional[int] = None,
@@ -13843,6 +13893,7 @@ def image_activation_shortfall_message(
         allow_oversized = allow_oversized,
         calibrated_placement = calibrated_placement,
         controlnet = controlnet,
+        controlnet_mib = controlnet_mib,
         measured_activation = measured_activation,
         persistent_mib = persistent_mib,
         conditioned_denoise_mib = conditioned_denoise_mib,
@@ -13865,6 +13916,7 @@ def raise_on_image_activation_shortfall(
     allow_oversized: bool = False,
     calibrated_placement: bool = False,
     controlnet: bool = False,
+    controlnet_mib: Optional[int] = None,
     measured_activation: Optional["CalibratedImageActivation"] = None,
     persistent_mib: int = 0,
     conditioned_denoise_mib: Optional[int] = None,
@@ -13886,6 +13938,7 @@ def raise_on_image_activation_shortfall(
         allow_oversized = allow_oversized,
         calibrated_placement = calibrated_placement,
         controlnet = controlnet,
+        controlnet_mib = controlnet_mib,
         measured_activation = measured_activation,
         persistent_mib = persistent_mib,
         conditioned_denoise_mib = conditioned_denoise_mib,

@@ -4127,6 +4127,20 @@ def _controlnet_window_mib(pipe: Any) -> int:
         return 0
 
 
+def _controlnet_request_mib(
+    pipe: Any, width: Any, height: Any, batch: int, *, streams: bool, quadratic: bool
+) -> Optional[int]:
+    """What a ControlNet adds to this request, or None where only the guard's flat price is known to hold."""
+    if quadratic:
+        return None
+    from .diffusion_memory import controlnet_denoise_mib
+
+    need = controlnet_denoise_mib(pipe, width, height, batch)
+    if need is None:
+        return None
+    return need + (_controlnet_window_mib(pipe) if streams else 0)
+
+
 def _controlnet_ram_short(size_mib: Optional[int]) -> Optional[int]:
     from .diffusion_memory import _available_system_memory_mib
     for retry in (True, False):
@@ -21806,6 +21820,17 @@ class DiffusionBackend:
                         except Exception:  # noqa: BLE001 - unknown keeps the flat estimate
                             guard_measured = None
 
+                    guard_controlnet_mib = None
+                    if workflow == "controlnet":
+                        guard_controlnet_mib = _controlnet_request_mib(
+                            pipe,
+                            guard_width,
+                            guard_height,
+                            guard_batch,
+                            streams = self._cn_streams,
+                            quadratic = guard_quadratic,
+                        )
+
                     def _guard_kwargs() -> dict:
                         return dict(
                             # Not the settled snapshot: its empty_cache() is wrong per generation (re-mallocs activations).
@@ -21829,6 +21854,7 @@ class DiffusionBackend:
                             ),
                             controlnet = workflow == "controlnet" and control_pil is not None,
                             measured_activation = guard_measured,
+                            controlnet_mib = guard_controlnet_mib,
                             persistent_mib = guard_kv_mib,
                             conditioned_denoise_mib = guard_flux3_denoise,
                             logger = logger,
