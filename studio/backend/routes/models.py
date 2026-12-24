@@ -2865,7 +2865,35 @@ def _delete_gguf_variant_files(root: Path, variant: str) -> tuple[int, int]:
         path.unlink()
         deleted_bytes += remove_appledouble_sidecar(path)
         deleted_count += 1
+    if deleted_count and deleted_count == len(weights):
+        deleted_bytes += _delete_orphaned_export_companions(root)
     return deleted_count, deleted_bytes
+
+
+def _delete_orphaned_export_companions(root: Path) -> int:
+    """Once an export's last GGUF weight is gone, remove its mmproj, then the files the exporter wrote
+    beside it if nothing else is left. Best effort: the weight is already deleted."""
+    from hub.utils.gguf import remove_appledouble_sidecar
+
+    deleted_bytes = 0
+    try:
+        for path in list(root.iterdir()):
+            if (
+                path.is_file()
+                and _is_gguf_filename(path.name)
+                and _is_mmproj_filename(path.name)
+                and not is_appledouble_metadata(path)
+            ):
+                size = path.stat().st_size
+                path.unlink()
+                deleted_bytes += size + remove_appledouble_sidecar(path)
+        rest = list(root.iterdir())
+        if all(p.is_file() and p.name in ("export_metadata.json", "Modelfile") for p in rest):
+            for path in rest:
+                path.unlink()
+    except OSError as e:
+        logger.warning("Could not remove the files left beside a deleted GGUF in %s: %s", root, e)
+    return deleted_bytes
 
 
 @router.delete("/delete-finetuned")
