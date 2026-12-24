@@ -10,6 +10,7 @@ import type {
   ModelOption,
   ModelSelectorChangeMeta,
   PerModelConfig,
+  RunSettingsEditor,
 } from "@/features/model-picker";
 import type { ComparePaneKey } from "@/features/chat/stores/compare-reasoning-store";
 import { createContext, useContext } from "react";
@@ -25,6 +26,8 @@ export interface ComposerModelPickerSource {
   externalConnections: readonly ExternalConnectionRef[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Open on these Run settings; read live, so the page follows the model they describe. */
+  runSettings?: RunSettingsEditor | null;
   configRequest: ModelConfigHandoffRequest | null;
   onConfigRequestAdopted: (requestId: string) => void;
   onFoldersChange: () => void;

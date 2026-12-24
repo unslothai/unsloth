@@ -8,67 +8,43 @@ import test from "node:test";
 const readSrc = (path: string) =>
   readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 
+const page = readSrc("features/chat/chat-page.tsx");
+const picker = readSrc(
+  "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+);
+
 test("the sidebar links to the picker's Run settings instead of embedding them", () => {
-  const page = readSrc("features/chat/chat-page.tsx");
   assert.doesNotMatch(page, /<ModelConfigPage/);
-  assert.doesNotMatch(page, /SidebarModelConfig|SidebarFailedLoadConfig/);
-  assert.match(page, /<SidebarRunSettingsRow[\s\S]*?onEdit=\{editResidentRunSettings\}/);
-  assert.match(page, /<SidebarRunSettingsRow[\s\S]*?failed=\{true\}[\s\S]*?onEdit=\{editFailedRunSettings\}/);
-  // Same target and reload path the embedded page used, so saved settings keep their keys.
-  assert.match(
-    page,
-    /handOffRunSettings\(\s*\{\s*\.\.\.residentRunSettingsTarget,[\s\S]*?nativePathToken: resident\.activeNativePathToken \?\? undefined,[\s\S]*?\},\s*\(config\) => handleReloadActiveModel\(config, resident\),\s*\{ isDiffusion: activeModelIsDiffusion, loadedConfig: activeModelConfig \},/,
-  );
-  // The load id and path token are read on open, or a model loaded meanwhile reloads under this one's name.
-  assert.match(
-    page,
-    /const editResidentRunSettings = useCallback\(\(\) => \{\s*if \(residentRunSettingsTarget\) \{\s*const resident = useChatRuntimeStore\.getState\(\);/,
-  );
-  const reload = page.slice(
-    page.indexOf("const handleReloadActiveModel = useCallback("),
-    page.indexOf("const handleLoadFailedModel = useCallback("),
-  );
-  assert.doesNotMatch(reload, /useChatRuntimeStore\.getState\(\)/);
+  assert.match(page, /<SidebarRunSettingsRow[\s\S]*?onEdit=\{editRunSettings\}/);
   // Without a composer there is no picker to open, so the sidebar must stay.
   assert.match(
     page,
-    /if \(!composerModelChipShown\(\)\) \{\s*toast\.info\(translate\("runSettings\.modelRow\.pickerHidden"\)\);\s*return;\s*\}\s*setOwnedConfigRequest\(\{/,
+    /if \(!composerModelChipShown\(\)\) \{\s*toast\.info\(translate\("runSettings\.modelRow\.pickerHidden"\)\);\s*return;/,
   );
-  // A failed load keeps its diffusion flag and the legacy-keyed settings the embedded page seeded.
-  assert.match(
-    page,
-    /handOffRunSettings\(failedRunSettingsTarget, handleLoadFailedModel, \{\s*isDiffusion: failedModelLoad\?\.meta\.isDiffusion,\s*initialConfig: failedModelLoad\s*\?\s*failedLoadInitialConfig\(/,
-  );
-  assert.match(page, /setOwnedConfigRequest\(\{[\s\S]*?target,\s*onRun,\s*\.\.\.seed,\s*\}\)/);
 });
 
-test("the picker adopts a handoff's own target and load callback", () => {
-  const picker = readSrc(
-    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+test("the picker edits the chat's model live, so nothing it shows or loads can go stale", () => {
+  // Opening stores only that the page is open, never the model it describes.
+  const open = page.slice(
+    page.indexOf("const editRunSettings = useCallback("),
+    page.indexOf("const handleEject = useCallback("),
   );
-  assert.match(picker, /configRequest\.target \?\?\s*modelConfigTarget\(/);
-  assert.match(picker, /setConfigRun\(\(\) => configRequest\.onRun \?\? null\)/);
+  assert.match(open, /setEditingRunSettings\(true\)/);
+  assert.doesNotMatch(open, /getState\(\)|residentRunSettings|failedRunSettings|onRun/);
+  assert.match(page, /runSettings: editingRunSettings \? runSettings : null,/);
+  assert.match(picker, /const configTarget = runSettings\?\.target \?\? pickedConfigTarget;/);
+  assert.match(picker, /\{\.\.\.runSettings\}\s*onRun=[\s\S]*?runSettings\.onRun\(config, isDiffusion\);/);
+});
+
+test("a loaded and a failed model keep the settings keys and load path the sidebar used", () => {
   assert.match(
-    picker,
-    /if \(configRun\) \{\s*configRun\(config, isDiffusion\);\s*onOpenChange\(false\);\s*return;/,
+    page,
+    /target: residentModelConfigTarget\(\{[\s\S]*?onRun: handleReloadActiveModel,\s*loadedConfig: activeModelConfig,/,
   );
-  // A displaced model still shows the settings it was running with, not its saved ones.
   assert.match(
-    picker,
-    /const configLoaded =\s*\(configResident \? source\?\.activeModelConfig : configSeed\?\.loadedConfig\) \?\? null;/,
+    page,
+    /const keyed = settingsKeyedPick\(id, meta\);[\s\S]*?onRun: handleLoadFailedModel,\s*initialConfig: failedLoadInitialConfig\(id, meta\.ggufVariant\),/,
   );
-  assert.match(picker, /loadedConfig=\{configLoaded\}\s*resident=\{configResident\}/);
-  // The runtime store then describes the other model: its template must not be offered as this one's.
-  assert.match(
-    readSrc("features/model-picker/components/model-config-page.tsx"),
-    /const isActiveModel = resident && loadedConfig != null;/,
-  );
-  assert.match(picker, /isDiffusion=\{configSeed\?\.isDiffusion\}/);
-  assert.match(picker, /initialConfig=\{\s*configSeed\?\.initialConfig \?\?/);
-  // A plain open or a row's gear must not inherit a previous handoff's loader or seed.
-  assert.ok((picker.match(/setConfigSeed\(null\)/g) ?? []).length >= 2);
-  const resets = picker.match(/setConfigRun\(null\)/g) ?? [];
-  assert.ok(resets.length >= 2);
 });
 
 test("Tools and Retrieval sit above Preset and Sampling in the sidebar", () => {

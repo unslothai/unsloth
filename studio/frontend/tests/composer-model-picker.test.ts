@@ -1146,7 +1146,7 @@ test("Compare panes pick through the composer picker, each with its own thinking
   // Reopened Run settings start from the pane's own config, not the saved one.
   assert.match(
     picker,
-    /initialConfig=\{\s*configSeed\?\.initialConfig \?\?\s*\(pane\?\.config &&\s*modelConfigTargetIsResident\(\{\s*target: configTarget,\s*selectedId: pane\.id,/,
+    /initialConfig=\{\s*pane\?\.config &&\s*modelConfigTargetIsResident\(\{\s*target: configTarget,\s*selectedId: pane\.id,/,
   );
 });
 

@@ -3198,8 +3198,6 @@ interface ModelConfigPageProps {
   onBack?: () => void;
   onRun: (config: PerModelConfig, isDiffusion?: boolean) => void;
   loadedConfig?: PerModelConfig | null;
-  /** False when `loadedConfig` belongs to a model another load displaced: the store then describes the other one. */
-  resident?: boolean;
   loadedContextLength?: number | null;
   initialConfig?: PerModelConfig | null;
   isDiffusion?: boolean;
@@ -3214,7 +3212,6 @@ export function ModelConfigPage({
   onBack,
   onRun,
   loadedConfig = null,
-  resident = true,
   loadedContextLength = null,
   initialConfig = null,
   isDiffusion = false,
@@ -3270,7 +3267,7 @@ export function ModelConfigPage({
   const loadedMlxKvQuantRequested = useChatRuntimeStore(
     (s) => s.loadedMlxKvQuantRequested,
   );
-  const isActiveModel = resident && loadedConfig != null;
+  const isActiveModel = loadedConfig != null;
   const pleTable = target.meta.isStrataPle;
   const sharedVariantUnresolved = isRunConfigVariantUnresolved(target);
   const hfToken = useChatRuntimeStore((s) => s.hfToken);

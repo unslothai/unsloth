@@ -2155,10 +2155,7 @@ def test_parallel_slots_setting_wired_end_to_end():
     picker = " ".join(
         _read("components/assistant-ui/composer-model-picker/composer-model-picker.tsx").split()
     )
-    assert (
-        "key={modelConfigInstanceKey( configTarget.configId ?? configTarget.id, "
-        "configTarget.ggufVariant, configLoaded, )}" in picker
-    )
+    assert "configTarget.ggufVariant, runSettings.loadedConfig ?? null, )}" in picker
 
 
 def test_parallel_slots_reach_an_api_load_through_the_server_mirror():
@@ -2976,10 +2973,7 @@ def test_the_run_settings_editor_reseeds_when_the_live_config_lands():
     picker = " ".join(
         _read("components/assistant-ui/composer-model-picker/composer-model-picker.tsx").split()
     )
-    assert (
-        "key={modelConfigInstanceKey( configTarget.configId ?? configTarget.id, "
-        "configTarget.ggufVariant, configLoaded, )}" in picker
-    )
+    assert "configTarget.ggufVariant, runSettings.loadedConfig ?? null, )}" in picker
 
     signature = " ".join(_read("features/model-picker/model-config/config-signature.ts").split())
     # "No live config yet" needs its own value: that transition must remount.

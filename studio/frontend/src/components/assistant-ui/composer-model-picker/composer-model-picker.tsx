@@ -116,7 +116,6 @@ import {
   type ModelPickTarget,
   ModelRowMenu,
   type ModelSelectorChangeMeta,
-  type PerModelConfig,
   type PickerFitStatus,
   fitVerdict,
   artifactForRepoId,
@@ -2040,19 +2039,13 @@ export function ComposerModelPicker({
     }
   };
   useEffect(() => ensureServedModelControls(checkpoint), [checkpoint, open]);
-  const [configTarget, setConfigTarget] = useState<ModelPickTarget | null>(
+  const runSettings = source?.runSettings ?? null;
+  const [pickedConfigTarget, setConfigTarget] = useState<ModelPickTarget | null>(
     null,
   );
+  const configTarget = runSettings?.target ?? pickedConfigTarget;
   const [configFocus, setConfigFocus] = useState<ModelConfigFocus | null>(null);
   const [configStandalone, setConfigStandalone] = useState(false);
-  const [configRun, setConfigRun] = useState<
-    ((config: PerModelConfig, isDiffusion?: boolean) => void) | null
-  >(null);
-  const [configSeed, setConfigSeed] = useState<{
-    isDiffusion?: boolean;
-    initialConfig?: PerModelConfig | null;
-    loadedConfig?: PerModelConfig | null;
-  } | null>(null);
   const [connectedSettings, setConnectedSettings] = useState<{
     row: Row;
     view: "settings" | "info";
@@ -2077,8 +2070,6 @@ export function ComposerModelPicker({
     setConfigTarget(target);
     setConfigFocus(null);
     setConfigStandalone(false);
-    setConfigRun(null);
-    setConfigSeed(null);
   };
   const [expanded, setExpandedState] = useState(readExpanded);
   // Phones skip the collapsed view: its toggle jumped under the thumb.
@@ -4225,8 +4216,6 @@ export function ComposerModelPicker({
           loaded: source?.loaded ?? false,
         }),
     );
-  const configLoaded =
-    (configResident ? source?.activeModelConfig : configSeed?.loadedConfig) ?? null;
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [openSide, setOpenSide] = useState(side);
@@ -4293,8 +4282,6 @@ export function ComposerModelPicker({
   if (open !== seenOpen) {
     setSeenOpen(open);
     setConfigTarget(null);
-    setConfigRun(null);
-    setConfigSeed(null);
     if (open) {
       // Here, not in onOpenChange: the shortcut, tour and the Hub's Run open it from outside.
       const trigger = triggerRef.current;
@@ -4342,26 +4329,14 @@ export function ComposerModelPicker({
   if (configRequest && adoptedRequestId !== configRequest.requestId) {
     setAdoptedRequestId(configRequest.requestId);
     setConfigTarget(
-      configRequest.target ??
-        modelConfigTarget(
-          configRequest.id,
-          configRequest.meta,
-          configRequest.displayName,
-        ),
+      modelConfigTarget(
+        configRequest.id,
+        configRequest.meta,
+        configRequest.displayName,
+      ),
     );
     setConfigFocus(configRequest.focus ?? null);
     setConfigStandalone(configRequest.standalone === true);
-    // A function in state must be wrapped, or React calls it as an updater.
-    setConfigRun(() => configRequest.onRun ?? null);
-    setConfigSeed(
-      configRequest.onRun
-        ? {
-            isDiffusion: configRequest.isDiffusion,
-            initialConfig: configRequest.initialConfig,
-            loadedConfig: configRequest.loadedConfig,
-          }
-        : null,
-    );
   }
   const onConfigRequestAdopted = source?.onConfigRequestAdopted;
   useEffect(() => {
@@ -6498,51 +6473,61 @@ export function ComposerModelPicker({
               ref={settingsRef}
               className="composer-run-settings min-h-0 overflow-x-hidden overflow-y-auto overscroll-none pr-[var(--run-settings-pad-r)] pl-[var(--run-settings-pad-l)] [--run-settings-pad-l:calc(22px*var(--ui-space-scale,1))] [--run-settings-pad-r:calc(22px*var(--ui-space-scale,1))]"
             >
-              <ModelConfigPage
-                key={modelConfigInstanceKey(
-                  configTarget.configId ?? configTarget.id,
-                  configTarget.ggufVariant,
-                  configLoaded,
-                )}
-                target={configTarget}
-                onBack={
-                  configStandalone ? undefined : () => setConfigTarget(null)
-                }
-                focusField={configFocus ?? undefined}
-                onRun={(config, isDiffusion) => {
-                  supersede();
-                  if (configRun) {
-                    configRun(config, isDiffusion);
+              {runSettings ? (
+                <ModelConfigPage
+                  key={modelConfigInstanceKey(
+                    configTarget.configId ?? configTarget.id,
+                    configTarget.ggufVariant,
+                    runSettings.loadedConfig ?? null,
+                  )}
+                  {...runSettings}
+                  onRun={(config, isDiffusion) => {
+                    supersede();
+                    runSettings.onRun(config, isDiffusion);
                     onOpenChange(false);
-                    return;
+                  }}
+                />
+              ) : (
+                <ModelConfigPage
+                  key={modelConfigInstanceKey(
+                    configTarget.configId ?? configTarget.id,
+                    configTarget.ggufVariant,
+                    configResident ? (source?.activeModelConfig ?? null) : null,
+                  )}
+                  target={configTarget}
+                  onBack={
+                    configStandalone ? undefined : () => setConfigTarget(null)
                   }
-                  source?.onPick(configTarget.configId ?? configTarget.id, {
-                    ...configTarget.meta,
-                    config,
-                    isDiffusion,
-                    forceReload: true,
-                  });
-                  onOpenChange(false);
-                }}
-                loadedConfig={configLoaded}
-                resident={configResident}
-                loadedContextLength={
-                  configResident ? (source?.loadedContextLength ?? null) : null
-                }
-                isDiffusion={configSeed?.isDiffusion}
-                initialConfig={
-                  configSeed?.initialConfig ??
-                  (pane?.config &&
-                  modelConfigTargetIsResident({
-                    target: configTarget,
-                    selectedId: pane.id,
-                    activeGgufVariant: pane.ggufVariant,
-                    loaded: true,
-                  })
-                    ? pane.config
-                    : null)
-                }
-              />
+                  focusField={configFocus ?? undefined}
+                  onRun={(config, isDiffusion) => {
+                    supersede();
+                    source?.onPick(configTarget.configId ?? configTarget.id, {
+                      ...configTarget.meta,
+                      config,
+                      isDiffusion,
+                      forceReload: true,
+                    });
+                    onOpenChange(false);
+                  }}
+                  loadedConfig={
+                    configResident ? (source?.activeModelConfig ?? null) : null
+                  }
+                  loadedContextLength={
+                    configResident ? (source?.loadedContextLength ?? null) : null
+                  }
+                  initialConfig={
+                    pane?.config &&
+                    modelConfigTargetIsResident({
+                      target: configTarget,
+                      selectedId: pane.id,
+                      activeGgufVariant: pane.ggufVariant,
+                      loaded: true,
+                    })
+                      ? pane.config
+                      : null
+                  }
+                />
+              )}
             </div>
             <ListScrollbar
               target={settingsRef}

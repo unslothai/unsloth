@@ -34,6 +34,7 @@ export {
 export { ModelConfigPage } from "./components/model-config-page";
 export { ModelDefaultsPanel } from "./components/model-defaults-panel";
 export { fetchTemplateReasoningSupport } from "./api/templates";
+export type { RunSettingsEditor } from "./model-config/run-settings-editor";
 export { SidebarRunSettingsRow } from "./components/sidebar-model-config";
 export { ModelInfo } from "./components/model-info";
 export { hubRepoIdFor } from "./components/model-info-facts";
