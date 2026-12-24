@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import math
 import os
-import statistics
 import sys
 import threading
 import time
@@ -56,6 +55,7 @@ _SOURCES = (
     "diffusion_vae_winograd.py",
     "diffusion_vae_winograd_kernels.py",
     "diffusion_vae_fused.py",
+    "diffusion_race_timing.py",
 )
 # F(4x4, 3x3): L1 norm of each row of G (filter transform) and of B^T (input transform).
 _G_L1 = (0.25, 0.5, 0.5, 7.0 / 24.0, 7.0 / 24.0, 1.0)
@@ -578,7 +578,6 @@ def stage_shapes(vae: Any, width: int, height: int, frames_per_call: int) -> dic
 # Decode sizes raced per conv class (width, height): the smaller sets how far down the verdict reaches.
 RACE_SIZES = ((832, 480), (1280, 704))
 _MARGIN = 0.03
-_ROUNDS, _REPS, _WARMUPS = 4, 2, 2
 # fp64-referenced error vs cuDNN's on the same input: Winograd may be at most this many times worse (bf16 measured
 # ~2x: the fp16 transform rounding), or under the absolute floor (fp16 inputs make cuDNN itself very exact).
 _ERR_RATIO = 4.0
@@ -702,6 +701,8 @@ def race_one(
     ):  # as a Wan render holds it (family cudnn scope): time the serving algorithm
         ms = _time_arms(torch, F, x, weight, scale, pad, device, abort)
     del x
+    if not getattr(ms, "steady", True):  # another load on the card: raced again after a later load
+        return {"skip": "timings disagree"}
     rec["ms"] = {nm: round(v, 4) for nm, v in ms.items()}
     rec["winograd"] = bool(ms["winograd"] < ms["cudnn"] * (1.0 - _MARGIN))
     return rec
@@ -716,27 +717,17 @@ def _time_arms(
     def wino() -> Any:
         return conv3d(x, weight, scale)
 
-    arms = {"cudnn": cudnn, "winograd": wino}
-    stream = torch.cuda.current_stream(device)
-    for _ in range(_WARMUPS):
-        for fn in arms.values():
-            fn()
-    stream.synchronize()
-    got: dict = {nm: [] for nm in arms}
-    names = list(arms)
-    for r in range(_ROUNDS):
-        for nm in names if r % 2 == 0 else names[::-1]:
-            if abort is not None and abort():
-                raise RaceAborted
-            e0 = torch.cuda.Event(enable_timing = True)
-            e1 = torch.cuda.Event(enable_timing = True)
-            e0.record(stream)
-            for _ in range(_REPS):
-                arms[nm]()
-            e1.record(stream)
-            e1.synchronize()
-            got[nm].append(e0.elapsed_time(e1) / _REPS)
-    return {nm: statistics.median(v) for nm, v in got.items()}
+    def check() -> None:
+        if abort is not None and abort():
+            raise RaceAborted
+
+    from .diffusion_race_timing import time_arms
+
+    return time_arms(
+        {"cudnn": cudnn, "winograd": wino},
+        stream = torch.cuda.current_stream(device),
+        check = check,
+    )
 
 
 def _verdict_min_hw(results: dict) -> Optional[int]:

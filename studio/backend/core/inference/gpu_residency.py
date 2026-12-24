@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Iterable, Optional
@@ -153,39 +154,106 @@ def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
     return max(0, min(int(idle_headroom_mib), int(cached_mib)))
 
 
-def outgoing_host_mib(image_pipe: Any = None) -> int:
-    """Host RAM the chat and video models still hold that an image load unloads first (0 once they are gone), for a
-    download plan made before it. Only with one model at a time: the other modes may keep them. Never raises.
-    ``image_pipe``: a loaded pipeline the caller counts itself, with the staging pool both engines share."""
+def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> int:
+    """Host RAM the other models still hold that an image or video load (``owner``) unloads first (0 once they are
+    gone), for a download plan made before it. Only with one model at a time: the other modes may keep them. Never
+    raises. ``own_pipe``: ``owner``'s loaded pipeline, which the caller counts itself, with the staging pool both
+    engines share (a video caller its server processes too)."""
     if current_policy() != "off":
         return 0
     try:
         held = arb.residents()
         total = 0
-        # Another image engine's server; the diffusers pipeline is the caller's own to count.
-        servers = [getattr(getattr(_media_engine(arb.DIFFUSION), "_state", None), "server", None)]
-        if arb.VIDEO in held:
+        other = arb.VIDEO if owner == arb.DIFFUSION else arb.DIFFUSION
+        if other in held:
             from core.inference.diffusion_memory import _idle_pinned_pool_mib, pipeline_host_mib
-
-            pipe = getattr(getattr(_media_engine(arb.VIDEO), "_state", None), "pipe", None)
-            total += pipeline_host_mib(pipe)
-            if image_pipe is not None:
+            total += pipeline_host_mib(_media_pipe(other))
+            if own_pipe is not None:
                 total = max(0, total - _idle_pinned_pool_mib())
-            servers.append(getattr(pipe, "_unsloth_ltx25_encoder", None))
-        h3 = sys.modules.get("core.inference.video_minimax_h3")
-        servers += [slot._server for slot in list(getattr(h3, "_LIVE_SLOTS", ()))]
-        routes = sys.modules.get("routes.inference")
-        if arb.CHAT in held and routes is not None:
-            servers += [routes.get_llama_cpp_backend(), routes._peek_inference_backend()]
-        return total + sum(map(_private_host_mib, servers))
+        if owner == arb.DIFFUSION:
+            # An idle H3 server ends as well when an image model loads.
+            return total + server_host_mib({*held, owner}, idle_h3 = True)
+        return total + server_host_mib({*held} - {owner})
     except Exception as exc:  # noqa: BLE001 - unsized: plan with what is free now, as before
         logger.debug("gpu_residency: could not size the outgoing models' RAM: %s", exc)
         return 0
 
 
+# Held while a poll walks a loaded pipeline's weights: its references would keep them through the unload's empty_cache().
+_sizing_lock = threading.Lock()
+
+
+def wait_for_sizing() -> None:
+    """For an unload that already dropped its state: returns once no poll holds the model's weights."""
+    with _sizing_lock:
+        pass
+
+
+def media_load_frees_host_mib() -> int:
+    """Host RAM an image or video load picked now gives back before it loads, for the model list. Nothing while several
+    models may stay loaded. Never raises; imports no engine."""
+    with _sizing_lock:
+        return _media_load_frees_host_mib()
+
+
+def _media_load_frees_host_mib() -> int:
+    try:
+        own = _media_pipe(arb.DIFFUSION) if arb.DIFFUSION in arb.residents() else None
+        others = outgoing_host_mib(own)
+        if own is None or current_policy() != "off":
+            return others
+        from core.inference.diffusion_memory import pipeline_host_mib
+
+        return others + pipeline_host_mib(own)
+    except Exception as exc:  # noqa: BLE001 - unsized: the list judges by what is free now, as before
+        logger.debug("gpu_residency: could not size what a media load frees: %s", exc)
+        return 0
+
+
+def outgoing_server_host_bytes() -> int:
+    """Bytes a video load gives back first that this process's RSS does not show: its server processes'. Several models
+    at a time: only the loaded video model is sure to go. Never raises. Page-locked RAM of an image model is not
+    added: it is in this process's RSS (RssShmem, measured on an RTX 3090) already."""
+    alone = current_policy() == "off"
+    try:
+        return server_host_mib({arb.VIDEO, *(arb.residents() if alone else ())}) << 20
+    except Exception as exc:  # noqa: BLE001 - unsized: judge with what is free now, as before
+        logger.debug("gpu_residency: could not size the outgoing models' RAM: %s", exc)
+        return 0
+
+
+def _media_pipe(owner: str) -> Any:
+    return getattr(getattr(_media_engine(owner), "_state", None), "pipe", None)
+
+
+def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:
+    """Private RAM of the server processes that end with the ``owners``' loaded models, each process once."""
+    servers = []
+    if arb.DIFFUSION in owners:
+        servers.append(
+            getattr(getattr(_media_engine(arb.DIFFUSION), "_state", None), "server", None)
+        )
+    if arb.VIDEO in owners:
+        servers.append(getattr(_media_pipe(arb.VIDEO), "_unsloth_ltx25_encoder", None))
+    if arb.VIDEO in owners or idle_h3:
+        h3 = sys.modules.get("core.inference.video_minimax_h3")
+        servers += [slot._server for slot in list(getattr(h3, "_LIVE_SLOTS", ()))]
+    routes = sys.modules.get("routes.inference")
+    if arb.CHAT in owners and routes is not None:
+        servers += [routes.get_llama_cpp_backend(), routes._peek_inference_backend()]
+        slots = sys.modules.get("core.inference.model_slots")
+        for slot in list(getattr(slots, "slots", ())):
+            servers += [slot.llama, slot.orchestrator]
+    return sum(map(_private_host_mib, {_server_pid(s) or 0: s for s in servers}.values()))
+
+
+def _server_pid(server: Any) -> Optional[int]:
+    return getattr(getattr(server, "_process", None) or getattr(server, "_proc", None), "pid", None)
+
+
 def _private_host_mib(server: Any) -> int:
     """MiB of RAM the exit of ``server``'s process frees. Not its file pages: those already count as available."""
-    pid = getattr(getattr(server, "_process", None) or getattr(server, "_proc", None), "pid", None)
+    pid = _server_pid(server)
     if not pid:
         return 0
     try:

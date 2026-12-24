@@ -347,6 +347,16 @@ def fix_torch_check_is_size():
         return
 
 
+def settle_mkl_vector_math():
+    """One element on one thread: several threads making the first vector math call can pick a low accuracy kernel (pytorch/pytorch#188792)."""
+    try:
+        import torch
+        if torch.backends.mkl.is_available():
+            torch.sqrt(torch.ones(1, dtype = torch.float32, device = "cpu"))
+    except Exception:
+        return
+
+
 # Fix MessageFactory.GetPrototype AttributeError (caused by tensorflow) first.
 def fix_message_factory_issue():
     try:
@@ -7035,6 +7045,32 @@ def patch_trainer_resume_converted_weights():
 
         _load_best_model._unsloth_converted_resume = True
         Trainer._load_best_model = _load_best_model
+
+
+def patch_trainer_resume_without_grad_scaler():
+    """Resume a float16 checkpoint (scaler.pt) in a run without a loss scaler, e.g. bfloat16."""
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    load_scaler = getattr(Trainer, "_load_scaler", None)
+    if load_scaler is None or getattr(load_scaler, "_unsloth_without_scaler", False):
+        return
+
+    @functools.wraps(load_scaler)
+    def _load_scaler(self, checkpoint, *args, **kwargs):
+        if getattr(getattr(self, "accelerator", None), "scaler", None) is not None:
+            return load_scaler(self, checkpoint, *args, **kwargs)
+        if checkpoint is not None and os.path.isfile(os.path.join(checkpoint, "scaler.pt")):
+            logger.warning(
+                "Unsloth: this checkpoint was trained in float16. This run does not need its loss scale (scaler.pt), "
+                "so it is left out. Weights, optimizer, learning rate and data position continue as saved."
+            )
+
+    _load_scaler._unsloth_without_scaler = True
+    Trainer._load_scaler = _load_scaler
 
 
 def patch_bitsandbytes_paged_optimizer_resume():

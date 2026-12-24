@@ -1772,6 +1772,50 @@ def test_prepare_grpo_dataset_keeps_qa_context():
         g.build_prompt_dataset(held.remove_columns("context"), g.build_prompt_dataset(train)[1])
 
 
+def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
+    dataset = pytest.importorskip("datasets").Dataset.from_list
+    g = _grpo_module()
+    rewards = [{"type": "exact_match"}]
+    for source, extra, suffix in (
+        ("passage", {}, ""),
+        ("article", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
+    ):
+        rows = dataset(
+            [
+                {source: text, "question": "Did it rain?", "answer": key, **extra}
+                for text, key in [("It rained.", "A"), ("It was dry.", "B")]
+            ]
+        )
+        info, held = _prepare_harness()._prepare_grpo_dataset(
+            rows, _grpo(rewards = rewards), eval_dataset = rows.select([1, 0])
+        )
+        expected = [f"{text}\n\nDid it rain?{suffix}" for text in ("It rained.", "It was dry.")]
+        for data, order in ((info["dataset"], 1), (held, -1)):
+            assert [p[-1]["content"] for p in data["prompt"]] == expected[::order]
+            assert list(data["answer"]) == ["A", "B"][::order]
+        assert g.build_prompt_dataset(rows, "question")[1] == "question"
+        _, selector, answer = g.build_prompt_dataset(rows)
+        with pytest.raises(g.GRPOConfigError, match = source):
+            g.build_prompt_dataset(rows.remove_columns(source), selector, answer)
+
+    for row, expected in (
+        ({"passage": "Read.", "context": "Original."}, "Original.\n\nWho?"),
+        ({"passage": ["metadata"]}, "Who?"),
+        ({"passage": "Read.", "article": "Other."}, "Who?"),
+        ({"article": "Read.", "question": "Read. Who?"}, "Read. Who?"),
+    ):
+        source = dataset([{"question": "Who?", "answer": "B", **row}])
+        assert g.build_prompt_dataset(source)[0][0]["prompt"][-1]["content"] == expected
+    urls = dataset(
+        [{"article": "one\ntwo", "question": "Which?", "options": ["one", "two"], "answer": "A"}]
+    )
+    assert g.build_prompt_dataset(urls)[0][0]["prompt"][-1]["content"] == (
+        "one\ntwo\n\nWhich?\n\nA. one\nB. two"
+    )
+    source = dataset([{"question": "Who?", "passage": "B"}])
+    assert g.build_prompt_dataset(source, answer_column = "passage")[1] == "question"
+
+
 def test_prepare_grpo_dataset_keeps_the_passage_of_nested_answers():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     rows = dataset(

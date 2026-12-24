@@ -20,6 +20,12 @@ from core.inference import sd_cpp_backend as bk
 from core.inference.diffusion_families import detect_family
 from core.inference.sd_cpp_backend import SdCppDiffusionBackend
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -104,7 +110,7 @@ class _Rig:
 
 def _sparse(path: Path, mib: int) -> str:
     with open(path, "wb") as f:
-        f.truncate(mib << 20)
+        extend_sparse(f, mib << 20)
     return str(path)
 
 
