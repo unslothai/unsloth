@@ -67,14 +67,15 @@ export function preserveSwitchTokens(
   let start: number | null = null;
   let thoughts = 0;
   // Turning it on keeps the last reply as generated. Turning it off drops its thought too.
-  for (const message of preserve ? messages.slice(0, -1) : messages) {
+  for (const [index, message] of messages.entries()) {
+    if (preserve && index === messages.length - 1) break;
     if (message.role !== "assistant") continue;
     const parts = message.content as readonly { type?: unknown }[];
     const calledTool = parts.some((part) => part.type === "tool-call");
     if (!(calledTool ? withTools : always)) continue;
     // Gemma 4 never replays the thought after the last tool call. The last reply still has it cached.
     const replayed =
-      always || message === messages.at(-1)
+      always || index === messages.length - 1
         ? parts
         : parts.slice(0, parts.map((part) => part.type).lastIndexOf("tool-call"));
     const thought = estimatePartsTokens(
@@ -87,7 +88,18 @@ export function preserveSwitchTokens(
       | ReasoningReplyUsage
       | undefined;
     const prompt = usage?.promptTokens;
-    if (typeof prompt !== "number") continue;
+    if (typeof prompt !== "number") {
+      // Imported and stopped replies report no usage. Past thoughts are cached
+      // only while Preserve thinking is on.
+      const cached = messages.slice(index).flatMap((later, i, rest) =>
+        (later.content as readonly { type?: unknown }[]).filter(
+          (part) =>
+            !preserve || i === rest.length - 1 || part.type !== "reasoning",
+        ),
+      );
+      start = Math.max(0, chatTokens - estimatePartsTokens(cached));
+      continue;
+    }
     // After a tool call the prompt already holds this reply's earlier passes.
     const total = usage?.contextTokens ?? usage?.totalTokens ?? prompt;
     start = calledTool

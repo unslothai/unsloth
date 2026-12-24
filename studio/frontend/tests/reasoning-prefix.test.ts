@@ -311,6 +311,22 @@ test("the estimate runs from the first thought the switch adds or drops", () => 
   // The last answer is cached behind its thought, so dropping the thought re-reads it.
   assert.equal(count([question, reply(100)], false), 13039);
   assert.equal(count([question, reply(100)], true), 0);
+  // An imported reply has no usage, so its text and what follows is measured.
+  const imported = {
+    role: "assistant",
+    content: [
+      { type: "reasoning", text: "four" },
+      { type: "text", text: "a".repeat(36000) },
+    ],
+  };
+  // 36012 thought and answer characters plus 5 from the other messages.
+  assert.equal(count([question, imported, ...chat], false), 9004 - 3);
+  const longThought = {
+    ...imported,
+    content: [{ type: "reasoning", text: "t".repeat(20000) }],
+  };
+  // Turning it on adds the thought once: it was not in the cache yet.
+  assert.equal(count([question, longThought, question, reply(100)], true), 5002);
   // Dropped thoughts are not read again.
   assert.equal(count([question, reply(100, "t".repeat(40000))], false), 3040);
 });
