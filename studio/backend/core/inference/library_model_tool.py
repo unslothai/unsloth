@@ -992,17 +992,35 @@ def _evict_chat_model() -> None:
     gpu_arbiter.release(gpu_arbiter.CHAT)
 
 
+def _taken_over(name: str) -> bool:
+    """A user picked this model while the call ran, so it is theirs now."""
+    from core.inference import model_slots
+    from core.scheduled_tasks.scheduler import _primary_serves
+    from routes.inference import _peek_inference_backend, get_llama_cpp_backend
+
+    def picked() -> bool:
+        llama, other = get_llama_cpp_backend(), _peek_inference_backend()
+        serving = llama if llama.is_loaded else other
+        return bool(getattr(serving, "_loaded_by_user_action", False))
+
+    slot = model_slots.serving_slot(name, model_slots.visible(), _primary_serves)
+    return model_slots.in_slot(slot, picked)
+
+
 async def _unload_llm(name: str, subject: str) -> None:
+    from core.inference import llama_keepwarm, swap_hold
     from core.scheduled_tasks.scheduler import _model_is_loaded
     from models.inference import UnloadRequest
     from routes.inference import _unload_model_impl
 
-    if not _model_is_loaded(name):
-        return
-    try:
-        await _own_task(_unload_model_impl(UnloadRequest(model_path = name), subject))
-    except Exception as exc:  # noqa: BLE001 - in use by another request; the answer still counts
-        logger.warning("use_library_model: %s was left loaded: %s", name, _detail(exc))
+    # Checked and unloaded with no load in between, after any load that is still running.
+    async with swap_hold.hold((llama_keepwarm._load_lock,), threading.Event(), _RESTORE_WAIT_S):
+        if not _model_is_loaded(name) or _taken_over(name):
+            return
+        try:
+            await _own_task(_unload_model_impl(UnloadRequest(model_path = name), subject))
+        except Exception as exc:  # noqa: BLE001 - in use by another request; the answer still counts
+            logger.warning("use_library_model: %s was left loaded: %s", name, _detail(exc))
 
 
 # Gets an entry when this call's own request starts a load, rather than using a model already there.
@@ -1015,7 +1033,7 @@ _BORROWED: contextvars.ContextVar = contextvars.ContextVar("library_model_borrow
 def _switch_request(label: str):
     """An in-process request that may load its model, unless the call only borrows a loaded one."""
     from core.scheduled_tasks.scheduler import _producer_request
-    from routes.inference import allow_model_switch_for_request, require_for_model_switch
+    from routes.inference import allow_model_switch_for_request, on_beside_load
 
     borrowed = _BORROWED.get()
     request = _producer_request(None, label, _abort_event(), "UTC", loaded_only = borrowed)
@@ -1024,7 +1042,7 @@ def _switch_request(label: str):
     allow_model_switch_for_request(request.scope)
     loads = _LOADS.get()
     if loads is not None:
-        require_for_model_switch(request.scope, lambda: loads.append(label))
+        on_beside_load(request.scope, lambda: loads.append(label))
     return request
 
 

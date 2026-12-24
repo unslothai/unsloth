@@ -679,7 +679,7 @@ def test_a_model_that_needs_an_image_or_clip_never_unloads_the_chat_model(
 
 
 def _note_load(started = True):
-    """What the switch's own check does when a request loads its model."""
+    """What the load does when a request loads its model rather than finding it there."""
     if started and tool._LOADS.get() is not None:
         tool._LOADS.get().append("load")
 
