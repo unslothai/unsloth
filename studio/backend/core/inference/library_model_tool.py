@@ -1231,8 +1231,8 @@ async def _full_listing() -> str:
 
 
 async def _decide_with(name: str, prompt: str, arguments: dict, swap: "_Swap") -> str:
-    """A decision model cannot load while the chat model holds the GPU, so only false keeps it loaded,
-    and false is then refused."""
+    """Beside the chat model when it stays and the decision runtime can load there, as on the CPU, else after
+    unloading it. The runtime refuses a load that needs the GPU the chat model holds."""
     from fastapi import HTTPException
 
     from core.systemone import catalog, laya_runtime
@@ -1259,9 +1259,6 @@ async def _decide_with(name: str, prompt: str, arguments: dict, swap: "_Swap") -
     except Exception as exc:  # noqa: BLE001 - a malformed question from the model
         return f"Error: invalid questions: {exc}"
     checkpoint = await asyncio.to_thread(catalog.resolve, name)
-    holds_gpu = _chat_model_resident()
-    if holds_gpu and mode == "always":
-        return ERR_KEEP_NO_FIT.format(model = name, kind = "model")
 
     async def decide() -> dict:
         started: list[int] = []
@@ -1284,11 +1281,18 @@ async def _decide_with(name: str, prompt: str, arguments: dict, swap: "_Swap") -
                 await asyncio.to_thread(laya_runtime.unload, load_id = started[-1])
 
     try:
-        if holds_gpu:
+        result = None
+        if mode != "off" or not _chat_model_resident():
+            try:
+                result = await decide()
+            except HTTPException as exc:
+                if _error_type(exc) != "gpu_busy" or not _chat_model_resident():
+                    raise
+                if mode == "always":
+                    return ERR_KEEP_NO_FIT.format(model = name, kind = "model")
+        if result is None:
             async with _exclusive(swap, current_account().username, evict = True):
                 result = await decide()
-        else:
-            result = await decide()
     except _Refused as exc:
         return str(exc)
     except HTTPException as exc:
@@ -1297,6 +1301,8 @@ async def _decide_with(name: str, prompt: str, arguments: dict, swap: "_Swap") -
     text = f"{name} decided:\n{json.dumps(result, ensure_ascii = False)}"
     if swap.chat_unloaded:
         return _with_note(text, _unloaded_note(swap, name))
+    if _chat_model_resident():
+        return _with_note(text, f"{name} ran beside the chat model, which stayed loaded.")
     return text
 
 

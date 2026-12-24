@@ -258,6 +258,8 @@ def test_a_decision_model_is_refused_while_a_chat_that_cannot_come_back_holds_th
     seen = []
 
     async def decide(checkpoint, state, questions):
+        if world.chat:
+            raise _gpu_busy()
         seen.append("decide")
         return {}
 
@@ -276,6 +278,11 @@ def test_a_decision_model_is_refused_while_a_chat_that_cannot_come_back_holds_th
     )
     assert _call(world, {**args, "unload_chat_model": "auto"}) == tool.ERR_NOT_RESTORABLE
     assert seen == []
+
+
+def _gpu_busy():
+    """The decision runtime's refusal to load on a GPU another model holds."""
+    return HTTPException(status_code = 409, detail = {"error_type": "gpu_busy", "message": "busy"})
 
 
 def _select(enabled):
@@ -940,6 +947,8 @@ def test_a_decision_model_unloads_the_chat_model_unless_told_to_keep_it(world, m
     seen = []
 
     async def decide(checkpoint, state, questions):
+        if world.chat:
+            raise _gpu_busy()
         seen.append((state, sorted(questions)))
         laya_runtime.started_loads.get().append(7)
         return {"urgent": {"p": 0.9}, "_backend": "x"}
@@ -981,6 +990,20 @@ def test_a_decision_model_unloads_the_chat_model_unless_told_to_keep_it(world, m
     assert result.startswith('laya decided:\n{"urgent": {"p": 0.9}}')
     assert "loaded back" in result
     assert world.chat == CHAT
+
+
+@pytest.mark.parametrize("mode", ["false", "auto", "true"])
+def test_a_decision_model_that_needs_no_gpu_runs_beside_the_chat_model(
+    world, decision_runtime, mode
+):
+    from core.systemone import laya_runtime
+
+    decision_runtime.gate.set()
+    result = _call(world, {**DECISION, "unload_chat_model": mode})
+    assert result.startswith("laya decided:")
+    assert ("loaded back" in result) == (mode == "true")
+    assert ("ran beside the chat model" in result) == (mode != "true")
+    assert world.chat == CHAT and laya_runtime._loaded is None
 
 
 def test_music_models_are_named_by_their_own_id_not_the_umbrella_repo(monkeypatch):
