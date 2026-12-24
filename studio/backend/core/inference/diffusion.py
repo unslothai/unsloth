@@ -5956,6 +5956,9 @@ def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
         ordinal = getattr(target, "ordinal", None)
         index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
         rotated = getattr(getattr(fam, "profile", None), "int8_convrot", None) is not None
+        if not rotated:
+            from .diffusion_convrot_hosted import will_rotate
+            rotated = will_rotate(fam, f"cuda:{index}")
         cls = getattr(fam, "transformer_class", None)
         fused_on = rotated and not flux_convrot_fused_disabled()
         producer = fused_on and cls in ("Flux2Transformer2DModel", "Flux3Transformer2DModel")
