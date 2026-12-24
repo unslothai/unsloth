@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { escapeMarkdownDestination } from "./conversation-markdown.ts";
+
 export function isSafeNavigableSourceUrl(raw: unknown): string {
   if (typeof raw !== "string") return "";
   const value = raw.trim();
@@ -14,6 +16,14 @@ export function isSafeNavigableSourceUrl(raw: unknown): string {
     }
   } catch {}
   return "";
+}
+
+export function webLinkMarkdown(rawUrl: unknown, label?: string): string {
+  const url = isSafeNavigableSourceUrl(rawUrl);
+  if (!url) return "";
+  // An unescaped | would end a table cell.
+  const address = escapeMarkdownDestination(url).replaceAll("|", "%7C");
+  return `[${label || new URL(url).hostname.replace(/^www\./, "")}](<${address}>)`;
 }
 
 export function documentCitationToSource(

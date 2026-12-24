@@ -4,11 +4,8 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
+import { type Element, jsxRuntime, open, type Props, react, zustandCreate } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-
-type Props = Record<string, any>;
-type Element = { type: unknown; props: Props; key?: string };
-type Hook = { value?: any; deps?: unknown[]; cleanup?: () => void };
 
 const SETTINGS = new URL("../src/features/settings/", import.meta.url);
 const SIGNED_OUT = "unsloth:auth-session-cleared";
@@ -21,100 +18,17 @@ let inFlight: Promise<void> | undefined;
 let projects: Array<{ id: string; name: string }>;
 let sections: Record<"instructions" | "prompt" | "memory", (props: Props) => Element>;
 
-let hooks: Hook[] = [];
-let cursor = 0;
-let effects: Array<() => void> = [];
-const hook = (init: () => any): Hook => (hooks[cursor++] ??= { value: init() });
-const react = {
-  useState: (init: any) => {
-    const slot = hook(() => (typeof init === "function" ? init() : init));
-    return [slot.value, (next: any) => (slot.value = typeof next === "function" ? next(slot.value) : next)];
-  },
-  useRef: (init: unknown) => hook(() => ({ current: init })).value,
-  useId: () => `id${cursor}`,
-  useEffect: (run: () => any, deps?: unknown[]) => {
-    const slot = hook(() => undefined);
-    if (slot.deps && deps?.every((dep, i) => Object.is(dep, slot.deps![i]))) return;
-    slot.deps = deps;
-    effects.push(() => {
-      slot.cleanup?.();
-      slot.cleanup = run();
-    });
-  },
-};
-
-function zustandCreate(init: (set: any, get: any) => any) {
-  let state: any;
-  const set = (patch: any) => (state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) });
-  state = init(set, () => state);
-  return Object.assign((select: any) => select(state), { getState: () => state, setState: set });
-}
-
-function open(section: (props: Props) => Element) {
-  const instances = new Map<string, Hook[]>();
-  const found: Element[] = [];
-  const walk = (node: any, path: string, live: Set<string>): void => {
-    if (Array.isArray(node)) return node.forEach((child, i) => walk(child, `${path}.${i}`, live));
-    if (!node?.type) return;
-    if (typeof node.type === "function") {
-      const id = `${path}<${node.type.name}:${node.key ?? ""}>`;
-      live.add(id);
-      if (!instances.has(id)) instances.set(id, []);
-      hooks = instances.get(id)!;
-      cursor = 0;
-      return walk(node.type(node.props), id, live);
-    }
-    found.push(node);
-    for (const [name, value] of Object.entries(node.props)) walk(value, `${path}.${name}`, live);
-  };
-  const close = (keep: Set<string>) => {
-    for (const [id, slots] of instances) {
-      if (keep.has(id)) continue;
-      for (const slot of slots) slot.cleanup?.();
-      instances.delete(id);
-    }
-  };
-  const settle = async () => {
-    for (let i = 0; i < 4; i++) {
-      found.length = 0;
-      const live = new Set<string>();
-      walk({ type: section, props: {} }, "root", live);
-      close(live);
-      const run = effects;
-      effects = [];
-      for (const effect of run) effect();
-      await new Promise((done) => setImmediate(done));
-    }
-  };
-  const textOf = (node: any): string =>
-    Array.isArray(node) ? node.map(textOf).join("") : typeof node === "string" ? node : textOf(node?.props?.children ?? "");
-  const buttons = (label: string) => found.filter((e) => (e.type === "Button" || e.type === "AlertDialogAction") && textOf(e.props.children) === label);
-  return {
-    settle,
-    close: () => close(new Set()),
-    text: () => found.find((e) => e.type === "Textarea")!.props.value as string,
-    type: async (value: string) => {
-      found.find((e) => e.type === "Textarea")!.props.onChange({ target: { value } });
-      await settle();
-    },
-    has: (label: string) => buttons(label).length > 0,
-    enabled: (label: string) => !buttons(label)[0].props.disabled,
-    click: async (label: string, nth = 0) => {
-      buttons(label)[nth].props.onClick();
-      await settle();
-    },
-    scope: () => found.find((e) => e.type === "Select")!.props.value as string,
-    pickScope: async (value: string) => {
-      found.find((e) => e.type === "Select")!.props.onValueChange(value);
-      await settle();
-    },
-  };
-}
-
 async function reopen(section: (props: Props) => Element) {
   const view = open(section);
   await view.settle();
-  return view;
+  return {
+    ...view,
+    scope: () => view.find("Select")[0].props.value as string,
+    pickScope: async (value: string) => {
+      view.find("Select")[0].props.onValueChange(value);
+      await view.settle();
+    },
+  };
 }
 
 const memoryState = (query: string) => {
@@ -136,7 +50,6 @@ beforeEach(() => {
     },
   };
   globals.document = { getElementById: () => null };
-  const jsx = (type: unknown, props: Props, key?: string) => ({ type, props, key });
   const names = new Proxy({}, { get: (_t, name) => name });
   let drafts: unknown;
   const promptStore = Object.assign(
@@ -161,7 +74,7 @@ beforeEach(() => {
   const known: Props = {
     react,
     zustand: { create: zustandCreate },
-    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "react/jsx-runtime": jsxRuntime,
     "@/i18n": { useT: () => t },
     "@/lib/utils": { cn: () => "" },
     "@/lib/toast": { toast: { success: () => {} } },
@@ -281,6 +194,33 @@ test("a value saved elsewhere does not replace the unsaved text, and shows after
     await view.click("cancel");
     assert.equal(view.text(), "from another window");
   }
+});
+
+test("Cancel in the prompt's own window brings back what the text box held", async () => {
+  const view = await reopen(sections.prompt);
+  const editor = () => view.find("SystemPromptEditorDialog")[0].props;
+  const edit = async (systemPrompt?: string) => {
+    editor().onDraftChange({ systemPrompt, systemVariables: undefined });
+    await view.settle();
+  };
+  const close = async (cancel: boolean) => {
+    if (cancel) editor().onDiscard();
+    editor().onOpenChange(false);
+    await view.settle();
+  };
+  await view.type("typed");
+  await edit(undefined);
+  assert.equal(view.text(), "saved prompt");
+  await close(true);
+  assert.equal(view.text(), "typed");
+
+  await edit(undefined);
+  await close(false);
+  assert.equal(view.text(), "saved prompt");
+  assert.equal(view.has("cancel"), false);
+  await edit("other");
+  await close(true);
+  assert.equal(view.text(), "saved prompt");
 });
 
 test("each memory scope keeps its own text and Settings reopens on the one being written", async () => {

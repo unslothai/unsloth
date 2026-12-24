@@ -30,6 +30,33 @@ def _format_ollama_system_line(system_message):
     return f'SYSTEM """{system_message}"""'
 
 
+_OLLAMA_TURN_MARKERS = (
+    "<|im_start|>",
+    "<|im_sep|>",
+    "<|start_header_id|>",
+    "[INST]",
+    "<<SYS>>",
+    "<start_of_turn>",
+    "<|turn>",
+    "<|start|>",
+    "<|start_of_role|>",
+    "<|user|>",
+    "<|end|>",
+    "GPT4 Correct User:",
+    "### Instruction:",
+    "### Human:",
+    "USER:",
+    ">>> User:",
+)
+
+
+def _ollama_turn_format(modelfile):
+    # Qwen Modelfiles that name a built-in RENDERER have no TEMPLATE to read the markers from.
+    if "\nRENDERER qwen" in modelfile:
+        return ("<|im_start|>",)
+    return tuple(marker for marker in _OLLAMA_TURN_MARKERS if marker in modelfile)
+
+
 OLLAMA_TEMPLATES = {}
 
 

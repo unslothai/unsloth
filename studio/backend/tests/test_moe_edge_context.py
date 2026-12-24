@@ -82,9 +82,10 @@ def test_only_short_plans_on_the_card_change(plans):
     assert changed
     for key in changed:
         was, now = off[key], one[key]
-        assert key[0].startswith("cuda") and now.cache == "auto", key
-        assert key[1] != _IQ3 and was.cache is None, key
-        assert was.ctx <= lc._QWEN4_SPILL_CTX_CAP / lc._QWEN4_SPILL_CTX_GAIN, key
+        assert now.cache == "auto", key
+        if key[1] != _IQ3:
+            assert was.cache is None, key
+            assert was.ctx <= lc._QWEN4_SPILL_CTX_CAP / lc._QWEN4_SPILL_CTX_GAIN, key
         assert now.ctx >= was.ctx * 2, key
 
 
@@ -110,7 +111,8 @@ def test_too_little_ram_to_pin_the_experts_keeps_the_card(plans):
 
 def test_only_the_timed_models_change(plans):
     off, one = plans
-    assert {k[1] for k in off if off[k].argv != one[k].argv} == {_Q36, _INK}
+    changed = {(k[0].split("-")[0], k[1]) for k in off if off[k].argv != one[k].argv}
+    assert changed == {(g, m) for g in ("cuda", "rocm") for m in (_Q36, _INK)} | {("rocm", _IQ3)}
 
 
 @pytest.mark.parametrize(
@@ -163,12 +165,39 @@ def test_a_spill_without_the_pinned_cache_starts_todays_plan():
     again.value.settle(today)
 
 
+def test_gemma_leaves_the_card_only_from_a_very_short_plan():
+    # UD-Q3_K_XL on 16 GB: 8,192 to 15,104 tokens in one slot between two plans of 171,776 and 122,368 in two.
+    assert "gemma4" in lc._MOE_EDGE_ARCHS
+    for ctx, slots, stays in (
+        (8192, 1, False),
+        (15104, 1, False),
+        (32768, 4, True),
+        (54272, 2, True),
+    ):
+        today = auto_one_card.Plan(ctx, slots, slots == 1, False, False)
+        with pytest.raises(lc._MoeEdgePlan) as again:
+            lc._MoeEdgePlan().settle(today, max_ctx = lc._MOE_EDGE_GEMMA_MAX_CTX)
+        assert again.value.off is stays and again.value.today == today
+
+
 def test_a_plan_above_32k_stays_on_the_card(plans):
     off, one = plans
     kept = [k for k in off if k[1] == _Q36 and off[k].cache is None and off[k].ctx > 32768]
     assert kept and all(one[k].argv == off[k].argv for k in kept)
 
 
-def test_amd_is_not_touched(plans):
+def test_radeon_cards_keep_the_long_context_too(plans):
     off, one = plans
-    assert all(off[k].argv == one[k].argv for k in off if k[0].startswith("rocm"))
+    key = ("rocm-linux", _Q36, 22276)
+    assert (off[key].ctx < 16384, off[key].slots) == (True, 1)
+    assert (one[key].ctx > 200000, one[key].slots, one[key].cache) == (True, 2, "auto")
+
+
+def test_qwen4_on_a_radeon_is_not_capped_at_64k(plans):
+    off, one = plans
+    for free in (18000, 18200):
+        was, now = (p["rocm-linux", _IQ3, free] for p in plans)
+        assert (was.ctx, was.slots, was.cache) == (65536, 2, "auto")
+        assert now.ctx > 130000 and (now.slots, now.cache, now.drafter) == (2, "auto", True)
+    key = ("rocm-linux", _IQ3, 18600)
+    assert off[key].cache is None and one[key].argv == off[key].argv
