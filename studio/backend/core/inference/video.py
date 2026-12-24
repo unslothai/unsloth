@@ -1775,8 +1775,14 @@ def h3_gguf_host_fit(
         from . import video_minimax_h3 as h3
         from .diffusion_engine_router import _install_accelerator_for
         from .gpu_residency import _cached_pick
-        from .sd_cpp_args import forces_cpu_backend, gpu_offload_maps_weights, offload_flags
+        from .sd_cpp_args import (
+            forces_cpu_backend,
+            gpu_offload_maps_weights,
+            metal_maps_weights,
+            offload_flags,
+        )
         from .sd_cpp_backend import (
+            _pin_moved,
             h3_gpu_build_expected,
             h3_install_accelerator,
             preferred_accelerator,
@@ -1841,15 +1847,24 @@ def h3_gguf_host_fit(
 
         offload = offload_flags("model" if mode == "low_vram" else "group", vae_on_cpu = False)
 
+        if target.backend == "mps":
+            # The load replaces a build of an older pin first.
+            kept = None if binary and _pin_moved(binary, accelerator) else binary
+            mappable = metal_maps_weights(kept, to_install = True)
+        else:
+            mappable = target.backend == "cuda" and gpu_offload_maps_weights(
+                binary, offload, to_install = True
+            )
+        amd = target.backend not in ("cuda", "mps")
+
         def judge(te_bytes: int, ram_bytes: int) -> Any:
             fit = h3.h3_native_memory_fit(
                 offload,
-                # AMD and Metal: only the RAM + swap total is judged. What a build pins there is known once installed.
-                accelerator = "cuda" if target.backend == "cuda" else "vulkan",
-                pinned_free_bytes = None if target.backend == "cuda" else 1 << 62,
-                pageable_offload = target.backend != "cuda",
-                mappable = target.backend == "cuda"
-                and gpu_offload_maps_weights(binary, offload, to_install = True),
+                # AMD: only the RAM + swap total is judged. What a build pins there is known once installed.
+                accelerator = {"cuda": "cuda", "mps": "metal"}.get(target.backend, "vulkan"),
+                pinned_free_bytes = 1 << 62 if amd else None,
+                pageable_offload = amd,
+                mappable = mappable,
                 memory_mode = mode,
                 dit_bytes = dit,
                 te_bytes = te_bytes,
@@ -3569,6 +3584,9 @@ def _h3_budgeted_launch_flags(
     if not explicit_vram_budget_enabled():
         return _h3_spare_user_reserve(runtime, out, read_free = True)
     probe = getattr(runtime, "vram_free_probe", None)
+    if getattr(getattr(runtime, "fit_inputs", None), "accelerator", None) == "metal":
+        # "-1" reads Metal's working set, not free RAM: an offloaded render would copy layers until the Mac swaps.
+        probe = _h3_metal_unified_free_bytes if "--offload-to-cpu" in out else None
     try:
         free = probe() if probe is not None else None
     except Exception:  # noqa: BLE001 -- an unreadable card keeps sd.cpp's own reading
@@ -10913,7 +10931,7 @@ class VideoBackend:
                 except OSError:
                     return 0
 
-            fit_accelerator = native_class
+            fit_accelerator = "metal" if native_device == "mps" else native_class
             check_gtt = fit_accelerator == "vulkan" and vulkan_device_is_amd(
                 native_listed_description
             )
@@ -10934,7 +10952,9 @@ class VideoBackend:
                 uma = check_gtt
                 and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
                 pageable_offload = check_gtt and vulkan_pageable_offload(binary),
-                mappable = fit_accelerator == "cuda"
+                mappable = sd_cpp_args_mod.metal_maps_weights(binary)
+                if fit_accelerator == "metal"
+                else fit_accelerator == "cuda"
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 split = h3_split,
             )
@@ -12695,8 +12715,14 @@ class VideoBackend:
                 )
                 if fit and fit.refusal:
                     plan["incompatible_reason"] = fit.refusal
-                elif fit:
-                    plan["memory_notice"] = fit.notice
+                else:
+                    from .video_minimax_h3 import h3_mac_speed_notice
+                    notices = [
+                        fit.notice if fit else None,
+                        h3_mac_speed_notice() if plan["entries"] else None,
+                    ]
+                    if any(notices):
+                        plan["memory_notice"] = " ".join(n for n in notices if n)
             return plan
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)

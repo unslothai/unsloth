@@ -12,7 +12,14 @@ import pytest
 
 import core.inference.video as v
 import utils.hardware as hardware
-from core.inference import gpu_arbiter, gpu_residency, sd_cpp_backend, sd_cpp_engine
+from core.inference import (
+    diffusion_probe_cache,
+    gpu_arbiter,
+    gpu_residency,
+    sd_cpp_args,
+    sd_cpp_backend,
+    sd_cpp_engine,
+)
 from core.inference import video_minimax_h3 as h3
 from core.inference.sd_cpp_args import SD_CPP_MMAP_ENV
 from .test_video_backend import _plan_api, _PlanSibling
@@ -248,3 +255,68 @@ def test_a_build_that_maps_weights_from_disk_is_not_refused(host, monkeypatch):
     assert v.h3_gguf_host_shortfall(REPO, Q3)
     host(backend = "rocm", total = 15.5, available = 11.0)
     assert v.h3_gguf_host_shortfall(REPO, Q3)
+
+
+def _mac(host, total, available, **room):
+    host(backend = "mps", platform = ("Darwin", "arm64"), total = total, available = available, **room)
+
+
+@pytest.fixture
+def mac(host, monkeypatch):
+    """A Mac with the pinned Metal build still to install; ``chip`` is what macOS calls it."""
+    monkeypatch.delenv(SD_CPP_MMAP_ENV)
+    monkeypatch.setattr(sd_cpp_args, "_runs_on_apple_metal", lambda *a, **k: True)
+
+    def _chip(name):
+        monkeypatch.setattr(diffusion_probe_cache, "_mac_read", lambda argv, timeout = 5.0: name)
+
+    _chip("Apple M5 Max")
+    return _chip
+
+
+@pytest.mark.parametrize("total, available", [(16, 10.5), (24, 17), (32, 25), (36, 29)])
+def test_a_mac_short_of_ram_reads_the_weights_from_disk(host, mac, total, available):
+    _mac(host, total, available)
+    for mode in (None, "balanced"):
+        plan = _plan(memory_mode = mode)
+        assert "incompatible_reason" not in plan
+        assert f"{available + 1:.1f} GiB of RAM is available" in plan["memory_notice"]
+        assert v.h3_gguf_host_shortfall(REPO, Q3, memory_mode = mode) is None
+
+
+def test_a_mac_below_the_floor_is_refused_before_the_download(host, mac, monkeypatch):
+    _mac(host, 16, 8.5)  # 1 GiB more is Studio's own
+    assert "needs about 10.0 GiB of free memory on a Mac" in _plan()["incompatible_reason"]
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+    # Nothing maps the weights: the RAM and swap total decides, as before.
+    monkeypatch.setenv(SD_CPP_MMAP_ENV, "0")
+    _mac(host, 36, 29)
+    assert "34.3 GiB" in _plan()["incompatible_reason"]
+
+
+def test_a_mac_build_of_an_older_pin_counts_as_the_one_the_load_installs(host, mac, monkeypatch):
+    _mac(host, 24, 17, binary = "/managed/sd-cli", managed = True)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)  # undated, and nothing will replace it
+    monkeypatch.setattr(sd_cpp_backend, "_pin_moved", lambda *a: True)
+    assert v.h3_gguf_host_shortfall(REPO, Q3) is None
+
+
+def test_a_slow_mac_is_told_before_the_download_how_long_a_clip_takes(host, mac, monkeypatch):
+    _mac(host, 48, 42)
+    for chip in ("Apple M5 Max", "Apple M4 Max", "Apple M3 Ultra", "Apple M5 Pro", "Apple M9", ""):
+        mac(chip)
+        assert "memory_notice" not in _plan()
+    for chip in ("Apple M4", "Apple M4 Pro", "Apple M1 Max", "Apple M5"):
+        mac(chip)
+        assert "several hours" in _plan()["memory_notice"] and chip in _plan()["memory_notice"]
+    _mac(host, 24, 17)
+    mac("Apple M4")
+    notice = _plan()["memory_notice"]
+    assert "from the disk" in notice and "several hours" in notice
+    # Already downloaded: said once, before the 31 GB.
+    _mac(host, 48, 42)
+    monkeypatch.setattr(
+        "core.inference.diffusion.DiffusionBackend._hub_file_is_loadable",
+        staticmethod(lambda *a, **k: True),
+    )
+    assert "memory_notice" not in _plan()
