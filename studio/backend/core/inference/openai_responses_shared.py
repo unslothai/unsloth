@@ -77,6 +77,7 @@ def responses_function_call(call_id: str, name: str, arguments: str) -> dict[str
 
 
 def responses_function_output(call_id: str, content: Any) -> dict[str, Any]:
+    """Send a tool result as text, or as input parts when it carries images."""
     output = content if isinstance(content, str) else ""
     if isinstance(content, list):
         parts = []
