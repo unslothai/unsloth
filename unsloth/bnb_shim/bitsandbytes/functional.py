@@ -545,10 +545,14 @@ def _forget_cpu_dense(key, _ref = None):
         _CPU_DENSE_USE["held"] -= entry[2].nbytes + entry[3].nbytes
 
 
+def _cpu_dense_fits(size):
+    return _CPU_DENSE_USE["held"] + size <= _cpu_dense_limit()
+
+
 def _keep_cpu_dense(key, ref, made_from, packed, W):
     """Keeps W while there is room; the bytes it was made from stay beside it, as `weight.data` hides changes to them."""
     size = packed.nbytes + W.nbytes
-    if _CPU_DENSE_USE["held"] + size > _cpu_dense_limit():
+    if not _cpu_dense_fits(size):
         return False
     with torch.inference_mode(False), torch.no_grad():
         _CPU_DENSE[key] = [ref, made_from, packed.detach().reshape(-1).clone(), W]
@@ -632,8 +636,9 @@ def _dequantize_4bit_impl(
     quant_state,
     out = None,
     use_triton = True,
+    reuse = False,
 ):
-    """Dequantize to quant_state.shape (no transposed-input handling)."""
+    """Dequantize to quant_state.shape (no transposed-input handling). reuse: see dequantize_4bit_blockwise."""
     result = None
     try:
         if use_triton:
@@ -656,6 +661,7 @@ def _dequantize_4bit_impl(
             quant_state.shape,
             quant_state.dtype,
             code = quant_state.code,
+            reuse = reuse,
         )
         if out is not None:
             result = out.copy_(result)

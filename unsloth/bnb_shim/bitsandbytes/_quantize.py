@@ -297,11 +297,12 @@ _CPU_BUFFERS = threading.local()
 
 
 def _cpu_buffer(name, count, dtype):
-    kept = getattr(_CPU_BUFFERS, name, None)
+    buffers = _CPU_BUFFERS.__dict__
+    kept = buffers.get(name)
     if kept is None or kept.numel() < count:
+        buffers.pop(name, None)
         with torch.inference_mode(False):
-            kept = torch.empty(count, dtype = dtype)
-        setattr(_CPU_BUFFERS, name, kept)
+            kept = buffers[name] = torch.empty(count, dtype = dtype)
     return kept[:count]
 
 
@@ -320,10 +321,10 @@ def _cpu_table(code):
 
 
 @torch.no_grad()
-def _dequantize_4bit_cpu(packed, absmax, code, blocksize, n, dtype):
+def _dequantize_4bit_cpu(packed, absmax, code, blocksize, n, dtype, reuse):
     """Four values per lookup: the same bits as below."""
     table = _cpu_table(code)
-    out = torch.empty(n, dtype = dtype)
+    out = _cpu_buffer(dtype, n, dtype) if reuse else torch.empty(n, dtype = dtype)
     pairs = packed.view(torch.uint16)
     per_block = blocksize // 4
     step = max(1, _CPU_PIECE // blocksize)
@@ -344,7 +345,15 @@ def _dequantize_4bit_cpu(packed, absmax, code, blocksize, n, dtype):
 
 
 @torch.no_grad()
-def _dequantize_4bit_pairs(packed, absmax, code, blocksize, n, dtype):
+def _dequantize_4bit_pairs(
+    packed,
+    absmax,
+    code,
+    blocksize,
+    n,
+    dtype,
+    reuse = False,
+):
     """Two values per table lookup, in pieces: the same bits as below, with a third of the temporary memory on a GPU
     without Triton."""
     if (
@@ -355,7 +364,7 @@ def _dequantize_4bit_pairs(packed, absmax, code, blocksize, n, dtype):
         and packed.numel() * 2 == n
         and packed.storage_offset() % 2 == 0
     ):
-        return _dequantize_4bit_cpu(packed, absmax, code, blocksize, n, dtype)
+        return _dequantize_4bit_cpu(packed, absmax, code, blocksize, n, dtype, reuse)
     pairs = torch.stack([code.repeat_interleave(16), code.repeat(16)], dim = -1)
     out = torch.empty(packed.numel() * 2, dtype = dtype, device = packed.device)
     # int64: on a CPU the lookup converts int32 indices first, one thread at a time. On a GPU the memory counts.
@@ -385,8 +394,10 @@ def dequantize_4bit_blockwise(
     shape,
     dtype,
     code = None,
+    reuse = False,
 ):
-    """absmax already dequantized to fp32. `code` overrides the built-in table."""
+    """absmax already dequantized to fp32. `code` overrides the built-in table. reuse: on a CPU the result lives in this
+    thread's buffer until its next decode; paging in a fresh one took longer than the decode."""
     n = math.prod(shape)
     if code is None:
         code = NF4_CODE if quant_type == "nf4" else FP4_CODE
@@ -395,7 +406,9 @@ def dequantize_4bit_blockwise(
         code = code.to(device = A.device, dtype = torch.float32)
     packed = A.reshape(-1).view(torch.uint8)
     if blocksize % 2 == 0 and not torch.compiler.is_compiling():
-        return _dequantize_4bit_pairs(packed, absmax.float(), code, blocksize, n, dtype).view(shape)
+        return _dequantize_4bit_pairs(
+            packed, absmax.float(), code, blocksize, n, dtype, reuse
+        ).view(shape)
     q = torch.stack([packed >> 4, packed & 0x0F], dim = -1).reshape(-1)[:n]
     scale = _dequant_absmax(absmax, blocksize)[:n]
     return (code[q.long()] * scale).to(dtype).view(shape)

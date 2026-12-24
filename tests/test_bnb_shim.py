@@ -708,6 +708,38 @@ def test_a_weight_that_requires_grad_quantizes_without_a_graph():
     assert out == {"False": [False, False, False, True], "True": [False, False, False, True]}
 
 
+def test_a_cpu_weight_without_room_is_decoded_into_one_buffer():
+    out = run(
+        """
+        assert shim.install()
+        import torch, bitsandbytes as bnb, bitsandbytes.functional as F
+        from bitsandbytes.autograd import _functions as M
+        def layer(seed):
+            torch.manual_seed(seed)
+            l = bnb.nn.Linear4bit(128, 64, bias = False, compute_dtype = torch.float32, quant_type = "nf4")
+            l.weight = bnb.nn.Params4bit(torch.randn(64, 128), requires_grad = False, quant_type = "nf4", module = l).to("cpu")
+            return l, F.dequantize_4bit(l.weight.data, l.weight.quant_state)
+        (a, wa), (b, wb) = layer(0), layer(1)
+        x = torch.randn(3, 128, requires_grad = True)
+        y = b(a(x) @ torch.ones(64, 128) / 64)
+        y.sum().backward()
+        want = torch.autograd.grad(((x @ wa.T) @ torch.ones(64, 128) / 64 @ wb.T).sum(), x)[0]
+        got = [torch.allclose(x.grad, want, rtol = 1e-5), len(F._CPU_DENSE)]
+        with torch.no_grad():
+            one = M._dense_weight(a.weight, a.weight.quant_state, torch.float32)
+            got.append(torch.equal(one, wa))
+            two = M._dense_weight(b.weight, b.weight.quant_state, torch.float32)
+            got += [torch.equal(two, wb), one.data_ptr() == two.data_ptr()]
+        # What a graph may hold, and what the caller gets, is its own.
+        got.append(M._dense_weight(a.weight, a.weight.quant_state, torch.float32).data_ptr() != two.data_ptr())
+        got.append(torch.equal(F.dequantize_4bit(a.weight.data, a.weight.quant_state), wa) and torch.equal(two, wb))
+        print("OUT " + json.dumps(got))
+        """,
+        extra_env = {"UNSLOTH_BNB_SHIM_CPU_CACHE": "0"},
+    )
+    assert out == [True, 0, True, True, True, True, True]
+
+
 def test_parts_of_a_cpu_weight_are_kept_after_the_second_decode():
     out = run(
         """
