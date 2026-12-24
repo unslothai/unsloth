@@ -18577,7 +18577,8 @@ def _host_pinned_input_bytes(
     return total
 
 
-# The 4-bit table (11.5 GB) is plain RAM on ROCm and Vulkan; bigger ones may be pinned, taking from the GPU pool.
+# The 4-bit table (IQ4_NL, 11.5 GB) is plain RAM on Vulkan and on ROCm, which cannot read its 128-value rows; bigger
+# ones may be pinned, taking from the GPU pool.
 _QWEN4_PLAIN_TABLE_MAX_BYTES = 12 * 1000**3
 
 
@@ -46342,11 +46343,17 @@ class LlamaCppBackend:
                         _free, _ram, _usable = _gpu_free_usable(rows[0], _vram_frac)
                         if _ram is None:
                             return 0
+                        _cache = _prompt_cache_host_bytes(
+                            cache_ram,
+                            extra_args,
+                            supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
+                        )
+                        if _cache is None:  # a typed cache without a limit
+                            return 0
+                        _cache_mib = max(_LLAMA_CACHE_RAM_DEFAULT_MIB, _cache / 1024**2)
                         _pool = total_by_idx.get(rows[0][0], 0) or _free
                         _all = min(_ram - _unified_fit_margin_mib(_pool), _ram * _vram_frac)
-                        _room = (
-                            _all - _usable - _LLAMA_CACHE_RAM_DEFAULT_MIB - _LLAMA_SERVER_HOST_MIB
-                        )
+                        _room = _all - _usable - _cache_mib - _LLAMA_SERVER_HOST_MIB
                         return int(max(0.0, _room) * 1024 * 1024)
 
                     def _host_input_bytes_now(

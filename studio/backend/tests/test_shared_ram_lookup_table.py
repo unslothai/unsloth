@@ -35,6 +35,9 @@ CELLS = {
     "slots": "vulkan-linux|qwen4_35b_a3b_iq3xxs|v31|g5|r64|strix_vulkan",
     "large": "rocm-linux|qwen4_35b_a3b_q4kxl|v31|g5|r64|strix_rocm",
     "little_ram": "rocm-linux|qwen4_35b_a3b_iq3xxs|v31|g5|r64|strix_little_ram",
+    "cache_12gb": "rocm-linux|qwen4_35b_a3b_iq3xxs|v31|g5|r64|strix_cache_12gb",
+    "cache_20gb": "rocm-linux|qwen4_35b_a3b_iq3xxs|v31|g5|r64|strix_cache_20gb",
+    "cache_no_limit": "rocm-linux|qwen4_35b_a3b_iq3xxs|v31|g5|r64|strix_cache_no_limit",
 }
 
 
@@ -44,6 +47,9 @@ def plans(tmp_path_factory):
         "strix_rocm": ROCM,
         "strix_vulkan": {**PC, "igpu": True},
         "strix_little_ram": {**ROCM, "avail_mib": 34000},
+        "strix_cache_12gb": {**ROCM, "extra_args": ["--cache-ram", "12288"]},
+        "strix_cache_20gb": {**ROCM, "extra_args": ["--cache-ram", "20480"]},
+        "strix_cache_no_limit": {**ROCM, "extra_args": ["--cache-ram", "-1"]},
     }
     root = tmp_path_factory.mktemp("shared_table")
     (new,) = H.plan_variants(root, [(list(CELLS.values()), {})], profiles)
@@ -72,6 +78,12 @@ def test_a_plan_that_would_lose_something_stays(plans):
 
 def test_ram_that_cannot_hold_both_charges_the_table(plans):
     assert plans("little_ram")[0] < 100000
+
+
+def test_a_typed_prompt_cache_keeps_its_ram(plans):
+    assert plans("cache_12gb")[0] > 300000
+    assert plans("cache_20gb")[0] < 250000  # room for a part of the table
+    assert plans("cache_no_limit")[0] < 100000
 
 
 def test_only_the_table_in_plain_ram_counts():
