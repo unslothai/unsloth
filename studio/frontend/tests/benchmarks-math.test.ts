@@ -9,6 +9,7 @@ import {
   type BenchRun,
   type LoadPayload,
   type RunResult,
+  type SessionToolCall,
   type Variant,
   type VariantOutcome,
   aggregate,
@@ -18,6 +19,7 @@ import {
   chatFeaturesText,
   drafterNote,
   ngramIdleNote,
+  noteToolEvent,
   tied,
   vsBaselineText,
   completionTokens,
@@ -1178,4 +1180,26 @@ test("a sweep that holds chat's own --spec-type leaves it alone", () => {
   const served = { speculative_type: null, speculative_type_served: "draft-mtp,ngram-mod", spec_draft_n_max_served: 3 };
   assert.deepEqual(pinFromServed("kv", base, served), {});
   assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, served).speculative_type, "mtp+ngram");
+});
+
+test("a tool call announced before its arguments is replayed with the real ones", () => {
+  const tools: SessionToolCall[] = [];
+  const start = { type: "tool_start", tool_name: "python", tool_call_id: "call_0" };
+  noteToolEvent(tools, { ...start, arguments: {} });
+  noteToolEvent(tools, { ...start, arguments: { code: "print(1)" }, provenance: { source: "local" } });
+  noteToolEvent(tools, { type: "tool_end", tool_call_id: "call_0", result: "1" });
+  const first = {
+    id: "call_0",
+    name: "python",
+    args: { code: "print(1)" },
+    argsText: '{"code":"print(1)"}',
+    provenance: { source: "local" },
+    result: "1",
+  };
+  assert.deepEqual(tools, [first]);
+  // A later round can reuse the id; the finished call stays as it was.
+  noteToolEvent(tools, { ...start, arguments: { code: "print(2)" } });
+  noteToolEvent(tools, { type: "tool_end", tool_call_id: "call_0", result: "2" });
+  assert.deepEqual(tools[0], first);
+  assert.equal(tools[1].result, "2");
 });

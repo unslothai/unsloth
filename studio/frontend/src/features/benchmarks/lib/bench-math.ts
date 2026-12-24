@@ -863,6 +863,38 @@ export interface PromptSet {
 // Several per set: ngram's cache learns a repeated answer, so one prompt would measure copying.
 // Each turn replays the whole history the way chat does. See api/chat-session.ts.
 
+export interface SessionToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+  argsText: string;
+  result?: string;
+  provenance?: unknown;
+}
+
+/** Record a server tool event. A large call starts twice under one id: a provisional start with no
+ *  arguments, then the real one. Ids can repeat across rounds, so only a call without a result matches. */
+export function noteToolEvent(tools: SessionToolCall[], event: Record<string, unknown>): void {
+  const open = tools.find((t) => t.id === event.tool_call_id && t.result === undefined);
+  if (event.type === "tool_end") {
+    if (open) open.result = typeof event.result === "string" ? event.result : "";
+    return;
+  }
+  const args =
+    event.arguments && typeof event.arguments === "object"
+      ? (event.arguments as Record<string, unknown>)
+      : {};
+  const call: SessionToolCall = {
+    id: String(event.tool_call_id ?? `tool-${tools.length}`),
+    name: String(event.tool_name ?? ""),
+    args,
+    argsText: typeof event.arguments_text === "string" ? event.arguments_text : JSON.stringify(args),
+    provenance: event.provenance,
+  };
+  if (open) Object.assign(open, call);
+  else tools.push(call);
+}
+
 /** A session turn's request body from chat's builders. Drops what ties it to a chat (thread id, Max
  *  Tokens) and the history's own `rolling` flag, which rides in the extras, not the body. */
 export function sessionRequestBody(parts: {

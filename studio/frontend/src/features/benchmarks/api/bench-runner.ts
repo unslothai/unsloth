@@ -22,7 +22,6 @@ import type { SystemInfoResponse } from "@/hooks/use-system";
 import {
   assistantMessage,
   chatSessionFields,
-  type SessionToolCall,
   userMessage,
 } from "./chat-session";
 import { holdChatSettings } from "../lib/chat-hold";
@@ -40,12 +39,14 @@ import {
   type BenchRun,
   type RunMeta,
   type RunResult,
+  type SessionToolCall,
   type VariantLoad,
   type VariantOutcome,
   generationStop,
   lanePromptIndex,
   looksOutOfMemory,
   looksOutOfVram,
+  noteToolEvent,
   offloadDemand,
   canonicalSpec,
   completionTokens,
@@ -350,22 +351,11 @@ async function streamOnce(
           throw new Error(
             "A tool call is waiting for approval because chat's tool permission is Ask. Set it to Auto or Full access, or turn the tools off, then run again",
           );
-        const args =
-          chunk.arguments && typeof chunk.arguments === "object"
-            ? (chunk.arguments as Record<string, unknown>)
-            : {};
-        serverTools.push({
-          id: String(chunk.tool_call_id ?? `tool-${serverTools.length}`),
-          name: String(chunk.tool_name ?? ""),
-          args,
-          argsText: typeof chunk.arguments_text === "string" ? chunk.arguments_text : JSON.stringify(args),
-          provenance: chunk.provenance,
-        });
+        noteToolEvent(serverTools, chunk);
         continue;
       }
       if (chunk.type === "tool_end") {
-        const call = serverTools.find((t) => t.id === chunk.tool_call_id);
-        if (call) call.result = typeof chunk.result === "string" ? chunk.result : "";
+        noteToolEvent(serverTools, chunk);
         continue;
       }
       if (chunk.timings && typeof chunk.timings === "object")
