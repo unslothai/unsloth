@@ -65,7 +65,7 @@ import {
 } from "../api/research-api";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { isExternalModelId } from "../external-providers";
-import { clampReasoningEffortToLevels, reasoningIsOn } from "../provider-capabilities";
+import { clampReasoningEffortToLevels, researchReasoningRequested } from "../provider-capabilities";
 import {
   buildResearchInferenceRequest,
   type ResearchInferenceRequest,
@@ -814,9 +814,7 @@ function localInferenceRequest(
     temperature: runtime.params.temperature,
     topP: runtime.params.topP,
     maxTokens: runtime.params.maxTokens,
-    reasoningRequested:
-      runtime.reasoningAlwaysOn ||
-      (reasoningIsOn(runtime) && runtime.reasoningEffort !== "none"),
+    reasoningRequested: researchReasoningRequested(runtime),
     reasoningStyle: runtime.reasoningStyle,
     reasoningEffort: runtime.reasoningEffort,
     reasoningEffortLevels: runtime.reasoningEffortLevels,

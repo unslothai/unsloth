@@ -15,6 +15,7 @@ const { useChatRuntimeStore } = await import("../src/features/chat/stores/chat-r
 const { tryAdoptServerActiveModel } = await import(
   "../src/features/chat/lib/apply-inference-status-to-store.ts"
 );
+const { buildResearchInferenceRequest } = await import("../src/features/chat/research-inference-request.ts");
 const caps = await import("../src/features/chat/provider-capabilities.ts");
 
 const ADAPTER = readSrc("features/chat/api/chat-adapter.ts");
@@ -43,7 +44,22 @@ function requestFields(runtime: ReturnType<typeof useChatRuntimeStore.getState>)
   return run(`${body}; return localReasoningFields;`, { runtime, ...runtime, localReasoningEffort, ...caps });
 }
 
-async function adopt(style: string, levels: string[]) {
+function researchFields(file: string, state: ReturnType<typeof useChatRuntimeStore.getState>) {
+  const call = readSrc(file).match(/reasoningRequested: (researchReasoningRequested\(runtime\)),/);
+  assert.ok(call, file);
+  const { enableThinking, reasoningEffort } = buildResearchInferenceRequest({
+    checkpoint: "local", temperature: 1, topP: 1, maxTokens: 1,
+    reasoningRequested: run(`return ${call[1]};`, { runtime: state, ...caps }) as boolean,
+    reasoningStyle: state.reasoningStyle,
+    reasoningEffort: state.reasoningEffort,
+    reasoningEffortLevels: state.reasoningEffortLevels,
+    clampReasoningEffort: (effort, levels) => caps.clampReasoningEffortToLevels(effort, levels, state.reasoningEffortDefault),
+  });
+  return { enableThinking, reasoningEffort };
+}
+const RESEARCH = ["features/chat/api/chat-adapter.ts", "features/chat/components/research-activity-panel.tsx"];
+
+async function adopt(style: string, levels: string[], saved = {}) {
   useChatRuntimeStore.setState(useChatRuntimeStore.getInitialState(), true);
   await useChatRuntimeStore.getState().hydratePersistedSettings();
   assert.equal(await tryAdoptServerActiveModel({ status: {
@@ -52,9 +68,9 @@ async function adopt(style: string, levels: string[]) {
   } } as Parameters<typeof tryAdoptServerActiveModel>[0]), true);
   const store = useChatRuntimeStore.getState();
   store.setActiveThreadId("old");
-  store.applyThreadScopedSettings("old", { reasoningEnabled: false });
+  store.applyThreadScopedSettings("old", { reasoningEnabled: false, ...saved });
   const state = useChatRuntimeStore.getState();
-  assert.equal(state.reasoningEnabled, false);
+  assert.equal(state.reasoningEnabled, "reasoningEnabled" in saved);
   return state;
 }
 
@@ -72,6 +88,26 @@ test("models with an off level keep thinking off", async () => {
   const plain = await adopt("enable_thinking", []);
   assert.deepEqual(requestFields(plain), { thinking: { type: "disabled" } });
   assert.deepEqual(countFields(plain), { enable_thinking: false });
+});
+
+test("Deep Research sends the level the chat request sends", async () => {
+  const cases = [
+    { levels: ["low", "medium", "high"], saved: {}, sent: "medium" },
+    { levels: ["low", "medium", "high"], saved: { reasoningEffort: "none" }, sent: "low" },
+    { levels: ["none", "low", "high"], saved: { reasoningEffort: "none" }, sent: "none" },
+    { levels: ["none", "low", "high"], saved: { reasoningEffort: "none", reasoningEnabled: true }, sent: "none" },
+  ] as const;
+  for (const { levels, saved, sent } of cases) {
+    const state = await adopt("reasoning_effort", [...levels], saved);
+    assert.deepEqual(requestFields(state), { reasoning_effort: sent });
+    for (const file of RESEARCH) {
+      assert.deepEqual(researchFields(file, state), { enableThinking: undefined, reasoningEffort: sent });
+    }
+  }
+  const gated = await adopt("enable_thinking_effort", ["low", "high"]);
+  for (const file of RESEARCH) {
+    assert.deepEqual(researchFields(file, gated), { enableThinking: false, reasoningEffort: undefined });
+  }
 });
 
 test("an effort provider with an off level stays off", () => {
