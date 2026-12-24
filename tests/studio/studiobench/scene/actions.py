@@ -603,9 +603,6 @@ OWN_TURN_STOP_POLL_MS = 500
 OWN_TURN_START_POLL_MS = 200
 OWN_TURN_POLL_MS = OWN_TURN_START_POLL_MS + OWN_TURN_STOP_POLL_MS
 
-# A new turn shows as running within about this; with less left than that, sending it cannot be measured.
-OWN_TURN_START_MIN_MS = 100
-
 # Total reserved out of the drain wait. The drain loop tests its deadline at the top, so
 # `stop_generation` also re-checks the clock before committing to a turn.
 OWN_TURN_RESERVE_MS = OWN_TURN_FIXED_MS + OWN_TURN_POLL_MS
@@ -768,7 +765,9 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
                 f"the {OWN_TURN_RESERVE_MS}ms it then takes to start, stop and remove a turn of "
                 "our own. Stopping it would permanently truncate the reply the rest of the film "
                 "and the final census measure, so nothing was stopped. Lower --stream-tail-chars "
-                "or move this slot past the drain"
+                "or move this slot past the drain",
+                # No wait at all: the slot opened too late for any reply to drain in it.
+                slot_missed = drain_ms <= 0,
             )
         # Re-check the reserve: once Enter is pressed the turn cannot be abandoned.
         if remaining_ms() < OWN_TURN_RESERVE_MS:
@@ -786,7 +785,7 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
     ctx.page.fill('textarea[aria-label="Message input"]', OWN_TURN_TEXT)
     ctx.page.wait_for_timeout(80)
     # Last look at the clock: a slow machine can open this slot late, and after Enter there is no way back.
-    needed_ms = OWN_TURN_START_MIN_MS + OWN_TURN_FIXED_AFTER_SEND_MS + OWN_TURN_STOP_POLL_MS
+    needed_ms = OWN_TURN_FIXED_AFTER_SEND_MS + OWN_TURN_POLL_MS
     left_ms = remaining_ms()
     if left_ms < needed_ms:
         ctx.page.fill('textarea[aria-label="Message input"]', "")

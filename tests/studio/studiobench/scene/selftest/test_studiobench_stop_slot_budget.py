@@ -438,7 +438,7 @@ def test_nothing_running_at_the_slot_still_gets_its_throwaway_turn(monkeypatch, 
     assert page.elapsed_ms <= stop.budget_ms
 
 
-@pytest.mark.parametrize("left_ms", [200, 1_000, 1_700, 1_850])
+@pytest.mark.parametrize("left_ms", [200, 1_000, 1_700, 1_850, 1_930])
 def test_a_slot_opened_too_late_is_a_missed_slot_and_sends_nothing(monkeypatch, left_ms):
     """The runner hands over what is left of a slot it opened late. That is machine speed, so it counts against the
     missed slots, not as an action the app could not do."""
@@ -448,6 +448,19 @@ def test_a_slot_opened_too_late_is_a_missed_slot_and_sends_nothing(monkeypatch, 
     assert result.slot_missed is True, result.reason
     assert page.keyboard.pressed == [] and page.messages == 2, "a turn was sent into the next slot"
     assert page.composer == "", "text left behind turns the Send button of the next action on"
+
+
+@pytest.mark.parametrize(
+    "left_ms, missed",
+    [(200, True), (OWN_TURN_RESERVE_MS, True), (OWN_TURN_RESERVE_MS + 500, False)],
+)
+def test_a_reply_still_streaming_is_a_missed_slot_only_with_no_time_to_wait(
+    monkeypatch, left_ms, missed
+):
+    result, page = _run(monkeypatch, budget_ms = left_ms, drain_after_ms = 60_000.0)
+
+    assert result.ran is False and result.slot_missed is missed, result.reason
+    assert page.keyboard.pressed == [] and page.clicked == 0
 
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
