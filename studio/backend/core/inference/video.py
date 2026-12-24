@@ -20221,6 +20221,13 @@ class VideoBackend:
                     continuation = _resolved_inputs.continuation
                     shift = _resolved_inputs.flow_shift
                     audio_shift = _resolved_inputs.audio_flow_shift
+                from .video_ltx2_frame_rows import frame_rows, frame_rows_enabled
+
+                ltx2_rows = (
+                    first_pil is not None
+                    and fam.name in ("ltx-2", "ltx-2.5")
+                    and frame_rows_enabled()
+                )
                 frames = snap_num_frames(fam, num_frames or fam.default_num_frames)
                 validate_video_fps(fam, fps)
                 out_fps = (
@@ -20525,7 +20532,8 @@ class VideoBackend:
                         text_encoder_quant = getattr(state, "text_encoder_quant", None),
                         fps = out_fps if getattr(fam, "has_audio", False) else None,
                         conditioning = conditioning,
-                        first_frame = first_pil is not None,
+                        # "rows": the peaks recorded with one row per token are up to 2 GiB higher
+                        first_frame = "rows" if ltx2_rows else first_pil is not None,
                         last_frame = last_pil is not None,
                         references = len(references or ()),
                         cfg = bool(getattr(fam, "supports_cfg", True))
@@ -20819,6 +20827,8 @@ class VideoBackend:
                     if bg_eager:
                         # LTX-2 i2v passes a per-token timestep (t2v: per sample), so it must not seed the compile.
                         i2v_swap.enter_context(bg_compile.no_record())
+                if ltx2_rows:
+                    i2v_swap.enter_context(frame_rows(getattr(state.pipe, "transformer", None)))
                 if fam.name in COSMOS3_FAMILIES:
                     from .video_cosmos3 import seam_safe_tile_strides
                     from .video_i2v import offload_vae_after_encode
