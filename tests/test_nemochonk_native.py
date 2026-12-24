@@ -445,6 +445,18 @@ def test_a_one_token_document_is_split_off(checkpoint, masked):
     assert (rows - torch.cat([expected[:1], expected])).abs().max() < 1e-12
 
 
+def test_packed_rows_return_their_hidden_states(checkpoint):
+    model, ids = load(checkpoint[1]), checkpoint[2]
+    positions = torch.cat([torch.arange(12), torch.arange(TOKENS - 12)])[None]
+    kwargs = dict(output_hidden_states = True, use_cache = False)
+    with torch.no_grad():
+        got = model(ids, position_ids = positions, **kwargs).hidden_states
+        alone = [model(part, **kwargs).hidden_states for part in (ids[:, :12], ids[:, 12:])]
+    assert len(got) == len(alone[0]) == len(model.model.layers) + 1
+    for rows, first, second in zip(got, *alone):
+        assert (rows - torch.cat([first, second], 1)).abs().max() < 1e-12
+
+
 def test_generate_from_embeddings_and_from_an_earlier_cache(checkpoint):
     model, ids = load(checkpoint[1]), checkpoint[2][:, :20]
     kwargs = dict(max_new_tokens = 6, do_sample = False, eos_token_id = None, pad_token_id = 0)

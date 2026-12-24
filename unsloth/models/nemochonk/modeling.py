@@ -489,9 +489,11 @@ class NemoChonkExperts(nn.Module):
             from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear
             _count("experts_mxfp4")
             out = mxfp4_grouped_linear(rows, param, counts)
-        elif rows.is_cuda and hasattr(torch, "_grouped_mm") and rows.dtype != torch.float64:
+        elif rows.is_cuda and rows.dtype != torch.float64:
+            # Not torch._grouped_mm itself: torch 2.8 raises on cards other than sm90, older ones do not have it.
+            from unsloth_zoo.temporary_patches.moe_utils import native_moe_grouped_mm
             _count("experts_grouped")
-            out = torch._grouped_mm(rows, param.to(rows.dtype).transpose(1, 2), offs = offsets)
+            out = native_moe_grouped_mm(rows, param.to(rows.dtype).transpose(1, 2), offsets)
         else:
             _count("experts_loop")
             parts = torch.split(rows, counts.tolist())
@@ -781,7 +783,7 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
             if bool(restarts.any()):
                 segments = sequence_segments(position_ids, attention_mask, b, t)
                 if segments is not None:
-                    return self._forward_documents(segments, inputs_embeds)
+                    return self._forward_documents(segments, inputs_embeds, output_hidden_states)
         if use_cache and cache is None:
             cache = NemoChonkCache(len(self.layers))
         if attention_mask is not None and attention_mask.dim() != 2:
@@ -806,7 +808,12 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
             **{_CACHE_NAME: cache},
         )
 
-    def _forward_documents(self, segments, inputs_embeds):
+    def _forward_documents(
+        self,
+        segments,
+        inputs_embeds,
+        output_hidden_states = None,
+    ):
         from unsloth.utils.packing import relayout_groups
 
         b, t, d = inputs_embeds.shape
@@ -821,13 +828,21 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
             index = index.to(flat.device)
             valid = index >= 0
             out = self.forward(
-                inputs_embeds = flat[index.clamp(min = 0)], attention_mask = valid.long(), use_cache = False
-            ).last_hidden_state
+                inputs_embeds = flat[index.clamp(min = 0)],
+                attention_mask = valid.long(),
+                use_cache = False,
+                output_hidden_states = output_hidden_states,
+            )
             where.append(index[valid])
-            parts.append(out[valid])
-        parts = torch.cat(parts)
-        full = parts.new_zeros(b * t, d).index_put((torch.cat(where),), parts)
-        return BaseModelOutputWithPast(last_hidden_state = full.view(b, t, d))
+            parts.append([x[valid] for x in (out.last_hidden_state, *(out.hidden_states or ()))])
+        where = (torch.cat(where),)
+        full = [
+            x.new_zeros(b * t, d).index_put(where, x).view(b, t, d)
+            for x in map(torch.cat, zip(*parts))
+        ]
+        return BaseModelOutputWithPast(
+            last_hidden_state = full[0], hidden_states = tuple(full[1:]) or None
+        )
 
 
 class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
