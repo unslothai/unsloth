@@ -173,6 +173,12 @@ import {
 } from "../utils/model-lifecycle-gate";
 import { shouldAdvanceQueuedSettingsEpoch } from "../utils/queued-settings-epoch";
 import { prefillLabelShown, withPrefillFit } from "../lib/generation-progress";
+import {
+  ALWAYS_ALLOW_KEY,
+  loadAlwaysAllowed,
+  saveAlwaysAllowed,
+  withSavedAlwaysAllowed,
+} from "../utils/always-allow-storage";
 import { adoptFirstTurnConfirmations } from "../utils/adopt-first-turn-confirmations";
 import type { MmprojFallbackReason } from "../types/api";
 import type {
@@ -3388,7 +3394,8 @@ type ChatRuntimeStore = {
   /** Whether the bypass warning dialog is open. Lifted out of the composer menu so confirming
    *  it does not leave the menu frozen. */
   bypassConfirmOpen: boolean;
-  /** Tool name -> app connection it was allowed on ("" for non-app tools). */
+  /** Tool name -> app connection it was allowed on ("" for non-app tools). Built-in tools' grants
+   *  are saved with their chat's scope; see always-allow-storage. */
   alwaysAllowToolsBySession: Map<string, Map<string, string>>;
   /** Calls paused for allow/deny, keyed by scoped frontend tool-call id. Each carries the
    *  backend `approvalId` and the run's `sessionId` so the exact call resolves;
@@ -5660,7 +5667,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   chatFullAccessThreadByRunId: {},
   sandboxLevel: loadSandboxLevel(),
   bypassConfirmOpen: false,
-  alwaysAllowToolsBySession: new Map<string, Map<string, string>>(),
+  alwaysAllowToolsBySession: loadAlwaysAllowed(),
   toolConfirmations: {},
   webFetchToolsEnabled: loadBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, false),
   ragEnabled: false,
@@ -8640,12 +8647,28 @@ const unsubscribeMcpToolCallCap = useChatRuntimeStore.subscribe(
   reconcileMcpToolCallCap,
 );
 const unsubscribeModelPills = useChatRuntimeStore.subscribe(reconcileModelPills);
+const isTemporaryChat = (threadId: string) => temporaryChatSettings.has(threadId);
+const unsubscribeAlwaysAllow = useChatRuntimeStore.subscribe((state, previous) => {
+  if (state.alwaysAllowToolsBySession !== previous.alwaysAllowToolsBySession) {
+    saveAlwaysAllowed(state.alwaysAllowToolsBySession, isTemporaryChat);
+  }
+});
+// A grant taken back in one window must not be written back by another.
+function adoptAlwaysAllowed(event: StorageEvent): void {
+  if (event.key !== null && event.key !== ALWAYS_ALLOW_KEY) return;
+  useChatRuntimeStore.setState((state) => ({
+    alwaysAllowToolsBySession: withSavedAlwaysAllowed(state.alwaysAllowToolsBySession, isTemporaryChat),
+  }));
+}
+if (typeof window !== "undefined") window.addEventListener("storage", adoptAlwaysAllowed);
 if (import.meta.hot) {
   import.meta.hot.dispose(unsubscribeServedWindows);
   import.meta.hot.dispose(unsubscribeServedWindowMax);
   import.meta.hot.dispose(unsubscribeHfTokenMirror);
   import.meta.hot.dispose(unsubscribeMcpToolCallCap);
   import.meta.hot.dispose(unsubscribeModelPills);
+  import.meta.hot.dispose(unsubscribeAlwaysAllow);
+  import.meta.hot.dispose(() => window.removeEventListener("storage", adoptAlwaysAllowed));
   import.meta.hot.dispose(() => {
     window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
     window.removeEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);

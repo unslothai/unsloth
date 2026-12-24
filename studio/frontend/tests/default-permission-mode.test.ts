@@ -27,6 +27,7 @@ type Runtime = typeof import("../src/features/chat/stores/chat-runtime-store.ts"
 
 const MODE_KEY = "unsloth_chat_permission_mode";
 const FULL_KEY = "unsloth_chat_full_access_saved";
+const ALWAYS_KEY = "unsloth_chat_always_allow";
 const CHAT = "chat-open-in-settings";
 
 async function load(name: string) {
@@ -217,6 +218,7 @@ test("Reset preferences forgets a saved Full access and its banner choice", asyn
     list.includes(`"${FULL_ACCESS_BANNER_HIDDEN_KEY}"`),
     "banner choice survives a reset",
   );
+  assert.ok(list.includes(`"${ALWAYS_KEY}"`), "Always allow survives a reset");
 });
 
 test("Settings shows the saved default, and can save the open chat's own level as the default", async () => {
@@ -299,6 +301,7 @@ test("the Full access banner's Learn more opens the sandboxing docs", async () =
 });
 
 test("asking again takes back Always allow", async () => {
+  browser.store.delete(ALWAYS_KEY);
   const state = await load("ask-forgets-always-allow");
   const remembered = () => [...state().alwaysAllowToolsBySession.keys()].sort();
   const allow = () => {
@@ -331,6 +334,7 @@ test("asking again takes back Always allow", async () => {
 });
 
 test("Always allow holds when pressed while asking, and through every looser level", async () => {
+  browser.store.delete(ALWAYS_KEY);
   const state = await load("always-allow-holds");
   open(state, "chat-a");
   state().setPermissionMode("ask");
@@ -341,6 +345,7 @@ test("Always allow holds when pressed while asking, and through every looser lev
 });
 
 test("Ask takes back Always allow in the open chat and its side chats together, and in no other chat", async () => {
+  browser.store.delete(ALWAYS_KEY);
   const state = await load("ask-with-side-chats");
   open(state, "main");
   const shared = ["side-1", "side-2", undefined].map((id) => state.module.shareLevelWithSideChat(() => id));
@@ -387,6 +392,7 @@ test("a level picked for the open chat ends its side chat's own Full access, and
 });
 
 test("a side chat started in a used tab is allowed nothing the last one was", async () => {
+  browser.store.delete(ALWAYS_KEY);
   const state = await load("side-chat-reused-tab");
   open(state, "main");
   for (const threadId of ["side", "main"]) {
@@ -407,4 +413,57 @@ test("picking Ask while already on Ask reaches the store", async () => {
     await readSrcAsync("features/chat/permission-mode-select.tsx"),
     /if \(option\.value === permissionMode && option\.value !== "ask"\) return;/,
   );
+});
+
+test("Always allow for a built-in tool holds in its chat after a restart, and Ask still takes it back", async () => {
+  browser.store.delete(ALWAYS_KEY);
+  const state = await load("always-allow-saved");
+  state().allowToolAlways("project:chat-a", "read_file");
+  state().allowToolAlways("_default:chat-b", "terminal");
+
+  const restarted = await load("always-allow-restarted");
+  assert.deepEqual(
+    [...restarted().alwaysAllowToolsBySession].map(([scope, tools]) => [scope, [...tools]]),
+    [["project:chat-a", [["read_file", ""]]], ["_default:chat-b", [["terminal", ""]]]],
+  );
+  open(restarted, "chat-a");
+  restarted().setPermissionMode("ask");
+  restarted.module.forgetChatPermissions("chat-b");
+  assert.equal(browser.store.has(ALWAYS_KEY), false);
+  assert.equal((await load("always-allow-taken-back"))().alwaysAllowToolsBySession.size, 0);
+});
+
+test("app tools, chats with no id yet and temporary chats are allowed only until Studio closes", async () => {
+  browser.store.delete(ALWAYS_KEY);
+  const state = await load("always-allow-unsaved");
+  state().setActiveThreadId("temp");
+  state().applyThreadScopedSettings("temp", null, { temporary: true });
+  state().allowToolAlways("_default:temp", "terminal");
+  state().allowToolAlways("_default", "terminal");
+  state().allowToolAlways("project-1", "terminal");
+  state().allowToolAlways("_default:chat-a", "mcp__cafe__send", "conn-a");
+  state().allowToolAlways("_default:chat-a", "mcp__cafe__list");
+  assert.equal(state().alwaysAllowToolsBySession.size, 4);
+  assert.equal(browser.store.has(ALWAYS_KEY), false);
+});
+
+test("a grant taken back in another window is not written back, and unreadable storage allows nothing", async () => {
+  browser.store.delete(ALWAYS_KEY);
+  const state = await load("always-allow-windows");
+  state().allowToolAlways("_default:chat-a", "terminal");
+  state().allowToolAlways("_default:chat-a", "mcp__cafe__send", "conn-a");
+  browser.store.delete(ALWAYS_KEY);
+  browser.fireWindowEvent("storage", { key: ALWAYS_KEY, newValue: null });
+  assert.deepEqual(
+    [...(state().alwaysAllowToolsBySession.get("_default:chat-a") ?? [])],
+    [["mcp__cafe__send", "conn-a"]],
+  );
+  state().allowToolAlways("_default:chat-b", "python");
+  assert.equal(browser.store.get(ALWAYS_KEY), '[["_default:chat-b",["python"]]]');
+
+  for (const bad of ["{", "{}", '[["_default",["terminal"]],["a:b",[1]],["a:b","terminal"],7]']) {
+    browser.store.set(ALWAYS_KEY, bad);
+    assert.equal((await load(`always-allow-bad-${bad.length}`))().alwaysAllowToolsBySession.size, 0);
+  }
+  browser.store.delete(ALWAYS_KEY);
 });
