@@ -7107,6 +7107,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "Native sd.cpp execution mode: server (resident sd-server) | oneshot "
         "(per-image sd-cli) | null (diffusers engine)",
     )
+    parses_prompt_attention: Optional[bool] = Field(
+        None,
+        description = "Native sd.cpp engine only: whether it reads (word:1.2) and [word] in the loaded model's prompts "
+        "as weights (true) or as plain text (false). Null on the other engines and when nothing is loaded.",
+    )
     fallback_reason: Optional[str] = Field(
         None,
         description = "Why diffusers was chosen over the native sd.cpp engine (null when none)",
