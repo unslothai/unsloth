@@ -4437,6 +4437,10 @@ def _dequantize_routed_linear_(module):
     if isinstance(module, _UnslothNVFP4Linear):
         return module.dequantize_()
     if getattr(module, "_unsloth_compressed_tensors_fp8", False):
+        if "_unsloth_fp8_lora" in module.__dict__:
+            # As in _UnslothNVFP4Linear.dequantize_: the int8 base's master comes back before the layer goes dense.
+            from unsloth.kernels.fp8_lora import detach_fp8_lora_base
+            detach_fp8_lora_base(module)
         module.__dict__.pop("forward", None)
         module.__dict__.pop("_apply", None)
         module._unsloth_compressed_tensors_fp8 = False
