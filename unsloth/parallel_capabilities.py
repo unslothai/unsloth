@@ -1154,7 +1154,6 @@ _MOE_PP_BLOCK_COMPILE = {
         "[1f1b|gpipe]"
     ),
 }
-# Two stages with checkpointing, eager and block compiled (aot_eager on CPU ranks, inductor in the NCCL test).
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
 _MOE_PP2_COMPILED = (
     "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_block_compiled_trainer_matches_one_process"

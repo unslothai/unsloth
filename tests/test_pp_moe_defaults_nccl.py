@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A mixture-of-experts LoRA / QLoRA run that leaves everything at its default (offloaded gradient checkpointing,
-compiled blocks) over two GPUs (UNSLOTH_PARALLEL=pp=2) against the same run on one GPU. NCCL, fp32, tiny checkpoints."""
 
 import os
 import sys
@@ -25,7 +23,6 @@ needs_two_gpus = pytest.mark.skipif(
 @pytest.mark.parametrize("family", FAMILIES)
 def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
     four = CASES[case].get("four", 0)
-    # Not compiled: older torch, and a 4-bit Qwen3-MoE without bf16 (loaded in forced float32, on one GPU too).
     bf16 = torch.cuda.is_bf16_supported(including_emulation = False)
     compiles = BLOCKS and (bf16 or not (four and family == "qwen3_moe"))
     path = str(tmp_path / "model")
@@ -33,17 +30,14 @@ def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
     for aux in (True, False) if family == "qwen3_moe" else (True,):
         [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux, gpus = "0")
         two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, gpus = "0,1")
-        # Gradients: first step only, at identical weights. Qwen3-MoE on 2x RTX 3090 (bf16), worst tensor: 0.6%, and 1.4%
-        # on one GPU with against without compiled layers. After three updates 4.3% and 3.0%: rounding that grew.
+        # Gradients at the first step only, at identical weights: rounding grew to 4.3% after three updates.
         for res in two:
             assert res["memory"] == "unsloth_offload", res["memory"]  # the default stays on
             if compiles:
                 assert res["compiled"] == "block", res["compiled"]
                 [blocks] = res["blocks"].values()
                 [alone] = one["blocks"].values()
-                if alone[
-                    "fallback"
-                ]:  # a layer that does not compile on one GPU either trains without it on both
+                if alone["fallback"]:
                     assert blocks["fallback"] == 2, (alone, blocks)
                 else:
                     assert blocks["compiled"] == 2 and not blocks["fallback"], blocks

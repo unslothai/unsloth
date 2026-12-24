@@ -1760,19 +1760,13 @@ def _no_output_capture(layer):
 _HIDDEN_STATES_EXPOSED = [False]
 
 
-# Objects whose `router_logits` (a list, or None: not collecting) a router's hook appends to: pipeline stages.
 ROUTER_COLLECTORS = weakref.WeakSet()
 _NO_SCRATCH = contextlib.nullcontext()
 
 
 @contextlib.contextmanager
 def _router_scratch(layer):
-    """One compiled block call with its router logits in an empty list of its own, moved to the real list after it.
-
-    The hook is traced into the block: on the real list Dynamo guards its length (one graph per layer index), and a
-    checkpoint recompute, which runs after the stage stopped collecting, would take a graph without that output and
-    save other tensors than the forward pass did (CheckpointError). So a recompute gets the forward's layout back,
-    and its logits, like those of the trial call, are dropped."""
+    """Scratch list for router logits: Dynamo guards a real list's length; recomputes must keep the forward's layout."""
     recompute = torch._C._current_graph_task_id() != -1
     hosts = [(host, host.router_logits) for host in list(ROUTER_COLLECTORS)]
     if not recompute:
@@ -5627,9 +5621,7 @@ def _materialise_mask(layout, causal, batch, seq_len, device):
     return mask
 
 
-# On a block's input: (mask layout, mask flags, *_SEEN records) its forward pass without a mask ran with. A checkpoint
-# recompute gets the same input back, but the layer's own record may be of a later batch by then (pipeline stages run
-# several micro-batches forward before the first one's backward), and another mask saves other tensors (CheckpointError).
+# Replay record of a block's forward (mask layout, mask flags, *_SEEN): a recompute may see a later batch's (CheckpointError).
 _MASK_REPLAY = "_unsloth_block_mask_replay"
 _SEEN_RECORDS = (_INTERVALS_SEEN, _SEGMENTS_SEEN)
 
