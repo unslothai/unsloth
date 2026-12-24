@@ -124,7 +124,7 @@ test("status walks off, sign-in, failure and connected", () => {
     probe: {
       ok: false,
       toolCount: 0,
-      error: "Sign in to this app first: open Settings > Apps & Skills and choose Sign in.",
+      error: "Sign in to this app first: open Settings > Apps, MCP & Skills and choose Sign in.",
       checkedAt: 1,
     },
   });

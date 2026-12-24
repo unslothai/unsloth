@@ -41,6 +41,7 @@ from core.inference.tool_call_parser import (
     NUDGE_TOOL_CALLS_STATUS,
     StreamingMarkupStripper,
     TOOL_XML_SIGNALS,
+    answered_before_tools,
     is_reprompt_repeat,
     is_short_intent_without_action,
     parse_tool_calls_from_text,
@@ -1277,6 +1278,7 @@ def run_safetensors_tool_loop(
                     and (browser_turns or not already_acted)
                     and not is_reprompt_repeat(intent_text, last_reprompt_text)
                     and is_short_intent_without_action(intent_text, shown = bool(visible_intent_text))
+                    and (visible_intent_text or not answered_before_tools(conversation))
                     # Markup stripped first: a call fenced inside <tool_call> is not an answer.
                     and not _has_answer_artifact(
                         strip_tool_markup(

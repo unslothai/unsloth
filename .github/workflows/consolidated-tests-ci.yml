@@ -253,6 +253,7 @@ jobs:
             tests/saving/test_export_api_surface.py \
             tests/saving/test_openvino_export.py \
             tests/saving/test_export_dispatch.py \
+            tests/saving/test_ollama_modelfile_trained_template.py \
             tests/saving/test_imatrix_export.py \
             tests/saving/test_gguf_single_pass_export.py \
             tests/saving/test_offline_gguf_vlm_tokenizer_7481.py \
@@ -342,6 +343,7 @@ jobs:
             tests/saving/test_export_api_surface.py \
             tests/saving/test_openvino_export.py \
             tests/saving/test_export_dispatch.py \
+            tests/saving/test_ollama_modelfile_trained_template.py \
             tests/saving/test_imatrix_export.py \
             tests/saving/test_gguf_single_pass_export.py \
             tests/saving/test_offline_gguf_vlm_tokenizer_7481.py \
