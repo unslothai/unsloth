@@ -16,7 +16,7 @@ TEXTS = ["a", "big red square big blue square a red", "red square"]
 RATE_LIMIT = "429 Too Many Requests"
 
 
-def _saved_model(tmp_path):
+def _saved_model(tmp_path, last = None):
     from sentence_transformers import SentenceTransformer
     from sentence_transformers.models import Normalize, Pooling, Transformer
     from transformers import BertConfig, BertModel, BertTokenizerFast
@@ -41,7 +41,11 @@ def _saved_model(tmp_path):
     BertModel(config).eval().save_pretrained(folder)
     BertTokenizerFast(vocab_file = str(vocab)).save_pretrained(folder)
     SentenceTransformer(
-        modules = [Transformer(str(folder)), Pooling(16, pooling_mode = "mean"), Normalize()],
+        modules = [
+            Transformer(str(folder)),
+            Pooling(16, pooling_mode = "mean"),
+            last or Normalize(),
+        ],
         device = "cpu",
     ).save(str(folder))
     return folder
@@ -161,15 +165,30 @@ def test_relative_local_folder_keeps_a_normalize_that_has_no_folder(tmp_path, mo
 def test_a_folder_that_failed_to_download_is_not_replaced_by_defaults(
     tmp_path, monkeypatch, capsys, files_fail
 ):
-    folder = _saved_model(tmp_path)
-    (folder / "2_Normalize").mkdir(exist_ok = True)
-    (folder / "2_Normalize" / "config.json").write_text("{}", encoding = "utf-8")
+    from sentence_transformers.models import Dropout
+
+    folder = _saved_model(tmp_path, last = Dropout(0.5))
+    assert (folder / "2_Dropout" / "config.json").is_file()
     _serve_as_hub_repo(monkeypatch, folder, folders_fail = True, files_fail = files_fail)
 
     fast = _fast(REPO_ID, folder)
 
     assert _module_names(fast) == ["Transformer"]
-    assert f"Could not download module 2_Normalize: {RATE_LIMIT}" in capsys.readouterr().out
+    assert f"Could not download module 2_Dropout: {RATE_LIMIT}" in capsys.readouterr().out
+
+
+def test_an_unreachable_hub_keeps_normalize_with_a_warning(tmp_path, monkeypatch, capsys):
+    import sentence_transformers
+    from packaging.version import Version
+
+    folder = _saved_model(tmp_path)
+    stock = _stock_without_normalize_folder(folder)
+    _serve_as_hub_repo(monkeypatch, folder, files_fail = True)
+
+    _assert_normalized_like_stock(_fast(REPO_ID, folder), stock)
+    # Older load_dir_path returns the missing path, which Normalize.load handles without a warning.
+    if Version(sentence_transformers.__version__) >= Version("6.2.0"):
+        assert "Could not check the config of 2_Normalize" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("known_from", ["cached absence", "offline mode"])

@@ -2750,7 +2750,13 @@ class FastSentenceTransformer(FastModel):
                                 module_class, model_name, module_path, token, cache_dir, revision
                             )
                         except Exception as e:
-                            if load_error is None:
+                            if module_class is Normalize:
+                                # Its config only names feature keys, but without it no embedding is unit length.
+                                modules[name] = Normalize()
+                                print(
+                                    f"Unsloth Warning: Could not check the config of {module_path}, using the default Normalize: {load_error or e}"
+                                )
+                            elif load_error is None:
                                 print(
                                     f"Unsloth Warning: Failed to load module {name} ({class_ref}): {e}"
                                 )
