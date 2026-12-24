@@ -2306,17 +2306,22 @@ def _host_ngram_modules(model):
             ):
                 found.append(module)
         model.__dict__[_NGRAM_MODULES] = found
-    return [
-        m
-        for m in found
-        if _is_frozen_table(m.ngram_embedding) or _is_host_param(m.ngram_embedding.weight)
-    ]
+    return [m for m in found if _on_host(m.ngram_embedding)]
 
 
 def _is_frozen_table(module):
     """unsloth_zoo's parameter-free table (UnslothFrozenTableEmbedding): a GGUF's or a large checkpoint's n-gram rows,
     read from the mapped file on the host."""
     return getattr(module, "frozen_table_store", None) is not None
+
+
+def _on_host(table):
+    if not _is_frozen_table(table):
+        return _is_host_param(table.weight)
+    card = torch.device(_BACKEND.device_type, _BACKEND.current_device() or 0)
+    return not table.frozen_table_store.resident_on(
+        card
+    )  # on the card the lookup records like any other
 
 
 def _host_ngram_weights(model):
