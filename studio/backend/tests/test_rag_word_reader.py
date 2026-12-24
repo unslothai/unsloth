@@ -248,6 +248,14 @@ def test_a_merged_cell_with_nothing_above_it_is_an_ordinary_cell(tmp_path, rows,
     assert _table(tmp_path, *rows) == expected
 
 
+def test_text_hidden_under_a_merged_cell_is_not_read(tmp_path):
+    top = _cell("Region A", '<w:vMerge w:val="restart"/>')
+    hidden = _cell("Region A", _MERGED)
+    rows = [_row(top, _cell("1")), _row(hidden, _cell("2")), _row(hidden, _cell("3"))]
+    rows += [_row(_cell("Region B"), _cell("4")), _row(_cell("kept", _MERGED), _cell("5"))]
+    assert _table(tmp_path, *rows) == ["Region A | 1", " | 2", " | 3", "Region B | 4", "kept | 5"]
+
+
 def test_a_cell_merged_down_a_long_table_is_read_once(tmp_path):
     first = _row(_cell("Region", '<w:vMerge w:val="restart"/>'), _cell("0"))
     rest = [_row(_cell("", _MERGED), _cell(str(n))) for n in range(1, 1200)]

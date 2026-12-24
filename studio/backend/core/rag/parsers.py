@@ -1909,6 +1909,13 @@ def _docx_clamp_grid(tbl) -> None:
             budget = max(0, budget - clamped)
 
 
+def _docx_vertical_merge(tc) -> str | None:
+    """A vertical merge's part this cell is: "restart" for its top cell, "continue" below it, else None."""
+    node = tc.find(f"{_W}tcPr/{_W}vMerge")
+    value = None if node is None else node.get(_W + "val", "continue")
+    return value if value in ("restart", "continue") else None
+
+
 def _docx_table_rows(table) -> list[str]:
     """Cells joined by pipes, aligned to the layout grid; the locator splits anchors on pipes."""
     from docx.table import Table
@@ -1916,15 +1923,23 @@ def _docx_table_rows(table) -> list[str]:
 
     _docx_clamp_grid(table._tbl)
     rows: list[str] = []
+    merged_above: set[tuple[int, int]] = set()
     for row in table.rows:
         cells: list[str] = [""] * getattr(row, "grid_cols_before", 0)
         trailing: list[str] = []
+        merged: set[tuple[int, int]] = set()
         # Not row.cells: it looks up vertically merged cells in the row above, and raises if none lines up.
         for tc in row._tr.tc_lst:
             # Text before a nested table is the aligned field; the table and anything after it flatten below.
             field: list[str] = []
             after_table = False
-            for item in _docx_blocks(tc, table):
+            columns = (len(cells), tc.grid_span)
+            merge = _docx_vertical_merge(tc)
+            if merge:
+                merged.add(columns)
+            # Word shows only the top cell of a merge; text left in the cells below it is hidden.
+            hidden = merge == "continue" and columns in merged_above
+            for item in () if hidden else _docx_blocks(tc, table):
                 if isinstance(item, Table):
                     after_table = True
                     trailing.extend(_docx_table_rows(item))
@@ -1934,6 +1949,7 @@ def _docx_table_rows(table) -> list[str]:
                         (trailing if after_table else field).append(text)
             # Empty cells and the rest of a wide cell are kept so columns line up.
             cells.extend([" ".join(field), *[""] * (tc.grid_span - 1)])
+        merged_above = merged
         cells.extend([""] * getattr(row, "grid_cols_after", 0))
         if any(c.strip() for c in cells):
             rows.append(" | ".join(cells))
