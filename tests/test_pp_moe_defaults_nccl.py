@@ -33,8 +33,8 @@ def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
     for aux in (True, False) if family == "qwen3_moe" else (True,):
         [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux, gpus = "0")
         two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, gpus = "0,1")
-        # Qwen3-MoE on 2x RTX 3090 (bf16), worst tensor of the first / a later step: gradients 6e-3 / 4.3e-2, loss 2.4e-3.
-        # One GPU with against without compiled layers: 1.4e-2 / 3.0e-2, 1.0e-3. Rounding grows with each update.
+        # Gradients: first step only, at identical weights. Qwen3-MoE on 2x RTX 3090 (bf16), worst tensor: 0.6%, and 1.4%
+        # on one GPU with against without compiled layers. After three updates 4.3% and 3.0%: rounding that grew.
         for res in two:
             assert res["memory"] == "unsloth_offload", res["memory"]  # the default stays on
             if compiles:
@@ -50,7 +50,5 @@ def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
                     assert not blocks["recompile_limit"] + blocks["compile_error"], blocks
             assert (res["packed"] > 0) == bool(four)
             assert res["loss"] == pytest.approx(one["loss"], abs = 5e-3)
-        for step, want in one["grads"].items():
-            limit = 3e-2 if step == 0 else 6e-2
-            _close({**two[0]["grads"][step], **two[1]["grads"][step]}, want, limit)
+        _close({**two[0]["grads"][0], **two[1]["grads"][0]}, one["grads"][0], 3e-2)
         _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], 5e-3)
