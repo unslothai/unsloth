@@ -215,6 +215,22 @@ def test_16bit_local_base_is_still_passed_as_is(tmp_path):
     assert json.loads(pathlib.Path(gguf).read_text(encoding = "utf-8"))["base"] == base
 
 
+def test_a_newer_converter_replaces_only_the_converter_in_the_command(tmp_path):
+    import json
+
+    base = _local_checkpoint(tmp_path, "inkling2_bf16", quant = False)
+    os.remove(os.path.join(base, "model.safetensors"))
+    save = _writer(tmp_path, "raise SystemExit('the installed converter ran')", base = base)
+    newer = tmp_path / "newer" / "convert_lora_to_gguf.py"
+    newer.parent.mkdir()
+    # The adapter folder is the first argument, as for llama.cpp's own parser.
+    first = "import os, sys\nassert os.path.isdir(sys.argv[1]), sys.argv\n"
+    newer.write_text(first + _CONVERTER_READS_BASE, encoding = "utf-8")
+    save.__globals__["_newer_lora_gguf_converter"] = lambda *args: str(newer)
+    gguf = save(_Peft(), None, str(tmp_path / "export"), outtype = "q8_0")
+    assert json.loads(pathlib.Path(gguf).read_text(encoding = "utf-8"))["base"] == base
+
+
 class _GgufPeft(_Peft):
     """A LoRA model over a GGUF base: the config exists only in memory, and names no architecture."""
 

@@ -8080,7 +8080,8 @@ def _unsloth_save_lora_gguf(
                 cmd += ["--base-model-id", base_model_id]
             if loaded_via_remote_code:
                 cmd.append("--trust-remote-code")
-            converter = cmd[1] = _newer_lora_gguf_converter(converter, local_base, model)
+            slot = cmd.index(converter)
+            converter = cmd[slot] = _newer_lora_gguf_converter(converter, local_base, model)
 
             env = os.environ.copy()
             _apply_token_to_child_env(env, token, explicit = token_is_explicit)
