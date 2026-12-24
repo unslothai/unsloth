@@ -6,10 +6,12 @@ quantisation, compile or offload, so GGUF / single-file / hosted-quantized loads
 
 from __future__ import annotations
 
+import contextvars
 import json
 import math
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -420,27 +422,81 @@ _H3_CURVE_REPLACED = re.compile(
 def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
     """The first module an H3 LoRA in ``files`` adapts that the hosted curve-form denoiser replaces, else None.
     Reads tensor names from the safetensors header only; an unreadable file is left for the load to report."""
-    known = _A_SUFFIXES + _B_SUFFIXES
+    from .diffusion_lora import lora_file_keys
+
     for path in filter(None, files):
         try:
-            from safetensors import safe_open
-            with safe_open(str(path), framework = "pt", device = "cpu") as f:
-                keys = list(f.keys())
+            keys = lora_file_keys(str(path))
         except Exception:  # noqa: BLE001
             continue
-        for key in keys:
-            hit = next((s for s in known if key.endswith(s)), None)
-            if hit is None:
-                continue
-            name = key[: -len(hit)]
-            for prefix in _PREFIXES:
-                if name.startswith(prefix):
-                    name = name[len(prefix) :]
-                    break
-            name = h3_kohya_module(name) or name
-            if _H3_CURVE_REPLACED.search(name):
-                return name
+        name = _curve_replaced_module(keys)
+        if name is not None:
+            return name
     return None
+
+
+def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
+    known = _A_SUFFIXES + _B_SUFFIXES
+    for key in keys:
+        hit = next((s for s in known if key.endswith(s)), None)
+        if hit is None:
+            continue
+        name = key[: -len(hit)]
+        for prefix in _PREFIXES:
+            if name.startswith(prefix):
+                name = name[len(prefix) :]
+                break
+        name = h3_kohya_module(name) or name
+        if _H3_CURVE_REPLACED.search(name):
+            return name
+    return None
+
+
+# A plan answers a click in the page, and huggingface_hub lists a repo without a time limit of its own.
+_HUB_PLAN_SECONDS = 15.0
+_HUB_PLAN_READERS = threading.BoundedSemaphore(8)
+
+
+def _hub_curve_replaced_target(
+    loras: Any, family: Optional[str], hf_token: Optional[str]
+) -> Optional[str]:
+    """``h3_curve_replaced_target`` of the files the load will fetch, read from their headers on the Hub (a cached copy
+    may be older). Raises when a header cannot be read, or not in time."""
+    from .diffusion_lora import lora_file_keys, lora_sources
+
+    slots = _HUB_PLAN_READERS
+    out: dict[str, Any] = {}
+
+    def read() -> None:
+        try:
+            names = (
+                _curve_replaced_module(lora_file_keys(source, hf_token))
+                for source in lora_sources(loras, family = family, hf_token = hf_token)
+            )
+            out["target"] = next(filter(None, names), None)
+        except Exception as exc:  # noqa: BLE001 - raised below, on the caller's thread
+            out["error"] = exc
+        finally:
+            slots.release()
+
+    deadline = time.monotonic() + _HUB_PLAN_SECONDS
+    stalled = f"the Hub did not answer within {_HUB_PLAN_SECONDS:.0f} s"
+    if not slots.acquire(timeout = _HUB_PLAN_SECONDS):
+        raise TimeoutError(stalled)
+    # Daemon: a stalled connection holds up neither the plan nor Studio's exit.
+    context = contextvars.copy_context()
+    reader = threading.Thread(target = context.run, args = (read,), name = "h3-lora-plan", daemon = True)
+    try:
+        reader.start()
+    except BaseException:
+        slots.release()
+        raise
+    reader.join(max(0.0, deadline - time.monotonic()))
+    if "error" in out:
+        raise out["error"]
+    if "target" not in out:
+        raise TimeoutError(stalled)
+    return out["target"]
 
 
 def side_branch_transformer_quant(
@@ -458,6 +514,12 @@ def side_branch_transformer_quant(
     hit = h3_curve_replaced_target(
         p for e in resolved for p in (e[1], e[3] if len(e) > 3 else None)
     )
+    return _quant_for_target(fam, transformer_quant, hit)
+
+
+def _quant_for_target(
+    fam: Any, transformer_quant: Optional[str], hit: Optional[str]
+) -> Optional[str]:
     if hit is None:
         return transformer_quant
     if _precision_unset(transformer_quant):
@@ -475,28 +537,50 @@ def planned_side_branch_quant(
     loras: Any,
     *,
     hf_token: Optional[str],
-    local_files_only: bool = True,
+    local_files_only: Optional[bool] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> Optional[str]:
-    """``side_branch_transformer_quant`` for a download plan, made before the denoiser shards are planned. The
-    adapters are resolved (cache only unless ``local_files_only`` is False); one that cannot be resolved yet has
-    unknown targets, so an unset precision plans the released denoiser, which every target can ride on."""
+    """``side_branch_transformer_quant``, made before the denoiser shards are planned.
+
+    ``local_files_only`` None: a download plan, which fetches no adapter and reads the Hub header of each instead. With
+    no answer the cached copies decide; without those the targets are unknown, so an unset precision plans the released
+    denoiser, which every target can ride on. True / False: a load, whose adapters are resolved here. One it cannot
+    have ends it now, not after the denoiser's download."""
     if not (side_branch_enabled(fam) and getattr(fam, "modular_workflow", None)):
         return transformer_quant
     if not (
         _precision_unset(transformer_quant) or str(transformer_quant).strip().lower() == "int8"
     ):
         return transformer_quant
+    planning = local_files_only is None
+    family = getattr(fam, "name", None)
+    hub_error: Optional[Exception] = None
+    if planning:
+        from .hub_reachability import offline_mode
+        if not offline_mode():
+            try:
+                hit = _hub_curve_replaced_target(active_specs(loras), family, hf_token)
+            except Exception as exc:  # noqa: BLE001 - the cached copies decide
+                hub_error = exc
+            else:
+                return _quant_for_target(fam, transformer_quant, hit)
     try:
         resolved = resolve(
             active_specs(loras),
-            family = getattr(fam, "name", None),
+            family = family,
             hf_token = hf_token,
             cancel_event = cancel_event,
-            local_files_only = local_files_only,
+            local_files_only = True if planning else local_files_only,
             expert_pair = bool(getattr(fam, "is_moe", False)),
         )
-    except Exception:  # noqa: BLE001 - not cached (or unresolvable): the load resolves and reports it
+    except Exception:
+        if not planning:
+            raise
+        from .diffusion_lora import lora_refusal
+
+        refusal = None if hub_error is None else lora_refusal(hub_error)
+        if refusal is not None:
+            raise refusal from hub_error
         return "none" if _precision_unset(transformer_quant) else transformer_quant
     return side_branch_transformer_quant(fam, transformer_quant, resolved)
 

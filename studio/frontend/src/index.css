@@ -14,6 +14,7 @@
 @source "../node_modules/streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant phone (&:is([data-mobile-shell] *));
 /* Disabled controls keep pointer events (a click must not fall through and select the text behind), so hover skips them. */
 @custom-variant hover {
 	@media (hover: hover) {
@@ -68,6 +69,41 @@
 @utility size-control {
 	width: calc(1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px);
 	height: calc(1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px);
+}
+
+@utility page-title {
+	font-size: var(--text-ui-30);
+	font-weight: 600;
+	line-height: 1.04;
+	letter-spacing: -0.028em;
+	color: var(--foreground);
+	@media (width >= 40rem) {
+		font-size: var(--text-ui-34);
+	}
+	@variant phone {
+		padding-inline-start: calc(var(--spacing) * 9);
+		font-size: var(--text-ui-21);
+		line-height: calc(2.4rem * var(--ui-font-scale, 1));
+		letter-spacing: -0.02em;
+	}
+}
+@utility page-top {
+	padding-top: calc(var(--spacing) * 8);
+	@variant phone {
+		padding-top: calc(6px * var(--ui-space-scale, 1));
+	}
+}
+@utility phone-icon-action {
+	@media (width < 40rem) {
+		&& {
+			flex-shrink: 0;
+			gap: 0;
+			width: calc(1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px);
+			height: calc(1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px);
+			padding-inline: 0;
+			font-size: 0;
+		}
+	}
 }
 
 @layer components {
@@ -3895,7 +3931,7 @@ html[data-chat-font] .aui-root {
 		}
 
 		/* Only once the fit hook collapsed labels, or labelled pills measure as fitting and overflow. */
-		.unsloth-composer-left[data-pill-compact="true"] > button.composer-pill-btn,
+		.unsloth-composer-left[data-pill-compact="true"] > button.composer-pill-btn:not([data-keep-label]),
 		.unsloth-composer-left[data-pill-compact="first"]
 			> button.composer-pill-btn.composer-pill-permissions {
 			width: calc(1.75rem * var(--ui-space-scale, 1));
@@ -5282,7 +5318,11 @@ html[data-chat-font] .aui-root {
 	}
 
 	@media (hover: none) {
+		.aui-md-table:has(> .aui-md-table-actions) {
+			padding-top: calc(var(--spacing) * 8);
+		}
 		.aui-md-table-actions {
+			top: 0;
 			opacity: 1;
 			pointer-events: auto;
 		}
@@ -7311,6 +7351,28 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	/* Align the arrow with page content while keeping its hit area. */
 	.settings-back-button {
 		margin-inline-start: calc(-0.75rem * var(--ui-space-scale, 1));
+	}
+}
+
+@media (hover: none) and (pointer: coarse) {
+	:is([data-slot="dropdown-menu-shortcut"], [data-slot="context-menu-shortcut"], [data-slot="command-shortcut"], .shortcut-kbd, .plus-item-kbd) {
+		display: none;
+	}
+}
+
+/* !important: Radix places its wrapper with inline styles. */
+@media (width < 48rem) {
+	html:not(.tauri) [data-radix-popper-content-wrapper]:has(> .composer-model-picker) {
+		inset: auto 0 0 !important;
+		transform: none !important;
+	}
+	html:not(.tauri) .unsloth-plus-menu.composer-model-picker[data-slot] {
+		width: 100vw;
+		max-width: none;
+		height: min(calc(36rem * var(--ui-space-scale, 1)), 100dvh - 4rem);
+		max-height: none;
+		border-radius: var(--radius-2xl) var(--radius-2xl) 0 0 !important;
+		box-shadow: 0 -8px 32px -8px rgb(0 0 0 / 0.2);
 	}
 }
 
