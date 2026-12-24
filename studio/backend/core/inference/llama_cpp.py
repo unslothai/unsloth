@@ -313,6 +313,18 @@ def _compaction_fit_kwargs(
     return extra
 
 
+def _receipt_line(
+    window: int, max_tokens: Optional[int], compacts: bool, percent: Optional[int]
+) -> int:
+    """Prompt tokens past which finished calls give up their arguments: never below the point where
+    compaction starts, and with it off just before the pre-execution gate, which frees per call (#25533)."""
+    line = prompt_budget(window, max_tokens)
+    if compacts:
+        return max(line, prompt_budget(*local_fit_limits(window, max_tokens, percent)))
+    requested = max_tokens if max_tokens and max_tokens > 0 else window
+    return max(line, window - min(requested, 2 * _reply_floor(window)))
+
+
 def _request_uses_checkpoint(requested_policy: Optional[str] = None) -> bool:
     """Process default, unless this request named checkpoint or rolling."""
     if requested_policy == "checkpoint":
@@ -623,6 +635,7 @@ from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS as _MAX_REPROMPTS,
     NUDGE_TOOL_CALLS_STATUS as _NUDGE_TOOL_CALLS_STATUS,
     REPROMPT_MAX_CHARS as _REPROMPT_MAX_CHARS,
+    answered_before_tools as _answered_before_tools,
     is_reprompt_repeat as _is_reprompt_repeat,
     is_reprompt_restatement as _is_reprompt_restatement,
     is_short_intent_without_action as _is_short_intent_without_action,
@@ -16131,6 +16144,10 @@ _HIP_QWEN4_CACHED_PROMPT_KERNELS = (
 _QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
 _QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
 _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
+# Not in _HIP_PROMPT_KERNELS_ARCHS: gfx1151's 8K 1,495 -> 1,754 tok/s ran without the R9700's mask and 2048 ubatch.
+_HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
+_HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
+_HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
 
 
 def _hip_prompt_kernels_on() -> bool:
@@ -16147,7 +16164,7 @@ def _hip_prompt_kernels_cached(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _hip_prompt_kernels_on() and _argv_moe_cache_auto(cmd)
 
 
-def _hip_prompt_fa_512_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _hip_prompt_kernels_f16_kv(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _hip_prompt_kernels_resident(cmd, env) and _cpu_fa_f16_kv_on(cmd, env)
 
 
@@ -16685,6 +16702,16 @@ _PIN_OPT_INS = (
         when = lambda cmd, env: not _args_keep_target_on_cpu(cmd, env),
         hip_archs = frozenset({"gfx1151"}),
     ),
+    _PinOptIn(
+        _HIP_PROMPT_GFX11_ENV,
+        "UNSLOTH_HIP_PROMPT_GFX11",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = _HIP_PROMPT_GFX11_BACKENDS,
+        when = _hip_prompt_kernels_f16_kv,
+        gpu_only = True,
+        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+    ),
     *(
         _PinOptIn(
             name,
@@ -16730,6 +16757,24 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
     ),
+    # After the gfx1200 / gfx1201 rows: rows apply in the order a switch first appears, and those need the mask first.
+    *(
+        _PinOptIn(
+            name,
+            name.replace("GGML_", "UNSLOTH_"),
+            _GGML_GPU_LIB_GLOBS["hip"],
+            _QWEN4_ARCHS,
+            backends = _HIP_PROMPT_GFX11_BACKENDS,
+            requires = (
+                _HIP_PROMPT_GFX11_ENV,
+                *((_HIP_HC_PROMPT_FUSE_ENV,) if name == "GGML_HIP_HC_UPMIX" else ()),
+            ),
+            when = _hip_prompt_kernels_f16_kv,
+            gpu_only = True,
+            hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+        )
+        for name in (*_HIP_QWEN4_PROMPT_KERNELS, _HIP_FA_256_GROUP_ENV)
+    ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
     _PinOptIn(
@@ -16738,7 +16783,7 @@ _PIN_OPT_INS = (
         _GGML_GPU_LIB_GLOBS["hip"],
         _GEMMA4_ARCHS,
         backends = frozenset({"rocm"}),
-        when = _hip_prompt_fa_512_ok,
+        when = _hip_prompt_kernels_f16_kv,
         gpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
@@ -68355,7 +68400,9 @@ class LlamaCppBackend:
                         _append_budget_exhausted_nudge = False
                         break
                     _sticky_boundary_applied = True
-                    _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
+                    if truncation and truncation.get("dropped_messages"):
+                        _loop_cut = True
+                        _turn_rescued[0] = None
                     _fit_recall_cap = float("inf")
                     if (
                         _retry_whole_document
@@ -68778,12 +68825,21 @@ class LlamaCppBackend:
                 # Compact when the prompt eats the reply room, not only when it doesn't fit. Never refuses.
                 if self._effective_context_length and conversation:
                     # Same remainder as preflight; whole-cap pricing compacts turns with room.
-                    _reply_target = prompt_budget(
-                        self._effective_context_length, _iteration_max_tokens
+                    _receipts_past = _receipt_line(
+                        self._effective_context_length,
+                        _iteration_max_tokens,
+                        context_overflow == "truncate_oldest",
+                        compaction_percent,
+                    )
+                    # Auto-compaction off frees a chunk, so the cached prompt changes less often.
+                    _reply_target = (
+                        _receipts_past
+                        if context_overflow == "truncate_oldest"
+                        else prompt_budget(self._effective_context_length, _iteration_max_tokens)
                     )
                     if (
                         estimate_messages_tokens_dense(self._countable_messages(conversation))
-                        > 0.7 * _reply_target
+                        > 0.7 * _receipts_past
                     ):
                         try:
                             _prompt_now = self.count_chat_tokens(
@@ -68800,7 +68856,7 @@ class LlamaCppBackend:
                         except Exception:
                             logger.debug("reply-room fit: prompt count failed", exc_info = True)
                             _prompt_now = None
-                        if _prompt_now is not None and _prompt_now > _reply_target:
+                        if _prompt_now is not None and _prompt_now > _receipts_past:
                             _roomy, _n_roomy = compact_newest_tool_arguments(
                                 conversation,
                                 protect_last = 1,
@@ -69825,6 +69881,7 @@ class LlamaCppBackend:
                             and _is_short_intent_without_action(
                                 _intent_text, shown = bool(_visible_answer)
                             )
+                            and (_visible_answer or not _answered_before_tools(conversation))
                             and not (_artifact_text and _has_answer_artifact(_artifact_text))
                         ):
                             _reprompt_count += 1
@@ -70537,7 +70594,11 @@ class LlamaCppBackend:
                     _rescue_ceiling: list = [None]
                     _reset_price = []
 
-                    def _after_reset(probe, room = None):
+                    def _after_reset(
+                        probe,
+                        room = None,
+                        any_tool = False,
+                    ):
                         if not (
                             _preflight_succeeded
                             and _request_uses_checkpoint(context_policy)
@@ -70546,14 +70607,17 @@ class LlamaCppBackend:
                             and not deferred_noop_msgs
                             and not _over_cap
                             and not has_unpriced_media(conversation)
-                            and decision.tool_name
-                            in (
-                                "terminal",
-                                "python",
-                                "edit_file",
-                                "web_search",
-                                "search_conversation",
-                                "search_knowledge_base",
+                            and (
+                                any_tool
+                                or decision.tool_name
+                                in (
+                                    "terminal",
+                                    "python",
+                                    "edit_file",
+                                    "web_search",
+                                    "search_conversation",
+                                    "search_knowledge_base",
+                                )
                             )
                         ):
                             return None
@@ -70612,6 +70676,39 @@ class LlamaCppBackend:
                                 _reset_price.append(None)
                         return _reset_price[0]
 
+                    _fit_price = []
+
+                    def _after_next_fit(probe):
+                        """Prompt tokens the next compaction can get down to for any tool, else None."""
+                        if context_overflow != "truncate_oldest" or not _preflight_succeeded:
+                            return None
+                        if (
+                            _request_uses_checkpoint(context_policy)
+                            and _iteration_can_reset
+                            and not _archive_is_degraded()
+                        ):
+                            return _after_reset(probe, any_tool = True)
+                        if batch_mcp_images or has_unpriced_media(conversation):
+                            return None
+                        if not _fit_price:
+                            from core.inference.context_window import truncate_oldest_messages
+                            try:
+                                kept, dropped = truncate_oldest_messages(
+                                    [*conversation, probe],
+                                    0.0,
+                                    protected_message_ids = _rolling_anchor_ids,
+                                    estimate_message = self._estimate_countable_message,
+                                )
+                                _fit_price.append(
+                                    _fit_count_tokens(kept, safe_tools, _reasoning_kw)
+                                    if dropped
+                                    else None
+                                )
+                            except Exception:
+                                logger.debug("next fit preview failed", exc_info = True)
+                                _fit_price.append(None)
+                        return _fit_price[0]
+
                     if self._effective_context_length:
                         # This iteration's cap, like every other sizing decision in it.
                         _room_target = prompt_budget(
@@ -70660,6 +70757,20 @@ class LlamaCppBackend:
                                 ):
                                     break
                                 if _attempt == 0:
+                                    # The compaction due before the next request makes the room (#25533).
+                                    _price = _after_next_fit(_probe_message)
+                                    if (
+                                        _price is not None
+                                        and tool_result_budget(
+                                            self._effective_context_length,
+                                            _iteration_max_tokens,
+                                            _price,
+                                        )
+                                        >= _MIN_USEFUL_RESULT_TOKENS
+                                    ):
+                                        break
+                                    _reset_price.clear()
+                                    _fit_price.clear()
                                     # Compact history first, then re-price against the real tokenizer instead of trusting the saving.
                                     _compacted, _n = compact_newest_tool_arguments(
                                         conversation,
@@ -70956,13 +71067,11 @@ class LlamaCppBackend:
                                 # reserves room away and can starve a read the request
                                 # had space for.
                                 _result_max_tokens = _iteration_max_tokens
-                                # Auto-compaction off, prompt_budget's quarter-window reply
-                                # reserve emptied results past 75% of the window (#13784); the
-                                # admission gate's reply floor prices only exact counts with no
-                                # unpriced media; the quarter reserve covers either error.
+                                # prompt_budget's quarter-window reply reserve emptied results past 75% of
+                                # the window (#13784, #25533). The admission gate's reply floor prices only
+                                # exact counts with no unpriced media; the quarter reserve covers either error.
                                 if (
-                                    context_overflow != "truncate_oldest"
-                                    and (
+                                    (
                                         _exact_prompt_tokens is not None
                                         or (_compact_after_execution and _compacted_turn_tokens)
                                     )
@@ -70992,16 +71101,51 @@ class LlamaCppBackend:
                                     _result_max_tokens = min(
                                         _reserve, _requested, max(1, _ctx // 4)
                                     )
-                                _result_budget = tool_result_budget(
-                                    self._effective_context_length,
-                                    _result_max_tokens,
-                                    _spent + _pending_args,
-                                ) // (len(_pending) + 1)
+
+                                def _room(cap, spent):
+                                    return tool_result_budget(
+                                        self._effective_context_length, cap, spent + _pending_args
+                                    ) // (len(_pending) + 1)
+
+                                _result_budget = _room(_result_max_tokens, _spent)
+                                _fit_frees_room = False
+                                if context_overflow == "truncate_oldest":
+                                    _window_room = _result_budget
+                                    _result_max_tokens = _iteration_max_tokens
+                                    _result_budget = _room(_result_max_tokens, _spent)
+                                    _share = int(
+                                        self._effective_context_length * _PAGE_CONTEXT_SHARE
+                                    )
+                                    # The threshold only starts compaction, so a result may cross it (#25533):
+                                    # up to what the next fit can keep, or half the room the window has left.
+                                    # A reset prices any useful room further down, and its health probe is slow.
+                                    if _result_budget < _share and (
+                                        _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                        or not _request_uses_checkpoint(context_policy)
+                                        or not _iteration_can_reset
+                                        or _archive_is_degraded()
+                                    ):
+                                        _price = _after_next_fit(_size_probe)
+                                        _kept = 0
+                                        if _price is not None:
+                                            _price = min(_spent, _price)
+                                            _kept = _room(_iteration_max_tokens, _price)
+                                            if _result_budget < _MIN_USEFUL_RESULT_TOKENS:
+                                                _spent = _price  # recall below reads it too
+                                        _fit_frees_room = _kept >= _MIN_USEFUL_RESULT_TOKENS
+                                        _crossing = min(_window_room, max(_kept, _window_room // 2))
+                                        if _crossing < _MIN_USEFUL_RESULT_TOKENS:
+                                            _crossing = min(_kept, _share)
+                                        _result_budget = max(_result_budget, _crossing)
                                 # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                 if (
-                                    _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                    or _turn_rescued[0] is not None
-                                ) and self._effective_context_length:
+                                    not _fit_frees_room
+                                    and (
+                                        _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                        or _turn_rescued[0] is not None
+                                    )
+                                    and self._effective_context_length
+                                ):
                                     _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                     _every, _n_every = compact_completed_tool_arguments(
                                         conversation, protect_last = 1

@@ -5557,6 +5557,140 @@ def test_dense_quant_skipped_when_dense_transformer_does_not_fit(
     assert _FakeTransformer.last["path"]
 
 
+@pytest.fixture
+def quantise_on_card(fake_runtime, tmp_path, monkeypatch):
+    """Base Z-Image with its 16-bit weights on disk, sizes as logged on an RTX 3090: transformer 11758 MiB, INT8 6451,
+    companions 5108. ``load`` returns (status, the plan the INT8 build got or None)."""
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_memory as dmem
+
+    monkeypatch.setattr(dmod, "dense_transformer_supported", lambda target: True)
+    monkeypatch.setattr(dmod, "select_transformer_quant_scheme", lambda target, mode, **_kw: "int8")
+    monkeypatch.setattr(dmod, "usable_prequant_source", lambda *a, **k: None)
+    monkeypatch.setattr(
+        dmod,
+        "resolve_dense_quant_candidate",
+        lambda **k: dmod.estimate_dense_quant(k["fam"], "int8", base_repo = k["base_repo"]),
+    )
+    monkeypatch.setattr(
+        dmod,
+        "_calibrated_activation",
+        lambda *a, **k: dmem.calibrated_image_activation("z-image"),
+    )
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_dense_transformer_resident_bytes",
+        staticmethod(lambda base, staged_dir = None: 11_758 << 20),
+    )
+    orig_plan = DiffusionBackend._plan_memory
+
+    def plan(self, *a, **k):
+        return orig_plan(
+            self, *a, **{**k, "companion_override_mib": 5_108, "text_encoder_override_mib": 4_949}
+        )
+
+    monkeypatch.setattr(DiffusionBackend, "_plan_memory", plan)
+    with open(tmp_path / "m.gguf", "wb") as f:
+        f.truncate(3_700 << 20)
+
+    def load(
+        free_gib,
+        total_gib,
+        gguf_mib = None,
+        **kwargs,
+    ):
+        memory = dmem.DeviceMemory(
+            "cuda", "cuda", "discrete_vram", int(free_gib * 1024), total_gib * 1024
+        )
+        monkeypatch.setattr(dmod, "settled_snapshot_device_memory", lambda *a, **k: memory)
+        if gguf_mib is not None:
+            os.truncate(tmp_path / "m.gguf", gguf_mib << 20)
+        backend = DiffusionBackend()
+        _force_cuda_target(backend, monkeypatch)
+        built = []
+
+        def build(self, *a, **k):
+            if self is backend:
+                built.append((k["seed_plan"], k["allow_dense_fallback"]))
+            raise RuntimeError("stop here: the build was reached")
+
+        monkeypatch.setattr(DiffusionBackend, "_load_dense_quant_pipeline", build)
+        kwargs.setdefault("_transformer_prefetched", True)
+        status = _load_m(backend, tmp_path, **{"transformer_quant": "auto", **kwargs})
+        assert status["loaded"] is True
+        return built[0] if built else None
+
+    return load
+
+
+def test_int8_build_is_sized_as_int8_once_the_16_bit_weights_are_converted(quantise_on_card):
+    # 24 GB: 16-bit plus companions fit while converting (18914 MiB), but not together with the memory of an image
+    plan, may_build_dense = quantise_on_card(23.5, 24)
+    assert plan.offload_policy == "none" and may_build_dense is True
+    assert plan.estimates["model_dense_mib"] == 6_451 + 5_108
+
+
+@pytest.mark.parametrize("free_gib, total_gib", [(15.5, 16), (19.5, 24)])
+def test_int8_build_is_skipped_when_the_16_bit_weights_do_not_fit_beside_the_companions(
+    quantise_on_card, free_gib, total_gib
+):
+    assert quantise_on_card(free_gib, total_gib) is None
+
+
+def test_a_card_with_room_for_16_bit_builds_as_before(quantise_on_card):
+    plan, may_build_dense = quantise_on_card(47, 48)
+    assert plan.offload_policy == "none" and may_build_dense is True
+    # still the plan of the picked file (it is priced 5% above its size)
+    assert plan.estimates["model_dense_mib"] == int(3_700 * 1.05) + 5_108
+
+
+def test_a_gguf_that_offloads_gets_the_same_two_sizes(quantise_on_card):
+    # an 11 GB GGUF leaves the encoder streamed on 24 GB; so does the INT8 build when it is sized at 16-bit
+    plan, _ = quantise_on_card(23.5, 24, gguf_mib = 11_000)
+    assert plan.offload_policy == "none"
+
+
+def test_an_int8_build_that_would_stream_its_encoder_is_not_made(quantise_on_card):
+    # 16-bit fits while converting (18914 of 18944 MiB), but the images would need the text encoder off the card
+    assert quantise_on_card(20.5, 24) is None
+
+
+def test_without_the_16_bit_weights_the_gguf_runs(quantise_on_card):
+    assert quantise_on_card(23.5, 24, _transformer_prefetched = False) is None
+
+
+def test_the_kept_int8_build_is_read_again(quantise_on_card, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+    from core.inference.diffusion_prequant import PrequantSource
+
+    kept = PrequantSource(kind = "path", location = str(tmp_path / "kept"), filename = None)
+    monkeypatch.setattr(dmod, "usable_prequant_source", lambda *a, **k: kept)
+    monkeypatch.setattr(
+        dmod,
+        "resolve_dense_quant_candidate",
+        lambda **k: dmod.estimate_dense_quant(
+            k["fam"], "int8", base_repo = k["base_repo"], prequant_available = True
+        ),
+    )
+    load = DiffusionBackend._load_dense_quant_pipeline
+    assert quantise_on_card(23.5, 24)[0].offload_policy == "none"
+    monkeypatch.setattr(DiffusionBackend, "_load_dense_quant_pipeline", load)
+    calls = _stub_dense_quant(monkeypatch, scheme = "int8")
+    monkeypatch.setattr(dmod, "resolve_prequant_source", lambda *a, **k: kept)
+    read = []
+    monkeypatch.setattr(
+        dmod,
+        "load_prequantized_transformer",
+        lambda cls, base, source, **k: read.append(source.location) or object(),
+    )
+    backend = DiffusionBackend()
+    _force_cuda_target(backend, monkeypatch)
+    status = _load_m(backend, tmp_path, transformer_quant = "auto", _transformer_prefetched = True)
+    assert status["transformer_quant"] == "int8" and status["offload_policy"] == "none"
+    assert read == [kept.location]
+    assert calls["from_pretrained"] == calls["quantize"] == 0
+
+
 def test_dense_quant_prequant_proceeds_but_forbids_dense_fallback(
     fake_runtime, tmp_path, monkeypatch, allow_precision_fallback
 ):
