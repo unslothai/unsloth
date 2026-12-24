@@ -871,6 +871,8 @@ GRAPH_CUT_AUTO_FLAGS: tuple[str, ...] = GRAPH_CUT_VRAM_FLAGS + GRAPH_CUT_STREAM_
 # launch; 2 GiB reserve covers the child's CUDA context and cuBLAS; other negatives pass through.
 GRAPH_CUT_BUDGET_RESERVE_BYTES = 2 << 30
 GRAPH_CUT_MIN_BUDGET_BYTES = 1 << 30
+# What an image render holds beyond --max-vram (CUDA context, cuBLAS): 300-530 MiB on an RTX 3090.
+LOWERED_BUDGET_OVERHEAD_BYTES = 768 << 20
 GRAPH_CUT_RETRY_SCALE = 0.75
 GRAPH_CUT_EXPLICIT_BUDGET_ENV = "UNSLOTH_SD_CPP_EXPLICIT_VRAM_BUDGET"
 
@@ -913,20 +915,26 @@ def lowered_vram_budget_flags(
     options: "frozenset[str] | set[str]",
     env: Optional[dict] = None,
 ) -> list[str]:
-    """``--max-vram <GiB>`` for a VRAM Budget lowered below ``default``: ``total * fraction``, never above
-    ``graph_cut_budget_gib(free_bytes)``. Empty (the argv unchanged) at or above the default, on an unread card, with
-    the kill switch off, on a build without the flag, or when ``flags`` already carry a ``--max-vram``."""
+    """``--max-vram <GiB>`` for a VRAM Budget lowered below ``default``. ``free_bytes`` is already net of the budget's
+    reserve, which counts toward the 2 GiB one; too little left gets the 1 GiB minimum, never no cap. Empty (the argv
+    unchanged) at or above the default, on an unread card, with the kill switch off, on a build without the flag, or
+    when ``flags`` already carry a ``--max-vram``."""
     if fraction is None or float(fraction) >= float(default):
         return []
     if "--max-vram" not in options or max_vram_value(flags) is not None:
         return []
     if not explicit_vram_budget_enabled(env) or total_bytes is None or free_bytes is None:
         return []
-    budget = graph_cut_budget_gib(int(int(total_bytes) * float(fraction)), reserve_bytes = 0)
-    free_cap = graph_cut_budget_gib(free_bytes)
-    if budget is None or free_cap is None:
-        return []
-    return with_max_vram_budget(GRAPH_CUT_VRAM_FLAGS, min(budget, free_cap))
+    kept_free = int(int(total_bytes) * (1.0 - float(fraction)))
+    budget = graph_cut_budget_gib(
+        free_bytes,
+        reserve_bytes = max(
+            LOWERED_BUDGET_OVERHEAD_BYTES, GRAPH_CUT_BUDGET_RESERVE_BYTES - kept_free
+        ),
+    )
+    if budget is None:
+        budget = GRAPH_CUT_MIN_BUDGET_BYTES / float(1 << 30)
+    return with_max_vram_budget(GRAPH_CUT_VRAM_FLAGS, budget)
 
 
 def _format_gib(value: float) -> str:
@@ -1080,16 +1088,19 @@ def is_vram_refusal_text(text: Optional[str]) -> bool:
 
 
 def image_vram_retry_budget(
-    planned_free_mib: Optional[Mapping[str, int]], render_devices: Iterable[str] = ()
+    planned_free_mib: Optional[Mapping[str, int]],
+    render_devices: Iterable[str] = (),
+    cap_gib: Optional[float] = None,
 ) -> Optional[str]:
     """``--max-vram`` for the image retry: half of each planned card's free VRAM (``CUDA0=..,CUDA1=..`` for several),
-    skipping cards under the floor. None if none qualifies or a ``render_devices`` card does not."""
+    never above ``cap_gib``, skipping cards under the floor. None if none qualifies or a ``render_devices`` card does
+    not."""
     planned = dict(planned_free_mib or {})
     budgets: dict[str, float] = {}
     for name, mib in planned.items():
         gib = graph_cut_budget_gib(int(mib) << 20, reserve_bytes = 0, scale = IMAGE_VRAM_RETRY_SCALE)
         if gib is not None:
-            budgets[name] = gib
+            budgets[name] = gib if cap_gib is None else min(gib, cap_gib)
     if not budgets:
         return None
     known = {name.lower() for name in budgets}

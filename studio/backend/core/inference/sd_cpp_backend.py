@@ -2293,6 +2293,20 @@ _REPEATED_DEVICE_LOSS_HINT = (
 )
 
 
+# Must match no failure marker.
+_LOW_VRAM_BUDGET_HINT = (
+    "The VRAM Budget setting leaves this render too little memory. Raise the VRAM Budget and load the model again, "
+    "or lower the resolution."
+)
+
+
+def _with_low_vram_budget_hint(state: Any, exc: Exception) -> Exception:
+    """``exc``, naming the VRAM Budget when sd.cpp declined the render under a cap that setting imposed."""
+    if state.vram_budget_flags and sd_cpp_args_mod.is_vram_refusal_text(str(exc)):
+        return RuntimeError(f"{exc} {_LOW_VRAM_BUDGET_HINT}")
+    return exc
+
+
 def _device_loss_cpu_fallback_applies(state: Any) -> bool:
     """Repeated device loss: CPU-torch Vulkan route only, fallback enabled, no user-picked GPU."""
     if getattr(state, "device", None) != "vulkan" or getattr(state, "off_torch_device", None):
@@ -3336,8 +3350,11 @@ def _image_vram_budget_flags(
     ordinal: Optional[int],
     flags: Sequence[str],
     off_torch: Any = None,
+    *,
+    masked: bool = False,
 ) -> list[str]:
     """``--max-vram`` for a VRAM Budget the user lowered below the default, else nothing (the argv is unchanged).
+    ``masked``: the child sees only ``ordinal``'s card, so its argv carries no pin.
 
     Gated on the lowered budget, not applied in auto: a budget under the model's size makes sd.cpp segment the graph
     and move weights per segment, which is slower than a resident render. CUDA / ROCm only, where the card is read."""
@@ -3350,7 +3367,7 @@ def _image_vram_budget_flags(
         return []
     if fraction >= VRAM_FRACTION_DEFAULT:
         return []
-    pinned = ordinal is not None and "--backend" in flags
+    pinned = ordinal is not None and (masked or "--backend" in flags)
     free, total = _image_card_memory_bytes(device, ordinal, pinned)
     out = sd_cpp_args_mod.lowered_vram_budget_flags(
         flags,
@@ -4742,9 +4759,15 @@ class SdCppDiffusionBackend:
                             offload, server_binary, _pin_ordinal(), *_split_arg()
                         )
                         # Read after the old server stopped, so its weights are not counted as used.
+                        masked = _masked_primary()
                         vram_budget_flags = tuple(
                             _image_vram_budget_flags(
-                                server_binary, device, _pin_ordinal(), server_offload, off_torch
+                                server_binary,
+                                device,
+                                _pin_ordinal() if masked is None else masked,
+                                server_offload,
+                                off_torch,
+                                masked = masked is not None,
                             )
                         )
                         spawn_env = _with_mask(
@@ -5878,11 +5901,16 @@ class SdCppDiffusionBackend:
             raise SdCppCancelled("the load was unloaded before the replica started")
         env = dict(state.child_env)
         env["CUDA_VISIBLE_DEVICES"] = sd_cpp_replicas.cuda_mask_entry(lane.ordinal)
+        offload = list(without_device_backend_flags(state.offload_flags))
+        # The primary's cap was read from its own card.
+        vram_budget_flags = _image_vram_budget_flags(
+            binary, state.device, lane.ordinal, offload, masked = True
+        )
         server.start(
             state.files,
             vae_format = state.vae_format,
             # No --backend pin: inside the mask the card is the child's only device (the one-card argv).
-            offload = list(without_device_backend_flags(state.offload_flags)),
+            offload = [*offload, *vram_budget_flags],
             native_speed = state.native_speed,
             threads = state.threads,
             env = env,
@@ -5896,6 +5924,7 @@ class SdCppDiffusionBackend:
             physical_gpu_id = _split_physical_gpu_id(lane.ordinal),
             multi_gpu = None,
             split_physical_gpu_id = None,
+            vram_budget_flags = tuple(vram_budget_flags),
             child_env = tuple(sorted(env.items())),
         )
         return _SdCppReplicaLane(lane_state)
@@ -6110,7 +6139,7 @@ class SdCppDiffusionBackend:
                             )
                             vram_restarted = server is not None
                         if server is None:
-                            raise exc
+                            raise _with_low_vram_budget_hint(state, exc)
                         old_server = state.server
                         state = replace(state, server = server)
                         if vram_budget is not None:
@@ -6298,14 +6327,16 @@ class SdCppDiffusionBackend:
             return None, None
         planned = dict(getattr(state.server, "planned_free_vram_mib", None) or {})
         budget = state.vram_budget or sd_cpp_args_mod.image_vram_retry_budget(
-            planned, _backend_devices(state.offload_flags)
+            planned,
+            _backend_devices(state.offload_flags),
+            cap_gib = sd_cpp_args_mod.explicit_max_vram_gib(state.vram_budget_flags),
         )
         if budget is None or ("=" in budget and not _layer_split_supported(binary)):
             return None, None
         if not self._begin_replacement(state):
             return None, None
         logger.warning(
-            "sd-server refused the render for VRAM; restarting it with --max-vram %s (half the free VRAM this "
+            "sd-server refused the render for VRAM; restarting it with --max-vram %s (at most half the free VRAM this "
             "load first planned with; the refusing server planned with, in MiB: %s) and retrying once. "
             "Details: %s",
             budget,
@@ -6564,7 +6595,7 @@ class SdCppDiffusionBackend:
                             and not cancel.is_set()
                             and sd_cpp_args_mod.latch_metal_te_on_cpu()
                         ):
-                            raise
+                            raise _with_low_vram_budget_hint(state, exc)
                         logger.warning(
                             "sd-cli aborted on an op Metal cannot run; retrying with the text encoder on the CPU. "
                             "Details: %s",
