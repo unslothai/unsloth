@@ -6081,12 +6081,12 @@ def _video_hosted_read_dit_gb(
 # "0" restores the refusal: auto on unified memory never switches to the hosted int8 DiT.
 VIDEO_UNIFIED_AUTO_INT8_ENV = "UNSLOTH_VIDEO_UNIFIED_AUTO_INT8"
 # Chips where auto takes the hosted int8 DiT although the bf16 weights fit. Linux: measured faster and as close to bf16
-# (LPIPS) as bf16 is to its own eager maths. Windows: the bf16 weights pass the memory check, then the clip needs more
-# than Windows gives the card (68 of the 77 GiB HIP reports on a 128 GB PC) and the driver error ends the process.
+# (LPIPS) as bf16 is to its own eager maths. Windows: bf16 passes the memory check, then its first step ended the server
+# in 5 of 5 starts (128 GB PC).
 VIDEO_UNIFIED_INT8_FIRST: dict[str, frozenset] = {"ltx-2.5": frozenset({"gfx1151"})}
 VIDEO_UNIFIED_INT8_FIRST_WHY = {
     "linux": "measured faster than bf16 on this chip",
-    "win32": "a bf16 clip needs more memory than Windows gives this chip",
+    "win32": "bf16 clips can end the server on this chip under Windows",
 }
 
 

@@ -369,12 +369,13 @@ def _unified_host(
     total_gib = 80,
     kind = "unified_memory",
     int8_first = False,
+    platform = "linux",
 ):
-    """``int8_first``: whether this chip is in the table of those where int8 is measured faster than bf16."""
+    """``int8_first``: whether this chip is in the table of those where auto prefers int8, on ``platform``."""
     _host(monkeypatch, rocm = True)
     if not int8_first:
         monkeypatch.setitem(V.VIDEO_UNIFIED_INT8_FIRST, "ltx-2.5", frozenset())
-    monkeypatch.setattr(sys, "platform", "linux" if int8_first else sys.platform)
+    monkeypatch.setattr(sys, "platform", platform if int8_first else sys.platform)
     monkeypatch.setattr("huggingface_hub.HfApi", lambda *_a, **_k: _Api([CONVROT]))
     monkeypatch.setattr(
         "core.inference.video_denoiser_prequant.hosted_denoiser_refused", lambda *_a, **_k: False
@@ -723,10 +724,11 @@ def test_a_reload_counts_the_encoder_process_it_stops(monkeypatch, resident, sch
     assert picked is (scheme == "int8")
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
 @pytest.mark.parametrize(
     "host, requested, speed_mode, expect",
     [
-        ({"free_gib": 118, "total_gib": 120}, None, None, "int8"),  # bf16 fits, int8 is faster
+        ({"free_gib": 118, "total_gib": 120}, None, None, "int8"),  # bf16 fits, int8 is preferred
         ({}, None, None, "int8"),
         ({"free_gib": 30, "total_gib": 80}, None, None, None),  # the guard answers
         ({"kind": "discrete_vram", "free_gib": 118, "total_gib": 120}, None, None, None),
@@ -735,17 +737,18 @@ def test_a_reload_counts_the_encoder_process_it_stops(monkeypatch, resident, sch
     ],
 )
 def test_auto_takes_int8_on_strix_halo_even_where_bf16_fits(
-    monkeypatch, host, requested, speed_mode, expect
+    monkeypatch, platform, host, requested, speed_mode, expect
 ):
-    _unified_host(monkeypatch, int8_first = True, **host)
+    _unified_host(monkeypatch, int8_first = True, platform = platform, **host)
     assert _planned_quant(monkeypatch, requested, speed_mode) == expect
 
 
-def test_int8_first_yields_to_load_anyway_the_kill_switch_and_other_chips(monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_int8_first_yields_to_load_anyway_the_kill_switch_and_other_chips(monkeypatch, platform):
     from core.inference import rocm_bf16
     from core.inference.diffusion_memory import UNIFIED_OVERSIZE_ENV
 
-    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True, platform = platform)
     for env, value in ((UNIFIED_OVERSIZE_ENV, "1"), (V.VIDEO_UNIFIED_AUTO_INT8_ENV, "0")):
         with monkeypatch.context() as m:
             m.setenv(env, value)
@@ -754,15 +757,10 @@ def test_int8_first_yields_to_load_anyway_the_kill_switch_and_other_chips(monkey
     assert _planned_quant(monkeypatch) is None
 
 
-def test_int8_first_on_windows_too_where_a_bf16_clip_ends_the_server(monkeypatch):
-    """A 128 GB PC: the bf16 weights pass the check, then the first denoise step needs more than Windows gives the card."""
-    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
-    monkeypatch.setattr(sys, "platform", "win32")
-    assert _planned_quant(monkeypatch) == "int8"
+def test_int8_first_on_windows_gives_its_own_reason(monkeypatch):
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True, platform = "win32")
     why = V._video_unified_int8_first(_fam(), V.resolve_diffusion_device_target())
-    assert "more memory than Windows gives this chip" in why
-    # an explicit 16-bit pick stays one
-    assert _planned_quant(monkeypatch, "none") == "none"
+    assert why == V.VIDEO_UNIFIED_INT8_FIRST_WHY["win32"] and "faster" not in why
 
 
 def test_int8_first_is_for_linux_and_windows_only(monkeypatch):
@@ -772,8 +770,11 @@ def test_int8_first_is_for_linux_and_windows_only(monkeypatch):
 
 
 @pytest.mark.parametrize("repo_id", ["me/my-ltx-2.5-finetune", "me/LTX-2.5-Diffusers"])
-def test_int8_first_keeps_bf16_for_a_copy_the_hosted_file_does_not_serve(monkeypatch, repo_id):
-    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_int8_first_keeps_bf16_for_a_copy_the_hosted_file_does_not_serve(
+    monkeypatch, repo_id, platform
+):
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True, platform = platform)
     assert _planned_quant(monkeypatch, repo_id = repo_id) is None
 
 
@@ -791,10 +792,11 @@ def test_int8_first_keeps_bf16_when_the_hub_does_not_answer(monkeypatch):
     "on_disk, expect", [(None, None), ("LTX-2.5-INT8.safetensors", None), (CONVROT, "int8")]
 )
 @pytest.mark.parametrize("flag", [True, False])
-def test_int8_first_offline_needs_the_file_on_disk(monkeypatch, on_disk, expect, flag):
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_int8_first_offline_needs_the_file_on_disk(monkeypatch, on_disk, expect, flag, platform):
     from core.inference.diffusion import DiffusionBackend
 
-    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True, platform = platform)
     monkeypatch.setattr(
         DiffusionBackend,
         "_hub_file_is_cached",
@@ -805,8 +807,9 @@ def test_int8_first_offline_needs_the_file_on_disk(monkeypatch, on_disk, expect,
     assert _planned_quant(monkeypatch, local_files_only = flag) == expect
 
 
-def test_int8_first_download_plan_matches_the_load(monkeypatch):
-    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_int8_first_download_plan_matches_the_load(monkeypatch, platform):
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True, platform = platform)
     auto = _staged(monkeypatch)
     assert CONVROT in auto and DENSE not in auto
     dense = _staged(monkeypatch, transformer_quant = "off")
