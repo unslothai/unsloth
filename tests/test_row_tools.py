@@ -68,6 +68,10 @@ def test_row_tools_reads_lists_and_json_and_ignores_the_rest():
     filled_by_arrow = [{**schema[0], "strict": None}]
     assert row_tools(filled_by_arrow) == row_tools(json.dumps(schema)) == schema
     assert row_tools([json.dumps(schema[0])]) == schema
+    schema[0]["function"]["parameters"]["properties"] = {
+        "unit": {"type": "string", "default": None}
+    }
+    assert row_tools(json.dumps(schema)) == row_tools([json.dumps(schema[0])]) == schema
     for empty in (None, [], "", "[]", "not json", "{}", 3, ["x"]):
         assert row_tools(empty) is None
     assert grpo_batch_tools([{"prompt": "a", "tools": []}, {"prompt": "b"}]) is None

@@ -27,7 +27,7 @@ def _without_nulls(value):
 
 def _json(value):
     if not isinstance(value, str):
-        return _without_nulls(value)
+        return value
     try:
         return json.loads(value)
     except ValueError:
@@ -35,7 +35,7 @@ def _json(value):
 
 
 def row_tools(value):
-    tools = _json(value)
+    tools = _json(value) if isinstance(value, str) else _without_nulls(value)
     if not isinstance(tools, list):
         return None
     tools = [_json(tool) for tool in tools]
