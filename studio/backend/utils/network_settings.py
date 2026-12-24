@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Saved proxy, applied as the environment variables that requests, httpx, the
-Hub libraries, urllib and child processes (uv, pip, git, engine installers) already read"""
+"""Saved proxy, applied as the environment variables that HTTP clients and child processes read."""
 
 from __future__ import annotations
 
@@ -104,8 +103,7 @@ def _parse_proxy(raw: str, saved: NetworkSettings) -> tuple[str, str]:
     if "://" not in value:
         value = "http://" + value
     scheme = value.partition("://")[0].lower()
-    # requests needs PySocks, which Studio does not install, and urllib, which downloads the engines,
-    # speaks no SOCKS at all: accepting one would send only part of the traffic through it.
+    # urllib speaks no SOCKS and requests needs PySocks, so only part of the traffic would use one.
     if scheme.startswith("socks"):
         raise NetworkSettingsError(
             "SOCKS proxies are not supported. Enter the address of an HTTP proxy."
@@ -252,8 +250,7 @@ def _proxy_env(settings: NetworkSettings) -> dict[str, str | None]:
         bypass = ",".join(dict.fromkeys((*_ALWAYS_BYPASSED, *settings.proxy_bypass)))
         return dict.fromkeys(_PROXY_ENV, url) | dict.fromkeys(_NO_PROXY_ENV, bypass)
     if settings.proxy_mode == DIRECT:
-        # Any proxy variable, this one included, stops urllib, requests and httpx from reading the
-        # system proxies on macOS and Windows; reqwest (hf_xet, uv) checks "*" before either.
+        # "*" also stops clients from falling back to the macOS and Windows system proxies.
         return dict.fromkeys(_PROXY_ENV) | dict.fromkeys(_NO_PROXY_ENV, "*")
     return {name: inherited[name] for name in (*_PROXY_ENV, *_NO_PROXY_ENV)}
 

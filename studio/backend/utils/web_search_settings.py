@@ -65,8 +65,7 @@ def normalize_blocked_sites(values: Iterable[Any]) -> list[str]:
 
 
 def blocked_site_reason(url: str, sites: tuple[str, ...]) -> str | None:
-    """Why the blocked sites refuse ``url``, or None. A policy list is capped below MAX_BLOCKED_SITES,
-    and one over the cap refuses every address, so the sites are matched in slices."""
+    """Matched in slices: a policy list over _MAX_DOMAINS_PER_LIST refuses every address."""
     from core.inference.web_access_policy import _MAX_DOMAINS_PER_LIST, check_url_access
 
     for start in range(0, len(sites), _MAX_DOMAINS_PER_LIST):

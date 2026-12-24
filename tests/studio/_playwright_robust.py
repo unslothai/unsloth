@@ -124,7 +124,6 @@ _DELETE_WITHOUT_ASKING_JS = """
 
 
 def delete_messages_without_asking(ctx: Any) -> None:
-    """For harnesses that time the delete itself, not the confirmation."""
     ctx.add_init_script(_DELETE_WITHOUT_ASKING_JS)
 
 

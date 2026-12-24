@@ -20939,8 +20939,7 @@ def _web_search(
     image_queries = None,
     start: int = 0,
 ) -> str:
-    """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone.
-    ``max_results`` defaults to the saved number."""
+    """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
     if url and url.strip():
         return _fetch_page_text(
             url.strip(),
