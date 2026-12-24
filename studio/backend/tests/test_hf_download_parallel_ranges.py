@@ -9,7 +9,6 @@ import hashlib
 import io
 import json
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -571,7 +570,7 @@ def test_real_worker_resumes_a_killed_parallel_download(tmp_path):
                 break
             time.sleep(0.05)
         assert proc.poll() is None, proc.stderr.read().decode()[-2000:]
-        proc.send_signal(signal.SIGKILL)
+        proc.kill()
         proc.wait()
         partial = sum(p.stat().st_size for p in blobs.glob("*.incomplete"))
         assert partial == 32 << 20
