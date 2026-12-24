@@ -30,7 +30,7 @@ test("the More flyout's rule sits as far from its rows as the menu's own edge", 
       className &&
       // The rail's media flyouts share these placement props; only More holds this ref.
       /\sref=\{moreContentRef\}/.test(tag) &&
-      /\sside="right"/.test(tag) &&
+      /\sside=\{isMobile \? "bottom" : "right"\}/.test(tag) &&
       /\salign="start"/.test(tag) &&
       /\ssideOffset=\{6\}/.test(tag)
     ) {

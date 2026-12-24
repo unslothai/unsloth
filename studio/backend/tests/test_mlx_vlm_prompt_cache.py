@@ -900,7 +900,7 @@ def test_session_stores_what_the_snapshot_holds_when_reuse_was_declined(fake_mx,
     store.store("t", ids[:512], _snapshot(range(9000, 9512)))
     fake_mx.clear()
     session, _cache, stored = _generate(store, language_model, ids + [1] * 300, honour_reuse = False)
-    assert session.reused_tokens == 1024 and stored
+    assert session.reused_tokens == 1024 and session.resumed_tokens == 0 and stored
     assert store.lookup("m", ids + [-1], limit = 256)[1] == 256
     # The declined offer is released, not copied: it would be declined again.
     assert len(store) == 3 and store.lookup("m", ids + [-1], limit = 1024)[1] == 256
@@ -1168,6 +1168,7 @@ def test_a_batched_row_resumes_and_banks_what_the_single_path_does(fake_mx, medi
         row = VLMBatchRowCache(batched, "m", make_cache, media_ids, media, step = STEP)
         prefix, cache = _prefill_row(row, prompt)
         assert prefix == session.reused_tokens and cache[0].keys.rows == prompt[:-1]
+        assert prefix == session.resumed_tokens
         assert set(batched._entries) == set(single._entries)
         assert batched._replays == single._replays
     entries, prefix = batched.lookup("m", prompts[-1] + [0], limit = 768)
@@ -1213,11 +1214,13 @@ def test_session_prefills_the_media_block_and_chains_from_it(fake_mx, caplog):
     generate = lambda n, **kw: _generate(store, language_model, _block_prompt(n), **kwargs, **kw)
     session, cache, stored = generate(500)
     assert session.reused_tokens == 100 and block.prefilled == 1 and stored
+    assert session.resumed_tokens == 0
     assert block.entries_at_prefill == 0 and session.produced_seconds > 0
     assert session.produced_tokens == 100 and cache[0].offset == 500 and len(fake_mx) == 3
     assert [len(item[1]) for item in store._entries] == [100, 356, 499]
     session, _cache, stored = generate(700)
     assert session.reused_tokens == 356 and block.prefilled == 1 and stored
+    assert session.resumed_tokens == 356
     assert session.produced_tokens == 0
     assert [len(item[1]) for item in store._entries] == [356, 612, 699]
     store.clear()
@@ -1750,6 +1753,26 @@ def test_publish_keeps_only_rows_the_final_cache_still_holds(fault):
     dropped = fault in ("uneven", "wrapped")
     assert bool(kept) is not dropped and [e.keys is None for e in skeleton[:2]] == [dropped] * 2
     assert dropped or cache.mx.array_equal(skeleton[1].keys[0, 0, :, 0], cache.mx.arange(12) + 1)
+
+
+def test_ragged_kv_rows_are_shared_and_owned_like_plain_ones():
+    cache = pytest.importorskip("mlx_vlm.models.cache")
+    if not hasattr(cache, "RaggedKVCache"):
+        pytest.skip("mlx-vlm < 0.8.6 has no RaggedKVCache")
+    short, final = ([cache.RotatingKVCache(16), cache.RaggedKVCache()] for _ in range(2))
+    _write_positions(short, 8)
+    _write_positions(final, 12)
+    assert all(snapshots._owner_eligible(entry, 16, False) for entry in final)
+    assert not snapshots._owner_type(final[1], 16, True)
+    skeleton = snapshots.kv_skeleton(short)
+    assert [(e.keys, e.offset) for e in skeleton] == [(None, 8)] * 2
+    assert snapshots.fill_kv_skeleton(skeleton, final)
+    for layer, entry in enumerate(skeleton):
+        assert cache.mx.array_equal(entry.keys[0, 0, :, 0], cache.mx.arange(8) + layer)
+    for entry in final + short:
+        entry.keys, entry.values = (array * 1 for array in entry.state)
+    held = sum(e.keys.nbytes + e.values.nbytes for e in short)
+    assert snapshots.share_kv_rows(short, final) == held > 0
 
 
 def test_eviction_keeps_the_boundaries_that_shared_an_evicted_or_held_replay(request):

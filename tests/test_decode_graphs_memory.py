@@ -144,6 +144,15 @@ def test_plan_runs_a_call_that_cannot_fit_eagerly_from_the_start(G):
     assert _plan(G, model, 16, 2048, 2081)[0] == "eager" and G.EAGER_UNFIT == 2 and G.emptied == 1
 
 
+def test_plan_of_a_call_with_lifted_layers_needs_only_its_first_cache(G):
+    # The offloaded layers give their memory back when the cache grows, so 1024 new tokens need no more than 256.
+    model = _Model()
+    G._free_bytes = lambda device: int(1.05 * _need(G, 4, 98, 98 + 256))
+    assert _plan(G, model, 4, 98, 98 + 1024) == ("eager", None)
+    plan = G.plan_call(model, _ids(4, 98), torch.float16, 512, 98 + 1024, lifted = True)
+    assert plan[0] == "graph"
+
+
 def test_plan_keeps_buffers_when_there_is_room(G):
     model = _Model()
     model.keep(1, 2816)
@@ -304,6 +313,35 @@ def test_oom_is_raised_when_a_redo_is_not_safe(G, graphs, kwargs):
     with pytest.raises(torch.cuda.OutOfMemoryError):
         G.generate_with_fallback(model, generate, graphs, (), kwargs)
     assert model.held() == 1
+
+
+def test_oom_redo_runs_with_a_restartable_stopping_criterion(G):
+    class _Restartable:
+        _unsloth_restartable = True
+
+    model = _Model()
+    model.keep(1, 2816)
+    seen = []
+    with G.generate_scope():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = G.generate_with_fallback(
+                model,
+                _oom_while_graphed(G, seen),
+                True,
+                (),
+                {"stopping_criteria": [_Restartable()]},
+            )
+    assert out == "eager-output" and seen == [True, False]
+    model.keep(1, 2816)
+    with G.generate_scope(), pytest.raises(torch.cuda.OutOfMemoryError):
+        G.generate_with_fallback(
+            model,
+            _oom_while_graphed(G, []),
+            True,
+            (),
+            {"stopping_criteria": [_Restartable(), object()]},
+        )
 
 
 def test_oom_in_the_eager_redo_propagates(G):

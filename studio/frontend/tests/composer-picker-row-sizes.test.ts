@@ -10,7 +10,12 @@ import {
   rowOwnBytes,
   rowSizeMeta,
 } from "../src/components/assistant-ui/composer-model-picker/picker-model.ts";
+import {
+  classifyGgufFitWithLookupTables,
+  ggufVariantJudgedBytes,
+} from "../src/lib/gguf-fit.ts";
 import { fitMemoryText } from "../src/features/model-picker/components/model-selector/fit-verdict.ts";
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const GB = 1e9;
@@ -213,8 +218,8 @@ test("the Details menu shows the row's own size and params", () => {
     picker.indexOf("const task =", picker.indexOf("function modelFacts(")),
   );
   assert.match(facts, /sized: ReturnType<typeof rowSizeMeta>/);
-  assert.match(facts, /facts\.push\(\["Disk space", sized\.size\]\)/);
-  assert.match(facts, /facts\.push\(\["Parameters", sized\.params\]\)/);
+  assert.match(facts, /facts\.push\(\[translate\("composerModelPicker\.facts\.diskSpace"\), sized\.size\]\)/);
+  assert.match(facts, /facts\.push\(\[translate\("composerModelPicker\.facts\.parameters"\), sized\.params\]\)/);
   // No second derivation that could drift from the row.
   assert.doesNotMatch(facts, /quantBytes|extractParamLabel|row\.sizeBytes/);
   assert.match(
@@ -247,31 +252,49 @@ test("Details and the row agree for a favorited quant and a folder model", () =>
 });
 
 test("a fit mark's tooltip gives the memory it was judged with", () => {
-  assert.equal(fitMemoryText("oom", 40, 24), "Needs ~40 GiB memory (GPU: 24 GiB)");
-  assert.equal(fitMemoryText("partial", 30.4, 24), "Needs ~30 GiB memory (GPU: 24 GiB)");
+  assert.equal(fitMemoryText(enText, "oom", 40, 24), "Needs ~40 GiB memory (GPU: 24 GiB)");
+  assert.equal(fitMemoryText(enText, "partial", 30.4, 24), "Needs ~30 GiB memory (GPU: 24 GiB)");
   assert.equal(
-    fitMemoryText("offload", 9.2, 8),
+    fitMemoryText(enText, "offload", 9.2, 8),
     "~9.2 GiB memory. Might be slower with RAM offloading.",
   );
-  assert.equal(fitMemoryText("tight", 22, 24), "~22 GiB VRAM (tight fit on 24 GiB)");
+  // A measured offload tier names the free RAM it asks for.
+  assert.equal(
+    fitMemoryText(enText, "offload", 60, 8, 24),
+    "Needs ~24 GiB of free RAM. Might be slower with RAM offloading.",
+  );
+  assert.equal(fitMemoryText(enText, "tight", 22, 24), "~22 GiB VRAM (tight fit on 24 GiB)");
   // Marginal is over a budget (VRAM, or Apple's unified load), not a tight fit on the card.
   assert.equal(
-    fitMemoryText("marginal", 22, 24),
+    fitMemoryText(enText, "marginal", 22, 24),
     "~22 GiB memory, near this device's limit (GPU: 24 GiB)",
   );
   // Streamed keeps its disk caveat; the size counts tables that stay on disk.
-  assert.match(fitMemoryText("streamed", 40, 24) ?? "", /lookup tables streamed from disk/);
+  assert.match(fitMemoryText(enText, "streamed", 40, 24) ?? "", /lookup tables streamed from disk/);
   // No GPU or no estimate: the generic hint stays.
-  assert.equal(fitMemoryText("oom", 40, 0), null);
-  assert.equal(fitMemoryText("oom", undefined, 24), null);
-  assert.equal(fitMemoryText(null, 40, 24), null);
+  assert.equal(fitMemoryText(enText, "oom", 40, 0), null);
+  assert.equal(fitMemoryText(enText, "oom", undefined, 24), null);
+  assert.equal(fitMemoryText(enText, null, 40, 24), null);
+});
+
+test("a quant's memory leaves out lookup tables unless the verdict counted them", () => {
+  const variant = { size_bytes: 40 * GB, lookup_table_bytes: 25 * GB };
+  const judged = (oomAbove: number, partialAbove: number) => {
+    const fit = classifyGgufFitWithLookupTables(
+      (bytes) => (bytes > oomAbove * GB ? "oom" : bytes > partialAbove * GB ? "partial" : "fits"),
+      variant,
+    );
+    return [fit, ggufVariantJudgedBytes(variant, fit) / GB];
+  };
+  assert.deepEqual(judged(50, 10), ["partial", 15]);
+  assert.deepEqual(judged(10, 5), ["oom", 40]);
 });
 
 test("composer fit marks carry the estimate on Discover rows and quant rows", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  assert.match(picker, /\{fitMemoryText\(status, needGb, gpuGb\) \?\? verdict\.hint\}/);
+  assert.match(picker, /fitMemoryText\(t, status, needGb, gpuGb\)\) \?\? t\(verdict\.hintKey\)\}/);
   // The same smallest-quant bytes the verdict was reached with.
   assert.match(picker, /map\.set\(id, fitOf\(smallestQuantBytes\(r\)\)\);/);
   assert.match(picker, /map\.set\(r\.id\.toLowerCase\(\), requiredGgufMemoryGb\(bytes\)\);/);
@@ -280,15 +303,15 @@ test("composer fit marks carry the estimate on Discover rows and quant rows", ()
     picker,
     /const needGb = offering \? hubNeedGb\.get\(row\.id\.toLowerCase\(\)\) : undefined;/,
   );
-  assert.match(picker, /<FitBadge\s+status=\{fit\}\s+needGb=\{needGb\}\s+gpuGb=\{inferenceGpu\.memoryTotalGb\}/);
+  assert.match(picker, /<FitBadge\s+unifiedPool=\{inferenceGpu\.unifiedLoadBudgetGb != null\}\s+status=\{fit\}\s+needGb=\{needGb\}\s+gpuGb=\{inferenceGpu\.memoryTotalGb\}/);
   assert.match(
     picker,
-    /<FitBadge\s+status=\{fit\}\s+needGb=\{requiredGgufMemoryGb\(ggufVariantFitSizeBytes\(variant\)\)\}\s+gpuGb=\{inferenceGpu\.memoryTotalGb\}/,
+    /<FitBadge\s+status=\{fit\}\s+needGb=\{requiredGgufMemoryGb\(ggufVariantJudgedBytes\(variant, fit\)\)\}\s+gpuGb=\{inferenceGpu\.memoryTotalGb\}/,
   );
   // The header picker's rows read the same text.
   assert.match(
     readSrc("features/model-picker/components/model-selector/pickers.tsx"),
-    /: fitMemoryText\(vramStatus, vramEst, gpuGb\)/,
+    /: fitMemoryText\(t, vramStatus, vramEst, gpuGb, offloadRamGb\)/,
   );
 });
 

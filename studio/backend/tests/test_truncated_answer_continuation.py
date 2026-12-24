@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import httpx
+import pytest
 
 
 def _shared_setup_1(monkeypatch):
@@ -218,6 +219,53 @@ def test_the_partial_goes_back_to_be_extended_not_responded_to(monkeypatch):
     assert payloads[1].get("continue_final_message") is True
     assert payloads[1]["messages"][-1]["role"] == "assistant"
     assert payloads[1]["messages"][-1]["content"].endswith("ctx.arc(6, -5, 5, 0")
+
+
+@pytest.mark.parametrize("window", [2048, 4096, 8192])
+@pytest.mark.parametrize("path", ["plain", "tools", "loop", "final"])
+def test_full_window_reply_continues_without_echo(monkeypatch, window, path):
+    from core.inference import llama_cpp
+
+    payloads = []
+    suffix = ", 0, 6.28);\n</script>\n</body>\n</html>"
+    streams = [[_sse({"content": suffix}), _finish("stop"), _done()]]
+    internal = path in ("loop", "final")
+    backend = _make_backend(monkeypatch, _cut_off_then(*streams) if internal else streams, payloads)
+    backend._effective_context_length = window
+    monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda _: True)
+
+    def count(messages, *args, **kwargs):
+        length = sum(len(m["content"]) for m in messages if m["role"] == "assistant")
+        fixed = window * 1961 // 4096
+        return fixed + length * (window - fixed) // len(_HALF_AN_ANSWER)
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+    options = dict(context_overflow = "truncate_oldest", thread_id = "saved")
+    if internal:
+        events = (_run if path == "loop" else _run_no_tools)(backend, **options)
+    else:
+        messages = [
+            {"role": "user", "content": "Show me the HTML inline"},
+            {"role": "assistant", "content": _HALF_AN_ANSWER},
+        ]
+        generate = backend.generate_chat_completion
+        if path == "tools":
+            generate = backend.generate_chat_completion_with_tools
+            options["tools"] = [_WEB_SEARCH_TOOL]
+        events = list(generate(messages = messages, continue_final_message = True, **options))
+        assert messages[-1]["content"] == _HALF_AN_ANSWER
+    assert len(payloads) == 1 + internal
+    request = payloads[-1]
+    assert request["continue_final_message"] and not request["add_generation_prompt"]
+    assert count(request["messages"]) <= window - _reply_floor(window)
+    replay = request["messages"][-1]["content"]
+    assert replay.startswith("<!DOCTYPE html>") and replay.endswith(_HALF_AN_ANSWER[-256:])
+    if path == "plain":
+        assert [e for e in events if isinstance(e, str)] == [suffix]
+    elif path == "final":
+        assert _texts(events, "content")[-1] == _HALF_AN_ANSWER + suffix
+    else:
+        assert "".join(_texts(events, "content")) == (_HALF_AN_ANSWER if internal else "") + suffix
 
 
 def test_the_continuation_is_announced(monkeypatch):
@@ -1020,10 +1068,8 @@ def test_a_final_continuation_does_not_reset_the_route_cursor(monkeypatch):
     assert "" not in after, f"an iteration-boundary reset was emitted mid-answer: {after}"
 
 
-def test_a_resumed_turn_that_calls_a_tool_stays_one_assistant_message(monkeypatch):
-    """Keep continue_final_message through tool calls, or a resumed turn gets two assistant messages."""
-
-    seen: list[list] = []
+@pytest.mark.parametrize("full", [False, True])
+def test_a_resumed_turn_that_calls_a_tool_stays_one_assistant_message(monkeypatch, full):
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -1043,16 +1089,25 @@ def test_a_resumed_turn_that_calls_a_tool_stays_one_assistant_message(monkeypatc
     )
     monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "a result")
 
+    def count(messages, *args, **kwargs):
+        if full and messages[-1]["role"] == "assistant":
+            return 4096 - len(_HALF_AN_ANSWER) + len(messages[-1]["content"])
+        return 2000
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+    monkeypatch.setattr("core.inference.llama_cpp._keeps_compaction_boundary", lambda _: True)
     list(
         backend.generate_chat_completion_with_tools(
             messages = [{"role": "user", "content": "Show me the HTML inline"}],
             tools = [_WEB_SEARCH_TOOL],
             max_tool_iterations = 3,
+            context_overflow = "truncate_oldest" if full else None,
         )
     )
 
     assert len(payloads) >= 3, "the tool round never happened"
     messages = payloads[-1]["messages"]
+    assert _HALF_AN_ANSWER in [m["content"] for m in messages if m.get("tool_calls")]
     roles = [m.get("role") for m in messages]
     for first, second in zip(roles, roles[1:]):
         assert not (

@@ -252,7 +252,7 @@ export function LoadedModelsIndicator({
   // Dismissal is not part of this (a closed card must still hear the load that brings it back), but
   // reachability is: tracking on /login polls four protected endpoints every 5s before any session
   // exists, and each 401 runs authFetch's refresh-then-redirect ladder.
-  const { entries, polledEntries, ejecting, heldByOther, eject } =
+  const { entries, polledEntries, ejecting, heldByOther, statusUnavailable, eject, refresh } =
     useLoadedModels(enabled, showIndicator && reachable);
   const [collapsed, setCollapsed] = usePersistedToggle(COLLAPSED_KEY);
   const navigate = useNavigate();
@@ -316,11 +316,11 @@ export function LoadedModelsIndicator({
   }, [dismissed, polledEntries]);
 
   const cardState = enabled
-    ? loadedModelsCardState(entries.length, heldByOther, justEnabled)
+    ? loadedModelsCardState(entries.length, heldByOther, justEnabled, !isTauri && statusUnavailable)
     : null;
   if (cardState === null) return null;
 
-  const countLabel = t(
+  const countLabel = cardState === "reconnecting" ? t("floatingPanels.monitor.reconnecting") : t(
     entries.length === 1
       ? "floatingPanels.loadedModels.countOne"
       : "floatingPanels.loadedModels.countMany",
@@ -370,13 +370,14 @@ export function LoadedModelsIndicator({
               onClick={() => {
                 if (!justDragged()) setCollapsed(false);
               }}
-              className="menu-soft-surface menu-soft-edgeless pointer-events-auto flex h-9 cursor-grab touch-none items-center gap-1.5 rounded-full pl-2.5 pr-3 font-heading text-muted-foreground transition-colors hover:text-foreground active:cursor-grabbing"
+              className="menu-soft-surface menu-soft-edgeless glass-card pointer-events-auto relative flex h-9 cursor-grab touch-none items-center gap-1.5 rounded-full pl-2.5 pr-3 font-heading text-muted-foreground transition-colors hover:text-foreground active:cursor-grabbing"
             >
               <HugeiconsIcon
                 icon={cardState === "otherAccount" ? LockKeyIcon : SparkleIcon}
                 strokeWidth={1.75}
                 className="size-[calc(15px*var(--ui-space-scale,1))]"
               />
+              {cardState === "reconnecting" && <Spinner className="size-3.5" />}
               {cardState === "rows" && (
                 <span className="text-ui-12p5 font-medium tabular-nums">
                   {entries.length}
@@ -391,7 +392,7 @@ export function LoadedModelsIndicator({
           </TooltipContent>
         </Tooltip>
       ) : (
-        <div className="menu-soft-surface menu-soft-edgeless pointer-events-auto flex min-h-0 w-[calc(268px*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg p-1 font-heading">
+        <div className="menu-soft-surface menu-soft-edgeless glass-card pointer-events-auto relative flex min-h-0 w-[calc(268px*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg p-1 font-heading">
           <div className="flex items-center gap-1.5 px-1.5 pb-2.5 pt-0.5">
             <HugeiconsIcon
               icon={SparkleIcon}
@@ -469,6 +470,14 @@ export function LoadedModelsIndicator({
             </Tooltip>
           </div>
           <div className="flex max-h-[min(272px,42dvh)] min-h-0 flex-col gap-0.5 overflow-y-auto">
+            {cardState === "reconnecting" && (
+              <div className="flex items-center justify-between gap-2 px-2 py-1 text-ui-12p5 text-muted-foreground">
+                <span role="status">{t("floatingPanels.monitor.reconnecting")}</span>
+                <button type="button" className="underline" onClick={refresh}>
+                  {t("desktopStartup.retry")}
+                </button>
+              </div>
+            )}
             {cardState === "otherAccount" && (
               <NoteRow
                 icon={LockKeyIcon}

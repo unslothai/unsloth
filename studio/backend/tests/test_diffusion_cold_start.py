@@ -362,11 +362,28 @@ class _UNet2DConditionModel(torch.nn.Module):
         ({"offload_policy": "group", "_hooked": True}, True),
         ({"offload_policy": "group", "_hooked": True, "_offloaded_off": True}, False),
         ({"offload_policy": "group"}, True),
+        ({"offload_policy": "model", "_hooked": True}, True),
+        # A per-block U-Net under model offload still compiles in the background; a render waits for it instead of
+        # parking it (test_diffusion_bg_compile_idle).
+        ({"offload_policy": "model", "_hooked": True, "_yields": True}, True),
+        ({"offload_policy": "group", "_hooked": True, "_yields": True}, True),
         ({"speed_mode": "max"}, False),
         ({"speed_optims": ("cuda_graph",)}, False),
         ({"transformer_cache": "fbcache"}, False),
         ({"cache_auto": True}, False),
-        ({"target": types.SimpleNamespace(device = "cuda", backend = "rocm")}, False),
+        ({"target": types.SimpleNamespace(device = "cuda", backend = "rocm")}, True),
+        (
+            {
+                "target": types.SimpleNamespace(device = "cuda", backend = "rocm"),
+                "offload_policy": "group",
+                "_hooked": True,
+            },
+            False,
+        ),
+        (
+            {"target": types.SimpleNamespace(device = "cuda", backend = "rocm"), "_rocm_off": True},
+            False,
+        ),
         ({"target": types.SimpleNamespace(device = "mps", backend = "mps")}, False),
     ],
 )
@@ -377,6 +394,10 @@ def test_only_dense_default_tier_cuda_loads_compile_in_the_background(
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE", raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE_OFFLOADED", raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_ROCM_BG_COMPILE", raising = False)
+    override = dict(override)
+    if override.pop("_rocm_off", False):
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_ROCM_BG_COMPILE", "0")
     if override.pop("_offloaded_off", False):
         monkeypatch.setenv("UNSLOTH_DIFFUSION_BG_COMPILE_OFFLOADED", "0")
     monkeypatch.setattr(
@@ -385,6 +406,8 @@ def test_only_dense_default_tier_cuda_loads_compile_in_the_background(
     unet = _UNet2DConditionModel()
     if override.pop("_hooked", False):
         unet._hf_hook = object()
+    if override.pop("_yields", False):
+        unet._unsloth_bg_yield = True
     pipe = types.SimpleNamespace(unet = unet)
     kwargs = dict(
         speed_optims = ("compiled", "cuda_graph"),

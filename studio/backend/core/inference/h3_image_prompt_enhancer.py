@@ -24,6 +24,7 @@ from typing import Any, Optional
 from loggers import get_logger
 
 from core.inference import flux3_prompt_upsampler as pup
+from core.inference.image_orientation import exif_upright, h3_upload_orientation_enabled
 from core.inference.h3_image_prompt_enhancer_prompts import (
     EDIT_SYSTEM_PROMPT,
     EDIT_TASK_PROMPT,
@@ -166,8 +167,7 @@ def build_chat_payload(
 
 
 def visible_text(text: Optional[str]) -> str:
-    """The reply after the reasoning, as the template's text node returns it: what follows ``</think>``, and nothing
-    when the thinking never closed (the generation budget ran out inside it)."""
+    """Text after ``</think>``; empty if thinking never closed (generation budget ran out)."""
     text = text or ""
     reasoning, sep, rest = text.partition("</think>")
     if sep:
@@ -223,7 +223,14 @@ def prepare_reference(image: Any) -> bytes:
     import torch.nn.functional as F
     from PIL import Image, ImageOps
 
-    image = ImageOps.exif_transpose(image).convert("RGB")
+    from .image_color import condition_srgb
+
+    orient = ImageOps.exif_transpose
+    if isinstance(image, str):
+        image = pup.decode_reference(image)
+        if h3_upload_orientation_enabled():
+            orient = exif_upright
+    image = condition_srgb(orient(image).convert("RGB"), in_place = True)
     pixels = torch.from_numpy(np.asarray(image, dtype = np.float32) / 255.0).permute(2, 0, 1)[None]
     (w, h), (cover_w, cover_h), (target_w, target_h) = reference_size(image.width, image.height)
     pixels = F.interpolate(pixels, size = (h, w), mode = "area")
@@ -257,9 +264,7 @@ def prepare_references(images: Optional[list]) -> list[bytes]:
     prepared = []
     with pup._DECODE_SLOTS:
         for item in items:
-            image = pup.decode_reference(item) if isinstance(item, str) else item
-            prepared.append(prepare_reference(image))
-            del image
+            prepared.append(prepare_reference(item))
     return prepared
 
 
@@ -490,13 +495,13 @@ def upsample(
     edit = bool(reference_images)
     mmproj = mmproj_path() if edit else None
     with_images = edit and mmproj is not None
-    # Keyed on the uploads as sent, so a repeat (another seed, a re-render) skips the 4 MP resizes as well as the
-    # generation. The render seed is not part of it: the templates fix the enhancer's own seed at 0.
+    # Keyed on uploads as sent so repeats skip resizes and generation; render seed excluded.
     key = (
         ENHANCER_ID,
         prompt,
         edit,
         raw_references_hash(reference_images) if with_images else "",
+        with_images and h3_upload_orientation_enabled(),
         model,
     )
     cached = pup._cache_get(key)

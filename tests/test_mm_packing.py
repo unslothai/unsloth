@@ -284,3 +284,13 @@ def test_evaluation_dataloaders_are_built_from_an_unpacked_collator(getter):
     used = getattr(trainer, getter)([])
     assert used is not collator and used.padding_free is False
     assert trainer.data_collator is collator and collator.padding_free is True
+
+
+@pytest.mark.parametrize("ranks", [(3, 2), (2, 3)])
+def test_media_rank_mismatch_raises_the_rank_error_in_any_order(ranks):
+    docs = [_image([9, 1], 1, 6), _image([9, 2], 1, 6)]
+    for d, rank in zip(docs, ranks):
+        if rank == 2:
+            d["pixel_values"] = d["pixel_values"][:, :, 0]
+    with pytest.raises(ValueError, match = "pixel_values rank differs"):
+        pack_multimodal_documents(docs)

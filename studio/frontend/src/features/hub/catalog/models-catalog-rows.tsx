@@ -30,15 +30,16 @@ import {
 } from "@/features/hub";
 import {
   ModelRowMenu,
-  pinKey,
+  pinCoversId,
   usePinnedModelsStore,
 } from "@/features/model-picker";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { cn, formatCompact } from "@/lib/utils";
+import { Settings01Icon } from "@/lib/hugeicons-derived";
 import {
   Download01Icon,
   FavouriteIcon,
-  PackageIcon,
+  HardDriveIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -63,6 +64,7 @@ import type {
   LocalInventoryRow,
 } from "../types";
 import { DOWNLOADING_DOT_CLASS } from "./dot-tag";
+import { inventoryPinId } from "./inventory-pin";
 import { OwnerAvatar } from "./owner-avatar";
 import { AccessGlyphs } from "./shared";
 
@@ -85,7 +87,7 @@ function CachedSizeChip(props: {
   const interactive = useContext(CatalogRowInteractiveContext);
   if (!interactive) {
     return (
-      <StatChip icon={PackageIcon} value={formatBytes(props.totalBytes)} />
+      <StatChip icon={HardDriveIcon} value={formatBytes(props.totalBytes)} />
     );
   }
   return <CachedSizeChipLive {...props} />;
@@ -152,7 +154,7 @@ function CachedSizeChipLive({
       className="pointer-events-auto hub-modal-pe-guard"
       onClick={(e) => e.stopPropagation()}
     >
-      <StatChip icon={PackageIcon} value={formatBytes(totalBytes)} />
+      <StatChip icon={HardDriveIcon} value={formatBytes(totalBytes)} />
     </span>
   );
 
@@ -193,7 +195,7 @@ function CachedSizeChipLive({
                 <span className="min-w-0 truncate">{row.label}</span>
                 <span className="ml-auto">
                   <StatChip
-                    icon={PackageIcon}
+                    icon={HardDriveIcon}
                     value={formatBytes(row.size_bytes)}
                     className="text-ui-11 text-(--tooltip-muted)"
                   />
@@ -294,6 +296,7 @@ function CatalogRow({
         type="button"
         aria-label={label}
         onClick={onClick}
+        data-pinned-row-press=""
         className={cn(
           "absolute inset-0 cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
           card ? "rounded-2xl" : "rounded-md",
@@ -600,6 +603,7 @@ export const InventoryRow = memo(function InventoryRow({
   showFormatDot = true,
   onSelect,
   onChange,
+  onConfigure,
 }: {
   row: CachedInventoryRow | LocalInventoryRow;
   selected: boolean;
@@ -610,6 +614,7 @@ export const InventoryRow = memo(function InventoryRow({
   showFormatDot?: boolean;
   onSelect: (id: string) => void;
   onChange?: () => void;
+  onConfigure?: (id: string) => void;
 }) {
   const rowModelId =
     row.kind === "cache"
@@ -765,28 +770,55 @@ export const InventoryRow = memo(function InventoryRow({
   );
 
   const pinnedKeys = usePinnedModelsStore((s) => s.pinned);
-  const togglePinned = usePinnedModelsStore((s) => s.togglePinned);
-  const rowPinned =
-    cacheDeletableRepoId != null &&
-    pinnedKeys.includes(pinKey(cacheDeletableRepoId));
+  const toggleRepoPinned = usePinnedModelsStore((s) => s.toggleRepoPinned);
+  const pinId = isDataset ? null : inventoryPinId(row);
+  const rowPinned = pinId != null && pinCoversId(pinnedKeys, pinId);
   const deletableRepoId = canDelete ? cacheDeletableRepoId : null;
-  const deleteAction =
-    deletableRepoId ? (
+  const pinMenu = pinId
+    ? {
+        pinned: rowPinned,
+        pinLabel: "Favorite",
+        unpinLabel: "Remove favorite",
+        onToggle: () => toggleRepoPinned(pinId),
+      }
+    : undefined;
+  const localMenuRow = Boolean(localActionPath) && row.kind === "local";
+  const configureItems =
+    onConfigure &&
+    !isDataset &&
+    !row.partial &&
+    !row.companionPrefetch &&
+    // Media models load on their own page, which has no default config.
+    isChatGgufTask(row.pipelineTag)
+      ? [
+          {
+            key: "configure",
+            label: "Edit default config",
+            icon: (
+              <HugeiconsIcon
+                icon={Settings01Icon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            ),
+            onSelect: () => onConfigure(row.id),
+          },
+        ]
+      : undefined;
+  const rowMenu =
+    deletableRepoId || (pinId && !localMenuRow) ? (
       <ModelRowMenu
         ariaLabel={`More options for ${deletableRepoId ?? rowModelId}`}
         buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
-        pin={
+        pin={pinMenu}
+        items={configureItems}
+        cachePath={
           isDataset || !deletableRepoId
             ? undefined
             : {
-                pinned: rowPinned,
-                pinLabel: "Pin",
-                unpinLabel: "Unpin",
-                onToggle: () => togglePinned(deletableRepoId),
+                repoId: deletableRepoId,
+                path: row.kind === "cache" ? row.cachePath : undefined,
               }
-        }
-        cachePath={
-          isDataset || !deletableRepoId ? undefined : { repoId: deletableRepoId }
         }
         del={deletableRepoId ? {
           title: isDataset ? "Delete cached dataset?" : "Delete cached model?",
@@ -808,7 +840,7 @@ export const InventoryRow = memo(function InventoryRow({
             </>
           ),
           successMessage: `Deleted ${deletableRepoId}`,
-          onConfirm: async () => {
+          onConfirm: async (together) => {
             // Pass the owning cache path so only this row's copy is deleted.
             const rowCachePath =
               row.kind === "cache" ? (row.cachePath ?? undefined) : undefined;
@@ -820,6 +852,8 @@ export const InventoryRow = memo(function InventoryRow({
                 undefined,
                 undefined,
                 rowCachePath,
+                false,
+                together,
               );
               if (row.isGguf && isChatGgufTask(row.pipelineTag)) {
                 await reconcileGgufPinsAfterDelete(
@@ -856,7 +890,9 @@ export const InventoryRow = memo(function InventoryRow({
       <ModelRowMenu
         ariaLabel={`More options for ${rowModelId}`}
         buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        pin={pinMenu}
         onReveal={() => revealLocalModel(localActionPath, row.loadId)}
+        items={configureItems}
         del={
           DELETABLE_LOCAL_SOURCES.has(row.source)
             ? {
@@ -873,7 +909,10 @@ export const InventoryRow = memo(function InventoryRow({
                   </>
                 ),
                 successMessage: `Deleted ${title}`,
-                onConfirm: () => deleteLocalModel(localActionPath, row.loadId),
+                onConfirm: async () => {
+                  await deleteLocalModel(localActionPath, row.loadId);
+                  if (pinId) usePinnedModelsStore.getState().unpinRepo(pinId);
+                },
                 onDeleted: onChange,
               }
             : undefined
@@ -900,7 +939,6 @@ export const InventoryRow = memo(function InventoryRow({
             owner={row.owner}
             repoName={title}
             className="size-8 shrink-0 rounded-sm text-ui-12"
-            remote={false}
           />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -945,7 +983,7 @@ export const InventoryRow = memo(function InventoryRow({
             ) : trailing ? (
               <span>{trailing}</span>
             ) : null}
-            {deleteAction}
+            {rowMenu}
           </div>
         </div>
       </CatalogRow>
@@ -971,7 +1009,6 @@ export const InventoryRow = memo(function InventoryRow({
             owner={row.owner}
             repoName={title}
             className="size-9 rounded-md"
-            remote={false}
           />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -1007,7 +1044,7 @@ export const InventoryRow = memo(function InventoryRow({
         </div>
 
         <div className="flex w-9 shrink-0 items-center justify-end">
-          {deleteAction}
+          {rowMenu}
         </div>
       </div>
     </CatalogRow>

@@ -404,6 +404,8 @@ _MAX_SCRIPT_CHARS = 8000
 _MAX_FILE_EDIT_CHARS = 500_000
 _MAX_TAB = 1000
 _HIDDEN_TAIL_RE = re.compile(r"(?:[ \t]*\r?\n){4,}|[ \t]{200,}")
+# JavaScript ends a line at these too; the approval prompt does not reliably break there.
+_UNSHOWN_LINE_END_RE = re.compile(r"\r(?!\n)|[\u2028\u2029]")
 # Past any real screen: a point there is a mistake, not a far corner.
 _MAX_POINT = 100_000
 _MAX_MODEL_CHARS = 24000
@@ -422,6 +424,8 @@ _LOCAL_SUFFIXES = (
 _STUDIO_PORTS = range(8888, 8909)
 _ASSIGNED_PORTS = 32768
 _FENCE = "untrusted_web_content"
+BROWSER_CONTENT_OPEN = f"<{_FENCE}>\n"
+BROWSER_CONTENT_CLOSE = f"\n</{_FENCE}>\n"
 # Google's country domains, not google.com.evil.example; mirrored in features/browser/address.ts.
 _GOOGLE_HOST = r"google\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})"
 
@@ -495,6 +499,20 @@ def _is_loopback(hostname: str) -> bool:
     except ValueError:
         return False
     return ip == ipaddress.IPv6Address("::1") or (ip.version == 4 and ip.is_loopback)
+
+
+_LAN_NETWORKS = tuple(
+    ipaddress.ip_network(prefix)
+    for prefix in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
+
+
+def _is_private_lan_literal(host: str) -> bool:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(address in network for network in _LAN_NETWORKS)
 
 
 def _own_ports() -> set[int]:
@@ -718,7 +736,12 @@ def _workspace_file_request(path: str, session_id: Optional[str]) -> dict:
     }
 
 
-def normalize_navigation_url(raw: Any, website_policy: Optional[dict]) -> str:
+def normalize_navigation_url(
+    raw: Any,
+    website_policy: Optional[dict],
+    *,
+    redirect: bool = False,
+) -> str:
     """The http(s) URL to open, or ValueError saying why it may not be opened."""
     from .tools import _validate_and_resolve_host
     from .web_access_policy import check_url_access
@@ -737,12 +760,13 @@ def normalize_navigation_url(raw: Any, website_policy: Optional[dict]) -> str:
     if not allowed:
         raise ValueError(reason.removeprefix("Blocked: "))
     # The desktop panel decides: it opens only the local origins the user typed there.
-    if _is_loopback(urlsplit(url).hostname or ""):
+    host = urlsplit(url).hostname or ""
+    if _is_loopback(host) or (not redirect and _is_private_lan_literal(host)):
         problem = _studio_port_problem(url)
         if problem:
             raise ValueError(f"{problem}, so the browser can't open it.")
         return url
-    problem = _host_problem(urlsplit(url).hostname or "")
+    problem = _host_problem(host)
     if problem:
         raise ValueError(f"{problem}, and the browser only opens public sites.")
     parsed = urlsplit(url)
@@ -753,7 +777,7 @@ def normalize_navigation_url(raw: Any, website_policy: Optional[dict]) -> str:
     # The tab opens a redirect link's target, so the target has to pass the same checks.
     target = _redirect_target(url)
     if target is not None:
-        normalize_navigation_url(target, website_policy)
+        normalize_navigation_url(target, website_policy, redirect = True)
     return url
 
 
@@ -803,13 +827,18 @@ def _validated_request(
             raise ValueError("script must be the JavaScript to run.")
         if len(script) > _MAX_SCRIPT_CHARS:
             raise ValueError(f"script is longer than {_MAX_SCRIPT_CHARS} characters.")
-        # Approved as shown: no bidi overrides, invisible marks, or blank runs hiding a tail.
+        # Approved as shown: no bidi overrides, invisible marks, blank runs hiding a tail,
+        # or line ends the prompt does not show (code after a `//` comment would run).
         if any(unicodedata.category(char) == "Cf" for char in script):
             raise ValueError(
                 "script has invisible or direction-changing characters; write them as \\u escapes."
             )
         if _HIDDEN_TAIL_RE.search(script):
             raise ValueError("script has a long run of blank space; remove it.")
+        if _UNSHOWN_LINE_END_RE.search(script):
+            raise ValueError(
+                "script has a carriage return or Unicode line separator; end lines with \\n."
+            )
         return {"op": op, "script": script}
     if name in ("browser_type", "browser_select"):
         ref = _ref(arguments)
@@ -945,10 +974,17 @@ def format_result(name: str, result: dict, website_policy: Optional[dict]) -> st
     if url.lower().startswith(("http://", "https://")):
         # A followed link or a redirect can land where browser_navigate would refuse to go.
         try:
-            host = urlsplit(url).hostname or ""
+            parsed = urlsplit(url)
+            host = parsed.hostname or ""
         except ValueError:
             return "Error: the page's address could not be read, so its content is withheld."
-        problem = _studio_port_problem(url) if _is_loopback(host) else _host_problem(host)
+        approved_lan = (
+            _is_private_lan_literal(host)
+            and result.get("approved_lan_origin") == f"{parsed.scheme}://{parsed.netloc}"
+        )
+        problem = (
+            _studio_port_problem(url) if _is_loopback(host) or approved_lan else _host_problem(host)
+        )
         if problem:
             return (
                 f"Error: the page went to {problem}, so its content is withheld. "
@@ -984,7 +1020,11 @@ def format_result(name: str, result: dict, website_policy: Optional[dict]) -> st
     if text:
         page.append(text)
     joined = "\n".join(page)
-    body = f"<{_FENCE}>\n{_fenced(joined)}\n</{_FENCE}>\n{_UNTRUSTED_NOTE}" if page else "Done."
+    body = (
+        f"{BROWSER_CONTENT_OPEN}{_fenced(joined)}{BROWSER_CONTENT_CLOSE}{_UNTRUSTED_NOTE}"
+        if page
+        else "Done."
+    )
     if name == BROWSER_SCREENSHOT:
         return _with_screenshot(body, result.get("image"))
     return body

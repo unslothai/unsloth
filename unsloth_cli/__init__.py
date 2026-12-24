@@ -59,6 +59,14 @@ _orig_argv = getattr(_sys, "orig_argv", [])
 _runs_unsloth_cli = "-munsloth_cli" in _orig_argv or any(
     a == "-m" and b == "unsloth_cli" for a, b in zip(_orig_argv, _orig_argv[1:])
 )
+# Before typer and the command modules load native libraries; the backend helper is not importable this early, so inline it.
+if _sys.platform == "win32" and (_is_entry_point or (_entry_base == "-m" and _runs_unsloth_cli)):
+    try:
+        import ctypes as _ctypes
+        _kernel32 = _ctypes.WinDLL("kernel32")
+        _kernel32.SetErrorMode(_kernel32.GetErrorMode() | 0x0001)  # SEM_FAILCRITICALERRORS
+    except Exception:  # noqa: BLE001
+        pass
 if (_is_entry_point or (_entry_base == "-m" and _runs_unsloth_cli)) and _sys.argv[1:2] == [
     "install-kernels"
 ]:
@@ -124,6 +132,11 @@ _load_every_command = not _windows_studio_mutation_entry and (
     or "_UNSLOTH_COMPLETE" in _os.environ
 )
 del _cli_args
+
+# Before any command module: several import studio.backend at module level.
+from unsloth_cli._studio_package import use_own_studio_package as _use_own_studio_package
+
+_use_own_studio_package()
 
 if _load_every_command:
     from unsloth_cli.commands.train import train
@@ -314,7 +327,7 @@ def _register_command(app, name):
             start_app,
             name = "start",
             help = "Start a coding agent (Claude, Codex, OpenClaw, OpenCode, Hermes, Pi, dsh, Vibe, "
-            "VS Code) against Unsloth.",
+            "VS Code, Antigravity) against Unsloth.",
         )
     elif name == "mcp":
         from unsloth_cli.commands.mcp import mcp_app

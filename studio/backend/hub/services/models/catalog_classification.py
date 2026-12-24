@@ -10,11 +10,13 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from core.inference.lfm3_speech import has_lfm3_codec
 from hub.services.models.common import (
     _is_diffusers_pipeline_dir,
     _is_mmproj_filename,
     _iter_gguf_paths,
     _local_path_can_chat,
+    _read_local_json_object,
 )
 from utils import gguf_archs as _gguf_archs
 from utils.gguf_archs import (
@@ -120,6 +122,22 @@ def _gguf_family_buildable(name_hints: tuple[Optional[str], ...]) -> bool:
     except Exception:
         return True
     return True
+
+
+def _foreign_arch_image_task(name_hints: tuple[Optional[str], ...]) -> Optional[str]:
+    """Task of an unrunnable-arch GGUF named for a native-GGUF image family (sd.cpp writes MiniMax-H3-Image as ``hyvid``)."""
+    try:
+        from core.inference.diffusion_families import detect_family_for_pick
+        for hint in name_hints:
+            if not hint:
+                continue
+            family = detect_family_for_pick(hint)
+            if family is not None and getattr(family, "native_transformer_files_only", False):
+                buildable = _family_buildable_for_listing(family, model_kind = "gguf")
+                return "text-to-image" if buildable else _UNSUPPORTED_DIFFUSION_TASK
+    except Exception:
+        return None
+    return None
 
 
 def _diffusion_gguf_family_hints(
@@ -342,7 +360,7 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
                 return "text-to-image" if loadable else _UNSUPPORTED_DIFFUSION_TASK
         return _UNSUPPORTED_DIFFUSION_TASK
     if normalized in _UNSUPPORTED_DIFFUSION_GGUF_ARCHS:
-        return _UNSUPPORTED_DIFFUSION_TASK
+        return _foreign_arch_image_task(name_hints) or _UNSUPPORTED_DIFFUSION_TASK
     return "text-generation"
 
 
@@ -626,6 +644,12 @@ def _local_model_audio_type(model) -> Optional[str]:
         pass
     try:
         from utils.audio_tokens import detect_local_tts_audio_type
+
+        root = Path(path)
+        if any((root / name).is_dir() for name in ("audio_tokenizer", "audio_detokenizer")):
+            config = _read_local_json_object(root / "config.json")
+            if has_lfm3_codec(root, config.get("model_type")):
+                return "audio_vlm"
         return detect_local_tts_audio_type(path)
     except Exception:
         return None
@@ -648,7 +672,8 @@ def _local_model_classification_for_task(
 
 
 def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str]]:
-    """audio.cpp family's workflows; clone-only is not Speak; None keeps the task default."""
+    if audio_type == "audio_vlm":
+        return ["speak"]
     if audio_type != "audiocpp_tts":
         return None
     model = _local_probe_model(model)

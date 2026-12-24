@@ -12,14 +12,26 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github" / "workflows" / "studio-backend-ci.yml"
+WORKFLOWS = [
+    ROOT / ".github" / "workflows" / f"studio-{name}.yml"
+    for name in (
+        "backend-ci",
+        "contract-tests-ci",
+        "cross-tests-ci",
+        "installer-tests-ci",
+    )
+]
 ACTION = ROOT / ".github" / "actions" / "merge-ref-age" / "action.yml"
 
 _USES = "./.github/actions/merge-ref-age"
 
 
 def _jobs() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]
+    jobs = {}
+    for path in WORKFLOWS:
+        for name, job in yaml.safe_load(path.read_text(encoding = "utf-8"))["jobs"].items():
+            jobs[f"{path.name}:{name}"] = job
+    return jobs
 
 
 def _jobs_that_run_pytest() -> list[str]:
@@ -33,7 +45,7 @@ def _jobs_that_run_pytest() -> list[str]:
 def test_some_job_here_runs_pytest():
     """Rule 1 below is vacuous if nothing matches it, which is how such rules die."""
     assert _jobs_that_run_pytest(), (
-        f"{WORKFLOW.name} no longer has a job that runs pytest, so either the suites "
+        f"the Studio test workflows no longer have a job that runs pytest, so either the suites "
         f"moved and this guard should move with them, or it is reading the wrong file"
     )
 
@@ -43,7 +55,7 @@ def test_every_pytest_job_reports_the_age_of_its_merge_ref(job_name):
     steps = _jobs()[job_name]["steps"]
     reporting = [step for step in steps if step.get("uses") == _USES]
     assert reporting, (
-        f"job {job_name!r} in {WORKFLOW.name} runs pytest but does not use {_USES}. A "
+        f"job {job_name!r} runs pytest but does not use {_USES}. A "
         f"failure in it cannot tell the reader that the base branch moved since the "
         f"merge ref was built, which is how a fix that already landed gets debugged "
         f"a second time"

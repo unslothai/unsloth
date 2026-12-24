@@ -143,7 +143,7 @@ def test_pi_child_error_events_fail_the_tool_call(tmp_path):
     driver.write_text(
         """
 const task = process.argv.at(-1).replace(/^Task: /, "");
-const event = task === "pass"
+const event = task !== "fail"
     ? {
           type: "message_end",
           message: {
@@ -161,7 +161,13 @@ const event = task === "pass"
               content: [],
           },
       };
-console.log(JSON.stringify(event));
+if (task === "truncate" || task === "retry") {
+    console.log(JSON.stringify({
+        type: "message_end",
+        message: { role: "assistant", stopReason: "length", content: [{ type: "text", text: "Partial" }] },
+    }));
+}
+if (task !== "truncate") console.log(JSON.stringify(event));
 """,
         encoding = "utf-8",
     )
@@ -200,6 +206,9 @@ test("child error events fail the tool call", async () => {{
         {{ cwd: {str(tmp_path)!r} }},
     );
     await expect(singleExecution).rejects.toThrow("backend unreachable");
+    const run = task => tool.execute("call", {{ task }}, undefined, undefined, {{ cwd: {str(tmp_path)!r} }});
+    await expect(run("truncate")).rejects.toThrow(/token limit.*Partial/s);
+    expect((await run("retry")).content[0].text).toBe("PASS_OK");
 
     const parallelExecution = tool.execute(
         "call",

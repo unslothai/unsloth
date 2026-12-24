@@ -84,6 +84,27 @@ class TestReplacement:
         assert target.read_text() == "v = 2\nv = 2\n"
         assert "2 replacements" in result
 
+    def test_overlapping_candidates_need_more_context(self, workdir):
+        target = workdir / "events.txt"
+        original = "start\nretry\nretry\nretry\ndone\n"
+        target.write_text(original)
+        result = _edit(path = target.name, old_string = "retry\nretry", new_string = "ok")
+        assert target.read_text() == original
+        assert "2 places" in result
+        assert "line 2" in result and "line 3" in result
+
+    def test_ambiguous_edit_can_be_retried_from_bounded_examples(self, workdir):
+        target = workdir / "settings.ini"
+        text = "".join(f"[region-{i}]\nlimit=4\n" for i in range(5000))
+        target.write_text(text)
+        result = _edit(path = target.name, old_string = "limit=4", new_string = "limit=8")
+        assert target.read_text() == text
+        assert len(result) < 600
+        assert "line 4" in result and "[region-1]" in result and "[region-4999]" not in result
+        old = "[region-1]\nlimit=4"
+        _edit(path = target.name, old_string = old, new_string = old.replace("4", "8"))
+        assert target.read_text() == text.replace(old, old.replace("4", "8"))
+
     def test_only_the_first_match_changes_without_replace_all(self, workdir):
         target = workdir / "a.py"
         target.write_text("head\nv = 1\nmid\nv = 1\ntail\n")
@@ -505,10 +526,10 @@ class TestCreatedFileRow:
         assert result.startswith("Created index.html")
         assert self._files(result) == [{"name": "site/index.html", "size": 12}]
 
-    def test_an_edit_is_not_reported(self, workdir):
-        _edit(path = "app.py", old_string = "", new_string = "x = 1\n")
-        result = _edit(path = "app.py", old_string = "x = 1", new_string = "x = 2")
-        assert result.startswith("Edited app.py")
+    def test_an_edit_reports_its_resolved_path_without_a_second_download_chip(self, workdir):
+        _edit(path = "src/app.py", old_string = "", new_string = "x = 1\n")
+        result = _edit(path = str(workdir / "src" / "app.py"), old_string = "x = 1", new_string = "x = 2")
+        assert result.splitlines()[0] == "Edited ./src/app.py (1 replacement)"
         assert self._files(result) is None
 
     def test_the_row_never_reaches_the_model(self, workdir):
@@ -536,6 +557,14 @@ class TestCreatedFileRow:
         )
         assert result.startswith("Created")
         assert self._files(result) is None
+        edited = execute_tool(
+            "edit_file",
+            {"path": str(outside), "edits": [{"old_string": "x", "new_string": "y"}]},
+            session_id = "t",
+            disable_sandbox = True,
+        )
+        assert edited.splitlines()[0] == f"Edited {outside.name} (1 replacement)"
+        assert self._files(edited) is None
         outside.unlink()
 
     def test_a_name_spelling_a_marker_cannot_forge_a_row(self, workdir):

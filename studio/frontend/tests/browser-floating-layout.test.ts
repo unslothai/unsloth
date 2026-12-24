@@ -7,6 +7,7 @@ import { test } from "node:test";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { useBrowserStore } = await import("../src/features/browser/store.ts");
+const { useBrowserPrefsStore } = await import("../src/features/browser/prefs-store.ts");
 
 test("floating, full view and the split are one layout at a time, and floating outlasts a close", () => {
   const store = () => useBrowserStore.getState();
@@ -18,7 +19,8 @@ test("floating, full view and the split are one layout at a time, and floating o
   assert.deepEqual([store().floating, store().fullView], [false, true]);
   store().setFloating(true);
   store().splitWithChatOn("right");
-  assert.deepEqual([store().floating, store().fullView, store().chatSide], [false, false, "right"]);
+  assert.deepEqual([store().floating, store().fullView], [false, false]);
+  assert.equal(useBrowserPrefsStore.getState().chatSide, "right");
   store().setFloating(true);
   store().closePanel();
   store().openPanel();

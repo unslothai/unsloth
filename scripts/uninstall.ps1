@@ -36,7 +36,7 @@ Stops running Unsloth Studio servers, then removes the install dir, launcher
 data, CLI shim, desktop and Start Menu shortcuts, the user PATH entry and the
 PathBackup registry key. In a default-mode install it also removes the shared
 prebuilts that sit beside the install dir:
-%USERPROFILE%\.unsloth\{llama.cpp,node,whisper.cpp,audio.cpp,.cache}. The Hugging
+%USERPROFILE%\.unsloth\{llama.cpp,.backend-cache,node,whisper.cpp,audio.cpp,.cache}. The Hugging
 Face cache is left in place (only audio.cpp's unsloth-audiocpp-links beside it
 goes), as is anything else you keep under %USERPROFILE%\.unsloth.
 A shared uv package cache (`uv cache dir`) is also left when install reused one.
@@ -871,7 +871,7 @@ Environment:
 
     $uvCaches = _UvLeftoverCaches $ownedRoots
 
-    # ── Stop running servers ──
+    # -- Stop running servers --
     _Step "Stopping any running Unsloth Studio servers..."
     if ($defaultDataDir) {
         _StopByPortFile -PortFile (Join-Path $defaultDataDir "studio.port") -KnownRoots $ownedRoots
@@ -960,7 +960,7 @@ Environment:
     # The reparse expansion yields generic subdirectories, so it is gated too.
     _StopProcessesLockingRoots -Roots ($stopRoots + @(_ManagedPathsUnderReparseTargets $ownedRoots))
 
-    # ── Remove custom-root install trees ──
+    # -- Remove custom-root install trees --
     _Step "Removing data and install directories..."
     foreach ($r in $customRoots) {
         if (_IsUnsafeRoot $r) {
@@ -1025,11 +1025,20 @@ Environment:
             } else {
                 _RemovePath $childPath
             }
+            # What an interrupted update keeps for its next run.
+            _RemovePath (Join-Path $masterRoot ".staging\$childName.downloads")
         }
         foreach ($lockName in @(".llama.cpp.install.lock", ".node.install.lock",
                                 ".whisper.cpp.install.lock", ".audio.cpp.install.lock", ".sd.cpp.install.lock")) {
             _RemoveLockFile (Join-Path $masterRoot $lockName)
         }
+        $masterParked = Join-Path $masterRoot ".backend-cache"
+        foreach ($parked in @(Get-ChildItem -LiteralPath $masterParked -Directory -Force -Filter "llama.cpp.*" -ErrorAction SilentlyContinue)) {
+            if (Test-Path -LiteralPath (Join-Path $parked.FullName ".unsloth-studio-owned") -PathType Leaf) {
+                _RemovePath $parked.FullName
+            }
+        }
+        _RemoveDirIfEmpty $masterParked
         # Shared .staging is pruned only when empty; never remove its contents.
         _RemoveDirIfEmpty (Join-Path $masterRoot ".staging")
         if (Test-Path -LiteralPath $masterRoot) {
@@ -1043,6 +1052,7 @@ Environment:
     }
     # Shared llama.cpp build + cache, siblings of studio under ~/.unsloth in default mode.
     if ($defaultLlamaCpp) { _RemovePath $defaultLlamaCpp }
+    if ($defaultUnslothHome) { _RemovePath (Join-Path $defaultUnslothHome ".backend-cache") }
     # Require our marker: an upstream git clone produces the same directory name.
     if ($defaultSdCpp -and (Test-Path -LiteralPath $defaultSdCpp) -and -not (Test-Path -LiteralPath (Join-Path $defaultSdCpp ".unsloth-studio-owned") -PathType Leaf)) {
         _Substep "keeping sd.cpp without Unsloth owner marker: $defaultSdCpp" "Yellow"
@@ -1120,7 +1130,7 @@ Environment:
         _RemovePath (Join-Path $base "ai.unsloth.studio")
     }
 
-    # ── Remove desktop and Start Menu shortcuts ──
+    # -- Remove desktop and Start Menu shortcuts --
     _Step "Removing desktop and Start Menu shortcuts..."
     try {
         $desktop = [Environment]::GetFolderPath("Desktop")
@@ -1146,7 +1156,7 @@ Environment:
         _RemoveDataDirKeepingWslIcon $defaultDataDir -Preserve $preservedTemp
     }
 
-    # ── Clean user PATH and registry backup ──
+    # -- Clean user PATH and registry backup --
     _Step "Cleaning user PATH and registry..."
     try {
         $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)

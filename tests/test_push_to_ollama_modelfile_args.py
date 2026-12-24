@@ -169,3 +169,57 @@ def test_push_to_ollama_rejects_an_unmapped_model_end_to_end(tmp_path, monkeypat
 
     assert not (tmp_path / "Modelfile_my-model").exists()
     assert calls == []
+
+
+QWEN_RENDERERS = {
+    "unsloth/Qwen3.5-0.8B": "qwen3.5",
+    "unsloth/Qwen3.5-2B": "qwen3.5",
+    "Qwen/Qwen3.5-9B": "qwen3.5",
+    "unsloth/Qwen3.5-35B-A3B": "qwen3.5",
+    "unsloth/Qwen3.6-27B": "qwen3.5",
+    "Qwen/Qwen3.6-35B-A3B": "qwen3.5",
+    "unsloth/Qwen4-35B-A3B": "qwen4",
+    "qwen/qwen4-35b-a3b": "qwen4",
+}
+
+
+@pytest.mark.parametrize("base_model_name", sorted(QWEN_RENDERERS))
+@pytest.mark.parametrize("model_location", ["model.gguf", "."])
+def test_qwen35_qwen36_qwen4_get_a_modelfile(base_model_name, model_location):
+    _, _, mappers = _load_real()
+    namespace = {
+        "OLLAMA_TEMPLATES": mappers.OLLAMA_TEMPLATES,
+        "MODEL_TO_OLLAMA_TEMPLATE_MAPPER": mappers.MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
+    }
+    exec(compile(_extract("create_ollama_modelfile"), "create_ollama_modelfile", "exec"), namespace)
+    tokenizer = _Tokenizer()
+    tokenizer.eos_token = "<|im_end|>"
+
+    modelfile = namespace["create_ollama_modelfile"](tokenizer, base_model_name, model_location)
+
+    renderer = QWEN_RENDERERS[base_model_name]
+    assert modelfile is not None
+    lines = modelfile.splitlines()
+    assert f"FROM {model_location}" in lines
+    assert f"RENDERER {renderer}" in lines and f"PARSER {renderer}" in lines
+    assert "TEMPLATE" not in modelfile
+
+
+@pytest.mark.parametrize("base_model_name", sorted(QWEN_RENDERERS))
+def test_push_to_ollama_accepts_qwen35_qwen36_qwen4(tmp_path, monkeypatch, base_model_name):
+    monkeypatch.chdir(tmp_path)
+    push_to_ollama, calls, _ = _load_real()
+
+    push_to_ollama(
+        tokenizer = _Tokenizer(),
+        base_model_name = base_model_name,
+        gguf_location = "./model.gguf",
+        username = "user",
+        model_name = "my-model",
+        tag = "latest",
+    )
+
+    text = (tmp_path / "Modelfile_my-model").read_text(encoding = "utf-8")
+    assert "FROM ./model.gguf" in text.splitlines()
+    assert f"RENDERER {QWEN_RENDERERS[base_model_name]}" in text
+    assert [c[0] for c in calls] == ["create", "push"]

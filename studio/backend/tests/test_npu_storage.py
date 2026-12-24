@@ -45,7 +45,7 @@ class _Lemond(LemonadeNpuBackend):
         self.folders = folders
         self.deleted: list[str] = []
 
-    def _flm_rows(self):
+    def _rows(self):
         return list(self.models)
 
     def delete(self, model_id: str) -> None:

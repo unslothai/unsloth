@@ -36,6 +36,26 @@ test("memory feedback describes the outcome without exposing storage keys", () =
   );
 });
 
+test("forgetting a memory that is not saved does not claim it was forgotten", () => {
+  for (const scope of ["personal", "project"]) {
+    assert.deepEqual(
+      memoryToolFeedback({
+        ...saved,
+        forgetting: true,
+        project: scope === "project",
+        resultText: `Memory unchanged: no ${scope} memory has the key dietary_preference, so nothing was forgotten.`,
+      }),
+      { label: "No matching memory", detail: "", canManage: true },
+    );
+  }
+});
+
+test("looking up a saved fact never claims a write", () => {
+  const lookup = { ...saved, lookup: true, resultText: "Saved fact: editor" };
+  assert.equal(memoryToolFeedback(lookup).label, "Read saved memory");
+  assert.equal(memoryToolFeedback({ ...lookup, phase: "running" }).label, "Looking up memory…");
+});
+
 test("pending and cancelled updates do not claim success", () => {
   for (const phase of ["approval", "running", "cancelled"] as const) {
     const feedback = memoryToolFeedback({ ...saved, phase });

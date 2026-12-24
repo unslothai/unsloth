@@ -72,10 +72,12 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
     partial_resumable: row.partialResumable,
     task: row.task ?? null,
     audio_type: row.audioType ?? null,
+    audio_workflows: row.audioWorkflows ?? null,
     tags: row.tags,
     library_name: row.libraryName,
     // Single-file checkpoints fail as pipelines; undefined would read as "full pipeline".
     single_file: row.singleFile ?? false,
+    capabilities: { requires_variant: row.capabilities.requiresVariant },
   };
 }
 
@@ -92,6 +94,8 @@ function toLocalModelInfo(row: LocalInventoryRow, opaqueKind?: FamilyOverrideArt
     updated_at: epochMillisecondsToSeconds(row.updatedAt),
     task: row.task ?? null,
     audio_type: row.audioType ?? null,
+    audio_workflows: row.audioWorkflows ?? null,
+    partial: row.partial,
   };
 }
 
@@ -170,6 +174,7 @@ export function useChatPickerInventory(
       inventory.localRows
         .filter(
           (row) =>
+            !(row.modelFormat === "gguf" && row.partial) &&
             (PICKER_LOCAL_SOURCES.has(row.source) || cacheSnapshots.has(row)) &&
             // Skip non-chat rows (a weightless path), except generation-task rows the diffusion pickers can load.
             // toLocalModelInfo drops capabilities, so this is the only place for the guard.

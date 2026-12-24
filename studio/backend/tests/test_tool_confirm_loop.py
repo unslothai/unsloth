@@ -120,6 +120,7 @@ def test_deny_skips_execution_and_feeds_rejection():
     )
     assert calls == []
     assert _tool_ends(events)[0]["result"] == TOOL_REJECTED_MESSAGE
+    assert _tool_ends(events)[0]["provenance"]["approval_outcome"] == "denied"
 
 
 def test_disabled_tool_is_not_prompted():

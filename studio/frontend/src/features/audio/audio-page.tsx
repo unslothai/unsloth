@@ -20,7 +20,7 @@ import {
   type InferenceStatusResponse,
   buildExternalModelId,
   getInferenceStatus,
-  isDecisionConnection,
+  servesMediaRequests,
   syncKeepModelsLoaded,
   useExternalProvidersStore,
 } from "@/features/chat";
@@ -35,7 +35,10 @@ import type {
   ModelOption,
 } from "@/features/model-picker/components/model-selector/types";
 import { useVoiceSettingsStore } from "@/features/settings";
-import { sttModelSize } from "@/features/settings/stores/stt-model-catalog";
+import {
+  sttModelBytes,
+  sttModelSize,
+} from "@/features/settings/stores/stt-model-catalog";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
@@ -70,11 +73,7 @@ import {
 } from "./audio-page-policy";
 import { type AudioSourceSelection, clipReference } from "./audio-run-request";
 import { AudioActiveProvider } from "./components/audio-source-input";
-import {
-  audioModelLabel,
-  type CreateMode,
-  deviceSizeBytes,
-} from "./audio-workspace-utils";
+import { audioModelLabel, type CreateMode } from "./audio-workspace-utils";
 import {
   audioCapabilityLine,
   audioModelsForTask,
@@ -145,7 +144,7 @@ import {
   type PageModelRow,
   pageModels,
   emptyStateModels,
-  recommendedPageModels,
+  pickLabel,
   rowOnPage,
 } from "./page-models";
 import {
@@ -317,6 +316,7 @@ export function AudioPage({
     controller.abort();
   }, [updateGenerationPhase]);
   const ttsStatusRefreshGeneration = useRef(0);
+  const selectedSpeaker = useRef<string | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
   const modeRef = useRef(mode);
@@ -342,8 +342,10 @@ export function AudioPage({
       const next = await getInferenceStatus();
       if (generation !== ttsStatusRefreshGeneration.current) return;
       syncKeepModelsLoaded(next.multi_model_mode);
-      const view = await describeAudioSlot(next, (model) =>
-        getInferenceStatus(undefined, model),
+      const view = await describeAudioSlot(
+        next,
+        (model) => getInferenceStatus(undefined, model),
+        selectedSpeaker.current,
       );
       if (generation !== ttsStatusRefreshGeneration.current) return;
       setAudioSlotModel(view.slotModel, view.slotLabel);
@@ -533,6 +535,7 @@ export function AudioPage({
     invalidatePendingTtsSelection,
     trainedTtsModels,
   } = useAudioModelSlot({
+    selectedSpeaker,
     active,
     activeRef,
     busy,
@@ -582,7 +585,7 @@ export function AudioPage({
     if (busy === "generating") setAnnouncement("");
   }, [busy]);
 
-  const speakConnection = useSpeakConnection();
+  const speakConnection = useSpeakConnection(active && mode === "speak" && ttsWorkflow === "speak");
   const connection =
     mode === "speak" && ttsWorkflow === "speak"
       ? speakConnection.connection
@@ -771,6 +774,7 @@ export function AudioPage({
     setSelectedId,
     pendingTranscribeRelease,
     replayQueuedTtsPick,
+    audioOptionValues,
   });
   const generationPresentation = audioGenerationPresentation(
     generationPhase,
@@ -1169,9 +1173,9 @@ export function AudioPage({
     [pickRecommendedModel],
   );
   const recommendedActions = (page: AudioWorkflowId) =>
-    recommendedPageModels(page, MODELS_BY_MODE.speak, pagePrefs).map(
+    emptyStateModels(page, MODELS_BY_MODE.speak, pagePrefs).map(
       (model) => ({
-        label: `use ${model.name}`,
+        label: `use ${pickLabel(model.name)}`,
         onClick: () => handlePickRecommended(model.id),
       }),
     );
@@ -1451,7 +1455,7 @@ export function AudioPage({
     () =>
       connectionsEnabled
         ? connections
-            .filter((c) => !isDecisionConnection(c))
+            .filter((c) => servesMediaRequests(c))
             .flatMap((c) =>
               connectionTranscribeModels(
                 c,
@@ -1747,7 +1751,6 @@ export function AudioPage({
     const catalogModel = MODELS_BY_MODE.transcribe.find(
       (model) => model.id.toLowerCase() === artifact.repoId.toLowerCase(),
     );
-    const size = sttModelSize(artifact.sidecarKey);
     return {
       ...(catalogModel ?? {
         id: artifact.repoId,
@@ -1761,8 +1764,8 @@ export function AudioPage({
           : artifact.engine === "gguf"
             ? "F16"
             : undefined,
-      deviceSize: size || undefined,
-      deviceSizeBytes: size ? deviceSizeBytes(size) : undefined,
+      deviceSize: sttModelSize(artifact.sidecarKey) || undefined,
+      deviceSizeBytes: sttModelBytes(artifact.sidecarKey),
       deviceLoaded:
         artifact.sidecarKey === sttLoadedModel &&
         artifact.engine === sttLoadedEngine,
@@ -1866,7 +1869,7 @@ export function AudioPage({
       />
       {/* Keep the tabs centered over the preview at every width. The model rail holds at its
           (draggable) width when space permits and shrinks only to preserve the controls. */}
-      <div className="pointer-events-none relative z-40 grid h-[calc(48px*var(--ui-space-scale,1))] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(13rem,1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto]">
+      <div className="pointer-events-none relative z-40 grid h-[calc(48px*var(--ui-space-scale,1))] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(13rem,1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
         <div
           className={cn(
             "pointer-events-none flex h-full min-w-0 items-start overflow-hidden pr-3 @[50rem]:border-r @[50rem]:border-border/60",
@@ -1942,8 +1945,8 @@ export function AudioPage({
               variant="ghost"
               className="ml-1.5 max-w-full overflow-hidden !pl-2.5 !pr-1.5 !h-[var(--studio-chat-control-height,34px)]"
               task={HUB_TASKS_BY_MODE[mode]}
-              // Separate runs audio-to-audio models, which the speak picker's tasks leave out.
-              hubTask={pageWorkflow === "separate" ? "audio-to-audio" : undefined}
+              // Separate's models are folders of one repo tagged text-to-speech, so no Hub task filter finds them.
+              hubRepo={pageWorkflow === "separate" ? AUDIO_CPP_REPO : undefined}
               catalog={AUDIO_CATALOG}
               cpuLoad={audioDevice === "cpu"}
               // TTS/ASR use the checkpoint's own tokenizer, so any publisher's audio repo loads.
@@ -2011,8 +2014,8 @@ export function AudioPage({
             )}
             <LibraryPageLink
               tab="audio"
-              labelClassName="hidden @[50rem]:inline [[data-media-header-tight]_&]:hidden"
-              arrowClassName="hidden @[50rem]:block [[data-media-header-tight]_&]:hidden"
+              labelClassName="hidden @[50rem]:inline [[data-media-header-icons]_&]:hidden"
+              arrowClassName="hidden @[50rem]:block [[data-media-header-icons]_&]:hidden"
             />
           </MediaHeaderActions>
         </div>
@@ -2119,6 +2122,7 @@ export function AudioPage({
                         historyClips={clips}
                         pageModelLoaded={pageModelLoaded}
                         pageModelId={lastPageModel}
+                        audioOptionSpecs={pageModelLoaded ? separate.audioOptionSpecs : []}
                       />
                     </AudioActiveProvider>
                   ) : ttsWorkflow === "clone" ? (

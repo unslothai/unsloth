@@ -7,7 +7,7 @@ import { decodeBase64Bytes } from "@/lib/base64-bytes";
 import {
   browserClipboardFiles,
   clipboardAdvertisesFiles,
-  clipboardHasPlainText,
+  clipboardHasTextOrUri,
 } from "./clipboard-payload.ts";
 
 const MAX_NATIVE_IMAGE_DIMENSION = 8192;
@@ -206,11 +206,9 @@ export function pasteClipboardFiles(
   }
 
   const advertisesFiles = clipboardAdvertisesFiles(clipboardData);
-  const hasUriList = Array.from(clipboardData.types).some((type) =>
-    type.toLowerCase().includes("uri-list"),
-  );
-  if (!advertisesFiles && (clipboardHasPlainText(clipboardData) || hasUriList))
+  if (!advertisesFiles && clipboardHasTextOrUri(clipboardData)) {
     return;
+  }
 
   if (advertisesFiles) event.preventDefault();
   addNativeClipboardFiles(addFiles, onError);

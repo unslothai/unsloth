@@ -15,6 +15,7 @@ import threading
 from typing import Any, Callable, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FUSED_ROPE_ENV = "UNSLOTH_DIFFUSION_FUSED_ROPE"
 FUSED_ADALN_ENV = "UNSLOTH_DIFFUSION_FUSED_ADALN"
@@ -159,11 +160,9 @@ def _make_rope(module_name: str) -> Callable:
         use_real_unbind_dim: int = -1,
         sequence_dim: int = 2,
     ):
-        import torch
-
         stock = _ROPE_STOCK.get(module_name) or _ROPE_ORIGINAL[module_name]
         # Checked first: Dynamo graph-breaks on Triton's import path, so a compiled block stays whole on stock.
-        if not torch.compiler.is_compiling():
+        if not _thread_compiling():
             launch = None if _ROPE_FAILED[0] else _rope_kernel()
             if launch is not None and _rope_eligible(
                 x, freqs_cis, use_real, use_real_unbind_dim, sequence_dim
@@ -351,16 +350,14 @@ def _adaln_eligible(norm: Any, x: Any, scale: Any, shift: Any) -> Optional[float
 
 def _count(key: str) -> None:
     """Eager census only: a counter bumped under Dynamo becomes a guard on its value, so every call recompiles."""
-    import torch
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         COUNTS[key] += 1
 
 
 def _fused_modulate(norm: Any, x: Any, scale: Any, shift: Any) -> Optional[Any]:
     """``norm(x) * (1 + scale[:, None]) + shift[:, None]`` in one kernel, or None when not eligible."""
-    import torch
 
-    if torch.compiler.is_compiling() or _ADALN_FAILED[0]:
+    if _thread_compiling() or _ADALN_FAILED[0]:
         return None
     eps = _adaln_eligible(norm, x, scale, shift)
     if eps is None:

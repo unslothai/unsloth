@@ -209,11 +209,12 @@ def test_impl_cuda_never_runs_triton(monkeypatch):
         I.install_int8_attention(_fake_dit(), device = "cuda", dtype = torch.float32, force = True) == 0
     )
     assert not calls and not I._VERIFIED
-    # also with a CUDA kernel that works, and on a card with no CUDA config but a Triton one
+    # also with a CUDA kernel that works, and on a card with no CUDA config but a Triton one (below every listed
+    # card: a newer unlisted one is offered the nearest listed CUDA config instead)
     monkeypatch.setattr(I, "_CUDA_FAILED", {})
     assert I.implementation(0, 128) == "cuda"
-    monkeypatch.setitem(I.TRITON_KERNEL_CONFIGS, (9, 0), I.TRITON_KERNEL_CONFIGS[(8, 0)])
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (9, 0))
+    monkeypatch.setitem(I.TRITON_KERNEL_CONFIGS, (7, 0), I.TRITON_KERNEL_CONFIGS[(8, 0)])
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 0))
     assert I.implementation(0, 128) is None
     monkeypatch.setenv(I.IMPL_ENV, "auto")
     assert I.implementation(0, 128) == "triton"
@@ -295,12 +296,12 @@ def test_the_triton_race_times_the_triton_kernel(monkeypatch):
     _no_nvrtc(monkeypatch)
     timed = []
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         fns["int8"]()
         timed.append(len(calls))
         return {"incumbent": 1.0, "int8": 0.5}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "RACE_TOKENS", (64, 32))
     found = I.verdict("cuda", torch.float32, 2, 128, timed = True)
     assert found["ok"] and found["impl"] == "triton" and found["min_tokens"] == 0
@@ -384,12 +385,12 @@ def test_a_requested_stand_in_still_has_to_win_its_race(monkeypatch, wins):
     _no_nvrtc(monkeypatch)
     raced = []
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         fns["int8"]()
         raced.append(1)
         return {"incumbent": 1.0, "int8": 0.5 if wins else 1.5}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "RACE_TOKENS", (64, 32))
     target = types.SimpleNamespace(device = "cuda", dtype = torch.float32)
     dit = _fake_dit()

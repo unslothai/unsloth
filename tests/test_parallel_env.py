@@ -4,6 +4,9 @@
 """UNSLOTH_PARALLEL / unsloth.parallelize and the context parallel x tensor / pipeline parallel refusals, without a
 process group (tests/test_parallel_cp_compose_gloo.py trains the composed layouts on gloo ranks)."""
 
+import dataclasses
+import types
+
 import pytest
 import torch
 
@@ -19,6 +22,9 @@ _ENV = (
     "UNSLOTH_FSDP2",
     "UNSLOTH_PP_SCHEDULE",
     "UNSLOTH_PP_MICROBATCHES",
+    "UNSLOTH_PP_STAGES_PER_RANK",
+    "UNSLOTH_PP_KEEP_REPLICA",
+    "UNSLOTH_EP_SIZE",
     "UNSLOTH_RETURN_LOGITS",
     "WORLD_SIZE",
 )
@@ -33,6 +39,8 @@ def clean_env(monkeypatch):
 
     for key in _ENV:
         monkeypatch.delenv(key, raising = False)
+    # No process group starts here; the no-NCCL refusal is covered in test_parallel_preflight_gloo.py.
+    monkeypatch.setattr(parallel_env.ParallelLayout, "check_backend", lambda self: None)
     yield monkeypatch
     for key in _ENV:  # what apply_parallel_env / parallelize wrote around monkeypatch
         os.environ.pop(key, None)
@@ -143,7 +151,10 @@ def test_flag_parses_every_key_and_fills_dp(clean_env):
         ("tp", "not key=value"),
         ("xp=2", "unknown key"),
         ("tp=2,tp=2", "twice"),
-        ("pp=2,pp_schedule=interleaved", "interleaved virtual stages are not supported yet"),
+        ("pp=2,pp_schedule=interleaved", "only interleaved1f1b is supported"),
+        ("pp=2,pp_schedule=loopedbfs", "only interleaved1f1b is supported"),
+        ("pp=2,pp_stages_per_rank=2", "needs pp_schedule=interleaved1f1b"),
+        ("pp=2,pp_schedule=1f1b,pp_stages_per_rank=2", "needs pp_schedule=interleaved1f1b"),
         ("cp=2,cp_backend=tree", "must be one of"),
         ("fsdp=maybe", "must be 0 or 1"),
     ],
@@ -242,6 +253,152 @@ def test_parallelize_sets_the_flag_and_refuses_after_a_load(clean_env):
         for key in _ENV:
             os.environ.pop(key, None)
         tp_env._reset_env_layout()
+
+
+@pytest.mark.parametrize(
+    "first, second, changed",
+    [
+        (dict(tp = 2), dict(tp = 2, cp = 2), "cp 1 -> 2"),
+        (dict(tp = 2), dict(tp = 2, fsdp = True), "fsdp False -> True"),
+        (dict(tp = 2, cp = 2), dict(tp = 2, cp = 2, cp_backend = "ring"), "cp_backend None -> ring"),
+        (dict(ep = 2), dict(), "ep 2 -> 1"),
+        (dict(ep = 2), dict(ep = 4), "ep 2 -> 4"),
+        (dict(fsdp = True), dict(cp = 2, fsdp = False), "cp 1 -> 2"),
+        (dict(pp = 2), dict(pp = 2, pp_microbatches = 4), "pp_microbatches None -> 4"),
+    ],
+)
+def test_parallelize_after_a_load_refuses_any_layout_change(clean_env, first, second, changed):
+    """Every axis the load read, not only pp x tp; and an accepted repeat keeps the loaded layout."""
+    import os
+
+    import unsloth as u
+    from unsloth.models import ep_native, tp_env
+
+    clean_env.setenv("WORLD_SIZE", "4")
+    tp_env._reset_env_layout()
+    u.parallelize(**first)
+    loaded = tp_env.env_layout()  # what from_pretrained reads first
+    written = {key: os.environ.get(key) for key in _ENV}
+    with pytest.raises(RuntimeError, match = "must run before from_pretrained") as info:
+        u.parallelize(**second)
+    assert changed in str(info.value)
+    # Nothing was written: later readers still see the load's layout.
+    assert {key: os.environ.get(key) for key in _ENV} == written
+    assert ep_native.ep_env_size() == first.get("ep", 1)
+    # The same layout again is accepted and keeps the layout read at load, so a change after it is still refused.
+    u.parallelize(**first)
+    assert tp_env.env_layout() is loaded
+    with pytest.raises(RuntimeError, match = "must run before from_pretrained"):
+        u.parallelize(**second)
+
+
+def test_parallelize_undoes_its_nccl_graph_register(clean_env):
+    """NCCL_GRAPH_REGISTER=0 written for a Ulysses layout is undone by a later non-Ulysses parallelize(); a user
+    value is never touched."""
+    import os
+
+    import unsloth as u
+    from unsloth import nccl_env
+    from unsloth.models import tp_env
+
+    clean_env.setattr(nccl_env, "_nccl_version", lambda: (2, 30, 7))
+    clean_env.delenv("NCCL_GRAPH_REGISTER", raising = False)
+    clean_env.setenv("WORLD_SIZE", "4")
+    tp_env._reset_env_layout()
+    try:
+        u.parallelize(cp = 2)
+        assert os.environ.get("NCCL_GRAPH_REGISTER") == "0"
+        u.parallelize(cp = 2)
+        assert os.environ.get("NCCL_GRAPH_REGISTER") == "0"
+        u.parallelize(cp = 2, cp_backend = "ring")
+        assert "NCCL_GRAPH_REGISTER" not in os.environ
+        u.parallelize(cp = 2)
+        u.parallelize(tp = 2)
+        assert "NCCL_GRAPH_REGISTER" not in os.environ
+        clean_env.setenv("NCCL_GRAPH_REGISTER", "1")
+        u.parallelize(cp = 2)
+        u.parallelize(tp = 2)
+        assert os.environ.get("NCCL_GRAPH_REGISTER") == "1"
+    finally:
+        os.environ.pop("NCCL_GRAPH_REGISTER", None)
+        tp_env._reset_env_layout()
+
+
+def test_parallelize_before_a_load_can_still_change_the_layout(clean_env):
+    import unsloth as u
+    from unsloth.models import tp_env
+
+    clean_env.setenv("WORLD_SIZE", "4")
+    tp_env._reset_env_layout()
+    u.parallelize(ep = 2)
+    u.parallelize(tp = 2)
+    u.parallelize(tp = 2, cp = 2, fsdp = True)
+    layout = tp_env.env_layout()
+    assert (layout.tp, layout.cp, layout.fsdp2) == (2, 2, True)
+
+
+def test_interleaved1f1b_flag_translates_and_reads_into_the_layout(clean_env):
+    from unsloth import parallel_env as pe
+    from unsloth.models import tp_env
+
+    clean_env.setenv("WORLD_SIZE", "2")
+    spec = pe.parse_parallel_spec(
+        "pp=2,schedule=Interleaved-1F1B,pp_microbatches=2,stages_per_rank=2"
+    )
+    assert pe.translate(spec) == {
+        "UNSLOTH_PP_SIZE": "2",
+        "UNSLOTH_PP_SCHEDULE": "interleaved1f1b",
+        "UNSLOTH_PP_MICROBATCHES": "2",
+        "UNSLOTH_PP_STAGES_PER_RANK": "2",
+    }
+    clean_env.setenv("UNSLOTH_PP_SIZE", "2")
+    clean_env.setenv("UNSLOTH_PP_SCHEDULE", "interleaved1f1b")
+    clean_env.setenv("UNSLOTH_PP_MICROBATCHES", "2")
+
+    def read():
+        tp_env._reset_env_layout()
+        try:
+            return tp_env.env_layout()
+        finally:
+            tp_env._reset_env_layout()
+
+    # The whole-model replica needs one stage per rank: refused until it is turned off.
+    with pytest.raises(ValueError, match = "UNSLOTH_PP_KEEP_REPLICA=0"):
+        read()
+    clean_env.setenv("UNSLOTH_PP_KEEP_REPLICA", "0")
+    layout = read()
+    assert (layout.schedule, layout.stages_per_rank, layout.microbatches) == (
+        "interleaved1f1b",
+        2,
+        2,
+    )
+    clean_env.setenv("UNSLOTH_PP_STAGES_PER_RANK", "3")
+    assert read().stages_per_rank == 3
+    clean_env.setenv("UNSLOTH_PP_STAGES_PER_RANK", "1")
+    with pytest.raises(ValueError, match = "2 or more stages per rank"):
+        read()
+    clean_env.delenv("UNSLOTH_PP_STAGES_PER_RANK")
+    clean_env.delenv("UNSLOTH_PP_MICROBATCHES")
+    with pytest.raises(ValueError, match = "UNSLOTH_PP_MICROBATCHES"):
+        read()
+    clean_env.setenv("UNSLOTH_PP_SCHEDULE", "1f1b")
+    assert read().stages_per_rank is None
+    clean_env.setenv("UNSLOTH_PP_STAGES_PER_RANK", "2")
+    with pytest.raises(ValueError, match = "needs UNSLOTH_PP_SCHEDULE=interleaved1f1b"):
+        read()
+
+
+def test_interleaved1f1b_is_refused_beside_another_axis():
+    from unsloth import parallel_capabilities as caps
+
+    caps.check(_q(pp = 2, pp_schedule = "interleaved1f1b"), cells = False)
+    # DDP-style dp replicas compose (test_pp_env_interleaved1f1b_with_ddp_replicas_matches_one_process).
+    caps.check(_q(pp = 2, pp_schedule = "interleaved1f1b", dp = 2, fsdp2 = False), cells = False)
+    for other in (dict(dp = 2, fsdp2 = True), dict(tp = 2)):
+        with pytest.raises(
+            NotImplementedError, match = r"^Unsloth: pp x schedule: interleaved1f1b with"
+        ):
+            caps.check(_q(pp = 2, pp_schedule = "interleaved1f1b", **other), cells = False)
 
 
 def test_layout_rules_run_when_the_layout_is_read(clean_env):
@@ -459,6 +616,22 @@ def test_every_refusal_names_its_axis_and_the_alternative(query, axis, instead):
     assert message.startswith(f"Unsloth: {axis}: ") and f"Instead: {instead}" in message, message
 
 
+def test_tp_with_a_tensor_parallel_vllm_engine_is_16bit_lora_only():
+    from unsloth import parallel_capabilities as caps
+
+    caps.check(_q(trainer = "grpo", tp = 2, vllm = True, vllm_tp = True), cells = False)
+    caps.check(_q(trainer = "grpo", tp = 2, dp = 2, vllm = True, vllm_tp = True), cells = False)
+    for refused in (
+        dict(mode = "qlora"),
+        dict(mode = "full"),
+        dict(vllm_tp = False),
+    ):
+        query = dict(trainer = "grpo", tp = 2, vllm = True, vllm_tp = True)
+        query.update(refused)
+        with pytest.raises(NotImplementedError, match = "pp / tp x vLLM"):
+            caps.check(_q(**query), cells = False)
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -471,6 +644,8 @@ def test_every_refusal_names_its_axis_and_the_alternative(query, axis, instead):
         dict(pp = 2, tp = 2, dp = 2, fsdp2 = True),
         dict(tp = 2, mode = "qlora"),
         dict(dp = 4, mode = "full", fsdp2 = True),
+        dict(tp = 2, packing = True),  # packed-row numerics: test_tp_packed_rows_gloo.py
+        dict(dp = 2, tp = 2, packing = True, fsdp2 = True),
     ],
 )
 def test_supported_cells_pass(query):
@@ -638,9 +813,11 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
             if ref.startswith("eager:"):
                 assert cell.match["compile"] == ("eager",), cell.name
                 continue
-            path, name = re.match(r"(tests/[\w.]+\.py)::(\w+)", ref).groups()
-            with open(os.path.join(os.path.dirname(here), path), encoding = "utf-8") as f:
-                assert f"def {name}(" in f.read(), ref
+            tests = re.findall(r"(tests/[\w.]+\.py)::(\w+)", ref)
+            assert tests and ref.startswith("tests/"), ref
+            for path, name in tests:
+                with open(os.path.join(os.path.dirname(here), path), encoding = "utf-8") as f:
+                    assert f"def {name}(" in f.read(), ref
     assert caps.markdown_table("cells").count("\n") == len(caps.CELLS) + 1
 
 
@@ -649,9 +826,9 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
     [
         # unsloth_offload (Unsloth's checkpoint) is measured in the cp x tp cells; the legacy shim is not.
         (dict(memory = "unsloth_gc"), "memory='unsloth_gc'"),
-        (dict(mode = "qlora"), "mode='qlora'"),
-        (dict(kernels = True), "kernels=True"),
-        (dict(family = "qwen3"), "family='qwen3'"),
+        (dict(mode = "qlora", dp = 2), "mode='qlora'"),
+        (dict(loss = "chunked_ce"), "loss='chunked_ce'"),
+        (dict(family = "mistral"), "family='mistral'"),
         (dict(dp = 4), "dp=4"),
     ],
 )
@@ -674,6 +851,21 @@ def test_supported_cells_and_legacy_layouts(clean_env):
         _q(tp = 2, cp = 2, cp_backend = "ulysses"),
         _q(tp = 2, cp = 2, dp = 2, cp_backend = "ulysses", memory = "gc"),
         _q(tp = 2, cp = 2, dp = 2, fsdp2 = True, cp_backend = "ulysses", compile = "block"),
+        *(
+            _q(
+                tp = 2,
+                cp = 2,
+                cp_backend = "ulysses",
+                compile = "block",
+                kernels = True,
+                loss = "fused_ce",
+                memory = "unsloth_offload",
+                family = family,
+                mode = mode,
+            )
+            for family in ("llama", "qwen3")
+            for mode in ("lora", "qlora")
+        ),
     ):
         assert caps.cell_status(query)[0] == "supported", query
         caps.check(query)
@@ -685,6 +877,18 @@ def test_supported_cells_and_legacy_layouts(clean_env):
     with pytest.raises(NotImplementedError, match = "composition"):
         caps.check(legacy)
     caps.check(legacy, cells = False)  # the layout-only check at from_pretrained
+
+
+@pytest.mark.parametrize("mode, eager_runs", [("lora", True), ("qlora", False)])
+def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_runs):
+    from unsloth import parallel_capabilities as caps
+
+    query = _q(tp = 2, cp = 2, cp_backend = "ulysses", mode = mode, compile = "block", torch = (2, 12))
+    status, why = caps.cell_status(query)
+    assert status == "unverified" and "torch 2.12 < 2.13" in why
+    assert ("UNSLOTH_BLOCK_COMPILE_LEGACY=0" in why) == eager_runs, why
+    eager = caps.cell_status(dataclasses.replace(query, compile = "eager"))[0]
+    assert (eager == "supported") == eager_runs
 
 
 @pytest.mark.parametrize(
@@ -778,6 +982,9 @@ def test_compile_counters_count_breaks_and_recompiles():
         ("dp_shard=1,dp_replicate=2", {"dp": 2, "fsdp": False}),
         ("dp_shard=2,dp_replicate=1", {"dp": 2, "fsdp": True}),
         ("dp=2,dp_shard=1,dp_replicate=2", {"dp": 2, "fsdp": False}),
+        # Expert parallel (models/ep_native.py); ep with tp / pp / cp / fsdp is refused by translate.
+        ("ep=2", {"ep": 2}),
+        ("ep_size=2,tp=2", {"ep": 2, "tp": 2}),
     ],
 )
 def test_distributed_config_names_are_accepted(raw, want):
@@ -788,8 +995,6 @@ def test_distributed_config_names_are_accepted(raw, want):
 @pytest.mark.parametrize(
     "raw, match",
     [
-        ("ep=2", "expert parallel"),
-        ("ep_size=2,tp=2", "expert parallel"),
         ("efsdp=2", "expert FSDP"),
         ("dp_shard=2,dp_replicate=2", "HSDP"),
         ("dp=4,dp_shard=2", "disagrees"),
@@ -827,6 +1032,35 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
     caps.check(_q(dp = 2, optim = "muon"))  # DDP holds whole matrices
     from unsloth.models import fsdp2_native
 
+    from unsloth.optimizers.muon import UnslothMuon
+
+    ours = UnslothMuon([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1)
+    ours_8bit = UnslothMuon([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1, momentum_8bit = True)
+    caps.refuse_shard_unaware_optimizer(ours, "fsdp2")
+    caps.refuse_shard_unaware_optimizer("muon", "fsdp2")
+    fsdp2_native._refuse_bnb_optimizer_instance(ours)
+    caps.refuse_shard_unaware_optimizer(ours_8bit, "fsdp2")
+    caps.refuse_shard_unaware_optimizer("muon_8bit", "fsdp2")
+    fsdp2_native._refuse_bnb_optimizer_instance(ours_8bit)
+    for optimizer, what in (
+        (ours, "tp"),
+        ("muon", "tp"),
+        (ours_8bit, "tp"),
+        ("muon_8bit", "tp"),
+    ):
+        with pytest.raises(NotImplementedError, match = r"^Unsloth: fsdp2 / tp x optimizer: Muon "):
+            caps.refuse_shard_unaware_optimizer(optimizer, what)
+    marked = types.SimpleNamespace(
+        optim = "adamw_torch", optim_args = "unsloth_muon=1,momentum_8bit=true"
+    )
+    assert caps._optimizer_name(marked) == "muon_8bit"
+    caps.check(_q(fsdp2 = True, optim = caps._optimizer_name(marked)))
+    # A name alone must not let an unrelated optimizer through the instance check.
+    foreign = type("Muon_8bit", (Muon,), {})([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1)
+    with pytest.raises(NotImplementedError, match = "Muon"):
+        caps.refuse_shard_unaware_optimizer(foreign, "fsdp2")
+    assert caps._optimizer_name(None, muon) != "muon"
+
     with pytest.raises(NotImplementedError, match = "Muon"):
         fsdp2_native._refuse_bnb_optimizer_instance(
             muon
@@ -862,10 +1096,39 @@ def test_a_shard_unaware_muon_is_refused_before_native_fsdp2_shards(clean_env):
     )
 
 
+@pytest.mark.parametrize("what", ["fsdp2", "tp"])
+def test_adafactor_is_refused_on_sharded_weights(what):
+    # Both Adafactors fail at step one on DTensor shards (factored row / column statistics).
+    import types
+
+    from transformers.optimization import Adafactor
+
+    from unsloth import parallel_capabilities as caps
+    from unsloth.models import fsdp2_native
+
+    p = [torch.nn.Parameter(torch.randn(4, 4))]
+    for optimizer in (
+        Adafactor(p, lr = 1e-3, relative_step = False, scale_parameter = False),
+        torch.optim.Adafactor(p, lr = 1e-3),
+        "adafactor",
+    ):
+        with pytest.raises(
+            NotImplementedError,
+            match = r"^Unsloth: fsdp2 / tp x optimizer: Adafactor .*Instead: adamw_torch",
+        ):
+            caps.refuse_shard_unaware_optimizer(optimizer, what)
+    caps.refuse_shard_unaware_optimizer("adamw_torch", what)
+    caps.check(_q(dp = 2, optim = "adafactor"))  # DDP holds whole matrices
+    with pytest.raises(ValueError, match = r"optim = 'adafactor'.*Use optim = 'adamw_torch'"):
+        fsdp2_native._refuse_projection_optim(types.SimpleNamespace(optim = "adafactor"))
+    fsdp2_native._refuse_projection_optim(types.SimpleNamespace(optim = "adamw_torch"))
+
+
 # MoE cells.
 
 
 def test_moe_rows_cover_family_precision_aux_and_mode():
+    import os
     import types
 
     from unsloth import parallel_capabilities as caps
@@ -875,12 +1138,14 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         for c in caps.CELLS
         if c.name.startswith("MoE ")
         and not c.name.endswith((", block compile", ", Unsloth checkpoint", ", multimodal"))
+        and ", two stages" not in c.name
     ]
-    assert len(moe) == len(caps.MOE_FAMILIES) * 4 * 2 * 6
+    assert len(moe) == len(caps.MOE_FAMILIES) * 4 * 2 * 8
     proven = sorted(c.name for c in moe if not c.missing())
     assert "MoE qwen3_moe x lora+experts x aux off x cp" in proven
     assert "MoE qwen3_moe x full x aux off x fsdp2" in proven
     assert "MoE qwen3_moe x lora+experts x aux on x ddp" in proven
+    assert "MoE qwen3_moe x lora+experts x aux off x ep_cp" in proven
     moe_q = dict(family = "qwen3_moe", moe = True, expert_lora = True)
     assert caps.cell_status(_q(cp = 2, cp_backend = "ulysses", **moe_q))[0] == "supported"
     # LoRA on the experts under cp: eager only (block compile recompiles more than one process).
@@ -910,25 +1175,77 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     ):
         with pytest.raises(NotImplementedError, match = why):
             caps.check(_q(cp = 2, cp_backend = "ulysses", **{**moe_q, **extra}))
+    # Qwen3-MoE aux under Ulysses cp is supported; other families, HF checkpointing and the kill switch stay refused.
+    aux_cp = _q(cp = 2, cp_backend = "ulysses", router_aux_loss = True, **moe_q)
+    assert caps.cell_status(aux_cp)[0] == "supported"
+    caps.check(aux_cp)
+    caps.check(
+        _q(cp = 2, cp_backend = "ulysses", router_aux_loss = True, memory = "unsloth_offload", **moe_q)
+    )
+    caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", router_aux_loss = True, **moe_q))
+    with pytest.raises(NotImplementedError, match = r"no numeric parity"):
+        caps.check(_q(cp = 2, cp_backend = "ulysses", router_aux_loss = True, memory = "gc", **moe_q))
     with pytest.raises(
         NotImplementedError, match = r"^Unsloth: MoE x pp / cp: .*router_aux_loss_coef = 0.0"
     ):
-        caps.check(_q(cp = 2, cp_backend = "ulysses", router_aux_loss = True, **moe_q))
+        caps.check(
+            _q(cp = 2, cp_backend = "ulysses", router_aux_loss = True, **{**moe_q, "family": "phimoe"})
+        )
+    # The other cp router aux families (tests/test_cp_router_aux_gloo.py::test_family_*): lora (on the experts where
+    # PEFT's all-linear adapts them) and full finetuning.
+    for family in caps.CP_ROUTER_AUX_FAMILIES[1:]:
+        expert_lora = family not in ("gpt_oss", "qwen3_5_moe")
+        for mode in ("lora", "full"):
+            q = _q(
+                cp = 2,
+                cp_backend = "ulysses",
+                router_aux_loss = True,
+                family = family,
+                moe = True,
+                mode = mode,
+                expert_lora = expert_lora and mode == "lora",
+                attention = "eager" if family == "gpt_oss" else "sdpa",
+            )
+            assert caps.cell_status(q)[0] == "supported", (family, mode, caps.cell_status(q))
+            caps.check(q)
+            # Their parity ran without checkpointing: Unsloth's checkpoint stays unadvertised for them.
+            gc = dataclasses.replace(q, memory = "unsloth_offload")
+            assert caps.cell_status(gc)[0] != "supported", (family, mode, caps.cell_status(gc))
+            with pytest.raises(NotImplementedError):
+                caps.check(gc)
+    with pytest.raises(
+        NotImplementedError, match = r"^Unsloth: MoE x pp / cp: .*router_aux_loss_coef = 0.0"
+    ):
+        caps.check(_q(cp = 2, cp_backend = "ring", router_aux_loss = True, **moe_q))
+    os.environ["UNSLOTH_CP_ROUTER_AUX"] = "0"
+    try:
+        with pytest.raises(
+            NotImplementedError, match = r"^Unsloth: MoE x pp / cp: .*router_aux_loss_coef = 0.0"
+        ):
+            caps.check(aux_cp)
+    finally:
+        del os.environ["UNSLOTH_CP_ROUTER_AUX"]
     # Pipeline parallel carries the Qwen3-MoE router auxiliary loss (tests/test_pp_moe_aux_gloo.py): gpipe /
-    # 1f1b, one stage per rank, aux on or off; other families, full finetuning and checkpointing stay refused.
+    # 1f1b, one stage per rank, aux on or off; other families, full finetuning and checkpointing over more than two
+    # stages stay refused.
     for aux in (True, False):
         for schedule in ("gpipe", "1f1b"):
             pp_q = _q(pp = 2, pp_schedule = schedule, router_aux_loss = aux, **moe_q)
             assert caps.cell_status(pp_q)[0] == "supported", (aux, schedule)
             caps.check(pp_q)
     with pytest.raises(
-        NotImplementedError, match = r"x pp' lacks .*Qwen3-MoE, Qwen3.5-MoE and Qwen4Exp only"
+        NotImplementedError, match = r"x pp' lacks .*Qwen2-MoE and Ernie 4.5 MoE only"
     ):
         caps.check(
-            _q(pp = 2, pp_schedule = "gpipe", router_aux_loss = True, **{**moe_q, "family": "mixtral"})
+            _q(pp = 2, pp_schedule = "gpipe", router_aux_loss = True, **{**moe_q, "family": "qwen3_next"})
         )
     with pytest.raises(NotImplementedError, match = r"x pp' lacks .*no gloo parity run"):
-        caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**moe_q, "family": "mixtral"}))
+        caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**moe_q, "family": "qwen3_next"}))
+    # Mixtral / OLMoE / Qwen2-MoE / Ernie 4.5 MoE: carried, aux on or off (test_pp_moe_aux_gloo.py families).
+    for family in ("mixtral", "olmoe", "qwen2_moe", "ernie4_5_moe"):
+        for aux in (True, False):
+            pp_q = _q(pp = 2, pp_schedule = "1f1b", router_aux_loss = aux, **{**moe_q, "family": family})
+            assert caps.cell_status(pp_q)[0] == "supported", (family, aux)
     # gpt-oss pp with aux loss off runs; with it on the note names the switch.
     gpt_oss_q = {**moe_q, "family": "gpt_oss", "attention": "eager", "windowed": True}
     for extra in ({}, {"memory": "gc"}, {"memory": "unsloth_offload", "mode": "qlora"}):
@@ -952,7 +1269,8 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     with pytest.raises(NotImplementedError, match = r"^Unsloth: pp x mode"):
         caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**moe_q, "mode": "full"}))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(pp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))
+        caps.check(_q(pp = 4, pp_schedule = "gpipe", memory = "gc", **moe_q))
+    caps.check(_q(pp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))  # two stages: proven
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
         caps.check(_q(pp = 2, dp = 2, pp_schedule = "gpipe", **moe_q))
     # Tensor parallel MoE runs (main's tp_native support): reported, not refused.
@@ -1096,10 +1414,10 @@ def test_launcher_flag_with_a_disagreeing_legacy_variable_is_refused(clean_env, 
         pe.apply_parallel_env()
 
 
-def test_the_launcher_keys_are_accepted_and_ep_is_reserved():
+def test_the_launcher_keys_are_accepted_and_efsdp_is_reserved():
     from unsloth import parallel_env as pe
     assert set(LAUNCHER_KEYS) <= set(pe._KEYS)
-    assert {"ep", "efsdp"} <= set(pe._RESERVED)
+    assert "ep" in pe._KEYS and "efsdp" in pe._RESERVED
 
 
 @pytest.mark.parametrize("kind", ["sft", "dpo", "grpo"])
@@ -1266,8 +1584,8 @@ def test_rl_cp_without_trainer_args_builds_the_default_config(clean_env):
 
 
 def test_pp_env_refuses_router_aux_loss_split_over_micro_batches():
-    # Failing before: the env pipeline added coef x aux per micro-batch, a different objective from the one-GPU
-    # Trainer step (aux over the whole batch); the micro-batch count changed the loss and gradients.
+    # The env pipeline forms the aux loss over the whole split batch (one-GPU objective) only under GPipe, which
+    # runs every forward before the first backward; an explicit 1F1B / multi-stage schedule is refused.
     import types
 
     from unsloth.models import pp_env
@@ -1279,10 +1597,20 @@ def test_pp_env_refuses_router_aux_loss_split_over_micro_batches():
         ctx = types.SimpleNamespace(moe = types.SimpleNamespace(owner = owner, config = owner.config)),
         env_layout = None,
         num_stages = 2,
+        schedule = "1f1b",
     )
-    with pytest.raises(NotImplementedError, match = "load-balancing loss per micro-batch"):
+    with pytest.raises(NotImplementedError, match = "only the GPipe schedule does that"):
         pp_env._refuse_split_router_aux(stage, 2)
     pp_env._refuse_split_router_aux(stage, 1)
+    stage.schedule_auto = True  # UNSLOTH_PP_SCHEDULE unset: the step runs GPipe
+    pp_env._refuse_split_router_aux(stage, 2)
+    stage.schedule_auto, stage.schedule = False, "gpipe"
+    pp_env._refuse_split_router_aux(stage, 2)
+    stage.schedule, stage.spec = "gpipe", types.SimpleNamespace(multi = True)
+    with pytest.raises(NotImplementedError, match = "only the GPipe schedule does that"):
+        pp_env._refuse_split_router_aux(stage, 2)
+    del stage.spec
+    stage.schedule = "1f1b"
     owner.config.output_router_logits = False
     pp_env._refuse_split_router_aux(stage, 2)
 
@@ -1291,7 +1619,7 @@ def test_pp_env_refuses_router_aux_loss_split_over_micro_batches():
     wrapper = type("Qwen4ExpForConditionalGeneration", (), {})()
     wrapper.config = types.SimpleNamespace(text_config = text)
     stage.ctx.moe = types.SimpleNamespace(owner = wrapper, config = text)
-    with pytest.raises(NotImplementedError, match = "load-balancing loss per micro-batch"):
+    with pytest.raises(NotImplementedError, match = "only the GPipe schedule does that"):
         pp_env._refuse_split_router_aux(stage, 2)
     text.router_aux_loss_coef = 0.0
     pp_env._refuse_split_router_aux(stage, 2)
@@ -1321,9 +1649,17 @@ def test_pp_env_router_aux_split_is_refused_before_the_trainer_init():
     )
     model = Qwen3MoeForCausalLM(config)
 
-    def layout(mb = None, schedule = "gpipe"):
+    def layout(
+        mb = None,
+        schedule = "1f1b",
+        auto = False,
+    ):
         return types.SimpleNamespace(
-            pp = 2, microbatches = mb, schedule = schedule, env_vars = "UNSLOTH_PP_SIZE=2"
+            pp = 2,
+            microbatches = mb,
+            schedule = schedule,
+            schedule_auto = auto,
+            env_vars = "UNSLOTH_PP_SIZE=2",
         )
 
     def args(
@@ -1348,56 +1684,15 @@ def test_pp_env_router_aux_split_is_refused_before_the_trainer_init():
         return pp_env._refuse_split_router_aux_at_init(*a, **k)
 
     T, SFT = transformers.Trainer, type("SFTTrainer", (transformers.Trainer,), {})
-    with pytest.raises(NotImplementedError, match = "load-balancing loss per micro-batch"):
+    # Explicit 1F1B: a split training batch is refused before the split.
+    with pytest.raises(NotImplementedError, match = "only the GPipe schedule does that"):
         refuse(T, args(2), layout(), model)
     with pytest.raises(NotImplementedError, match = "into 2 micro-batches"):
-        refuse(T, args(1), layout(schedule = "1f1b"), model)  # 1F1B pads up to pp
-    with pytest.raises(NotImplementedError, match = "load-balancing loss per micro-batch"):
-        refuse(T, args(1, eval_strategy = "steps", eval_bs = 4), layout(), model)
-    with pytest.raises(NotImplementedError, match = "load-balancing loss per micro-batch"):
+        refuse(T, args(1), layout(), model)  # 1F1B pads up to pp
+    with pytest.raises(NotImplementedError, match = "only the GPipe schedule does that"):
         refuse(SFT, args(2, coef = None), layout(), model)  # TRL takes the architecture's coefficient
-    refuse(T, args(4), layout(mb = 1), model)
-    # UNSLOTH_PP_MICROBATCHES the schedule cannot run: the split refuses it with the schedule's own reason.
-    refuse(T, args(4), layout(mb = 1, schedule = "1f1b"), model)
-    if not pp_env._gpipe_needs_stage_count():
-        refuse(T, args(1), layout(), model)
-    refuse(SFT, args(4, coef = 0.0), layout(), model)
-    refuse(T, args(4), layout(mb = 3), model)  # the step raises its own error
-    model.router_aux_loss_coef = 0.0
-    refuse(T, args(4), layout(), model)
-    model.router_aux_loss_coef = 0.5
-    config.output_router_logits = False
-    refuse(T, args(4), layout(), model)
-    with pytest.raises(NotImplementedError, match = "load-balancing loss per micro-batch"):
+    with pytest.raises(NotImplementedError, match = "only the GPipe schedule does that"):
         refuse(SFT, args(4, coef = 0.1), layout(), model)  # TRL turns it on inside its __init__
-    refuse(T, args(4), layout(), model.model)  # not a carried family: the split decides
-    # No train_dataset (evaluation only): the unused training batch is not checked.
-    config.output_router_logits = True
-    eval_only = args(8, eval_strategy = "steps", eval_bs = 1)
-    with pytest.raises(NotImplementedError, match = "load-balancing loss per micro-batch"):
-        refuse(T, eval_only, layout(), model)
-    if not pp_env._gpipe_needs_stage_count():
-        refuse(T, eval_only, layout(), model, train_dataset = None)
-    with pytest.raises(NotImplementedError, match = "load-balancing loss per micro-batch"):
-        refuse(T, args(8, eval_strategy = "steps", eval_bs = 4), layout(), model, train_dataset = None)
-    # Fewer rows than one batch per dp rank, no len() or packing: only the step knows the batch size.
-    if not pp_env._gpipe_needs_stage_count():
-        refuse(T, args(8), layout(), model, train_dataset = [0])
-        refuse(
-            T, args(8), types.SimpleNamespace(**vars(layout()), dp = 4), model, train_dataset = rows[:4]
-        )
-        refuse(
-            T,
-            args(8, eval_strategy = "steps", eval_bs = 8),
-            layout(),
-            model,
-            train_dataset = None,
-            eval_dataset = {"a": [0]},
-        )
-        refuse(
-            T, args(5), types.SimpleNamespace(**vars(layout()), dp = 2), model, train_dataset = rows[:8]
-        )
-    refuse(T, args(8), layout(), model, train_dataset = [0, 1])
     with pytest.raises(NotImplementedError, match = "into 4 micro-batches"):
         refuse(
             T,
@@ -1406,19 +1701,29 @@ def test_pp_env_router_aux_split_is_refused_before_the_trainer_init():
             model,
             train_dataset = rows[:16],
         )
-    with pytest.raises(NotImplementedError, match = "load-balancing loss per micro-batch"):
-        refuse(
-            T,
-            args(8, eval_strategy = "steps", eval_bs = 8),
-            layout(),
-            model,
-            train_dataset = None,
-            eval_dataset = {"a": [0], "b": rows},
-        )
+    # GPipe, or the default schedule (which then runs GPipe): the aux loss is formed over the whole batch.
+    for allowed in (layout(schedule = "gpipe"), layout(auto = True), layout(mb = 4, schedule = "gpipe")):
+        refuse(T, args(4), allowed, model)
+        refuse(SFT, args(4, coef = 0.1), allowed, model)
+        refuse(T, args(1, eval_strategy = "steps", eval_bs = 4), allowed, model)
+    refuse(T, args(4), layout(mb = 1), model)
+    refuse(T, args(4), layout(mb = 1, schedule = "gpipe"), model)
+    refuse(SFT, args(4, coef = 0.0), layout(), model)
+    refuse(T, args(4), layout(mb = 3), model)  # the step raises its own error
+    model.router_aux_loss_coef = 0.0
+    refuse(T, args(4), layout(), model)
+    model.router_aux_loss_coef = 0.5
+    config.output_router_logits = False
+    refuse(T, args(4), layout(), model)
+    refuse(T, args(4), layout(), model.model)  # not a carried family: the split decides
+    config.output_router_logits = True
+    # Evaluation runs forward only: never refused, whatever the schedule.
+    eval_only = args(8, eval_strategy = "steps", eval_bs = 4)
+    refuse(T, eval_only, layout(), model, train_dataset = None)
     refuse(T, args(8), layout(), model, train_dataset = iter(rows))
     packed = args(8)
     packed.packing = True
-    refuse(T, packed, layout(), model)
+    refuse(T, packed, layout(schedule = "gpipe"), model)
 
 
 def test_pp_env_refusals_know_whether_the_trainer_trains(monkeypatch):
@@ -1538,6 +1843,9 @@ def test_pp_env_refuses_sft_loss_types_the_pipeline_skips():
     import trl
     from unsloth.models import pp_env
 
+    if "loss_type" not in getattr(trl.SFTConfig, "__dataclass_fields__", {}):
+        # Unsloth drops loss_type with a warning there, so there is nothing to refuse.
+        pytest.skip("TRL < 0.23 has no SFTConfig.loss_type")
     layout = types.SimpleNamespace(env_vars = "UNSLOTH_PP_SIZE=2")
     dft = trl.SFTConfig(output_dir = "unused", report_to = "none", loss_type = "dft")
     with pytest.raises(NotImplementedError, match = "loss_type"):
@@ -1719,3 +2027,187 @@ def test_default_schedule_resolved_in_the_layout(clean_env, schedule, microbatch
     layout = pe.read_layout()
     assert layout.schedule == expect
     assert layout.schedule_auto is auto
+
+
+@pytest.mark.parametrize(
+    "cuda, xpu, force_cpu, allow_cpu, expect",
+    [
+        (True, True, False, False, "cuda"),
+        (False, True, False, False, "xpu"),
+        (False, False, False, False, None),
+        (False, True, True, False, None),
+        (True, False, True, False, None),
+        (True, False, True, True, "cuda"),
+        (False, True, True, True, "xpu"),
+    ],
+)
+def test_local_accelerator_is_cuda_then_xpu(clean_env, cuda, xpu, force_cpu, allow_cpu, expect):
+    from unsloth import parallel_env as pe
+
+    clean_env.setattr(torch.cuda, "is_available", lambda: cuda)
+    clean_env.setattr(torch.xpu, "is_available", lambda: xpu, raising = False)
+    for name, on in (("UNSLOTH_FORCE_CPU", force_cpu), ("UNSLOTH_ALLOW_CPU", allow_cpu)):
+        if on:
+            clean_env.setenv(name, "1")
+        else:
+            clean_env.delenv(name, raising = False)
+    assert pe._local_accelerator(torch) == expect
+
+
+@pytest.mark.parametrize(
+    "cuda, xpu, force_cpu, backend, device",
+    [
+        (False, True, False, "cpu:gloo,xpu:xccl", "xpu"),
+        (True, False, False, "nccl", "cuda"),
+        (False, False, False, "gloo", "cpu"),
+        (False, True, True, "gloo", "cpu"),
+        (True, False, True, "gloo", "cpu"),
+    ],
+)
+def test_mesh_builds_the_process_group_and_mesh_on_the_rank_device(
+    clean_env, cuda, xpu, force_cpu, backend, device
+):
+    from torch.distributed import device_mesh
+    from unsloth import nccl_env
+    from unsloth import parallel_env as pe
+
+    calls = {}
+    clean_env.delenv("UNSLOTH_ALLOW_CPU", raising = False)
+    if force_cpu:
+        clean_env.setenv("UNSLOTH_FORCE_CPU", "1")
+    else:
+        clean_env.delenv("UNSLOTH_FORCE_CPU", raising = False)
+    clean_env.setenv("LOCAL_RANK", "1")
+    clean_env.setattr(torch.cuda, "is_available", lambda: cuda)
+    clean_env.setattr(torch.xpu, "is_available", lambda: xpu, raising = False)
+    for name in ("cuda", "xpu"):
+        clean_env.setattr(
+            getattr(torch, name),
+            "set_device",
+            lambda i, name = name: calls.setdefault("set_device", (name, i)),
+            raising = False,
+        )
+    clean_env.setattr(torch.distributed, "is_initialized", lambda: "backend" in calls)
+    clean_env.setattr(torch.distributed, "get_world_size", lambda *a: 2)
+    clean_env.setattr(torch.distributed, "get_rank", lambda *a: 0)
+    clean_env.setattr(
+        nccl_env, "init_default_process_group", lambda b, **k: calls.setdefault("backend", b)
+    )
+    clean_env.setattr(
+        device_mesh, "init_device_mesh", lambda d, shape, **k: calls.setdefault("mesh", (d, shape))
+    )
+    layout = pe.ParallelLayout(tp = 2, dp = 1, world = 2, fsdp2 = False)
+    clean_env.setattr(layout, "check_backend", lambda: None)
+    layout.mesh()
+    assert calls["backend"] == backend
+    assert calls["mesh"] == (device, (2,))
+    assert calls.get("set_device") == (None if device == "cpu" else (device, 1))
+
+
+@pytest.mark.parametrize("kind", ["cuda", "xpu"])
+@pytest.mark.parametrize(
+    "device_map, index",
+    [
+        (lambda kind: None, 3),
+        (lambda kind: "auto", 3),
+        (lambda kind: 1, 1),
+        (lambda kind: f"{kind}:1", 1),
+        (lambda kind: torch.device(kind, 1), 1),
+        (lambda kind: {"": 1}, 1),
+        (lambda kind: {"": f"{kind}:1"}, 1),
+        (lambda kind: kind, 3),
+        (lambda kind: torch.device(kind), 3),
+        (lambda kind: {"": kind}, 3),
+    ],
+    ids = [
+        "none",
+        "auto",
+        "int",
+        "str",
+        "device",
+        "dict-int",
+        "dict-str",
+        "str-bare",
+        "device-bare",
+        "dict-bare",
+    ],
+)
+def test_load_device_honors_an_explicit_device_on_cuda_and_xpu(clean_env, kind, device_map, index):
+    import types
+
+    from unsloth.models import tp_native
+
+    clean_env.setattr(getattr(torch, kind), "current_device", lambda: 3, raising = False)
+    device_map = device_map(kind)
+    mesh = types.SimpleNamespace(device_type = kind)
+    assert tp_native._load_device(device_map, mesh) == torch.device(kind, index)
+    assert tp_native._load_device(
+        device_map, types.SimpleNamespace(device_type = "cpu")
+    ) == torch.device("cpu")
+
+
+def test_gather_agreements_use_no_float64_tensors(clean_env):
+    import types
+
+    import torch.distributed as dist
+    from unsloth.models import tp_native, tp_replica
+
+    seen = []
+
+    def collective(*args, **kwargs):
+        tensors = [a for a in args if isinstance(a, torch.Tensor)]
+        tensors += [
+            t for a in args if isinstance(a, list) for t in a if isinstance(t, torch.Tensor)
+        ]
+        seen.extend(t.dtype for t in tensors)
+
+    fake = types.SimpleNamespace(get_world_size = lambda *a: 2, get_backend = lambda g = None: "gloo")
+
+    def all_gather(rows, mine):
+        collective(rows, mine)
+        for row in rows:
+            row.copy_(mine)
+
+    fake.all_gather = all_gather
+    clean_env.setattr(tp_replica, "_dist", lambda: fake)
+    room = tp_replica._room(3 << 30, 5 << 30, torch.device("cpu"))
+    assert room[0] == (3 << 30, 5 << 30)
+
+    mesh = types.SimpleNamespace(ndim = 1, get_group = lambda d: "g")
+    local = torch.zeros(4)
+    shard = types.SimpleNamespace(
+        _local_tensor = local, numel = local.numel, element_size = local.element_size, device_mesh = mesh
+    )
+    from unsloth.models import coalesced_gather
+
+    clean_env.setattr(coalesced_gather, "_enabled", lambda: True)
+    clean_env.setattr(tp_native, "_local_free_bytes", lambda device: 1 << 40)
+    clean_env.setattr(dist, "is_available", lambda: True)
+    clean_env.setattr(dist, "is_initialized", lambda: True)
+    clean_env.setattr(dist, "get_rank", lambda g = None: 0)
+    clean_env.setattr(dist, "get_backend", lambda g = None: "gloo")
+    clean_env.setattr(dist, "all_reduce", lambda t, **k: collective(t))
+    assert tp_native._coalesce_agreed([shard]) is True
+    assert seen and torch.float64 not in seen
+
+
+def test_portable_size_vote_uses_no_float64_tensor(clean_env):
+    import types
+
+    from unsloth.models import portable_resume, tp_native
+
+    seen = []
+
+    def all_reduce(t, *a, **k):
+        seen.append(t.dtype)
+        t.mul_(2)
+
+    clean_env.setattr(
+        portable_resume, "_dist", lambda: types.SimpleNamespace(all_reduce = all_reduce)
+    )
+    clean_env.setattr(tp_native, "_flag_device", lambda group = None: torch.device("cpu"))
+    clean_env.delenv("UNSLOTH_PORTABLE_RESUME", raising = False)
+    model = torch.nn.Linear(4, 4)
+    model.bias.requires_grad_(False)
+    assert portable_resume.portable_size_decision(model) == (True, None)
+    assert seen == [torch.int64]

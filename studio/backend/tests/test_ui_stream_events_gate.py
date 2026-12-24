@@ -21,7 +21,7 @@ from core.inference.sse_control_frames import (
 )
 from routes.inference import (
     _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S,
-    UI_STREAM_EVENTS_HEADER,
+    UI_EVENTS_HEADER,
     _DroppedFrameKeepalive,
     _confirm_gate_has_no_channel,
     _launcher_tool_default_applies,
@@ -60,13 +60,13 @@ def test_no_header_means_clean_openai_stream():
 
 
 def test_header_opts_in():
-    req = _request([(UI_STREAM_EVENTS_HEADER.lower().encode(), b"1")])
+    req = _request([(UI_EVENTS_HEADER.lower().encode(), b"1")])
     assert _ui_stream_events_enabled(req) is True
 
 
 def test_other_header_values_do_not_opt_in():
     for value in (b"0", b"true", b"yes", b"", b" 1x"):
-        req = _request([(UI_STREAM_EVENTS_HEADER.lower().encode(), value)])
+        req = _request([(UI_EVENTS_HEADER.lower().encode(), value)])
         assert _ui_stream_events_enabled(req) is False, value
 
 

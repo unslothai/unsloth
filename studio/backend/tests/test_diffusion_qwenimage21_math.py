@@ -299,3 +299,74 @@ def test_qwen_image_21_1024_splits_below_the_mps_element_cap():
     assert rows < 4096 and rows * 32 * 4352 <= bounded.MPS_SCORE_ELEMENTS
     k = torch.empty(1, 2560, 32, 1, dtype = torch.bfloat16)
     assert bounded._query_rows(torch.empty(1, 2304, 32, 1, dtype = torch.bfloat16), k, 2**34) >= 2304
+
+
+@pytest.mark.parametrize("routed", [True, False])
+def test_int8_routed_decode_is_not_split_below_the_route_floor(monkeypatch, routed):
+    from core.inference import diffusion_int8_attention_dispatch as D
+
+    from core.inference import diffusion_qwenimage21_rocm as R
+
+    monkeypatch.delenv(R.INT8_FULL_QUERY_ENV, raising = False)
+    monkeypatch.setattr(D, "_on_card", lambda x, r: True)
+    monkeypatch.setattr(R, "_kernel_runs", lambda *a: True)
+    D._DECISIONS.clear()
+    route = D.Int8Route(None, 1024, torch.float32, 0, 8, "triton", cards = {0: 1024})
+    q, k, v = torch.randn(1, 1100, 2, 8), torch.randn(1, 1200, 2, 8), torch.randn(1, 1200, 2, 8)
+    calls = []
+
+    def dispatch(q, k, v, **kw):
+        calls.append(q.shape[1])
+        return q.new_zeros(q.shape)
+
+    dispatch._unsloth_int8_dispatch = True
+    bounded._bounded_attention(
+        q, k, v, dispatch, backend = route if routed else "native", parallel_config = None
+    )
+    D._DECISIONS.clear()
+    assert calls == ([1100] if routed else [512, 512, 76])
+
+
+def test_bounded_processor_stays_routable():
+    from core.inference import diffusion_int8_attention_dispatch as D
+    assert D._calls_dispatch(bounded._processor_class()())
+
+
+def _failing_int8_kernel(monkeypatch):
+    from core.inference import diffusion_int8_attention as I8
+    from core.inference import diffusion_int8_attention_dispatch as D
+
+    native = []
+
+    def record(q, k, v, **kw):
+        native.append(q.shape[1])
+        return q.new_zeros((*q.shape[:-1], v.shape[-1]))
+
+    def launch_fails(*a, **k):
+        raise RuntimeError("injected launch failure")
+
+    monkeypatch.delenv("UNSLOTH_QWEN_IMAGE_ROCM_INT8_FULL_QUERY", raising = False)
+    monkeypatch.setattr(D, "_on_card", lambda x, r: True)
+    monkeypatch.setattr(D, "_STATE", {**D._STATE, "original": record})
+    monkeypatch.setattr(I8, "_call_route", lambda q, k, v: (None, 0, "triton", {}))
+    monkeypatch.setattr(I8, "_verified_at", lambda *a: True)
+    monkeypatch.setattr(I8, "_fallback_card", lambda *a: False)
+    monkeypatch.setattr(I8, "_uses_long", lambda *a: False)
+    monkeypatch.setattr(I8, "_vblk_applies", lambda *a: False)
+    monkeypatch.setattr(I8, "_run", launch_fails)
+    monkeypatch.setattr(I8, "native_attention", lambda q, k, v, scale = None: record(q, k, v))
+    monkeypatch.setattr(I8, "_BROKEN", set())
+    D._DECISIONS.clear()
+    return native, D
+
+
+def test_a_failed_int8_launch_keeps_the_bounded_attention(monkeypatch):
+    native, D = _failing_int8_kernel(monkeypatch)
+    route = D.Int8Route(None, 1024, torch.float32, 0, 8, "triton", cards = {0: 1024})
+    q, k = torch.randn(1, 1100, 2, 8), torch.randn(1, 1200, 2, 8)
+    with torch.inference_mode():
+        out = bounded._bounded_attention(
+            q, k, k, D.routed_dispatch_attention_fn, backend = route, parallel_config = None
+        )
+    D._DECISIONS.clear()
+    assert native == [512, 512, 76] and out.shape == q.shape

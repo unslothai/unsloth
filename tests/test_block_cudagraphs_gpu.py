@@ -4,9 +4,12 @@
 """Block CUDA graphs (UNSLOTH_BLOCK_CUDAGRAPHS=1) on a real GPU with real cudagraph trees.
 
 Fixed shape without checkpointing: replays, no copies out of the pool, weights match eager over
-gradient accumulation. Reentrant checkpointing: still copies, still matches. Variable lengths: graphs
-go off past the cap and the graph pool is released (it stayed reserved: +3 to 4.75 GB on a T4)."""
+gradient accumulation. Reentrant checkpointing: still copies, still matches. Checkpointed layers
+between layers that keep their activations: the recompute in backward leaves the kept layers' saved
+tensors alive. Variable lengths: graphs go off past the cap and the graph pool is released (it stayed
+reserved: +3 to 4.75 GB on a T4)."""
 
+import gc
 import importlib.util
 import os
 import sys
@@ -114,11 +117,15 @@ def _models(n = 3):
 def _step(layers, xs, opt, checkpoint):
     from torch.utils.checkpoint import checkpoint as ckpt
 
+    # checkpoint: one flag for every layer, or one per layer.
+    flags = (
+        tuple(checkpoint) if isinstance(checkpoint, (tuple, list)) else (checkpoint,) * len(layers)
+    )
     losses = []
     for x in xs:  # gradient accumulation: the first .grad of a micro step lives across generations
         y = x
-        for layer in layers:
-            y = ckpt(layer, y, use_reentrant = True) if checkpoint else layer(y)
+        for layer, flag in zip(layers, flags):
+            y = ckpt(layer, y, use_reentrant = True) if flag else layer(y)
         loss = y.float().square().mean()
         loss.backward()
         losses.append(loss.item())
@@ -133,18 +140,24 @@ def _train(
     micro = 2,
     steps = None,
 ):
-    graphed, eager = _models()
+    graphed, eager = _models(len(checkpoint) if isinstance(checkpoint, (tuple, list)) else 3)
     opts = [torch.optim.SGD(m.parameters(), lr = 0.1) for m in (graphed, eager)]
     out = {"graphed": [], "eager": []}
+    any_checkpoint = any(checkpoint) if isinstance(checkpoint, (tuple, list)) else checkpoint
     for step, L in enumerate(lengths):
         g = torch.Generator(device = "cuda").manual_seed(step)
         xs = [
-            torch.randn(2, L, H, device = "cuda", generator = g).requires_grad_(checkpoint)
+            torch.randn(2, L, H, device = "cuda", generator = g).requires_grad_(any_checkpoint)
             for _ in range(micro)
         ]
         out["graphed"].append(_step(graphed, xs, opts[0], checkpoint))
         out["eager"].append(
-            _step(eager, [x.detach().requires_grad_(checkpoint) for x in xs], opts[1], checkpoint)
+            _step(
+                eager,
+                [x.detach().requires_grad_(any_checkpoint) for x in xs],
+                opts[1],
+                checkpoint,
+            )
         )
         if steps is not None:
             steps(step)
@@ -176,8 +189,43 @@ def test_reentrant_checkpoint_still_copies_and_matches(monkeypatch):
     assert c.replay > 0 and c.clones > 0
 
 
+def test_checkpointed_layers_between_kept_layers_keep_saved_tensors(monkeypatch):
+    # Backward runs kept 3, recompute 2, kept 1, recompute 0: the recompute of layer 2 must not
+    # start a new tree generation while layer 1 still waits for its backward (its saved tensors
+    # would be freed: "accessing tensor output of CUDAGraphs that has been overwritten").
+    c = Counters(monkeypatch)
+    graphed, eager, out = _train([64] * 6, checkpoint = (True, False, True, False))
+    _assert_same(graphed, eager, out)
+    assert c.record > 0 and c.replay > 0
+    assert not bc._CUDAGRAPH_STATE.get("kept")  # every kept layer ran its backward
+
+
+def _reserved_outside_blas():
+    # Deleted models can sit in reference cycles until a collection; cuBLAS / hipBLASLt workspaces live per process.
+    gc.collect()
+    torch.cuda.synchronize()
+    torch._C._cuda_clearCublasWorkspaces()
+    torch.cuda.empty_cache()
+    return torch.cuda.memory_reserved()
+
+
+def _segments():
+    return [
+        (tuple(s.get("segment_pool_id", (0, 0))), s["total_size"] // 2**20, s.get("stream"))
+        for s in torch.cuda.memory_snapshot()
+    ]
+
+
+def _private_pool_mib():
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    return sum(s[1] for s in _segments() if s[0] != (0, 0))
+
+
 def test_variable_lengths_turn_graphs_off_and_release_the_pool(monkeypatch):
     monkeypatch.setattr(bc, "_CUDAGRAPH_MAX_SHAPES", 2)
+    # Lengths as they arrive without length buckets (these are all bucket lengths otherwise).
+    monkeypatch.setattr(bc, "_BUCKETS_PER_OCTAVE", 0, raising = False)
     c = Counters(monkeypatch)
     records = []
 
@@ -186,19 +234,18 @@ def test_variable_lengths_turn_graphs_off_and_release_the_pool(monkeypatch):
         records.append(c.record)
 
     lengths = [256, 256, 384, 384, 512, 256, 640, 768]
-    torch.cuda.empty_cache()
-    base = torch.cuda.memory_reserved()
+    base = _reserved_outside_blas()
+    pools = _private_pool_mib()
     graphed, eager, out = _train(lengths, checkpoint = False, steps = after)
     _assert_same(graphed, eager, out)
     assert records[3] > 0, records
     # The third distinct length (step 4) turns graphs off for good: nothing recorded afterwards.
     assert records[-1] == records[3], records
     del graphed, eager, out
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    left = torch.cuda.memory_reserved() - base
-    # The graph pool is gone: what stays reserved is at most allocator slack.
-    assert left < 64 * 2**20, left / 2**20
+    # The graph pool is gone: no private pool segment is left, and what stays reserved is at most allocator slack.
+    assert _private_pool_mib() <= pools, _segments()
+    left = _reserved_outside_blas() - base
+    assert left < 64 * 2**20, (left / 2**20, _segments())
     state = getattr(bc, "_CUDAGRAPH_STATE", None)
     if state is not None:
         assert state["off"] == "shapes" and state["release"] == "done", state

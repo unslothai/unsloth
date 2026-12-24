@@ -58,9 +58,14 @@ def stepped_keep(
 
 
 def is_image_tool(name: str) -> bool:
-    return name in ("view_image", "browser_screenshot", "computer") or name.startswith(
-        MCP_TOOL_PREFIX
-    )
+    # Claude Code's "Read" and Pi's "read": file readers the frontend replays only for imported chats.
+    return name in (
+        "view_image",
+        "browser_screenshot",
+        "computer",
+        "Read",
+        "read",
+    ) or name.startswith(MCP_TOOL_PREFIX)
 
 
 # The tool loop's own notes, which results saved before #11367 carry after the array (#11358).
@@ -132,8 +137,7 @@ _UNDECODABLE_PREFIXES = (
 
 
 def _mime_is_bounded(image: Any) -> bool:
-    """Metadata is not where megabytes may hide from the byte budgets on either side;
-    an entry whose mimeType runs past the bound is not a picture this path sends."""
+    """Metadata must not hide megabytes from byte budgets; an over-long mimeType is not sent."""
     mime = image.get("mimeType") if isinstance(image, dict) else None
     return not (isinstance(mime, str) and len(mime) > MAX_MCP_IMAGE_MIME_CHARS)
 
@@ -304,8 +308,7 @@ def eligible_replay_images(
 
 
 def replay_image_total(messages: Sequence[dict], parsed: "dict | None" = None) -> int:
-    """Pictures counted as the tool loop admits them (per result quota, at most the cap per parallel
-    batch); parsed collects each result's images for eligible_replay_images."""
+    """Counts images the loop admits (per-result quota, batch cap); fills parsed for replay."""
     call_names = resolve_tool_names(messages)
     total = 0
     batch = 0
@@ -360,10 +363,7 @@ def png_payloads_per_result(
     return []
 
 
-def flattened_rgb(image, background = None):
-    """Composites alpha onto white (black for light ink), since convert('RGB') keeps the colour under it."""
-    from PIL import Image, ImageChops, ImageStat
-
+def _alpha_source(image):
     # Scale I;16 to 8-bit before RGB, which clips; I;16B/I;16L go via I since point() rejects them.
     if image.mode.startswith("I;16"):
         if image.mode != "I;16":
@@ -372,21 +372,46 @@ def flattened_rgb(image, background = None):
         # A 16-bit tRNS key would match the wrong 8-bit samples; drop it, as convert("RGB") did.
         image.info.pop("transparency", None)
     # "transparency" also keys a colour out of L / RGB PNGs (tRNS), not just P.
-    has_alpha = image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
-    if not has_alpha:
-        return image.convert("RGB")
+    if image.mode not in ("RGBA", "LA", "PA") and "transparency" not in image.info:
+        return image, None
     rgba = image if image.mode == "RGBA" else image.convert("RGBA")
     alpha = rgba.getchannel("A")
     # Browser canvas exports are RGBA even when opaque; skip the composite (same pixels).
     if alpha.getextrema()[0] == 255:
+        return rgba, None
+    return rgba, alpha
+
+
+def _ink_background(rgba, alpha):
+    from PIL import ImageChops, ImageStat
+
+    ink = ImageStat.Stat(ImageChops.multiply(rgba.convert("L"), alpha)).sum[0]
+    light = 255 * ink > 128 * ImageStat.Stat(alpha).sum[0] > 0
+    return (0, 0, 0) if light else (255, 255, 255)
+
+
+def flatten_background(image):
+    """flattened_rgb's backdrop for *image*: None when opaque, False when nothing is visible."""
+    rgba, alpha = _alpha_source(image)
+    if alpha is None:
+        return None
+    return _ink_background(rgba, alpha) if alpha.getextrema()[1] else False
+
+
+def flattened_rgb(image, background = None):
+    """Composites alpha onto the backdrop, since convert('RGB') keeps the colour under transparent pixels."""
+    from PIL import Image
+
+    rgba, alpha = _alpha_source(image)
+    if alpha is None:
         return rgba.convert("RGB")
     if background is None:
-        # Alpha-weighted: light ink (dark-mode logos, white text) goes onto black, not white.
-        ink = ImageStat.Stat(ImageChops.multiply(rgba.convert("L"), alpha)).sum[0]
-        light = 255 * ink > 128 * ImageStat.Stat(alpha).sum[0] > 0
-        background = (0, 0, 0) if light else (255, 255, 255)
+        background = _ink_background(rgba, alpha)
     canvas = Image.new("RGB", rgba.size, background)
     canvas.paste(rgba, mask = alpha)
+    # Keep the profile, as the opaque paths do: LTX-2.5 converts tagged Start frames to sRGB.
+    if rgba.info.get("icc_profile"):
+        canvas.info["icc_profile"] = rgba.info["icc_profile"]
     return canvas
 
 
@@ -663,8 +688,7 @@ def trim_image_url_turns(
 
 
 def _merge_into_trailing_user_turn(conversation: list, parts: list[dict]) -> bool:
-    """Folds parts into a trailing user turn, since two user messages in a row break strict VLM
-    templates."""
+    """Folds parts into the last user turn; adjacent user messages break strict VLM templates."""
     last = conversation[-1] if conversation else None
     if not isinstance(last, dict) or last.get("role") != "user":
         return False
@@ -925,8 +949,7 @@ def promote_history(
     reserve_for_caller: bool = False,
     limit: "int | None" = MAX_TOTAL_MODEL_IMAGES,
 ) -> list[dict]:
-    """Strips the envelope from tool text either way, so text-only models never see base64. limit
-    None keeps every picture, for a compacting chat whose tool loop keeps them too."""
+    """Strips envelopes either way (text-only models never see base64); limit None keeps all."""
     out, _payloads, promoted = _promote(
         messages, vision, local = False, reserve_for_caller = reserve_for_caller, limit = limit
     )
@@ -942,8 +965,7 @@ def promote_history_local(
     decode_cache: "dict | None" = None,
     caller_images: Sequence = (),
 ) -> tuple[list[dict], list[str]]:
-    """For backends taking pixels beside the prompt; caller_images supplies pixels for existing
-    markers, which keep their positions and survive trimming"""
+    """Pixel-beside-prompt backends; caller_images fills existing markers, kept through trims."""
     out, payloads, _promoted = _promote(
         messages, vision, local = True, decode_cache = decode_cache, caller_images = caller_images
     )

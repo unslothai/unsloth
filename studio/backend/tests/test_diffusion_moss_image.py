@@ -165,6 +165,27 @@ def test_rope_tables_are_cached_and_rebuilt_on_moves(transformers_pair):
     assert ours.rope.tables(4, 6, 9, "cpu", torch.bfloat16) is not a
 
 
+def test_rope_tables_recorded_by_a_cuda_graph_never_enter_the_cache(moss, monkeypatch):
+    """Tables built under capture stay out of the FIFO cache and match the cached ones."""
+    import torch
+
+    real = moss._capturing
+    assert not real(torch.device("cpu"))
+    rope = moss._RoPE(16, 10000.0)
+    cached = rope.tables(4, 6, 9, "cpu", torch.bfloat16)
+    monkeypatch.setattr(moss, "_capturing", lambda device: True)
+    recorded = rope.tables(4, 6, 9, "cpu", torch.bfloat16)
+    fresh = rope.tables(4, 6, 11, "cpu", torch.bfloat16)
+    assert recorded is not cached
+    assert list(rope._tables) == [(4, 6, 9, "cpu", None, torch.bfloat16)]
+    held = {id(t) for entry in rope._tables.values() for pair in entry for t in pair}
+    assert not held & {id(t) for entry in (recorded, fresh) for pair in entry for t in pair}
+    for got, want in zip((*recorded[0], *recorded[1]), (*cached[0], *cached[1])):
+        assert torch.equal(got, want)
+    monkeypatch.setattr(moss, "_capturing", real)
+    assert torch.equal(rope.tables(4, 6, 11, "cpu", torch.bfloat16)[0][0], fresh[0][0])
+
+
 def test_refined_text_and_mask_are_exclusive(transformers_pair):
     import torch
 
@@ -499,6 +520,25 @@ def test_prompt_length_policy_arms_the_moss_blocks():
         == dt._FAMILY_SOURCES["MOSSImageTransformer"]
     )
     assert "L['x']" in dt._FAMILY_SOURCES["MOSSImageTransformer"]
+
+
+@pytest.mark.parametrize("offloaded", [False, True])
+def test_the_text_blocks_compile_only_when_every_step_runs_them(moss, offloaded):
+    import types
+
+    from core.inference import diffusion_speed as ds
+
+    model = moss.MOSSImageTransformer(**_TINY)
+    pipe = types.SimpleNamespace(transformer = model)
+    assert ds._compile_repeated_blocks(
+        pipe, None, offload_active = offloaded, denoiser_offloaded = offloaded
+    )
+    compiled = {
+        type(m).__name__ for m in model.modules() if getattr(m, "_compiled_call_impl", None)
+    }
+    assert compiled == ({"_Block", "_TextBlock"} if offloaded else {"_Block"})
+    assert model._repeated_blocks == ["_Block", "_TextBlock"]
+    assert "_repeated_blocks" not in vars(model)
 
 
 def test_in_tree_classes_resolve(moss):
