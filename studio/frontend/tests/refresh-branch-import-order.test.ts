@@ -10,6 +10,7 @@ import {
   compareStoredMessages,
   createParentResolver,
   orderParentsFirst,
+  relinkLostParents,
   resolveSavedBranchHead,
 } from "../src/features/chat/utils/message-order.ts";
 
@@ -141,4 +142,42 @@ test("a missing parent is treated as a root rather than crashing or looping", ()
     orderParentsFirst(rows).map((r) => r.id),
     ["orphan", "child"],
   );
+});
+
+// #25006: one dangling link blanked a whole chat after a database lost rows.
+test("links to lost messages, or in a loop, still open every remaining row", () => {
+  const row = (id: string, parentId: string | null, createdAt: number, role = "assistant") => ({
+    id, parentId, createdAt, role,
+  });
+  const cases: [Row[], string, (string | null)[]][] = [
+    [[row("u", "gone", 1, "user"), row("a", "u", 2)], "a", [null, "u"]],
+    [
+      [row("u1", null, 1, "user"), row("a1", "u1", 2), row("a2", "gone", 4), row("a2b", "gone", 5), row("u3", "a2b", 6, "user")],
+      "a1",
+      [null, "u1", "a1", "a1", "a2b"],
+    ],
+    [[row("x", "y", 1, "user"), row("y", "x", 2)], "y", ["y", null]],
+    [[row("self", "self", 1, "user"), row("next", "self", 2)], "next", [null, "self"]],
+  ];
+  for (const [rows, savedHead, parents] of cases) {
+    const relinked = relinkLostParents(rows);
+    assert.deepEqual(relinked.map((r) => r.parentId), parents);
+    assert.equal(relinkLostParents(relinked), relinked);
+    const repo = new MessageRepository();
+    repo.import({
+      headId: resolveSavedBranchHead(relinked, savedHead),
+      messages: orderParentsFirst(relinked).map((r) => ({
+        parentId: r.parentId,
+        message: threadMessage(r.id, r.role),
+      })),
+    });
+    assert.equal(repo.export().messages.length, rows.length);
+  }
+});
+
+test("an intact chat is not relinked", () => {
+  const rows = byCreatedAt(ANOMALOUS);
+  assert.equal(relinkLostParents(rows), rows);
+  const legacy = [{ id: "a" }, { id: "b", parentId: null }];
+  assert.equal(relinkLostParents(legacy), legacy);
 });

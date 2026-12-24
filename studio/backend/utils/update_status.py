@@ -20,6 +20,8 @@ from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
+from utils.docker_data import lost_with_container
+
 PACKAGE_NAME = "unsloth"
 PYPI_JSON_URL = "https://pypi.org/pypi/unsloth/json"
 PYPI_TIMEOUT_SECONDS = 3
@@ -161,7 +163,41 @@ def get_studio_install_source_status(current_version: str) -> dict[str, Any]:
     if install_source == "docker":
         status["docker_image"] = _docker_image()
         status["docker_updater"] = shutil.which(DOCKER_UPDATER) is not None
+        status.update(_docker_ephemeral_data())
     return status
+
+
+def _project_folders() -> list[Path]:
+    from utils.paths.storage_roots import shared_project_workspaces_root
+    from utils.account_context import is_owner_context
+    from utils.project_workspace_settings import owner_project_workspaces_roots
+
+    roots = [shared_project_workspaces_root()]
+    try:
+        # The owner's own choice of folder is not for other accounts to see.
+        roots.extend(owner_project_workspaces_roots() if is_owner_context() else ())
+    except Exception:  # noqa: BLE001
+        pass
+    return [root for i, root in enumerate(roots) if not any(map(root.is_relative_to, roots[:i]))]
+
+
+def _docker_ephemeral_data() -> dict[str, Any]:
+    from utils.paths import studio_root
+
+    home = studio_root()
+    lost = lost_with_container(str(home))
+
+    def outside(folder: Path) -> "str | None":
+        if not lost or not folder.is_dir() or folder.resolve().is_relative_to(home.resolve()):
+            return None
+        return str(folder) if lost_with_container(str(folder)) else None
+
+    return {
+        "docker_ephemeral_home": str(home) if lost else None,
+        # A container of an image from before these moved into the home still has them outside.
+        "docker_ephemeral_projects": list(filter(None, map(outside, _project_folders()))),
+        "docker_ephemeral_skills": outside(Path.home() / ".agents" / "skills"),
+    }
 
 
 def _docker_image() -> str | None:
