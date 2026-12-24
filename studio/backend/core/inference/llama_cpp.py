@@ -89,6 +89,7 @@ from core.inference.context_window import (
     _reply_floor,
     estimate_messages_tokens_conservative,
     estimate_messages_tokens_dense,
+    _counted_overflow,
     evicted_messages,
     first_changed_message,
     fit_rolling_context,
@@ -68762,6 +68763,7 @@ class LlamaCppBackend:
             _PAGE_CONTEXT_SHARE,
             StartedUrlRead,
             build_rag_autoinject,
+            document_excerpt,
             compaction_receipt_field,
             execute_tool,
             result_reader_for,
@@ -68772,6 +68774,7 @@ class LlamaCppBackend:
             mcp_image_share,
             mcp_image_targets,
             never_needs_approval,
+            with_shorter_copies,
         )
         from core.inference.mcp_image import note_attached_image
 
@@ -68804,7 +68807,11 @@ class LlamaCppBackend:
             messages = note_attached_image(
                 messages, mcp_image_targets(_gguf_active_tool_names(tools))
             )
-        conversation = restore_replayed_tool_results(messages)
+        # Copied, so an earlier copy of an attachment can give way to a newer one below.
+        conversation = [
+            dict(message) if message.get("name") == "search_knowledge_base" else message
+            for message in restore_replayed_tool_results(messages)
+        ]
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
@@ -68912,6 +68919,9 @@ class LlamaCppBackend:
                 f"Forced tool '{initial_forced_name}' is not enabled for this request."
             )
 
+        _resumes_answer = bool(
+            continue_final_message and trailing_assistant_resume_kind(conversation) is not None
+        )
         # A resumed turn must keep the partial trailing; autoinject would move the boundary.
         _skip_autoinject = (
             tool_choice == "none"
@@ -68920,25 +68930,81 @@ class LlamaCppBackend:
                 and not bypass_permissions
                 and permission_mode not in ("auto", "off")
             )
-        ) or bool(
-            continue_final_message and trailing_assistant_resume_kind(conversation) is not None
+        ) or _resumes_answer
+        # After the message, so the tool block heading the cached prompt stays put; a forced tool keeps its first call.
+        _mcp_pending = (
+            mcp_match_exchange
+            if mcp_match_exchange
+            and mcp_match_exchange.get("messages")
+            and tool_choice != "none"
+            and not initial_forced_name
+            and not _resumes_answer
+            else None
         )
-        _auto = None if _skip_autoinject else build_rag_autoinject(conversation, rag_scope)
+
+        def _document_room(messages, count_tokens) -> int:
+            window = self._effective_context_length or 0
+            limit = min(
+                prompt_budget(window, None),
+                window - int((rag_scope or {}).get("response_headroom") or 0),
+            )
+            if context_overflow == "truncate_oldest":
+                limit = min(
+                    limit, prompt_budget(*local_fit_limits(window, max_tokens, compaction_percent))
+                )
+            # These never return a page, and a conversation search is cut to the room left.
+            if set(_gguf_active_tool_names(tools)) - {
+                "search_knowledge_base",
+                "search_conversation",
+                "ask_user",
+                "update_memory",
+            }:
+                limit -= int(window * _PAGE_CONTEXT_SHARE)
+            if limit <= 0:
+                return limit
+            overflow = _counted_overflow(
+                messages, limit, count_tokens, self._estimate_countable_message
+            )
+            return limit - (overflow[2] if overflow else count_tokens(messages))
+
+        def _first_prompt_tokens(messages) -> int:
+            return self.count_chat_tokens(
+                self._countable_messages(messages),
+                None,
+                tools,
+                strict = True,
+                chat_template_kwargs = _with_template_extras(
+                    self._request_reasoning_kwargs(
+                        enable_thinking, reasoning_effort, preserve_thinking
+                    ),
+                    chat_template_kwargs,
+                ),
+            )
+
+        _auto = None
+        if not _skip_autoinject:
+            _auto = build_rag_autoinject(
+                [*conversation, *(_mcp_pending or {}).get("messages", ())],
+                rag_scope,
+                prompt_room = None
+                if has_unpriced_media(conversation)
+                else lambda messages: _document_room(messages, _first_prompt_tokens),
+            )
+
+        def _shorten_earlier_copies(exchange) -> None:
+            # In place: a new dict would read as an evicted turn and be archived.
+            for message, content in exchange.get("earlier_copies", ()):
+                message["content"] = content
+
         if _auto:
+            _shorten_earlier_copies(_auto)
             conversation.extend(_auto["messages"])
         _auto_satisfies_forced_choice = bool(_auto) and (
             tool_choice == "required" or forced_tool_name(tool_choice) == "search_knowledge_base"
         )
-        # After the message, so the tool block heading the cached prompt stays put; a forced tool keeps its first call.
         _mcp_auto = None
         if (
-            mcp_match_exchange
-            and mcp_match_exchange.get("messages")
-            and tool_choice != "none"
-            and not initial_forced_name
-            and not (
-                continue_final_message and trailing_assistant_resume_kind(conversation) is not None
-            )
+            _mcp_pending
             # Without a thought opener after tool results, the search would cost the reply its reasoning;
             # a knowledge-base search already ends the prompt in a tool result.
             and (
@@ -68948,8 +69014,51 @@ class LlamaCppBackend:
                 )
             )
         ):
-            _mcp_auto = mcp_match_exchange
+            _mcp_auto = _mcp_pending
             conversation.extend(_mcp_auto["messages"])
+
+        _document_call_id = None
+        if _resumes_answer:
+            _document_call_id = next(
+                (
+                    m["tool_call_id"]
+                    for m in reversed(conversation)
+                    if str(m.get("tool_call_id") or "").startswith("rag_auto_")
+                ),
+                None,
+            )
+
+        _document_shortened = False
+
+        def _fit_with_document(messages, **fit):
+            nonlocal _document_shortened
+            fitted, truncation = _fit_with_instruction_pins(messages, **fit)
+            call_id = _document_call_id
+            if _auto and _auto.get("long"):
+                call_id = _auto["messages"][1]["tool_call_id"]
+            # By id: the final pass fits copies.
+            copy = next((m for m in messages if call_id and m.get("tool_call_id") == call_id), None)
+            kept = any(m.get("tool_call_id") == call_id for m in fitted)
+            if copy is None or (kept and (not truncation or truncation.get("fits"))):
+                return fitted, truncation
+            fit.pop("on_compacting", None)
+            anchors = {*(fit.pop("anchor_ids", None) or ()), id(copy)}
+            if not kept:
+                refitted = _fit_with_instruction_pins(messages, anchor_ids = anchors, **fit)
+                # No details means it fits the window, past the user's auto-compact point.
+                if not refitted[1] or refitted[1].get("fits"):
+                    return refitted
+            # The first fit has its own way back to passages.
+            whole = copy["content"]
+            excerpt = _initial_searches_sent and document_excerpt(whole, _request_branch, rag_scope)
+            if excerpt:
+                copy["content"] = excerpt
+                refitted = _fit_with_instruction_pins(messages, anchor_ids = anchors, **fit)
+                if not refitted[1] or refitted[1].get("fits"):
+                    _document_shortened = True
+                    return refitted
+                copy["content"] = whole
+            return fitted, truncation
 
         _initial_searches_sent = False
 
@@ -69310,7 +69419,7 @@ class LlamaCppBackend:
             if context_overflow != "truncate_oldest" or not self._effective_context_length:
                 return None
             try:
-                _fitted, _truncation = _fit_with_instruction_pins(
+                _fitted, _truncation = _fit_with_document(
                     list(candidate),
                     continue_final_message = continue_flag,
                     thread_id = thread_id,
@@ -69330,7 +69439,9 @@ class LlamaCppBackend:
             except Exception:
                 logger.debug("continuation eviction: fit failed", exc_info = True)
                 return None
-            if _truncation and _truncation.get("continuation_trimmed"):
+            if (_truncation or {}).get("continuation_trimmed") or (
+                _document_shortened and not _truncation
+            ):
                 return _fitted
             if not _truncation or not _truncation.get("dropped_messages"):
                 return None
@@ -69567,7 +69678,7 @@ class LlamaCppBackend:
                     # Join before the fit: it cuts oversized attachments in place.
                     if _fit_count_prefetch is not None:
                         _fit_count_prefetch.join()
-                    conversation, truncation = _fit_with_instruction_pins(
+                    conversation, truncation = _fit_with_document(
                         conversation,
                         continue_final_message = continue_final_message,
                         on_compacting = _compaction_reporter(perf_callback),
@@ -69627,10 +69738,22 @@ class LlamaCppBackend:
                                     for message in conversation
                                     if id(message) not in old_ids
                                 ]
-                                refreshed = build_rag_autoinject(
-                                    base, rag_scope, whole_document_only = True
-                                )
-                                if refreshed:
+                                lost_document = bool(_auto and _auto.get("whole_document"))
+                                for passages_only in (False, True)[: 1 + lost_document]:
+                                    refreshed = build_rag_autoinject(
+                                        base,
+                                        rag_scope,
+                                        whole_document_only = not passages_only,
+                                        passages_only = passages_only,
+                                        prompt_room = lambda messages: _document_room(
+                                            messages,
+                                            lambda fitted: _fit_count_tokens(
+                                                fitted, safe_tools, _reasoning_kw
+                                            ),
+                                        ),
+                                    )
+                                    if not refreshed:
+                                        continue
                                     # Keep the document search before the MCP search in the prompt and stream.
                                     mcp_ids = {
                                         id(message)
@@ -69644,7 +69767,10 @@ class LlamaCppBackend:
                                         ),
                                         len(base),
                                     )
-                                    candidate = base[:at] + refreshed["messages"] + base[at:]
+                                    accepted = base[:at] + refreshed["messages"] + base[at:]
+                                    candidate = with_shorter_copies(
+                                        accepted, refreshed.get("earlier_copies", ())
+                                    )
                                     measured = _fit_count_tokens(
                                         candidate, safe_tools, _reasoning_kw
                                     )
@@ -69685,12 +69811,14 @@ class LlamaCppBackend:
                                                 - sent_tokens,
                                             )
                                         _auto = refreshed
-                                        conversation = candidate
+                                        _shorten_earlier_copies(refreshed)
+                                        conversation = accepted
                                         truncation["prompt_tokens_after"] = measured
                                         # A forced name stays forced: this fit priced and worded the prompt for that one tool.
                                         if tool_choice == "required":
                                             _forced_choice_resolved = True
                                             requested_choice = "auto"
+                                        break
                         except Exception:
                             logger.debug(
                                 "Whole-document retry after compaction failed", exc_info = True
@@ -69902,7 +70030,7 @@ class LlamaCppBackend:
                         _backend_supports_tools(self),
                         tools_withheld = _memory_tool_withheld(thread_id, tools),
                     )
-                    conversation, truncation = _fit_with_instruction_pins(
+                    conversation, truncation = _fit_with_document(
                         conversation,
                         continue_final_message = continue_final_message,
                         on_compacting = _compaction_reporter(perf_callback),
@@ -72974,13 +73102,11 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
-                conversation, truncation = _fit_with_instruction_pins(conversation, **final_fit)
+                conversation, truncation = _fit_with_document(conversation, **final_fit)
                 # The final pass keeps schemas only for prefix reuse.
                 if _final_tools and _window_exhausted(truncation, self._effective_context_length):
                     _final_tools = None
-                    conversation, truncation = _fit_with_instruction_pins(
-                        _before_final_fit, **final_fit
-                    )
+                    conversation, truncation = _fit_with_document(_before_final_fit, **final_fit)
                 _sticky_boundary_applied = True
                 _release_recalled(conversation, truncation)
                 if truncation:
@@ -73143,14 +73269,12 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
-                conversation, truncation = _fit_with_instruction_pins(conversation, **retry_fit)
+                conversation, truncation = _fit_with_document(conversation, **retry_fit)
                 if _final_tools and _window_exhausted(truncation, self._effective_context_length):
                     _final_tools = None
                     stream_payload.pop("tools", None)
                     stream_payload.pop("tool_choice", None)
-                    conversation, truncation = _fit_with_instruction_pins(
-                        _before_respawn_fit, **retry_fit
-                    )
+                    conversation, truncation = _fit_with_document(_before_respawn_fit, **retry_fit)
                 _sticky_boundary_applied = True
                 if truncation:
                     truncation.update(
