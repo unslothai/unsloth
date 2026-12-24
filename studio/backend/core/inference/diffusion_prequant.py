@@ -324,8 +324,10 @@ def _load_prequant_checkpoint(
     **kwargs: Any,
 ) -> Any:
     """Dispatches on extension, not content; nvfp4 (asked for or recorded) is refused unless safetensors."""
+    from . import page_read_ahead
     from .prequant_safetensors import is_safetensors_checkpoint, load_prequant_safetensors
 
+    page_read_ahead.note((path,))
     if is_safetensors_checkpoint(path):
         ckpt = load_prequant_safetensors(path, mmap = bool(kwargs.get("mmap")))
     else:
@@ -808,6 +810,13 @@ def prefer_cached_pickle_twins(
 SAFETENSORS_TWINS_ENV = "UNSLOTH_PREQUANT_SAFETENSORS_TWINS"
 
 
+def declared_safetensors_twin(name: str) -> Optional[str]:
+    """``<stem>.safetensors`` for a root .pt / .pth name, else None."""
+    if "/" in name or not name.lower().endswith(_PICKLE_SUFFIXES):
+        return None
+    return name[: name.rfind(".")] + ".safetensors"
+
+
 def with_declared_safetensors_twins(
     names: Sequence[str],
     declared: Sequence[str],
@@ -830,10 +839,9 @@ def with_declared_safetensors_twins(
     wanted = {n for n in declared if n}
     ordered: list = []
     for name in out:
-        if name in wanted and "/" not in name and name.lower().endswith(_PICKLE_SUFFIXES):
-            twin = name[: name.rfind(".")] + ".safetensors"
-            if twin not in ordered:
-                ordered.append(twin)
+        twin = declared_safetensors_twin(name) if name in wanted else None
+        if twin and twin not in ordered:
+            ordered.append(twin)
         if name not in ordered:
             ordered.append(name)
     return ordered
@@ -1066,28 +1074,14 @@ def resolve_prequant_source(
         # rotated artifact (hosted) first, only in its own repo; the plain chain stays behind it (offline, older caches)
         from .diffusion_transformer_quant import (
             convrot_prequant_filename,
-            convrot_prequant_repo,
-            convrot_prequant_variant_repo,
             int8_convrot_enabled,
         )
 
         fam_name = getattr(fam, "name", None)
         rotated = convrot_prequant_filename(scheme, fam_name)
-        rotated_repo = convrot_prequant_repo(scheme, fam_name)
-        if (
-            variant_repo
-            and convrot_prequant_variant_repo(scheme, fam_name, repo_id)
-            and int8_convrot_enabled(fam_name)
-        ):
-            # A variant repo listed as hosting its own rotated build, named like its derived chain.
-            declared = (prequant_repo_filename(repo_id, scheme, "-ConvRot.safetensors"),) + declared
-        elif (
-            rotated
-            and rotated_repo
-            and str(repo_id).strip().lower() == rotated_repo.lower()
-            and int8_convrot_enabled(fam_name)
-        ):
-            declared = (rotated,) + declared
+        hosted_rotated = hosted_convrot_filename(fam, scheme, repo_id)
+        if hosted_rotated and int8_convrot_enabled(fam_name):
+            declared = (hosted_rotated,) + declared
         names: list[str] = []
         for name in declared + derived:
             if name and name not in names:
@@ -1096,9 +1090,7 @@ def resolve_prequant_source(
 
         if rotated and convrot_drops_plain_hosted(scheme, fam_name):
             # Hosted plain int8 files are unrotated: rotated file or rotate at load.
-            names = (
-                [rotated] if str(repo_id).strip().lower() == str(rotated_repo or "").lower() else []
-            )
+            names = [hosted_rotated] if hosted_rotated else []
             declared = tuple(names)
         names = with_declared_safetensors_twins(names, declared, scheme = scheme)
         if comfy_prequant_enabled() and _comfy_prequant_family(fam):
@@ -1185,6 +1177,27 @@ def _is_variant_prequant_repo(fam: Any, repo_id: Optional[str]) -> bool:
     except Exception:  # noqa: BLE001 - a malformed table keeps the declared names, today's behaviour
         return False
     return key in variants and key not in defaults
+
+
+def hosted_convrot_filename(fam: Any, scheme: str, repo_id: str) -> Optional[str]:
+    """The rotated int8 file ``repo_id`` hosts for ``fam``, else None. Ignores the ConvRot switch: callers that load
+    check it, while cache cleanup must know a file fetched before it was turned off."""
+    from .diffusion_transformer_quant import (
+        convrot_prequant_filename,
+        convrot_prequant_repo,
+        convrot_prequant_variant_repo,
+    )
+
+    fam_name = getattr(fam, "name", None)
+    if _is_variant_prequant_repo(fam, repo_id) and convrot_prequant_variant_repo(
+        scheme, fam_name, repo_id
+    ):
+        # A variant repo listed as hosting its own rotated build, named like its derived chain.
+        return prequant_repo_filename(repo_id, scheme, "-ConvRot.safetensors")
+    rotated_repo = convrot_prequant_repo(scheme, fam_name)
+    if rotated_repo and str(repo_id).strip().lower() == rotated_repo.lower():
+        return convrot_prequant_filename(scheme, fam_name)
+    return None
 
 
 def _comfy_prequant_family(fam: Any) -> bool:
@@ -1387,6 +1400,7 @@ _FINGERPRINT_PAYLOAD: dict = {
     "LinearActivationQuantizedTensor": ("original_weight_tensor",),
     "AffineQuantizedTensor": ("tensor_impl",),
     "PlainAQTTensorImpl": ("int_data", "scale", "zero_point"),
+    "HostedInt8Parts": ("qdata", "scale", "zero_point"),
 }
 
 
@@ -2215,12 +2229,27 @@ def usable_prequant_source(
     return src
 
 
+def _hosted_repo_on_disk(location: Optional[str], roots: Sequence[Optional[str]]) -> bool:
+    """Whether any cache root holds a folder for ``location``; a mirror may hold files without one."""
+    if (os.environ.get(PREQUANT_MIRROR_ENV) or "").strip():
+        return True
+    if not location:
+        return False
+    from huggingface_hub import constants
+    from huggingface_hub.file_download import repo_folder_name
+
+    folder = repo_folder_name(repo_id = str(location), repo_type = "model")
+    return any(
+        os.path.isdir(os.path.join(root or constants.HF_HUB_CACHE, folder)) for root in roots
+    )
+
+
 def cached_prequant_stands_in(repo_id: str) -> bool:
     """True when a cached Fast FP8/INT8 checkpoint stands in for repo_id's missing denoiser."""
     # Called from model-list scans: no probe may ask the Hub to verify a cached pickle.
     local_only = _LOCAL_FILES_ONLY.set(True)
     try:
-        from .diffusion_families import detect_family
+        from .diffusion_families import detect_family, family_prequant_repo
 
         fam = detect_family(repo_id)
         if fam is None:
@@ -2232,6 +2261,11 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
             + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
         )
         for scheme in schemes:
+            # Asked first: judging whether a file is loadable imports torchao, which takes seconds.
+            if not _hosted_repo_on_disk(
+                family_prequant_repo(fam, scheme, base_repo = repo_id), (live, None)
+            ):
+                continue
             src = usable_prequant_source(
                 fam, scheme, base_repo = repo_id, local_files_only = True, cache_dir = live
             )
@@ -2361,12 +2395,16 @@ def _pin_kernel_preference(state_dict: Any, logger: Any = None) -> int:
 
 
 def _reports_rejected_cache_entry(fn: Any) -> Any:
-    """Flags a bad cache entry for rebuild; a forced fp8 accumulate mismatch leaves it alone."""
+    """Flags a bad cache entry for rebuild; a forced fp8 accumulate mismatch or a system-memory shortage leaves it alone."""
 
     @functools.wraps(fn)
     def wrapper(transformer_cls: Any, base: str, source: Any, *args: Any, **kwargs: Any) -> Any:
         out = fn(transformer_cls, base, source, *args, **kwargs)
-        if out is None and getattr(source, "kind", None) == "path":
+        if (
+            out is None
+            and getattr(source, "kind", None) == "path"
+            and not _LAST_FAILURE.host_memory
+        ):
             try:
                 if not hosted_fast_accum_conflict(
                     str(kwargs.get("scheme") or ""), kwargs.get("fast_accum")
@@ -2449,9 +2487,12 @@ def load_prequantized_transformer(
     always installed: a miss renders wrong pixels silently.
 
     Returns None on any problem so the caller quantises dense; never raises for a missing artifact.
-    ``on_host_memory_error(exc)``: raised instead on system-memory exhaustion, for a caller whose dense fallback is bigger.
+    ``on_host_memory_error(exc)``: the error to raise instead on system-memory exhaustion, for a caller whose dense
+    fallback is bigger; None keeps the fallback.
     """
     _LAST_FAILURE.text = None
+    _LAST_FAILURE.host_memory = False
+    _LAST_FAILURE.card_oom = False
     try:
         # Local request paths are arbitrary weights: always read weights_only, even when allowlisted.
         if source.kind == "path" and not _local_prequant_path_allowed(source.location):
@@ -2636,7 +2677,19 @@ def load_prequantized_transformer(
 
         with fast_upload([transformer], placement_device or device, logger = logger):
             transformer = transformer.to(placement_device or device)
-        if declares_rotation(metadata) or comfy_rotated:
+        rotated_here = 0
+        if comfy_scan is None and source.kind == "repo":
+            from .diffusion_convrot_hosted import rotate_hosted_int8
+            rotated_here = rotate_hosted_int8(
+                transformer,
+                scheme,
+                family,
+                metadata,
+                device = device,
+                host_copy_follows = host_copy_follows,
+                logger = logger,
+            )
+        if declares_rotation(metadata) or comfy_rotated or rotated_here:
             try:
                 import torch
 
@@ -2722,10 +2775,14 @@ def load_prequantized_transformer(
         ):
             raise
         _warn(logger, f"{scheme}:{source.kind}", exc)
-        if on_host_memory_error is not None:
-            from .diffusion_batched import is_host_memory_error
-            if is_host_memory_error(exc):
-                raise on_host_memory_error(exc) from exc
+        from .diffusion_batched import is_host_memory_error, is_oom_error
+
+        _LAST_FAILURE.host_memory = is_host_memory_error(exc)
+        if on_host_memory_error is not None and _LAST_FAILURE.host_memory:
+            short = on_host_memory_error(exc)
+            if short is not None:
+                raise short from exc
+        _LAST_FAILURE.card_oom = not _LAST_FAILURE.host_memory and is_oom_error(exc)
         return None
 
 
@@ -3699,6 +3756,13 @@ _LAST_FAILURE = _threading.local()
 _ABS_PATH = _re.compile(
     r"(?<![\w:/.])(?:[A-Za-z]:[\\/]|/)(?:[^\s'\"<>|:;,()\[\]\\/]+[\\/])+(?=[^\s\\/])"
 )
+
+
+def take_card_oom() -> bool:
+    """Whether this thread's last checkpoint load failed because the graphics card was full; asking clears it."""
+    hit = bool(getattr(_LAST_FAILURE, "card_oom", False))
+    _LAST_FAILURE.card_oom = False
+    return hit
 
 
 def _warn(logger: Any, what: str, exc: Exception) -> None:

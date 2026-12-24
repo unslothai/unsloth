@@ -10,6 +10,7 @@ from .format_detection import (
     detect_multimodal_dataset,
     detect_vlm_dataset_structure,
     detect_custom_format_heuristic,
+    has_message_prompt_completion,
     is_plain_text_dataset,
     detect_video_columns,
     detect_video_structure,
@@ -17,6 +18,7 @@ from .format_detection import (
     _VIDEO_TEXT_KEYWORDS,
 )
 from .format_conversion import (
+    AmbiguousImageNameError,
     standardize_chat_format,
     convert_chatml_to_alpaca,
     convert_alpaca_to_chatml,
@@ -26,7 +28,9 @@ from .format_conversion import (
     convert_video_to_vlm_format,
     own_message_videos,
     require_own_message_images,
+    name_vision_turns,
     normalize_chatml_roles,
+    normalize_pair_roles,
 )
 from .chat_templates import (
     _custom_prompt_template_error,
@@ -36,7 +40,13 @@ from .chat_templates import (
     DEFAULT_ALPACA_TEMPLATE,
     STUDIO_ALPACA_CHAT_TEMPLATE,
 )
-from .cells import cell_text, cell_turns, message_list_columns, unwrap_message_column
+from .cells import (
+    cell_text,
+    cell_turns,
+    join_question_options,
+    message_list_columns,
+    unwrap_message_column,
+)
 from .raw_text import prepare_raw_text_dataset
 from .pretokenized import PRETOKENIZED_FORMAT, is_pretokenized_dataset
 from .vlm_processing import generate_smart_vlm_instruction
@@ -225,6 +235,7 @@ def _apply_user_mapping(
     message_columns = _mapped_message_columns(dataset, column_roles)
 
     def _convert(examples):
+        examples = join_question_options(examples, column_roles)
         num = len(next(iter(examples.values())))
         conversations = []
         for i in range(num):
@@ -294,6 +305,7 @@ def _apply_template_mapping(
     )
 
     def _convert(examples):
+        examples = join_question_options(examples, column_roles)
         num = len(next(iter(examples.values())))
         conversations = []
         for i in range(num):
@@ -362,6 +374,7 @@ def _apply_user_mapping_alpaca(
             cols_for[alpaca_field].append(col_name)
 
     def _convert(examples):
+        examples = join_question_options(examples, column_roles)
         num = len(next(iter(examples.values())))
         instructions, inputs, outputs = [], [], []
         for i in range(num):
@@ -413,6 +426,9 @@ def format_dataset(dataset, *args, **kwargs):
         info["dataset"] = normalize_chatml_roles(
             info["dataset"], info["chat_column"], bound.arguments["batch_size"]
         )
+    # SFTTrainer reads these two before the chat column and "text".
+    if has_message_prompt_completion(info["dataset"]):
+        info["dataset"] = normalize_pair_roles(info["dataset"], bound.arguments["batch_size"])
     return info
 
 
@@ -616,6 +632,7 @@ def _format_dataset(
                     message_columns = _mapped_message_columns(dataset, custom_mapping)
 
                     def _apply_auto_mapping(examples):
+                        examples = join_question_options(examples, custom_mapping)
                         conversations = []
                         # SFTTrainer reads these columns first; keep both sides as chat messages.
                         pair = {}
@@ -1131,6 +1148,19 @@ def format_and_template_dataset(
                         "warnings": warnings,
                         "errors": [],
                     }
+                except AmbiguousImageNameError as e:
+                    # Auto-detection could train on another column and hide this.
+                    errors.append(str(e))
+                    return {
+                        "dataset": dataset,
+                        "detected_format": "user_mapped",
+                        "final_format": "vlm_conversion_failed",
+                        "is_vlm": True,
+                        "success": False,
+                        "requires_manual_mapping": True,
+                        "warnings": warnings,
+                        "errors": errors,
+                    }
                 except Exception as e:
                     # User mapping failed; fall back to auto-detection (handles stale cached mappings).
                     warnings.append(
@@ -1382,7 +1412,7 @@ def format_and_template_dataset(
             }
 
         return {
-            "dataset": dataset,
+            "dataset": name_vision_turns(dataset),
             "detected_format": vlm_structure["format"],
             "final_format": "vlm_messages",
             "chat_column": "messages",

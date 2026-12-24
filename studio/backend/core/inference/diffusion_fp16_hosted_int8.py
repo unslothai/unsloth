@@ -193,8 +193,10 @@ def fp16_card_hosted_int8_transformer(
             )
         return module
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the at-load build
+        from .diffusion_batched import raise_if_host_memory_error
         from .diffusion_native_hosted import raise_if_allocation_failure
 
+        raise_if_host_memory_error(exc, fam, "denoiser")
         raise_if_allocation_failure(exc)
         if logger is not None:
             logger.warning("%s: hosted read skipped (%s)", _TAG, exc)

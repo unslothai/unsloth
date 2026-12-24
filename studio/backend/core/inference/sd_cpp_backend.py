@@ -49,7 +49,7 @@ from core.inference.diffusion_multigpu import (
     with_load_selection,
 )
 from core.inference.sd_cpp_multigpu import split_for_load
-from core.inference import sd_cpp_replicas
+from core.inference import finished_images, hub_replay, page_read_ahead, sd_cpp_replicas
 from core.inference.diffusion_families import (
     krea2_raw_checkpoint,
     krea2_sd_cpp_flow_shift,
@@ -720,12 +720,45 @@ def _layer_split_supported(binary: Optional[str]) -> bool:
     return text is not None and "--max-vram" in text and _AUTO_FIT_ON_OFF.search(text) is not None
 
 
-def sd_cpp_supports_sage_attn(binary: Optional[str]) -> bool:
-    """fails closed because sd-cli rejects unknown flags (u13b9d92 predates --sage-attn)."""
+# How --help names the device classes that have SageAttention kernels ("use native CUDA SageAttention ...", later builds
+# "CUDA, HIP or Vulkan SageAttention ..."). A class it does not name refuses the model at start.
+_SAGE_HELP_NAMES = {"cuda": "CUDA", "rocm": "HIP", "vulkan": "Vulkan", "metal": "Metal"}
+_SAGE_HELP_ENTRY = re.compile(r"^\s*--sage-attn\b(.*(?:\n\s{8,}(?!-).*)*)", re.MULTILINE)
+SAGE_CUDA_MIN_CC = (8, 0)
+
+
+def sage_cuda_card_ok(accelerator: Optional[str], cuda_cc: "Optional[tuple[int, int]]") -> bool:
+    """False only for a CUDA card known to be older than RTX 30 (sm80)."""
+    return (
+        _accelerator_class_of(accelerator) != "cuda"
+        or cuda_cc is None
+        or tuple(cuda_cc) >= SAGE_CUDA_MIN_CC
+    )
+
+
+def sd_cpp_supports_sage_attn(binary: Optional[str], accelerator: Optional[str]) -> bool:
+    """Whether ``binary`` has ``--sage-attn`` kernels for this device class, which its own help names. Without the
+    option sd-cli rejects the whole command."""
     if not binary:
         return False
-    text = _sd_cpp_probe_output(binary, "--help")
-    return text is not None and "--sage-attn" in text
+    entry = _SAGE_HELP_ENTRY.search(_sd_cpp_probe_output(binary, "--help") or "")
+    name = _SAGE_HELP_NAMES.get(_accelerator_class_of(accelerator))
+    return bool(entry and name and re.search(rf"\b{name}\b", entry.group(1)))
+
+
+_LITERAL_LLM_PROMPT_HELP = "LLM text encoders read it as typed"
+LLM_PROMPT_WEIGHTS_ENV = "SD_LLM_PROMPT_WEIGHTS"
+_NEVER_WEIGHTED_FAMILIES = frozenset({"moss-image", "minimax-h3-image"})
+
+
+def sd_cpp_weights_prompt(family: Any, binary: Optional[str]) -> bool:
+    if getattr(family, "name", None) in _NEVER_WEIGHTED_FAMILIES:
+        return False
+    slots = {entry[2] for entry in getattr(family, "sd_cpp_text_encoders", ())}
+    if not slots & {"llm", "qwen2vl"} or os.environ.get(LLM_PROMPT_WEIGHTS_ENV) == "1":
+        return True
+    text = _sd_cpp_probe_output(binary, "--help") if binary else None
+    return text is None or _LITERAL_LLM_PROMPT_HELP not in text
 
 
 def sd_cpp_lists_accelerator_device(binary: Optional[str]) -> bool:
@@ -3157,6 +3190,8 @@ class _SdState:
     multi_gpu: Optional[dict[str, Any]] = None
     split_physical_gpu_id: Optional[int] = None
     vram_budget: Optional[str] = None
+    # Set at load from sd_cpp_weights_prompt, so status polls never spawn a --help.
+    weights_prompt: bool = True
 
     def spawn_env(self) -> Optional[dict[str, str]]:
         return dict(self.child_env) or None
@@ -3407,6 +3442,43 @@ def _offload_host_spare_mib(files: Any) -> Optional[int]:
         return None
 
 
+_RAM_SETTLE_S = 2.0
+
+
+def _settled_host_spare_mib(files: Any, cancel_event: threading.Event) -> Optional[int]:
+    """Spare RAM, re-read up to ``_RAM_SETTLE_S`` while short: an evicted model's memory is still being returned."""
+    spare = _offload_host_spare_mib(files)
+    deadline = time.monotonic() + _RAM_SETTLE_S
+    while spare is not None and spare < 0 and time.monotonic() < deadline:
+        if cancel_event.wait(0.25):
+            break
+        spare = _offload_host_spare_mib(files)
+    return spare
+
+
+def _with_mmap_when_ram_short(
+    offload: Any,
+    files: Any,
+    binary: Optional[str],
+    device: Optional[str],
+    cancel_event: threading.Event,
+) -> tuple[str, ...]:
+    """Call once the old model is gone, so the RAM reading sees the memory it gave back."""
+    flags = tuple(offload or ())
+    if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
+        return flags
+    if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
+        return flags
+    spare = _settled_host_spare_mib(files, cancel_event)
+    if spare is None or spare >= 0:
+        return flags
+    logger.info(
+        "sd_cpp.placement: free RAM is %s MiB short of the offloaded weights; mapping them from disk (--mmap)",
+        -spare,
+    )
+    return flags + ("--mmap",)
+
+
 def _cpu_vae_tile_size(
     files: Any,
     binary: Optional[str],
@@ -3524,9 +3596,9 @@ def _cpu_backend_offload(
     binary: Optional[str],
     family: Optional[str] = None,
 ) -> list[str]:
-    """``flags`` without the device pin, for a restart onto the CPU backend. A GPU VAE's tile was sized from the
-    card's free VRAM, so the decode there gets the CPU VAE flags and RAM-sized tile it had before that gate."""
-    flags = without_device_backend_flags(flags)
+    """``flags`` for a restart onto the CPU backend: no device pin, no --mmap (``mmap_flags`` decides that there).
+    A GPU VAE tile was sized from the card's free VRAM, so it is dropped and the VAE moves to the CPU."""
+    flags = [f for f in without_device_backend_flags(flags) if f != "--mmap"]
     if "--offload-to-cpu" not in flags or "--vae-on-cpu" in flags or "--vae-tile-size" not in flags:
         return flags
     out: list[str] = []
@@ -3597,6 +3669,26 @@ def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
     if min(passes) > 1:
         passes = passes * max(1, int(batch_size or 1))
     return _SdGen(total_steps = sum(passes), passes = passes if len(passes) > 1 else ())
+
+
+def _batch_one_by_one(state: Any) -> bool:
+    """Whether a batch may go to the server as one request per image. sd.cpp samples a batch one image after the other
+    and decodes them all at the end; a CPU or resident Metal server moves no weights between requests and keeps the
+    encoded prompt, so single requests give the same images in the same time, each as soon as it is done. 0 keeps one."""
+    if os.environ.get("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    if state.vram_budget is not None or without_device_backend_flags(state.offload_flags):
+        return False
+    # Short of memory, the engine reads what it dropped or could not place again for every request.
+    if getattr(state.server, "model_dropped", False):
+        return False
+    on_device = getattr(state.server, "weights_on_device", None)
+    return state.device == "cpu" or (state.device == "mps" and on_device is True)
 
 
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
@@ -3854,8 +3946,6 @@ _UNREAD_LOADING_CARD = object()
 class SdCppDiffusionBackend:
     """Native sd.cpp backend with the diffusers ``DiffusionBackend`` method surface."""
 
-    # sd.cpp parses A1111 attention syntax ((word:1.2), [word]) in every prompt; it cannot be turned off.
-    parses_prompt_attention = True
     # Class-level defaults so an instance built with ``__new__`` answers before any load ran.
     _loading_cards = None
     _committed_loading_card: Optional[str] = None
@@ -3988,6 +4078,10 @@ class SdCppDiffusionBackend:
         return image_family_install_accelerator(
             self._resolved_accelerator(card), self._loading_family, card
         )
+
+    @property
+    def parses_prompt_attention(self) -> bool:
+        return getattr(getattr(self, "_state", None), "weights_prompt", True)
 
     def _resolve_engine(self) -> SdCppEngine:
         """The SdCppEngine, installing the binary on first use. Raises if unusable."""
@@ -4210,7 +4304,7 @@ class SdCppDiffusionBackend:
             )
 
         account_thread(
-            target = self._run_load,
+            target = hub_replay.carry(self._run_load),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,
@@ -4269,6 +4363,7 @@ class SdCppDiffusionBackend:
         started: Optional[SdCppServer] = None
         # Once, before anything asks: every resolution in this load must give the same answer.
         self._loading_card = selected_card_identity(gpu_ordinal)
+        page_read_ahead.load_started("images")
         try:
             # Resolve the binary up front so an install failure surfaces before the multi-GB pull.
             mode, server_binary, engine = self._resolve_backend()
@@ -4378,6 +4473,7 @@ class SdCppDiffusionBackend:
                 except Exception as exc:  # noqa: BLE001 -- bookkeeping never fails a load
                     logger.debug("sd_cpp.companion_link_record_failed: %s", exc)
 
+            page_read_ahead.note(paths.values())
             files = SdCppModelFiles(
                 diffusion_model = paths["diffusion_model"],
                 vae = paths.get("vae"),
@@ -4605,6 +4701,9 @@ class SdCppDiffusionBackend:
                     assert server is not None
                     # Clear started, not server (None on fallback); a started server stays published until _state takes it, or installs overwrite the live binary.
                     started_ok = False
+                    offload = _with_mmap_when_ram_short(
+                        offload, files, server_binary, device, cancel_event
+                    )
                     try:
                         server_offload = _offload_with_device_pin_impl(
                             offload, server_binary, _pin_ordinal(), *_split_arg()
@@ -4685,6 +4784,9 @@ class SdCppDiffusionBackend:
                     )
                 if mode == "oneshot":
                     _refuse_off_torch_build_mismatch(off_torch, getattr(engine, "binary", None))
+                    offload = _with_mmap_when_ram_short(
+                        offload, files, getattr(engine, "binary", None), device, cancel_event
+                    )
                 committed_offload_flags = tuple(
                     _offload_with_device_pin_impl(
                         offload,
@@ -4765,6 +4867,10 @@ class SdCppDiffusionBackend:
                     off_torch_device = off_torch.label if off_torch is not None else None,
                     child_env = tuple(sorted((spawn_env or {}).items())),
                     gpu_explicit = gpu_explicit,
+                    weights_prompt = sd_cpp_weights_prompt(
+                        fam,
+                        server_binary if mode == "server" else getattr(engine, "binary", None),
+                    ),
                 )
                 superseded = False
                 orphan: Optional[SdCppServer] = None
@@ -4795,6 +4901,7 @@ class SdCppDiffusionBackend:
                     self._stop_reserved(orphan)
                 if superseded:
                     return
+                page_read_ahead.loaded("images")
                 logger.info(
                     "sd_cpp.loaded: repo=%s gguf=%s device=%s mode=%s speed=%s offload_flags=%s",
                     state.repo_id,
@@ -5600,8 +5707,58 @@ class SdCppDiffusionBackend:
                         hf_token = state.hf_token,
                         cancel_event = cancel,
                     )
+
+                def result_for(images: list, seeds: list[int]) -> dict[str, Any]:
+                    return {
+                        "images": list(images),
+                        "seed": int(seed),
+                        "seeds": list(seeds),
+                        "negative_prompt": negative_prompt or None,
+                        "repo_id": state.display_repo_id or state.repo_id,
+                        # The repo id does not say which GGUF quant ran.
+                        "model_kind": "gguf",
+                        "gguf_filename": state.gguf_filename,
+                        # Offload is real (sd-cli flags), so record it; omitting it persisted null for every native image.
+                        "transformer_quant": None,
+                        "text_encoder_quant": None,
+                        "memory_mode": None,
+                        # Policy flags only: a --backend pin is a card choice, not offload.
+                        "offload_policy": (
+                            "active"
+                            if without_device_backend_flags(state.offload_flags)
+                            else "none"
+                        ),
+                        "speed_mode": state.native_speed,
+                        "cpu_offload": bool(without_device_backend_flags(state.offload_flags)),
+                        "workflow": workflow if conditioned else "txt2img",
+                        "reference_resolution": None,
+                        "localized_edit": getattr(localized_edit, "mode", None)
+                        if conditioned
+                        else None,
+                        "sampler": sampler or "default",
+                        "schedule_type": resolved_schedule,
+                    }
+
                 text = _qwen_nfc_prompt(state, prompt)
                 negative = _qwen_nfc_prompt(state, negative_prompt)
+                layers = _layer_count(state.family) or None
+                finished = finished_images.current()
+                # Each request encodes its input images again (MiniMax-H3-Image with noise from its seed) and applies its
+                # adapters again: those batches stay one request. sd-cli runs once per image anyway.
+                if layers or (
+                    state.mode == "server"
+                    and (
+                        hires_plan is not None
+                        or ref_pngs
+                        or lora_resolved
+                        or not _batch_one_by_one(state)
+                    )
+                ):
+                    finished = None
+
+                def hand_over(images: list, seeds: list[int]) -> None:
+                    finished.offer(images, lambda: result_for(images, seeds))
+
                 try:
                     if state.mode == "server" and state.server is not None:
                         images, seeds = self._generate_server(
@@ -5618,10 +5775,11 @@ class SdCppDiffusionBackend:
                             lora_resolved = lora_resolved,
                             cancel = cancel,
                             ref_pngs = ref_pngs,
-                            layers = _layer_count(state.family) or None,
+                            layers = layers,
                             hires_plan = hires_plan,
                             sampling_method = sampling_method,
                             scheduler = scheduler,
+                            on_images = hand_over if finished is not None else None,
                         )
                     else:
                         images, seeds = self._generate_oneshot(
@@ -5638,9 +5796,10 @@ class SdCppDiffusionBackend:
                             lora_resolved = lora_resolved,
                             cancel = cancel,
                             ref_pngs = ref_pngs,
-                            layers = _layer_count(state.family) or None,
+                            layers = layers,
                             sampling_method = sampling_method,
                             scheduler = scheduler,
+                            on_images = hand_over if finished is not None else None,
                         )
                 except RuntimeError as exc:
                     # The mid-render hipBLAS death the video path records too; not a cancellation.
@@ -5663,33 +5822,7 @@ class SdCppDiffusionBackend:
                     if self._active_generate_cancel is cancel:
                         self._active_generate_cancel = None
                         self._active_generate_account = None
-                result = {
-                    "images": images,
-                    "seed": int(seed),
-                    "seeds": seeds,
-                    "negative_prompt": negative_prompt or None,
-                    "repo_id": state.display_repo_id or state.repo_id,
-                    # The repo id does not say which GGUF quant ran.
-                    "model_kind": "gguf",
-                    "gguf_filename": state.gguf_filename,
-                    # Offload is real (sd-cli flags), so record it; omitting it persisted null for every native image.
-                    "transformer_quant": None,
-                    "text_encoder_quant": None,
-                    "memory_mode": None,
-                    # Policy flags only: a --backend pin is a card choice, not offload.
-                    "offload_policy": (
-                        "active" if without_device_backend_flags(state.offload_flags) else "none"
-                    ),
-                    "speed_mode": state.native_speed,
-                    "cpu_offload": bool(without_device_backend_flags(state.offload_flags)),
-                    "workflow": workflow if conditioned else "txt2img",
-                    "reference_resolution": None,
-                    "localized_edit": getattr(localized_edit, "mode", None)
-                    if conditioned
-                    else None,
-                    "sampler": sampler or "default",
-                    "schedule_type": resolved_schedule,
-                }
+                result = result_for(images, seeds)
                 if hires_plan is not None:
                     result["hires"] = diffusion_hires.result_block(hires_plan)
                 logger.info(
@@ -5744,7 +5877,7 @@ class SdCppDiffusionBackend:
             native_speed = state.native_speed,
             threads = state.threads,
             env = env,
-            extra_args = ["--mmap"] if mmap else None,
+            extra_args = ["--mmap"] if mmap and "--mmap" not in state.offload_flags else None,
             **_family_start_kwargs(state.family),
         )
         lane_state = replace(
@@ -5778,12 +5911,10 @@ class SdCppDiffusionBackend:
         hires_plan: Any = None,
         sampling_method: Optional[str] = None,
         scheduler: Optional[str] = None,
+        on_images: Optional[Callable[[list, list[int]], None]] = None,
     ) -> tuple[list, list[int]]:
-        """Render server batches with request-local native sampling settings and per-image seeds.
-
-        Unset settings preserve the loaded defaults. LoRAs use the structured field because the
-        sd.cpp API ignores prompt tags. Returns decoded images and their corresponding seeds.
-        """
+        """Sampling settings are request-local; unset ones keep the loaded defaults. Chunked at base+offset so per-image seeds reproduce; LoRA goes in the structured lora field, since the sdcpp API ignores lora tags in the prompt.
+        ``on_images`` gets every finished image so far while more are left; the batch then goes out one image per request."""
         import io
         import os
         import shutil
@@ -5907,10 +6038,13 @@ class SdCppDiffusionBackend:
         try:
             lora_payload = _stage_loras(state.server)
             hires_payload = _stage_hires(state.server)
-            for offset in range(0, total, _MAX_SERVER_BATCH):
+            offset = 0
+            while offset < total:
                 if cancel.is_set():
                     raise SdCppCancelled("sd-server generation was cancelled.")
-                count = min(_MAX_SERVER_BATCH, total - offset)
+                # The first image may show that the engine drops the model for each decode: the rest is one request.
+                single = on_images is not None and not getattr(state.server, "model_dropped", False)
+                count = min(1 if single else _MAX_SERVER_BATCH, total - offset)
                 chunk_seed = (base_seed + offset) & ((1 << 63) - 1)
                 payload = build_img_gen_request(
                     prompt = prompt,
@@ -6027,6 +6161,9 @@ class SdCppDiffusionBackend:
                 seeds.extend(
                     (chunk_seed + i // max(1, per)) & ((1 << 63) - 1) for i in range(len(kept))
                 )
+                offset += count
+                if on_images is not None and offset < total:
+                    on_images(images, seeds)
         finally:
             for stage in lora_stages:
                 shutil.rmtree(stage, ignore_errors = True)
@@ -6320,6 +6457,7 @@ class SdCppDiffusionBackend:
         layers: Optional[int] = None,
         sampling_method: Optional[str] = None,
         scheduler: Optional[str] = None,
+        on_images: Optional[Callable[[list, list[int]], None]] = None,
     ) -> tuple[list, list[int]]:
         """Render CLI images with request-local sampling settings, returning images and seeds.
 
@@ -6449,6 +6587,8 @@ class SdCppDiffusionBackend:
                     with Image.open(path) as im:
                         images.append(_native_output_image(state.family, im.copy()))
                     seeds.append(seed_i)
+                if on_images is not None and index + 1 < int(batch_size):
+                    on_images(images, seeds)
         return images, seeds
 
     def _on_log(self, line: str) -> None:
@@ -6818,6 +6958,7 @@ class SdCppDiffusionBackend:
             "prompt_hint": state.family.prompt_hint,
             # "server" = resident sd-server (load once); "oneshot" = legacy per-image sd-cli.
             "native_mode": state.mode,
+            "parses_prompt_attention": self.parses_prompt_attention,
             # txt2img always; reference and edit only where this build and its loaded assets run them.
             "workflows": workflows,
             "conditioning": conditioning,

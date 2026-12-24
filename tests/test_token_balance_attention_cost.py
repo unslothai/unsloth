@@ -173,6 +173,55 @@ def test_kill_switch_and_scale(monkeypatch, value, scale):
     assert tb._attention_scale() == scale
 
 
+class _PerLayerSizes(SimpleNamespace):
+    """transformers' heterogeneous configs (Gemma 4): a global read of a size that differs by layer raises."""
+
+    def __getattribute__(self, name):
+        if name in ("head_dim", "num_key_value_heads"):
+            raise RuntimeError(f"{name!r} is a per-layer attribute and may vary across layers")
+        return super().__getattribute__(name)
+
+
+def _gemma4_like(layers = 6):
+    kinds = ["sliding_attention" if (i + 1) % 6 else "full_attention" for i in range(layers)]
+    sizes = [(256, 8) if kind == "sliding_attention" else (512, 2) for kind in kinds]
+    per_layer = [SimpleNamespace(head_dim = d, num_key_value_heads = kv) for d, kv in sizes]
+    config = _config(
+        num_hidden_layers = layers,
+        layer_types = kinds,
+        num_attention_heads = 16,
+        per_layer_config = per_layer,
+    )
+    return _PerLayerSizes(**vars(config)), sizes
+
+
+def test_weight_reads_each_layer_of_a_config_whose_sizes_differ_by_layer():
+    config, sizes = _gemma4_like(12)
+    with pytest.raises(RuntimeError):
+        getattr(config, "head_dim", None)
+    linear = sum(2 * 1024 * (16 + kv) * d + 3 * 1024 * 3072 for d, kv in sizes) + 151936 * 1024
+    assert tb.attention_cost_weight(config) == pytest.approx(16 * 2 * 512 / linear)
+    # A wrong number of per-layer configs keeps the balance: hidden_size / heads as for a config without head_dim.
+    config.per_layer_config = config.per_layer_config[:3]
+    assert tb.attention_cost_weight(config) > 0
+
+
+def test_weight_from_a_real_gemma4_config():
+    transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, "Gemma4TextConfig"):
+        pytest.skip("needs a transformers with Gemma 4")
+    config = transformers.Gemma4TextConfig()
+    assert "full_attention" in config.layer_types
+    assert tb.attention_cost_weight(config) > 0
+
+
+def test_a_run_on_two_ranks_starts_with_sizes_that_differ_by_layer(ddp_env):
+    dataset, rows = _packed()
+    per_rank, trainer = _layout(dataset, ddp_env, config = _gemma4_like()[0])
+    assert trainer._unsloth_token_balance_attention is True
+    assert sorted(i for rank in per_rank for batch in rank for i in batch) == list(range(len(rows)))
+
+
 @pytest.mark.parametrize("value", ["-1", "nan", "fast"])
 def test_bad_scale_is_refused(monkeypatch, value):
     monkeypatch.setenv("UNSLOTH_TOKEN_BALANCE_ATTN", value)

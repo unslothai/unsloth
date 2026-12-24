@@ -61,7 +61,12 @@ import {
 import { ggufVariantsMatch } from "../lib/model-identity";
 import { confirmExternalLink } from "../stores/external-link-confirm";
 import { useHfTokenStore } from "../stores/hf-token-store";
-import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
+import {
+  DeleteImpactSummary,
+  deleteConfirmGate,
+  listedDependents,
+  useDeleteImpact,
+} from "./delete-impact";
 import { DotTag } from "./dot-tag";
 import { CHIP_BASE, CHIP_DEFAULT, QuantBadge } from "./gguf-download-card";
 import {
@@ -223,7 +228,7 @@ function CardRevealButton({ onReveal }: { onReveal: () => Promise<unknown> }) {
               );
             });
           }}
-          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/dl:opacity-100"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/dl:opacity-100 pointer-coarse:opacity-100"
         >
           <HugeiconsIcon icon={Folder01Icon} strokeWidth={1.75} className="size-4" />
         </button>
@@ -310,7 +315,14 @@ export function LocalOnDeviceCard({
       }
       if (!repoId) return;
       // Pass the cache snapshot path so delete targets this card's cache, not the active one.
-      await deleteCachedModel(repoId, undefined, hfToken || undefined, path);
+      await deleteCachedModel(
+        repoId,
+        undefined,
+        hfToken || undefined,
+        path,
+        false,
+        listedDependents(deleteImpact),
+      );
     },
     resourceName: "model",
     successMessage: () => `Deleted ${isCacheRow ? repoId : displayName}`,
@@ -856,7 +868,7 @@ export function LocalOnDeviceCard({
         title={isCacheRow ? "Delete cached model?" : "Delete local model?"}
         deleting={deleting}
         // Same gate as the row menu: blocked deletes would otherwise just return a 400.
-        blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+        {...deleteConfirmGate(deleteImpact)}
         onConfirm={() => void runDelete()}
         description={
           isCacheRow ? (

@@ -129,7 +129,8 @@ def _writer(
         "_with_mtp_layer_count",
         "_place_gguf_output",
         "_partial_gguf_path",
-        "_is_glm5_next_config",
+        "_is_split_kv_b_config",
+        "_lora_gguf_split_kv_b_adapter",
         "_lora_gguf_adapter_name",
         "_lora_gguf_adapter_dir",
     }
@@ -521,6 +522,13 @@ def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away
         assert method in note(model, [method, "q8_0"])
     for method in ("q8_0", "q6_k", "bf16", "f16", "fast_quantized", "not_quantized"):
         assert note(model, [method]) is None, method
+    # In the base's types, Q6_K and Q8_0 lose a LoRA too, so neither is recommended there.
+    for method in ("q8_0", "q6_k", "q4_k_m"):
+        text = note(model, [method], same_types = True)
+        assert method in text and "--lora" in text and 'quantization_method = "bf16"' in text
+        assert '"q8_0"' not in text
+    for method in ("bf16", "f16"):
+        assert note(model, [method], same_types = True) is None, method
 
 
 def test_unprocessed_experts_is_the_same_named_refusal():
@@ -606,3 +614,30 @@ def test_a_lora_trained_on_a_packed_gguf_names_that_gguf(tmp_path, capsys, packe
         "adapter.unsloth.base_gguf.repo": "unsloth/Qwen3-0.6B-GGUF",
     }
     assert "trained on the packed weights of Qwen3-0.6B-Q4_K_M.gguf" in out
+
+
+def test_only_models_whose_converter_splits_kv_b_proj_get_it_split():
+    nodes = _load({"_is_split_kv_b_config"})
+    namespace = {}
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    split = namespace["_is_split_kv_b_config"]
+
+    def config(model_type):
+        text = SimpleNamespace(
+            model_type = model_type, kv_lora_rank = 16, qk_nope_head_dim = 24, v_head_dim = 16
+        )
+        return SimpleNamespace(model_type = "wrapper", get_text_config = lambda: text)
+
+    for name in (
+        "glm5_next_text",
+        "deepseek_v2",
+        "deepseek_v3",
+        "deepseek_v32",
+        "kimi_k2",
+        "youtu",
+        "glm4_moe_lite",
+        "glm_moe_dsa",
+        "kimi_linear",
+    ):
+        assert split(config(name)), name
+    assert not split(config("minicpm3"))

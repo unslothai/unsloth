@@ -217,8 +217,25 @@ _int4_fp8_activations_forward.__name__ = "_fp8_activations_forward"
 setattr(_int4_fp8_activations_forward, _MARK, True)
 
 
+def keep_qat_dtype_tables_traceable():
+    """Drop TorchAODType's metaclass __getattribute__ (it only warns); torch 2.16's Dynamo can't hash it as a key."""
+    try:
+        from torchao.quantization.quant_primitives import TorchAODType
+
+        meta = type(TorchAODType)
+        if meta.__name__ != "_TorchAODTypeMeta" or "__getattribute__" not in meta.__dict__:
+            return False
+        if tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 16):
+            return False
+        del meta.__getattribute__
+    except Exception:
+        return False
+    return True
+
+
 def _install_int4_weight_ste():
     """Patch the fp8-int4 weight quantizer's rowwise fp8 stage; a no-op when torchao lacks the class / method."""
+    keep_qat_dtype_tables_traceable()
     try:
         from torchao.quantization import PerRow  # noqa: F401
         from torchao.quantization.qat import fake_quantizer as fq

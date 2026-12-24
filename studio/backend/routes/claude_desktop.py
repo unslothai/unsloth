@@ -6,6 +6,7 @@ import contextlib
 import os
 import threading
 from typing import Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -121,7 +122,9 @@ def _revoke(record: dict) -> bool:
     key = desktop.profile_key(record)
     return bool(
         key and storage.revoke_matching_api_key(key_id, key, record.get("key_proof"))
-    ) or storage.revoke_desktop_key(key_id, record.get("key_created_at"))
+    ) or storage.revoke_desktop_key(
+        key_id, record.get("key_created_at"), record.get("key_row_proof")
+    )
 
 
 def _this_studio() -> dict:
@@ -140,11 +143,30 @@ def _alive(holder: object) -> bool:
         return False
 
 
-def recover() -> None:
+def _still_serves(record: dict, port: Optional[int]) -> bool:
+    key_id = record.get("key_id")
+    if not record.get("studio") or key_id is None or record.get("pending_key"):
+        return False
+    base = urlsplit(record.get("base", ""))
+    return (
+        port == (base.port or (443 if base.scheme == "https" else 80))
+        and desktop.connected()
+        # By row: Claude Desktop may have sealed the key in its profile.
+        and storage.desktop_key_active(int(key_id), record.get("key_created_at"))
+        and _running()
+    )
+
+
+def recover(port: Optional[int] = None) -> None:
     with _lock:
         record = desktop.state()
         holder = record.get("studio") or record.get("owner")
-        if not holder or _alive(holder) or not _revoke(record):
+        if not holder or _alive(holder):
+            return
+        # An open app reads its key only at launch, so it keeps this one across a Studio restart.
+        if _still_serves(record, port) and desktop.adopt(record, _this_studio()):
+            return
+        if not _revoke(record):
             return
         if desktop.restore_when_closed(record):
             logger.info("Switched Claude Desktop back from an Unsloth session that did not exit.")
@@ -156,7 +178,9 @@ def shutdown() -> None:
         holder = record.get("studio")
         if not isinstance(holder, dict) or holder.get("pid") != os.getpid():
             return
-        if _revoke(record):
+        if _running():
+            desktop.restore_when_closed(record, keep_key = True)
+        elif _revoke(record):
             desktop.restore_when_closed(record)
 
 
@@ -174,6 +198,18 @@ def _loaded_model() -> tuple[dict, int]:
     window = int(model.get("context_length") or model.get("max_context_length") or 0)
     if window <= 0:
         _fail("Load a model with a known context length in Studio first.")
+    if desktop.compacts_at(window) < desktop.PROMPT_TOKENS:
+        native = int(model.get("native_context_length") or 0)
+        advice = "Load a model with a longer context."
+        if not native or desktop.compacts_at(native) >= desktop.PROMPT_TOKENS:
+            advice = (
+                "Raise the context length in Run settings to at least 40,960, or load a model "
+                "with a longer context."
+            )
+        _fail(
+            f"{model['id']} is loaded with {window:,} tokens of context, too few for Claude Desktop: "
+            f"its own instructions and tools take about {desktop.PROMPT_TOKENS:,}. {advice}"
+        )
     return model, window
 
 
@@ -209,6 +245,7 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             key_id = int(row["id"]),
             key_created_at = row.get("created_at"),
             key_proof = proof,
+            key_row_proof = storage.desktop_key_proof(int(row["id"]), row.get("created_at")),
             username = username,
             studio = _this_studio(),
         )

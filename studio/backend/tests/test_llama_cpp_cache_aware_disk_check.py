@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -89,7 +91,7 @@ def _preflight(
             p = Path(tmp) / name.replace("/", "_")
             with open(p, "wb") as fh:
                 if sz > 0:
-                    fh.truncate(sz)
+                    extend_sparse(fh, sz)
             cache_paths[name] = str(p)
 
         def fake_try_to_load_from_cache(repo_id, filename):

@@ -44,8 +44,6 @@ from typing import Iterator, Optional
 
 from loggers import get_logger
 
-from hub.utils.hf_errors import modelscope_missing
-from hub.utils.hf_tokens import normalize_token
 from core.inference.stt_sidecar import (
     STT_KEEP_ALIVE_SECONDS,
     SttAudioDecodeError,
@@ -55,17 +53,14 @@ from core.inference.stt_sidecar import (
     SttModelNotDownloadedError,
     SttUnavailableError,
     SttTranscriptionCancelledError,
-    _capture_stt_hub_cache,
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
-    _downloaded_file_bytes,
     _fallback_revisions,
-    _HF_COMMIT_SHA,
     _known_whisper_languages,
     _prepare_stt_cache_for_http,
     _read_revision_record,
-    _remember_completed_download,
+    _SttDownloadState,
     _TARGET_SAMPLE_RATE,
     _training_active,
     _write_revision_record,
@@ -429,98 +424,10 @@ def _cached_model_path(
     return None
 
 
-class _GgmlDownloadState:
-    """Tracks one background hf_hub_download of a curated GGML file."""
+class _GgmlDownloadState(_SttDownloadState):
+    """Downloads one curated GGML file."""
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._thread: Optional[threading.Thread] = None
-        self._process: Optional[subprocess.Popen] = None
-        self._model_id: Optional[str] = None
-        self._download_id: Optional[str] = None
-        self._completed_download_ids: list[str] = []
-        self._error: Optional[str] = None
-        self._total_bytes: Optional[int] = None
-        self._etag: Optional[str] = None
-        self._revision: Optional[str] = None
-        self._hub_cache: Optional[Path] = None
-        self._cancelled = False
-
-    def status(self) -> dict:
-        with self._lock:
-            downloading = self._thread is not None and self._thread.is_alive()
-            snapshot = {
-                "downloading": downloading,
-                "model": self._model_id if downloading else None,
-                "download_id": self._download_id,
-                "completed_download_ids": list(self._completed_download_ids),
-                "error": self._error,
-                "cancelled": self._cancelled,
-                # "model" goes None once the worker stops, so record which model a cancel applied to.
-                "cancelled_model": self._model_id if self._cancelled else None,
-                "bytes_total": self._total_bytes if downloading else None,
-            }
-            captured = (
-                self._model_id,
-                self._etag,
-                self._total_bytes,
-                self._hub_cache,
-                self._revision,
-            )
-        # Outside the lock: _downloaded_bytes() stats the cache, and a cancel must not queue.
-        snapshot["bytes_done"] = self._downloaded_bytes(*captured) if downloading else None
-        return snapshot
-
-    def cancel(
-        self,
-        model_id: Optional[str] = None,
-        download_id: Optional[str] = None,
-    ) -> bool:
-        """Partial blobs stay cached, so a restarted download resumes from them."""
-        with self._lock:
-            if self._thread is None or not self._thread.is_alive():
-                return False
-            if self._download_id in self._completed_download_ids:
-                return False
-            if download_id is not None:
-                if self._download_id != download_id:
-                    return False
-            elif model_id is not None and self._model_id != model_id:
-                return False
-            self._cancelled = True
-            process = self._process
-        if process is not None and process.poll() is None:
-            from core.inference.stt_download_worker import terminate_download
-            terminate_download(process)
-        return True
-
-    def _downloaded_bytes(
-        self,
-        model_id: Optional[str] = None,
-        etag: Optional[str] = None,
-        total: Optional[int] = None,
-        hub_cache: Optional[Path] = None,
-        revision: Optional[str] = None,
-    ) -> Optional[int]:
-        """Callers pass values captured under the lock, so a run starting mid-probe cannot mix totals."""
-        try:
-            model_id = model_id if model_id is not None else self._model_id
-            etag = etag if etag is not None else self._etag
-            total = total if total is not None else self._total_bytes
-            hub_cache = hub_cache if hub_cache is not None else self._hub_cache
-            revision = revision if revision is not None else self._revision
-            if not model_id or not etag or total is None or hub_cache is None:
-                return None
-            return _downloaded_file_bytes(
-                hub_cache = hub_cache,
-                repo = GGML_STT_REPOS[model_id],
-                filename = GGML_STT_MODELS[model_id],
-                size = total,
-                blob_key = etag,
-                revision = revision,
-            )
-        except Exception:
-            return None
+    _label = "GGUF STT"
 
     def start(
         self,
@@ -528,36 +435,7 @@ class _GgmlDownloadState:
         hf_token: Optional[str] = None,
     ) -> str:
         model_id = resolve_ggml_model_id(model_id)
-        hub_cache = _capture_stt_hub_cache()
-        with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                if self._model_id == model_id:
-                    if not self._cancelled:
-                        return str(self._download_id)
-                    raise SttModelIdError(
-                        f"'{model_id}' is still cancelling; try again in a moment."
-                    )
-                raise SttModelIdError(
-                    f"Another GGUF dictation model ('{self._model_id}') is still "
-                    "downloading; wait for it to finish."
-                )
-            self._model_id = model_id
-            self._download_id = uuid.uuid4().hex
-            self._error = None
-            self._total_bytes = None
-            self._etag = None
-            self._revision = None
-            self._hub_cache = hub_cache
-            self._cancelled = False
-            self._process = None
-            thread = threading.Thread(
-                target = self._run,
-                args = (model_id, hf_token),
-                daemon = True,
-            )
-            self._thread = thread
-            thread.start()
-            return str(self._download_id)
+        return self._start(model_id, model_id, hf_token)
 
     def _run(
         self,
@@ -565,108 +443,20 @@ class _GgmlDownloadState:
         hf_token: Optional[str],
         hub_cache: Optional[Path] = None,
     ) -> None:
-        if hub_cache is None:
-            from core.inference.stt_sidecar import _active_hf_hub_cache
-            hub_cache = self._hub_cache or _active_hf_hub_cache()
+        hub_cache = self._cache_root(hub_cache)
         repo_id = GGML_STT_REPOS[model_id]
-        filename = GGML_STT_MODELS[model_id]
-        registry = None
-        owner = None
         try:
-            from huggingface_hub import get_hf_file_metadata, hf_hub_url
-
-            try:
-                meta = get_hf_file_metadata(
-                    hf_hub_url(repo_id, filename), token = normalize_token(hf_token)
-                )
-                total_bytes = int(meta.size or 0)
-            except (AttributeError, TypeError, ValueError) as exc:
-                raise RuntimeError("could not resolve GGML download metadata") from exc
-            revision = meta.commit_hash
-            etag = meta.etag
-            if not isinstance(revision, str) or not _HF_COMMIT_SHA.fullmatch(revision):
-                raise RuntimeError("could not resolve an immutable GGML revision")
-            if not isinstance(etag, str) or not etag:
-                raise RuntimeError("could not resolve the GGML blob identity")
-            if total_bytes <= 0:
-                raise RuntimeError("could not resolve the GGML file size")
-            # A cancel during metadata has no child to stop; mark it so the run does not rewrite the cache.
-            with self._lock:
-                if self._cancelled:
-                    return
-            registry, owner = _claim_stt_repository(repo_id)
-            with self._lock:
-                if self._cancelled:
-                    return
-            _prepare_stt_cache_for_http(repo_id, hub_cache)
-            with self._lock:
-                self._total_bytes = total_bytes
-                self._etag = etag
-                self._revision = revision
-            # out of process so cancel() can terminate it; a thread blocked in hf_hub_download could not be interrupted
-            from core.inference.stt_download_worker import (
-                reap_download,
-                spawn_download,
-                terminate_download,
-            )
-
-            args = [
-                "--repo-id",
-                repo_id,
-                "--revision",
-                revision,
-                "--filename",
-                filename,
-            ]
-            process = spawn_download(
-                args,
-                hf_token = normalize_token(hf_token),
-                hub_cache = hub_cache,
-            )
-            with self._lock:
-                if self._cancelled:
-                    terminate_download(process)
-                self._process = process
-            # Use reap_download(), not communicate(): only it drops the adopted PID, so terminate_all cannot signal a reused PID.
-            stderr = reap_download(process)
-            with self._lock:
-                if self._process is process:
-                    self._process = None
-                cancelled = self._cancelled
-            if process.returncode == 0 and not cancelled:
-                if (
-                    _cached_model_path(
-                        model_id,
-                        hub_cache = hub_cache,
-                        revision = revision,
-                    )
-                    is None
-                ):
+            revision, files = self._resolve_files(repo_id, [GGML_STT_MODELS[model_id]], hf_token)
+            with self._reserved(
+                repo_id, hub_cache, _claim_stt_repository, _prepare_stt_cache_for_http
+            ):
+                self._download_files(repo_id, revision, files, hf_token, hub_cache)
+                if _cached_model_path(model_id, hub_cache = hub_cache, revision = revision) is None:
                     raise RuntimeError("downloaded file is missing from the captured cache")
                 _write_revision_record(repo_id, revision)
-                with self._lock:
-                    _remember_completed_download(
-                        self._completed_download_ids,
-                        self._download_id,
-                        cancelled = self._cancelled,
-                    )
-                return
-            with self._lock:
-                if cancelled or process.returncode < 0:
-                    self._cancelled = True
-                    return
-            detail = (stderr or b"").decode("utf-8", "replace").strip()
-            logger.warning("GGUF STT download failed for %s: %s", model_id, detail)
-            with self._lock:
-                self._error = modelscope_missing(detail) or f"Download failed for '{model_id}'."
+                self._mark_completed()
         except Exception as exc:
-            with self._lock:
-                if not self._cancelled:
-                    logger.warning("GGUF STT download failed for %s: %s", model_id, exc)
-                    self._error = modelscope_missing(exc) or f"Download failed for '{model_id}'."
-        finally:
-            if registry is not None and owner is not None:
-                registry.release_repository_owner(repo_id, owner)
+            self._fail(model_id, exc)
 
 
 _download_state = _GgmlDownloadState()

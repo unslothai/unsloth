@@ -13,6 +13,7 @@ import functools
 import importlib.util
 import os
 import sys
+import threading
 import types
 
 import pytest
@@ -21,6 +22,15 @@ from real_accelerator import has_real_cuda
 torch = pytest.importorskip("torch")
 
 _DIR = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models")
+
+
+@pytest.fixture(scope = "module", autouse = True)
+def _zoo_before_patches():
+    # Its first import keeps torch.compile for good, so it must not run while a test has that patched.
+    try:
+        import unsloth_zoo.temporary_patches  # noqa: F401
+    except Exception:
+        pass
 
 
 @pytest.fixture(autouse = True)
@@ -1016,6 +1026,78 @@ def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
     assert out.count("Warning: LimitDecoderLayer block compile hit the Dynamo") == 1, out
 
 
+def test_recompile_limit_reached_mid_step_keeps_the_recompute_on_the_forward_graph(monkeypatch):
+    # Layers past the limit run eager, forward and recompute alike; a recompute on another graph raises CheckpointError.
+    # The backward runs in a thread of its own, as CUDA's does.
+    from torch.utils.checkpoint import checkpoint
+
+    monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "2")
+    M = _load()
+    real_compile, graphs = torch.compile, []
+
+    def backend(gm, inputs):
+        from torch._dynamo.backends.debugging import aot_eager_decomp_partition
+        graphs.append(gm)
+        return aot_eager_decomp_partition(gm, inputs)
+
+    def compile(fn, **kwargs):
+        kept = {k: v for k, v in kwargs.items() if k in ("isolate_recompiles", "recompile_limit")}
+        return real_compile(fn, backend = backend, **kept)
+
+    monkeypatch.setattr(torch, "compile", compile)
+    config = torch._dynamo.config
+    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    monkeypatch.setattr(config, name, 2)
+
+    class LimitStepDecoderLayer(torch.nn.Module):
+        def __init__(self, power):
+            super().__init__()
+            self.power, self.up, self.down = power, torch.nn.Linear(8, 16), torch.nn.Linear(16, 8)
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+        ):
+            up = self.up(hidden_states)
+            # A string: Dynamo makes an integer that differs by layer dynamic instead of compiling again.
+            return hidden_states + self.down(torch.tanh(up) * up.sigmoid() ** int(self.power))
+
+    original = LimitStepDecoderLayer.forward
+    torch._dynamo.reset()
+    M._wrap(LimitStepDecoderLayer, {})
+    layers = [LimitStepDecoderLayer(power).train() for power in "23452345"]
+    errors = []
+
+    def backward(loss):
+        try:
+            loss.backward()
+        except Exception as e:
+            errors.append(e)
+
+    try:
+        for length in (5, 7, 9):
+            x = torch.randn(2, length, 8, requires_grad = True)
+            h = x
+            for layer in layers:
+                layer.zero_grad()
+                h = checkpoint(layer, h, use_reentrant = False)
+            thread = threading.Thread(target = backward, args = (h.square().sum(),))
+            thread.start()
+            thread.join()
+            assert not errors
+            ref = x_ref = x.detach().requires_grad_()
+            for layer in layers:
+                ref = original(layer, ref)
+            grad = torch.autograd.grad(ref.square().sum(), [x_ref, layers[3].up.weight])
+            torch.testing.assert_close(x.grad, grad[0])
+            torch.testing.assert_close(layers[3].up.weight.grad, grad[1])
+    finally:
+        torch._dynamo.reset()
+    assert M.get_block_compile_stats()["LimitStepDecoderLayer"]["recompile_limit"] >= 1
+    assert len(graphs) == 2
+
+
 def test_recompile_limit_in_a_frame_inside_the_block_is_counted(capsys):
     """A function the block calls after a graph break is its own Dynamo frame: its limit hit still makes
     that block run eager, so it counts for the running block."""
@@ -2003,6 +2085,344 @@ def test_gemma4_long_band_routes_to_the_interval_kernel(monkeypatch):
     finally:
         M._IN_BLOCK[0] = M._OFF
     assert len(kernel) == 1 and len(calls["plain"]) == 3
+
+
+def _window_mask(
+    length,
+    window,
+    *real,
+    own_key = True,
+):
+    i = torch.arange(length)
+    band = (i <= i[:, None]) & (i > i[:, None] - window)
+    mask = torch.stack([band & (i >= start) & (i < end) for start, end in real])[:, None]
+    if not own_key:
+        return mask
+    from unsloth.import_fixes import _unmask_rows_attending_to_nothing
+
+    return _unmask_rows_attending_to_nothing(mask, q_offset = 0, kv_offset = 0)
+
+
+@pytest.mark.parametrize("own_key", [True, False])
+def test_padded_segments_of_every_padding_side(own_key):
+    M = _load()
+    for length in (6, 8, 20, 40):
+        full, right, left = (0, length), (0, length - 2), (3, length)
+        for rows, cuts in (
+            ((full, right), []),
+            ((right, right), []),
+            ((full, (0, 1)), []),
+            (((0, 2), (0, 3)), []),
+            ((left, full), [3]),
+            ((left, (1, length)), [3, length + 1]),
+            (((length - 1, length), (length - 2, length)), [length - 1, 2 * length - 2]),
+            (((2, length - 1), right), [2]),
+        ):
+            mask = _window_mask(length, 8, *rows, own_key = own_key)
+            got = M._padded_segments(mask, 8, _rows = 5)
+            assert got is not None, (length, rows)
+            assert got.dtype == torch.int32
+            assert got.tolist() == sorted([0, length, 2 * length, *cuts])
+
+
+def test_padded_segments_read_the_masks_a_gpu_import_leaves(monkeypatch):
+    import inspect
+    from transformers import Gemma3TextConfig, masking_utils
+    from unsloth import import_fixes
+
+    M = _load()
+    flag, registry = import_fixes._SDPA_MASK_PATCH_FLAG, masking_utils.ALL_MASK_ATTENTION_FUNCTIONS
+    stock = getattr(masking_utils.sdpa_mask, "__wrapped__", masking_utils.sdpa_mask)
+    monkeypatch.setattr(masking_utils, "sdpa_mask", stock)
+    monkeypatch.setattr(masking_utils, flag, False, raising = False)
+    before = registry["sdpa"]
+    try:
+        import_fixes.fix_transformers_fully_masked_rows()
+        assert getattr(masking_utils.sdpa_mask, flag, False) is True
+        config = Gemma3TextConfig(sliding_window = 8, num_hidden_layers = 1)
+        config._attn_implementation = "sdpa"
+        build = masking_utils.create_sliding_window_causal_mask
+        names = inspect.signature(build).parameters
+        own_keys = 0
+        for length, rows, cuts in (
+            (40, ((0, 40), (0, 2)), []),
+            (40, ((0, 40), (0, 33)), []),
+            (12, ((0, 1), (0, 12)), []),
+            (40, ((37, 40), (0, 40)), [37]),
+            (6, ((3, 6), (1, 6)), [3, 7]),
+        ):
+            i = torch.arange(length)
+            seen = torch.stack([((i >= start) & (i < end)).long() for start, end in rows])
+            kwargs = {"config": config, "attention_mask": seen, "past_key_values": None}
+            kwargs["inputs_embeds" if "inputs_embeds" in names else "input_embeds"] = torch.zeros(
+                2, length, 8
+            )
+            if "cache_position" in names:
+                kwargs["cache_position"] = i
+            if "position_ids" in names:
+                kwargs["position_ids"] = None
+            mask = build(**kwargs)
+            own_keys += int((mask.diagonal(dim1 = -2, dim2 = -1)[:, 0] & (seen == 0)).sum())
+            got = M._padded_segments(mask, 8)
+            assert got is not None, (length, rows)
+            assert got.tolist() == sorted([0, length, 2 * length, *cuts])
+        assert own_keys
+    finally:
+        registry.register("sdpa", before)
+
+
+def test_padded_segments_refuse_other_masks():
+    M = _load()
+    mask = _window_mask(20, 8, (0, 20), (0, 15))
+    assert M._padded_segments(mask, 9) is None
+    assert M._padded_segments(mask.float(), 8) is None
+    holes = mask.clone()
+    holes[1, 0, 10, 9] = False
+    assert M._padded_segments(holes, 8) is None
+    i = torch.arange(20)
+    gap = _window_mask(20, 8, (0, 20), (0, 20)) & (i != 5)
+    assert M._padded_segments(gap, 8) is None
+    lone = _window_mask(20, 8, (0, 20), (0, 16))
+    lone[1, 0, -1, -1] = True  # real tokens, a short gap and one real token at the end
+    assert M._padded_segments(lone, 8) is None
+    assert M._padded_segments(mask.expand(2, 3, 20, 20), 8) is None
+
+
+def _segment_layer(
+    M,
+    monkeypatch,
+    window = 8,
+):
+    layer, attn = _sliding_layer(window = window, head_dim = 16)
+    monkeypatch.setattr(M, "_segments_supported", lambda *args: True)
+    return layer, attn
+
+
+def _tagged(
+    M,
+    mask,
+    band = False,
+    long = False,
+    rebuilt = False,
+):
+    mask._unsloth_block_band, mask._unsloth_block_long_band = band, long
+    if rebuilt:
+        setattr(mask, M._MATERIALISED_ATTR, True)
+    return {"attention_mask": mask}
+
+
+def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
+    M = _load()
+    layer, attn = _segment_layer(M, monkeypatch)
+    hidden = torch.zeros(2, 20, 4, dtype = torch.bfloat16)
+    rebuilt = lambda n: _tagged(M, _window_mask(n, n, (0, n), (0, n)), rebuilt = True)
+    kwargs = rebuilt(6)
+    assert M._segment_mask(layer, hidden, kwargs) is kwargs
+    scans, scan = [], M._padded_segments
+    monkeypatch.setattr(M, "_padded_segments", lambda *a: scans.append(1) or scan(*a))
+    for length in (5, 8, 20):
+        kwargs = _tagged(M, _window_mask(length, 8, (0, length), (0, length - 2)))
+        for _ in range(3):
+            view = M._segment_mask(layer, hidden, kwargs)["attention_mask"]
+        assert view._unsloth_block_segments.tolist() == [0, length, 2 * length]
+        assert view.data_ptr() == kwargs["attention_mask"].data_ptr()
+        assert not hasattr(kwargs["attention_mask"], "_unsloth_block_segments")
+    assert len(scans) == 3
+    view = M._segment_mask(layer, hidden, rebuilt(6))["attention_mask"]
+    assert view._unsloth_block_segments.tolist() == [0, 6, 12]
+    kept = (
+        rebuilt(20),
+        _tagged(M, _window_mask(5, 8, (0, 5), (0, 5)), band = True),
+        _tagged(M, _window_mask(20, 8, (0, 20), (0, 20)), long = True),
+        {**_tagged(M, _window_mask(20, 8, (0, 20), (0, 9))), "packed_seq_lengths": torch.ones(2)},
+        _tagged(M, _window_mask(20, 8, (0, 9))),
+    )
+    for kwargs in kept:
+        assert M._segment_mask(layer, hidden, kwargs) is kwargs
+    padded = _tagged(M, _window_mask(20, 8, (0, 20), (0, 9)))
+    assert M._segment_mask(layer, hidden.float(), padded) is padded
+    for used in (padded, rebuilt(6)):
+        for allowed in (True, False, True):
+            monkeypatch.setattr(M, "_segments_supported", lambda *args: allowed)
+            torch.backends.cuda.enable_flash_sdp(allowed)
+            layer.__dict__[M._SEGMENTS_SEEN] = True
+            assert (M._segment_mask(layer, hidden, used) is not used) is allowed
+    attn.is_sliding = False
+    assert M._segment_mask(layer, hidden, padded) is padded
+
+
+def test_gemma4_segments_are_checked_again_after_every_sdpa_setting(monkeypatch):
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    M = _load()
+    layer, _ = _sliding_layer(window = 8, head_dim = 16)
+    checks = []
+    monkeypatch.setattr(M, "_segments_supported", lambda *args: checks.append(1) or True)
+    monkeypatch.delenv("UNSLOTH_BLOCK_SLIDING_KERNEL", raising = False)
+    hidden = torch.zeros(2, 20, 4, dtype = torch.bfloat16)
+    kwargs = _tagged(M, _window_mask(20, 8, (0, 20), (0, 9)))
+
+    def new_checks():
+        checks.clear()
+        for _ in range(3):
+            M._segment_mask(layer, hidden, kwargs)
+        return len(checks)
+
+    assert new_checks() == 1 and new_checks() == 0
+    for backend in (
+        SDPBackend.MATH,
+        SDPBackend.EFFICIENT_ATTENTION,
+        SDPBackend.FLASH_ATTENTION,
+        SDPBackend.CUDNN_ATTENTION,
+    ):
+        with sdpa_kernel(backend):
+            assert new_checks() == 1
+        new_checks()
+        assert new_checks() == 0
+    deterministic = torch.are_deterministic_algorithms_enabled()
+    torch.use_deterministic_algorithms(not deterministic)
+    try:
+        assert new_checks() == 1
+    finally:
+        torch.use_deterministic_algorithms(deterministic)
+    new_checks()
+    monkeypatch.setenv("UNSLOTH_BLOCK_SLIDING_KERNEL", "0")
+    assert new_checks() == 1
+
+
+def test_gemma4_segments_only_on_measured_cards(monkeypatch):
+    M = _load()
+    from unsloth.utils import hf_packed_attention as packed
+
+    layer, attn = _sliding_layer(window = 8, head_dim = 16)
+    attn.config = types.SimpleNamespace(num_attention_heads = 4)
+    mask = types.SimpleNamespace(is_cuda = True, device = torch.device("cuda", 0), shape = (2, 1, 20, 20))
+    monkeypatch.setattr(M, "is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(packed, "_head_counts", lambda *args: (4, 2))
+    monkeypatch.setattr(packed, "_sdpa_policy_requested", lambda *args: False)
+    monkeypatch.setattr(packed, "_varlen_in_graph", lambda *args: True)
+    monkeypatch.delenv("UNSLOTH_BLOCK_SLIDING_KERNEL", raising = False)
+    supported = lambda: M._segments_supported(attn, mask, 8, torch.bfloat16)
+    for capability, expected in (((7, 5), False), ((8, 9), True), ((9, 0), False), ((12, 0), True)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: capability)
+        assert supported() is expected
+    monkeypatch.setenv("UNSLOTH_BLOCK_SLIDING_KERNEL", "0")
+    assert supported() is False
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (10, 0))
+    monkeypatch.setenv("UNSLOTH_BLOCK_SLIDING_KERNEL", "1")
+    assert supported() is True
+    monkeypatch.setattr(packed, "_varlen_in_graph", lambda *args: False)
+    assert supported() is False
+
+
+def test_gemma4_padded_batches_short_and_long_share_one_graph(monkeypatch):
+    M = _load()
+    from torch._dynamo.testing import CompileCounter
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    from unsloth.utils import hf_packed_attention as packed
+
+    calls, _ = _fake_gemma4_router_stack(M, monkeypatch, [])
+    M._gemma4_router_hook()
+    wrapped = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    window = 8
+    layer, attn = _segment_layer(M, monkeypatch, window)
+
+    def varlen(query, key, value, cu_seqlens, max_seqlen, scale, window):
+        total = query.shape[2]
+        i = torch.arange(total)
+        row = torch.searchsorted(cu_seqlens.long(), i, right = True)
+        mask = (row == row[:, None]) & (i <= i[:, None]) & (i > i[:, None] - window)
+        key, value = (x.repeat_interleave(2, 1) for x in (key, value))
+        scores = (query @ key.transpose(-1, -2) * scale).masked_fill(~mask, float("-inf"))
+        return (scores.float().softmax(-1).to(value.dtype) @ value).transpose(1, 2)
+
+    monkeypatch.setattr(packed, "_flash_varlen", varlen)
+    counter = CompileCounter()
+    compiled = torch.compile(
+        lambda q, k, v, mask: wrapped(attn, q, k, v, mask, scaling = 0.25)[0],
+        backend = counter,
+        fullgraph = True,
+    )
+    M._IN_BLOCK[0] = M._FULL
+    try:
+        for length, rows in (
+            (12, ((0, 12), (0, 9))),
+            (5, ((0, 5), (0, 3))),
+            (20, ((0, 20), (0, 4))),
+            (30, ((0, 30), (0, 2))),
+            (30, ((21, 30), (0, 30))),
+            (7, ((2, 7), (0, 7))),
+            (19, ((6, 19), (3, 19))),
+        ):
+            q = torch.randn(2, 4, length, 16, dtype = torch.bfloat16)
+            k, v = (torch.randn(2, 2, length, 16, dtype = torch.bfloat16) for _ in range(2))
+            mask = _window_mask(length, window, *rows)
+            kwargs = M._segment_mask(
+                layer, torch.zeros(2, length, 4, dtype = torch.bfloat16), _tagged(M, mask)
+            )
+            view = kwargs["attention_mask"]
+            M._mark_seq_dynamic(length, (q, k, v, view))
+            got = compiled(q, k, v, view)
+            keys, values = (x.repeat_interleave(2, 1).float() for x in (k, v))
+            want = torch.nn.functional.scaled_dot_product_attention(
+                q.float(), keys, values, attn_mask = mask, scale = 0.25
+            ).transpose(1, 2)
+            real = torch.zeros(2, length, dtype = torch.bool)
+            for row, (start, end) in enumerate(rows):
+                real[row, start:end] = True
+            torch.testing.assert_close(got[real].float(), want[real], rtol = 0.02, atol = 0.02)
+    finally:
+        M._IN_BLOCK[0] = M._OFF
+        torch._dynamo.reset()
+        globals().pop(f"__import_{M.__name__}", None)
+    assert counter.frame_count == 1 and not calls["plain"]
+
+
+def test_gemma4_padded_segments_match_sdpa_gradients_on_gpu():
+    from real_accelerator import has_real_cuda
+
+    if not has_real_cuda() or getattr(torch.version, "hip", None):
+        pytest.skip("needs a real CUDA GPU")
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("torch's flash kernel needs sm80")
+    M = _load()
+    from unsloth.utils import hf_packed_attention as packed
+
+    device, dtype, window, width = torch.device("cuda", 0), torch.bfloat16, 16, 256
+    if not packed._varlen_in_graph(0, dtype, width, 8, 2, window, packed.active_flash_impl()):
+        pytest.skip("this torch build has no flash kernel")
+    compiled = torch.compile(
+        lambda q, k, v, cuts: M._segment_attention(q, k, v, cuts, window, 1 / 16), fullgraph = True
+    )
+    for length, rows in (
+        (60, ((0, 60), (0, 21))),
+        (12, ((0, 12), (0, 9))),
+        (47, ((9, 47), (0, 40))),
+    ):
+        mask = _window_mask(length, window, *rows).to(device)
+        cuts = M._padded_segments(mask, window)
+        torch._dynamo.maybe_mark_dynamic(cuts, 0)
+        inputs = [
+            torch.randn(2, heads, length, width, device = device, dtype = dtype).requires_grad_()
+            for heads in (8, 2, 2)
+        ]
+        real = torch.zeros(2, length, 1, 1, dtype = torch.bool, device = device)
+        for row, (start, end) in enumerate(rows):
+            real[row, start:end] = True
+        got = compiled(*inputs, cuts) * real
+        refs = [x.detach().double().requires_grad_() for x in inputs]
+        q, k, v = refs[0], *(x.repeat_interleave(4, 1) for x in refs[1:])
+        seen = mask | torch.eye(length, dtype = torch.bool, device = device)
+        want = torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, attn_mask = seen, scale = 1 / 16
+        )
+        want = want.transpose(1, 2) * real
+        grad = torch.randn_like(got)
+        for a, b in zip(
+            (got, *torch.autograd.grad(got, inputs, grad)),
+            (want, *torch.autograd.grad(want, refs, grad.double())),
+        ):
+            assert (a.double() - b).norm() <= 0.01 * b.norm()
 
 
 def test_gemma4_long_band_past_int32_keeps_the_plain_route(monkeypatch):
@@ -4156,6 +4576,78 @@ def test_shared_kv_writer_recompute_sees_the_carriers_gradient_leaves(monkeypatc
             torch.testing.assert_close(pb.grad, pa.grad, msg = f"layer {i} {name}")
     # The writer consumed every leaf.
     assert not vars(shared).get("_unsloth_kv_leaves")
+
+
+@pytest.mark.parametrize("use_reentrant", [True, False])
+@pytest.mark.parametrize(
+    "layout",
+    [
+        dict(kv_source_layers = [0, 1, 2, 2, 2, 5], no_rope_layers = [1] * 6),
+        dict(kv_source_layers = [0, 0, 2, 2, 4, 4], no_rope_layers = [1, 1, 1, 1, 0, 0]),
+    ],
+    ids = ["one_writer", "writers_share_a_key"],
+)
+def test_mistral_large4_shared_kv_keeps_its_gradients_under_checkpointing(
+    monkeypatch, layout, use_reentrant
+):
+    """The zoo's K/V state, created inside the first writer's block, stayed on the scratch: the writers' K/V
+    gradients were lost, or backward failed."""
+    modeling = pytest.importorskip("transformers.models.mistral_large4.modeling_mistral_large4")
+    zoo = pytest.importorskip("unsloth_zoo.temporary_patches.mistral_large4")
+    from transformers.models.mistral_large4.configuration_mistral_large4 import (
+        MistralLarge4TextConfig,
+    )
+
+    attention = modeling.MistralLarge4TextAttention
+    monkeypatch.setattr(attention, "forward", attention.forward)
+    zoo.patch_MistralLarge4TextAttention_kv_sharing()
+    torch.manual_seed(0)
+    config = MistralLarge4TextConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        moe_intermediate_size = 16,
+        num_hidden_layers = 6,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        n_routed_experts = 4,
+        num_experts_per_tok = 2,
+        kv_lora_rank = 16,
+        qk_rope_head_dim = 8,
+        v_head_dim = 16,
+        qk_nope_head_dim = 8,
+        head_dim = 8,
+        index_topk = 8,
+        index_head_dim = 8,
+        index_n_heads = 2,
+        max_position_embeddings = 256,
+        first_k_dense_replace = 1,
+        **layout,
+    )
+    config._attn_implementation = config._experts_implementation = "eager"
+    model = modeling.MistralLarge4TextModel(config).train()
+    for name, param in model.named_parameters():
+        if name.endswith("rotary_emb.alpha"):
+            param.requires_grad_(False)
+    ids = torch.randint(0, 64, (2, 12))
+
+    def grads():
+        model.zero_grad(set_to_none = True)
+        model(input_ids = ids).last_hidden_state.pow(2).mean().backward()
+        return {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
+
+    want = grads()
+    M = _load()
+    torch._dynamo.reset()
+    inner = _install_blocks(M, model, monkeypatch)
+    model.gradient_checkpointing_enable({"use_reentrant": use_reentrant})
+    model.enable_input_require_grads()
+    got = grads()
+    torch._dynamo.reset()
+    assert inner, "no block ran compiled"
+    assert got.keys() == want.keys()
+    for name in want:
+        torch.testing.assert_close(got[name], want[name], msg = name)
 
 
 def test_shared_kv_scratch_carries_side_state_but_no_kv():

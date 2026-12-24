@@ -340,7 +340,12 @@ def save_lora_server(
         if push_to_hub:
             from huggingface_hub import HfApi, ModelCard
 
-            from .save import _determine_username, _refuse_private_push_to_public_repo
+            from .save import (
+                _determine_username,
+                _hub_model_card_with,
+                _keep_hub_model_card,
+                _refuse_private_push_to_public_repo,
+            )
 
             save_directory, _ = _determine_username(save_directory, None, token)
             api = HfApi(token = token)
@@ -353,7 +358,13 @@ def save_lora_server(
                     repo_id = save_directory, repo_type = "model", branch = revision, exist_ok = True
                 )
             readme = os.path.join(folder, "README.md")
-            if (tags or datasets) and os.path.isfile(readme):
+            if _keep_hub_model_card(api, save_directory, revision):
+                if os.path.isfile(readme):
+                    os.remove(readme)
+                card = _hub_model_card_with(api, save_directory, revision, tags, datasets)
+                if card is not None:
+                    ModelCard(card).save(readme)
+            elif (tags or datasets) and os.path.isfile(readme):
                 card = ModelCard.load(readme)
                 card.data.tags = list(dict.fromkeys([*(card.data.tags or []), *(tags or [])]))
                 if datasets:

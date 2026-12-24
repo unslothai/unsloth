@@ -102,7 +102,7 @@ test("a chat's Move to submenu groups projects and sections, New first and Remov
   );
   assert.match(
     APP_SIDEBAR,
-    /<P\.Item onSelect=\{\(\) => setEditingProject\(project\)\}>\n\s*<HugeiconsIcon icon=\{Settings01Icon\}/,
+    /<P\.Item onSelect=\{\(\) => openProjectSettings\(project\.id\)\}>\s*<HugeiconsIcon icon=\{Settings01Icon\}/,
   );
   assert.ok(!APP_SIDEBAR.includes("newSectionEllipsis"));
 });
@@ -123,26 +123,8 @@ test("the folder menu leads with where to go, then what to change", async () => 
     "New chat is still in the folder menu",
   );
   assert.ok(!APP_SIDEBAR.includes("<span>Rename project</span>"));
-  assert.match(APP_SIDEBAR, /onSelect=\{\(\) => setEditingProject\(project\)\}/);
-  assert.match(
-    APP_SIDEBAR,
-    /<EditProjectDialog\n\s*project=\{editingProject\}/,
-  );
-  assert.match(
-    APP_SIDEBAR,
-    /onDelete=\{\(project\) => openDeleteDialog\(\{ kind: "project", project \}\)\}/,
-  );
+  assert.match(APP_SIDEBAR, /<ProjectSettingsDialog onDelete=\{\(project\) => openDeleteDialog\(\{ kind: "project", project \}\)\} \/>/);
   assert.ok(!APP_SIDEBAR.includes('renamingTarget?.kind === "project"'));
-
-  const dialog = await readSrcAsync(
-    "features/chat/components/edit-project-dialog.tsx",
-  );
-  assert.match(dialog, /renameChatProject\(target\.id, trimmedName\)/);
-  assert.match(
-    dialog,
-    /updateChatProjectInstructions\(target\.id, trimmedInstructions\)/,
-  );
-  assert.match(dialog, /scope=\{\{ type: "project", id: project\.id \}\}/);
 });
 
 test("a pinned folder is a row of Pinned, not of Projects", () => {
@@ -273,23 +255,12 @@ test("the sort options are names, with nothing written under them", () => {
   }
 });
 
-test("the project page edits through the same dialog the sidebar opens", async () => {
+test("the project page edits in a popup, and asks before deleting", async () => {
   const page = await readSrcAsync("features/chat/chat-page.tsx");
   assert.ok(!page.includes("Rename project"), "the rename-only dialog is still there");
   assert.ok(!page.includes("commitProjectRename"), "the rename call is still there");
-  assert.match(page, /onEdit=\{\(\) => setEditingProject\(true\)\}/);
-  assert.match(
-    page,
-    /projects\.find\(\(project\) => project\.id === projectId\)/,
-  );
-  assert.match(
-    page,
-    /project=\{active && editingProject \? \(currentProject \?\? null\) : null\}/,
-  );
-  assert.match(
-    page,
-    /onDelete=\{\(\) => \{\n\s*setEditingProject\(false\);\n\s*openProjectDelete\(\);/,
-  );
+  assert.match(page, /onEdit=\{\(\) => openProjectSettings\(projectId\)\}/);
+  assert.match(page, /onDelete=\{openProjectDelete\}/);
   assert.match(
     page,
     /function openProjectDelete\(\): void \{\n\s*setDeleteFilesOnDelete\(false\);\n\s*setDeletingProject\(true\);/,
@@ -311,6 +282,12 @@ test("the project page edits through the same dialog the sidebar opens", async (
   );
 });
 
+test("a folder without chats opens project home, a closed one once its chats have loaded", () => {
+  assert.match(APP_SIDEBAR, /return Boolean\(pages\?\.loaded && !pages\.error\) && !sortedChatsByProjectId\.get\(projectId\)\?\.length;/);
+  assert.match(APP_SIDEBAR, /if \(!expanded && !atHome\) setHomeIfEmptyId\(project\.id\);/);
+  assert.match(APP_SIDEBAR, /if \(isFolderEmpty\(homeIfEmptyId\)\) openProject\(homeIfEmptyId\);/);
+});
+
 // In one-list mode its chats are already Recents rows, so expanding would draw them twice.
 test("a pinned folder in one list is a way in, not a second copy of its chats", () => {
   assert.match(
@@ -324,7 +301,7 @@ test("a pinned folder in one list is a way in, not a second copy of its chats", 
   );
   assert.match(
     APP_SIDEBAR,
-    /if \(listsChats\) toggleProjectCollapsed\(project\.id\);\n\s*else openProject\(project\.id\);/,
+    /if \(!listsChats \|\| \(expanded && !atHome && isFolderEmpty\(project\.id\)\)\) \{\n\s*openProject\(project\.id\);/,
   );
   for (const gated of [
     /\{expanded && \(\n\s*<ProgressiveRows\n\s*items=\{visibleChats\}/,
