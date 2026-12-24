@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
-import { filledHeaders, githubLink, looksLikeSkill, suggestedConfig, tokenHeader } from "../src/features/connectors/add-box-model.ts";
+import { addsItself, filledHeaders, githubLink, looksLikeSkill, suggestedConfig, tokenHeader } from "../src/features/connectors/add-box-model.ts";
 
 registerBundlerResolver();
 
@@ -50,6 +50,18 @@ test("owner/repo is enough to import skills from GitHub", () => {
 test("a suggested config shows what it sets, not only its command", () => {
   assert.equal(suggestedConfig({ url: "npx x", headers: { NODE_OPTIONS: "--require y" } }), "npx x\nNODE_OPTIONS=--require y");
   assert.equal(suggestedConfig({ url: "https://a.example", headers: {} }), "https://a.example");
+});
+
+test("a pasted server filled from this computer is not contacted until it is added", () => {
+  const plain = { local: false, turned_off: false, use_oauth: false, from_env: false, missing: [], exists: false };
+  assert.equal(addsItself(plain), true);
+  assert.equal(addsItself({ ...plain, from_env: true }), false);
+  assert.equal(addsItself({ ...plain, missing: ["KEY"] }), false);
+  for (const reason of ["local", "turned_off", "use_oauth", "exists"]) {
+    assert.equal(addsItself({ ...plain, [reason]: true }), false, reason);
+  }
+  const box = readFileSync(new URL("../src/features/connectors/add-box.tsx", import.meta.url), "utf8");
+  assert.match(box, /\|\| !addsItself\(draft\)\) return;\n\s*started\.current = true;\n\s*void add\(\);/);
 });
 
 test("a pasted config that signs in keeps its headers and stays off when it says off", () => {

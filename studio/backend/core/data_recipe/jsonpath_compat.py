@@ -33,7 +33,7 @@ def _library() -> types.ModuleType:
         if _error is None:
             sys.modules.pop(_LIBRARY, None)
             try:
-                return importlib.import_module(_LIBRARY)
+                return importlib.import_module("jsonpath_rust_bindings")
             except ImportError as exc:
                 if module is not None:
                     sys.modules[_LIBRARY] = module

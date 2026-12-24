@@ -3892,6 +3892,27 @@ except (TypeError, ValueError):
     _PER_CALL_RECOMPILE_LIMIT = False
 
 
+try:
+    _set_lru_cache = torch._C._dynamo.eval_frame._set_lru_cache
+except AttributeError:
+    _set_lru_cache = None
+
+
+@contextlib.contextmanager
+def _oldest_graph_first():
+    """For non-reentrant checkpoints. Dynamo tries the last used graph first. When two graphs fit a layer (one for its
+    own size, a later one for every size), a recompute could then run another graph than its forward and save other
+    tensors (CheckpointError). In the order they were compiled, the graph the forward took stays the first that fits."""
+    previous = _set_lru_cache(False)
+    try:
+        yield
+    finally:
+        _set_lru_cache(previous is not False)
+
+
+if _set_lru_cache is None:
+    _oldest_graph_first = contextlib.nullcontext
+
 _GGUF_MODULE = "unsloth.models.gguf_packed"
 
 
@@ -6261,6 +6282,7 @@ def _wrap(
     graph_shapes = set()
     limit_seen = [0]
     kv_unread = [False]  # the running call's K/V are thrown away: no copy out of the graph pool
+    keep_order = [False]
 
     def run(
         self,
@@ -6276,6 +6298,12 @@ def _wrap(
         if skip_down:
             # Call scoped: only this call's tagged layer forward and fused MLP see it (no global, no thread).
             kwargs = {**kwargs, "_unsloth_skip_down": True}
+        # Kept layers and no-grad calls in between keep the order too. A reentrant recompute may need another graph than
+        # its forward (shared K/V gradients), so it ends the rule.
+        if _in_nonreentrant_checkpoint():
+            keep_order[0] = True
+        elif keep_order[0] and torch._C._current_graph_task_id() != -1:
+            keep_order[0] = False
         held = _kept_backward_manager(hidden_states)
         if held is not None:
             held.running_forwards_with_pending_backwards = True
@@ -6285,6 +6313,7 @@ def _wrap(
             with (
                 _gguf_dynamic_params(self),
                 _call_recompile_limit(cls, kinds, may_split, limit_seen),
+                _oldest_graph_first() if keep_order[0] else contextlib.nullcontext(),
             ):
                 out = _run(self, hidden_states, args, kwargs, mode)
         finally:
