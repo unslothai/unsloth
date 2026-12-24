@@ -6163,6 +6163,7 @@ export function ChatPage({
 
       <ChatSettingsPanel
         open={runSettingsOpen}
+        chatKey={nativeAttachmentTargetKey}
         actionsBefore={actionsInSettings ? headerActions : null}
         actionsAfter={
           actionsInSettings ? (
