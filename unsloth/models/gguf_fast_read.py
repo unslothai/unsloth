@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Read GGUF tensors with several threads.
+"""Read GGUF tensors with several threads: transformers' own copy faults a memory map in page by page, ~0.5 GB/s.
 
-transformers copies each tensor out of a memory map on one thread, which faults the file in page by page: about 0.5 GB/s
-on an NVMe drive that reads 8 GB/s, also when the file is already cached. Here the same bytes are read into the same
-one buffer, in blocks by a few threads. A hard disk or a network drive may prefer one thread: the first pieces of a file
-system are read both ways and the faster way is kept, checked again every few GB. Small tensors and anything unusual take
-the stock copy, and so does any failed read. UNSLOTH_GGUF_PARALLEL_READ=0 turns it off."""
+A hard disk or a network drive may prefer one thread, so the first pieces of a file system are timed both ways. Small
+tensors, anything unusual and any failed read take the stock copy. UNSLOTH_GGUF_PARALLEL_READ=0 turns it off."""
 
 import functools
 import mmap
@@ -23,6 +20,7 @@ __all__ = ["install_parallel_gguf_reads", "read_mapped_bytes"]
 
 _BLOCK = 4 << 20
 _MIN_BYTES = 2 * _BLOCK
+_SAMPLE = 64
 _THREADS = 8
 _PIECE = 32 << 20  # read with one thread count, and timed
 _TRIAL_BYTES = 64 << 20  # per thread count, before the choice
@@ -99,30 +97,47 @@ def _file_range(view):
         root = root.base
     if not isinstance(root, np.memmap) or not isinstance(root.base, mmap.mmap):
         return None
+    if root.mode != "r":  # a private map may hold edits the file lacks
+        return None
     path = getattr(root, "filename", None)
     return None if path is None else (path, int(root.offset) + _address(view) - _address(root))
 
 
 def read_mapped_bytes(view):
     """A new uint8 tensor with the bytes of `view`, or None when it should be copied the stock way."""
-    size = int(view.size)
-    where = _file_range(view) if size >= _MIN_BYTES else None
-    if where is None:
+    try:
+        return _read_mapped_bytes(view)
+    except Exception:
+        return None
+
+
+def _read_mapped_bytes(view):
+    where = _file_range(view)
+    size = 0 if where is None else int(view.size)
+    if size < _MIN_BYTES:
         return None
     path, start = where
     out = torch.empty(size, dtype = torch.uint8)
-    target = memoryview(out.numpy())
-    try:
-        choice = _choice_for(path)
-        for begin in range(0, size, _PIECE):
-            piece = target[begin : begin + _PIECE]
-            threads = choice.next()
-            started = time.perf_counter()
-            _read_piece(path, start + begin, piece, threads)
-            choice.record(threads, len(piece), time.perf_counter() - started)
-    except (OSError, EOFError, RuntimeError):
-        return None
+    array = out.numpy()
+    target = memoryview(array)
+    choice = _choice_for(path)
+    for begin in range(0, size, _PIECE):
+        piece = target[begin : begin + _PIECE]
+        threads = choice.next()
+        started = time.perf_counter()
+        _read_piece(path, start + begin, piece, threads)
+        choice.record(threads, len(piece), time.perf_counter() - started)
+        if not _same_samples(array, view, begin, begin + len(piece)):
+            return None
     return out
+
+
+def _same_samples(array, view, begin, end):
+    """Whether the path still names the mapped file: it may have been replaced since."""
+    return all(
+        np.array_equal(array[at : at + _SAMPLE], view[at : at + _SAMPLE])
+        for at in (*range(begin, end, _BLOCK), end - _SAMPLE)
+    )
 
 
 def _read_block(path, offset, target):
@@ -160,7 +175,7 @@ def install_parallel_gguf_reads(reader_module):
 
     @functools.wraps(original)
     def __getitem__(self, index):
-        raw = read_mapped_bytes(self.data) if _enabled() else None
+        raw = read_mapped_bytes(self.data) if index is Ellipsis and _enabled() else None
         if raw is None:
             return original(self, index)
         if self.ggml_type in dtypes:

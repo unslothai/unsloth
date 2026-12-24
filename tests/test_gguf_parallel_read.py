@@ -4,6 +4,7 @@
 """GGUF tensors are read by several threads: same bytes, dtypes and shapes as transformers' own copy."""
 
 import importlib.util
+import os
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,10 @@ _spec = importlib.util.spec_from_file_location("_unsloth_gguf_fast_read_under_te
 fast = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fast)
 
-reader = pytest.importorskip("transformers.integrations.gguf.reader")
+try:
+    import transformers.integrations.gguf.reader as reader
+except ImportError:  # transformers < 5.18
+    reader = None
 
 
 @pytest.fixture
@@ -33,6 +37,8 @@ def blob(tmp_path, monkeypatch):
 
 @pytest.fixture
 def patched(monkeypatch):
+    if reader is None:
+        pytest.skip("transformers has no GGUF reader of its own")
     calls = []
     original = reader.LazyGgufTensor.__getitem__
 
@@ -60,6 +66,45 @@ def test_unusual_views_take_the_stock_copy(blob):
     assert fast.read_mapped_bytes(mapped[:100]) is None  # small
     assert fast.read_mapped_bytes(mapped[::2]) is None
     assert fast.read_mapped_bytes(data) is None  # not a file
+    assert fast.read_mapped_bytes(torch.from_numpy(data)) is None
+    private = np.memmap(mapped.filename, mode = "c", dtype = np.uint8)
+    private[:] = 0
+    assert fast.read_mapped_bytes(private) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows keeps a mapped file in place")
+def test_a_replaced_file_takes_the_stock_copy(blob):
+    data, mapped = blob
+    other = Path(mapped.filename).with_suffix(".new")
+    other.write_bytes((data ^ 255).tobytes())
+    os.replace(other, mapped.filename)
+    assert fast.read_mapped_bytes(mapped[:]) is None
+
+
+@pytest.mark.parametrize("error", [OSError, EOFError, ValueError, MemoryError, None])
+@pytest.mark.parametrize("threads", [1, 8])
+def test_any_failed_block_takes_the_stock_copy(blob, monkeypatch, error, threads):
+    data, mapped = blob
+    monkeypatch.setattr(fast._ThreadChoice, "next", lambda self: threads)
+    if error is None:  # a file cut short
+        real = open
+
+        def cut(path, *args, **kwargs):
+            Path(short).write_bytes(data[:100_000].tobytes())
+            return real(short, *args, **kwargs)
+
+        short = str(mapped.filename) + ".short"
+        monkeypatch.setattr(fast, "open", cut, raising = False)
+    else:
+        read = fast._read_block
+
+        def fail_late(path, offset, target):
+            if offset + len(target) == len(data):
+                raise error("late")
+            read(path, offset, target)
+
+        monkeypatch.setattr(fast, "_read_block", fail_late)
+    assert fast.read_mapped_bytes(mapped[:]) is None
 
 
 @pytest.mark.parametrize("ggml_type", [0, 1, 30, 2])
@@ -71,6 +116,9 @@ def test_tensors_equal_transformers_own(blob, patched, ggml_type):
     lazy = reader.LazyGgufTensor(view, ggml_type, shape)
     got = lazy[...]
     assert not patched
+    lazy[0]  # an index other than [...] is left to transformers
+    assert len(patched) == 1
+    patched.clear()
     want = torch.from_numpy(data[32 : 32 + 64_000].copy())
     want = want.view(dtype) if dtype else want
     assert got.dtype == want.dtype and got.shape == shape
