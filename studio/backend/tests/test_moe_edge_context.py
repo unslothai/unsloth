@@ -163,6 +163,21 @@ def test_a_spill_without_the_pinned_cache_starts_todays_plan():
     again.value.settle(today)
 
 
+def test_gemma_leaves_the_card_only_from_a_very_short_plan():
+    # UD-Q3_K_XL on 16 GB: 8,192 to 15,104 tokens in one slot between two plans of 171,776 and 122,368 in two.
+    assert "gemma4" in lc._MOE_EDGE_ARCHS
+    for ctx, slots, stays in (
+        (8192, 1, False),
+        (15104, 1, False),
+        (32768, 4, True),
+        (54272, 2, True),
+    ):
+        today = auto_one_card.Plan(ctx, slots, slots == 1, False, False)
+        with pytest.raises(lc._MoeEdgePlan) as again:
+            lc._MoeEdgePlan().settle(today, max_ctx = lc._MOE_EDGE_GEMMA_MAX_CTX)
+        assert again.value.off is stays and again.value.today == today
+
+
 def test_a_plan_above_32k_stays_on_the_card(plans):
     off, one = plans
     kept = [k for k in off if k[1] == _Q36 and off[k].cache is None and off[k].ctx > 32768]
