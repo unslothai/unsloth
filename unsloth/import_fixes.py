@@ -7038,9 +7038,7 @@ def patch_trainer_resume_converted_weights():
 
 
 def patch_trainer_resume_without_grad_scaler():
-    """Continue a float16 checkpoint in a run that trains without a loss scaler. Unsloth picks the precision from the
-    card, so a run started on a T4 (float16, saves scaler.pt) trains in bfloat16 on an L4, A100 or RTX 30xx and newer.
-    transformers then calls load_state_dict on the scaler that is not there (still so in 5.27)."""
+    """Resume a float16 checkpoint (scaler.pt) in a run without a loss scaler, e.g. bfloat16."""
     if importlib.util.find_spec("transformers") is None:
         return
     try:

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth AI Inc. team. All rights reserved.
-"""A run started on a T4 trains in float16 and saves scaler.pt. Continued on a card with bfloat16 (or on a CPU) it has no
-loss scaler, and transformers stopped with "'NoneType' object has no attribute 'load_state_dict'"."""
+"""Regression: a float16 checkpoint resumed without a loss scaler crashed transformers."""
 
 import logging
 import os
@@ -68,7 +67,6 @@ def train(
 
 
 def cpu_scaler(scale):
-    # A disabled autocast run never asks it to step: only the save and load of its state are under test.
     return torch.amp.GradScaler("cpu", init_scale = scale)
 
 
