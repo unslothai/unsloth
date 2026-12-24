@@ -23547,6 +23547,9 @@ class DiffusionBackend:
         batch_idle_race.disarm()
         self._state = None
         del state
+        from .gpu_residency import wait_for_sizing
+
+        wait_for_sizing()
         try:
             clear_gpu_cache()
         finally:
