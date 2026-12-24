@@ -349,7 +349,7 @@ def test_deferred_rocm_auto_load_keeps_startup_miopen_db_warms_windows_conv_and_
     assert rocm_win_gfx1151.fake_tunable.tuning is False
     assert ("read", str(rocm_win_gfx1151.table_path)) in rocm_win_gfx1151.fake_tunable.calls
 
-    # The weights are padded at the first render, not at the third.
+    # The weights are padded at the first render and not again at the third.
     denoiser = backend._state.pipe.transformer
     assert denoiser.__dict__.get(wp._HOOK_ATTR), "padding is not armed at the load"
 
@@ -362,6 +362,7 @@ def test_deferred_rocm_auto_load_keeps_startup_miopen_db_warms_windows_conv_and_
     backend.generate(prompt = "img3", steps = 4)
     assert backend.status()["speed_mode"] == "default"
     assert rt.is_active() is True and md.is_active() is True
+    assert "rocm_weight_pitch" in backend.status()["speed_optims"]
 
     # Unloading releases the pipeline's TunableOp claim, while _STARTUP_OWNER keeps MIOPEN_USER_DB_PATH for Wan 2.2.
     backend.unload()

@@ -155,13 +155,16 @@ def install(
     module: Any,
     logger: Any = None,
     family: Optional[str] = None,
+    rearm: bool = False,
 ) -> int:
-    """Pads on the first forward (weights are placed by then, not at speed-optim time); 1 when armed."""
+    """Pads on the first forward (weights are placed by then, not at speed-optim time); 1 when armed.
+    ``rearm`` runs a spent pass once more for weights created since; padded ones are skipped."""
     if module is None or _env() in ("0", "off", "false", "no"):
         return 0
     if not callable(getattr(module, "register_forward_pre_hook", None)):
         return 0
-    if module.__dict__.get(_HOOK_ATTR) is not None:
+    armed = module.__dict__.get(_HOOK_ATTR)
+    if armed is not None and not (rearm and armed is False):
         return 0
     if pitch(_arch(0)) <= 0:
         return 0
@@ -196,6 +199,10 @@ def install(
         if any(type(m) is torch.nn.Linear for m in child.modules())
     ]
     return 1
+
+
+def installed(module: Any) -> bool:
+    return getattr(module, "__dict__", {}).get(_HOOK_ATTR) is not None
 
 
 def _child_hook(root_ref: Any, mod: Any, args: Any) -> None:

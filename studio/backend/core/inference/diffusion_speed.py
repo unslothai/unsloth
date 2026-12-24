@@ -597,17 +597,24 @@ def step_graph_bakes_eager_w8a8(pipe: Any) -> bool:
         return False
 
 
-def _pad_rocm_weights(pipe: Any, family: Any, logger: Any) -> int:
+def _pad_rocm_weights(
+    pipe: Any,
+    family: Any,
+    logger: Any,
+    *,
+    rearm: bool = False,
+) -> int:
+    """Denoisers armed for padding, or padded by an earlier call (a deferred load asks again at image 3)."""
     try:
         from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
-        return sum(
-            rocm_weight_pitch.install(
-                getattr(pipe, name, None),
-                logger,
-                family = family if isinstance(family, str) else getattr(family, "name", None),
-            )
-            for name in ("transformer", "transformer_2", "unet")
-        )
+
+        name = family if isinstance(family, str) else getattr(family, "name", None)
+        count = 0
+        for attr in ("transformer", "transformer_2", "unet"):
+            module = getattr(pipe, attr, None)
+            armed = rocm_weight_pitch.install(module, logger, family = name, rearm = rearm)
+            count += bool(armed or rocm_weight_pitch.installed(module))
+        return count
     except Exception as exc:  # noqa: BLE001 - contiguous weights stay
         _warn(logger, "rocm weight pitch", exc)
         return 0
@@ -758,6 +765,9 @@ def apply_speed_optims(
             # A U-Net fuses QKV before its whole-module compile; DiTs fuse on max only.
             if _denoiser_unet(pipe) is not None:
                 applied["fused_qkv"] = _fuse_qkv(pipe, logger)
+                if applied["fused_qkv"] and getattr(target, "backend", None) == "rocm":
+                    # A deferred load padded at picture 1; the fused projections are new, contiguous weights.
+                    _pad_rocm_weights(pipe, family, logger, rearm = True)
             applied["compiled"] = _compile_repeated_blocks(
                 pipe,
                 logger,
