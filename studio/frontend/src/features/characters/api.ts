@@ -53,7 +53,6 @@ export async function listCharacters(): Promise<Character[]> {
   return result.characters;
 }
 
-/** The library and its tag, or null while *etag* still names what the server has. */
 export async function listCharactersSince(
   etag: string | null,
 ): Promise<{ characters: Character[]; etag: string | null } | null> {

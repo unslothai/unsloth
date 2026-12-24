@@ -1786,10 +1786,8 @@ _LIST_URL = "/api/characters"
 
 
 def _fastapi_body(characters):
-    """What FastAPI sent while the route returned a plain dict."""
     from fastapi.encoders import jsonable_encoder
     from fastapi.responses import JSONResponse
-
     return JSONResponse(jsonable_encoder({"characters": characters})).body
 
 
@@ -1814,7 +1812,7 @@ def test_the_library_is_sent_exactly_as_fastapi_encoded_it(client):
     import random
     from routes import characters as routes
 
-    client.get(_LIST_URL)  # Adds the starters.
+    client.get(_LIST_URL)
     rng = random.Random(7)
     for i in range(60):
         db.create_character(
@@ -1830,7 +1828,6 @@ def test_the_library_is_sent_exactly_as_fastapi_encoded_it(client):
     response = client.get(_LIST_URL)
     assert response.content == expected
     assert response.headers["content-type"] == "application/json"
-    # The security middleware's default for the API; a tag alone would switch it off.
     assert response.headers["cache-control"] == "no-store"
 
 
