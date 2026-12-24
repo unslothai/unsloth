@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+# Does Windows still let people start the released installers? Microsoft's cloud verdict on a file can
+# change after it is published: v0.1.941-beta passed its release checks and was blocked hours later
+# (#25581). Red means users are being refused right now; the job summary says what to do.
+
+name: Windows installer reputation
+
+on:
+  schedule:
+    - cron: '23 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release to check (empty: the latest release)'
+        type: string
+        default: ''
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/windows-installer-reputation.yml'
+      - '.github/scripts/Test-InstallerLaunch.ps1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  start:
+    if: >-
+      (github.event_name != 'schedule' || github.repository == 'unslothai/unsloth')
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    name: ${{ matrix.guard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { guard: Defender, os: windows-latest, sac: false }
+          # Smart App Control only exists on Windows 11, which GitHub hosts on Arm64 only.
+          - { guard: Smart App Control, os: windows-11-arm, sac: true }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Download the released installers
+        id: get
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'installers'
+          # Kept out of reach of a quarantine; the check starts copies from Downloads.
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Add-MpPreference -ExclusionPath $dir
+          $tag = $env:RELEASE_TAG
+          if (-not $tag) { $tag = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name }
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'Unsloth-Desktop-Windows*.exe' --dir $dir
+          if ($LASTEXITCODE) { throw "could not download the installers of $tag" }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "dir=$dir" >> $env:GITHUB_OUTPUT
+
+      - name: Start them like a user would
+        shell: pwsh
+        env:
+          TAG: ${{ steps.get.outputs.tag }}
+          DIR: ${{ steps.get.outputs.dir }}
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'report.json'
+          $files = @(Get-ChildItem $env:DIR -Filter *.exe | ForEach-Object FullName)
+          .github/scripts/Test-InstallerLaunch.ps1 -Path $files -Report $report -SmartAppControl:$${{ matrix.sac }}
+          $code = $LASTEXITCODE
+          if ($code -eq 2) { "**Not checked:** ${{ matrix.guard }} was not working on this runner." >> $env:GITHUB_STEP_SUMMARY; exit 0 }
+          $rows = Get-Content $report -Raw | ConvertFrom-Json
+          $text = @("## $env:TAG, ${{ matrix.guard }}", '', '| Installer | Starts | Reason | SHA-256 |', '| --- | --- | --- | --- |')
+          $text += $rows | ForEach-Object { "| $($_.file) | $(if ($_.refused) { '**refused**' } else { 'yes' }) | $($_.reason) | $($_.sha256) |" }
+          if ($code) {
+            $text += @('', 'Windows is refusing this release for new installs and in-app updates.', '',
+              '1. Report each refused file at https://www.microsoft.com/en-us/wdsi/filesubmission (signed in, **Software developer**, **Incorrectly detected**). This clears Defender and Smart App Control.',
+              '2. Until it is cleared, make the previous release the latest one: the download links and the updater follow `releases/latest`.')
+          }
+          $text -join "`n" >> $env:GITHUB_STEP_SUMMARY
+          exit $code

@@ -1338,6 +1338,27 @@ jobs:
           Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
           Write-Host "All $($paths.Count) Windows bundle(s) scanned clean."
 
+      # The scan above can call a bundle clean that Defender blocks on launch (#25581).
+      - name: Start the Windows bundles like a user would
+        if: matrix.platform == 'windows-latest'
+        timeout-minutes: 15
+        shell: pwsh
+        env:
+          ARTIFACT_PATHS: ${{ steps.build_windows.outputs.artifactPaths }}
+        run: &defender-launch |
+          $exe = @($env:ARTIFACT_PATHS | ConvertFrom-Json | Where-Object { $_ -like '*.exe' })
+          .github/scripts/Test-InstallerLaunch.ps1 -Path $exe
+          $code = $LASTEXITCODE
+          # 2: this runner cannot tell. The scan above already decides how much of Defender must work.
+          if ($code -eq 2) { exit 0 }
+          if ($code) {
+            # The scan deleted its copies; put the sample back for the preservation step (excluded path).
+            $keep = Join-Path $env:RUNNER_TEMP 'defender-scan'
+            New-Item -ItemType Directory -Force -Path $keep | Out-Null
+            Copy-Item $exe $keep -Force -ErrorAction Continue
+          }
+          exit $code
+
       # Kept 90 days: clearance is per hash, so these copies are the only submittable sample.
       # The submission packet is uploaded by a later step, after it is assembled.
       - name: Preserve flagged Windows bundles
@@ -1639,8 +1660,15 @@ jobs:
         env:
           ARTIFACT_PATHS: ${{ steps.package.outputs.paths }}
         run: *defender-scan
+      - name: Start the combined installer like a user would
+        id: launch_universal
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          ARTIFACT_PATHS: ${{ steps.package.outputs.paths }}
+        run: *defender-launch
       - name: Preserve the signed sample if the combined installer scan fails
-        if: failure() && steps.scan_universal.outcome == 'failure'
+        if: failure() && (steps.scan_universal.outcome == 'failure' || steps.launch_universal.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: flagged-windows-bundles-universal
