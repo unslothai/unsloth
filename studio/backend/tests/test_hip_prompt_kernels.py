@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Qwen4 prompt kernels of the ROCm library: set on Linux for a model that sits whole on one gfx1201 card, only when the
-installed libraries read each switch; 2048 prompt batches only where the one-bit selection mask pays for them."""
+installed libraries read each switch, and for the RX 9060 XT with the expert cache; 2048 prompt batches only where the one-bit selection mask pays for them."""
 
 from __future__ import annotations
 
@@ -87,6 +87,28 @@ def test_whole_qwen4_on_one_rdna4_card(tmp_path):
     assert _run(binary) == ALL
     assert _run(binary, gfx = "GFX1201:sramecc-:xnack-") == ALL
     assert _run(binary, [*RESIDENT, "--spec-type", "draft-mtp"]) == ALL
+
+
+CACHED = ["--parallel", "2", "--fit", "on", "--moe-cache-mib", "auto"]
+CACHED_ALL = {k: v for k, v in {**KERNELS, **UPMIX, **FUSE}.items() if k != "GGML_HIP_MOE_FFN_WMMA"}
+
+
+def test_an_rx_9060_xt_with_the_expert_cache(tmp_path):
+    binary = _build(tmp_path, hip = (*HIP, *FUSE))
+    assert _run(binary, CACHED, env = {}, gfx = "gfx1200") == CACHED_ALL
+    # Only that card, only Qwen4, only the automatic cache.
+    assert _run(binary, CACHED, env = {}, gfx = "gfx1201") == {}
+    assert _run(binary, CACHED, env = {}, gfx = "gfx1200", arch = "gemma4") == {}
+    assert _run(binary, RESIDENT, env = {}, gfx = "gfx1200") == {}
+
+
+def test_kill_switches_of_the_rx_9060_xt(tmp_path, monkeypatch):
+    binary = _build(tmp_path, hip = (*HIP, *FUSE))
+    monkeypatch.setenv("UNSLOTH_HIP_HC_PROMPT_FUSE", "off")
+    left = {k: v for k, v in CACHED_ALL.items() if k not in (*FUSE, *UPMIX)}
+    assert _run(binary, CACHED, env = {}, gfx = "gfx1200") == left
+    monkeypatch.setenv(GROUP, "0")
+    assert _run(binary, CACHED, env = {}, gfx = "gfx1200") == {}
 
 
 def test_the_read_kernel_needs_the_fusion(tmp_path):

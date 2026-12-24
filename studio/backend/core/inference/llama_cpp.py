@@ -15920,6 +15920,15 @@ _HIP_QWEN4_PROMPT_KERNELS = (
     "GGML_HIP_LI_WMMA",
     "GGML_HIP_MM_F32_WMMA",
 )
+# RX 9060 XT 16 GB, the same model with its experts behind the cache: 8K / 16K / 32K prompts +12 / +14 / +15%, KLD against
+# fp32 at or below before, same drafts accepted over 36 prompts. The expert kernel does not start there, so it stays out.
+_HIP_PROMPT_KERNELS_CACHED_ARCHS = frozenset({"gfx1200"})
+_HIP_QWEN4_CACHED_PROMPT_KERNELS = (
+    _HIP_HC_PROMPT_FUSE_ENV,
+    "GGML_HIP_GDN_CHUNK16",
+    "GGML_HIP_LI_WMMA",
+    "GGML_HIP_MM_F32_WMMA",
+)
 _QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
 _QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
 _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
@@ -15933,6 +15942,11 @@ def _hip_prompt_kernels_on() -> bool:
 def _hip_prompt_kernels_resident(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Measured only with the whole model on the card."""
     return _hip_prompt_kernels_on() and _argv_fully_gpu_resident(cmd, env)
+
+
+def _hip_prompt_kernels_cached(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured only with Studio's automatic expert cache."""
+    return _hip_prompt_kernels_on() and _argv_moe_cache_auto(cmd)
 
 
 def _hip_prompt_fa_512_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -16444,6 +16458,30 @@ _PIN_OPT_INS = (
             hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
         )
         for name in _HIP_QWEN4_PROMPT_KERNELS
+    ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("GGML_", "UNSLOTH_"),
+            _GGML_GPU_LIB_GLOBS["hip"],
+            _QWEN4_ARCHS,
+            backends = frozenset({"rocm"}),
+            when = _hip_prompt_kernels_cached,
+            gpu_only = True,
+            hip_archs = _HIP_PROMPT_KERNELS_CACHED_ARCHS,
+        )
+        for name in _HIP_QWEN4_CACHED_PROMPT_KERNELS
+    ),
+    _PinOptIn(
+        "GGML_HIP_HC_UPMIX",
+        "UNSLOTH_HIP_HC_UPMIX",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        requires = (_HIP_HC_PROMPT_FUSE_ENV,),
+        when = _hip_prompt_kernels_cached,
+        gpu_only = True,
+        hip_archs = _HIP_PROMPT_KERNELS_CACHED_ARCHS,
     ),
     _PinOptIn(
         "GGML_HIP_HC_UPMIX",
