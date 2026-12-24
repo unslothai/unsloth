@@ -167,6 +167,7 @@ import {
   composerShortcutLabels,
   composerKeyEventForImeSubmit,
   effectiveSendShortcut,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
   followUpSubmitIntent,
   steeringInsertionIndex,
@@ -6965,6 +6966,7 @@ function useImeComposerInputHandlers({
   }, [justSentRef, setCompositionState]);
 
   const onCompositionUpdate = useCallback(() => {
+    imeSessionOpenRef.current = true;
     refreshStuckTimer();
   }, [refreshStuckTimer]);
 
@@ -7008,6 +7010,7 @@ function useImeComposerInputHandlers({
           // Not user input: a candidate pick continues a composition the send left open.
           composingRef.current = true;
           refreshStuckTimer();
+          if (enterClosesImeSession(e)) imeSessionOpenRef.current = false;
           return;
         }
         setCompositionState(false);
@@ -7016,15 +7019,16 @@ function useImeComposerInputHandlers({
         justSentRef.current = markSentTextGuardUserInput(justSentRef.current);
       }
       if (composingRef.current) {
-        // Candidate-confirming Enter can arrive as non-composing; keep it gated.
-        if (e.key === "Enter") {
+        // Candidate-confirming Enter can arrive as non-composing; swallow it once per composition.
+        if (e.key === "Enter" && (imeSessionOpenRef.current || e.repeat)) {
           if (!e.shiftKey) {
             e.preventDefault();
           }
           refreshStuckTimer();
+          imeSessionOpenRef.current = false;
           return;
         }
-        // A non-IME key while composingRef is stuck (macOS input-method switch): clear immediately.
+        // No composition is open: WebKit's 229 keydown after compositionend armed the ref (#25364).
         setCompositionState(false);
       }
       if (submitOnEnter && !skipEnterRef?.current) {

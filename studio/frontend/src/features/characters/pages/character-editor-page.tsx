@@ -120,12 +120,12 @@ export function CharacterEditorPage({
   );
   // No overflow-x clip on this main: WebKit draws its sticky descendants at stale offsets while scrolling (bugs.webkit.org/328074).
   return (
-    <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-3 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
+    <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-3 phone:pt-0 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
       <div ref={setHeaderSentinel} aria-hidden={true} />
       {/* library-header-row: the Library's stuck shadow and wallpaper rules. */}
       <div
         data-stuck={headerStuck || undefined}
-        className="library-header-row sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-3 bg-background px-4 py-3 transition-shadow sm:-mx-10 sm:px-10"
+        className="library-header-row sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-3 bg-background px-4 py-3 phone:h-12 phone:gap-1 phone:py-0 phone:pl-12 transition-shadow sm:-mx-10 sm:px-10"
       >
         <Button
           variant="ghost"
@@ -136,7 +136,7 @@ export function CharacterEditorPage({
         >
           <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-icon" />
         </Button>
-        <h1 className="min-w-0 flex-1 truncate text-ui-28 font-semibold tracking-[-0.025em] text-foreground">{title}</h1>
+        <h1 className="min-w-0 flex-1 truncate text-ui-28 phone:text-ui-21 font-semibold tracking-[-0.025em] text-foreground">{title}</h1>
       </div>
       {original?.cardSpec && !assistant ? (
         <p className="mt-2 pl-11 text-ui-13 text-muted-foreground">
