@@ -91,7 +91,7 @@ function browser() {
     bulkDelete: (ids: string[]) => answer(() => ids.forEach((id) => rows.delete(id)), true),
   });
   class Dexie {
-    sessions = table(disk.sessions);
+    sessions = { ...table(disk.sessions), bulkGet: (ids: string[]) => state.reading.then(() => answer(() => ids.map((id) => disk.sessions.get(id)))) };
     repos = { ...table(disk.repos), get: (id: string) => state.reading.then(() => answer(() => disk.repos.get(id))) };
     version = () => ({ stores() {} });
     transaction = (_mode: string, _one: unknown, _two: unknown, run: () => unknown) => run();
@@ -474,6 +474,23 @@ test("an answer recovered on a page load reaches a window that is already open",
   await start();
   await settle();
   assert.deepEqual(said((await two.loadSideChat("shared"))?.repo), [["q", "Hi"], ["a", "Answer"]]);
+});
+
+test("a side chat deleted while another window's change to it is read stays deleted, unless undone", async () => {
+  const { state, start } = browser();
+  const [one, two] = [await start(), await start()];
+  for (const id of ["gone", "undone"]) one.add(id, { repo: { messages: [text("q", "Hi")] } });
+  await settle();
+  let release = () => {};
+  state.reading = new Promise((resolve) => (release = resolve));
+  for (const id of ["gone", "undone"]) two.add(id, { repo: { messages: [text("q", "Hi"), text("a", "Answer")] }, updatedAt: 2 });
+  await settle();
+  one.deleteSideChat("gone");
+  one.deleteSideChat("undone")();
+  release();
+  await settle();
+  for (const window of [one, two, await start()]) assert.deepEqual(window.ids(), ["undone"]);
+  assert.deepEqual(said((await one.loadSideChat("undone"))?.repo), [["q", "Hi"], ["a", "Answer"]]);
 });
 
 test("Undo brings a side chat back at once, whenever it is clicked and even if the page closes", async () => {

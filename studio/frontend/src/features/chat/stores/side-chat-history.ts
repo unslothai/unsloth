@@ -246,6 +246,8 @@ function receive(given: SideChatSession[]): void {
 
 function receiveSaved(rows: SideChatSession[], ids: string[]): void {
   const given = new Set(ids);
+  // Deleted here while the rows were being read: the next save deletes them there too.
+  const deleted = new Set(deletedSideChats());
   const others = useSideChatHistory
     .getState()
     .sessions.filter(
@@ -253,7 +255,9 @@ function receiveSaved(rows: SideChatSession[], ids: string[]): void {
     );
   for (const id of ids) inDatabase.delete(id);
   for (const row of rows) inDatabase.set(row.id, row);
-  receive(newestFirst([...rows, ...others]));
+  receive(
+    newestFirst([...rows.filter(({ id }) => !deleted.has(id)), ...others]),
+  );
 }
 
 async function fromBackup(session: SideChatSession): Promise<SideChatSession> {
@@ -586,7 +590,7 @@ export function deleteSideChat(id: string): () => void {
     .getState()
     .sessions.find((session) => session.id === id);
   const entry = gone && { session: gone };
-  if (entry) undoable.set(id, entry);
+  if (entry && gone.repo === undefined) undoable.set(id, entry);
   useSideChatHistory.setState((state) => ({
     sessions: state.sessions.filter((session) => session.id !== id),
   }));
